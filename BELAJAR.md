@@ -1311,7 +1311,7 @@ print(total(1, 2, 3))        // 6
 print(total(...[4, 5]))      // 9, spread array ke rest
 let xs = [0, ...[1, 2], 3]   // spread di array literal
 fn sapa(nama: str, salam: str = "halo") = salam + " " + nama
-print("  andika " |> trim() |> upper())  // pipe: kiri masuk argumen pertama
+print("  pengguna " |> trim() |> upper())  // pipe: kiri masuk argumen pertama
 ```
 
 ### Optional `T?`, result `T!`, enum, match

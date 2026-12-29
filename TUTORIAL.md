@@ -160,7 +160,7 @@ print(faktorial(5))            // 120
 print(sapa("Pengguna"))          // halo Pengguna
 print(total(1, 2, 3))          // 6
 print(total(...[4, 5]))        // 9, spread array ke rest
-print("  andika " |> trim() |> upper())   // ANDIKA, pipe ke argumen pertama
+print("  pengguna " |> trim() |> upper())   // PENGGUNA, pipe ke argumen pertama
 ```
 
 Bentuk blok memakai `return` eksplisit. Program boleh ditulis
