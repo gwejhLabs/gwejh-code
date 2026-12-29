@@ -238,14 +238,7 @@ pub fn run(source: &str, args: &[OsString], libs: &[String], ffi: bool, material
         .ok_or_else(|| format!("E_RUN {status}"))
 }
 
-pub fn build(
-    source: &str,
-    input: &Path,
-    output: &Path,
-    release: bool,
-    libs: &[String],
-    ffi: bool,
-) -> Result<(), String> {
+pub fn guard_output(input: &Path, output: &Path) -> Result<PathBuf, String> {
     let cwd = env::current_dir().map_err(io_error)?;
     let output = cwd.join(output);
     let input_abs = cwd.join(input);
@@ -261,6 +254,18 @@ pub fn build(
             return Err(format!("E_IO refusing to overwrite {}", output.display()));
         }
     }
+    Ok(output)
+}
+
+pub fn build(
+    source: &str,
+    input: &Path,
+    output: &Path,
+    release: bool,
+    libs: &[String],
+    ffi: bool,
+) -> Result<(), String> {
+    let output = guard_output(input, output)?;
     // Keep the build next to the destination for atomic publication. Both the
     // original and a previous good build survive errors in either backend.
     let parent = output.parent().ok_or("E_IO invalid output path")?;

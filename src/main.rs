@@ -241,7 +241,7 @@ fn cli() -> Result<u8, String> {
                         Path::new(&input).file_name().map(|n| n.as_bytes().to_vec()).unwrap_or_default()
                     )).with_extension(""),
                 };
-                fs::copy(&cached, &path).map_err(|e| format!("E_IO {e}"))?;
+                fs::copy(&cached, backend::guard_output(Path::new(&input), &path)?).map_err(|e| format!("E_IO {e}"))?;
                 return Ok(0);
             }
             let status = std::process::Command::new(&cached).args(&program_args).status()
