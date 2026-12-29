@@ -313,13 +313,15 @@ fn parse_type_params(p: Parser) -> [str] {
 fn parse_function(p: Parser, name_override: str) -> Node {
     // Token sekarang di `fn` (atau sudah lewat untuk method? tidak:
     // method juga mulai dari fn, namanya diganti pemanggil).
+    let is_async = false
+    if at_name(p, "async") { p.i += 1; is_async = true }
     expect(p, "fn")
     let name = parse_name(p)
     let type_params = parse_type_params(p)
     if name_override != "" { name = name_override }
     let suffix = ""
     if len(type_params) > 0 { suffix = "[" + join(type_params, ",") + "]" }
-    let node = nd("fn", "fn " + name + suffix)
+    let node = nd("fn", (is_async ? "async fn " : "fn ") + name + suffix)
     expect(p, "(")
     parse_params(p, node)
     if eat(p, "->") {
@@ -825,6 +827,11 @@ fn parse_prefix(p: Parser) -> Node {
     }
     if t.kind == "keyword" && t.text == "true" { return nd("bool", "bool true") }
     if t.kind == "keyword" && t.text == "false" { return nd("bool", "bool false") }
+    if t.kind == "ident" && t.text == "await" {
+        let node = nd("await", "await")
+        add(node, parse_expr(p, 11))
+        return node
+    }
     if t.kind == "ident" && t.text == "try"
         && (peek(p).kind == "ident" || at(p, "(") || at(p, "[") || at(p, "{")) {
         let node = nd("try", "try")
@@ -1233,8 +1240,8 @@ fn parse_module_text(src: str) -> Node {
                     break
                 }
                 if p.err != "" { break }
-                if at(p, "fn") {
-                    let method_name = peek_at(p, 1).text
+                if at(p, "fn") || (at_name(p, "async") && peek_at(p, 1).text == "fn") {
+                    let method_name = at(p, "fn") ? peek_at(p, 1).text : peek_at(p, 2).text
                     if method_name == "main" {
                         fail(p, "a method cannot be named main")
                         break
@@ -1250,7 +1257,7 @@ fn parse_module_text(src: str) -> Node {
                         }
                         let all = join(type_params, ",")
                         if own != "" { all = all + "," + own }
-                        method.text = "fn " + name + "." + method_name
+                        method.text = (starts_with(method.text, "async ") ? "async fn " : "fn ") + name + "." + method_name
                             + "[" + all + "]"
                     }
                     let self_param = nd("param", "param self " + name)
@@ -1277,7 +1284,7 @@ fn parse_module_text(src: str) -> Node {
             }
             records = append(records, node)
             for method in methods { functions = append(functions, method) }
-        } else if at(p, "fn") {
+        } else if at(p, "fn") || (at_name(p, "async") && peek_at(p, 1).text == "fn") {
             let function = parse_function(p, "")
             if function.text == "fn main" { has_main = true }
             functions = append(functions, function)

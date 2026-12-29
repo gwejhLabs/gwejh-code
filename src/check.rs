@@ -30,6 +30,8 @@ pub struct Types {
     pub generic_insts: Vec<(String, Vec<Type>)>,
     /// Subtype/interface conversions: (function, pos) -> (from, to).
     pub coerce: HashMap<(String, usize), (Type, Type)>,
+    /// spawn() call sites: (function, pos) -> closure return type.
+    pub spawn_sites: HashMap<(String, usize), Type>,
 }
 
 impl fmt::Display for Type {
@@ -114,7 +116,7 @@ fn builtin(name: &str) -> bool {
             | "log10" | "hypot" | "is_nan" | "is_inf" | "is_finite" | "gcd" | "count_substr"
             | "split_ws" | "parse_int_try" | "parse_float_try" | "path_stem" | "path_clean"
             | "path_is_absolute" | "path_is_within" | "test_new" | "test_check" | "test_done"
-            | "duration_str" | "epoch_from_parts" | "iso8601"
+            | "duration_str" | "epoch_from_parts" | "iso8601" | "spawn" | "channel"
     )
 }
 
@@ -616,7 +618,7 @@ fn subst_expr(e: &mut Expr, map: &HashMap<String, Type>) {
         | ExprKind::Field(a, _)
         | ExprKind::OptField(a, _)
         | ExprKind::Spread(a)
-        | ExprKind::Try(a) => subst_expr(a, map),
+        | ExprKind::Try(a) | ExprKind::Await(a) => subst_expr(a, map),
         ExprKind::Map(entries) => {
             for (k, v) in entries {
                 subst_expr(k, map);
@@ -778,7 +780,7 @@ fn collect_expr_names(e: &Expr, out: &mut Vec<String>) {
         | ExprKind::Field(a, _)
         | ExprKind::OptField(a, _)
         | ExprKind::Spread(a)
-        | ExprKind::Try(a) => collect_expr_names(a, out),
+        | ExprKind::Try(a) | ExprKind::Await(a) => collect_expr_names(a, out),
         ExprKind::Map(entries) => {
             for (k, v) in entries {
                 collect_expr_names(k, out);
@@ -1036,7 +1038,7 @@ fn rewrite_generic_calls(stmts: &mut [Stmt], function: &str, calls: &HashMap<(St
             | ExprKind::Field(a, _)
             | ExprKind::OptField(a, _)
             | ExprKind::Spread(a)
-            | ExprKind::Try(a) => expr(a, function, calls),
+            | ExprKind::Try(a) | ExprKind::Await(a) => expr(a, function, calls),
             ExprKind::Record(_, fields) => {
                 for (_, value) in fields {
                     expr(value, function, calls);
@@ -1493,6 +1495,22 @@ fn check_once(
             pos: 0,
         });
     }
+    for name in ["Future", "Channel"] {
+        if !owned_decls.iter().any(|d| d.name == name) {
+            owned_decls.push(RecordDecl {
+                name: name.into(),
+                type_params: vec!["T".into()],
+                fields: Vec::new(),
+                defaults: Vec::new(),
+                methods: Vec::new(),
+                parent: None,
+                interfaces: Vec::new(),
+                is_interface: false,
+                is_trait: false,
+                pos: 0,
+            });
+        }
+    }
     let decls: &[RecordDecl] = &owned_decls;
     let mut types = Types {
         records: decls.to_vec(),
@@ -1850,7 +1868,7 @@ fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> 
                 expr(a, bound, out, program, ids); expr(b, bound, out, program, ids); expr(c, bound, out, program, ids);
             }
             ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
-            | ExprKind::Spread(a) | ExprKind::Try(a) => expr(a, bound, out, program, ids),
+            | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) => expr(a, bound, out, program, ids),
             ExprKind::Record(_, fields) => {
                 for (_, value) in fields { expr(value, bound, out, program, ids); }
             }
@@ -1995,7 +2013,7 @@ fn calls(stmts: &[Stmt], visit: &mut impl FnMut(&str)) {
                 if let Some(b) = b { expr(b, visit); }
                 if let Some(c) = c { expr(c, visit); }
             }
-            ExprKind::Unary(_, value) | ExprKind::Spread(value) | ExprKind::Try(value) => expr(value, visit),
+            ExprKind::Unary(_, value) | ExprKind::Spread(value) | ExprKind::Try(value) | ExprKind::Await(value) => expr(value, visit),
             ExprKind::Var(name) => visit(name),
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
             | ExprKind::NoneLit => {}
@@ -2759,6 +2777,28 @@ impl<'a> Body<'a, '_> {
                     None => return Err(Error::new(e.pos, "E211", "try needs the function to declare a result return type, as in -> int!")),
                 }
             }
+            ExprKind::Await(inner) => {
+                let inner_ty = self.value(inner)?;
+                match &inner_ty {
+                    Record(name) => match split_mangled(name) {
+                        Some(("Future", args)) if args.len() == 1 => args[0].clone(),
+                        _ => {
+                            return Err(Error::new(
+                                inner.pos,
+                                "E211",
+                                format!("await needs a Future[T], got {inner_ty}"),
+                            ))
+                        }
+                    },
+                    _ => {
+                        return Err(Error::new(
+                            inner.pos,
+                            "E211",
+                            format!("await needs a Future[T], got {inner_ty}"),
+                        ))
+                    }
+                }
+            }
             ExprKind::Comprehension(projection, name, source, predicate) => {
                 let projected = self.iteration(e.pos, name, source, |scope| {
                     if let Some(test) = predicate {
@@ -3151,6 +3191,39 @@ impl<'a> Body<'a, '_> {
                     (ty, true) => return Err(Error::new(object.pos, "E217", format!("?.{method} needs an optional record, got {ty}"))),
                     (ty, false) => return Err(Error::new(object.pos, "E217", format!("cannot call method '.{method}' on {ty}"))),
                 };
+                if let Some(("Channel", type_args)) = split_mangled(&record) {
+                    if type_args.len() == 1 {
+                        let item = type_args[0].clone();
+                        let ret = match method.as_str() {
+                            "send" => {
+                                if args.len() != 1 {
+                                    return Err(Error::new(e.pos, "E207", "send expects 1 argument"));
+                                }
+                                let got = self.value_expected(&args[0], Some(&item))?;
+                                self.expect(args[0].pos, "send", &item, got.clone())?;
+                                Void
+                            }
+                            "recv" => {
+                                if !args.is_empty() {
+                                    return Err(Error::new(e.pos, "E207", "recv expects 0 arguments"));
+                                }
+                                item
+                            }
+                            "close" => Void,
+                            _ => {
+                                return Err(Error::new(
+                                    e.pos,
+                                    "E217",
+                                    format!("Channel has no method '{method}' (methods: send, recv, close)"),
+                                ))
+                            }
+                        };
+                        self.types
+                            .expr
+                            .insert((self.current_fn.to_string(), e.pos), ret.clone());
+                        return Ok(ret);
+                    }
+                }
                 let full = format!("{record}.{method}");
                 let Some(&i) = self.ids.get(full.as_str()) else {
                     // Generic instantiation not expanded yet: answer
@@ -3301,7 +3374,12 @@ impl<'a> Body<'a, '_> {
         if param_index < required {
             return Err(Error::new(pos, "E207", format!("'{}' expects at least {required} arguments", f.name)));
         }
-        Ok(self.types.ret[f.name.as_str()].clone())
+        let ret = self.types.ret[f.name.as_str()].clone();
+        Ok(if f.is_async {
+            Type::Record(mangle("Future", &[ret]))
+        } else {
+            ret
+        })
     }
 
 
@@ -3427,7 +3505,12 @@ impl<'a> Body<'a, '_> {
             .generic_insts
             .push((f.name.clone(), type_args));
         let ret = self.types.ret[f.name.as_str()].clone();
-        Ok(subst_type(&ret, &map))
+        let ret = subst_type(&ret, &map);
+        Ok(if f.is_async {
+            Type::Record(mangle("Future", &[ret]))
+        } else {
+            ret
+        })
     }
 
     fn call(&mut self, pos: usize, name: &str, args: &'a [Expr]) -> Result<Type, Error> {
@@ -3444,10 +3527,72 @@ impl<'a> Body<'a, '_> {
                 format!("'{name}' expects {expected} {noun}, got {}", args.len()),
             )
         };
+        if name == "spawn" && !self.locals.contains_key(name) {
+            if args.len() != 1 {
+                return Err(arity("1"));
+            }
+            let got = self.value(&args[0])?;
+            return match got {
+                Type::Func(params, ret) if params.is_empty() => {
+                    self.types
+                        .spawn_sites
+                        .insert((self.current_fn.to_string(), pos), (*ret).clone());
+                    Ok(Type::Record(mangle("Future", &[*ret])))
+                }
+                other => Err(Error::new(
+                    args[0].pos,
+                    "E211",
+                    format!("spawn needs a fn() -> T closure, got {other}"),
+                )),
+            };
+        }
+        if let Some((base, type_args)) = split_mangled(name) {
+            if base == "channel" && type_args.len() == 1 && args.is_empty() {
+                return Ok(Type::Record(mangle("Channel", &type_args)));
+            }
+        }
+        if name == "channel" && !self.locals.contains_key(name) {
+            return Err(Error::new(
+                pos,
+                "E211",
+                "channel needs a type argument, as in channel[int]()",
+            ));
+        }
         if let Some(&i) = self.ids.get(name) {
             if self.program[i].type_params.is_empty() {
                 return self.call_user(pos, i, args, None);
             }
+        }
+        if name == "spawn" && !self.locals.contains_key(name) {
+            if args.len() != 1 {
+                return Err(arity("1"));
+            }
+            let got = self.value(&args[0])?;
+            return match got {
+                Type::Func(params, ret) if params.is_empty() => {
+                    self.types
+                        .spawn_sites
+                        .insert((self.current_fn.to_string(), pos), (*ret).clone());
+                    Ok(Type::Record(mangle("Future", &[*ret])))
+                }
+                other => Err(Error::new(
+                    args[0].pos,
+                    "E211",
+                    format!("spawn needs a fn() -> T closure, got {other}"),
+                )),
+            };
+        }
+        if let Some((base, type_args)) = split_mangled(name) {
+            if base == "channel" && type_args.len() == 1 && args.is_empty() {
+                return Ok(Type::Record(mangle("Channel", &type_args)));
+            }
+        }
+        if name == "channel" && !self.locals.contains_key(name) {
+            return Err(Error::new(
+                pos,
+                "E211",
+                "channel needs a type argument, as in channel[int]()",
+            ));
         }
         if let Some(&i) = self.ids.get(name) {
             if self.program[i].type_params.is_empty() {

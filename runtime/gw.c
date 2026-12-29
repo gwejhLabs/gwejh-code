@@ -47,7 +47,9 @@ static Block *pool;    /* every block, most recent first */
 static Block *current; /* small-allocation bump block, if any */
 static unsigned char arena_dummy[8];
 
-static void *allocate(size_t bytes) {
+#include <pthread.h>
+static pthread_mutex_t gc_arena_mutex = PTHREAD_MUTEX_INITIALIZER;
+static void *allocate_locked(size_t bytes) {
     if (!bytes) return arena_dummy;
     if (bytes > SIZE_MAX - sizeof(Block) - 7) fail(0, "R004 allocation too large");
     size_t size = (bytes + 7) & ~(size_t)7;
@@ -76,6 +78,12 @@ static void *allocate(size_t bytes) {
     }
     current->left -= size;
     return current->bytes + current->left;
+}
+static void *allocate(size_t bytes) {
+    pthread_mutex_lock(&gc_arena_mutex);
+    void *ptr = allocate_locked(bytes);
+    pthread_mutex_unlock(&gc_arena_mutex);
+    return ptr;
 }
 
 /* Scratch memory that never escapes to the program. OOM here is the
@@ -150,10 +158,12 @@ typedef struct MapNode {
 static MapNode *map_nodes;
 static void map_free_internals(struct gc_map *map);
 static void map_register(struct gc_map *map) {
+    pthread_mutex_lock(&gc_arena_mutex);
     MapNode *node = scratch_alloc(sizeof(MapNode));
     node->map = map;
     node->next = map_nodes;
     map_nodes = node;
+    pthread_mutex_unlock(&gc_arena_mutex);
 }
 
 /* Arena marks form a stack; ids are never reused, so a spent or
@@ -245,22 +255,42 @@ gc_bool gc_arena_reset(gc_int id) {
     return 1;
 }
 
-gc_int gc_depth;
 gc_int gc_depth_limit = 10000;
+typedef struct {
+    gc_int depth;
+    gc_exc_frame *exc;
+    int str_depth;
+    int eq_depth;
+} GcThreadState;
+static pthread_key_t gc_state_key;
+static pthread_once_t gc_state_once = PTHREAD_ONCE_INIT;
+static void gc_state_key_init(void) { pthread_key_create(&gc_state_key, free); }
+static GcThreadState *gc_state(void) {
+    pthread_once(&gc_state_once, gc_state_key_init);
+    GcThreadState *state = pthread_getspecific(gc_state_key);
+    if (!state) {
+        state = calloc(1, sizeof(GcThreadState));
+        pthread_setspecific(gc_state_key, state);
+    }
+    return state;
+}
 
 void gc_too_deep(gc_int loc) { fail(loc, "R006 recursion too deep"); }
+void gc_enter(gc_int loc) {
+    if (++gc_state()->depth > gc_depth_limit) gc_too_deep(loc);
+}
+void gc_leave(void) { --gc_state()->depth; }
 
-static gc_exc_frame *gc_exc_current;
 void gc_exc_push(gc_exc_frame *frame) {
-    frame->prev = gc_exc_current;
-    frame->depth = gc_depth;
-    gc_exc_current = frame;
+    frame->prev = gc_state()->exc;
+    frame->depth = gc_state()->depth;
+    gc_state()->exc = frame;
 }
 void gc_exc_pop(void) {
-    if (gc_exc_current) gc_exc_current = gc_exc_current->prev;
+    if (gc_state()->exc) gc_state()->exc = gc_state()->exc->prev;
 }
 void gc_throw(gc_slot value, int tag, void *aux, gc_int loc) {
-    gc_exc_frame *frame = gc_exc_current;
+    gc_exc_frame *frame = gc_state()->exc;
     if (!frame) {
         gc_str message = gc_slot_str(value, tag, aux);
         fprintf(stderr, "uncaught exception: %.*s\n", (int)message.len, message.data);
@@ -270,7 +300,7 @@ void gc_throw(gc_slot value, int tag, void *aux, gc_int loc) {
     frame->value = value;
     frame->tag = tag;
     frame->aux = aux;
-    gc_depth = frame->depth;
+    gc_state()->depth = frame->depth;
     gc_longjmp(&frame->buf, 1);
 }
 
@@ -339,6 +369,116 @@ __asm__(
 #else
 #error "gc_setjmp needs an x86_64 or aarch64 port"
 #endif
+
+
+/* ---- threads, futures, channels ---- */
+#include <pthread.h>
+typedef struct {
+    pthread_t thread;
+    gc_rec closure;
+    gc_slot (*thunk)(gc_rec);
+    gc_slot result;
+    int tag;
+    void *aux;
+    int failed;
+    gc_str error;
+} GcFuture;
+static void *gc_future_main(void *arg) {
+    GcFuture *future = arg;
+    gc_exc_frame frame;
+    gc_exc_push(&frame);
+    if (gc_setjmp(&frame.buf) == 0) {
+        future->result = future->thunk(future->closure);
+        gc_exc_pop();
+    } else {
+        gc_exc_pop();
+        future->failed = 1;
+        future->error = gc_slot_str(frame.value, frame.tag, frame.aux);
+    }
+    return NULL;
+}
+gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
+    GcFuture *future = calloc(1, sizeof(GcFuture));
+    if (!future) fail(0, "R004 allocation too large");
+    future->closure = closure;
+    future->thunk = thunk;
+    future->tag = tag;
+    future->aux = aux;
+    if (pthread_create(&future->thread, NULL, gc_future_main, future) != 0)
+        fail(0, "R007 cannot start thread");
+    gc_rec rec = gc_record(1);
+    rec[0].p = future;
+    return rec;
+}
+gc_slot gc_await(gc_rec rec, gc_int loc) {
+    GcFuture *future = rec[0].p;
+    pthread_join(future->thread, NULL);
+    if (future->failed) {
+        gc_slot slot;
+        slot.s = future->error;
+        gc_throw(slot, GC_STR, NULL, loc);
+    }
+    return future->result;
+}
+typedef struct {
+    pthread_mutex_t mutex;
+    pthread_cond_t ready;
+    gc_slot *queue;
+    gc_int head, len, cap;
+    int closed;
+} GcChannel;
+gc_rec gc_channel_new(void) {
+    GcChannel *channel = calloc(1, sizeof(GcChannel));
+    if (!channel) fail(0, "R004 allocation too large");
+    pthread_mutex_init(&channel->mutex, NULL);
+    pthread_cond_init(&channel->ready, NULL);
+    gc_rec rec = gc_record(1);
+    rec[0].p = channel;
+    return rec;
+}
+void gc_channel_send(gc_rec rec, gc_slot value) {
+    GcChannel *channel = rec[0].p;
+    pthread_mutex_lock(&channel->mutex);
+    if (channel->head + channel->len == channel->cap) {
+        if (channel->head > 0) {
+            memmove(channel->queue, channel->queue + channel->head,
+                    sizeof(gc_slot) * (size_t)channel->len);
+            channel->head = 0;
+        } else {
+            channel->cap = channel->cap ? channel->cap * 2 : 16;
+            channel->queue = realloc(channel->queue,
+                                     sizeof(gc_slot) * (size_t)channel->cap);
+            if (!channel->queue) fail(0, "R004 allocation too large");
+        }
+    }
+    channel->queue[channel->head + channel->len++] = value;
+    pthread_cond_signal(&channel->ready);
+    pthread_mutex_unlock(&channel->mutex);
+}
+gc_slot gc_channel_recv(gc_rec rec, gc_int loc) {
+    GcChannel *channel = rec[0].p;
+    pthread_mutex_lock(&channel->mutex);
+    while (channel->len == 0 && !channel->closed)
+        pthread_cond_wait(&channel->ready, &channel->mutex);
+    if (channel->len == 0) {
+        pthread_mutex_unlock(&channel->mutex);
+        gc_slot slot;
+        slot.s = gc_string("recv on closed channel", 22);
+        gc_throw(slot, GC_STR, NULL, loc);
+    }
+    gc_slot value = channel->queue[channel->head++];
+    channel->len--;
+    if (channel->len == 0) channel->head = 0;
+    pthread_mutex_unlock(&channel->mutex);
+    return value;
+}
+void gc_channel_close(gc_rec rec) {
+    GcChannel *channel = rec[0].p;
+    pthread_mutex_lock(&channel->mutex);
+    channel->closed = 1;
+    pthread_cond_broadcast(&channel->ready);
+    pthread_mutex_unlock(&channel->mutex);
+}
 
 /* Generated programs get a generous stack (capped by the hard limit) and a
  * matching activation limit, so deep recursion either works or fails with
@@ -1755,13 +1895,13 @@ gc_arr gc_map_values(gc_map *map) {
     return out;
 }
 
-static int str_depth;
+
 gc_bool gc_str_enter(void) {
-    if (str_depth >= 64) return 0;
-    str_depth++;
+    if (gc_state()->str_depth >= 64) return 0;
+    gc_state()->str_depth++;
     return 1;
 }
-void gc_str_leave(void) { str_depth--; }
+void gc_str_leave(void) { gc_state()->str_depth--; }
 
 static void arr_str_append(gc_arr a, gc_sb *sb);
 static void map_str_append(gc_map *map, gc_sb *sb);
@@ -1838,11 +1978,11 @@ gc_str gc_map_str(gc_map *map) {
 
 void gc_print_map(gc_map *map) { gc_print_str(gc_map_str(map)); }
 
-static int eq_depth;
+
 static void eq_enter(void) {
-    if (++eq_depth > 256) fail(0, "R010 equality too deep (cyclic value?)");
+    if (++gc_state()->eq_depth > 256) fail(0, "R010 equality too deep (cyclic value?)");
 }
-static void eq_leave(void) { eq_depth--; }
+static void eq_leave(void) { gc_state()->eq_depth--; }
 
 gc_bool gc_slot_eq(gc_slot a, gc_slot b, int tag, void *aux) {
     switch (tag) {

@@ -1107,3 +1107,17 @@ fn exceptions_throw_catch_finally() {
     );
     assert_eq!(out, "catch negatif\nfinally\nkode 404\n");
 }
+
+#[test]
+fn async_await_spawn_channel_threads() {
+    let out = run(
+        "async fn work(n: int) -> int { sleep_ms(30); return n * n }\n\
+         let a = work(6)\n\
+         let b = work(7)\n\
+         print(await a + await b)\n\
+         let ch = channel[int]()\n\
+         let p = spawn(fn() -> int { ch.send(10); ch.send(20); return 99 })\n\
+         print(ch.recv(), ch.recv(), await p)",
+    );
+    assert_eq!(out, "85\n10 20 99\n");
+}

@@ -65,6 +65,7 @@ pub fn emit(
         c.line(format!("{};", signature(f, types)));
     }
     c.vtables(&reachable);
+    c.thunks(&program);
     for f in &program {
         c.out.push('\n');
         c.next_temp = 0;
@@ -137,7 +138,7 @@ fn reachable(program: &[Function]) -> std::collections::HashSet<String> {
             ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => { expr(a, out); expr(b, out); }
             ExprKind::Choose(a, b, c) => { expr(a, out); expr(b, out); expr(c, out); }
             ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
-            | ExprKind::Spread(a) | ExprKind::Try(a) => expr(a, out),
+            | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) => expr(a, out),
             ExprKind::Record(name, fields) => {
                 // Field defaults may reference consts only, no calls.
                 let _ = name;
@@ -530,6 +531,60 @@ impl<'a> Emitter<'a> {
             self.line(format!("{} {result} = {call};", c_type(ret)));
             self.line("gc_leave();");
             result
+        }
+    }
+
+
+    fn thunks(&mut self, program: &[&Function]) {
+        for f in program {
+            if !f.is_async {
+                continue;
+            }
+            let ret = self.types.ret[&f.name].clone();
+            self.open(format!(
+                "static gc_slot gw_async_thunk_{}(gc_rec gw_env)",
+                symbol("", &f.name)
+            ));
+            let args: Vec<String> = self.types.signatures[&f.name]
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| format!("gw_env[{}].r[0].{}", i + 1, slot_member(ty)))
+                .collect();
+            let mut call_args = vec!["0".to_string()];
+            call_args.extend(args);
+            let call = format!("{}({})", symbol("gw_f_", &f.name), call_args.join(", "));
+            if ret == Type::Void {
+                self.line(format!("{call};"));
+                self.line("gc_slot gw_s; gw_s.i = 0; return gw_s;");
+            } else {
+                self.line(format!("{} gw_v = {call};", c_type(&ret)));
+                self.line(format!(
+                    "gc_slot gw_s; gw_s.{} = gw_v; return gw_s;",
+                    slot_member(&ret)
+                ));
+            }
+            self.close();
+        }
+        for ((function, pos), ret) in &self.types.spawn_sites {
+            self.open(format!(
+                "static gc_slot gw_spawn_thunk_{}_{pos}(gc_rec gw_env)",
+                symbol("", function)
+            ));
+            if *ret == Type::Void {
+                self.line("((void (*)(void *))gw_env[0].p)(gw_env);");
+                self.line("gc_slot gw_s; gw_s.i = 0; return gw_s;");
+            } else {
+                self.line(format!(
+                    "{} gw_v = (({} (*)(void *))gw_env[0].p)(gw_env);",
+                    c_type(ret),
+                    c_type(ret)
+                ));
+                self.line(format!(
+                    "gc_slot gw_s; gw_s.{} = gw_v; return gw_s;",
+                    slot_member(ret)
+                ));
+            }
+            self.close();
         }
     }
 
@@ -1301,6 +1356,17 @@ impl<'a> Emitter<'a> {
                 out
             }
             ExprKind::Spread(inner) => self.expr(inner),
+            ExprKind::Await(inner) => {
+                let future = self.stage(inner);
+                let ty = self.ty(e).clone();
+                let pos = self.locations.packed(e.pos);
+                if ty == Type::Void {
+                    self.line(format!("gc_await({future}, {pos});"));
+                    "0".into()
+                } else {
+                    format!("gc_await({future}, {pos}).{}", slot_member(&ty))
+                }
+            }
             ExprKind::Try(inner) => {
                 let value = self.stage(inner);
                 let inner_ty = self.ty(inner).clone();
@@ -1495,6 +1561,37 @@ impl<'a> Emitter<'a> {
                     },
                     _ => unreachable!(),
                 };
+                if record.starts_with("Channel[") {
+                    let channel = self.stage(object);
+                    let pos = self.locations.packed(e.pos);
+                    return match method.as_str() {
+                        "send" => {
+                            let ty = self.ty(&args[0]).clone();
+                            let value = self.stage(&args[0]);
+                            let slot = self.fresh();
+                            self.line(format!("gc_slot {slot};"));
+                            self.line(format!(
+                                "{slot}.{} = {value};",
+                                slot_member(&ty)
+                            ));
+                            self.line(format!(
+                                "gc_channel_send({channel}, {slot});"
+                            ));
+                            "0".into()
+                        }
+                        "recv" => {
+                            let ty = self.ty(e).clone();
+                            format!(
+                                "gc_channel_recv({channel}, {pos}).{}",
+                                slot_member(&ty)
+                            )
+                        }
+                        _ => {
+                            self.line(format!("gc_channel_close({channel});"));
+                            "0".into()
+                        }
+                    };
+                }
                 let full = format!("{record}.{method}");
                 let decl = self.records[record.as_str()];
                 if decl.is_interface && !*optional {
@@ -1863,6 +1960,33 @@ impl<'a> Emitter<'a> {
             call_args.push(array);
         }
         let ret = &self.types.ret[name];
+        if f.is_async {
+            // Package arguments as closure cells and run on a thread.
+            let closure = self.fresh();
+            self.line(format!(
+                "gc_rec {closure} = gc_record({});",
+                call_args.len()
+            ));
+            self.line(format!(
+                "{closure}[0].p = (void *)gw_async_thunk_{};",
+                symbol("", name)
+            ));
+            let signature = self.types.signatures[name].clone();
+            for (i, (value, ty)) in call_args.iter().skip(1).zip(&signature).enumerate() {
+                let cell = self.fresh();
+                self.line(format!("gc_rec {cell} = gc_record(1);"));
+                self.line(format!("{cell}[0].{} = {value};", slot_member(ty)));
+                self.line(format!("{closure}[{}].r = {cell};", i + 1));
+            }
+            let result = self.fresh();
+            self.line(format!(
+                "gc_rec {result} = gc_spawn({closure}, gw_async_thunk_{}, {}, {});",
+                symbol("", name),
+                tag_of(ret),
+                aux_of(ret)
+            ));
+            return result;
+        }
         let (ty, void) = (c_type(ret), *ret == Type::Void);
         self.line(format!("gc_enter({pos});"));
         let call = format!("{}({})", symbol("gw_f_", name), call_args.join(", "));
@@ -1913,6 +2037,20 @@ impl<'a> Emitter<'a> {
             return format!("{}({})", symbol("gw_x_", name), all.join(", "));
         }
         match name {
+            "spawn" => {
+                let ret = self.types.spawn_sites
+                    [&(self.current_fn.clone(), src_pos)]
+                    .clone();
+                format!(
+                    "gc_spawn({}, gw_spawn_thunk_{}_{}, {}, {})",
+                    values[0],
+                    symbol("", &self.current_fn),
+                    src_pos,
+                    tag_of(&ret),
+                    aux_of(&ret)
+                )
+            }
+            _ if name.starts_with("channel[") => "gc_channel_new()".to_string(),
             "print" => {
                 let mut out = format!("gc_string({}, 0)", quoted(""));
                 for (i, (arg, value)) in args.iter().zip(&values).enumerate() {

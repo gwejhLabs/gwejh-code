@@ -46,13 +46,8 @@ extern const char gc_file[];
 
 void gc_cleanup(void);
 void gc_init(int, char **);
-extern gc_int gc_depth;
-extern gc_int gc_depth_limit;
-void gc_too_deep(gc_int);
-static inline void gc_enter(gc_int loc) {
-    if (++gc_depth > gc_depth_limit) gc_too_deep(loc);
-}
-static inline void gc_leave(void) { --gc_depth; }
+void gc_enter(gc_int);
+void gc_leave(void);
 /* Exceptions: throw/catch over setjmp. A frame lives on the C stack
  * of the try block; throw stores the value and longjmps to the
  * innermost frame, restoring the call depth recorded at push. */
@@ -70,6 +65,18 @@ typedef struct gc_exc_frame {
 void gc_exc_push(gc_exc_frame *);
 void gc_exc_pop(void);
 void gc_throw(gc_slot, int, void *, gc_int);
+/* Threads: spawn a closure on a worker thread, await its Future.
+ * Channels pass values between threads with a mutex/cond queue.
+ * The arena, call depth, and exception stack are thread-local;
+ * values crossing a channel/future are shared by reference, so
+ * mutating a shared record from two threads needs a channel or
+ * other synchronization by the program. */
+gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux);
+gc_slot gc_await(gc_rec future, gc_int loc);
+gc_rec gc_channel_new(void);
+void gc_channel_send(gc_rec channel, gc_slot value);
+gc_slot gc_channel_recv(gc_rec channel, gc_int loc);
+void gc_channel_close(gc_rec channel);
 gc_int gc_add(gc_int, gc_int, gc_int);
 gc_int gc_sub(gc_int, gc_int, gc_int);
 gc_int gc_mul(gc_int, gc_int, gc_int);

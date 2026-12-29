@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.3.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.3.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.3.6
+./gw --version  # Gwejh Code 1.3.7
 ```
 
 ## Quick start
@@ -143,14 +143,16 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.3.6 is an early release aimed at small CLI programs on
+Version 1.3.7 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
   Records with methods and composition cover the common cases.
-- No async/await and no threads. Concurrency is a single-threaded event
-  loop (`fd_poll`, `std:task`).
-- No exceptions. Failures are values: `T!` results, `ok` / `err` / `try`.
+- Failures are usually values (`T!` results, `ok` / `err` / `try`);
+  exceptions exist for crossing many call layers.
+- `await` blocks the current thread until the future completes; it is
+  not cooperative suspension. Shared mutable values need a channel or
+  other synchronization.
 - Memory is an arena, not a tracing garbage collector. Long-running
   programs use explicit `arena_mark` / `arena_reset` per loop iteration;
   without that, repeated allocation grows until the program ends.
@@ -164,6 +166,12 @@ stated plainly so you can decide whether the language fits your program.
   authority.
 
 ## Recent releases
+
+- **1.3.7** — async/await and threads: `async fn` runs on a worker
+  thread and calling it returns `Future[T]`; `await` waits for the
+  value and rethrows exceptions raised in the thread. `spawn(closure)`
+  runs any `fn() -> T`, and `channel[T]()` passes values between
+  threads with `send` / `recv` / `close`. See `examples/async.gw`.
 
 - **1.3.6** — exceptions: `throw value`, `try { } catch (e) { }`
   binds the message as `str`, `catch (e: int)` catches only that

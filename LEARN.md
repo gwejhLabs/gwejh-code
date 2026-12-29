@@ -1,3 +1,11 @@
+## Version 1.3.7 — async/await and threads
+
+Calling an `async fn` returns `Future[T]` without blocking; `await`
+waits for the value and rethrows exceptions from the thread.
+`spawn(closure)` runs any `fn() -> T` on a worker thread, and
+`channel[T]()` passes values between threads. See
+`examples/async.gw`.
+
 ## Version 1.3.6 — exceptions
 
 `throw value` raises any value; `try { } catch (e) { }` binds the

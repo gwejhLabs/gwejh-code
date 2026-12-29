@@ -300,6 +300,7 @@ fn cli() -> Result<u8, String> {
             variadic: false,
             body: Vec::new(),
             ret: None,
+            is_async: false,
             pos: 0,
         });
     }

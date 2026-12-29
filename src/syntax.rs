@@ -123,6 +123,7 @@ pub struct Function {
     pub variadic: bool,
     pub ret: Option<Type>,
     pub body: Vec<Stmt>,
+    pub is_async: bool,
     pub pos: usize,
 }
 
@@ -173,6 +174,7 @@ pub enum ExprKind {
     Array(Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
     Field(Box<Expr>, String),
+    Await(Box<Expr>),
     /// `Name{field: value, ...}`; every declared field exactly once.
     Record(String, Vec<(String, Expr)>),
     /// `{"key": value, ...}`; an empty literal needs a known map type.
@@ -407,7 +409,10 @@ pub fn parse_module(source: &str) -> Result<Module, Error> {
             let (decl, methods) = parser.record_decl()?;
             records.push(decl);
             functions.extend(methods);
-        } else if parser.at("fn") {
+        } else if parser.at("fn")
+            || (matches!(parser.tokens[0].kind, Kind::Name("async"))
+                && matches!(parser.tokens.get(1).map(|t| &t.kind), Some(Kind::Fixed("fn"))))
+        {
             let function = parser.function()?;
             has_main |= function.name == "main";
             functions.push(function);
@@ -434,6 +439,7 @@ pub fn parse_module(source: &str) -> Result<Module, Error> {
             ret: None,
             pos: top.first().map_or(0, |stmt| stmt.pos),
             body: top,
+            is_async: false,
         });
     }
     functions.extend(parser.lambdas);
@@ -466,7 +472,7 @@ pub fn shift_expr_pos(e: &mut Expr, base: usize) {
             shift_expr_pos(a, base); shift_expr_pos(b, base); shift_expr_pos(c, base);
         }
         ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
-        | ExprKind::Spread(a) | ExprKind::Try(a) => shift_expr_pos(a, base),
+        | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) => shift_expr_pos(a, base),
         ExprKind::Call(_, args) => args.iter_mut().for_each(|i| shift_expr_pos(i, base)),
         ExprKind::CallExpr(f, args) | ExprKind::MethodCall(f, _, args, _) => {
             shift_expr_pos(f, base);
@@ -838,6 +844,7 @@ impl<'a> Parser<'a> {
                 variadic,
                 ret,
                 body,
+                is_async: false,
                 pos: mpos,
             });
             self.eat(",");
@@ -949,6 +956,7 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn function(&mut self) -> Result<Function, Error> {
         let pos = self.pos();
+        let is_async = self.eat_name("async");
         self.expect("fn")?;
         let name = self.name()?;
         let type_params = self.type_params()?;
@@ -959,7 +967,7 @@ impl<'a> Parser<'a> {
         let body = if self.eat("=") {
             vec![Stmt { kind: StmtKind::Return(Some(self.value()?)), pos: body_pos }]
         } else { self.block()? };
-        Ok(Function { name, type_params, args, defaults, variadic, ret, body, pos })
+        Ok(Function { name, type_params, args, defaults, variadic, ret, body, is_async, pos })
     }
 
     #[inline(never)]
@@ -1538,12 +1546,13 @@ impl<'a> Parser<'a> {
                 } else { self.block()? };
                 self.lambda_count += 1;
                 let name = format!("__lambda_{}_{}", pos, self.lambda_count);
-                self.lambdas.push(Function { name: name.clone(), type_params: Vec::new(), args, defaults, variadic, ret, body, pos });
+                self.lambdas.push(Function { name: name.clone(), type_params: Vec::new(), args, defaults, variadic, ret, body, is_async: false, pos });
                 ExprKind::Var(name)
             }
             Kind::Name("try") if matches!(self.tokens[0].kind, Kind::Name(_) | Kind::Fixed("(" | "[" | "{")) => {
                 ExprKind::Try(Box::new(self.expr(11)?))
             }
+            Kind::Name("await") => ExprKind::Await(Box::new(self.expr(11)?)),
             Kind::Fixed("true") => ExprKind::Bool(true),
             Kind::Fixed("false") => ExprKind::Bool(false),
             Kind::Name(name) if self.eat("(") => self.list(Some(name))?,
@@ -1855,6 +1864,10 @@ fn dump_expr(out: &mut String, depth: usize, expr: &Expr) {
             line(out, "spread".into());
             dump_expr(out, depth + 1, inner);
         }
+        ExprKind::Await(inner) => {
+            line(out, "await".into());
+            dump_expr(out, depth + 1, inner);
+        }
         ExprKind::Try(inner) => {
             line(out, "try".into());
             dump_expr(out, depth + 1, inner);
@@ -2006,7 +2019,7 @@ fn dump_stmt(out: &mut String, depth: usize, stmt: &Stmt) {
 }
 
 fn dump_function(out: &mut String, depth: usize, function: &Function) {
-    dump_line(out, depth, &format!("fn {}{}", function.name,
+    dump_line(out, depth, &format!("{}fn {}{}", if function.is_async { "async " } else { "" }, function.name,
         if function.type_params.is_empty() { String::new() }
         else { format!("[{}]", function.type_params.join(",")) }));
     for (i, (name, ty)) in function.args.iter().enumerate() {

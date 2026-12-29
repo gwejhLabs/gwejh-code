@@ -1611,3 +1611,21 @@ sebagai `str`; `catch (e: int)` hanya menangkap exception bertipe
 `int` dan meneruskan tipe lain ke luar. Untuk kegagalan biasa yang
 dekat, result `T!` tetap pilihan utama; exception untuk menembus
 banyak lapisan panggilan. Contoh: `examples/exceptions.gw`.
+
+## 35. Versi 1.3.7 — async/await dan thread
+
+```gw
+async fn work(n: int) -> int {
+    sleep_ms(50)
+    return n * n
+}
+let a = work(6)
+let b = work(7)
+print(await a + await b)   // 85, dua-duanya jalan bersamaan
+```
+
+Memanggil `async fn` tidak memblokir: hasilnya `Future[T]`, dan
+`await` menunggu nilainya. Exception di dalam thread muncul lagi di
+`await`. `spawn(fn() -> T)` menjalankan closure di thread, dan
+`channel[int]()` mengirim nilai antar thread (`send`, `recv`,
+`close`). Contoh penuh: `examples/async.gw`.

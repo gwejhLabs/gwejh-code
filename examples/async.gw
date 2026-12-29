@@ -1,0 +1,31 @@
+// async fn jalan di thread pekerja; memanggilnya memberi Future[T],
+// await menunggu hasilnya. spawn menjalankan closure, channel[T]
+// mengirim nilai antar thread. Exception di thread muncul lagi di await.
+async fn work(n: int) -> int {
+    sleep_ms(50)
+    return n * n
+}
+async fn failer() -> int {
+    throw "gagal di thread"
+}
+let a = work(6)
+let b = work(7)
+print(await a + await b)
+let c = spawn(fn() -> str {
+    sleep_ms(10)
+    return "dari spawn"
+})
+print(await c)
+let ch = channel[int]()
+let producer = spawn(fn() -> int {
+    for i in range(3) { ch.send(i * 10) }
+    ch.close()
+    return 99
+})
+print(ch.recv(), ch.recv(), ch.recv())
+print(await producer)
+try {
+    print(await failer())
+} catch (e) {
+    print("tertangkap:", e)
+}
