@@ -2297,6 +2297,10 @@ impl<'a> Emitter<'a> {
             "gc_collect" => "gc_collect()".into(),
             "gc_stats" => "gc_stats()".into(),
             "gc_set_threshold" => format!("gc_set_threshold({})", values[0]),
+            "https_request" => format!(
+                "gc_https_request /*gw-https*/ ({}, {}, {}, {}, {}, {})",
+                values[0], values[1], values[2], values[3], values[4], values[5]
+            ),
             "arena_reset" => format!("gc_arena_reset({})", values[0]),
             "regex_match" => format!("gc_regex_match({}, {}, {})", values[0], values[1], values.get(2).map_or("gc_string(\"\", 0)", String::as_str)),
             "regex_find" => format!("gc_regex_find({}, {}, {})", values[0], values[1], values.get(2).map_or("gc_string(\"\", 0)", String::as_str)),

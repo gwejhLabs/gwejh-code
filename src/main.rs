@@ -466,18 +466,21 @@ fn db_keys(path: str) -> [str] { return json_keys(db_load(path)) }
 "#;
 
 const STD_HTTPS: &str = r#"
-// HTTPS GET through the system curl binary, run without a shell with
-// timeout and size limits. Certificate verification stays on; there
-// is deliberately no insecure option.
+// Native HTTPS client (OpenSSL linked into programs that use it).
+// Certificate and hostname verification are always on; there is
+// deliberately no insecure option.
 fn https_get(url: str, timeout_ms: int, max_bytes: int) -> str! {
     if !starts_with(url, "https://") { return err("url must start with https://") }
     if timeout_ms < 1 || timeout_ms > 120000 { return err("bad timeout") }
     if max_bytes < 1 || max_bytes > 67108864 { return err("bad max_bytes") }
-    let secs = str((timeout_ms + 999) / 1000)
-    let (code, out, err_text) = run_cmd(["curl", "-fsS", "--proto", "=https", "--max-time", secs,
-        "--max-filesize", str(max_bytes), "-A", "GwejhCode", url], timeout_ms + 5000, max_bytes)
-    if code != 0 { return err("https request failed: " + trim(err_text)) }
-    return ok(out)
+    return https_request("GET", url, "", "", timeout_ms, max_bytes)
+}
+fn https_post(url: str, body: str, content_type: str, timeout_ms: int, max_bytes: int) -> str! {
+    if !starts_with(url, "https://") { return err("url must start with https://") }
+    if timeout_ms < 1 || timeout_ms > 120000 { return err("bad timeout") }
+    if max_bytes < 1 || max_bytes > 67108864 { return err("bad max_bytes") }
+    let headers = "Content-Type: " + content_type + "\r\n"
+    return https_request("POST", url, headers, body, timeout_ms, max_bytes)
 }
 "#;
 

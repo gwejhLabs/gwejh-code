@@ -95,8 +95,14 @@ impl Scratch {
                 return Ok(exe);
             }
         }
-        if ffi {
-            let exe = self.compile_ffi(source, libs)?;
+        let https = source.contains("gc_https_request /*gw-https*/");
+        if ffi || https {
+            let mut all_libs: Vec<String> = libs.to_vec();
+            if https {
+                all_libs.push(":libssl.so.3".into());
+                all_libs.push(":libcrypto.so.3".into());
+            }
+            let exe = self.compile_ffi(source, &all_libs)?;
             if let Some(cached) = &cache { store_cache(cached, &exe); }
             return Ok(exe);
         }
@@ -149,6 +155,7 @@ impl Scratch {
             "-ffunction-sections",
             "-fdata-sections",
             "-Wl,--gc-sections",
+            "-DGW_HAVE_OPENSSL",
         ])
         .arg(&input)
         .arg(&runtime)

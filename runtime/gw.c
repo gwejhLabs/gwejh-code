@@ -584,6 +584,202 @@ __asm__(
 #endif
 
 
+
+/* ---- native HTTPS client ---- */
+static gc_arr https_err(const char *message) {
+    gc_str s = gc_string(message, (gc_int)strlen(message));
+    return gc_result_err(&s, GC_STR, NULL);
+}
+#ifdef GW_HAVE_OPENSSL
+/* OpenSSL API declared directly: libssl.so.3 is present on most
+ * Linux installs even without the -dev headers. */
+typedef struct ssl_ctx_st SSL_CTX;
+typedef struct ssl_st SSL;
+typedef struct ssl_method_st SSL_METHOD;
+__attribute__((weak)) const SSL_METHOD *TLS_client_method(void);
+__attribute__((weak)) SSL_CTX *SSL_CTX_new(const SSL_METHOD *);
+__attribute__((weak)) void SSL_CTX_free(SSL_CTX *);
+__attribute__((weak)) int SSL_CTX_set_default_verify_paths(SSL_CTX *);
+__attribute__((weak)) void SSL_CTX_set_verify(SSL_CTX *, int, void *);
+__attribute__((weak)) SSL *SSL_new(SSL_CTX *);
+__attribute__((weak)) void SSL_free(SSL *);
+__attribute__((weak)) int SSL_set_fd(SSL *, int);
+__attribute__((weak)) long SSL_ctrl(SSL *, int, long, void *);
+__attribute__((weak)) int SSL_set1_host(SSL *, const char *);
+__attribute__((weak)) int SSL_connect(SSL *);
+__attribute__((weak)) int SSL_read(SSL *, void *, int);
+__attribute__((weak)) int SSL_write(SSL *, const void *, int);
+__attribute__((weak)) int SSL_shutdown(SSL *);
+#define SSL_VERIFY_PEER 0x01
+#define SSL_CTRL_SET_TLSEXT_HOSTNAME 55
+#define TLSEXT_NAMETYPE_host_name 0
+static int SSL_set_tlsext_host_name(SSL *ssl, const char *name) {
+    return (int)SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME,
+                         TLSEXT_NAMETYPE_host_name, (void *)name);
+}
+gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
+                        gc_str body, gc_int timeout_ms, gc_int max_bytes) {
+    char *url_c = gc_cstr_alloc(url);
+    char *method_c = gc_cstr_alloc(method);
+    char *headers_c = gc_cstr_alloc(headers);
+    gc_arr result;
+    char host[256];
+    char path[2048];
+    int port = 443;
+    const char *rest = url_c;
+    if (strncmp(rest, "https://", 8) != 0) {
+        result = https_err("url must start with https://");
+        goto done;
+    }
+    rest += 8;
+    const char *slash = strchr(rest, '/');
+    const char *host_end = slash ? slash : rest + strlen(rest);
+    const char *colon = memchr(rest, ':', (size_t)(host_end - rest));
+    size_t host_len = colon ? (size_t)(colon - rest) : (size_t)(host_end - rest);
+    if (host_len == 0 || host_len >= sizeof(host)) {
+        result = https_err("bad host in url");
+        goto done;
+    }
+    memcpy(host, rest, host_len);
+    host[host_len] = 0;
+    if (colon) port = atoi(colon + 1);
+    snprintf(path, sizeof(path), "%s", slash ? slash : "/");
+    {
+        char port_text[16];
+        snprintf(port_text, sizeof(port_text), "%d", port);
+        struct addrinfo hints, *addrs = NULL;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_family = AF_UNSPEC;
+        if (getaddrinfo(host, port_text, &hints, &addrs) != 0) {
+            result = https_err("dns lookup failed");
+            goto done;
+        }
+        int fd = -1;
+        for (struct addrinfo *ai = addrs; ai; ai = ai->ai_next) {
+            fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+            if (fd < 0) continue;
+            struct timeval tv;
+            tv.tv_sec = timeout_ms / 1000;
+            tv.tv_usec = (timeout_ms % 1000) * 1000;
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+            close(fd);
+            fd = -1;
+        }
+        freeaddrinfo(addrs);
+        if (fd < 0) {
+            result = https_err("connect failed");
+            goto done;
+        }
+        SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+        if (!ctx) { close(fd); result = https_err("tls context failed"); goto done; }
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+        SSL_CTX_set_default_verify_paths(ctx);
+        SSL *ssl = SSL_new(ctx);
+        SSL_set_fd(ssl, fd);
+        SSL_set_tlsext_host_name(ssl, host);
+        SSL_set1_host(ssl, host);
+        if (SSL_connect(ssl) != 1) {
+            result = https_err("tls handshake or certificate verification failed");
+            SSL_free(ssl);
+            SSL_CTX_free(ctx);
+            close(fd);
+            goto done;
+        }
+        char request[8192];
+        int request_len = snprintf(
+            request, sizeof(request),
+            "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: GwejhCode\r\n"
+            "Accept: */*\r\nConnection: close\r\nContent-Length: %lld\r\n%s\r\n",
+            method_c, path, host, (long long)body.len, headers_c);
+        SSL_write(ssl, request, request_len);
+        if (body.len) SSL_write(ssl, body.data, (int)body.len);
+        size_t cap = 65536, len = 0;
+        char *response = malloc(cap);
+        for (;;) {
+            if (len == cap) {
+                cap *= 2;
+                response = realloc(response, cap);
+            }
+            int n = SSL_read(ssl, response + len, (int)(cap - len));
+            if (n <= 0) break;
+            len += (size_t)n;
+            if ((gc_int)len > max_bytes + 65536) break;
+        }
+        SSL_shutdown(ssl);
+        SSL_free(ssl);
+        SSL_CTX_free(ctx);
+        close(fd);
+        int status = 0;
+        if (len > 12) status = atoi(response + 9);
+        char *body_at = NULL;
+        for (size_t i = 0; i + 4 <= len; i++)
+            if (!memcmp(response + i, "\r\n\r\n", 4)) { body_at = response + i + 4; break; }
+        if (!body_at) {
+            free(response);
+            result = https_err("bad http response");
+            goto done;
+        }
+        size_t body_len = len - (size_t)(body_at - response);
+        /* Decode chunked transfer encoding when present. */
+        int chunked = 0;
+        for (size_t i = 0; i + 17 < (size_t)(body_at - response); i++)
+            if (!strncasecmp(response + i, "transfer-encoding:", 18) &&
+                strcasestr(response + i, "chunked") &&
+                strcasestr(response + i, "chunked") < body_at)
+                chunked = 1;
+        char *decoded = body_at;
+        size_t decoded_len = body_len;
+        if (chunked) {
+            decoded = malloc(body_len + 1);
+            decoded_len = 0;
+            char *at = body_at, *end = response + len;
+            while (at < end) {
+                char *line_end = strstr(at, "\r\n");
+                if (!line_end) break;
+                long chunk = strtol(at, NULL, 16);
+                if (chunk <= 0) break;
+                at = line_end + 2;
+                if (at + chunk > end) chunk = end - at;
+                memcpy(decoded + decoded_len, at, (size_t)chunk);
+                decoded_len += (size_t)chunk;
+                at += chunk + 2;
+            }
+        }
+        if ((gc_int)decoded_len > max_bytes) {
+            if (chunked) free(decoded);
+            free(response);
+            result = https_err("response too large");
+            goto done;
+        }
+        gc_str out = arena_copy(decoded, (gc_int)decoded_len);
+        if (chunked) free(decoded);
+        free(response);
+        if (status < 200 || status >= 300) {
+            char message[128];
+            snprintf(message, sizeof(message), "https status %d", status);
+            result = https_err(message);
+            goto done;
+        }
+        result = gc_result_ok(&out, GC_STR, NULL);
+    }
+done:
+    gc_cstr_free(url_c);
+    gc_cstr_free(method_c);
+    gc_cstr_free(headers_c);
+    return result;
+}
+#else
+gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
+                        gc_str body, gc_int timeout_ms, gc_int max_bytes) {
+    (void)method; (void)url; (void)headers; (void)body;
+    (void)timeout_ms; (void)max_bytes;
+    return https_err("https needs libssl (OpenSSL) on the build machine");
+}
+#endif
+
 /* ---- threads, futures, channels ---- */
 #include <pthread.h>
 typedef struct {

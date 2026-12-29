@@ -1639,3 +1639,11 @@ sampah semua. Koleksi jalan otomatis sesudah 32 MiB alokasi;
 `gc_set_threshold(0)` mematikannya, `gc_stats()` memberi angka
 objek/hidup/sampah/blok. Blok yang masih berisi satu objek hidup
 dipertahankan utuh. Contoh: `examples/gc.gw`.
+
+## 37. Versi 1.3.9 — std:https native
+
+`import "std:https"` memberi `https_get(url, timeout_ms, max_bytes)`
+dan `https_post(url, body, content_type, timeout_ms, max_bytes)`,
+keduanya `str!`. Kliennya OpenSSL yang ditautkan langsung ke
+program (bukan subproses curl), verifikasi sertifikat dan hostname
+selalu menyala. Contoh: `examples/https.gw`.

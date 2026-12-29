@@ -373,11 +373,11 @@ print(seen.has("628"), seen.size(), seen.del("628"))
 | --- | --- |
 | `http_get(url: str, timeout_ms: int) -> str!` | GET an `http://` URL, returning the raw response text including headers, capped at 16 MiB. Refuses `https://` with an `err`; use `std:https` or a TLS stack for HTTPS. |
 
-### `std:https` — HTTPS GET via system curl
+### `std:https` — native HTTPS client
 
 | Function | Description |
 | --- | --- |
-| `https_get(url: str, timeout_ms: int, max_bytes: int) -> str!` | GET an `https://` URL through the system `curl` binary, run without a shell. Certificate verification is always on; there is deliberately no insecure option. `timeout_ms` must be `1..120000`, `max_bytes` `1..67108864`; failures come back as `err`. Requires `curl` on the machine. |
+| `https_get(url: str, timeout_ms: int, max_bytes: int) -> str!` | GET an `https://` URL through the native OpenSSL client linked into the program. Certificate and hostname verification are always on; there is deliberately no insecure option. `timeout_ms` must be `1..120000`, `max_bytes` `1..67108864`; failures come back as `err`. Programs using HTTPS link `libssl.so.3`/`libcrypto.so.3`; other programs stay static. |
 
 ### `std:db` — persistent JSON key-value file
 

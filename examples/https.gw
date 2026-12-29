@@ -1,0 +1,10 @@
+// HTTPS native lewat OpenSSL (bukan curl): sertifikat dan hostname
+// selalu diverifikasi. Program yang memakai https menautkan libssl.
+import "std:https"
+let page = https_get("https://example.com/", 10000, 100000)
+if ok text = page {
+    print("status ok, panjang:", len(text))
+    print(contains(text, "Example Domain"))
+} else {
+    print("gagal:", page)
+}

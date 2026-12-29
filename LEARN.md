@@ -1,3 +1,9 @@
+## Version 1.3.9 — native std:https
+
+`https_get` and `https_post` run through an OpenSSL client linked
+into the program, certificate and hostname verification always on.
+See `examples/https.gw`.
+
 ## Version 1.3.8 — hybrid GC
 
 Allocation still goes through the arena; `gc_collect()` now traces

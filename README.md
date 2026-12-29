@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.3.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.3.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.3.8
+./gw --version  # Gwejh Code 1.3.9
 ```
 
 ## Quick start
@@ -143,7 +143,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.3.8 is an early release aimed at small CLI programs on
+Version 1.3.9 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -158,9 +158,8 @@ stated plainly so you can decide whether the language fits your program.
   live object is retained whole, so fragmentation is bounded by block
   size, not object size. `arena_mark` / `arena_reset` still work for
   loop iterations.
-- `std:http` is plain HTTP. `std:https` goes through the system `curl`
-  binary with certificate verification always on; there is no native
-  TLS client in the standard library yet.
+- `std:http` is plain HTTP. `std:https` is a native OpenSSL client;
+  programs using it link `libssl.so.3`, other programs stay static.
 - The `extern` FFI is limited to basic types (`int`, `float`, `bool`,
   `str`, `void`). No pointers, structs, varargs, or callbacks.
 - The self-hosting checker is a subset: it does not follow imports, and
@@ -168,6 +167,12 @@ stated plainly so you can decide whether the language fits your program.
   authority.
 
 ## Recent releases
+
+- **1.3.9** — native `std:https`: `https_get` and `https_post` run
+  through an OpenSSL client linked into the program, with
+  certificate and hostname verification always on and no insecure
+  option. Chunked responses are decoded; non-2xx is `err`. The
+  `curl` subprocess is gone. See `examples/https.gw`.
 
 - **1.3.8** — hybrid GC: `gc_collect()` traces reachable objects
   conservatively (stack, registers, maps) and frees arena blocks
