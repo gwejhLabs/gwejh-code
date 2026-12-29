@@ -1,1 +1,21 @@
-{"registry":1,"packages":[],"schema":{"name":"package name","version":"semver","source":"git+https://...#tag or local path","description_en":"English description","description_id":"Deskripsi Indonesia"}}
+{
+  "registry": 1,
+  "packages": [
+    {
+      "name": "gwejh-math",
+      "version": "0.1.0",
+      "source": "git+https://github.com/gwejhLabs/gwejh-code.git#main:packages/gwejh-math",
+      "sha256": "c3ad39c5bc239e0aaf84eb94f94f08102745a799c7ad88f5226180d1176a05d5",
+      "description_en": "Small numeric helpers: clamp, percent, parity.",
+      "description_id": "Bantuan angka kecil: clamp, persen, genap."
+    }
+  ],
+  "schema": {
+    "name": "package name",
+    "version": "semver",
+    "source": "git+https://...#tag[:subdir] or local path",
+    "sha256": "package hash verified at install; mismatch is refused",
+    "description_en": "English description",
+    "description_id": "Deskripsi Indonesia"
+  }
+}

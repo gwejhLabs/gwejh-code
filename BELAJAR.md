@@ -1451,3 +1451,21 @@ package manager (import file + `std:` cukup untuk satu executable).
 - `gw emit-c FILE [-o PATH]` mengeluarkan C untuk cross-compile termasuk ARM64.
 - `gw fuzz FILE [N]` mutasi parse deterministik, program tidak dijalankan.
 - Skema indeks paket statis: `docs/registry.json`.
+
+## 27. Versi 0.13.0 — registry publik, ARM64 satu perintah, editor
+
+- `gw pkg search [QUERY]` mencari paket di indeks statis
+  https://gwejhlabs.github.io/gwejh-code/registry.json dan
+  `gw pkg add NAMA` memasangnya dari indeks itu. Indeks membawa hash
+  SHA-256 isi paket; kalau unduhan tidak cocok, pemasangan ditolak dan
+  dibatalkan. `GW_REGISTRY` mengganti indeks dengan URL atau file lokal.
+  Paket pertama: `gwejh-math` (`import "pkg:gwejh-math/math.gw"`).
+  Sumber git boleh menunjuk subfolder: `git+URL#rev:subfolder`.
+- `gw build FILE --target aarch64` membuat binary Linux AArch64 statis
+  satu perintah bila toolchain tersedia: zig (`GW_ZIG`, PATH, atau
+  cache), `GW_AARCH64_CC`, atau gcc aarch64 musl/gnu. Tidak ada unduhan
+  diam-diam. Sudah terverifikasi jalan di qemu-aarch64. Extern/FFI
+  belum didukung target ini.
+- Extension VS Code dasar di `editors/vscode/`: pewarnaan sintaks,
+  snippet, perintah check/format/run. Server bahasanya `gw lsp`;
+  klien bahasa terbundel belum disertakan.

@@ -74,6 +74,7 @@ impl<'a> Json<'a> {
             self.eat(b':')?;
             let value = if self.peek() == Some(b'"') { JsonValue::Str(self.string()?) }
                 else if self.peek() == Some(b'{') { JsonValue::Obj(self.object()?) }
+                else if self.peek() == Some(b'[') { JsonValue::Arr(self.array()?) }
                 else { self.skip_value()?; JsonValue::Other };
             out.push((key, value));
             if self.peek() == Some(b',') { self.i += 1; } else { self.eat(b'}')?; break; }
@@ -81,7 +82,23 @@ impl<'a> Json<'a> {
         Ok(out)
     }
 }
-enum JsonValue { Str(String), Obj(Vec<(String, JsonValue)>), Other }
+impl<'a> Json<'a> {
+    fn array(&mut self) -> Result<Vec<JsonValue>, String> {
+        self.eat(b'[')?;
+        let mut out = Vec::new();
+        if self.peek() == Some(b']') { self.i += 1; return Ok(out); }
+        loop {
+            let value = if self.peek() == Some(b'"') { JsonValue::Str(self.string()?) }
+                else if self.peek() == Some(b'{') { JsonValue::Obj(self.object()?) }
+                else if self.peek() == Some(b'[') { JsonValue::Arr(self.array()?) }
+                else { self.skip_value()?; JsonValue::Other };
+            out.push(value);
+            if self.peek() == Some(b',') { self.i += 1; } else { self.eat(b']')?; break; }
+        }
+        Ok(out)
+    }
+}
+enum JsonValue { Str(String), Obj(Vec<(String, JsonValue)>), Arr(Vec<JsonValue>), Other }
 
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64
@@ -118,7 +135,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
                             }
                             d
                         }
-                        JsonValue::Other => return Err(format!("E_PKG dependency '{name}' must be a string or object")),
+                        JsonValue::Other | JsonValue::Arr(_) => return Err(format!("E_PKG dependency '{name}' must be a string or object")),
                     };
                     if dep.source.is_empty() { return Err(format!("E_PKG dependency '{name}' has no source")); }
                     if dep.version != "*" && !valid_version(&dep.version) {
@@ -236,9 +253,19 @@ fn fetch_source(source: &str, base: &Path) -> Result<PathBuf, String> {
         return Ok(path);
     }
     let raw = source.strip_prefix("git+").unwrap_or(source);
-    let (url, rev) = match raw.rsplit_once('#') {
-        Some((u, r)) if !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/')) => (u, Some(r)),
-        _ => (raw, None),
+    let (url, rev, subdir) = match raw.rsplit_once('#') {
+        Some((u, r)) => {
+            let (rev, sub) = match r.split_once(':') {
+                Some((rev, sub)) => (rev, Some(sub)),
+                None => (r, None),
+            };
+            if rev.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'))
+                && sub.is_none_or(|d| !d.is_empty() && !d.contains("..")
+                    && d.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'))) {
+                (u, if rev.is_empty() { None } else { Some(rev) }, sub)
+            } else { (raw, None, None) }
+        }
+        _ => (raw, None, None),
     };
     if url.starts_with('-') { return Err("E_PKG bad git url".into()); }
     let tmp = std::env::temp_dir().join(format!("gw-pkg-{}-{}", std::process::id(), sha256(url.as_bytes())[..12].to_string()));
@@ -249,7 +276,14 @@ fn fetch_source(source: &str, base: &Path) -> Result<PathBuf, String> {
     cmd.arg("--").arg(url).arg(&tmp);
     let status = cmd.status().map_err(|e| format!("E_PKG git not available: {e}"))?;
     if !status.success() { return Err(format!("E_PKG git clone failed for {url}")); }
-    Ok(tmp)
+    match subdir {
+        Some(dir) => {
+            let sub = tmp.join(dir);
+            if !sub.is_dir() { return Err(format!("E_PKG subdir '{dir}' not in {url}")); }
+            Ok(sub)
+        }
+        None => Ok(tmp),
+    }
 }
 
 #[derive(Clone)]
@@ -331,6 +365,65 @@ fn install() -> Result<BTreeMap<String, Locked>, String> {
     Ok(locked)
 }
 
+
+// ---- static registry index (GitHub Pages registry.json) ----
+pub struct RegistryEntry {
+    pub name: String, pub version: String, pub source: String,
+    pub sha256: String, pub description_en: String, pub description_id: String,
+}
+pub fn registry_url() -> String {
+    std::env::var("GW_REGISTRY").unwrap_or_else(|_| {
+        "https://gwejhlabs.github.io/gwejh-code/registry.json".to_string()
+    })
+}
+fn fetch_registry() -> Result<Vec<RegistryEntry>, String> {
+    let url = registry_url();
+    let text = if let Some(path) = url.strip_prefix("file://") {
+        fs::read_to_string(path).map_err(|e| format!("E_PKG registry file: {e}"))?
+    } else if url.starts_with("https://") || url.starts_with("http://") {
+        let out = Command::new("curl")
+            .args(["-fsSL", "--max-time", "20", "--max-filesize", "1048576", "--", &url])
+            .output().map_err(|e| format!("E_PKG registry needs curl: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("E_PKG registry fetch failed for {url}"));
+        }
+        String::from_utf8(out.stdout).map_err(|_| "E_PKG registry is not UTF-8")?
+    } else {
+        fs::read_to_string(&url).map_err(|e| format!("E_PKG registry file: {e}"))?
+    };
+    parse_registry(&text)
+}
+pub fn parse_registry(text: &str) -> Result<Vec<RegistryEntry>, String> {
+    let mut j = Json { b: text.as_bytes(), i: 0 };
+    let obj = j.object()?;
+    let mut entries = Vec::new();
+    for (key, value) in obj {
+        if key != "packages" { continue; }
+        let JsonValue::Arr(items) = value else {
+            return Err("E_PKG registry: packages must be an array".into());
+        };
+        for item in items {
+            let JsonValue::Obj(fields) = item else { continue };
+            let get = |k: &str| fields.iter().find(|(n, _)| n == k)
+                .and_then(|(_, v)| if let JsonValue::Str(s) = v { Some(s.clone()) } else { None })
+                .unwrap_or_default();
+            let e = RegistryEntry {
+                name: get("name"), version: get("version"), source: get("source"),
+                sha256: get("sha256"), description_en: get("description_en"),
+                description_id: get("description_id"),
+            };
+            if !valid_name(&e.name) || !valid_version(&e.version) || e.source.is_empty() {
+                return Err(format!("E_PKG registry: bad entry '{}'", e.name));
+            }
+            if e.sha256.len() != 64 || !e.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(format!("E_PKG registry: '{}' has no valid sha256", e.name));
+            }
+            entries.push(e);
+        }
+    }
+    Ok(entries)
+}
+
 pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
     match sub {
         "init" => {
@@ -342,12 +435,37 @@ pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
             println!("initialized .gw-packages/ and gwejh.json");
             Ok(0)
         }
+        "search" => {
+            let query = rest.join(" ").to_lowercase();
+            let entries = fetch_registry()?;
+            let mut shown = 0;
+            for e in &entries {
+                let hay = format!("{} {} {}", e.name, e.description_en, e.description_id).to_lowercase();
+                if query.is_empty() || hay.contains(&query) {
+                    println!("{} {} — {}", e.name, e.version, e.description_en);
+                    shown += 1;
+                }
+            }
+            if shown == 0 { println!("no packages match"); }
+            Ok(0)
+        }
         "add" => {
-            let (name, source, version) = match rest {
-                [name, source] => (name, source, "*".to_string()),
-                [name, source, version] => (name, source, version.clone()),
-                _ => return Err("E_CLI use gw pkg add NAME SOURCE [VERSION]".into()),
+            // gw pkg add NAME           -> resolve from the registry index
+            // gw pkg add NAME SOURCE [VERSION] -> explicit source
+            let mut want_hash: Option<String> = None;
+            let (name, source, version): (String, String, String) = match rest {
+                [name] => {
+                    let entries = fetch_registry()?;
+                    let e = entries.iter().find(|e| &e.name == name)
+                        .ok_or_else(|| format!("E_PKG '{name}' not in registry {}; try gw pkg search", registry_url()))?;
+                    want_hash = Some(e.sha256.clone());
+                    (name.clone(), e.source.clone(), e.version.clone())
+                }
+                [name, source] => (name.clone(), source.clone(), "*".to_string()),
+                [name, source, version] => (name.clone(), source.clone(), version.clone()),
+                _ => return Err("E_CLI use gw pkg add NAME [SOURCE [VERSION]]".into()),
             };
+            let name = &name;
             if !valid_name(name) { return Err("E_CLI package name must be alphanumeric, - or _".into()); }
             if version != "*" && !valid_version(&version) { return Err(format!("E_CLI bad version '{version}'")); }
             if !Path::new("gwejh.json").exists() { command("init", &[])?; }
@@ -360,6 +478,15 @@ pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
                 Err(e) => { let _ = fs::write("gwejh.json", before); return Err(e); }
             };
             let l = &locked[name];
+            if let Some(want) = &want_hash {
+                if &l.hash != want {
+                    let _ = fs::write("gwejh.json", before);
+                    let _ = fs::remove_dir_all(PathBuf::from(".gw-packages").join(name));
+                    return Err(format!(
+                        "E_PKG registry hash mismatch for '{name}': index {want}, downloaded {}; refusing",
+                        l.hash));
+                }
+            }
             println!("added {name} {} ({} files, sha256 {}) -> .gw-packages/{name}",
                 l.version, l.files, &l.hash[..16]);
             Ok(0)
@@ -405,7 +532,7 @@ pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
             }
             Ok(0)
         }
-        _ => Err("E_CLI use gw pkg init|add NAME SOURCE [VERSION]|install|verify|list".into()),
+        _ => Err("E_CLI use gw pkg init|search [QUERY]|add NAME [SOURCE [VERSION]]|install|verify|list".into()),
     }
 }
 
@@ -416,6 +543,12 @@ mod tests {
     fn sha256_known_vectors() {
         assert_eq!(sha256(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    #[test]
+    fn registry_parse_requires_hash() {
+        let ok = parse_registry(r#"{"registry":1,"packages":[{"name":"gwejh-math","version":"0.1.0","source":"git+https://example.com/x.git#main:packages/gwejh-math","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","description_en":"Math helpers","description_id":"Bantuan matematika"}]}"#).unwrap();
+        assert_eq!(ok[0].name, "gwejh-math");
+        assert!(parse_registry(r#"{"packages":[{"name":"x","version":"0.1.0","source":"y"}]}"#).is_err());
     }
     #[test]
     fn manifest_roundtrip_and_versions() {

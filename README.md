@@ -402,3 +402,39 @@ async/thread, exception, reflection/macro — alasan di BELAJAR §22.
 - `gw emit-c FILE [-o PATH]` emits generated C for cross-compilation including ARM64.
 - `gw fuzz FILE [N]` deterministic parse mutations, program never executed.
 - Static package index schema: `docs/registry.json`.
+
+## 0.13.0
+
+- Public package registry: `gw pkg search [QUERY]` and
+  `gw pkg add NAME` resolve from the static index at
+  https://gwejhlabs.github.io/gwejh-code/registry.json
+  (`GW_REGISTRY` overrides with a URL or local file). The index
+  carries a SHA-256 package hash; a mismatch at install is refused
+  and rolled back. First package: `gwejh-math`.
+  Git sources may name a subdirectory: `git+URL#rev:subdir`.
+- `gw build FILE --target aarch64` builds a static AArch64 Linux
+  binary in one command when a toolchain is available (zig via
+  `GW_ZIG`/PATH/cache, `GW_AARCH64_CC`, or aarch64 musl/gnu gcc).
+  Nothing is downloaded implicitly. Verified running under
+  qemu-aarch64. Extern/FFI is not supported for this target yet.
+- Basic VS Code extension in `editors/vscode/`: syntax, snippets,
+  check/format/run commands. `gw lsp` provides the language server;
+  a bundled language client is not included yet.
+
+## 0.13.0 (Indonesia)
+
+- Registry paket publik: `gw pkg search [QUERY]` dan
+  `gw pkg add NAMA` mengambil dari indeks statis
+  https://gwejhlabs.github.io/gwejh-code/registry.json
+  (`GW_REGISTRY` mengganti dengan URL atau file lokal). Indeks
+  membawa hash SHA-256 paket; ketidakcocokan saat install ditolak
+  dan dibatalkan. Paket pertama: `gwejh-math`.
+  Sumber git boleh menunjuk subfolder: `git+URL#rev:subfolder`.
+- `gw build FILE --target aarch64` membuat binary Linux AArch64
+  statis satu perintah bila toolchain tersedia (zig via
+  `GW_ZIG`/PATH/cache, `GW_AARCH64_CC`, atau gcc aarch64 musl/gnu).
+  Tidak ada unduhan diam-diam. Terverifikasi jalan di qemu-aarch64.
+  Extern/FFI belum didukung target ini.
+- Extension VS Code dasar di `editors/vscode/`: sintaks, snippet,
+  perintah check/format/run. `gw lsp` adalah server bahasanya;
+  klien bahasa terbundel belum disertakan.

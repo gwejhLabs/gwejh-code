@@ -274,6 +274,76 @@ pub fn build(
     fs::rename(exe, output).map_err(io_error)
 }
 
+
+// ---- cross target: aarch64 Linux, static musl, one command ----
+// Toolchain search order: GW_AARCH64_CC (a compiler command, may contain
+// spaces), zig (GW_ZIG, PATH, ~/.cache/gwejh-code/toolchains/zig/zig,
+// /root/lab/toolchains/zig/zig), then aarch64-linux-musl-gcc /
+// aarch64-linux-gnu-gcc in PATH. Nothing is downloaded implicitly.
+fn find_zig() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(z) = env::var_os("GW_ZIG") { candidates.push(PathBuf::from(z)); }
+    candidates.push(PathBuf::from("zig"));
+    if let Some(home) = env::var_os("HOME") {
+        candidates.push(PathBuf::from(&home).join(".cache/gwejh-code/toolchains/zig/zig"));
+    }
+    candidates.push(PathBuf::from("/root/lab/toolchains/zig/zig"));
+    candidates.into_iter().find(|c| {
+        Command::new(c).arg("version").output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+pub fn build_aarch64(source: &str, input: &Path, output: &Path, ffi: bool) -> Result<(), String> {
+    if ffi {
+        return Err("E_BUILD --target aarch64 does not support extern/FFI yet".into());
+    }
+    let output = guard_output(input, output)?;
+    let parent = output.parent().ok_or("E_IO invalid output path")?;
+    let dir = Scratch::new(parent)?;
+    let prog = dir.0.join("program.c");
+    let runtime = dir.0.join("gw.c");
+    let header = dir.0.join("gw.h");
+    let exe = dir.0.join("program");
+    fs::write(&prog, source).map_err(io_error)?;
+    fs::write(&runtime, RUNTIME_C).map_err(io_error)?;
+    fs::write(&header, RUNTIME_H).map_err(io_error)?;
+    let mut cmd;
+    if let Some(cc) = env::var_os("GW_AARCH64_CC") {
+        let parts: Vec<String> = cc.to_string_lossy().split_whitespace().map(str::to_owned).collect();
+        let (head, tail) = parts.split_first().ok_or("E_BUILD GW_AARCH64_CC is empty")?;
+        cmd = Command::new(head);
+        cmd.args(tail);
+    } else if let Some(zig) = find_zig() {
+        cmd = Command::new(zig);
+        cmd.args(["cc", "-target", "aarch64-linux-musl"]);
+    } else if Command::new("aarch64-linux-musl-gcc").arg("--version").output().is_ok() {
+        cmd = Command::new("aarch64-linux-musl-gcc");
+    } else if Command::new("aarch64-linux-gnu-gcc").arg("--version").output().is_ok() {
+        cmd = Command::new("aarch64-linux-gnu-gcc");
+    } else {
+        return Err("E_BUILD no aarch64 toolchain found; install zig (https://ziglang.org/download) or set GW_AARCH64_CC / GW_ZIG".into());
+    }
+    let status = cmd
+        .args(["-std=c99", "-O2", "-fno-pie", "-fno-stack-protector",
+               "-ffunction-sections", "-fdata-sections",
+               "-Wl,--gc-sections", "-static", "-s"])
+        .arg(format!("-I{}", dir.0.display()))
+        .arg(&prog).arg(&runtime).arg("-o").arg(&exe).arg("-lm")
+        .status()
+        .map_err(|e| format!("E_BUILD aarch64 compiler failed to start: {e}"))?;
+    if !status.success() {
+        return Err("E_BUILD aarch64 compilation failed".into());
+    }
+    // Verify the result really is an AArch64 ELF before publishing it.
+    let head = fs::read(&exe).map_err(io_error)?;
+    let is_aarch64 = head.len() > 20 && &head[0..4] == b"\x7fELF"
+        && u16::from_le_bytes([head[18], head[19]]) == 183;
+    if !is_aarch64 {
+        return Err("E_BUILD compiler did not produce an AArch64 ELF".into());
+    }
+    fs::rename(exe, output).map_err(io_error)
+}
+
 // ---- 0.9: build cache + dead runtime elimination ----
 // Cache key covers compiler version, generated C, runtime bytes and
 // link mode. GW_NO_CACHE=1 disables; GW_CACHE_DIR overrides location.

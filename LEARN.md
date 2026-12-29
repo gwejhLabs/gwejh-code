@@ -101,3 +101,11 @@ Gwejh Code is licensed under the Apache License, Version 2.0. See [LICENSE](LICE
 
 
 Step-by-step tutorial: [TUTORIAL.en.md](TUTORIAL.en.md). Interactive learning page: `docs/belajar.html`.
+
+## 0.13.0
+
+- `gw pkg search [QUERY]` / `gw pkg add NAME` use the public static
+  registry index with SHA-256 verification; first package `gwejh-math`.
+- `gw build FILE --target aarch64` builds a static AArch64 Linux binary
+  in one command when zig or an aarch64 compiler is available.
+- Basic VS Code extension in `editors/vscode/`.

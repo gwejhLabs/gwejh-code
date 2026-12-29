@@ -19,10 +19,10 @@ const HELP: &str = "Gwejh Code — Linux x86-64
   gw run FILE [-- ARGS...]              compile and run with program args
   gw test FILE                          run a test file (assert failures exit nonzero)
   gw eval '1 + 2'                       run a snippet, print its last value
-  gw build FILE [-o PATH] [--release]   build a standalone binary
+  gw build FILE [-o PATH] [--release] [--target aarch64]  build a standalone binary
   gw fmt FILE [--check]                 format a file in place (or check)
   gw lsp                                language server over stdio
-  gw pkg init|add NAME SOURCE [VER]|install|verify|list  packages
+  gw pkg init|search [QUERY]|add NAME [SOURCE [VER]]|install|verify|list  packages
   gw emit-c FILE [-o PATH]              emit generated C (cross-compile)
   gw fuzz FILE [N]                      deterministic parse/check mutations
   gw guide [--mini]                     runnable syntax guide for AI
@@ -154,6 +154,7 @@ fn cli() -> Result<u8, String> {
     let mut input = None;
     let mut output = None;
     let mut release = false;
+    let mut target: Option<String> = None;
     let mut json = false;
     let mut library = false;
     let mut program_args: Vec<OsString> = Vec::new();
@@ -165,6 +166,10 @@ fn cli() -> Result<u8, String> {
         }
         match arg.to_str() {
             Some("--release") if action == "build" && !release => release = true,
+            Some("--target") if action == "build" && target.is_none() => {
+                target = Some(args.next().and_then(|a| a.to_str().map(str::to_owned))
+                    .ok_or("E_CLI --target needs a value (aarch64)")?);
+            }
             Some("-o") if matches!(action.as_str(),"build"|"emit-c") && output.is_none() => {
                 output = Some(PathBuf::from(args.next().ok_or("E_CLI -o needs a path")?));
             }
@@ -250,7 +255,7 @@ fn cli() -> Result<u8, String> {
     };
     // Repeat run/build of unchanged sources (entry + imports) reuses
     // the cached executable and skips every compiler phase.
-    let cache_material = if matches!(action.as_str(), "run" | "build" | "test") && !is_stdin {
+    let cache_material = if matches!(action.as_str(), "run" | "build" | "test") && !is_stdin && target.is_none() {
         import_material(&base_dir, &source)
     } else { None };
     if let Some(material) = &cache_material {
@@ -320,7 +325,11 @@ fn cli() -> Result<u8, String> {
             None if is_stdin => return Err("E_CLI build from stdin needs -o PATH".into()),
             None => PathBuf::from(OsString::from_vec(basename)).with_extension(""),
         };
-        backend::build(&program, Path::new(&input), &path, release, &libs, ffi)?;
+        match target.as_deref() {
+            None => backend::build(&program, Path::new(&input), &path, release, &libs, ffi)?,
+            Some("aarch64") => backend::build_aarch64(&program, Path::new(&input), &path, ffi)?,
+            Some(other) => return Err(format!("E_CLI unknown target '{other}'; supported: aarch64")),
+        }
         if let Some(material) = &cache_material {
             backend::cli_cache_store(material, release, &path);
         }

@@ -1,0 +1,37 @@
+{
+  "name": "gwejh-code",
+  "displayName": "Gwejh Code",
+  "description": "Syntax highlighting, snippets, check and format commands for Gwejh Code (.gw), using the gw compiler and its LSP server.",
+  "version": "0.13.0",
+  "publisher": "gwejhLabs",
+  "license": "Apache-2.0",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:gwejh"],
+  "contributes": {
+    "languages": [{
+      "id": "gwejh",
+      "aliases": ["Gwejh Code", "gwejh"],
+      "extensions": [".gw"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "gwejh",
+      "scopeName": "source.gwejh",
+      "path": "./syntaxes/gwejh.tmLanguage.json"
+    }],
+    "snippets": [{ "language": "gwejh", "path": "./snippets/gwejh.json" }],
+    "commands": [
+      { "command": "gwejh.check", "title": "Gwejh Code: Check file" },
+      { "command": "gwejh.format", "title": "Gwejh Code: Format file (gw fmt)" },
+      { "command": "gwejh.run", "title": "Gwejh Code: Run file" }
+    ],
+    "configuration": {
+      "title": "Gwejh Code",
+      "properties": {
+        "gwejh.gwPath": { "type": "string", "default": "gw", "description": "Path to the gw compiler binary." }
+      }
+    }
+  }
+}

@@ -1,0 +1,244 @@
+{
+  "cpu_pin": "8",
+  "sizes": {
+    "hello": {
+      "gw-release": 38712,
+      "gw-tcc": 60580,
+      "go": 1893825,
+      "python-src": 10
+    },
+    "regex": {
+      "gw-release": 55096,
+      "gw-tcc": 86728,
+      "go": 2269885,
+      "python-src": 654
+    },
+    "regex_evil": {
+      "gw-release": 55096,
+      "gw-tcc": 84948,
+      "go": 2268037,
+      "python-src": 110
+    },
+    "concat_naive": {
+      "gw-release": 38712,
+      "gw-tcc": 63132,
+      "go": 1893649,
+      "python-src": 283
+    },
+    "concat_idiomatic": {
+      "gw-release": 42808,
+      "gw-tcc": 65508,
+      "go": 1899141,
+      "python-src": 110
+    },
+    "append_int": {
+      "gw-release": 38712,
+      "gw-tcc": 63396,
+      "go": 1893985,
+      "python-src": 144
+    }
+  },
+  "workloads": {
+    "hello": {
+      "gw-release": {
+        "n": 15,
+        "median_s": 0.013395669055171311,
+        "min_s": 0.0061483519384637475,
+        "max_s": 0.025377853075042367,
+        "rss_median_kb": 256,
+        "timeouts": 0
+      },
+      "gw-tcc": {
+        "n": 15,
+        "median_s": 0.010178124997764826,
+        "min_s": 0.004338846076279879,
+        "max_s": 0.017722393036819994,
+        "rss_median_kb": 256,
+        "timeouts": 0
+      },
+      "python": {
+        "n": 15,
+        "median_s": 0.0557564590126276,
+        "min_s": 0.0384696169057861,
+        "max_s": 0.07805942709092051,
+        "rss_median_kb": 10368,
+        "timeouts": 0
+      },
+      "go": {
+        "n": 15,
+        "median_s": 0.013711870997212827,
+        "min_s": 0.00600065290927887,
+        "max_s": 0.02735422202385962,
+        "rss_median_kb": 1408,
+        "timeouts": 0
+      }
+    },
+    "regex": {
+      "gw-release": {
+        "n": 9,
+        "median_s": 1.4901678799651563,
+        "min_s": 1.2658255170099437,
+        "max_s": 1.8401409359648824,
+        "rss_median_kb": 17280,
+        "timeouts": 0
+      },
+      "gw-tcc": {
+        "n": 9,
+        "median_s": 1.4873337190365419,
+        "min_s": 1.229416301008314,
+        "max_s": 1.6084633950376883,
+        "rss_median_kb": 17280,
+        "timeouts": 0
+      },
+      "python": {
+        "n": 9,
+        "median_s": 0.20416632399428636,
+        "min_s": 0.19266557309310883,
+        "max_s": 0.2780377669259906,
+        "rss_median_kb": 16960,
+        "timeouts": 0
+      },
+      "go": {
+        "n": 9,
+        "median_s": 0.5515392979141325,
+        "min_s": 0.5017523729475215,
+        "max_s": 0.5872570830397308,
+        "rss_median_kb": 14592,
+        "timeouts": 0
+      }
+    },
+    "regex_evil": {
+      "gw-release": {
+        "n": 5,
+        "median_s": 0.021671494003385305,
+        "min_s": 0.013942886958830059,
+        "max_s": 0.060694338055327535,
+        "rss_median_kb": 256,
+        "timeouts": 0
+      },
+      "gw-tcc": {
+        "n": 5,
+        "median_s": 0.019411585992202163,
+        "min_s": 0.013476083986461163,
+        "max_s": 0.025253347004763782,
+        "rss_median_kb": 256,
+        "timeouts": 0
+      },
+      "python": {
+        "n": 0,
+        "timeouts": 2,
+        "timeout_s": 8
+      },
+      "go": {
+        "n": 5,
+        "median_s": 0.028035511961206794,
+        "min_s": 0.023136950097978115,
+        "max_s": 0.04121651395689696,
+        "rss_median_kb": 1920,
+        "timeouts": 0
+      }
+    },
+    "concat_naive": {
+      "gw-release": {
+        "n": 9,
+        "median_s": 0.04912407498341054,
+        "min_s": 0.030001839972101152,
+        "max_s": 0.09353963495232165,
+        "rss_median_kb": 768,
+        "timeouts": 0
+      },
+      "gw-tcc": {
+        "n": 9,
+        "median_s": 0.042031807941384614,
+        "min_s": 0.03547082201112062,
+        "max_s": 0.08021794690284878,
+        "rss_median_kb": 768,
+        "timeouts": 0
+      },
+      "python": {
+        "n": 9,
+        "median_s": 0.28469748399220407,
+        "min_s": 0.23945977399125695,
+        "max_s": 0.36348558007739484,
+        "rss_median_kb": 10752,
+        "timeouts": 0
+      },
+      "go": {
+        "n": 9,
+        "median_s": 3.2751721700187773,
+        "min_s": 2.9483375520212576,
+        "max_s": 4.044885987997986,
+        "rss_median_kb": 7296,
+        "timeouts": 0
+      }
+    },
+    "concat_idiomatic": {
+      "gw-release": {
+        "n": 9,
+        "median_s": 0.24502224603202194,
+        "min_s": 0.22383323207031935,
+        "max_s": 0.27040417899843305,
+        "rss_median_kb": 20736,
+        "timeouts": 0
+      },
+      "gw-tcc": {
+        "n": 9,
+        "median_s": 0.35004502604715526,
+        "min_s": 0.32582995807752013,
+        "max_s": 0.3797216359525919,
+        "rss_median_kb": 20736,
+        "timeouts": 0
+      },
+      "python": {
+        "n": 9,
+        "median_s": 0.23068105604033917,
+        "min_s": 0.1998867189977318,
+        "max_s": 0.2774808909744024,
+        "rss_median_kb": 14976,
+        "timeouts": 0
+      },
+      "go": {
+        "n": 9,
+        "median_s": 0.05679738300386816,
+        "min_s": 0.034685301943682134,
+        "max_s": 0.07291779201477766,
+        "rss_median_kb": 4736,
+        "timeouts": 0
+      }
+    },
+    "append_int": {
+      "gw-release": {
+        "n": 9,
+        "median_s": 1.5571600089315325,
+        "min_s": 1.405704184086062,
+        "max_s": 1.7108488070080057,
+        "rss_median_kb": 104576,
+        "timeouts": 0
+      },
+      "gw-tcc": {
+        "n": 9,
+        "median_s": 3.1354492089012638,
+        "min_s": 2.810484084999189,
+        "max_s": 3.9291780160274357,
+        "rss_median_kb": 104576,
+        "timeouts": 0
+      },
+      "python": {
+        "n": 9,
+        "median_s": 2.842223520972766,
+        "min_s": 2.5547540379920974,
+        "max_s": 3.2935417681001127,
+        "rss_median_kb": 206336,
+        "timeouts": 0
+      },
+      "go": {
+        "n": 9,
+        "median_s": 0.981109983054921,
+        "min_s": 0.7299777200678363,
+        "max_s": 1.0348429989535362,
+        "rss_median_kb": 122212,
+        "timeouts": 0
+      }
+    }
+  }
+}

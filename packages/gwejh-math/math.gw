@@ -1,0 +1,12 @@
+// gwejh-math: small numeric helpers, the first registry package.
+// import "pkg:gwejh-math/math.gw"
+fn clamp_int(value: int, low: int, high: int) -> int {
+    if value < low { return low }
+    if value > high { return high }
+    return value
+}
+fn percent(part: int, whole: int) -> int {
+    if whole == 0 { return 0 }
+    return part * 100 / whole
+}
+fn is_even(value: int) -> bool = value % 2 == 0
