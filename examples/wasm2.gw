@@ -1,0 +1,61 @@
+// WebAssembly subset: float, record, and {str: int} map.
+// Run natively with `gw run examples/wasm2.gw`, or emit WAT with
+// `gw wasm examples/wasm2.gw` and assemble it with wat2wasm.
+// Bool prints as true/false natively and as 1/0 through the Wasm
+// host imports; every other line matches.
+record Produk {
+    nama: str,
+    harga: float,
+    stok: int = 0,
+    aktif: bool,
+    fn nilai() -> float = self.harga * float(self.stok)
+    fn label(prefix: str = "produk") -> str = prefix + ": " + self.nama
+}
+
+fn buat(nama: str, harga: float) -> Produk {
+    return Produk{nama: nama, harga: harga, stok: 4, aktif: true}
+}
+
+fn tambah(m: {str: int}, kunci: str, n: int) -> {str: int} {
+    m[kunci] = map_get(m, kunci, 0) + n
+    return m
+}
+
+let x = 1.5
+print(x * 2.0 + 0.25)
+print(-x)
+print(x < 2.0)
+print(7.5 % 2.0)
+print(int(9.75))
+print(float(3) / 2.0)
+print(abs(0.0 - 2.5))
+print(sqrt(16.0))
+
+let p = buat("kopi", 12.5)
+print(p.label())
+print(p.harga)
+print(p.nilai())
+print(p.aktif)
+p.stok += 2
+p.harga = p.harga / 2.0
+print(p.stok)
+print(p.nilai())
+
+let stok = {"apel": 10, "jeruk": 4}
+print(len(stok))
+print(stok["apel"])
+stok["apel"] += 5
+stok["mangga"] = 7
+print(len(stok))
+print(stok["mangga"])
+print(map_has(stok, "jeruk"))
+print(map_get(stok, "pisang", 99))
+print("apel" in stok)
+tambah(stok, "apel", 1)
+print(stok["apel"])
+for kunci in stok {
+    print(kunci)
+    print(stok[kunci])
+}
+print(map_del(stok, "jeruk"))
+print(len(stok))

@@ -496,3 +496,19 @@ Gwejh Code and versioned with the compiler.
 | `std:image` / `std:audio` | PPM image write, WAV tone synthesis. |
 | `std:queue` / `std:set` / `std:db` / `std:task` | String queue, string set, JSON key-value file, cooperative task queue. |
 | `std:https` | Native HTTPS client (OpenSSL, verification always on). |
+
+## WebAssembly subset (1.5.0)
+
+`gw wasm FILE` emits WAT for a subset of the language: int,
+float, bool, str, `[int]`, records with int/float/bool/str/
+`[int]`/record/`{str: int}` fields and methods, and `{str: int}`
+maps (literal, index, `len`, entry assignment and growth,
+`map_has` / `map_get` / `map_del` / `map_clear` / `map_values` /
+`map_merge`, `key in m`, `for k in m`). Float arithmetic,
+comparison, `%`, `float(int)` / `int(float)`, `abs` / `min` /
+`max` / `sqrt` / `floor` / `ceil` / `trunc`, and `print` through
+the host imports `env.print_i64`, `env.print_f64`, and
+`env.print_str` are included. Bool prints as 1/0, division by
+zero and a missing map key trap, and everything outside the
+subset is an error naming the construct. See
+`examples/wasm.gw` and `examples/wasm2.gw`.

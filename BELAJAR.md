@@ -1706,3 +1706,21 @@ berikutnya, `continue`, atau `break`. `borrow xs` tidak boleh
 se-statement dengan move atau assignment `xs` (`E232`). Tidak ada
 lifetime: borrow berlaku satu statement. Contoh:
 `examples/ownership.gw`.
+
+## 43. Versi 1.5.0 — WebAssembly float, record, dan map
+
+Subset `gw wasm` sekarang mencakup float sungguhan (aritmetika,
+perbandingan, minus unary, `%`, konversi `float(int)` /
+`int(float)`, dan `print` lewat import host `env.print_f64`),
+record sebagai pointer ke linear memory (literal dengan default,
+baca/tulis field int/float/bool/str/`[int]`/record/`{str: int}`,
+parameter dan return record, method), dan map `{str: int}`
+(literal, index, `len`, assignment entri yang bisa tumbuh dan
+terlihat lewat alias, `map_has` / `map_get` / `map_del` /
+`map_clear` / `map_values` / `map_merge`, `kunci in m`, dan
+`for k in m` atas snapshot kunci). Contoh:
+`examples/wasm2.gw`, dirakit dengan `wat2wasm` dan dijalankan di
+host Node. Bool tercetak 1/0 lewat import host, pembagian nol dan
+kunci map yang tidak ada membuat modul trap, dan equality
+struktural record/map serta format `str(float)` tetap di luar
+subset (error menyebut konstruksinya).

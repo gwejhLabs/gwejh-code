@@ -16,6 +16,7 @@ gw ast FILE.gw          # stable AST text (self-hosting parser diff)
 gw signatures FILE.gw   # JSON lines: name, params, returns, needs
 gw guide                # runnable tour of the language
 gw fmt FILE.gw          # format in place
+gw wasm FILE.gw         # WAT for the Wasm subset (see below)
 ```
 
 ## Language in one screen
@@ -53,6 +54,12 @@ print(user.greet(), total([1, 2, 3]))
   loop iterations.
 - FFI: `extern "lib" fn name(x: int) -> int`, with `ptr`, record
   structs by value, varargs, and `fn` callbacks.
+- Wasm subset (`gw wasm`): int, float, bool, str, `[int]`,
+  records (int/float/bool/str/`[int]`/record/`{str: int}` fields,
+  methods, record params/returns), and `{str: int}` maps with
+  entry assignment. Host imports: `env.print_i64`,
+  `env.print_f64`, `env.print_str`. Bool prints as 1/0; anything
+  outside the subset errors by name. See `examples/wasm2.gw`.
 - Stdlib modules: `import "std:http"`, `std:https`, `std:db`,
   `std:set`, `std:queue`, `std:task`. Full list in STDLIB.md.
 

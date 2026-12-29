@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.4.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.5.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -46,7 +46,7 @@ compiler has no external crate dependencies.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 100 tests
+make test       # 102 tests
 make build      # target/release/gw
 ```
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.4.9
+./gw --version  # Gwejh Code 1.5.0
 ```
 
 ## Quick start
@@ -133,6 +133,7 @@ execute the code you give them — they are not a sandbox.
 | `gw lsp` | Language server over stdio (a VS Code extension lives in `editors/vscode/`) |
 | `gw pkg init\|search\|add\|install\|verify\|list` | Packages |
 | `gw emit-c FILE` | Emit the generated C |
+| `gw wasm FILE` | Emit WebAssembly text (WAT) for the Wasm subset |
 | `gw fuzz FILE [N]` | Deterministic parse mutations, no execution |
 | `gw guide [--mini]` | Runnable syntax summary, handy as AI context |
 
@@ -152,7 +153,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.4.9 is an early release aimed at small CLI programs on
+Version 1.5.0 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -175,6 +176,12 @@ stated plainly so you can decide whether the language fits your program.
 - The self-hosting checker is a subset: it does not follow imports, and
   builtins outside its table type as unknown. The Rust compiler is the
   authority.
+- The Wasm target is a subset: int, float, bool, str, `[int]`,
+  records with int/float/bool/str/`[int]`/record/`{str: int}`
+  fields and methods, and `{str: int}` maps. Bool prints as 1/0
+  through the host imports, and division by zero or a missing map
+  key traps. Everything else errors by name; see
+  `examples/wasm.gw` and `examples/wasm2.gw`.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -182,6 +189,23 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.5.0** — WebAssembly float, records, and maps: `gw wasm` now
+  does real f64 arithmetic, comparison, unary minus, `%`, and
+  `print` through an `env.print_f64` host import, plus
+  `float(int)` / `int(float)` conversion and `abs` / `min` / `max`
+  / `sqrt` / `floor` / `ceil` / `trunc`. Records work as pointers
+  into linear memory (one 8-byte slot per field): literals with
+  defaults, field reads and writes, record parameters and returns,
+  and methods. `{str: int}` maps support literals, indexing,
+  `len`, entry assignment and growth (visible through aliases),
+  `map_has` / `map_get` / `map_del` / `map_clear` / `map_values` /
+  `map_merge`, `key in m`, and `for k in m` over a key snapshot.
+  Verified by assembling `examples/wasm.gw` and
+  `examples/wasm2.gw` with wat2wasm and running both modules in a
+  Node host; bool still prints as 1/0 there. Structural equality
+  on records/maps, other map value types, and `str(float)`
+  formatting remain outside the subset and error by name.
 
 - **1.4.9** — ownership checker: a plain assignment revives a moved
   variable (a compound assignment still errors, since it reads the

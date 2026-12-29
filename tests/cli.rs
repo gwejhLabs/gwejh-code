@@ -1296,3 +1296,48 @@ fn wasm_int_arrays() {
     assert!(wat.contains("$arr_alloc"), "{wat}");
     assert!(wat.contains("$arr_sum"), "{wat}");
 }
+
+#[test]
+fn wasm_float_record_map() {
+    let project = Project::new(
+        "record Produk { nama: str, harga: float, stok: int = 0, aktif: bool, \
+         fn nilai() -> float = self.harga * float(self.stok) }\n\
+         fn buat(nama: str) -> Produk { return Produk{nama: nama, harga: 12.5, stok: 4, aktif: true} }\n\
+         let p = buat(\"kopi\")\nprint(p.nilai())\nprint(-1.5 * 2.0 + 0.25)\n\
+         print(7.5 % 2.0)\nprint(int(9.75))\nprint(float(3) / 2.0)\n\
+         let stok = {\"apel\": 10}\nstok[\"apel\"] += 5\nstok[\"mangga\"] = 7\n\
+         print(len(stok))\nprint(stok[\"mangga\"])\nprint(map_has(stok, \"apel\"))",
+    );
+    let out = execute(&mut project.gw("wasm"), true);
+    let wat = String::from_utf8(out.stdout).unwrap();
+    for needle in [
+        "$print_f64",
+        "f64.mul",
+        "f64.convert_i64_s",
+        "i64.trunc_f64_s",
+        "call $Produk.nilai",
+        "call $map_set",
+        "call $map_get",
+        "call $map_len",
+    ] {
+        assert!(wat.contains(needle), "missing {needle}: {wat}");
+    }
+}
+
+#[test]
+fn wasm_unsupported_constructs_error_by_name() {
+    for (source, needle) in [
+        (
+            "record P { x: int }\nlet a = P{x: 1}\nprint(a == P{x: 1})",
+            "structural equality",
+        ),
+        ("let m = {\"a\": \"b\"}\nprint(len(m))", "{str:str}"),
+        ("print(str(1.5))", "str(float) formatting"),
+        ("import \"std:http\"\nprint(1)", "import"),
+    ] {
+        let project = Project::new(source);
+        let out = execute(&mut project.gw("wasm"), false);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(needle), "{source:?}: {err}");
+    }
+}

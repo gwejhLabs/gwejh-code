@@ -59,3 +59,28 @@ penuh tidak ditambahkan; itu butuh tipe referensi di signature,
 record, dan closure untuk keuntungan yang belum dibutuhkan program
 mana pun. Tinjau lagi bila ada program nyata yang perlu membagikan
 tampilan nilai yang terus ia ubah.
+
+## Wasm layout — fixed slots and a map handle / slot tetap dan handle map
+
+The Wasm backend gives every record field one 8-byte slot in
+linear memory, whatever its type, so field offsets never depend
+on alignment rules and a record is just a pointer. A `{str: int}`
+map is a handle cell pointing at a growable entry table; growth
+rewrites the cell, so every alias sees the new table, matching
+the native shared-by-reference maps. Allocation is a bump pointer
+that grows memory on demand and never frees: the subset targets
+small modules, and a collector would be a second runtime to keep
+correct. Bool prints as 1/0 through the host imports rather than
+formatting text inside the module.
+
+Backend Wasm memberi tiap field record satu slot 8 byte di linear
+memory, apa pun tipenya, jadi offset field tidak bergantung pada
+aturan alignment dan record cukup berupa pointer. Map
+`{str: int}` adalah sel handle yang menunjuk tabel entri yang
+bisa tumbuh; pertumbuhan menulis ulang selnya, jadi semua alias
+melihat tabel baru, sama seperti map native yang berbagi
+referensi. Alokasi memakai bump pointer yang menumbuhkan memori
+saat perlu dan tidak pernah membebaskan: subset ini untuk modul
+kecil, dan kolektor berarti runtime kedua yang harus dijaga
+benar. Bool tercetak 1/0 lewat import host, bukan memformat teks
+di dalam modul.

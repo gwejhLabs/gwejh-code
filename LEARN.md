@@ -1,3 +1,20 @@
+## Version 1.5.0 — WebAssembly float, records, and maps
+
+The `gw wasm` subset now covers real float arithmetic, comparison,
+unary minus, `%`, `float(int)` / `int(float)` conversion, and
+`print` through an `env.print_f64` host import. Records are
+pointers into linear memory: literals with defaults, field reads
+and writes (int/float/bool/str/`[int]`/record/`{str: int}`
+fields), record parameters and returns, and methods. `{str: int}`
+maps support literals, indexing, `len`, entry assignment with
+growth visible through aliases, `map_has` / `map_get` / `map_del`
+/ `map_clear` / `map_values` / `map_merge`, `key in m`, and
+`for k in m` over a key snapshot. See `examples/wasm2.gw`,
+assembled with `wat2wasm` and run in a Node host. Bool prints as
+1/0 there; division by zero and a missing map key trap;
+structural equality on records/maps and `str(float)` formatting
+stay outside the subset and error by name.
+
 ## Version 1.4.9 — ownership checker and borrow
 
 A plain assignment revives a moved variable; a compound assignment

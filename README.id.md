@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.4.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.5.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -46,7 +46,7 @@ compiler-nya tidak punya dependensi crate eksternal.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 100 tes
+make test       # 102 tes
 make build      # target/release/gw
 ```
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.4.9
+./gw --version  # Gwejh Code 1.5.0
 ```
 
 ## Langsung coba
@@ -154,7 +154,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.4.9 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.5.0 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -178,6 +178,13 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 - Checker self-hosting adalah subset: import tidak diikuti, dan
   builtin di luar tabelnya bertipe unknown. Compiler Rust yang
   menentukan.
+- Target Wasm adalah subset: int, float, bool, str, `[int]`,
+  record dengan field int/float/bool/str/`[int]`/record/
+  `{str: int}` beserta method-nya, dan map `{str: int}`. Bool
+  tercetak 1/0 lewat import host, dan pembagian nol atau kunci
+  map yang tidak ada membuat modul trap. Sisanya error menyebut
+  konstruksinya; lihat `examples/wasm.gw` dan
+  `examples/wasm2.gw`.
 - Pemeriksaan ownership hanya definite-move, tanpa lifetime:
   `borrow xs` berlaku satu statement dan nilai pinjamannya nilai
   biasa. Variabel yang di-move di satu cabang saja dianggap hidup
@@ -185,6 +192,24 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.5.0** — WebAssembly float, record, dan map: `gw wasm`
+  sekarang mengerjakan aritmetika f64 sungguhan, perbandingan,
+  minus unary, `%`, dan `print` lewat import host
+  `env.print_f64`, plus konversi `float(int)` / `int(float)` dan
+  `abs` / `min` / `max` / `sqrt` / `floor` / `ceil` / `trunc`.
+  Record bekerja sebagai pointer ke linear memory (satu slot
+  8 byte per field): literal dengan default, baca/tulis field,
+  parameter dan return record, dan method. Map `{str: int}`
+  mendukung literal, index, `len`, assignment entri dan
+  pertumbuhan (terlihat lewat alias), `map_has` / `map_get` /
+  `map_del` / `map_clear` / `map_values` / `map_merge`,
+  `kunci in m`, dan `for k in m` atas snapshot kunci.
+  Terverifikasi dengan merakit `examples/wasm.gw` dan
+  `examples/wasm2.gw` memakai wat2wasm lalu menjalankan kedua
+  modul di host Node; bool tetap tercetak 1/0 di sana. Equality
+  struktural record/map, tipe nilai map lain, dan format
+  `str(float)` tetap di luar subset dan error menyebut namanya.
 
 - **1.4.9** — checker ownership: assignment biasa menghidupkan lagi
   variabel yang moved (assignment majemuk tetap error karena
