@@ -1,0 +1,7 @@
+import "stok.gw"
+fn main() {
+    let db = "/tmp/kasir-stok.json"
+    print("kopi:", stok_tambah(db, "kopi", 3))
+    print("gula:", stok_tambah(db, "gula", 5))
+    print("kopi sekarang:", stok_ambil(db, "kopi"))
+}

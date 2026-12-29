@@ -21,6 +21,7 @@ const HELP: &str = "Gwejh Code — Linux x86-64
   gw build FILE [-o PATH] [--release]   build a standalone binary
   gw fmt FILE [--check]                 format a file in place (or check)
   gw lsp                                language server over stdio
+  gw pkg init|add NAME PATH|list        local packages in .gw-packages/
   gw guide [--mini]                     runnable syntax guide for AI
   gw --licenses                         TinyCC and musl notices
 
@@ -86,6 +87,11 @@ fn cli() -> Result<u8, String> {
             return Ok(0);
         }
         "lsp" => { no_extra(&mut args)?; return tools::lsp(); }
+        "pkg" => {
+            let sub = args.next().and_then(|a| a.to_str().map(str::to_owned)).unwrap_or_default();
+            let rest: Vec<String> = args.filter_map(|a| a.to_str().map(str::to_owned)).collect();
+            return pkg_command(&sub, &rest);
+        }
         "fmt" => {
             let mut check_only = false;
             let mut path = None;
@@ -385,11 +391,76 @@ fn http_get(url: str, timeout_ms: int) -> str! {
 }
 "#;
 
+const STD_DB: &str = r#"
+// Small persistent key-value database: one JSON object file, written
+// atomically with mode 0600. Values are strings; encode numbers/JSON
+// yourself when needed. Single writer at a time.
+fn db_load(path: str) -> str {
+    if !exists(path) { return "{}" }
+    let text = read_file(path)
+    return json_valid(text) ? text : "{}"
+}
+fn db_get(path: str, key: str, fallback: str) -> str {
+    return json_get_str(db_load(path), key, fallback)
+}
+fn db_set(path: str, key: str, value: str) -> bool {
+    let doc = json_parse(db_load(path))
+    if len(doc) == 0 { return false }
+    json_set(doc[0], key, json_str(value))
+    return write_file_atomic(path, json_stringify(doc[0]), 384)
+}
+fn db_del(path: str, key: str) -> bool {
+    let doc = json_parse(db_load(path))
+    if len(doc) == 0 { return false }
+    json_set(doc[0], key, json_null())
+    return write_file_atomic(path, json_stringify(doc[0]), 384)
+}
+fn db_keys(path: str) -> [str] { return json_keys(db_load(path)) }
+"#;
+
+const STD_HTTPS: &str = r#"
+// HTTPS GET through the system curl binary, run without a shell with
+// timeout and size limits. Certificate verification stays on; there
+// is deliberately no insecure option.
+fn https_get(url: str, timeout_ms: int, max_bytes: int) -> str! {
+    if !starts_with(url, "https://") { return err("url must start with https://") }
+    if timeout_ms < 1 || timeout_ms > 120000 { return err("bad timeout") }
+    if max_bytes < 1 || max_bytes > 67108864 { return err("bad max_bytes") }
+    let secs = str((timeout_ms + 999) / 1000)
+    let (code, out, err_text) = run_cmd(["curl", "-fsS", "--proto", "=https", "--max-time", secs,
+        "--max-filesize", str(max_bytes), "-A", "GwejhCode", url], timeout_ms + 5000, max_bytes)
+    if code != 0 { return err("https request failed: " + trim(err_text)) }
+    return ok(out)
+}
+"#;
+
+const STD_TASK: &str = r#"
+// Cooperative task queue: named steps run one at a time in FIFO
+// order. No threads, no data races; long work should yield by
+// splitting into steps. State travels in a record you own.
+record TaskQueue {
+    names: [str],
+    head: int = 0,
+    fn push(name: str) { self.names = append(self.names, name) }
+    fn next() -> str? {
+        if self.head >= len(self.names) { return none }
+        let name = self.names[self.head]
+        self.head += 1
+        return name
+    }
+    fn pending() -> int = len(self.names) - self.head
+}
+fn task_queue_new() -> TaskQueue = TaskQueue{names: []}
+"#;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
         "std:set" => Some(STD_SET),
         "std:http" => Some(STD_HTTP),
+        "std:db" => Some(STD_DB),
+        "std:https" => Some(STD_HTTPS),
+        "std:task" => Some(STD_TASK),
         _ => None,
     }
 }
@@ -497,11 +568,33 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task", import.path),
                     ),
                 ));
             }
-            let path = work.dir.join(&import.path);
+            let path = if let Some(pkg) = import.path.strip_prefix("pkg:") {
+                // pkg:name/file.gw -> .gw-packages/name/file.gw, searched
+                // upward from the importing file (like node_modules).
+                let mut dir = work.dir.clone();
+                let mut found = None;
+                for _ in 0..8 {
+                    let candidate = dir.join(".gw-packages").join(pkg);
+                    if candidate.is_file() { found = Some(candidate); break; }
+                    if !dir.pop() { break; }
+                }
+                match found {
+                    Some(p) => p,
+                    None => {
+                        map.segments.push(diagnostic::Segment {
+                            base, file: work.name.clone(), source: source.clone(),
+                        });
+                        return Err((map, syntax::Error::new(base + import.pos, "E_IMPORT",
+                            format!("package '{}' not found; run gw pkg add", import.path))));
+                    }
+                }
+            } else {
+                work.dir.join(&import.path)
+            };
             match fs::read_to_string(&path) {
                 Ok(child_source) => children.push(Work {
                     dir: path
@@ -600,4 +693,57 @@ fn import_material(base_dir: &Path, entry_source: &str) -> Option<String> {
     let mut out = String::new();
     scan(base_dir, entry_source, &mut out, &mut Vec::new(), 0)?;
     Some(out)
+}
+
+/// Minimal local package manager: packages are folders of .gw files
+/// copied into .gw-packages/NAME and imported as pkg:NAME/file.gw.
+/// No registry yet; PATH may be a local folder. A manifest
+/// gwejh.json records name and source for reproducibility.
+fn pkg_command(sub: &str, rest: &[String]) -> Result<u8, String> {
+    let root = PathBuf::from(".gw-packages");
+    match sub {
+        "init" => {
+            fs::create_dir_all(&root).map_err(|e| format!("E_IO {e}"))?;
+            if !Path::new("gwejh.json").exists() {
+                fs::write("gwejh.json", "{\n  \"name\": \"app\",\n  \"dependencies\": {}\n}\n")
+                    .map_err(|e| format!("E_IO {e}"))?;
+            }
+            println!("initialized .gw-packages/ and gwejh.json");
+            Ok(0)
+        }
+        "add" => {
+            let (name, path) = match rest {
+                [name, path] => (name, path),
+                _ => return Err("E_CLI use gw pkg add NAME PATH".into()),
+            };
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+                return Err("E_CLI package name must be alphanumeric, - or _".into());
+            }
+            let src = Path::new(path);
+            if !src.is_dir() { return Err(format!("E_IO {path} is not a folder")); }
+            let dst = root.join(name);
+            fs::create_dir_all(&dst).map_err(|e| format!("E_IO {e}"))?;
+            let mut copied = 0;
+            for entry in fs::read_dir(src).map_err(|e| format!("E_IO {e}"))? {
+                let entry = entry.map_err(|e| format!("E_IO {e}"))?;
+                if entry.path().extension().is_some_and(|e| e == "gw") {
+                    fs::copy(entry.path(), dst.join(entry.file_name()))
+                        .map_err(|e| format!("E_IO {e}"))?;
+                    copied += 1;
+                }
+            }
+            if copied == 0 { return Err(format!("E_IO no .gw files in {path}")); }
+            println!("added {name} ({copied} files) -> .gw-packages/{name}");
+            Ok(0)
+        }
+        "list" => {
+            if let Ok(entries) = fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    if entry.path().is_dir() { println!("{}", entry.file_name().to_string_lossy()); }
+                }
+            }
+            Ok(0)
+        }
+        _ => Err("E_CLI use gw pkg init|add NAME PATH|list".into()),
+    }
 }

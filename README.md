@@ -8,7 +8,7 @@ be easy to write and check, for both humans and AI. Source files use the
 `.gw` extension, the compiler is called `gw`, and the currently supported
 target is **Linux x86-64**. `gw build` produces a single static executable.
 
-Current version: **0.9.0**.
+Current version: **0.10.0**.
 
 ## Key features
 
@@ -103,7 +103,7 @@ five functions, not the total tokens of an AI session.
 
 ## Status and limitations
 
-Gwejh Code 0.9.0 is an early development version for small CLI programs on
+Gwejh Code 0.10.0 is an early development version for small CLI programs on
 Linux x86-64. Deliberate limitations in this version:
 
 - No inheritance, closure capture, generics, interfaces, or traits.
@@ -142,7 +142,7 @@ menggunakan ekstensi `.gw`, compiler-nya bernama `gw`, dan target yang
 didukung saat ini adalah **Linux x86-64**. Hasil `gw build` adalah satu
 executable statis.
 
-Versi saat ini: **0.9.0**.
+Versi saat ini: **0.10.0**.
 
 ## Fitur utama
 
@@ -222,7 +222,7 @@ Contoh lengkap tersedia di `examples/fondasi.gw`.
 ## Dokumentasi
 
 - [Panduan bahasa](BELAJAR.md) — penjelasan bertahap dari dasar sampai
-  fondasi versi 0.9.0, dengan contoh yang terverifikasi berjalan.
+  fondasi versi 0.10.0.0, dengan contoh yang terverifikasi berjalan.
 - `guide.gw` dan `guide-mini.gw` — ringkasan sintaks yang dapat dijalankan.
 - `examples/` — program contoh.
 - `benchmark/README.md` — metode dan protokol pengukuran token.
@@ -234,7 +234,7 @@ fungsi, bukan total token satu sesi AI.
 
 ## Status dan batasan
 
-Gwejh Code 0.9.0 adalah versi pengembangan awal untuk program CLI kecil
+Gwejh Code 0.10.0 adalah versi pengembangan awal untuk program CLI kecil
 di Linux x86-64. Batasan yang disengaja pada versi ini:
 
 - Tidak ada inheritance, closure capture, generics, interface, atau trait.

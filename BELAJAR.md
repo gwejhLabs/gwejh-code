@@ -1418,3 +1418,13 @@ package manager (import file + `std:` cukup untuk satu executable).
 - `gw lsp` menjalankan language server stdio: diagnostics, hover,
   completion, formatting.
 - Checker dan emitter tidak lagi kuadratik pada program besar.
+
+## 24. Versi 0.10.0 — paket dan stdlib
+
+- `gw pkg init|add NAME PATH|list`: paket lokal di `.gw-packages/`,
+  diimpor dengan `import "pkg:NAME/file.gw"`. Belum ada registry publik.
+- `std:db`: database key-value JSON persisten, tulis atomik 0600.
+- `std:https`: `https_get` lewat curl sistem tanpa shell, verifikasi
+  sertifikat selalu aktif.
+- `std:task`: antrean tugas kooperatif tanpa thread.
+- Referensi lengkap: `STDLIB.md`. Contoh proyek: `examples/proyek-kasir/`.
