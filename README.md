@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.3.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.3.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.3.2
+./gw --version  # Gwejh Code 1.3.3
 ```
 
 ## Quick start
@@ -83,7 +83,8 @@ execute the code you give them — they are not a sandbox.
   `T!` with `ok` / `err` / `try`. Integer and float never mix silently.
 - **Functions:** expression bodies (`fn f(x: int) = x + 1`), grouped
   parameters, defaults, rest parameters, spread, pipes (`x |> trim()`),
-  function values, and lambdas.
+  function values, and lambdas with by-reference closure capture
+  (`examples/closure.gw`).
 - **Data work:** comprehensions and reductions
   (`sum(x for x in xs if x > 0)`), slices, string interpolation
   (`"hello ${name}"`), and structural `print` / `str` / `==` for arrays,
@@ -142,11 +143,11 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.3.2 is an early release aimed at small CLI programs on
+Version 1.3.3 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
-- No inheritance, closure capture, generics, interfaces, or traits.
+- No inheritance, generics, interfaces, or traits.
   Records with methods and composition cover the common cases.
 - No async/await and no threads. Concurrency is a single-threaded event
   loop (`fd_poll`, `std:task`).
@@ -164,6 +165,11 @@ stated plainly so you can decide whether the language fits your program.
   authority.
 
 ## Recent releases
+
+- **1.3.3** — closure capture: lambdas capture enclosing locals by
+  reference, so counters keep state between calls and each loop
+  iteration captures its own cell. A lambda cannot capture itself by
+  the variable it is assigned to; use a named function for recursion.
 
 - **1.3.2** — self-hosting parser and checker subset, `gw ast`, digit
   separators in numeric literals (`12_500`, `0xFF_FF`).

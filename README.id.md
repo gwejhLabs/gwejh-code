@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.3.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.3.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.3.2
+./gw --version  # Gwejh Code 1.3.3
 ```
 
 ## Langsung coba
@@ -85,7 +85,8 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
   pernah dicampur diam-diam.
 - **Fungsi:** badan ekspresi (`fn f(x: int) = x + 1`), parameter
   berkelompok, nilai bawaan, rest parameter, spread, pipe
-  (`x |> trim()`), function value, dan lambda.
+  (`x |> trim()`), function value, dan lambda dengan closure capture by-reference
+  (`examples/closure.gw`).
 - **Olah data:** comprehension dan reduksi
   (`sum(x for x in xs if x > 0)`), slice, interpolasi string
   (`"halo ${name}"`), serta `print` / `str` / `==` struktural untuk
@@ -145,11 +146,11 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.3.2 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.3.3 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
-- Tanpa inheritance, closure capture, generics, interface, dan trait.
+- Tanpa inheritance, generics, interface, dan trait.
   Record bermethod dan komposisi menutup kasus umumnya.
 - Tanpa async/await dan thread. Konkurensi memakai event loop satu
   thread (`fd_poll`, `std:task`).
@@ -168,6 +169,12 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   menentukan.
 
 ## Rilis terakhir
+
+- **1.3.3** — closure capture: lambda menangkap variabel sekitarnya
+  by-reference, jadi counter menyimpan state antar panggilan dan tiap
+  iterasi loop menangkap selnya sendiri. Lambda tidak bisa menangkap
+  dirinya lewat variabel tempat ia disimpan; rekursi pakai fungsi
+  bernama.
 
 - **1.3.2** — parser dan checker subset self-hosting, `gw ast`, garis
   bawah pemisah digit pada literal angka (`12_500`, `0xFF_FF`).

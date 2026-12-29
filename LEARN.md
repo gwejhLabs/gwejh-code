@@ -1,3 +1,12 @@
+## Version 1.3.3 — closure capture
+
+Lambdas capture enclosing locals **by reference**: a captured variable
+lives in a heap cell, so writes are visible both ways and state
+survives between calls. Each `for` iteration captures its own cell.
+See `examples/closure.gw`. One limit: a lambda cannot capture itself
+through the variable it is assigned to; use a named function for
+recursion.
+
 ## Version 1.3.2 — self-hosting parser and checker subset, `gw ast`
 
 - `gw ast file.gw` prints one file's syntax tree as indented text.

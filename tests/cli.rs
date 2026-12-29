@@ -1039,3 +1039,24 @@ fn fondasi_08_methods_rest_pipe_optional_regex() {
         "halo Rina\n6 9\nX\n42\nStatus.Done\nselesai\n1 satu\n[4, 6]\n[.menu halo, menu, halo]\nfalse\n[a, b] [1, 2, 3]\n33\nsatu\n"
     );
 }
+
+#[test]
+fn closures_capture_by_reference() {
+    let out = run(
+        "fn make_counter(start: int) -> fn() -> int {\n\
+             let n = start\n\
+             return fn() -> int { n += 1\n return n }\n\
+         }\n\
+         let a = make_counter(10)\n\
+         let b = make_counter(100)\n\
+         print(a(), a(), b())\n\
+         let factor = 3\n\
+         let scale = fn(x: int) = x * factor\n\
+         factor = 4\n\
+         print(scale(7))\n\
+         let fns: [fn() -> int] = []\n\
+         for i in range(3) { fns = append(fns, fn() -> int = i * 10) }\n\
+         print(fns[0](), fns[1](), fns[2]())",
+    );
+    assert_eq!(out, "11 12 101\n28\n0 10 20\n");
+}

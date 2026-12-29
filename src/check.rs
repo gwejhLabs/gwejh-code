@@ -13,6 +13,12 @@ pub struct Types {
     pub local_calls: HashMap<usize, Type>,
     pub consts: HashMap<String, ConstValue>,
     pub externs: Vec<ExternDecl>,
+    /// Closure captures per lambda: (name, type) in slot order.
+    pub captures: HashMap<String, Vec<(String, Type)>>,
+    /// Locals boxed into heap cells because a closure captures them,
+    /// per enclosing function name.
+    pub boxed: HashMap<String, Vec<String>>,
+    pub checked_fns: std::collections::HashSet<String>,
 }
 
 impl fmt::Display for Type {
@@ -514,48 +520,226 @@ pub fn check(
     // Signatures never change during body checking; cloning the whole
     // map per function made checking quadratic in program size.
     let signatures = types.signatures.clone();
+    let ctx = CheckCtx {
+        program,
+        ids: &ids,
+        records: &records,
+        enums: &enums,
+        signatures: &signatures,
+        consts: &consts,
+        externs: &externs,
+    };
     for i in call_order(program, &ids)? {
-        let f = &program[i];
-        let known_ret = types.ret.get(&f.name).cloned();
-        let mut body = Body {
-            program,
-            ids: &ids,
-            records: &records,
-            enums: &enums,
-            signatures: &signatures,
-            consts: &consts,
-            externs: &externs,
-            types: &mut types,
-            locals: HashMap::new(),
-            loop_depth: 0,
-            ret: if f.name == "main" {
-                Some(Type::Void)
-            } else {
-                known_ret
-            },
-        };
-        // Defaults: literal/const only (checked with no locals in scope).
-        for (index, default) in f.defaults.iter().enumerate() {
-            if let Some(default) = default {
-                let want = signatures[&f.name][index].clone();
-                body.check_default(default, &want)?;
-            }
+        // Lambdas are checked at their definition site, where the
+        // enclosing scope (and therefore capture types) is known.
+        if program[i].name.starts_with("__lambda_") {
+            continue;
         }
-        for ((name, _), ty) in f.args.iter().zip(&signatures[&f.name]) {
-            body.bind(name, ty.clone(), f.pos)?;
-        }
-        let returns = body.block(&f.body)?;
-        let ret = body.ret.unwrap_or(Type::Void);
-        if ret != Type::Void && !returns {
-            return Err(Error::new(
-                f.pos,
-                "E209",
-                format!("'{}' must return {ret} on every path", f.name),
-            ));
-        }
-        types.ret.insert(f.name.clone(), ret);
+        check_one(&ctx, &mut types, i)?;
+    }
+    for i in 0..program.len() {
+        check_one(&ctx, &mut types, i)?;
     }
     Ok(types)
+}
+
+
+struct CheckCtx<'a, 'b> {
+    program: &'a [Function],
+    ids: &'b HashMap<&'a str, usize>,
+    records: &'b HashMap<&'a str, &'a RecordDecl>,
+    enums: &'b HashMap<&'a str, &'a EnumDecl>,
+    signatures: &'b HashMap<String, Vec<Type>>,
+    consts: &'b HashMap<String, ConstValue>,
+    externs: &'b HashMap<&'a str, &'a ExternDecl>,
+}
+
+fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
+    let f = &ctx.program[i];
+    if !types.checked_fns.insert(f.name.clone()) {
+        return Ok(());
+    }
+    let known_ret = types.ret.get(&f.name).cloned();
+    let mut body = Body {
+        program: ctx.program,
+        ids: ctx.ids,
+        records: ctx.records,
+        enums: ctx.enums,
+        signatures: ctx.signatures,
+        consts: ctx.consts,
+        externs: ctx.externs,
+        types,
+        locals: HashMap::new(),
+        loop_depth: 0,
+        ret: if f.name == "main" {
+            Some(Type::Void)
+        } else {
+            known_ret
+        },
+        current_fn: &f.name,
+    };
+    // Defaults: literal/const only (checked with no locals in scope).
+    for (index, default) in f.defaults.iter().enumerate() {
+        if let Some(default) = default {
+            let want = ctx.signatures[&f.name][index].clone();
+            body.check_default(default, &want)?;
+        }
+    }
+    // Closure captures bind like parameters, before them.
+    if let Some(captures) = body.types.captures.get(&f.name).cloned() {
+        for (name, ty) in captures {
+            body.locals.insert(name, ty);
+        }
+    }
+    for ((name, _), ty) in f.args.iter().zip(&ctx.signatures[&f.name]) {
+        body.bind(name, ty.clone(), f.pos)?;
+    }
+    let returns = body.block(&f.body)?;
+    let ret = body.ret.unwrap_or(Type::Void);
+    if ret != Type::Void && !returns {
+        return Err(Error::new(
+            f.pos,
+            "E209",
+            format!("'{}' must return {ret} on every path", f.name),
+        ));
+    }
+    body.types.ret.insert(f.name.clone(), ret);
+    Ok(())
+}
+
+
+// Free variable names of a lambda body, in first-use order: names read
+// or assigned that are not bound inside the lambda. Scope tracking
+// mirrors the checker (no shadowing, locals expire at block end).
+fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> Vec<String> {
+    fn expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>, program: &[Function], ids: &HashMap<&str, usize>) {
+        let mut use_name = |name: &str, bound: &Vec<String>, out: &mut Vec<String>| {
+            if !bound.iter().any(|b| b == name) && !out.iter().any(|b| b == name) {
+                out.push(name.to_string());
+            }
+        };
+        match &e.kind {
+            ExprKind::Var(name) => {
+                if name.starts_with("__lambda_") {
+                    if let Some(&index) = ids.get(name.as_str()) {
+                        for free in free_vars(&program[index], program, ids) {
+                            use_name(&free, bound, out);
+                        }
+                    }
+                } else {
+                    use_name(name, bound, out)
+                }
+            }
+            ExprKind::Call(name, args) => {
+                use_name(name, bound, out);
+                for arg in args { expr(arg, bound, out, program, ids); }
+            }
+            ExprKind::CallExpr(callee, args) => {
+                expr(callee, bound, out, program, ids);
+                for arg in args { expr(arg, bound, out, program, ids); }
+            }
+            ExprKind::MethodCall(object, _, args, _) => {
+                expr(object, bound, out, program, ids);
+                for arg in args { expr(arg, bound, out, program, ids); }
+            }
+            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
+                for item in items { expr(item, bound, out, program, ids); }
+            }
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+                expr(a, bound, out, program, ids); expr(b, bound, out, program, ids);
+            }
+            ExprKind::Choose(a, b, c) => {
+                expr(a, bound, out, program, ids); expr(b, bound, out, program, ids); expr(c, bound, out, program, ids);
+            }
+            ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
+            | ExprKind::Spread(a) | ExprKind::Try(a) => expr(a, bound, out, program, ids),
+            ExprKind::Record(_, fields) => {
+                for (_, value) in fields { expr(value, bound, out, program, ids); }
+            }
+            ExprKind::Map(entries) => {
+                for (k, v) in entries { expr(k, bound, out, program, ids); expr(v, bound, out, program, ids); }
+            }
+            ExprKind::Slice(a, b, c) => {
+                expr(a, bound, out, program, ids);
+                if let Some(b) = b { expr(b, bound, out, program, ids); }
+                if let Some(c) = c { expr(c, bound, out, program, ids); }
+            }
+            ExprKind::Comprehension(proj, name, source, pred)
+            | ExprKind::Reduce(_, proj, name, source, pred) => {
+                expr(source, bound, out, program, ids);
+                bound.push(name.clone());
+                expr(proj, bound, out, program, ids);
+                if let Some(pred) = pred { expr(pred, bound, out, program, ids); }
+                bound.pop();
+            }
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
+            | ExprKind::Str(_) | ExprKind::NoneLit => {}
+        }
+    }
+    fn block(stmts: &[Stmt], bound: &mut Vec<String>, out: &mut Vec<String>, program: &[Function], ids: &HashMap<&str, usize>) {
+        let mark = bound.len();
+        for stmt in stmts {
+            match &stmt.kind {
+                StmtKind::Let(name, _, e) => {
+                    expr(e, bound, out, program, ids);
+                    bound.push(name.clone());
+                }
+                StmtKind::LetPattern(names, _, e) => {
+                    expr(e, bound, out, program, ids);
+                    bound.extend(names.iter().cloned());
+                }
+                StmtKind::Assign(target, _, e) => {
+                    expr(target, bound, out, program, ids);
+                    expr(e, bound, out, program, ids);
+                }
+                StmtKind::If(cond, yes, no) => {
+                    expr(cond, bound, out, program, ids);
+                    block(yes, bound, out, program, ids);
+                    block(no, bound, out, program, ids);
+                }
+                StmtKind::IfLet(name, source, yes, no, _) => {
+                    expr(source, bound, out, program, ids);
+                    bound.push(name.clone());
+                    block(yes, bound, out, program, ids);
+                    bound.pop();
+                    block(no, bound, out, program, ids);
+                }
+                StmtKind::While(cond, body) => {
+                    expr(cond, bound, out, program, ids);
+                    block(body, bound, out, program, ids);
+                }
+                StmtKind::For(name, source, body) => {
+                    expr(source, bound, out, program, ids);
+                    bound.push(name.clone());
+                    block(body, bound, out, program, ids);
+                    bound.pop();
+                }
+                StmtKind::ForPair(first, second, source, body) => {
+                    expr(source, bound, out, program, ids);
+                    bound.push(first.clone());
+                    bound.push(second.clone());
+                    block(body, bound, out, program, ids);
+                    bound.pop();
+                    bound.pop();
+                }
+                StmtKind::Match(subject, cases, otherwise) => {
+                    expr(subject, bound, out, program, ids);
+                    for (pattern, body) in cases {
+                        expr(pattern, bound, out, program, ids);
+                        block(body, bound, out, program, ids);
+                    }
+                    block(otherwise, bound, out, program, ids);
+                }
+                StmtKind::Return(Some(e)) | StmtKind::Expr(e) => expr(e, bound, out, program, ids),
+                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            }
+        }
+        bound.truncate(mark);
+    }
+    let mut bound: Vec<String> = f.args.iter().map(|(name, _)| name.clone()).collect();
+    let mut out = Vec::new();
+    block(&f.body, &mut bound, &mut out, program, ids);
+    out
 }
 
 // Visit calls inside arguments, conditions and nested blocks as well as direct calls.
@@ -746,9 +930,10 @@ struct Body<'a, 'b> {
     consts: &'b HashMap<String, ConstValue>,
     externs: &'b HashMap<&'a str, &'a ExternDecl>,
     types: &'b mut Types,
-    locals: HashMap<&'a str, Type>,
+    locals: HashMap<String, Type>,
     loop_depth: usize,
     ret: Option<Type>,
+    current_fn: &'a str,
 }
 
 impl<'a> Body<'a, '_> {
@@ -767,7 +952,7 @@ impl<'a> Body<'a, '_> {
                 format!("name '{name}' already in use"),
             ));
         }
-        self.locals.insert(name, ty);
+        self.locals.insert(name.to_string(), ty);
         Ok(())
     }
 
@@ -1160,7 +1345,42 @@ impl<'a> Body<'a, '_> {
                 if self.locals.contains_key(name.as_str()) || self.consts.contains_key(name.as_str()) {
                     self.local(name, e.pos)?
                 } else if self.ids.contains_key(name.as_str()) {
-                    // Function value: fn(params) -> ret. No capture.
+                    // Function value: fn(params) -> ret. A lambda
+                    // captures enclosing locals by reference: resolve
+                    // its free variables against the current scope,
+                    // box those locals, then check the lambda body
+                    // now so its return type is known here.
+                    if name.starts_with("__lambda_")
+                        && !self.types.checked_fns.contains(name.as_str())
+                    {
+                        let lambda = &self.program[self.ids[name.as_str()]];
+                        let mut captures = Vec::new();
+                        for free in free_vars(lambda, self.program, self.ids) {
+                            if let Some(ty) = self.locals.get(&free).cloned() {
+                                captures.push((free.clone(), ty));
+                                let boxed = self
+                                    .types
+                                    .boxed
+                                    .entry(self.current_fn.to_string())
+                                    .or_default();
+                                if !boxed.contains(&free) {
+                                    boxed.push(free);
+                                }
+                            }
+                        }
+                        self.types.captures.insert(name.clone(), captures);
+                        let ctx = CheckCtx {
+                            program: self.program,
+                            ids: self.ids,
+                            records: self.records,
+                            enums: self.enums,
+                            signatures: self.signatures,
+                            consts: self.consts,
+                            externs: self.externs,
+                        };
+                        let index = self.ids[name.as_str()];
+                        check_one(&ctx, self.types, index)?;
+                    }
                     let params = self.signatures[name.as_str()].clone();
                     let ret = self.types.ret.get(name.as_str()).cloned().ok_or_else(|| {
                         Error::new(e.pos, "E205", format!("function '{name}' used as a value needs a return type annotation"))

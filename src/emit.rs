@@ -27,6 +27,8 @@ pub fn emit(
         indent: 0,
         next_temp: 0,
         current_ret: Type::Void,
+        current_captures: Vec::new(),
+        current_boxed: Vec::new(),
     };
     c.line(format!("\nconst char gc_file[] = {};", quoted_bytes(file)));
     c.record_helpers();
@@ -63,7 +65,20 @@ pub fn emit(
         c.out.push('\n');
         c.next_temp = 0;
         c.current_ret = types.ret[&f.name].clone();
+        c.current_captures = types.captures.get(&f.name).cloned().unwrap_or_default();
+        c.current_boxed = types.boxed.get(&f.name).cloned().unwrap_or_default();
         c.open(signature(f, types));
+        for ((name, _), ty) in f.args.iter().zip(&types.signatures[&f.name]) {
+            if c.current_boxed.contains(name) {
+                let cell = symbol("gw_c_", name);
+                c.line(format!("gc_rec {cell} = gc_record(1);"));
+                c.line(format!(
+                    "{cell}[0].{} = {};",
+                    slot_member(ty),
+                    symbol("gw_v_", name)
+                ));
+            }
+        }
         // `eval` shows the last value without touching the AST or moving
         // diagnostics. An explicit print() already returns void.
         match f.body.split_last() {
@@ -86,7 +101,7 @@ pub fn emit(
     c.out.push('\n');
     c.open("int main(int argc, char **argv)");
     c.line("gc_init(argc, argv);");
-    c.line("gw_f_main();");
+    c.line("gw_f_main(0);");
     c.line("gc_cleanup();");
     c.line("return 0;");
     c.close();
@@ -208,7 +223,7 @@ fn c_type(ty: &Type) -> &'static str {
         Type::Record(_) | Type::Tuple(_) => "gc_rec",
         Type::Map(_) => "gc_map *",
         Type::Enum(_) => "gc_int",
-        Type::Func(..) => "void *",
+        Type::Func(..) => "gc_rec",
         Type::Void => "void",
     }
 }
@@ -276,16 +291,14 @@ fn symbol(prefix: &str, name: &str) -> String {
 fn signature(f: &Function, types: &Types) -> String {
     let ret = c_type(&types.ret[&f.name]);
     let name = symbol("gw_f_", &f.name);
-    let args = if f.args.is_empty() {
-        String::from("void")
-    } else {
+    let mut parts = vec![String::from("void *gw_env")];
+    parts.extend(
         f.args
             .iter()
             .zip(&types.signatures[&f.name])
-            .map(|((n, _), ty)| format!("{} {}", c_type(ty), symbol("gw_v_", n)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+            .map(|((n, _), ty)| format!("{} {}", c_type(ty), symbol("gw_v_", n))),
+    );
+    let args = parts.join(", ");
     format!("static {ret} {name}({args})")
 }
 
@@ -347,6 +360,8 @@ struct Emitter<'a> {
     indent: usize,
     next_temp: usize,
     current_ret: Type,
+    current_captures: Vec<(String, Type)>,
+    current_boxed: Vec<String>,
 }
 
 impl<'a> Emitter<'a> {
@@ -511,9 +526,9 @@ impl<'a> Emitter<'a> {
             .collect::<Vec<_>>()
             .join(", ");
         let wrapper_args = if wrapper_args.is_empty() {
-            "void".to_string()
+            "void *gw_env".to_string()
         } else {
-            wrapper_args
+            format!("void *gw_env, {wrapper_args}")
         };
         self.open(format!(
             "static {} {}({})",
@@ -603,6 +618,7 @@ impl<'a> Emitter<'a> {
         self.open(format!("for (gc_int {i} = 0; {i} < {array}.len; ++{i})"));
         if let Some(index_name) = index_name {
             self.line(format!("gc_int {} = {i};", symbol("gw_v_", index_name)));
+            self.box_declared(index_name, &Type::Int);
         }
         if element == &Type::Int {
             // Integer arrays can also be lazy ranges with no backing data.
@@ -611,6 +627,53 @@ impl<'a> Emitter<'a> {
             let ty = c_type(element);
             self.line(format!("{ty} {var} = (({ty} *){array}.data)[{i}];"));
         }
+        let element = element.clone();
+        self.box_declared(name, &element);
+    }
+
+
+    fn is_boxed(&self, name: &str) -> bool {
+        self.current_boxed.iter().any(|n| n == name)
+    }
+
+    // C lvalue for a local variable: a heap cell slot when boxed or
+    // captured, the plain C variable otherwise.
+    fn var_place(&self, name: &str, ty: &Type) -> String {
+        if let Some(index) = self.current_captures.iter().position(|(n, _)| n == name) {
+            return format!(
+                "((gc_rec)gw_env)[{}].r[0].{}",
+                index + 1,
+                slot_member(ty)
+            );
+        }
+        if self.is_boxed(name) {
+            return format!("{}[0].{}", symbol("gw_c_", name), slot_member(ty));
+        }
+        symbol("gw_v_", name)
+    }
+
+    // Declare a local with an already-staged value expression.
+    fn declare(&mut self, name: &str, ty: &Type, value: &str) {
+        if self.is_boxed(name) {
+            let cell = symbol("gw_c_", name);
+            self.line(format!("gc_rec {cell} = gc_record(1);"));
+            self.line(format!("{cell}[0].{} = {value};", slot_member(ty)));
+        } else {
+            self.line(format!("{} {} = {value};", c_type(ty), symbol("gw_v_", name)));
+        }
+    }
+
+    // Box an already-declared plain C variable (loop variables).
+    fn box_declared(&mut self, name: &str, ty: &Type) {
+        if self.is_boxed(name) {
+            let cell = symbol("gw_c_", name);
+            self.line(format!("gc_rec {cell} = gc_record(1);"));
+            self.line(format!(
+                "{cell}[0].{} = {};",
+                slot_member(ty),
+                symbol("gw_v_", name)
+            ));
+        }
     }
 
     fn statements(&mut self, body: &[Stmt]) {
@@ -618,9 +681,8 @@ impl<'a> Emitter<'a> {
             match &stmt.kind {
                 StmtKind::Let(name, _, e) => {
                     let value = self.expr(e);
-                    let ty = c_type(self.ty(e));
-                    let var = symbol("gw_v_", name);
-                    self.line(format!("{ty} {var} = {value};"));
+                    let ty = self.ty(e).clone();
+                    self.declare(name, &ty, &value);
                 }
                 StmtKind::Assign(target, op, e) => self.assign(target, op.as_deref(), e),
                 StmtKind::If(cond, yes, no) => {
@@ -674,24 +736,24 @@ impl<'a> Emitter<'a> {
                     let value = self.stage(e);
                     let pos = self.locations.packed(stmt.pos);
                     for (index, name) in names.iter().enumerate() {
-                        let var = symbol("gw_v_", name);
-                        if *record_pattern {
+                        let (ty, value) = if *record_pattern {
                             let Type::Record(record) = &source_ty else { unreachable!() };
                             let (field_index, field_ty) = self.field_index(record, name);
-                            self.line(format!("{} {var} = {value}[{field_index}].{};",
-                                c_type(&field_ty), slot_member(&field_ty)));
+                            (field_ty.clone(), format!("{value}[{field_index}].{}", slot_member(&field_ty)))
                         } else if let Type::Tuple(items) = &source_ty {
-                            let item = &items[index];
-                            self.line(format!("{} {var} = {value}[{index}].{};",
-                                c_type(item), slot_member(item)));
+                            let item = items[index].clone();
+                            let text = format!("{value}[{index}].{}", slot_member(&item));
+                            (item, text)
                         } else if let Type::Array(item) = &source_ty {
-                            if **item == Type::Int {
-                                self.line(format!("gc_int {var} = gc_index_int({value}, {index}, {pos});"));
+                            let item = (**item).clone();
+                            let text = if item == Type::Int {
+                                format!("gc_index_int({value}, {index}, {pos})")
                             } else {
-                                self.line(format!("{} {var} = *({} *)gc_index({value}, {index}, {pos});",
-                                    c_type(item), c_type(item)));
-                            }
-                        } else { unreachable!("checked destructuring") }
+                                format!("*({} *)gc_index({value}, {index}, {pos})", c_type(&item))
+                            };
+                            (item, text)
+                        } else { unreachable!("checked destructuring") };
+                        self.declare(name, &ty, &value);
                     }
                 }
                 StmtKind::IfLet(name, source, yes, no, is_ok) => {
@@ -704,12 +766,12 @@ impl<'a> Emitter<'a> {
                     };
                     let test = if *is_ok { format!("{value}.len == 1") } else { format!("{value}.len > 0") };
                     self.open(format!("if ({test})"));
-                    let var = symbol("gw_v_", name);
-                    if inner == Type::Int {
-                        self.line(format!("gc_int {var} = gc_get_int({value}, 0);"));
+                    let bound = if inner == Type::Int {
+                        format!("gc_get_int({value}, 0)")
                     } else {
-                        self.line(format!("{} {var} = (({} *){value}.data)[0];", c_type(&inner), c_type(&inner)));
-                    }
+                        format!("(({} *){value}.data)[0]", c_type(&inner))
+                    };
+                    self.declare(name, &inner, &bound);
                     self.statements(yes);
                     self.close();
                     if !no.is_empty() {
@@ -744,17 +806,17 @@ impl<'a> Emitter<'a> {
         let ty = self.ty(target).clone();
         match &target.kind {
             ExprKind::Var(name) => {
-                let var = symbol("gw_v_", name);
+                let place = self.var_place(name, &ty);
                 let value = match op {
                     None => self.expr(e),
                     Some(op) => {
                         let current = self.fresh();
-                        self.line(format!("{} {current} = {var};", c_type(&ty)));
+                        self.line(format!("{} {current} = {place};", c_type(&ty)));
                         let rhs = self.stage(e);
                         self.apply_op(op, &current, &rhs, &ty, pos)
                     }
                 };
-                self.line(format!("{var} = {value};"));
+                self.line(format!("{place} = {value};"));
             }
             ExprKind::Field(object, field) => {
                 let record = match self.ty(object) {
@@ -918,10 +980,49 @@ impl<'a> Emitter<'a> {
                     format!("gc_string({}, {})", quoted(text), text.len())
                 }
                 None => {
-                    if matches!(self.ty(e), Type::Func(..)) && self.program.contains_key(name.as_str()) {
-                        format!("(void *){}", symbol("gw_f_", name))
+                    if matches!(self.ty(e), Type::Func(..))
+                        && self.program.contains_key(name.as_str())
+                    {
+                        // Closure value: slot 0 is the code pointer,
+                        // later slots hold captured variable cells.
+                        let captures = self
+                            .types
+                            .captures
+                            .get(name.as_str())
+                            .cloned()
+                            .unwrap_or_default();
+                        let closure = self.fresh();
+                        self.line(format!(
+                            "gc_rec {closure} = gc_record({});",
+                            captures.len() + 1
+                        ));
+                        self.line(format!(
+                            "{closure}[0].p = (void *){};",
+                            symbol("gw_f_", name)
+                        ));
+                        for (index, (capture, _)) in captures.iter().enumerate() {
+                            // The cell itself travels, so reads and
+                            // writes are shared with the enclosing scope.
+                            let cell = if self
+                                .current_captures
+                                .iter()
+                                .any(|(n, _)| n == capture)
+                            {
+                                let outer = self
+                                    .current_captures
+                                    .iter()
+                                    .position(|(n, _)| n == capture)
+                                    .unwrap();
+                                format!("((gc_rec)gw_env)[{}].r", outer + 1)
+                            } else {
+                                symbol("gw_c_", capture)
+                            };
+                            self.line(format!("{closure}[{}].r = {cell};", index + 1));
+                        }
+                        closure
                     } else {
-                        symbol("gw_v_", name)
+                        let ty = self.ty(e).clone();
+                        self.var_place(name, &ty)
                     }
                 }
             },
@@ -1114,10 +1215,13 @@ impl<'a> Emitter<'a> {
                 let fn_value = self.stage(callee);
                 let mut values = Vec::new();
                 for arg in args { values.push(self.stage(arg)); }
-                let param_types = params.iter().map(|t| c_type(t)).collect::<Vec<_>>().join(", ");
-                let param_types = if param_types.is_empty() { "void".into() } else { param_types };
+                let mut param_types = vec!["void *".to_string()];
+                param_types.extend(params.iter().map(|t| c_type(t).to_string()));
+                let param_types = param_types.join(", ");
+                let mut call_values = vec![fn_value.clone()];
+                call_values.extend(values);
                 self.line(format!("gc_enter({pos});"));
-                let call = format!("(({} (*)({})) {fn_value})({})", c_type(ret), param_types, values.join(", "));
+                let call = format!("(({} (*)({})) {fn_value}[0].p)({})", c_type(ret), param_types, call_values.join(", "));
                 if **ret == Type::Void {
                     self.line(format!("{call};"));
                     self.line("gc_leave();");
@@ -1435,7 +1539,7 @@ impl<'a> Emitter<'a> {
             }
             param_index += 1;
         }
-        let mut call_args: Vec<String> = Vec::new();
+        let mut call_args: Vec<String> = vec!["0".to_string()];
         if let Some(receiver) = receiver { call_args.push(receiver); }
         for index in 0..fixed {
             match values[index].take() {
@@ -1484,13 +1588,19 @@ impl<'a> Emitter<'a> {
             return self.call_user(name, args, None, pos);
         }
         if let Some(Type::Func(params, ret)) = self.types.local_calls.get(&src_pos).cloned() {
-            let fn_value = symbol("gw_v_", name);
+            let fn_ty = Type::Func(params.clone(), ret.clone());
+            let place = self.var_place(name, &fn_ty);
+            let fn_value = self.fresh();
+            self.line(format!("gc_rec {fn_value} = {place};"));
             let mut values = Vec::new();
             for arg in args { values.push(self.stage(arg)); }
-            let param_types = params.iter().map(|t| c_type(t)).collect::<Vec<_>>().join(", ");
-            let param_types = if param_types.is_empty() { "void".into() } else { param_types };
+            let mut param_types = vec!["void *".to_string()];
+            param_types.extend(params.iter().map(|t| c_type(t).to_string()));
+            let param_types = param_types.join(", ");
+            let mut call_values = vec![fn_value.clone()];
+            call_values.extend(values);
             self.line(format!("gc_enter({pos});"));
-            let call = format!("(({} (*)({})) {fn_value})({})", c_type(&ret), param_types, values.join(", "));
+            let call = format!("(({} (*)({})) {fn_value}[0].p)({})", c_type(&ret), param_types, call_values.join(", "));
             if *ret == Type::Void {
                 self.line(format!("{call};"));
                 self.line("gc_leave();");
@@ -1503,7 +1613,9 @@ impl<'a> Emitter<'a> {
         }
         let values: Vec<_> = args.iter().map(|e| self.stage(e)).collect();
         if self.types.externs.iter().any(|decl| decl.name == name) {
-            return format!("{}({})", symbol("gw_x_", name), values.join(", "));
+            let mut all = vec!["0".to_string()];
+            all.extend(values);
+            return format!("{}({})", symbol("gw_x_", name), all.join(", "));
         }
         match name {
             "print" => {

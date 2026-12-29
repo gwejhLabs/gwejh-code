@@ -1519,3 +1519,27 @@ package manager (import file + `std:` cukup untuk satu executable).
 - Angka boleh memakai garis bawah pemisah digit: `12_500`,
   `0xFF_FF`, `1_000.5`. Fixture selfhost sudah memakainya sejak
   1.3.1; compiler-nya sendiri baru menerima sekarang.
+
+## 31. Versi 1.3.3 — closure capture
+
+Lambda sekarang menangkap variabel di sekitarnya **by-reference**:
+variabel yang ditangkap disimpan di sel heap, jadi perubahan terlihat
+dari dua arah dan bertahan antar panggilan.
+
+```gw
+fn make_counter(start: int) -> fn() -> int {
+    let n = start
+    return fn() -> int {
+        n += 1
+        return n
+    }
+}
+let a = make_counter(10)
+print(a(), a())   // 11 12
+```
+
+Tiap iterasi `for` menangkap selnya sendiri, jadi closure yang dibuat
+di dalam loop mengingat nilai iterasinya masing-masing. Contoh penuh:
+`examples/closure.gw`. Batasnya: lambda tidak bisa menangkap dirinya
+sendiri lewat variabel tempat ia disimpan (`let f = fn(...) = f(...)`
+ditolak); untuk rekursi pakai fungsi bernama.

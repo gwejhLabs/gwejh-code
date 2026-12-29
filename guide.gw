@@ -50,7 +50,7 @@ print(args())
 print(len("héllo🌏")) // len(str) O(1): jumlah codepoint di-cache di struct string
 // 0.8 fondasi: method record + default field/arg, rest/spread/pipe,
 // optional T?/none/??/?. , result T!/ok/err/try, enum+match, tuple+
-// destructuring, fn value/lambda tanpa capture, comprehension, for i,x,
+// destructuring, fn value/lambda dengan closure capture by-reference, comprehension, for i,x,
 // break/continue, interpolasi "${x}", format, print(a,b), in, slice xs[1:].
 record User08 { name: str, age: int = 0, fn greet() -> str = "halo " + self.name }
 enum Status08 { Pending, Done }

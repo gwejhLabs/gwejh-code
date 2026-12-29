@@ -762,9 +762,12 @@ fn parse_prefix(p: Parser) -> Node {
         p.i -= 1
         let pos = t.pos + p.pos_offset
         // Nama lambda sama dengan compiler: __lambda_<pos>_<n>.
+        // Nomor diberikan sesudah badan selesai dibaca, jadi lambda
+        // bersarang mendapat nomor lebih dulu, sama seperti compiler.
+        let function = parse_lambda(p, "?")
         p.lambda_count += 1
         let name = "__lambda_" + str(pos) + "_" + str(p.lambda_count)
-        let function = parse_lambda(p, name)
+        function.text = "fn " + name
         p.lambdas = append(p.lambdas, function)
         return nd("var", "var " + name)
     }

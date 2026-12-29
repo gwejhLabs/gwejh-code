@@ -1,0 +1,30 @@
+// Closure capture: lambda menangkap variabel sekitarnya by reference.
+// Counter berbagi sel yang sama antar panggilan; tiap iterasi loop
+// menangkap selnya sendiri.
+fn make_counter(start: int) -> fn() -> int {
+    let n = start
+    return fn() -> int {
+        n += 1
+        return n
+    }
+}
+
+let a = make_counter(10)
+let b = make_counter(100)
+print(a(), a(), b())
+let factor = 3
+let scale = fn(x: int) = x * factor
+print(scale(7))
+factor = 4
+print(scale(7))
+let fns: [fn() -> int] = []
+for i in range(3) {
+    fns = append(fns, fn() -> int = i * 10)
+}
+print(fns[0](), fns[1](), fns[2]())
+let base = 5
+let add = fn(x: int) -> int {
+    let twice = fn(y: int) -> int = y + base
+    return twice(x)
+}
+print(add(1))

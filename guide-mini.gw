@@ -16,7 +16,7 @@ print(1.5*2.0) // float f64; float(int|str), int(float); no int/float mixing
 // FFI: extern "m" fn sqrt(x: float) -> float; extern "SDL2" fn SDL_Init(flags: int) -> int (int/float/bool/str, cc+lib, dinamis)
 // 0.8: record method self + default, fn f(...xs: int), spread [...xs],
 // x |> f(), T?/none/??/?. , T!/ok/err/try, enum+match, tuple/destructure,
-// fn value + lambda tanpa capture, [x*2 for x in xs if x>1], for i,x,
+// fn value + lambda closure capture, [x*2 for x in xs if x>1], for i,x,
 // break/continue, "${x}", regex_match/find/replace/split/valid (anti ReDoS),
 // split/join/trim/lower/upper/sort/reverse, json_*, run_cmd tanpa shell,
 // assert, gw test, import "std:queue".
