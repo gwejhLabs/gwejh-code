@@ -151,6 +151,10 @@ pub enum StmtKind {
     IfLet(String, Expr, Vec<Stmt>, Vec<Stmt>, bool),
     Return(Option<Expr>),
     Expr(Expr),
+    /// `throw expr` — raise an exception carrying any value.
+    Throw(Expr),
+    /// `try { ... } catch (e [: type]) { ... } [finally { ... }]`
+    TryCatch(Vec<Stmt>, String, Option<Type>, Vec<Stmt>, Vec<Stmt>),
 }
 
 #[derive(Clone, Debug)]
@@ -516,7 +520,12 @@ pub fn shift_stmt_pos(s: &mut Stmt, base: usize) {
             yes.iter_mut().for_each(|s| shift_stmt_pos(s, base));
             no.iter_mut().for_each(|s| shift_stmt_pos(s, base));
         }
-        StmtKind::Return(Some(e)) => shift_expr_pos(e, base),
+        StmtKind::Return(Some(e)) | StmtKind::Throw(e) => shift_expr_pos(e, base),
+        StmtKind::TryCatch(body, _, _, catch_body, finally_body) => {
+            body.iter_mut().for_each(|s| shift_stmt_pos(s, base));
+            catch_body.iter_mut().for_each(|s| shift_stmt_pos(s, base));
+            finally_body.iter_mut().for_each(|s| shift_stmt_pos(s, base));
+        }
         StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
     }
     if let StmtKind::While(_, body) = &mut s.kind {
@@ -1028,7 +1037,28 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn statement(&mut self) -> Result<Stmt, Error> {
         let pos = self.pos();
-        let kind = if self.eat("break") {
+        let kind = if self.eat_name("throw") {
+            StmtKind::Throw(self.value()?)
+        } else if matches!(self.tokens[0].kind, Kind::Name("try"))
+            && matches!(self.tokens.get(1).map(|t| &t.kind), Some(Kind::Fixed("{")))
+        {
+            self.tokens.pop_front();
+            let body = self.block()?;
+            if !self.eat_name("catch") {
+                return Err(self.error("try block needs `catch (e) { ... }`"));
+            }
+            self.expect("(")?;
+            let name = self.name()?;
+            let ty = if self.eat(":") { Some(self.ty()?) } else { None };
+            self.expect(")")?;
+            let catch_body = self.block()?;
+            let finally_body = if self.eat_name("finally") {
+                self.block()?
+            } else {
+                Vec::new()
+            };
+            StmtKind::TryCatch(body, name, ty, catch_body, finally_body)
+        } else if self.eat("break") {
             StmtKind::Break
         } else if self.eat("continue") {
             StmtKind::Continue
@@ -1938,6 +1968,27 @@ fn dump_stmt(out: &mut String, depth: usize, stmt: &Stmt) {
             }
             dump_line(out, depth + 1, "else");
             dump_block(out, depth + 2, otherwise);
+        }
+        StmtKind::Throw(value) => {
+            line(out, "throw".into());
+            dump_expr(out, depth + 1, value);
+        }
+        StmtKind::TryCatch(body, name, ty, catch_body, finally_body) => {
+            line(out, "try".into());
+            dump_block(out, depth + 1, body);
+            dump_line(
+                out,
+                depth + 1,
+                &match ty {
+                    Some(ty) => format!("catch {name} {}", dump_type(ty)),
+                    None => format!("catch {name}"),
+                },
+            );
+            dump_block(out, depth + 2, catch_body);
+            if !finally_body.is_empty() {
+                dump_line(out, depth + 1, "finally");
+                dump_block(out, depth + 2, finally_body);
+            }
         }
         StmtKind::Return(value) => {
             line(out, "return".into());

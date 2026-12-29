@@ -1,3 +1,11 @@
+## Version 1.3.6 — exceptions
+
+`throw value` raises any value; `try { } catch (e) { }` binds the
+message as `str`, `catch (e: int)` catches only that type and
+rethrows the rest, and `finally` runs on every path. Prefer `T!`
+results for nearby failures; exceptions cross many call layers. See
+`examples/exceptions.gw`.
+
 ## Version 1.3.5 — inheritance, interfaces, traits
 
 `record Dog extends Animal` inherits fields and methods and may

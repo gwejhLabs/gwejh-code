@@ -449,6 +449,36 @@ fn parse_lvalue(p: Parser) -> Node {
 
 fn parse_statement(p: Parser) -> Node {
     if p.err != "" { return nd("error", "error") }
+    if at_name(p, "throw") {
+        p.i += 1
+        let node = nd("throw", "throw")
+        add(node, parse_expr(p, 0))
+        return node
+    }
+    if at_name(p, "try") && peek_at(p, 1).text == "{" {
+        p.i += 1
+        let node = nd("try", "try")
+        for stmt in parse_block(p) { add(node, stmt) }
+        if !at_name(p, "catch") {
+            return fail(p, "try block needs catch")
+        }
+        p.i += 1
+        expect(p, "(")
+        let name = parse_name(p)
+        let catch_text = "catch " + name
+        if eat(p, ":") { catch_text = catch_text + " " + parse_type(p) }
+        expect(p, ")")
+        let catch_node = nd("catch", catch_text)
+        for stmt in parse_block(p) { add(catch_node, stmt) }
+        add(node, catch_node)
+        if at_name(p, "finally") {
+            p.i += 1
+            let finally_node = nd("finally", "finally")
+            for stmt in parse_block(p) { add(finally_node, stmt) }
+            add(node, finally_node)
+        }
+        return node
+    }
     if eat(p, "break") { return nd("break", "break") }
     if eat(p, "continue") { return nd("continue", "continue") }
     if eat(p, "let") {

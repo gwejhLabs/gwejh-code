@@ -1093,3 +1093,17 @@ fn inheritance_interface_trait_dispatch() {
     );
     assert_eq!(out, "halo, Bimo guk guk\n");
 }
+
+#[test]
+fn exceptions_throw_catch_finally() {
+    let out = run(
+        "fn risky(n: int) -> int {\n\
+             if n < 0 { throw \"negatif\" }\n\
+             if n == 0 { throw 404 }\n\
+             return n * 2 }\n\
+         try { print(risky(-1)) } catch (e) { print(\"catch\", e) }\n\
+         finally { print(\"finally\") }\n\
+         try { risky(0) } catch (code: int) { print(\"kode\", code) }",
+    );
+    assert_eq!(out, "catch negatif\nfinally\nkode 404\n");
+}

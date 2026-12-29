@@ -1589,3 +1589,25 @@ record Dog extends Animal {
 yang isinya Dog tetap memanggil `speak()` milik Dog. Trait memberi
 method default (`greet()`) yang diwarisi record pengimplementasi.
 Contoh penuh: `examples/inheritance.gw`.
+
+## 34. Versi 1.3.6 — exception
+
+```gw
+fn risky(n: int) -> int {
+    if n < 0 { throw "negatif" }
+    return n * 2
+}
+try {
+    print(risky(-1))
+} catch (e) {
+    print("tertangkap:", e)
+} finally {
+    print("finally selalu jalan")
+}
+```
+
+`throw` melempar nilai apa pun. `catch (e)` mengikat pesannya
+sebagai `str`; `catch (e: int)` hanya menangkap exception bertipe
+`int` dan meneruskan tipe lain ke luar. Untuk kegagalan biasa yang
+dekat, result `T!` tetap pilihan utama; exception untuk menembus
+banyak lapisan panggilan. Contoh: `examples/exceptions.gw`.

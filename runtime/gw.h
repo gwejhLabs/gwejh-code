@@ -53,6 +53,23 @@ static inline void gc_enter(gc_int loc) {
     if (++gc_depth > gc_depth_limit) gc_too_deep(loc);
 }
 static inline void gc_leave(void) { --gc_depth; }
+/* Exceptions: throw/catch over setjmp. A frame lives on the C stack
+ * of the try block; throw stores the value and longjmps to the
+ * innermost frame, restoring the call depth recorded at push. */
+typedef struct { long regs[16]; } gc_jmp_buf;
+int gc_setjmp(gc_jmp_buf *);
+void gc_longjmp(gc_jmp_buf *, int);
+typedef struct gc_exc_frame {
+    gc_jmp_buf buf;
+    struct gc_exc_frame *prev;
+    gc_slot value;
+    int tag;
+    void *aux;
+    gc_int depth;
+} gc_exc_frame;
+void gc_exc_push(gc_exc_frame *);
+void gc_exc_pop(void);
+void gc_throw(gc_slot, int, void *, gc_int);
 gc_int gc_add(gc_int, gc_int, gc_int);
 gc_int gc_sub(gc_int, gc_int, gc_int);
 gc_int gc_mul(gc_int, gc_int, gc_int);

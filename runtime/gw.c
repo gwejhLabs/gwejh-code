@@ -250,6 +250,96 @@ gc_int gc_depth_limit = 10000;
 
 void gc_too_deep(gc_int loc) { fail(loc, "R006 recursion too deep"); }
 
+static gc_exc_frame *gc_exc_current;
+void gc_exc_push(gc_exc_frame *frame) {
+    frame->prev = gc_exc_current;
+    frame->depth = gc_depth;
+    gc_exc_current = frame;
+}
+void gc_exc_pop(void) {
+    if (gc_exc_current) gc_exc_current = gc_exc_current->prev;
+}
+void gc_throw(gc_slot value, int tag, void *aux, gc_int loc) {
+    gc_exc_frame *frame = gc_exc_current;
+    if (!frame) {
+        gc_str message = gc_slot_str(value, tag, aux);
+        fprintf(stderr, "uncaught exception: %.*s\n", (int)message.len, message.data);
+        (void)loc;
+        exit(1);
+    }
+    frame->value = value;
+    frame->tag = tag;
+    frame->aux = aux;
+    gc_depth = frame->depth;
+    gc_longjmp(&frame->buf, 1);
+}
+
+/* Own setjmp/longjmp: the static runtime links no libc setjmp.
+ * Saves callee-saved registers, stack pointer, and return address. */
+#if defined(__x86_64__)
+__asm__(
+    ".globl gc_setjmp\n"
+    "gc_setjmp:\n"
+    " mov %rbx, 0(%rdi)\n"
+    " mov %rbp, 8(%rdi)\n"
+    " mov %r12, 16(%rdi)\n"
+    " mov %r13, 24(%rdi)\n"
+    " mov %r14, 32(%rdi)\n"
+    " mov %r15, 40(%rdi)\n"
+    " lea 8(%rsp), %rax\n"
+    " mov %rax, 48(%rdi)\n"
+    " mov (%rsp), %rax\n"
+    " mov %rax, 56(%rdi)\n"
+    " xor %eax, %eax\n"
+    " ret\n"
+    ".globl gc_longjmp\n"
+    "gc_longjmp:\n"
+    " mov %esi, %eax\n"
+    " test %eax, %eax\n"
+    " jne 1f\n"
+    " inc %eax\n"
+    "1:\n"
+    " mov 0(%rdi), %rbx\n"
+    " mov 8(%rdi), %rbp\n"
+    " mov 16(%rdi), %r12\n"
+    " mov 24(%rdi), %r13\n"
+    " mov 32(%rdi), %r14\n"
+    " mov 40(%rdi), %r15\n"
+    " mov 48(%rdi), %rsp\n"
+    " jmp *56(%rdi)\n");
+#elif defined(__aarch64__)
+__asm__(
+    ".globl gc_setjmp\n"
+    "gc_setjmp:\n"
+    " stp x19, x20, [x0]\n"
+    " stp x21, x22, [x0, #16]\n"
+    " stp x23, x24, [x0, #32]\n"
+    " stp x25, x26, [x0, #48]\n"
+    " stp x27, x28, [x0, #64]\n"
+    " stp x29, x30, [x0, #80]\n"
+    " mov x1, sp\n"
+    " str x1, [x0, #96]\n"
+    " mov w0, #0\n"
+    " ret\n"
+    ".globl gc_longjmp\n"
+    "gc_longjmp:\n"
+    " ldp x19, x20, [x0]\n"
+    " ldp x21, x22, [x0, #16]\n"
+    " ldp x23, x24, [x0, #32]\n"
+    " ldp x25, x26, [x0, #48]\n"
+    " ldp x27, x28, [x0, #64]\n"
+    " ldp x29, x30, [x0, #80]\n"
+    " ldr x2, [x0, #96]\n"
+    " mov sp, x2\n"
+    " mov w0, w1\n"
+    " cbnz w0, 1f\n"
+    " mov w0, #1\n"
+    "1:\n"
+    " ret\n");
+#else
+#error "gc_setjmp needs an x86_64 or aarch64 port"
+#endif
+
 /* Generated programs get a generous stack (capped by the hard limit) and a
  * matching activation limit, so deep recursion either works or fails with
  * R006 instead of segfaulting. One KiB per activation covers the locals and

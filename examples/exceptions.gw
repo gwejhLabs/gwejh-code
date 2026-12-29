@@ -1,0 +1,37 @@
+// Exception: throw nilai apa pun, catch (e) mengikat pesan str,
+// catch (e: int) hanya menangkap tipe itu dan meneruskan sisanya.
+// finally jalan di semua jalur: normal, catch, break, return.
+fn risky(n: int) -> int {
+    if n < 0 { throw "negatif: " + str(n) }
+    if n == 0 { throw 404 }
+    return n * 2
+}
+fn main2() -> int {
+    try {
+        print(risky(21))
+        print(risky(-1))
+        print("tidak sampai")
+    } catch (e) {
+        print("tertangkap:", e)
+    } finally {
+        print("finally jalan")
+    }
+    try {
+        risky(0)
+    } catch (code: int) {
+        print("kode", code)
+    }
+    for i in range(5) {
+        try {
+            if i == 2 { break }
+            if i == 1 { throw "satu" }
+            print("i", i)
+        } catch (e) {
+            print("catch", e)
+        } finally {
+            print("fin", i)
+        }
+    }
+    return 7
+}
+print(main2())

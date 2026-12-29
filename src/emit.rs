@@ -30,6 +30,8 @@ pub fn emit(
         current_captures: Vec::new(),
         current_boxed: Vec::new(),
         current_fn: String::new(),
+        try_finally: Vec::new(),
+        loop_try_depth: Vec::new(),
     };
     c.line(format!("\nconst char gc_file[] = {};", quoted_bytes(file)));
     c.record_helpers();
@@ -70,6 +72,8 @@ pub fn emit(
         c.current_fn = f.name.clone();
         c.current_captures = types.captures.get(&f.name).cloned().unwrap_or_default();
         c.current_boxed = types.boxed.get(&f.name).cloned().unwrap_or_default();
+        c.try_finally.clear();
+        c.loop_try_depth.clear();
         c.open(signature(f, types));
         for ((name, _), ty) in f.args.iter().zip(&types.signatures[&f.name]) {
             if c.current_boxed.contains(name) {
@@ -159,7 +163,13 @@ fn reachable(program: &[Function]) -> std::collections::HashSet<String> {
         for stmt in body {
             match &stmt.kind {
                 StmtKind::Let(_, _, e) | StmtKind::Expr(e) | StmtKind::Return(Some(e))
+                | StmtKind::Throw(e)
                 | StmtKind::LetPattern(_, _, e) => expr(e, out),
+                StmtKind::TryCatch(body, _, _, catch_body, finally_body) => {
+                    stmts(body, out);
+                    stmts(catch_body, out);
+                    stmts(finally_body, out);
+                }
                 StmtKind::Assign(target, _, e) => { expr(target, out); expr(e, out); }
                 StmtKind::If(cond, yes, no) | StmtKind::IfLet(_, cond, yes, no, _) => {
                     expr(cond, out); stmts(yes, out); stmts(no, out);
@@ -366,6 +376,8 @@ struct Emitter<'a> {
     current_captures: Vec<(String, Type)>,
     current_boxed: Vec<String>,
     current_fn: String,
+    try_finally: Vec<Vec<Stmt>>,
+    loop_try_depth: Vec<usize>,
 }
 
 impl<'a> Emitter<'a> {
@@ -812,6 +824,18 @@ impl<'a> Emitter<'a> {
         }
     }
 
+
+    // Run finally blocks for try frames above `depth`, innermost
+    // first, popping their exception frames. Used by return/break/
+    // continue leaving a try block.
+    fn leave_tries(&mut self, depth: usize) {
+        while self.try_finally.len() > depth {
+            let finally_body = self.try_finally.pop().unwrap();
+            self.line("gc_exc_pop();");
+            self.statements(&finally_body);
+        }
+    }
+
     fn statements(&mut self, body: &[Stmt]) {
         for stmt in body {
             match &stmt.kind {
@@ -837,21 +861,35 @@ impl<'a> Emitter<'a> {
                     self.open("for (;;)");
                     let test = self.expr(cond);
                     self.line(format!("if (!({test})) break;"));
+                    self.loop_try_depth.push(self.try_finally.len());
                     self.statements(body);
+                    self.loop_try_depth.pop();
                     self.close();
                 }
                 StmtKind::For(name, source, body) => {
                     self.open_for(name, source);
+                    self.loop_try_depth.push(self.try_finally.len());
                     self.statements(body);
+                    self.loop_try_depth.pop();
                     self.close();
                 }
                 StmtKind::ForPair(index_name, name, source, body) => {
                     self.open_for_pair(Some(index_name), name, source);
+                    self.loop_try_depth.push(self.try_finally.len());
                     self.statements(body);
+                    self.loop_try_depth.pop();
                     self.close();
                 }
-                StmtKind::Break => self.line("break;"),
-                StmtKind::Continue => self.line("continue;"),
+                StmtKind::Break => {
+                    let depth = self.loop_try_depth.last().copied().unwrap_or(0);
+                    self.leave_tries(depth);
+                    self.line("break;");
+                }
+                StmtKind::Continue => {
+                    let depth = self.loop_try_depth.last().copied().unwrap_or(0);
+                    self.leave_tries(depth);
+                    self.line("continue;");
+                }
                 StmtKind::Match(subject, cases, otherwise) => {
                     let subject_ty = self.ty(subject).clone();
                     let value = self.stage(subject);
@@ -916,15 +954,72 @@ impl<'a> Emitter<'a> {
                         self.close();
                     }
                 }
-                StmtKind::Return(None) => self.line("return;"),
+                StmtKind::Return(None) => {
+                    self.leave_tries(0);
+                    self.line("return;");
+                }
                 StmtKind::Return(Some(e)) => {
-                    let value = self.expr(e);
-                    if self.ty(e) == &Type::Void {
-                        self.line(format!("{value};"));
+                    let value = self.stage(e);
+                    let void = self.ty(e) == &Type::Void;
+                    self.leave_tries(0);
+                    if void {
                         self.line("return;");
                     } else {
                         self.line(format!("return {value};"));
                     }
+                }
+                StmtKind::Throw(e) => {
+                    let ty = self.ty(e).clone();
+                    let value = self.stage(e);
+                    let slot = self.fresh();
+                    let pos = self.locations.packed(stmt.pos);
+                    self.line(format!("gc_slot {slot};"));
+                    self.line(format!("{slot}.{} = {value};", slot_member(&ty)));
+                    self.line(format!(
+                        "gc_throw({slot}, {}, {}, {pos});",
+                        tag_of(&ty),
+                        aux_of(&ty)
+                    ));
+                }
+                StmtKind::TryCatch(body, name, ty, catch_body, finally_body) => {
+                    let frame = self.fresh();
+                    self.line(format!("gc_exc_frame {frame};"));
+                    self.line(format!("gc_exc_push(&{frame});"));
+                    self.open(format!("if (gc_setjmp(&{frame}.buf) == 0)"));
+                    self.try_finally.push(finally_body.clone());
+                    self.statements(body);
+                    self.try_finally.pop();
+                    self.line("gc_exc_pop();");
+                    self.close();
+                    self.open("else");
+                    self.line("gc_exc_pop();");
+                    match ty {
+                        Some(catch_ty) => {
+                            self.open(format!(
+                                "if ({frame}.tag != {} || {frame}.aux != {})",
+                                tag_of(catch_ty),
+                                aux_of(catch_ty)
+                            ));
+                            self.statements(finally_body);
+                            let pos = self.locations.packed(stmt.pos);
+                            self.line(format!(
+                                "gc_throw({frame}.value, {frame}.tag, {frame}.aux, {pos});"
+                            ));
+                            self.close();
+                            let bound =
+                                format!("{frame}.value.{}", slot_member(catch_ty));
+                            self.declare(name, catch_ty, &bound);
+                        }
+                        None => {
+                            let bound = format!(
+                                "gc_slot_str({frame}.value, {frame}.tag, {frame}.aux)"
+                            );
+                            self.declare(name, &Type::Str, &bound);
+                        }
+                    }
+                    self.statements(catch_body);
+                    self.close();
+                    self.statements(finally_body);
                 }
                 StmtKind::Expr(e) => {
                     let value = self.expr(e);

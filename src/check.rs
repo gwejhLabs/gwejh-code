@@ -684,7 +684,17 @@ fn subst_block(stmts: &mut [Stmt], map: &HashMap<String, Type>) {
                 }
                 subst_block(otherwise, map);
             }
-            StmtKind::Return(Some(e)) | StmtKind::Expr(e) => subst_expr(e, map),
+            StmtKind::Return(Some(e)) | StmtKind::Expr(e) | StmtKind::Throw(e) => {
+                subst_expr(e, map)
+            }
+            StmtKind::TryCatch(body, _, ty, catch_body, finally_body) => {
+                if let Some(ty) = ty {
+                    *ty = subst_type(ty, map);
+                }
+                subst_block(body, map);
+                subst_block(catch_body, map);
+                subst_block(finally_body, map);
+            }
             _ => {}
         }
     }
@@ -836,7 +846,17 @@ fn collect_block_names(stmts: &[Stmt], out: &mut Vec<String>) {
                 }
                 collect_block_names(otherwise, out);
             }
-            StmtKind::Return(Some(e)) | StmtKind::Expr(e) => collect_expr_names(e, out),
+            StmtKind::Return(Some(e)) | StmtKind::Expr(e) | StmtKind::Throw(e) => {
+                collect_expr_names(e, out)
+            }
+            StmtKind::TryCatch(body, _, ty, catch_body, finally_body) => {
+                if let Some(ty) = ty {
+                    collect_type_names(ty, out);
+                }
+                collect_block_names(body, out);
+                collect_block_names(catch_body, out);
+                collect_block_names(finally_body, out);
+            }
             _ => {}
         }
     }
@@ -1081,7 +1101,14 @@ fn rewrite_generic_calls(stmts: &mut [Stmt], function: &str, calls: &HashMap<(St
                 }
                 rewrite_generic_calls(otherwise, function, calls);
             }
-            StmtKind::Return(Some(e)) | StmtKind::Expr(e) => expr(e, function, calls),
+            StmtKind::Return(Some(e)) | StmtKind::Expr(e) | StmtKind::Throw(e) => {
+                expr(e, function, calls)
+            }
+            StmtKind::TryCatch(body, _, _, catch_body, finally_body) => {
+                rewrite_generic_calls(body, function, calls);
+                rewrite_generic_calls(catch_body, function, calls);
+                rewrite_generic_calls(finally_body, function, calls);
+            }
             _ => {}
         }
     }
@@ -1901,7 +1928,16 @@ fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> 
                     }
                     block(otherwise, bound, out, program, ids);
                 }
-                StmtKind::Return(Some(e)) | StmtKind::Expr(e) => expr(e, bound, out, program, ids),
+                StmtKind::Return(Some(e)) | StmtKind::Expr(e) | StmtKind::Throw(e) => {
+                    expr(e, bound, out, program, ids)
+                }
+                StmtKind::TryCatch(body, name, _, catch_body, finally_body) => {
+                    block(body, bound, out, program, ids);
+                    bound.push(name.clone());
+                    block(catch_body, bound, out, program, ids);
+                    bound.pop();
+                    block(finally_body, bound, out, program, ids);
+                }
                 StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
             }
         }
@@ -1968,7 +2004,13 @@ fn calls(stmts: &[Stmt], visit: &mut impl FnMut(&str)) {
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::Let(_, _, e) | StmtKind::Expr(e) | StmtKind::Return(Some(e))
+            | StmtKind::Throw(e)
             | StmtKind::LetPattern(_, _, e) => expr(e, visit),
+            StmtKind::TryCatch(body, _, _, catch_body, finally_body) => {
+                calls(body, visit);
+                calls(catch_body, visit);
+                calls(finally_body, visit);
+            }
             StmtKind::Assign(target, _, e) => { expr(target, visit); expr(e, visit); }
             StmtKind::If(cond, yes, no) | StmtKind::IfLet(_, cond, yes, no, _) => {
                 expr(cond, visit); calls(yes, visit); calls(no, visit);
@@ -2435,6 +2477,28 @@ impl<'a> Body<'a, '_> {
                 }
                 StmtKind::Expr(e) => {
                     self.expr(e)?;
+                }
+                StmtKind::Throw(e) => {
+                    let ty = self.value(e)?;
+                    if ty == Type::Void {
+                        return Err(Error::new(e.pos, "E212", "cannot throw void"));
+                    }
+                    returns = true;
+                }
+                StmtKind::TryCatch(body, name, ty, catch_body, finally_body) => {
+                    let body_returns = self.block(body)?;
+                    let catch_ty = match ty {
+                        Some(ty) => {
+                            validate_type(ty, s.pos, self.records, self.enums)?
+                        }
+                        None => Type::Str,
+                    };
+                    self.bind(name, catch_ty, s.pos)?;
+                    let catch_returns = self.block(catch_body);
+                    self.locals.remove(name.as_str());
+                    let catch_returns = catch_returns?;
+                    let finally_returns = self.block(finally_body)?;
+                    returns = (body_returns && catch_returns) || finally_returns;
                 }
             }
         }
