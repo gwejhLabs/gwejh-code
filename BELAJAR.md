@@ -1678,3 +1678,10 @@ signature JSON termasuk efeknya. Contoh: `examples/effects.gw`.
 int/float/bool, lokal, if/while/for-range, rekursi, dan print
 angka lewat import `env.print_i64`. Rakit dengan `wat2wasm`.
 Contoh: `examples/wasm.gw` (176 byte sesudah dirakit).
+
+## 41. Versi 1.4.3 — stdlib besar
+
+Modul baru: `std:csv`, `std:config`, `std:log`, `std:xml`,
+`std:ws`, `std:sql`, `std:ui`, `std:ai`, `std:image`,
+`std:audio`. Contoh gabungan: `examples/stdlib.gw`. Detail dan
+batas jujurnya di STDLIB.md.

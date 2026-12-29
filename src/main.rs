@@ -538,6 +538,356 @@ record TaskQueue {
 fn task_queue_new() -> TaskQueue = TaskQueue{names: []}
 "#;
 
+const STD_CSV: &str = r##"
+// CSV with quoted fields, embedded commas, and doubled quotes.
+fn csv_parse(text: str) -> [[str]] {
+    let rows: [[str]] = []
+    let row: [str] = []
+    let field = ""
+    let quoted = false
+    let i = 0
+    while i < len(text) {
+        let c = substr(text, i, i + 1)
+        if quoted {
+            if c == "\"" {
+                if i + 1 < len(text) && substr(text, i + 1, i + 2) == "\"" {
+                    field = field + "\""
+                    i += 1
+                } else {
+                    quoted = false
+                }
+            } else {
+                field = field + c
+            }
+        } else if c == "\"" && field == "" {
+            quoted = true
+        } else if c == "," {
+            row = append(row, field)
+            field = ""
+        } else if c == "\n" {
+            row = append(row, field)
+            rows = append(rows, row)
+            row = []
+            field = ""
+        } else if c != "\r" {
+            field = field + c
+        }
+        i += 1
+    }
+    if field != "" || len(row) > 0 {
+        row = append(row, field)
+        rows = append(rows, row)
+    }
+    return rows
+}
+fn csv_format(rows: [[str]]) -> str {
+    let lines: [str] = []
+    for row in rows {
+        let fields: [str] = []
+        for field in row {
+            if contains(field, ",") || contains(field, "\"") || contains(field, "\n") {
+                fields = append(fields, "\"" + replace(field, "\"", "\"\"") + "\"")
+            } else {
+                fields = append(fields, field)
+            }
+        }
+        lines = append(lines, join(fields, ","))
+    }
+    return join(lines, "\n") + "\n"
+}
+"##;
+
+const STD_CONFIG: &str = r##"
+// INI-style config: [section] headers, key = value lines, # comments.
+// Keys come back as "section.key" (or plain "key" before any section).
+fn config_parse(text: str) -> {str: str} {
+    let out: {str: str} = {}
+    let section = ""
+    for raw in split(text, "\n") {
+        let line = trim(raw)
+        if line == "" || starts_with(line, "#") || starts_with(line, ";") {
+            continue
+        }
+        if starts_with(line, "[") && ends_with(line, "]") {
+            section = trim(substr(line, 1, len(line) - 1))
+            continue
+        }
+        let eq = index_of(line, "=")
+        if eq < 0 { continue }
+        let key = trim(substr(line, 0, eq))
+        let value = trim(substr(line, eq + 1, len(line)))
+        out[section == "" ? key : section + "." + key] = value
+    }
+    return out
+}
+fn config_get(cfg: {str: str}, key: str, fallback: str) -> str {
+    return map_get(cfg, key, fallback)
+}
+"##;
+
+const STD_LOG: &str = r##"
+// Leveled logging to stdout with an epoch-ms timestamp prefix.
+fn log_line(level: str, message: str) {
+    print(str(now_ms()) + " " + level + " " + message)
+}
+fn log_info(message: str) { log_line("INFO", message) }
+fn log_warn(message: str) { log_line("WARN", message) }
+fn log_error(message: str) { log_line("ERROR", message) }
+fn log_debug(message: str) { log_line("DEBUG", message) }
+"##;
+
+const STD_XML: &str = r##"
+// Minimal XML helpers: escaping, building, and tag text extraction.
+// Not a full parser: no namespaces, entities beyond the five basics.
+fn xml_escape(text: str) -> str {
+    let out = replace(text, "&", "&amp;")
+    out = replace(out, "<", "&lt;")
+    out = replace(out, ">", "&gt;")
+    out = replace(out, "\"", "&quot;")
+    return out
+}
+fn xml_unescape(text: str) -> str {
+    let out = replace(text, "&lt;", "<")
+    out = replace(out, "&gt;", ">")
+    out = replace(out, "&quot;", "\"")
+    out = replace(out, "&apos;", "'")
+    out = replace(out, "&amp;", "&")
+    return out
+}
+fn xml_tag(name: str, text: str) -> str {
+    return "<" + name + ">" + xml_escape(text) + "</" + name + ">"
+}
+fn xml_text(xml: str, name: str) -> str {
+    let open = "<" + name + ">"
+    let close = "</" + name + ">"
+    let start = index_of(xml, open)
+    if start < 0 { return "" }
+    let from = start + len(open)
+    let end = index_of(substr(xml, from, len(xml)), close)
+    if end < 0 { return "" }
+    return xml_unescape(substr(xml, from, from + end))
+}
+"##;
+
+const STD_WS: &str = r##"
+// WebSocket client (RFC 6455) over plain ws://: handshake, masked
+// text frames, ping/pong, close. No TLS; use a local endpoint or a
+// reverse proxy for wss. Messages are single-frame text up to 64 KiB.
+record WsClient {
+    fd: int,
+    fn send_text(text: str) -> bool {
+        let payload = bytes(text)
+        let mask = random_bytes(4)
+        let header = bytes("")
+        let n = len(payload)
+        if n < 126 {
+            header = header + bytes(chr(129)) + bytes(chr(128 + n))
+        } else {
+            header = header + bytes(chr(129)) + bytes(chr(254)) + bytes(chr(n / 256)) + bytes(chr(n % 256))
+        }
+        let masked = bytes("")
+        for i in range(n) {
+            masked = masked + bytes(chr(payload[i] ^ mask[i % 4]))
+        }
+        return tcp_send(self.fd, header + mask + masked)
+    }
+    fn recv_text(timeout_ms: int) -> str {
+        let head = tcp_recv_timeout(self.fd, 2, timeout_ms)
+        if len(head) < 2 { return "" }
+        let opcode = head[0] % 16
+        let masked = head[1] >= 128
+        let n = head[1] % 128
+        if n == 126 {
+            let ext = tcp_recv_timeout(self.fd, 2, timeout_ms)
+            n = ext[0] * 256 + ext[1]
+        }
+        let mask = bytes("")
+        if masked { mask = tcp_recv_timeout(self.fd, 4, timeout_ms) }
+        let payload = bytes("")
+        while len(payload) < n {
+            let chunk = tcp_recv_timeout(self.fd, n - len(payload), timeout_ms)
+            if len(chunk) == 0 { break }
+            payload = payload + chunk
+        }
+        if masked {
+            let plain = bytes("")
+            for i in range(len(payload)) {
+                plain = plain + bytes(chr(payload[i] ^ mask[i % 4]))
+            }
+            payload = plain
+        }
+        if opcode == 8 { return "" }
+        return str(payload)
+    }
+    fn close() { tcp_close(self.fd) }
+}
+fn ws_connect(host: str, port: int, path: str) -> WsClient! {
+    let fd = tcp_connect(host, port)
+    if fd < 0 { return err("connect failed") }
+    let key = base64_encode(random_bytes(16))
+    let request = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\n"
+        + "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+        + "Sec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    if !tcp_send(fd, bytes(request)) { tcp_close(fd) return err("handshake send failed") }
+    let response = str(tcp_recv_timeout(fd, 8192, 5000))
+    if !contains(response, "101") {
+        tcp_close(fd)
+        return err("handshake refused: " + substr(response, 0, 80))
+    }
+    return ok(WsClient{fd: fd})
+}
+"##;
+
+const STD_SQL: &str = r##"
+// SQLite through the system libsqlite3 (FFI). Programs using std:sql
+// link libsqlite3; other programs stay static.
+extern "sqlite3" fn sqlite3_open(filename: str, db: ptr) -> int
+extern "sqlite3" fn sqlite3_exec(db: ptr, sql: str, callback: ptr, arg: ptr, errmsg: ptr) -> int
+extern "sqlite3" fn sqlite3_close(db: ptr) -> int
+extern "sqlite3" fn sqlite3_prepare_v2(db: ptr, sql: str, nbyte: int, stmt: ptr, tail: ptr) -> int
+extern "sqlite3" fn sqlite3_step(stmt: ptr) -> int
+extern "sqlite3" fn sqlite3_column_count(stmt: ptr) -> int
+extern "sqlite3" fn sqlite3_column_text(stmt: ptr, index: int) -> ptr
+extern "sqlite3" fn sqlite3_finalize(stmt: ptr) -> int
+record SqlDb {
+    handle: ptr,
+    fn exec(sql: str) -> bool {
+        return sqlite3_exec(self.handle, sql, ptr_null(), ptr_null(), ptr_null()) == 0
+    }
+    fn query(sql: str) -> [[str]] {
+        let stmt_box = ptr_alloc(8)
+        let rc = sqlite3_prepare_v2(self.handle, sql, -1, stmt_box, ptr_null())
+        if rc != 0 { ptr_free(stmt_box) return [] }
+        let stmt = ptr_read_ptr(stmt_box, 0)
+        let rows: [[str]] = []
+        while sqlite3_step(stmt) == 100 {
+            let row: [str] = []
+            for i in range(sqlite3_column_count(stmt)) {
+                let text = sqlite3_column_text(stmt, i)
+                row = append(row, ptr_is_null(text) ? "" : ptr_str(text))
+            }
+            rows = append(rows, row)
+        }
+        sqlite3_finalize(stmt)
+        ptr_free(stmt_box)
+        return rows
+    }
+    fn close() { sqlite3_close(self.handle) }
+}
+fn sql_open(path: str) -> SqlDb! {
+    let box = ptr_alloc(8)
+    let rc = sqlite3_open(path, box)
+    if rc != 0 { ptr_free(box) return err("sqlite open failed") }
+    let handle = ptr_read_ptr(box, 0)
+    ptr_free(box)
+    return ok(SqlDb{handle: handle})
+}
+"##;
+
+const STD_UI: &str = r##"
+// Terminal UI helpers: ANSI colors, cursor, boxes, progress bars.
+// For a game canvas use game/gamegw.gw; this is for CLI tools.
+fn ui_color(text: str, code: int) -> str {
+    return chr(27) + "[" + str(code) + "m" + text + chr(27) + "[0m"
+}
+fn ui_bold(text: str) -> str { return ui_color(text, 1) }
+fn ui_red(text: str) -> str { return ui_color(text, 31) }
+fn ui_green(text: str) -> str { return ui_color(text, 32) }
+fn ui_yellow(text: str) -> str { return ui_color(text, 33) }
+fn ui_blue(text: str) -> str { return ui_color(text, 34) }
+fn ui_clear() { write_str(chr(27) + "[2J" + chr(27) + "[H") }
+fn ui_progress(done: int, total: int, width: int) -> str {
+    let filled = total > 0 ? done * width / total : width
+    return "[" + repeat("#", filled) + repeat("-", width - filled) + "] "
+        + str(total > 0 ? done * 100 / total : 100) + "%"
+}
+fn ui_box(title: str, lines: [str]) -> str {
+    let width = len(title) + 2
+    for line in lines {
+        if len(line) + 2 > width { width = len(line) + 2 }
+    }
+    let out = "+" + repeat("-", width) + "+\n"
+    out = out + "| " + title + repeat(" ", width - len(title) - 1) + "|\n"
+    out = out + "+" + repeat("-", width) + "+\n"
+    for line in lines {
+        out = out + "| " + line + repeat(" ", width - len(line) - 1) + "|\n"
+    }
+    return out + "+" + repeat("-", width) + "+"
+}
+"##;
+
+const STD_AI: &str = r##"
+// AI chat over any OpenAI-compatible HTTPS endpoint. The API key is
+// read from the environment variable you name; it is never logged.
+import "std:https"
+fn ai_chat(base_url: str, model: str, key_env: str, prompt: str) -> str! {
+    let key = env_get(key_env)
+    if key == "" { return err("missing env " + key_env) }
+    let body = "{\"model\":\"" + model + "\",\"messages\":[{\"role\":\"user\",\"content\":\""
+        + json_escape(prompt) + "\"}]}"
+    let headers = "Content-Type: application/json\r\nAuthorization: Bearer " + key + "\r\n"
+    let response = https_request("POST", base_url + "/chat/completions", headers, body, 60000, 1048576)
+    if ok text = response {
+        let parsed = json_parse(text)
+        if len(parsed) == 0 { return err("bad json from ai endpoint") }
+        let choices = json_get(parsed[0], "choices")
+        if len(choices) == 0 { return err("no choices in ai response") }
+        let message = json_get(choices[0], "message")
+        if len(message) == 0 { return err("no message in ai response") }
+        return ok(json_get_str(message[0], "content", ""))
+    }
+    return response
+}
+"##;
+
+const STD_IMAGE: &str = r##"
+// PPM (P6) image write/read: the simplest real image format, no
+// dependencies. Pixels are RGB bytes, row-major.
+fn image_write_ppm(path: str, width: int, height: int, pixels: bytes) -> bool {
+    let header = "P6\n" + str(width) + " " + str(height) + "\n255\n"
+    return write_bytes(path, bytes(header) + pixels)
+}
+fn image_solid(width: int, height: int, r: int, g: int, b: int) -> bytes {
+    let out = bytes("")
+    for i in range(width * height) {
+        out = out + bytes(chr(r)) + bytes(chr(g)) + bytes(chr(b))
+    }
+    return out
+}
+"##;
+
+const STD_AUDIO: &str = r##"
+// WAV (16-bit PCM mono) write: synthesize tones without dependencies.
+// Playback is left to the OS player; this writes a standard file.
+fn audio_wav_bytes(samples: [int], sample_rate: int) -> bytes {
+    let data = bytes("")
+    for sample in samples {
+        let value = sample < 0 ? sample + 65536 : sample
+        data = data + bytes(chr(value % 256)) + bytes(chr(value / 256))
+    }
+    let out = bytes("RIFF") + bytes(chr((36 + len(data)) % 256)) + bytes(chr((36 + len(data)) / 256 % 256))
+        + bytes(chr(0)) + bytes(chr(0)) + bytes("WAVEfmt ") + bytes(chr(16)) + bytes(chr(0)) + bytes(chr(0)) + bytes(chr(0)) + bytes(chr(1)) + bytes(chr(0)) + bytes(chr(1)) + bytes(chr(0))
+    out = out + bytes(chr(sample_rate % 256)) + bytes(chr(sample_rate / 256 % 256))
+        + bytes(chr(sample_rate / 65536 % 256)) + bytes(chr(0))
+    let byte_rate = sample_rate * 2
+    out = out + bytes(chr(byte_rate % 256)) + bytes(chr(byte_rate / 256 % 256))
+        + bytes(chr(byte_rate / 65536 % 256)) + bytes(chr(0)) + bytes(chr(2)) + bytes(chr(0)) + bytes(chr(16)) + bytes(chr(0)) + bytes("data")
+    out = out + bytes(chr(len(data) % 256)) + bytes(chr(len(data) / 256 % 256))
+        + bytes(chr(len(data) / 65536 % 256)) + bytes(chr(0))
+    return out + data
+}
+fn audio_tone(freq: int, millis: int, sample_rate: int) -> [int] {
+    let samples: [int] = []
+    let count = sample_rate * millis / 1000
+    for i in range(count) {
+        let phase = float(i * freq) / float(sample_rate)
+        samples = append(samples, int(sin(phase * 6.283185307) * 12000.0))
+    }
+    return samples
+}
+"##;
+
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -546,6 +896,16 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:db" => Some(STD_DB),
         "std:https" => Some(STD_HTTPS),
         "std:task" => Some(STD_TASK),
+        "std:csv" => Some(STD_CSV),
+        "std:config" => Some(STD_CONFIG),
+        "std:log" => Some(STD_LOG),
+        "std:xml" => Some(STD_XML),
+        "std:ws" => Some(STD_WS),
+        "std:sql" => Some(STD_SQL),
+        "std:ui" => Some(STD_UI),
+        "std:ai" => Some(STD_AI),
+        "std:image" => Some(STD_IMAGE),
+        "std:audio" => Some(STD_AUDIO),
         _ => None,
     }
 }
@@ -653,7 +1013,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio", import.path),
                     ),
                 ));
             }

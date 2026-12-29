@@ -114,7 +114,7 @@ fn builtin(name: &str) -> bool {
             | "fd_poll" | "fd_poll_write" | "tcp_recv_timeout" | "tcp_send_nb"
             | "tcp_set_nonblocking" | "tcp_port" | "zlib_compress" | "zlib_decompress"
             | "gzip_compress" | "gzip_decompress" | "arena_mark" | "arena_reset"
-            | "arena_used" | "gc_collect" | "gc_stats" | "gc_set_threshold" | "https_request" | "ptr_null" | "ptr_alloc" | "ptr_free" | "ptr_from_int" | "ptr_to_int" | "ptr_read_int" | "ptr_write_int" | "ptr_read_byte" | "ptr_write_byte" | "ptr_read_ptr" | "ptr_write_ptr" | "ptr_read_float" | "ptr_write_float" | "str_ptr" | "ptr_str" | "ptr_is_null" | "term_raw" | "read_key" | "write_str"
+            | "arena_used" | "gc_collect" | "gc_stats" | "gc_set_threshold" | "https_request" | "ptr_null" | "ptr_alloc" | "ptr_free" | "ptr_from_int" | "ptr_to_int" | "ptr_read_int" | "ptr_write_int" | "ptr_read_byte" | "ptr_write_byte" | "ptr_read_ptr" | "ptr_write_ptr" | "ptr_read_float" | "ptr_write_float" | "str_ptr" | "ptr_str" | "ptr_is_null" | "chr" | "ord" | "term_raw" | "read_key" | "write_str"
             | "regex_match" | "regex_find" | "regex_find_all" | "regex_replace" | "regex_split"
             | "regex_valid" | "split" | "join" | "trim" | "trim_start" | "trim_end" | "lower"
             | "upper" | "replace" | "repeat" | "pad_start" | "pad_end" | "sort" | "reverse"
@@ -4017,6 +4017,8 @@ impl<'a> Body<'a, '_> {
             "gc_set_threshold" => Some((&[Int], Void)),
             "https_request" => Some((&[Str, Str, Str, Str, Int, Int], Result(Box::new(Str), Box::new(Str)))),
             "ptr_null" => Some((&[], Ptr(Box::new(Void)))),
+            "chr" => Some((&[Int], Str)),
+            "ord" => Some((&[Str], Int)),
             "ptr_alloc" | "ptr_from_int" => Some((&[Int], Ptr(Box::new(Void)))),
             "ptr_free" => Some((&[Ptr(Box::new(Void))], Void)),
             "ptr_to_int" => Some((&[Ptr(Box::new(Void))], Int)),

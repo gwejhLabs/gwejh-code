@@ -590,6 +590,40 @@ gc_str gc_from_ptr(void *ptr) {
     int n = snprintf(buf, sizeof(buf), "ptr:%p", ptr);
     return arena_copy(buf, n);
 }
+gc_str gc_chr(gc_int code) {
+    char buf[4];
+    int n = 0;
+    unsigned int c = (unsigned int)code;
+    if (c < 0x80) {
+        buf[n++] = (char)c;
+    } else if (c < 0x800) {
+        buf[n++] = (char)(0xc0 | (c >> 6));
+        buf[n++] = (char)(0x80 | (c & 0x3f));
+    } else if (c < 0x10000) {
+        buf[n++] = (char)(0xe0 | (c >> 12));
+        buf[n++] = (char)(0x80 | ((c >> 6) & 0x3f));
+        buf[n++] = (char)(0x80 | (c & 0x3f));
+    } else {
+        buf[n++] = (char)(0xf0 | (c >> 18));
+        buf[n++] = (char)(0x80 | ((c >> 12) & 0x3f));
+        buf[n++] = (char)(0x80 | ((c >> 6) & 0x3f));
+        buf[n++] = (char)(0x80 | (c & 0x3f));
+    }
+    return arena_copy(buf, n);
+}
+gc_int gc_ord(gc_str s) {
+    if (s.len == 0) return -1;
+    unsigned char c = s.data[0];
+    if (c < 0x80) return c;
+    if ((c & 0xe0) == 0xc0 && s.len >= 2)
+        return ((c & 0x1f) << 6) | (s.data[1] & 0x3f);
+    if ((c & 0xf0) == 0xe0 && s.len >= 3)
+        return ((c & 0x0f) << 12) | ((s.data[1] & 0x3f) << 6) | (s.data[2] & 0x3f);
+    if ((c & 0xf8) == 0xf0 && s.len >= 4)
+        return ((c & 0x07) << 18) | ((s.data[1] & 0x3f) << 12) |
+               ((s.data[2] & 0x3f) << 6) | (s.data[3] & 0x3f);
+    return c;
+}
 void *gc_ptr_alloc(gc_int bytes) {
     void *ptr = calloc(1, bytes > 0 ? (size_t)bytes : 1);
     if (!ptr) fail(0, "R004 out of memory");

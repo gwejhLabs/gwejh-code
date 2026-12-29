@@ -580,6 +580,8 @@ gc_arr gc_regex_valid(gc_str pattern, gc_str flags);
 /* v0.8 optional/result/enum + stdlib wrappers */
 enum { GC_FUNC = 9, GC_PTR = 10 };
 gc_str gc_from_ptr(void *);
+gc_str gc_chr(gc_int);
+gc_int gc_ord(gc_str);
 void *gc_ptr_alloc(gc_int);
 void gc_ptr_free(void *);
 gc_int gc_ptr_read_int(void *, gc_int);

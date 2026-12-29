@@ -2524,6 +2524,8 @@ impl<'a> Emitter<'a> {
                 values.get(1).map_or("67108864", String::as_str)
             ),
             "ptr_null" => "((void *)0)".into(),
+            "chr" => format!("gc_chr({})", values[0]),
+            "ord" => format!("gc_ord({})", values[0]),
             "ptr_alloc" => format!("gc_ptr_alloc({})", values[0]),
             "ptr_free" => format!("gc_ptr_free({})", values[0]),
             "ptr_from_int" => format!("((void *)(long long){})", values[0]),

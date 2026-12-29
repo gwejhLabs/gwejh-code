@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.4.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.4.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.4.2
+./gw --version  # Gwejh Code 1.4.3
 ```
 
 ## Quick start
@@ -143,7 +143,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.4.2 is an early release aimed at small CLI programs on
+Version 1.4.3 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -169,13 +169,21 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
-- **1.4.2** — WebAssembly target: `gw wasm FILE` emits WAT for the
+- **1.4.3** — stdlib expansion: `std:csv`, `std:config`, `std:log`,
+  `std:xml`, `std:ws` (WebSocket client), `std:sql` (SQLite),
+  `std:ui` (terminal), `std:ai` (OpenAI-compatible chat),
+  `std:image` (PPM), `std:audio` (WAV synthesis), plus `chr`/`ord`.
+  GUI is terminal-only, image is PPM-only, audio writes WAV files;
+  those limits are stated in STDLIB.md with a fib benchmark.
+  See `examples/stdlib.gw`.
+
+- **1.4.3** — WebAssembly target: `gw wasm FILE` emits WAT for the
   numeric subset (int/float/bool functions, locals, if/while/
   for-range, recursion, numeric print through a host import).
   Outside the subset it errors naming the construct. The example
   assembles to a 176-byte module. See `examples/wasm.gw`.
 
-- **1.4.2** — effects and ownership, agent-first: `fn load() needs
+- **1.4.3** — effects and ownership, agent-first: `fn load() needs
   fs, clock` declares capabilities (`fs net clock env process
   random io`, or `pure`); the checker rejects undeclared effects
   transitively, and `provide fs { ... }` satisfies them at a call

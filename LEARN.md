@@ -1,3 +1,8 @@
+## Version 1.4.3 — bigger stdlib
+
+New modules: csv, config, log, xml, ws, sql, ui, ai, image, audio.
+See `examples/stdlib.gw` and STDLIB.md.
+
 ## Version 1.4.2 — WebAssembly
 
 `gw wasm FILE` emits WAT for the numeric subset; assemble with

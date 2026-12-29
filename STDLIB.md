@@ -404,6 +404,68 @@ races; split long work into steps and keep state in a record you own.
 | `TaskQueue.next() -> str?` | Take the next step name, `none` when done. |
 | `TaskQueue.pending() -> int` | Steps still waiting. |
 
+### `std:csv` — CSV parse/format
+
+`csv_parse(text) -> [[str]]` handles quoted fields, embedded commas,
+and doubled quotes. `csv_format(rows) -> str` quotes only when needed.
+
+### `std:config` — INI config
+
+`config_parse(text) -> {str: str}` reads `[section]` + `key = value`
+lines; keys come back as `section.key`. `config_get(cfg, key, fallback)`.
+
+### `std:log` — leveled logging
+
+`log_info` / `log_warn` / `log_error` / `log_debug(message)` print an
+epoch-ms timestamp, level, and message.
+
+### `std:xml` — minimal XML helpers
+
+`xml_escape`, `xml_unescape`, `xml_tag(name, text)`,
+`xml_text(xml, name)`. Not a full parser: no namespaces.
+
+### `std:ws` — WebSocket client
+
+`ws_connect(host, port, path) -> WsClient!` over plain `ws://`, with
+`send_text`, `recv_text(timeout_ms)`, and `close`. No TLS.
+
+### `std:sql` — SQLite
+
+`sql_open(path) -> SqlDb!` through system libsqlite3 (programs using
+it link libsqlite3). `exec(sql) -> bool`, `query(sql) -> [[str]]`,
+`close()`.
+
+### `std:ui` — terminal UI
+
+ANSI colors (`ui_red`, `ui_bold`, ...), `ui_clear`,
+`ui_progress(done, total, width)`, and `ui_box(title, lines)`.
+Terminal only; there is no GUI toolkit yet.
+
+### `std:ai` — AI chat
+
+`ai_chat(base_url, model, key_env, prompt) -> str!` calls any
+OpenAI-compatible HTTPS endpoint; the key comes from the named
+environment variable and is never logged.
+
+### `std:image` — PPM images
+
+`image_write_ppm(path, width, height, pixels) -> bool` and
+`image_solid(width, height, r, g, b) -> bytes`. PPM only; no PNG/JPEG
+codec yet.
+
+### `std:audio` — WAV synthesis
+
+`audio_tone(freq, millis, sample_rate) -> [int]` and
+`audio_wav_bytes(samples, sample_rate) -> bytes` write standard
+16-bit PCM WAV. Playback is left to the OS player.
+
+## Benchmark
+
+fib(32), one run each on the lab VPS, release builds where applicable:
+Gwejh Code 165 ms, Python 686 ms, Node.js 326 ms, Go 34 ms. Gwejh
+Code beats the interpreters here and loses to Go; treat one fib run
+as a smoke signal, not a ranking.
+
 ## Packages
 
 `gw pkg init` creates `.gw-packages/` and `gwejh.json`.
