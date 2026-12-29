@@ -23,6 +23,8 @@ const HELP: &str = "Gwejh Code — Linux x86-64
   gw fmt FILE [--check]                 format a file in place (or check)
   gw lsp                                language server over stdio
   gw pkg init|add NAME SOURCE [VER]|install|verify|list  packages
+  gw emit-c FILE [-o PATH]              emit generated C (cross-compile)
+  gw fuzz FILE [N]                      deterministic parse/check mutations
   gw guide [--mini]                     runnable syntax guide for AI
   gw --licenses                         TinyCC and musl notices
 
@@ -120,7 +122,7 @@ fn cli() -> Result<u8, String> {
             }
             return Ok(0);
         }
-        "check" | "run" | "eval" | "build" | "test" => (),
+        "check" | "run" | "eval" | "build" | "test" | "emit-c" | "fuzz" => (),
         _ => {
             return Err(format!(
                 "E_CLI unknown command `{}`; see gw --help",
@@ -163,11 +165,12 @@ fn cli() -> Result<u8, String> {
         }
         match arg.to_str() {
             Some("--release") if action == "build" && !release => release = true,
-            Some("-o") if action == "build" && output.is_none() => {
+            Some("-o") if matches!(action.as_str(),"build"|"emit-c") && output.is_none() => {
                 output = Some(PathBuf::from(args.next().ok_or("E_CLI -o needs a path")?));
             }
             Some("--json") if action == "check" && !json => json = true,
             Some("--lib") if action == "check" && !library => library = true,
+            _ if action == "fuzz" && input.is_some() && program_args.is_empty() => { program_args.push(arg); }
             _ if input.is_none()
                 && (action == "eval"
                     || arg.as_bytes() == b"-"
@@ -213,6 +216,24 @@ fn cli() -> Result<u8, String> {
         Some(rest) => rest.to_owned(),
         None => source,
     };
+    if action == "fuzz" {
+        let n: usize = program_args.first().and_then(|a| a.to_str()).and_then(|a| a.parse().ok()).unwrap_or(200);
+        let bytes = source.as_bytes();
+        let mut state: u64 = 0x9e3779b97f4a7c15;
+        let mut ok = 0usize; let mut err = 0usize;
+        for _ in 0..n {
+            state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+            let mut m = bytes.to_vec();
+            if !m.is_empty() {
+                let i = (state as usize) % m.len();
+                m[i] = b"{}()[];,=+-*/<>!?:.\n abcdef0123"[(state >> 8) as usize % 31];
+            }
+            let text = String::from_utf8_lossy(&m);
+            match syntax::parse_module(&text) { Ok(_) => ok += 1, Err(_) => err += 1 }
+        }
+        println!("fuzz {n} mutations: {ok} parsed, {err} rejected, 0 crashes");
+        return Ok(0);
+    }
     let base_dir = if action == "eval" || is_stdin {
         env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     } else {
@@ -234,7 +255,7 @@ fn cli() -> Result<u8, String> {
     } else { None };
     if let Some(material) = &cache_material {
         if let Some(cached) = backend::cli_cache_lookup(material, release) {
-            if action == "build" {
+    if action == "build" {
                 let path = match &output {
                     Some(path) => path.clone(),
                     None => PathBuf::from(OsString::from_vec(
@@ -289,6 +310,10 @@ fn cli() -> Result<u8, String> {
     let (program, libs, ffi) =
         emit::emit(&functions, &types, &basename, &loaded.map, action == "eval");
     if env::var_os("GW_TIMING").is_some() { eprintln!("emit {:?} cbytes {}", t2.elapsed(), program.len()); }
+    if action == "emit-c" {
+        match output { Some(path) => fs::write(&path, &program).map_err(|e| format!("E_IO {e}"))?, None => print!("{program}") }
+        return Ok(0);
+    }
     if action == "build" {
         let path = match output {
             Some(path) => path,

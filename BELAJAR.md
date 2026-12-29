@@ -1429,7 +1429,7 @@ package manager (import file + `std:` cukup untuk satu executable).
 - `std:task`: antrean tugas kooperatif tanpa thread.
 - Referensi lengkap: `STDLIB.md`. Contoh proyek: `examples/proyek-kasir/`.
 
-## 25. Versi 0.11.0 — registry, LSP lanjutan, tutorial
+## 25. Versi 0.12.0 — registry, LSP lanjutan, tutorial
 
 - `gw pkg add NAME SOURCE [VERSION]`: SOURCE folder lokal atau URL
   Git (`git+https://...#tag`). Dependensi transitif dari `gwejh.json`
@@ -1445,3 +1445,9 @@ package manager (import file + `std:` cukup untuk satu executable).
   `TUTORIAL.en.md` (English), halaman belajar interaktif
   `docs/belajar.html`. Contoh proyek kedua: `examples/proyek-catatan/`.
 - Keputusan generics/async didokumentasikan di `DESIGN.md`.
+
+## 26. Versi 0.12.0
+
+- `gw emit-c FILE [-o PATH]` mengeluarkan C untuk cross-compile termasuk ARM64.
+- `gw fuzz FILE [N]` mutasi parse deterministik, program tidak dijalankan.
+- Skema indeks paket statis: `docs/registry.json`.

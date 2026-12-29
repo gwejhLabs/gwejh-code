@@ -1,0 +1,1 @@
+{"registry":1,"packages":[],"schema":{"name":"package name","version":"semver","source":"git+https://...#tag or local path","description_en":"English description","description_id":"Deskripsi Indonesia"}}

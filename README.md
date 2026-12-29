@@ -383,7 +383,7 @@ Sengaja tidak ada: inheritance, closure capture, generics,
 async/thread, exception, reflection/macro — alasan di BELAJAR §22.
 
 
-## 0.11.0
+## 0.12.0
 
 - Package registry format: `gwejh.json` manifest with versions,
   transitive dependencies, Git URL and local folder sources,
@@ -396,3 +396,9 @@ async/thread, exception, reflection/macro — alasan di BELAJAR §22.
 - Step-by-step tutorial: `TUTORIAL.md` / `TUTORIAL.en.md`; second
   example project in `examples/proyek-catatan/`.
 - Generics/async decision recorded in `DESIGN.md`.
+
+## 0.12.0
+
+- `gw emit-c FILE [-o PATH]` emits generated C for cross-compilation including ARM64.
+- `gw fuzz FILE [N]` deterministic parse mutations, program never executed.
+- Static package index schema: `docs/registry.json`.
