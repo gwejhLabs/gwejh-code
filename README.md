@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.4.4-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.4.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.4.4
+./gw --version  # Gwejh Code 1.4.5
 ```
 
 ## Quick start
@@ -145,7 +145,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.4.4 is an early release aimed at small CLI programs on
+Version 1.4.5 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -170,6 +170,15 @@ stated plainly so you can decide whether the language fits your program.
   authority.
 
 ## Recent releases
+
+- **1.4.5** — WebAssembly strings: `gw wasm` now handles `str`
+  literals, variables, parameters and returns, `+` concatenation,
+  `len`, `==`/`!=`, and `print` of strings through a `print_str`
+  host import, with strings in linear memory (length-prefixed,
+  bump-allocated). Verified by running the emitted WAT in Wasmtime:
+  fib, total, greeting, length, and equality all print correctly.
+  Bool prints as 1/0 in Wasm. Arrays, records, and maps are still
+  outside the Wasm subset and error by name. See `examples/wasm.gw`.
 
 - **1.4.4** — HTTP server and more modules: `std:http` gains
   `http_post`, `http_body`, `http_status`, and `http_serve` (handler

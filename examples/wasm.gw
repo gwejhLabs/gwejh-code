@@ -11,3 +11,8 @@ fn total(n: int) -> int {
 }
 print(fib(20))
 print(total(100))
+fn sapa(nama: str) -> str { return "halo " + nama }
+let pesan = sapa("dunia")
+print(pesan)
+print(len(pesan))
+print(pesan == "halo dunia")

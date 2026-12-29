@@ -1181,3 +1181,17 @@ fn stdlib_math_path_text_time_http() {
     );
     assert_eq!(out, "2.5 true 120\n/srv/a.gw a gw\nhalo-dunia Gwejh Code\n200 GET /halo\n1\n");
 }
+
+#[test]
+fn wasm_strings_concat_len_eq() {
+    let project = Project::new(
+        "fn sapa(nama: str) -> str { return \"halo \" + nama }\n\
+         let pesan = sapa(\"dunia\")\nprint(pesan)\nprint(len(pesan))\nprint(pesan == \"halo dunia\")",
+    );
+    let out = execute(&mut project.gw("wasm"), true);
+    let wat = String::from_utf8(out.stdout).unwrap();
+    assert!(wat.contains("$print_str"), "{wat}");
+    assert!(wat.contains("$str_concat"), "{wat}");
+    assert!(wat.contains("(data (i32.const"), "{wat}");
+    assert!(wat.contains("(memory (export \"memory\")"), "{wat}");
+}
