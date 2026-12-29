@@ -64,7 +64,7 @@ fn guide_matches_the_compiler_and_runs_offline() {
         .output()
         .unwrap();
     assert!(run.status.success(), "{run:?}");
-    assert_eq!(run.stdout, b"sum=8\nNode{tag: iq, attrs: {id: abc, from: 628}, kids: [Node{tag: pair, attrs: {}, kids: []}]}\ntrue\ntrue\n-\n[id, from]\nid=abc\nfrom=628\ntrue\n1\n00ff6869425515\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n3.75\n0\n4\ntrue\n[]\n6\nhalo Pengguna 6 X\n42 Status08.Done\n[.menu, menu]\n[a, b] [1, 2, 3] -\n");
+    assert_eq!(run.stdout, b"sum=8\nNode{tag: iq, attrs: {id: abc, from: 628}, kids: [Node{tag: pair, attrs: {}, kids: []}]}\ntrue\ntrue\n-\n[id, from]\nid=abc\nfrom=628\ntrue\n1\n00ff6869425515\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n3.75\n0\n4\ntrue\n[]\n6\nhalo Rina 6 X\n42 Status08.Done\n[.menu, menu]\n[a, b] [1, 2, 3] -\n");
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
 }
 

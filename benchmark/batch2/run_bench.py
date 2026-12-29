@@ -5,8 +5,10 @@ Metode:
 - Input, pola, dan checksum stdout identik di semua bahasa (diverifikasi).
 - Waktu = wall clock proses penuh (termasuk startup), diukur perf_counter.
 - RSS puncak dari /usr/bin/time -v (Maximum resident set size).
-- Semua varian dipin ke CPU yang sama (taskset -c 8), urutan dirotasi
-  antar repetisi supaya beban tetangga VPS tidak menimpa satu varian saja.
+- Urutan varian dirotasi antar repetisi supaya beban tetangga VPS tidak
+  menimpa satu varian saja. Pin CPU (BENCH_CPU=8) dicoba dan dibuang:
+  di VPS bersama ini pin justru memperparah antrean (concat Go 3,2 dtk
+  terpin vs 0,5 dtk bebas pada probe awal).
 - Laporan median + min; VPS bersama lagi ramai, jadi min = estimasi
   paling bersih, median = kondisi nyata saat pengukuran.
 """
@@ -71,7 +73,8 @@ def command(name, variant):
 def run_once(name, variant, timeout):
     """Return (wall_detik, rss_kb, stdout) atau ('timeout', None, '')."""
     timefile = os.path.join(BIN, ".time.txt")
-    cmd = ["taskset", "-c", CPU, "/usr/bin/time", "-v", "-o", timefile] \
+    pin = [] if CPU == "none" else ["taskset", "-c", CPU]
+    cmd = pin + ["/usr/bin/time", "-v", "-o", timefile] \
         + command(name, variant)
     start = time.perf_counter()
     try:

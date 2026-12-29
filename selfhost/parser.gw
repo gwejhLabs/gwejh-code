@@ -1,0 +1,19 @@
+// Self-hosting, tahap 2: CLI parser. Mencetak AST berkas .gw dalam
+// format teks yang sama dengan `gw ast`. Parser-nya di parselib.gw,
+// token dari lexlib.gw (lexer yang sama dengan lexer.gw).
+
+import "parselib.gw"
+
+fn main() {
+    let argv = args()
+    if len(argv) == 0 {
+        print("pakai: gw run selfhost/parser.gw -- berkas.gw")
+        return
+    }
+    let module = parse_module_text(read_file(argv[0]))
+    if module.kind == "error" {
+        print(module.text)
+        exit(1)
+    }
+    write_str(dump_ast(module))
+}

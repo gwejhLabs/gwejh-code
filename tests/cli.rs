@@ -382,29 +382,58 @@ fn imports_files_args_and_input() {
     );
 }
 
+#[test]
+fn whatsmeow_jid_binary_and_noise_modules() {
+    let project = Project::empty();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = format!(
+        "import \"{}/whatsmeow/binary.gw\"\n\
+         import \"{}/whatsmeow/noise.gw\"\n\
+         print(wm_jid_user(\"628123:4@s.whatsapp.net\"))\n\
+         print(wm_is_group(\"120363@g.us\"))\n\
+         let node = wm_node_text(\"message\", [\"id\"], [\"ABC123\"], \"halo\")\n\
+         print(wm_node_tag(node))\n\
+         print(wm_node_attr(node, \"id\"))\n\
+         print(wm_node_content_string(node))\n\
+         let a_secret = x25519_secret()\n\
+         let b_secret = x25519_secret()\n\
+         let a = wm_noise_mix_shared(wm_noise_start(bytes(\"WA\")), a_secret, x25519_public(b_secret))\n\
+         let b = wm_noise_mix_shared(wm_noise_start(bytes(\"WA\")), b_secret, x25519_public(a_secret))\n\
+         let enc = wm_noise_encrypt(a, 0, bytes(\"rahasia\"))\n\
+         print(str(wm_noise_decrypt(b, 0, enc[3])[3]))\n",
+        root.display(),
+        root.display()
+    );
+    fs::write(project.0.join(SOURCE), source).unwrap();
+    let out = execute(&mut project.gw("run"), true);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "628123\ntrue\nmessage\nABC123\nhalo\nrahasia\n"
+    );
+}
 
 #[test]
 fn records_are_typed_mutable_and_shared() {
     let source = r#"
-        record Akun { user: str, server: str, device: int }
-        fn label(j: Akun) = j.user + "@" + j.server
-        fn bump(j: Akun) { j.device += 1 }
-        let j = Akun{user: "pengguna", server: "example.com", device: 0}
+        record Jid { user: str, server: str, device: int }
+        fn label(j: Jid) = j.user + "@" + j.server
+        fn bump(j: Jid) { j.device += 1 }
+        let j = Jid{user: "62812", server: "s.whatsapp.net", device: 0}
         let alias = j
         bump(j)
         alias.device += 1
         print(label(j) + ":" + str(j.device))
         print(j)
-        print(j == Akun{user: "pengguna", server: "example.com", device: 2})
-        print(j != Akun{user: "pengguna", server: "lid", device: 2})
+        print(j == Jid{user: "62812", server: "s.whatsapp.net", device: 2})
+        print(j != Jid{user: "62812", server: "lid", device: 2})
         print(str([j]))
     "#;
     assert_eq!(
         run(source),
-        "pengguna@example.com:2\n\
-         Akun{user: pengguna, server: example.com, device: 2}\n\
+        "62812@s.whatsapp.net:2\n\
+         Jid{user: 62812, server: s.whatsapp.net, device: 2}\n\
          true\ntrue\n\
-         [Akun{user: pengguna, server: example.com, device: 2}]\n"
+         [Jid{user: 62812, server: s.whatsapp.net, device: 2}]\n"
     );
 }
 
@@ -412,7 +441,7 @@ fn records_are_typed_mutable_and_shared() {
 fn maps_keep_insertion_order_and_mutate() {
     let source = r#"
         let attrs = {"id": "abc", "type": "result"}
-        attrs["from"] = "pengguna@example.com"
+        attrs["from"] = "62812@s.whatsapp.net"
         attrs["id"] = "xyz"
         print(attrs)
         print(len(attrs))
@@ -424,7 +453,7 @@ fn maps_keep_insertion_order_and_mutate() {
         print(map_del(attrs, "type"))
         print(map_del(attrs, "type"))
         print(attrs)
-        print(attrs == {"id": "xyz", "from": "pengguna@example.com"})
+        print(attrs == {"id": "xyz", "from": "62812@s.whatsapp.net"})
         let counts: {str: int} = {}
         counts["a"] = 1
         counts["a"] += 41
@@ -435,16 +464,16 @@ fn maps_keep_insertion_order_and_mutate() {
     "#;
     assert_eq!(
         run(source),
-        "{id: xyz, type: result, from: pengguna@example.com}\n\
-         3\ntrue\n-\n[id, type, from]\n[xyz, result, pengguna@example.com]\n\
-         id=xyz\ntype=result\nfrom=pengguna@example.com\n\
-         true\nfalse\n{id: xyz, from: pengguna@example.com}\ntrue\n42\n\
+        "{id: xyz, type: result, from: 62812@s.whatsapp.net}\n\
+         3\ntrue\n-\n[id, type, from]\n[xyz, result, 62812@s.whatsapp.net]\n\
+         id=xyz\ntype=result\nfrom=62812@s.whatsapp.net\n\
+         true\nfalse\n{id: xyz, from: 62812@s.whatsapp.net}\ntrue\n42\n\
          {outer: {inner: 8}}\n"
     );
 }
 
 #[test]
-fn recursive_node_record() {
+fn recursive_node_record_like_whatsmeow() {
     let source = r#"
         record Node { tag: str, attrs: {str: str}, kids: [Node], data: bytes }
         fn find(node: Node, tag: str) -> str {
@@ -516,22 +545,22 @@ fn imported_records_and_functions() {
     let project = Project::empty();
     fs::write(
         project.0.join("jid.gw"),
-        "record Akun { user: str, device: int }\n\
-         fn akun_label(j: Akun) = j.user + \":\" + str(j.device)\n",
+        "record Jid { user: str, device: int }\n\
+         fn jid_label(j: Jid) = j.user + \":\" + str(j.device)\n",
     )
     .unwrap();
     fs::write(
         project.0.join(SOURCE),
         "import \"jid.gw\"\n\
-         let j = Akun{user: \"628\", device: 3}\n\
-         print(akun_label(j))\n\
+         let j = Jid{user: \"628\", device: 3}\n\
+         print(jid_label(j))\n\
          print(j)\n",
     )
     .unwrap();
     let out = execute(&mut project.gw("run"), true);
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        "628:3\nAkun{user: 628, device: 3}\n"
+        "628:3\nJid{user: 628, device: 3}\n"
     );
 }
 
@@ -539,11 +568,11 @@ fn imported_records_and_functions() {
 fn record_and_map_diagnostics_are_clear() {
     for (source, needle) in [
         (
-            "record Akun { user: str, device: int }\nlet j = Akun{user: \"a\"}",
+            "record Jid { user: str, device: int }\nlet j = Jid{user: \"a\"}",
             "missing field(s): device",
         ),
         (
-            "record Akun { user: str }\nlet j = Akun{user: \"a\"}\nprint(j.device)",
+            "record Jid { user: str }\nlet j = Jid{user: \"a\"}\nprint(j.device)",
             "has no field 'device'",
         ),
         ("let m = {}", "annotate it, as in let m: {str:int} = {}"),
@@ -689,7 +718,7 @@ fn atomic_file_save_chmod_rename_delete() {
 #[test]
 fn tcp_event_loop_poll_timeout_and_nonblocking() {
     // One process, one thread: listener + two clients interleaved via
-    // fd_poll, the network client shape (socket + timers).
+    // fd_poll, exactly the whatsmeow client shape (socket + timers).
     let source = r#"
         let listener = tcp_listen(0)
         let port = tcp_port(listener)
@@ -756,7 +785,7 @@ fn zlib_gzip_python_vectors_roundtrip_and_recovery() {
         print(len(empty))
         print(len(empty[0]))
         // Roundtrip data far past one stored block / window, every level.
-        let data = bytes("node iq attrs id abc from 628@example.com ")
+        let data = bytes("node iq attrs id abc from 628@s.whatsapp.net ")
         while len(data) < 200000 { data = data + data }
         data = slice(data, 0, 200000)
         for level in [0, 1, 6, 9] {
@@ -835,7 +864,7 @@ fn arena_mark_reset_reclaims_loop_temporaries() {
         let i = 0
         while i < 20000 {
             let mark = arena_mark()
-            let attrs = {"id": "x" + str(i), "from": "628@example.com"}
+            let attrs = {"id": "x" + str(i), "from": "628@s.whatsapp.net"}
             let node = Node{tag: "iq", attrs: attrs, kids: []}
             node.kids = append(node.kids, Node{tag: "pair", attrs: {}, kids: []})
             let packed = zlib_compress(bytes(str(node)))[0]
@@ -985,7 +1014,7 @@ fn fondasi_08_methods_rest_pipe_optional_regex() {
             if len(n) == 0 { return err("bukan angka") }
             return ok(n[0])
         }
-        let u = User{name: "Pengguna", age: 20}
+        let u = User{name: "Rina", age: 20}
         print(u.greet())
         print(total(1, 2, 3), total(...[4, 5]))
         print("  x " |> trim() |> upper())
@@ -1007,6 +1036,6 @@ fn fondasi_08_methods_rest_pipe_optional_regex() {
     "#;
     assert_eq!(
         run(source),
-        "halo Pengguna\n6 9\nX\n42\nStatus.Done\nselesai\n1 satu\n[4, 6]\n[.menu halo, menu, halo]\nfalse\n[a, b] [1, 2, 3]\n33\nsatu\n"
+        "halo Rina\n6 9\nX\n42\nStatus.Done\nselesai\n1 satu\n[4, 6]\n[.menu halo, menu, halo]\nfalse\n[a, b] [1, 2, 3]\n33\nsatu\n"
     );
 }

@@ -1,4 +1,4 @@
-# Belajar Gwejh Code 0.8 — Panduan Bahasa
+# Belajar Gwejh Code — Panduan Hafalan
 
 Gwejh Code itu bahasa kecil bertipe statis buat program CLI kecil: file-nya
 `.gw`, perintahnya `gw`, hasil akhirnya executable Linux x86-64. Tipe statis
@@ -39,14 +39,14 @@ sum(x for x in xs if ...)   saring lalu jumlahkan
 `true`/`false`, bahkan array.
 
 ```gw
-print("Halo, Pengguna!")
+print("Halo, Rina!")
 print(42)
 print(true)
 print([1, 2, 3])
 ```
 
 ```text
-Halo, Pengguna!
+Halo, Rina!
 42
 true
 [1, 2, 3]
@@ -139,7 +139,7 @@ Tidak ada float/pecahan desimal di v0.1. `1.5` langsung error.
 ```gw
 let umur = 20
 let aktif = true
-let nama = "Pengguna"
+let nama = "Rina"
 let nilai = [80, 90, 75]
 let kata = ["teh", "kopi"]
 let hadir = [true, false]
@@ -153,7 +153,7 @@ print(len(nilai))
 ```
 
 ```text
-Pengguna
+Rina
 20
 true
 80
@@ -378,12 +378,12 @@ pendek: `fn nama(parameter: tipe) = hasil`.
 fn luas(p, l: int) = p * l
 fn sapa(nama: str) = "Halo, " + nama
 print(luas(4, 5))
-print(sapa("Pengguna"))
+print(sapa("Rina"))
 ```
 
 ```text
 20
-Halo, Pengguna
+Halo, Rina
 ```
 
 - Parameter **wajib** ditulis tipenya. Parameter sejenis yang berurutan
@@ -434,11 +434,11 @@ remedial
 fn sapa(nama: str) {
   print("Halo, " + nama)
 }
-sapa("Pengguna")
+sapa("Rina")
 ```
 
 ```text
-Halo, Pengguna
+Halo, Rina
 ```
 
 ### Rekursi: fungsi memanggil dirinya
@@ -581,17 +581,17 @@ ke bawah ke arah nol), bukan 81,67.
   di-`for` per huruf di v0.1.
 
 ```gw
-let nama = "Pengguna"
+let nama = "Rina"
 print("Halo, " + nama + "!")
 print("umur=" + str(20))
 print(str(true))
 print(len("halo"))
 print(len("é🌱"))
-print(nama == "Pengguna")
+print(nama == "Rina")
 ```
 
 ```text
-Halo, Pengguna!
+Halo, Rina!
 umur=20
 true
 4
@@ -1294,8 +1294,8 @@ record User {
     age: int = 0,
     fn greet(prefix: str = "halo") -> str = prefix + " " + self.name
 }
-let u = User{name: "Pengguna"}   // age memakai default 0
-print(u.greet())               // halo Pengguna
+let u = User{name: "Rina"}   // age memakai default 0
+print(u.greet())               // halo Rina
 ```
 
 - `self` = record-nya sendiri. Tidak ada `class` dan tidak ada
@@ -1311,7 +1311,7 @@ print(total(1, 2, 3))        // 6
 print(total(...[4, 5]))      // 9, spread array ke rest
 let xs = [0, ...[1, 2], 3]   // spread di array literal
 fn sapa(nama: str, salam: str = "halo") = salam + " " + nama
-print("  pengguna " |> trim() |> upper())  // pipe: kiri masuk argumen pertama
+print("  andika " |> trim() |> upper())  // pipe: kiri masuk argumen pertama
 ```
 
 ### Optional `T?`, result `T!`, enum, match
@@ -1442,15 +1442,17 @@ package manager (import file + `std:` cukup untuk satu executable).
 - `gw lsp` sekarang juga: definition, references, rename, document
   symbols, semantic tokens.
 - Tutorial bertahap: `TUTORIAL.md` (Indonesia) dan
-  `TUTORIAL.en.md` (English), halaman belajar interaktif
-  `docs/belajar.html`. Contoh proyek kedua: `examples/proyek-catatan/`.
-- Keputusan generics/async didokumentasikan di `DESIGN.md`.
+  `TUTORIAL.en.md` (English). Contoh proyek kedua:
+  `examples/proyek-catatan/`.
+- Keputusan generics/async didokumentasikan di `DESIGN.md`: belum
+  ditambahkan karena merusak kesederhanaan; `std:task` kooperatif
+  adalah jawabannya untuk konkurensi.
 
 ## 26. Versi 0.12.0
 
-- `gw emit-c FILE [-o PATH]` mengeluarkan C untuk cross-compile termasuk ARM64.
-- `gw fuzz FILE [N]` mutasi parse deterministik, program tidak dijalankan.
-- Skema indeks paket statis: `docs/registry.json`.
+- `gw emit-c FILE [-o PATH]` mengeluarkan C hasil generate untuk cross-compile termasuk ARM64.
+- `gw fuzz FILE [N]` mutasi parse deterministik tanpa menjalankan program.
+- Skema indeks paket statis di `docs/registry.json`.
 
 ## 27. Versi 1.3.0 — registry publik, ARM64 satu perintah, editor
 
@@ -1486,18 +1488,34 @@ package manager (import file + `std:` cukup untuk satu executable).
 - Penomoran versi: mulai 1.3.0, naik angka terakhir; sesudah 1.3.9
   menjadi 1.4.0, sesudah 1.9.9 menjadi 2.0.0.
 
+## 29. Versi 1.3.1 — lexer ditulis dalam Gwejh Code
 
-## 29. Versi 1.3.1 — compiler mulai menulis dirinya
+- `selfhost/lexer.gw`: lexer bahasa ini, ditulis dalam bahasa ini
+  sendiri. Keluarannya satu token per baris (`keyword:fn`,
+  `int:12_500`, ...), dibandingkan dengan fixture oleh
+  `selfhost/cek.sh`.
+- `append` dan concat string punya jalur cepat inline.
 
-Di folder `selfhost/` ada lexer yang ditulis dalam Gwejh Code sendiri.
-Coba jalankan:
+## 30. Versi 1.3.2 — parser dan checker subset, `gw ast`
 
-```sh
-./gw run selfhost/lexer.gw -- examples/stok.gw
-```
-
-Keluarannya daftar token, satu per baris, misalnya `keyword:let` lalu
-`ident:stok`. Ini tahap pertama self-hosting: bagian compiler yang
-paling sederhana dipindah ke bahasanya sendiri, hasilnya dibandingkan
-dengan fixture, dan compiler Rust tetap menjadi bootstrap. Parser dan
-pemeriksa tipe menyusul bertahap, belum sekarang.
+- `gw ast berkas.gw` mencetak pohon sintaks satu berkas sebagai teks
+  berindentasi. Import dicatat, tidak diikuti; checker tidak jalan.
+- `selfhost/parser.gw` menghasilkan teks yang sama persis, ditulis
+  dalam Gwejh Code di atas token `selfhost/lexlib.gw` (lexer yang
+  sama dengan `lexer.gw`). `sh selfhost/cek.sh` membandingkan
+  keduanya byte-per-byte pada 24 berkas: fixture, semua
+  `examples/*.gw`, guide, gameGw, dan berkas selfhost sendiri.
+  Lima masukan rusak ditolak dua-duanya.
+- `selfhost/checker.gw` memeriksa nama dan tipe dasar di atas pohon
+  itu: variabel/fungsi tak dikenal, operator dengan tipe salah,
+  anotasi `let`, kondisi `if`, jumlah dan tipe argumen, elemen
+  array. Pesan galatnya meniru compiler, misalnya
+  `error: unknown variable 'y'`. Di `cek.sh` ia setuju dengan
+  `gw check` pada 7 program kecil dan 8 kasus galat.
+- Batas checker disebut apa adanya: import tidak diikuti (ditolak
+  sebagai unsupported), builtin di luar tabelnya bertipe unknown,
+  `examples/fondasi.gw` dan `examples/ffi-sdl.gw` di luar subset.
+  Compiler Rust tetap bootstrap dan penentu akhir.
+- Angka boleh memakai garis bawah pemisah digit: `12_500`,
+  `0xFF_FF`, `1_000.5`. Fixture selfhost sudah memakainya sejak
+  1.3.1; compiler-nya sendiri baru menerima sekarang.

@@ -238,12 +238,12 @@ fn lex(source: &str) -> Result<VecDeque<Token<'_>>, Error> {
             '0'..='9' => {
                 if c == '0' && matches!(chars.peek(), Some((_, 'x' | 'X'))) {
                     chars.next();
-                    while matches!(chars.peek(), Some((_, c)) if c.is_ascii_hexdigit()) {
+                    while matches!(chars.peek(), Some((_, c)) if c.is_ascii_hexdigit() || *c == '_') {
                         chars.next();
                     }
                 } else if c == '0' && matches!(chars.peek(), Some((_, 'o' | 'O'))) {
                     chars.next();
-                    while matches!(chars.peek(), Some((_, c)) if ('0'..='7').contains(c)) {
+                    while matches!(chars.peek(), Some((_, c)) if ('0'..='7').contains(c) || *c == '_') {
                         chars.next();
                     }
                 } else {
@@ -252,12 +252,12 @@ fn lex(source: &str) -> Result<VecDeque<Token<'_>>, Error> {
                     // digit follows, so `1.user` stays a field access.
                     let bytes = source.as_bytes();
                     let mut i = pos;
-                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
                         i += 1;
                     }
                     if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
                         i += 1;
-                        while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
                             i += 1;
                         }
                     }
@@ -268,7 +268,7 @@ fn lex(source: &str) -> Result<VecDeque<Token<'_>>, Error> {
                         }
                         if j < bytes.len() && bytes[j].is_ascii_digit() {
                             i = j;
-                            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
                                 i += 1;
                             }
                         }
@@ -339,6 +339,9 @@ pub struct Module {
     pub externs: Vec<ExternDecl>,
     pub functions: Vec<Function>,
     pub top_level: bool,
+    /// The `main` in `functions` was synthesized from top-level
+    /// statements (or an empty file), not written by the user.
+    pub synthetic_main: bool,
 }
 
 #[cfg(test)]
@@ -399,7 +402,8 @@ pub fn parse_module(source: &str) -> Result<Module, Error> {
         }
     }
     let top_level = !top.is_empty();
-        if top_level || functions.is_empty() {
+    let synthetic_main = top_level || functions.is_empty();
+    if synthetic_main {
         functions.push(Function {
             name: "main".into(),
             args: Vec::new(),
@@ -411,7 +415,7 @@ pub fn parse_module(source: &str) -> Result<Module, Error> {
         });
     }
     functions.extend(parser.lambdas);
-    Ok(Module { imports, records, enums, consts, externs, functions, top_level })
+    Ok(Module { imports, records, enums, consts, externs, functions, top_level, synthetic_main })
 }
 
 const MAX_DEPTH: usize = 48;
@@ -1312,7 +1316,7 @@ impl<'a> Parser<'a> {
                     || text.starts_with("0o")
                     || text.starts_with("0O");
                 if !radix && (text.contains('.') || text.contains(['e', 'E'])) {
-                    let value: f64 = text.parse().map_err(|_| {
+                    let value: f64 = text.replace('_', "").parse().map_err(|_| {
                         Error::new(pos, "E_PARSE", "invalid float literal")
                     })?;
                     if !value.is_finite() {
@@ -1330,8 +1334,10 @@ impl<'a> Parser<'a> {
                                     .or_else(|| text.strip_prefix("0O"))
                                     .map(|digits| (digits, 8))
                             }) {
-                            Some((digits, radix)) => i64::from_str_radix(digits, radix),
-                            None => text.parse(),
+                            Some((digits, radix)) => {
+                                i64::from_str_radix(&digits.replace('_', ""), radix)
+                            }
+                            None => text.replace('_', "").parse(),
                         }
                         .map_err(|_| {
                             Error::new(pos, "E_PARSE", "integer exceeds signed 64-bit range")
@@ -1412,6 +1418,444 @@ impl<'a> Parser<'a> {
         };
         Ok(Expr { kind, pos })
     }
+}
+
+// ---- AST dump (`gw ast`) ----
+// Stable indented text form of one parsed file. The self-hosting parser
+// in selfhost/parser.gw prints exactly this format, and selfhost/cek.sh
+// diffs the two on the fixture and every example. Imports are listed,
+// not followed; the checker does not run.
+
+fn dump_type(ty: &Type) -> String {
+    match ty {
+        Type::Int => "int".into(),
+        Type::Float => "float".into(),
+        Type::Bool => "bool".into(),
+        Type::Str => "str".into(),
+        Type::Bytes => "bytes".into(),
+        Type::Array(item) => format!("[{}]", dump_type(item)),
+        Type::Record(name) | Type::Enum(name) => name.clone(),
+        Type::Map(value) => format!("{{str:{}}}", dump_type(value)),
+        Type::Optional(inner) => format!("{}?", dump_type(inner)),
+        Type::Tuple(items) => format!(
+            "({})",
+            items.iter().map(dump_type).collect::<Vec<_>>().join(", ")
+        ),
+        Type::Func(params, ret) => format!(
+            "fn({}) -> {}",
+            params.iter().map(dump_type).collect::<Vec<_>>().join(", "),
+            dump_type(ret)
+        ),
+        Type::Result(ok, err) => {
+            if **err == Type::Str {
+                format!("{}!", dump_type(ok))
+            } else {
+                format!("({}, {})!", dump_type(ok), dump_type(err))
+            }
+        }
+        Type::Void => "void".into(),
+    }
+}
+
+/// Match the runtime's float printing (C `%.15g`, plus `.0` so a float
+/// never looks like an int) so the .gw parser, which formats through
+/// `str(float)`, prints the same digits.
+fn dump_float(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".into();
+    }
+    if value.is_infinite() {
+        return if value < 0.0 { "-inf".into() } else { "inf".into() };
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
+    }
+    // %.15g: 15 significant digits; scientific when the decimal exponent
+    // is < -4 or >= 15, fixed otherwise, trailing zeros removed.
+    let sci = format!("{:.14e}", value); // d.dddddddddddddd e<exp>
+    let (mantissa, exp) = sci.split_once('e').unwrap();
+    let exp: i32 = exp.parse().unwrap();
+    let sign = if mantissa.starts_with('-') { "-" } else { "" };
+    let digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
+    let digits = digits.trim_end_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
+    let mut out = String::from(sign);
+    if !(-4..15).contains(&exp) {
+        out.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push_str(&format!("e{}{:02}", if exp < 0 { "-" } else { "+" }, exp.abs()));
+    } else if exp >= 0 {
+        let int_len = (exp + 1) as usize;
+        if digits.len() <= int_len {
+            out.push_str(digits);
+            out.push_str(&"0".repeat(int_len - digits.len()));
+        } else {
+            out.push_str(&digits[..int_len]);
+            out.push('.');
+            out.push_str(&digits[int_len..]);
+        }
+    } else {
+        out.push_str("0.");
+        out.push_str(&"0".repeat((-exp - 1) as usize));
+        out.push_str(digits);
+    }
+    if !out.contains(['.', 'e']) {
+        out.push_str(".0");
+    }
+    out
+}
+
+fn dump_str(value: &str) -> String {
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn dump_line(out: &mut String, depth: usize, text: &str) {
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+    out.push_str(text);
+    out.push('\n');
+}
+
+fn dump_expr(out: &mut String, depth: usize, expr: &Expr) {
+    let line = |out: &mut String, text: String| dump_line(out, depth, &text);
+    match &expr.kind {
+        ExprKind::Int(v) => line(out, format!("int {v}")),
+        ExprKind::Float(v) => line(out, format!("float {}", dump_float(*v))),
+        ExprKind::Bool(v) => line(out, format!("bool {v}")),
+        ExprKind::Str(v) => line(out, format!("str {}", dump_str(v))),
+        ExprKind::Var(name) => line(out, format!("var {name}")),
+        ExprKind::NoneLit => line(out, "none".into()),
+        ExprKind::Array(items) => {
+            line(out, "array".into());
+            for item in items {
+                dump_expr(out, depth + 1, item);
+            }
+        }
+        ExprKind::Tuple(items) => {
+            line(out, "tuple".into());
+            for item in items {
+                dump_expr(out, depth + 1, item);
+            }
+        }
+        ExprKind::Template(parts) => {
+            line(out, "template".into());
+            for part in parts {
+                dump_expr(out, depth + 1, part);
+            }
+        }
+        ExprKind::Map(entries) => {
+            line(out, "map".into());
+            for (key, value) in entries {
+                dump_line(out, depth + 1, "entry");
+                dump_expr(out, depth + 2, key);
+                dump_expr(out, depth + 2, value);
+            }
+        }
+        ExprKind::Record(name, fields) => {
+            line(out, format!("record-lit {name}"));
+            for (field, value) in fields {
+                dump_line(out, depth + 1, &format!("field {field}"));
+                dump_expr(out, depth + 2, value);
+            }
+        }
+        ExprKind::Index(base, index) => {
+            line(out, "index".into());
+            dump_expr(out, depth + 1, base);
+            dump_expr(out, depth + 1, index);
+        }
+        ExprKind::Slice(base, start, end) => {
+            line(out, "slice".into());
+            dump_expr(out, depth + 1, base);
+            for bound in [start, end] {
+                match bound {
+                    Some(bound) => dump_expr(out, depth + 1, bound),
+                    None => dump_line(out, depth + 1, "missing"),
+                }
+            }
+        }
+        ExprKind::Field(base, field) => {
+            line(out, format!("field {field}"));
+            dump_expr(out, depth + 1, base);
+        }
+        ExprKind::OptField(base, field) => {
+            line(out, format!("opt-field {field}"));
+            dump_expr(out, depth + 1, base);
+        }
+        ExprKind::Unary(op, inner) => {
+            line(out, format!("unary {op}"));
+            dump_expr(out, depth + 1, inner);
+        }
+        ExprKind::Binary(op, left, right) => {
+            line(out, format!("binary {op}"));
+            dump_expr(out, depth + 1, left);
+            dump_expr(out, depth + 1, right);
+        }
+        ExprKind::Choose(cond, yes, no) => {
+            line(out, "choose".into());
+            dump_expr(out, depth + 1, cond);
+            dump_expr(out, depth + 1, yes);
+            dump_expr(out, depth + 1, no);
+        }
+        ExprKind::Call(name, args) => {
+            line(out, format!("call {name}"));
+            for arg in args {
+                dump_expr(out, depth + 1, arg);
+            }
+        }
+        ExprKind::CallExpr(callee, args) => {
+            line(out, "call-expr".into());
+            dump_expr(out, depth + 1, callee);
+            for arg in args {
+                dump_expr(out, depth + 1, arg);
+            }
+        }
+        ExprKind::MethodCall(base, method, args, optional) => {
+            line(
+                out,
+                format!("method {method}{}", if *optional { " optional" } else { "" }),
+            );
+            dump_expr(out, depth + 1, base);
+            for arg in args {
+                dump_expr(out, depth + 1, arg);
+            }
+        }
+        ExprKind::Spread(inner) => {
+            line(out, "spread".into());
+            dump_expr(out, depth + 1, inner);
+        }
+        ExprKind::Try(inner) => {
+            line(out, "try".into());
+            dump_expr(out, depth + 1, inner);
+        }
+        ExprKind::Comprehension(proj, var, source, pred) => {
+            line(out, format!("comprehension {var}"));
+            dump_expr(out, depth + 1, proj);
+            dump_expr(out, depth + 1, source);
+            match pred {
+                Some(pred) => dump_expr(out, depth + 1, pred),
+                None => dump_line(out, depth + 1, "missing"),
+            }
+        }
+        ExprKind::Reduce(name, proj, var, source, pred) => {
+            line(out, format!("reduce {name} {var}"));
+            dump_expr(out, depth + 1, proj);
+            dump_expr(out, depth + 1, source);
+            match pred {
+                Some(pred) => dump_expr(out, depth + 1, pred),
+                None => dump_line(out, depth + 1, "missing"),
+            }
+        }
+    }
+}
+
+fn dump_block(out: &mut String, depth: usize, body: &[Stmt]) {
+    for stmt in body {
+        dump_stmt(out, depth, stmt);
+    }
+}
+
+fn dump_stmt(out: &mut String, depth: usize, stmt: &Stmt) {
+    let line = |out: &mut String, text: String| dump_line(out, depth, &text);
+    match &stmt.kind {
+        StmtKind::Let(name, ty, value) => {
+            line(
+                out,
+                match ty {
+                    Some(ty) => format!("let {name} {}", dump_type(ty)),
+                    None => format!("let {name}"),
+                },
+            );
+            dump_expr(out, depth + 1, value);
+        }
+        StmtKind::LetPattern(names, record, value) => {
+            line(
+                out,
+                format!(
+                    "let-pattern {} {}",
+                    if *record { "record" } else { "seq" },
+                    names.join(" ")
+                ),
+            );
+            dump_expr(out, depth + 1, value);
+        }
+        StmtKind::Assign(target, compound, value) => {
+            line(
+                out,
+                match compound {
+                    Some(op) => format!("assign {op}"),
+                    None => "assign".into(),
+                },
+            );
+            dump_expr(out, depth + 1, target);
+            dump_expr(out, depth + 1, value);
+        }
+        StmtKind::If(cond, then, otherwise) => {
+            line(out, "if".into());
+            dump_expr(out, depth + 1, cond);
+            dump_line(out, depth + 1, "then");
+            dump_block(out, depth + 2, then);
+            dump_line(out, depth + 1, "else");
+            dump_block(out, depth + 2, otherwise);
+        }
+        StmtKind::IfLet(name, source, then, otherwise, is_ok) => {
+            line(
+                out,
+                format!("{} {name}", if *is_ok { "if-ok" } else { "if-let" }),
+            );
+            dump_expr(out, depth + 1, source);
+            dump_line(out, depth + 1, "then");
+            dump_block(out, depth + 2, then);
+            dump_line(out, depth + 1, "else");
+            dump_block(out, depth + 2, otherwise);
+        }
+        StmtKind::While(cond, body) => {
+            line(out, "while".into());
+            dump_expr(out, depth + 1, cond);
+            dump_line(out, depth + 1, "body");
+            dump_block(out, depth + 2, body);
+        }
+        StmtKind::For(name, source, body) => {
+            line(out, format!("for {name}"));
+            dump_expr(out, depth + 1, source);
+            dump_line(out, depth + 1, "body");
+            dump_block(out, depth + 2, body);
+        }
+        StmtKind::ForPair(first, second, source, body) => {
+            line(out, format!("for-pair {first} {second}"));
+            dump_expr(out, depth + 1, source);
+            dump_line(out, depth + 1, "body");
+            dump_block(out, depth + 2, body);
+        }
+        StmtKind::Match(subject, cases, otherwise) => {
+            line(out, "match".into());
+            dump_expr(out, depth + 1, subject);
+            for (pattern, body) in cases {
+                dump_line(out, depth + 1, "case");
+                dump_expr(out, depth + 2, pattern);
+                dump_block(out, depth + 2, body);
+            }
+            dump_line(out, depth + 1, "else");
+            dump_block(out, depth + 2, otherwise);
+        }
+        StmtKind::Return(value) => {
+            line(out, "return".into());
+            if let Some(value) = value {
+                dump_expr(out, depth + 1, value);
+            }
+        }
+        StmtKind::Break => line(out, "break".into()),
+        StmtKind::Continue => line(out, "continue".into()),
+        StmtKind::Expr(expr) => {
+            line(out, "expr".into());
+            dump_expr(out, depth + 1, expr);
+        }
+    }
+}
+
+fn dump_function(out: &mut String, depth: usize, function: &Function) {
+    dump_line(out, depth, &format!("fn {}", function.name));
+    for (i, (name, ty)) in function.args.iter().enumerate() {
+        let rest = function.variadic && i + 1 == function.args.len();
+        dump_line(
+            out,
+            depth + 1,
+            &format!(
+                "param {}{} {}",
+                if rest { "..." } else { "" },
+                name,
+                dump_type(ty)
+            ),
+        );
+        if let Some(default) = &function.defaults[i] {
+            dump_line(out, depth + 2, "default");
+            dump_expr(out, depth + 3, default);
+        }
+    }
+    if let Some(ret) = &function.ret {
+        dump_line(out, depth + 1, &format!("returns {}", dump_type(ret)));
+    }
+    dump_line(out, depth + 1, "body");
+    dump_block(out, depth + 2, &function.body);
+}
+
+pub fn dump_module(module: &Module) -> String {
+    let mut out = String::from("module\n");
+    for import in &module.imports {
+        dump_line(&mut out, 1, &format!("import {}", dump_str(&import.path)));
+    }
+    for decl in &module.records {
+        dump_line(&mut out, 1, &format!("record {}", decl.name));
+        for (i, (field, ty)) in decl.fields.iter().enumerate() {
+            dump_line(&mut out, 2, &format!("field {field} {}", dump_type(ty)));
+            if let Some(default) = &decl.defaults[i] {
+                dump_line(&mut out, 3, "default");
+                dump_expr(&mut out, 4, default);
+            }
+        }
+        for method in &decl.methods {
+            dump_line(&mut out, 2, &format!("method {method}"));
+        }
+    }
+    for decl in &module.enums {
+        dump_line(
+            &mut out,
+            1,
+            &format!("enum {} {}", decl.name, decl.variants.join(" ")),
+        );
+    }
+    for decl in &module.consts {
+        dump_line(
+            &mut out,
+            1,
+            &match &decl.ty {
+                Some(ty) => format!("const {} {}", decl.name, dump_type(ty)),
+                None => format!("const {}", decl.name),
+            },
+        );
+        dump_expr(&mut out, 2, &decl.value);
+    }
+    for decl in &module.externs {
+        dump_line(
+            &mut out,
+            1,
+            &match &decl.lib {
+                Some(lib) => format!("extern {} {}", dump_str(lib), decl.name),
+                None => format!("extern {}", decl.name),
+            },
+        );
+        for (name, ty) in &decl.args {
+            dump_line(&mut out, 2, &format!("param {name} {}", dump_type(ty)));
+        }
+        dump_line(&mut out, 2, &format!("returns {}", dump_type(&decl.ret)));
+    }
+    // Top-level statements live in a synthetic main; an empty file gets
+    // one too. Print them as `toplevel`, never as a written function.
+    for function in &module.functions {
+        if module.synthetic_main && function.name == "main" && !function.name.starts_with("__lambda") {
+            dump_line(&mut out, 1, "toplevel");
+            dump_block(&mut out, 2, &function.body);
+        } else {
+            dump_function(&mut out, 1, function);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1709,6 +2153,47 @@ mod tests {
         assert_eq!(module.externs[3].ret, Type::Void);
         assert!(parse_module("extern \"m\" sqrt(x: float)").is_err());
         assert!(parse_module("extern fn f(x: int) { return }").is_err());
+    }
+
+
+    #[test]
+    fn underscore_digit_separators() {
+        let program = parse("let a = 12_500\nlet b = 0xFF_FF\nlet c = 1_000.5\nprint(a + b)").unwrap();
+        let body = &program[0].body;
+        assert!(matches!(&body[0].kind, StmtKind::Let(_, _, e) if matches!(e.kind, ExprKind::Int(12500))));
+        assert!(matches!(&body[1].kind, StmtKind::Let(_, _, e) if matches!(e.kind, ExprKind::Int(65535))));
+        assert!(matches!(&body[2].kind, StmtKind::Let(_, _, e) if matches!(e.kind, ExprKind::Float(v) if v == 1000.5)));
+    }
+
+    #[test]
+    fn dump_is_stable_indented_text() {
+        let module = parse_module(
+            "fn total(xs: [int]) -> int = sum(xs)\nlet harga = 12_500\nif harga >= 100 { print(total([1, 2])) }",
+        )
+        .unwrap();
+        assert_eq!(
+            dump_module(&module),
+            "module\n  fn total\n    param xs [int]\n    returns int\n    body\n      return\n        call sum\n          var xs\n  toplevel\n    let harga\n      int 12500\n    if\n      binary >=\n        var harga\n        int 100\n      then\n        expr\n          call print\n            call total\n              array\n                int 1\n                int 2\n      else\n"
+        );
+        // A written main is a function; an empty file is empty toplevel.
+        assert!(dump_module(&parse_module("fn main() {}").unwrap()).contains("  fn main\n"));
+        assert_eq!(dump_module(&parse_module("").unwrap()), "module\n  toplevel\n");
+    }
+
+    #[test]
+    fn dump_float_matches_runtime_printing() {
+        for (value, want) in [
+            (1.5, "1.5"),
+            (144.0, "144.0"),
+            (2000.0, "2000.0"),
+            (0.1 + 0.2, "0.3"),
+            (1e20, "1e+20"),
+            (0.00001, "1e-05"),
+            (123456789.0, "123456789.0"),
+            (-2.5, "-2.5"),
+        ] {
+            assert_eq!(dump_float(value), want, "{value}");
+        }
     }
 
     #[test]

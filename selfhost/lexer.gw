@@ -1,18 +1,9 @@
-// Self-hosting, tahap 1: lexer Gwejh Code yang ditulis dalam Gwejh Code.
-// Membaca berkas .gw dan mencetak satu token per baris: jenis:nilai.
-// Compiler Rust tetap bootstrap; keluaran lexer ini dibandingkan dengan
-// fixture di selfhost/fixture-*.txt oleh selfhost/cek.sh.
+// Self-hosting, tahap 1: CLI lexer. Membaca berkas .gw dan mencetak
+// satu token per baris: jenis:nilai. Tokenisasi ada di lexlib.gw,
+// dipakai juga oleh parser.gw. Keluaran dibandingkan dengan fixture
+// di selfhost/fixture-*.txt oleh selfhost/cek.sh.
 
-fn is_space(b: int) -> bool = b == 32 || b == 9 || b == 10 || b == 13
-fn is_digit(b: int) -> bool = b >= 48 && b <= 57
-fn is_alpha(b: int) -> bool = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 || b >= 128
-
-fn keyword(word: str) -> bool {
-    let words = ["fn", "let", "const", "record", "enum", "import", "extern",
-        "if", "else", "for", "while", "return", "break", "continue",
-        "match", "case", "true", "false", "none", "ok", "err", "try", "in"]
-    return word in words
-}
+import "lexlib.gw"
 
 fn main() {
     let argv = args()
@@ -20,52 +11,14 @@ fn main() {
         print("pakai: gw run selfhost/lexer.gw -- berkas.gw")
         return
     }
-    let src = read_file(argv[0])
-    let data = bytes(src)
-    let n = len(data)
-    let i = 0
-    while i < n {
-        let b = data[i]
-        if is_space(b) {
-            i += 1
-        } else if b == 47 && i + 1 < n && data[i + 1] == 47 {
-            let start = i
-            while i < n && data[i] != 10 { i += 1 }
-            print("comment:" + str(data[start:i]))
-        } else if is_alpha(b) {
-            let start = i
-            while i < n && (is_alpha(data[i]) || is_digit(data[i])) { i += 1 }
-            let word = str(data[start:i])
-            print((keyword(word) ? "keyword:" : "ident:") + word)
-        } else if is_digit(b) {
-            let start = i
-            while i < n && (is_digit(data[i]) || data[i] == 95) { i += 1 }
-            if i + 1 < n && data[i] == 46 && is_digit(data[i + 1]) {
-                i += 1
-                while i < n && is_digit(data[i]) { i += 1 }
-                print("float:" + str(data[start:i]))
-            } else {
-                print("int:" + str(data[start:i]))
-            }
-        } else if b == 34 {
-            let start = i
-            i += 1
-            while i < n && data[i] != 34 {
-                if data[i] == 92 { i += 1 }
-                i += 1
-            }
-            i += 1
-            print("string:" + str(data[start:i]))
-        } else {
-            let two = i + 1 < n ? str(data[i:i + 2]) : ""
-            let ops = ["==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "->", "=>", "??", "?.", "|>", "..."]
-            if two in ops {
-                print("op:" + two)
-                i += 2
-            } else {
-                print("op:" + str(data[i:i + 1]))
-                i += 1
-            }
+    let toks = lex_tokens(read_file(argv[0]))
+    for t in toks {
+        if t.kind == "error" {
+            print("error:" + t.text)
+            exit(1)
+        }
+        if t.kind != "end" {
+            print(t.kind + ":" + t.text)
         }
     }
 }

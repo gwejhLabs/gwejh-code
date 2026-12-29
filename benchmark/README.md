@@ -57,8 +57,8 @@ Hasil ini tidak mewakili seluruh bahasa atau biaya tugas AI.
 ## 2. Tugas AI sampai lulus
 
 `trial.py` menjalankan protokol ini secara offline. Ia **tidak** menghubungi
-API: Pengguna mengirim prompt ke model secara manual, menempel jawabannya,
-meninjau kode, lalu menyerahkannya ke runner. Runner mengeksekusi kode, jadi
+API: prompt dikirim ke model secara manual, jawabannya ditempel,
+ditinjau, lalu diserahkan ke runner. Runner mengeksekusi kode, jadi
 **bukan sandbox** — jalankan hanya kode tepercaya.
 
 ```sh

@@ -53,12 +53,12 @@ dipercaya.
 pertama dan tidak bisa berubah di tengah jalan.
 
 ```gw
-let nama = "Pengguna"      // str
+let nama = "Rina"      // str
 let umur = 20            // int (64-bit)
 let suhu = 36.5          // float (64-bit)
 let lulus = true         // bool
 umur += 1
-print(nama, umur, suhu, lulus)   // Pengguna 21 36.5 true
+print(nama, umur, suhu, lulus)   // Rina 21 36.5 true
 print("halo ${nama}, umur ${umur}")   // interpolasi string
 ```
 
@@ -157,10 +157,10 @@ fn total(...nums: int) -> int = sum(nums)
 
 print(bayar(12000, 3, 5000))   // 31000
 print(faktorial(5))            // 120
-print(sapa("Pengguna"))          // halo Pengguna
+print(sapa("Rina"))          // halo Rina
 print(total(1, 2, 3))          // 6
 print(total(...[4, 5]))        // 9, spread array ke rest
-print("  pengguna " |> trim() |> upper())   // PENGGUNA, pipe ke argumen pertama
+print("  andika " |> trim() |> upper())   // ANDIKA, pipe ke argumen pertama
 ```
 
 Bentuk blok memakai `return` eksplisit. Program boleh ditulis
@@ -232,12 +232,12 @@ record User {
     fn adult() -> bool = self.age >= 18
 }
 
-let u = User{name: "Pengguna", age: 20}
-print(u.greet())         // halo Pengguna
+let u = User{name: "Rina", age: 20}
+print(u.greet())         // halo Rina
 print(u.adult())         // true
 u.age += 1
 let {name, age} = u
-print(name, age)         // Pengguna 21
+print(name, age)         // Rina 21
 ```
 
 Record juga referensi bersama seperti map. Record boleh rekursif
@@ -262,8 +262,8 @@ let maybe: int? = none
 print(maybe ?? 42)               // 42
 
 record User { name: str }
-let user: User? = User{name: "Pengguna"}
-print(user?.name ?? "-")         // Pengguna, ?. aman kalau none
+let user: User? = User{name: "Rina"}
+print(user?.name ?? "-")         // Rina, ?. aman kalau none
 if let name = user?.name { print(name) }
 
 fn parse_age(text: str) -> int! {
@@ -307,7 +307,7 @@ JSON dua tingkat: getter cepat dari teks, atau dokumen `Json`
 buat dibangun dan ditelusuri:
 
 ```gw
-print(json_get_str("{\"nama\":\"Pengguna\"}", "nama", "-"))  // Pengguna
+print(json_get_str("{\"nama\":\"Rina\"}", "nama", "-"))  // Rina
 let doc = json_parse("[1,2,3]")
 if len(doc) > 0 { print(json_stringify(doc[0])) }          // [1,2,3]
 print(json_stringify({"a": 1}))                            // {"a":1}
@@ -465,6 +465,9 @@ Latihan lanjutan buat proyek ini:
   `rekap.gw`, `ffi-sdl.gw`, `proyek-kasir/`, `proyek-catatan/`.
 - `./gw guide` — ringkasan sintaks yang bisa dijalankan, cocok
   dikirim ke AI yang belum kenal bahasanya (`--mini` versi pendek).
+- `selfhost/` — lexer, parser, dan checker subset yang ditulis
+  dalam Gwejh Code sendiri; `sh selfhost/cek.sh` membandingkannya
+  dengan compiler. `./gw ast berkas.gw` mencetak pohon sintaksnya.
 
 Yang sengaja tidak ada, biar bahasanya gampang dihafal manusia dan
 AI: inheritance/class (komposisi record cukup), closure capture

@@ -1,0 +1,142 @@
+// Self-hosting, tahap 1: lexer Gwejh Code yang ditulis dalam Gwejh Code.
+// Berkas ini pustakanya; lexer.gw adalah CLI-nya, parser.gw memakai
+// token yang sama. Aturan token mengikuti lexer Rust di src/syntax.rs:
+// kata kunci persis daftar Rust (record/enum/none/ok/err/try adalah
+// nama biasa), angka heksadesimal 0x, oktal 0o, garis bawah pemisah
+// digit, eksponen float. Beda yang disengaja: spasi non-ASCII dan
+// nama non-ASCII ditolak di sini, compiler Rust menerima sebagian.
+
+record Token { kind: str, text: str, value: str, pos: int, line: int }
+
+fn is_space(b: int) -> bool = b == 32 || b == 9 || b == 10 || b == 13
+fn is_digit(b: int) -> bool = b >= 48 && b <= 57
+fn is_hex(b: int) -> bool = is_digit(b) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+fn is_alpha(b: int) -> bool = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
+
+fn is_keyword(word: str) -> bool {
+    let words = ["fn", "let", "const", "extern", "if", "else", "while",
+        "for", "in", "return", "true", "false", "import", "break",
+        "continue", "match", "case"]
+    return word in words
+}
+
+fn tok(kind: str, text: str, pos: int, line: int) -> Token {
+    return Token{kind: kind, text: text, value: text, pos: pos, line: line}
+}
+
+// Tokenisasi seluruh sumber. Galat leksikal jadi satu token kind
+// "error" dengan pesan di text; pemanggil berhenti di situ.
+fn lex_tokens(src: str) -> [Token] {
+    let data = bytes(src)
+    let n = len(data)
+    let toks: [Token] = []
+    let i = 0
+    let line = 1
+    while i < n {
+        let b = data[i]
+        let start = i
+        let tok_line = line
+        if is_space(b) {
+            if b == 10 { line += 1 }
+            i += 1
+        } else if b == 47 && i + 1 < n && data[i + 1] == 47 {
+            while i < n && data[i] != 10 { i += 1 }
+            toks = append(toks, tok("comment", str(data[start:i]), start, tok_line))
+        } else if is_alpha(b) {
+            while i < n && (is_alpha(data[i]) || is_digit(data[i])) { i += 1 }
+            let word = str(data[start:i])
+            toks = append(toks, tok(is_keyword(word) ? "keyword" : "ident", word, start, tok_line))
+        } else if is_digit(b) {
+            let is_float = false
+            if b == 48 && i + 1 < n && (data[i + 1] == 120 || data[i + 1] == 88) {
+                i += 2
+                while i < n && (is_hex(data[i]) || data[i] == 95) { i += 1 }
+            } else if b == 48 && i + 1 < n && (data[i + 1] == 111 || data[i + 1] == 79) {
+                i += 2
+                while i < n && ((data[i] >= 48 && data[i] <= 55) || data[i] == 95) { i += 1 }
+            } else {
+                while i < n && (is_digit(data[i]) || data[i] == 95) { i += 1 }
+                if i + 1 < n && data[i] == 46 && is_digit(data[i + 1]) {
+                    is_float = true
+                    i += 1
+                    while i < n && (is_digit(data[i]) || data[i] == 95) { i += 1 }
+                }
+                if i < n && (data[i] == 101 || data[i] == 69) {
+                    let j = i + 1
+                    if j < n && (data[j] == 43 || data[j] == 45) { j += 1 }
+                    if j < n && is_digit(data[j]) {
+                        is_float = true
+                        i = j
+                        while i < n && (is_digit(data[i]) || data[i] == 95) { i += 1 }
+                    }
+                }
+            }
+            toks = append(toks, tok(is_float ? "float" : "int", str(data[start:i]), start, tok_line))
+        } else if b == 34 {
+            i += 1
+            let value = ""
+            let chunk = i
+            let closed = false
+            let bad_escape = ""
+            while i < n && !closed {
+                let c = data[i]
+                if c == 34 {
+                    value += str(data[chunk:i])
+                    closed = true
+                    i += 1
+                } else if c == 92 {
+                    value += str(data[chunk:i])
+                    if i + 1 >= n {
+                        i = n
+                    } else {
+                        let e = data[i + 1]
+                        if e == 110 { value += "\n" }
+                        else if e == 114 { value += "\r" }
+                        else if e == 116 { value += "\t" }
+                        else if e == 48 { value += "\0" }
+                        else if e == 34 { value += "\"" }
+                        else if e == 92 { value += "\\" }
+                        else { bad_escape = str(data[i + 1:i + 2]) }
+                        i += 2
+                    }
+                    chunk = i
+                } else {
+                    if c == 10 { line += 1 }
+                    i += 1
+                }
+            }
+            if bad_escape != "" {
+                toks = append(toks, tok("error", "unknown escape `\\" + bad_escape + "`", start, tok_line))
+                return toks
+            }
+            if !closed {
+                toks = append(toks, tok("error", "unterminated string", start, tok_line))
+                return toks
+            }
+            let t = tok("string", str(data[start:i]), start, tok_line)
+            t.value = value
+            toks = append(toks, t)
+        } else {
+            let three = i + 2 < n ? str(data[i:i + 3]) : ""
+            let two = i + 1 < n ? str(data[i:i + 2]) : ""
+            let ops = ["->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=",
+                "*=", "/=", "%=", "<<", ">>", "&=", "|=", "^=", "|>", "??", "?."]
+            let singles = "(){}[],:;?=!<>+-*/%&|^~."
+            if three == "..." {
+                toks = append(toks, tok("op", three, start, tok_line))
+                i += 3
+            } else if two in ops {
+                toks = append(toks, tok("op", two, start, tok_line))
+                i += 2
+            } else if index_of(singles, str(data[i:i + 1])) >= 0 {
+                toks = append(toks, tok("op", str(data[i:i + 1]), start, tok_line))
+                i += 1
+            } else {
+                toks = append(toks, tok("error", "unexpected character", start, tok_line))
+                return toks
+            }
+        }
+    }
+    toks = append(toks, tok("end", "", n, line))
+    return toks
+}

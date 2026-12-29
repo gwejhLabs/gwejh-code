@@ -25,6 +25,7 @@ const HELP: &str = "Gwejh Code — Linux x86-64
   gw pkg init|search [QUERY]|add NAME [SOURCE [VER]]|install|verify|list  packages
   gw emit-c FILE [-o PATH]              emit generated C (cross-compile)
   gw fuzz FILE [N]                      deterministic parse/check mutations
+  gw ast FILE                           print the parsed AST as indented text
   gw guide [--mini]                     runnable syntax guide for AI
   gw --licenses                         TinyCC and musl notices
 
@@ -122,7 +123,7 @@ fn cli() -> Result<u8, String> {
             }
             return Ok(0);
         }
-        "check" | "run" | "eval" | "build" | "test" | "emit-c" | "fuzz" => (),
+        "check" | "run" | "eval" | "build" | "test" | "emit-c" | "fuzz" | "ast" => (),
         _ => {
             return Err(format!(
                 "E_CLI unknown command `{}`; see gw --help",
@@ -221,6 +222,15 @@ fn cli() -> Result<u8, String> {
         Some(rest) => rest.to_owned(),
         None => source,
     };
+    if action == "ast" {
+        // One file, parse only: imports are listed, not followed, and
+        // the checker does not run. selfhost/parser.gw prints the same
+        // text; selfhost/cek.sh diffs the two.
+        let module = syntax::parse_module(&source)
+            .map_err(|e| diagnostic::render(&file, &source, e, false))?;
+        print!("{}", syntax::dump_module(&module));
+        return Ok(0);
+    }
     if action == "fuzz" {
         let n: usize = program_args.first().and_then(|a| a.to_str()).and_then(|a| a.parse().ok()).unwrap_or(200);
         let bytes = source.as_bytes();

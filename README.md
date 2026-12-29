@@ -1,14 +1,9 @@
-# Gwejh Code
+# Gwejh Code 1.3.2
 
-Bahasa kecil bertipe statis untuk program CLI di Linux. Berkasnya `.gw`,
-perintahnya `gw`, hasil build-nya satu executable statis yang bisa disalin
-ke mesin lain tanpa memasang runtime.
-
-Gwejh Code dibuat dengan dua pembaca dalam pikiran: manusia yang baru
-belajar, dan model AI yang harus menulis kode yang benar dalam sekali
-jalan. Karena itu sintaksnya pendek, pesan kesalahannya satu baris dengan
-posisi yang tepat, dan `gw guide --mini` mencetak ringkasan bahasa yang
-bisa langsung diberikan sebagai konteks ke model mana pun.
+Prototipe bahasa bertipe statis untuk menulis, memeriksa, dan memperbaiki
+program kecil dengan sedikit token. Ekstensi `.gw`, perintah `gw`, target
+**Linux x86-64**. Fokus pengukuran: total token dan waktu sampai tes lulus,
+bukan hanya panjang kode.
 
 ## Langsung coba
 
@@ -116,7 +111,7 @@ python3 tools/timing.py --repeat 25 --release      # sertakan perbandingan cc
 ```
 
 `trial.py` menyiapkan delapan tugas tertahan dan menguji jawaban yang sudah
-Pengguna tinjau; `usage.py` merangkum token API nyata dari log yang sama. Lihat
+ditinjau manual; `usage.py` merangkum token API nyata dari log yang sama. Lihat
 [protokol lengkap](benchmark/README.md).
 
 Pada lima fungsi referensi `o200k_base`, penulisan Gwejh awal butuh 206 token,
@@ -404,9 +399,9 @@ async/thread, exception, reflection/macro — alasan di BELAJAR §22.
 
 ## 0.12.0
 
-- `gw emit-c FILE [-o PATH]` emits generated C for cross-compilation including ARM64.
-- `gw fuzz FILE [N]` deterministic parse mutations, program never executed.
-- Static package index schema: `docs/registry.json`.
+- `gw emit-c FILE [-o PATH]` emits the generated C for cross-compilation (including ARM64).
+- `gw fuzz FILE [N]` runs deterministic parse mutations without executing the program.
+- Static package index schema at `docs/registry.json`.
 
 ## 1.3.0
 
@@ -426,85 +421,26 @@ async/thread, exception, reflection/macro — alasan di BELAJAR §22.
   check/format/run commands. `gw lsp` provides the language server;
   a bundled language client is not included yet.
 
-## 1.3.0 (Indonesia)
+## 1.3.2
 
-- Registry paket publik: `gw pkg search [QUERY]` dan
-  `gw pkg add NAMA` mengambil dari indeks statis
-  https://gwejhlabs.github.io/gwejh-code/registry.json
-  (`GW_REGISTRY` mengganti dengan URL atau file lokal). Indeks
-  membawa hash SHA-256 paket; ketidakcocokan saat install ditolak
-  dan dibatalkan. Paket pertama: `gwejh-math`.
-  Sumber git boleh menunjuk subfolder: `git+URL#rev:subfolder`.
-- `gw build FILE --target aarch64` membuat binary Linux AArch64
-  statis satu perintah bila toolchain tersedia (zig via
-  `GW_ZIG`/PATH/cache, `GW_AARCH64_CC`, atau gcc aarch64 musl/gnu).
-  Tidak ada unduhan diam-diam. Terverifikasi jalan di qemu-aarch64.
-  Extern/FFI belum didukung target ini.
-- Extension VS Code dasar di `editors/vscode/`: sintaks, snippet,
-  perintah check/format/run. `gw lsp` adalah server bahasanya;
-  klien bahasa terbundel belum disertakan.
-
-## 1.3.0 highlights
-
-Regex is much faster (required-byte prefilter, epsilon-closure table,
-ASCII class bitmaps) while staying a backtracking-free Pike VM.
-Array `append`, string `join`, and array `sum` are optimized. The
-VS Code extension bundles an LSP client, and aarch64 FFI links named
-libraries (`libm` works with the static musl toolchain).
-Versioning now increments the last number: 1.3.0, 1.3.1, ..., 1.3.9,
-1.4.0, ..., 1.9.9, 2.0.0.
-
-Sorotan 1.3.0: regex jauh lebih cepat dan tetap tanpa backtracking,
-`append`/`join`/`sum` dioptimasi, extension VS Code membawa klien
-LSP terbundel, FFI aarch64 menautkan library bernama, dan penomoran
-versi naik angka terakhir.
-
-## Repository languages / Bahasa di repositori
-
-The compiler is written in Rust (`src/`), the runtime it links into
-every program is C (`runtime/gw.c`), and programs and examples are
-written in Gwejh Code (`.gw` files). Python files under
-`benchmark/` and `tools/` are only measurement helpers, not part of
-the language implementation, so `.gitattributes` marks them vendored
-for GitHub Linguist; the C runtime stays counted honestly. GitHub
-does not know the `.gw` language yet, so it is missing from the
-Languages bar until Linguist accepts it.
-
-Compiler ditulis dengan Rust (`src/`), runtime yang ditautkan ke
-setiap program adalah C (`runtime/gw.c`), dan program serta contoh
-ditulis dengan Gwejh Code (file `.gw`). File Python di `benchmark/`
-dan `tools/` hanya alat bantu pengukuran, bukan bagian implementasi
-bahasa, jadi `.gitattributes` menandainya vendored untuk GitHub
-Linguist; runtime C tetap dihitung apa adanya. GitHub belum mengenal
-bahasa `.gw`, jadi bahasa ini belum muncul di bilah Languages sampai
-Linguist menerimanya.
-
+- Self-hosting stage 2 and 3: `selfhost/parser.gw` parses one file
+  into the same indented AST text that the new `gw ast FILE` prints,
+  and `selfhost/checker.gw` checks names and basic types on top of
+  that tree. `sh selfhost/cek.sh` proves the agreement: parser output
+  is byte-identical to `gw ast` on 24 files (fixture, every example,
+  the guides, gameGw, and the selfhost sources themselves), both
+  reject the same 5 broken inputs, and the checker agrees with
+  `gw check` on 7 small programs plus 8 error cases with the same
+  core message. The checker is a subset on purpose: it does not
+  follow imports, builtins outside its table type as unknown, and
+  `examples/fondasi.gw` / `examples/ffi-sdl.gw` are outside it.
+  The Rust compiler stays the bootstrap and the authority.
+- Integer and float literals accept `_` digit separators:
+  `12_500`, `0xFF_FF`, `1_000.5`. The selfhost fixture already used
+  `12_500`; before this release the compiler itself rejected it.
 
 ## 1.3.1
 
-Dua hal berubah di rilis ini.
-
-Pertama, compiler mulai menulis dirinya sendiri. `selfhost/lexer.gw`
-adalah lexer Gwejh Code yang ditulis dalam Gwejh Code: ia membaca berkas
-`.gw` dan mencetak tokennya satu per baris. `selfhost/cek.sh` memeriksa
-keluarannya terhadap fixture dan menjalankannya atas dirinya sendiri.
-Parser dan pemeriksa tipe masih di Rust; lexer ini langkah pertama, bukan
-klaim selesai.
-
-Kedua, dua idiom loop yang paling sering dipakai sekarang punya jalur
-cepat di header runtime. `s += potongan` dan `xs = append(xs, n)` tidak
-lagi memanggil fungsi runtime bila buffer-nya masih punya ruang. Di mesin
-pengembangan kami, menyambung 200.000 potongan teks pada build
-`--release` turun ke sekitar 10 ms, setara `strings.Builder` Go pada
-pola yang sama; append 2.000.000 int sekitar 70-110 ms melawan sekitar
-150 ms Go. Angka ini dari satu mesin dan satu pola, bukan janji untuk
-semua program.
-
-## 1.3.1 (English)
-
-Two things changed. The compiler started writing itself:
-`selfhost/lexer.gw` is a Gwejh Code lexer written in Gwejh Code, checked
-against a fixture and run over its own source by `selfhost/cek.sh`. The
-parser and type checker are still Rust. And the two common loop idioms,
-`s += piece` and `xs = append(xs, n)`, now extend their buffer inline
-when it has spare capacity instead of calling into the runtime.
+- Self-hosting stage 1: `selfhost/lexer.gw`, a lexer written in
+  Gwejh Code, checked against a token fixture.
+- Faster inline `append` and string concat paths.

@@ -1,0 +1,33 @@
+module
+  fn total
+    param xs [int]
+    returns int
+    body
+      return
+        call sum
+          var xs
+  toplevel
+    let harga
+      int 12500
+    let rasio
+      float 1.5
+    let nama
+      str "stok \"aman\""
+    if
+      binary &&
+        binary >=
+          var harga
+          int 100
+        binary !=
+          var nama
+          str ""
+      then
+        expr
+          call print
+            binary +
+              call total
+                array
+                  int 1
+                  int 2
+              var harga
+      else
