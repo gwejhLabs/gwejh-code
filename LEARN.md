@@ -90,3 +90,7 @@ Gwejh Code deliberately omits inheritance, closure capture, generics,
 async/await, threads, exceptions, reflection, and macros. Each task has
 one clear way to express it, which keeps the language small enough to
 learn completely and predictable for AI tools to generate and repair.
+
+## License
+
+Gwejh Code is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).

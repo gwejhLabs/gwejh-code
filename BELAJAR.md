@@ -1388,3 +1388,7 @@ async/await dan thread (event loop satu thread + `fd_poll` yang
 sudah ada; arena tidak thread-safe), exception (pakai `T!`/`try`),
 reflection/macro/operator overload (membingungkan AI dan pemula),
 package manager (import file + `std:` cukup untuk satu executable).
+
+## Lisensi
+
+Gwejh Code dilisensikan di bawah Apache License, Version 2.0. Lihat [LICENSE](LICENSE).

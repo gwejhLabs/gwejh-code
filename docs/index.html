@@ -45,10 +45,26 @@ footer{text-align:center;color:var(--muted);padding:44px 0 54px;font-size:.92rem
 footer a{color:var(--violet);font-weight:600;text-decoration:none}
 @media(max-width:560px){nav a{margin-left:12px}.hero{padding-top:34px}pre{padding:18px;font-size:.82rem}}
 .langtoggle{position:fixed;top:14px;right:14px;z-index:10;display:flex;gap:4px;background:rgba(255,255,255,.85);border:1px solid #ddd;border-radius:999px;padding:4px;box-shadow:0 4px 18px rgba(0,0,0,.08)} .langtoggle button{border:0;background:transparent;padding:6px 14px;border-radius:999px;cursor:pointer;font-weight:700;color:#555} .langtoggle button.active{background:#6d4bd8;color:#fff}
+.burger{position:fixed;top:14px;left:14px;z-index:30;width:46px;height:46px;border:0;border-radius:14px;background:rgba(255,255,255,.9);box-shadow:0 4px 18px rgba(0,0,0,.10);cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px}.burger span{display:block;width:22px;height:3px;border-radius:3px;background:var(--ink)}
+.drawer{position:fixed;top:0;left:0;z-index:29;width:min(300px,84vw);height:100dvh;background:var(--card);box-shadow:18px 0 44px rgba(36,27,58,.18);padding:84px 26px 26px;transform:translateX(-105%);transition:transform .3s ease;display:flex;flex-direction:column;gap:6px}
+.drawer.open{transform:none}.drawer a{color:var(--ink);text-decoration:none;font-weight:700;padding:12px 14px;border-radius:14px}.drawer a:hover{background:var(--soft);color:var(--violet)}
+.scrim{position:fixed;inset:0;z-index:28;background:rgba(36,27,58,.35);opacity:0;pointer-events:none;transition:opacity .3s}.scrim.open{opacity:1;pointer-events:auto}
 </style>
 </head>
 <body>
 <div class="langtoggle"><button id="btn-en" onclick="setLang('en')">EN</button><button id="btn-id" onclick="setLang('id')">ID</button></div>
+<button class="burger" aria-label="Menu" onclick="toggleMenu()"><span></span><span></span><span></span></button>
+<div class="scrim" id="scrim" onclick="toggleMenu()"></div>
+<aside class="drawer" id="drawer">
+<a href="#beranda" onclick="toggleMenu()">Beranda</a>
+<a href="#fitur" onclick="toggleMenu()">Fitur</a>
+<a href="#contoh" onclick="toggleMenu()">Contoh</a>
+<a href="#mulai" onclick="toggleMenu()">Instalasi</a>
+<a href="https://github.com/gwejhLabs/gwejh-code/blob/main/BELAJAR.md">Dokumentasi</a>
+<a href="#status" onclick="toggleMenu()">Status</a>
+<a href="#lisensi" onclick="toggleMenu()">Lisensi</a>
+<a href="https://github.com/gwejhLabs/gwejh-code">GitHub</a>
+</aside>
 <div class="blob b1"></div><div class="blob b2"></div>
 <div class="wrap">
 <nav>
@@ -59,7 +75,7 @@ footer a{color:var(--violet);font-weight:600;text-decoration:none}
   </div>
 </nav>
 
-<header class="hero">
+<header class="hero" id="beranda">
   <span class="badge">Versi 0.8.0 · Linux x86-64 · satu executable</span>
   <h1>Bahasa yang mudah digunakan <span class="grad">AI</span>,<br>mudah dipelajari <span class="grad">manusia</span></h1>
   <p>Gwejh Code adalah bahasa bertipe statis yang ringkas dan cepat, pesan kesalahannya jelas satu baris, dan hasil build satu executable statis. Satu cara jelas untuk tiap tugas, supaya tidak membingungkan.</p>
@@ -108,7 +124,7 @@ cd gwejh-code
   <p class="sub" style="margin-top:18px">Jalankan <code>make test</code> untuk pengujian dan <code>make portable</code> untuk membangun binary <code>gw</code>. Rincian prasyarat tersedia di README.</p>
 </section>
 
-<section>
+<section id="status">
   <div class="why">
     <h2>Tujuan desain</h2>
     <p>Gwejh Code dirancang agar kode mudah ditulis dan diperiksa, baik oleh manusia maupun AI. Bahasa ini ringkas, bertipe jelas, dan pesan kesalahannya menunjuk baris serta kolom yang tepat: <code>gw check --json</code> mengembalikan diagnostik terstruktur, <code>gw guide --mini</code> mencetak ringkasan sintaks yang dapat diberikan sebagai konteks kepada model AI.</p>
@@ -116,6 +132,13 @@ cd gwejh-code
   </div>
 </section>
 
+<section id="lisensi">
+  <div class="why">
+    <h2>Lisensi</h2>
+    <p>Gwejh Code dilisensikan di bawah Apache License, Version 2.0. Bahasa ini boleh digunakan, diubah, dan disebarkan, termasuk untuk keperluan komersial, dengan menyertakan pemberitahuan lisensi dan hak cipta. Program yang ditulis dengan Gwejh Code boleh disebarkan dengan lisensi apa pun pilihan pembuatnya.</p>
+    <p><a href="https://github.com/gwejhLabs/gwejh-code/blob/main/LICENSE">Baca teks lisensi lengkap</a></p>
+  </div>
+</section>
 <footer>
   Gwejh Code 0.8.0 · <a href="https://github.com/gwejhLabs/gwejh-code">github.com/gwejhLabs/gwejh-code</a> ·
   <a href="https://github.com/gwejhLabs/gwejh-code/blob/main/BELAJAR.md">BELAJAR.md</a>
@@ -125,7 +148,7 @@ cd gwejh-code
 var I18N={
 "Versi 0.8.0 · Linux x86-64 · satu executable":"Version 0.8.0 · Linux x86-64 · single executable",
 "Gwejh Code adalah bahasa bertipe statis yang ringkas dan cepat, pesan kesalahannya jelas satu baris, dan hasil build satu executable statis. Satu cara jelas untuk tiap tugas, supaya tidak membingungkan.":"Gwejh Code is a compact, statically typed language that is fast, reports errors in one clear line, and builds to a single static executable. One clear way to express each task, without confusion.",
-"Memulai":"Get started","Panduan belajar":"Language guide",
+"Memulai":"Get started","Beranda":"Home","Fitur":"Features","Instalasi":"Installation","Dokumentasi":"Documentation","Status":"Status","Lisensi":"License","Baca teks lisensi lengkap":"Read the full license text","Panduan belajar":"Language guide",
 "Fondasi bahasa modern":"A modern language foundation",
 "Fitur dipilih berdasarkan kegunaan dan kejelasan. Fitur yang menambah kerumitan tanpa manfaat yang sebanding tidak disertakan.":"Features are chosen for usefulness and clarity. Features that add complexity without a comparable benefit are not included.",
 "Regex yang aman":"Safe regular expressions",
@@ -181,6 +204,7 @@ function setLang(l){
     else if(l==='id')node.nodeValue=orig;
   });
 }
+function toggleMenu(){document.getElementById('drawer').classList.toggle('open');document.getElementById('scrim').classList.toggle('open')}
 collectText();
 setLang((function(){try{return localStorage.getItem('gwejh-lang')||'id'}catch(e){return 'id'}})());
 </script>

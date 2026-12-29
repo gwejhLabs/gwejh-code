@@ -118,7 +118,9 @@ Linux x86-64. Deliberate limitations in this version:
 
 ## License
 
-No project license has been set yet. Third-party components included under
+Gwejh Code is licensed under the Apache License, Version 2.0. See
+[LICENSE](LICENSE). Programs written in Gwejh Code may be distributed under
+any license chosen by their authors. Third-party components included under
 `vendor/` remain under their respective licenses; see `vendor/README.md`
 and run `./gw --licenses` for redistribution notices.
 
@@ -240,6 +242,9 @@ di Linux x86-64. Batasan yang disengaja pada versi ini:
 
 ## Lisensi
 
-Lisensi proyek ini belum ditetapkan. Komponen pihak ketiga yang disertakan
-di `vendor/` mengikuti lisensi masing-masing; lihat `vendor/README.md` dan
-jalankan `./gw --licenses` untuk catatan redistribusinya.
+Gwejh Code dilisensikan di bawah Apache License, Version 2.0. Lihat
+[LICENSE](LICENSE). Program yang ditulis dengan Gwejh Code boleh disebarkan
+dengan lisensi apa pun pilihan pembuatnya. Komponen pihak ketiga yang
+disertakan di `vendor/` mengikuti lisensi masing-masing; lihat
+`vendor/README.md` dan jalankan `./gw --licenses` untuk catatan
+redistribusinya.
