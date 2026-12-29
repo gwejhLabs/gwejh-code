@@ -1,0 +1,16 @@
+fn terjual(transaksi: [int]) -> int {
+    let jumlah = 0
+    for unit in transaksi {
+        if unit > 0 {
+            jumlah = jumlah + unit
+        }
+    }
+    return jumlah
+}
+
+fn main() {
+    // Angka negatif menandai barang yang dikembalikan.
+    let transaksi = [4, -1, 2, 3, -2]
+    print("Terjual: " + str(terjual(transaksi)))
+    print("Penjualan bersih: " + str(sum(transaksi)))
+}

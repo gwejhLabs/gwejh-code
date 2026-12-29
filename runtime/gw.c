@@ -1,0 +1,7355 @@
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
+#include "gw.h"
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/stat.h>
+#include <math.h>
+#include <ctype.h>
+#include <strings.h>
+#include <termios.h>
+
+/* A location is a 1-based line:column pair, not the source text. */
+static void fail(gc_int loc, const char *error) {
+    if (loc) fprintf(stderr, "%s:%lld:%lld ", gc_file, loc >> 32, loc & 0xffffffffLL);
+    fprintf(stderr, "%s\n", error);
+    exit(1);
+}
+
+/* Immutable values can outlive the function that created them, and the
+ * language has no tracing GC (no root maps or write barriers), so values
+ * live in an arena: bump-allocated blocks freed together at exit, or
+ * earlier at an explicit arena_reset(mark) when the program proves
+ * nothing allocated after the mark is still reachable. Internal
+ * scratch that never escapes uses malloc/free instead (scratch_alloc),
+ * so per-message temporaries in a long-lived client do not grow the
+ * arena: paths, hash padding, poll arrays, receive buffers (copied to
+ * the arena at their exact received size), and map internals. */
+typedef struct Block {
+    struct Block *prev;
+    size_t left;
+    size_t capacity;
+    unsigned char bytes[];
+} Block;
+static Block *pool;    /* every block, most recent first */
+static Block *current; /* small-allocation bump block, if any */
+static unsigned char arena_dummy[8];
+
+static void *allocate(size_t bytes) {
+    if (!bytes) return arena_dummy;
+    if (bytes > SIZE_MAX - sizeof(Block) - 7) fail(0, "R004 allocation too large");
+    size_t size = (bytes + 7) & ~(size_t)7;
+    if (size > 8192) {
+        /* Dedicated exact-size block: a large value must not strand the
+         * remaining space of the small bump block, nor vice versa. */
+        Block *block = malloc(sizeof(Block) + size);
+        if (!block) fail(0, "R004 out of memory");
+        block->prev = pool;
+        block->left = 0;
+        block->capacity = size;
+        pool = block;
+        return block->bytes;
+    }
+    if (!current || current->left < size) {
+        size_t capacity = current ? current->capacity * 2 : 16384;
+        if (capacity < 16384) capacity = 16384;
+        if (capacity > 262144) capacity = 262144;
+        Block *block = malloc(sizeof(Block) + capacity);
+        if (!block) fail(0, "R004 out of memory");
+        block->prev = pool;
+        block->left = capacity;
+        block->capacity = capacity;
+        pool = block;
+        current = block;
+    }
+    current->left -= size;
+    return current->bytes + current->left;
+}
+
+/* Scratch memory that never escapes to the program. OOM here is the
+ * same fatal R004 as arena OOM; recoverable builtins (zlib/gzip,
+ * decrypt_try) use their own checked malloc paths instead. */
+static void *scratch_alloc(size_t bytes) {
+    void *ptr = malloc(bytes ? bytes : 1);
+    if (!ptr) fail(0, "R004 out of memory");
+    return ptr;
+}
+static void *scratch_realloc(void *ptr, size_t bytes) {
+    void *next = realloc(ptr, bytes ? bytes : 1);
+    if (!next) fail(0, "R004 out of memory");
+    return next;
+}
+/* count * width with overflow check, for every scratch array. */
+static void *scratch_alloc_array(gc_int count, size_t width) {
+    if (count < 0 || (size_t)count > SIZE_MAX / width)
+        fail(0, "R004 allocation too large");
+    return scratch_alloc((size_t)count * width);
+}
+static void *scratch_realloc_array(void *ptr, gc_int count, size_t width) {
+    if (count < 0 || (size_t)count > SIZE_MAX / width)
+        fail(0, "R004 allocation too large");
+    return scratch_realloc(ptr, (size_t)count * width);
+}
+/* Saturating deadline: now + timeout_ms without signed overflow. */
+static gc_int deadline_from(gc_int timeout_ms);
+/* Codepoint count for the cp cache: bytes that are not UTF-8
+ * continuation bytes (0x80..0xBF). SWAR: 8 bytes per step. */
+static gc_int count_cp(const char *data, gc_int len) {
+    const unsigned char *p = (const unsigned char *)data;
+    gc_int count = 0;
+    gc_int i = 0;
+    for (; i + 8 <= len; i += 8) {
+        unsigned long long w;
+        memcpy(&w, p + i, 8);
+        /* Mark continuation bytes: (b & 0xc0) == 0x80. */
+        unsigned long long x = w & 0xc0c0c0c0c0c0c0c0ULL;
+        unsigned long long cont = x ^ 0x8080808080808080ULL;
+        /* Zero-byte detection on cont: high bit set where cont byte is 0. */
+        unsigned long long zero = (cont - 0x0101010101010101ULL) & ~cont &
+                                  0x8080808080808080ULL;
+        /* Popcount of the high bits, SWAR (no libcall for TinyCC). */
+        zero = (zero >> 7) & 0x0101010101010101ULL;
+        count += 8 - (gc_int)((zero * 0x0101010101010101ULL) >> 56);
+    }
+    for (; i < len; ++i) count += (p[i] & 0xc0) != 0x80;
+    return count;
+}
+static gc_str make_str(const char *data, gc_int len, gc_int cap, gc_int cp) {
+    gc_str s;
+    s.data = data; s.len = len; s.cap = cap; s.cp = cp;
+    return s;
+}
+
+/* Copy scratch bytes into the arena at their exact size. */
+static gc_str arena_copy(const char *data, gc_int len) {
+    char *buf = allocate(len);
+    if (len) memcpy(buf, data, len);
+    return make_str(buf, len, 0, count_cp(buf, len));
+}
+
+/* Maps keep their keys/vals/table in malloc memory (freed on growth,
+ * delete, reset, and cleanup) so a long-lived map does not leak arena
+ * on every resize. The registry lets reset/cleanup find the internals
+ * of maps whose arena struct is being freed. */
+typedef struct MapNode {
+    struct gc_map *map;
+    struct MapNode *next;
+} MapNode;
+static MapNode *map_nodes;
+static void map_free_internals(struct gc_map *map);
+static void map_register(struct gc_map *map) {
+    MapNode *node = scratch_alloc(sizeof(MapNode));
+    node->map = map;
+    node->next = map_nodes;
+    map_nodes = node;
+}
+
+/* Arena marks form a stack; ids are never reused, so a spent or
+ * invalidated mark is reported (0) instead of freeing twice. */
+typedef struct {
+    gc_int id;
+    Block *pool;
+    Block *current;
+    size_t left;
+} ArenaMark;
+static ArenaMark *marks;
+static gc_int marks_len, marks_cap, next_mark_id = 1;
+
+gc_int gc_arena_mark(void) {
+    if (marks_len == marks_cap) {
+        if (marks_cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
+        marks_cap = marks_cap ? marks_cap * 2 : 16;
+        marks = scratch_realloc_array(marks, marks_cap, sizeof(ArenaMark));
+    }
+    gc_int id = next_mark_id++;
+    marks[marks_len++] = (ArenaMark){id, pool, current, current ? current->left : 0};
+    return id;
+}
+
+gc_int gc_arena_used(void) {
+    gc_int total = 0;
+    for (Block *block = pool; block; block = block->prev) {
+        gc_int used = (gc_int)(block->capacity - block->left);
+        if (used > LLONG_MAX - total) return LLONG_MAX;
+        total += used;
+    }
+    return total;
+}
+
+gc_bool gc_arena_reset(gc_int id) {
+    gc_int at = -1;
+    for (gc_int i = marks_len - 1; i >= 0; --i)
+        if (marks[i].id == id) { at = i; break; }
+    if (at < 0) return 0;
+    ArenaMark mark = marks[at];
+    /* Collect the address ranges being freed so map internals owned by
+     * maps in those ranges can be released before the blocks go. */
+    size_t ranges_cap = 16, ranges_len = 0;
+    uintptr_t (*ranges)[2] = scratch_alloc(sizeof(uintptr_t[2]) * ranges_cap);
+    for (Block *block = pool; block != mark.pool; block = block->prev) {
+        if (ranges_len == ranges_cap) {
+            if (ranges_cap > SIZE_MAX / 2) fail(0, "R004 allocation too large");
+            ranges_cap *= 2;
+            ranges = scratch_realloc_array(ranges, (gc_int)ranges_cap, sizeof(uintptr_t[2]));
+        }
+        ranges[ranges_len][0] = (uintptr_t)block->bytes;
+        ranges[ranges_len][1] = (uintptr_t)block->bytes + block->capacity;
+        ranges_len++;
+    }
+    if (mark.current && mark.current->left < mark.left) {
+        if (ranges_len == ranges_cap) {
+            if (ranges_cap > SIZE_MAX / 2) fail(0, "R004 allocation too large");
+            ranges_cap *= 2;
+            ranges = scratch_realloc_array(ranges, (gc_int)ranges_cap, sizeof(uintptr_t[2]));
+        }
+        ranges[ranges_len][0] = (uintptr_t)mark.current->bytes + mark.current->left;
+        ranges[ranges_len][1] = (uintptr_t)mark.current->bytes + mark.left;
+        ranges_len++;
+    }
+    MapNode **link = &map_nodes;
+    while (*link) {
+        uintptr_t addr = (uintptr_t)(*link)->map;
+        int freed = 0;
+        for (size_t i = 0; i < ranges_len; ++i)
+            if (addr >= ranges[i][0] && addr < ranges[i][1]) freed = 1;
+        if (freed) {
+            MapNode *dead = *link;
+            *link = dead->next;
+            map_free_internals(dead->map);
+            free(dead);
+        } else {
+            link = &(*link)->next;
+        }
+    }
+    free(ranges);
+    while (pool != mark.pool) {
+        Block *prev = pool->prev;
+        free(pool);
+        pool = prev;
+    }
+    current = mark.current;
+    if (current) current->left = mark.left;
+    marks_len = at; /* this mark and every newer mark are spent */
+    return 1;
+}
+
+gc_int gc_depth;
+gc_int gc_depth_limit = 10000;
+
+void gc_too_deep(gc_int loc) { fail(loc, "R006 recursion too deep"); }
+
+/* Generated programs get a generous stack (capped by the hard limit) and a
+ * matching activation limit, so deep recursion either works or fails with
+ * R006 instead of segfaulting. One KiB per activation covers the locals and
+ * temporaries of typical generated frames with room to spare. */
+static int gc_argc;
+static char **gc_argv;
+void gc_init(int argc, char **argv) {
+    gc_argc = argc;
+    gc_argv = argv;
+    struct rlimit rl;
+    const rlim_t want = 256 * 1024 * 1024;
+    if (getrlimit(RLIMIT_STACK, &rl) != 0) return;
+    if (rl.rlim_cur < want) {
+        rlim_t old = rl.rlim_cur;
+        rl.rlim_cur = rl.rlim_max == RLIM_INFINITY || rl.rlim_max > want ? want : rl.rlim_max;
+        if (setrlimit(RLIMIT_STACK, &rl) == 0) {
+            getrlimit(RLIMIT_STACK, &rl);
+        } else {
+            rl.rlim_cur = old;
+        }
+    }
+    gc_int limit = rl.rlim_cur == RLIM_INFINITY ? 100000 : (gc_int)(rl.rlim_cur / 1024);
+    gc_depth_limit = limit > 100000 ? 100000 : limit;
+}
+
+void gc_cleanup(void) {
+    while (map_nodes) {
+        MapNode *next = map_nodes->next;
+        map_free_internals(map_nodes->map);
+        free(map_nodes);
+        map_nodes = next;
+    }
+    free(marks);
+    marks = NULL;
+    marks_len = marks_cap = 0;
+    while (pool) {
+        Block *prev = pool->prev;
+        free(pool);
+        pool = prev;
+    }
+    current = NULL;
+}
+
+static void overflow(gc_int loc) { fail(loc, "R001 integer overflow"); }
+
+gc_int gc_add(gc_int a, gc_int b, gc_int loc) {
+    gc_int n;
+    if (__builtin_add_overflow(a, b, &n)) overflow(loc);
+    return n;
+}
+
+gc_int gc_sub(gc_int a, gc_int b, gc_int loc) {
+    gc_int n;
+    if (__builtin_sub_overflow(a, b, &n)) overflow(loc);
+    return n;
+}
+
+gc_int gc_mul(gc_int a, gc_int b, gc_int loc) {
+    gc_int n;
+    if (__builtin_mul_overflow(a, b, &n)) overflow(loc);
+    return n;
+}
+
+gc_int gc_neg(gc_int n, gc_int loc) { return gc_sub(0, n, loc); }
+
+static void check_divisor(gc_int a, gc_int b, gc_int loc) {
+    if (!b) fail(loc, "R002 division by zero");
+    if (a == LLONG_MIN && b == -1) overflow(loc);
+}
+
+gc_int gc_div(gc_int a, gc_int b, gc_int loc) {
+    check_divisor(a, b, loc);
+    return a / b;
+}
+
+gc_int gc_mod(gc_int a, gc_int b, gc_int loc) {
+    check_divisor(a, b, loc);
+    return a % b;
+}
+
+gc_str gc_string(const char *data, gc_int len) {
+    return make_str(data, len, 0, count_cp(data, len));
+}
+
+/* Growable buffers (concat/append results) carry spare capacity so
+ * building a value in a loop is amortized O(n) instead of copying the
+ * whole value every step (quadratic time and arena). A 16-byte header
+ * before the data holds the tip: the length the buffer was last
+ * extended to. In-place extension is allowed only when tip == len,
+ * i.e. this value is the buffer's current tip; a stale alias (smaller
+ * len after another alias extended) copies instead, so immutable
+ * semantics hold: no alias ever sees another alias's extension, and
+ * elements below every alias's len are never written. */
+#define GC_GROW_HEADER 16
+static void *grow_alloc(gc_int cap, size_t width, gc_int tip) {
+    if (cap < 0 || (size_t)cap > (SIZE_MAX - GC_GROW_HEADER) / width)
+        fail(0, "R004 allocation too large");
+    char *base = allocate(GC_GROW_HEADER + (size_t)cap * width);
+    *(gc_int *)base = tip;
+    return base + GC_GROW_HEADER;
+}
+static gc_int grow_tip(const void *data) {
+    return ((const gc_int *)data)[-GC_GROW_HEADER / (int)sizeof(gc_int)];
+}
+static void grow_set_tip(void *data, gc_int tip) {
+    ((gc_int *)data)[-GC_GROW_HEADER / (int)sizeof(gc_int)] = tip;
+}
+static gc_int grow_cap(gc_int len, gc_int need) {
+    gc_int cap = len > 8 ? len : 8;
+    while (cap < need) {
+        if (cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
+        cap *= 2;
+    }
+    return cap;
+}
+
+gc_str gc_concat(gc_str a, gc_str b) {
+    if (!a.len) return b;
+    if (!b.len) return a;
+    gc_int n = gc_add(a.len, b.len, 0);
+    if (a.cap >= n && grow_tip(a.data) == a.len) {
+        char *buf = (char *)a.data;
+        memmove(buf + a.len, b.data, b.len);
+        grow_set_tip(buf, n);
+        return make_str(buf, n, a.cap, a.cp + b.cp);
+    }
+    gc_int cap = grow_cap(a.len, n);
+    char *buf = grow_alloc(cap, 1, n);
+    memcpy(buf, a.data, a.len);
+    memcpy(buf + a.len, b.data, b.len);
+    return make_str(buf, n, cap, a.cp + b.cp);
+}
+
+/* String builder on scratch memory: str/print of nested values used
+ * to allocate one arena string per concat step (quadratic arena use
+ * for a large record/map/array). Now only the final string lands in
+ * the arena, at its exact size. */
+void gc_sb_init(gc_sb *sb) { sb->buf = NULL; sb->len = 0; sb->cap = 0; }
+void gc_sb_append(gc_sb *sb, const char *data, gc_int len) {
+    if (!len) return;
+    if (len < 0 || sb->len > LLONG_MAX - len) fail(0, "R004 allocation too large");
+    if (sb->len + len > sb->cap) {
+        gc_int cap = sb->cap ? sb->cap : 64;
+        while (cap < sb->len + len) {
+            if (cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
+            cap *= 2;
+        }
+        sb->buf = scratch_realloc(sb->buf, cap);
+        sb->cap = cap;
+    }
+    memcpy(sb->buf + sb->len, data, len);
+    sb->len += len;
+}
+void gc_sb_append_str(gc_sb *sb, gc_str text) { gc_sb_append(sb, text.data, text.len); }
+gc_str gc_sb_finish(gc_sb *sb) {
+    gc_str out = arena_copy(sb->buf, sb->len);
+    free(sb->buf);
+    sb->buf = NULL;
+    sb->len = sb->cap = 0;
+    return out;
+}
+
+gc_bool gc_eq(gc_str a, gc_str b) {
+    return a.len == b.len && memcmp(a.data, b.data, a.len) == 0;
+}
+
+gc_str gc_from_int(gc_int n) {
+    char *buf = allocate(21);
+    return gc_string(buf, snprintf(buf, 21, "%lld", n));
+}
+
+gc_str gc_from_bool(gc_bool b) { return b ? gc_string("true", 4) : gc_string("false", 5); }
+
+gc_int gc_strlen(gc_str s) { return s.cp; }
+
+static size_t width(int tag) {
+    switch (tag) {
+    case GC_BOOL: return sizeof(gc_bool);
+    case GC_FLOAT: return sizeof(gc_float);
+    case GC_STR:
+    case GC_BYTES: return sizeof(gc_str);
+    case GC_ARR: return sizeof(gc_arr);
+    case GC_REC:
+    case GC_MAP: return sizeof(void *);
+    default: return sizeof(gc_int);
+    }
+}
+
+gc_arr gc_array(gc_int len, int tag) {
+    if (len < 0 || (size_t)len > SIZE_MAX / width(tag))
+        fail(0, "R004 array too large");
+    return (gc_arr){allocate(len * width(tag)), len, 0, tag, 0, 0};
+}
+
+gc_arr gc_range(gc_int first, gc_int end, gc_int loc) {
+    gc_int len = end > first ? gc_sub(end, first, loc) : 0;
+    return (gc_arr){NULL, len, first, GC_RANGE, 0, 0};
+}
+
+static void bounds(gc_arr a, gc_int i, gc_int loc) {
+    if (i < 0 || i >= a.len) fail(loc, "R003 index out of bounds");
+}
+
+void *gc_index(gc_arr a, gc_int i, gc_int loc) {
+    bounds(a, i, loc);
+    return (char *)a.data + i * width(a.tag);
+}
+
+gc_int gc_index_int(gc_arr a, gc_int i, gc_int loc) {
+    bounds(a, i, loc);
+    return gc_get_int(a, i);
+}
+
+gc_int gc_sum(gc_arr a, gc_int loc) {
+    gc_int total = 0;
+    for (gc_int i = 0; i < a.len; ++i) total = gc_add(total, gc_get_int(a, i), loc);
+    return total;
+}
+
+gc_arr gc_cumsum(gc_arr a, gc_int loc) {
+    gc_arr out = gc_array(a.len, GC_INT);
+    gc_int total = 0;
+    for (gc_int i = 0; i < a.len; ++i) {
+        total = gc_add(total, gc_get_int(a, i), loc);
+        ((gc_int *)out.data)[i] = total;
+    }
+    return out;
+}
+
+void gc_empty(gc_int loc) { fail(loc, "R005 min/max of empty sequence"); }
+
+gc_int gc_min_arr(gc_arr a, gc_int loc) {
+    if (!a.len) gc_empty(loc);
+    gc_int value = gc_get_int(a, 0);
+    if (a.tag != GC_RANGE) {
+        for (gc_int i = 1; i < a.len; ++i) value = gc_min(value, gc_get_int(a, i));
+    }
+    return value;
+}
+
+gc_int gc_max_arr(gc_arr a, gc_int loc) {
+    if (!a.len) gc_empty(loc);
+    if (a.tag == GC_RANGE) return gc_get_int(a, a.len - 1);
+    gc_int value = gc_get_int(a, 0);
+    for (gc_int i = 1; i < a.len; ++i) value = gc_max(value, gc_get_int(a, i));
+    return value;
+}
+
+static void write_str(gc_str s) { fwrite(s.data, 1, s.len, stdout); }
+void gc_print_int(gc_int n) { printf("%lld\n", n); }
+void gc_print_bool(gc_bool b) { gc_print_str(gc_from_bool(b)); }
+void gc_print_str(gc_str s) { write_str(s); putchar('\n'); }
+
+void gc_print_arr(gc_arr a) { gc_print_str(gc_arr_str(a)); }
+
+/* ---- v0.2 foundation ---- */
+gc_arr gc_args(void) {
+    gc_int n = gc_argc > 1 ? gc_argc - 1 : 0;
+    gc_arr out = gc_array(n, GC_STR);
+    for (gc_int i = 0; i < n; ++i)
+        ((gc_str *)out.data)[i] = gc_string(gc_argv[i + 1], strlen(gc_argv[i + 1]));
+    return out;
+}
+
+gc_str gc_input(void) {
+    size_t cap = 256, len = 0;
+    char *buf = scratch_alloc(cap);
+    int c;
+    while ((c = getchar()) != EOF && c != '\n') {
+        if (len + 1 >= cap) {
+            if (cap > SIZE_MAX / 2) fail(0, "R004 allocation too large");
+            cap *= 2;
+            buf = scratch_realloc(buf, cap);
+        }
+        buf[len++] = (char)c;
+    }
+    if (len && buf[len - 1] == '\r') len--;
+    gc_str out = arena_copy(buf, len);
+    free(buf);
+    return out;
+}
+
+
+/* gameGw foundation: raw terminal, single-key reads, no-newline writes.
+ * term_raw(true) switches stdin to raw mode (no echo, no line buffering)
+ * and restores the original mode on exit; returns false when stdin is
+ * not a terminal. read_key(ms) waits up to ms for input and returns the
+ * bytes read ("" on timeout/EOF); arrow keys arrive as ESC [ A/B/C/D. */
+static struct termios gc_term_saved;
+static int gc_term_raw_on = 0;
+static void gc_term_restore(void) {
+    if (gc_term_raw_on) {
+        tcsetattr(STDIN_FILENO, TCSANOW, &gc_term_saved);
+        gc_term_raw_on = 0;
+    }
+}
+gc_bool gc_term_raw(gc_bool on) {
+    if (!on) { gc_term_restore(); return 1; }
+    if (gc_term_raw_on) return 1;
+    if (!isatty(STDIN_FILENO)) return 0;
+    if (tcgetattr(STDIN_FILENO, &gc_term_saved) != 0) return 0;
+    struct termios raw = gc_term_saved;
+    raw.c_iflag &= ~(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+    raw.c_oflag &= ~OPOST;
+    raw.c_cflag |= CS8;
+    raw.c_lflag &= ~(ECHO | ICANON | IEXTEN | ISIG);
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) != 0) return 0;
+    gc_term_raw_on = 1;
+    atexit(gc_term_restore);
+    return 1;
+}
+gc_str gc_read_key(gc_int timeout_ms) {
+    struct pollfd pfd = {STDIN_FILENO, POLLIN, 0};
+    int ready = poll(&pfd, 1, timeout_ms < 0 ? 0 : timeout_ms > 2147483647 ? 2147483647 : (int)timeout_ms);
+    if (ready <= 0 || !(pfd.revents & POLLIN)) return gc_string("", 0);
+    char buf[32];
+    ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
+    if (n <= 0) return gc_string("", 0);
+    return arena_copy(buf, n);
+}
+void gc_write_str(gc_str s) {
+    fwrite(s.data, 1, s.len, stdout);
+    fflush(stdout);
+}
+
+/* NUL-terminated scratch copy; the caller frees it. Paths used to
+ * leak one arena allocation per file/TCP call. Returns NULL when the
+ * value contains an embedded NUL: a C path/host/env name would
+ * silently truncate to the prefix, which must never open a different
+ * file than the program named. Every caller treats NULL as failure. */
+static char *path_of(gc_str s) {
+    if (s.len < 0 || s.len == LLONG_MAX) fail(0, "R004 allocation too large");
+    if (s.len && memchr(s.data, 0, s.len)) return NULL;
+    char *buf = scratch_alloc(s.len + 1);
+    memcpy(buf, s.data, s.len);
+    buf[s.len] = 0;
+    return buf;
+}
+/* A user-supplied fd/port must fit the C int it will be cast to:
+ * tcp_close(4294967297) must not close fd 1. */
+static int valid_fd(gc_int fd) { return fd >= 0 && fd <= 2147483647; }
+static int valid_port(gc_int port, int allow_zero) {
+    return port >= (allow_zero ? 0 : 1) && port <= 65535;
+}
+
+char *gc_cstr_alloc(gc_str s) {
+    if (s.len < 0 || s.len == LLONG_MAX) fail(0, "R004 allocation too large");
+    char *buf = scratch_alloc(s.len + 1);
+    memcpy(buf, s.data, s.len);
+    buf[s.len] = 0;
+    return buf;
+}
+void gc_cstr_free(char *buf) { free(buf); }
+gc_str gc_from_cstr(const char *s) {
+    if (!s) return gc_string("", 0);
+    return arena_copy(s, (gc_int)strlen(s));
+}
+
+gc_str gc_env(gc_str name) {
+    char *key = path_of(name);
+    if (!key) return gc_string("", 0);
+    const char *value = getenv(key);
+    free(key);
+    return value ? gc_string(value, strlen(value)) : gc_string("", 0);
+}
+
+void gc_exit(gc_int code) { exit((int)code); }
+gc_int gc_now(void) { return (gc_int)time(NULL); }
+void gc_sleep_ms(gc_int ms) {
+    if (ms <= 0) return;
+    struct timespec ts = {ms / 1000, (ms % 1000) * 1000000};
+    nanosleep(&ts, NULL);
+}
+
+gc_int gc_shl(gc_int a, gc_int b) {
+    return (gc_int)((unsigned long long)a << (b & 63));
+}
+gc_int gc_shr(gc_int a, gc_int b) { return a >> (b & 63); }
+
+gc_int gc_byte_at(gc_str s, gc_int i, gc_int loc) {
+    if (i < 0 || i >= s.len) fail(loc, "R003 index out of bounds");
+    return (unsigned char)s.data[i];
+}
+
+gc_str gc_append_byte(gc_str s, gc_int byte) {
+    gc_int n = gc_add(s.len, 1, 0);
+    if (s.cap >= n && grow_tip(s.data) == s.len) {
+        char *buf = (char *)s.data;
+        buf[s.len] = (char)(byte & 0xff);
+        grow_set_tip(buf, n);
+        return make_str(buf, n, s.cap, s.cp + ((byte & 0xc0) != 0x80));
+    }
+    gc_int cap = grow_cap(s.len, n);
+    char *buf = grow_alloc(cap, 1, n);
+    memcpy(buf, s.data, s.len);
+    buf[s.len] = (char)(byte & 0xff);
+    return make_str(buf, n, cap, s.cp + ((byte & 0xc0) != 0x80));
+}
+
+gc_arr gc_append(gc_arr a, const void *elem, int tag) {
+    gc_int n = gc_add(a.len, 1, 0);
+    if (a.cap >= n && grow_tip(a.data) == a.len) {
+        memcpy((char *)a.data + a.len * width(tag), elem, width(tag));
+        grow_set_tip(a.data, n);
+        a.len = n;
+        return a;
+    }
+    gc_int cap = grow_cap(a.len, n);
+    gc_arr out = {grow_alloc(cap, width(tag), n), n, 0, tag, a.aux, cap};
+    for (gc_int i = 0; i < a.len; ++i) {
+        if (tag == GC_INT)
+            ((gc_int *)out.data)[i] = gc_get_int(a, i);
+        else
+            memcpy((char *)out.data + i * width(tag),
+                   (char *)a.data + i * width(tag), width(tag));
+    }
+    memcpy((char *)out.data + a.len * width(tag), elem, width(tag));
+    return out;
+}
+
+static void slice_bounds(gc_int len, gc_int start, gc_int end, gc_int loc) {
+    if (start < 0 || end < start || end > len)
+        fail(loc, "R003 slice out of bounds");
+}
+
+gc_str gc_slice_bytes(gc_str s, gc_int start, gc_int end, gc_int loc) {
+    slice_bounds(s.len, start, end, loc);
+    return gc_string(s.data + start, end - start);
+}
+
+gc_arr gc_slice_arr(gc_arr a, gc_int start, gc_int end, gc_int loc) {
+    slice_bounds(a.len, start, end, loc);
+    gc_arr out = gc_array(end - start, a.tag == GC_RANGE ? GC_INT : a.tag);
+    out.aux = a.aux;
+    for (gc_int i = start; i < end; ++i) {
+        if (out.tag == GC_INT)
+            ((gc_int *)out.data)[i - start] = gc_get_int(a, i);
+        else
+            memcpy((char *)out.data + (i - start) * width(a.tag),
+                   (char *)a.data + i * width(a.tag), width(a.tag));
+    }
+    return out;
+}
+
+gc_int gc_parse_int(gc_str s, gc_int loc) {
+    if (!s.len) fail(loc, "R008 invalid integer");
+    gc_int i = 0, sign = 1, value = 0;
+    if (s.data[0] == '-') { sign = -1; i = 1; }
+    if (i >= s.len) fail(loc, "R008 invalid integer");
+    /* Accumulate negatively: |LLONG_MIN| has no positive form, so a
+     * positive accumulator would reject "-9223372036854775808". */
+    for (; i < s.len; ++i) {
+        if (s.data[i] < '0' || s.data[i] > '9') fail(loc, "R008 invalid integer");
+        value = gc_sub(gc_mul(value, 10, loc), s.data[i] - '0', loc);
+    }
+    return sign < 0 ? value : gc_neg(value, loc);
+}
+
+gc_str gc_hex(gc_str s) {
+    static const char digits[] = "0123456789abcdef";
+    if (s.len > (LLONG_MAX - 1) / 2) fail(0, "R004 allocation too large");
+    char *buf = allocate(s.len * 2 + 1);
+    for (gc_int i = 0; i < s.len; ++i) {
+        buf[2 * i] = digits[((unsigned char)s.data[i]) >> 4];
+        buf[2 * i + 1] = digits[((unsigned char)s.data[i]) & 15];
+    }
+    return gc_string(buf, s.len * 2);
+}
+
+static int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+gc_str gc_unhex(gc_str s, gc_int loc) {
+    if (s.len % 2) fail(loc, "R008 invalid hex");
+    char *buf = allocate(s.len / 2 + 1);
+    for (gc_int i = 0; i < s.len; i += 2) {
+        int hi = hex_digit(s.data[i]), lo = hex_digit(s.data[i + 1]);
+        if (hi < 0 || lo < 0) fail(loc, "R008 invalid hex");
+        buf[i / 2] = (char)(hi * 16 + lo);
+    }
+    return gc_string(buf, s.len / 2);
+}
+
+gc_bool gc_contains(gc_str s, gc_str part) { return gc_index_of(s, part) >= 0; }
+gc_bool gc_starts_with(gc_str s, gc_str part) {
+    return part.len <= s.len && memcmp(s.data, part.data, part.len) == 0;
+}
+gc_bool gc_ends_with(gc_str s, gc_str part) {
+    return part.len <= s.len &&
+           memcmp(s.data + s.len - part.len, part.data, part.len) == 0;
+}
+gc_int gc_index_of(gc_str s, gc_str part) {
+    if (!part.len) return 0;
+    if (part.len > s.len) return -1;
+    for (gc_int i = 0; i <= s.len - part.len; ++i)
+        if (memcmp(s.data + i, part.data, part.len) == 0) return i;
+    return -1;
+}
+gc_str gc_substr(gc_str s, gc_int start, gc_int end, gc_int loc) {
+    slice_bounds(s.len, start, end, loc);
+    return gc_string(s.data + start, end - start);
+}
+
+gc_str gc_read_file(gc_str path, gc_int loc) {
+    char *name = path_of(path);
+    FILE *f = name ? fopen(name, "rb") : NULL;
+    free(name);
+    if (!f) fail(loc, "R007 cannot read file");
+    size_t cap = 65536, len = 0;
+    char *buf = scratch_alloc(cap);
+    for (;;) {
+        if (len == cap) {
+            if (cap > SIZE_MAX / 2) fail(0, "R004 allocation too large");
+            cap *= 2;
+            buf = scratch_realloc(buf, cap);
+        }
+        size_t got = fread(buf + len, 1, cap - len, f);
+        len += got;
+        if (got == 0) break;
+    }
+    fclose(f);
+    gc_str out = arena_copy(buf, len);
+    free(buf);
+    return out;
+}
+
+gc_bool gc_write_file(gc_str path, gc_str data, gc_int append) {
+    char *name = path_of(path);
+    FILE *f = name ? fopen(name, append ? "ab" : "wb") : NULL;
+    free(name);
+    if (!f) return 0;
+    gc_bool ok = fwrite(data.data, 1, data.len, f) == (size_t)data.len;
+    return fclose(f) == 0 && ok;
+}
+
+gc_bool gc_exists(gc_str path) {
+    char *name = path_of(path);
+    gc_bool ok = name && access(name, F_OK) == 0;
+    free(name);
+    return ok;
+}
+
+gc_str gc_rand_bytes(gc_int n, gc_int loc) {
+    if (n < 0) fail(loc, "R008 negative length");
+    if (n == LLONG_MAX) fail(0, "R004 allocation too large");
+    char *buf = allocate(n + 1);
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) fail(loc, "R007 cannot open /dev/urandom");
+    gc_int done = 0;
+    while (done < n) {
+        ssize_t got = read(fd, buf + done, n - done);
+        if (got <= 0) { close(fd); fail(loc, "R007 cannot read /dev/urandom"); }
+        done += got;
+    }
+    close(fd);
+    return gc_string(buf, n);
+}
+
+void gc_print_bytes(gc_str s) { gc_print_str(gc_hex(s)); }
+
+/* TCP: handles are raw fds, -1 on error. */
+gc_int gc_tcp_connect(gc_str host, gc_int port) {
+    if (!valid_port(port, 0)) return -1;
+    char port_text[16];
+    snprintf(port_text, sizeof port_text, "%lld", port);
+    struct addrinfo hints = {0}, *result = NULL;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_family = AF_UNSPEC;
+    char *name = path_of(host);
+    if (!name) return -1;
+    int resolved = getaddrinfo(name, port_text, &hints, &result);
+    free(name);
+    if (resolved != 0) return -1;
+    gc_int fd = -1;
+    for (struct addrinfo *ai = result; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(result);
+    return fd;
+}
+
+gc_int gc_tcp_listen(gc_int port) {
+    if (!valid_port(port, 1)) return -1;
+    gc_int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons((unsigned short)port);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0 || listen(fd, 16) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+gc_int gc_tcp_accept(gc_int fd) {
+    return valid_fd(fd) ? accept((int)fd, NULL, NULL) : -1;
+}
+
+gc_int gc_tcp_send(gc_int fd, gc_str data) {
+    if (!valid_fd(fd)) return -1;
+    gc_int done = 0;
+    while (done < data.len) {
+        ssize_t sent = send((int)fd, data.data + done, data.len - done, MSG_NOSIGNAL);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent <= 0) return -1;
+        done += sent;
+    }
+    return done;
+}
+
+/* Receive into scratch, keep only the exact bytes received in the
+ * arena: a client loop polling with a 64 KiB buffer used to retain
+ * 64 KiB of arena per packet, however small the packet was. */
+static gc_str recv_exact(gc_int fd, gc_int max) {
+    if (!valid_fd(fd)) return gc_string("", 0);
+    if (max > 67108864) max = 67108864;
+    char *buf = scratch_alloc(max);
+    ssize_t got;
+    do {
+        got = recv((int)fd, buf, max, 0);
+    } while (got < 0 && errno == EINTR);
+    if (got <= 0) {
+        free(buf);
+        return gc_string("", 0);
+    }
+    gc_str out = arena_copy(buf, got);
+    free(buf);
+    return out;
+}
+
+gc_str gc_tcp_recv(gc_int fd, gc_int max) {
+    if (max <= 0) return gc_string("", 0);
+    return recv_exact(fd, max);
+}
+
+void gc_tcp_close(gc_int fd) { if (valid_fd(fd)) close((int)fd); }
+
+/* ---- crypto primitives (SHA-2, HMAC, HKDF, AES-GCM/CBC, X25519) ---- */
+typedef unsigned int u32;
+typedef unsigned long long u64;
+#define ROR32(x,n) (((x)>>(n))|((x)<<(32-(n))))
+#define ROR64(x,n) (((x)>>(n))|((x)<<(64-(n))))
+
+static void sha256_raw(const unsigned char *data, size_t len, unsigned char out[32]) {
+    static const u32 K[64] = {0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0xfc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x6ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
+    u32 h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+    if (len > SIZE_MAX - 72) fail(0, "R004 allocation too large");
+    size_t total = ((len + 9 + 63) / 64) * 64;
+    unsigned char *msg = scratch_alloc(total);
+    memcpy(msg, data, len);
+    msg[len] = 0x80;
+    memset(msg + len + 1, 0, total - len - 1);
+    u64 bits = (u64)len * 8;
+    for (int i = 0; i < 8; ++i) msg[total - 1 - i] = bits >> (8 * i);
+    for (size_t off = 0; off < total; off += 64) {
+        u32 w[64];
+        for (int i = 0; i < 16; ++i)
+            w[i] = (u32)msg[off+4*i]<<24 | (u32)msg[off+4*i+1]<<16 |
+                   (u32)msg[off+4*i+2]<<8 | msg[off+4*i+3];
+        for (int i = 16; i < 64; ++i) {
+            u32 s0 = ROR32(w[i-15],7) ^ ROR32(w[i-15],18) ^ (w[i-15]>>3);
+            u32 s1 = ROR32(w[i-2],17) ^ ROR32(w[i-2],19) ^ (w[i-2]>>10);
+            w[i] = w[i-16] + s0 + w[i-7] + s1;
+        }
+        u32 a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
+        for (int i = 0; i < 64; ++i) {
+            u32 S1 = ROR32(e,6) ^ ROR32(e,11) ^ ROR32(e,25);
+            u32 ch = (e & f) ^ (~e & g);
+            u32 t1 = hh + S1 + ch + K[i] + w[i];
+            u32 S0 = ROR32(a,2) ^ ROR32(a,13) ^ ROR32(a,22);
+            u32 maj = (a & b) ^ (a & c) ^ (b & c);
+            u32 t2 = S0 + maj;
+            hh=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+        }
+        h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=hh;
+    }
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 4; ++j) out[4*i+j] = h[i] >> (24 - 8*j);
+    free(msg);
+}
+
+static void sha512_raw(const unsigned char *data, size_t len, unsigned char out[64]) {
+    static const u64 K[80] = {0x428a2f98d728ae22ULL,0x7137449123ef65cdULL,0xb5c0fbcfec4d3b2fULL,0xe9b5dba58189dbbcULL,0x3956c25bf348b538ULL,0x59f111f1b605d019ULL,0x923f82a4af194f9bULL,0xab1c5ed5da6d8118ULL,0xd807aa98a3030242ULL,0x12835b0145706fbeULL,0x243185be4ee4b28cULL,0x550c7dc3d5ffb4e2ULL,0x72be5d74f27b896fULL,0x80deb1fe3b1696b1ULL,0x9bdc06a725c71235ULL,0xc19bf174cf692694ULL,0xe49b69c19ef14ad2ULL,0xefbe4786384f25e3ULL,0xfc19dc68b8cd5b5ULL,0x240ca1cc77ac9c65ULL,0x2de92c6f592b0275ULL,0x4a7484aa6ea6e483ULL,0x5cb0a9dcbd41fbd4ULL,0x76f988da831153b5ULL,0x983e5152ee66dfabULL,0xa831c66d2db43210ULL,0xb00327c898fb213fULL,0xbf597fc7beef0ee4ULL,0xc6e00bf33da88fc2ULL,0xd5a79147930aa725ULL,0x6ca6351e003826fULL,0x142929670a0e6e70ULL,0x27b70a8546d22ffcULL,0x2e1b21385c26c926ULL,0x4d2c6dfc5ac42aedULL,0x53380d139d95b3dfULL,0x650a73548baf63deULL,0x766a0abb3c77b2a8ULL,0x81c2c92e47edaee6ULL,0x92722c851482353bULL,0xa2bfe8a14cf10364ULL,0xa81a664bbc423001ULL,0xc24b8b70d0f89791ULL,0xc76c51a30654be30ULL,0xd192e819d6ef5218ULL,0xd69906245565a910ULL,0xf40e35855771202aULL,0x106aa07032bbd1b8ULL,0x19a4c116b8d2d0c8ULL,0x1e376c085141ab53ULL,0x2748774cdf8eeb99ULL,0x34b0bcb5e19b48a8ULL,0x391c0cb3c5c95a63ULL,0x4ed8aa4ae3418acbULL,0x5b9cca4f7763e373ULL,0x682e6ff3d6b2b8a3ULL,0x748f82ee5defb2fcULL,0x78a5636f43172f60ULL,0x84c87814a1f0ab72ULL,0x8cc702081a6439ecULL,0x90befffa23631e28ULL,0xa4506cebde82bde9ULL,0xbef9a3f7b2c67915ULL,0xc67178f2e372532bULL,0xca273eceea26619cULL,0xd186b8c721c0c207ULL,0xeada7dd6cde0eb1eULL,0xf57d4f7fee6ed178ULL,0x6f067aa72176fbaULL,0xa637dc5a2c898a6ULL,0x113f9804bef90daeULL,0x1b710b35131c471bULL,0x28db77f523047d84ULL,0x32caab7b40c72493ULL,0x3c9ebe0a15c9bebcULL,0x431d67c49c100d4cULL,0x4cc5d4becb3e42b6ULL,0x597f299cfc657e2aULL,0x5fcb6fab3ad6faecULL,0x6c44198c4a475817ULL};
+    u64 h[8] = {0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL};
+    if (len > SIZE_MAX - 144) fail(0, "R004 allocation too large");
+    size_t total = ((len + 17 + 127) / 128) * 128;
+    unsigned char *msg = scratch_alloc(total);
+    memcpy(msg, data, len);
+    msg[len] = 0x80;
+    memset(msg + len + 1, 0, total - len - 1);
+    u64 bits = (u64)len * 8;
+    for (int i = 0; i < 8; ++i) msg[total - 1 - i] = bits >> (8 * i);
+    for (size_t off = 0; off < total; off += 128) {
+        u64 w[80];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = 0;
+            for (int j = 0; j < 8; ++j) w[i] = (w[i] << 8) | msg[off+8*i+j];
+        }
+        for (int i = 16; i < 80; ++i) {
+            u64 s0 = ROR64(w[i-15],1) ^ ROR64(w[i-15],8) ^ (w[i-15]>>7);
+            u64 s1 = ROR64(w[i-2],19) ^ ROR64(w[i-2],61) ^ (w[i-2]>>6);
+            w[i] = w[i-16] + s0 + w[i-7] + s1;
+        }
+        u64 a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
+        for (int i = 0; i < 80; ++i) {
+            u64 S1 = ROR64(e,14) ^ ROR64(e,18) ^ ROR64(e,41);
+            u64 ch = (e & f) ^ (~e & g);
+            u64 t1 = hh + S1 + ch + K[i] + w[i];
+            u64 S0 = ROR64(a,28) ^ ROR64(a,34) ^ ROR64(a,39);
+            u64 maj = (a & b) ^ (a & c) ^ (b & c);
+            u64 t2 = S0 + maj;
+            hh=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+        }
+        h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=hh;
+    }
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j) out[8*i+j] = h[i] >> (56 - 8*j);
+    free(msg);
+}
+
+gc_str gc_sha256(gc_str s) {
+    unsigned char *out = allocate(32);
+    sha256_raw((const unsigned char *)s.data, s.len, out);
+    return gc_string((char *)out, 32);
+}
+gc_str gc_sha512(gc_str s) {
+    unsigned char *out = allocate(64);
+    sha512_raw((const unsigned char *)s.data, s.len, out);
+    return gc_string((char *)out, 64);
+}
+
+static void hmac256(const unsigned char *key, size_t klen,
+                    const unsigned char *data, size_t len, unsigned char out[32]) {
+    unsigned char k[64] = {0};
+    if (klen > 64) sha256_raw(key, klen, k);
+    else memcpy(k, key, klen);
+    if (len > SIZE_MAX - 64) fail(0, "R004 allocation too large");
+    unsigned char *inner = scratch_alloc(64 + len);
+    for (int i = 0; i < 64; ++i) inner[i] = k[i] ^ 0x36;
+    memcpy(inner + 64, data, len);
+    unsigned char digest[32];
+    sha256_raw(inner, 64 + len, digest);
+    free(inner);
+    unsigned char outer[96];
+    for (int i = 0; i < 64; ++i) outer[i] = k[i] ^ 0x5c;
+    memcpy(outer + 64, digest, 32);
+    sha256_raw(outer, 96, out);
+}
+
+gc_str gc_hmac_sha256(gc_str key, gc_str data) {
+    unsigned char *out = allocate(32);
+    hmac256((const unsigned char *)key.data, key.len,
+            (const unsigned char *)data.data, data.len, out);
+    return gc_string((char *)out, 32);
+}
+
+gc_str gc_hkdf_sha256(gc_str ikm, gc_str salt, gc_str info, gc_int n, gc_int loc) {
+    if (n < 0 || n > 255 * 32) fail(loc, "R009 hkdf length");
+    unsigned char zeros[32] = {0};
+    unsigned char prk[32];
+    if (salt.len)
+        hmac256((const unsigned char *)salt.data, salt.len,
+                (const unsigned char *)ikm.data, ikm.len, prk);
+    else
+        hmac256(zeros, 32, (const unsigned char *)ikm.data, ikm.len, prk);
+    unsigned char *out = allocate(n + 1);
+    unsigned char t[32];
+    size_t done = 0;
+    for (int counter = 1; done < (size_t)n; ++counter) {
+        size_t prev = counter == 1 ? 0 : 32;
+        if (info.len < 0 || (size_t)info.len > SIZE_MAX - prev - 1) fail(0, "R004 allocation too large");
+        unsigned char *msg = scratch_alloc(prev + info.len + 1);
+        memcpy(msg, t, prev);
+        memcpy(msg + prev, info.data, info.len);
+        msg[prev + info.len] = (unsigned char)counter;
+        hmac256(prk, 32, msg, prev + info.len + 1, t);
+        free(msg);
+        size_t take = n - done > 32 ? 32 : n - done;
+        memcpy(out + done, t, take);
+        done += take;
+    }
+    return gc_string((char *)out, n);
+}
+
+/* AES (encrypt direction for GCM, both for CBC). S-box generated. */
+static unsigned char aes_sbox[256], aes_inv_sbox[256];
+static int aes_ready;
+static unsigned char gf_mul(unsigned char a, unsigned char b) {
+    unsigned char r = 0;
+    while (b) {
+        if (b & 1) r ^= a;
+        a = (a << 1) ^ ((a & 0x80) ? 0x1b : 0);
+        b >>= 1;
+    }
+    return r;
+}
+static void aes_init(void) {
+    if (aes_ready) return;
+    aes_ready = 1;
+    for (int i = 0; i < 256; ++i) {
+        unsigned char inv = 0;
+        if (i) {
+            unsigned char x = i, y = 1;
+            for (int e = 254; e; e >>= 1) {
+                if (e & 1) y = gf_mul(y, x);
+                x = gf_mul(x, x);
+            }
+            inv = y;
+        }
+        unsigned char s = inv ^ ((inv << 1) | (inv >> 7)) ^ ((inv << 2) | (inv >> 6)) ^
+                          ((inv << 3) | (inv >> 5)) ^ ((inv << 4) | (inv >> 4)) ^ 0x63;
+        aes_sbox[i] = s;
+        aes_inv_sbox[s] = i;
+    }
+}
+typedef struct { unsigned char rk[240]; int rounds; } AesKey;
+static void aes_expand(const unsigned char *key, size_t klen, AesKey *ak) {
+    aes_init();
+    int nk = klen / 4;
+    ak->rounds = nk + 6;
+    memcpy(ak->rk, key, klen);
+    unsigned char rcon = 1;
+    for (int i = nk; i < 4 * (ak->rounds + 1); ++i) {
+        unsigned char t[4];
+        memcpy(t, ak->rk + 4 * (i - 1), 4);
+        if (i % nk == 0) {
+            unsigned char tmp = t[0];
+            t[0] = aes_sbox[t[1]] ^ rcon;
+            t[1] = aes_sbox[t[2]];
+            t[2] = aes_sbox[t[3]];
+            t[3] = aes_sbox[tmp];
+            rcon = gf_mul(rcon, 2);
+        } else if (nk > 6 && i % nk == 4) {
+            for (int j = 0; j < 4; ++j) t[j] = aes_sbox[t[j]];
+        }
+        for (int j = 0; j < 4; ++j)
+            ak->rk[4*i+j] = ak->rk[4*(i-nk)+j] ^ t[j];
+    }
+}
+static void aes_block(const AesKey *ak, const unsigned char in[16],
+                      unsigned char out[16], int decrypt) {
+    unsigned char s[16];
+    memcpy(s, in, 16);
+    for (int round = 0; round <= ak->rounds; ++round) {
+        int r = decrypt ? ak->rounds - round : round;
+        for (int i = 0; i < 16; ++i) s[i] ^= ak->rk[16 * r + i];
+        if (round == ak->rounds) break;
+        unsigned char t[16];
+        if (!decrypt) {
+            for (int i = 0; i < 16; ++i) t[i] = aes_sbox[s[i]];
+            for (int row = 0; row < 4; ++row)
+                for (int col = 0; col < 4; ++col)
+                    s[4*col+row] = t[4*((col+row)%4)+row];
+            if (round + 1 < ak->rounds + 1 && round != ak->rounds - 1 + 1) {}
+            if (r != ak->rounds - 1) {
+                for (int col = 0; col < 4; ++col) {
+                    unsigned char *x = s + 4 * col;
+                    unsigned char a0=x[0],a1=x[1],a2=x[2],a3=x[3];
+                    x[0] = gf_mul(a0,2) ^ gf_mul(a1,3) ^ a2 ^ a3;
+                    x[1] = a0 ^ gf_mul(a1,2) ^ gf_mul(a2,3) ^ a3;
+                    x[2] = a0 ^ a1 ^ gf_mul(a2,2) ^ gf_mul(a3,3);
+                    x[3] = gf_mul(a0,3) ^ a1 ^ a2 ^ gf_mul(a3,2);
+                }
+            }
+        } else {
+            for (int row = 0; row < 4; ++row)
+                for (int col = 0; col < 4; ++col)
+                    t[4*col+row] = s[4*((col+4-row)%4)+row];
+            for (int i = 0; i < 16; ++i) s[i] = aes_inv_sbox[t[i]];
+            if (r != 1) {
+                /* inverse mix columns applied after next round key in
+                   the standard equivalent form is folded here by
+                   applying it now except before the final round key;
+                   handled by caller order below */
+            }
+            if (round + 1 < ak->rounds) {
+                /* AddRoundKey for next round happens at loop top;
+                   inverse MixColumns must run after it, so stash by
+                   transforming rk effect: instead run inv-mix now on
+                   s ^ next_rk then xor next_rk back. */
+                int nr = ak->rounds - (round + 1);
+                for (int i = 0; i < 16; ++i) s[i] ^= ak->rk[16 * nr + i];
+                for (int col = 0; col < 4; ++col) {
+                    unsigned char *x = s + 4 * col;
+                    unsigned char a0=x[0],a1=x[1],a2=x[2],a3=x[3];
+                    x[0] = gf_mul(a0,14) ^ gf_mul(a1,11) ^ gf_mul(a2,13) ^ gf_mul(a3,9);
+                    x[1] = gf_mul(a0,9) ^ gf_mul(a1,14) ^ gf_mul(a2,11) ^ gf_mul(a3,13);
+                    x[2] = gf_mul(a0,13) ^ gf_mul(a1,9) ^ gf_mul(a2,14) ^ gf_mul(a3,11);
+                    x[3] = gf_mul(a0,11) ^ gf_mul(a1,13) ^ gf_mul(a2,9) ^ gf_mul(a3,14);
+                }
+                for (int i = 0; i < 16; ++i) s[i] ^= ak->rk[16 * nr + i];
+            }
+        }
+    }
+    memcpy(out, s, 16);
+}
+
+static void ghash_mul(unsigned char x[16], const unsigned char h[16]) {
+    unsigned char z[16] = {0}, v[16];
+    memcpy(v, h, 16);
+    for (int i = 0; i < 128; ++i) {
+        if ((x[i / 8] >> (7 - i % 8)) & 1)
+            for (int j = 0; j < 16; ++j) z[j] ^= v[j];
+        int lsb = v[15] & 1;
+        for (int j = 15; j > 0; --j) v[j] = (v[j] >> 1) | (v[j-1] << 7);
+        v[0] >>= 1;
+        if (lsb) v[0] ^= 0xe1;
+    }
+    memcpy(x, z, 16);
+}
+
+static void gcm_crypt(const AesKey *ak, const unsigned char nonce[12],
+                      const unsigned char *in, size_t len, unsigned char *out) {
+    unsigned char counter[16] = {0};
+    memcpy(counter, nonce, 12);
+    counter[15] = 1;
+    for (size_t off = 0; off < len; off += 16) {
+        for (int i = 15; i >= 12; --i) if (++counter[i]) break;
+        unsigned char stream[16];
+        aes_block(ak, counter, stream, 0);
+        size_t take = len - off > 16 ? 16 : len - off;
+        for (size_t i = 0; i < take; ++i) out[off+i] = in[off+i] ^ stream[i];
+    }
+}
+
+static void gcm_tag(const AesKey *ak, const unsigned char nonce[12],
+                    const unsigned char *aad, size_t aad_len,
+                    const unsigned char *cipher, size_t len,
+                    unsigned char tag[16]) {
+    unsigned char h[16] = {0};
+    aes_block(ak, h, h, 0);
+    unsigned char y[16] = {0};
+    const unsigned char *parts[2] = {aad, cipher};
+    size_t lens[2] = {aad_len, len};
+    for (int p = 0; p < 2; ++p) {
+        for (size_t off = 0; off < lens[p]; off += 16) {
+            size_t take = lens[p] - off > 16 ? 16 : lens[p] - off;
+            for (size_t i = 0; i < take; ++i) y[i] ^= parts[p][off+i];
+            ghash_mul(y, h);
+        }
+    }
+    u64 aad_bits = (u64)aad_len * 8, cipher_bits = (u64)len * 8;
+    for (int i = 0; i < 8; ++i) {
+        y[i] ^= aad_bits >> (56 - 8*i);
+        y[8+i] ^= cipher_bits >> (56 - 8*i);
+    }
+    ghash_mul(y, h);
+    unsigned char counter[16] = {0}, mask[16];
+    memcpy(counter, nonce, 12);
+    counter[15] = 1;
+    aes_block(ak, counter, mask, 0);
+    for (int i = 0; i < 16; ++i) tag[i] = y[i] ^ mask[i];
+}
+
+static AesKey aes_key_checked(gc_str key, gc_int loc) {
+    if (key.len != 16 && key.len != 24 && key.len != 32)
+        fail(loc, "R009 aes key must be 16, 24 or 32 bytes");
+    AesKey ak;
+    aes_expand((const unsigned char *)key.data, key.len, &ak);
+    return ak;
+}
+
+gc_str gc_aes_gcm_encrypt(gc_str key, gc_str nonce, gc_str plain, gc_str aad, gc_int loc) {
+    if (nonce.len != 12) fail(loc, "R009 gcm nonce must be 12 bytes");
+    AesKey ak = aes_key_checked(key, loc);
+    if (plain.len > LLONG_MAX - 16) fail(0, "R004 allocation too large");
+    unsigned char *out = allocate(plain.len + 16);
+    gcm_crypt(&ak, (const unsigned char *)nonce.data,
+              (const unsigned char *)plain.data, plain.len, out);
+    gcm_tag(&ak, (const unsigned char *)nonce.data,
+            (const unsigned char *)aad.data, aad.len, out, plain.len,
+            out + plain.len);
+    return gc_string((char *)out, plain.len + 16);
+}
+
+static const char *gcm_decrypt_core(gc_str key, gc_str nonce, gc_str cipher,
+                                    gc_str aad, gc_str *out) {
+    if (nonce.len != 12) return "R009 gcm nonce must be 12 bytes";
+    if (cipher.len < 16) return "R009 gcm ciphertext too short";
+    if (key.len != 16 && key.len != 24 && key.len != 32)
+        return "R009 aes key must be 16, 24 or 32 bytes";
+    AesKey ak;
+    aes_expand((const unsigned char *)key.data, key.len, &ak);
+    size_t len = cipher.len - 16;
+    unsigned char tag[16];
+    gcm_tag(&ak, (const unsigned char *)nonce.data,
+            (const unsigned char *)aad.data, aad.len,
+            (const unsigned char *)cipher.data, len, tag);
+    unsigned char diff = 0;
+    for (int i = 0; i < 16; ++i) diff |= tag[i] ^ (unsigned char)cipher.data[len+i];
+    if (diff) return "R009 gcm authentication failed";
+    unsigned char *plain = allocate(len + 1);
+    gcm_crypt(&ak, (const unsigned char *)nonce.data,
+              (const unsigned char *)cipher.data, len, plain);
+    *out = gc_string((char *)plain, len);
+    return NULL;
+}
+
+gc_str gc_aes_gcm_decrypt(gc_str key, gc_str nonce, gc_str cipher, gc_str aad, gc_int loc) {
+    gc_str out;
+    const char *error = gcm_decrypt_core(key, nonce, cipher, aad, &out);
+    if (error) fail(loc, error);
+    return out;
+}
+
+gc_arr gc_aes_gcm_decrypt_try(gc_str key, gc_str nonce, gc_str cipher, gc_str aad) {
+    gc_str out;
+    if (gcm_decrypt_core(key, nonce, cipher, aad, &out))
+        return gc_array(0, GC_BYTES);
+    gc_arr result = gc_array(1, GC_BYTES);
+    ((gc_str *)result.data)[0] = out;
+    return result;
+}
+
+gc_str gc_aes_cbc_encrypt(gc_str key, gc_str iv, gc_str plain, gc_int loc) {
+    if (iv.len != 16) fail(loc, "R009 cbc iv must be 16 bytes");
+    AesKey ak = aes_key_checked(key, loc);
+    if ((size_t)plain.len > SIZE_MAX - 16) fail(0, "R004 allocation too large");
+    size_t padded = ((size_t)plain.len / 16 + 1) * 16;
+    unsigned char *out = allocate(padded);
+    unsigned char prev[16];
+    memcpy(prev, iv.data, 16);
+    for (size_t off = 0; off < padded; off += 16) {
+        unsigned char block[16];
+        for (int i = 0; i < 16; ++i) {
+            unsigned char byte = off + i < (size_t)plain.len
+                ? (unsigned char)plain.data[off+i]
+                : (unsigned char)(padded - plain.len);
+            block[i] = byte ^ prev[i];
+        }
+        aes_block(&ak, block, out + off, 0);
+        memcpy(prev, out + off, 16);
+    }
+    return gc_string((char *)out, padded);
+}
+
+static const char *cbc_decrypt_core(gc_str key, gc_str iv, gc_str cipher,
+                                    gc_str *result) {
+    if (iv.len != 16) return "R009 cbc iv must be 16 bytes";
+    if (!cipher.len || cipher.len % 16) return "R009 cbc ciphertext length";
+    if (key.len != 16 && key.len != 24 && key.len != 32)
+        return "R009 aes key must be 16, 24 or 32 bytes";
+    AesKey ak;
+    aes_expand((const unsigned char *)key.data, key.len, &ak);
+    unsigned char *out = scratch_alloc(cipher.len);
+    unsigned char prev[16];
+    memcpy(prev, iv.data, 16);
+    for (size_t off = 0; off < (size_t)cipher.len; off += 16) {
+        unsigned char block[16];
+        aes_block(&ak, (const unsigned char *)cipher.data + off, block, 1);
+        for (int i = 0; i < 16; ++i) out[off+i] = block[i] ^ prev[i];
+        memcpy(prev, cipher.data + off, 16);
+    }
+    unsigned char pad = out[cipher.len - 1];
+    if (pad < 1 || pad > 16) { free(out); return "R009 cbc padding"; }
+    for (int i = 0; i < pad; ++i)
+        if (out[cipher.len - 1 - i] != pad) { free(out); return "R009 cbc padding"; }
+    *result = arena_copy((char *)out, cipher.len - pad);
+    free(out);
+    return NULL;
+}
+
+gc_str gc_aes_cbc_decrypt(gc_str key, gc_str iv, gc_str cipher, gc_int loc) {
+    gc_str out;
+    const char *error = cbc_decrypt_core(key, iv, cipher, &out);
+    if (error) fail(loc, error);
+    return out;
+}
+
+gc_arr gc_aes_cbc_decrypt_try(gc_str key, gc_str iv, gc_str cipher) {
+    gc_str out;
+    if (cbc_decrypt_core(key, iv, cipher, &out))
+        return gc_array(0, GC_BYTES);
+    gc_arr result = gc_array(1, GC_BYTES);
+    ((gc_str *)result.data)[0] = out;
+    return result;
+}
+
+/* X25519, radix-2^51 field arithmetic. */
+typedef u64 fe[5];
+static void fe_carry(fe h) {
+    for (int i = 0; i < 5; ++i) {
+        u64 carry = h[i] >> 51;
+        h[i] &= (1ULL << 51) - 1;
+        h[(i + 1) % 5] += carry * (i == 4 ? 19 : 1);
+    }
+}
+static void fe_add(fe out, const fe a, const fe b) {
+    for (int i = 0; i < 5; ++i) out[i] = a[i] + b[i];
+}
+static void fe_sub(fe out, const fe a, const fe b) {
+    /* add 2p to stay positive */
+    static const u64 two_p[5] = {
+        0xfffffffffffdaULL, 0xffffffffffffeULL, 0xffffffffffffeULL,
+        0xffffffffffffeULL, 0xffffffffffffeULL};
+    for (int i = 0; i < 5; ++i) out[i] = a[i] + two_p[i] - b[i];
+}
+static void fe_mul(fe out, const fe a, const fe b) {
+    unsigned __int128 s[5] = {0};
+    for (int i = 0; i < 5; ++i)
+        for (int j = 0; j < 5; ++j) {
+            unsigned __int128 prod = (unsigned __int128)a[i] * b[j];
+            if (i + j >= 5) prod *= 19;
+            s[(i + j) % 5] += prod;
+        }
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < 5; ++i) {
+            u64 carry = (u64)(s[i] >> 51);
+            s[i] &= (1ULL << 51) - 1;
+            s[(i + 1) % 5] += (unsigned __int128)carry * (i == 4 ? 19 : 1);
+        }
+    for (int i = 0; i < 5; ++i) out[i] = (u64)s[i];
+    fe_carry(out);
+    fe_carry(out);
+}
+static void fe_cswap(fe a, fe b, u64 swap) {
+    u64 mask = ~(swap - 1);
+    for (int i = 0; i < 5; ++i) {
+        u64 t = mask & (a[i] ^ b[i]);
+        a[i] ^= t;
+        b[i] ^= t;
+    }
+}
+static void fe_invert(fe out, const fe a) {
+    fe result = {1, 0, 0, 0, 0};
+    /* exponent p-2 = 2^255-21 */
+    for (int i = 254; i >= 0; --i) {
+        fe_mul(result, result, result);
+        int bit;
+        if (i >= 5) bit = 1;
+        else bit = (int)((0xffffffebULL >> i) & 1); /* low bits of 2^255-21 pattern below */
+        /* 2^255-21 in binary: bits 255..5 set except handled, low 5 bits 01011 */
+        if (i < 5) bit = (0x0b >> i) & 1;
+        if (bit) fe_mul(result, result, a);
+    }
+    memcpy(out, result, sizeof(fe));
+}
+static void fe_from_bytes(fe out, const unsigned char in[32]) {
+    u64 words[4];
+    for (int i = 0; i < 4; ++i) {
+        words[i] = 0;
+        for (int j = 7; j >= 0; --j) words[i] = (words[i] << 8) | in[8*i+j];
+    }
+    out[0] = words[0] & ((1ULL<<51)-1);
+    out[1] = ((words[0]>>51) | (words[1]<<13)) & ((1ULL<<51)-1);
+    out[2] = ((words[1]>>38) | (words[2]<<26)) & ((1ULL<<51)-1);
+    out[3] = ((words[2]>>25) | (words[3]<<39)) & ((1ULL<<51)-1);
+    out[4] = (words[3]>>12) & ((1ULL<<51)-1);
+}
+static void fe_to_bytes(unsigned char out[32], fe h) {
+    fe_carry(h); fe_carry(h); fe_carry(h);
+    /* conditional subtract p */
+    static const u64 p[5] = {
+        0xfffffffffffedULL, 0xfffffffffffffULL, 0xfffffffffffffULL,
+        0xfffffffffffffULL, 0xfffffffffffffULL};
+    fe t;
+    u64 borrow = 0;
+    for (int i = 0; i < 5; ++i) {
+        __int128 diff = (__int128)h[i] - p[i] - borrow;
+        t[i] = (u64)diff & ((1ULL<<51)-1);
+        borrow = diff < 0 ? 1 : 0;
+    }
+    /* borrow=1 means h < p, keep h; else use t */
+    u64 mask = borrow - 1; /* all ones if borrow==0 */
+    for (int i = 0; i < 5; ++i) h[i] = (h[i] & ~mask) | (t[i] & mask);
+    u64 words[4];
+    words[0] = h[0] | (h[1] << 51);
+    words[1] = (h[1] >> 13) | (h[2] << 38);
+    words[2] = (h[2] >> 26) | (h[3] << 25);
+    words[3] = (h[3] >> 39) | (h[4] << 12);
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 8; ++j) out[8*i+j] = words[i] >> (8*j);
+}
+
+static void x25519_raw(const unsigned char secret[32],
+                       const unsigned char point[32], unsigned char out[32]) {
+    unsigned char k[32];
+    memcpy(k, secret, 32);
+    k[0] &= 248;
+    k[31] &= 127;
+    k[31] |= 64;
+    fe x1, x2 = {1,0,0,0,0}, z2 = {0,0,0,0,0}, x3, z3 = {1,0,0,0,0};
+    fe_from_bytes(x1, point);
+    memcpy(x3, x1, sizeof(fe));
+    u64 swap = 0;
+    static const fe a24 = {121665, 0, 0, 0, 0};
+    for (int t = 254; t >= 0; --t) {
+        u64 bit = (k[t / 8] >> (t % 8)) & 1;
+        swap ^= bit;
+        fe_cswap(x2, x3, swap);
+        fe_cswap(z2, z3, swap);
+        swap = bit;
+        fe A, AA, B, BB, E, C, D, DA, CB;
+        fe_add(A, x2, z2);
+        fe_mul(AA, A, A);
+        fe_sub(B, x2, z2);
+        fe_mul(BB, B, B);
+        fe_sub(E, AA, BB);
+        fe_add(C, x3, z3);
+        fe_sub(D, x3, z3);
+        fe_mul(DA, D, A);
+        fe_mul(CB, C, B);
+        fe_add(x3, DA, CB);
+        fe_mul(x3, x3, x3);
+        fe_sub(z3, DA, CB);
+        fe_mul(z3, z3, z3);
+        fe_mul(z3, z3, x1);
+        fe_mul(x2, AA, BB);
+        fe_mul(z2, E, a24);
+        fe_add(z2, z2, AA);
+        fe_mul(z2, z2, E);
+    }
+    fe_cswap(x2, x3, swap);
+    fe_cswap(z2, z3, swap);
+    fe inv, result;
+    fe_invert(inv, z2);
+    fe_mul(result, x2, inv);
+    fe_to_bytes(out, result);
+}
+
+gc_str gc_x25519_secret(void) { return gc_rand_bytes(32, 0); }
+gc_str gc_x25519_public(gc_str secret, gc_int loc) {
+    if (secret.len != 32) fail(loc, "R009 x25519 secret must be 32 bytes");
+    unsigned char base[32] = {9};
+    unsigned char *out = allocate(32);
+    x25519_raw((const unsigned char *)secret.data, base, out);
+    return gc_string((char *)out, 32);
+}
+gc_str gc_x25519_shared(gc_str secret, gc_str peer, gc_int loc) {
+    if (secret.len != 32 || peer.len != 32)
+        fail(loc, "R009 x25519 keys must be 32 bytes");
+    unsigned char *out = allocate(32);
+    x25519_raw((const unsigned char *)secret.data,
+               (const unsigned char *)peer.data, out);
+    return gc_string((char *)out, 32);
+}
+
+/* ---- v0.3: records and maps ---- */
+gc_rec gc_record(gc_int fields) {
+    gc_int slots = fields > 0 ? fields : 1;
+    if ((size_t)slots > SIZE_MAX / sizeof(gc_slot))
+        fail(0, "R004 allocation too large");
+    gc_rec rec = allocate(sizeof(gc_slot) * (size_t)slots);
+    memset(rec, 0, sizeof(gc_slot) * (size_t)slots);
+    return rec;
+}
+
+struct gc_map {
+    gc_str *keys;
+    gc_slot *vals;
+    gc_int len;
+    gc_int cap;
+    int tag;
+    void *aux;
+    /* Open-addressing index of entry positions (+1; 0 = empty), so
+     * lookups stay fast while keys/vals keep insertion order. */
+    gc_int *table;
+    gc_int tcap;
+};
+
+/* Internals are malloc memory, not arena: growth and delete free the
+ * old buffers instead of leaking them for the life of the process. */
+static void map_free_internals(struct gc_map *map) {
+    free(map->keys);
+    free(map->vals);
+    free(map->table);
+    map->keys = NULL;
+    map->vals = NULL;
+    map->table = NULL;
+    map->len = map->cap = map->tcap = 0;
+}
+
+static unsigned long long hash_key(gc_str key) {
+    unsigned long long hash = 1469598103934665603ULL;
+    for (gc_int i = 0; i < key.len; ++i) {
+        hash ^= (unsigned char)key.data[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static gc_int map_find(gc_map *map, gc_str key) {
+    if (!map->tcap) return -1;
+    gc_int mask = map->tcap - 1;
+    gc_int at = (gc_int)hash_key(key) & mask;
+    while (map->table[at]) {
+        gc_int index = map->table[at] - 1;
+        if (gc_eq(map->keys[index], key)) return index;
+        at = (at + 1) & mask;
+    }
+    return -1;
+}
+
+static void map_reindex(gc_map *map, gc_int tcap) {
+    if (tcap != map->tcap || !map->table) {
+        gc_int *table = scratch_alloc_array(tcap, sizeof(gc_int));
+        free(map->table);
+        map->table = table;
+        map->tcap = tcap;
+    }
+    memset(map->table, 0, sizeof(gc_int) * (size_t)tcap);
+    gc_int mask = tcap - 1;
+    for (gc_int i = 0; i < map->len; ++i) {
+        gc_int at = (gc_int)hash_key(map->keys[i]) & mask;
+        while (map->table[at]) at = (at + 1) & mask;
+        map->table[at] = i + 1;
+    }
+}
+
+gc_map *gc_map_new(int tag, void *aux) {
+    gc_map *map = allocate(sizeof(gc_map));
+    memset(map, 0, sizeof(gc_map));
+    map->tag = tag;
+    map->aux = aux;
+    map_register(map);
+    return map;
+}
+
+void gc_map_set(gc_map *map, gc_str key, gc_slot value) {
+    gc_int found = map_find(map, key);
+    if (found >= 0) {
+        map->vals[found] = value;
+        return;
+    }
+    if (map->len == map->cap) {
+        if (map->cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
+        gc_int cap = map->cap ? map->cap * 2 : 8;
+        map->keys = scratch_realloc_array(map->keys, cap, sizeof(gc_str));
+        map->vals = scratch_realloc_array(map->vals, cap, sizeof(gc_slot));
+        map->cap = cap;
+    }
+    map->keys[map->len] = key;
+    map->vals[map->len] = value;
+    map->len++;
+    if (map->len > map->tcap / 2)
+        map_reindex(map, map->tcap ? map->tcap * 2 : 16);
+    else {
+        gc_int mask = map->tcap - 1;
+        gc_int at = (gc_int)hash_key(key) & mask;
+        while (map->table[at]) at = (at + 1) & mask;
+        map->table[at] = map->len;
+    }
+}
+
+gc_slot gc_map_get(gc_map *map, gc_str key, gc_int loc) {
+    gc_int found = map_find(map, key);
+    if (found < 0) {
+        if (loc) fprintf(stderr, "%s:%lld:%lld ", gc_file, loc >> 32, loc & 0xffffffffLL);
+        fprintf(stderr, "R009 map has no key '");
+        fwrite(key.data, 1, key.len, stderr);
+        fprintf(stderr, "'\n");
+        exit(1);
+    }
+    return map->vals[found];
+}
+
+gc_slot gc_map_get_or(gc_map *map, gc_str key, gc_slot fallback) {
+    gc_int found = map_find(map, key);
+    return found >= 0 ? map->vals[found] : fallback;
+}
+
+gc_bool gc_map_has(gc_map *map, gc_str key) { return map_find(map, key) >= 0; }
+
+gc_bool gc_map_del(gc_map *map, gc_str key) {
+    gc_int found = map_find(map, key);
+    if (found < 0) return 0;
+    for (gc_int i = found + 1; i < map->len; ++i) {
+        map->keys[i - 1] = map->keys[i];
+        map->vals[i - 1] = map->vals[i];
+    }
+    map->len--;
+    if (map->tcap) map_reindex(map, map->tcap);
+    return 1;
+}
+
+gc_int gc_map_len(gc_map *map) { return map->len; }
+
+gc_arr gc_map_keys(gc_map *map) {
+    gc_arr out = gc_array(map->len, GC_STR);
+    if (map->len) memcpy(out.data, map->keys, sizeof(gc_str) * (size_t)map->len);
+    return out;
+}
+
+gc_arr gc_map_values(gc_map *map) {
+    gc_arr out = gc_array(map->len, map->tag);
+    out.aux = map->aux;
+    for (gc_int i = 0; i < map->len; ++i)
+        memcpy((char *)out.data + i * width(map->tag), &map->vals[i], width(map->tag));
+    return out;
+}
+
+static int str_depth;
+gc_bool gc_str_enter(void) {
+    if (str_depth >= 64) return 0;
+    str_depth++;
+    return 1;
+}
+void gc_str_leave(void) { str_depth--; }
+
+static void arr_str_append(gc_arr a, gc_sb *sb);
+static void map_str_append(gc_map *map, gc_sb *sb);
+void gc_slot_str_append(gc_slot value, int tag, void *aux, gc_sb *sb) {
+    switch (tag) {
+    case GC_FLOAT: gc_sb_append_str(sb, gc_from_float(value.f)); break;
+    case GC_BOOL: gc_sb_append_str(sb, gc_from_bool(value.b)); break;
+    case GC_STR: gc_sb_append_str(sb, value.s); break;
+    case GC_BYTES: gc_sb_append_str(sb, gc_hex(value.s)); break;
+    case GC_ARR: arr_str_append(value.a, sb); break;
+    case GC_REC:
+        if (aux && ((gc_rec_desc *)aux)->str_append_fn)
+            ((gc_rec_desc *)aux)->str_append_fn(value.r, sb);
+        else if (aux)
+            gc_sb_append_str(sb, ((gc_rec_desc *)aux)->str_fn(value.r));
+        else
+            gc_sb_append(sb, "record", 6);
+        break;
+    case GC_MAP: map_str_append(value.m, sb); break;
+    default: gc_sb_append_str(sb, gc_from_int(value.i)); break;
+    }
+}
+
+gc_str gc_slot_str(gc_slot value, int tag, void *aux) {
+    gc_sb sb;
+    gc_sb_init(&sb);
+    gc_slot_str_append(value, tag, aux, &sb);
+    return gc_sb_finish(&sb);
+}
+
+static void arr_str_append(gc_arr a, gc_sb *sb) {
+    if (!gc_str_enter()) { gc_sb_append(sb, "...", 3); return; }
+    gc_sb_append(sb, "[", 1);
+    for (gc_int i = 0; i < a.len; ++i) {
+        if (i) gc_sb_append(sb, ", ", 2);
+        gc_slot value;
+        memset(&value, 0, sizeof value);
+        if (a.tag == GC_RANGE)
+            value.i = gc_get_int(a, i);
+        else
+            memcpy(&value, (char *)a.data + i * width(a.tag), width(a.tag));
+        gc_slot_str_append(value, a.tag == GC_RANGE ? GC_INT : a.tag, a.aux, sb);
+    }
+    gc_sb_append(sb, "]", 1);
+    gc_str_leave();
+}
+
+gc_str gc_arr_str(gc_arr a) {
+    gc_sb sb;
+    gc_sb_init(&sb);
+    arr_str_append(a, &sb);
+    return gc_sb_finish(&sb);
+}
+
+static void map_str_append(gc_map *map, gc_sb *sb) {
+    if (!gc_str_enter()) { gc_sb_append(sb, "...", 3); return; }
+    gc_sb_append(sb, "{", 1);
+    for (gc_int i = 0; i < map->len; ++i) {
+        if (i) gc_sb_append(sb, ", ", 2);
+        gc_sb_append_str(sb, map->keys[i]);
+        gc_sb_append(sb, ": ", 2);
+        gc_slot_str_append(map->vals[i], map->tag, map->aux, sb);
+    }
+    gc_sb_append(sb, "}", 1);
+    gc_str_leave();
+}
+
+gc_str gc_map_str(gc_map *map) {
+    gc_sb sb;
+    gc_sb_init(&sb);
+    map_str_append(map, &sb);
+    return gc_sb_finish(&sb);
+}
+
+void gc_print_map(gc_map *map) { gc_print_str(gc_map_str(map)); }
+
+static int eq_depth;
+static void eq_enter(void) {
+    if (++eq_depth > 256) fail(0, "R010 equality too deep (cyclic value?)");
+}
+static void eq_leave(void) { eq_depth--; }
+
+gc_bool gc_slot_eq(gc_slot a, gc_slot b, int tag, void *aux) {
+    switch (tag) {
+    case GC_FLOAT: return a.f == b.f;
+    case GC_BOOL: return a.b == b.b;
+    case GC_STR:
+    case GC_BYTES: return gc_eq(a.s, b.s);
+    case GC_ARR: return gc_arr_eq(a.a, b.a);
+    case GC_REC: {
+        if (a.r == b.r) return 1;
+        if (!aux) return 0;
+        /* Record-only cycles never pass through arr/map eq, so guard
+         * here too or two distinct cyclic records recurse forever. */
+        eq_enter();
+        gc_bool same = ((gc_rec_desc *)aux)->eq_fn(a.r, b.r);
+        eq_leave();
+        return same;
+    }
+    case GC_MAP: return gc_map_eq(a.m, b.m);
+    default: return a.i == b.i;
+    }
+}
+
+gc_bool gc_arr_eq(gc_arr a, gc_arr b) {
+    if (a.len != b.len) return 0;
+    eq_enter();
+    gc_bool same = 1;
+    for (gc_int i = 0; same && i < a.len; ++i) {
+        gc_slot x, y;
+        memset(&x, 0, sizeof x);
+        memset(&y, 0, sizeof y);
+        if (a.tag == GC_RANGE) x.i = gc_get_int(a, i);
+        else memcpy(&x, (char *)a.data + i * width(a.tag), width(a.tag));
+        if (b.tag == GC_RANGE) y.i = gc_get_int(b, i);
+        else memcpy(&y, (char *)b.data + i * width(b.tag), width(b.tag));
+        int tag = a.tag == GC_RANGE ? GC_INT : a.tag;
+        same = gc_slot_eq(x, y, tag, a.aux);
+    }
+    eq_leave();
+    return same;
+}
+
+gc_bool gc_map_eq(gc_map *a, gc_map *b) {
+    if (a == b) return 1;
+    if (a->len != b->len) return 0;
+    eq_enter();
+    gc_bool same = 1;
+    for (gc_int i = 0; same && i < a->len; ++i) {
+        gc_int found = map_find(b, a->keys[i]);
+        same = found >= 0 && gc_slot_eq(a->vals[i], b->vals[found], a->tag, a->aux);
+    }
+    eq_leave();
+    return same;
+}
+
+/* ---- v0.4: float ---- */
+gc_str gc_from_float(gc_float value) {
+    if (isnan(value)) return gc_string("nan", 3);
+    char *buf = allocate(40);
+    int len = snprintf(buf, 40, "%.15g", value);
+    /* Keep floats visibly float: 1.0, not 1. inf/nan pass through. */
+    if (!strpbrk(buf, ".eEnN")) {
+        buf[len++] = '.';
+        buf[len++] = '0';
+        buf[len] = 0;
+    }
+    return gc_string(buf, len);
+}
+void gc_print_float(gc_float value) { gc_print_str(gc_from_float(value)); }
+gc_float gc_float_from_int(gc_int value) { return (gc_float)value; }
+gc_float gc_parse_float(gc_str text, gc_int loc) {
+    if (!text.len || isspace((unsigned char)text.data[0]))
+        fail(loc, "R008 invalid float");
+    char *copy = path_of(text);
+    if (!copy) fail(loc, "R008 invalid float");
+    char *end = NULL;
+    gc_float value = strtod(copy, &end);
+    int bad = end == copy || *end;
+    /* Overflow to inf is an error unless the text spelled inf/nan. */
+    const char *word = copy + (copy[0] == '+' || copy[0] == '-' ? 1 : 0);
+    int range = (isinf(value) || isnan(value)) &&
+        strncasecmp(word, "inf", 3) != 0 && strncasecmp(word, "nan", 3) != 0;
+    free(copy);
+    if (bad) fail(loc, "R008 invalid float");
+    if (range) fail(loc, "R008 float out of range");
+    return value;
+}
+gc_int gc_int_from_float(gc_float value, gc_int loc) {
+    if (isnan(value) || value >= 9223372036854775808.0 ||
+        value < -9223372036854775808.0)
+        fail(loc, "R008 float out of int range");
+    return (gc_int)value; /* C truncates toward zero */
+}
+gc_float gc_fmod(gc_float a, gc_float b) { return fmod(a, b); }
+gc_float gc_sum_float(gc_arr a, gc_int loc) {
+    (void)loc;
+    gc_float total = 0;
+    for (gc_int i = 0; i < a.len; ++i) total += ((gc_float *)a.data)[i];
+    return total;
+}
+gc_arr gc_cumsum_float(gc_arr a, gc_int loc) {
+    (void)loc;
+    gc_arr out = gc_array(a.len, GC_FLOAT);
+    gc_float total = 0;
+    for (gc_int i = 0; i < a.len; ++i) {
+        total += ((gc_float *)a.data)[i];
+        ((gc_float *)out.data)[i] = total;
+    }
+    return out;
+}
+gc_float gc_min_arr_float(gc_arr a, gc_int loc) {
+    if (!a.len) gc_empty(loc);
+    gc_float value = ((gc_float *)a.data)[0];
+    for (gc_int i = 1; i < a.len; ++i) value = gc_min_float(value, ((gc_float *)a.data)[i]);
+    return value;
+}
+gc_float gc_max_arr_float(gc_arr a, gc_int loc) {
+    if (!a.len) gc_empty(loc);
+    gc_float value = ((gc_float *)a.data)[0];
+    for (gc_int i = 1; i < a.len; ++i) value = gc_max_float(value, ((gc_float *)a.data)[i]);
+    return value;
+}
+
+/* ---- v0.4: files ---- */
+static int valid_mode(gc_int mode) { return mode >= 0 && mode <= 07777; }
+gc_bool gc_chmod_file(gc_str path, gc_int mode) {
+    if (!valid_mode(mode)) return 0;
+    char *name = path_of(path);
+    gc_bool ok = name && chmod(name, (mode_t)mode) == 0;
+    free(name);
+    return ok;
+}
+gc_bool gc_rename_file(gc_str from, gc_str to) {
+    char *a = path_of(from), *b = path_of(to);
+    gc_bool ok = a && b && rename(a, b) == 0;
+    free(a);
+    free(b);
+    return ok;
+}
+gc_bool gc_delete_file(gc_str path) {
+    char *name = path_of(path);
+    gc_bool ok = name && unlink(name) == 0;
+    free(name);
+    return ok;
+}
+gc_int gc_file_mode(gc_str path) {
+    char *name = path_of(path);
+    struct stat st;
+    gc_int mode = name && stat(name, &st) == 0 ? (gc_int)(st.st_mode & 07777) : -1;
+    free(name);
+    return mode;
+}
+gc_bool gc_make_dir(gc_str path) {
+    if (!path.len) return 0;
+    char *copy = path_of(path);
+    if (!copy) return 0;
+    for (char *at = copy + 1; *at; ++at) {
+        if (*at == '/') {
+            *at = 0;
+            if (mkdir(copy, 0777) != 0 && errno != EEXIST) { free(copy); return 0; }
+            *at = '/';
+        }
+    }
+    if (mkdir(copy, 0777) != 0 && errno != EEXIST) { free(copy); return 0; }
+    struct stat st;
+    gc_bool ok = stat(copy, &st) == 0 && S_ISDIR(st.st_mode);
+    free(copy);
+    return ok;
+}
+gc_bool gc_write_atomic(gc_str path, gc_str data, gc_int mode) {
+    if (!path.len || !valid_mode(mode)) return 0;
+    char *target = path_of(path);
+    if (!target) return 0;
+    if (path.len > LLONG_MAX - 64) { free(target); return 0; }
+    static gc_int counter;
+    char *temp = scratch_alloc(path.len + 64);
+    int fd = -1;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        snprintf(temp, path.len + 64, "%s.tmp.%lld.%lld", target,
+                 (gc_int)getpid(), ++counter);
+        fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0 || errno != EEXIST) break;
+    }
+    if (fd < 0) { free(temp); free(target); return 0; }
+    gc_int done = 0;
+    int ok = 1;
+    while (done < data.len) {
+        ssize_t wrote = write(fd, data.data + done, data.len - done);
+        if (wrote < 0 && errno == EINTR) continue;
+        if (wrote <= 0) { ok = 0; break; }
+        done += wrote;
+    }
+    if (ok && fchmod(fd, (mode_t)mode) != 0) ok = 0;
+    if (ok && fsync(fd) != 0) ok = 0;
+    if (close(fd) != 0) ok = 0;
+    if (!ok || rename(temp, target) != 0) {
+        unlink(temp);
+        free(temp);
+        free(target);
+        return 0;
+    }
+    free(temp);
+    /* Durability of the rename itself; best effort, the data is in. */
+    char *slash = strrchr(target, '/');
+    const char *dir = ".";
+    if (slash == target) dir = "/";
+    else if (slash) { *slash = 0; dir = target; }
+    int dfd = open(dir, O_RDONLY);
+    if (dfd >= 0) {
+        fsync(dfd);
+        close(dfd);
+    }
+    free(target);
+    return 1;
+}
+
+/* ---- v0.4: event-loop TCP ---- */
+gc_int gc_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (gc_int)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static gc_int deadline_from(gc_int timeout_ms) {
+    gc_int now = gc_now_ms();
+    return timeout_ms > LLONG_MAX - now ? LLONG_MAX : now + timeout_ms;
+}
+
+/* poll(2) with an overall deadline; EINTR retries with what is left. */
+static int poll_deadline(struct pollfd *fds, int count, gc_int timeout_ms) {
+    gc_int deadline = timeout_ms < 0 ? -1 : deadline_from(timeout_ms);
+    for (;;) {
+        gc_int wait = timeout_ms < 0 ? -1 : deadline - gc_now_ms();
+        if (wait < -1) wait = 0;
+        if (timeout_ms >= 0 && wait < 0) wait = 0;
+        int ready = poll(fds, count, wait > 2147483647 ? 2147483647 : (int)wait);
+        if (ready >= 0 || errno != EINTR) return ready;
+        if (timeout_ms >= 0 && gc_now_ms() >= deadline) return 0;
+    }
+}
+
+static gc_int poll_flag(short revents, short wanted) {
+    if (revents & (POLLERR | POLLNVAL)) return -1;
+    if (revents & wanted) return 1;
+    if (revents & POLLHUP) return -1;
+    return 0;
+}
+
+gc_int gc_tcp_poll(gc_int fd, gc_int timeout_ms) {
+    if (!valid_fd(fd)) return -1;
+    struct pollfd pfd = {(int)fd, POLLIN, 0};
+    int ready = poll_deadline(&pfd, 1, timeout_ms);
+    return ready > 0 ? poll_flag(pfd.revents, POLLIN) : ready == 0 ? 0 : -1;
+}
+
+gc_arr gc_fd_poll(gc_arr fds, gc_int timeout_ms, gc_int write_ready) {
+    gc_arr out = gc_array(fds.len, GC_INT);
+    if (!fds.len) {
+        if (timeout_ms > 0) gc_sleep_ms(timeout_ms);
+        return out;
+    }
+    if (fds.len > 2147483647) fail(0, "R004 allocation too large");
+    struct pollfd *pfds = scratch_alloc_array(fds.len, sizeof(struct pollfd));
+    short wanted = write_ready ? POLLOUT : POLLIN;
+    for (gc_int i = 0; i < fds.len; ++i) {
+        gc_int fd = gc_get_int(fds, i);
+        pfds[i].fd = valid_fd(fd) ? (int)fd : -1; /* poll ignores -1 */
+        pfds[i].events = wanted;
+        pfds[i].revents = 0;
+    }
+    int ready = poll_deadline(pfds, (int)fds.len, timeout_ms);
+    for (gc_int i = 0; i < fds.len; ++i)
+        ((gc_int *)out.data)[i] = pfds[i].fd < 0 ? -1 :
+            ready > 0 ? poll_flag(pfds[i].revents, wanted) : ready == 0 ? 0 : -1;
+    free(pfds);
+    return out;
+}
+
+gc_str gc_tcp_recv_timeout(gc_int fd, gc_int max, gc_int timeout_ms) {
+    if (max <= 0) return gc_string("", 0);
+    if (gc_tcp_poll(fd, timeout_ms) != 1) return gc_string("", 0);
+    return recv_exact(fd, max);
+}
+
+gc_int gc_tcp_send_nb(gc_int fd, gc_str data) {
+    if (!valid_fd(fd)) return -1;
+    if (!data.len) return 0;
+    for (;;) {
+        ssize_t sent = send((int)fd, data.data, data.len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        return sent < 0 ? -1 : sent;
+    }
+}
+
+gc_bool gc_tcp_set_nonblocking(gc_int fd, gc_bool on) {
+    if (!valid_fd(fd)) return 0;
+    int flags = fcntl((int)fd, F_GETFL, 0);
+    if (flags < 0) return 0;
+    flags = on ? flags | O_NONBLOCK : flags & ~O_NONBLOCK;
+    return fcntl((int)fd, F_SETFL, flags) == 0;
+}
+
+gc_int gc_tcp_connect_timeout(gc_str host, gc_int port, gc_int timeout_ms) {
+    if (!valid_port(port, 0)) return -1;
+    if (timeout_ms < 0) return gc_tcp_connect(host, port);
+    char port_text[16];
+    snprintf(port_text, sizeof port_text, "%lld", port);
+    struct addrinfo hints = {0}, *result = NULL;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_family = AF_UNSPEC;
+    char *name = path_of(host);
+    if (!name) return -1;
+    int resolved = getaddrinfo(name, port_text, &hints, &result);
+    free(name);
+    if (resolved != 0) return -1;
+    gc_int deadline = deadline_from(timeout_ms);
+    gc_int fd = -1;
+    for (struct addrinfo *ai = result; ai && fd < 0; ai = ai->ai_next) {
+        gc_int candidate = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (candidate < 0) continue;
+        gc_tcp_set_nonblocking(candidate, 1);
+        int connected = connect(candidate, ai->ai_addr, ai->ai_addrlen) == 0;
+        if (!connected && errno == EINPROGRESS) {
+            struct pollfd pfd = {(int)candidate, POLLOUT, 0};
+            gc_int wait = deadline - gc_now_ms();
+            if (wait >= 0 && poll_deadline(&pfd, 1, wait) > 0 &&
+                !(pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                int error = 0;
+                socklen_t size = sizeof error;
+                connected = getsockopt(candidate, SOL_SOCKET, SO_ERROR,
+                                       &error, &size) == 0 && error == 0;
+            }
+        }
+        if (connected) {
+            gc_tcp_set_nonblocking(candidate, 0);
+            fd = candidate;
+        } else {
+            close(candidate);
+        }
+    }
+    freeaddrinfo(result);
+    return fd;
+}
+
+gc_int gc_tcp_port(gc_int fd) {
+    if (!valid_fd(fd)) return -1;
+    struct sockaddr_in addr;
+    socklen_t size = sizeof addr;
+    if (getsockname((int)fd, (struct sockaddr *)&addr, &size) != 0) return -1;
+    return ntohs(addr.sin_port);
+}
+
+/* ---- v0.5: zlib/gzip (DEFLATE RFC 1951, zlib RFC 1950, gzip
+ * RFC 1952), implemented here like the crypto above: the runtime
+ * links no external library. Every entry point is recoverable:
+ * [bytes] with one element on success, [] on any failure (corrupt
+ * data, bad checksum, truncated input, trailing garbage, bad level,
+ * negative/exceeded output cap, scratch out of memory). Decompress
+ * output is capped by the caller (anti zip-bomb) and by a 1 GiB hard
+ * ceiling; the scratch buffer never grows past the cap, and only the
+ * exact result is copied into the arena. ---- */
+#define GC_DEFLATE_MAX 1073741824LL
+
+static gc_arr bytes_result(const unsigned char *buf, size_t len) {
+    gc_arr result = gc_array(1, GC_BYTES);
+    ((gc_str *)result.data)[0] = arena_copy((const char *)buf, (gc_int)len);
+    return result;
+}
+static gc_arr bytes_failure(void) { return gc_array(0, GC_BYTES); }
+
+static unsigned int crc32_of(const unsigned char *data, size_t len) {
+    static unsigned int table[256];
+    static int ready;
+    if (!ready) {
+        ready = 1;
+        for (unsigned int i = 0; i < 256; ++i) {
+            unsigned int c = i;
+            for (int k = 0; k < 8; ++k) c = c & 1 ? 0xedb88320U ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+    }
+    unsigned int crc = 0xffffffffU;
+    for (size_t i = 0; i < len; ++i) crc = table[(crc ^ data[i]) & 0xff] ^ (crc >> 8);
+    return crc ^ 0xffffffffU;
+}
+
+static unsigned int adler32_of(const unsigned char *data, size_t len) {
+    unsigned int a = 1, b = 0;
+    while (len) {
+        size_t chunk = len > 5552 ? 5552 : len;
+        len -= chunk;
+        while (chunk--) {
+            a += *data++;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    return (b << 16) | a;
+}
+
+/* Inflate */
+typedef struct {
+    const unsigned char *data;
+    size_t len;
+    size_t pos; /* next byte to load into the bit buffer */
+    unsigned int bitbuf;
+    int bitcnt;
+} BitReader;
+
+static int br_bits(BitReader *br, int count) {
+    while (br->bitcnt < count) {
+        if (br->pos >= br->len) return -1;
+        br->bitbuf |= (unsigned int)br->data[br->pos++] << br->bitcnt;
+        br->bitcnt += 8;
+    }
+    int value = (int)(br->bitbuf & ((1U << count) - 1U));
+    br->bitbuf >>= count;
+    br->bitcnt -= count;
+    return value;
+}
+static void br_align(BitReader *br) {
+    int drop = br->bitcnt % 8;
+    br->bitbuf >>= drop;
+    br->bitcnt -= drop;
+}
+/* Byte offset of the first unconsumed byte; call after br_align. */
+static size_t br_byte_pos(BitReader *br) { return br->pos - (size_t)(br->bitcnt / 8); }
+
+typedef struct {
+    unsigned short counts[16];
+    unsigned short symbols[288];
+    int max;
+} Huff;
+
+/* Build a canonical Huffman decoder. Returns 0, -1 if the lengths are
+ * oversubscribed or (except for a single 1-bit code, which zlib also
+ * accepts for a lone distance code) incomplete, or 1 if every length
+ * is zero (the caller decides whether an empty table is usable). */
+static int huff_build(Huff *huff, const unsigned char *lengths, int count) {
+    memset(huff->counts, 0, sizeof huff->counts);
+    huff->max = 0;
+    int total = 0;
+    for (int i = 0; i < count; ++i) {
+        if (lengths[i] > 15) return -1;
+        huff->counts[lengths[i]]++;
+        if (lengths[i]) {
+            total++;
+            if (lengths[i] > huff->max) huff->max = lengths[i];
+        }
+    }
+    if (!total) return 1;
+    int left = 1;
+    for (int len = 1; len <= 15; ++len) {
+        left <<= 1;
+        left -= huff->counts[len];
+        if (left < 0) return -1;
+    }
+    if (left > 0 && !(total == 1 && huff->max == 1)) return -1;
+    unsigned short offsets[16] = {0};
+    for (int len = 1; len < 15; ++len)
+        offsets[len + 1] = offsets[len] + huff->counts[len];
+    for (int i = 0; i < count; ++i)
+        if (lengths[i]) huff->symbols[offsets[lengths[i]]++] = (unsigned short)i;
+    return 0;
+}
+
+static int huff_decode(BitReader *br, const Huff *huff) {
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len <= huff->max; ++len) {
+        int bit = br_bits(br, 1);
+        if (bit < 0) return -1;
+        code |= bit;
+        int count = huff->counts[len];
+        if (code - first < count) return huff->symbols[index + code - first];
+        index += count;
+        first = (first + count) << 1;
+        code <<= 1;
+    }
+    return -1;
+}
+
+typedef struct {
+    unsigned char *buf;
+    size_t len;
+    size_t cap;
+    size_t max;
+} OutBuf;
+
+static int out_reserve(OutBuf *out, size_t extra) {
+    if (extra > out->max - out->len) return -1; /* would exceed the cap */
+    size_t need = out->len + extra;
+    if (need <= out->cap) return 0;
+    size_t cap = out->cap ? out->cap : (out->max < 8192 ? out->max : 8192);
+    if (!cap) cap = 1;
+    while (cap < need) {
+        size_t next = cap * 2;
+        cap = next > out->max || next < cap ? out->max : next;
+    }
+    unsigned char *buf = realloc(out->buf, cap);
+    if (!buf) return -1;
+    out->buf = buf;
+    out->cap = cap;
+    return 0;
+}
+static int out_byte(OutBuf *out, unsigned char byte) {
+    if (out_reserve(out, 1)) return -1;
+    out->buf[out->len++] = byte;
+    return 0;
+}
+static int out_bytes(OutBuf *out, const unsigned char *data, size_t len) {
+    if (!len) return 0;
+    if (out_reserve(out, len)) return -1;
+    memcpy(out->buf + out->len, data, len);
+    out->len += len;
+    return 0;
+}
+static int out_match(OutBuf *out, size_t dist, size_t len) {
+    if (!dist || dist > out->len) return -1;
+    if (out_reserve(out, len)) return -1;
+    for (size_t i = 0; i < len; ++i) {
+        out->buf[out->len] = out->buf[out->len - dist];
+        out->len++;
+    }
+    return 0;
+}
+
+static const unsigned short len_base[29] = {
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+static const unsigned char len_extra[29] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+static const unsigned short dist_base[30] = {
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193,
+    12289, 16385, 24577};
+static const unsigned char dist_extra[30] = {
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+
+/* Inflate one DEFLATE stream into out (which may already hold earlier
+ * gzip members; the cap covers the total). On success the reader is
+ * byte-aligned just past the final block. */
+static int inflate(BitReader *br, OutBuf *out) {
+    for (;;) {
+        int final = br_bits(br, 1);
+        int type = br_bits(br, 2);
+        if (final < 0 || type < 0 || type == 3) return -1;
+        if (type == 0) {
+            br_align(br);
+            size_t at = br_byte_pos(br);
+            if (br->len - at < 4) return -1;
+            unsigned int len = br->data[at] | (br->data[at + 1] << 8);
+            unsigned int nlen = br->data[at + 2] | (br->data[at + 3] << 8);
+            if (len != (nlen ^ 0xffffU)) return -1;
+            if (br->len - at - 4 < len) return -1;
+            if (out_bytes(out, br->data + at + 4, len)) return -1;
+            br->pos = at + 4 + len;
+            br->bitbuf = 0;
+            br->bitcnt = 0;
+        } else {
+            Huff lit, dist;
+            if (type == 1) {
+                unsigned char lit_len[288], dist_len[32];
+                for (int i = 0; i < 288; ++i)
+                    lit_len[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+                for (int i = 0; i < 32; ++i) dist_len[i] = 5;
+                if (huff_build(&lit, lit_len, 288) || huff_build(&dist, dist_len, 32))
+                    return -1;
+            } else {
+                int hlit = br_bits(br, 5);
+                int hdist = br_bits(br, 5);
+                int hclen = br_bits(br, 4);
+                if (hlit < 0 || hdist < 0 || hclen < 0) return -1;
+                hlit += 257;
+                hdist += 1;
+                hclen += 4;
+                if (hlit > 286 || hdist > 32) return -1;
+                static const unsigned char order[19] = {
+                    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+                unsigned char clen[19] = {0};
+                for (int i = 0; i < hclen; ++i) {
+                    int value = br_bits(br, 3);
+                    if (value < 0) return -1;
+                    clen[order[i]] = (unsigned char)value;
+                }
+                Huff code;
+                if (huff_build(&code, clen, 19)) return -1;
+                unsigned char lengths[288 + 32] = {0};
+                int total = hlit + hdist;
+                int at = 0;
+                while (at < total) {
+                    int sym = huff_decode(br, &code);
+                    if (sym < 0) return -1;
+                    if (sym < 16) {
+                        lengths[at++] = (unsigned char)sym;
+                    } else if (sym == 16) {
+                        if (!at) return -1;
+                        int repeat = br_bits(br, 2);
+                        if (repeat < 0) return -1;
+                        repeat += 3;
+                        if (repeat > total - at) return -1;
+                        while (repeat--) {
+                            lengths[at] = lengths[at - 1];
+                            at++;
+                        }
+                    } else {
+                        int repeat = br_bits(br, sym == 17 ? 3 : 7);
+                        if (repeat < 0) return -1;
+                        repeat += sym == 17 ? 3 : 11;
+                        if (repeat > total - at) return -1;
+                        at += repeat; /* lengths are already zero */
+                    }
+                }
+                if (!lengths[256]) return -1; /* no end-of-block code */
+                if (huff_build(&lit, lengths, hlit)) return -1;
+                int dist_state = huff_build(&dist, lengths + hlit, hdist);
+                if (dist_state < 0) return -1;
+                if (dist_state > 0) dist.max = 0; /* no matches allowed */
+            }
+            for (;;) {
+                int sym = huff_decode(br, &lit);
+                if (sym < 0) return -1;
+                if (sym < 256) {
+                    if (out_byte(out, (unsigned char)sym)) return -1;
+                } else if (sym == 256) {
+                    break;
+                } else {
+                    if (sym > 285) return -1;
+                    int slot = sym - 257;
+                    int length = len_base[slot];
+                    if (len_extra[slot]) {
+                        int extra = br_bits(br, len_extra[slot]);
+                        if (extra < 0) return -1;
+                        length += extra;
+                    }
+                    int dsym = huff_decode(br, &dist);
+                    if (dsym < 0 || dsym > 29) return -1;
+                    int distance = dist_base[dsym];
+                    if (dist_extra[dsym]) {
+                        int extra = br_bits(br, dist_extra[dsym]);
+                        if (extra < 0) return -1;
+                        distance += extra;
+                    }
+                    if (out_match(out, (size_t)distance, (size_t)length)) return -1;
+                }
+            }
+        }
+        if (final) break;
+    }
+    br_align(br);
+    return 0;
+}
+
+static int valid_cap(gc_int max_output) {
+    return max_output >= 0 && max_output <= GC_DEFLATE_MAX;
+}
+
+gc_arr gc_zlib_decompress(gc_str data, gc_int max_output) {
+    if (!valid_cap(max_output) || data.len < 8) return bytes_failure();
+    const unsigned char *bytes = (const unsigned char *)data.data;
+    unsigned int cmf = bytes[0], flg = bytes[1];
+    if ((cmf & 0x0f) != 8 || (cmf >> 4) > 7) return bytes_failure();
+    if (((cmf << 8) | flg) % 31 != 0) return bytes_failure();
+    if (flg & 0x20) return bytes_failure(); /* preset dictionary: unsupported */
+    BitReader br = {bytes, (size_t)data.len, 2, 0, 0};
+    OutBuf out = {NULL, 0, 0, (size_t)max_output};
+    if (inflate(&br, &out) || br_byte_pos(&br) + 4 != (size_t)data.len) {
+        free(out.buf);
+        return bytes_failure();
+    }
+    size_t at = br_byte_pos(&br);
+    unsigned int adler = ((unsigned int)bytes[at] << 24) |
+        ((unsigned int)bytes[at + 1] << 16) | ((unsigned int)bytes[at + 2] << 8) |
+        bytes[at + 3];
+    if (adler != adler32_of(out.buf, out.len)) {
+        free(out.buf);
+        return bytes_failure();
+    }
+    gc_arr result = bytes_result(out.buf, out.len);
+    free(out.buf);
+    return result;
+}
+
+gc_arr gc_gzip_decompress(gc_str data, gc_int max_output) {
+    if (!valid_cap(max_output) || data.len < 20) return bytes_failure();
+    const unsigned char *bytes = (const unsigned char *)data.data;
+    size_t total = (size_t)data.len;
+    size_t at = 0;
+    OutBuf out = {NULL, 0, 0, (size_t)max_output};
+    int members = 0;
+    while (at < total) {
+        size_t member_start = at;
+        size_t member_len = out.len;
+        if (total - at < 18 || bytes[at] != 0x1f || bytes[at + 1] != 0x8b ||
+            bytes[at + 2] != 8 || (bytes[at + 3] & 0xe0)) {
+            free(out.buf);
+            return bytes_failure();
+        }
+        unsigned int flags = bytes[at + 3];
+        at += 10;
+        if (flags & 0x04) { /* FEXTRA */
+            if (total - at < 2) { free(out.buf); return bytes_failure(); }
+            unsigned int xlen = bytes[at] | (bytes[at + 1] << 8);
+            at += 2;
+            if (total - at < xlen) { free(out.buf); return bytes_failure(); }
+            at += xlen;
+        }
+        for (int field = 0; field < 2; ++field) { /* FNAME, FCOMMENT */
+            if (!(flags & (field ? 0x10 : 0x08))) continue;
+            while (at < total && bytes[at]) at++;
+            if (at >= total) { free(out.buf); return bytes_failure(); }
+            at++; /* the NUL */
+        }
+        if (flags & 0x02) { /* FHCRC: low half of the header CRC32 */
+            if (total - at < 2) { free(out.buf); return bytes_failure(); }
+            unsigned int want = bytes[at] | (bytes[at + 1] << 8);
+            if (want != (crc32_of(bytes + member_start, at - member_start) & 0xffff)) {
+                free(out.buf);
+                return bytes_failure();
+            }
+            at += 2;
+        }
+        BitReader br = {bytes, total, at, 0, 0};
+        if (inflate(&br, &out)) {
+            free(out.buf);
+            return bytes_failure();
+        }
+        at = br_byte_pos(&br);
+        if (total - at < 8) {
+            free(out.buf);
+            return bytes_failure();
+        }
+        unsigned int crc = (unsigned int)bytes[at] | ((unsigned int)bytes[at + 1] << 8) |
+            ((unsigned int)bytes[at + 2] << 16) | ((unsigned int)bytes[at + 3] << 24);
+        unsigned int isize = (unsigned int)bytes[at + 4] |
+            ((unsigned int)bytes[at + 5] << 8) | ((unsigned int)bytes[at + 6] << 16) |
+            ((unsigned int)bytes[at + 7] << 24);
+        if (crc != crc32_of(out.buf ? out.buf + member_len : bytes, out.len - member_len) ||
+            isize != (unsigned int)(out.len - member_len)) {
+            free(out.buf);
+            return bytes_failure();
+        }
+        at += 8;
+        members++;
+    }
+    if (!members) {
+        free(out.buf);
+        return bytes_failure();
+    }
+    gc_arr result = bytes_result(out.buf, out.len);
+    free(out.buf);
+    return result;
+}
+
+/* Deflate: LZ77 hash chains + fixed Huffman, or stored blocks when
+ * that is smaller (level 0 is always stored). Fixed Huffman keeps the
+ * compressor small; ratio on text/node data is close to dynamic. */
+typedef struct {
+    unsigned char *buf;
+    size_t len;
+    size_t cap;
+    unsigned int bitbuf;
+    int bitcnt;
+    int error;
+} BitWriter;
+
+static void bw_reserve(BitWriter *bw, size_t extra) {
+    if (bw->error) return;
+    if (extra > SIZE_MAX - bw->len) { bw->error = 1; return; }
+    if (bw->len + extra <= bw->cap) return;
+    size_t cap = bw->cap ? bw->cap : 8192;
+    while (cap < bw->len + extra) {
+        size_t next = cap * 2;
+        if (next < cap) { bw->error = 1; return; }
+        cap = next;
+    }
+    unsigned char *buf = realloc(bw->buf, cap);
+    if (!buf) { bw->error = 1; return; }
+    bw->buf = buf;
+    bw->cap = cap;
+}
+static void bw_byte(BitWriter *bw, unsigned char byte) {
+    bw_reserve(bw, 1);
+    if (!bw->error) bw->buf[bw->len++] = byte;
+}
+static void bw_bits(BitWriter *bw, unsigned int value, int count) {
+    bw->bitbuf |= value << bw->bitcnt;
+    bw->bitcnt += count;
+    while (bw->bitcnt >= 8) {
+        bw_byte(bw, (unsigned char)(bw->bitbuf & 0xff));
+        bw->bitbuf >>= 8;
+        bw->bitcnt -= 8;
+    }
+}
+static void bw_align(BitWriter *bw) {
+    if (bw->bitcnt) bw_bits(bw, 0, 8 - bw->bitcnt);
+}
+/* Huffman codes are written most-significant bit first. */
+static void bw_code(BitWriter *bw, unsigned int code, int count) {
+    unsigned int reversed = 0;
+    for (int i = 0; i < count; ++i) {
+        reversed = (reversed << 1) | (code & 1U);
+        code >>= 1;
+    }
+    bw_bits(bw, reversed, count);
+}
+
+static void fixed_codes(unsigned int lit_code[288], unsigned char lit_len[288],
+                        unsigned int dist_code[32]) {
+    for (int i = 0; i < 288; ++i)
+        lit_len[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+    unsigned int code = 0;
+    for (int len = 1; len <= 15; ++len) {
+        for (int i = 0; i < 288; ++i)
+            if (lit_len[i] == len) lit_code[i] = code++;
+        code <<= 1;
+    }
+    for (int i = 0; i < 32; ++i) dist_code[i] = (unsigned int)i; /* 5 bits each */
+}
+
+static void emit_length(BitWriter *bw, const unsigned int lit_code[288],
+                        const unsigned char lit_len[288], int length) {
+    int slot = 28;
+    if (length < 258) {
+        slot = 0;
+        while (slot < 27 && length >= len_base[slot + 1]) slot++;
+    }
+    bw_code(bw, lit_code[257 + slot], lit_len[257 + slot]);
+    if (len_extra[slot])
+        bw_bits(bw, (unsigned int)(length - len_base[slot]), len_extra[slot]);
+}
+static void emit_distance(BitWriter *bw, const unsigned int dist_code[32], int dist) {
+    int slot = 0;
+    while (slot < 29 && dist >= dist_base[slot + 1]) slot++;
+    bw_code(bw, dist_code[slot], 5);
+    if (dist_extra[slot])
+        bw_bits(bw, (unsigned int)(dist - dist_base[slot]), dist_extra[slot]);
+}
+
+#define HASH_BITS 15
+#define HASH_SIZE (1 << HASH_BITS)
+static unsigned int hash3(const unsigned char *data) {
+    unsigned int value = ((unsigned int)data[0] << 16) |
+        ((unsigned int)data[1] << 8) | data[2];
+    return (value * 2654435761U) >> (32 - HASH_BITS);
+}
+
+static int deflate_fixed(const unsigned char *data, size_t len, gc_int level,
+                         BitWriter *bw) {
+    unsigned int lit_code[288], dist_code[32];
+    unsigned char lit_len[288];
+    fixed_codes(lit_code, lit_len, dist_code);
+    bw_bits(bw, 1, 1); /* BFINAL */
+    bw_bits(bw, 1, 2); /* BTYPE=01 fixed Huffman */
+    if (!len) {
+        bw_code(bw, lit_code[256], lit_len[256]);
+        bw_align(bw);
+        return bw->error ? -1 : 0;
+    }
+    int *heads = malloc(sizeof(int) * HASH_SIZE);
+    int *prev = malloc(sizeof(int) * len);
+    if (!heads || !prev) {
+        free(heads);
+        free(prev);
+        return -1;
+    }
+    for (int i = 0; i < HASH_SIZE; ++i) heads[i] = -1;
+    int max_chain = level <= 1 ? 4 : level <= 3 ? 16 : level <= 5 ? 64 :
+        level == 6 ? 128 : level <= 8 ? 256 : 1024;
+    size_t pos = 0;
+    while (pos < len) {
+        int best_len = 0, best_dist = 0;
+        size_t room = len - pos;
+        if (room >= 3) {
+            int candidate = heads[hash3(data + pos)];
+            int chain = max_chain;
+            int limit = room > 258 ? 258 : (int)room;
+            while (candidate >= 0 && pos - (size_t)candidate <= 32768 && chain-- > 0) {
+                /* Quick reject on the byte past the current best. */
+                if (best_len < limit &&
+                    data[candidate + best_len] == data[pos + best_len]) {
+                    int match = 0;
+                    while (match < limit && data[candidate + match] == data[pos + match])
+                        match++;
+                    if (match > best_len) {
+                        best_len = match;
+                        best_dist = (int)(pos - (size_t)candidate);
+                        if (match >= limit) break;
+                    }
+                }
+                candidate = prev[candidate];
+            }
+        }
+        if (best_len >= 3 && level >= 2 && best_len < 258 && pos + 1 < len) {
+            /* Lazy: a longer match one byte later wins over this one.
+             * Insert pos first so the lookahead can reference it. */
+            if (pos + 2 < len) {
+                unsigned int hash = hash3(data + pos);
+                prev[pos] = heads[hash];
+                heads[hash] = (int)pos;
+            }
+            size_t next_room = len - pos - 1;
+            int next_best = 0;
+            if (next_room >= 3) {
+                int candidate = heads[hash3(data + pos + 1)];
+                int chain = max_chain;
+                int limit = next_room > 258 ? 258 : (int)next_room;
+                while (candidate >= 0 && pos + 1 - (size_t)candidate <= 32768 &&
+                       chain-- > 0) {
+                    if (next_best < limit &&
+                        data[candidate + next_best] == data[pos + 1 + next_best]) {
+                        int match = 0;
+                        while (match < limit &&
+                               data[candidate + match] == data[pos + 1 + match])
+                            match++;
+                        if (match > next_best) {
+                            next_best = match;
+                            if (match >= limit) break;
+                        }
+                    }
+                    candidate = prev[candidate];
+                }
+            }
+            if (next_best > best_len) {
+                bw_code(bw, lit_code[data[pos]], lit_len[data[pos]]);
+                pos++;
+                continue; /* pos was already inserted above */
+            }
+            /* Take the match at pos; it is already inserted, insert
+             * the rest of its span below. */
+            emit_length(bw, lit_code, lit_len, best_len);
+            emit_distance(bw, dist_code, best_dist);
+            for (size_t i = pos + 1; i < pos + (size_t)best_len; ++i) {
+                if (i + 2 < len) {
+                    unsigned int hash = hash3(data + i);
+                    prev[i] = heads[hash];
+                    heads[hash] = (int)i;
+                }
+            }
+            pos += (size_t)best_len;
+            continue;
+        }
+        if (best_len >= 3) {
+            emit_length(bw, lit_code, lit_len, best_len);
+            emit_distance(bw, dist_code, best_dist);
+            for (size_t i = pos; i < pos + (size_t)best_len; ++i) {
+                if (i + 2 < len) {
+                    unsigned int hash = hash3(data + i);
+                    prev[i] = heads[hash];
+                    heads[hash] = (int)i;
+                }
+            }
+            pos += (size_t)best_len;
+        } else {
+            bw_code(bw, lit_code[data[pos]], lit_len[data[pos]]);
+            if (pos + 2 < len) {
+                unsigned int hash = hash3(data + pos);
+                prev[pos] = heads[hash];
+                heads[hash] = (int)pos;
+            }
+            pos++;
+        }
+        if (bw->error) break;
+    }
+    free(heads);
+    free(prev);
+    if (bw->error) return -1;
+    bw_code(bw, lit_code[256], lit_len[256]);
+    bw_align(bw);
+    return bw->error ? -1 : 0;
+}
+
+static int deflate_stored(const unsigned char *data, size_t len, BitWriter *bw) {
+    size_t pos = 0;
+    do {
+        size_t chunk = len - pos > 65535 ? 65535 : len - pos;
+        bw_bits(bw, pos + chunk >= len ? 1 : 0, 1); /* BFINAL */
+        bw_bits(bw, 0, 2);                          /* BTYPE=00 */
+        bw_align(bw);
+        bw_byte(bw, (unsigned char)(chunk & 0xff));
+        bw_byte(bw, (unsigned char)((chunk >> 8) & 0xff));
+        bw_byte(bw, (unsigned char)(~chunk & 0xff));
+        bw_byte(bw, (unsigned char)((~chunk >> 8) & 0xff));
+        bw_reserve(bw, chunk);
+        if (!bw->error && chunk) {
+            memcpy(bw->buf + bw->len, data + pos, chunk);
+            bw->len += chunk;
+        }
+        pos += chunk;
+    } while (pos < len);
+    return bw->error ? -1 : 0;
+}
+
+/* Raw DEFLATE stream in scratch memory; caller frees. */
+static unsigned char *deflate_raw(const unsigned char *data, size_t len,
+                                  gc_int level, size_t *out_len) {
+    BitWriter bw = {NULL, 0, 0, 0, 0, 0};
+    if (level == 0) {
+        if (deflate_stored(data, len, &bw)) {
+            free(bw.buf);
+            return NULL;
+        }
+    } else {
+        if (deflate_fixed(data, len, level, &bw)) {
+            free(bw.buf);
+            return NULL;
+        }
+        size_t stored = len + 5 * (len / 65535 + 1);
+        if (len && bw.len >= stored) {
+            /* Incompressible: stored blocks are smaller and exact. */
+            free(bw.buf);
+            BitWriter stored_bw = {NULL, 0, 0, 0, 0, 0};
+            if (deflate_stored(data, len, &stored_bw)) {
+                free(stored_bw.buf);
+                return NULL;
+            }
+            bw = stored_bw;
+        }
+    }
+    *out_len = bw.len;
+    return bw.buf;
+}
+
+static int valid_level(gc_int level) { return level >= 0 && level <= 9; }
+
+gc_arr gc_zlib_compress(gc_str data, gc_int level) {
+    if (!valid_level(level) || data.len > GC_DEFLATE_MAX) return bytes_failure();
+    size_t raw_len = 0;
+    unsigned char *raw = deflate_raw((const unsigned char *)data.data,
+                                     (size_t)data.len, level, &raw_len);
+    if (!raw) return bytes_failure();
+    unsigned char *out = malloc(raw_len + 6);
+    if (!out) {
+        free(raw);
+        return bytes_failure();
+    }
+    /* CMF=0x78 (32 KiB window); FLEVEL from the level, FCHECK fixed. */
+    unsigned int flevel = level < 2 ? 0 : level < 6 ? 1 : level == 6 ? 2 : 3;
+    unsigned int header = (0x78U << 8) | (flevel << 6);
+    header |= 31 - (header % 31);
+    out[0] = (unsigned char)(header >> 8);
+    out[1] = (unsigned char)header;
+    memcpy(out + 2, raw, raw_len);
+    unsigned int adler = adler32_of((const unsigned char *)data.data, (size_t)data.len);
+    out[raw_len + 2] = (unsigned char)(adler >> 24);
+    out[raw_len + 3] = (unsigned char)(adler >> 16);
+    out[raw_len + 4] = (unsigned char)(adler >> 8);
+    out[raw_len + 5] = (unsigned char)adler;
+    free(raw);
+    gc_arr result = bytes_result(out, raw_len + 6);
+    free(out);
+    return result;
+}
+
+gc_arr gc_gzip_compress(gc_str data, gc_int level) {
+    if (!valid_level(level) || data.len > GC_DEFLATE_MAX) return bytes_failure();
+    size_t raw_len = 0;
+    unsigned char *raw = deflate_raw((const unsigned char *)data.data,
+                                     (size_t)data.len, level, &raw_len);
+    if (!raw) return bytes_failure();
+    unsigned char *out = malloc(raw_len + 18);
+    if (!out) {
+        free(raw);
+        return bytes_failure();
+    }
+    /* Deterministic header: no name/comment, mtime 0, OS unknown. */
+    static const unsigned char header[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff};
+    memcpy(out, header, 10);
+    memcpy(out + 10, raw, raw_len);
+    unsigned int crc = crc32_of((const unsigned char *)data.data, (size_t)data.len);
+    unsigned int isize = (unsigned int)data.len;
+    for (int i = 0; i < 4; ++i) {
+        out[raw_len + 10 + i] = (unsigned char)(crc >> (8 * i));
+        out[raw_len + 14 + i] = (unsigned char)(isize >> (8 * i));
+    }
+    free(raw);
+    gc_arr result = bytes_result(out, raw_len + 18);
+    free(out);
+    return result;
+}
+
+/* ===== v0.8 stdlib ===== */
+/* gw_stdlib.c -- badan usulan stdlib 0.7.0, terisolasi dari gw.c.
+ * Hanya memakai API publik gw.h. Helper static di gw.c (width, make_str,
+ * arena_copy, scratch_alloc) diduplikasi seperlunya dengan awalan std_;
+ * saat digabung ke gw.c, ganti dengan yang asli dan hapus duplikatnya.
+ * Scratch malloc di sini CHECKED (NULL -> error recoverable), berbeda
+ * dari scratch_alloc gw.c yang abort R004: input luar tidak boleh
+ * menjatuhkan bot hanya karena alokasi sementara gagal. Nilai yang
+ * keluar ke program tetap arena (gc_sb_finish/gc_array/gc_record). */
+#include <limits.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <fcntl.h>
+#include <unistd.h>
+#if defined(__linux__)
+#include <sys/random.h>
+#endif
+
+/* ---------- helper dasar ---------- */
+static size_t std_width(int tag) {
+    switch (tag) {
+    case GC_BOOL: return sizeof(gc_bool);
+    case GC_FLOAT: return sizeof(gc_float);
+    case GC_STR:
+    case GC_BYTES: return sizeof(gc_str);
+    case GC_ARR: return sizeof(gc_arr);
+    case GC_REC:
+    case GC_MAP: return sizeof(void *);
+    default: return sizeof(gc_int); /* INT dan RANGE */
+    }
+}
+static gc_str std_view(const char *data, gc_int len) {
+    return gc_string(data, len); /* cap 0, cp dihitung ulang: benar */
+}
+static gc_str std_copy(const char *data, gc_int len) {
+    gc_sb sb;
+    gc_sb_init(&sb);
+    gc_sb_append(&sb, data, len);
+    return gc_sb_finish(&sb);
+}
+static gc_arr std_empty_arr(int tag, void *aux) {
+    gc_arr a = gc_array(0, tag);
+    a.aux = aux;
+    return a;
+}
+/* Bungkus satu nilai jadi [T] (pola decrypt_try). */
+static gc_arr std_wrap_slot(gc_slot v, int tag, void *aux) {
+    gc_arr a = gc_array(1, tag);
+    a.aux = aux;
+    memcpy(a.data, &v, std_width(tag));
+    return a;
+}
+static gc_arr std_wrap_str(gc_str s) {
+    gc_slot v; memset(&v, 0, sizeof v); v.s = s;
+    return std_wrap_slot(v, GC_STR, NULL);
+}
+static gc_arr std_wrap_int(gc_int n) {
+    gc_slot v; memset(&v, 0, sizeof v); v.i = n;
+    return std_wrap_slot(v, GC_INT, NULL);
+}
+static gc_arr std_wrap_float(gc_float f) {
+    gc_slot v; memset(&v, 0, sizeof v); v.f = f;
+    return std_wrap_slot(v, GC_FLOAT, NULL);
+}
+static gc_arr std_wrap_rec(gc_rec r) {
+    gc_slot v; memset(&v, 0, sizeof v); v.r = r;
+    return std_wrap_slot(v, GC_REC, NULL);
+}
+static gc_arr std_wrap_arr(gc_arr inner) {
+    gc_slot v; memset(&v, 0, sizeof v); v.a = inner;
+    return std_wrap_slot(v, GC_ARR, NULL);
+}
+static void *std_malloc(size_t bytes) { return malloc(bytes ? bytes : 1); }
+static int std_is_space(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+}
+
+/* ---------- teks ---------- */
+gc_str gc_trim_left(gc_str s) {
+    gc_int i = 0;
+    while (i < s.len && std_is_space((unsigned char)s.data[i])) ++i;
+    return std_view(s.data + i, s.len - i);
+}
+gc_str gc_trim_right(gc_str s) {
+    gc_int n = s.len;
+    while (n > 0 && std_is_space((unsigned char)s.data[n - 1])) --n;
+    return std_view(s.data, n);
+}
+gc_str gc_trim(gc_str s) { return gc_trim_right(gc_trim_left(s)); }
+
+gc_str gc_trim_chars(gc_str s, gc_str cutset) {
+    if (!cutset.len) return s;
+    unsigned char in[256];
+    memset(in, 0, sizeof in);
+    for (gc_int i = 0; i < cutset.len; ++i) in[(unsigned char)cutset.data[i]] = 1;
+    gc_int lo = 0, hi = s.len;
+    while (lo < hi && in[(unsigned char)s.data[lo]]) ++lo;
+    while (hi > lo && in[(unsigned char)s.data[hi - 1]]) --hi;
+    return std_view(s.data + lo, hi - lo);
+}
+
+static gc_str std_case(gc_str s, int upper) {
+    gc_sb sb;
+    gc_sb_init(&sb);
+    /* Salin per run yang tidak berubah supaya string besar tetap cepat. */
+    gc_int run = 0;
+    for (gc_int i = 0; i < s.len; ++i) {
+        unsigned char c = (unsigned char)s.data[i];
+        unsigned char d = c;
+        if (upper && c >= 'a' && c <= 'z') d = (unsigned char)(c - 'a' + 'A');
+        if (!upper && c >= 'A' && c <= 'Z') d = (unsigned char)(c - 'A' + 'a');
+        if (d != c) {
+            gc_sb_append(&sb, s.data + run, i - run);
+            gc_sb_append(&sb, (const char *)&d, 1);
+            run = i + 1;
+        }
+    }
+    gc_sb_append(&sb, s.data + run, s.len - run);
+    return gc_sb_finish(&sb);
+}
+gc_str gc_lower(gc_str s) { return std_case(s, 0); }
+gc_str gc_upper(gc_str s) { return std_case(s, 1); }
+
+gc_arr gc_split_limit(gc_str s, gc_str sep, gc_int max_parts) {
+    if (!sep.len || s.len > GC_STD_MAX_TEXT) return std_empty_arr(GC_STR, NULL);
+    gc_int limit = max_parts > 0 ? max_parts : GC_STD_MAX_PARTS;
+    if (limit > GC_STD_MAX_PARTS) limit = GC_STD_MAX_PARTS;
+    /* Hitung dulu di scratch supaya array hasil tepat ukuran. */
+    gc_int cap = 16, n = 0;
+    gc_str *parts = std_malloc(sizeof(gc_str) * (size_t)cap);
+    if (!parts) return std_empty_arr(GC_STR, NULL);
+    gc_int start = 0;
+    for (;;) {
+        gc_int at = -1;
+        /* Batas eksplisit: sisa masuk bagian terakhir. Tanpa batas
+         * eksplisit, melebihi GC_STD_MAX_PARTS adalah error (di bawah),
+         * bukan penggabungan diam-diam. */
+        if (max_parts <= 0 || n + 1 < limit) {
+            for (gc_int i = start; i + sep.len <= s.len; ++i) {
+                if (memcmp(s.data + i, sep.data, (size_t)sep.len) == 0) { at = i; break; }
+            }
+        }
+        gc_int end = at >= 0 ? at : s.len;
+        if (n == cap) {
+            gc_str *next = realloc(parts, sizeof(gc_str) * (size_t)cap * 2);
+            if (!next) { free(parts); return std_empty_arr(GC_STR, NULL); }
+            parts = next;
+            cap *= 2;
+        }
+        parts[n++] = std_view(s.data + start, end - start);
+        if (at < 0) break;
+        if (n >= GC_STD_MAX_PARTS) { free(parts); return std_empty_arr(GC_STR, NULL); }
+        start = at + sep.len;
+    }
+    gc_arr out = gc_array(n, GC_STR);
+    memcpy(out.data, parts, sizeof(gc_str) * (size_t)n);
+    free(parts);
+    return out;
+}
+gc_arr gc_split(gc_str s, gc_str sep) { return gc_split_limit(s, sep, 0); }
+
+gc_arr gc_split_ws(gc_str s) {
+    if (s.len > GC_STD_MAX_TEXT) return std_empty_arr(GC_STR, NULL);
+    gc_int cap = 16, n = 0;
+    gc_str *parts = std_malloc(sizeof(gc_str) * (size_t)cap);
+    if (!parts) return std_empty_arr(GC_STR, NULL);
+    gc_int i = 0;
+    while (i < s.len) {
+        while (i < s.len && std_is_space((unsigned char)s.data[i])) ++i;
+        if (i >= s.len) break;
+        gc_int start = i;
+        while (i < s.len && !std_is_space((unsigned char)s.data[i])) ++i;
+        if (n >= GC_STD_MAX_PARTS) { free(parts); return std_empty_arr(GC_STR, NULL); }
+        if (n == cap) {
+            gc_str *next = realloc(parts, sizeof(gc_str) * (size_t)cap * 2);
+            if (!next) { free(parts); return std_empty_arr(GC_STR, NULL); }
+            parts = next;
+            cap *= 2;
+        }
+        parts[n++] = std_view(s.data + start, i - start);
+    }
+    gc_arr out = gc_array(n, GC_STR);
+    if (n) memcpy(out.data, parts, sizeof(gc_str) * (size_t)n);
+    free(parts);
+    return out;
+}
+
+gc_arr gc_join_try(gc_arr parts, gc_str sep) {
+    if (parts.tag != GC_STR && parts.tag != GC_BYTES)
+        return std_empty_arr(GC_STR, NULL);
+    gc_int total = 0;
+    for (gc_int i = 0; i < parts.len; ++i) {
+        gc_str p = ((gc_str *)parts.data)[i];
+        if (p.len < 0 || total > GC_STD_MAX_TEXT - p.len)
+            return std_empty_arr(GC_STR, NULL);
+        total += p.len;
+        if (i && sep.len > 0) {
+            if (total > GC_STD_MAX_TEXT - sep.len)
+                return std_empty_arr(GC_STR, NULL);
+            total += sep.len;
+        }
+    }
+    gc_sb sb;
+    gc_sb_init(&sb);
+    for (gc_int i = 0; i < parts.len; ++i) {
+        if (i) gc_sb_append_str(&sb, sep);
+        gc_sb_append_str(&sb, ((gc_str *)parts.data)[i]);
+    }
+    return std_wrap_str(gc_sb_finish(&sb));
+}
+
+gc_int gc_count_substr(gc_str s, gc_str part) {
+    if (!part.len || part.len > s.len) return 0;
+    gc_int n = 0;
+    for (gc_int i = 0; i + part.len <= s.len;) {
+        if (memcmp(s.data + i, part.data, (size_t)part.len) == 0) {
+            ++n;
+            i += part.len;
+        } else ++i;
+    }
+    return n;
+}
+
+gc_arr gc_replace_try(gc_str s, gc_str from, gc_str to, gc_int max_count) {
+    if (!from.len || s.len > GC_STD_MAX_TEXT) return std_empty_arr(GC_STR, NULL);
+    gc_sb sb;
+    gc_sb_init(&sb);
+    gc_int done = 0, run = 0, i = 0;
+    while (i + from.len <= s.len) {
+        if ((max_count < 0 || done < max_count) &&
+            memcmp(s.data + i, from.data, (size_t)from.len) == 0) {
+            if (done >= GC_STD_MAX_REPLACE ||
+                sb.len + (i - run) + to.len > GC_STD_MAX_TEXT) {
+                free(sb.buf);
+                return std_empty_arr(GC_STR, NULL);
+            }
+            gc_sb_append(&sb, s.data + run, i - run);
+            gc_sb_append_str(&sb, to);
+            ++done;
+            i += from.len;
+            run = i;
+        } else ++i;
+    }
+    if (sb.len + (s.len - run) > GC_STD_MAX_TEXT) {
+        free(sb.buf);
+        return std_empty_arr(GC_STR, NULL);
+    }
+    gc_sb_append(&sb, s.data + run, s.len - run);
+    return std_wrap_str(gc_sb_finish(&sb));
+}
+
+gc_arr gc_str_repeat_try(gc_str s, gc_int n) {
+    if (n < 0) return std_empty_arr(GC_STR, NULL);
+    if (s.len && n > GC_STD_MAX_REPEAT / s.len) return std_empty_arr(GC_STR, NULL);
+    gc_sb sb;
+    gc_sb_init(&sb);
+    for (gc_int i = 0; i < n; ++i) gc_sb_append_str(&sb, s);
+    return std_wrap_str(gc_sb_finish(&sb));
+}
+
+gc_arr gc_parse_int_try(gc_str s) {
+    if (!s.len || s.len > 32) return std_empty_arr(GC_INT, NULL);
+    gc_int i = 0;
+    int neg = 0;
+    if (s.data[0] == '+' || s.data[0] == '-') { neg = s.data[0] == '-'; i = 1; }
+    if (i >= s.len) return std_empty_arr(GC_INT, NULL);
+    gc_int value = 0; /* akumulasi negatif, seperti gc_parse_int */
+    for (; i < s.len; ++i) {
+        unsigned char c = (unsigned char)s.data[i];
+        if (c < '0' || c > '9') return std_empty_arr(GC_INT, NULL);
+        if (value < (LLONG_MIN + (c - '0')) / 10) return std_empty_arr(GC_INT, NULL);
+        value = value * 10 - (c - '0');
+    }
+    if (!neg) {
+        if (value == LLONG_MIN) return std_empty_arr(GC_INT, NULL);
+        value = -value;
+    }
+    return std_wrap_int(value);
+}
+
+gc_arr gc_parse_float_try(gc_str s) {
+    if (!s.len || s.len > 512) return std_empty_arr(GC_FLOAT, NULL);
+    for (gc_int i = 0; i < s.len; ++i) {
+        unsigned char c = (unsigned char)s.data[i];
+        if (std_is_space(c) || c == 0) return std_empty_arr(GC_FLOAT, NULL);
+    }
+    char buf[513];
+    memcpy(buf, s.data, (size_t)s.len);
+    buf[s.len] = 0;
+    const char *word = buf + (buf[0] == '+' || buf[0] == '-' ? 1 : 0);
+    if (!strncasecmp(word, "inf", 3) || !strncasecmp(word, "nan", 3))
+        return std_empty_arr(GC_FLOAT, NULL);
+    char *end = NULL;
+    double v = strtod(buf, &end);
+    if (end == buf || *end || isinf(v) || isnan(v))
+        return std_empty_arr(GC_FLOAT, NULL);
+    return std_wrap_float(v);
+}
+
+/* ---------- format ---------- */
+/* Satu placeholder: {} / {<10} / {>10} / {^10} / {0>5} / {nama}.
+ * Mengembalikan panjang spesifikasi (termasuk kurung) atau -1. */
+static gc_int std_fmt_spec(gc_str fmt, gc_int at, char *align, gc_int *width,
+                           char *fill, gc_str *name) {
+    *align = 0; *width = 0; *fill = ' '; name->data = NULL; name->len = 0;
+    gc_int i = at + 1;
+    if (i < fmt.len && fmt.data[i] == '}') return 2;
+    /* nama: [A-Za-z_][A-Za-z0-9_]* */
+    unsigned char c0 = i < fmt.len ? (unsigned char)fmt.data[i] : 0;
+    if ((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
+        gc_int start = i;
+        while (i < fmt.len) {
+            unsigned char c = (unsigned char)fmt.data[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_')) break;
+            ++i;
+        }
+        if (i < fmt.len && fmt.data[i] == '}') {
+            *name = std_view(fmt.data + start, i - start);
+            return i - at + 1;
+        }
+        return -1;
+    }
+    /* [fill]align width */
+    if (i + 1 < fmt.len &&
+        (fmt.data[i + 1] == '<' || fmt.data[i + 1] == '>' || fmt.data[i + 1] == '^') &&
+        fmt.data[i] != '{' && fmt.data[i] != '}' &&
+        !(fmt.data[i] >= '0' && fmt.data[i] <= '9' && fmt.data[i] != '0')) {
+        *fill = fmt.data[i];
+        *align = fmt.data[i + 1];
+        i += 2;
+    } else if (i < fmt.len &&
+               (fmt.data[i] == '<' || fmt.data[i] == '>' || fmt.data[i] == '^')) {
+        *align = fmt.data[i];
+        ++i;
+    } else return -1;
+    if (i >= fmt.len || fmt.data[i] < '0' || fmt.data[i] > '9') return -1;
+    gc_int w = 0;
+    while (i < fmt.len && fmt.data[i] >= '0' && fmt.data[i] <= '9') {
+        w = w * 10 + (fmt.data[i] - '0');
+        if (w > GC_STD_MAX_FMT_WIDTH) return -1;
+        ++i;
+    }
+    if (i >= fmt.len || fmt.data[i] != '}') return -1;
+    *width = w;
+    return i - at + 1;
+}
+
+static int std_sb_put(gc_sb *sb, const char *data, gc_int len) {
+    if (len < 0 || sb->len + len > GC_STD_MAX_TEXT) return 0;
+    gc_sb_append(sb, data, len);
+    return 1;
+}
+static int std_fmt_put_arg(gc_sb *sb, gc_str arg, char align, gc_int width, char fill) {
+    gc_int pad = width > arg.cp ? width - arg.cp : 0;
+    gc_int left = align == '>' ? pad : align == '^' ? pad / 2 : 0;
+    gc_int right = pad - left;
+    for (gc_int i = 0; i < left; ++i) if (!std_sb_put(sb, &fill, 1)) return 0;
+    if (!std_sb_put(sb, arg.data, arg.len)) return 0;
+    for (gc_int i = 0; i < right; ++i) if (!std_sb_put(sb, &fill, 1)) return 0;
+    return 1;
+}
+
+gc_arr gc_format_try(gc_str fmt, gc_arr args) {
+    if (fmt.len > GC_STD_MAX_TEXT || (args.tag != GC_STR && args.tag != GC_BYTES))
+        return std_empty_arr(GC_STR, NULL);
+    gc_sb sb;
+    gc_sb_init(&sb);
+    gc_int used = 0, run = 0, i = 0;
+    while (i < fmt.len) {
+        if (fmt.data[i] == '{' && i + 1 < fmt.len && fmt.data[i + 1] == '{') {
+            if (!std_sb_put(&sb, fmt.data + run, i - run) ||
+                !std_sb_put(&sb, "{", 1)) goto fail;
+            i += 2; run = i;
+        } else if (fmt.data[i] == '}' && i + 1 < fmt.len && fmt.data[i + 1] == '}') {
+            if (!std_sb_put(&sb, fmt.data + run, i - run) ||
+                !std_sb_put(&sb, "}", 1)) goto fail;
+            i += 2; run = i;
+        } else if (fmt.data[i] == '{') {
+            char align, fill;
+            gc_int width;
+            gc_str name;
+            gc_int spec = std_fmt_spec(fmt, i, &align, &width, &fill, &name);
+            if (spec < 0 || name.len || used >= args.len) goto fail;
+            if (!std_sb_put(&sb, fmt.data + run, i - run) ||
+                !std_fmt_put_arg(&sb, ((gc_str *)args.data)[used++], align, width, fill))
+                goto fail;
+            i += spec; run = i;
+        } else if (fmt.data[i] == '}') goto fail;
+        else ++i;
+    }
+    if (used != args.len) goto fail;
+    if (!std_sb_put(&sb, fmt.data + run, fmt.len - run)) goto fail;
+    return std_wrap_str(gc_sb_finish(&sb));
+fail:
+    free(sb.buf);
+    return std_empty_arr(GC_STR, NULL);
+}
+
+gc_arr gc_format_map_try(gc_str fmt, gc_map *args) {
+    if (!args || fmt.len > GC_STD_MAX_TEXT) return std_empty_arr(GC_STR, NULL);
+    gc_sb sb;
+    gc_sb_init(&sb);
+    gc_int run = 0, i = 0;
+    while (i < fmt.len) {
+        if (fmt.data[i] == '{' && i + 1 < fmt.len && fmt.data[i + 1] == '{') {
+            if (!std_sb_put(&sb, fmt.data + run, i - run) ||
+                !std_sb_put(&sb, "{", 1)) goto fail;
+            i += 2; run = i;
+        } else if (fmt.data[i] == '}' && i + 1 < fmt.len && fmt.data[i + 1] == '}') {
+            if (!std_sb_put(&sb, fmt.data + run, i - run) ||
+                !std_sb_put(&sb, "}", 1)) goto fail;
+            i += 2; run = i;
+        } else if (fmt.data[i] == '{') {
+            char align, fill;
+            gc_int width;
+            gc_str name;
+            gc_int spec = std_fmt_spec(fmt, i, &align, &width, &fill, &name);
+            if (spec < 0 || !name.len || !gc_map_has(args, name)) goto fail;
+            gc_slot v = gc_map_get_or(args, name, (gc_slot){0});
+            if (!std_sb_put(&sb, fmt.data + run, i - run) ||
+                !std_fmt_put_arg(&sb, v.s, align, width, fill)) goto fail;
+            i += spec; run = i;
+        } else if (fmt.data[i] == '}') goto fail;
+        else ++i;
+    }
+    if (!std_sb_put(&sb, fmt.data + run, fmt.len - run)) goto fail;
+    return std_wrap_str(gc_sb_finish(&sb));
+fail:
+    free(sb.buf);
+    return std_empty_arr(GC_STR, NULL);
+}
+
+/* ---------- array generik ---------- */
+static gc_slot std_elem(gc_arr a, gc_int i) {
+    gc_slot v;
+    memset(&v, 0, sizeof v);
+    if (a.tag == GC_RANGE) v.i = gc_get_int(a, i);
+    else memcpy(&v, (char *)a.data + i * (gc_int)std_width(a.tag), std_width(a.tag));
+    return v;
+}
+static int std_elem_tag(gc_arr a) { return a.tag == GC_RANGE ? GC_INT : a.tag; }
+
+/* Salin array (range dimaterialisasi) ke array arena baru. */
+static int std_materialize(gc_arr a, gc_int cap, gc_arr *out) {
+    if (a.len < 0 || a.len > cap) return 0;
+    gc_arr r = gc_array(a.len, std_elem_tag(a));
+    r.aux = a.aux;
+    for (gc_int i = 0; i < a.len; ++i) {
+        gc_slot v = std_elem(a, i);
+        memcpy((char *)r.data + i * (gc_int)std_width(r.tag), &v, std_width(r.tag));
+    }
+    *out = r;
+    return 1;
+}
+
+static int std_cmp_slot(gc_slot x, gc_slot y, int tag) {
+    switch (tag) {
+    case GC_BOOL: return (x.b > y.b) - (x.b < y.b);
+    case GC_FLOAT: {
+        int xn = isnan(x.f), yn = isnan(y.f);
+        if (xn || yn) return xn == yn ? 0 : xn ? 1 : -1; /* NaN terakhir */
+        return (x.f > y.f) - (x.f < y.f);
+    }
+    case GC_STR:
+    case GC_BYTES: {
+        gc_int n = x.s.len < y.s.len ? x.s.len : y.s.len;
+        int c = n ? memcmp(x.s.data, y.s.data, (size_t)n) : 0;
+        if (c) return c < 0 ? -1 : 1;
+        return (x.s.len > y.s.len) - (x.s.len < y.s.len);
+    }
+    default: return (x.i > y.i) - (x.i < y.i);
+    }
+}
+
+/* Mergesort stabil di scratch checked; qsort tidak stabil dan
+ * comparator-nya butuh global untuk tag. */
+static int std_mergesort(char *base, char *tmp, gc_int n, size_t w, int tag) {
+    if (n < 2) return 1;
+    gc_int mid = n / 2;
+    if (!std_mergesort(base, tmp, mid, w, tag)) return 0;
+    if (!std_mergesort(base + mid * (gc_int)w, tmp, n - mid, w, tag)) return 0;
+    memcpy(tmp, base, (size_t)n * w);
+    gc_int i = 0, j = mid, k = 0;
+    while (i < mid && j < n) {
+        gc_slot x, y;
+        memset(&x, 0, sizeof x); memset(&y, 0, sizeof y);
+        memcpy(&x, tmp + i * (gc_int)w, w);
+        memcpy(&y, tmp + j * (gc_int)w, w);
+        if (std_cmp_slot(x, y, tag) <= 0) {
+            memcpy(base + k++ * (gc_int)w, tmp + i++ * (gc_int)w, w);
+        } else {
+            memcpy(base + k++ * (gc_int)w, tmp + j++ * (gc_int)w, w);
+        }
+    }
+    while (i < mid) { memcpy(base + k++ * (gc_int)w, tmp + i++ * (gc_int)w, w); }
+    while (j < n) { memcpy(base + k++ * (gc_int)w, tmp + j++ * (gc_int)w, w); }
+    return 1;
+}
+
+gc_arr gc_sort_try(gc_arr a) {
+    int tag = std_elem_tag(a);
+    if (tag != GC_INT && tag != GC_FLOAT && tag != GC_BOOL &&
+        tag != GC_STR && tag != GC_BYTES)
+        return std_empty_arr(GC_ARR, NULL);
+    gc_arr out;
+    if (!std_materialize(a, GC_STD_MAX_SORT, &out))
+        return std_empty_arr(GC_ARR, NULL);
+    if (out.len > 1) {
+        char *tmp = std_malloc((size_t)out.len * std_width(tag));
+        if (!tmp) return std_empty_arr(GC_ARR, NULL);
+        std_mergesort((char *)out.data, tmp, out.len, std_width(tag), tag);
+        free(tmp);
+    }
+    return std_wrap_arr(out);
+}
+
+gc_arr gc_reverse_try(gc_arr a) {
+    gc_arr out;
+    if (!std_materialize(a, GC_STD_MAX_SORT, &out))
+        return std_empty_arr(GC_ARR, NULL);
+    size_t w = std_width(out.tag);
+    char swap[sizeof(gc_arr)]; /* elemen terlebar: gc_arr/gc_str */
+    for (gc_int i = 0, j = out.len - 1; i < j; ++i, --j) {
+        memcpy(swap, (char *)out.data + i * (gc_int)w, w);
+        memcpy((char *)out.data + i * (gc_int)w, (char *)out.data + j * (gc_int)w, w);
+        memcpy((char *)out.data + j * (gc_int)w, swap, w);
+    }
+    return std_wrap_arr(out);
+}
+
+gc_arr gc_unique_try(gc_arr a) {
+    int tag = std_elem_tag(a);
+    if (a.len < 0 || a.len > GC_STD_MAX_UNIQUE) return std_empty_arr(GC_ARR, NULL);
+    gc_arr out = gc_array(a.len, tag);
+    out.aux = a.aux;
+    gc_int n = 0;
+    for (gc_int i = 0; i < a.len; ++i) {
+        gc_slot v = std_elem(a, i);
+        int seen = 0;
+        for (gc_int j = 0; j < n && !seen; ++j) {
+            gc_slot u;
+            memset(&u, 0, sizeof u);
+            memcpy(&u, (char *)out.data + j * (gc_int)std_width(tag), std_width(tag));
+            seen = gc_slot_eq(u, v, tag, a.aux);
+        }
+        if (!seen) {
+            memcpy((char *)out.data + n * (gc_int)std_width(tag), &v, std_width(tag));
+            ++n;
+        }
+    }
+    out.len = n;
+    return std_wrap_arr(out);
+}
+
+gc_int gc_arr_find(gc_arr a, gc_slot elem, int elem_tag) {
+    if (elem_tag != std_elem_tag(a)) return -1;
+    if (a.tag == GC_RANGE) {
+        /* O(1): range bisa sepanjang i64, jangan di-loop. */
+        if (elem.i >= a.first &&
+            (uint64_t)elem.i - (uint64_t)a.first < (uint64_t)a.len)
+            return (gc_int)((uint64_t)elem.i - (uint64_t)a.first);
+        return -1;
+    }
+    for (gc_int i = 0; i < a.len; ++i)
+        if (gc_slot_eq(std_elem(a, i), elem, elem_tag, a.aux)) return i;
+    return -1;
+}
+gc_bool gc_arr_contains(gc_arr a, gc_slot elem, int elem_tag) {
+    return gc_arr_find(a, elem, elem_tag) >= 0;
+}
+gc_int gc_arr_count(gc_arr a, gc_slot elem, int elem_tag) {
+    if (elem_tag != std_elem_tag(a)) return 0;
+    if (a.tag == GC_RANGE) return gc_arr_find(a, elem, elem_tag) >= 0 ? 1 : 0;
+    gc_int n = 0;
+    for (gc_int i = 0; i < a.len; ++i)
+        n += gc_slot_eq(std_elem(a, i), elem, elem_tag, a.aux) ? 1 : 0;
+    return n;
+}
+
+/* ---------- JSON ---------- */
+static gc_rec std_json_new(gc_int kind) {
+    gc_rec j = gc_record(GC_JSON_SLOTS);
+    j[0].i = kind;
+    j[4].s = std_view("", 0);
+    j[5].a = std_empty_arr(GC_REC, NULL);
+    j[6].m = gc_map_new(GC_REC, NULL);
+    return j;
+}
+gc_rec gc_json_null(void) { return std_json_new(GC_JSON_NULL); }
+gc_rec gc_json_bool(gc_bool v) { gc_rec j = std_json_new(GC_JSON_BOOL); j[1].b = v; return j; }
+gc_rec gc_json_int(gc_int v) { gc_rec j = std_json_new(GC_JSON_INT); j[2].i = v; return j; }
+gc_rec gc_json_float(gc_float v) { gc_rec j = std_json_new(GC_JSON_FLOAT); j[3].f = v; return j; }
+gc_rec gc_json_str(gc_str v) { gc_rec j = std_json_new(GC_JSON_STR); j[4].s = v; return j; }
+gc_rec gc_json_array(void) { return std_json_new(GC_JSON_ARR); }
+gc_rec gc_json_object(void) { return std_json_new(GC_JSON_OBJ); }
+
+gc_int gc_json_kind(gc_rec j) { return j ? j[0].i : -1; }
+gc_bool gc_json_is_null(gc_rec j) { return j && j[0].i == GC_JSON_NULL; }
+gc_bool gc_json_push(gc_rec arr, gc_rec value) {
+    if (!arr || !value || arr[0].i != GC_JSON_ARR) return 0;
+    if (arr[5].a.len >= GC_STD_MAX_JSON_NODES) return 0;
+    arr[5].a = gc_append(arr[5].a, &value, GC_REC);
+    return 1;
+}
+gc_bool gc_json_set(gc_rec obj, gc_str key, gc_rec value) {
+    if (!obj || !value || obj[0].i != GC_JSON_OBJ) return 0;
+    if (key.len > GC_STD_MAX_JSON_STR) return 0;
+    if (!gc_map_has(obj[6].m, key) && gc_map_len(obj[6].m) >= GC_STD_MAX_JSON_NODES)
+        return 0;
+    gc_slot v; memset(&v, 0, sizeof v); v.r = value;
+    gc_map_set(obj[6].m, key, v);
+    return 1;
+}
+gc_str gc_json_as_str_or(gc_rec j, gc_str fallback) {
+    return j && j[0].i == GC_JSON_STR ? j[4].s : fallback;
+}
+gc_int gc_json_as_int_or(gc_rec j, gc_int fallback) {
+    if (!j) return fallback;
+    if (j[0].i == GC_JSON_INT) return j[2].i;
+    if (j[0].i == GC_JSON_FLOAT && isfinite(j[3].f) &&
+        j[3].f >= -9223372036854775808.0 && j[3].f < 9223372036854775808.0)
+        return (gc_int)j[3].f;
+    return fallback;
+}
+gc_float gc_json_as_float_or(gc_rec j, gc_float fallback) {
+    if (!j) return fallback;
+    if (j[0].i == GC_JSON_FLOAT) return j[3].f;
+    if (j[0].i == GC_JSON_INT) return (gc_float)j[2].i;
+    return fallback;
+}
+gc_bool gc_json_as_bool_or(gc_rec j, gc_bool fallback) {
+    return j && j[0].i == GC_JSON_BOOL ? j[1].b : fallback;
+}
+gc_arr gc_json_get(gc_rec obj, gc_str key) {
+    if (!obj || obj[0].i != GC_JSON_OBJ || !gc_map_has(obj[6].m, key))
+        return std_empty_arr(GC_REC, NULL);
+    return std_wrap_rec(gc_map_get_or(obj[6].m, key, (gc_slot){0}).r);
+}
+gc_arr gc_json_at(gc_rec arr, gc_int index) {
+    if (!arr || arr[0].i != GC_JSON_ARR || index < 0 || index >= arr[5].a.len)
+        return std_empty_arr(GC_REC, NULL);
+    return std_wrap_rec(((gc_rec *)arr[5].a.data)[index]);
+}
+gc_int gc_json_len(gc_rec j) {
+    if (!j) return -1;
+    if (j[0].i == GC_JSON_ARR) return j[5].a.len;
+    if (j[0].i == GC_JSON_OBJ) return gc_map_len(j[6].m);
+    return -1;
+}
+gc_arr gc_json_keys(gc_rec j) {
+    if (!j || j[0].i != GC_JSON_OBJ) return std_empty_arr(GC_STR, NULL);
+    return gc_map_keys(j[6].m);
+}
+
+/* UTF-8 ketat: tolak overlong, surrogate, > U+10FFFF, terpotong. */
+static int std_utf8_valid(const char *data, gc_int len) {
+    gc_int i = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)data[i];
+        if (c < 0x80) { ++i; continue; }
+        uint32_t cp;
+        gc_int extra;
+        if ((c & 0xe0) == 0xc0) { cp = c & 0x1f; extra = 1; if (cp < 2) return 0; }
+        else if ((c & 0xf0) == 0xe0) { cp = c & 0x0f; extra = 2; }
+        else if ((c & 0xf8) == 0xf0) { cp = c & 0x07; extra = 3; if (cp > 4) return 0; }
+        else return 0;
+        if (i + extra >= len) return 0;
+        for (gc_int k = 1; k <= extra; ++k) {
+            unsigned char d = (unsigned char)data[i + k];
+            if ((d & 0xc0) != 0x80) return 0;
+            cp = (cp << 6) | (d & 0x3f);
+        }
+        if (extra == 2 && cp < 0x800) return 0;
+        if (extra == 3 && cp < 0x10000) return 0;
+        if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return 0;
+        i += extra + 1;
+    }
+    return 1;
+}
+static void std_utf8_encode(gc_sb *sb, uint32_t cp) {
+    char buf[4];
+    int n;
+    if (cp < 0x80) { buf[0] = (char)cp; n = 1; }
+    else if (cp < 0x800) {
+        buf[0] = (char)(0xc0 | (cp >> 6)); buf[1] = (char)(0x80 | (cp & 0x3f)); n = 2;
+    } else if (cp < 0x10000) {
+        buf[0] = (char)(0xe0 | (cp >> 12)); buf[1] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        buf[2] = (char)(0x80 | (cp & 0x3f)); n = 3;
+    } else {
+        buf[0] = (char)(0xf0 | (cp >> 18)); buf[1] = (char)(0x80 | ((cp >> 12) & 0x3f));
+        buf[2] = (char)(0x80 | ((cp >> 6) & 0x3f)); buf[3] = (char)(0x80 | (cp & 0x3f)); n = 4;
+    }
+    gc_sb_append(sb, buf, n);
+}
+
+typedef struct {
+    const char *data;
+    gc_int len;
+    gc_int pos;
+    gc_int nodes;
+    int failed;
+} JsonParser;
+
+static void std_json_ws(JsonParser *p) {
+    while (p->pos < p->len) {
+        char c = p->data[p->pos];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') ++p->pos;
+        else break;
+    }
+}
+static int std_hex4(JsonParser *p, uint32_t *out) {
+    if (p->pos + 4 > p->len) return 0;
+    uint32_t v = 0;
+    for (int i = 0; i < 4; ++i) {
+        char c = p->data[p->pos + i];
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= (uint32_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= (uint32_t)(c - 'A' + 10);
+        else return 0;
+    }
+    p->pos += 4;
+    *out = v;
+    return 1;
+}
+/* String JSON di posisi kutip pembuka; hasil arena, failed bila jelek. */
+static gc_str std_json_parse_string(JsonParser *p) {
+    gc_sb sb;
+    gc_sb_init(&sb);
+    ++p->pos; /* kutip pembuka */
+    gc_int run = p->pos;
+    for (;;) {
+        if (p->pos >= p->len) goto fail;
+        unsigned char c = (unsigned char)p->data[p->pos];
+        if (c == '"') {
+            gc_sb_append(&sb, p->data + run, p->pos - run);
+            ++p->pos;
+            break;
+        }
+        if (c < 0x20) goto fail; /* kontrol wajib ter-escape */
+        if (c != '\\') { ++p->pos; continue; }
+        gc_sb_append(&sb, p->data + run, p->pos - run);
+        ++p->pos;
+        if (p->pos >= p->len) goto fail;
+        char e = p->data[p->pos++];
+        switch (e) {
+        case '"': gc_sb_append(&sb, "\"", 1); break;
+        case '\\': gc_sb_append(&sb, "\\", 1); break;
+        case '/': gc_sb_append(&sb, "/", 1); break;
+        case 'b': gc_sb_append(&sb, "\b", 1); break;
+        case 'f': gc_sb_append(&sb, "\f", 1); break;
+        case 'n': gc_sb_append(&sb, "\n", 1); break;
+        case 'r': gc_sb_append(&sb, "\r", 1); break;
+        case 't': gc_sb_append(&sb, "\t", 1); break;
+        case 'u': {
+            uint32_t cp;
+            if (!std_hex4(p, &cp)) goto fail;
+            if (cp >= 0xd800 && cp <= 0xdbff) {
+                uint32_t lo;
+                if (p->pos + 2 > p->len || p->data[p->pos] != '\\' ||
+                    p->data[p->pos + 1] != 'u') goto fail;
+                p->pos += 2;
+                if (!std_hex4(p, &lo) || lo < 0xdc00 || lo > 0xdfff) goto fail;
+                cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+            } else if (cp >= 0xdc00 && cp <= 0xdfff) goto fail;
+            std_utf8_encode(&sb, cp);
+            break;
+        }
+        default: goto fail;
+        }
+        if (sb.len > GC_STD_MAX_JSON_STR) goto fail;
+        run = p->pos;
+    }
+    if (sb.len > GC_STD_MAX_JSON_STR || !std_utf8_valid(sb.buf, sb.len)) goto fail;
+    return gc_sb_finish(&sb);
+fail:
+    free(sb.buf);
+    p->failed = 1;
+    return std_view("", 0);
+}
+
+static gc_rec std_json_parse_value(JsonParser *p, gc_int depth);
+
+static gc_rec std_json_parse_number(JsonParser *p) {
+    gc_int start = p->pos;
+    if (p->pos < p->len && p->data[p->pos] == '-') ++p->pos;
+    if (p->pos >= p->len) goto fail;
+    if (p->data[p->pos] == '0') ++p->pos;
+    else if (p->data[p->pos] >= '1' && p->data[p->pos] <= '9') {
+        while (p->pos < p->len && p->data[p->pos] >= '0' && p->data[p->pos] <= '9')
+            ++p->pos;
+    } else goto fail;
+    int is_float = 0;
+    if (p->pos < p->len && p->data[p->pos] == '.') {
+        is_float = 1;
+        ++p->pos;
+        if (p->pos >= p->len || p->data[p->pos] < '0' || p->data[p->pos] > '9')
+            goto fail;
+        while (p->pos < p->len && p->data[p->pos] >= '0' && p->data[p->pos] <= '9')
+            ++p->pos;
+    }
+    if (p->pos < p->len && (p->data[p->pos] == 'e' || p->data[p->pos] == 'E')) {
+        is_float = 1;
+        ++p->pos;
+        if (p->pos < p->len && (p->data[p->pos] == '+' || p->data[p->pos] == '-'))
+            ++p->pos;
+        if (p->pos >= p->len || p->data[p->pos] < '0' || p->data[p->pos] > '9')
+            goto fail;
+        while (p->pos < p->len && p->data[p->pos] >= '0' && p->data[p->pos] <= '9')
+            ++p->pos;
+    }
+    gc_str text = std_view(p->data + start, p->pos - start);
+    if (!is_float) {
+        gc_arr v = gc_parse_int_try(text);
+        if (v.len) return gc_json_int(((gc_int *)v.data)[0]);
+        /* Terlalu besar untuk i64: turun ke float di bawah. */
+    }
+    {
+        gc_arr v = gc_parse_float_try(text);
+        if (!v.len) goto fail;
+        return gc_json_float(((gc_float *)v.data)[0]);
+    }
+fail:
+    p->failed = 1;
+    return NULL;
+}
+
+static gc_rec std_json_parse_value(JsonParser *p, gc_int depth) {
+    if (depth > GC_STD_MAX_JSON_DEPTH || ++p->nodes > GC_STD_MAX_JSON_NODES) {
+        p->failed = 1;
+        return NULL;
+    }
+    std_json_ws(p);
+    if (p->pos >= p->len) { p->failed = 1; return NULL; }
+    char c = p->data[p->pos];
+    if (c == '{') {
+        ++p->pos;
+        gc_rec obj = gc_json_object();
+        std_json_ws(p);
+        if (p->pos < p->len && p->data[p->pos] == '}') { ++p->pos; return obj; }
+        for (;;) {
+            std_json_ws(p);
+            if (p->pos >= p->len || p->data[p->pos] != '"') { p->failed = 1; return NULL; }
+            gc_str key = std_json_parse_string(p);
+            if (p->failed) return NULL;
+            std_json_ws(p);
+            if (p->pos >= p->len || p->data[p->pos] != ':') { p->failed = 1; return NULL; }
+            ++p->pos;
+            gc_rec value = std_json_parse_value(p, depth + 1);
+            if (p->failed) return NULL;
+            if (!gc_json_set(obj, key, value)) { p->failed = 1; return NULL; }
+            std_json_ws(p);
+            if (p->pos < p->len && p->data[p->pos] == ',') { ++p->pos; continue; }
+            if (p->pos < p->len && p->data[p->pos] == '}') { ++p->pos; return obj; }
+            p->failed = 1;
+            return NULL;
+        }
+    }
+    if (c == '[') {
+        ++p->pos;
+        gc_rec arr = gc_json_array();
+        std_json_ws(p);
+        if (p->pos < p->len && p->data[p->pos] == ']') { ++p->pos; return arr; }
+        for (;;) {
+            gc_rec value = std_json_parse_value(p, depth + 1);
+            if (p->failed) return NULL;
+            if (!gc_json_push(arr, value)) { p->failed = 1; return NULL; }
+            std_json_ws(p);
+            if (p->pos < p->len && p->data[p->pos] == ',') { ++p->pos; continue; }
+            if (p->pos < p->len && p->data[p->pos] == ']') { ++p->pos; return arr; }
+            p->failed = 1;
+            return NULL;
+        }
+    }
+    if (c == '"') {
+        gc_str s = std_json_parse_string(p);
+        if (p->failed) return NULL;
+        return gc_json_str(s);
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) return std_json_parse_number(p);
+    if (p->len - p->pos >= 4 && memcmp(p->data + p->pos, "true", 4) == 0) {
+        p->pos += 4;
+        return gc_json_bool(1);
+    }
+    if (p->len - p->pos >= 5 && memcmp(p->data + p->pos, "false", 5) == 0) {
+        p->pos += 5;
+        return gc_json_bool(0);
+    }
+    if (p->len - p->pos >= 4 && memcmp(p->data + p->pos, "null", 4) == 0) {
+        p->pos += 4;
+        return gc_json_null();
+    }
+    p->failed = 1;
+    return NULL;
+}
+
+gc_arr gc_json_parse(gc_str text) {
+    if (text.len < 0 || text.len > GC_STD_MAX_JSON_IN)
+        return std_empty_arr(GC_REC, NULL);
+    JsonParser p = { text.data, text.len, 0, 0, 0 };
+    gc_rec value = std_json_parse_value(&p, 0);
+    if (p.failed) return std_empty_arr(GC_REC, NULL);
+    std_json_ws(&p);
+    if (p.pos != p.len) return std_empty_arr(GC_REC, NULL);
+    return std_wrap_rec(value);
+}
+
+static int std_json_quote_into(gc_sb *sb, gc_str s) {
+    if (s.len > GC_STD_MAX_JSON_STR || !std_utf8_valid(s.data, s.len)) return 0;
+    if (sb->len + s.len + 2 > GC_STD_MAX_JSON_OUT) return 0;
+    gc_sb_append(sb, "\"", 1);
+    gc_int run = 0;
+    for (gc_int i = 0; i < s.len; ++i) {
+        unsigned char c = (unsigned char)s.data[i];
+        const char *esc = NULL;
+        char ubuf[8];
+        switch (c) {
+        case '"': esc = "\\\""; break;
+        case '\\': esc = "\\\\"; break;
+        case '\b': esc = "\\b"; break;
+        case '\f': esc = "\\f"; break;
+        case '\n': esc = "\\n"; break;
+        case '\r': esc = "\\r"; break;
+        case '\t': esc = "\\t"; break;
+        default:
+            if (c < 0x20) {
+                snprintf(ubuf, sizeof ubuf, "\\u%04x", c);
+                esc = ubuf;
+            }
+        }
+        if (esc) {
+            gc_sb_append(sb, s.data + run, i - run);
+            gc_sb_append(sb, esc, (gc_int)strlen(esc));
+            run = i + 1;
+            if (sb->len > GC_STD_MAX_JSON_OUT) return 0;
+        }
+    }
+    gc_sb_append(sb, s.data + run, s.len - run);
+    gc_sb_append(sb, "\"", 1);
+    return sb->len <= GC_STD_MAX_JSON_OUT;
+}
+
+gc_arr gc_json_quote_try(gc_str s) {
+    gc_sb sb;
+    gc_sb_init(&sb);
+    if (!std_json_quote_into(&sb, s)) {
+        free(sb.buf);
+        return std_empty_arr(GC_STR, NULL);
+    }
+    return std_wrap_str(gc_sb_finish(&sb));
+}
+
+static int std_json_stringify_into(gc_sb *sb, gc_rec j, gc_int depth, gc_int *nodes) {
+    if (!j || depth > GC_STD_MAX_JSON_DEPTH || ++*nodes > GC_STD_MAX_JSON_NODES)
+        return 0;
+    if (sb->len > GC_STD_MAX_JSON_OUT) return 0;
+    char buf[48];
+    switch (j[0].i) {
+    case GC_JSON_NULL: gc_sb_append(sb, "null", 4); break;
+    case GC_JSON_BOOL: gc_sb_append(sb, j[1].b ? "true" : "false", j[1].b ? 4 : 5); break;
+    case GC_JSON_INT:
+        snprintf(buf, sizeof buf, "%lld", j[2].i);
+        gc_sb_append(sb, buf, (gc_int)strlen(buf));
+        break;
+    case GC_JSON_FLOAT: {
+        if (!isfinite(j[3].f)) return 0;
+        /* %.17g round-trip persis; gc_from_float %.15g bisa menggeser nilai. */
+        snprintf(buf, sizeof buf, "%.17g", j[3].f);
+        gc_sb_append(sb, buf, (gc_int)strlen(buf));
+        if (!strpbrk(buf, ".eE")) gc_sb_append(sb, ".0", 2);
+        break;
+    }
+    case GC_JSON_STR:
+        if (!std_json_quote_into(sb, j[4].s)) return 0;
+        break;
+    case GC_JSON_ARR: {
+        gc_sb_append(sb, "[", 1);
+        for (gc_int i = 0; i < j[5].a.len; ++i) {
+            if (i) gc_sb_append(sb, ",", 1);
+            if (!std_json_stringify_into(sb, ((gc_rec *)j[5].a.data)[i], depth + 1, nodes))
+                return 0;
+        }
+        gc_sb_append(sb, "]", 1);
+        break;
+    }
+    case GC_JSON_OBJ: {
+        gc_sb_append(sb, "{", 1);
+        gc_arr keys = gc_map_keys(j[6].m);
+        for (gc_int i = 0; i < keys.len; ++i) {
+            if (i) gc_sb_append(sb, ",", 1);
+            gc_str key = ((gc_str *)keys.data)[i];
+            if (!std_json_quote_into(sb, key)) return 0;
+            gc_sb_append(sb, ":", 1);
+            gc_rec value = gc_map_get_or(j[6].m, key, (gc_slot){0}).r;
+            if (!std_json_stringify_into(sb, value, depth + 1, nodes)) return 0;
+        }
+        gc_sb_append(sb, "}", 1);
+        break;
+    }
+    default: return 0;
+    }
+    return sb->len <= GC_STD_MAX_JSON_OUT;
+}
+
+gc_arr gc_json_stringify_try(gc_rec j) {
+    gc_sb sb;
+    gc_sb_init(&sb);
+    gc_int nodes = 0;
+    if (!std_json_stringify_into(&sb, j, 0, &nodes)) {
+        free(sb.buf);
+        return std_empty_arr(GC_STR, NULL);
+    }
+    return std_wrap_str(gc_sb_finish(&sb));
+}
+
+/* ---------- tanggal/waktu ---------- */
+/* Civil-from-days (algoritma Howard Hinnant), Gregorian proleptik,
+ * hari 0 = 1970-01-01. Pembagian lantai untuk nilai negatif. */
+static gc_int std_floor_div(gc_int a, gc_int b) {
+    gc_int q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0))) --q;
+    return q;
+}
+static int std_is_leap(gc_int y) {
+    return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+}
+static gc_int std_days_in_month(gc_int y, gc_int m) {
+    static const gc_int days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    if (m == 2 && std_is_leap(y)) return 29;
+    return days[m - 1];
+}
+/* Pecah epoch+offset; 0 bila offset di luar jangkauan/overflow. */
+static int std_date_split(gc_int epoch, gc_int offset_min,
+                          gc_int *year, gc_int *month, gc_int *day,
+                          gc_int *hour, gc_int *minute, gc_int *second,
+                          gc_int *weekday, gc_int *yearday) {
+    if (offset_min < -720 || offset_min > 840) return 0;
+    __int128 shifted = (__int128)epoch + (__int128)offset_min * 60;
+    if (shifted > (__int128)LLONG_MAX || shifted < (__int128)LLONG_MIN) return 0;
+    gc_int t = (gc_int)shifted;
+    gc_int days = std_floor_div(t, 86400);
+    gc_int secs = t - days * 86400;
+    *hour = secs / 3600;
+    *minute = (secs % 3600) / 60;
+    *second = secs % 60;
+    *weekday = ((days % 7) + 11) % 7; /* 1970-01-01 Kamis (4) */
+    gc_int z = days + 719468;
+    gc_int era = std_floor_div(z, 146097);
+    gc_int doe = z - era * 146097;                        /* [0, 146096] */
+    gc_int yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    gc_int y = yoe + era * 400;
+    gc_int doy = doe - (365 * yoe + yoe / 4 - yoe / 100); /* Mar 1 = 0 */
+    gc_int mp = (5 * doy + 2) / 153;                      /* Mar=0..Feb=11 */
+    *day = doy - (153 * mp + 2) / 5 + 1;
+    *month = mp + (mp < 10 ? 3 : -9);
+    *year = y + (*month <= 2);
+    /* yearday: selisih hari dari 1 Jan tahun yang sama. */
+    gc_int before = 0;
+    for (gc_int m = 1; m < *month; ++m) before += std_days_in_month(*year, m);
+    *yearday = before + *day;
+    return 1;
+}
+
+gc_arr gc_date_parts_try(gc_int epoch_sec, gc_int offset_min) {
+    gc_int y, mo, d, h, mi, s, wd, yd;
+    if (!std_date_split(epoch_sec, offset_min, &y, &mo, &d, &h, &mi, &s, &wd, &yd))
+        return std_empty_arr(GC_REC, NULL);
+    gc_rec r = gc_record(GC_DATETIME_SLOTS);
+    r[0].i = y; r[1].i = mo; r[2].i = d; r[3].i = h;
+    r[4].i = mi; r[5].i = s; r[6].i = wd; r[7].i = yd;
+    return std_wrap_rec(r);
+}
+
+gc_arr gc_epoch_from_parts(gc_int year, gc_int month, gc_int day,
+                           gc_int hour, gc_int minute, gc_int second,
+                           gc_int offset_min) {
+    if (offset_min < -720 || offset_min > 840) return std_empty_arr(GC_INT, NULL);
+    if (month < 1 || month > 12 || day < 1 || day > std_days_in_month(year, month))
+        return std_empty_arr(GC_INT, NULL);
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
+        second < 0 || second > 59)
+        return std_empty_arr(GC_INT, NULL);
+    gc_int y = year - (month <= 2);
+    gc_int era = std_floor_div(y, 400);
+    gc_int yoe = y - era * 400;
+    gc_int mp = month + (month > 2 ? -3 : 9);
+    gc_int doy = (153 * mp + 2) / 5 + day - 1;
+    gc_int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    __int128 days = (__int128)era * 146097 + doe - 719468;
+    __int128 epoch = days * 86400 + hour * 3600 + minute * 60 + second -
+                     (__int128)offset_min * 60;
+    if (epoch > (__int128)LLONG_MAX || epoch < (__int128)LLONG_MIN)
+        return std_empty_arr(GC_INT, NULL);
+    return std_wrap_int((gc_int)epoch);
+}
+
+gc_arr gc_iso8601_try(gc_int epoch_sec, gc_int offset_min) {
+    gc_int y, mo, d, h, mi, s, wd, yd;
+    if (!std_date_split(epoch_sec, offset_min, &y, &mo, &d, &h, &mi, &s, &wd, &yd))
+        return std_empty_arr(GC_STR, NULL);
+    if (y < 1 || y > 9999) return std_empty_arr(GC_STR, NULL);
+    char buf[160];
+    gc_int ao = offset_min < 0 ? -offset_min : offset_min;
+    snprintf(buf, sizeof buf, "%04lld-%02lld-%02lldT%02lld:%02lld:%02lld%c%02lld:%02lld",
+             y, mo, d, h, mi, s, offset_min < 0 ? '-' : '+', ao / 60, ao % 60);
+    return std_wrap_str(std_copy(buf, (gc_int)strlen(buf)));
+}
+
+gc_arr gc_date_format_try(gc_int epoch_sec, gc_int offset_min, gc_str fmt) {
+    gc_int y, mo, d, h, mi, s, wd, yd;
+    if (fmt.len > 4096 ||
+        !std_date_split(epoch_sec, offset_min, &y, &mo, &d, &h, &mi, &s, &wd, &yd))
+        return std_empty_arr(GC_STR, NULL);
+    if (y < 1 || y > 9999) return std_empty_arr(GC_STR, NULL);
+    gc_sb sb;
+    gc_sb_init(&sb);
+    for (gc_int i = 0; i < fmt.len; ++i) {
+        if (fmt.data[i] != '%') {
+            gc_sb_append(&sb, fmt.data + i, 1);
+            continue;
+        }
+        if (++i >= fmt.len) goto fail;
+        char buf[24];
+        gc_int ao = offset_min < 0 ? -offset_min : offset_min;
+        switch (fmt.data[i]) {
+        case 'Y': snprintf(buf, sizeof buf, "%04lld", y); break;
+        case 'm': snprintf(buf, sizeof buf, "%02lld", mo); break;
+        case 'd': snprintf(buf, sizeof buf, "%02lld", d); break;
+        case 'H': snprintf(buf, sizeof buf, "%02lld", h); break;
+        case 'M': snprintf(buf, sizeof buf, "%02lld", mi); break;
+        case 'S': snprintf(buf, sizeof buf, "%02lld", s); break;
+        case 'z':
+            snprintf(buf, sizeof buf, "%c%02lld%02lld",
+                     offset_min < 0 ? '-' : '+', ao / 60, ao % 60);
+            break;
+        case '%': snprintf(buf, sizeof buf, "%%"); break;
+        default: goto fail;
+        }
+        gc_sb_append(&sb, buf, (gc_int)strlen(buf));
+        if (sb.len > GC_STD_MAX_TEXT) goto fail;
+    }
+    return std_wrap_str(gc_sb_finish(&sb));
+fail:
+    free(sb.buf);
+    return std_empty_arr(GC_STR, NULL);
+}
+
+gc_str gc_duration_str(gc_int seconds) {
+    int neg = seconds < 0;
+    /* LLONG_MIN: ambil magnitudo sebagai unsigned. */
+    uint64_t t = neg ? (uint64_t)(-(seconds + 1)) + 1 : (uint64_t)seconds;
+    uint64_t days = t / 86400;
+    uint64_t h = (t % 86400) / 3600, mi = (t % 3600) / 60, s = t % 60;
+    char buf[48];
+    if (days)
+        snprintf(buf, sizeof buf, "%s%llud %02llu:%02llu:%02llu",
+                 neg ? "-" : "", (unsigned long long)days,
+                 (unsigned long long)h, (unsigned long long)mi,
+                 (unsigned long long)s);
+    else
+        snprintf(buf, sizeof buf, "%s%02llu:%02llu:%02llu",
+                 neg ? "-" : "", (unsigned long long)h,
+                 (unsigned long long)mi, (unsigned long long)s);
+    return std_copy(buf, (gc_int)strlen(buf));
+}
+
+/* ---------- math ---------- */
+gc_float gc_sqrt(gc_float x) { return sqrt(x); }
+gc_float gc_pow(gc_float x, gc_float y) { return pow(x, y); }
+gc_float gc_exp(gc_float x) { return exp(x); }
+gc_float gc_log(gc_float x) { return log(x); }
+gc_float gc_log10(gc_float x) { return log10(x); }
+gc_float gc_sin(gc_float x) { return sin(x); }
+gc_float gc_cos(gc_float x) { return cos(x); }
+gc_float gc_tan(gc_float x) { return tan(x); }
+gc_float gc_asin(gc_float x) { return asin(x); }
+gc_float gc_acos(gc_float x) { return acos(x); }
+gc_float gc_atan(gc_float x) { return atan(x); }
+gc_float gc_atan2(gc_float y, gc_float x) { return atan2(y, x); }
+gc_float gc_floor(gc_float x) { return floor(x); }
+gc_float gc_ceil(gc_float x) { return ceil(x); }
+gc_float gc_round(gc_float x) { return round(x); }
+gc_float gc_trunc(gc_float x) { return trunc(x); }
+gc_float gc_fabs(gc_float x) { return fabs(x); }
+gc_float gc_hypot(gc_float x, gc_float y) { return hypot(x, y); }
+gc_bool gc_is_nan(gc_float x) { return isnan(x); }
+gc_bool gc_is_inf(gc_float x) { return isinf(x); }
+gc_bool gc_is_finite(gc_float x) { return isfinite(x); }
+gc_float gc_clamp_float(gc_float x, gc_float lo, gc_float hi) {
+    if (lo > hi) { gc_float t = lo; lo = hi; hi = t; }
+    return x < lo ? lo : x > hi ? hi : x; /* NaN lolos apa adanya */
+}
+gc_int gc_clamp_int(gc_int x, gc_int lo, gc_int hi) {
+    if (lo > hi) { gc_int t = lo; lo = hi; hi = t; }
+    return x < lo ? lo : x > hi ? hi : x;
+}
+gc_int gc_abs_int(gc_int x) { return x < 0 && x != LLONG_MIN ? -x : x; }
+gc_int gc_gcd(gc_int a, gc_int b) {
+    uint64_t x = a < 0 ? (uint64_t)(-(a + 1)) + 1 : (uint64_t)a;
+    uint64_t y = b < 0 ? (uint64_t)(-(b + 1)) + 1 : (uint64_t)b;
+    while (y) { uint64_t r = x % y; x = y; y = r; }
+    /* gcd(LLONG_MIN,0) = 2^63 tidak muat: jenuhkan ke LLONG_MAX. */
+    return x > (uint64_t)LLONG_MAX ? LLONG_MAX : (gc_int)x;
+}
+gc_arr gc_lcm_try(gc_int a, gc_int b) {
+    if (!a || !b) return std_wrap_int(0);
+    gc_int g = gc_gcd(a, b);
+    __int128 v = (__int128)(a / g) * b;
+    if (v < 0) v = -v;
+    if (v > (__int128)LLONG_MAX) return std_empty_arr(GC_INT, NULL);
+    return std_wrap_int((gc_int)v);
+}
+gc_arr gc_pow_int_try(gc_int base, gc_int exp) {
+    if (exp < 0) return std_empty_arr(GC_INT, NULL);
+    __int128 result = 1, b = base;
+    gc_int e = exp;
+    while (e) {
+        if (e & 1) {
+            result *= b;
+            if (result > (__int128)LLONG_MAX || result < (__int128)LLONG_MIN)
+                return std_empty_arr(GC_INT, NULL);
+        }
+        e >>= 1;
+        if (e) {
+            b *= b;
+            if (b > (__int128)LLONG_MAX || b < (__int128)LLONG_MIN) {
+                /* Basis meledak tapi bit berikutnya bisa saja nol:
+                 * hanya gagal bila masih ada bit 1 tersisa. */
+                if (e) return std_empty_arr(GC_INT, NULL);
+            }
+        }
+    }
+    return std_wrap_int((gc_int)result);
+}
+
+/* ---------- random ---------- */
+static int std_rand_u64(uint64_t *out) {
+    unsigned char *p = (unsigned char *)out;
+    size_t got = 0;
+#if defined(__linux__)
+    while (got < sizeof *out) {
+        ssize_t n = getrandom(p + got, sizeof *out - got, 0);
+        if (n > 0) { got += (size_t)n; continue; }
+        break; /* fallback ke /dev/urandom */
+    }
+    if (got == sizeof *out) return 1;
+#endif
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    got = 0;
+    while (got < sizeof *out) {
+        ssize_t n = read(fd, p + got, sizeof *out - got);
+        if (n <= 0) { close(fd); return 0; }
+        got += (size_t)n;
+    }
+    close(fd);
+    return 1;
+}
+/* Nilai seragam [0, span), span>0, rejection sampling tanpa bias. */
+static int std_rand_below(uint64_t span, uint64_t *out) {
+    if (span == 1) { *out = 0; return 1; }
+    uint64_t limit = (uint64_t)(-(int64_t)span) % span; /* 2^64 mod span */
+    for (int tries = 0; tries < 128; ++tries) {
+        uint64_t v;
+        if (!std_rand_u64(&v)) return 0;
+        if (v >= limit) { *out = v % span; return 1; }
+    }
+    return 0; /* praktis mustahil; jangan loop selamanya */
+}
+gc_arr gc_rand_int_try(gc_int lo, gc_int hi) {
+    if (lo > hi) return std_empty_arr(GC_INT, NULL);
+    uint64_t span = (uint64_t)hi - (uint64_t)lo + 1; /* 0 = seluruh i64 */
+    uint64_t draw;
+    if (span == 0) {
+        if (!std_rand_u64(&draw)) return std_empty_arr(GC_INT, NULL);
+        return std_wrap_int((gc_int)draw);
+    }
+    if (!std_rand_below(span, &draw)) return std_empty_arr(GC_INT, NULL);
+    return std_wrap_int((gc_int)((uint64_t)lo + draw));
+}
+gc_arr gc_rand_float_try(void) {
+    uint64_t v;
+    if (!std_rand_u64(&v)) return std_empty_arr(GC_FLOAT, NULL);
+    return std_wrap_float((gc_float)(v >> 11) * (1.0 / 9007199254740992.0));
+}
+gc_arr gc_shuffle_try(gc_arr a) {
+    gc_arr out;
+    if (!std_materialize(a, GC_STD_MAX_SORT, &out))
+        return std_empty_arr(GC_ARR, NULL);
+    size_t w = std_width(out.tag);
+    char swap[sizeof(gc_arr)];
+    for (gc_int i = out.len - 1; i > 0; --i) {
+        uint64_t j;
+        if (!std_rand_below((uint64_t)i + 1, &j))
+            return std_empty_arr(GC_ARR, NULL);
+        if ((gc_int)j != i) {
+            memcpy(swap, (char *)out.data + i * (gc_int)w, w);
+            memcpy((char *)out.data + i * (gc_int)w,
+                   (char *)out.data + (gc_int)j * (gc_int)w, w);
+            memcpy((char *)out.data + (gc_int)j * (gc_int)w, swap, w);
+        }
+    }
+    return std_wrap_arr(out);
+}
+gc_arr gc_choice_try(gc_arr a) {
+    if (a.len <= 0) return std_empty_arr(std_elem_tag(a), a.aux);
+    uint64_t i;
+    if (!std_rand_below((uint64_t)a.len, &i))
+        return std_empty_arr(std_elem_tag(a), a.aux);
+    return std_wrap_slot(std_elem(a, (gc_int)i), std_elem_tag(a), a.aux);
+}
+
+/* splitmix64: cepat, deterministik, bukan kriptografis. */
+static uint64_t std_splitmix64(uint64_t *state) {
+    uint64_t z = (*state += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+gc_rec gc_rng_new(gc_int seed) {
+    gc_rec r = gc_record(1);
+    r[0].i = seed;
+    return r;
+}
+gc_arr gc_rng_int(gc_rec rng, gc_int lo, gc_int hi) {
+    if (!rng || lo > hi) return std_empty_arr(GC_INT, NULL);
+    uint64_t state = (uint64_t)rng[0].i;
+    uint64_t span = (uint64_t)hi - (uint64_t)lo + 1;
+    uint64_t draw;
+    if (span == 0) {
+        draw = std_splitmix64(&state);
+        rng[0].i = (gc_int)state;
+        return std_wrap_int((gc_int)draw);
+    }
+    uint64_t limit = (uint64_t)(-(int64_t)span) % span;
+    for (;;) {
+        uint64_t v = std_splitmix64(&state);
+        if (v >= limit) { draw = v % span; break; }
+    }
+    rng[0].i = (gc_int)state;
+    return std_wrap_int((gc_int)((uint64_t)lo + draw));
+}
+gc_float gc_rng_float(gc_rec rng) {
+    if (!rng) return NAN;
+    uint64_t state = (uint64_t)rng[0].i;
+    uint64_t v = std_splitmix64(&state);
+    rng[0].i = (gc_int)state;
+    return (gc_float)(v >> 11) * (1.0 / 9007199254740992.0);
+}
+
+/* ---------- path ---------- */
+gc_bool gc_path_valid(gc_str p) {
+    for (gc_int i = 0; i < p.len; ++i) if (!p.data[i]) return 0;
+    return 1;
+}
+gc_bool gc_path_is_absolute(gc_str p) { return p.len > 0 && p.data[0] == '/'; }
+
+gc_str gc_path_join(gc_str a, gc_str b) {
+    if (!b.len) return a;
+    if (gc_path_is_absolute(b) || !a.len) return b;
+    gc_sb sb;
+    gc_sb_init(&sb);
+    gc_sb_append_str(&sb, a);
+    if (a.data[a.len - 1] != '/') gc_sb_append(&sb, "/", 1);
+    gc_sb_append_str(&sb, b);
+    return gc_sb_finish(&sb);
+}
+
+gc_str gc_path_basename(gc_str p) {
+    gc_int end = p.len;
+    while (end > 1 && p.data[end - 1] == '/') --end; /* slash ekor */
+    if (!end) return std_view(".", 1);
+    gc_int slash = -1;
+    for (gc_int i = end - 1; i >= 0; --i) if (p.data[i] == '/') { slash = i; break; }
+    if (slash == end - 1) return std_view("/", 1); /* p hanya slash */
+    return std_view(p.data + slash + 1, end - slash - 1);
+}
+gc_str gc_path_dirname(gc_str p) {
+    gc_int end = p.len;
+    while (end > 1 && p.data[end - 1] == '/') --end;
+    gc_int slash = -1;
+    for (gc_int i = end - 1; i >= 0; --i) if (p.data[i] == '/') { slash = i; break; }
+    if (slash < 0) return std_view(".", 1);
+    if (slash == 0) return std_view("/", 1);
+    gc_int dir_end = slash;
+    while (dir_end > 1 && p.data[dir_end - 1] == '/') --dir_end;
+    return std_view(p.data, dir_end);
+}
+gc_str gc_path_ext(gc_str p) {
+    gc_str base = gc_path_basename(p);
+    for (gc_int i = base.len - 1; i > 0; --i)
+        if (base.data[i] == '.') return std_view(base.data + i, base.len - i);
+    return std_view("", 0);
+}
+gc_str gc_path_stem(gc_str p) {
+    gc_str base = gc_path_basename(p);
+    gc_str ext = gc_path_ext(p);
+    return std_view(base.data, base.len - ext.len);
+}
+
+gc_str gc_path_clean(gc_str p) {
+    if (!p.len) return std_view(".", 1);
+    int absolute = gc_path_is_absolute(p);
+    /* Tumpukan komponen sebagai (offset,len) ke p; scratch checked,
+     * gagal alokasi -> kembalikan p apa adanya (jangan abort). */
+    gc_int cap = 16, n = 0;
+    gc_int *offs = std_malloc(sizeof(gc_int) * (size_t)cap * 2);
+    if (!offs) return p;
+    gc_int i = 0;
+    while (i < p.len) {
+        while (i < p.len && p.data[i] == '/') ++i;
+        if (i >= p.len) break;
+        gc_int start = i;
+        while (i < p.len && p.data[i] != '/') ++i;
+        gc_int len = i - start;
+        if (len == 1 && p.data[start] == '.') continue;
+        if (len == 2 && p.data[start] == '.' && p.data[start + 1] == '.') {
+            if (n > 0 && !(offs[(n - 1) * 2 + 1] == 2 &&
+                           p.data[offs[(n - 1) * 2]] == '.')) {
+                --n; /* batalkan komponen sebelumnya */
+                continue;
+            }
+            if (absolute) continue; /* .. di root dibuang */
+            /* relatif: pertahankan .. */
+        }
+        if (n == cap) {
+            gc_int *next = realloc(offs, sizeof(gc_int) * (size_t)cap * 4);
+            if (!next) { free(offs); return p; }
+            offs = next;
+            cap *= 2;
+        }
+        offs[n * 2] = start;
+        offs[n * 2 + 1] = len;
+        ++n;
+    }
+    gc_sb sb;
+    gc_sb_init(&sb);
+    if (absolute) gc_sb_append(&sb, "/", 1);
+    for (gc_int k = 0; k < n; ++k) {
+        if (k) gc_sb_append(&sb, "/", 1);
+        gc_sb_append(&sb, p.data + offs[k * 2], offs[k * 2 + 1]);
+    }
+    free(offs);
+    if (!sb.len) {
+        free(sb.buf);
+        return std_view(".", 1);
+    }
+    return gc_sb_finish(&sb);
+}
+
+gc_bool gc_path_is_within(gc_str base, gc_str p) {
+    if (!gc_path_valid(base) || !gc_path_valid(p)) return 0;
+    gc_str b = gc_path_clean(base);
+    gc_str q = gc_path_clean(p);
+    if (gc_path_is_absolute(b) != gc_path_is_absolute(q)) return 0;
+    if (b.len == 1 && b.data[0] == '/') return gc_path_is_absolute(q);
+    if (b.len == 1 && b.data[0] == '.')
+        return !(q.len >= 2 && q.data[0] == '.' && q.data[1] == '.' &&
+                 (q.len == 2 || q.data[2] == '/'));
+    if (q.len < b.len || memcmp(q.data, b.data, (size_t)b.len) != 0) return 0;
+    return q.len == b.len || q.data[b.len] == '/';
+}
+
+/* ---------- assert / tes ---------- */
+static void std_fail_at(gc_int loc, const char *what, gc_str msg) {
+    if (loc) fprintf(stderr, "%s:%lld:%lld ", gc_file, loc >> 32,
+                     loc & 0xffffffffLL);
+    fprintf(stderr, "%s", what);
+    if (msg.len) {
+        fprintf(stderr, ": ");
+        fwrite(msg.data, 1, (size_t)msg.len, stderr);
+    }
+    fprintf(stderr, "\n");
+    exit(1);
+}
+void gc_assert(gc_bool cond, gc_str msg, gc_int loc) {
+    if (!cond) std_fail_at(loc, "R011 assertion failed", msg);
+}
+void gc_assert_eq_slot(gc_slot a, gc_slot b, int tag, void *aux,
+                       gc_str msg, gc_int loc) {
+    if (gc_slot_eq(a, b, tag, aux)) return;
+    gc_str sa = gc_slot_str(a, tag, aux);
+    gc_str sb = gc_slot_str(b, tag, aux);
+    if (loc) fprintf(stderr, "%s:%lld:%lld ", gc_file, loc >> 32,
+                     loc & 0xffffffffLL);
+    fprintf(stderr, "R011 assertion failed: ");
+    fwrite(sa.data, 1, (size_t)sa.len, stderr);
+    fprintf(stderr, " != ");
+    fwrite(sb.data, 1, (size_t)sb.len, stderr);
+    if (msg.len) {
+        fprintf(stderr, " (");
+        fwrite(msg.data, 1, (size_t)msg.len, stderr);
+        fprintf(stderr, ")");
+    }
+    fprintf(stderr, "\n");
+    exit(1);
+}
+
+gc_rec gc_test_new(void) { return gc_record(2); } /* passed, failed */
+void gc_test_check(gc_rec ctx, gc_bool cond, gc_str name) {
+    if (!ctx) return;
+    if (cond) ++ctx[0].i; else ++ctx[1].i;
+    printf("%s - ", cond ? "ok" : "FAIL");
+    fwrite(name.data, 1, (size_t)name.len, stdout);
+    printf("\n");
+    fflush(stdout);
+}
+gc_int gc_test_done(gc_rec ctx) {
+    if (!ctx) return 1;
+    printf("%lld passed, %lld failed\n", ctx[0].i, ctx[1].i);
+    fflush(stdout);
+    return ctx[1].i;
+}
+
+/* ===== v0.8 regex (Thompson NFA + Pike VM) ===== */
+/* gw_regex.h -- safe regex for Gwejh Code 0.7.0 (proposal, isolated).
+ *
+ * Engine: Thompson NFA compiled to instructions, executed by a Pike VM
+ * (simultaneous state set, priority ordered). There is NO backtracking,
+ * so match time is O(text_codepoints x program_size) worst case and
+ * patterns like (a+)+$ cannot blow up (anti-ReDoS by construction).
+ * Backreferences and lookaround are deliberately unsupported: they are
+ * what forces exponential backtracking in other engines.
+ *
+ * Two layers:
+ *   1. Core gwre_* API: plain C, no runtime dependency. This is the part
+ *      meant to be pasted into runtime/gw.c (all static names carry a
+ *      gwre_ prefix, so they do not collide with gw.c internals).
+ *   2. Glue gc_regex_* API (GW_REGEX_WITH_GC): thin wrappers returning
+ *      gc_str/gc_arr, meant for runtime/gw.h + gw.c. Include gw.h BEFORE
+ *      this header (gw.h has no include guard) and compile gw_regex.c
+ *      with -DGW_REGEX_WITH_GC -I<runtime dir> to test the glue as-is.
+ *
+ * Semantics (leftmost-first, like Perl/Python/JS, not POSIX longest):
+ *   - Search, not full match: the pattern may match anywhere in text.
+ *     Use ^...$ (or \A...\z) to anchor. regex_match is "contains a match".
+ *   - ^/$ are text start/end; with flag m they also match after/before
+ *     '\n'. $ does NOT match before a trailing newline unless m is set
+ *     (RE2 semantics, unlike Python).
+ *   - '.' matches one codepoint except '\n'; flag s makes it match '\n'.
+ *   - \d \w \s are ASCII: [0-9], [0-9A-Za-z_], [ \t\n\f\r\v].
+ *     \D \W \S are their complements (also inside [...]).
+ *   - Flag i folds ASCII and Latin-1 letters only (A-Z, a-z,
+ *     U+00C0..U+00DE except x, U+00E0..U+00FE except division sign,
+ *     U+0178/U+00FF). Other codepoints compare exactly.
+ *   - Text and pattern are UTF-8, matched per codepoint. Spans are byte
+ *     offsets. An invalid UTF-8 byte in text counts as one codepoint
+ *     that only '.', negated classes, \D, \W, \S can match; its bytes
+ *     are preserved verbatim by replace/split. Invalid UTF-8 in the
+ *     pattern is a compile error.
+ *   - Inline flags (?i), (?i:...), (?-i) and named groups (?P<n>...),
+ *     (?<n>...) are accepted; group names are ignored (positional API).
+ *   - \b \B word boundary (ASCII \w), \A \z absolute anchors.
+ *   - Replacement template: $0 full match, $1..$9 groups, ${n} any
+ *     group, $$ literal '$'. A group that did not participate expands
+ *     to "". '$' before anything else is a literal '$'.
+ *
+ * Hard limits (defaults; gwre_compile_ex can lower/raise within caps):
+ *   pattern <= 8192 bytes, text <= 16 MiB, program <= 8192 instructions
+ *   (quantifier expansion counts, so (a{1000}){1000} is rejected at
+ *   compile time), groups <= 32, {n,m} bounds <= 1000, nesting <= 128,
+ *   Pike steps <= 32M per top-level operation (find_all/replace/split
+ *   share one budget across their internal searches), matches/parts
+ *   <= 100000, replace output <= 64 MiB, replacement <= 64 KiB.
+ * Exceeding any limit is an error (GWRE_ERR_LIMIT), never a hang.
+ */
+
+#define GWRE_MAX_PATTERN 8192L
+#define GWRE_MAX_TEXT (16L * 1024 * 1024)
+#define GWRE_MAX_PROG 8192
+#define GWRE_MAX_GROUPS 32
+#define GWRE_MAX_STEPS 32000000L
+#define GWRE_MAX_MATCHES 100000L
+#define GWRE_MAX_OUTPUT (64L * 1024 * 1024)
+#define GWRE_MAX_REPLACEMENT 65536L
+#define GWRE_MAX_QUANT 1000
+#define GWRE_MAX_NESTING 128
+
+enum {
+    GWRE_OK = 0,
+    GWRE_ERR_PATTERN = -1, /* invalid pattern/flags/replacement */
+    GWRE_ERR_LIMIT = -2,   /* a hard limit above was exceeded */
+    GWRE_ERR_NOMEM = -3
+};
+
+typedef struct gwre_prog gwre_prog;
+
+/* Byte offsets into the text; start/end are -1 for a group that did
+ * not participate in the match. */
+typedef struct { long start, end; } gwre_span;
+
+typedef struct {
+    long max_pattern; /* bytes */
+    long max_text;    /* bytes */
+    int max_prog;     /* instructions */
+    int max_groups;
+    long max_steps;   /* Pike VM thread steps per operation */
+    long max_matches; /* find_all matches / split+replace iterations */
+    long max_output;  /* replace output bytes */
+} gwre_limits;
+
+/* find_all result: count matches, each ngroups+1 spans (full match
+ * first, then groups 1..ngroups), row-major in spans[]. */
+typedef struct { gwre_span *spans; long count; int ngroups; } gwre_matches;
+
+/* split result: count parts (spans into text; capture groups of each
+ * separator are included as their own parts, Python-style). */
+typedef struct { gwre_span *spans; long count; } gwre_spans;
+
+extern const gwre_limits gwre_default_limits;
+
+/* flags is a string over "ims" (may be "" or NULL when flags_len is 0);
+ * unknown flag letters are an error. On error, *out is NULL and err
+ * (if non-NULL) receives "regex error at byte N: ..." or a limit note.
+ * Returns GWRE_OK or a negative GWRE_ERR_*. */
+int gwre_compile(const char *pattern, long pattern_len,
+                 const char *flags, long flags_len,
+                 gwre_prog **out, char *err, long err_cap);
+int gwre_compile_ex(const char *pattern, long pattern_len,
+                    const char *flags, long flags_len,
+                    const gwre_limits *limits,
+                    gwre_prog **out, char *err, long err_cap);
+void gwre_free(gwre_prog *prog);
+int gwre_ngroups(const gwre_prog *prog);
+
+/* Compile-check only: GWRE_OK if the pattern+flags are valid. */
+int gwre_valid(const char *pattern, long pattern_len,
+               const char *flags, long flags_len, char *err, long err_cap);
+
+/* Leftmost-first search starting at byte offset start_pos (must be a
+ * codepoint boundary, 0 <= start_pos <= text_len). spans must hold
+ * ngroups+1 entries. Returns 1 match, 0 no match, <0 error. */
+int gwre_search(const gwre_prog *prog, const char *text, long text_len,
+                long start_pos, gwre_span *spans, char *err, long err_cap);
+
+/* All non-overlapping matches. An empty match advances the scan by one
+ * codepoint (so a* on "ba" yields "", "a", ""). */
+int gwre_find_all(const gwre_prog *prog, const char *text, long text_len,
+                  gwre_matches *out, char *err, long err_cap);
+void gwre_matches_free(gwre_matches *matches);
+
+/* Replace every match using the $ template described above. *out is a
+ * malloc'd buffer of *out_len bytes (not NUL-terminated semantically;
+ * a NUL is appended for convenience). Caller frees. */
+int gwre_replace(const gwre_prog *prog, const char *text, long text_len,
+                 const char *replacement, long replacement_len,
+                 char **out, long *out_len, char *err, long err_cap);
+
+/* Split on every match; leading/trailing empty parts are kept, and
+ * separator capture groups appear as parts (non-participating group =
+ * span -1,-1). */
+int gwre_split(const gwre_prog *prog, const char *text, long text_len,
+               gwre_spans *out, char *err, long err_cap);
+void gwre_spans_free(gwre_spans *spans);
+
+
+#define GW_REGEX_WITH_GC 1
+/* gw_regex.c -- Thompson NFA + Pike VM regex. See gw_regex.h.
+ * Standalone core (gwre_*); the gc_regex_* glue at the bottom compiles
+ * only with GW_REGEX_WITH_GC and gw.h on the include path. To paste
+ * into runtime/gw.c: drop the gw_regex.h include, keep everything else,
+ * and put the gc_regex_* declarations from gw_regex.h into gw.h.
+ * All static names are gwre_-prefixed to avoid gw.c collisions. */
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+const gwre_limits gwre_default_limits = {
+    GWRE_MAX_PATTERN, GWRE_MAX_TEXT, GWRE_MAX_PROG, GWRE_MAX_GROUPS,
+    GWRE_MAX_STEPS, GWRE_MAX_MATCHES, GWRE_MAX_OUTPUT
+};
+
+/* Invalid UTF-8 byte b in text decodes to GWRE_CP_INVALID + b: above
+ * every real codepoint, so only '.', negated classes and \D\W\S match
+ * it. Complement class ranges extend to GWRE_CP_MAX to cover it. */
+#define GWRE_CP_INVALID 0x110000L
+#define GWRE_CP_MAX 0x1100FFL
+
+#define GWRE_F_I 1
+#define GWRE_F_M 2
+#define GWRE_F_S 4
+
+static void gwre_set_err(char *err, long err_cap, const char *msg) {
+    if (err && err_cap > 0) snprintf(err, (size_t)err_cap, "%s", msg);
+}
+static void gwre_set_err_at(char *err, long err_cap, long pos,
+                            const char *msg) {
+    if (err && err_cap > 0)
+        snprintf(err, (size_t)err_cap, "regex error at byte %ld: %s", pos,
+                 msg);
+}
+
+/* Decode one UTF-8 codepoint at s[0..len). Returns byte length 1..4.
+ * Strict: overlong forms, surrogates and > U+10FFFF are invalid.
+ * On invalid input *cp is GWRE_CP_INVALID+byte, length 1, and
+ * *valid (if given) is 0. */
+static int gwre_decode(const unsigned char *s, long len, long *cp,
+                       int *valid) {
+    unsigned char c = s[0];
+    long v;
+    int n, i;
+    if (valid) *valid = 1;
+    if (c < 0x80) { *cp = c; return 1; }
+    if (c >= 0xC2 && c <= 0xDF) { n = 2; v = c & 0x1F; }
+    else if (c >= 0xE0 && c <= 0xEF) { n = 3; v = c & 0x0F; }
+    else if (c >= 0xF0 && c <= 0xF4) { n = 4; v = c & 0x07; }
+    else goto invalid;
+    if (len < n) goto invalid;
+    for (i = 1; i < n; i++) {
+        if ((s[i] & 0xC0) != 0x80) goto invalid;
+        v = (v << 6) | (s[i] & 0x3F);
+    }
+    if ((n == 3 && v < 0x800) || (n == 4 && v < 0x10000) ||
+        v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF))
+        goto invalid;
+    *cp = v;
+    return n;
+invalid:
+    if (valid) *valid = 0;
+    *cp = GWRE_CP_INVALID + c;
+    return 1;
+}
+
+static long gwre_fold(long cp) { /* to lowercase, ASCII + Latin-1 */
+    if (cp >= 'A' && cp <= 'Z') return cp + 32;
+    if (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) return cp + 32;
+    if (cp == 0x178) return 0xFF;
+    return cp;
+}
+static long gwre_unfold(long cp) { /* to uppercase, ASCII + Latin-1 */
+    if (cp >= 'a' && cp <= 'z') return cp - 32;
+    if (cp >= 0xE0 && cp <= 0xFE && cp != 0xF7) return cp - 32;
+    if (cp == 0xFF) return 0x178;
+    return cp;
+}
+static int gwre_is_word(long cp) {
+    return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') ||
+           (cp >= 'a' && cp <= 'z') || cp == '_';
+}
+
+/* ---------------- character classes ---------------- */
+
+typedef struct { long lo, hi; } GwreRange;
+typedef struct {
+    GwreRange *ranges; /* sorted, merged, disjoint */
+    int nranges;
+    int negate;
+} GwreClass;
+
+typedef struct {
+    GwreRange *v;
+    int n, cap;
+    int oom;
+} GwreRangeVec;
+
+static void gwre_rv_push(GwreRangeVec *rv, long lo, long hi) {
+    if (rv->oom) return;
+    if (rv->n == rv->cap) {
+        int cap = rv->cap ? rv->cap * 2 : 16;
+        GwreRange *v = realloc(rv->v, (size_t)cap * sizeof *v);
+        if (!v) { rv->oom = 1; return; }
+        rv->v = v;
+        rv->cap = cap;
+    }
+    rv->v[rv->n].lo = lo;
+    rv->v[rv->n].hi = hi;
+    rv->n++;
+}
+
+/* kind: 'd' 'w' 's' or complements 'D' 'W' 'S'. */
+static void gwre_rv_pred(GwreRangeVec *rv, int kind) {
+    switch (kind) {
+    case 'd': gwre_rv_push(rv, '0', '9'); break;
+    case 'D':
+        gwre_rv_push(rv, 0, '0' - 1);
+        gwre_rv_push(rv, '9' + 1, GWRE_CP_MAX);
+        break;
+    case 'w':
+        gwre_rv_push(rv, '0', '9');
+        gwre_rv_push(rv, 'A', 'Z');
+        gwre_rv_push(rv, '_', '_');
+        gwre_rv_push(rv, 'a', 'z');
+        break;
+    case 'W':
+        gwre_rv_push(rv, 0, '0' - 1);
+        gwre_rv_push(rv, '9' + 1, 'A' - 1);
+        gwre_rv_push(rv, 'Z' + 1, '_' - 1);
+        gwre_rv_push(rv, '_' + 1, 'a' - 1);
+        gwre_rv_push(rv, 'z' + 1, GWRE_CP_MAX);
+        break;
+    case 's':
+        gwre_rv_push(rv, '\t', '\r'); /* \t \n \v \f \r */
+        gwre_rv_push(rv, ' ', ' ');
+        break;
+    case 'S':
+        gwre_rv_push(rv, 0, '\t' - 1);
+        gwre_rv_push(rv, '\r' + 1, ' ' - 1);
+        gwre_rv_push(rv, ' ' + 1, GWRE_CP_MAX);
+        break;
+    }
+}
+
+static int gwre_range_cmp(const void *a, const void *b) {
+    const GwreRange *x = a, *y = b;
+    if (x->lo != y->lo) return x->lo < y->lo ? -1 : 1;
+    if (x->hi != y->hi) return x->hi < y->hi ? -1 : 1;
+    return 0;
+}
+
+/* Sort + merge in place; returns new count. */
+static int gwre_ranges_merge(GwreRange *v, int n) {
+    int i, out;
+    if (n <= 1) return n;
+    qsort(v, (size_t)n, sizeof *v, gwre_range_cmp);
+    out = 0;
+    for (i = 1; i < n; i++) {
+        if (v[i].lo <= v[out].hi + 1) {
+            if (v[i].hi > v[out].hi) v[out].hi = v[i].hi;
+        } else {
+            v[++out] = v[i];
+        }
+    }
+    return out + 1;
+}
+
+static int gwre_class_contains(const GwreClass *cls, long cp) {
+    int lo = 0, hi = cls->nranges - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (cp < cls->ranges[mid].lo) hi = mid - 1;
+        else if (cp > cls->ranges[mid].hi) lo = mid + 1;
+        else return 1;
+    }
+    return 0;
+}
+
+static int gwre_class_match(const GwreClass *cls, long cp, int fold) {
+    int inside = gwre_class_contains(cls, cp);
+    if (!inside && fold)
+        inside = gwre_class_contains(cls, gwre_fold(cp)) ||
+                 gwre_class_contains(cls, gwre_unfold(cp));
+    return inside != cls->negate;
+}
+
+/* ---------------- AST + parser ---------------- */
+
+enum {
+    GWRE_NODE_EMPTY, GWRE_NODE_CHAR, GWRE_NODE_ANY, GWRE_NODE_CLASS,
+    GWRE_NODE_CONCAT, GWRE_NODE_ALT, GWRE_NODE_REPEAT, GWRE_NODE_GROUP,
+    GWRE_NODE_ASSERT, GWRE_NODE_DIRECTIVE
+};
+enum {
+    GWRE_ASSERT_BOL, GWRE_ASSERT_EOL, GWRE_ASSERT_BOT, GWRE_ASSERT_EOT,
+    GWRE_ASSERT_WB, GWRE_ASSERT_NWB
+};
+
+typedef struct GwreNode GwreNode;
+struct GwreNode {
+    int type;
+    long cp;          /* CHAR */
+    int cls;          /* CLASS: index into parser/prog class table */
+    int fold;         /* CHAR/CLASS: flag i was on */
+    int dotall;       /* ANY: flag s was on */
+    int assert_kind;  /* ASSERT */
+    int multi;        /* ASSERT BOL/EOL: flag m was on */
+    int group;        /* GROUP: 1..ngroups, or -1 non-capturing */
+    int min, max;     /* REPEAT: max -1 = unbounded */
+    int greedy;       /* REPEAT */
+    GwreNode *child;  /* REPEAT/GROUP */
+    GwreNode **kids;  /* CONCAT/ALT */
+    int nkids, capkids;
+};
+
+static GwreNode *gwre_node_new(int type) {
+    GwreNode *node = calloc(1, sizeof *node);
+    if (node) node->type = type;
+    return node;
+}
+static void gwre_node_free(GwreNode *node) {
+    int i;
+    if (!node) return;
+    gwre_node_free(node->child);
+    for (i = 0; i < node->nkids; i++) gwre_node_free(node->kids[i]);
+    free(node->kids);
+    free(node);
+}
+static int gwre_node_add(GwreNode *parent, GwreNode *kid) {
+    if (parent->nkids == parent->capkids) {
+        int cap = parent->capkids ? parent->capkids * 2 : 8;
+        GwreNode **kids = realloc(parent->kids, (size_t)cap * sizeof *kids);
+        if (!kids) return 0;
+        parent->kids = kids;
+        parent->capkids = cap;
+    }
+    parent->kids[parent->nkids++] = kid;
+    return 1;
+}
+
+typedef struct {
+    const unsigned char *pat;
+    long len, pos;
+    int flags; /* current, mutated by (?i) directives */
+    int ngroups;
+    int depth;
+    GwreClass *classes;
+    int nclasses, capclasses;
+    int pred_cls[256]; /* cached class index per \d\D\w\W\s\S, -1 none */
+    gwre_limits limits;
+    char *err;
+    long err_cap;
+    int err_code; /* 0 while ok */
+} GwreParser;
+
+static GwreNode *gwre_parse_alt(GwreParser *p);
+
+static int gwre_parse_fail(GwreParser *p, long pos, const char *msg) {
+    if (!p->err_code) {
+        p->err_code = GWRE_ERR_PATTERN;
+        gwre_set_err_at(p->err, p->err_cap, pos, msg);
+    }
+    return 0;
+}
+static int gwre_parse_limit(GwreParser *p, const char *msg) {
+    if (!p->err_code) {
+        p->err_code = GWRE_ERR_LIMIT;
+        gwre_set_err(p->err, p->err_cap, msg);
+    }
+    return 0;
+}
+static int gwre_parse_oom(GwreParser *p) {
+    if (!p->err_code) {
+        p->err_code = GWRE_ERR_NOMEM;
+        gwre_set_err(p->err, p->err_cap, "regex: out of memory");
+    }
+    return 0;
+}
+
+static int gwre_peek(GwreParser *p) {
+    return p->pos < p->len ? p->pat[p->pos] : -1;
+}
+static int gwre_peek2(GwreParser *p) {
+    return p->pos + 1 < p->len ? p->pat[p->pos + 1] : -1;
+}
+
+/* Register a finished class; returns index or -1 (error set). */
+static int gwre_add_class(GwreParser *p, GwreRangeVec *rv, int negate) {
+    GwreClass *cls;
+    if (rv->oom) { gwre_parse_oom(p); return -1; }
+    rv->n = gwre_ranges_merge(rv->v, rv->n);
+    if (rv->n > 512) {
+        gwre_parse_limit(p, "regex: character class too large (limit 512 ranges)");
+        return -1;
+    }
+    if (p->nclasses >= 1024) {
+        gwre_parse_limit(p, "regex: too many character classes (limit 1024)");
+        return -1;
+    }
+    if (p->nclasses == p->capclasses) {
+        int cap = p->capclasses ? p->capclasses * 2 : 16;
+        GwreClass *v = realloc(p->classes, (size_t)cap * sizeof *v);
+        if (!v) { gwre_parse_oom(p); return -1; }
+        p->classes = v;
+        p->capclasses = cap;
+    }
+    cls = &p->classes[p->nclasses];
+    cls->ranges = rv->v;
+    cls->nranges = rv->n;
+    cls->negate = negate;
+    rv->v = NULL;
+    rv->n = rv->cap = 0;
+    return p->nclasses++;
+}
+
+static int gwre_pred_class(GwreParser *p, int kind) {
+    GwreRangeVec rv = {NULL, 0, 0, 0};
+    int idx;
+    if (p->pred_cls[kind] >= 0) return p->pred_cls[kind];
+    gwre_rv_pred(&rv, kind);
+    idx = gwre_add_class(p, &rv, 0);
+    free(rv.v);
+    if (idx >= 0) p->pred_cls[kind] = idx;
+    return idx;
+}
+
+static int gwre_hex_val(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Parse \xHH, \x{H...}, \uHHHH, \u{H...}; p->pos is just past the
+ * letter. Returns codepoint or -1 (error set). */
+static long gwre_parse_hex_escape(GwreParser *p, int letter, long esc_pos) {
+    long v = 0;
+    int digits = 0, want = (letter == 'x') ? 2 : 4;
+    if (gwre_peek(p) == '{') {
+        p->pos++;
+        while (gwre_hex_val(gwre_peek(p)) >= 0) {
+            v = v * 16 + gwre_hex_val(gwre_peek(p));
+            p->pos++;
+            digits++;
+            if (v > 0x10FFFF) {
+                gwre_parse_fail(p, esc_pos, "escape codepoint out of range");
+                return -1;
+            }
+        }
+        if (!digits || gwre_peek(p) != '}') {
+            gwre_parse_fail(p, esc_pos, "bad \\x{...} / \\u{...} escape");
+            return -1;
+        }
+        p->pos++;
+    } else {
+        while (digits < want && gwre_hex_val(gwre_peek(p)) >= 0) {
+            v = v * 16 + gwre_hex_val(gwre_peek(p));
+            p->pos++;
+            digits++;
+        }
+        if (digits != want) {
+            gwre_parse_fail(p, esc_pos,
+                            letter == 'x' ? "bad \\xHH escape"
+                                          : "bad \\uHHHH escape");
+            return -1;
+        }
+    }
+    if (v >= 0xD800 && v <= 0xDFFF) {
+        gwre_parse_fail(p, esc_pos, "escape is a surrogate codepoint");
+        return -1;
+    }
+    return v;
+}
+
+/* One escape sequence; p->pos is just past the backslash.
+ * Result kinds: returns node for use as an atom, or NULL on error.
+ * Inside a class, gwre_parse_class_escape below is used instead. */
+static GwreNode *gwre_parse_escape(GwreParser *p, long esc_pos) {
+    int c = gwre_peek(p);
+    GwreNode *node;
+    long cp;
+    if (c < 0) {
+        gwre_parse_fail(p, esc_pos, "trailing backslash");
+        return NULL;
+    }
+    p->pos++;
+    switch (c) {
+    case 'd': case 'D': case 'w': case 'W': case 's': case 'S': {
+        int idx = gwre_pred_class(p, c);
+        if (idx < 0) return NULL;
+        node = gwre_node_new(GWRE_NODE_CLASS);
+        if (!node) { gwre_parse_oom(p); return NULL; }
+        node->cls = idx;
+        node->fold = (p->flags & GWRE_F_I) != 0;
+        return node;
+    }
+    case 'b': case 'B': case 'A': case 'z':
+        node = gwre_node_new(GWRE_NODE_ASSERT);
+        if (!node) { gwre_parse_oom(p); return NULL; }
+        node->assert_kind = c == 'b' ? GWRE_ASSERT_WB
+                            : c == 'B' ? GWRE_ASSERT_NWB
+                            : c == 'A' ? GWRE_ASSERT_BOT
+                                       : GWRE_ASSERT_EOT;
+        return node;
+    case 'n': cp = '\n'; break;
+    case 'r': cp = '\r'; break;
+    case 't': cp = '\t'; break;
+    case 'f': cp = '\f'; break;
+    case 'v': cp = '\v'; break;
+    case 'a': cp = '\a'; break;
+    case 'e': cp = 0x1B; break;
+    case '0': cp = 0; break;
+    case 'x': case 'u':
+        cp = gwre_parse_hex_escape(p, c, esc_pos);
+        if (cp < 0) return NULL;
+        break;
+    case '1': case '2': case '3': case '4': case '5':
+    case '6': case '7': case '8': case '9':
+        gwre_parse_fail(p, esc_pos,
+                        "backreferences are not supported (anti-ReDoS)");
+        return NULL;
+    case 'p': case 'P':
+        gwre_parse_fail(p, esc_pos,
+                        "unicode property escapes \\p{...} are not supported");
+        return NULL;
+    default:
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            char msg[64];
+            snprintf(msg, sizeof msg, "unknown escape \\%c", c);
+            gwre_parse_fail(p, esc_pos, msg);
+            return NULL;
+        }
+        cp = c; /* escaped punctuation is a literal */
+        break;
+    }
+    node = gwre_node_new(GWRE_NODE_CHAR);
+    if (!node) { gwre_parse_oom(p); return NULL; }
+    node->cp = cp;
+    node->fold = (p->flags & GWRE_F_I) != 0;
+    return node;
+}
+
+/* One item inside [...]: either a single codepoint (*is_pred=0,
+ * *cp set) or a \d-style set already pushed into rv (*is_pred=1).
+ * Returns 0 on error. */
+static int gwre_parse_class_item(GwreParser *p, GwreRangeVec *rv,
+                                 long *cp, int *is_pred) {
+    long pos = p->pos;
+    int c = gwre_peek(p);
+    *is_pred = 0;
+    if (c == '\\') {
+        int e;
+        p->pos++;
+        e = gwre_peek(p);
+        if (e < 0) return gwre_parse_fail(p, pos, "trailing backslash in class");
+        p->pos++;
+        switch (e) {
+        case 'd': case 'D': case 'w': case 'W': case 's': case 'S':
+            gwre_rv_pred(rv, e);
+            *is_pred = 1;
+            return 1;
+        case 'n': *cp = '\n'; return 1;
+        case 'r': *cp = '\r'; return 1;
+        case 't': *cp = '\t'; return 1;
+        case 'f': *cp = '\f'; return 1;
+        case 'v': *cp = '\v'; return 1;
+        case 'a': *cp = '\a'; return 1;
+        case 'e': *cp = 0x1B; return 1;
+        case 'b': *cp = '\b'; return 1; /* backspace inside a class */
+        case '0': *cp = 0; return 1;
+        case 'x': case 'u': {
+            long v = gwre_parse_hex_escape(p, e, pos);
+            if (v < 0) return 0;
+            *cp = v;
+            return 1;
+        }
+        case '1': case '2': case '3': case '4': case '5':
+        case '6': case '7': case '8': case '9':
+            return gwre_parse_fail(p, pos,
+                                   "backreferences are not supported (anti-ReDoS)");
+        case 'p': case 'P':
+            return gwre_parse_fail(p, pos,
+                                   "unicode property escapes \\p{...} are not supported");
+        default:
+            if ((e >= 'A' && e <= 'Z') || (e >= 'a' && e <= 'z')) {
+                char msg[64];
+                snprintf(msg, sizeof msg, "unknown escape \\%c in class", e);
+                return gwre_parse_fail(p, pos, msg);
+            }
+            *cp = e;
+            return 1;
+        }
+    }
+    {
+        int valid, n = gwre_decode(p->pat + p->pos, p->len - p->pos, cp,
+                                   &valid);
+        if (!valid)
+            return gwre_parse_fail(p, pos, "invalid UTF-8 in pattern");
+        p->pos += n;
+        return 1;
+    }
+}
+
+/* POSIX [:name:] inside a class; p->pos at '['. Returns 1 if consumed
+ * (ranges pushed), 0 if not a POSIX form, -1 on error. */
+static int gwre_parse_posix(GwreParser *p, GwreRangeVec *rv) {
+    static const struct { const char *name; int kind; } table[] = {
+        {"alpha", 1}, {"digit", 2}, {"alnum", 3}, {"space", 4},
+        {"upper", 5}, {"lower", 6}, {"xdigit", 7}, {"punct", 8},
+        {"word", 9}, {"blank", 10}, {"cntrl", 11}, {"print", 12},
+        {"graph", 13}, {NULL, 0}
+    };
+    long i, start = p->pos;
+    char name[16];
+    int kind = 0, t;
+    if (gwre_peek2(p) != ':') return 0;
+    i = p->pos + 2;
+    while (i < p->len && p->pat[i] >= 'a' && p->pat[i] <= 'z' &&
+           i - (p->pos + 2) < 15)
+        i++;
+    if (i + 1 >= p->len || p->pat[i] != ':' || p->pat[i + 1] != ']')
+        return 0;
+    memcpy(name, p->pat + p->pos + 2, (size_t)(i - (p->pos + 2)));
+    name[i - (p->pos + 2)] = '\0';
+    for (t = 0; table[t].name; t++)
+        if (strcmp(name, table[t].name) == 0) kind = table[t].kind;
+    if (!kind) {
+        char msg[64];
+        snprintf(msg, sizeof msg, "unknown POSIX class [:%s:]", name);
+        gwre_parse_fail(p, start, msg);
+        return -1;
+    }
+    p->pos = i + 2;
+    switch (kind) {
+    case 1: gwre_rv_push(rv, 'A', 'Z'); gwre_rv_push(rv, 'a', 'z'); break;
+    case 2: gwre_rv_push(rv, '0', '9'); break;
+    case 3:
+        gwre_rv_push(rv, '0', '9'); gwre_rv_push(rv, 'A', 'Z');
+        gwre_rv_push(rv, 'a', 'z');
+        break;
+    case 4: gwre_rv_pred(rv, 's'); break;
+    case 5: gwre_rv_push(rv, 'A', 'Z'); break;
+    case 6: gwre_rv_push(rv, 'a', 'z'); break;
+    case 7:
+        gwre_rv_push(rv, '0', '9'); gwre_rv_push(rv, 'A', 'F');
+        gwre_rv_push(rv, 'a', 'f');
+        break;
+    case 8: /* ASCII punctuation */
+        gwre_rv_push(rv, '!', '/'); gwre_rv_push(rv, ':', '@');
+        gwre_rv_push(rv, '[', '`'); gwre_rv_push(rv, '{', '~');
+        break;
+    case 9: gwre_rv_pred(rv, 'w'); break;
+    case 10: gwre_rv_push(rv, '\t', '\t'); gwre_rv_push(rv, ' ', ' '); break;
+    case 11: gwre_rv_push(rv, 0, 0x1F); gwre_rv_push(rv, 0x7F, 0x7F); break;
+    case 12: gwre_rv_push(rv, ' ', '~'); break;
+    case 13: gwre_rv_push(rv, '!', '~'); break;
+    }
+    return 1;
+}
+
+static GwreNode *gwre_parse_class(GwreParser *p) {
+    long start = p->pos;
+    GwreRangeVec rv = {NULL, 0, 0, 0};
+    GwreNode *node;
+    int negate = 0, first = 1, idx;
+    p->pos++; /* '[' */
+    if (gwre_peek(p) == '^') { negate = 1; p->pos++; }
+    for (;;) {
+        long lo, hi;
+        int is_pred;
+        if (p->pos >= p->len) {
+            free(rv.v);
+            gwre_parse_fail(p, start, "unclosed character class");
+            return NULL;
+        }
+        if (gwre_peek(p) == ']' && !first) { p->pos++; break; }
+        first = 0;
+        if (gwre_peek(p) == '[') {
+            int r = gwre_parse_posix(p, &rv);
+            if (r < 0) { free(rv.v); return NULL; }
+            if (r > 0) continue;
+        }
+        if (!gwre_parse_class_item(p, &rv, &lo, &is_pred)) {
+            free(rv.v);
+            return NULL;
+        }
+        if (is_pred) continue;
+        /* range? '-' followed by something other than ']' or end */
+        if (gwre_peek(p) == '-' && gwre_peek2(p) >= 0 &&
+            gwre_peek2(p) != ']') {
+            long dash = p->pos;
+            int hi_pred;
+            p->pos++;
+            if (!gwre_parse_class_item(p, &rv, &hi, &hi_pred)) {
+                free(rv.v);
+                return NULL;
+            }
+            if (hi_pred) {
+                free(rv.v);
+                gwre_parse_fail(p, dash, "bad character class range");
+                return NULL;
+            }
+            if (lo > hi) {
+                free(rv.v);
+                gwre_parse_fail(p, dash, "character class range out of order");
+                return NULL;
+            }
+            gwre_rv_push(&rv, lo, hi);
+        } else {
+            gwre_rv_push(&rv, lo, lo);
+        }
+        if (rv.n > 4096) {
+            free(rv.v);
+            gwre_parse_limit(p, "regex: character class too large");
+            return NULL;
+        }
+    }
+    idx = gwre_add_class(p, &rv, negate);
+    free(rv.v);
+    if (idx < 0) return NULL;
+    node = gwre_node_new(GWRE_NODE_CLASS);
+    if (!node) { gwre_parse_oom(p); return NULL; }
+    node->cls = idx;
+    node->fold = (p->flags & GWRE_F_I) != 0;
+    return node;
+}
+
+/* Parse (?...) after '(' and '?'. Handles (?: (?i) (?i: (?-i: (?P<n>
+ * (?<n> and rejects lookaround. *group is the capture index or -1;
+ * *directive is 1 for (?i) form (no group body). Returns 1 ok. */
+static int gwre_parse_group_head(GwreParser *p, long start, int *group,
+                                 int *directive) {
+    int c = gwre_peek(p);
+    *group = -1;
+    *directive = 0;
+    if (c == ':') { p->pos++; return 1; }
+    if (c == '=' || c == '!') {
+        gwre_parse_fail(p, start, "lookahead is not supported (anti-ReDoS)");
+        return 0;
+    }
+    if (c == 'P' && gwre_peek2(p) == '<') {
+        p->pos += 2;
+        goto named;
+    }
+    if (c == '<') {
+        int d = gwre_peek2(p);
+        if (d == '=' || d == '!') {
+            gwre_parse_fail(p, start,
+                            "lookbehind is not supported (anti-ReDoS)");
+            return 0;
+        }
+        p->pos++;
+        goto named;
+    }
+    if (c == 'i' || c == 'm' || c == 's' || c == '-') {
+        int set = 0, clear = 0, neg = 0, seen = 0;
+        while (c == 'i' || c == 'm' || c == 's' || c == '-') {
+            if (c == '-') {
+                if (neg) {
+                    gwre_parse_fail(p, start, "bad inline flags");
+                    return 0;
+                }
+                neg = 1;
+            } else {
+                int bit = c == 'i' ? GWRE_F_I : c == 'm' ? GWRE_F_M : GWRE_F_S;
+                if (neg) clear |= bit; else set |= bit;
+                seen = 1;
+            }
+            p->pos++;
+            c = gwre_peek(p);
+        }
+        if (!seen || (c != ':' && c != ')')) {
+            gwre_parse_fail(p, start, "bad inline flags");
+            return 0;
+        }
+        p->flags = (p->flags | set) & ~clear;
+        p->pos++;
+        *directive = (c == ')');
+        return 1;
+    }
+    gwre_parse_fail(p, start, "unsupported group (?...)");
+    return 0;
+named:
+    /* name is accepted and ignored; groups stay positional */
+    if (!(gwre_peek(p) == '_' ||
+          (gwre_peek(p) >= 'A' && gwre_peek(p) <= 'Z') ||
+          (gwre_peek(p) >= 'a' && gwre_peek(p) <= 'z'))) {
+        gwre_parse_fail(p, start, "bad group name");
+        return 0;
+    }
+    while (gwre_peek(p) == '_' ||
+           (gwre_peek(p) >= 'A' && gwre_peek(p) <= 'Z') ||
+           (gwre_peek(p) >= 'a' && gwre_peek(p) <= 'z') ||
+           (gwre_peek(p) >= '0' && gwre_peek(p) <= '9'))
+        p->pos++;
+    if (gwre_peek(p) != '>') {
+        gwre_parse_fail(p, start, "unclosed group name");
+        return 0;
+    }
+    p->pos++;
+    if (++p->ngroups > p->limits.max_groups) {
+        gwre_parse_limit(p, "regex: too many capture groups");
+        return 0;
+    }
+    *group = p->ngroups;
+    return 1;
+}
+
+static GwreNode *gwre_parse_atom(GwreParser *p) {
+    long start = p->pos;
+    int c = gwre_peek(p);
+    GwreNode *node;
+    if (c == '(') {
+        int saved_flags = p->flags, group = -1, directive = 0;
+        GwreNode *body;
+        p->pos++;
+        if (gwre_peek(p) == '?') {
+            p->pos++;
+            if (!gwre_parse_group_head(p, start, &group, &directive))
+                return NULL;
+            if (directive) {
+                node = gwre_node_new(GWRE_NODE_DIRECTIVE);
+                if (!node) gwre_parse_oom(p);
+                return node;
+            }
+        } else {
+            if (++p->ngroups > p->limits.max_groups) {
+                gwre_parse_limit(p, "regex: too many capture groups");
+                return NULL;
+            }
+            group = p->ngroups;
+        }
+        if (++p->depth > GWRE_MAX_NESTING) {
+            gwre_parse_limit(p, "regex: groups nested too deeply");
+            return NULL;
+        }
+        body = gwre_parse_alt(p);
+        p->depth--;
+        p->flags = saved_flags;
+        if (!body) return NULL;
+        if (gwre_peek(p) != ')') {
+            gwre_node_free(body);
+            gwre_parse_fail(p, start, "unclosed group");
+            return NULL;
+        }
+        p->pos++;
+        node = gwre_node_new(GWRE_NODE_GROUP);
+        if (!node) {
+            gwre_node_free(body);
+            gwre_parse_oom(p);
+            return NULL;
+        }
+        node->group = group;
+        node->child = body;
+        return node;
+    }
+    if (c == '[') return gwre_parse_class(p);
+    if (c == '\\') {
+        p->pos++;
+        return gwre_parse_escape(p, start);
+    }
+    if (c == '.' || c == '^' || c == '$') {
+        p->pos++;
+        node = gwre_node_new(c == '.' ? GWRE_NODE_ANY : GWRE_NODE_ASSERT);
+        if (!node) { gwre_parse_oom(p); return NULL; }
+        if (c == '.') node->dotall = (p->flags & GWRE_F_S) != 0;
+        else {
+            node->assert_kind = c == '^' ? GWRE_ASSERT_BOL : GWRE_ASSERT_EOL;
+            node->multi = (p->flags & GWRE_F_M) != 0;
+        }
+        return node;
+    }
+    if (c == '*' || c == '+' || c == '?') {
+        char msg[48];
+        snprintf(msg, sizeof msg, "quantifier '%c' has nothing to repeat", c);
+        gwre_parse_fail(p, start, msg);
+        return NULL;
+    }
+    {
+        long cp;
+        int valid, n = gwre_decode(p->pat + p->pos, p->len - p->pos, &cp,
+                                   &valid);
+        if (!valid) {
+            gwre_parse_fail(p, start, "invalid UTF-8 in pattern");
+            return NULL;
+        }
+        p->pos += n;
+        node = gwre_node_new(GWRE_NODE_CHAR);
+        if (!node) { gwre_parse_oom(p); return NULL; }
+        node->cp = cp;
+        node->fold = (p->flags & GWRE_F_I) != 0;
+        return node;
+    }
+}
+
+/* Try {n} {n,} {n,m} at p->pos ('{'). Only called when the next byte
+ * is a digit, so a malformed form is an error, while a{,5} and a{x}
+ * keep '{' as a literal (handled by the caller not calling us). */
+static int gwre_parse_brace_quant(GwreParser *p, int *min, int *max) {
+    long start = p->pos;
+    long n = 0, m = -1;
+    p->pos++; /* '{' */
+    while (gwre_peek(p) >= '0' && gwre_peek(p) <= '9') {
+        n = n * 10 + (gwre_peek(p) - '0');
+        if (n > GWRE_MAX_QUANT) {
+            gwre_parse_limit(p, "regex: quantifier bound too large (limit 1000)");
+            return 0;
+        }
+        p->pos++;
+    }
+    if (gwre_peek(p) == ',') {
+        p->pos++;
+        if (gwre_peek(p) >= '0' && gwre_peek(p) <= '9') {
+            m = 0;
+            while (gwre_peek(p) >= '0' && gwre_peek(p) <= '9') {
+                m = m * 10 + (gwre_peek(p) - '0');
+                if (m > GWRE_MAX_QUANT) {
+                    gwre_parse_limit(p,
+                                     "regex: quantifier bound too large (limit 1000)");
+                    return 0;
+                }
+                p->pos++;
+            }
+        }
+    } else {
+        m = n;
+    }
+    if (gwre_peek(p) != '}') {
+        gwre_parse_fail(p, start, "bad {n,m} quantifier");
+        return 0;
+    }
+    p->pos++;
+    if (m >= 0 && n > m) {
+        gwre_parse_fail(p, start, "quantifier {n,m} with n greater than m");
+        return 0;
+    }
+    *min = (int)n;
+    *max = (int)m;
+    return 1;
+}
+
+static GwreNode *gwre_parse_repeat(GwreParser *p) {
+    long start = p->pos;
+    GwreNode *atom = gwre_parse_atom(p);
+    GwreNode *node;
+    int c, min, max, greedy = 1;
+    if (!atom) return NULL;
+    c = gwre_peek(p);
+    if (c == '*') { min = 0; max = -1; p->pos++; }
+    else if (c == '+') { min = 1; max = -1; p->pos++; }
+    else if (c == '?') { min = 0; max = 1; p->pos++; }
+    else if (c == '{' && gwre_peek2(p) >= '0' && gwre_peek2(p) <= '9') {
+        if (!gwre_parse_brace_quant(p, &min, &max)) {
+            gwre_node_free(atom);
+            return NULL;
+        }
+    } else {
+        return atom;
+    }
+    if (atom->type == GWRE_NODE_ASSERT || atom->type == GWRE_NODE_DIRECTIVE) {
+        gwre_node_free(atom);
+        gwre_parse_fail(p, start, "quantifier cannot follow an anchor");
+        return NULL;
+    }
+    if (gwre_peek(p) == '?') { greedy = 0; p->pos++; }
+    c = gwre_peek(p);
+    if (c == '*' || c == '+' || c == '?' ||
+        (c == '{' && gwre_peek2(p) >= '0' && gwre_peek2(p) <= '9')) {
+        gwre_node_free(atom);
+        gwre_parse_fail(p, p->pos,
+                        "double quantifier (possessive quantifiers are not supported)");
+        return NULL;
+    }
+    node = gwre_node_new(GWRE_NODE_REPEAT);
+    if (!node) {
+        gwre_node_free(atom);
+        gwre_parse_oom(p);
+        return NULL;
+    }
+    node->child = atom;
+    node->min = min;
+    node->max = max;
+    node->greedy = greedy;
+    return node;
+}
+
+static GwreNode *gwre_parse_concat(GwreParser *p) {
+    GwreNode *node = NULL;
+    while (p->pos < p->len && gwre_peek(p) != ')' && gwre_peek(p) != '|') {
+        GwreNode *item = gwre_parse_repeat(p);
+        if (!item) {
+            gwre_node_free(node);
+            return NULL;
+        }
+        if (!node) {
+            node = item;
+        } else {
+            if (node->type != GWRE_NODE_CONCAT) {
+                GwreNode *cat = gwre_node_new(GWRE_NODE_CONCAT);
+                if (!cat || !gwre_node_add(cat, node)) {
+                    gwre_node_free(cat);
+                    gwre_node_free(node);
+                    gwre_node_free(item);
+                    gwre_parse_oom(p);
+                    return NULL;
+                }
+                node = cat;
+            }
+            if (!gwre_node_add(node, item)) {
+                gwre_node_free(node);
+                gwre_node_free(item);
+                gwre_parse_oom(p);
+                return NULL;
+            }
+        }
+    }
+    if (!node) {
+        node = gwre_node_new(GWRE_NODE_EMPTY);
+        if (!node) gwre_parse_oom(p);
+    }
+    return node;
+}
+
+static GwreNode *gwre_parse_alt(GwreParser *p) {
+    GwreNode *first = gwre_parse_concat(p);
+    GwreNode *alt;
+    if (!first) return NULL;
+    if (gwre_peek(p) != '|') return first;
+    alt = gwre_node_new(GWRE_NODE_ALT);
+    if (!alt || !gwre_node_add(alt, first)) {
+        gwre_node_free(alt);
+        gwre_node_free(first);
+        gwre_parse_oom(p);
+        return NULL;
+    }
+    while (gwre_peek(p) == '|') {
+        GwreNode *branch;
+        p->pos++;
+        branch = gwre_parse_concat(p);
+        if (!branch || !gwre_node_add(alt, branch)) {
+            gwre_node_free(branch);
+            gwre_node_free(alt);
+            if (!p->err_code) gwre_parse_oom(p);
+            return NULL;
+        }
+    }
+    return alt;
+}
+
+/* ---------------- compiler: AST -> Thompson instructions ---------------- */
+
+enum {
+    GWRE_OP_CHAR, GWRE_OP_ANY, GWRE_OP_CLASS, GWRE_OP_SPLIT, GWRE_OP_JMP,
+    GWRE_OP_SAVE, GWRE_OP_ASSERT, GWRE_OP_MATCH
+};
+
+typedef struct {
+    int op;
+    int x, y;    /* SPLIT/JMP targets; SAVE slot; ASSERT kind; CLASS idx */
+    long cp;     /* CHAR */
+    int fold;    /* CHAR/CLASS */
+    int dotall;  /* ANY */
+    int multi;   /* ASSERT BOL/EOL */
+} GwreInst;
+
+struct gwre_prog {
+    GwreInst *inst;
+    int ninst;
+    GwreClass *classes;
+    int nclasses;
+    int ngroups;
+    gwre_limits limits;
+};
+
+typedef struct {
+    GwreInst *inst;
+    int ninst, cap;
+    int max_prog;
+    int depth;
+    char *err;
+    long err_cap;
+    int err_code;
+} GwreCompiler;
+
+static int gwre_emit(GwreCompiler *c, int op) {
+    GwreInst *in;
+    if (c->err_code) return -1;
+    if (c->ninst >= c->max_prog) {
+        c->err_code = GWRE_ERR_LIMIT;
+        gwre_set_err(c->err, c->err_cap,
+                     "regex: pattern compiles too large (instruction limit; "
+                     "quantifier expansion counts)");
+        return -1;
+    }
+    if (c->ninst == c->cap) {
+        int cap = c->cap ? c->cap * 2 : 64;
+        GwreInst *v = realloc(c->inst, (size_t)cap * sizeof *v);
+        if (!v) {
+            c->err_code = GWRE_ERR_NOMEM;
+            gwre_set_err(c->err, c->err_cap, "regex: out of memory");
+            return -1;
+        }
+        c->inst = v;
+        c->cap = cap;
+    }
+    in = &c->inst[c->ninst];
+    memset(in, 0, sizeof *in);
+    in->op = op;
+    return c->ninst++;
+}
+
+static int gwre_compile_node(GwreCompiler *c, GwreNode *node);
+
+/* (child)* with priority order by greediness. */
+static int gwre_compile_star(GwreCompiler *c, GwreNode *child, int greedy) {
+    int split = gwre_emit(c, GWRE_OP_SPLIT);
+    int body, jmp;
+    if (split < 0) return 0;
+    body = c->ninst;
+    if (!gwre_compile_node(c, child)) return 0;
+    jmp = gwre_emit(c, GWRE_OP_JMP);
+    if (jmp < 0) return 0;
+    c->inst[jmp].x = split;
+    c->inst[split].x = greedy ? body : c->ninst;
+    c->inst[split].y = greedy ? c->ninst : body;
+    return 1;
+}
+
+/* Nested optionals: (child (child ...)?)? -- k copies at most, in
+ * order, so {n,m} captures and priority match a real repeat. */
+static int gwre_compile_opt(GwreCompiler *c, GwreNode *child, int k,
+                            int greedy) {
+    int split, body;
+    if (k == 0) return 1;
+    if (++c->depth > 4096) {
+        c->err_code = GWRE_ERR_LIMIT;
+        gwre_set_err(c->err, c->err_cap, "regex: pattern nested too deeply");
+        return 0;
+    }
+    split = gwre_emit(c, GWRE_OP_SPLIT);
+    if (split < 0) { c->depth--; return 0; }
+    body = c->ninst;
+    if (!gwre_compile_node(c, child) ||
+        !gwre_compile_opt(c, child, k - 1, greedy)) {
+        c->depth--;
+        return 0;
+    }
+    c->inst[split].x = greedy ? body : c->ninst;
+    c->inst[split].y = greedy ? c->ninst : body;
+    c->depth--;
+    return 1;
+}
+
+static int gwre_compile_node(GwreCompiler *c, GwreNode *node) {
+    int pc, i;
+    if (c->err_code) return 0;
+    if (++c->depth > 4096) {
+        c->err_code = GWRE_ERR_LIMIT;
+        gwre_set_err(c->err, c->err_cap, "regex: pattern nested too deeply");
+        c->depth--;
+        return 0;
+    }
+    switch (node->type) {
+    case GWRE_NODE_EMPTY:
+    case GWRE_NODE_DIRECTIVE:
+        break;
+    case GWRE_NODE_CHAR:
+        pc = gwre_emit(c, GWRE_OP_CHAR);
+        if (pc < 0) goto fail;
+        c->inst[pc].cp = node->cp;
+        c->inst[pc].fold = node->fold;
+        break;
+    case GWRE_NODE_ANY:
+        pc = gwre_emit(c, GWRE_OP_ANY);
+        if (pc < 0) goto fail;
+        c->inst[pc].dotall = node->dotall;
+        break;
+    case GWRE_NODE_CLASS:
+        pc = gwre_emit(c, GWRE_OP_CLASS);
+        if (pc < 0) goto fail;
+        c->inst[pc].x = node->cls;
+        c->inst[pc].fold = node->fold;
+        break;
+    case GWRE_NODE_ASSERT:
+        pc = gwre_emit(c, GWRE_OP_ASSERT);
+        if (pc < 0) goto fail;
+        c->inst[pc].x = node->assert_kind;
+        c->inst[pc].multi = node->multi;
+        break;
+    case GWRE_NODE_CONCAT:
+        for (i = 0; i < node->nkids; i++)
+            if (!gwre_compile_node(c, node->kids[i])) goto fail;
+        break;
+    case GWRE_NODE_ALT: {
+        int *jmps = malloc((size_t)node->nkids * sizeof *jmps);
+        int njmps = 0;
+        if (!jmps) {
+            c->err_code = GWRE_ERR_NOMEM;
+            gwre_set_err(c->err, c->err_cap, "regex: out of memory");
+            goto fail;
+        }
+        for (i = 0; i < node->nkids; i++) {
+            if (i + 1 < node->nkids) {
+                int split = gwre_emit(c, GWRE_OP_SPLIT);
+                int jmp;
+                if (split < 0) { free(jmps); goto fail; }
+                c->inst[split].x = c->ninst; /* this branch first */
+                if (!gwre_compile_node(c, node->kids[i])) {
+                    free(jmps);
+                    goto fail;
+                }
+                jmp = gwre_emit(c, GWRE_OP_JMP);
+                if (jmp < 0) { free(jmps); goto fail; }
+                jmps[njmps++] = jmp;
+                c->inst[split].y = c->ninst; /* next branch */
+            } else {
+                if (!gwre_compile_node(c, node->kids[i])) {
+                    free(jmps);
+                    goto fail;
+                }
+            }
+        }
+        for (i = 0; i < njmps; i++) c->inst[jmps[i]].x = c->ninst;
+        free(jmps);
+        break;
+    }
+    case GWRE_NODE_GROUP:
+        if (node->group >= 0) {
+            pc = gwre_emit(c, GWRE_OP_SAVE);
+            if (pc < 0) goto fail;
+            c->inst[pc].x = 2 * node->group;
+        }
+        if (!gwre_compile_node(c, node->child)) goto fail;
+        if (node->group >= 0) {
+            pc = gwre_emit(c, GWRE_OP_SAVE);
+            if (pc < 0) goto fail;
+            c->inst[pc].x = 2 * node->group + 1;
+        }
+        break;
+    case GWRE_NODE_REPEAT:
+        for (i = 0; i < node->min; i++)
+            if (!gwre_compile_node(c, node->child)) goto fail;
+        if (node->max < 0) {
+            if (!gwre_compile_star(c, node->child, node->greedy)) goto fail;
+        } else if (!gwre_compile_opt(c, node->child, node->max - node->min,
+                                     node->greedy)) {
+            goto fail;
+        }
+        break;
+    }
+    c->depth--;
+    return 1;
+fail:
+    c->depth--;
+    return 0;
+}
+
+static gwre_limits gwre_clamp_limits(const gwre_limits *in) {
+    gwre_limits lim = in ? *in : gwre_default_limits;
+    if (lim.max_pattern <= 0 || lim.max_pattern > 1024L * 1024)
+        lim.max_pattern = GWRE_MAX_PATTERN;
+    if (lim.max_text <= 0 || lim.max_text > 256L * 1024 * 1024)
+        lim.max_text = GWRE_MAX_TEXT;
+    if (lim.max_prog <= 0 || lim.max_prog > 65536)
+        lim.max_prog = GWRE_MAX_PROG;
+    if (lim.max_groups < 0 || lim.max_groups > GWRE_MAX_GROUPS)
+        lim.max_groups = GWRE_MAX_GROUPS;
+    if (lim.max_steps <= 0) lim.max_steps = GWRE_MAX_STEPS;
+    if (lim.max_matches <= 0) lim.max_matches = GWRE_MAX_MATCHES;
+    if (lim.max_output <= 0 || lim.max_output > 1024L * 1024 * 1024)
+        lim.max_output = GWRE_MAX_OUTPUT;
+    return lim;
+}
+
+int gwre_compile_ex(const char *pattern, long pattern_len,
+                    const char *flags, long flags_len,
+                    const gwre_limits *limits,
+                    gwre_prog **out, char *err, long err_cap) {
+    GwreParser p;
+    GwreCompiler c;
+    GwreNode *ast = NULL;
+    gwre_prog *prog;
+    long i;
+    int pc;
+    if (out) *out = NULL;
+    if (!pattern || pattern_len < 0 || !out) {
+        gwre_set_err(err, err_cap, "regex: bad argument");
+        return GWRE_ERR_PATTERN;
+    }
+    memset(&p, 0, sizeof p);
+    p.pat = (const unsigned char *)pattern;
+    p.len = pattern_len;
+    p.limits = gwre_clamp_limits(limits);
+    p.err = err;
+    p.err_cap = err_cap;
+    for (i = 0; i < 256; i++) p.pred_cls[i] = -1;
+    if (pattern_len > p.limits.max_pattern) {
+        gwre_set_err(err, err_cap, "regex: pattern too long (limit exceeded)");
+        return GWRE_ERR_LIMIT;
+    }
+    if (flags_len < 0 || flags_len > 16 || (flags_len > 0 && !flags)) {
+        gwre_set_err(err, err_cap, "regex: bad flags");
+        return GWRE_ERR_PATTERN;
+    }
+    for (i = 0; i < flags_len; i++) {
+        if (flags[i] == 'i') p.flags |= GWRE_F_I;
+        else if (flags[i] == 'm') p.flags |= GWRE_F_M;
+        else if (flags[i] == 's') p.flags |= GWRE_F_S;
+        else {
+            char msg[64];
+            snprintf(msg, sizeof msg,
+                     "regex error: unknown flag '%c' (use i, m, s)",
+                     flags[i] >= 32 && flags[i] < 127 ? flags[i] : '?');
+            gwre_set_err(err, err_cap, msg);
+            return GWRE_ERR_PATTERN;
+        }
+    }
+    ast = gwre_parse_alt(&p);
+    if (ast && p.pos < p.len) {
+        /* parse_concat stops only at ')' or end here */
+        gwre_parse_fail(&p, p.pos, "unmatched ')'");
+    }
+    if (!ast || p.err_code) {
+        int code = p.err_code ? p.err_code : GWRE_ERR_PATTERN;
+        gwre_node_free(ast);
+        for (i = 0; i < p.nclasses; i++) free(p.classes[i].ranges);
+        free(p.classes);
+        return code;
+    }
+    memset(&c, 0, sizeof c);
+    c.max_prog = p.limits.max_prog;
+    c.err = err;
+    c.err_cap = err_cap;
+    pc = gwre_emit(&c, GWRE_OP_SAVE);
+    if (pc >= 0) c.inst[pc].x = 0;
+    if (pc >= 0 && gwre_compile_node(&c, ast)) {
+        pc = gwre_emit(&c, GWRE_OP_SAVE);
+        if (pc >= 0) {
+            c.inst[pc].x = 1;
+            gwre_emit(&c, GWRE_OP_MATCH);
+        }
+    }
+    gwre_node_free(ast);
+    if (c.err_code) {
+        free(c.inst);
+        for (i = 0; i < p.nclasses; i++) free(p.classes[i].ranges);
+        free(p.classes);
+        return c.err_code;
+    }
+    prog = calloc(1, sizeof *prog);
+    if (!prog) {
+        free(c.inst);
+        for (i = 0; i < p.nclasses; i++) free(p.classes[i].ranges);
+        free(p.classes);
+        gwre_set_err(err, err_cap, "regex: out of memory");
+        return GWRE_ERR_NOMEM;
+    }
+    prog->inst = c.inst;
+    prog->ninst = c.ninst;
+    prog->classes = p.classes;
+    prog->nclasses = p.nclasses;
+    prog->ngroups = p.ngroups;
+    prog->limits = p.limits;
+    *out = prog;
+    return GWRE_OK;
+}
+
+int gwre_compile(const char *pattern, long pattern_len,
+                 const char *flags, long flags_len,
+                 gwre_prog **out, char *err, long err_cap) {
+    return gwre_compile_ex(pattern, pattern_len, flags, flags_len, NULL,
+                           out, err, err_cap);
+}
+
+void gwre_free(gwre_prog *prog) {
+    int i;
+    if (!prog) return;
+    free(prog->inst);
+    for (i = 0; i < prog->nclasses; i++) free(prog->classes[i].ranges);
+    free(prog->classes);
+    free(prog);
+}
+
+int gwre_ngroups(const gwre_prog *prog) { return prog ? prog->ngroups : 0; }
+
+int gwre_valid(const char *pattern, long pattern_len,
+               const char *flags, long flags_len, char *err, long err_cap) {
+    gwre_prog *prog = NULL;
+    int rc = gwre_compile(pattern, pattern_len, flags, flags_len, &prog,
+                          err, err_cap);
+    gwre_free(prog);
+    return rc;
+}
+
+/* ---------------- Pike VM ----------------
+ * Thread lists hold at most one thread per instruction (visited set),
+ * in priority order. Each step consumes one codepoint and moves every
+ * thread simultaneously: no backtracking, O(text x prog) worst case.
+ * A MATCH thread records the match and cuts all lower-priority
+ * threads; higher-priority threads already queued for the next step
+ * may still overwrite it with a preferred (e.g. longer greedy) match. */
+
+typedef struct {
+    int pc;
+    long *caps; /* 2*(ngroups+1) byte offsets, -1 = unset */
+} GwreThread;
+
+typedef struct {
+    GwreThread *t;
+    int n;
+    int *visited; /* visited[pc] == gen means pc already in this list */
+    int gen;
+} GwreTList;
+
+typedef struct {
+    const gwre_prog *prog;
+    const unsigned char *text;
+    long len;
+    GwreTList clist, nlist;
+    int ncaps;
+    long steps;
+    int err_code;
+    char *err;
+    long err_cap;
+} GwreVM;
+
+static void gwre_tlist_clear(GwreVM *vm, GwreTList *list) {
+    list->n = 0;
+    if (++list->gen == INT_MAX) {
+        memset(list->visited, 0, (size_t)vm->prog->ninst * sizeof(int));
+        list->gen = 1;
+    }
+}
+
+static int gwre_vm_init(GwreVM *vm, const gwre_prog *prog,
+                        const char *text, long len, char *err, long err_cap) {
+    int i, ninst = prog->ninst;
+    memset(vm, 0, sizeof *vm);
+    vm->prog = prog;
+    vm->text = (const unsigned char *)text;
+    vm->len = len;
+    vm->ncaps = 2 * (prog->ngroups + 1);
+    vm->err = err;
+    vm->err_cap = err_cap;
+    vm->clist.t = calloc((size_t)ninst, sizeof(GwreThread));
+    vm->nlist.t = calloc((size_t)ninst, sizeof(GwreThread));
+    vm->clist.visited = calloc((size_t)ninst, sizeof(int));
+    vm->nlist.visited = calloc((size_t)ninst, sizeof(int));
+    if (!vm->clist.t || !vm->nlist.t || !vm->clist.visited ||
+        !vm->nlist.visited)
+        goto oom;
+    for (i = 0; i < ninst; i++) {
+        vm->clist.t[i].caps = malloc((size_t)vm->ncaps * sizeof(long));
+        vm->nlist.t[i].caps = malloc((size_t)vm->ncaps * sizeof(long));
+        if (!vm->clist.t[i].caps || !vm->nlist.t[i].caps) goto oom;
+    }
+    vm->clist.gen = 1;
+    vm->nlist.gen = 1;
+    return 1;
+oom:
+    gwre_set_err(err, err_cap, "regex: out of memory");
+    return 0;
+}
+
+static void gwre_vm_free(GwreVM *vm) {
+    int i;
+    if (vm->clist.t)
+        for (i = 0; i < vm->prog->ninst; i++) free(vm->clist.t[i].caps);
+    if (vm->nlist.t)
+        for (i = 0; i < vm->prog->ninst; i++) free(vm->nlist.t[i].caps);
+    free(vm->clist.t);
+    free(vm->nlist.t);
+    free(vm->clist.visited);
+    free(vm->nlist.visited);
+}
+
+static long gwre_prev_cp(GwreVM *vm, long sp) {
+    long start = sp - 1, cp;
+    int valid, n;
+    if (sp <= 0) return -1;
+    while (start > 0 && (vm->text[start] & 0xC0) == 0x80 && sp - start < 4)
+        start--;
+    n = gwre_decode(vm->text + start, sp - start, &cp, &valid);
+    if (!valid || start + n != sp) return GWRE_CP_INVALID + vm->text[sp - 1];
+    return cp;
+}
+
+static int gwre_assert_ok(GwreVM *vm, const GwreInst *in, long sp) {
+    long prev, next;
+    switch (in->x) {
+    case GWRE_ASSERT_BOL:
+        return sp == 0 || (in->multi && vm->text[sp - 1] == '\n');
+    case GWRE_ASSERT_EOL:
+        return sp == vm->len || (in->multi && vm->text[sp] == '\n');
+    case GWRE_ASSERT_BOT:
+        return sp == 0;
+    case GWRE_ASSERT_EOT:
+        return sp == vm->len;
+    case GWRE_ASSERT_WB:
+    case GWRE_ASSERT_NWB:
+        prev = gwre_prev_cp(vm, sp);
+        next = -1;
+        if (sp < vm->len) gwre_decode(vm->text + sp, vm->len - sp, &next,
+                                      NULL);
+        return (gwre_is_word(prev) != gwre_is_word(next)) ==
+               (in->x == GWRE_ASSERT_WB);
+    }
+    return 0;
+}
+
+/* Epsilon closure: add pc (and everything reachable without consuming
+ * input) to list, in priority order. The visited set both dedups
+ * threads (keeping the highest-priority one) and makes empty loops
+ * like (a*)* terminate. */
+static void gwre_addthread(GwreVM *vm, GwreTList *list, int pc, long sp,
+                           const long *caps, int depth) {
+    const GwreInst *in;
+    if (vm->err_code) return;
+    /* Capture copies cost O(ngroups); charge steps accordingly so the
+     * budget bounds real work, not just thread count. */
+    vm->steps += 1 + vm->ncaps / 8;
+    if (vm->steps > vm->prog->limits.max_steps) {
+        vm->err_code = GWRE_ERR_LIMIT;
+        gwre_set_err(vm->err, vm->err_cap,
+                     "regex: step limit exceeded (pattern/text too costly)");
+        return;
+    }
+    if (depth > vm->prog->ninst + 16) {
+        vm->err_code = GWRE_ERR_LIMIT;
+        gwre_set_err(vm->err, vm->err_cap, "regex: epsilon loop too deep");
+        return;
+    }
+    if (list->visited[pc] == list->gen) return;
+    list->visited[pc] = list->gen;
+    in = &vm->prog->inst[pc];
+    switch (in->op) {
+    case GWRE_OP_JMP:
+        gwre_addthread(vm, list, in->x, sp, caps, depth + 1);
+        break;
+    case GWRE_OP_SPLIT:
+        gwre_addthread(vm, list, in->x, sp, caps, depth + 1);
+        gwre_addthread(vm, list, in->y, sp, caps, depth + 1);
+        break;
+    case GWRE_OP_SAVE: {
+        long *copy = malloc((size_t)vm->ncaps * sizeof(long));
+        if (!copy) {
+            vm->err_code = GWRE_ERR_NOMEM;
+            gwre_set_err(vm->err, vm->err_cap, "regex: out of memory");
+            return;
+        }
+        memcpy(copy, caps, (size_t)vm->ncaps * sizeof(long));
+        copy[in->x] = sp;
+        gwre_addthread(vm, list, pc + 1, sp, copy, depth + 1);
+        free(copy);
+        break;
+    }
+    case GWRE_OP_ASSERT:
+        if (gwre_assert_ok(vm, in, sp))
+            gwre_addthread(vm, list, pc + 1, sp, caps, depth + 1);
+        break;
+    default: /* CHAR / ANY / CLASS / MATCH: a real thread */
+        list->t[list->n].pc = pc;
+        memcpy(list->t[list->n].caps, caps,
+               (size_t)vm->ncaps * sizeof(long));
+        list->n++;
+        break;
+    }
+}
+
+static int gwre_inst_matches(GwreVM *vm, const GwreInst *in, long cp) {
+    switch (in->op) {
+    case GWRE_OP_CHAR:
+        return in->fold ? gwre_fold(cp) == gwre_fold(in->cp) : cp == in->cp;
+    case GWRE_OP_ANY:
+        return in->dotall || cp != '\n';
+    case GWRE_OP_CLASS:
+        return gwre_class_match(&vm->prog->classes[in->x], cp, in->fold);
+    }
+    return 0;
+}
+
+/* Search from start_pos. vm->steps is NOT reset here: top-level
+ * operations reset it once, so find_all/replace/split share one budget
+ * across their internal searches. Returns 1/0/<0. */
+static int gwre_vm_search(GwreVM *vm, long start_pos, gwre_span *spans) {
+    long *caps0 = malloc((size_t)vm->ncaps * sizeof(long));
+    long *match_caps = malloc((size_t)vm->ncaps * sizeof(long));
+    long sp = start_pos;
+    int matched = 0, i;
+    if (!caps0 || !match_caps) {
+        free(caps0);
+        free(match_caps);
+        gwre_set_err(vm->err, vm->err_cap, "regex: out of memory");
+        return GWRE_ERR_NOMEM;
+    }
+    for (i = 0; i < vm->ncaps; i++) caps0[i] = -1;
+    gwre_tlist_clear(vm, &vm->clist);
+    gwre_tlist_clear(vm, &vm->nlist);
+    for (;;) {
+        long cp = -1;
+        int cplen = 0;
+        if (!matched) {
+            /* Inject a new start thread at lowest priority: threads
+             * already in clist started earlier and win (leftmost). */
+            gwre_addthread(vm, &vm->clist, 0, sp, caps0, 0);
+            if (vm->err_code) break;
+        }
+        if (sp < vm->len)
+            cplen = gwre_decode(vm->text + sp, vm->len - sp, &cp, NULL);
+        gwre_tlist_clear(vm, &vm->nlist);
+        for (i = 0; i < vm->clist.n; i++) {
+            GwreThread *th = &vm->clist.t[i];
+            const GwreInst *in = &vm->prog->inst[th->pc];
+            if (in->op == GWRE_OP_MATCH) {
+                memcpy(match_caps, th->caps,
+                       (size_t)vm->ncaps * sizeof(long));
+                matched = 1;
+                break; /* cut lower-priority threads */
+            }
+            if (sp < vm->len && gwre_inst_matches(vm, in, cp)) {
+                gwre_addthread(vm, &vm->nlist, th->pc + 1, sp + cplen,
+                               th->caps, 0);
+                if (vm->err_code) break;
+            }
+        }
+        if (vm->err_code) break;
+        {
+            GwreTList tmp = vm->clist;
+            vm->clist = vm->nlist;
+            vm->nlist = tmp;
+        }
+        if (sp >= vm->len) break;
+        sp += cplen;
+        if (matched && vm->clist.n == 0) break;
+    }
+    free(caps0);
+    if (vm->err_code) {
+        free(match_caps);
+        return vm->err_code;
+    }
+    if (matched && spans) {
+        for (i = 0; i <= vm->prog->ngroups; i++) {
+            spans[i].start = match_caps[2 * i];
+            spans[i].end = match_caps[2 * i + 1];
+        }
+    }
+    free(match_caps);
+    return matched;
+}
+
+static int gwre_check_text(const gwre_prog *prog, const char *text,
+                           long text_len, char *err, long err_cap) {
+    if (!prog || text_len < 0 || (text_len > 0 && !text)) {
+        gwre_set_err(err, err_cap, "regex: bad argument");
+        return GWRE_ERR_PATTERN;
+    }
+    if (text_len > prog->limits.max_text) {
+        gwre_set_err(err, err_cap, "regex: text too long (limit exceeded)");
+        return GWRE_ERR_LIMIT;
+    }
+    return GWRE_OK;
+}
+
+int gwre_search(const gwre_prog *prog, const char *text, long text_len,
+                long start_pos, gwre_span *spans, char *err, long err_cap) {
+    GwreVM vm;
+    int rc = gwre_check_text(prog, text, text_len, err, err_cap);
+    if (rc != GWRE_OK) return rc;
+    if (start_pos < 0 || start_pos > text_len) {
+        gwre_set_err(err, err_cap, "regex: start position out of range");
+        return GWRE_ERR_PATTERN;
+    }
+    if (!gwre_vm_init(&vm, prog, text ? text : "", text_len, err, err_cap))
+        return GWRE_ERR_NOMEM;
+    rc = gwre_vm_search(&vm, start_pos, spans);
+    gwre_vm_free(&vm);
+    return rc;
+}
+
+static int gwre_cp_len_at(const char *text, long len, long pos) {
+    long cp;
+    return gwre_decode((const unsigned char *)text + pos, len - pos, &cp,
+                       NULL);
+}
+
+int gwre_find_all(const gwre_prog *prog, const char *text, long text_len,
+                  gwre_matches *out, char *err, long err_cap) {
+    GwreVM vm;
+    gwre_span *spans = NULL, *tmp;
+    long count = 0, cap = 0, pos = 0;
+    int stride, rc = gwre_check_text(prog, text, text_len, err, err_cap);
+    if (out) { out->spans = NULL; out->count = 0; out->ngroups = 0; }
+    if (rc != GWRE_OK || !out) return rc != GWRE_OK ? rc : GWRE_ERR_PATTERN;
+    stride = prog->ngroups + 1;
+    tmp = malloc((size_t)stride * sizeof *tmp);
+    if (!tmp) {
+        gwre_set_err(err, err_cap, "regex: out of memory");
+        return GWRE_ERR_NOMEM;
+    }
+    if (!gwre_vm_init(&vm, prog, text ? text : "", text_len, err, err_cap)) {
+        free(tmp);
+        return GWRE_ERR_NOMEM;
+    }
+    while (pos <= text_len) {
+        rc = gwre_vm_search(&vm, pos, tmp);
+        if (rc <= 0) break;
+        if (count >= prog->limits.max_matches) {
+            rc = GWRE_ERR_LIMIT;
+            gwre_set_err(err, err_cap, "regex: too many matches (limit exceeded)");
+            break;
+        }
+        if (count == cap) {
+            long ncap = cap ? cap * 2 : 16;
+            gwre_span *v = realloc(spans,
+                                   (size_t)(ncap * stride) * sizeof *v);
+            if (!v) {
+                rc = GWRE_ERR_NOMEM;
+                gwre_set_err(err, err_cap, "regex: out of memory");
+                break;
+            }
+            spans = v;
+            cap = ncap;
+        }
+        memcpy(spans + count * stride, tmp, (size_t)stride * sizeof *tmp);
+        count++;
+        if (tmp[0].end > tmp[0].start) {
+            pos = tmp[0].end;
+        } else {
+            if (tmp[0].end >= text_len) { rc = 1; break; }
+            pos = tmp[0].end + gwre_cp_len_at(text, text_len, tmp[0].end);
+        }
+    }
+    gwre_vm_free(&vm);
+    free(tmp);
+    if (rc < 0) {
+        free(spans);
+        return rc;
+    }
+    out->spans = spans;
+    out->count = count;
+    out->ngroups = prog->ngroups;
+    return GWRE_OK;
+}
+
+void gwre_matches_free(gwre_matches *matches) {
+    if (!matches) return;
+    free(matches->spans);
+    matches->spans = NULL;
+    matches->count = 0;
+}
+
+void gwre_spans_free(gwre_spans *spans) {
+    if (!spans) return;
+    free(spans->spans);
+    spans->spans = NULL;
+    spans->count = 0;
+}
+
+/* Growable byte buffer for replace, with a hard output cap. */
+typedef struct {
+    char *buf;
+    long len, cap, max;
+    int err_code;
+} GwreBuf;
+
+static void gwre_buf_append(GwreBuf *b, const char *data, long len,
+                            char *err, long err_cap) {
+    if (b->err_code || len == 0) return;
+    if (len < 0 || b->len > b->max - len) {
+        b->err_code = GWRE_ERR_LIMIT;
+        gwre_set_err(err, err_cap, "regex: replace output too large (limit exceeded)");
+        return;
+    }
+    if (b->len + len + 1 > b->cap) {
+        long cap = b->cap ? b->cap : 256;
+        char *v;
+        while (cap < b->len + len + 1) cap *= 2;
+        v = realloc(b->buf, (size_t)cap);
+        if (!v) {
+            b->err_code = GWRE_ERR_NOMEM;
+            gwre_set_err(err, err_cap, "regex: out of memory");
+            return;
+        }
+        b->buf = v;
+        b->cap = cap;
+    }
+    memcpy(b->buf + b->len, data, (size_t)len);
+    b->len += len;
+    b->buf[b->len] = '\0';
+}
+
+/* Expand $0..$9, ${n}, $$ into b for one match. */
+static void gwre_expand_template(GwreBuf *b, const gwre_prog *prog,
+                                 const char *text, const gwre_span *spans,
+                                 const char *repl, long repl_len,
+                                 char *err, long err_cap) {
+    long i = 0;
+    while (i < repl_len && !b->err_code) {
+        if (repl[i] != '$' || i + 1 >= repl_len) {
+            long j = i;
+            while (j < repl_len && repl[j] != '$') j++;
+            if (j == i) j++; /* lone trailing '$' */
+            gwre_buf_append(b, repl + i, j - i, err, err_cap);
+            i = j;
+            continue;
+        }
+        if (repl[i + 1] == '$') {
+            gwre_buf_append(b, "$", 1, err, err_cap);
+            i += 2;
+            continue;
+        }
+        {
+            long group = -1, next = i + 2;
+            if (repl[i + 1] >= '0' && repl[i + 1] <= '9') {
+                group = repl[i + 1] - '0';
+            } else if (repl[i + 1] == '{') {
+                long j = i + 2, v = 0;
+                int digits = 0;
+                while (j < repl_len && repl[j] >= '0' && repl[j] <= '9') {
+                    v = v * 10 + (repl[j] - '0');
+                    if (v > 1000000) break;
+                    j++;
+                    digits++;
+                }
+                if (!digits || j >= repl_len || repl[j] != '}') {
+                    b->err_code = GWRE_ERR_PATTERN;
+                    gwre_set_err(err, err_cap,
+                                 "regex error: bad ${n} in replacement");
+                    return;
+                }
+                group = v;
+                next = j + 1;
+            } else {
+                gwre_buf_append(b, "$", 1, err, err_cap);
+                i++;
+                continue;
+            }
+            if (group > prog->ngroups) {
+                b->err_code = GWRE_ERR_PATTERN;
+                gwre_set_err(err, err_cap,
+                             "regex error: replacement group out of range");
+                return;
+            }
+            if (spans[group].start >= 0)
+                gwre_buf_append(b, text + spans[group].start,
+                                spans[group].end - spans[group].start,
+                                err, err_cap);
+            i = next;
+        }
+    }
+}
+
+int gwre_replace(const gwre_prog *prog, const char *text, long text_len,
+                 const char *replacement, long replacement_len,
+                 char **out, long *out_len, char *err, long err_cap) {
+    GwreVM vm;
+    GwreBuf b;
+    gwre_span *tmp;
+    long pos = 0, search_pos = 0, matches = 0;
+    int rc = gwre_check_text(prog, text, text_len, err, err_cap);
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (rc != GWRE_OK) return rc;
+    if (!out || !out_len || replacement_len < 0 ||
+        (replacement_len > 0 && !replacement)) {
+        gwre_set_err(err, err_cap, "regex: bad argument");
+        return GWRE_ERR_PATTERN;
+    }
+    if (replacement_len > GWRE_MAX_REPLACEMENT) {
+        gwre_set_err(err, err_cap, "regex: replacement too long (limit exceeded)");
+        return GWRE_ERR_LIMIT;
+    }
+    tmp = malloc((size_t)(prog->ngroups + 1) * sizeof *tmp);
+    if (!tmp) {
+        gwre_set_err(err, err_cap, "regex: out of memory");
+        return GWRE_ERR_NOMEM;
+    }
+    if (!gwre_vm_init(&vm, prog, text ? text : "", text_len, err, err_cap)) {
+        free(tmp);
+        return GWRE_ERR_NOMEM;
+    }
+    memset(&b, 0, sizeof b);
+    b.max = prog->limits.max_output;
+    rc = GWRE_OK;
+    while (search_pos <= text_len && !b.err_code) {
+        int r = gwre_vm_search(&vm, search_pos, tmp);
+        if (r < 0) { rc = r; break; }
+        if (r == 0) break;
+        if (++matches > prog->limits.max_matches) {
+            rc = GWRE_ERR_LIMIT;
+            gwre_set_err(err, err_cap, "regex: too many matches (limit exceeded)");
+            break;
+        }
+        gwre_buf_append(&b, text + pos, tmp[0].start - pos, err, err_cap);
+        gwre_expand_template(&b, prog, text, tmp, replacement,
+                             replacement_len, err, err_cap);
+        if (tmp[0].end > tmp[0].start) {
+            pos = search_pos = tmp[0].end;
+        } else if (tmp[0].end < text_len) {
+            /* empty match: copy one codepoint verbatim, move past it */
+            int n = gwre_cp_len_at(text, text_len, tmp[0].end);
+            gwre_buf_append(&b, text + tmp[0].end, n, err, err_cap);
+            pos = search_pos = tmp[0].end + n;
+        } else {
+            pos = tmp[0].end;
+            break;
+        }
+    }
+    if (rc == GWRE_OK && !b.err_code)
+        gwre_buf_append(&b, text + pos, text_len - pos, err, err_cap);
+    gwre_vm_free(&vm);
+    free(tmp);
+    if (rc != GWRE_OK || b.err_code) {
+        int code = rc != GWRE_OK ? rc : b.err_code;
+        free(b.buf);
+        return code;
+    }
+    if (!b.buf) { /* empty output still returns a valid buffer */
+        b.buf = malloc(1);
+        if (!b.buf) {
+            gwre_set_err(err, err_cap, "regex: out of memory");
+            return GWRE_ERR_NOMEM;
+        }
+        b.buf[0] = '\0';
+    }
+    *out = b.buf;
+    *out_len = b.len;
+    return GWRE_OK;
+}
+
+int gwre_split(const gwre_prog *prog, const char *text, long text_len,
+               gwre_spans *out, char *err, long err_cap) {
+    GwreVM vm;
+    gwre_span *parts = NULL, *tmp;
+    long count = 0, cap = 0, part_start = 0, search_pos = 0, matches = 0;
+    int rc = gwre_check_text(prog, text, text_len, err, err_cap);
+    if (out) { out->spans = NULL; out->count = 0; }
+    if (rc != GWRE_OK || !out) return rc != GWRE_OK ? rc : GWRE_ERR_PATTERN;
+    tmp = malloc((size_t)(prog->ngroups + 1) * sizeof *tmp);
+    if (!tmp) {
+        gwre_set_err(err, err_cap, "regex: out of memory");
+        return GWRE_ERR_NOMEM;
+    }
+    if (!gwre_vm_init(&vm, prog, text ? text : "", text_len, err, err_cap)) {
+        free(tmp);
+        return GWRE_ERR_NOMEM;
+    }
+    rc = GWRE_OK;
+    for (;;) {
+        gwre_span part;
+        int r = 0, g;
+        if (search_pos <= text_len) {
+            r = gwre_vm_search(&vm, search_pos, tmp);
+            if (r < 0) { rc = r; break; }
+        }
+        if (r == 0) {
+            part.start = part_start;
+            part.end = text_len;
+            g = -1; /* no separator groups after the final part */
+        } else {
+            if (++matches > prog->limits.max_matches) {
+                rc = GWRE_ERR_LIMIT;
+                gwre_set_err(err, err_cap,
+                             "regex: too many matches (limit exceeded)");
+                break;
+            }
+            part.start = part_start;
+            part.end = tmp[0].start;
+            g = 1;
+        }
+        /* append part, then separator groups 1..ngroups when r == 1 */
+        for (;;) {
+            if (count >= 1000000L) { /* parts incl. separator groups */
+                rc = GWRE_ERR_LIMIT;
+                gwre_set_err(err, err_cap,
+                             "regex: too many split parts (limit exceeded)");
+                break;
+            }
+            if (count == cap) {
+                long ncap = cap ? cap * 2 : 16;
+                gwre_span *v = realloc(parts, (size_t)ncap * sizeof *v);
+                if (!v) {
+                    rc = GWRE_ERR_NOMEM;
+                    gwre_set_err(err, err_cap, "regex: out of memory");
+                    break;
+                }
+                parts = v;
+                cap = ncap;
+            }
+            parts[count++] = part;
+            if (g < 0 || g > prog->ngroups) break;
+            part = tmp[g++];
+        }
+        if (rc != GWRE_OK || r == 0) break;
+        if (tmp[0].end > tmp[0].start) {
+            part_start = search_pos = tmp[0].end;
+        } else if (tmp[0].end < text_len) {
+            /* empty separator: next part starts here (the codepoint is
+             * kept), but the scan resumes after it */
+            part_start = tmp[0].end;
+            search_pos = tmp[0].end + gwre_cp_len_at(text, text_len,
+                                                     tmp[0].end);
+        } else {
+            part_start = tmp[0].end;
+            search_pos = text_len + 1; /* final empty part next round */
+        }
+    }
+    gwre_vm_free(&vm);
+    free(tmp);
+    if (rc != GWRE_OK) {
+        free(parts);
+        return rc;
+    }
+    out->spans = parts;
+    out->count = count;
+    return GWRE_OK;
+}
+
+/* ---------------- Gwejh runtime glue ----------------
+ * Never aborts on a bad pattern: false / [] / unchanged text instead,
+ * with gc_regex_valid to distinguish invalid from no-match. */
+#ifdef GW_REGEX_WITH_GC
+
+static gwre_prog *gc_regex_compile(gc_str pattern, gc_str flags,
+                                   char *err, long err_cap) {
+    gwre_prog *prog = NULL;
+    if (gwre_compile(pattern.data, pattern.len, flags.data, flags.len,
+                     &prog, err, err_cap) != GWRE_OK)
+        return NULL;
+    return prog;
+}
+
+/* gc_string does NOT copy: it wraps the pointer (literals/arena).
+ * Spans wrap the caller's text buffer, which is safe: Gwejh strings
+ * are immutable and growable-buffer extension never rewrites bytes
+ * below an existing length. Anything from malloc/stack must go
+ * through gc_sb_finish, which copies into the arena. */
+static gc_str gc_regex_span_str(gc_str text, gwre_span span) {
+    if (span.start < 0) return gc_string("", 0);
+    return gc_string(text.data + span.start, span.end - span.start);
+}
+
+static gc_str gc_regex_copy_str(const char *data, long len) {
+    gc_sb sb;
+    gc_sb_init(&sb);
+    gc_sb_append(&sb, data, len);
+    return gc_sb_finish(&sb);
+}
+
+static gc_arr gc_regex_match_arr(gc_str text, const gwre_span *spans,
+                                 int ngroups) {
+    gc_arr out = gc_array(ngroups + 1, GC_STR);
+    int i;
+    for (i = 0; i <= ngroups; i++)
+        ((gc_str *)out.data)[i] = gc_regex_span_str(text, spans[i]);
+    return out;
+}
+
+gc_bool gc_regex_match(gc_str pattern, gc_str text, gc_str flags) {
+    gwre_prog *prog = gc_regex_compile(pattern, flags, NULL, 0);
+    gwre_span *spans;
+    int rc;
+    if (!prog) return 0;
+    spans = malloc((size_t)(gwre_ngroups(prog) + 1) * sizeof *spans);
+    if (!spans) {
+        gwre_free(prog);
+        return 0;
+    }
+    rc = gwre_search(prog, text.data, text.len, 0, spans, NULL, 0);
+    free(spans);
+    gwre_free(prog);
+    return rc == 1;
+}
+
+gc_arr gc_regex_find(gc_str pattern, gc_str text, gc_str flags) {
+    gwre_prog *prog = gc_regex_compile(pattern, flags, NULL, 0);
+    gwre_span *spans;
+    gc_arr out;
+    int rc;
+    if (!prog) return gc_array(0, GC_STR);
+    spans = malloc((size_t)(gwre_ngroups(prog) + 1) * sizeof *spans);
+    if (!spans) {
+        gwre_free(prog);
+        return gc_array(0, GC_STR);
+    }
+    rc = gwre_search(prog, text.data, text.len, 0, spans, NULL, 0);
+    out = rc == 1 ? gc_regex_match_arr(text, spans, gwre_ngroups(prog))
+                  : gc_array(0, GC_STR);
+    free(spans);
+    gwre_free(prog);
+    return out;
+}
+
+gc_arr gc_regex_find_all(gc_str pattern, gc_str text, gc_str flags) {
+    gwre_prog *prog = gc_regex_compile(pattern, flags, NULL, 0);
+    gwre_matches matches;
+    gc_arr out;
+    long i;
+    int stride;
+    if (!prog) return gc_array(0, GC_ARR);
+    if (gwre_find_all(prog, text.data, text.len, &matches, NULL, 0) !=
+        GWRE_OK) {
+        gwre_free(prog);
+        return gc_array(0, GC_ARR);
+    }
+    stride = matches.ngroups + 1;
+    out = gc_array(matches.count, GC_ARR);
+    for (i = 0; i < matches.count; i++)
+        ((gc_arr *)out.data)[i] =
+            gc_regex_match_arr(text, matches.spans + i * stride,
+                               matches.ngroups);
+    gwre_matches_free(&matches);
+    gwre_free(prog);
+    return out;
+}
+
+gc_str gc_regex_replace(gc_str pattern, gc_str text, gc_str replacement,
+                        gc_str flags) {
+    gwre_prog *prog = gc_regex_compile(pattern, flags, NULL, 0);
+    char *buf = NULL;
+    long len = 0;
+    gc_str out;
+    if (!prog) return text;
+    if (gwre_replace(prog, text.data, text.len, replacement.data,
+                     replacement.len, &buf, &len, NULL, 0) != GWRE_OK) {
+        gwre_free(prog);
+        return text;
+    }
+    out = gc_regex_copy_str(buf, len);
+    free(buf);
+    gwre_free(prog);
+    return out;
+}
+
+gc_arr gc_regex_split(gc_str pattern, gc_str text, gc_str flags) {
+    gwre_prog *prog = gc_regex_compile(pattern, flags, NULL, 0);
+    gwre_spans parts;
+    gc_arr out;
+    long i;
+    if (!prog) {
+        out = gc_array(1, GC_STR);
+        ((gc_str *)out.data)[0] = text;
+        return out;
+    }
+    if (gwre_split(prog, text.data, text.len, &parts, NULL, 0) != GWRE_OK) {
+        gwre_free(prog);
+        out = gc_array(1, GC_STR);
+        ((gc_str *)out.data)[0] = text;
+        return out;
+    }
+    out = gc_array(parts.count, GC_STR);
+    for (i = 0; i < parts.count; i++)
+        ((gc_str *)out.data)[i] = gc_regex_span_str(text, parts.spans[i]);
+    gwre_spans_free(&parts);
+    gwre_free(prog);
+    return out;
+}
+
+gc_arr gc_regex_valid(gc_str pattern, gc_str flags) {
+    char err[192];
+    gc_arr out;
+    if (gwre_valid(pattern.data, pattern.len, flags.data, flags.len, err,
+                   sizeof err) == GWRE_OK)
+        return gc_array(0, GC_STR);
+    out = gc_array(1, GC_STR);
+    ((gc_str *)out.data)[0] = gc_regex_copy_str(err, (long)strlen(err));
+    return out;
+}
+
+#endif /* GW_REGEX_WITH_GC */
+
+
+/* ---- v0.8 glue: optional/result/enum + stdlib wrappers ---- */
+#include <dirent.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+
+
+gc_arr gc_opt_none(int tag, void *aux) {
+    gc_arr a = gc_array(0, tag);
+    a.aux = aux;
+    return a;
+}
+gc_arr gc_opt_some(const void *value, int tag, void *aux) {
+    gc_arr a = gc_array(1, tag);
+    a.aux = aux;
+    memcpy(a.data, value, width(tag));
+    return a;
+}
+gc_arr gc_result_ok(const void *value, int tag, void *aux) {
+    return gc_opt_some(value, tag, aux);
+}
+gc_arr gc_result_err(const void *value, int tag, void *aux) {
+    gc_arr a = gc_array(2, tag);
+    a.aux = aux;
+    memcpy(a.data, value, width(tag));
+    memcpy((char *)a.data + width(tag), value, width(tag));
+    return a;
+}
+gc_str gc_enum_str(gc_int value, gc_str *names, gc_int count) {
+    if (value < 0 || value >= count) return gc_string("?", 1);
+    return names[value];
+}
+gc_slot gc_slot_at(gc_arr a, gc_int i) {
+    gc_slot slot;
+    memset(&slot, 0, sizeof slot);
+    if (a.tag == GC_RANGE) slot.i = a.first + i;
+    else memcpy(&slot, (char *)a.data + (size_t)i * width(a.tag), width(a.tag));
+    return slot;
+}
+gc_str gc_opt_str(gc_arr a, int tag, void *aux) {
+    if (a.len == 0) return gc_string("none", 4);
+    gc_sb sb; gc_sb_init(&sb);
+    gc_sb_append(&sb, "some(", 5);
+    gc_slot_str_append(gc_slot_at(a, 0), tag, aux, &sb);
+    gc_sb_append(&sb, ")", 1);
+    return gc_sb_finish(&sb);
+}
+gc_str gc_result_str(gc_arr a, int ok_tag, void *ok_aux, int err_tag, void *err_aux) {
+    gc_sb sb; gc_sb_init(&sb);
+    if (a.len == 2) {
+        gc_sb_append(&sb, "err(", 4);
+        gc_slot_str_append(gc_slot_at(a, 0), err_tag, err_aux, &sb);
+    } else {
+        gc_sb_append(&sb, "ok(", 3);
+        gc_slot_str_append(gc_slot_at(a, 0), ok_tag, ok_aux, &sb);
+    }
+    gc_sb_append(&sb, ")", 1);
+    return gc_sb_finish(&sb);
+}
+gc_arr gc_opt_field(gc_arr a, gc_int index, int tag, void *aux) {
+    if (a.len == 0) return gc_opt_none(tag, aux);
+    gc_rec rec = ((gc_rec *)a.data)[0];
+    gc_slot slot = rec[index];
+    return gc_opt_some(&slot, tag, aux);
+}
+gc_str gc_char_at(gc_str s, gc_int index, gc_int loc) {
+    if (index < 0 || index >= s.cp) fail(loc, "R002 index out of range");
+    gc_int cp = 0;
+    for (gc_int i = 0; i < s.len; i++) {
+        if ((s.data[i] & 0xc0) != 0x80) {
+            if (cp == index) {
+                gc_int j = i + 1;
+                while (j < s.len && (s.data[j] & 0xc0) == 0x80) j++;
+                return gc_string(s.data + i, j - i);
+            }
+            cp++;
+        }
+    }
+    fail(loc, "R002 index out of range");
+    return gc_string("", 0);
+}
+gc_str gc_slice_str(gc_str s, gc_int start, gc_int end) {
+    if (start < 0) start = 0;
+    if (end > s.cp) end = s.cp;
+    if (end < start) end = start;
+    gc_int cp = 0, from = s.len, to = s.len;
+    for (gc_int i = 0; i <= s.len; i++) {
+        if (i == s.len || (s.data[i] & 0xc0) != 0x80) {
+            if (cp == start) from = i;
+            if (cp == end) { to = i; break; }
+            cp++;
+        }
+    }
+    if (start >= s.cp) return gc_string("", 0);
+    return gc_string(s.data + from, to - from);
+}
+gc_arr gc_concat_arr(gc_arr a, gc_arr b) {
+    if (a.len == 0) return b;
+    if (b.len == 0) return a;
+    gc_arr out = gc_array(a.len + b.len, a.tag == GC_RANGE ? GC_INT : a.tag);
+    out.aux = a.aux ? a.aux : b.aux;
+    size_t w = width(out.tag);
+    for (gc_int i = 0; i < a.len; i++) {
+        gc_slot slot = gc_slot_at(a, i);
+        memcpy((char *)out.data + (size_t)i * w, &slot, w);
+    }
+    for (gc_int i = 0; i < b.len; i++) {
+        gc_slot slot = gc_slot_at(b, i);
+        memcpy((char *)out.data + (size_t)(a.len + i) * w, &slot, w);
+    }
+    return out;
+}
+gc_arr gc_first(gc_arr a, int tag, void *aux) {
+    if (a.len == 0) return gc_opt_none(tag, aux);
+    gc_slot slot = gc_slot_at(a, 0);
+    return gc_opt_some(&slot, tag, aux);
+}
+gc_arr gc_last(gc_arr a, int tag, void *aux) {
+    if (a.len == 0) return gc_opt_none(tag, aux);
+    gc_slot slot = gc_slot_at(a, a.len - 1);
+    return gc_opt_some(&slot, tag, aux);
+}
+gc_slot gc_get_or(gc_arr a, gc_int index, gc_slot fallback, int tag) {
+    (void)tag;
+    if (index < 0 || index >= a.len) return fallback;
+    return gc_slot_at(a, index);
+}
+gc_slot gc_choice(gc_arr a, gc_int loc) {
+    if (a.len == 0) fail(loc, "R010 choice from empty array");
+    gc_arr r = gc_rand_int_try(0, a.len - 1);
+    gc_int index = r.len ? ((gc_int *)r.data)[0] : 0;
+    return gc_slot_at(a, index);
+}
+gc_str gc_join(gc_arr parts, gc_str sep, gc_int loc) {
+    gc_arr r = gc_join_try(parts, sep);
+    if (r.len == 0) fail(loc, "R010 join result too large");
+    return ((gc_str *)r.data)[0];
+}
+gc_str gc_replace(gc_str s, gc_str from, gc_str to, gc_int loc) {
+    gc_arr r = gc_replace_try(s, from, to, -1);
+    if (r.len == 0) fail(loc, "R010 replace result too large or empty search text");
+    return ((gc_str *)r.data)[0];
+}
+gc_str gc_repeat(gc_str s, gc_int n, gc_int loc) {
+    gc_arr r = gc_str_repeat_try(s, n);
+    if (r.len == 0) fail(loc, "R010 repeat count or result too large");
+    return ((gc_str *)r.data)[0];
+}
+gc_str gc_pad_start(gc_str s, gc_int width_cp, gc_str pad) {
+    if (pad.len == 0 || s.cp >= width_cp) return s;
+    gc_sb sb; gc_sb_init(&sb);
+    for (gc_int i = s.cp; i < width_cp; i++) gc_sb_append_str(&sb, pad);
+    gc_sb_append_str(&sb, s);
+    return gc_sb_finish(&sb);
+}
+gc_str gc_pad_end(gc_str s, gc_int width_cp, gc_str pad) {
+    if (pad.len == 0 || s.cp >= width_cp) return s;
+    gc_sb sb; gc_sb_init(&sb);
+    gc_sb_append_str(&sb, s);
+    for (gc_int i = s.cp; i < width_cp; i++) gc_sb_append_str(&sb, pad);
+    return gc_sb_finish(&sb);
+}
+gc_arr gc_sort(gc_arr a, gc_int loc) {
+    gc_arr r = gc_sort_try(a);
+    if (r.len == 0 && a.len > 0) fail(loc, "R010 sort failed (too large or unorderable)");
+    return r.len ? ((gc_arr *)r.data)[0] : a;
+}
+gc_arr gc_reverse(gc_arr a, gc_int loc) {
+    gc_arr r = gc_reverse_try(a);
+    if (r.len == 0 && a.len > 0) fail(loc, "R010 reverse failed (too large)");
+    return r.len ? ((gc_arr *)r.data)[0] : a;
+}
+gc_arr gc_unique(gc_arr a, gc_int loc) {
+    gc_arr r = gc_unique_try(a);
+    if (r.len == 0 && a.len > 0) fail(loc, "R010 unique failed (too large)");
+    return r.len ? ((gc_arr *)r.data)[0] : a;
+}
+gc_arr gc_shuffle(gc_arr a, gc_int loc) {
+    gc_arr r = gc_shuffle_try(a);
+    if (r.len == 0 && a.len > 0) fail(loc, "R010 shuffle failed");
+    return r.len ? ((gc_arr *)r.data)[0] : a;
+}
+gc_int gc_rand_int(gc_int lo, gc_int hi, gc_int loc) {
+    gc_arr r = gc_rand_int_try(lo, hi);
+    if (r.len == 0) fail(loc, "R010 rand_int needs lo <= hi");
+    return ((gc_int *)r.data)[0];
+}
+gc_float gc_rand_float(void) {
+    gc_arr r = gc_rand_float_try();
+    return r.len ? ((gc_float *)r.data)[0] : 0.0;
+}
+gc_bool gc_parse_bool(gc_str s, gc_int loc) {
+    if (s.len == 4 && memcmp(s.data, "true", 4) == 0) return 1;
+    if (s.len == 5 && memcmp(s.data, "false", 5) == 0) return 0;
+    if (s.len == 1 && s.data[0] == '1') return 1;
+    if (s.len == 1 && s.data[0] == '0') return 0;
+    fail(loc, "R003 cannot parse bool (use true/false)");
+    return 0;
+}
+gc_str gc_input_prompt(gc_str prompt) {
+    fwrite(prompt.data, 1, (size_t)prompt.len, stdout);
+    fflush(stdout);
+    return gc_input();
+}
+gc_bool gc_map_clear(gc_map *map) {
+    gc_arr keys = gc_map_keys(map);
+    for (gc_int i = 0; i < keys.len; i++) gc_map_del(map, ((gc_str *)keys.data)[i]);
+    return 1;
+}
+gc_map *gc_map_merge(gc_map *a, gc_map *b) {
+    gc_map *out = gc_map_new(a->tag, a->aux);
+    gc_arr keys = gc_map_keys(a);
+    for (gc_int i = 0; i < keys.len; i++) {
+        gc_str key = ((gc_str *)keys.data)[i];
+        gc_map_set(out, key, gc_map_get_or(a, key, gc_map_get_or(b, key, (gc_slot){0})));
+    }
+    keys = gc_map_keys(b);
+    for (gc_int i = 0; i < keys.len; i++) {
+        gc_str key = ((gc_str *)keys.data)[i];
+        gc_map_set(out, key, gc_map_get_or(b, key, (gc_slot){0}));
+    }
+    return out;
+}
+
+/* ---- date/time (WIB = UTC+7, no DST) ---- */
+gc_int gc_wall_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (gc_int)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+static void civil_from_days(gc_int z, gc_int *y, gc_int *m, gc_int *d) {
+    z += 719468;
+    gc_int era = (z >= 0 ? z : z - 146096) / 146097;
+    gc_int doe = z - era * 146097;
+    gc_int yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    gc_int yy = yoe + era * 400;
+    gc_int doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    gc_int mp = (5 * doy + 2) / 153;
+    *d = doy - (153 * mp + 2) / 5 + 1;
+    *m = mp + (mp < 10 ? 3 : -9);
+    *y = yy + (*m <= 2);
+}
+gc_int days_from_civil(gc_int y, gc_int m, gc_int d) {
+    y -= m <= 2;
+    gc_int era = (y >= 0 ? y : y - 399) / 400;
+    gc_int yoe = y - era * 400;
+    gc_int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    gc_int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+static void wib_parts(gc_int ms, gc_int out[7]) {
+    gc_int local = ms + 7LL * 3600 * 1000;
+    gc_int days = local / 86400000LL;
+    gc_int rem = local % 86400000LL;
+    if (rem < 0) { rem += 86400000LL; days--; }
+    civil_from_days(days, &out[0], &out[1], &out[2]);
+    out[3] = rem / 3600000; out[4] = (rem / 60000) % 60; out[5] = (rem / 1000) % 60;
+    gc_int wd = (days + 4) % 7; /* 1970-01-01 Thursday; 0=Sunday */
+    if (wd < 0) wd += 7;
+    out[6] = wd == 0 ? 7 : wd; /* Monday=1 .. Sunday=7 */
+}
+gc_str gc_format_wib(gc_int ms) {
+    gc_int p[7]; wib_parts(ms, p);
+    char buf[64];
+    int n = snprintf(buf, sizeof buf, "%04lld-%02lld-%02lld %02lld:%02lld:%02lld WIB",
+                     p[0], p[1], p[2], p[3], p[4], p[5]);
+    gc_sb sb; gc_sb_init(&sb); gc_sb_append(&sb, buf, n);
+    return gc_sb_finish(&sb);
+}
+gc_arr gc_date_parts_wib(gc_int ms) {
+    gc_int p[7]; wib_parts(ms, p);
+    gc_arr a = gc_array(7, GC_INT);
+    memcpy(a.data, p, sizeof p);
+    return a;
+}
+gc_arr gc_parse_date(gc_str s) {
+    gc_int v[6] = {0, 0, 0, 0, 0, 0};
+    const char *p = s.data;
+    const char *end = s.data + s.len;
+    int fields = 0;
+    while (p < end && fields < 6) {
+        if (*p < '0' || *p > '9') break;
+        gc_int n = 0;
+        while (p < end && *p >= '0' && *p <= '9') n = n * 10 + (*p++ - '0');
+        v[fields++] = n;
+        if (p < end && (*p == '-' || *p == ' ' || *p == ':' || *p == 'T')) p++;
+        else break;
+    }
+    if (fields < 3 || p != end) return gc_opt_none(GC_INT, 0);
+    if (v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 || v[3] > 23 || v[4] > 59 || v[5] > 60)
+        return gc_opt_none(GC_INT, 0);
+    gc_int days = days_from_civil(v[0], v[1], v[2]);
+    gc_int y, m, d; civil_from_days(days, &y, &m, &d);
+    if (y != v[0] || m != v[1] || d != v[2]) return gc_opt_none(GC_INT, 0);
+    gc_int ms = days * 86400000LL + ((v[3] - 7) * 3600 + v[4] * 60 + v[5]) * 1000LL;
+    return gc_opt_some(&ms, GC_INT, 0);
+}
+
+/* ---- JSON text helpers ---- */
+gc_bool gc_json_valid(gc_str s) { return gc_json_parse(s).len > 0; }
+gc_rec json_root(gc_str s) {
+    gc_arr r = gc_json_parse(s);
+    return r.len ? ((gc_rec *)r.data)[0] : NULL;
+}
+gc_str gc_json_get_str(gc_str doc, gc_str key, gc_str fallback) {
+    gc_rec root = json_root(doc);
+    if (!root) return fallback;
+    gc_arr got = gc_json_get(root, key);
+    if (!got.len) return fallback;
+    return gc_json_as_str_or(((gc_rec *)got.data)[0], fallback);
+}
+gc_int gc_json_get_int(gc_str doc, gc_str key, gc_int fallback) {
+    gc_rec root = json_root(doc);
+    if (!root) return fallback;
+    gc_arr got = gc_json_get(root, key);
+    if (!got.len) return fallback;
+    return gc_json_as_int_or(((gc_rec *)got.data)[0], fallback);
+}
+gc_float gc_json_get_float(gc_str doc, gc_str key, gc_float fallback) {
+    gc_rec root = json_root(doc);
+    if (!root) return fallback;
+    gc_arr got = gc_json_get(root, key);
+    if (!got.len) return fallback;
+    return gc_json_as_float_or(((gc_rec *)got.data)[0], fallback);
+}
+gc_bool gc_json_get_bool(gc_str doc, gc_str key, gc_bool fallback) {
+    gc_rec root = json_root(doc);
+    if (!root) return fallback;
+    gc_arr got = gc_json_get(root, key);
+    if (!got.len) return fallback;
+    return gc_json_as_bool_or(((gc_rec *)got.data)[0], fallback);
+}
+gc_arr gc_json_keys_text(gc_str doc) {
+    gc_rec root = json_root(doc);
+    if (!root) return gc_array(0, GC_STR);
+    return gc_json_keys(root);
+}
+gc_int gc_json_len_text(gc_str doc) {
+    gc_rec root = json_root(doc);
+    if (!root) return -1;
+    return gc_json_len(root);
+}
+gc_str gc_json_escape(gc_str s) {
+    gc_arr r = gc_json_quote_try(s);
+    if (r.len) return ((gc_str *)r.data)[0];
+    gc_sb sb; gc_sb_init(&sb);
+    gc_sb_append(&sb, "\"", 1); gc_sb_append_str(&sb, s); gc_sb_append(&sb, "\"", 1);
+    return gc_sb_finish(&sb);
+}
+gc_str gc_json_stringify(gc_rec j) {
+    gc_arr r = gc_json_stringify_try(j);
+    return r.len ? ((gc_str *)r.data)[0] : gc_string("null", 4);
+}
+static void json_slot_append(gc_sb *sb, gc_slot slot, int tag, void *aux, int depth);
+static void json_arr_append(gc_sb *sb, gc_arr a, int depth) {
+    gc_sb_append(sb, "[", 1);
+    for (gc_int i = 0; i < a.len; i++) {
+        if (i) gc_sb_append(sb, ",", 1);
+        json_slot_append(sb, gc_slot_at(a, i), a.tag == GC_RANGE ? GC_INT : a.tag, a.aux, depth + 1);
+    }
+    gc_sb_append(sb, "]", 1);
+}
+static void json_slot_append(gc_sb *sb, gc_slot slot, int tag, void *aux, int depth) {
+    if (depth > 64) { gc_sb_append(sb, "null", 4); return; }
+    char buf[64]; int n;
+    switch (tag) {
+    case GC_INT: n = snprintf(buf, sizeof buf, "%lld", slot.i); gc_sb_append(sb, buf, n); break;
+    case GC_FLOAT:
+        if (slot.f != slot.f || slot.f > 1.7976931348623157e308 || slot.f < -1.7976931348623157e308)
+            gc_sb_append(sb, "null", 4);
+        else { n = snprintf(buf, sizeof buf, "%.17g", slot.f); gc_sb_append(sb, buf, n); }
+        break;
+    case GC_BOOL: gc_sb_append(sb, slot.b ? "true" : "false", slot.b ? 4 : 5); break;
+    case GC_STR: case GC_BYTES: {
+        gc_str q = gc_json_escape(slot.s);
+        gc_sb_append_str(sb, q);
+        break;
+    }
+    case GC_ARR: json_arr_append(sb, slot.a, depth); break;
+    case GC_MAP: {
+        gc_sb_append(sb, "{", 1);
+        gc_arr keys = gc_map_keys(slot.m);
+        for (gc_int i = 0; i < keys.len; i++) {
+            if (i) gc_sb_append(sb, ",", 1);
+            gc_str key = ((gc_str *)keys.data)[i];
+            gc_sb_append_str(sb, gc_json_escape(key));
+            gc_sb_append(sb, ":", 1);
+            json_slot_append(sb, gc_map_get_or(slot.m, key, (gc_slot){0}), slot.m->tag, slot.m->aux, depth + 1);
+        }
+        gc_sb_append(sb, "}", 1);
+        break;
+    }
+    case GC_REC: {
+        gc_str text = aux ? ((gc_rec_desc *)aux)->str_fn(slot.r) : gc_string("null", 4);
+        gc_sb_append_str(sb, gc_json_escape(text));
+        break;
+    }
+    default: gc_sb_append(sb, "null", 4); break;
+    }
+}
+gc_str gc_json_stringify_slot(gc_slot slot, int tag, void *aux) {
+    gc_sb sb; gc_sb_init(&sb);
+    json_slot_append(&sb, slot, tag, aux, 0);
+    return gc_sb_finish(&sb);
+}
+
+/* ---- encoding ---- */
+static const char b64chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+gc_str gc_base64_encode(gc_str s) {
+    gc_sb sb; gc_sb_init(&sb);
+    for (gc_int i = 0; i < s.len; i += 3) {
+        unsigned a = (unsigned char)s.data[i];
+        unsigned b = i + 1 < s.len ? (unsigned char)s.data[i + 1] : 0;
+        unsigned c = i + 2 < s.len ? (unsigned char)s.data[i + 2] : 0;
+        char out[4];
+        out[0] = b64chars[a >> 2];
+        out[1] = b64chars[((a & 3) << 4) | (b >> 4)];
+        out[2] = i + 1 < s.len ? b64chars[((b & 15) << 2) | (c >> 6)] : '=';
+        out[3] = i + 2 < s.len ? b64chars[c & 63] : '=';
+        gc_sb_append(&sb, out, 4);
+    }
+    return gc_sb_finish(&sb);
+}
+static int b64val(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+gc_arr gc_base64_decode(gc_str s) {
+    gc_sb sb; gc_sb_init(&sb);
+    int acc = 0, bits = 0;
+    for (gc_int i = 0; i < s.len; i++) {
+        char c = s.data[i];
+        if (c == '=' || c == '\n' || c == '\r' || c == ' ' || c == '\t') continue;
+        int v = b64val(c);
+        if (v < 0) { gc_str empty = gc_sb_finish(&sb); (void)empty; return gc_array(0, GC_BYTES); }
+        acc = (acc << 6) | v; bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            char byte = (char)((acc >> bits) & 0xff);
+            gc_sb_append(&sb, &byte, 1);
+        }
+    }
+    gc_str out = gc_sb_finish(&sb);
+    gc_arr a = gc_array(1, GC_BYTES);
+    ((gc_str *)a.data)[0] = out;
+    return a;
+}
+gc_str gc_url_encode(gc_str s) {
+    gc_sb sb; gc_sb_init(&sb);
+    for (gc_int i = 0; i < s.len; i++) {
+        unsigned char c = (unsigned char)s.data[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '_' || c == '.' || c == '~') {
+            gc_sb_append(&sb, s.data + i, 1);
+        } else {
+            char buf[4]; int n = snprintf(buf, sizeof buf, "%%%02X", c);
+            gc_sb_append(&sb, buf, n);
+        }
+    }
+    return gc_sb_finish(&sb);
+}
+static int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+gc_str gc_url_decode(gc_str s) {
+    gc_sb sb; gc_sb_init(&sb);
+    for (gc_int i = 0; i < s.len; i++) {
+        if (s.data[i] == '%' && i + 2 < s.len && hexval(s.data[i + 1]) >= 0 && hexval(s.data[i + 2]) >= 0) {
+            char byte = (char)(hexval(s.data[i + 1]) * 16 + hexval(s.data[i + 2]));
+            gc_sb_append(&sb, &byte, 1);
+            i += 2;
+        } else if (s.data[i] == '+') {
+            gc_sb_append(&sb, " ", 1);
+        } else {
+            gc_sb_append(&sb, s.data + i, 1);
+        }
+    }
+    return gc_sb_finish(&sb);
+}
+gc_int gc_crc32(gc_str s) {
+    unsigned crc = 0xffffffffu;
+    for (gc_int i = 0; i < s.len; i++) {
+        crc ^= (unsigned char)s.data[i];
+        for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xedb88320u & (unsigned)-(int)(crc & 1));
+    }
+    return (gc_int)(crc ^ 0xffffffffu);
+}
+
+/* SHA-1 and MD5 (compact, for checksums/legacy APIs; not for passwords). */
+#define ROL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
+gc_str digest_hex(const unsigned char *digest, int len) {
+    static const char hexd[] = "0123456789abcdef";
+    gc_sb sb; gc_sb_init(&sb);
+    for (int i = 0; i < len; i++) {
+        char out[2] = {hexd[digest[i] >> 4], hexd[digest[i] & 15]};
+        gc_sb_append(&sb, out, 2);
+    }
+    return gc_sb_finish(&sb);
+}
+gc_str gc_sha1(gc_str s) {
+    unsigned h[5] = {0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u, 0xc3d2e1f0u};
+    gc_int total = ((s.len + 9 + 63) / 64) * 64;
+    unsigned char *msg = scratch_alloc(total > 0 ? (size_t)total : 64);
+    memset(msg, 0, (size_t)total);
+    memcpy(msg, s.data, (size_t)s.len);
+    msg[s.len] = 0x80;
+    unsigned long long bits = (unsigned long long)s.len * 8;
+    for (int i = 0; i < 8; i++) msg[total - 1 - i] = (unsigned char)(bits >> (8 * i));
+    for (gc_int off = 0; off < total; off += 64) {
+        unsigned w[80];
+        for (int i = 0; i < 16; i++)
+            w[i] = (msg[off + 4*i] << 24) | (msg[off + 4*i + 1] << 16) | (msg[off + 4*i + 2] << 8) | msg[off + 4*i + 3];
+        for (int i = 16; i < 80; i++) w[i] = ROL(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
+        unsigned a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        for (int i = 0; i < 80; i++) {
+            unsigned f, k;
+            if (i < 20) { f = (b & c) | (~b & d); k = 0x5a827999u; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ed9eba1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdcu; }
+            else { f = b ^ c ^ d; k = 0xca62c1d6u; }
+            unsigned tmp = ROL(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = ROL(b, 30); b = a; a = tmp;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+    }
+    free(msg);
+    unsigned char digest[20];
+    for (int i = 0; i < 5; i++) for (int j = 0; j < 4; j++) digest[4*i+j] = (unsigned char)(h[i] >> (24 - 8*j));
+    return digest_hex(digest, 20);
+}
+gc_str gc_md5(gc_str s) {
+    static const unsigned K[64] = {
+        0xd76aa478u,0xe8c7b756u,0x242070dbu,0xc1bdceeeu,0xf57c0fafu,0x4787c62au,0xa8304613u,0xfd469501u,
+        0x698098d8u,0x8b44f7afu,0xffff5bb1u,0x895cd7beu,0x6b901122u,0xfd987193u,0xa679438eu,0x49b40821u,
+        0xf61e2562u,0xc040b340u,0x265e5a51u,0xe9b6c7aau,0xd62f105du,0x02441453u,0xd8a1e681u,0xe7d3fbc8u,
+        0x21e1cde6u,0xc33707d6u,0xf4d50d87u,0x455a14edu,0xa9e3e905u,0xfcefa3f8u,0x676f02d9u,0x8d2a4c8au,
+        0xfffa3942u,0x8771f681u,0x6d9d6122u,0xfde5380cu,0xa4beea44u,0x4bdecfa9u,0xf6bb4b60u,0xbebfbc70u,
+        0x289b7ec6u,0xeaa127fau,0xd4ef3085u,0x04881d05u,0xd9d4d039u,0xe6db99e5u,0x1fa27cf8u,0xc4ac5665u,
+        0xf4292244u,0x432aff97u,0xab9423a7u,0xfc93a039u,0x655b59c3u,0x8f0ccc92u,0xffeff47du,0x85845dd1u,
+        0x6fa87e4fu,0xfe2ce6e0u,0xa3014314u,0x4e0811a1u,0xf7537e82u,0xbd3af235u,0x2ad7d2bbu,0xeb86d391u};
+    static const int S[64] = {7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+        5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+        4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+        6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21};
+    unsigned a0 = 0x67452301u, b0 = 0xefcdab89u, c0 = 0x98badcfeu, d0 = 0x10325476u;
+    gc_int total = ((s.len + 9 + 63) / 64) * 64;
+    unsigned char *msg = scratch_alloc(total > 0 ? (size_t)total : 64);
+    memset(msg, 0, (size_t)total);
+    memcpy(msg, s.data, (size_t)s.len);
+    msg[s.len] = 0x80;
+    unsigned long long bits = (unsigned long long)s.len * 8;
+    for (int i = 0; i < 8; i++) msg[total - 8 + i] = (unsigned char)(bits >> (8 * i));
+    for (gc_int off = 0; off < total; off += 64) {
+        unsigned M[16];
+        for (int i = 0; i < 16; i++)
+            M[i] = msg[off+4*i] | (msg[off+4*i+1] << 8) | (msg[off+4*i+2] << 16) | ((unsigned)msg[off+4*i+3] << 24);
+        unsigned A = a0, B = b0, C = c0, D = d0;
+        for (int i = 0; i < 64; i++) {
+            unsigned F; int g;
+            if (i < 16) { F = (B & C) | (~B & D); g = i; }
+            else if (i < 32) { F = (D & B) | (~D & C); g = (5*i + 1) % 16; }
+            else if (i < 48) { F = B ^ C ^ D; g = (3*i + 5) % 16; }
+            else { F = C ^ (B | ~D); g = (7*i) % 16; }
+            unsigned tmp = D; D = C; C = B;
+            B = B + ROL(A + F + K[i] + M[g], S[i]);
+            A = tmp;
+        }
+        a0 += A; b0 += B; c0 += C; d0 += D;
+    }
+    free(msg);
+    unsigned char digest[16];
+    unsigned hs[4] = {a0, b0, c0, d0};
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) digest[4*i+j] = (unsigned char)(hs[i] >> (8*j));
+    return digest_hex(digest, 16);
+}
+#undef ROL
+
+/* ---- env / path / file ---- */
+static char *cstr_copy(gc_str s) {
+    char *out = scratch_alloc((size_t)s.len + 1);
+    memcpy(out, s.data, (size_t)s.len);
+    out[s.len] = 0;
+    return out;
+}
+gc_str gc_env_get(gc_str name, gc_str fallback) {
+    char *key = cstr_copy(name);
+    const char *value = getenv(key);
+    free(key);
+    if (!value) return fallback;
+    gc_sb sb; gc_sb_init(&sb); gc_sb_append(&sb, value, (gc_int)strlen(value));
+    return gc_sb_finish(&sb);
+}
+gc_bool gc_env_has(gc_str name) {
+    char *key = cstr_copy(name);
+    gc_bool ok = getenv(key) != NULL;
+    free(key);
+    return ok;
+}
+gc_bool gc_env_set(gc_str name, gc_str value) {
+    if (memchr(name.data, 0, (size_t)name.len) || memchr(name.data, '=', (size_t)name.len)) return 0;
+    char *key = cstr_copy(name);
+    char *val = cstr_copy(value);
+    gc_bool ok = setenv(key, val, 1) == 0;
+    free(key); free(val);
+    return ok;
+}
+gc_str gc_cwd(void) {
+    char buf[4096];
+    if (!getcwd(buf, sizeof buf)) return gc_string("", 0);
+    gc_sb sb; gc_sb_init(&sb); gc_sb_append(&sb, buf, (gc_int)strlen(buf));
+    return gc_sb_finish(&sb);
+}
+gc_str gc_home_dir(void) { return gc_env_get(gc_string("HOME", 4), gc_string("", 0)); }
+gc_str gc_temp_dir(void) { return gc_env_get(gc_string("TMPDIR", 6), gc_string("/tmp", 4)); }
+gc_arr gc_list_dir(gc_str path) {
+    char *dir_path = cstr_copy(path);
+    DIR *dir = opendir(dir_path);
+    free(dir_path);
+    if (!dir) return gc_array(0, GC_STR);
+    gc_arr out = gc_array(0, GC_STR);
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        gc_sb sb; gc_sb_init(&sb);
+        gc_sb_append(&sb, entry->d_name, (gc_int)strlen(entry->d_name));
+        gc_str name = gc_sb_finish(&sb);
+        out = gc_append(out, &name, GC_STR);
+        if (out.len > 100000) break;
+    }
+    closedir(dir);
+    return out;
+}
+gc_bool gc_is_dir(gc_str path) {
+    char *p = cstr_copy(path); struct stat st;
+    gc_bool ok = stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+    free(p); return ok;
+}
+gc_bool gc_is_file(gc_str path) {
+    char *p = cstr_copy(path); struct stat st;
+    gc_bool ok = stat(p, &st) == 0 && S_ISREG(st.st_mode);
+    free(p); return ok;
+}
+gc_arr gc_file_size(gc_str path) {
+    char *p = cstr_copy(path); struct stat st;
+    if (stat(p, &st) != 0) { free(p); return gc_opt_none(GC_INT, 0); }
+    free(p);
+    gc_int size = (gc_int)st.st_size;
+    return gc_opt_some(&size, GC_INT, 0);
+}
+gc_bool gc_copy_file(gc_str from, gc_str to) {
+    char *src = cstr_copy(from);
+    FILE *in = fopen(src, "rb");
+    free(src);
+    if (!in) return 0;
+    char *dst = cstr_copy(to);
+    FILE *out = fopen(dst, "wb");
+    free(dst);
+    if (!out) { fclose(in); return 0; }
+    char buf[65536]; size_t n; gc_bool ok = 1;
+    gc_int total = 0;
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
+        total += (gc_int)n;
+        if (total > 1073741824LL || fwrite(buf, 1, n, out) != n) { ok = 0; break; }
+    }
+    if (ferror(in)) ok = 0;
+    fclose(in);
+    if (fclose(out) != 0) ok = 0;
+    return ok;
+}
+
+/* ---- subprocess: argv only, never a shell ---- */
+gc_rec gc_run_cmd(gc_arr argv, gc_str stdin_data, gc_int timeout_ms, gc_int max_output) {
+    gc_rec result = gc_record(3);
+    result[0].i = -2;
+    result[1].s = gc_string("", 0);
+    result[2].s = gc_string("", 0);
+    if (argv.len == 0 || argv.len > 256) { result[2].s = gc_string("argv must have 1..256 items", 27); return result; }
+    if (timeout_ms < 1) timeout_ms = 1;
+    if (timeout_ms > 600000) timeout_ms = 600000;
+    if (max_output < 0) max_output = 0;
+    if (max_output > 16777216) max_output = 16777216;
+    char **cargv = scratch_alloc_array(argv.len + 1, sizeof(char *));
+    for (gc_int i = 0; i < argv.len; i++) {
+        gc_str item = ((gc_str *)argv.data)[i];
+        if (memchr(item.data, 0, (size_t)item.len)) {
+            result[2].s = gc_string("argv item contains NUL", 22);
+            for (gc_int j = 0; j < i; j++) free(cargv[j]);
+            free(cargv);
+            return result;
+        }
+        cargv[i] = cstr_copy(item);
+    }
+    cargv[argv.len] = NULL;
+    int in_pipe[2], out_pipe[2], err_pipe[2];
+    if (pipe(in_pipe) || pipe(out_pipe) || pipe(err_pipe)) {
+        result[2].s = gc_string("pipe failed", 11);
+        goto cleanup_argv;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        result[2].s = gc_string("fork failed", 11);
+        close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
+        close(err_pipe[0]); close(err_pipe[1]);
+        goto cleanup_argv;
+    }
+    if (pid == 0) {
+        setsid();
+        dup2(in_pipe[0], 0); dup2(out_pipe[1], 1); dup2(err_pipe[1], 2);
+        close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
+        close(err_pipe[0]); close(err_pipe[1]);
+        execvp(cargv[0], cargv);
+        _exit(127);
+    }
+    close(in_pipe[0]); close(out_pipe[1]); close(err_pipe[1]);
+    /* Write stdin (bounded), then read both outputs with poll+deadline. */
+    {
+        gc_int sent = 0;
+        int flags = fcntl(in_pipe[1], F_GETFL, 0);
+        fcntl(in_pipe[1], F_SETFL, flags | O_NONBLOCK);
+        gc_int deadline = gc_now_ms() + timeout_ms;
+        while (sent < stdin_data.len && gc_now_ms() < deadline) {
+            ssize_t n = write(in_pipe[1], stdin_data.data + sent, (size_t)(stdin_data.len - sent));
+            if (n > 0) sent += n;
+            else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                struct pollfd pfd = {in_pipe[1], POLLOUT, 0};
+                poll(&pfd, 1, 50);
+            } else break;
+        }
+        close(in_pipe[1]);
+    }
+    {
+        gc_sb out_sb, err_sb;
+        gc_sb_init(&out_sb); gc_sb_init(&err_sb);
+        int fds[2] = {out_pipe[0], err_pipe[0]};
+        gc_sb *sbs[2] = {&out_sb, &err_sb};
+        int open_count = 2;
+        gc_int deadline = gc_now_ms() + timeout_ms;
+        int timed_out = 0;
+        while (open_count > 0) {
+            gc_int remain = deadline - gc_now_ms();
+            if (remain <= 0) { timed_out = 1; break; }
+            struct pollfd pfds[2];
+            for (int i = 0; i < 2; i++) { pfds[i].fd = fds[i]; pfds[i].events = POLLIN; pfds[i].revents = 0; }
+            int ready = poll(pfds, 2, remain > 100 ? 100 : (int)remain);
+            if (ready < 0 && errno != EINTR) break;
+            for (int i = 0; i < 2; i++) {
+                if (fds[i] < 0 || !(pfds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+                char buf[16384];
+                ssize_t n = read(fds[i], buf, sizeof buf);
+                if (n > 0) {
+                    if (sbs[i]->len < max_output) {
+                        gc_int take = max_output - sbs[i]->len;
+                        if (take > n) take = n;
+                        gc_sb_append(sbs[i], buf, take);
+                    }
+                } else {
+                    close(fds[i]); fds[i] = -1; open_count--;
+                }
+            }
+        }
+        for (int i = 0; i < 2; i++) if (fds[i] >= 0) close(fds[i]);
+        int status = 0;
+        if (timed_out) {
+            kill(-pid, SIGKILL);
+            result[0].i = -1;
+        }
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        if (!timed_out) {
+            if (WIFEXITED(status)) result[0].i = WEXITSTATUS(status);
+            else if (WIFSIGNALED(status)) result[0].i = 128 + WTERMSIG(status);
+        }
+        result[1].s = gc_sb_finish(&out_sb);
+        result[2].s = gc_sb_finish(&err_sb);
+        if (timed_out && result[2].s.len == 0) result[2].s = gc_string("timeout", 7);
+    }
+cleanup_argv:
+    for (gc_int i = 0; i < argv.len; i++) free(cargv[i]);
+    free(cargv);
+    return result;
+}
+

@@ -1,0 +1,510 @@
+mod backend;
+mod check;
+mod diagnostic;
+mod emit;
+mod syntax;
+
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const HELP: &str = "Gwejh Code — Linux x86-64
+  gw check FILE [--json] [--lib]        check a program or functions only
+  gw run FILE [-- ARGS...]              compile and run with program args
+  gw test FILE                          run a test file (assert failures exit nonzero)
+  gw eval '1 + 2'                       run a snippet, print its last value
+  gw build FILE [-o PATH] [--release]   build a standalone binary
+  gw guide [--mini]                     runnable syntax guide for AI
+  gw --licenses                         TinyCC and musl notices
+
+Use - for stdin. Default builds use embedded TinyCC; --release needs cc.";
+
+fn main() -> ExitCode {
+    match cli() {
+        Ok(code) => ExitCode::from(code),
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn no_extra(args: &mut impl Iterator<Item = OsString>) -> Result<(), String> {
+    match args.next() {
+        None => Ok(()),
+        Some(arg) => Err(format!(
+            "E_CLI unexpected `{}`; see gw --help",
+            arg.to_string_lossy()
+        )),
+    }
+}
+
+fn cli() -> Result<u8, String> {
+    // Paths may contain bytes that are not valid UTF-8; env::args would panic.
+    let mut args = env::args_os().skip(1);
+    let Some(action_os) = args.next() else {
+        println!("{HELP}");
+        return Ok(0);
+    };
+    let action = action_os.to_str().unwrap_or_default().to_owned();
+    match action.as_str() {
+        "--help" | "-h" => {
+            no_extra(&mut args)?;
+            println!("{HELP}");
+            return Ok(0);
+        }
+        "--version" | "-V" => {
+            no_extra(&mut args)?;
+            println!("Gwejh Code {}", env!("CARGO_PKG_VERSION"));
+            return Ok(0);
+        }
+        "guide" => {
+            let guide = match (args.next(), args.next()) {
+                (None, None) => include_str!("../guide.gw"),
+                (Some(arg), None) if arg.to_str() == Some("--mini") => {
+                    include_str!("../guide-mini.gw")
+                }
+                _ => return Err("E_CLI use gw guide [--mini]".into()),
+            };
+            print!("{guide}");
+            return Ok(0);
+        }
+        "--licenses" => {
+            no_extra(&mut args)?;
+            println!(
+                "TinyCC 0.9.27 (LGPL-2.1+)\n{}\nmusl\n{}",
+                include_str!("../vendor/TinyCC.COPYING"),
+                include_str!("../vendor/musl.COPYRIGHT")
+            );
+            return Ok(0);
+        }
+        "check" | "run" | "eval" | "build" | "test" => (),
+        _ => {
+            return Err(format!(
+                "E_CLI unknown command `{}`; see gw --help",
+                action_os.to_string_lossy()
+            ))
+        }
+    }
+    let rest: Vec<OsString> = args.collect();
+    // In JSON mode every check failure, including CLI misuse, is one JSON
+    // diagnostic on stderr; pre-scan so flag order does not matter.
+    let json_requested =
+        action == "check" && rest.iter().any(|arg| arg.to_str() == Some("--json"));
+    let cli_error = |input: &Option<OsString>, message: String| -> String {
+        if json_requested {
+            let file = input
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "<cli>".to_owned());
+            diagnostic::render(
+                &file,
+                "",
+                syntax::Error::new(0, "E_CLI", message),
+                true,
+            )
+        } else {
+            format!("E_CLI {message}")
+        }
+    };
+    let mut input = None;
+    let mut output = None;
+    let mut release = false;
+    let mut json = false;
+    let mut library = false;
+    let mut program_args: Vec<OsString> = Vec::new();
+    let mut args = rest.into_iter();
+    while let Some(arg) = args.next() {
+        if arg.to_str() == Some("--") && matches!(action.as_str(), "run" | "eval" | "test") {
+            program_args = args.collect();
+            break;
+        }
+        match arg.to_str() {
+            Some("--release") if action == "build" && !release => release = true,
+            Some("-o") if action == "build" && output.is_none() => {
+                output = Some(PathBuf::from(args.next().ok_or("E_CLI -o needs a path")?));
+            }
+            Some("--json") if action == "check" && !json => json = true,
+            Some("--lib") if action == "check" && !library => library = true,
+            _ if input.is_none()
+                && (action == "eval"
+                    || arg.as_bytes() == b"-"
+                    || !arg.as_bytes().starts_with(b"-")) =>
+            {
+                input = Some(arg);
+            }
+            _ => {
+                return Err(cli_error(
+                    &input,
+                    format!("unexpected `{}`; see gw --help", arg.to_string_lossy()),
+                ))
+            }
+        }
+    }
+    let input = match input {
+        Some(input) => input,
+        None => return Err(cli_error(&None, "missing input; see gw --help".into())),
+    };
+    let is_stdin = action != "eval" && input.as_bytes() == b"-";
+    let file = if action == "eval" {
+        "<eval>".to_owned()
+    } else if is_stdin {
+        "<stdin>".to_owned()
+    } else {
+        input.to_string_lossy().into_owned()
+    };
+    let source = match action.as_str() {
+        "eval" => input
+            .to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "E_CLI eval source is not valid UTF-8".to_owned()),
+        _ if is_stdin => io::read_to_string(io::stdin().lock()).map_err(|e| {
+            diagnostic::render(&file, "", syntax::Error::new(0, "E_IO", e.to_string()), json)
+        }),
+        _ => fs::read_to_string(Path::new(&input)).map_err(|e| {
+            diagnostic::render(&file, "", syntax::Error::new(0, "E_IO", e.to_string()), json)
+        }),
+    }?;
+    // Editors may save a UTF-8 BOM; it is not part of the program, and
+    // stripping it here keeps every reported column aligned with the text.
+    let source = match source.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => source,
+    };
+    let base_dir = if action == "eval" || is_stdin {
+        env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    } else {
+        Path::new(&input)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    let entry_path = if action == "eval" || is_stdin {
+        None
+    } else {
+        Some(PathBuf::from(&input))
+    };
+    let loaded = load_program(entry_path, &file, source, &base_dir)
+        .map_err(|e| diagnostic::render_map(&e.0, e.1, json))?;
+    let mut functions = loaded.functions;
+    if library && !functions.iter().any(|f| f.name == "main") {
+        functions.push(syntax::Function {
+            name: "main".into(),
+            args: Vec::new(),
+            defaults: Vec::new(),
+            variadic: false,
+            body: Vec::new(),
+            ret: None,
+            pos: 0,
+        });
+    }
+    let types = check::check(&functions, &loaded.records, &loaded.enums, &loaded.consts, &loaded.externs)
+        .map_err(|e| diagnostic::render_map(&loaded.map, e, json))?;
+    if action == "check" {
+        if json {
+            println!("{{\"ok\":true}}");
+        }
+        return Ok(0);
+    }
+    let basename: Vec<u8> = if action == "eval" || is_stdin {
+        file.as_bytes().to_vec()
+    } else {
+        Path::new(&input)
+            .file_name()
+            .map(|name| name.as_bytes().to_vec())
+            .unwrap_or_else(|| file.as_bytes().to_vec())
+    };
+    let (program, libs, ffi) =
+        emit::emit(&functions, &types, &basename, &loaded.map, action == "eval");
+    if action == "build" {
+        let path = match output {
+            Some(path) => path,
+            None if is_stdin => return Err("E_CLI build from stdin needs -o PATH".into()),
+            None => PathBuf::from(OsString::from_vec(basename)).with_extension(""),
+        };
+        backend::build(&program, Path::new(&input), &path, release, &libs, ffi)?;
+        Ok(0)
+    } else {
+        let code = backend::run(&program, &program_args, &libs, ffi)?;
+        if action == "test" && code == 0 {
+            println!("ok {file}");
+        }
+        Ok(code)
+    }
+}
+
+struct Loaded {
+    functions: Vec<syntax::Function>,
+    records: Vec<syntax::RecordDecl>,
+    enums: Vec<syntax::EnumDecl>,
+    consts: Vec<syntax::ConstDecl>,
+    externs: Vec<syntax::ExternDecl>,
+    map: diagnostic::SourceMap,
+}
+
+fn shift_expr(e: &mut syntax::Expr, base: usize) {
+    syntax::shift_expr_pos(e, base);
+}
+
+#[allow(dead_code)]
+fn shift_stmts(stmts: &mut [syntax::Stmt], base: usize) {
+    for stmt in stmts {
+        syntax::shift_stmt_pos(stmt, base);
+    }
+}
+
+const STD_QUEUE: &str = r#"
+record Queue {
+    items: [str],
+    head: int = 0,
+    fn push(text: str) { self.items = append(self.items, text) }
+    fn pop() -> str? {
+        if self.head >= len(self.items) { return none }
+        let value = self.items[self.head]
+        self.head += 1
+        if self.head > 1024 && self.head * 2 > len(self.items) {
+            self.items = slice(self.items, self.head, len(self.items))
+            self.head = 0
+        }
+        return value
+    }
+    fn size() -> int = len(self.items) - self.head
+    fn empty() -> bool = self.size() == 0
+}
+fn queue_new() -> Queue = Queue{items: []}
+"#;
+
+const STD_SET: &str = r#"
+record StrSet {
+    items: {str: bool},
+    fn add(text: str) { self.items[text] = true }
+    fn has(text: str) -> bool = map_has(self.items, text)
+    fn del(text: str) -> bool = map_del(self.items, text)
+    fn size() -> int = len(self.items)
+}
+fn set_new() -> StrSet = StrSet{items: {}}
+"#;
+
+const STD_HTTP: &str = r#"
+// Plain HTTP/1.1 client (no TLS). HTTPS is not included in this module
+// or a reverse proxy; this helper refuses https:// URLs clearly.
+fn http_get(url: str, timeout_ms: int) -> str! {
+    if starts_with(url, "https://") { return err("https not supported by std:http; use TLS stack") }
+    if !starts_with(url, "http://") { return err("url must start with http://") }
+    let rest = substr(url, 7, len(url) - 7)
+    let slash = index_of(rest, "/")
+    let hostport = slash < 0 ? rest : substr(rest, 0, slash)
+    let path = slash < 0 ? "/" : substr(rest, slash, len(rest) - slash)
+    let colon = index_of(hostport, ":")
+    let host = colon < 0 ? hostport : substr(hostport, 0, colon)
+    let port = colon < 0 ? 80 : int(substr(hostport, colon + 1, len(hostport) - colon - 1))
+    if host == "" || port < 1 || port > 65535 { return err("bad host or port") }
+    let fd = tcp_connect_timeout(host, port, timeout_ms)
+    if fd < 0 { return err("connect failed") }
+    let request = "GET " + path + " HTTP/1.1\r\nHost: " + hostport + "\r\nConnection: close\r\nUser-Agent: GwejhCode/0.8\r\n\r\n"
+    if tcp_send(fd, bytes(request)) < 0 { tcp_close(fd) return err("send failed") }
+    let data = bytes("")
+    let deadline = now_ms() + timeout_ms
+    while now_ms() < deadline {
+        let chunk = tcp_recv_timeout(fd, 65536, 1000)
+        if len(chunk) == 0 { break }
+        data = data + chunk
+        if len(data) > 16777216 { tcp_close(fd) return err("response too large") }
+    }
+    tcp_close(fd)
+    return ok(str(data))
+}
+"#;
+
+fn std_module(path: &str) -> Option<&'static str> {
+    match path {
+        "std:queue" => Some(STD_QUEUE),
+        "std:set" => Some(STD_SET),
+        "std:http" => Some(STD_HTTP),
+        _ => None,
+    }
+}
+
+/// Load the entry source plus every `import "path.gw"` transitively.
+/// Imported files may only declare functions and records (and imports);
+/// each file is included once, cycles are an error.
+fn load_program(
+    entry_path: Option<PathBuf>,
+    entry_name: &str,
+    entry_source: String,
+    base_dir: &Path,
+) -> Result<Loaded, (diagnostic::SourceMap, syntax::Error)> {
+    struct Work {
+        path: Option<PathBuf>,
+        name: String,
+        source: String,
+        dir: PathBuf,
+        entry: bool,
+        import_pos: usize,
+    }
+    let mut map = diagnostic::SourceMap::default();
+    let mut functions = Vec::new();
+    let mut records = Vec::new();
+    let mut enums = Vec::new();
+    let mut consts = Vec::new();
+    let mut externs = Vec::new();
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut stack: Vec<Work> = vec![Work {
+        path: entry_path,
+        name: entry_name.into(),
+        source: entry_source,
+        dir: base_dir.to_path_buf(),
+        entry: true,
+        import_pos: 0,
+    }];
+    while let Some(work) = stack.pop() {
+        if let Some(path) = &work.path {
+            let canon = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            if seen.contains(&canon) {
+                continue;
+            }
+            seen.push(canon);
+        }
+        let base = map
+            .segments
+            .last()
+            .map_or(0, |seg| seg.base + seg.source.len() + 1);
+        let source = work
+            .source
+            .strip_prefix('\u{feff}')
+            .map(str::to_owned)
+            .unwrap_or(work.source);
+        let module = match syntax::parse_module(&source) {
+            Ok(module) => module,
+            Err(mut e) => {
+                e.pos += base;
+                map.segments.push(diagnostic::Segment {
+                    base,
+                    file: work.name,
+                    source,
+                });
+                return Err((map, e));
+            }
+        };
+        if !work.entry
+            && (module.top_level || module.functions.iter().any(|f| f.name == "main"))
+        {
+            map.segments.push(diagnostic::Segment {
+                base,
+                file: work.name.clone(),
+                source,
+            });
+            return Err((
+                map,
+                syntax::Error::new(
+                    base + work.import_pos,
+                    "E_IMPORT",
+                    "imported file may only declare functions, records, consts and externs, not top-level statements or main",
+                ),
+            ));
+        }
+        // Resolve imports first so a missing file reports at the import.
+        let mut children = Vec::new();
+        for import in &module.imports {
+            if let Some(source) = std_module(&import.path) {
+                children.push(Work {
+                    dir: work.dir.clone(),
+                    path: Some(PathBuf::from(&import.path)),
+                    name: import.path.clone(),
+                    source: source.into(),
+                    entry: false,
+                    import_pos: import.pos,
+                });
+                continue;
+            }
+            if import.path.starts_with("std:") {
+                map.segments.push(diagnostic::Segment {
+                    base,
+                    file: work.name.clone(),
+                    source: source.clone(),
+                });
+                return Err((
+                    map,
+                    syntax::Error::new(
+                        base + import.pos,
+                        "E_IMPORT",
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http", import.path),
+                    ),
+                ));
+            }
+            let path = work.dir.join(&import.path);
+            match fs::read_to_string(&path) {
+                Ok(child_source) => children.push(Work {
+                    dir: path
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from(".")),
+                    path: Some(path.clone()),
+                    name: path.to_string_lossy().into_owned(),
+                    source: child_source,
+                    entry: false,
+                    import_pos: import.pos,
+                }),
+                Err(e) => {
+                    map.segments.push(diagnostic::Segment {
+                        base,
+                        file: work.name.clone(),
+                        source: source.clone(),
+                    });
+                    return Err((
+                        map,
+                        syntax::Error::new(
+                            base + import.pos,
+                            "E_IMPORT",
+                            format!("cannot import '{}': {e}", import.path),
+                        ),
+                    ));
+                }
+            }
+        }
+        map.segments.push(diagnostic::Segment {
+            base,
+            file: work.name,
+            source,
+        });
+        for mut f in module.functions {
+            syntax::shift_function_pos(&mut f, base);
+            functions.push(f);
+        }
+        for mut decl in module.records {
+            decl.pos += base;
+            for default in decl.defaults.iter_mut().flatten() {
+                shift_expr(default, base);
+            }
+            records.push(decl);
+        }
+        for mut decl in module.enums {
+            decl.pos += base;
+            enums.push(decl);
+        }
+        for mut decl in module.consts {
+            decl.pos += base;
+            shift_expr(&mut decl.value, base);
+            consts.push(decl);
+        }
+        for mut decl in module.externs {
+            decl.pos += base;
+            externs.push(decl);
+        }
+        // Push reversed so imports load in written order. A file that
+        // imports itself (directly or in a cycle) is already in `seen`
+        // by the time it is popped again only if it was loaded; cycles
+        // through not-yet-loaded files terminate via the same check
+        // because every pop records its canonical path before parsing
+        // children are queued behind it.
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    Ok(Loaded { functions, records, enums, consts, externs, map })
+}

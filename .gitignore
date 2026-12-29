@@ -1,0 +1,12 @@
+/target/
+/gw
+/.gw-*/
+__pycache__/
+*.pyc
+
+/target/
+/gw
+*.store
+*.log
+.env*
+game/

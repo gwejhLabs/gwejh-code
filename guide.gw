@@ -1,0 +1,67 @@
+// Gwejh Code: top level OR fn main(). Types: int (i64), float (f64), bool, str, bytes, [T], {str:T}, records.
+record Akun { user: str, device: int }
+record Node { tag: str, attrs: {str: str}, kids: [Node] }
+const limit = 10 // const global: literal int/float/bool/str, inline saat compile, tidak bisa diubah
+const server: str = "example.com" // boleh anotasi tipe; const lain boleh dirujuk: const alias = limit
+fn total(price, qty: int) = price * qty
+fn fact(n: int) -> int = n < 2 ? 1 : n * fact(n - 1) // recursion needs -> type
+let xs = [3, -1, 5] // arrays immutable, nonempty literals (or let xs: [int] = [])
+let n = 0
+for x in xs { if x > 0 { n += x } }
+while n > 0 { n -= 1 }
+print("sum=" + str(sum(x for x in xs if x > 0)))
+let j = Akun{user: "628", device: 0} // all fields, any order; records/maps are shared references
+j.device += 1
+let attrs = {"id": "abc"} // {str:str}; empty map needs annotation: let m: {str:int} = {}
+attrs["from"] = j.user
+let node = Node{tag: "iq", attrs: attrs, kids: []}
+node.kids = append(node.kids, Node{tag: "pair", attrs: {}, kids: []})
+print(node)
+print(j == Akun{user: "628", device: 1})
+print(map_has(attrs, "id"))
+print(map_get(attrs, "x", "-"))
+print(map_keys(attrs))
+for k in attrs { print(k + "=" + attrs[k]) } // insertion order; missing key = R009
+print(map_del(attrs, "id"))
+print(len(attrs))
+// Also: len(xs), xs[0], min/max/cumsum/range, && || !, return, print/str/== on records/maps/arrays.
+// import "lib.gw" (functions+records+consts only), bitwise, append/slice, file/args/TCP/crypto:
+let raw = unhex("00ff") + bytes("hi")
+print(hex(raw) + str(len(raw)) + str(raw[1]) + str(0xff & 0x0f))
+print(hex(sha256(bytes("abc"))))
+print(1.5 + 2.25) // float: + - * / %, comparisons, float(int|str), int(float) truncates; no int/float mixing
+print(len(aes_gcm_decrypt_try(raw, raw, raw, raw))) // decrypt_try -> [bytes]: [] on any failure, [plain] on success
+// File: chmod_file/rename_file/delete_file/file_mode/make_dir -> bool/int;
+// write_bytes_atomic(path, data, 0o600)/write_file_atomic: temp+fsync+rename.
+// Event loop (no threads): now_ms(), tcp_connect_timeout(h,p,ms), tcp_poll(fd,ms)->1/0/-1,
+// fd_poll([fds],ms)/fd_poll_write->[int] flags, tcp_recv_timeout(fd,max,ms),
+// tcp_send_nb(fd,data)->sent/0 would-block/-1, tcp_set_nonblocking(fd,bool), tcp_port(fd).
+print(len(zlib_decompress(zlib_compress(raw)[0], 1048576)[0])) // zlib/gzip_compress(data[,level 0-9]) and
+// zlib/gzip_decompress(data[,max_output]) -> [bytes]: [result] ok, [] corrupt/cap/level (never abort; cap=anti zip-bomb, default 64MiB)
+let mark = arena_mark() // arena_reset(mark)->bool frees allocations after mark; arena_used()->int. NOT a GC:
+print(arena_reset(mark)) // values allocated after the mark dangle after reset; reset only at loop-iteration end
+// Terminal/game: term_raw(bool)->bool raw keyboard, read_key(ms)->str tombol/timeout "",
+// write_str(s) tanpa newline. Library game: game/gamegw.gw (kanvas ANSI, tabrakan, loop).
+print(args())
+// FFI (0.7): extern "m" fn sqrt(x: float) -> float / extern "SDL2" fn SDL_Init(flags: int) -> int
+// extern fn strcmp(a, b: str) -> int (tanpa nama lib = libc). Tipe: int/float/bool/str, return +void.
+// int return = C int; str = salinan NUL-terminated, return disalin (NULL->""). Tanpa pointer/struct/varargs/callback.
+// Program yang MEMANGGIL extern dibangun pakai cc sistem + library-nya (dinamis, bukan statis standalone).
+print(len("héllo🌏")) // len(str) O(1): jumlah codepoint di-cache di struct string
+// 0.8 fondasi: method record + default field/arg, rest/spread/pipe,
+// optional T?/none/??/?. , result T!/ok/err/try, enum+match, tuple+
+// destructuring, fn value/lambda tanpa capture, comprehension, for i,x,
+// break/continue, interpolasi "${x}", format, print(a,b), in, slice xs[1:].
+record User08 { name: str, age: int = 0, fn greet() -> str = "halo " + self.name }
+enum Status08 { Pending, Done }
+fn total08(...nums: int) -> int = sum(nums)
+let u08 = User08{name: "Pengguna", age: 20}
+print(u08.greet(), total08(1, 2, 3), " x " |> trim() |> upper())
+let maybe08: int? = none
+print(maybe08 ?? 42, Status08.Done)
+print(regex_find("^\\.([a-z]+)", ".menu"))
+print(split("a,b", ","), sort([3, 1, 2]), json_get_str("{\"a\":1}", "a", "-"))
+// Stdlib: trim/lower/upper/replace/join/reverse/unique, math, rand_int,
+// base64/url/crc32/sha1/md5, path_*, list_dir, env_get, wall_ms/format_wib,
+// run_cmd(argv,timeout,max)->(int,str,str) tanpa shell, assert/assert_eq,
+// gw test FILE, import "std:queue"|"std:set"|"std:http".

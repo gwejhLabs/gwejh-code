@@ -1,0 +1,11 @@
+// Harga dalam rupiah, diskon untuk seluruh pesanan.
+fn total(harga, jumlah, diskon: int) -> int = harga * jumlah - diskon
+
+let bayar = total(12000, 3, 5000)
+print("Total: Rp" + str(bayar))
+
+if bayar >= 30000 {
+    print("Gratis ongkir")
+} else {
+    print("Ongkir: Rp5000")
+}

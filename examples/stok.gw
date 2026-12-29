@@ -1,0 +1,10 @@
+// Stok awal dan perubahannya: barang masuk (+) atau terjual (-).
+let mutasi = [18, -5, -4, 8, -11]
+let sisa = sum(mutasi)
+let terjual = sum(-x for x in mutasi if x < 0)
+
+// Kalau stok di bawah 10, pesan lagi hingga stok mencapai 20.
+let pesan = sisa < 10 ? 20 - sisa : 0
+print("Terjual: " + str(terjual))
+print("Sisa stok: " + str(sisa))
+print("Pesan lagi: " + str(pesan))

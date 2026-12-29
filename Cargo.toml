@@ -1,0 +1,18 @@
+[package]
+name = "gwejh-code"
+version = "0.8.0"
+description = "A compact, statically checked language for AI-assisted coding"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+
+[[bin]]
+name = "gw"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+opt-level = "s"

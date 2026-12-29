@@ -1,0 +1,92 @@
+# Learning Gwejh Code 0.8 — Language Guide
+
+[English](LEARN.md) · [Bahasa Indonesia](BELAJAR.md)
+
+This is a summary guide. The full step-by-step guide is available in
+Indonesian in [BELAJAR.md](BELAJAR.md). A runnable syntax summary can be
+printed at any time with `./gw guide` (compact version: `./gw guide --mini`).
+
+## Basics
+
+```gw
+let name = "Pengguna"          // variable; type is inferred
+let age: int = 20              // explicit type annotation
+const limit = 10               // compile-time constant
+print("Halo, " + name)         // output with a trailing newline
+print(name, age)               // multiple values, space separated
+```
+
+Basic types are `int`, `float`, `bool`, `str`, and `bytes`, plus arrays
+(`[int]`), maps (`{str: int}`), records, tuples, optional values (`T?`),
+and results (`T!`). Types are checked before the program runs.
+
+## Functions and control flow
+
+```gw
+fn area(w, h: int) = w * h
+fn greet(name: str = "Pengguna") -> str = "Halo, " + name
+fn total(...nums: int) -> int = sum(nums)
+let age = 20
+let limit = 10
+
+let label = age >= 18 ? "dewasa" : "muda"   // ternary
+if age >= limit { print(label) } else { print("kecil") }
+for i, x in [10, 20, 30] { print(i, x) }
+let squares = [x * x for x in range(1, 6) if x % 2 == 1]
+```
+
+## Records, enums, optional values, results
+
+```gw
+record User {
+    name: str,
+    age: int = 0,
+    fn greet() -> str = "halo " + self.name
+}
+enum Status { Pending, Done }
+
+let u = User{name: "Pengguna", age: 20}
+print(u.greet())
+match Status.Done {
+    case Status.Done { print("selesai") }
+    else { print("menunggu") }
+}
+
+fn find(xs: [int], want: int) -> int? {
+    for x in xs { if x == want { return x } }
+    return none
+}
+print(find([1, 2, 3], 9) ?? -1)
+```
+
+## Text, regex, JSON, subprocesses
+
+```gw
+print("  x " |> trim() |> upper())                 // pipe operator
+print(regex_find("^\\.([a-z]+) (.+)$", ".menu halo"))
+print(split("a,b,c", ","), join(["a", "b"], "-"))
+print(json_get_str("{\"nama\":\"Pengguna\",\"umur\":20}", "nama", "-"))
+let (code, out, err) = run_cmd(["echo", "halo"], 5000, 4096)
+print(code, trim(out))
+```
+
+Regular expressions use a Thompson NFA with a Pike VM and no backtracking,
+so hostile patterns cannot cause exponential runtimes. `run_cmd` executes
+a program directly without a shell, with a timeout and an output limit.
+
+## Checking, running, building, testing
+
+```sh
+./gw check program.gw            # type-check only
+./gw check --json program.gw     # structured diagnostic
+./gw run program.gw              # run
+./gw build program.gw -o app     # single static executable
+./gw test program.gw             # run assert/assert_eq checks
+```
+
+## Design choices
+
+Gwejh Code deliberately omits inheritance, closure capture, generics,
+async/await, threads, exceptions, reflection, and macros. Each task has
+one clear way to express it, which keeps the language small enough to
+learn completely and predictable for AI tools to generate and repair.

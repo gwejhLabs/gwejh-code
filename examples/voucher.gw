@@ -1,0 +1,14 @@
+// Voucher WiFi: harga per kode dan penjualan per hari.
+fn pendapatan(harga, terjual: int) = harga * terjual
+
+let harga = 5000
+let stokKode = 55
+let terjualPerHari = [8, 12, 6, 15, 9]
+let totalTerjual = sum(terjualPerHari)
+let sisa = stokKode - totalTerjual
+
+print("Terjual: " + str(totalTerjual) + " kode")
+print("Pendapatan: Rp" + str(pendapatan(harga, totalTerjual)))
+print("Sisa kode: " + str(sisa))
+print("Hari terlaris: " + str(max(terjualPerHari)) + " kode")
+print(sisa < 10 ? "Cetak kode lagi!" : "Stok kode aman")

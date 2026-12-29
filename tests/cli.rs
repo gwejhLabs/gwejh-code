@@ -1,0 +1,1012 @@
+use std::env::{self, consts::EXE_SUFFIX};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::process::{self, Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const GW: &str = env!("CARGO_BIN_EXE_gw");
+const SOURCE: &str = "contoh.gw";
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new(source: &str) -> Self {
+        let project = Self::empty();
+        fs::write(project.0.join(SOURCE), source).unwrap();
+        project
+    }
+
+    fn empty() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = env::temp_dir().join(format!("gwejh-{}-{n}", process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("{dir:?}: {e}"),
+            }
+        }
+    }
+
+    fn gw(&self, action: &str) -> Command {
+        let mut cmd = Command::new(GW);
+        cmd.current_dir(&self.0).args([action, SOURCE]);
+        cmd
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn execute(cmd: &mut Command, success: bool) -> Output {
+    let out = cmd.output().unwrap_or_else(|e| panic!("{cmd:?}: {e}"));
+    assert!(out.status.code().is_some(), "{cmd:?}: {out:?}");
+    assert_eq!(out.status.success(), success, "{cmd:?}: {out:?}");
+    out
+}
+
+fn run(source: &str) -> String {
+    let project = Project::new(source);
+    let out = execute(&mut project.gw("run"), true);
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn version_identifies_gwejh_code() {
+    let out = execute(Command::new(GW).arg("--version"), true);
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("Gwejh Code"));
+}
+
+#[test]
+fn eval_and_check_stdin() {
+    let out = execute(Command::new(GW).args(["eval", "print(1)"]), true);
+    assert_eq!(out.stdout, b"1\n");
+    for (source, valid) in [("print(1)", true), ("print(hilang)", false)] {
+        let project = Project::new(source);
+        let input = fs::File::open(project.0.join(SOURCE)).unwrap();
+        execute(Command::new(GW).args(["check", "-"]).stdin(input), valid);
+    }
+}
+
+#[test]
+fn kasir_uses_implicit_main() {
+    let project = Project::new(include_str!("../examples/kasir.gw"));
+    execute(&mut project.gw("check"), true);
+    let out = execute(&mut project.gw("run"), true);
+    assert_eq!(out.stdout, b"Total: Rp31000\nGratis ongkir\n");
+}
+
+#[test]
+fn built_rekap_runs_after_moving_without_source_or_gw_on_path() {
+    let project = Project::new(include_str!("../examples/rekap.gw"));
+    let name = format!("rekap{EXE_SUFFIX}");
+    execute(project.gw("build").args(["-o", &name]), true);
+    let destination = Project::empty();
+    let app = destination.0.join(&name);
+    fs::rename(project.0.join(&name), &app).unwrap();
+    drop(project);
+
+    let mut cmd = Command::new(app);
+    let out = execute(cmd.current_dir(&destination.0).env("PATH", ""), true);
+    assert_eq!(out.stdout, b"Terjual: 9\nPenjualan bersih: 6\n");
+}
+
+#[test]
+fn strings_booleans_and_indexing() {
+    let source = r#"
+        fn sapa(nama: str) = "Halo, " + nama
+        let nama = ["Lia", "Adi"];
+        let hadir = [true, false]
+        let i = 0
+        while i < len(nama) {
+            if hadir[i] { print(sapa(nama[i])) } else { print("Absen: " + nama[i]) }
+            i = i + 1;
+        }
+        print(len("é🌱"))
+        print("\"teh\"\t\\kopi\n")
+        print(str(nama[0] == "Lia") + "/" + str(hadir[1] != false))
+    "#;
+    assert_eq!(
+        run(source),
+        "Halo, Lia\nAbsen: Adi\n2\n\"teh\"\t\\kopi\n\ntrue/false\n"
+    );
+}
+
+#[test]
+fn literal_arrays_can_be_reused() {
+    // Constant arrays use shared static data; every evaluation must still
+    // observe the same immutable values, including MIN and embedded NULs.
+    let source = r#"
+        fn f() = [3, -1, 4]
+        let total = 0
+        let i = 0
+        while i < 1000 { total += f()[1]; i += 1 }
+        print(total)
+        print(f())
+        print(["a\0b", "é"])
+        print([true, false])
+        print([-9223372036854775808, 9223372036854775807])
+    "#;
+    assert_eq!(
+        run(source),
+        "-1000\n[3, -1, 4]\n[a\0b, é]\n[true, false]\n[-9223372036854775808, 9223372036854775807]\n"
+    );
+}
+
+#[test]
+fn range_excludes_the_end() {
+    let source = r#"
+        for i in range(3) { print(i) }
+        for i in range(5, 7) { print(i) }
+        for i in range(4, 4) { print(i) }
+    "#;
+    assert_eq!(run(source), "0\n1\n2\n5\n6\n");
+}
+
+#[test]
+fn indexes_a_billion_element_range() {
+    assert_eq!(run("print(range(1000000000)[45])"), "45\n");
+}
+
+#[test]
+fn unicode_strings_preserve_embedded_nul() {
+    let source = r#"
+        let s = "é\0" + "🌱"
+        print(len(s))
+        print(s == "é\0🌱")
+        print(s == "é\0🍃")
+        print(s)
+    "#;
+    assert_eq!(run(source), "3\ntrue\nfalse\né\0🌱\n");
+}
+
+#[test]
+fn ternary_is_right_associative_and_runs_only_the_selected_branch() {
+    let source = r#"
+        fn catat(n: int) -> int { print(n); return n }
+        print(true ? catat(1) : false ? catat(2) : catat(3))
+        print(false ? catat(4) : true ? catat(5) : catat(6))
+    "#;
+    assert_eq!(run(source), "1\n1\n5\n5\n");
+}
+
+#[test]
+fn compound_assignments_use_the_whole_rhs() {
+    let source = r#"
+        let x = 10
+        x += 3 * 4
+        x -= 2
+        x *= 1 + 2
+        x /= 4
+        x %= 6
+        print(x)
+    "#;
+    assert_eq!(run(source), "3\n");
+}
+
+#[test]
+fn stock_example_reports_reorder_quantity() {
+    assert_eq!(
+        run(include_str!("../examples/stok.gw")),
+        "Terjual: 20\nSisa stok: 6\nPesan lagi: 14\n"
+    );
+}
+
+#[test]
+fn reductions_filter_before_evaluating_the_body() {
+    let source = r#"
+        fn catat(n: int) -> int { print(n); return n }
+        let angka = [3, -1, 0, 4]
+        print(sum(catat(x) * 2 for x in angka if x > 0))
+        print(min(12 / x for x in angka if x > 0))
+        print(max(len(s) for s in ["teh", "kopi"]))
+        print(sum(x for x in angka if x > 4))
+    "#;
+    assert_eq!(run(source), "3\n4\n14\n3\n4\n0\n");
+}
+
+#[test]
+fn inclusive_cumsum_and_extrema() {
+    let source = r#"
+        let saldo = cumsum([5, -8, 4])
+        for n in saldo { print(n) }
+        print(min(saldo))
+        print(max(saldo))
+        print(min(8, 2))
+        print(max(8, 2))
+    "#;
+    assert_eq!(run(source), "5\n-3\n1\n-3\n5\n2\n8\n");
+}
+
+#[test]
+fn arguments_run_left_to_right_and_logic_short_circuits() {
+    let source = r#"
+        fn catat(n: int) -> int {
+            print(n)
+            return n
+        }
+        fn beda(a, b: int) -> int = a - b
+        print(beda(catat(8), catat(3)))
+        print(false && catat(1) == 1)
+        print(true || catat(2) == 2)
+    "#;
+    assert_eq!(run(source), "8\n3\n5\nfalse\ntrue\n");
+}
+
+#[test]
+fn check_rejects_invalid_programs_with_diagnostics() {
+    for source in [
+        "print(hilang)",
+        "let kosong = []",
+        "let campur = [1, false]",
+        "let tabel = {}",
+        "let a = [1, 2]\na[0] = 3",
+        "fn ulang(n: int) = ulang(n)\nprint(ulang(1))",
+    ] {
+        let project = Project::new(source);
+        let out = execute(&mut project.gw("check"), false);
+        assert!(!out.stdout.is_empty() || !out.stderr.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn json_diagnostic_has_location_and_explanation() {
+    let project = Project::new("let harga = 42\nprint(harga + false)");
+    let out = execute(project.gw("check").arg("--json"), false);
+    let data = if out.stdout.is_empty() {
+        out.stderr
+    } else {
+        out.stdout
+    };
+    let json = String::from_utf8(data).unwrap();
+    assert!(json.trim_start().starts_with(['{', '[']), "{json}");
+    for field in ["code", "line", "column", "file", "message"] {
+        assert!(json.contains(&format!("\"{field}\"")), "{json}");
+    }
+    assert!(json.contains(SOURCE), "{json}");
+}
+
+#[test]
+fn division_by_zero_points_to_the_operator() {
+    let project = Project::new("print(1 / 0)");
+    let out = execute(&mut project.gw("run"), false);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("contoh.gw:1:9 R002 division by zero"), "{err}");
+}
+
+#[test]
+fn deep_recursion_works_and_runaway_recursion_fails_cleanly() {
+    // 99999 nested calls segfaulted on the default 8 MiB stack before the
+    // runtime raised it; unbounded recursion must report R006, not crash.
+    assert_eq!(
+        run("fn f(n: int) -> int = n == 0 ? 0 : f(n - 1) + 1\nprint(f(99999))"),
+        "99999\n"
+    );
+    let project = Project::new("fn f(n: int) -> int = f(n + 1)\nprint(f(0))");
+    let out = execute(&mut project.gw("run"), false);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("R006 recursion too deep"), "{err}");
+}
+
+#[test]
+fn arithmetic_bounds_and_empty_extrema_fail_at_runtime() {
+    for source in [
+        "fn naik(n: int) -> int = n + 1\nprint(naik(9223372036854775807))",
+        "fn bagi(n: int) -> int = 10 / n\nprint(bagi(0))",
+        "fn baca(a: [int], i: int) -> int = a[i]\nprint(baca([1, 2], 2))",
+        "fn baca(a: [int], i: int) -> int = a[i]\nprint(baca([1, 2], -1))",
+        "let n = 9223372036854775807\nn += 1\nprint(n)",
+        "print(sum(x for x in [9223372036854775807, 1]))",
+        "print(cumsum([9223372036854775807, 1])[1])",
+        "print(min(range(0)))",
+        "print(max(range(0)))",
+        "print(min(x for x in [1] if x > 1))",
+        "print(max(x for x in [1] if x > 1))",
+    ] {
+        let project = Project::new(source);
+        execute(&mut project.gw("check"), true);
+        execute(&mut project.gw("run"), false);
+    }
+}
+
+#[test]
+fn foundation_bytes_bitwise_and_crypto_vectors() {
+    let source = r#"
+        print(hex(sha256(bytes("abc"))))
+        print(0xff & 0x0f)
+        print(1 << 10)
+        let b = unhex("00ff10")
+        print(len(b))
+        print(b[1])
+        print(hex(append(b, 0xab)))
+        print(append([1, 2], 3))
+        let k = unhex("00000000000000000000000000000000")
+        let n = unhex("000000000000000000000000")
+        print(hex(aes_gcm_encrypt(k, n, bytes(""), bytes(""))))
+        let s = unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+        print(hex(x25519_public(s)))
+        print(hex(hmac_sha256(bytes("key"), bytes("The quick brown fox jumps over the lazy dog"))))
+    "#;
+    assert_eq!(
+        run(source),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n\
+         15\n1024\n3\n255\n00ff10ab\n[1, 2, 3]\n\
+         58e2fccefa7e3061367f1d57a4e7455a\n\
+         8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a\n\
+         f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8\n"
+    );
+}
+
+#[test]
+fn imports_files_args_and_input() {
+    let project = Project::empty();
+    fs::write(
+        project.0.join("dalam.gw"),
+        "fn bonus() = 7\n",
+    )
+    .unwrap();
+    fs::write(
+        project.0.join("lib.gw"),
+        "import \"dalam.gw\"\nfn kali(a, b: int) = a * b + bonus()\n",
+    )
+    .unwrap();
+    fs::write(
+        project.0.join(SOURCE),
+        "import \"lib.gw\"\n\
+         print(kali(6, 7))\n\
+         print(args())\n\
+         print(input())\n\
+         print(write_file(\"data.txt\", \"halo file\"))\n\
+         print(read_file(\"data.txt\"))\n",
+    )
+    .unwrap();
+    let mut cmd = project.gw("run");
+    cmd.args(["--", "satu", "dua"]);
+    cmd.stdin(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(b"masukan\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "49\n[satu, dua]\nmasukan\ntrue\nhalo file\n"
+    );
+}
+
+
+#[test]
+fn records_are_typed_mutable_and_shared() {
+    let source = r#"
+        record Akun { user: str, server: str, device: int }
+        fn label(j: Akun) = j.user + "@" + j.server
+        fn bump(j: Akun) { j.device += 1 }
+        let j = Akun{user: "pengguna", server: "example.com", device: 0}
+        let alias = j
+        bump(j)
+        alias.device += 1
+        print(label(j) + ":" + str(j.device))
+        print(j)
+        print(j == Akun{user: "pengguna", server: "example.com", device: 2})
+        print(j != Akun{user: "pengguna", server: "lid", device: 2})
+        print(str([j]))
+    "#;
+    assert_eq!(
+        run(source),
+        "pengguna@example.com:2\n\
+         Akun{user: pengguna, server: example.com, device: 2}\n\
+         true\ntrue\n\
+         [Akun{user: pengguna, server: example.com, device: 2}]\n"
+    );
+}
+
+#[test]
+fn maps_keep_insertion_order_and_mutate() {
+    let source = r#"
+        let attrs = {"id": "abc", "type": "result"}
+        attrs["from"] = "pengguna@example.com"
+        attrs["id"] = "xyz"
+        print(attrs)
+        print(len(attrs))
+        print(map_has(attrs, "id"))
+        print(map_get(attrs, "missing", "-"))
+        print(map_keys(attrs))
+        print(map_values(attrs))
+        for k in attrs { print(k + "=" + attrs[k]) }
+        print(map_del(attrs, "type"))
+        print(map_del(attrs, "type"))
+        print(attrs)
+        print(attrs == {"id": "xyz", "from": "pengguna@example.com"})
+        let counts: {str: int} = {}
+        counts["a"] = 1
+        counts["a"] += 41
+        print(counts["a"])
+        let nested = {"outer": {"inner": 7}}
+        nested["outer"]["inner"] += 1
+        print(nested)
+    "#;
+    assert_eq!(
+        run(source),
+        "{id: xyz, type: result, from: pengguna@example.com}\n\
+         3\ntrue\n-\n[id, type, from]\n[xyz, result, pengguna@example.com]\n\
+         id=xyz\ntype=result\nfrom=pengguna@example.com\n\
+         true\nfalse\n{id: xyz, from: pengguna@example.com}\ntrue\n42\n\
+         {outer: {inner: 8}}\n"
+    );
+}
+
+#[test]
+fn recursive_node_record() {
+    let source = r#"
+        record Node { tag: str, attrs: {str: str}, kids: [Node], data: bytes }
+        fn find(node: Node, tag: str) -> str {
+            if node.tag == tag { return map_get(node.attrs, "id", "-") }
+            for kid in node.kids {
+                let found = find(kid, tag)
+                if found != "-" { return found }
+            }
+            return "-"
+        }
+        let root = Node{tag: "iq", attrs: {"id": "1"}, kids: [], data: bytes("")}
+        root.kids = append(root.kids, Node{tag: "pair", attrs: {"id": "2"}, kids: [], data: unhex("00ff")})
+        root.kids[0].attrs["ref"] = "x"
+        print(root)
+        print(find(root, "pair"))
+        print(root.kids[0].data)
+        print(len(root.kids))
+    "#;
+    assert_eq!(
+        run(source),
+        "Node{tag: iq, attrs: {id: 1}, kids: [Node{tag: pair, attrs: {id: 2, ref: x}, kids: [], data: 00ff}], data: }\n\
+         2\n00ff\n1\n"
+    );
+}
+
+#[test]
+fn map_grows_past_hash_table_and_missing_key_fails() {
+    let source = r#"
+        let m: {str: int} = {}
+        for i in range(500) { m["k" + str(i)] = i * 2 }
+        let total = 0
+        for k in m { total += m[k] }
+        print(len(m))
+        print(total)
+        print(m["k499"])
+        for i in range(250) { map_del(m, "k" + str(i * 2)) }
+        print(len(m))
+        print(map_has(m, "k0"))
+        print(m["k499"])
+        m["k0"] = -1
+        print(m["k0"])
+        print(len(m))
+    "#;
+    assert_eq!(run(source), "500\n249500\n998\n250\nfalse\n998\n-1\n251\n");
+
+    let project = Project::new("let m = {\"a\": 1}\nprint(m[\"b\"])");
+    let out = execute(&mut project.gw("run"), false);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("R009 map has no key 'b'"), "{stderr}");
+    assert!(stderr.contains(":2:"), "{stderr}");
+}
+
+#[test]
+fn cyclic_record_prints_ellipsis_and_equals_itself() {
+    let source = r#"
+        record Link { name: str, next: [Link] }
+        let a = Link{name: "a", next: []}
+        a.next = append(a.next, a)
+        print(a == a)
+        let text = str(a)
+        print(len(text) > 20)
+        print(contains(text, "..."))
+    "#;
+    assert_eq!(run(source), "true\ntrue\ntrue\n");
+}
+
+#[test]
+fn imported_records_and_functions() {
+    let project = Project::empty();
+    fs::write(
+        project.0.join("jid.gw"),
+        "record Akun { user: str, device: int }\n\
+         fn akun_label(j: Akun) = j.user + \":\" + str(j.device)\n",
+    )
+    .unwrap();
+    fs::write(
+        project.0.join(SOURCE),
+        "import \"jid.gw\"\n\
+         let j = Akun{user: \"628\", device: 3}\n\
+         print(akun_label(j))\n\
+         print(j)\n",
+    )
+    .unwrap();
+    let out = execute(&mut project.gw("run"), true);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "628:3\nAkun{user: 628, device: 3}\n"
+    );
+}
+
+#[test]
+fn record_and_map_diagnostics_are_clear() {
+    for (source, needle) in [
+        (
+            "record Akun { user: str, device: int }\nlet j = Akun{user: \"a\"}",
+            "missing field(s): device",
+        ),
+        (
+            "record Akun { user: str }\nlet j = Akun{user: \"a\"}\nprint(j.device)",
+            "has no field 'device'",
+        ),
+        ("let m = {}", "annotate it, as in let m: {str:int} = {}"),
+        ("let xs = [1]\nxs[0] = 2", "arrays and bytes are immutable"),
+        ("print(Nope{x: 1})", "unknown record 'Nope'"),
+    ] {
+        let project = Project::new(source);
+        let out = execute(&mut project.gw("check"), false);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains(needle), "{source}: {stderr}");
+    }
+}
+
+#[test]
+fn float_arithmetic_collections_and_conversions() {
+    let source = r#"
+        record Point { x: float, y: float }
+        fn scale(p: Point, factor: float) -> float = (p.x + p.y) * factor
+        let p = Point{x: 1.5, y: 2.25}
+        p.x += 0.25
+        print(p)
+        print(scale(p, 2.0))
+        print(7.0 / 2.0)
+        print(7.5 % 2.0)
+        print(1.0 / 0.0)
+        print(0.0 / 0.0)
+        print(-0.0)
+        print(float(3))
+        print(int(-2.9))
+        print(float("2.5e2"))
+        print([1.5, -2.5])
+        print(sum([1.5, 2.5]))
+        print(cumsum([0.5, 1.5, 2.0]))
+        print(min([3.5, 1.5]) + max(2.5, 9.5))
+        print(sum(v * 2.0 for v in [1.5, 2.5] if v > 2.0))
+        let m: {str: float} = {}
+        m["pi"] = 3.5
+        print(m)
+        print(m == {"pi": 3.5})
+        print(0o600)
+        print(2e3 + 1.25e-2)
+    "#;
+    assert_eq!(
+        run(source),
+        "Point{x: 1.75, y: 2.25}\n8.0\n3.5\n1.5\ninf\nnan\n-0.0\n3.0\n-2\n250.0\n\
+         [1.5, -2.5]\n4.0\n[0.5, 2.0, 4.0]\n11.0\n5.0\n{pi: 3.5}\ntrue\n384\n2000.0125\n"
+    );
+    for source in ["print(1.5 + 1)", "let x: float = 1", ] {
+        let project = Project::new(source);
+        execute(&mut project.gw("check"), false);
+    }
+    // int(float) out of range and float(str) garbage fail cleanly.
+    for source in [
+        "print(int(1.0 / 0.0))",
+        "print(int(9.3e18))",
+        "print(float(\"abc\"))",
+        "print(float(\"1e999\"))",
+    ] {
+        let project = Project::new(source);
+        execute(&mut project.gw("run"), false);
+    }
+}
+
+#[test]
+fn decrypt_try_recovers_from_bad_auth_and_padding() {
+    let source = r#"
+        let k = unhex("00000000000000000000000000000000")
+        let n = unhex("000000000000000000000000")
+        let enc = aes_gcm_encrypt(k, n, bytes("halo"), bytes("aad"))
+        let ok = aes_gcm_decrypt_try(k, n, enc, bytes("aad"))
+        print(len(ok))
+        print(str(ok[0]))
+        print(len(aes_gcm_decrypt_try(k, n, enc, bytes("salah"))))
+        print(len(aes_gcm_decrypt_try(bytes("x"), n, enc, bytes("aad"))))
+        print(len(aes_gcm_decrypt_try(k, bytes("x"), enc, bytes("aad"))))
+        print(len(aes_gcm_decrypt_try(k, n, bytes("pendek"), bytes(""))))
+        let empty = aes_gcm_decrypt_try(k, n, aes_gcm_encrypt(k, n, bytes(""), bytes("")), bytes(""))
+        print(len(empty))
+        print(len(empty[0]))
+        let iv = unhex("00000000000000000000000000000000")
+        let cbc = aes_cbc_encrypt(k, iv, bytes("rahasia123"))
+        print(str(aes_cbc_decrypt_try(k, iv, cbc)[0]))
+        print(len(aes_cbc_decrypt_try(k, iv, slice(cbc, 0, 15))))
+        print(len(aes_cbc_decrypt_try(bytes("x"), iv, cbc)))
+        // Corrupt the last block: padding check must fail, not abort.
+        let rusak = slice(cbc, 0, len(cbc) - 1) + append(bytes(""), cbc[len(cbc) - 1] ^ 0xff)
+        print(len(aes_cbc_decrypt_try(k, iv, rusak)) <= 1)
+        print("masih hidup")
+    "#;
+    assert_eq!(
+        run(source),
+        "1\nhalo\n0\n0\n0\n0\n1\n0\nrahasia123\n0\n0\ntrue\nmasih hidup\n"
+    );
+    // The plain variants still abort on bad auth (programmer error path).
+    let project = Project::new(
+        "let k = unhex(\"00000000000000000000000000000000\")\n\
+         let n = unhex(\"000000000000000000000000\")\n\
+         print(aes_gcm_decrypt(k, n, aes_gcm_encrypt(k, n, bytes(\"x\"), bytes(\"\")), bytes(\"y\")))",
+    );
+    let out = execute(&mut project.gw("run"), false);
+    assert!(String::from_utf8(out.stderr).unwrap().contains("gcm authentication failed"));
+}
+
+#[test]
+fn atomic_file_save_chmod_rename_delete() {
+    let project = Project::new(
+        "print(make_dir(\"data/sub\"))\n\
+         print(make_dir(\"data/sub\"))\n\
+         print(write_bytes_atomic(\"data/sub/store.bin\", bytes(\"isi-v1\"), 0o600))\n\
+         print(file_mode(\"data/sub/store.bin\"))\n\
+         print(read_file(\"data/sub/store.bin\"))\n\
+         print(write_bytes_atomic(\"data/sub/store.bin\", bytes(\"isi-v2-panjang\"), 0o640))\n\
+         print(file_mode(\"data/sub/store.bin\"))\n\
+         print(read_file(\"data/sub/store.bin\"))\n\
+         print(chmod_file(\"data/sub/store.bin\", 0o600))\n\
+         print(file_mode(\"data/sub/store.bin\"))\n\
+         print(rename_file(\"data/sub/store.bin\", \"data/sub/store2.bin\"))\n\
+         print(exists(\"data/sub/store.bin\"))\n\
+         print(delete_file(\"data/sub/store2.bin\"))\n\
+         print(delete_file(\"data/sub/store2.bin\"))\n\
+         print(file_mode(\"data/sub/store2.bin\"))\n\
+         print(write_file_atomic(\"data/catatan.txt\", \"halo\", 0o644))\n\
+         print(read_file(\"data/catatan.txt\"))\n\
+         print(write_bytes_atomic(\"tidak-ada/x.bin\", bytes(\"x\"), 0o600))\n\
+         print(chmod_file(\"data/catatan.txt\", 99999))\n\
+         print(rename_file(\"tidak-ada\", \"data/x\"))\n",
+    );
+    let out = execute(&mut project.gw("run"), true);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "true\ntrue\ntrue\n384\nisi-v1\ntrue\n416\nisi-v2-panjang\ntrue\n384\n\
+         true\nfalse\ntrue\nfalse\n-1\ntrue\nhalo\nfalse\nfalse\nfalse\n"
+    );
+    // No temp files left behind, even after the failed atomic write.
+    for dir in ["data", "data/sub"] {
+        for entry in fs::read_dir(project.0.join(dir)).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.contains(".tmp."), "{dir}/{name}");
+        }
+    }
+}
+
+#[test]
+fn tcp_event_loop_poll_timeout_and_nonblocking() {
+    // One process, one thread: listener + two clients interleaved via
+    // fd_poll, the network client shape (socket + timers).
+    let source = r#"
+        let listener = tcp_listen(0)
+        let port = tcp_port(listener)
+        print(port > 0)
+        let a = tcp_connect_timeout("127.0.0.1", port, 2000)
+        let b = tcp_connect_timeout("127.0.0.1", port, 2000)
+        print(a >= 0 && b >= 0)
+        print(tcp_poll(listener, 1000))
+        let sa = tcp_accept(listener)
+        let sb = tcp_accept(listener)
+        print(sa >= 0 && sb >= 0)
+        let t0 = now_ms()
+        print(tcp_poll(sa, 150))
+        print(now_ms() - t0 >= 100)
+        print(len(tcp_recv_timeout(sa, 64, 50)))
+        print(tcp_send(a, bytes("halo-a")))
+        print(fd_poll([sa, sb], 1000))
+        print(str(tcp_recv_timeout(sa, 64, 0)))
+        print(fd_poll_write([b], 1000))
+        print(tcp_send_nb(b, bytes("halo-b")))
+        print(str(tcp_recv(sb, 64)))
+        tcp_close(a)
+        print(tcp_poll(sa, 1000))
+        print(len(tcp_recv_timeout(sa, 64, 0)))
+        let t1 = now_ms()
+        print(tcp_connect_timeout("127.0.0.1", port, 2000) >= 0)
+        print(now_ms() - t1 < 3000)
+        print(tcp_set_nonblocking(b, true))
+        print(len(tcp_recv_timeout(b, 64, 0)))
+        print(tcp_set_nonblocking(b, false))
+        print(fd_poll([], 10))
+        let mati = tcp_listen(0)
+        let port_mati = tcp_port(mati)
+        tcp_close(mati)
+        print(tcp_connect_timeout("127.0.0.1", port_mati, 500))
+        print("selesai")
+    "#;
+    assert_eq!(
+        run(source),
+        "true\ntrue\n1\ntrue\n0\ntrue\n0\n6\n[1, 0]\nhalo-a\n[1]\n6\nhalo-b\n\
+         1\n0\ntrue\ntrue\ntrue\n0\ntrue\n[]\n-1\nselesai\n"
+    );
+}
+
+#[test]
+fn zlib_gzip_python_vectors_roundtrip_and_recovery() {
+    // Hex vectors generated with Python zlib/gzip (level 6/0/9, a
+    // named gzip member, and a multi-member gzip stream).
+    let source = r#"
+        fn flip(b: bytes, i: int) -> bytes =
+            slice(b, 0, i) + append(bytes(""), b[i] ^ 0xff) + slice(b, i + 1, len(b))
+        let halo = bytes("halo dunia")
+        print(hex(zlib_compress(halo)[0]))
+        print(hex(zlib_compress(halo, 0)[0]))
+        print(hex(zlib_compress(halo, 9)[0]))
+        print(hex(gzip_compress(halo)[0]))
+        print(hex(zlib_compress(bytes(""))[0]))
+        print(hex(gzip_compress(bytes(""))[0]))
+        print(str(zlib_decompress(unhex("789ccb48ccc9574829cdcb4c040014f103d6"), 100)[0]))
+        print(str(zlib_decompress(unhex("7801010a00f5ff68616c6f2064756e696114f103d6"))[0]))
+        print(str(gzip_decompress(unhex("1f8b0808d202964902ff61707073746174652e62696e00cb48ccc9574829cdcb4c0400f2d3246b0a000000"), 100)[0]))
+        print(str(gzip_decompress(unhex("1f8b0800000000000203cb48ccc9570000133e3c74050000001f8b08000000000002034b29cdcb4c04003411b23a05000000"), 100)[0]))
+        let empty = zlib_decompress(unhex("789c030000000001"), 0)
+        print(len(empty))
+        print(len(empty[0]))
+        // Roundtrip data far past one stored block / window, every level.
+        let data = bytes("node iq attrs id abc from 628@example.com ")
+        while len(data) < 200000 { data = data + data }
+        data = slice(data, 0, 200000)
+        for level in [0, 1, 6, 9] {
+            let packed = zlib_compress(data, level)[0]
+            let back = zlib_decompress(packed, len(data))
+            print(len(back) == 1 && back[0] == data)
+            let gpacked = gzip_compress(data, level)[0]
+            let gback = gzip_decompress(gpacked, len(data))
+            print(len(gback) == 1 && gback[0] == data)
+        }
+        print(len(zlib_compress(data)[0]) < len(data) / 10)
+        // Output cap is a hard anti-zip-bomb limit, exact cap succeeds.
+        let packed = zlib_compress(data)[0]
+        print(len(zlib_decompress(packed, len(data) - 1)))
+        print(len(zlib_decompress(packed, -1)))
+        print(len(zlib_decompress(packed, 2000000000)))
+        // Corrupt/truncated/trailing input recovers as [], never aborts.
+        let z = zlib_compress(halo)[0]
+        print(len(zlib_decompress(flip(z, 5), 100)))
+        print(len(zlib_decompress(flip(z, len(z) - 1), 100)))
+        print(len(zlib_decompress(slice(z, 0, len(z) - 1), 100)))
+        print(len(zlib_decompress(z + bytes("x"), 100)))
+        print(len(zlib_decompress(bytes(""), 100)))
+        print(len(zlib_decompress(unhex("78bb") + slice(z, 2, len(z)), 100)))
+        let g = gzip_compress(halo)[0]
+        print(len(gzip_decompress(flip(g, len(g) - 8), 100)))
+        print(len(gzip_decompress(flip(g, len(g) - 1), 100)))
+        print(len(gzip_decompress(flip(g, 0), 100)))
+        print(len(gzip_decompress(slice(g, 0, len(g) - 1), 100)))
+        print(len(gzip_decompress(g + bytes("x"), 100)))
+        print(len(gzip_decompress(z, 100)))
+        print(len(zlib_decompress(g, 100)))
+        print(len(zlib_compress(halo, -1)))
+        print(len(zlib_compress(halo, 10)))
+        print(len(gzip_compress(halo, 99)))
+        print("masih hidup")
+    "#;
+    assert_eq!(
+        run(source),
+        "789ccb48ccc9574829cdcb4c040014f103d6\n\
+         7801010a00f5ff68616c6f2064756e696114f103d6\n\
+         78dacb48ccc9574829cdcb4c040014f103d6\n\
+         1f8b08000000000000ffcb48ccc9574829cdcb4c0400f2d3246b0a000000\n\
+         789c030000000001\n\
+         1f8b08000000000000ff03000000000000000000\n\
+         halo dunia\nhalo dunia\nhalo dunia\nhalo dunia\n1\n0\n\
+         true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n\
+         0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n\
+         masih hidup\n"
+    );
+    for source in [
+        "print(zlib_compress(\"x\"))",
+        "print(zlib_decompress(bytes(\"\"), \"x\"))",
+        "print(gzip_compress(bytes(\"\"), 1, 2))",
+        "print(arena_reset(\"x\"))",
+        "print(arena_mark(1))",
+    ] {
+        let project = Project::new(source);
+        execute(&mut project.gw("check"), false);
+    }
+}
+
+#[test]
+fn arena_mark_reset_reclaims_loop_temporaries() {
+    // Long-lived state is allocated before the mark; each iteration
+    // builds a record/map/array/compressed node, keeps only an int,
+    // and resets. Arena use must return exactly to the base, and the
+    // pre-mark state must survive untouched. This is explicit reset,
+    // not a GC: nothing allocated after a mark may be used past it.
+    let source = r#"
+        record Node { tag: str, attrs: {str: str}, kids: [Node] }
+        record State { name: str, total: int }
+        let state = State{name: "client", total: 0}
+        let keep = {"id": "abc"}
+        let base = arena_used()
+        let i = 0
+        while i < 20000 {
+            let mark = arena_mark()
+            let attrs = {"id": "x" + str(i), "from": "628@example.com"}
+            let node = Node{tag: "iq", attrs: attrs, kids: []}
+            node.kids = append(node.kids, Node{tag: "pair", attrs: {}, kids: []})
+            let packed = zlib_compress(bytes(str(node)))[0]
+            let back = zlib_decompress(packed, 10000)
+            state.total += len(back[0]) + len(node.kids)
+            if !arena_reset(mark) { print("reset gagal") }
+            i += 1
+        }
+        print(arena_used() == base)
+        print(state.name)
+        print(state.total > 20000)
+        print(keep)
+        // Nested marks: resetting the outer spends the inner too.
+        let outer = arena_mark()
+        let before = arena_used()
+        let big = bytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        while len(big) < 50000 { big = big + big }
+        print(arena_used() > before)
+        let inner = arena_mark()
+        let tmp = big + big
+        print(len(tmp) > 50000)
+        print(arena_reset(inner))
+        print(arena_reset(inner))
+        print(arena_reset(outer))
+        print(arena_reset(outer))
+        print(arena_used() == before)
+        print(arena_reset(999999))
+        print(arena_reset(0))
+        print(arena_reset(-1))
+        print(state)
+        // Scratch buffers do not land in the arena: receiving a small
+        // packet with a 64 KiB buffer and polling keep only the exact
+        // result, not the whole buffer.
+        let listener = tcp_listen(0)
+        let client = tcp_connect("127.0.0.1", tcp_port(listener))
+        let server = tcp_accept(listener)
+        print(tcp_send(client, bytes("halo")))
+        let before_recv = arena_used()
+        let got = tcp_recv(server, 65536)
+        print(str(got))
+        print(arena_used() - before_recv < 1024)
+        let before_poll = arena_used()
+        print(fd_poll([server], 0))
+        print(arena_used() - before_poll < 1024)
+    "#;
+    assert_eq!(
+        run(source),
+        "true\nclient\ntrue\n{id: abc}\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\n\
+         true\nfalse\nfalse\nfalse\nState{name: client, total: 2128890}\n4\nhalo\ntrue\n[0]\ntrue\n"
+    );
+}
+
+#[test]
+fn len_counts_codepoints_through_every_string_path() {
+    let source = r#"
+        let s = "héllo" + "🌏" + str(42)
+        print(len(s))
+        print(len(substr(s, 0, 7)))
+        print(len(str(slice(bytes(s), 0, 6))))
+        let b = bytes("é")
+        b = append(b, 0x80)
+        print(len(b))
+        print(len(str(b)))
+        let xs = ["🌏🌏", "ab"]
+        print(len(xs[0]) + len(xs[1]))
+        print(len(str([1, 2])))
+        print(len(""))
+    "#;
+    assert_eq!(run(source), "8\n6\n5\n3\n1\n4\n6\n0\n");
+}
+
+#[test]
+fn runtime_bounds_and_truncation_guards() {
+    // int() parses the full i64 range, including the minimum.
+    // A huge fd must not truncate to a real one (stdout), and an
+    // out-of-range port must not wrap to a valid one.
+    let source = r#"
+        print(int("-9223372036854775808"))
+        print(int("9223372036854775807"))
+        tcp_close(4294967297)
+        print("stdout alive")
+        print(tcp_listen(65536))
+        print(tcp_listen(-1))
+        print(tcp_connect("127.0.0.1", 70000))
+        print(tcp_poll(4294967297, 0))
+        print(fd_poll([4294967297], 0))
+        print(exists("nope\0/etc/passwd"))
+        print(env("HOME\0X") == "")
+    "#;
+    assert_eq!(
+        run(source),
+        "-9223372036854775808\n9223372036854775807\nstdout alive\n-1\n-1\n-1\n-1\n[-1]\nfalse\ntrue\n"
+    );
+    // Embedded NUL in a float literal text is invalid, not a prefix.
+    let project = Project::new("print(float(\"1.5\\0junk\"))");
+    execute(&mut project.gw("run"), false);
+}
+
+#[test]
+fn distinct_cyclic_records_fail_equality_cleanly() {
+    let source = r#"
+        record Link { name: str, next: [Link] }
+        let a = Link{name: "a", next: []}
+        a.next = append(a.next, a)
+        let b = Link{name: "a", next: []}
+        b.next = append(b.next, b)
+        print(a == b)
+    "#;
+    let project = Project::new(source);
+    let out = execute(&mut project.gw("run"), false);
+    assert!(String::from_utf8(out.stderr).unwrap().contains("R010"));
+}
+
+#[test]
+fn ffi_calls_libm_and_libc() {
+    // Needs the system cc (like --release); skip where unavailable.
+    if Command::new("cc").arg("--version").output().is_err() {
+        return;
+    }
+    let source = r#"
+        extern "m" fn sqrt(x: float) -> float
+        extern "m" fn pow(x, y: float) -> float
+        extern fn strcmp(a, b: str) -> int
+        extern fn getenv(name: str) -> str
+        print(sqrt(16.0))
+        print(pow(2.0, 10.0))
+        print(strcmp("abc", "abc"))
+        print(strcmp("abc", "abd") < 0)
+        print(len(getenv("GWEJH_FFI_MISSING_VAR_XYZ")))
+    "#;
+    assert_eq!(run(source), "4.0\n1024.0\n0\ntrue\n0\n");
+}
+
+#[test]
+fn fondasi_08_methods_rest_pipe_optional_regex() {
+    let source = r#"
+        import "std:queue"
+        enum Status { Pending, Done }
+        record User {
+            name: str,
+            age: int = 0,
+            fn greet(prefix: str = "halo") -> str = prefix + " " + self.name
+        }
+        fn total(...nums: int) -> int = sum(nums)
+        fn parse_age(text: str) -> int! {
+            let n = parse_int_try(text)
+            if len(n) == 0 { return err("bukan angka") }
+            return ok(n[0])
+        }
+        let u = User{name: "Pengguna", age: 20}
+        print(u.greet())
+        print(total(1, 2, 3), total(...[4, 5]))
+        print("  x " |> trim() |> upper())
+        let maybe: int? = none
+        print(maybe ?? 42)
+        print(Status.Done)
+        match Status.Done { case Status.Done { print("selesai") } else { print("belum") } }
+        let (num, word) = (1, "satu")
+        print(num, word)
+        print([x * 2 for x in [1, 2, 3] if x > 1])
+        print(regex_find("^\\.([a-z]+) (.+)$", ".menu halo"))
+        print(regex_match("(a+)+$", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"))
+        print(split("a,b", ","), sort([3, 1, 2]))
+        if ok age = parse_age("33") { print(age) }
+        let q = queue_new()
+        q.push("satu")
+        print(q.pop() ?? "-")
+        assert_eq(total(2, 3), 5)
+    "#;
+    assert_eq!(
+        run(source),
+        "halo Pengguna\n6 9\nX\n42\nStatus.Done\nselesai\n1 satu\n[4, 6]\n[.menu halo, menu, halo]\nfalse\n[a, b] [1, 2, 3]\n33\nsatu\n"
+    );
+}

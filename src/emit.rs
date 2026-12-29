@@ -1,0 +1,1981 @@
+use crate::check::Types;
+use crate::diagnostic::{MapLocations, SourceMap};
+use crate::syntax::*;
+use std::collections::HashMap;
+use std::fmt::Write;
+
+/// Returns the generated C plus the system libraries reachable extern
+/// (FFI) declarations need, in declaration order, deduplicated.
+pub fn emit(
+    program: &[Function],
+    types: &Types,
+    file: &[u8],
+    map: &SourceMap,
+    eval: bool,
+) -> (String, Vec<String>, bool) {
+    let mut c = Emitter {
+        types,
+        program: program.iter().map(|f| (f.name.as_str(), f)).collect(),
+        enums: types.enums.iter().map(|d| (d.name.as_str(), d)).collect(),
+        records: types
+            .records
+            .iter()
+            .map(|decl| (decl.name.as_str(), decl))
+            .collect(),
+        locations: MapLocations::new(map.clone()),
+        out: String::from(include_str!("../runtime/gw.h")),
+        indent: 0,
+        next_temp: 0,
+        current_ret: Type::Void,
+    };
+    c.line(format!("\nconst char gc_file[] = {};", quoted_bytes(file)));
+    c.record_helpers();
+
+    // Dead-function elimination: importing a library must not make the
+    // C compiler chew through every function in it. Only functions
+    // reachable from main are declared and defined; the checker has
+    // already validated the rest.
+    let reachable = reachable(program);
+    let mut libs: Vec<String> = Vec::new();
+    let mut ffi = false;
+    for decl in &types.externs {
+        if !reachable.contains(decl.name.as_str()) {
+            continue;
+        }
+        ffi = true;
+        c.extern_wrapper(decl);
+        if let Some(lib) = &decl.lib {
+            if !libs.contains(lib) {
+                libs.push(lib.clone());
+            }
+        }
+    }
+    let program: Vec<&Function> = program
+        .iter()
+        .filter(|f| reachable.contains(f.name.as_str()))
+        .collect();
+
+    // Declare everything first, including mutually recursive functions.
+    for f in &program {
+        c.line(format!("{};", signature(f, types)));
+    }
+    for f in &program {
+        c.out.push('\n');
+        c.next_temp = 0;
+        c.current_ret = types.ret[&f.name].clone();
+        c.open(signature(f, types));
+        // `eval` shows the last value without touching the AST or moving
+        // diagnostics. An explicit print() already returns void.
+        match f.body.split_last() {
+            Some((
+                Stmt {
+                    kind: StmtKind::Expr(e),
+                    ..
+                },
+                rest,
+            )) if eval && f.name == "main" && c.ty(e) != &Type::Void => {
+                c.statements(rest);
+                let print = c.call("print", std::slice::from_ref(e), 0, e.pos);
+                c.line(format!("{print};"));
+            }
+            _ => c.statements(&f.body),
+        }
+        c.close();
+    }
+
+    c.out.push('\n');
+    c.open("int main(int argc, char **argv)");
+    c.line("gc_init(argc, argv);");
+    c.line("gw_f_main();");
+    c.line("gc_cleanup();");
+    c.line("return 0;");
+    c.close();
+    (c.out, libs, ffi)
+}
+
+fn reachable(program: &[Function]) -> std::collections::HashSet<String> {
+    fn expr(e: &Expr, out: &mut Vec<String>) {
+        match &e.kind {
+            ExprKind::Call(name, args) => {
+                out.push(name.clone());
+                for arg in args { expr(arg, out); }
+            }
+            ExprKind::CallExpr(f, args) => {
+                expr(f, out);
+                for arg in args { expr(arg, out); }
+            }
+            ExprKind::MethodCall(object, method, args, _) => {
+                out.push(format!(".{method}"));
+                expr(object, out);
+                for arg in args { expr(arg, out); }
+            }
+            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
+                items.iter().for_each(|i| expr(i, out))
+            }
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => { expr(a, out); expr(b, out); }
+            ExprKind::Choose(a, b, c) => { expr(a, out); expr(b, out); expr(c, out); }
+            ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
+            | ExprKind::Spread(a) | ExprKind::Try(a) => expr(a, out),
+            ExprKind::Record(name, fields) => {
+                // Field defaults may reference consts only, no calls.
+                let _ = name;
+                fields.iter().for_each(|(_, v)| expr(v, out))
+            }
+            ExprKind::Map(entries) => entries.iter().for_each(|(k, v)| { expr(k, out); expr(v, out); }),
+            ExprKind::Reduce(_, proj, _, source, pred)
+            | ExprKind::Comprehension(proj, _, source, pred) => {
+                expr(proj, out); expr(source, out);
+                if let Some(pred) = pred { expr(pred, out); }
+            }
+            ExprKind::Slice(a, b, c) => {
+                expr(a, out);
+                if let Some(b) = b { expr(b, out); }
+                if let Some(c) = c { expr(c, out); }
+            }
+            ExprKind::Var(name) => out.push(name.clone()),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+            | ExprKind::NoneLit => {}
+        }
+    }
+    fn stmts(body: &[Stmt], out: &mut Vec<String>) {
+        for stmt in body {
+            match &stmt.kind {
+                StmtKind::Let(_, _, e) | StmtKind::Expr(e) | StmtKind::Return(Some(e))
+                | StmtKind::LetPattern(_, _, e) => expr(e, out),
+                StmtKind::Assign(target, _, e) => { expr(target, out); expr(e, out); }
+                StmtKind::If(cond, yes, no) | StmtKind::IfLet(_, cond, yes, no, _) => {
+                    expr(cond, out); stmts(yes, out); stmts(no, out);
+                }
+                StmtKind::While(cond, body) | StmtKind::For(_, cond, body)
+                | StmtKind::ForPair(_, _, cond, body) => { expr(cond, out); stmts(body, out); }
+                StmtKind::Match(subject, cases, otherwise) => {
+                    expr(subject, out);
+                    for (pattern, body) in cases { expr(pattern, out); stmts(body, out); }
+                    stmts(otherwise, out);
+                }
+                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            }
+        }
+    }
+    let by_name: HashMap<&str, &Function> = program.iter().map(|f| (f.name.as_str(), f)).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec!["main".to_string()];
+    while let Some(name) = stack.pop() {
+        if let Some(method) = name.strip_prefix('.') {
+            for candidate in by_name.keys() {
+                if candidate.contains('.') && candidate.rsplit('.').next() == Some(method) {
+                    stack.push(candidate.to_string());
+                }
+            }
+            continue;
+        }
+        if !seen.insert(name.clone()) { continue; }
+        if let Some(f) = by_name.get(name.as_str()) {
+            let mut calls = Vec::new();
+            stmts(&f.body, &mut calls);
+            stack.extend(calls);
+        }
+    }
+    seen
+}
+
+fn normalize_type(ty: &Type, types: &Types) -> Type {
+    match ty {
+        Type::Record(name) if types.enums.iter().any(|e| &e.name == name) => Type::Enum(name.clone()),
+        Type::Array(item) => Type::Array(Box::new(normalize_type(item, types))),
+        Type::Map(item) => Type::Map(Box::new(normalize_type(item, types))),
+        Type::Optional(item) => Type::Optional(Box::new(normalize_type(item, types))),
+        Type::Tuple(items) => Type::Tuple(items.iter().map(|i| normalize_type(i, types)).collect()),
+        Type::Func(params, ret) => Type::Func(
+            params.iter().map(|i| normalize_type(i, types)).collect(),
+            Box::new(normalize_type(ret, types)),
+        ),
+        Type::Result(ok, err) => Type::Result(
+            Box::new(normalize_type(ok, types)),
+            Box::new(normalize_type(err, types)),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn c_type(ty: &Type) -> &'static str {
+    match ty {
+        Type::Int => "gc_int",
+        Type::Float => "gc_float",
+        Type::Bool => "gc_bool",
+        Type::Str | Type::Bytes => "gc_str",
+        Type::Array(_) | Type::Optional(_) | Type::Result(..) => "gc_arr",
+        Type::Record(_) | Type::Tuple(_) => "gc_rec",
+        Type::Map(_) => "gc_map *",
+        Type::Enum(_) => "gc_int",
+        Type::Func(..) => "void *",
+        Type::Void => "void",
+    }
+}
+
+fn tag_of(ty: &Type) -> &'static str {
+    match ty {
+        Type::Int => "GC_INT",
+        Type::Float => "GC_FLOAT",
+        Type::Bool => "GC_BOOL",
+        Type::Str => "GC_STR",
+        Type::Bytes => "GC_BYTES",
+        Type::Record(_) | Type::Tuple(_) => "GC_REC",
+        Type::Map(_) => "GC_MAP",
+        Type::Array(_) | Type::Optional(_) | Type::Result(..) => "GC_ARR",
+        Type::Enum(_) => "GC_INT",
+        Type::Func(..) => "GC_FUNC",
+        Type::Void => unreachable!("void has no runtime tag"),
+    }
+}
+
+// Descriptor carrying a record's str/eq helpers, for values stored
+// inside arrays and maps where the static type is erased to a tag.
+fn aux_of(ty: &Type) -> String {
+    match ty {
+        Type::Record(name) => format!("(void *)&{}", symbol("gw_desc_", name)),
+        _ => "0".into(),
+    }
+}
+
+fn slot_member(ty: &Type) -> &'static str {
+    match ty {
+        Type::Int => "i",
+        Type::Float => "f",
+        Type::Bool => "b",
+        Type::Str | Type::Bytes => "s",
+        Type::Array(_) | Type::Optional(_) | Type::Result(..) => "a",
+        Type::Record(_) | Type::Tuple(_) => "r",
+        Type::Map(_) => "m",
+        Type::Enum(_) => "i",
+        Type::Func(..) => "p",
+        Type::Void => unreachable!("void cannot be stored"),
+    }
+}
+
+fn element_type(ty: &Type) -> &Type {
+    match ty {
+        Type::Array(element) => element,
+        _ => unreachable!("expected a checked array type"),
+    }
+}
+
+// Escape the escape marker too, so that distinct source names never alias.
+fn symbol(prefix: &str, name: &str) -> String {
+    let mut result = String::from(prefix);
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() {
+            result.push(b as char);
+        } else {
+            write!(result, "_{b:02x}").unwrap();
+        }
+    }
+    result
+}
+
+fn signature(f: &Function, types: &Types) -> String {
+    let ret = c_type(&types.ret[&f.name]);
+    let name = symbol("gw_f_", &f.name);
+    let args = if f.args.is_empty() {
+        String::from("void")
+    } else {
+        f.args
+            .iter()
+            .zip(&types.signatures[&f.name])
+            .map(|((n, _), ty)| format!("{} {}", c_type(ty), symbol("gw_v_", n)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!("static {ret} {name}({args})")
+}
+
+fn quoted(s: &str) -> String {
+    quoted_bytes(s.as_bytes())
+}
+
+fn quoted_bytes(bytes: &[u8]) -> String {
+    // Fixed-width octal preserves embedded NULs and UTF-8 bytes, and cannot
+    // absorb a digit from the next byte or form a C99 trigraph.
+    let mut result = String::from("\"");
+    for byte in bytes {
+        write!(result, "\\{byte:03o}").unwrap();
+    }
+    result.push('"');
+    result
+}
+
+fn const_int(e: &Expr) -> Option<i64> {
+    match &e.kind {
+        ExprKind::Int(n) => Some(*n),
+        ExprKind::Unary(op, operand) if op == "-" => const_int(operand)?.checked_neg(),
+        _ => None,
+    }
+}
+
+fn const_element(e: &Expr, element: &Type) -> Option<String> {
+    match (element, &e.kind) {
+        (Type::Int, _) => const_int(e).map(|n| {
+            if n == i64::MIN {
+                String::from("(-9223372036854775807LL - 1LL)")
+            } else {
+                format!("{n}LL")
+            }
+        }),
+        (Type::Bool, ExprKind::Bool(b)) => Some(u8::from(*b).to_string()),
+        (Type::Float, ExprKind::Float(v)) => Some(format!("{v:?}")),
+        (Type::Float, ExprKind::Unary(op, operand)) if op == "-" => match &operand.kind {
+            ExprKind::Float(v) => Some(format!("{:?}", -v)),
+            _ => None,
+        },
+        (Type::Str, ExprKind::Str(text)) => Some(format!(
+            "{{{}, {}, 0, {}}}",
+            quoted(text),
+            text.len(),
+            text.chars().count()
+        )),
+        _ => None,
+    }
+}
+
+struct Emitter<'a> {
+    types: &'a Types,
+    program: HashMap<&'a str, &'a Function>,
+    enums: HashMap<&'a str, &'a EnumDecl>,
+    records: HashMap<&'a str, &'a RecordDecl>,
+    locations: MapLocations,
+    out: String,
+    indent: usize,
+    next_temp: usize,
+    current_ret: Type,
+}
+
+impl<'a> Emitter<'a> {
+    fn line(&mut self, text: impl AsRef<str>) {
+        for _ in 0..self.indent {
+            self.out.push_str("    ");
+        }
+        self.out.push_str(text.as_ref());
+        self.out.push('\n');
+    }
+
+    fn open(&mut self, header: impl AsRef<str>) {
+        self.line(format!("{} {{", header.as_ref()));
+        self.indent += 1;
+    }
+
+    fn close(&mut self) {
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    fn ty(&self, e: &Expr) -> &'a Type {
+        &self.types.expr[&e.pos]
+    }
+
+    fn fresh(&mut self) -> String {
+        let name = format!("gw_t_{}", self.next_temp);
+        self.next_temp += 1;
+        name
+    }
+
+    fn field_index(&self, record: &str, field: &str) -> (usize, Type) {
+        let decl = self.records[record];
+        let index = decl
+            .fields
+            .iter()
+            .position(|(name, _)| name == field)
+            .expect("checked field");
+        (index, normalize_type(&decl.fields[index].1, self.types))
+    }
+
+    // One str/eq helper pair per record, declared before use so records
+    // may nest each other (and themselves through arrays/maps) freely.
+    fn record_helpers(&mut self) {
+        for decl in &self.types.records {
+            let name = symbol("", &decl.name);
+            self.line(format!("static gc_str gw_rec_str_{name}(gc_rec gw_r);"));
+            self.line(format!(
+                "static gc_bool gw_rec_eq_{name}(gc_rec gw_a, gc_rec gw_b);"
+            ));
+            self.line(format!(
+                "static void gw_rec_append_{name}(gc_rec gw_r, gc_sb *gw_sb);"
+            ));
+            self.line(format!(
+                "static const gc_rec_desc gw_desc_{name} = {{gw_rec_str_{name}, gw_rec_eq_{name}, gw_rec_append_{name}}};"
+            ));
+        }
+        for decl in &self.types.records {
+            let name = symbol("", &decl.name);
+            self.out.push('\n');
+            // Append into a scratch builder: one arena string for the
+            // whole nested value instead of one per concat step.
+            self.open(format!(
+                "static void gw_rec_append_{name}(gc_rec gw_r, gc_sb *gw_sb)"
+            ));
+            self.line("if (!gc_str_enter()) { gc_sb_append(gw_sb, \"...\", 3); return; }");
+            let head = format!("{}{{", decl.name);
+            self.line(format!(
+                "gc_sb_append(gw_sb, {}, {});",
+                quoted(&head),
+                head.len()
+            ));
+            for (i, (field, raw_ty)) in decl.fields.iter().enumerate() {
+                let ty = &normalize_type(raw_ty, self.types);
+                let label = if i == 0 {
+                    format!("{field}: ")
+                } else {
+                    format!(", {field}: ")
+                };
+                self.line(format!(
+                    "gc_sb_append(gw_sb, {}, {});",
+                    quoted(&label),
+                    label.len()
+                ));
+                self.line(format!(
+                    "gc_slot_str_append(gw_r[{i}], {}, {}, gw_sb);",
+                    tag_of(ty),
+                    aux_of(ty)
+                ));
+            }
+            self.line("gc_sb_append(gw_sb, \"}\", 1);");
+            self.line("gc_str_leave();");
+            self.close();
+            self.open(format!("static gc_str gw_rec_str_{name}(gc_rec gw_r)"));
+            self.line("gc_sb gw_sb;");
+            self.line("gc_sb_init(&gw_sb);");
+            self.line(format!("gw_rec_append_{name}(gw_r, &gw_sb);"));
+            self.line("return gc_sb_finish(&gw_sb);");
+            self.close();
+            self.open(format!(
+                "static gc_bool gw_rec_eq_{name}(gc_rec gw_a, gc_rec gw_b)"
+            ));
+            self.line("if (gw_a == gw_b) return 1;");
+            let checks: Vec<String> = decl
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(i, (_, ty))| {
+                    let ty = normalize_type(ty, self.types);
+                    format!(
+                        "gc_slot_eq(gw_a[{i}], gw_b[{i}], {}, {})",
+                        tag_of(&ty),
+                        aux_of(&ty)
+                    )
+                })
+                .collect();
+            self.line(format!("return {};", checks.join(" && ")));
+            self.close();
+        }
+    }
+
+    // One wrapper per reachable extern: the C prototype uses the
+    // real ABI types (int return, double, const char *), the wrapper
+    // speaks gc_* types and copies str arguments in/out. int
+    // arguments travel in a 64-bit register/stack slot, so a callee
+    // reading a C int or unsigned int sees the low 32 bits; an int
+    // return is a C int, sign-extended. Pointers, structs, varargs
+    // and callbacks are not in the FFI subset.
+    fn extern_wrapper(&mut self, decl: &ExternDecl) {
+        fn c_param(ty: &Type) -> &'static str {
+            match ty {
+                Type::Int => "long long",
+                Type::Float => "double",
+                Type::Bool => "int",
+                Type::Str => "const char *",
+                _ => unreachable!("checked extern type"),
+            }
+        }
+        fn c_ret(ty: &Type) -> &'static str {
+            match ty {
+                Type::Int | Type::Bool => "int",
+                Type::Float => "double",
+                Type::Str => "const char *",
+                Type::Void => "void",
+                _ => unreachable!("checked extern type"),
+            }
+        }
+        let params = if decl.args.is_empty() {
+            "void".to_string()
+        } else {
+            decl.args
+                .iter()
+                .map(|(_, ty)| c_param(ty).to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        self.line(format!("{} {}({});", c_ret(&decl.ret), decl.name, params));
+        let wrapper_args = decl
+            .args
+            .iter()
+            .map(|(name, ty)| format!("{} {}", c_type(ty), symbol("gw_v_", name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let wrapper_args = if wrapper_args.is_empty() {
+            "void".to_string()
+        } else {
+            wrapper_args
+        };
+        self.open(format!(
+            "static {} {}({})",
+            c_type(&decl.ret),
+            symbol("gw_x_", &decl.name),
+            wrapper_args
+        ));
+        let mut call_args = Vec::new();
+        let mut frees = Vec::new();
+        for (name, ty) in &decl.args {
+            let var = symbol("gw_v_", name);
+            match ty {
+                Type::Str => {
+                    let tmp = self.fresh();
+                    self.line(format!("char *{tmp} = gc_cstr_alloc({var});"));
+                    frees.push(tmp.clone());
+                    call_args.push(tmp);
+                }
+                Type::Bool => call_args.push(format!("({var} ? 1 : 0)")),
+                _ => call_args.push(var),
+            }
+        }
+        let call = format!("{}({})", decl.name, call_args.join(", "));
+        match decl.ret {
+            Type::Void => {
+                self.line(format!("{call};"));
+            }
+            Type::Str => {
+                let tmp = self.fresh();
+                self.line(format!("const char *{tmp} = {call};"));
+                for free in &frees {
+                    self.line(format!("gc_cstr_free({free});"));
+                }
+                self.line(format!("return gc_from_cstr({tmp});"));
+                self.close();
+                return;
+            }
+            Type::Bool => {
+                let tmp = self.fresh();
+                self.line(format!("int {tmp} = {call};"));
+                for free in &frees {
+                    self.line(format!("gc_cstr_free({free});"));
+                }
+                self.line(format!("return {tmp} != 0;"));
+                self.close();
+                return;
+            }
+            _ => {
+                let tmp = self.fresh();
+                self.line(format!("{} {tmp} = {call};", c_type(&decl.ret)));
+                for free in &frees {
+                    self.line(format!("gc_cstr_free({free});"));
+                }
+                self.line(format!("return {tmp};"));
+                self.close();
+                return;
+            }
+        }
+        for free in &frees {
+            self.line(format!("gc_cstr_free({free});"));
+        }
+        self.close();
+    }
+
+    fn open_for(&mut self, name: &str, source: &Expr) {
+        self.open_for_pair(None, name, source);
+    }
+
+    fn open_for_pair(&mut self, index_name: Option<&str>, name: &str, source: &Expr) {
+        // Snapshot the iterable once, even if the body reassigns it.
+        // Iterating a map snapshots its keys in insertion order.
+        let array = if matches!(self.ty(source), Type::Map(_)) {
+            let map = self.stage(source);
+            let keys = self.fresh();
+            self.line(format!("gc_arr {keys} = gc_map_keys({map});"));
+            keys
+        } else {
+            self.stage(source)
+        };
+        let i = self.fresh();
+        let var = symbol("gw_v_", name);
+        let element = match self.ty(source) {
+            Type::Map(_) => Type::Str,
+            ty => element_type(ty).clone(),
+        };
+        let element = &element;
+        self.open(format!("for (gc_int {i} = 0; {i} < {array}.len; ++{i})"));
+        if let Some(index_name) = index_name {
+            self.line(format!("gc_int {} = {i};", symbol("gw_v_", index_name)));
+        }
+        if element == &Type::Int {
+            // Integer arrays can also be lazy ranges with no backing data.
+            self.line(format!("gc_int {var} = gc_get_int({array}, {i});"));
+        } else {
+            let ty = c_type(element);
+            self.line(format!("{ty} {var} = (({ty} *){array}.data)[{i}];"));
+        }
+    }
+
+    fn statements(&mut self, body: &[Stmt]) {
+        for stmt in body {
+            match &stmt.kind {
+                StmtKind::Let(name, _, e) => {
+                    let value = self.expr(e);
+                    let ty = c_type(self.ty(e));
+                    let var = symbol("gw_v_", name);
+                    self.line(format!("{ty} {var} = {value};"));
+                }
+                StmtKind::Assign(target, op, e) => self.assign(target, op.as_deref(), e),
+                StmtKind::If(cond, yes, no) => {
+                    let test = self.expr(cond);
+                    self.open(format!("if ({test})"));
+                    self.statements(yes);
+                    self.close();
+                    if !no.is_empty() {
+                        self.open("else");
+                        self.statements(no);
+                        self.close();
+                    }
+                }
+                StmtKind::While(cond, body) => {
+                    // All the condition's temporaries must run on every test.
+                    self.open("for (;;)");
+                    let test = self.expr(cond);
+                    self.line(format!("if (!({test})) break;"));
+                    self.statements(body);
+                    self.close();
+                }
+                StmtKind::For(name, source, body) => {
+                    self.open_for(name, source);
+                    self.statements(body);
+                    self.close();
+                }
+                StmtKind::ForPair(index_name, name, source, body) => {
+                    self.open_for_pair(Some(index_name), name, source);
+                    self.statements(body);
+                    self.close();
+                }
+                StmtKind::Break => self.line("break;"),
+                StmtKind::Continue => self.line("continue;"),
+                StmtKind::Match(subject, cases, otherwise) => {
+                    let subject_ty = self.ty(subject).clone();
+                    let value = self.stage(subject);
+                    let pos = self.locations.packed(stmt.pos);
+                    for (pattern, body) in cases {
+                        let pattern_value = self.stage(pattern);
+                        let equal = self.apply_op("==", &value, &pattern_value, &subject_ty, pos);
+                        self.open(format!("if ({equal})"));
+                        self.statements(body);
+                        self.close();
+                        self.open("else");
+                    }
+                    self.statements(otherwise);
+                    for _ in cases { self.close(); }
+                }
+                StmtKind::LetPattern(names, record_pattern, e) => {
+                    let source_ty = self.ty(e).clone();
+                    let value = self.stage(e);
+                    let pos = self.locations.packed(stmt.pos);
+                    for (index, name) in names.iter().enumerate() {
+                        let var = symbol("gw_v_", name);
+                        if *record_pattern {
+                            let Type::Record(record) = &source_ty else { unreachable!() };
+                            let (field_index, field_ty) = self.field_index(record, name);
+                            self.line(format!("{} {var} = {value}[{field_index}].{};",
+                                c_type(&field_ty), slot_member(&field_ty)));
+                        } else if let Type::Tuple(items) = &source_ty {
+                            let item = &items[index];
+                            self.line(format!("{} {var} = {value}[{index}].{};",
+                                c_type(item), slot_member(item)));
+                        } else if let Type::Array(item) = &source_ty {
+                            if **item == Type::Int {
+                                self.line(format!("gc_int {var} = gc_index_int({value}, {index}, {pos});"));
+                            } else {
+                                self.line(format!("{} {var} = *({} *)gc_index({value}, {index}, {pos});",
+                                    c_type(item), c_type(item)));
+                            }
+                        } else { unreachable!("checked destructuring") }
+                    }
+                }
+                StmtKind::IfLet(name, source, yes, no, is_ok) => {
+                    let source_ty = self.ty(source).clone();
+                    let value = self.stage(source);
+                    let inner = match &source_ty {
+                        Type::Optional(inner) => (**inner).clone(),
+                        Type::Result(ok, _) => (**ok).clone(),
+                        _ => unreachable!("checked if let"),
+                    };
+                    let test = if *is_ok { format!("{value}.len == 1") } else { format!("{value}.len > 0") };
+                    self.open(format!("if ({test})"));
+                    let var = symbol("gw_v_", name);
+                    if inner == Type::Int {
+                        self.line(format!("gc_int {var} = gc_get_int({value}, 0);"));
+                    } else {
+                        self.line(format!("{} {var} = (({} *){value}.data)[0];", c_type(&inner), c_type(&inner)));
+                    }
+                    self.statements(yes);
+                    self.close();
+                    if !no.is_empty() {
+                        self.open("else");
+                        self.statements(no);
+                        self.close();
+                    }
+                }
+                StmtKind::Return(None) => self.line("return;"),
+                StmtKind::Return(Some(e)) => {
+                    let value = self.expr(e);
+                    if self.ty(e) == &Type::Void {
+                        self.line(format!("{value};"));
+                        self.line("return;");
+                    } else {
+                        self.line(format!("return {value};"));
+                    }
+                }
+                StmtKind::Expr(e) => {
+                    let value = self.expr(e);
+                    self.line(format!("(void)({value});"));
+                }
+            }
+        }
+    }
+
+    // Assignment evaluates the target chain, then (for compound ops)
+    // reads the current value, then the right-hand side: left to right,
+    // each part exactly once.
+    fn assign(&mut self, target: &Expr, op: Option<&str>, e: &Expr) {
+        let pos = self.locations.packed(target.pos);
+        let ty = self.ty(target).clone();
+        match &target.kind {
+            ExprKind::Var(name) => {
+                let var = symbol("gw_v_", name);
+                let value = match op {
+                    None => self.expr(e),
+                    Some(op) => {
+                        let current = self.fresh();
+                        self.line(format!("{} {current} = {var};", c_type(&ty)));
+                        let rhs = self.stage(e);
+                        self.apply_op(op, &current, &rhs, &ty, pos)
+                    }
+                };
+                self.line(format!("{var} = {value};"));
+            }
+            ExprKind::Field(object, field) => {
+                let record = match self.ty(object) {
+                    Type::Record(name) => name.clone(),
+                    _ => unreachable!("checked field target"),
+                };
+                let (index, _) = self.field_index(&record, field);
+                let object = self.stage(object);
+                let place = format!("{object}[{index}].{}", slot_member(&ty));
+                let value = match op {
+                    None => self.expr(e),
+                    Some(op) => {
+                        let current = self.fresh();
+                        self.line(format!("{} {current} = {place};", c_type(&ty)));
+                        let rhs = self.stage(e);
+                        self.apply_op(op, &current, &rhs, &ty, pos)
+                    }
+                };
+                self.line(format!("{place} = {value};"));
+            }
+            ExprKind::Index(container, key) => {
+                // Checked: only map entries are assignable through [].
+                let map = self.stage(container);
+                let key = self.stage(key);
+                let value = match op {
+                    None => self.stage(e),
+                    Some(op) => {
+                        let current = self.fresh();
+                        self.line(format!(
+                            "{} {current} = gc_map_get({map}, {key}, {pos}).{};",
+                            c_type(&ty),
+                            slot_member(&ty)
+                        ));
+                        let rhs = self.stage(e);
+                        let combined = self.apply_op(op, &current, &rhs, &ty, pos);
+                        let staged = self.fresh();
+                        self.line(format!("{} {staged} = {combined};", c_type(&ty)));
+                        staged
+                    }
+                };
+                let slot = self.fresh();
+                self.line(format!("gc_slot {slot};"));
+                self.line(format!("{slot}.{} = {value};", slot_member(&ty)));
+                self.line(format!("gc_map_set({map}, {key}, {slot});"));
+            }
+            _ => unreachable!("checked assignment target"),
+        }
+    }
+
+    // C does not order argument or operand evaluation. Finish each operand
+    // in a separate statement before starting the next one.
+    fn stage(&mut self, e: &Expr) -> String {
+        let value = self.expr(e);
+        let tmp = self.fresh();
+        let ty = c_type(self.ty(e));
+        self.line(format!("{ty} {tmp} = {value};"));
+        tmp
+    }
+
+    fn wrap_optional(&mut self, value: String, inner: &Type) -> String {
+        let tmp = self.fresh();
+        self.line(format!("{} {tmp} = {value};", c_type(inner)));
+        format!("gc_opt_some(&{tmp}, {}, {})", tag_of(inner), aux_of(inner))
+    }
+
+    fn value_to_str(&mut self, ty: &Type, value: String) -> String {
+        match ty {
+            Type::Int => format!("gc_from_int({value})"),
+            Type::Float => format!("gc_from_float({value})"),
+            Type::Bool => format!("gc_from_bool({value})"),
+            Type::Str | Type::Bytes => value,
+            Type::Array(_) => format!("gc_arr_str({value})"),
+            Type::Map(_) => format!("gc_map_str({value})"),
+            Type::Record(name) => format!("gw_rec_str_{}({value})", symbol("", name)),
+            Type::Enum(name) => {
+                let variants = self.enums[name.as_str()].variants.iter()
+                    .map(|v| { let text = format!("{name}.{v}"); format!("{{{}, {}, 0, {}}}", quoted(&text), text.len(), text.chars().count()) })
+                    .collect::<Vec<_>>().join(", ");
+                let tmp = self.fresh();
+                self.line(format!("static gc_str {tmp}[] = {{{variants}}};"));
+                format!("gc_enum_str({value}, {tmp}, {})", self.enums[name.as_str()].variants.len())
+            }
+            Type::Optional(inner) => {
+                let inner_str = {
+                    // Build a tiny descriptor-free conversion via runtime
+                    // for scalar/array/map/record inner types.
+                    format!("gc_opt_str({value}, {}, {})", tag_of(inner), aux_of(inner))
+                };
+                inner_str
+            }
+            Type::Result(ok, err) => format!(
+                "gc_result_str({value}, {}, {}, {}, {})",
+                tag_of(ok), aux_of(ok), tag_of(err), aux_of(err)
+            ),
+            Type::Tuple(items) => {
+                let parts: Vec<String> = items.iter().enumerate().map(|(i, item)| {
+                    format!("gc_slot_str({value}[{i}], {}, {})", tag_of(item), aux_of(item))
+                }).collect();
+                let mut out = format!("gc_string({}, 1)", quoted("("));
+                for (i, part) in parts.into_iter().enumerate() {
+                    if i > 0 { out = format!("gc_concat({out}, gc_string({}, 2))", quoted(", ")); }
+                    out = format!("gc_concat({out}, {part})");
+                }
+                format!("gc_concat({out}, gc_string({}, 1))", quoted(")"))
+            }
+            Type::Func(..) => format!("gc_string({}, 4)", quoted("<fn>")),
+            Type::Void => unreachable!("void to str"),
+        }
+    }
+
+    // Emit prerequisites and return a C expression to be consumed once.
+    fn expr(&mut self, e: &Expr) -> String {
+        let ty = self.ty(e).clone();
+        if self.types.coerced.contains(&e.pos) {
+            if let Type::Optional(inner) = &ty {
+                let value = self.expr_raw(e);
+                return self.wrap_optional(value, inner);
+            }
+        }
+        match (&ty, &e.kind) {
+            (Type::Optional(inner), ExprKind::NoneLit) => {
+                format!("gc_opt_none({}, {})", tag_of(inner), aux_of(inner))
+            }
+            (Type::Result(ok, _), ExprKind::Call(name, args)) if name == "ok" => {
+                let value = self.stage(&args[0]);
+                let tmp = self.fresh();
+                self.line(format!("{} {tmp} = {value};", c_type(ok)));
+                format!("gc_result_ok(&{tmp}, {}, {})", tag_of(ok), aux_of(ok))
+            }
+            (Type::Result(_, err), ExprKind::Call(name, args)) if name == "err" => {
+                let value = self.stage(&args[0]);
+                let tmp = self.fresh();
+                self.line(format!("{} {tmp} = {value};", c_type(err)));
+                format!("gc_result_err(&{tmp}, {}, {})", tag_of(err), aux_of(err))
+            }
+            _ => self.expr_raw(e),
+        }
+    }
+
+    fn expr_raw(&mut self, e: &Expr) -> String {
+        let pos = self.locations.packed(e.pos);
+        match &e.kind {
+            ExprKind::Int(i64::MIN) => String::from("(-9223372036854775807LL - 1LL)"),
+            ExprKind::Int(n) => format!("{n}LL"),
+            ExprKind::Float(v) => format!("{v:?}"),
+            ExprKind::Bool(b) => u8::from(*b).to_string(),
+            ExprKind::Str(s) => format!("gc_string({}, {})", quoted(s), s.len()),
+            ExprKind::Var(name) if name == "none" && matches!(self.ty(e), Type::Optional(_)) => {
+                let inner = match self.ty(e) { Type::Optional(inner) => (**inner).clone(), _ => unreachable!() };
+                format!("gc_opt_none({}, {})", tag_of(&inner), aux_of(&inner))
+            }
+            ExprKind::Var(name) => match self.types.consts.get(name) {
+                // Consts inline as literals: no call, no storage.
+                Some(ConstValue::Int(n)) if *n == i64::MIN => {
+                    String::from("(-9223372036854775807LL - 1LL)")
+                }
+                Some(ConstValue::Int(n)) => format!("{n}LL"),
+                Some(ConstValue::Float(v)) => format!("{v:?}"),
+                Some(ConstValue::Bool(b)) => u8::from(*b).to_string(),
+                Some(ConstValue::Str(text)) => {
+                    format!("gc_string({}, {})", quoted(text), text.len())
+                }
+                None => {
+                    if matches!(self.ty(e), Type::Func(..)) && self.program.contains_key(name.as_str()) {
+                        format!("(void *){}", symbol("gw_f_", name))
+                    } else {
+                        symbol("gw_v_", name)
+                    }
+                }
+            },
+            ExprKind::NoneLit => "gc_opt_none(GC_INT, 0)".into(),
+            ExprKind::Tuple(items) => {
+                let tys = match self.ty(e) { Type::Tuple(tys) => tys.clone(), _ => unreachable!() };
+                let mut values = Vec::new();
+                for item in items { values.push(self.stage(item)); }
+                let tuple = self.fresh();
+                self.line(format!("gc_rec {tuple} = gc_record({});", items.len()));
+                for (i, (value, ty)) in values.into_iter().zip(&tys).enumerate() {
+                    self.line(format!("{tuple}[{i}].{} = {value};", slot_member(ty)));
+                }
+                tuple
+            }
+            ExprKind::Template(parts) => {
+                let mut out = format!("gc_string({}, 0)", quoted(""));
+                for part in parts {
+                    let ty = self.ty(part).clone();
+                    let value = self.stage(part);
+                    let text = self.value_to_str(&ty, value);
+                    out = format!("gc_concat({out}, {text})");
+                }
+                out
+            }
+            ExprKind::Spread(inner) => self.expr(inner),
+            ExprKind::Try(inner) => {
+                let value = self.stage(inner);
+                let inner_ty = self.ty(inner).clone();
+                let Type::Result(ok, err) = &inner_ty else { unreachable!() };
+                let (ok, err) = ((**ok).clone(), (**err).clone());
+                self.open(format!("if ({value}.len == 2)"));
+                // Rebuild the error in the current function's result type.
+                let err_value = if err == Type::Int {
+                    format!("gc_get_int({value}, 0)")
+                } else {
+                    format!("(({0} *){value}.data)[0]", c_type(&err))
+                };
+                let tmp = self.fresh();
+                self.line(format!("{} {tmp} = {err_value};", c_type(&err)));
+                self.line(format!("return gc_result_err(&{tmp}, {}, {});", tag_of(&err), aux_of(&err)));
+                self.close();
+                if ok == Type::Int {
+                    format!("gc_get_int({value}, 0)")
+                } else {
+                    format!("(({0} *){value}.data)[0]", c_type(&ok))
+                }
+            }
+            ExprKind::Comprehension(projection, name, source, predicate) => {
+                let element = element_type(self.ty(e)).clone();
+                let result = self.fresh();
+                self.line(format!("gc_arr {result} = gc_array(0, {});", tag_of(&element)));
+                if matches!(element, Type::Record(_)) {
+                    self.line(format!("{result}.aux = {};", aux_of(&element)));
+                }
+                self.open_for(name, source);
+                if let Some(predicate) = predicate {
+                    let test = self.expr(predicate);
+                    self.line(format!("if (!({test})) continue;"));
+                }
+                let item = self.stage(projection);
+                let elem = self.fresh();
+                self.line(format!("{} {elem} = {item};", c_type(&element)));
+                self.line(format!("{result} = gc_append({result}, &{elem}, {});", tag_of(&element)));
+                self.close();
+                result
+            }
+            ExprKind::Array(items) if items.iter().any(|i| matches!(i.kind, ExprKind::Spread(_))) => {
+                let element = element_type(self.ty(e)).clone();
+                let array = self.fresh();
+                self.line(format!("gc_arr {array} = gc_array(0, {});", tag_of(&element)));
+                if matches!(element, Type::Record(_)) {
+                    self.line(format!("{array}.aux = {};", aux_of(&element)));
+                }
+                for item in items {
+                    if let ExprKind::Spread(inner) = &item.kind {
+                        let value = self.stage(inner);
+                        self.line(format!("{array} = gc_concat_arr({array}, {value});"));
+                    } else {
+                        let value = self.stage(item);
+                        let elem = self.fresh();
+                        self.line(format!("{} {elem} = {value};", c_type(&element)));
+                        self.line(format!("{array} = gc_append({array}, &{elem}, {});", tag_of(&element)));
+                    }
+                }
+                array
+            }
+            ExprKind::Array(items) => {
+                let element = element_type(self.ty(e)).clone();
+                let element = &element;
+                let tag = tag_of(element);
+                let ty = c_type(element);
+                let array = self.fresh();
+                let n = items.len();
+                let constants: Option<Vec<String>> =
+                    items.iter().map(|item| const_element(item, element)).collect();
+                // Empty arrays take the allocating path so record
+                // element descriptors (aux) are set for later appends.
+                if let Some(constants) = constants.filter(|_| !items.is_empty()) {
+                    // Arrays are immutable and literal elements have no side
+                    // effects, so one static copy can serve every evaluation
+                    // instead of allocating in the arena each time.
+                    self.line(format!(
+                        "static {ty} {array}_data[] = {{{}}};",
+                        constants.join(", ")
+                    ));
+                    self.line(format!("gc_arr {array} = {{{array}_data, {n}, 0, {tag}, 0, 0}};"));
+                } else {
+                    self.line(format!("gc_arr {array} = gc_array({n}, {tag});"));
+                    if matches!(element, Type::Record(_)) {
+                        self.line(format!("{array}.aux = {};", aux_of(element)));
+                    }
+                    for (i, item) in items.iter().enumerate() {
+                        let value = self.expr(item);
+                        self.line(format!("(({ty} *){array}.data)[{i}] = {value};"));
+                    }
+                }
+                array
+            }
+            ExprKind::Index(container, index) => {
+                let container_ty = self.ty(container).clone();
+                let tuple_index = match &index.kind { ExprKind::Int(n) => *n, _ => 0 };
+                let container = self.stage(container);
+                let index = self.stage(index);
+                match container_ty {
+                    Type::Tuple(_) => {
+                        let _ = index;
+                        format!("{container}[{tuple_index}].{}", slot_member(self.ty(e)))
+                    }
+                    Type::Str => format!("gc_char_at({container}, {index}, {pos})"),
+                    Type::Bytes => format!("gc_byte_at({container}, {index}, {pos})"),
+                    Type::Map(_) => format!(
+                        "gc_map_get({container}, {index}, {pos}).{}",
+                        slot_member(self.ty(e))
+                    ),
+                    _ => {
+                        let ty = c_type(self.ty(e));
+                        if self.ty(e) == &Type::Int {
+                            format!("gc_index_int({container}, {index}, {pos})")
+                        } else {
+                            format!("*({ty} *)gc_index({container}, {index}, {pos})")
+                        }
+                    }
+                }
+            }
+            ExprKind::Field(object, field) => {
+                if let Type::Enum(name) = self.ty(object) {
+                    let index = self.enums[name.as_str()].variants.iter().position(|v| v == field).unwrap();
+                    return format!("{index}LL");
+                }
+                let record = match self.ty(object) {
+                    Type::Record(name) => name.clone(),
+                    _ => unreachable!("checked field access"),
+                };
+                let (index, _) = self.field_index(&record, field);
+                let object = self.stage(object);
+                format!("{object}[{index}].{}", slot_member(self.ty(e)))
+            }
+            ExprKind::OptField(object, field) => {
+                let object_ty = self.ty(object).clone();
+                let Type::Optional(inner) = &object_ty else { unreachable!() };
+                let Type::Record(record) = &**inner else { unreachable!() };
+                let (index, field_ty) = self.field_index(record, field);
+                let value = self.stage(object);
+                format!("gc_opt_field({value}, {index}, {}, {})", tag_of(&field_ty), aux_of(&field_ty))
+            }
+            ExprKind::Slice(container, start, end) => {
+                let container_ty = self.ty(container).clone();
+                let value = self.stage(container);
+                let start_value = match start {
+                    Some(start) => self.stage(start),
+                    None => "0".into(),
+                };
+                let end_value = match end {
+                    Some(end) => self.stage(end),
+                    None => match container_ty {
+                        Type::Str => format!("gc_strlen({value})"),
+                        _ => format!("{value}.len"),
+                    },
+                };
+                match container_ty {
+                    Type::Str => format!("gc_slice_str({value}, {start_value}, {end_value})"),
+                    Type::Bytes => format!("gc_slice_bytes({value}, {start_value}, {end_value}, {pos})"),
+                    _ => format!("gc_slice_arr({value}, {start_value}, {end_value}, {pos})"),
+                }
+            }
+            ExprKind::CallExpr(callee, args) => {
+                let callee_ty = self.ty(callee).clone();
+                let Type::Func(params, ret) = &callee_ty else { unreachable!() };
+                let fn_value = self.stage(callee);
+                let mut values = Vec::new();
+                for arg in args { values.push(self.stage(arg)); }
+                let param_types = params.iter().map(|t| c_type(t)).collect::<Vec<_>>().join(", ");
+                let param_types = if param_types.is_empty() { "void".into() } else { param_types };
+                self.line(format!("gc_enter({pos});"));
+                let call = format!("(({} (*)({})) {fn_value})({})", c_type(ret), param_types, values.join(", "));
+                if **ret == Type::Void {
+                    self.line(format!("{call};"));
+                    self.line("gc_leave();");
+                    "0".into()
+                } else {
+                    let result = self.fresh();
+                    self.line(format!("{} {result} = {call};", c_type(ret)));
+                    self.line("gc_leave();");
+                    result
+                }
+            }
+            ExprKind::MethodCall(object, method, args, optional) => {
+                let object_ty = self.ty(object).clone();
+                let record = match &object_ty {
+                    Type::Record(name) => name.clone(),
+                    Type::Optional(inner) => match &**inner {
+                        Type::Record(name) => name.clone(),
+                        _ => unreachable!(),
+                    },
+                    _ => unreachable!(),
+                };
+                let full = format!("{record}.{method}");
+                if *optional {
+                    let value = self.stage(object);
+                    let ret = self.types.ret[&full].clone();
+                    let result = self.fresh();
+                    let inner = match self.ty(e) { Type::Optional(inner) => (**inner).clone(), _ => unreachable!() };
+                    self.line(format!("gc_arr {result} = gc_opt_none({}, {});", tag_of(&inner), aux_of(&inner)));
+                    self.open(format!("if ({value}.len > 0)"));
+                    let receiver = self.fresh();
+                    self.line(format!("gc_rec {receiver} = ((gc_rec *){value}.data)[0];"));
+                    let call = self.call_user(&full, args, Some(receiver), pos);
+                    let wrapped = self.wrap_optional(call, &ret);
+                    self.line(format!("{result} = {wrapped};"));
+                    self.close();
+                    result
+                } else {
+                    let receiver = self.stage(object);
+                    self.call_user(&full, args, Some(receiver), pos)
+                }
+            }
+            ExprKind::Record(name, fields) => {
+                // Evaluate fields in written order, store by declared index.
+                let mut values = Vec::new();
+                for (field, value) in fields {
+                    let (index, ty) = self.field_index(name, field);
+                    let ty = ty.clone();
+                    values.push((index, ty, self.stage(value)));
+                }
+                // Fill omitted fields from defaults (literal/const).
+                let decl = self.records[name.as_str()];
+                for (index, (field, _)) in decl.fields.iter().enumerate() {
+                    if !values.iter().any(|(i, _, _)| *i == index) {
+                        if let Some(default) = decl.defaults.get(index).and_then(|d| d.as_ref()) {
+                            let (_, ty) = self.field_index(name, field);
+                            let value = self.stage(default);
+                            values.push((index, ty, value));
+                        }
+                    }
+                }
+                let record = self.fresh();
+                let count = self.records[name.as_str()].fields.len();
+                self.line(format!("gc_rec {record} = gc_record({count});"));
+                for (index, ty, value) in values {
+                    self.line(format!(
+                        "{record}[{index}].{} = {value};",
+                        slot_member(&ty)
+                    ));
+                }
+                record
+            }
+            ExprKind::Map(entries) => {
+                let value_ty = match self.ty(e) {
+                    Type::Map(value) => (**value).clone(),
+                    _ => unreachable!("checked map literal"),
+                };
+                let map = self.fresh();
+                self.line(format!(
+                    "gc_map *{map} = gc_map_new({}, {});",
+                    tag_of(&value_ty),
+                    aux_of(&value_ty)
+                ));
+                for (key, value) in entries {
+                    let key = self.stage(key);
+                    let value = self.stage(value);
+                    let slot = self.fresh();
+                    self.line(format!("gc_slot {slot};"));
+                    self.line(format!("{slot}.{} = {value};", slot_member(&value_ty)));
+                    self.line(format!("gc_map_set({map}, {key}, {slot});"));
+                }
+                map
+            }
+            ExprKind::Unary(op, operand) => {
+                let value = self.stage(operand);
+                match op.as_str() {
+                    "-" if self.ty(e) == &Type::Float => format!("(-{value})"),
+                    "-" => format!("gc_neg({value}, {pos})"),
+                    "~" => format!("~{value}"),
+                    "!" => format!("!{value}"),
+                    _ => unreachable!("unknown unary operator"),
+                }
+            }
+            ExprKind::Binary(op, left, right) => self.binary(op, left, right, pos),
+            ExprKind::Choose(cond, yes, no) => {
+                let test = self.expr(cond);
+                let result = self.fresh();
+                let ty = c_type(self.ty(e));
+                self.line(format!("{ty} {result};"));
+                // Keep each branch's prerequisites inside its own C block.
+                self.open(format!("if ({test})"));
+                let value = self.expr(yes);
+                self.line(format!("{result} = {value};"));
+                self.close();
+                self.open("else");
+                let value = self.expr(no);
+                self.line(format!("{result} = {value};"));
+                self.close();
+                result
+            }
+            ExprKind::Reduce(op, projection, name, source, predicate) => {
+                self.reduce(op, projection, name, source, predicate.as_deref(), pos)
+            }
+            ExprKind::Call(name, args) => self.call(name, args, pos, e.pos),
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        op: &str,
+        projection: &Expr,
+        name: &str,
+        source: &Expr,
+        predicate: Option<&Expr>,
+        pos: u64,
+    ) -> String {
+        let total = self.fresh();
+        let float = self.ty(projection) == &Type::Float;
+        if float {
+            self.line(format!("gc_float {total} = 0.0;"));
+        } else {
+            self.line(format!("gc_int {total} = 0;"));
+        }
+        let found = match op {
+            "sum" => None,
+            "min" | "max" => {
+                let flag = self.fresh();
+                self.line(format!("gc_bool {flag} = 0;"));
+                Some(flag)
+            }
+            _ => unreachable!("unknown reduction"),
+        };
+
+        self.open_for(name, source);
+        if let Some(predicate) = predicate {
+            let test = self.expr(predicate);
+            self.line(format!("if (!({test})) continue;"));
+        }
+        let item = self.stage(projection);
+        if let Some(flag) = &found {
+            let pick = if float {
+                format!("gc_{op}_float({total}, {item})")
+            } else {
+                format!("gc_{op}({total}, {item})")
+            };
+            self.line(format!("{total} = {flag} ? {pick} : {item};"));
+            self.line(format!("{flag} = 1;"));
+        } else if float {
+            self.line(format!("{total} = {total} + {item};"));
+        } else {
+            self.line(format!("{total} = gc_add({total}, {item}, {pos});"));
+        }
+        self.close();
+        if let Some(flag) = found {
+            self.line(format!("if (!{flag}) gc_empty({pos});"));
+        }
+        total
+    }
+
+    fn binary(&mut self, op: &str, left: &Expr, right: &Expr, pos: u64) -> String {
+        if op == "??" {
+            let a = self.stage(left);
+            let result_ty = self.ty(right).clone();
+            let result = self.fresh();
+            self.line(format!("{} {result};", c_type(&result_ty)));
+            self.open(format!("if ({a}.len > 0)"));
+            let inner = match self.ty(left) { Type::Optional(inner) => (**inner).clone(), _ => unreachable!() };
+            let value = if inner == Type::Int {
+                format!("gc_get_int({a}, 0)")
+            } else {
+                format!("(({0} *){a}.data)[0]", c_type(&inner))
+            };
+            if matches!(result_ty, Type::Optional(_)) {
+                let wrapped = self.wrap_optional(value, &inner);
+                self.line(format!("{result} = {wrapped};"));
+            } else {
+                self.line(format!("{result} = {value};"));
+            }
+            self.close();
+            self.open("else");
+            let fallback = self.expr(right);
+            self.line(format!("{result} = {fallback};"));
+            self.close();
+            return result;
+        }
+        if op == "in" {
+            let a = self.stage(left);
+            let b = self.stage(right);
+            return match self.ty(right) {
+                Type::Str => format!("gc_contains({b}, {a})"),
+                Type::Map(_) => format!("gc_map_has({b}, {a})"),
+                Type::Array(item) => {
+                    let slot = self.fresh();
+                    self.line(format!("gc_slot {slot};"));
+                    self.line(format!("{slot}.{} = {a};", slot_member(item)));
+                    format!("gc_arr_contains({b}, {slot}, {})", tag_of(item))
+                }
+                _ => unreachable!("checked in"),
+            };
+        }
+        let a = self.stage(left);
+        if matches!(op, "&&" | "||") {
+            let invert = if op == "||" { "!" } else { "" };
+            self.open(format!("if ({invert}{a})"));
+            let b = self.expr(right);
+            self.line(format!("{a} = {b};"));
+            self.close();
+            return a;
+        }
+        let b = self.stage(right);
+        let ty = self.ty(left).clone();
+        self.apply_op(op, &a, &b, &ty, pos)
+    }
+
+    // Both operands are already staged C values of the same checked type
+    // (for comparisons, the operand type).
+    fn apply_op(&mut self, op: &str, a: &str, b: &str, ty: &Type, pos: u64) -> String {
+        match op {
+            "+" if matches!(ty, Type::Str | Type::Bytes) => {
+                format!("gc_concat({a}, {b})")
+            }
+            "+" if matches!(ty, Type::Array(_)) => format!("gc_concat_arr({a}, {b})"),
+            "==" | "!=" => {
+                let equal = match ty {
+                    Type::Str | Type::Bytes => format!("gc_eq({a}, {b})"),
+                    Type::Record(name) => {
+                        format!("gw_rec_eq_{}({a}, {b})", symbol("", name))
+                    }
+                    Type::Map(_) => format!("gc_map_eq({a}, {b})"),
+                    Type::Array(_) | Type::Optional(_) | Type::Result(..) => format!("gc_arr_eq({a}, {b})"),
+                    Type::Tuple(items) => {
+                        let checks: Vec<String> = items.iter().enumerate().map(|(i, item)| {
+                            format!("gc_slot_eq({a}[{i}], {b}[{i}], {}, {})", tag_of(item), aux_of(item))
+                        }).collect();
+                        format!("({})", checks.join(" && "))
+                    }
+                    _ => format!("({a} == {b})"),
+                };
+                if op == "==" {
+                    equal
+                } else {
+                    format!("!({equal})")
+                }
+            }
+            "+" | "-" | "*" | "/" if *ty == Type::Float => format!("({a} {op} {b})"),
+            "%" if *ty == Type::Float => format!("gc_fmod({a}, {b})"),
+            "<<" => format!("gc_shl({a}, {b})"),
+            ">>" => format!("gc_shr({a}, {b})"),
+            "&" | "|" | "^" => format!("({a} {op} {b})"),
+            "+" => format!("gc_add({a}, {b}, {pos})"),
+            "-" => format!("gc_sub({a}, {b}, {pos})"),
+            "*" => format!("gc_mul({a}, {b}, {pos})"),
+            "/" => format!("gc_div({a}, {b}, {pos})"),
+            "%" => format!("gc_mod({a}, {b}, {pos})"),
+            "<" | "<=" | ">" | ">=" => format!("({a} {op} {b})"),
+            _ => unreachable!("unknown binary operator"),
+        }
+    }
+
+    fn call_user(&mut self, name: &str, args: &[Expr], receiver: Option<String>, pos: u64) -> String {
+        let f = self.program[name];
+        let signature = self.types.signatures[name].clone();
+        let skip = usize::from(receiver.is_some());
+        let params = &signature[skip..];
+        let defaults = &f.defaults[skip.min(f.defaults.len())..];
+        let fixed = params.len() - usize::from(f.variadic);
+        let mut values: Vec<Option<String>> = vec![None; fixed];
+        let mut rest_values: Vec<String> = Vec::new();
+        let mut rest_spreads: Vec<String> = Vec::new();
+        let mut param_index = 0usize;
+        for arg in args {
+            if let ExprKind::Spread(inner) = &arg.kind {
+                if f.variadic && param_index >= fixed {
+                    rest_spreads.push(self.stage(inner));
+                    param_index = fixed + 1;
+                } else if let ExprKind::Array(items) = &inner.kind {
+                    for item in items {
+                        let value = self.stage(item);
+                        if param_index < fixed {
+                            values[param_index] = Some(value);
+                        } else {
+                            rest_values.push(value);
+                        }
+                        param_index += 1;
+                    }
+                } else {
+                    unreachable!("checked spread");
+                }
+                continue;
+            }
+            let value = self.stage(arg);
+            if param_index < fixed {
+                values[param_index] = Some(value);
+            } else {
+                rest_values.push(value);
+            }
+            param_index += 1;
+        }
+        let mut call_args: Vec<String> = Vec::new();
+        if let Some(receiver) = receiver { call_args.push(receiver); }
+        for index in 0..fixed {
+            match values[index].take() {
+                Some(value) => call_args.push(value),
+                None => {
+                    let default = defaults[index].as_ref().expect("checked default");
+                    call_args.push(self.stage(default));
+                }
+            }
+        }
+        if f.variadic {
+            let element = element_type(&params[fixed]).clone();
+            let array = self.fresh();
+            self.line(format!("gc_arr {array} = gc_array(0, {});", tag_of(&element)));
+            if matches!(element, Type::Record(_)) {
+                self.line(format!("{array}.aux = {};", aux_of(&element)));
+            }
+            for value in rest_values {
+                let elem = self.fresh();
+                self.line(format!("{} {elem} = {value};", c_type(&element)));
+                self.line(format!("{array} = gc_append({array}, &{elem}, {});", tag_of(&element)));
+            }
+            for spread in rest_spreads {
+                self.line(format!("{array} = gc_concat_arr({array}, {spread});"));
+            }
+            call_args.push(array);
+        }
+        let ret = &self.types.ret[name];
+        let (ty, void) = (c_type(ret), *ret == Type::Void);
+        self.line(format!("gc_enter({pos});"));
+        let call = format!("{}({})", symbol("gw_f_", name), call_args.join(", "));
+        if void {
+            self.line(format!("{call};"));
+            self.line("gc_leave();");
+            String::from("0")
+        } else {
+            let result = self.fresh();
+            self.line(format!("{ty} {result} = {call};"));
+            self.line("gc_leave();");
+            result
+        }
+    }
+
+    fn call(&mut self, name: &str, args: &[Expr], pos: u64, src_pos: usize) -> String {
+        if self.program.contains_key(name) {
+            return self.call_user(name, args, None, pos);
+        }
+        if let Some(Type::Func(params, ret)) = self.types.local_calls.get(&src_pos).cloned() {
+            let fn_value = symbol("gw_v_", name);
+            let mut values = Vec::new();
+            for arg in args { values.push(self.stage(arg)); }
+            let param_types = params.iter().map(|t| c_type(t)).collect::<Vec<_>>().join(", ");
+            let param_types = if param_types.is_empty() { "void".into() } else { param_types };
+            self.line(format!("gc_enter({pos});"));
+            let call = format!("(({} (*)({})) {fn_value})({})", c_type(&ret), param_types, values.join(", "));
+            if *ret == Type::Void {
+                self.line(format!("{call};"));
+                self.line("gc_leave();");
+                return "0".into();
+            }
+            let result = self.fresh();
+            self.line(format!("{} {result} = {call};", c_type(&ret)));
+            self.line("gc_leave();");
+            return result;
+        }
+        let values: Vec<_> = args.iter().map(|e| self.stage(e)).collect();
+        if self.types.externs.iter().any(|decl| decl.name == name) {
+            return format!("{}({})", symbol("gw_x_", name), values.join(", "));
+        }
+        match name {
+            "print" => {
+                let mut out = format!("gc_string({}, 0)", quoted(""));
+                for (i, (arg, value)) in args.iter().zip(&values).enumerate() {
+                    if i > 0 {
+                        out = format!("gc_concat({out}, gc_string({}, 1))", quoted(" "));
+                    }
+                    let ty = self.ty(arg).clone();
+                    let text = if ty == Type::Bytes {
+                        format!("gc_hex({value})")
+                    } else {
+                        self.value_to_str(&ty, value.clone())
+                    };
+                    out = format!("gc_concat({out}, {text})");
+                }
+                format!("gc_print_str({out})")
+            }
+            "len" => match self.ty(&args[0]) {
+                Type::Str => format!("gc_strlen({})", values[0]),
+                Type::Bytes | Type::Array(_) => format!("{}.len", values[0]),
+                Type::Map(_) => format!("gc_map_len({})", values[0]),
+                Type::Optional(_) => format!("{}.len", values[0]),
+                Type::Tuple(items) => format!("{}LL", items.len()),
+                _ => unreachable!("invalid len operand"),
+            },
+            "map_has" => format!("gc_map_has({}, {})", values[0], values[1]),
+            "map_del" => format!("gc_map_del({}, {})", values[0], values[1]),
+            "map_keys" => format!("gc_map_keys({})", values[0]),
+            "map_values" => format!("gc_map_values({})", values[0]),
+            "map_get" => {
+                let slot = self.fresh();
+                let ty = match self.ty(&args[0]) {
+                    Type::Map(value) => (**value).clone(),
+                    _ => unreachable!("checked get"),
+                };
+                self.line(format!("gc_slot {slot};"));
+                self.line(format!("{slot}.{} = {};", slot_member(&ty), values[2]));
+                format!(
+                    "gc_map_get_or({}, {}, {slot}).{}",
+                    values[0],
+                    values[1],
+                    slot_member(&ty)
+                )
+            }
+            "sum" | "cumsum" => {
+                let suffix = if self.ty(&args[0]) == &Type::Array(Box::new(Type::Float)) {
+                    "_float"
+                } else {
+                    ""
+                };
+                format!("gc_{name}{suffix}({}, {pos})", values[0])
+            }
+            "min" | "max" => match values.as_slice() {
+                [array] => {
+                    let suffix =
+                        if self.ty(&args[0]) == &Type::Array(Box::new(Type::Float)) {
+                            "_float"
+                        } else {
+                            ""
+                        };
+                    format!("gc_{name}_arr{suffix}({array}, {pos})")
+                }
+                [a, b] => {
+                    let suffix = if self.ty(&args[0]) == &Type::Float {
+                        "_float"
+                    } else {
+                        ""
+                    };
+                    format!("gc_{name}{suffix}({a}, {b})")
+                }
+                _ => unreachable!("invalid min/max arity"),
+            },
+            "range" => match values.as_slice() {
+                [end] => format!("gc_range(0, {end}, {pos})"),
+                [start, end] => format!("gc_range({start}, {end}, {pos})"),
+                _ => unreachable!("invalid range arity"),
+            },
+            "str" => {
+                let ty = self.ty(&args[0]).clone();
+                self.value_to_str(&ty, values[0].clone())
+            }
+            "int" => match self.ty(&args[0]) {
+                Type::Float => format!("gc_int_from_float({}, {pos})", values[0]),
+                Type::Bool | Type::Enum(_) => format!("({} ? 1LL : 0LL)", values[0]),
+                _ => format!("gc_parse_int({}, {pos})", values[0]),
+            },
+            "float" => match self.ty(&args[0]) {
+                Type::Int => format!("gc_float_from_int({})", values[0]),
+                Type::Bool => format!("({} ? 1.0 : 0.0)", values[0]),
+                _ => format!("gc_parse_float({}, {pos})", values[0]),
+            },
+            "bool" => match self.ty(&args[0]) {
+                Type::Str => format!("gc_parse_bool({}, {pos})", values[0]),
+                _ => format!("({} != 0)", values[0]),
+            },
+            "type_name" => {
+                let name = format!("{}", self.ty(&args[0]));
+                format!("gc_string({}, {})", quoted(&name), name.len())
+            }
+            "bytes" => values[0].clone(),
+            "append" => match self.ty(&args[0]) {
+                Type::Bytes => format!("gc_append_byte({}, {})", values[0], values[1]),
+                _ => {
+                    let tag = tag_of(element_type(self.ty(&args[0])));
+                    // Pass the element by address through a staged temporary.
+                    let elem = self.fresh();
+                    let ty = c_type(element_type(self.ty(&args[0])));
+                    self.line(format!("{ty} {elem} = {};", values[1]));
+                    format!("gc_append({}, &{elem}, {tag})", values[0])
+                }
+            },
+            "slice" => match self.ty(&args[0]) {
+                Type::Bytes => format!(
+                    "gc_slice_bytes({}, {}, {}, {pos})",
+                    values[0], values[1], values[2]
+                ),
+                _ => format!(
+                    "gc_slice_arr({}, {}, {}, {pos})",
+                    values[0], values[1], values[2]
+                ),
+            },
+            "args" => "gc_args()".into(),
+            "input" => match values.as_slice() {
+                [] => "gc_input()".into(),
+                [prompt] => format!("gc_input_prompt({prompt})"),
+                _ => unreachable!(),
+            },
+            "term_raw" => format!("gc_term_raw({})", values[0]),
+            "read_key" => format!("gc_read_key({})", values[0]),
+            "write_str" => format!("gc_write_str({})", values[0]),
+            "now" => "gc_now()".into(),
+            "x25519_secret" => "gc_x25519_secret()".into(),
+            "env" => format!("gc_env({})", values[0]),
+            "read_file" => format!("gc_read_file({}, {pos})", values[0]),
+            "read_bytes" => format!("gc_read_file({}, {pos})", values[0]),
+            "exists" => format!("gc_exists({})", values[0]),
+            "exit" => format!("gc_exit({})", values[0]),
+            "sleep_ms" => format!("gc_sleep_ms({})", values[0]),
+            "tcp_listen" => format!("gc_tcp_listen({})", values[0]),
+            "tcp_accept" => format!("gc_tcp_accept({})", values[0]),
+            "tcp_close" => format!("gc_tcp_close({})", values[0]),
+            "tcp_port" => format!("gc_tcp_port({})", values[0]),
+            "rand_bytes" => format!("gc_rand_bytes({}, {pos})", values[0]),
+            "hex" => format!("gc_hex({})", values[0]),
+            "unhex" => format!("gc_unhex({}, {pos})", values[0]),
+            "sha256" => format!("gc_sha256({})", values[0]),
+            "sha512" => format!("gc_sha512({})", values[0]),
+            "x25519_public" => format!("gc_x25519_public({}, {pos})", values[0]),
+            "write_file" => format!("gc_write_file({}, {}, 0)", values[0], values[1]),
+            "append_file" => format!("gc_write_file({}, {}, 1)", values[0], values[1]),
+            "write_bytes" => format!("gc_write_file({}, {}, 0)", values[0], values[1]),
+            "hmac_sha256" => format!("gc_hmac_sha256({}, {})", values[0], values[1]),
+            "x25519_shared" => {
+                format!("gc_x25519_shared({}, {}, {pos})", values[0], values[1])
+            }
+            "tcp_connect" => format!("gc_tcp_connect({}, {})", values[0], values[1]),
+            "tcp_send" => format!("gc_tcp_send({}, {})", values[0], values[1]),
+            "tcp_recv" => format!("gc_tcp_recv({}, {})", values[0], values[1]),
+            "contains" => format!("gc_contains({}, {})", values[0], values[1]),
+            "starts_with" => format!("gc_starts_with({}, {})", values[0], values[1]),
+            "ends_with" => format!("gc_ends_with({}, {})", values[0], values[1]),
+            "index_of" => format!("gc_index_of({}, {})", values[0], values[1]),
+            "substr" => format!(
+                "gc_substr({}, {}, {}, {pos})",
+                values[0], values[1], values[2]
+            ),
+            "hkdf_sha256" => format!(
+                "gc_hkdf_sha256({}, {}, {}, {}, {pos})",
+                values[0], values[1], values[2], values[3]
+            ),
+            "aes_gcm_encrypt" => format!(
+                "gc_aes_gcm_encrypt({}, {}, {}, {}, {pos})",
+                values[0], values[1], values[2], values[3]
+            ),
+            "aes_gcm_decrypt" => format!(
+                "gc_aes_gcm_decrypt({}, {}, {}, {}, {pos})",
+                values[0], values[1], values[2], values[3]
+            ),
+            "aes_cbc_encrypt" => format!(
+                "gc_aes_cbc_encrypt({}, {}, {}, {pos})",
+                values[0], values[1], values[2]
+            ),
+            "aes_cbc_decrypt" => format!(
+                "gc_aes_cbc_decrypt({}, {}, {}, {pos})",
+                values[0], values[1], values[2]
+            ),
+            "aes_gcm_decrypt_try" => format!(
+                "gc_aes_gcm_decrypt_try({}, {}, {}, {})",
+                values[0], values[1], values[2], values[3]
+            ),
+            "aes_cbc_decrypt_try" => format!(
+                "gc_aes_cbc_decrypt_try({}, {}, {})",
+                values[0], values[1], values[2]
+            ),
+            "chmod_file" => format!("gc_chmod_file({}, {})", values[0], values[1]),
+            "rename_file" => format!("gc_rename_file({}, {})", values[0], values[1]),
+            "delete_file" => format!("gc_delete_file({})", values[0]),
+            "file_mode" => format!("gc_file_mode({})", values[0]),
+            "make_dir" => format!("gc_make_dir({})", values[0]),
+            "write_file_atomic" | "write_bytes_atomic" => format!(
+                "gc_write_atomic({}, {}, {})",
+                values[0], values[1], values[2]
+            ),
+            "now_ms" => "gc_now_ms()".into(),
+            "tcp_connect_timeout" => format!(
+                "gc_tcp_connect_timeout({}, {}, {})",
+                values[0], values[1], values[2]
+            ),
+            "tcp_poll" => format!("gc_tcp_poll({}, {})", values[0], values[1]),
+            "fd_poll" => format!("gc_fd_poll({}, {}, 0)", values[0], values[1]),
+            "fd_poll_write" => format!("gc_fd_poll({}, {}, 1)", values[0], values[1]),
+            "tcp_recv_timeout" => format!(
+                "gc_tcp_recv_timeout({}, {}, {})",
+                values[0], values[1], values[2]
+            ),
+            "tcp_send_nb" => format!("gc_tcp_send_nb({}, {})", values[0], values[1]),
+            "tcp_set_nonblocking" => {
+                format!("gc_tcp_set_nonblocking({}, {})", values[0], values[1])
+            }
+            "zlib_compress" => format!(
+                "gc_zlib_compress({}, {})",
+                values[0],
+                values.get(1).map_or("6", String::as_str)
+            ),
+            "gzip_compress" => format!(
+                "gc_gzip_compress({}, {})",
+                values[0],
+                values.get(1).map_or("6", String::as_str)
+            ),
+            "zlib_decompress" => format!(
+                "gc_zlib_decompress({}, {})",
+                values[0],
+                values.get(1).map_or("67108864", String::as_str)
+            ),
+            "gzip_decompress" => format!(
+                "gc_gzip_decompress({}, {})",
+                values[0],
+                values.get(1).map_or("67108864", String::as_str)
+            ),
+            "arena_mark" => "gc_arena_mark()".into(),
+            "arena_used" => "gc_arena_used()".into(),
+            "arena_reset" => format!("gc_arena_reset({})", values[0]),
+            "regex_match" => format!("gc_regex_match({}, {}, {})", values[0], values[1], values.get(2).map_or("gc_string(\"\", 0)", String::as_str)),
+            "regex_find" => format!("gc_regex_find({}, {}, {})", values[0], values[1], values.get(2).map_or("gc_string(\"\", 0)", String::as_str)),
+            "regex_find_all" => format!("gc_regex_find_all({}, {}, {})", values[0], values[1], values.get(2).map_or("gc_string(\"\", 0)", String::as_str)),
+            "regex_replace" => format!("gc_regex_replace({}, {}, {}, {})", values[0], values[1], values[2], values.get(3).map_or("gc_string(\"\", 0)", String::as_str)),
+            "regex_split" => format!("gc_regex_split({}, {}, {})", values[0], values[1], values.get(2).map_or("gc_string(\"\", 0)", String::as_str)),
+            "regex_valid" => format!("gc_regex_valid({}, {})", values[0], values.get(1).map_or("gc_string(\"\", 0)", String::as_str)),
+            "split" => format!("gc_split({}, {})", values[0], values[1]),
+            "join" => format!("gc_join({}, {}, {pos})", values[0], values[1]),
+            "trim" => format!("gc_trim({})", values[0]),
+            "trim_start" => format!("gc_trim_left({})", values[0]),
+            "trim_end" => format!("gc_trim_right({})", values[0]),
+            "lower" => format!("gc_lower({})", values[0]),
+            "upper" => format!("gc_upper({})", values[0]),
+            "replace" => format!("gc_replace({}, {}, {}, {pos})", values[0], values[1], values[2]),
+            "repeat" => format!("gc_repeat({}, {}, {pos})", values[0], values[1]),
+            "pad_start" => format!("gc_pad_start({}, {}, {})", values[0], values[1], values[2]),
+            "pad_end" => format!("gc_pad_end({}, {}, {})", values[0], values[1], values[2]),
+            "sort" => format!("gc_sort({}, {pos})", values[0]),
+            "reverse" => format!("gc_reverse({}, {pos})", values[0]),
+            "unique" => format!("gc_unique({}, {pos})", values[0]),
+            "shuffle" => format!("gc_shuffle({}, {pos})", values[0]),
+            "array_contains" | "array_index" => {
+                let item = match self.ty(&args[0]) { Type::Array(item) => (**item).clone(), _ => unreachable!() };
+                let slot = self.fresh();
+                self.line(format!("gc_slot {slot};"));
+                self.line(format!("{slot}.{} = {};", slot_member(&item), values[1]));
+                if name == "array_contains" {
+                    format!("gc_arr_contains({}, {slot}, {})", values[0], tag_of(&item))
+                } else {
+                    format!("gc_arr_find({}, {slot}, {})", values[0], tag_of(&item))
+                }
+            }
+            "concat" => format!("gc_concat_arr({}, {})", values[0], values[1]),
+            "first_opt" => {
+                let item = match self.ty(&args[0]) { Type::Array(item) => (**item).clone(), _ => unreachable!() };
+                format!("gc_first({}, {}, {})", values[0], tag_of(&item), aux_of(&item))
+            }
+            "last_opt" => {
+                let item = match self.ty(&args[0]) { Type::Array(item) => (**item).clone(), _ => unreachable!() };
+                format!("gc_last({}, {}, {})", values[0], tag_of(&item), aux_of(&item))
+            }
+            "choice" => format!("gc_choice({}, {pos})", values[0]),
+            "get_or" => {
+                let item = match self.ty(&args[0]) { Type::Array(item) => (**item).clone(), _ => unreachable!() };
+                let slot = self.fresh();
+                self.line(format!("gc_slot {slot};"));
+                self.line(format!("{slot}.{} = {};", slot_member(&item), values[2]));
+                format!("gc_get_or({}, {}, {slot}, {}).{}", values[0], values[1], tag_of(&item), slot_member(&item))
+            }
+            "map_clear" => format!("gc_map_clear({})", values[0]),
+            "map_merge" => format!("gc_map_merge({}, {})", values[0], values[1]),
+            "floor" => format!("gc_floor({})", values[0]),
+            "ceil" => format!("gc_ceil({})", values[0]),
+            "round" => format!("gc_round({})", values[0]),
+            "trunc" => format!("gc_trunc({})", values[0]),
+            "sqrt" => format!("gc_sqrt({})", values[0]),
+            "pow" => format!("gc_pow({}, {})", values[0], values[1]),
+            "log" => format!("gc_log({})", values[0]),
+            "exp" => format!("gc_exp({})", values[0]),
+            "sin" => format!("gc_sin({})", values[0]),
+            "cos" => format!("gc_cos({})", values[0]),
+            "tan" => format!("gc_tan({})", values[0]),
+            "asin" => format!("gc_asin({})", values[0]),
+            "acos" => format!("gc_acos({})", values[0]),
+            "atan" => format!("gc_atan({})", values[0]),
+            "atan2" => format!("gc_atan2({}, {})", values[0], values[1]),
+            "pi" => "3.141592653589793".into(),
+            "e" => "2.718281828459045".into(),
+            "abs" => match self.ty(&args[0]) {
+                Type::Float => format!("gc_fabs({})", values[0]),
+                _ => format!("gc_abs_int({})", values[0]),
+            },
+            "sign" => match self.ty(&args[0]) {
+                Type::Float => format!("({0} > 0.0 ? 1.0 : {0} < 0.0 ? -1.0 : 0.0)", values[0]),
+                _ => format!("({0} > 0 ? 1LL : {0} < 0 ? -1LL : 0LL)", values[0]),
+            },
+            "clamp" => match self.ty(&args[0]) {
+                Type::Float => format!("gc_clamp_float({}, {}, {})", values[0], values[1], values[2]),
+                _ => format!("gc_clamp_int({}, {}, {})", values[0], values[1], values[2]),
+            },
+            "rand_int" => format!("gc_rand_int({}, {}, {pos})", values[0], values[1]),
+            "rand_float" => "gc_rand_float()".into(),
+            "wall_ms" => "gc_wall_ms()".into(),
+            "format_wib" => format!("gc_format_wib({})", values[0]),
+            "date_parts" => format!("gc_date_parts_wib({})", values[0]),
+            "parse_date" => format!("gc_parse_date({})", values[0]),
+            "json_valid" => format!("gc_json_valid({})", values[0]),
+            "json_get_str" => format!("gc_json_get_str({}, {}, {})", values[0], values[1], values[2]),
+            "json_get_int" => format!("gc_json_get_int({}, {}, {})", values[0], values[1], values[2]),
+            "json_get_float" => format!("gc_json_get_float({}, {}, {})", values[0], values[1], values[2]),
+            "json_get_bool" => format!("gc_json_get_bool({}, {}, {})", values[0], values[1], values[2]),
+            "json_keys" => format!("gc_json_keys_text({})", values[0]),
+            "json_len" => format!("gc_json_len_text({})", values[0]),
+            "json_escape" => format!("gc_json_escape({})", values[0]),
+            "json_stringify" => {
+                let ty = self.ty(&args[0]).clone();
+                match &ty {
+                    Type::Record(name) if name == "Json" => format!("gc_json_stringify({})", values[0]),
+                    _ => {
+                        let slot = self.fresh();
+                        self.line(format!("gc_slot {slot};"));
+                        self.line(format!("{slot}.{} = {};", slot_member(&ty), values[0]));
+                        format!("gc_json_stringify_slot({slot}, {}, {})", tag_of(&ty), aux_of(&ty))
+                    }
+                }
+            }
+            "base64_encode" => format!("gc_base64_encode({})", values[0]),
+            "base64_decode" => format!("gc_base64_decode({})", values[0]),
+            "url_encode" => format!("gc_url_encode({})", values[0]),
+            "url_decode" => format!("gc_url_decode({})", values[0]),
+            "crc32" => format!("gc_crc32({})", values[0]),
+            "sha1" => format!("gc_sha1({})", values[0]),
+            "md5" => format!("gc_md5({})", values[0]),
+            "path_join" => format!("gc_path_join({}, {})", values[0], values[1]),
+            "path_basename" => format!("gc_path_basename({})", values[0]),
+            "path_dirname" => format!("gc_path_dirname({})", values[0]),
+            "path_extname" => format!("gc_path_ext({})", values[0]),
+            "list_dir" => format!("gc_list_dir({})", values[0]),
+            "is_dir" => format!("gc_is_dir({})", values[0]),
+            "is_file" => format!("gc_is_file({})", values[0]),
+            "file_size" => format!("gc_file_size({})", values[0]),
+            "copy_file" => format!("gc_copy_file({}, {})", values[0], values[1]),
+            "cwd" => "gc_cwd()".into(),
+            "home_dir" => "gc_home_dir()".into(),
+            "temp_dir" => "gc_temp_dir()".into(),
+            "env_get" => format!("gc_env_get({}, {})", values[0], values[1]),
+            "env_has" => format!("gc_env_has({})", values[0]),
+            "env_set" => format!("gc_env_set({}, {})", values[0], values[1]),
+            "run_cmd" => format!("gc_run_cmd({}, gc_string(\"\", 0), {}, {})", values[0], values[1], values[2]),
+            "run_cmd_input" => format!("gc_run_cmd({}, {}, {}, {})", values[0], values[1], values[2], values[3]),
+            "assert" => format!("gc_assert({}, {}, {pos})", values[0],
+                values.get(1).map_or("gc_string(\"\", 0)", String::as_str)),
+            "assert_eq" => {
+                let ty = self.ty(&args[0]).clone();
+                let a = self.fresh(); let b = self.fresh();
+                self.line(format!("gc_slot {a}; {a}.{} = {};", slot_member(&ty), values[0]));
+                self.line(format!("gc_slot {b}; {b}.{} = {};", slot_member(&ty), values[1]));
+                format!("gc_assert_eq_slot({a}, {b}, {}, {}, {}, {pos})", tag_of(&ty), aux_of(&ty),
+                    values.get(2).map_or("gc_string(\"\", 0)", String::as_str))
+            }
+            "format" => {
+                let template = match &args[0].kind { ExprKind::Str(t) => t.clone(), _ => unreachable!() };
+                let mut out = format!("gc_string({}, 0)", quoted(""));
+                let mut rest = template.as_str();
+                let mut auto = 0usize;
+                while let Some(open) = rest.find('{') {
+                    if open > 0 {
+                        out = format!("gc_concat({out}, gc_string({}, {}))", quoted(&rest[..open]), open);
+                    }
+                    if rest[open..].starts_with("{{") {
+                        out = format!("gc_concat({out}, gc_string({}, 1))", quoted("{"));
+                        rest = &rest[open + 2..];
+                        continue;
+                    }
+                    let close = rest[open..].find('}').expect("checked format template") + open;
+                    let inside = &rest[open + 1..close];
+                    let index = if inside.is_empty() { let i = auto; auto += 1; i } else { inside.parse::<usize>().expect("checked format index") };
+                    let arg = &args[1 + index];
+                    let ty = self.ty(arg).clone();
+                    let text = self.value_to_str(&ty, values[1 + index].clone());
+                    out = format!("gc_concat({out}, {text})");
+                    rest = &rest[close + 1..];
+                }
+                if !rest.is_empty() {
+                    out = format!("gc_concat({out}, gc_string({}, {}))", quoted(rest), rest.len());
+                }
+                out
+            }
+            "is_none" => match self.ty(&args[0]) {
+                Type::Result(..) => format!("({}.len == 2)", values[0]),
+                _ => format!("({}.len == 0)", values[0]),
+            },
+            "unwrap_or" => {
+                let inner = match self.ty(&args[0]) {
+                    Type::Optional(inner) => (**inner).clone(),
+                    Type::Result(ok, _) => (**ok).clone(),
+                    _ => unreachable!(),
+                };
+                let result = self.fresh();
+                self.line(format!("{} {result} = {};", c_type(&inner), values[1]));
+                self.open(format!("if ({}.len == 1)", values[0]));
+                if inner == Type::Int {
+                    self.line(format!("{result} = gc_get_int({}, 0);", values[0]));
+                } else {
+                    self.line(format!("{result} = (({0} *){1}.data)[0];", c_type(&inner), values[0]));
+                }
+                self.close();
+                result
+            }
+            "parse_int_try" => format!("gc_parse_int_try({})", values[0]),
+            "parse_float_try" => format!("gc_parse_float_try({})", values[0]),
+            "split_ws" => format!("gc_split_ws({})", values[0]),
+            "count_substr" => format!("gc_count_substr({}, {})", values[0], values[1]),
+            "log10" => format!("gc_log10({})", values[0]),
+            "hypot" => format!("gc_hypot({}, {})", values[0], values[1]),
+            "is_nan" => format!("gc_is_nan({})", values[0]),
+            "is_inf" => format!("gc_is_inf({})", values[0]),
+            "is_finite" => format!("gc_is_finite({})", values[0]),
+            "gcd" => format!("gc_gcd({}, {})", values[0], values[1]),
+            "path_stem" => format!("gc_path_stem({})", values[0]),
+            "path_clean" => format!("gc_path_clean({})", values[0]),
+            "path_is_absolute" => format!("gc_path_is_absolute({})", values[0]),
+            "path_is_within" => format!("gc_path_is_within({}, {})", values[0], values[1]),
+            "json_parse" => format!("gc_json_parse({})", values[0]),
+            "json_null" => "gc_json_null()".into(),
+            "json_bool" => format!("gc_json_bool({})", values[0]),
+            "json_int" => format!("gc_json_int({})", values[0]),
+            "json_float" => format!("gc_json_float({})", values[0]),
+            "json_str" => format!("gc_json_str({})", values[0]),
+            "json_array" => "gc_json_array()".into(),
+            "json_object" => "gc_json_object()".into(),
+            "json_push" => format!("gc_json_push({}, {})", values[0], values[1]),
+            "json_set" => format!("gc_json_set({}, {}, {})", values[0], values[1], values[2]),
+            "json_kind" => format!("gc_json_kind({})", values[0]),
+            "json_get" => format!("gc_json_get({}, {})", values[0], values[1]),
+            "json_at" => format!("gc_json_at({}, {})", values[0], values[1]),
+            "json_as_str_or" => format!("gc_json_as_str_or({}, {})", values[0], values[1]),
+            "json_as_int_or" => format!("gc_json_as_int_or({}, {})", values[0], values[1]),
+            "json_as_float_or" => format!("gc_json_as_float_or({}, {})", values[0], values[1]),
+            "json_as_bool_or" => format!("gc_json_as_bool_or({}, {})", values[0], values[1]),
+            "test_new" => "gc_test_new()".into(),
+            "test_check" => format!("gc_test_check({}, {}, {})", values[0], values[1], values[2]),
+            "test_done" => format!("gc_test_done({})", values[0]),
+            "duration_str" => format!("gc_duration_str({})", values[0]),
+            "epoch_from_parts" => format!("gc_epoch_from_parts({}, {}, {}, {}, {}, {}, {})",
+                values[0], values[1], values[2], values[3], values[4], values[5], values[6]),
+            "iso8601" => format!("gc_iso8601_try({}, {})", values[0], values[1]),
+            "ok" | "err" => unreachable!("ok/err handled by coercion"),
+            _ => unreachable!("unknown builtin {name}"),
+        }
+    }
+}

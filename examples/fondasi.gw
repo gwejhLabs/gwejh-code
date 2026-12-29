@@ -1,0 +1,95 @@
+import "std:queue"
+import "std:set"
+
+enum Status { Pending, Done, Failed }
+
+record User {
+    name: str,
+    age: int = 0,
+    fn greet(prefix: str = "halo") -> str = prefix + " " + self.name
+    fn adult() -> bool = self.age >= 18
+}
+
+fn total(...nums: int) -> int = sum(nums)
+fn shout(text: str) -> str = upper(trim(text))
+fn parse_age(text: str) -> int! {
+    let n = parse_int_try(text)
+    if len(n) == 0 { return err("bukan angka: " + text) }
+    return ok(n[0])
+}
+fn double(x: int) -> int = x * 2
+
+let u = User{name: "Pengguna", age: 20}
+print(u.greet())
+print(u.adult())
+print(total(1, 2, 3))
+let xs = [3, 1, 2]
+print(total(...xs))
+print("  halo dunia  " |> shout())
+print([0, ...xs, 9])
+let maybe: int? = none
+print(maybe ?? 42)
+let some: User? = u
+print(some?.name ?? "-")
+print(Status.Done)
+match Status.Done {
+    case Status.Done { print("selesai") }
+    else { print("belum") }
+}
+let pair = (1, "satu")
+let (num, word) = pair
+print(num, word, pair[1])
+let [a, b] = [10, 20]
+print(a + b)
+let {name, age} = u
+print(name, age)
+let cb: fn(int) -> int = double
+print(cb(21))
+let inc = fn(x: int) -> int = x + 1
+print(inc(41))
+print([x * 2 for x in xs if x > 1])
+for i, x in xs { print(i, x) }
+let n = 0
+while true {
+    n += 1
+    if n == 2 { continue }
+    if n > 3 { break }
+    print("loop", n)
+}
+print("halo ${u.name} umur ${u.age}")
+print(format("{} + {} = {}", 1, 2, 3))
+print(split("a,b,c", ","))
+print(join(["a", "b"], "-"))
+print(sort(xs), reverse(xs), unique([1, 1, 2]))
+print(2 in xs, "a" in "abc")
+print(xs[1:], "halo"[1:3], "halo"[0])
+if ok age2 = parse_age("33") { print(age2) } else { print("gagal") }
+print(parse_age("x"))
+let q = queue_new()
+q.push("satu")
+q.push("dua")
+print(q.pop() ?? "-", q.size())
+let seen = set_new()
+seen.add("628")
+print(seen.has("628"))
+print(regex_find("^\\.([a-z]+) (.+)$", ".menu halo", ""))
+print(regex_match("^[0-9]+$", "12345"))
+print(regex_replace("[0-9]+", "a1b22", "#"))
+print(regex_valid("(a+)+$"))
+print(json_get_str("{\"nama\":\"Pengguna\",\"umur\":20}", "nama", "-"))
+let doc = json_parse("[1,2,3]")[0]
+print(json_len("[1,2,3]"), json_stringify(doc))
+print(json_stringify({"a": 1}))
+print(base64_encode(bytes("halo")), str(base64_decode("aGFsbw==")[0]))
+print(url_encode("a b&c"), crc32(bytes("abc")))
+print(hex(sha256(bytes("abc"))))
+print(sha1(bytes("abc")), md5(bytes("abc")))
+print(format_wib(0))
+print(date_parts(0))
+print(parse_date("1970-01-01 07:00:00") ?? -1)
+print(path_join("/a", "b.txt"), path_basename("/a/b.txt"), path_extname("b.txt"))
+let run = run_cmd(["echo", "halo dari subprocess"], 5000, 4096)
+print(run[0], trim(run[1]))
+assert(1 + 1 == 2, "matematika")
+assert_eq(sort([2, 1]), [1, 2])
+print("semua ok")
