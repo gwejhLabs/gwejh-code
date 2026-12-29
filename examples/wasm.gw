@@ -1,0 +1,13 @@
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fn total(n: int) -> int {
+    let acc = 0
+    for i in range(n) {
+        acc += i
+    }
+    return acc
+}
+print(fib(20))
+print(total(100))

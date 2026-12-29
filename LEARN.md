@@ -1,3 +1,8 @@
+## Version 1.4.2 — WebAssembly
+
+`gw wasm FILE` emits WAT for the numeric subset; assemble with
+`wat2wasm`. See `examples/wasm.gw`.
+
 ## Version 1.4.1 — effects and move
 
 `fn load() needs fs` declares capabilities; undeclared effects are

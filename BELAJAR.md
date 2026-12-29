@@ -1671,3 +1671,10 @@ print(sum(move xs))   // xs tidak bisa dipakai lagi sesudah ini
 Efek yang dikenal: `fs net clock env process random io`, plus
 `pure` untuk fungsi tanpa efek. `gw signatures berkas.gw` mencetak
 signature JSON termasuk efeknya. Contoh: `examples/effects.gw`.
+
+## 40. Versi 1.4.2 — WebAssembly
+
+`gw wasm berkas.gw` mengeluarkan WAT untuk subset numerik: fungsi
+int/float/bool, lokal, if/while/for-range, rekursi, dan print
+angka lewat import `env.print_i64`. Rakit dengan `wat2wasm`.
+Contoh: `examples/wasm.gw` (176 byte sesudah dirakit).

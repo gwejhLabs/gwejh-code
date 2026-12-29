@@ -5,6 +5,7 @@ mod emit;
 mod pkg;
 mod syntax;
 mod tools;
+mod wasm;
 
 use std::env;
 use std::ffi::OsString;
@@ -123,7 +124,7 @@ fn cli() -> Result<u8, String> {
             }
             return Ok(0);
         }
-        "check" | "run" | "eval" | "build" | "test" | "emit-c" | "fuzz" | "ast" | "signatures" => (),
+        "check" | "run" | "eval" | "build" | "test" | "emit-c" | "fuzz" | "ast" | "signatures" | "wasm" => (),
         _ => {
             return Err(format!(
                 "E_CLI unknown command `{}`; see gw --help",
@@ -222,6 +223,15 @@ fn cli() -> Result<u8, String> {
         Some(rest) => rest.to_owned(),
         None => source,
     };
+    if action == "wasm" {
+        let module = syntax::parse_module(&source)
+            .map_err(|e| diagnostic::render(&file, &source, e, false))?;
+        match wasm::emit_wat(&module) {
+            Ok(wat) => print!("{wat}"),
+            Err(message) => return Err(format!("E_WASM {message}")),
+        }
+        return Ok(0);
+    }
     if action == "signatures" {
         // Machine-readable signatures for agents: one JSON object
         // per function with parameter/return types and effects.
