@@ -1,0 +1,18 @@
+# Gwejh Code source files. GitHub Linguist does not know this language
+# yet, so this takes effect once Linguist accepts Gwejh Code; until
+# then .gw files simply are not counted in the Languages bar.
+*.gw linguist-detectable=true linguist-language=Gwejh-Code
+
+# The compiler is Rust and the runtime is C; keep both counted honestly.
+src/*.rs linguist-language=Rust
+runtime/*.c linguist-language=C
+runtime/*.h linguist-language=C
+
+# Benchmark and helper scripts are measurement tooling, not part of
+# the language implementation.
+benchmark/** linguist-vendored
+tools/*.py linguist-vendored
+benchmark/batch2/results.json linguist-generated=true
+
+# Third-party vendored components.
+vendor/** linguist-vendored

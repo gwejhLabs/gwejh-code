@@ -327,7 +327,7 @@ fn cli() -> Result<u8, String> {
         };
         match target.as_deref() {
             None => backend::build(&program, Path::new(&input), &path, release, &libs, ffi)?,
-            Some("aarch64") => backend::build_aarch64(&program, Path::new(&input), &path, ffi)?,
+            Some("aarch64") => backend::build_aarch64(&program, Path::new(&input), &path, &libs)?,
             Some(other) => return Err(format!("E_CLI unknown target '{other}'; supported: aarch64")),
         }
         if let Some(material) = &cache_material {

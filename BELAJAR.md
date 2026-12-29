@@ -1452,7 +1452,7 @@ package manager (import file + `std:` cukup untuk satu executable).
 - `gw fuzz FILE [N]` mutasi parse deterministik, program tidak dijalankan.
 - Skema indeks paket statis: `docs/registry.json`.
 
-## 27. Versi 0.13.0 — registry publik, ARM64 satu perintah, editor
+## 27. Versi 1.3.0 — registry publik, ARM64 satu perintah, editor
 
 - `gw pkg search [QUERY]` mencari paket di indeks statis
   https://gwejhlabs.github.io/gwejh-code/registry.json dan
@@ -1469,3 +1469,19 @@ package manager (import file + `std:` cukup untuk satu executable).
 - Extension VS Code dasar di `editors/vscode/`: pewarnaan sintaks,
   snippet, perintah check/format/run. Server bahasanya `gw lsp`;
   klien bahasa terbundel belum disertakan.
+
+## 28. Versi 1.3.0 — regex, append, dan concat jauh lebih cepat
+
+- Regex: prefilter byte wajib pada offset tetap, tabel epsilon-closure,
+  bitmap ASCII untuk character class, dan alokasi capture satu blok.
+  Tetap Pike VM tanpa backtracking, jadi pola jahat tetap aman.
+- `append` array dan `join` string dioptimasi; `sum` array langsung
+  tanpa panggilan per elemen.
+- Extension VS Code kini membawa klien LSP terbundel: diagnostik,
+  hover, completion, definition, references, rename, dan simbol
+  dokumen dari `gw lsp` tanpa dependensi eksternal.
+- FFI target aarch64: library bernama ditautkan untuk aarch64;
+  `libm` bekerja dengan toolchain musl statis, library lain harus
+  tersedia untuk aarch64 di sysroot toolchain.
+- Penomoran versi: mulai 1.3.0, naik angka terakhir; sesudah 1.3.9
+  menjadi 1.4.0, sesudah 1.9.9 menjadi 2.0.0.

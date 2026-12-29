@@ -102,10 +102,26 @@ Gwejh Code is licensed under the Apache License, Version 2.0. See [LICENSE](LICE
 
 Step-by-step tutorial: [TUTORIAL.en.md](TUTORIAL.en.md). Interactive learning page: `docs/belajar.html`.
 
-## 0.13.0
+## 1.3.0
 
 - `gw pkg search [QUERY]` / `gw pkg add NAME` use the public static
   registry index with SHA-256 verification; first package `gwejh-math`.
 - `gw build FILE --target aarch64` builds a static AArch64 Linux binary
   in one command when zig or an aarch64 compiler is available.
 - Basic VS Code extension in `editors/vscode/`.
+
+## Version 1.3.0 — much faster regex, append, and concat
+
+- Regex: required-byte prefilter at a fixed offset, epsilon-closure
+  table, ASCII bitmaps for character classes, single-block capture
+  allocation. Still a Pike VM without backtracking, so hostile
+  patterns stay safe.
+- Array `append`, string `join`, and array `sum` optimized.
+- The VS Code extension now bundles an LSP client: diagnostics,
+  hover, completion, definition, references, rename, and document
+  symbols from `gw lsp`, with no external dependencies.
+- aarch64 FFI: named libraries are linked for aarch64; `libm` works
+  with the static musl toolchain, other libraries must exist for
+  aarch64 in the toolchain sysroot.
+- Versioning: starting at 1.3.0, the last number increments; after
+  1.3.9 comes 1.4.0, after 1.9.9 comes 2.0.0.

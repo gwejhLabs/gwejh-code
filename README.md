@@ -403,7 +403,7 @@ async/thread, exception, reflection/macro — alasan di BELAJAR §22.
 - `gw fuzz FILE [N]` deterministic parse mutations, program never executed.
 - Static package index schema: `docs/registry.json`.
 
-## 0.13.0
+## 1.3.0
 
 - Public package registry: `gw pkg search [QUERY]` and
   `gw pkg add NAME` resolve from the static index at
@@ -421,7 +421,7 @@ async/thread, exception, reflection/macro — alasan di BELAJAR §22.
   check/format/run commands. `gw lsp` provides the language server;
   a bundled language client is not included yet.
 
-## 0.13.0 (Indonesia)
+## 1.3.0 (Indonesia)
 
 - Registry paket publik: `gw pkg search [QUERY]` dan
   `gw pkg add NAMA` mengambil dari indeks statis
@@ -438,3 +438,38 @@ async/thread, exception, reflection/macro — alasan di BELAJAR §22.
 - Extension VS Code dasar di `editors/vscode/`: sintaks, snippet,
   perintah check/format/run. `gw lsp` adalah server bahasanya;
   klien bahasa terbundel belum disertakan.
+
+## 1.3.0 highlights
+
+Regex is much faster (required-byte prefilter, epsilon-closure table,
+ASCII class bitmaps) while staying a backtracking-free Pike VM.
+Array `append`, string `join`, and array `sum` are optimized. The
+VS Code extension bundles an LSP client, and aarch64 FFI links named
+libraries (`libm` works with the static musl toolchain).
+Versioning now increments the last number: 1.3.0, 1.3.1, ..., 1.3.9,
+1.4.0, ..., 1.9.9, 2.0.0.
+
+Sorotan 1.3.0: regex jauh lebih cepat dan tetap tanpa backtracking,
+`append`/`join`/`sum` dioptimasi, extension VS Code membawa klien
+LSP terbundel, FFI aarch64 menautkan library bernama, dan penomoran
+versi naik angka terakhir.
+
+## Repository languages / Bahasa di repositori
+
+The compiler is written in Rust (`src/`), the runtime it links into
+every program is C (`runtime/gw.c`), and programs and examples are
+written in Gwejh Code (`.gw` files). Python files under
+`benchmark/` and `tools/` are only measurement helpers, not part of
+the language implementation, so `.gitattributes` marks them vendored
+for GitHub Linguist; the C runtime stays counted honestly. GitHub
+does not know the `.gw` language yet, so it is missing from the
+Languages bar until Linguist accepts it.
+
+Compiler ditulis dengan Rust (`src/`), runtime yang ditautkan ke
+setiap program adalah C (`runtime/gw.c`), dan program serta contoh
+ditulis dengan Gwejh Code (file `.gw`). File Python di `benchmark/`
+dan `tools/` hanya alat bantu pengukuran, bukan bagian implementasi
+bahasa, jadi `.gitattributes` menandainya vendored untuk GitHub
+Linguist; runtime C tetap dihitung apa adanya. GitHub belum mengenal
+bahasa `.gw`, jadi bahasa ini belum muncul di bilah Languages sampai
+Linguist menerimanya.

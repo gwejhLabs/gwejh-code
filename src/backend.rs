@@ -293,10 +293,10 @@ fn find_zig() -> Option<PathBuf> {
             .is_ok_and(|o| o.status.success())
     })
 }
-pub fn build_aarch64(source: &str, input: &Path, output: &Path, ffi: bool) -> Result<(), String> {
-    if ffi {
-        return Err("E_BUILD --target aarch64 does not support extern/FFI yet".into());
-    }
+pub fn build_aarch64(source: &str, input: &Path, output: &Path, libs: &[String]) -> Result<(), String> {
+    // FFI: named libraries are linked for aarch64; libm works with the
+    // static musl toolchain, other libraries must exist for aarch64 in
+    // the toolchain sysroot or the link fails with a clear error.
     let output = guard_output(input, output)?;
     let parent = output.parent().ok_or("E_IO invalid output path")?;
     let dir = Scratch::new(parent)?;
@@ -323,12 +323,15 @@ pub fn build_aarch64(source: &str, input: &Path, output: &Path, ffi: bool) -> Re
     } else {
         return Err("E_BUILD no aarch64 toolchain found; install zig (https://ziglang.org/download) or set GW_AARCH64_CC / GW_ZIG".into());
     }
-    let status = cmd
-        .args(["-std=c99", "-O2", "-fno-pie", "-fno-stack-protector",
+    cmd.args(["-std=c99", "-O2", "-fno-pie", "-fno-stack-protector",
                "-ffunction-sections", "-fdata-sections",
                "-Wl,--gc-sections", "-static", "-s"])
         .arg(format!("-I{}", dir.0.display()))
-        .arg(&prog).arg(&runtime).arg("-o").arg(&exe).arg("-lm")
+        .arg(&prog).arg(&runtime).arg("-o").arg(&exe);
+    for lib in libs {
+        if lib != "m" { cmd.arg(format!("-l{lib}")); }
+    }
+    let status = cmd.arg("-lm")
         .status()
         .map_err(|e| format!("E_BUILD aarch64 compiler failed to start: {e}"))?;
     if !status.success() {
