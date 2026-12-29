@@ -496,6 +496,7 @@ Gwejh Code and versioned with the compiler.
 | `std:image` / `std:audio` | PPM image write, WAV tone synthesis. |
 | `std:queue` / `std:set` / `std:db` / `std:task` | String queue, string set, JSON key-value file, cooperative task queue. |
 | `std:https` | Native HTTPS client (OpenSSL, verification always on). |
+| `std:uuid` / `std:base32` / `std:jsonpath` | UUID v4, RFC 4648 base32, JSONPath subset (1.5.2). |
 
 ## WebAssembly subset (1.5.0)
 
@@ -512,3 +513,72 @@ the host imports `env.print_i64`, `env.print_f64`, and
 zero and a missing map key trap, and everything outside the
 subset is an error naming the construct. See
 `examples/wasm.gw` and `examples/wasm2.gw`.
+
+## Built-in modules (1.5.2 additions)
+
+### `std:http` routing
+
+`http_router_new() -> HttpRouter`; `router.add(method, pattern,
+handler) -> bool` registers a route (method `"*"` matches any),
+`router.dispatch(method, target, body, headers) -> HttpReply` runs
+it without a socket, and `router.serve(port, max_requests) -> int`
+serves plain HTTP (run it in `spawn`). Patterns are `/`-separated:
+`:name` captures one segment into `params`, a trailing `*` captures
+the rest as `params["wildcard"]`. The handler signature is
+`fn(params: {str: str}, query: {str: str}, body: str, headers: str)
+-> HttpReply`; build replies with `http_reply(status, body)` or
+`http_json_reply(status, body)` (a status outside 100..599 becomes
+500). Unknown paths answer 404, a path that only matches another
+method answers 405. Caps: target 8 KiB (414), headers 64 KiB (431),
+body 1 MiB (413), socket timeout 5 s, at most 256 routes.
+`http_query_parse(target) -> {str: str}` decodes `+` and `%XX`
+(at most 128 pairs), `http_path_only(target) -> str` drops the
+query, `http_header(raw, name) -> str` reads one header
+case-insensitively from a request or response head, and
+`http_route_match(pattern, path) -> [{str: str}]` returns `[params]`
+or `[]`. See `examples/stdlib3.gw`.
+
+### `std:sql` bound parameters and transactions
+
+`db.exec_params(sql, params: [str]) -> bool` and
+`db.query_params(sql, params) -> [[str]]` bind `?` placeholders
+through `sqlite3_bind_text`: values are data, never SQL text, so a
+quote in the data cannot change the statement. The placeholder
+count must equal `len(params)`; at most 500 parameters, each at most
+1 MiB, SQL text at most 64 KiB, `query_params` returns at most
+100000 rows. `db.begin()` / `db.commit()` / `db.rollback() -> bool`
+wrap `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK`, and
+`db.tx(handler: fn(SqlDb) -> bool) -> bool` commits when the handler
+returns true and rolls back otherwise. `db.last_insert_id() -> int`
+is `sqlite3_last_insert_rowid`. Prefer the `_params` forms for any
+value that comes from a user; plain `exec` / `query` remain for
+fixed SQL you wrote yourself. See `examples/sqlite.gw`.
+
+### `std:ui` tables and menus
+
+Terminal only; there is no GUI toolkit. `ui_table(headers, rows)
+-> str` renders an aligned table (at most 16 columns, 1000 rows,
+cells truncated at 40 characters), `ui_select_render(title, options,
+selected) -> str` renders a numbered menu with a `>` marker,
+`ui_choose(title, options) -> int` prints the menu and reads one
+line from stdin, returning the zero-based choice or `-1` for
+invalid input, `ui_confirm(prompt) -> bool` accepts `y`/`yes`/`ya`,
+and `ui_spinner(frame) -> str` cycles `|/-\`. `ui_progress` now
+clamps `done` and `width` (1..200) instead of printing a broken bar.
+
+### `std:uuid`, `std:base32`, `std:jsonpath`
+
+`uuid_new() -> str` is a version-4 UUID from `rand_bytes`;
+`uuid_valid(text) -> bool` checks the 8-4-4-4-12 hex shape;
+`uuid_nil() -> str` is the all-zero UUID. `base32_encode(data:
+bytes) -> str` is RFC 4648 with padding (input capped at 16 MiB,
+oversized input returns `""`); `base32_decode(text) -> [bytes]` is
+strict — uppercase alphabet, correct padding, no whitespace — and
+returns `[]` on invalid input. `jsonpath_get(text, path) -> [Json]`
+walks a small subset: `$`, `$.name`, `$.a[0].b`, `$["key with
+spaces"]`; no wildcards, filters, or recursive descent, paths capped
+at 512 characters and 64 segments. `jsonpath_str` / `jsonpath_int`
+/ `jsonpath_float` / `jsonpath_bool(text, path, fallback)` and
+`jsonpath_exists(text, path)` cover the common reads. Regex and
+hashing stay core builtins (`regex_match`, `sha256`, ...), so there
+is no `std:regex` or `std:hash` module duplicating them.

@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.5.1-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.5.2-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -46,7 +46,7 @@ compiler has no external crate dependencies.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 102 tests
+make test       # 105 tests
 make build      # target/release/gw
 ```
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.5.1
+./gw --version  # Gwejh Code 1.5.2
 ```
 
 ## Quick start
@@ -104,7 +104,8 @@ execute the code you give them — they are not a sandbox.
   limits. Modules: `std:queue`, `std:set`, `std:http`, `std:https`,
   `std:db`, `std:task`, `std:csv`, `std:config`, `std:log`,
   `std:xml`, `std:ws`, `std:sql`, `std:ui`, `std:ai`, `std:image`,
-  `std:audio`, `std:math`, `std:path`, `std:text`, `std:time`.
+  `std:audio`, `std:math`, `std:path`, `std:text`, `std:time`,
+  `std:uuid`, `std:base32`, `std:jsonpath`.
 - **FFI:** `extern "m" fn sqrt(x: float) -> float` calls C library
   functions with basic types. Programs that call externs link against the
   system libraries and are ordinary dynamic binaries.
@@ -153,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.5.1 is an early release aimed at small CLI programs on
+Version 1.5.2 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -191,6 +192,30 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.5.2** — stdlib routing, safe SQL, terminal UI, and three new
+  modules. `std:http` gains `http_router_new()` with
+  `add(method, pattern, handler)` / `dispatch(...)` / `serve(port,
+  max_requests)`: patterns capture `:name` segments and a trailing
+  `*`, handlers receive `(params, query, body, headers)` and return
+  an `HttpReply` (`http_reply` / `http_json_reply`), and unknown
+  paths answer 404, wrong methods 405. `http_query_parse`,
+  `http_path_only`, `http_header` (case-insensitive), and
+  `http_route_match` parse request parts with hard caps: 8 KiB
+  target, 64 KiB headers (431), 1 MiB body (413), 5 s socket
+  timeouts. `std:sql` gains bound parameters —
+  `exec_params` / `query_params` with `?` placeholders, so values
+  never become SQL text — plus `begin` / `commit` / `rollback`,
+  `tx(handler)` (rolls back when the handler returns false), and
+  `last_insert_id()`. `std:ui` gains `ui_table`, `ui_select_render`,
+  `ui_choose`, `ui_confirm`, and `ui_spinner`, and `ui_progress`
+  now clamps out-of-range input instead of printing a broken bar;
+  this is terminal UI only, there is still no GUI toolkit. New
+  modules: `std:uuid` (v4 from cryptographic randomness),
+  `std:base32` (RFC 4648, strict decode), and `std:jsonpath`
+  (`$.a[0].b` subset, no wildcards or filters). Regex and hashes
+  were already core builtins, so no module duplicates them.
+  Examples: `examples/stdlib3.gw`, `examples/sqlite.gw`.
 
 - **1.5.1** — self-hosting checker imports: `selfhost/checker.gw`
   now follows relative `.gw` imports transitively instead of

@@ -361,10 +361,13 @@ import "std:db"
 fn main() { print(stok_ambil("/tmp/stok.json", "kopi")) }
 ```
 
-Modul bawaan `std:` yang tersedia: `std:queue` (antrean),
-`std:set` (himpunan string), `std:http` / `std:https` (GET),
-`std:db` (database key-value JSON persisten), `std:task` (antrean
-tugas kooperatif). Rinciannya di `STDLIB.md`.
+Modul bawaan `std:` yang tersedia antara lain: `std:queue`
+(antrean), `std:set` (himpunan string), `std:http` (klien dan
+server dengan routing) / `std:https`, `std:db` (database
+key-value JSON persisten), `std:task`, `std:sql` (SQLite dengan
+parameter terikat), `std:ui` (tabel/menu terminal), `std:uuid`,
+`std:base32`, `std:jsonpath`. Daftar lengkapnya di `STDLIB.md`;
+contohnya di `examples/stdlib3.gw` dan `examples/sqlite.gw`.
 
 Paket lokal: `gw pkg init`, lalu `gw pkg add NAME PATH` menyalin
 folder `.gw` ke `.gw-packages/NAME`, diimpor dengan

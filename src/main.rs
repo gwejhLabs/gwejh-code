@@ -538,6 +538,221 @@ fn http_serve(port: int, handler: fn(str, str) -> str, max_requests: int) -> int
     tcp_close(listener)
     return served
 }
+// --- Routing, query, and header helpers (1.5.2) ---
+// Handler signature: fn(params, query, body, headers) -> HttpReply.
+// Patterns are path segments; ":name" captures one segment and a
+// trailing "*" captures the rest as params["wildcard"]. Header and
+// query parsing are bounded: oversized input is refused, never
+// truncated into a different request.
+record HttpReply {
+    status: int,
+    body: str,
+    content_type: str = "text/plain; charset=utf-8",
+}
+fn http_reply(status: int, body: str) -> HttpReply {
+    let code = status >= 100 && status <= 599 ? status : 500
+    return HttpReply{status: code, body: body}
+}
+fn http_json_reply(status: int, body: str) -> HttpReply {
+    let code = status >= 100 && status <= 599 ? status : 500
+    return HttpReply{status: code, body: body, content_type: "application/json"}
+}
+fn http_path_only(target: str) -> str {
+    let q = index_of(target, "?")
+    return q < 0 ? target : substr(target, 0, q)
+}
+fn http_query_parse(target: str) -> {str: str} {
+    let out: {str: str} = {}
+    if len(target) > 8192 { return out }
+    let q = index_of(target, "?")
+    if q < 0 || q + 1 >= len(target) { return out }
+    let pairs = split(substr(target, q + 1, len(target)), "&")
+    if len(pairs) > 128 { return out }
+    for pair in pairs {
+        if pair == "" { continue }
+        let eq = index_of(pair, "=")
+        let raw_key = eq < 0 ? pair : substr(pair, 0, eq)
+        let raw_value = eq < 0 ? "" : substr(pair, eq + 1, len(pair))
+        let key = url_decode(replace(raw_key, "+", " "))
+        if key != "" && len(key) <= 256 {
+            out[key] = url_decode(replace(raw_value, "+", " "))
+        }
+    }
+    return out
+}
+fn http_header(raw: str, name: str) -> str {
+    let want = lower(trim(name))
+    if want == "" || len(raw) > 65536 { return "" }
+    let lines = split(raw, "\n")
+    let checked = 0
+    for line in lines {
+        checked += 1
+        if checked > 200 { break }
+        let clean = trim(line)
+        if clean == "" { break }
+        let colon = index_of(clean, ":")
+        if colon <= 0 { continue }
+        if lower(trim(substr(clean, 0, colon))) == want {
+            let value = trim(substr(clean, colon + 1, len(clean)))
+            return len(value) > 8192 ? substr(value, 0, 8192) : value
+        }
+    }
+    return ""
+}
+fn http_route_match(pattern: str, path: str) -> [{str: str}] {
+    let params: {str: str} = {}
+    if len(pattern) > 512 || len(path) > 8192 { return [] }
+    if pattern == "*" { params["wildcard"] = path return [params] }
+    if !starts_with(pattern, "/") || !starts_with(path, "/") { return [] }
+    let want = pattern == "/" ? [] : split(substr(pattern, 1, len(pattern)), "/")
+    let got = path == "/" ? [] : split(substr(path, 1, len(path)), "/")
+    let i = 0
+    while i < len(want) {
+        let segment = want[i]
+        if segment == "*" {
+            if i != len(want) - 1 { return [] }
+            let rest: [str] = []
+            for j in range(i, len(got)) { rest = append(rest, url_decode(got[j])) }
+            params["wildcard"] = join(rest, "/")
+            return [params]
+        }
+        if i >= len(got) || got[i] == "" { return [] }
+        if starts_with(segment, ":") {
+            let name = substr(segment, 1, len(segment))
+            if name == "" || len(name) > 64 { return [] }
+            for k in range(len(name)) {
+                let code = ord(substr(name, k, k + 1))
+                let ok_char = (code >= 97 && code <= 122) || (code >= 65 && code <= 90)
+                    || (code >= 48 && code <= 57) || code == 95
+                if !ok_char { return [] }
+            }
+            params[name] = url_decode(got[i])
+        } else if url_decode(got[i]) != segment {
+            return []
+        }
+        i += 1
+    }
+    if len(got) != len(want) { return [] }
+    return [params]
+}
+record HttpRouter {
+    methods: [str],
+    patterns: [str],
+    handlers: [fn({str: str}, {str: str}, str, str) -> HttpReply],
+    fn add(method: str, pattern: str,
+           handler: fn({str: str}, {str: str}, str, str) -> HttpReply) -> bool {
+        if len(self.methods) >= 256 { return false }
+        if method == "" || len(method) > 16 { return false }
+        if pattern != "*" && !starts_with(pattern, "/") { return false }
+        if len(pattern) > 512 { return false }
+        self.methods = append(self.methods, upper(method))
+        self.patterns = append(self.patterns, pattern)
+        self.handlers = append(self.handlers, handler)
+        return true
+    }
+    fn dispatch(method: str, target: str, body: str, headers: str) -> HttpReply {
+        if len(target) > 8192 { return http_reply(414, "uri too long") }
+        let path = http_path_only(target)
+        let query = http_query_parse(target)
+        let path_matched = false
+        for i in range(len(self.methods)) {
+            let matched = http_route_match(self.patterns[i], path)
+            if len(matched) == 0 { continue }
+            if self.methods[i] == "*" || self.methods[i] == upper(method) {
+                return self.handlers[i](matched[0], query, body, headers)
+            }
+            path_matched = true
+        }
+        if path_matched { return http_reply(405, "method not allowed") }
+        return http_reply(404, "not found")
+    }
+    fn serve(port: int, max_requests: int) -> int {
+        let listener = tcp_listen(port)
+        if listener < 0 { return -1 }
+        let served = 0
+        while served < max_requests {
+            let conn = tcp_accept(listener)
+            if conn < 0 { break }
+            let raw = ""
+            while index_of(raw, "\r\n\r\n") < 0 && len(bytes(raw)) <= 65536 {
+                let chunk = tcp_recv_timeout(conn, 16384, 5000)
+                if len(chunk) == 0 { break }
+                raw = raw + str(chunk)
+            }
+            let reply = http_reply(400, "bad request")
+            let head_end = index_of(raw, "\r\n\r\n")
+            if len(bytes(raw)) > 65536 && head_end < 0 {
+                reply = http_reply(431, "headers too large")
+            } else if head_end >= 0 {
+                let head = substr(raw, 0, head_end)
+                let body = substr(raw, head_end + 4, len(raw))
+                let parts = split_ws(head)
+                let method = len(parts) > 0 ? parts[0] : ""
+                let target = len(parts) > 1 ? parts[1] : ""
+                let length_text = http_header(head, "content-length")
+                let parsed = length_text == "" ? [0] : parse_int_try(length_text)
+                if method == "" || target == "" || len(parsed) == 0 || parsed[0] < 0 {
+                    reply = http_reply(400, "bad request")
+                } else if parsed[0] > 1048576 {
+                    // Discard the declared body (bounded) before
+                    // replying, so the close cannot reset the reply.
+                    let remaining = parsed[0] - len(bytes(body))
+                    let discard_cap = remaining > 16777216 ? 16777216 : remaining
+                    let discarded = 0
+                    while discarded < discard_cap {
+                        let chunk = tcp_recv_timeout(conn, 65536, 5000)
+                        if len(chunk) == 0 { break }
+                        discarded += len(chunk)
+                    }
+                    reply = http_reply(413, "body too large")
+                } else {
+                    while len(bytes(body)) < parsed[0] {
+                        let chunk = tcp_recv_timeout(conn, 16384, 5000)
+                        if len(chunk) == 0 { break }
+                        body = body + str(chunk)
+                    }
+                    if len(bytes(body)) < parsed[0] {
+                        reply = http_reply(400, "incomplete body")
+                    } else {
+                        reply = self.dispatch(method, target, body, head)
+                    }
+                }
+            }
+            let reason = reply.status == 200 ? "OK"
+                : reply.status == 201 ? "Created"
+                : reply.status == 400 ? "Bad Request"
+                : reply.status == 404 ? "Not Found"
+                : reply.status == 405 ? "Method Not Allowed"
+                : reply.status == 413 ? "Payload Too Large"
+                : reply.status == 414 ? "URI Too Long"
+                : reply.status == 431 ? "Request Header Fields Too Large"
+                : reply.status >= 500 ? "Internal Server Error" : "Status"
+            let ctype = replace(replace(reply.content_type, "\r", ""), "\n", "")
+            let response = "HTTP/1.1 " + str(reply.status) + " " + reason
+                + "\r\nContent-Type: " + ctype
+                + "\r\nContent-Length: " + str(len(bytes(reply.body)))
+                + "\r\nConnection: close\r\n\r\n" + reply.body
+            tcp_send(conn, bytes(response))
+            if reply.status == 413 || reply.status == 431 {
+                // Drain unread input before closing, or the close
+                // resets the connection and the reply is lost.
+                let drained = 0
+                while drained <= 8388608 {
+                    let chunk = tcp_recv_timeout(conn, 65536, 1000)
+                    if len(chunk) == 0 { break }
+                    drained += len(chunk)
+                }
+            }
+            tcp_close(conn)
+            served += 1
+        }
+        tcp_close(listener)
+        return served
+    }
+}
+fn http_router_new() -> HttpRouter {
+    return HttpRouter{methods: [], patterns: [], handlers: []}
+}
 "#;
 
 const STD_DB: &str = r#"
@@ -816,6 +1031,9 @@ extern "sqlite3" fn sqlite3_step(stmt: ptr) -> int
 extern "sqlite3" fn sqlite3_column_count(stmt: ptr) -> int
 extern "sqlite3" fn sqlite3_column_text(stmt: ptr, index: int) -> ptr
 extern "sqlite3" fn sqlite3_finalize(stmt: ptr) -> int
+extern "sqlite3" fn sqlite3_bind_text(stmt: ptr, index: int, text: str, n: int, destructor: ptr) -> int
+extern "sqlite3" fn sqlite3_bind_parameter_count(stmt: ptr) -> int
+extern "sqlite3" fn sqlite3_last_insert_rowid(db: ptr) -> int
 record SqlDb {
     handle: ptr,
     fn exec(sql: str) -> bool {
@@ -839,6 +1057,61 @@ record SqlDb {
         ptr_free(stmt_box)
         return rows
     }
+    fn prepare_params(sql: str, params: [str]) -> ptr {
+        if len(sql) > 65536 || len(params) > 500 { return ptr_null() }
+        for param in params {
+            if len(bytes(param)) > 1048576 { return ptr_null() }
+        }
+        let stmt_box = ptr_alloc(8)
+        let rc = sqlite3_prepare_v2(self.handle, sql, -1, stmt_box, ptr_null())
+        if rc != 0 { ptr_free(stmt_box) return ptr_null() }
+        let stmt = ptr_read_ptr(stmt_box, 0)
+        ptr_free(stmt_box)
+        if ptr_is_null(stmt) { return ptr_null() }
+        if sqlite3_bind_parameter_count(stmt) != len(params) {
+            sqlite3_finalize(stmt)
+            return ptr_null()
+        }
+        for i in range(len(params)) {
+            // SQLITE_TRANSIENT is (void*)-1: SQLite copies the text.
+            let bound = sqlite3_bind_text(stmt, i + 1, params[i],
+                len(bytes(params[i])), ptr_from_int(-1))
+            if bound != 0 { sqlite3_finalize(stmt) return ptr_null() }
+        }
+        return stmt
+    }
+    fn exec_params(sql: str, params: [str]) -> bool {
+        let stmt = self.prepare_params(sql, params)
+        if ptr_is_null(stmt) { return false }
+        let rc = sqlite3_step(stmt)
+        sqlite3_finalize(stmt)
+        return rc == 100 || rc == 101
+    }
+    fn query_params(sql: str, params: [str]) -> [[str]] {
+        let stmt = self.prepare_params(sql, params)
+        if ptr_is_null(stmt) { return [] }
+        let rows: [[str]] = []
+        while sqlite3_step(stmt) == 100 && len(rows) < 100000 {
+            let row: [str] = []
+            for i in range(sqlite3_column_count(stmt)) {
+                let text = sqlite3_column_text(stmt, i)
+                row = append(row, ptr_is_null(text) ? "" : ptr_str(text))
+            }
+            rows = append(rows, row)
+        }
+        sqlite3_finalize(stmt)
+        return rows
+    }
+    fn begin() -> bool { return self.exec("BEGIN IMMEDIATE") }
+    fn commit() -> bool { return self.exec("COMMIT") }
+    fn rollback() -> bool { return self.exec("ROLLBACK") }
+    fn tx(handler: fn(SqlDb) -> bool) -> bool {
+        if !self.begin() { return false }
+        if !handler(self) { self.rollback() return false }
+        if !self.commit() { self.rollback() return false }
+        return true
+    }
+    fn last_insert_id() -> int { return sqlite3_last_insert_rowid(self.handle) }
     fn close() { sqlite3_close(self.handle) }
 }
 fn sql_open(path: str) -> SqlDb! {
@@ -864,9 +1137,11 @@ fn ui_yellow(text: str) -> str { return ui_color(text, 33) }
 fn ui_blue(text: str) -> str { return ui_color(text, 34) }
 fn ui_clear() { write_str(chr(27) + "[2J" + chr(27) + "[H") }
 fn ui_progress(done: int, total: int, width: int) -> str {
-    let filled = total > 0 ? done * width / total : width
-    return "[" + repeat("#", filled) + repeat("-", width - filled) + "] "
-        + str(total > 0 ? done * 100 / total : 100) + "%"
+    let bar_width = width < 1 ? 1 : width > 200 ? 200 : width
+    let clamped = done < 0 ? 0 : total > 0 && done > total ? total : done
+    let filled = total > 0 ? clamped * bar_width / total : bar_width
+    return "[" + repeat("#", filled) + repeat("-", bar_width - filled) + "] "
+        + str(total > 0 ? clamped * 100 / total : 100) + "%"
 }
 fn ui_box(title: str, lines: [str]) -> str {
     let width = len(title) + 2
@@ -880,6 +1155,69 @@ fn ui_box(title: str, lines: [str]) -> str {
         out = out + "| " + line + repeat(" ", width - len(line) - 1) + "|\n"
     }
     return out + "+" + repeat("-", width) + "+"
+}
+// --- Tables, menus, and prompts (1.5.2). Terminal only. ---
+fn ui_spinner(frame: int) -> str {
+    let frames = ["|", "/", "-", "\\"]
+    let index = frame % 4
+    return frames[index < 0 ? index + 4 : index]
+}
+fn ui_table(headers: [str], rows: [[str]]) -> str {
+    if len(headers) == 0 || len(headers) > 16 { return "" }
+    let shown = len(rows) > 1000 ? slice(rows, 0, 1000) : rows
+    let widths: [int] = []
+    for col in range(len(headers)) {
+        let width = len(headers[col])
+        for row in shown {
+            let cell = col < len(row) ? row[col] : ""
+            if len(cell) > width { width = len(cell) }
+        }
+        widths = append(widths, width > 40 ? 40 : width)
+    }
+    let lines: [str] = []
+    let head: [str] = []
+    for col in range(len(headers)) {
+        let cell = len(headers[col]) > 40 ? substr(headers[col], 0, 37) + "..." : headers[col]
+        head = append(head, pad_end(cell, widths[col], " "))
+    }
+    lines = append(lines, "| " + join(head, " | ") + " |")
+    let rules: [str] = []
+    for col in range(len(headers)) { rules = append(rules, repeat("-", widths[col])) }
+    lines = append(lines, "|-" + join(rules, "-|-") + "-|")
+    for row in shown {
+        let cells: [str] = []
+        for col in range(len(headers)) {
+            let raw = col < len(row) ? row[col] : ""
+            let cell = len(raw) > 40 ? substr(raw, 0, 37) + "..." : raw
+            cells = append(cells, pad_end(cell, widths[col], " "))
+        }
+        lines = append(lines, "| " + join(cells, " | ") + " |")
+    }
+    return join(lines, "\n")
+}
+fn ui_select_render(title: str, options: [str], selected: int) -> str {
+    let lines: [str] = []
+    if title != "" { lines = append(lines, title) }
+    let shown = len(options) > 100 ? slice(options, 0, 100) : options
+    for i in range(len(shown)) {
+        let marker = i == selected ? "> " : "  "
+        lines = append(lines, marker + str(i + 1) + ". " + shown[i])
+    }
+    return join(lines, "\n")
+}
+fn ui_choose(title: str, options: [str]) -> int {
+    if len(options) == 0 || len(options) > 100 { return -1 }
+    print(ui_select_render(title, options, -1))
+    write_str("Pilih 1-" + str(len(options)) + ": ")
+    let parsed = parse_int_try(trim(input()))
+    if len(parsed) == 0 { return -1 }
+    let choice = parsed[0]
+    return choice >= 1 && choice <= len(options) ? choice - 1 : -1
+}
+fn ui_confirm(prompt: str) -> bool {
+    write_str(prompt + " [y/n] ")
+    let answer = lower(trim(input()))
+    return answer == "y" || answer == "yes" || answer == "ya"
 }
 "##;
 
@@ -1103,6 +1441,189 @@ fn time_ago(ms: int) -> str {
 }
 "##;
 
+const STD_UUID: &str = r##"
+// UUID version 4 from cryptographic randomness (rand_bytes).
+fn uuid_new() -> str {
+    let raw = rand_bytes(16)
+    let fixed = bytes("")
+    for i in range(16) {
+        let value = raw[i]
+        if i == 6 { value = (value % 16) + 64 }
+        if i == 8 { value = (value % 64) + 128 }
+        fixed = append(fixed, value)
+    }
+    let text = hex(fixed)
+    return substr(text, 0, 8) + "-" + substr(text, 8, 12) + "-"
+        + substr(text, 12, 16) + "-" + substr(text, 16, 20) + "-"
+        + substr(text, 20, 32)
+}
+fn uuid_nil() -> str { return "00000000-0000-0000-0000-000000000000" }
+fn uuid_valid(text: str) -> bool {
+    if len(text) != 36 { return false }
+    for i in range(36) {
+        let c = substr(text, i, i + 1)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != "-" { return false }
+        } else {
+            let code = ord(lower(c))
+            let hex_digit = (code >= 48 && code <= 57) || (code >= 97 && code <= 102)
+            if !hex_digit { return false }
+        }
+    }
+    return true
+}
+"##;
+
+const STD_BASE32: &str = r##"
+// RFC 4648 base32 (A-Z2-7) with padding. Decoding is strict:
+// uppercase alphabet, correct padding, no whitespace. Invalid
+// input returns [] instead of aborting.
+fn base32_encode(data: bytes) -> str {
+    if len(data) > 16777216 { return "" }
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    let out = ""
+    let i = 0
+    while i < len(data) {
+        let take = len(data) - i > 5 ? 5 : len(data) - i
+        let buffer = 0
+        for j in range(5) {
+            buffer = buffer * 256 + (j < take ? data[i + j] : 0)
+        }
+        let chars = take == 1 ? 2 : take == 2 ? 4 : take == 3 ? 5 : take == 4 ? 7 : 8
+        for k in range(8) {
+            if k < chars {
+                let shift = 35 - k * 5
+                let index = buffer / base32_pow(2, shift) % 32
+                out = out + substr(alphabet, index, index + 1)
+            } else {
+                out = out + "="
+            }
+        }
+        i += 5
+    }
+    return out
+}
+fn base32_pow(base: int, exp: int) -> int {
+    let out = 1
+    for i in range(exp) { out = out * base }
+    return out
+}
+fn base32_decode(text: str) -> [bytes] {
+    if len(text) % 8 != 0 || len(text) > 26843544 { return [] }
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    let out = bytes("")
+    let i = 0
+    while i < len(text) {
+        let group = substr(text, i, i + 8)
+        let padding = 0
+        while padding < 8 && substr(group, 7 - padding, 8 - padding) == "=" {
+            padding += 1
+        }
+        let valid_padding = padding == 0 || padding == 1 || padding == 3
+            || padding == 4 || padding == 6
+        if !valid_padding { return [] }
+        if i + 8 < len(text) && padding > 0 { return [] }
+        let buffer = 0
+        for k in range(8 - padding) {
+            let index = index_of(alphabet, substr(group, k, k + 1))
+            if index < 0 { return [] }
+            buffer = buffer * 32 + index
+        }
+        for k in range(padding) { buffer = buffer * 32 }
+        let take = padding == 6 ? 1 : padding == 4 ? 2 : padding == 3 ? 3
+            : padding == 1 ? 4 : 5
+        for j in range(take) {
+            let shift = 32 - j * 8
+            out = append(out, buffer / base32_pow(2, shift) % 256)
+        }
+        i += 8
+    }
+    return [out]
+}
+"##;
+
+const STD_JSONPATH: &str = r##"
+// Small JSONPath subset: "$", "$.name", "$.a[0].b", and
+// "$[\"key with spaces\"]". No wildcards, filters, or recursion;
+// an unsupported or missing path returns [] / the fallback.
+// Paths are capped at 512 characters and 64 segments.
+fn jsonpath_get(text: str, path: str) -> [Json] {
+    if len(path) == 0 || len(path) > 512 { return [] }
+    if substr(path, 0, 1) != "$" { return [] }
+    let parsed = json_parse(text)
+    if len(parsed) == 0 { return [] }
+    let current = parsed[0]
+    let i = 1
+    let segments = 0
+    while i < len(path) {
+        segments += 1
+        if segments > 64 { return [] }
+        let c = substr(path, i, i + 1)
+        if c == "." {
+            i += 1
+            let start = i
+            while i < len(path) {
+                let code = ord(substr(path, i, i + 1))
+                let ok_char = (code >= 97 && code <= 122) || (code >= 65 && code <= 90)
+                    || (code >= 48 && code <= 57) || code == 95
+                if !ok_char { break }
+                i += 1
+            }
+            if i == start { return [] }
+            let next = json_get(current, substr(path, start, i))
+            if len(next) == 0 { return [] }
+            current = next[0]
+        } else if c == "[" {
+            i += 1
+            if i < len(path) && substr(path, i, i + 1) == "\"" {
+                let rest = substr(path, i, len(path))
+                let close = index_of(substr(rest, 1, len(rest)), "\"")
+                if close < 0 { return [] }
+                let key = substr(rest, 1, close + 1)
+                i = i + close + 2
+                if i >= len(path) || substr(path, i, i + 1) != "]" { return [] }
+                i += 1
+                let next = json_get(current, key)
+                if len(next) == 0 { return [] }
+                current = next[0]
+            } else {
+                let start = i
+                while i < len(path) && substr(path, i, i + 1) != "]" { i += 1 }
+                if i >= len(path) { return [] }
+                let index = parse_int_try(substr(path, start, i))
+                i += 1
+                if len(index) == 0 || index[0] < 0 { return [] }
+                let next = json_at(current, index[0])
+                if len(next) == 0 { return [] }
+                current = next[0]
+            }
+        } else {
+            return []
+        }
+    }
+    return [current]
+}
+fn jsonpath_exists(text: str, path: str) -> bool {
+    return len(jsonpath_get(text, path)) > 0
+}
+fn jsonpath_str(text: str, path: str, fallback: str) -> str {
+    let found = jsonpath_get(text, path)
+    return len(found) == 0 ? fallback : json_as_str_or(found[0], fallback)
+}
+fn jsonpath_int(text: str, path: str, fallback: int) -> int {
+    let found = jsonpath_get(text, path)
+    return len(found) == 0 ? fallback : json_as_int_or(found[0], fallback)
+}
+fn jsonpath_float(text: str, path: str, fallback: float) -> float {
+    let found = jsonpath_get(text, path)
+    return len(found) == 0 ? fallback : json_as_float_or(found[0], fallback)
+}
+fn jsonpath_bool(text: str, path: str, fallback: bool) -> bool {
+    let found = jsonpath_get(text, path)
+    return len(found) == 0 ? fallback : json_as_bool_or(found[0], fallback)
+}
+"##;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -1125,6 +1646,9 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:path" => Some(STD_PATH),
         "std:text" => Some(STD_TEXT),
         "std:time" => Some(STD_TIME),
+        "std:uuid" => Some(STD_UUID),
+        "std:base32" => Some(STD_BASE32),
+        "std:jsonpath" => Some(STD_JSONPATH),
         _ => None,
     }
 }
@@ -1232,7 +1756,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath", import.path),
                     ),
                 ));
             }

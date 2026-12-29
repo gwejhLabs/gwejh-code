@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.5.1-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.5.2-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -46,7 +46,7 @@ compiler-nya tidak punya dependensi crate eksternal.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 102 tes
+make test       # 105 tes
 make build      # target/release/gw
 ```
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.5.1
+./gw --version  # Gwejh Code 1.5.2
 ```
 
 ## Langsung coba
@@ -105,7 +105,10 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
   berkas dengan penulisan atomik, TCP dengan `fd_poll` untuk event loop
   satu thread, dan `run_cmd` untuk subprocess tanpa shell, lengkap
   dengan batas waktu dan keluaran. Modul: `std:queue`, `std:set`,
-  `std:http`, `std:https`, `std:db`, `std:task`.
+  `std:http`, `std:https`, `std:db`, `std:task`, `std:csv`,
+  `std:config`, `std:log`, `std:xml`, `std:ws`, `std:sql`, `std:ui`,
+  `std:ai`, `std:image`, `std:audio`, `std:math`, `std:path`,
+  `std:text`, `std:time`, `std:uuid`, `std:base32`, `std:jsonpath`.
 - **FFI:** `extern "m" fn sqrt(x: float) -> float` memanggil fungsi
   library C dengan tipe dasar. Program yang memanggil extern ditautkan
   ke library sistem dan menjadi binary dinamis biasa.
@@ -154,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.5.1 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.5.2 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -194,6 +197,30 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.5.2** — routing stdlib, SQL aman, UI terminal, dan tiga
+  modul baru. `std:http` mendapat `http_router_new()` dengan
+  `add(method, pattern, handler)` / `dispatch(...)` /
+  `serve(port, max_requests)`: pola menangkap segmen `:nama` dan
+  `*` di akhir, handler menerima `(params, query, body, headers)`
+  dan mengembalikan `HttpReply` (`http_reply` / `http_json_reply`),
+  path tak dikenal menjawab 404, method salah 405.
+  `http_query_parse`, `http_path_only`, `http_header` (tidak peka
+  huruf besar/kecil), dan `http_route_match` mengurai bagian
+  request dengan batas keras: target 8 KiB, header 64 KiB (431),
+  body 1 MiB (413), timeout soket 5 detik. `std:sql` mendapat
+  parameter terikat — `exec_params` / `query_params` dengan
+  placeholder `?`, jadi nilai tidak pernah menjadi teks SQL —
+  plus `begin` / `commit` / `rollback`, `tx(handler)` (rollback
+  bila handler mengembalikan false), dan `last_insert_id()`.
+  `std:ui` mendapat `ui_table`, `ui_select_render`, `ui_choose`,
+  `ui_confirm`, dan `ui_spinner`, dan `ui_progress` kini
+  menjepit masukan di luar rentang; ini UI terminal saja, belum
+  ada toolkit GUI. Modul baru: `std:uuid` (v4 dari keacakan
+  kriptografis), `std:base32` (RFC 4648, decode ketat), dan
+  `std:jsonpath` (subset `$.a[0].b`, tanpa wildcard/filter).
+  Regex dan hash sudah builtin inti, jadi tidak diduplikasi.
+  Contoh: `examples/stdlib3.gw`, `examples/sqlite.gw`.
 
 - **1.5.1** — import pada checker self-hosting:
   `selfhost/checker.gw` sekarang mengikuti import relatif `.gw`

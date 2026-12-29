@@ -1743,3 +1743,22 @@ menyebut namanya. Coba:
 ./gw run selfhost/checker.gw -- examples/proyek-catatan/main.gw
 sh selfhost/cek.sh
 ```
+
+## 45. Versi 1.5.2 — routing, SQL aman, UI terminal, modul baru
+
+`std:http` sekarang bisa routing: `http_router_new()`,
+`add("GET", "/halo/:nama", handler)`, lalu
+`serve(port, max_requests)` di dalam `spawn`. Handler menerima
+`(params, query, body, headers)` dan mengembalikan
+`http_reply(200, ...)` atau `http_json_reply(...)`; path tak
+dikenal menjawab 404, method salah 405, dan ada batas ukuran
+target, header, serta body. `std:sql` mengikat nilai dengan aman:
+`db.exec_params("INSERT INTO barang (nama) VALUES (?)", [nama])`
+tidak pernah mengubah data menjadi teks SQL, dan
+`db.tx(fn(tx: SqlDb) -> bool { ... })` rollback bila handler
+mengembalikan false. `std:ui` menampilkan `ui_table`, menu
+(`ui_select_render`, `ui_choose`), dan `ui_confirm` di terminal —
+tetap belum ada toolkit GUI. Tiga modul baru: `std:uuid`,
+`std:base32`, dan `std:jsonpath`
+(`jsonpath_str(doc, "$.toko.nama", "?")`). Coba
+`./gw run examples/stdlib3.gw` dan `./gw run examples/sqlite.gw`.

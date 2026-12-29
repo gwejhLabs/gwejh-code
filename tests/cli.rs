@@ -1272,6 +1272,108 @@ fn stdlib_math_path_text_time_http() {
 }
 
 #[test]
+fn stdlib_http_router_query_headers() {
+    let out = run(
+        "import \"std:http\"\n\
+         let router = http_router_new()\n\
+         print(router.add(\"GET\", \"/halo/:nama\", fn(p: {str: str}, q: {str: str}, b: str, h: str) -> HttpReply { return http_reply(200, p[\"nama\"] + \"/\" + map_get(q, \"kota\", \"?\")) }))\n\
+         print(router.add(\"GET\", \"/berkas/*\", fn(p: {str: str}, q: {str: str}, b: str, h: str) -> HttpReply { return http_reply(200, p[\"wildcard\"]) }))\n\
+         print(router.add(\"GET\", \"tanpa-slash\", fn(p: {str: str}, q: {str: str}, b: str, h: str) -> HttpReply { return http_reply(200, \"x\") }))\n\
+         let a = router.dispatch(\"GET\", \"/halo/rina%20a?kota=bandung+raya&kosong\", \"\", \"\")\n\
+         print(a.status, a.body)\n\
+         let b = router.dispatch(\"POST\", \"/halo/rina\", \"\", \"\")\n\
+         print(b.status, b.body)\n\
+         let c = router.dispatch(\"GET\", \"/berkas/a/b.txt\", \"\", \"\")\n\
+         print(c.status, c.body)\n\
+         let d = router.dispatch(\"GET\", \"/tidak-ada\", \"\", \"\")\n\
+         print(d.status)\n\
+         print(http_header(\"Host: x\\r\\nX-Trace: abc\\r\\n\\r\\nX-Trace: body\", \"x-trace\"))\n\
+         print(len(http_route_match(\"/a/:id\", \"/a/\")))\n\
+         let server = spawn(fn() -> int { return router.serve(18926, 2) })\n\
+         sleep_ms(200)\n\
+         let r = http_get(\"http://127.0.0.1:18926/halo/dewi?kota=surabaya\", 5000)\n\
+         if ok text = r { print(http_status(text), http_body(text)) } else { print(\"gagal\") }\n\
+         let big = http_post(\"http://127.0.0.1:18926/halo/dewi\", repeat(\"x\", 1048577), \"text/plain\", 5000)\n\
+         if ok text = big { print(http_status(text)) } else { print(big) }\n\
+         print(await server)",
+    );
+    assert_eq!(
+        out,
+        "true\ntrue\nfalse\n200 rina a/bandung raya\n405 method not allowed\n200 a/b.txt\n404\nabc\n0\n200 dewi/surabaya\n413\n2\n"
+    );
+}
+
+#[test]
+fn stdlib_sql_params_and_transaction() {
+    let out = run(
+        "import \"std:sql\"\n\
+         let opened = sql_open(\"uji.db\")\n\
+         if ok db = opened {\n\
+             print(db.exec(\"CREATE TABLE barang (id INTEGER PRIMARY KEY, nama TEXT, stok INTEGER)\"))\n\
+             print(db.tx(fn(tx: SqlDb) -> bool {\n\
+                 if !tx.exec_params(\"INSERT INTO barang (nama, stok) VALUES (?, ?)\", [\"kopi'; DROP TABLE barang; --\", \"12\"]) { return false }\n\
+                 return tx.exec_params(\"INSERT INTO barang (nama, stok) VALUES (?, ?)\", [\"teh\", \"3\"])\n\
+             }), db.last_insert_id())\n\
+             print(db.tx(fn(tx: SqlDb) -> bool {\n\
+                 tx.exec_params(\"INSERT INTO barang (nama, stok) VALUES (?, ?)\", [\"batal\", \"1\"])\n\
+                 return false\n\
+             }))\n\
+             print(db.query_params(\"SELECT nama, stok FROM barang WHERE stok > ? ORDER BY id\", [\"2\"]))\n\
+             print(db.exec_params(\"INSERT INTO barang (nama) VALUES (?, ?)\", [\"salah\"]))\n\
+             print(db.query_params(\"SELECT nama FROM barang WHERE nama = ?\", [\"tidak-ada\"]))\n\
+             db.close()\n\
+         } else { print(\"gagal\") }",
+    );
+    assert_eq!(
+        out,
+        "true\ntrue 2\nfalse\n[[kopi'; DROP TABLE barang; --, 12], [teh, 3]]\nfalse\n[]\n"
+    );
+}
+
+#[test]
+fn stdlib_ui_uuid_base32_jsonpath() {
+    let out = run(
+        "import \"std:ui\"\nimport \"std:uuid\"\nimport \"std:base32\"\nimport \"std:jsonpath\"\n\
+         print(ui_table([\"Nama\", \"Stok\"], [[\"kopi\", \"12\"], [\"teh melati\"]]))\n\
+         print(ui_select_render(\"Menu\", [\"Kasir\", \"Stok\"], 1))\n\
+         print(ui_progress(15, 10, 10), ui_progress(-1, 10, 5), ui_spinner(5))\n\
+         let id = uuid_new()\n\
+         print(uuid_valid(id), substr(id, 14, 15), uuid_valid(uuid_nil()), uuid_valid(\"bukan-uuid\"))\n\
+         print(base32_encode(bytes(\"f\")), base32_encode(bytes(\"fo\")), base32_encode(bytes(\"foo\")), base32_encode(bytes(\"foob\")), base32_encode(bytes(\"fooba\")), base32_encode(bytes(\"foobar\")))\n\
+         let decoded = base32_decode(\"MZXW6YTBOI======\")\n\
+         print(len(decoded) == 1 ? str(decoded[0]) : \"gagal\", len(base32_decode(\"mzxw6===\")), len(base32_decode(\"MY=====\")), len(base32_decode(\"MY======MY======\")))\n\
+         let doc = \"{\\\"toko\\\":{\\\"nama\\\":\\\"Gwejh\\\",\\\"stok\\\":[3,7],\\\"harga rata\\\":12.5,\\\"buka\\\":true}}\"\n\
+         print(jsonpath_str(doc, \"$.toko.nama\", \"?\"), jsonpath_int(doc, \"$.toko.stok[1]\", -1), jsonpath_float(doc, \"$.toko[\\\"harga rata\\\"]\", 0.0), jsonpath_bool(doc, \"$.toko.buka\", false))\n\
+         print(jsonpath_exists(doc, \"$.toko.alamat\"), jsonpath_str(doc, \"$.toko..nama\", \"cadangan\"), jsonpath_int(doc, \"bukan-path\", -9))",
+    );
+    assert_eq!(
+        out,
+        "| Nama       | Stok |\n|------------|------|\n| kopi       | 12   |\n| teh melati |      |\n\
+         Menu\n  1. Kasir\n> 2. Stok\n[##########] 100% [-----] 0% /\n\
+         true 4 true false\nMY====== MZXQ==== MZXW6=== MZXW6YQ= MZXW6YTB MZXW6YTBOI======\n\
+         foobar 0 0 0\nGwejh 7 12.5 true\nfalse cadangan -9\n"
+    );
+    // ui_choose / ui_confirm read stdin.
+    use std::io::Write;
+    let project = Project::new(
+        "import \"std:ui\"\nprint(ui_choose(\"Menu\", [\"Kasir\", \"Stok\"]))\nprint(ui_confirm(\"Lanjut?\"))\nprint(ui_choose(\"Menu\", [\"Kasir\"]))",
+    );
+    let mut child = project
+        .gw("run")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"2\nya\n9\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("Pilih 1-2: 1\n"), "{text}");
+    assert!(text.contains("[y/n] true\n"), "{text}");
+    assert!(text.ends_with("Pilih 1-1: -1\n"), "{text}");
+}
+
+#[test]
 fn wasm_strings_concat_len_eq() {
     let project = Project::new(
         "fn sapa(nama: str) -> str { return \"halo \" + nama }\n\

@@ -1,0 +1,26 @@
+import "std:sql"
+
+// Parameter binding: values never become SQL text, so a quote in
+// the data cannot change the statement. tx rolls back when the
+// handler returns false.
+let path = "/tmp/gwejh-sqlite-contoh.db"
+if exists(path) { delete_file(path) }
+let opened = sql_open(path)
+if ok db = opened {
+    print(db.exec("CREATE TABLE barang (id INTEGER PRIMARY KEY, nama TEXT, stok INTEGER)"))
+    let saved = db.tx(fn(tx: SqlDb) -> bool {
+        if !tx.exec_params("INSERT INTO barang (nama, stok) VALUES (?, ?)", ["kopi'; DROP TABLE barang; --", "12"]) { return false }
+        return tx.exec_params("INSERT INTO barang (nama, stok) VALUES (?, ?)", ["teh", "3"])
+    })
+    print(saved, db.last_insert_id())
+    let rolled = db.tx(fn(tx: SqlDb) -> bool {
+        tx.exec_params("INSERT INTO barang (nama, stok) VALUES (?, ?)", ["batal", "1"])
+        return false
+    })
+    print(rolled)
+    print(db.query_params("SELECT nama, stok FROM barang WHERE stok > ? ORDER BY id", ["2"]))
+    print(db.exec_params("INSERT INTO barang (nama) VALUES (?, ?)", ["salah jumlah"]))
+    db.close()
+} else {
+    print("sqlite gagal dibuka")
+}

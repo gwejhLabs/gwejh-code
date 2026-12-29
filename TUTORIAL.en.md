@@ -362,10 +362,13 @@ import "std:db"
 fn main() { print(stock_get("/tmp/stock.json", "coffee")) }
 ```
 
-Available built-in `std:` modules: `std:queue` (FIFO queue),
-`std:set` (string set), `std:http` / `std:https` (GET),
-`std:db` (persistent JSON key-value database), `std:task`
-(cooperative task queue). Details in `STDLIB.md`.
+Available built-in `std:` modules include: `std:queue` (FIFO
+queue), `std:set` (string set), `std:http` (client and routed
+server) / `std:https`, `std:db` (persistent JSON key-value
+database), `std:task`, `std:sql` (SQLite with bound parameters),
+`std:ui` (terminal tables/menus), `std:uuid`, `std:base32`,
+`std:jsonpath`. The full list is in `STDLIB.md`; see
+`examples/stdlib3.gw` and `examples/sqlite.gw`.
 
 Local packages: `gw pkg init`, then `gw pkg add NAME PATH` copies
 a folder of `.gw` files into `.gw-packages/NAME`, imported with

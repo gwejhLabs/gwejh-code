@@ -115,3 +115,31 @@ adalah kesalahan yang layak disebut, dan pesannya menyebut
 siklusnya. Import `std:`/`pkg:` ditolak menyebut nama, bukan
 dilewati diam-diam, karena checker yang meluluskan yang tidak
 dibacanya lebih buruk daripada yang menolak.
+
+## Stdlib growth — written in Gwejh Code, bounded by default / pertumbuhan stdlib
+
+New `std:` modules (1.5.2: HTTP routing, bound SQL parameters,
+terminal tables/menus, `std:uuid`, `std:base32`, `std:jsonpath`)
+are written in Gwejh Code itself inside the compiler, on top of
+core builtins and the existing FFI. No new runtime surface was
+needed: routing reuses TCP, SQL binding reuses the sqlite3 FFI,
+UUID reuses `rand_bytes`. Every helper that touches untrusted
+input carries a hard cap (request target, headers, body, SQL
+parameters, table size, path length) and refuses oversized input
+instead of truncating it into a different request. Features that
+already exist as core builtins (regex, SHA/HMAC) do not get a
+duplicate `std:` module. Terminal UI stays terminal-only; a GUI
+toolkit is a separate decision, not a stdlib addition.
+
+Modul `std:` baru (1.5.2: routing HTTP, parameter SQL terikat,
+tabel/menu terminal, `std:uuid`, `std:base32`, `std:jsonpath`)
+ditulis dalam Gwejh Code sendiri di dalam compiler, di atas
+builtin inti dan FFI yang sudah ada. Tidak ada permukaan runtime
+baru: routing memakai TCP, binding SQL memakai FFI sqlite3, UUID
+memakai `rand_bytes`. Setiap helper yang menyentuh masukan tak
+tepercaya punya batas keras (target request, header, body,
+parameter SQL, ukuran tabel, panjang path) dan menolak masukan
+kebesaran, bukan memotongnya menjadi request lain. Fitur yang
+sudah ada sebagai builtin inti (regex, SHA/HMAC) tidak mendapat
+modul `std:` duplikat. UI terminal tetap terminal saja; toolkit
+GUI adalah keputusan terpisah, bukan tambahan stdlib.

@@ -60,8 +60,17 @@ print(user.greet(), total([1, 2, 3]))
   entry assignment. Host imports: `env.print_i64`,
   `env.print_f64`, `env.print_str`. Bool prints as 1/0; anything
   outside the subset errors by name. See `examples/wasm2.gw`.
-- Stdlib modules: `import "std:http"`, `std:https`, `std:db`,
-  `std:set`, `std:queue`, `std:task`. Full list in STDLIB.md.
+- Stdlib modules: `import "std:http"` (client, `http_serve`, and
+  the 1.5.2 `HttpRouter` with `:param`/`*` patterns, query/header
+  parsing, 404/405, size caps), `std:https`, `std:db`, `std:set`,
+  `std:queue`, `std:task`, `std:csv`, `std:config`, `std:log`,
+  `std:xml`, `std:ws`, `std:sql` (bound `?` parameters via
+  `exec_params`/`query_params`, `tx(handler)` transactions),
+  `std:ui` (terminal table/menu/choose/confirm/progress; no GUI),
+  `std:ai`, `std:image`, `std:audio`, `std:math`, `std:path`,
+  `std:text`, `std:time`, `std:uuid`, `std:base32`, `std:jsonpath`.
+  Full list in STDLIB.md; examples in `examples/stdlib3.gw` and
+  `examples/sqlite.gw`.
 - Self-hosting checker (`selfhost/checker.gw`, 1.5.1): follows
   relative `.gw` imports transitively, merging declarations;
   cycles and missing files are errors, `std:`/`pkg:` imports are
