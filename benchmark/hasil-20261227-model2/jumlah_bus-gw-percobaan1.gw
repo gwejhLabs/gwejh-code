@@ -1,0 +1,1 @@
+fn jumlah_bus(penumpang: int, kapasitas: int) = (penumpang + kapasitas - 1) / kapasitas

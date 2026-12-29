@@ -1,0 +1,17 @@
+We need to write a Python function alarm_suhu(suhu: [int], batas: int) -> bool. It returns whether there is at least three consecutive temperature measurements that are all strictly greater than batas. The input suhu is a non-empty list of ints. We need to return True if any run of length >=3 where each element > batas. Else False.
+
+We need to output only code, no markdown, no caller. Just function definition. Use standard imports if needed. But we can just implement straightforward.
+
+Edge cases: list length less than 3 => False. Use loop.
+
+Implementation: iterate over indices 0 to len(suhu)-3 inclusive, check if all three > batas. Or maintain a counter of consecutive > batas. Simpler: counter=0; for t in suhu: if t > batas: counter+=1; if counter>=3: return True; else: counter=0. At end return False.
+
+Return type bool.
+
+Add type hints: def alarm_suhu(suhu: list[int], batas: int) -> bool: ... But the contract says suhu: [int] but we can use list[int].
+
+We need to import typing? Not necessary.
+
+Return only code. No main. No prints.
+
+Thus final

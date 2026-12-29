@@ -448,13 +448,13 @@ const STD_HTTP: &str = r#"
 fn http_get(url: str, timeout_ms: int) -> str! {
     if starts_with(url, "https://") { return err("https not supported by std:http; use TLS stack") }
     if !starts_with(url, "http://") { return err("url must start with http://") }
-    let rest = substr(url, 7, len(url) - 7)
+    let rest = substr(url, 7, len(url))
     let slash = index_of(rest, "/")
     let hostport = slash < 0 ? rest : substr(rest, 0, slash)
-    let path = slash < 0 ? "/" : substr(rest, slash, len(rest) - slash)
+    let path = slash < 0 ? "/" : substr(rest, slash, len(rest))
     let colon = index_of(hostport, ":")
     let host = colon < 0 ? hostport : substr(hostport, 0, colon)
-    let port = colon < 0 ? 80 : int(substr(hostport, colon + 1, len(hostport) - colon - 1))
+    let port = colon < 0 ? 80 : int(substr(hostport, colon + 1, len(hostport)))
     if host == "" || port < 1 || port > 65535 { return err("bad host or port") }
     let fd = tcp_connect_timeout(host, port, timeout_ms)
     if fd < 0 { return err("connect failed") }
@@ -470,6 +470,73 @@ fn http_get(url: str, timeout_ms: int) -> str! {
     }
     tcp_close(fd)
     return ok(str(data))
+}
+
+fn http_post(url: str, body: str, content_type: str, timeout_ms: int) -> str! {
+    if starts_with(url, "https://") { return err("https not supported by std:http; use std:https") }
+    if !starts_with(url, "http://") { return err("url must start with http://") }
+    let rest = substr(url, 7, len(url))
+    let slash = index_of(rest, "/")
+    let hostport = slash < 0 ? rest : substr(rest, 0, slash)
+    let path = slash < 0 ? "/" : substr(rest, slash, len(rest))
+    let colon = index_of(hostport, ":")
+    let host = colon < 0 ? hostport : substr(hostport, 0, colon)
+    let port = colon < 0 ? 80 : int(substr(hostport, colon + 1, len(hostport)))
+    if host == "" || port < 1 || port > 65535 { return err("bad host or port") }
+    let fd = tcp_connect_timeout(host, port, timeout_ms)
+    if fd < 0 { return err("connect failed") }
+    let request = "POST " + path + " HTTP/1.1\r\nHost: " + hostport
+        + "\r\nContent-Type: " + content_type
+        + "\r\nContent-Length: " + str(len(bytes(body)))
+        + "\r\nConnection: close\r\n\r\n" + body
+    if tcp_send(fd, bytes(request)) < 0 { tcp_close(fd) return err("send failed") }
+    let data = bytes("")
+    let deadline = now_ms() + timeout_ms
+    while now_ms() < deadline {
+        let chunk = tcp_recv_timeout(fd, 65536, 1000)
+        if len(chunk) == 0 { break }
+        data = data + chunk
+        if len(data) > 16777216 { tcp_close(fd) return err("response too large") }
+    }
+    tcp_close(fd)
+    return ok(str(data))
+}
+fn http_body(response: str) -> str {
+    let split_at = index_of(response, "\r\n\r\n")
+    if split_at < 0 { return response }
+    return substr(response, split_at + 4, len(response))
+}
+fn http_status(response: str) -> int {
+    let parts = split_ws(response)
+    if len(parts) < 2 { return 0 }
+    let parsed = parse_int_try(parts[1])
+    return len(parsed) == 0 ? 0 : parsed[0]
+}
+// Serve up to max_requests plain-HTTP requests on port. The handler
+// receives (method, path) and returns the response body; status is
+// always 200 text/plain. Returns requests served, or -1 on bind error.
+// Run it in spawn(...) to serve while the main thread does other work.
+fn http_serve(port: int, handler: fn(str, str) -> str, max_requests: int) -> int {
+    let listener = tcp_listen(port)
+    if listener < 0 { return -1 }
+    let served = 0
+    while served < max_requests {
+        let conn = tcp_accept(listener)
+        if conn < 0 { break }
+        let request = str(tcp_recv_timeout(conn, 65536, 5000))
+        let parts = split_ws(request)
+        let method = len(parts) > 0 ? parts[0] : "GET"
+        let path = len(parts) > 1 ? parts[1] : "/"
+        let body = handler(method, path)
+        let response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8"
+            + "\r\nContent-Length: " + str(len(bytes(body)))
+            + "\r\nConnection: close\r\n\r\n" + body
+        tcp_send(conn, bytes(response))
+        tcp_close(conn)
+        served += 1
+    }
+    tcp_close(listener)
+    return served
 }
 "#;
 
@@ -677,7 +744,7 @@ record WsClient {
     fd: int,
     fn send_text(text: str) -> bool {
         let payload = bytes(text)
-        let mask = random_bytes(4)
+        let mask = rand_bytes(4)
         let header = bytes("")
         let n = len(payload)
         if n < 126 {
@@ -689,7 +756,7 @@ record WsClient {
         for i in range(n) {
             masked = masked + bytes(chr(payload[i] ^ mask[i % 4]))
         }
-        return tcp_send(self.fd, header + mask + masked)
+        return tcp_send(self.fd, header + mask + masked) >= 0
     }
     fn recv_text(timeout_ms: int) -> str {
         let head = tcp_recv_timeout(self.fd, 2, timeout_ms)
@@ -724,11 +791,11 @@ record WsClient {
 fn ws_connect(host: str, port: int, path: str) -> WsClient! {
     let fd = tcp_connect(host, port)
     if fd < 0 { return err("connect failed") }
-    let key = base64_encode(random_bytes(16))
+    let key = base64_encode(rand_bytes(16))
     let request = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\n"
         + "Upgrade: websocket\r\nConnection: Upgrade\r\n"
         + "Sec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\n\r\n"
-    if !tcp_send(fd, bytes(request)) { tcp_close(fd) return err("handshake send failed") }
+    if tcp_send(fd, bytes(request)) < 0 { tcp_close(fd) return err("handshake send failed") }
     let response = str(tcp_recv_timeout(fd, 8192, 5000))
     if !contains(response, "101") {
         tcp_close(fd)
@@ -821,7 +888,7 @@ const STD_AI: &str = r##"
 // read from the environment variable you name; it is never logged.
 import "std:https"
 fn ai_chat(base_url: str, model: str, key_env: str, prompt: str) -> str! {
-    let key = env_get(key_env)
+    let key = env_get(key_env, "")
     if key == "" { return err("missing env " + key_env) }
     let body = "{\"model\":\"" + model + "\",\"messages\":[{\"role\":\"user\",\"content\":\""
         + json_escape(prompt) + "\"}]}"
@@ -832,9 +899,13 @@ fn ai_chat(base_url: str, model: str, key_env: str, prompt: str) -> str! {
         if len(parsed) == 0 { return err("bad json from ai endpoint") }
         let choices = json_get(parsed[0], "choices")
         if len(choices) == 0 { return err("no choices in ai response") }
-        let message = json_get(choices[0], "message")
+        let first = json_at(choices[0], 0)
+        if len(first) == 0 { return err("no choices in ai response") }
+        let message = json_get(first[0], "message")
         if len(message) == 0 { return err("no message in ai response") }
-        return ok(json_get_str(message[0], "content", ""))
+        let content = json_get(message[0], "content")
+        if len(content) == 0 { return err("no content in ai response") }
+        return ok(json_as_str_or(content[0], ""))
     }
     return response
 }
@@ -888,6 +959,150 @@ fn audio_tone(freq: int, millis: int, sample_rate: int) -> [int] {
 "##;
 
 
+
+const STD_MATH: &str = r##"
+// Statistics and number helpers over [float] / [int].
+fn math_mean(xs: [float]) -> float {
+    if len(xs) == 0 { return 0.0 }
+    return sum(xs) / float(len(xs))
+}
+fn math_mean_int(xs: [int]) -> float {
+    if len(xs) == 0 { return 0.0 }
+    return float(sum(xs)) / float(len(xs))
+}
+fn math_median(xs: [float]) -> float {
+    if len(xs) == 0 { return 0.0 }
+    let sorted = sort(xs)
+    let mid = len(sorted) / 2
+    if len(sorted) % 2 == 1 { return sorted[mid] }
+    return (sorted[mid - 1] + sorted[mid]) / 2.0
+}
+fn math_variance(xs: [float]) -> float {
+    if len(xs) == 0 { return 0.0 }
+    let mean = math_mean(xs)
+    let total = 0.0
+    for x in xs { total = total + (x - mean) * (x - mean) }
+    return total / float(len(xs))
+}
+fn math_stddev(xs: [float]) -> float { return sqrt(math_variance(xs)) }
+fn math_lerp(a: float, b: float, t: float) -> float { return a + (b - a) * t }
+fn math_is_prime(n: int) -> bool {
+    if n < 2 { return false }
+    if n % 2 == 0 { return n == 2 }
+    let d = 3
+    while d * d <= n {
+        if n % d == 0 { return false }
+        d += 2
+    }
+    return true
+}
+fn math_factorial(n: int) -> int {
+    let out = 1
+    for i in range(2, n + 1) { out = out * i }
+    return out
+}
+"##;
+
+const STD_PATH: &str = r##"
+// POSIX path helpers (forward slashes). Pure text, no filesystem access.
+fn path_join(a: str, b: str) -> str {
+    if a == "" { return b }
+    if b == "" { return a }
+    if ends_with(a, "/") { return a + b }
+    return a + "/" + b
+}
+fn path_base(path: str) -> str {
+    let slash = -1
+    for i in range(len(path)) {
+        if substr(path, i, i + 1) == "/" { slash = i }
+    }
+    return slash < 0 ? path : substr(path, slash + 1, len(path))
+}
+fn path_dir(path: str) -> str {
+    let slash = -1
+    for i in range(len(path)) {
+        if substr(path, i, i + 1) == "/" { slash = i }
+    }
+    if slash < 0 { return "." }
+    if slash == 0 { return "/" }
+    return substr(path, 0, slash)
+}
+fn path_ext(path: str) -> str {
+    let base = path_base(path)
+    let dot = -1
+    for i in range(len(base)) {
+        if substr(base, i, i + 1) == "." { dot = i }
+    }
+    return dot <= 0 ? "" : substr(base, dot + 1, len(base))
+}
+fn path_stem(path: str) -> str {
+    let base = path_base(path)
+    let ext = path_ext(path)
+    return ext == "" ? base : substr(base, 0, len(base) - len(ext) - 1)
+}
+"##;
+
+const STD_TEXT: &str = r##"
+// Text shaping helpers beyond the core builtins.
+fn text_slug(text: str) -> str {
+    let lowered = lower(trim(text))
+    let out = ""
+    let last_dash = true
+    for i in range(len(lowered)) {
+        let c = substr(lowered, i, i + 1)
+        let code = ord(c)
+        if (code >= 97 && code <= 122) || (code >= 48 && code <= 57) {
+            out = out + c
+            last_dash = false
+        } else if !last_dash {
+            out = out + "-"
+            last_dash = true
+        }
+    }
+    return ends_with(out, "-") ? substr(out, 0, len(out) - 1) : out
+}
+fn text_title(text: str) -> str {
+    let words: [str] = []
+    for word in split_ws(lower(text)) {
+        words = append(words, upper(substr(word, 0, 1)) + substr(word, 1, len(word)))
+    }
+    return join(words, " ")
+}
+fn text_truncate(text: str, width: int) -> str {
+    if len(text) <= width { return text }
+    if width <= 3 { return substr(text, 0, width) }
+    return substr(text, 0, width - 3) + "..."
+}
+fn text_word_count(text: str) -> int { return len(split_ws(text)) }
+fn text_initials(name: str) -> str {
+    let out = ""
+    for word in split_ws(name) {
+        out = out + upper(substr(word, 0, 1))
+    }
+    return out
+}
+"##;
+
+const STD_TIME: &str = r##"
+// Calendar helpers on epoch milliseconds (WIB, matching core dates).
+fn time_add_days(ms: int, days: int) -> int { return ms + days * 86400000 }
+fn time_days_between(a_ms: int, b_ms: int) -> int {
+    let diff = b_ms - a_ms
+    return diff >= 0 ? diff / 86400000 : -((-diff) / 86400000)
+}
+fn time_is_weekend(ms: int) -> bool {
+    let weekday = date_parts(ms)[6]
+    return weekday == 0 || weekday == 6
+}
+fn time_ago(ms: int) -> str {
+    let seconds = (wall_ms() - ms) / 1000
+    if seconds < 60 { return "baru saja" }
+    if seconds < 3600 { return str(seconds / 60) + " menit lalu" }
+    if seconds < 86400 { return str(seconds / 3600) + " jam lalu" }
+    return str(seconds / 86400) + " hari lalu"
+}
+"##;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -906,6 +1121,10 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:ai" => Some(STD_AI),
         "std:image" => Some(STD_IMAGE),
         "std:audio" => Some(STD_AUDIO),
+        "std:math" => Some(STD_MATH),
+        "std:path" => Some(STD_PATH),
+        "std:text" => Some(STD_TEXT),
+        "std:time" => Some(STD_TIME),
         _ => None,
     }
 }
@@ -1013,7 +1232,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time", import.path),
                     ),
                 ));
             }

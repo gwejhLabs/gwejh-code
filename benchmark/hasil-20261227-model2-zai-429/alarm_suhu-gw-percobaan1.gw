@@ -1,0 +1,12 @@
+fn alarm_suhu(suhu: [int], batas: int) -> bool {
+    let n = 0
+    for i in range(len(suhu)) {
+        if suhu[i] > batas {
+            n += 1
+            if n >= 3 { return true }
+        } else {
+            n = 0
+        }
+    }
+    return false
+}

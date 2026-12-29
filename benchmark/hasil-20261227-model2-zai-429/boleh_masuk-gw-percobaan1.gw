@@ -1,0 +1,5 @@
+fn GwejhCode(usia:int, punya_tiket:bool, didampingi:bool) -> bool {
+    if not punya_tiket { return false }
+    if usia < 12 and not didampingi { return false }
+    return true
+}

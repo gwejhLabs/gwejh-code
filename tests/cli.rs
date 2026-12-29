@@ -1165,3 +1165,19 @@ fn effects_needs_provide_and_move() {
     );
     assert_eq!(out, "6 42\ntrue\n");
 }
+
+#[test]
+fn stdlib_math_path_text_time_http() {
+    let out = run(
+        "import \"std:math\"\nimport \"std:path\"\nimport \"std:text\"\nimport \"std:http\"\n\
+         print(math_mean([1.0, 2.0, 3.0, 4.0]), math_is_prime(97), math_factorial(5))\n\
+         print(path_join(\"/srv\", \"a.gw\"), path_stem(\"/srv/a.gw\"), path_ext(\"/srv/a.gw\"))\n\
+         print(text_slug(\"Halo Dunia!\"), text_title(\"gwejh code\"))\n\
+         let server = spawn(fn() -> int { return http_serve(18924, fn(m: str, p: str) -> str { return m + \" \" + p }, 1) })\n\
+         sleep_ms(200)\n\
+         let r = http_get(\"http://127.0.0.1:18924/halo\", 5000)\n\
+         if ok text = r { print(http_status(text), http_body(text)) } else { print(\"gagal\") }\n\
+         print(await server)",
+    );
+    assert_eq!(out, "2.5 true 120\n/srv/a.gw a gw\nhalo-dunia Gwejh Code\n200 GET /halo\n1\n");
+}

@@ -1,0 +1,12 @@
+fn alarm_suhu(suhu:[int], batas:int) {
+ let run=0
+ for i in range(len(suhu)) {
+  if suhu[i]>batas {
+   run+=1
+   if run>=3 { return true }
+  } else {
+   run=0
+  }
+ }
+ return false
+}

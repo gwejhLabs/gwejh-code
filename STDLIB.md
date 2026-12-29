@@ -478,3 +478,21 @@ Local imports work the same way without packaging:
 `import "lib.gw"` loads functions, records, enums, and consts from a
 sibling file (imported files may not contain top-level statements
 or `main`). Each file is included once; import cycles are an error.
+
+## Built-in modules (1.4.4 additions)
+
+Import with `import "std:name"`. Every module below is written in
+Gwejh Code and versioned with the compiler.
+
+| Module | Description |
+| --- | --- |
+| `std:http` | Plain HTTP client and server: `http_get(url, timeout_ms) -> str!`, `http_post(url, body, content_type, timeout_ms) -> str!`, `http_status(response) -> int`, `http_body(response) -> str`, `http_serve(port, handler: fn(str, str) -> str, max_requests) -> int` (handler gets method and path, returns body; run in `spawn`). |
+| `std:math` | `math_mean`, `math_mean_int`, `math_median`, `math_variance`, `math_stddev`, `math_lerp`, `math_is_prime`, `math_factorial`. |
+| `std:path` | POSIX path text: `path_join`, `path_dir`, `path_base`, `path_ext`, `path_stem`. |
+| `std:text` | `text_slug`, `text_title`, `text_truncate`, `text_word_count`, `text_initials`. |
+| `std:time` | Epoch-ms calendar helpers: `time_add_days`, `time_days_between`, `time_is_weekend`, `time_ago` (Indonesian relative text). |
+| `std:csv` / `std:config` / `std:log` / `std:xml` | CSV parse/format, INI config, leveled logging, minimal XML build/extract. |
+| `std:ws` / `std:sql` / `std:ui` / `std:ai` | WebSocket client (ws://), SQLite via libsqlite3, terminal UI helpers, OpenAI-compatible chat (key from env). |
+| `std:image` / `std:audio` | PPM image write, WAV tone synthesis. |
+| `std:queue` / `std:set` / `std:db` / `std:task` | String queue, string set, JSON key-value file, cooperative task queue. |
+| `std:https` | Native HTTPS client (OpenSSL, verification always on). |

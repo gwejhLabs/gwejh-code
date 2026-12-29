@@ -1,0 +1,115 @@
+1.  **Analyze the Request:**
+    *   **Input:** A code snippet in a custom syntax (looks like a mix of Python and a functional language) and a specific problem description.
+    *   **Task:** Write a single function `alarm_suhu` in this specific syntax.
+    *   **Constraints:**
+        *   Only code and standard imports (if needed).
+        *   No function calls or Markdown.
+        *   Language: "Gwejh Code" (inferred from the prompt's context, likely a fictional or specific internal language syntax used in the user's environment, similar to the provided examples).
+    *   **Function Contract:** `alarm_suhu(suhu: [int], batas: int) -> bool`
+    *   **Input Constraints:** `[T]` means the array is not empty.
+    *   **Logic:** Return `true` if there exists a sequence of *at least three* consecutive measurements where *all* measurements strictly exceed the `batas`. Suhu exactly equal to `batas` does not count.
+
+2.  **Analyze the Syntax:**
+    *   `fn name(args:type) = body`
+    *   `fn name(args:type) { ... }` (block syntax)
+    *   `let a = [3, -1]`
+    *   `for i in range(len(xs)) { ... }`
+    *   `return n`
+    *   `sum(-x for x in a if x<0)` (Generator expression)
+    *   `print(...)`
+    *   `?` for ternary operator.
+    *   `str()` for conversion.
+
+3.  **Algorithm Design:**
+    *   Input: List of integers `suhu`, integer `batas`.
+    *   Goal: Check for 3 consecutive elements > `batas`.
+    *   Approach:
+        *   Iterate through the list.
+        *   Keep a counter of how many consecutive elements have exceeded the limit.
+        *   If the counter reaches 3, return `true`.
+        *   If an element is not > `batas`, reset the counter to 0.
+        *   If the loop finishes without reaching 3, return `false`.
+
+4.  **Drafting the Code (Mental or Scratchpad):**
+
+    *   *Attempt 1 (Python-like logic):*
+        ```python
+        fn alarm_suhu(suhu: [int], batas: int) -> bool {
+            let count = 0
+            for i in range(len(suhu)) {
+                if suhu[i] > batas {
+                    count += 1
+                    if count >= 3 { return true }
+                } else {
+                    count = 0
+                }
+            }
+            return false
+        }
+        ```
+
+5.  **Refining for the Specific Syntax:**
+    *   The syntax uses `fn name(args:type) { ... }`.
+    *   Variables are declared with `let`.
+    *   Loops use `for i in range(len(xs))`.
+    *   Comparison is `>`.
+    *   Return is `return`.
+
+    *   *Code Structure:*
+        ```gwejh
+        fn alarm_suhu(suhu: [int], batas: int) -> bool {
+            let n = 0
+            for i in range(len(suhu)) {
+                if suhu[i] > batas {
+                    n += 1
+                    if n >= 3 { return true }
+                } else {
+                    n = 0
+                }
+            }
+            return false
+        }
+        ```
+
+6.  **Checking Constraints:**
+    *   "Hanya kode dan impor standar bila perlu" (Only code and standard imports if needed). No imports needed here.
+    *   "tanpa pemanggil" (without calling). Just the function definition.
+    *   "Gwejh Code" syntax matches the provided examples.
+
+7.  **Final Code Construction:**
+    ```gwejh
+    fn alarm_suhu(suhu: [int], batas: int) -> bool {
+        let n = 0
+        for i in range(len(suhu)) {
+            if suhu[i] > batas {
+                n += 1
+                if n >= 3 { return true }
+            } else {
+                n = 0
+            }
+        }
+        return false
+    }
+    ```
+
+8.  **Review against the specific logic requirement:**
+    *   "suhu tepat di batas tidak termasuk" -> `suhu[i] > batas` (strictly greater). Correct.
+    *   "sedikitnya tiga pengukuran suhu berturut-turut" -> `n >= 3`. Correct.
+
+9.  **Formatting Output:**
+    The user requested "Hanya kode dan impor standar bila perlu, tanpa pemanggil atau Markdown." So I will output just the code block.
+
+    ```gwejh
+    fn alarm_suhu(suhu: [int], batas: int) -> bool {
+        let n = 0
+        for i in range(len(suhu)) {
+            if suhu[i] > batas {
+                n += 1
+                if n >= 3 { return true }
+            } else {
+                n = 0
+            }
+        }
+        return false
+    }
+    ```

@@ -1,0 +1,43 @@
+// Tes otomatis gameGw: ./gw run gamegw_test.gw
+import "gamegw.gw"
+
+record Hasil { lulus: int, gagal: int }
+let hasil = Hasil{lulus: 0, gagal: 0}
+fn cek(h: Hasil, nama: str, syarat: bool) {
+    if syarat { h.lulus += 1 } else { h.gagal += 1; print("GAGAL: " + nama) }
+}
+
+cek(hasil, "jepit bawah", gg_jepit(-5, 0, 10) == 0)
+cek(hasil, "jepit atas", gg_jepit(99, 0, 10) == 10)
+cek(hasil, "jepit tengah", gg_jepit(4, 0, 10) == 4)
+cek(hasil, "tabrak tumpang tindih", gg_tabrak(Kotak{x: 0, y: 0, w: 3, h: 3}, Kotak{x: 2, y: 2, w: 3, h: 3}))
+cek(hasil, "tidak tabrak jauh", !gg_tabrak(Kotak{x: 0, y: 0, w: 2, h: 2}, Kotak{x: 5, y: 5, w: 2, h: 2}))
+cek(hasil, "nempel tepi bukan tabrak", !gg_tabrak(Kotak{x: 0, y: 0, w: 2, h: 2}, Kotak{x: 2, y: 0, w: 2, h: 2}))
+cek(hasil, "di dalam", gg_di_dalam(1, 1, Kotak{x: 0, y: 0, w: 3, h: 3}))
+cek(hasil, "di luar", !gg_di_dalam(3, 1, Kotak{x: 0, y: 0, w: 3, h: 3}))
+cek(hasil, "tombol atas", gg_nama_tombol(gg_esc() + "[A") == "atas")
+cek(hasil, "tombol kiri", gg_nama_tombol(gg_esc() + "[D") == "kiri")
+cek(hasil, "tombol huruf", gg_nama_tombol("q") == "q")
+cek(hasil, "tombol spasi", gg_nama_tombol(" ") == "spasi")
+cek(hasil, "tombol kosong", gg_nama_tombol("") == "")
+let acak_ok = true
+for i in range(200) {
+    let n = gg_acak(3, 7)
+    if n < 3 || n > 7 { acak_ok = false }
+}
+cek(hasil, "acak dalam rentang", acak_ok)
+
+let k = gg_kanvas(6, 3, ".")
+gg_titik(k, 2, 1, "*")
+gg_titik(k, 99, 99, "X")
+cek(hasil, "titik tergambar", k.baris[1] == "..*...")
+gg_kotak_isi(k, Kotak{x: 0, y: 0, w: 2, h: 2}, "#")
+cek(hasil, "kotak terisi", k.baris[0] == "##...." && k.baris[1] == "##*...")
+gg_teks_kanvas(k, 3, 2, "hi")
+cek(hasil, "teks tergambar", k.baris[2] == "...hi.")
+let gambar = gg_render(k)
+cek(hasil, "render berbingkai", starts_with(gambar, "+------+") && contains(gambar, "|##*...|"))
+cek(hasil, "warna ansi", gg_warna(35) == gg_esc() + "[35m")
+
+print("gamegw_test: " + str(hasil.lulus) + " lulus, " + str(hasil.gagal) + " gagal")
+if hasil.gagal > 0 { exit(1) }

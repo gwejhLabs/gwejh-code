@@ -1,0 +1,149 @@
+1.  **Analyze the Request:**
+    *   **Input:** A snippet of code in a custom syntax (looks like a mix of Python and a functional language, maybe a simplified version of a specific language or just pseudo-code). It includes function definitions, list comprehensions, and a ternary operator.
+    *   **Task:** Write a single function named `jumlah_bus` (which translates to "number of buses" in Indonesian) based on the provided contract.
+    *   **Contract:** `jumlah_bus(penumpang: int, kapasitas: int) -> int`
+    *   **Logic:** Return the minimum number of buses required to transport all passengers at once. Constraints: passengers >= 0, capacity > 0.
+    *   **Output Format:** "Hanya kode dan impor standar bila perlu, tanpa pemanggil atau Markdown" (Only code and standard imports if needed, no calling or Markdown).
+
+2.  **Determine the Logic:**
+    *   If `penumpang` is 0, we need 0 buses.
+    *   If `penumpang` is positive, we need to divide the total passengers by the bus capacity.
+    *   If there is a remainder (e.g., 10 passengers, 3 capacity), we need an extra bus.
+    *   Formula: `ceil(penumpang / kapasitas)`.
+    *   Edge case: If `penumpang` is 0, `ceil(0 / x)` is 0. This works.
+
+3.  **Analyze the Syntax of the Example:**
+    *   `fn name(args:type) = body`
+    *   `fn name(args:type) { ... }`
+    *   `let a = ...`
+    *   `print(...)`
+    *   The syntax looks very similar to **Python** or **Elixir** or a specific language like **Gwejh** (implied by the prompt "Tulis satu fungsi Gwejh Code").
+    *   Let's look closely at the example syntax:
+        *   `fn avg(a,b:int)=(a+b)/2` -> Function definition with type hints.
+        *   `fn income(xs:[int]) { ... }` -> Function definition with list type hint.
+        *   `let a=[3,-1]` -> List literal.
+        *   `let spent=sum(-x for x in a if x<0)` -> List comprehension.
+        *   `print(income(a)>spent ? "ok" : str(spent))` -> Ternary operator `? :`.
+    *   The prompt asks for "Gwejh Code". This is likely a specific language or a very specific style of pseudo-code used in a specific context (perhaps a coding challenge platform or a specific educational tool). The syntax strongly resembles **Elixir** (pipes, function definitions) mixed with **Python** (list comprehensions, type hints).
+    *   *Correction:* Looking at the syntax `fn name(args:type) = body`, it's very specific. It looks like a simplified syntax often used in "Gwejh" challenges (which might be a specific platform or a typo for "Golang" or "Go"? No, Go doesn't use `fn` or `:int` like that. It looks like a custom DSL).
+    *   Let's try to map the logic to the provided syntax style.
+    *   Function definition: `fn jumlah_bus(penumpang:int, kapasitas:int) -> int`
+    *   Body: `return (penumpang + kapasitas - 1) // kapasitas` (Integer division trick for ceiling) OR `return (penumpang / kapasitas).ceil()`.
+    *   Let's look at the example `fn avg(a,b:int)=(a+b)/2`. It uses integer division `/` for integers.
+    *   Let's look at the example `fn income(xs:[int]) { ... }`. It uses `return`.
+    *   Let's look at the example `let spent=sum(-x for x in a if x<0)`. It uses `sum`.
+    *   Let's look at the example `print(income(a)>spent ? "ok" : str(spent))`. It uses `? :`.
+
+    *   *Hypothesis:* The language is likely a simplified version of a functional language or Python-like syntax.
+    *   Let's write the code in a way that fits the style:
+        ```python
+        fn jumlah_bus(penumpang:int, kapasitas:int) -> int {
+            if penumpang == 0 {
+                return 0
+            }
+            return (penumpang + kapasitas - 1) // kapasitas
+        }
+        ```
+    *   Or using the ceiling function if available (like Python's `math.ceil`).
+    *   Let's stick to the integer arithmetic trick `(a + b - 1) // b` as it's standard for this logic without imports.
+
+    *   Let's refine the syntax to match the example exactly.
+    *   Example: `fn avg(a,b:int)=(a+b)/2`
+    *   Example: `fn income(xs:[int]) { ... }`
+    *   Example: `let a=[3,-1]`
+    *   Example: `print(...)`
+
+    *   My function:
+        ```gwejh
+        fn jumlah_bus(penumpang:int, kapasitas:int) -> int {
+            if penumpang == 0 {
+                return 0
+            }
+            return (penumpang + kapasitas - 1) // kapasitas
+        }
+        ```
+    *   Wait, the example `fn avg` uses `=` for the body. The example `fn income` uses `{}`. The prompt asks for a function. The contract implies a return value.
+    *   Let's look at the syntax `fn name(args:type) -> type`. This looks like a type signature.
+    *   Let's try to make it concise like the `avg` example.
+    *   `fn jumlah_bus(penumpang:int, kapasitas:int) -> int = (penumpang + kapasitas - 1) // kapasitas`
+    *   However, the `income` example shows a block body. The `avg` example shows a one-liner.
+    *   The prompt asks for "Hanya kode" (Only code).
+    *   Let's check if `ceil` is available. The example uses `sum`, `len`, `range`, `str`. These are standard library functions.
+    *   If I use `(penumpang + kapasitas - 1) // kapasitas`, it handles the 0 case correctly (0 + x - 1 // x = -1 // x = -1? No. 0 + 5 - 1 = 4. 4 // 5 = 0. Correct).
+    *   Wait, if penumpang is 0, `(0 + 5 - 1) // 5` is `4 // 5` which is 0. Correct.
+    *   If penumpang is 5, `(5 + 5 - 1) // 5` is `9 // 5` which is 1. Correct.
+    *   If penumpang is 6, `(6 + 5 - 1) // 5` is `10 // 5` which is 2. Correct.
+
+    *   Let's try to match the style of `fn income` (block body) or `fn avg` (inline).
+    *   The prompt says "Tulis satu fungsi Gwejh Code".
+    *   Let's provide a clean implementation.
+
+    *   Code structure:
+        ```gwejh
+        fn jumlah_bus(penumpang:int, kapasitas:int) -> int {
+            return (penumpang + kapasitas - 1) // kapasitas
+        }
+        ```
+    *   Or using `math.ceil` if imports are allowed (Prompt says "tanpa pemanggil atau Markdown" but "impor standar bila perlu").
+    *   Let's stick to the arithmetic trick to avoid imports and potential syntax differences regarding `math` module.
+
+    *   Let's double check the syntax.
+    *   `fn avg(a,b:int)=(a+b)/2`
+    *   `fn income(xs:[int]) { ... }`
+    *   The syntax seems to allow both `=` and `{}`.
+    *   I will use the block style `{}` as it's safer for logic that might need more than one line (though the formula fits on one line).
+
+    *   Wait, looking at the example `fn avg(a,b:int)=(a+b)/2`, it uses `/` for division. In Python 3, `/` is float division. In Python 2, it's integer division. The example `fn income` uses `n+=xs[i]` and `return n`. This looks like Python 2 style syntax or a specific language that uses `/` for integer division when operands are ints.
+    *   The formula `(penumpang + kapasitas - 1) // kapasitas` uses `//` which is integer division in Python. If the language uses `/` for integer division, I should use `/`.
+    *   However, the example `fn avg` uses `(a+b)/2`. If `a` and `b` are ints, this implies integer division.
+    *   So, `(penumpang + kapasitas - 1) / kapasitas` might be the correct syntax for this specific language.
+
+    *   Let's verify the logic again.
+    *   `jumlah_bus(0, 5)` -> 0.
+    *   `jumlah_bus(5, 5)` -> 1.
+    *   `jumlah_bus(6, 5)` -> 2.
+    *   Formula: `(p + c - 1) / c`.
+    *   If p=0: (0+5-1)/5 = 4/5 = 0. Correct.
+    *   If p=5: (5+5-1)/5 = 9/5 = 1. Correct.
+    *   If p=6: (6+5-1)/5 = 10/5 = 2. Correct.
+
+    *   Final check on syntax:
+    *   `fn jumlah_bus(penumpang:int, kapasitas:int) -> int`
+    *   `{ return (penumpang + kapasitas - 1) / kapasitas }`
+
+    *   Is there any edge case? "Jumlah penumpang tidak negatif" (Passengers not negative). "Kapasitas lebih dari nol" (Capacity > 0).
+    *   If capacity is 1, (p + 1 - 1) / 1 = p / 1 = p. Correct.
+    *   If capacity is very large, (p + c - 1) / c. If p < c, result is 0. Correct.
+
+    *   The prompt asks for "Hanya kode".
+    *   I will provide the function definition.
+
+    *   One detail: The example `fn avg` uses `=`. The example `fn income` uses `{}`. I'll use `{}` as it's more explicit for a function that returns a value, but `=` is also valid. I'll stick to the block style as it's more readable for the logic.
+
+    *   Wait, looking at the example `fn avg(a,b:int)=(a+b)/2`. It's a one-liner.
+    *   Let's try to match that style if possible.
+    *   `fn jumlah_bus(penumpang:int, kapasitas:int) -> int = (penumpang + kapasitas - 1) / kapasitas`
+    *   This looks very consistent with the `avg` example.
+    *   However, the `income` example uses `{}`. The prompt doesn't specify which style to use. I will use the block style `{}` because it's safer for logic that might be slightly more complex, but the one-liner is also valid. Given the prompt asks for "Hanya kode", I will provide the most standard looking one.
+
+    *   Let's look at the prompt again. "Tulis satu fungsi Gwejh Code."
+    *   I will provide the code block.
+
+    *   Code:
+        ```gwejh
+        fn jumlah_bus(penumpang:int, kapasitas:int) -> int {
+            return (penumpang + kapasitas - 1) / kapasitas
+        }
+        ```
+    *   Or without `return` keyword if the language supports implicit return (like Elixir or Python).
+    *   The example `fn income` has `return n`. So `return` is required.
+
+    *   Let's check if `ceil` is available. The example uses `sum`, `len`, `range`, `str`. These are built-ins. `math.ceil` is not a built-in in Python (it's in math). If the language is Python-like, `ceil` might not be available without import.
+    *   The arithmetic trick is the safest bet.
+
+    *   Final Code Construction:
+        ```gwejh
+        fn jumlah_bus(penumpang:int, kapasitas:int) -> int {
+            return (penumpang + kapasitas - 1) / kapasitas
+        }
+        ```

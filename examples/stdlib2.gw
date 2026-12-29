@@ -1,0 +1,19 @@
+import "std:math"
+import "std:path"
+import "std:text"
+import "std:time"
+import "std:http"
+print(math_mean([1.0, 2.0, 3.0, 4.0]), math_median([3.0, 1.0, 2.0]), math_is_prime(97), math_factorial(5))
+print(path_join("/srv/app", "main.gw"), path_dir("/srv/app/main.gw"), path_stem("/srv/app/main.gw"), path_ext("/srv/app/main.gw"))
+print(text_slug("Halo Dunia! Gwejh Code"), text_title("gwejh code"), text_truncate("pemrograman", 7), text_initials("Rina Amelia"))
+let senin = parse_date("2026-12-28 09:00:00") ?? 0
+print(time_days_between(senin, time_add_days(senin, 5)), time_is_weekend(senin))
+let server = spawn(fn() -> int { return http_serve(18923, fn(method: str, path: str) -> str { return method + " " + path }, 1) })
+sleep_ms(200)
+let response = http_get("http://127.0.0.1:18923/halo", 5000)
+if ok text = response {
+    print(http_status(text), http_body(text))
+} else {
+    print("http gagal", response)
+}
+print(await server)

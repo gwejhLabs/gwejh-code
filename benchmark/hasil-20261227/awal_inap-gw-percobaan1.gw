@@ -1,0 +1,17 @@
+fn awal_inap(biaya: [int], durasi: int) {
+    let n = len(biaya)
+    let total = 0
+    for i in range(durasi) {
+        total += biaya[i]
+    }
+    let terbaik = total
+    let malam = 1
+    for i in range(n - durasi) {
+        total += biaya[i + durasi] - biaya[i]
+        if total < terbaik {
+            terbaik = total
+            malam = i + 2
+        }
+    }
+    return malam
+}

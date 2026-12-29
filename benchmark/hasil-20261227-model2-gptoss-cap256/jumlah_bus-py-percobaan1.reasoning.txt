@@ -1,0 +1,10 @@
+We need to write a Python function named jumlah_bus with signature (penumpang: int, kapasitas: int) -> int. It returns the minimum number of buses needed to transport all passengers at once. The number of passengers is non-negative, capacity > 0. So basically ceil(penumpang / kapasitas). We can use math.ceil or integer arithmetic: (penumpang + kapasitas - 1) // kapasitas. Should handle zero passengers: return 0? If penumpang=0, then 0 buses needed. But formula (0 + cap -1)//cap = (cap-1)//cap = 0 if cap>1? For cap=1, (0+0)//1=0. So fine. So implement.
+
+We need only code, no markdown. So just function definition. No main. No imports needed. Use integer arithmetic. Provide type hints. So:
+
+def jumlah_bus(penumpang: int, kapasitas: int) -> int:
+    if penumpang <= 0:
+        return 0
+    return (penumpang + kapasitas - 1) // kapasitas
+
+But if penumpang=0, we return 0. If negative? Problem

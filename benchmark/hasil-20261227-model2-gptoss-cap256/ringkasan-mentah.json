@@ -1,0 +1,542 @@
+[
+ {
+  "task": "jumlah_bus",
+  "lang": "gw",
+  "attempt": 1,
+  "input": 243,
+  "output": 256,
+  "total": 499,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 243,
+   "completion_tokens": 256,
+   "total_tokens": 499,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 11.399988174438477
+  },
+  "finish_reason": "length",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 0,
+  "reasoning_chars": 1014,
+  "code_bytes": 1,
+  "prompt_chars": 567,
+  "seconds": 1.24,
+  "passed": false,
+  "diag": "Gagal: Provide only fn jumlah_bus, without main.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "jumlah_bus",
+  "lang": "gw",
+  "attempt": 2,
+  "input": 297,
+  "output": 256,
+  "total": 553,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 297,
+   "completion_tokens": 256,
+   "total_tokens": 553,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 12.381805419921875
+  },
+  "finish_reason": "length",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 0,
+  "reasoning_chars": 896,
+  "code_bytes": 1,
+  "prompt_chars": 567,
+  "seconds": 1.22,
+  "passed": false,
+  "diag": "Gagal: Provide only fn jumlah_bus, without main.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "jumlah_bus",
+  "lang": "gw",
+  "attempt": 3,
+  "input": 351,
+  "output": 256,
+  "total": 607,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 351,
+   "completion_tokens": 256,
+   "total_tokens": 607,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 13.363622665405273
+  },
+  "finish_reason": "length",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 0,
+  "reasoning_chars": 878,
+  "code_bytes": 1,
+  "prompt_chars": 567,
+  "seconds": 1.63,
+  "passed": false,
+  "diag": "Gagal: Provide only fn jumlah_bus, without main.\nBatas percobaan tercapai."
+ },
+ {
+  "task": "jumlah_bus",
+  "lang": "py",
+  "attempt": 1,
+  "input": 149,
+  "output": 256,
+  "total": 405,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 149,
+   "completion_tokens": 256,
+   "total_tokens": 405,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 9.690898895263672
+  },
+  "finish_reason": "length",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 0,
+  "reasoning_chars": 898,
+  "code_bytes": 1,
+  "prompt_chars": 325,
+  "seconds": 1.3,
+  "passed": false,
+  "diag": "Gagal: provide only def jumlah_bus and imports\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "jumlah_bus",
+  "lang": "py",
+  "attempt": 2,
+  "input": 202,
+  "output": 181,
+  "total": 383,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 202,
+   "completion_tokens": 181,
+   "total_tokens": 383,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 8.609082221984863
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 106,
+  "reasoning_chars": 524,
+  "code_bytes": 107,
+  "prompt_chars": 325,
+  "seconds": 1.03,
+  "passed": true,
+  "diag": "Lulus jumlah_bus/py, 10 kasus."
+ },
+ {
+  "task": "alarm_suhu",
+  "lang": "gw",
+  "attempt": 1,
+  "input": 245,
+  "output": 256,
+  "total": 501,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 245,
+   "completion_tokens": 256,
+   "total_tokens": 501,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 11.436351776123047
+  },
+  "finish_reason": "length",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 0,
+  "reasoning_chars": 1000,
+  "code_bytes": 1,
+  "prompt_chars": 564,
+  "seconds": 1.28,
+  "passed": false,
+  "diag": "Gagal: Provide only fn alarm_suhu, without main.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "alarm_suhu",
+  "lang": "gw",
+  "attempt": 2,
+  "input": 300,
+  "output": 256,
+  "total": 556,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 300,
+   "completion_tokens": 256,
+   "total_tokens": 556,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 12.436351776123047
+  },
+  "finish_reason": "length",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 0,
+  "reasoning_chars": 1045,
+  "code_bytes": 1,
+  "prompt_chars": 564,
+  "seconds": 1.18,
+  "passed": false,
+  "diag": "Gagal: Provide only fn alarm_suhu, without main.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "alarm_suhu",
+  "lang": "gw",
+  "attempt": 3,
+  "input": 355,
+  "output": 256,
+  "total": 611,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 355,
+   "completion_tokens": 256,
+   "total_tokens": 611,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 13.436349868774414
+  },
+  "finish_reason": "length",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 0,
+  "reasoning_chars": 922,
+  "code_bytes": 1,
+  "prompt_chars": 564,
+  "seconds": 1.27,
+  "passed": false,
+  "diag": "Gagal: Provide only fn alarm_suhu, without main.\nBatas percobaan tercapai."
+ },
+ {
+  "task": "alarm_suhu",
+  "lang": "py",
+  "attempt": 1,
+  "input": 151,
+  "output": 256,
+  "total": 407,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 151,
+   "completion_tokens": 256,
+   "total_tokens": 407,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 9.727262496948242
+  },
+  "finish_reason": "length",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 0,
+  "reasoning_chars": 1058,
+  "code_bytes": 1,
+  "prompt_chars": 322,
+  "seconds": 1.18,
+  "passed": false,
+  "diag": "Gagal: provide only def alarm_suhu and imports\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "alarm_suhu",
+  "lang": "py",
+  "attempt": 2,
+  "input": 205,
+  "output": 256,
+  "total": 461,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 205,
+   "completion_tokens": 256,
+   "total_tokens": 461,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 10.70907974243164
+  },
+  "finish_reason": "length",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 130,
+  "reasoning_chars": 853,
+  "code_bytes": 131,
+  "prompt_chars": 322,
+  "seconds": 1.08,
+  "passed": false,
+  "diag": "Gagal: case 1 expected bool, got NoneType\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "alarm_suhu",
+  "lang": "py",
+  "attempt": 3,
+  "input": 300,
+  "output": 105,
+  "total": 405,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 300,
+   "completion_tokens": 105,
+   "total_tokens": 405,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 8.3181734085083
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 238,
+  "reasoning_chars": 131,
+  "code_bytes": 239,
+  "prompt_chars": 322,
+  "seconds": 0.82,
+  "passed": true,
+  "diag": "Lulus alarm_suhu/py, 10 kasus."
+ },
+ {
+  "task": "boleh_masuk",
+  "lang": "gw",
+  "attempt": 1,
+  "input": 243,
+  "output": 256,
+  "total": 499,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 243,
+   "completion_tokens": 256,
+   "total_tokens": 499,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 11.399988174438477
+  },
+  "finish_reason": "length",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 0,
+  "reasoning_chars": 973,
+  "code_bytes": 1,
+  "prompt_chars": 555,
+  "seconds": 1.38,
+  "passed": false,
+  "diag": "Gagal: Provide only fn boleh_masuk, without main.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "boleh_masuk",
+  "lang": "gw",
+  "attempt": 2,
+  "input": 298,
+  "output": 256,
+  "total": 554,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 298,
+   "completion_tokens": 256,
+   "total_tokens": 554,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 12.399988174438477
+  },
+  "finish_reason": "length",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 0,
+  "reasoning_chars": 924,
+  "code_bytes": 1,
+  "prompt_chars": 555,
+  "seconds": 1.26,
+  "passed": false,
+  "diag": "Gagal: Provide only fn boleh_masuk, without main.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "boleh_masuk",
+  "lang": "gw",
+  "attempt": 3,
+  "input": 353,
+  "output": 147,
+  "total": 500,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 353,
+   "completion_tokens": 147,
+   "total_tokens": 500,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 10.427262306213379
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 120,
+  "reasoning_chars": 384,
+  "code_bytes": 121,
+  "prompt_chars": 555,
+  "seconds": 2.71,
+  "passed": false,
+  "diag": "Gagal: 1:1 E209 'boleh_masuk' must return bool on every path\nBatas percobaan tercapai."
+ },
+ {
+  "task": "boleh_masuk",
+  "lang": "py",
+  "attempt": 1,
+  "input": 149,
+  "output": 166,
+  "total": 315,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 149,
+   "completion_tokens": 166,
+   "total_tokens": 315,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 7.236356258392334
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning",
+   "reasoning_content"
+  ],
+  "raw_content_chars": 126,
+  "reasoning_chars": 463,
+  "code_bytes": 127,
+  "prompt_chars": 313,
+  "seconds": 0.93,
+  "passed": true,
+  "diag": "Lulus boleh_masuk/py, 10 kasus."
+ }
+]

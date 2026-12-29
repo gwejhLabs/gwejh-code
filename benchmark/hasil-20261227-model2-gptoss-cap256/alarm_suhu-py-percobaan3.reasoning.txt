@@ -1,0 +1,1 @@
+We need to return bool. After loop, if count >=3 return True else False. Also need to reset count when t <= batas. Let's implement.

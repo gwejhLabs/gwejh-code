@@ -1,0 +1,11 @@
+We need to provide only the function definition, no main, no markdown. The function signature: jumlah_bus(penumpang: int, kapasitas: int) -> int. Should return ceil(penumpang / kapasitas). In Gwejh Code syntax? The example shows Gwejh Code syntax: fn avg(a,b:int)=(a+b)/2. So function syntax: fn jumlah_bus(penumpang:int, kapasitas:int) -> int { ... }? In example, they didn't use -> int, they used fn avg(a,b:int)=(a+b)/2. For return type, maybe not needed. But we can include return type. Let's just write:
+
+fn jumlah_bus(penumpang:int, kapasitas:int) {
+    if kapasitas <= 0 { return 0 } // but capacity >0 guaranteed
+    return (penumpang + kapasitas - 1) / kapasitas
+}
+
+But Gwejh Code may not support if. But we can use conditional expression: (penumpang + kapasitas - 1) / kapasitas. So:
+
+fn jumlah_bus(penumpang:int, kapasitas:int)=(penumpang + kapasitas - 1)/kapasitas
+

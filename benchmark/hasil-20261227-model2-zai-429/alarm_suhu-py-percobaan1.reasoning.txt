@@ -1,0 +1,89 @@
+1.  **Analyze the Request:**
+    *   **Language:** Python 3.
+    *   **Format:** Only code and standard imports (if needed). No function calls, no Markdown.
+    *   **Function Name:** `alarm_suhu`.
+    *   **Parameters:**
+        *   `suhu`: List of integers `[int]`. The prompt says `[T]` means array T is not empty, but usually, robust code handles empty lists gracefully or assumes non-empty based on the prompt's specific notation. I'll assume it's a list of integers.
+        *   `batas`: An integer.
+    *   **Return Type:** `bool`.
+    *   **Logic:** Return `True` if there are *at least three* consecutive measurements where *all* exceed the `batas`. Suhu *exactly* at the `batas` does not count as exceeding.
+
+2.  **Determine the Logic:**
+    *   I need to iterate through the list `suhu`.
+    *   I need to count consecutive elements that are strictly greater than `batas`.
+    *   If the count reaches 3, return `True`.
+    *   If the loop finishes without reaching 3, return `False`.
+
+3.  **Drafting the Code (Mental or Scratchpad):**
+
+    *   *Approach 1: Simple loop with a counter.*
+        ```python
+        def alarm_suhu(suhu, batas):
+            count = 0
+            for temp in suhu:
+                if temp > batas:
+                    count += 1
+                    if count >= 3:
+                        return True
+                else:
+                    count = 0
+            return False
+        ```
+
+    *   *Approach 2: Using `itertools.groupby` (more Pythonic, but maybe overkill/less standard for simple logic).*
+        ```python
+        from itertools import groupby
+        def alarm_suhu(suhu, batas):
+            return any(len(list(g)) >= 3 for k, g in groupby(suhu) if k > batas)
+        ```
+        *Critique:* The prompt asks for "standard imports if needed". `itertools` is standard, but a simple loop is often clearer for this specific logic. However, the `groupby` approach is very concise. Let's stick to the simple loop for clarity and efficiency (O(n) time, O(1) space).
+
+4.  **Refining the Code:**
+    *   The prompt specifies `suhu: [int]`. I should type hint it as `List[int]` for completeness, though the prompt just says "Python 3 function".
+    *   The prompt says `[T]` means array T is not empty. I don't strictly need to check for emptiness, but handling it is good practice. If the list is empty, the loop won't run, and it returns `False`, which is correct.
+
+5.  **Final Code Structure:**
+    ```python
+    from typing import List
+
+    def alarm_suhu(suhu: List[int], batas: int) -> bool:
+        count = 0
+        for suhu_tepat in suhu:
+            if suhu_tepat > batas:
+                count += 1
+                if count >= 3:
+                    return True
+            else:
+                count = 0
+        return False
+    ```
+
+6.  **Checking Constraints:**
+    *   "Hanya kode dan impor standar bila perlu" (Only code and standard imports if needed).
+    *   "tanpa pemanggil atau Markdown" (No calls or Markdown).
+
+7.  **Final Polish:**
+    I will use `List` from `typing` as it's standard for type hints in Python 3. The logic is sound.
+
+    ```python
+    from typing import List
+
+    def alarm_suhu(suhu: List[int], batas: int) -> bool:
+        count = 0
+        for suhu_tepat in suhu:
+            if suhu_tepat > batas:
+                count += 1
+                if count >= 3:
+                    return True
+            else:
+                count = 0
+        return False
+    ```
+
+    Wait, the prompt says `suhu: [int]`. I can just use `List[int]` or `list[int]` (Python 3.9+). I'll use `List[int]` to be safe and compatible with older Python 3 versions if the environment is strict, though `list[int]` is fine. Let's stick to `List[int]` for explicitness.
+
+    Let's double check the logic: "suhu tepat di batas tidak termasuk". `suhu_tepat > batas` handles this correctly.
+
+    One edge case: What if the list is very short? The loop handles it.
+
+    The code looks good.

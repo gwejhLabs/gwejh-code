@@ -1,0 +1,982 @@
+[
+ {
+  "task": "jumlah_bus",
+  "lang": "gw",
+  "attempt": 1,
+  "input": 223,
+  "output": 31,
+  "total": 254,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 223,
+   "completion_tokens": 31,
+   "total_tokens": 254,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 12.295855522155762
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 87,
+  "reasoning_chars": 0,
+  "code_bytes": 88,
+  "prompt_chars": 567,
+  "seconds": 0.96,
+  "passed": true,
+  "diag": "Lulus jumlah_bus/gw, 10 kasus."
+ },
+ {
+  "task": "jumlah_bus",
+  "lang": "py",
+  "attempt": 1,
+  "input": 129,
+  "output": 54,
+  "total": 183,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 129,
+   "completion_tokens": 54,
+   "total_tokens": 183,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 14.499616622924805
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 160,
+  "reasoning_chars": 0,
+  "code_bytes": 147,
+  "prompt_chars": 325,
+  "seconds": 1.39,
+  "passed": true,
+  "diag": "Lulus jumlah_bus/py, 10 kasus."
+ },
+ {
+  "task": "alarm_suhu",
+  "lang": "gw",
+  "attempt": 1,
+  "input": 239,
+  "output": 92,
+  "total": 331,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 239,
+   "completion_tokens": 92,
+   "total_tokens": 331,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 25.21566390991211
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 245,
+  "reasoning_chars": 0,
+  "code_bytes": 233,
+  "prompt_chars": 564,
+  "seconds": 2.58,
+  "passed": true,
+  "diag": "Lulus alarm_suhu/gw, 10 kasus."
+ },
+ {
+  "task": "alarm_suhu",
+  "lang": "py",
+  "attempt": 1,
+  "input": 145,
+  "output": 79,
+  "total": 224,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 145,
+   "completion_tokens": 79,
+   "total_tokens": 224,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 20.046432495117188
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 218,
+  "reasoning_chars": 0,
+  "code_bytes": 205,
+  "prompt_chars": 322,
+  "seconds": 1.13,
+  "passed": true,
+  "diag": "Lulus alarm_suhu/py, 10 kasus."
+ },
+ {
+  "task": "boleh_masuk",
+  "lang": "gw",
+  "attempt": 1,
+  "input": 234,
+  "output": 54,
+  "total": 288,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 234,
+   "completion_tokens": 54,
+   "total_tokens": 288,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 17.29972267150879
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 140,
+  "reasoning_chars": 0,
+  "code_bytes": 128,
+  "prompt_chars": 555,
+  "seconds": 1.29,
+  "passed": true,
+  "diag": "Lulus boleh_masuk/gw, 10 kasus."
+ },
+ {
+  "task": "boleh_masuk",
+  "lang": "py",
+  "attempt": 1,
+  "input": 140,
+  "output": 51,
+  "total": 191,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 140,
+   "completion_tokens": 51,
+   "total_tokens": 191,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 14.178545951843262
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 140,
+  "reasoning_chars": 0,
+  "code_bytes": 127,
+  "prompt_chars": 313,
+  "seconds": 8.83,
+  "passed": true,
+  "diag": "Lulus boleh_masuk/py, 10 kasus."
+ },
+ {
+  "task": "awal_inap",
+  "lang": "py",
+  "attempt": 1,
+  "input": 160,
+  "output": 112,
+  "total": 272,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 160,
+   "completion_tokens": 112,
+   "total_tokens": 272,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 27.20502281188965
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 329,
+  "reasoning_chars": 0,
+  "code_bytes": 316,
+  "prompt_chars": 372,
+  "seconds": 1.71,
+  "passed": true,
+  "diag": "Lulus awal_inap/py, 10 kasus."
+ },
+ {
+  "task": "awal_inap",
+  "lang": "gw",
+  "attempt": 1,
+  "input": 254,
+  "output": 104,
+  "total": 358,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 254,
+   "completion_tokens": 104,
+   "total_tokens": 358,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 28.07334327697754
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 306,
+  "reasoning_chars": 0,
+  "code_bytes": 293,
+  "prompt_chars": 614,
+  "seconds": 2.62,
+  "passed": false,
+  "diag": "Gagal: Provide only fn awal_inap, without main.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "awal_inap",
+  "lang": "gw",
+  "attempt": 2,
+  "input": 410,
+  "output": 116,
+  "total": 526,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 410,
+   "completion_tokens": 116,
+   "total_tokens": 526,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 34.691162109375
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 338,
+  "reasoning_chars": 0,
+  "code_bytes": 339,
+  "prompt_chars": 614,
+  "seconds": 3.64,
+  "passed": false,
+  "diag": "Gagal: 5:38 E_PARSE expected `]`\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "awal_inap",
+  "lang": "gw",
+  "attempt": 3,
+  "input": 582,
+  "output": 104,
+  "total": 686,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 582,
+   "completion_tokens": 104,
+   "total_tokens": 686,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 36.82033920288086
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 266,
+  "reasoning_chars": 0,
+  "code_bytes": 267,
+  "prompt_chars": 614,
+  "seconds": 1.59,
+  "passed": false,
+  "diag": "Gagal: 5:30 E_PARSE expected `]`\nBatas percobaan tercapai."
+ },
+ {
+  "task": "nama_juara",
+  "lang": "py",
+  "attempt": 1,
+  "input": 147,
+  "output": 29,
+  "total": 176,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 147,
+   "completion_tokens": 29,
+   "total_tokens": 176,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 9.859501838684082
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 86,
+  "reasoning_chars": 0,
+  "code_bytes": 73,
+  "prompt_chars": 352,
+  "seconds": 1.37,
+  "passed": true,
+  "diag": "Lulus nama_juara/py, 10 kasus."
+ },
+ {
+  "task": "nama_juara",
+  "lang": "gw",
+  "attempt": 1,
+  "input": 241,
+  "output": 38,
+  "total": 279,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 241,
+   "completion_tokens": 38,
+   "total_tokens": 279,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 14.209510803222656
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 115,
+  "reasoning_chars": 0,
+  "code_bytes": 102,
+  "prompt_chars": 594,
+  "seconds": 0.71,
+  "passed": false,
+  "diag": "Gagal: Provide only fn nama_juara, without main.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "nama_juara",
+  "lang": "gw",
+  "attempt": 2,
+  "input": 332,
+  "output": 65,
+  "total": 397,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 332,
+   "completion_tokens": 65,
+   "total_tokens": 397,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 22.166011810302734
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 196,
+  "reasoning_chars": 0,
+  "code_bytes": 197,
+  "prompt_chars": 594,
+  "seconds": 2.03,
+  "passed": false,
+  "diag": "Gagal: 1:1 E209 'nama_juara' must return str on every path\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "nama_juara",
+  "lang": "gw",
+  "attempt": 3,
+  "input": 462,
+  "output": 68,
+  "total": 530,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 462,
+   "completion_tokens": 68,
+   "total_tokens": 530,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 26.24722671508789
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 210,
+  "reasoning_chars": 0,
+  "code_bytes": 211,
+  "prompt_chars": 594,
+  "seconds": 1.16,
+  "passed": true,
+  "diag": "Lulus nama_juara/gw, 10 kasus."
+ },
+ {
+  "task": "kode_antrean",
+  "lang": "gw",
+  "attempt": 1,
+  "input": 246,
+  "output": 73,
+  "total": 319,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 246,
+   "completion_tokens": 73,
+   "total_tokens": 319,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 21.511035919189453
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 222,
+  "reasoning_chars": 0,
+  "code_bytes": 210,
+  "prompt_chars": 605,
+  "seconds": 1.83,
+  "passed": false,
+  "diag": "Gagal: 2:40 E_LEX unexpected character `.`\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "kode_antrean",
+  "lang": "gw",
+  "attempt": 2,
+  "input": 370,
+  "output": 64,
+  "total": 434,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 370,
+   "completion_tokens": 64,
+   "total_tokens": 434,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 22.974578857421875
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 200,
+  "reasoning_chars": 0,
+  "code_bytes": 201,
+  "prompt_chars": 605,
+  "seconds": 1.21,
+  "passed": false,
+  "diag": "Gagal: 2:40 E_LEX unexpected character `.`\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "kode_antrean",
+  "lang": "gw",
+  "attempt": 3,
+  "input": 491,
+  "output": 63,
+  "total": 554,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 491,
+   "completion_tokens": 63,
+   "total_tokens": 554,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 25.99656105041504
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 204,
+  "reasoning_chars": 0,
+  "code_bytes": 205,
+  "prompt_chars": 605,
+  "seconds": 3.04,
+  "passed": false,
+  "diag": "Gagal: 2:45 E_PARSE expected `)`\nBatas percobaan tercapai."
+ },
+ {
+  "task": "kode_antrean",
+  "lang": "py",
+  "attempt": 1,
+  "input": 152,
+  "output": 53,
+  "total": 205,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 152,
+   "completion_tokens": 53,
+   "total_tokens": 205,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 14.90816879272461
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 152,
+  "reasoning_chars": 0,
+  "code_bytes": 139,
+  "prompt_chars": 363,
+  "seconds": 1.07,
+  "passed": true,
+  "diag": "Lulus kode_antrean/py, 10 kasus."
+ },
+ {
+  "task": "jarak_lift",
+  "lang": "py",
+  "attempt": 1,
+  "input": 154,
+  "output": 81,
+  "total": 235,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 154,
+   "completion_tokens": 81,
+   "total_tokens": 235,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 20.69605255126953
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 245,
+  "reasoning_chars": 0,
+  "code_bytes": 232,
+  "prompt_chars": 360,
+  "seconds": 1.8,
+  "passed": true,
+  "diag": "Lulus jarak_lift/py, 10 kasus."
+ },
+ {
+  "task": "jarak_lift",
+  "lang": "gw",
+  "attempt": 1,
+  "input": 248,
+  "output": 81,
+  "total": 329,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 248,
+   "completion_tokens": 81,
+   "total_tokens": 329,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 23.20281410217285
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 245,
+  "reasoning_chars": 0,
+  "code_bytes": 232,
+  "prompt_chars": 602,
+  "seconds": 1.25,
+  "passed": false,
+  "diag": "Gagal: Provide only fn jarak_lift, without main.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "jarak_lift",
+  "lang": "gw",
+  "attempt": 2,
+  "input": 380,
+  "output": 88,
+  "total": 468,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 380,
+   "completion_tokens": 88,
+   "total_tokens": 468,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 28.156583786010742
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 250,
+  "reasoning_chars": 0,
+  "code_bytes": 251,
+  "prompt_chars": 602,
+  "seconds": 1.34,
+  "passed": false,
+  "diag": "Gagal: 6:18 E206 unknown function 'abs'\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "jarak_lift",
+  "lang": "gw",
+  "attempt": 3,
+  "input": 525,
+  "output": 117,
+  "total": 642,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 525,
+   "completion_tokens": 117,
+   "total_tokens": 642,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 37.96274948120117
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 358,
+  "reasoning_chars": 0,
+  "code_bytes": 359,
+  "prompt_chars": 602,
+  "seconds": 2.26,
+  "passed": true,
+  "diag": "Lulus jarak_lift/gw, 10 kasus."
+ },
+ {
+  "task": "ringkas_log",
+  "lang": "py",
+  "attempt": 1,
+  "input": 148,
+  "output": 120,
+  "total": 268,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 148,
+   "completion_tokens": 120,
+   "total_tokens": 268,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 28.523454666137695
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 433,
+  "reasoning_chars": 0,
+  "code_bytes": 420,
+  "prompt_chars": 377,
+  "seconds": 2.11,
+  "passed": false,
+  "diag": "Gagal: Case 1: incorrect str result; do not print.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "ringkas_log",
+  "lang": "py",
+  "attempt": 2,
+  "input": 321,
+  "output": 121,
+  "total": 442,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 321,
+   "completion_tokens": 121,
+   "total_tokens": 442,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 33.341766357421875
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 439,
+  "reasoning_chars": 0,
+  "code_bytes": 440,
+  "prompt_chars": 377,
+  "seconds": 1.67,
+  "passed": false,
+  "diag": "Gagal: Case 1: incorrect str result; do not print.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "ringkas_log",
+  "lang": "py",
+  "attempt": 3,
+  "input": 500,
+  "output": 103,
+  "total": 603,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 500,
+   "completion_tokens": 103,
+   "total_tokens": 603,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 34.42878341674805
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 393,
+  "reasoning_chars": 0,
+  "code_bytes": 394,
+  "prompt_chars": 377,
+  "seconds": 1.5,
+  "passed": true,
+  "diag": "Lulus ringkas_log/py, 10 kasus."
+ },
+ {
+  "task": "ringkas_log",
+  "lang": "gw",
+  "attempt": 1,
+  "input": 242,
+  "output": 125,
+  "total": 367,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 242,
+   "completion_tokens": 125,
+   "total_tokens": 367,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 32.05424118041992
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 464,
+  "reasoning_chars": 0,
+  "code_bytes": 451,
+  "prompt_chars": 619,
+  "seconds": 2.39,
+  "passed": false,
+  "diag": "Gagal: Provide only fn ringkas_log, without main.\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "ringkas_log",
+  "lang": "gw",
+  "attempt": 2,
+  "input": 419,
+  "output": 126,
+  "total": 545,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 419,
+   "completion_tokens": 126,
+   "total_tokens": 545,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 36.979225158691406
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 457,
+  "reasoning_chars": 0,
+  "code_bytes": 458,
+  "prompt_chars": 619,
+  "seconds": 1.93,
+  "passed": false,
+  "diag": "Gagal: 10:19 E_LEX unexpected character `.`\nPerbaiki. Kirim hanya kode lengkap pengganti."
+ },
+ {
+  "task": "ringkas_log",
+  "lang": "gw",
+  "attempt": 3,
+  "input": 602,
+  "output": 144,
+  "total": 746,
+  "reasoning_tokens": null,
+  "usage_raw": {
+   "prompt_tokens": 602,
+   "completion_tokens": 144,
+   "total_tokens": 746,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "neurons": 45.54590606689453
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+   "role",
+   "content",
+   "refusal",
+   "annotations",
+   "audio",
+   "function_call",
+   "reasoning"
+  ],
+  "raw_content_chars": 585,
+  "reasoning_chars": 0,
+  "code_bytes": 586,
+  "prompt_chars": 619,
+  "seconds": 3.48,
+  "passed": false,
+  "diag": "Gagal: 11:23 E_LEX unexpected character `.`\nBatas percobaan tercapai."
+ }
+]

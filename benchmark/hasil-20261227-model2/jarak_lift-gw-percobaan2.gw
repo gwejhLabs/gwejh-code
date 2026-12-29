@@ -1,0 +1,10 @@
+fn jarak_lift(awal: int, tujuan: [int]) -> int {
+    let total_jarak = 0
+    let current_lantai = awal
+    let jarak = 0
+    for lantai in tujuan {
+        jarak += abs(lantai - current_lantai)
+        current_lantai = lantai
+    }
+    return jarak
+}

@@ -1,0 +1,11 @@
+We need to write a function in Gwejh Code. The syntax example shows a language similar to Python but with some differences: function definitions: fn name(args) = expression or fn name(args) { ... }.
+
+We need to write a function "boleh_masuk" with signature (usia: int, punya_tiket: bool, didampingi: bool) -> bool. Return whether visitor can enter. All visitors must have a ticket, and those under 12 must be accompanied.
+
+So logic: return punya_tiket and (usia >= 12 or didampingi). That is, if ticket is false, return false. If age < 12, must be accompanied. So return punya_tiket and (usia >= 12 or didampingi). That covers.
+
+We need to output only code, no markdown. Also no caller. Just function definition. Possibly need to import nothing. So:
+
+fn boleh_masuk(usia:int, punya_tiket:bool, didampingi:bool) -> bool = punya_tiket and (usia >= 12 or didampingi)
+
+But check syntax: In example, they used fn avg(a,b:int)=(a+b)/2. So they used a,b:int meaning both ints. For

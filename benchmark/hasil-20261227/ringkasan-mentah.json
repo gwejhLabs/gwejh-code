@@ -1,0 +1,146 @@
+[
+ {
+  "task": "jumlah_bus",
+  "lang": "gw",
+  "attempt": 1,
+  "passed": true,
+  "input": 221,
+  "output": 500,
+  "seconds": 5.28
+ },
+ {
+  "task": "jumlah_bus",
+  "lang": "py",
+  "attempt": 1,
+  "passed": true,
+  "input": 123,
+  "output": 122,
+  "seconds": 1.96
+ },
+ {
+  "task": "alarm_suhu",
+  "lang": "gw",
+  "attempt": 1,
+  "passed": true,
+  "input": 226,
+  "output": 497,
+  "seconds": 5.1
+ },
+ {
+  "task": "alarm_suhu",
+  "lang": "py",
+  "attempt": 1,
+  "passed": true,
+  "input": 128,
+  "output": 193,
+  "seconds": 2.02
+ },
+ {
+  "task": "boleh_masuk",
+  "lang": "gw",
+  "attempt": 1,
+  "passed": true,
+  "input": 223,
+  "output": 251,
+  "seconds": 3.24
+ },
+ {
+  "task": "boleh_masuk",
+  "lang": "py",
+  "attempt": 1,
+  "passed": true,
+  "input": 125,
+  "output": 108,
+  "seconds": 1.52
+ },
+ {
+  "task": "awal_inap",
+  "lang": "py",
+  "attempt": 1,
+  "passed": true,
+  "input": 145,
+  "output": 504,
+  "seconds": 4.29
+ },
+ {
+  "task": "awal_inap",
+  "lang": "gw",
+  "attempt": 1,
+  "passed": true,
+  "input": 243,
+  "output": 1679,
+  "seconds": 21.51
+ },
+ {
+  "task": "nama_juara",
+  "lang": "py",
+  "attempt": 1,
+  "passed": true,
+  "input": 134,
+  "output": 394,
+  "seconds": 3.28
+ },
+ {
+  "task": "nama_juara",
+  "lang": "gw",
+  "attempt": 1,
+  "passed": true,
+  "input": 232,
+  "output": 463,
+  "seconds": 3.86
+ },
+ {
+  "task": "kode_antrean",
+  "lang": "gw",
+  "attempt": 1,
+  "passed": true,
+  "input": 237,
+  "output": 1413,
+  "seconds": 13.25
+ },
+ {
+  "task": "kode_antrean",
+  "lang": "py",
+  "attempt": 1,
+  "passed": true,
+  "input": 139,
+  "output": 234,
+  "seconds": 1.76
+ },
+ {
+  "task": "jarak_lift",
+  "lang": "py",
+  "attempt": 1,
+  "passed": true,
+  "input": 140,
+  "output": 159,
+  "seconds": 1.86
+ },
+ {
+  "task": "jarak_lift",
+  "lang": "gw",
+  "attempt": 1,
+  "passed": true,
+  "input": 238,
+  "output": 724,
+  "seconds": 8.61
+ },
+ {
+  "task": "ringkas_log",
+  "lang": "py",
+  "attempt": 1,
+  "passed": true,
+  "input": 132,
+  "output": 361,
+  "seconds": 2.62
+ },
+ {
+  "task": "ringkas_log",
+  "lang": "gw",
+  "attempt": 1,
+  "passed": true,
+  "input": 230,
+  "output": 1297,
+  "seconds": 11.41
+ }
+]

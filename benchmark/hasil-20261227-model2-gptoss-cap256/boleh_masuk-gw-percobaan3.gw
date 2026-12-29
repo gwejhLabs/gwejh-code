@@ -1,0 +1,3 @@
+fn boleh_masuk(usia: int, punya_tiket: bool, didampingi: bool) -> bool {
+    punya_tiket && (usia >= 12 || didampingi)
+}

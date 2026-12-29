@@ -1,0 +1,9 @@
+{"lang": "py_typed", "task": "belanja", "trial": "1", "input_tokens": 94, "output_tokens": 491, "seconds": 4.11, "passed": false}
+{"lang": "py_typed", "task": "belanja", "trial": "1", "input_tokens": 323, "output_tokens": 71, "seconds": 2.856, "passed": true}
+{"lang": "gw", "task": "sisa", "trial": "1", "input_tokens": 268, "output_tokens": 134, "seconds": 1.529, "passed": true}
+{"lang": "go", "task": "pemasukan", "trial": "1", "input_tokens": 74, "output_tokens": 135, "seconds": 3.574, "passed": true}
+{"lang": "py_typed", "task": "status", "trial": "1", "input_tokens": 110, "output_tokens": 92, "seconds": 2.987, "passed": true}
+{"lang": "py", "task": "puncak", "trial": "1", "input_tokens": 102, "output_tokens": 123, "seconds": 2.511, "passed": true}
+{"lang": "go", "task": "puncak", "trial": "1", "input_tokens": 92, "output_tokens": 144, "seconds": 4.035, "passed": true}
+{"lang": "gw", "task": "status", "trial": "1", "input_tokens": 281, "output_tokens": 127, "seconds": 1.535, "passed": true}
+{"lang": "go", "task": "status", "trial": "1", "input_tokens": 96, "output_tokens": 96, "seconds": 3.375, "passed": true}
