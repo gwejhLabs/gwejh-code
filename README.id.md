@@ -1,0 +1,189 @@
+# Gwejh Code
+
+**Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
+
+[![Versi](https://img.shields.io/badge/version-1.3.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
+
+[English](README.md) · Bahasa Indonesia
+
+Gwejh Code adalah bahasa kecil untuk program command-line di Linux x86-64.
+Berkas sumbernya berakhiran `.gw`, compiler-nya bernama `gw`, dan hasil
+build-nya satu executable statis yang bisa disalin ke mesin Linux x86-64
+lain lalu langsung dijalankan. Sintaksnya sengaja sempit: satu cara jelas
+untuk tiap tugas, tipe diperiksa sebelum program jalan, dan pesan galat
+satu baris dengan berkas, baris, dan kolom yang tepat.
+
+```gw
+record User {
+    name: str,
+    age: int = 0,
+    fn greet() -> str = "halo " + self.name
+}
+
+fn total(...nums: int) -> int = sum(nums)
+
+let user = User{name: "Rina", age: 20}
+print(user.greet())
+print(total(1, 2, 3))
+print([x * 2 for x in [1, 2, 3] if x > 1])
+```
+
+```text
+halo Rina
+6
+[4, 6]
+```
+
+## Instalasi
+
+Belum ada unduhan binary jadi; bangun compiler-nya dari sumber.
+Butuh Linux x86-64, Rust/Cargo 1.77 atau lebih baru, GCC, binutils, dan
+GNU Make. Sumber TinyCC dan musl sudah disertakan di `vendor/`, dan
+compiler-nya tidak punya dependensi crate eksternal.
+
+```sh
+git clone https://github.com/gwejhLabs/gwejh-code.git
+cd gwejh-code
+make test       # 87 tes
+make build      # target/release/gw
+```
+
+Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+make portable   # membangun lalu memasang ./gw
+./gw --version  # Gwejh Code 1.3.2
+```
+
+## Langsung coba
+
+```sh
+./gw eval 'sum(x * x for x in range(1, 5))'   # 30
+./gw check examples/stok.gw                   # diam, kode keluar 0
+./gw run examples/stok.gw
+./gw build examples/stok.gw -o stok           # satu executable statis
+./stok
+```
+
+Program ditulis sebagai pernyataan langsung **atau** `fn main()`.
+Titik koma opsional. `gw check` tidak menjalankan kode; kalau salah, ia
+mencetak satu diagnostik seperti
+`main.gw:2:11 E205 unknown variable 'belum_ada'`, atau JSON terstruktur
+dengan `gw check --json`. Perlu diingat: `gw run` dan `gw eval`
+menjalankan kode yang diberikan — keduanya bukan sandbox.
+
+## Fitur
+
+- **Tipe:** `int` (64-bit bertanda, overflow diperiksa), `float` (f64),
+  `bool`, `str` (UTF-8), `bytes`, array homogen `[T]`, map berkunci
+  string `{str: T}`, record dengan method dan nilai bawaan field, enum
+  dengan `match`, tuple, optional `T?` dengan `none` / `??` / `?.`, dan
+  result `T!` dengan `ok` / `err` / `try`. `int` dan `float` tidak
+  pernah dicampur diam-diam.
+- **Fungsi:** badan ekspresi (`fn f(x: int) = x + 1`), parameter
+  berkelompok, nilai bawaan, rest parameter, spread, pipe
+  (`x |> trim()`), function value, dan lambda.
+- **Olah data:** comprehension dan reduksi
+  (`sum(x for x in xs if x > 0)`), slice, interpolasi string
+  (`"halo ${name}"`), serta `print` / `str` / `==` struktural untuk
+  array, map, dan record.
+- **Pustaka standar:** helper teks dan array, regex tanpa backtracking
+  (Thompson NFA + Pike VM, pola berbahaya tidak bisa membuat program
+  macet), JSON berbatas, tanggal, base64/URL/CRC32, SHA-1/256/512,
+  HMAC, HKDF, AES-GCM/CBC, X25519, zlib/gzip dengan batas keluaran,
+  berkas dengan penulisan atomik, TCP dengan `fd_poll` untuk event loop
+  satu thread, dan `run_cmd` untuk subprocess tanpa shell, lengkap
+  dengan batas waktu dan keluaran. Modul: `std:queue`, `std:set`,
+  `std:http`, `std:https`, `std:db`, `std:task`.
+- **FFI:** `extern "m" fn sqrt(x: float) -> float` memanggil fungsi
+  library C dengan tipe dasar. Program yang memanggil extern ditautkan
+  ke library sistem dan menjadi binary dinamis biasa.
+- **Paket:** manifest `gwejh.json`, lockfile dengan hash SHA-256, dan
+  `gw pkg search` / `gw pkg add` dari indeks publik statis. Pemasangan
+  hanya menyalin berkas `.gw`; kode paket tidak pernah dijalankan saat
+  dipasang.
+- **Self-hosting:** `selfhost/` berisi lexer, parser, dan checker
+  subset yang ditulis dalam Gwejh Code sendiri. `gw ast berkas.gw`
+  mencetak pohon sintaks sebagai teks berindentasi;
+  `selfhost/parser.gw` mencetak teks yang sama byte-per-byte pada 24
+  berkas uji, dan `selfhost/checker.gw` setuju dengan `gw check` pada
+  program dan kasus galat di `sh selfhost/cek.sh`. Compiler Rust tetap
+  bootstrap-nya.
+
+## Peralatan
+
+| Perintah | Kegunaan |
+|---|---|
+| `gw check FILE [--json] [--lib]` | Periksa tipe tanpa menjalankan |
+| `gw run FILE [-- ARGS...]` | Kompilasi lalu jalankan |
+| `gw build FILE [-o PATH] [--release] [--target aarch64]` | Binary mandiri |
+| `gw test FILE` | Jalankan assertion, gagal = kode keluar bukan 0 |
+| `gw eval '1 + 2'` | Jalankan potongan kode, cetak nilai terakhir |
+| `gw fmt FILE [--check]` | Format di tempat |
+| `gw ast FILE` | Cetak pohon sintaks sebagai teks berindentasi |
+| `gw lsp` | Language server lewat stdio (extension VS Code ada di `editors/vscode/`) |
+| `gw pkg init\|search\|add\|install\|verify\|list` | Paket |
+| `gw emit-c FILE` | Keluarkan C hasil generate |
+| `gw fuzz FILE [N]` | Mutasi parse deterministik, tanpa eksekusi |
+| `gw guide [--mini]` | Ringkasan sintaks yang bisa dijalankan, cocok jadi konteks AI |
+
+## Dokumentasi
+
+- [Panduan belajar](BELAJAR.md) — lengkap, langkah demi langkah
+- [Tutorial](TUTORIAL.md) — dari dasar, berbahasa Indonesia
+- [Pustaka standar](STDLIB.md) — semua builtin, per fungsi
+- [Contoh](examples/) — program kecil yang bisa dijalankan dan diubah:
+  `kasir.gw`, `stok.gw`, `voucher.gw`, `jadwal.gw`, `nilai-siswa.gw`,
+  `rekap.gw`, `fondasi.gw` (tur fitur), `ffi-sdl.gw`, plus dua proyek
+  banyak berkas
+- English: [README.md](README.md), [tutorial](TUTORIAL.en.md),
+  [language guide](LEARN.md)
+- Website: <https://gwejhlabs.github.io/gwejh-code/>
+
+## Status dan batasan
+
+Versi 1.3.2 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
+apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
+
+- Tanpa inheritance, closure capture, generics, interface, dan trait.
+  Record bermethod dan komposisi menutup kasus umumnya.
+- Tanpa async/await dan thread. Konkurensi memakai event loop satu
+  thread (`fd_poll`, `std:task`).
+- Tanpa exception. Kegagalan adalah nilai: result `T!`,
+  `ok` / `err` / `try`.
+- Memori memakai arena, bukan garbage collector penelusur. Program yang
+  hidup lama memakai `arena_mark` / `arena_reset` eksplisit per iterasi
+  loop; tanpa itu, alokasi berulang tumbuh sampai program selesai.
+- `std:http` hanya HTTP polos. `std:https` lewat binary `curl` sistem
+  dengan verifikasi sertifikat selalu menyala; belum ada klien TLS
+  native di pustaka standar.
+- FFI `extern` terbatas tipe dasar (`int`, `float`, `bool`, `str`,
+  `void`). Tanpa pointer, struct, varargs, dan callback.
+- Checker self-hosting adalah subset: import tidak diikuti, dan
+  builtin di luar tabelnya bertipe unknown. Compiler Rust yang
+  menentukan.
+
+## Rilis terakhir
+
+- **1.3.2** — parser dan checker subset self-hosting, `gw ast`, garis
+  bawah pemisah digit pada literal angka (`12_500`, `0xFF_FF`).
+- **1.3.1** — lexer self-hosting ditulis dalam Gwejh Code; jalur cepat
+  inline untuk `append` dan concat string.
+- **1.3.0** — registry paket publik, build aarch64 satu perintah,
+  extension VS Code dengan klien LSP terbundel.
+
+## Berkontribusi
+
+Jalankan `make test` dan `sh selfhost/cek.sh` sebelum mengirim
+perubahan; dua-duanya harus lulus. Jaga bahasanya tetap kecil: fitur
+layak masuk kalau membuat program nyata lebih pendek atau lebih jelas,
+bukan karena meniru bahasa lain.
+
+## Lisensi
+
+Apache License 2.0. Lihat [LICENSE](LICENSE). Program yang kamu tulis
+dengan Gwejh Code boleh disebarkan dengan lisensi apa pun pilihanmu.

@@ -1,446 +1,184 @@
-# Gwejh Code 1.3.2
+# Gwejh Code
 
-Prototipe bahasa bertipe statis untuk menulis, memeriksa, dan memperbaiki
-program kecil dengan sedikit token. Ekstensi `.gw`, perintah `gw`, target
-**Linux x86-64**. Fokus pengukuran: total token dan waktu sampai tes lulus,
-bukan hanya panjang kode.
+**A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-## Langsung coba
+[![Version](https://img.shields.io/badge/version-1.3.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
-Di folder ini ada `./gw` siap pakai. Tidak perlu menginstal Rust, GCC, Python,
-VM, atau paket pengembangan C untuk perintah dasar.
+English · [Bahasa Indonesia](README.id.md)
+
+Gwejh Code is a small language for command-line programs on Linux x86-64.
+Source files end in `.gw`, the compiler is called `gw`, and a build produces
+a single static executable you can copy to another Linux x86-64 machine and
+run as-is. The syntax stays deliberately narrow: one clear way to do each
+task, types checked before anything runs, and errors reported in one line
+with the exact file, line, and column.
+
+```gw
+record User {
+    name: str,
+    age: int = 0,
+    fn greet() -> str = "hello " + self.name
+}
+
+fn total(...nums: int) -> int = sum(nums)
+
+let user = User{name: "Rina", age: 20}
+print(user.greet())
+print(total(1, 2, 3))
+print([x * 2 for x in [1, 2, 3] if x > 1])
+```
+
+```text
+hello Rina
+6
+[4, 6]
+```
+
+## Installation
+
+There is no prebuilt download yet; build the compiler from source.
+You need Linux x86-64, Rust/Cargo 1.77 or newer, GCC, binutils, and
+GNU Make. TinyCC and musl sources are vendored under `vendor/`, and the
+compiler has no external crate dependencies.
 
 ```sh
-./gw --version
-./gw eval 'sum(x * x for x in range(1, 5))'  # 30
-./gw check examples/stok.gw
+git clone https://github.com/gwejhLabs/gwejh-code.git
+cd gwejh-code
+make test       # 87 tests
+make build      # target/release/gw
+```
+
+For the static, portable `./gw` binary, add the musl target first:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+make portable   # builds and installs ./gw
+./gw --version  # Gwejh Code 1.3.2
+```
+
+## Quick start
+
+```sh
+./gw eval 'sum(x * x for x in range(1, 5))'   # 30
+./gw check examples/stok.gw                   # silent, exit 0
 ./gw run examples/stok.gw
-./gw build examples/stok.gw -o stok
+./gw build examples/stok.gw -o stok           # one static executable
 ./stok
 ```
 
-Hasil dua perintah yang menjalankan program stok:
+A program is either top-level statements or a `fn main()`. Semicolons are
+optional. `gw check` never runs your code; on failure it prints one
+diagnostic such as `main.gw:2:11 E205 unknown variable 'belum_ada'`, or
+structured JSON with `gw check --json`. Note that `gw run` and `gw eval`
+execute the code you give them — they are not a sandbox.
 
-```text
-Terjual: 20
-Sisa stok: 6
-Pesan lagi: 14
-```
+## Features
 
-`gw build` menghasilkan satu executable statis. Salin hasilnya saja untuk
-menjalankan aplikasi di Linux x86-64 lain. Tanpa `-o`, output memakai nama
-dasar berkas sumber, tanpa ekstensi, di direktori saat ini. `gw build
---release` memakai `cc -O2` eksternal (`CC` bisa diatur), bukan syarat untuk
-build biasa. `gw run` dan `gw eval` membuat executable sementara dalam
-direktori privat di `$TMPDIR` atau `/tmp`; direktori itu harus mengizinkan
-eksekusi. Ini **bukan sandbox**. Jalankan hanya kode yang dipercaya.
+- **Types:** `int` (signed 64-bit, checked overflow), `float` (f64),
+  `bool`, `str` (UTF-8), `bytes`, homogeneous arrays `[T]`, string-keyed
+  maps `{str: T}`, records with methods and field defaults, enums with
+  `match`, tuples, optionals `T?` with `none` / `??` / `?.`, and results
+  `T!` with `ok` / `err` / `try`. Integer and float never mix silently.
+- **Functions:** expression bodies (`fn f(x: int) = x + 1`), grouped
+  parameters, defaults, rest parameters, spread, pipes (`x |> trim()`),
+  function values, and lambdas.
+- **Data work:** comprehensions and reductions
+  (`sum(x for x in xs if x > 0)`), slices, string interpolation
+  (`"hello ${name}"`), and structural `print` / `str` / `==` for arrays,
+  maps, and records.
+- **Standard library:** text and array helpers, a regex engine without
+  backtracking (Thompson NFA + Pike VM, so hostile patterns cannot hang
+  your program), bounded JSON, dates, base64/URL/CRC32, SHA-1/256/512,
+  HMAC, HKDF, AES-GCM/CBC, X25519, zlib/gzip with output caps, files with
+  atomic writes, TCP with `fd_poll` for single-threaded event loops, and
+  `run_cmd` for subprocesses without a shell, with timeout and output
+  limits. Modules: `std:queue`, `std:set`, `std:http`, `std:https`,
+  `std:db`, `std:task`.
+- **FFI:** `extern "m" fn sqrt(x: float) -> float` calls C library
+  functions with basic types. Programs that call externs link against the
+  system libraries and are ordinary dynamic binaries.
+- **Packages:** `gwejh.json` manifests, a lockfile with SHA-256 hashes,
+  and `gw pkg search` / `gw pkg add` against a static public index.
+  Installing copies `.gw` files only; package code never runs at install
+  time.
+- **Self-hosting:** `selfhost/` contains a lexer, parser, and checker
+  subset written in Gwejh Code itself. `gw ast file.gw` prints a file's
+  syntax tree as indented text; `selfhost/parser.gw` prints byte-identical
+  output on 24 test files, and `selfhost/checker.gw` agrees with
+  `gw check` on the programs and error cases in `sh selfhost/cek.sh`.
+  The Rust compiler remains the bootstrap.
 
-## Alur kerja untuk AI
+## Tooling
 
-`./gw guide` mencetak [ringkasan sintaks yang bisa dijalankan](guide.gw).
-Untuk hemat konteks, `./gw guide --mini` mencetak
-[versi pendek](guide-mini.gw) yang tetap bisa dijalankan. Cukup kirim salah satunya ke model yang belum mengenal bahasanya.
-Model bisa mengecek hasil lewat stdin tanpa membuat proyek baru:
+| Command | What it does |
+|---|---|
+| `gw check FILE [--json] [--lib]` | Type-check without running |
+| `gw run FILE [-- ARGS...]` | Compile and run |
+| `gw build FILE [-o PATH] [--release] [--target aarch64]` | Standalone binary |
+| `gw test FILE` | Run assertions, nonzero exit on failure |
+| `gw eval '1 + 2'` | Run a snippet, print its last value |
+| `gw fmt FILE [--check]` | Format in place |
+| `gw ast FILE` | Print the syntax tree as indented text |
+| `gw lsp` | Language server over stdio (a VS Code extension lives in `editors/vscode/`) |
+| `gw pkg init\|search\|add\|install\|verify\|list` | Packages |
+| `gw emit-c FILE` | Emit the generated C |
+| `gw fuzz FILE [N]` | Deterministic parse mutations, no execution |
+| `gw guide [--mini]` | Runnable syntax summary, handy as AI context |
 
-```sh
-./gw guide --mini | ./gw run -
-printf 'fn luas(p, l: int) = p * l\n' | ./gw check --lib -
-printf 'print(2 + false)\n' | ./gw check -
-printf 'print(2 + 3)\n' | ./gw check - --json
-```
+## Documentation
 
-`eval` mencetak nilai ekspresi terakhir jika ada. `check --lib` juga menerima
-kumpulan fungsi tanpa titik masuk. `check` tidak memanggil backend.
-Jika benar, ia diam dan keluar dengan kode
-0 (`{"ok":true}` dalam mode JSON). Jika salah, satu diagnostik dikirim ke
-stderr dan kode keluar bukan 0. Contoh: `<stdin>:1:9 E213 cannot apply '+' to
-int and bool`. Posisi baris dan kolom mulai dari 1; kolom menghitung karakter
-Unicode, bukan byte. `--json` memberi `file`, `line`, `column`, `code`, `message`.
+- [Tutorial](TUTORIAL.en.md) — step by step, in English
+- [Language guide](LEARN.md) — compact English reference
+- [Standard library](STDLIB.md) — every builtin, per function
+- [Examples](examples/) — small programs you can run and change:
+  `kasir.gw`, `stok.gw`, `voucher.gw`, `jadwal.gw`, `nilai-siswa.gw`,
+  `rekap.gw`, `fondasi.gw` (feature tour), `ffi-sdl.gw`, plus two
+  multi-file projects
+- Bahasa Indonesia: [README.id.md](README.id.md),
+  [panduan belajar](BELAJAR.md), [tutorial](TUTORIAL.md)
+- Website: <https://gwejhlabs.github.io/gwejh-code/>
 
-## Sintaks singkat
+## Status and limitations
 
-```text
-fn bayar(harga, jumlah, diskon: int) = harga * jumlah - diskon
-fn status(stok: int) = stok == 0 ? "habis" : stok < 5 ? "tipis" : "aman"
+Version 1.3.2 is an early release aimed at small CLI programs on
+Linux x86-64. The limits below are current and deliberate; each one is
+stated plainly so you can decide whether the language fits your program.
 
-let transaksi = [50, -20, 10]
-let masuk = sum(x for x in transaksi if x > 0)
-print(masuk)                   // 60
-print(cumsum(transaksi))       // [50, 30, 40]
-print(status(3))               // tipis
-print(bayar(12000, 3, 5000))   // 31000
-```
+- No inheritance, closure capture, generics, interfaces, or traits.
+  Records with methods and composition cover the common cases.
+- No async/await and no threads. Concurrency is a single-threaded event
+  loop (`fd_poll`, `std:task`).
+- No exceptions. Failures are values: `T!` results, `ok` / `err` / `try`.
+- Memory is an arena, not a tracing garbage collector. Long-running
+  programs use explicit `arena_mark` / `arena_reset` per loop iteration;
+  without that, repeated allocation grows until the program ends.
+- `std:http` is plain HTTP. `std:https` goes through the system `curl`
+  binary with certificate verification always on; there is no native
+  TLS client in the standard library yet.
+- The `extern` FFI is limited to basic types (`int`, `float`, `bool`,
+  `str`, `void`). No pointers, structs, varargs, or callbacks.
+- The self-hosting checker is a subset: it does not follow imports, and
+  builtins outside its table type as unknown. The Rust compiler is the
+  authority.
 
-- Tulis pernyataan langsung **atau** `fn main() { ... }`. Titik koma opsional.
-  `fn f(x: int) = x + 1` mengembalikan ekspresi. Bentuk blok memakai `return`.
-  Parameter perlu tipe, hasil fungsi dapat diinferensi kecuali untuk rekursi
-  (`fn faktorial(n: int) -> int = n < 2 ? 1 : n * faktorial(n - 1)`).
-- `let` untuk deklarasi; `=`, `+=`, `-=`, `*=`, `/=`, `%=` untuk mengubah nilai.
-  Ada `if`/`else if`/`else`, `for x in xs`, dan `while`. Evaluasi kiri ke kanan;
-  `&&`, `||` dan `? :` tidak menjalankan cabang yang dilewati.
-- `int` bertanda 64 bit, `float` 64 bit, `bool` (`true`/`false`), `str` UTF-8, `bytes`, array homogen
-  `[T]` (termasuk bersarang dan `[Record]`), record, dan map `{str:T}`.
-  Array tidak dapat dimutasi dan indeks dimulai dari 0; literal kosong perlu
-  anotasi (`let xs: [int] = []`). `len(teks)` menghitung nilai skalar Unicode.
-  `+` juga menyambung dua string; `str(n)` mengubah nilai apa pun menjadi teks.
-- `range(end)` atau `range(start, end)` tidak menyertakan batas akhir; rentang
-  naik saja, dihitung tanpa menyimpan seluruh larik. `sum`, `min`, `max` bekerja
-  pada `[int]` atau reduksi seperti `max(len(s) for s in kata if len(s) > 1)`.
-  `min(a,b)` dan `max(a,b)` juga menerima dua `int`. `cumsum(xs)` menghasilkan
-  larik jumlah kumulatif. `print` menerima satu nilai dan menambahkan baris baru.
-- Pembagian bulat membulat ke arah nol. Overflow, pembagian dengan nol, indeks
-  di luar batas, `min`/`max` dari urutan kosong dan rekursi terlalu dalam
-  (sekitar 100 ribu panggilan bersarang) menghentikan program dengan lokasi
-  dan kode error. `sum` dari urutan kosong bernilai 0.
+## Recent releases
 
-Contoh: [kasir](examples/kasir.gw), [rekap dengan main](examples/rekap.gw),
-[stok](examples/stok.gw), [nilai siswa](examples/nilai-siswa.gw),
-[voucher](examples/voucher.gw), [jadwal](examples/jadwal.gw).
-Baru belajar bahasanya? Ikuti [panduan belajar dari dasar](BELAJAR.md)
-— contoh per contoh yang sudah diverifikasi jalan, lembar hafalan, dan latihan.
+- **1.3.2** — self-hosting parser and checker subset, `gw ast`, digit
+  separators in numeric literals (`12_500`, `0xFF_FF`).
+- **1.3.1** — self-hosting lexer written in Gwejh Code; faster inline
+  `append` and string concat.
+- **1.3.0** — public package registry, one-command aarch64 build,
+  VS Code extension with a bundled LSP client.
 
-## Mengukur hasil
+## Contributing
 
-```sh
-python3 benchmark/bench.py --check all            # Gwejh, Python dan Go 1.21+
-python3 benchmark/bench.py --tiktoken              # opsional: butuh tiktoken
-python3 benchmark/bench.py --baseline --tiktoken   # solusi awal
-python3 benchmark/trial.py plan                    # urutan tugas-bahasa
-python3 benchmark/usage.py log.jsonl               # dari penggunaan API nyata
-python3 tools/timing.py --repeat 25 --release      # sertakan perbandingan cc
-```
+Run `make test` and `sh selfhost/cek.sh` before sending a change; both
+must pass. Keep the language small: a feature earns its place by making
+real programs shorter or clearer, not by matching other languages.
 
-`trial.py` menyiapkan delapan tugas tertahan dan menguji jawaban yang sudah
-ditinjau manual; `usage.py` merangkum token API nyata dari log yang sama. Lihat
-[protokol lengkap](benchmark/README.md).
+## License
 
-Pada lima fungsi referensi `o200k_base`, penulisan Gwejh awal butuh 206 token,
-versi ringkas 121. Versi ringkas Python tanpa anotasi 116, dengan anotasi 150,
-Go 194. Ini hasil untuk **teks lima fungsi**, bukan bukti penghematan per sesi AI.
-Lihat [metode, kasus, dan protokol pengukuran total](benchmark/README.md).
-
-## Membangun ulang compiler
-
-Khusus pengembang compiler: Linux x86-64, Rust/Cargo 1.77+, GCC, binutils,
-GNU Make, `tar`, `gzip`, `bzip2`, `sha256sum` dan utilitas shell standar.
-Arsip sumber [TinyCC dan musl](vendor/README.md) sudah disertakan; tidak ada
-dependensi crate eksternal. Untuk `make portable`, target Rust
-`x86_64-unknown-linux-musl` harus tersedia (jika memakai rustup, tambahkan
-terlebih dahulu dengan `rustup target add x86_64-unknown-linux-musl`).
-
-```sh
-make test      # cargo test --locked --offline
-make build     # target/release/gw untuk host
-make portable  # build statis lalu perbarui ./gw
-```
-
-Parser dan pemeriksa tipe di Rust menerjemahkan program ke subset C99.
-`libtcc` tertanam mengompilasi kode itu dan menautkan `runtime.o`, yang sudah
-memuat bagian musl yang diperlukan. Tidak perlu header C di mesin pemakai.
-Lihat `./gw --licenses` dan [catatan redistribusi](vendor/README.md).
-
-**v0.3:** record bertipe statis dan map string, fondasi struct/atribut
-whatsmeow:
-
-```gw
-record Node { tag: str, attrs: {str: str}, kids: [Node], data: bytes }
-let node = Node{tag: "iq", attrs: {"id": "abc"}, kids: [], data: bytes("")}
-node.attrs["from"] = "628@s.whatsapp.net"
-node.kids = append(node.kids, Node{tag: "pair", attrs: {}, kids: [], data: bytes("")})
-print(node)                 // Node{tag: iq, attrs: {id: abc, from: ...}, kids: [...], data: }
-print(map_get(node.attrs, "x", "-"))
-for k in node.attrs { print(k) }
-```
-
-- Deklarasi `record Nama { field: tipe, ... }` di level atas (boleh diimpor);
-  literal `Nama{field: nilai, ...}` wajib semua field tepat sekali, urutan bebas.
-  Akses `j.user`, mutasi `j.device = 2` / `j.device += 1`, termasuk rantai
-  `node.kids[0].attrs["id"] = "x"`. Record boleh rekursif lewat array/map
-  (`kids: [Node]`) dan saling merujuk antar-deklarasi.
-- Map `{str:T}`: literal `{"id": "abc"}`, kosong perlu anotasi
-  `let m: {str:int} = {}` (juga terinferensi dari konteks argumen/return/field).
-  Baca `m["id"]` (kunci hilang = error runtime `R009` berlokasi), tulis
-  `m["id"] = "x"` / `m["n"] += 1`, `len(m)`, `map_has`, `map_get(m, k, bawaan)`,
-  `map_keys`, `map_values`, `map_del`; `for k in m` mengiterasi kunci urutan
-  sisipan (snapshot). Kunci duplikat di literal: yang terakhir menang.
-- Record dan map adalah **referensi bersama**: penugasan/argumen berbagi objek
-  yang sama, mutasi terlihat lewat semua alias. Array tetap nilai tak berubah
-  (`append` mengembalikan array baru; `xs[0] = 1` ditolak).
-- `print`, `str`, `==`/`!=` bekerja struktural untuk record/map/array
-  (bytes di dalam komposit dicetak hex; nilai siklik dicetak `...`).
-- Anotasi `let` umum: `let j: Jid = ...`.
-
-**v0.2:** modul `import`, tipe `bytes`, bitwise, `append`/`slice`,
-argumen program, stdin, file, TCP, dan kripto (SHA-256/512, HMAC, HKDF,
-AES-GCM/CBC, X25519) — fondasi menuju library besar. Porting whatsmeow
-ada di `whatsmeow/` (lihat bagian whatsmeow di bawah), statusnya di
-`whatsmeow/STATUS.md`. Record belum punya method/default field;
-map hanya berkunci `str`. Runtime menggunakan arena; sejak v0.5 ada
-`arena_mark`/`arena_reset` eksplisit buat program event-loop yang hidup
-lama (lihat v0.5 di bawah), tanpa itu alokasi berulang tetap bertambah
-sampai program selesai.
-
-**v0.4:** float, dekripsi kripto yang bisa gagal tanpa abort, file atomik,
-dan event loop TCP — celah bahasa menuju client whatsmeow penuh:
-
-```gw
-let suhu: float = 36.5
-print(suhu + 0.5)                       // 37.0; int/float tidak dicampur otomatis
-print(float(3) + float("2.5"))          // 5.5
-print(int(-2.9))                        // -2 (potong ke arah nol)
-
-let hasil = aes_gcm_decrypt_try(kunci, nonce, cipher, aad)  // [bytes]
-if len(hasil) == 0 { print("auth gagal, program tetap hidup") }
-else { print(str(hasil[0])) }           // aes_cbc_decrypt_try sama bentuknya
-
-print(write_bytes_atomic("store.bin", data, 0o600))  // temp+fsync+chmod+rename
-print(file_mode("store.bin"))           // 384
-print(chmod_file("store.bin", 0o600) && rename_file("store.bin", "store2.bin"))
-print(delete_file("store2.bin"))
-
-let siap = fd_poll([sock], 1000)        // [1] terbaca, [0] timeout, [-1] error/hangup
-let chunk = tcp_recv_timeout(sock, 65536, 0)  // kosong = timeout/EOF/error
-let terkirim = tcp_send_nb(sock, data)  // >=0 byte terkirim, 0 would-block, -1 error
-```
-
-- **Float** (`float`, f64): literal `1.5`, `2e3`, `1.25e-2`; `+ - * / %`,
-  perbandingan, unary `-`, di array/record/map, `print`/`str`/`==`,
-  `sum`/`min`/`max`/`cumsum`/reduksi `[float]`, `float(int)`, `float(str)`,
-  `int(float)`. Campur `int`+`float` ditolak saat check. Bagi nol float
-  mengikuti IEEE: `inf`/`nan`, bukan abort. Literal oktal `0o600` juga baru.
-- **Dekripsi aman**: `aes_gcm_decrypt_try(key, nonce, cipher, aad)` dan
-  `aes_cbc_decrypt_try(key, iv, cipher)` mengembalikan `[bytes]` — `[]`
-  untuk kegagalan apa pun (auth, padding, panjang, kunci), `[plain]` bila
-  berhasil (plain boleh kosong). Varian tanpa `_try` tetap abort.
-- **File**: `chmod_file(path, mode)`, `rename_file(a, b)`,
-  `delete_file(path)`, `make_dir(path)` (termasuk induknya) → `bool`;
-  `file_mode(path)` → bit izin (`-1` bila tidak ada);
-  `write_bytes_atomic(path, data, mode)` / `write_file_atomic(path, teks, mode)`
-  menulis ke berkas temp di direktori yang sama, `fsync`, `fchmod(mode)`,
-  lalu `rename` menimpa target dan `fsync` direktori (best effort) —
-  pembaca tidak pernah melihat isi setengah jadi, dan mode persis seperti
-  diminta. Gagal = `false`, temp dibersihkan.
-- **Event loop, bukan thread**: arena dan record/map bersama tidak aman
-  diakses banyak thread, jadi model konkurensinya satu thread yang
-  menunggu banyak fd sekaligus: `fd_poll(fds, ms)` / `fd_poll_write(fds, ms)`
-  → `[int]` flag per fd (`1` siap, `0` timeout, `-1` error/hangup),
-  `tcp_poll(fd, ms)` versi satu fd, `tcp_recv_timeout(fd, maks, ms)`,
-  `tcp_send_nb(fd, data)` (kirim sebagian; antrekan sisanya sendiri),
-  `tcp_connect_timeout(host, port, ms)`, `tcp_set_nonblocking(fd, bool)`,
-  `tcp_port(fd)`, dan `now_ms()` (monotonik, buat deadline/timer).
-  Timeout `< 0` = tunggu selamanya, `0` = langsung kembali. Pola client:
-  hitung timeout poll dari timer terdekat (mis. keepalive), layani fd yang
-  siap, ulangi. `tcp_recv`/`tcp_send`/`tcp_accept` lama tetap ada.
-
-**v0.5:** zlib/gzip dan arena mark/reset — node terkompresi dan
-appstate whatsmeow, plus memori proses client yang hidup lama:
-
-```gw
-let packed = zlib_compress(node_bytes)[0]        // level bawaan 6
-let packed9 = zlib_compress(node_bytes, 9)[0]    // level 0..9
-let node = zlib_decompress(packed, 16777216)     // [bytes], cap 16 MiB
-if len(node) == 0 { print("node rusak / lewat cap, tetap hidup") }
-let appstate = gzip_decompress(gzip_bytes, 67108864)
-print(hex(zlib_compress(bytes("halo dunia"))[0]))
-// 789ccb48ccc9574829cdcb4c040014f103d6 (sama dengan Python zlib)
-
-let mark = arena_mark()
-// ... proses satu pesan: record/map/bytes sementara ...
-print(arena_reset(mark))   // true; arena_used() kembali seperti sebelum mark
-```
-
-- **Kompresi**: `zlib_compress(data[, level])`,
-  `gzip_compress(data[, level])`, `zlib_decompress(data[, max_output])`,
-  `gzip_decompress(data[, max_output])` — semuanya mengembalikan
-  `[bytes]`: `[hasil]` bila berhasil (hasil boleh kosong), `[]` untuk
-  kegagalan apa pun (data rusak/terpotong, checksum Adler-32/CRC-32
-  salah, sampah sesudah stream, level di luar 0..9, cap negatif atau
-  terlampaui). Tidak pernah abort karena data rusak. Level bawaan 6,
-  cap bawaan 64 MiB; untuk data dari jaringan **sebut cap-nya
-  eksplisit** — itu batas keras anti zip-bomb, buffer tidak pernah
-  tumbuh melewatinya (plafon keras 1 GiB untuk cap dan input
-  kompresi). Inflate menerima blok stored/fixed/dynamic, header gzip
-  lengkap (FEXTRA/FNAME/FCOMMENT/FHCRC) dan multi-member; zlib dengan
-  preset dictionary (FDICT) ditolak sebagai `[]`. Kompresornya LZ77
-  hash-chain + Huffman tetap (stored bila lebih kecil, level 0 selalu
-  stored), header gzip deterministik (mtime 0, tanpa nama). Rasio
-  kalah dari Huffman dinamis zlib/Python pada data sangat berulang,
-  tapi formatnya standar dan saling terbaca. Tidak ada library
-  eksternal: DEFLATE ditulis di runtime seperti kripto v0.2.
-- **Arena mark/reset, bukan GC**: `arena_mark()` → `int` id buram,
-  `arena_reset(mark)` → `bool`, `arena_used()` → byte arena terpakai.
-  Reset membebaskan semua alokasi arena sesudah mark (termasuk buffer
-  internal map yang dibuat sesudahnya) dan membatalkan mark yang lebih
-  baru; id tak dikenal/sudah dipakai mengembalikan `false`, tidak
-  crash. **Peringatan**: nilai apa pun yang dialokasi sesudah mark —
-  str/bytes/array/record/map, termasuk yang disimpan ke record/map
-  lama — menjadi dangling sesudah reset. Pola aman: state berumur
-  panjang dialokasi sebelum loop, di tiap iterasi ambil mark, proses
-  pesan, simpan hanya int/bool atau kirim responsnya, lalu reset.
-  Nilai yang harus hidup melewati iterasi tidak boleh dibuat sesudah
-  mark. Tanpa reset, perilaku lama tetap: arena dibersihkan saat
-  program selesai.
-- **Perbaikan alokasi lain**: temporer internal yang tidak pernah
-  keluar ke program sekarang scratch `malloc`/`free`, bukan arena —
-  path file/host, padding SHA/HMAC/HKDF, array `fd_poll`, buffer
-  baca file/input (hasil disalin persis ukurannya), dan buffer terima
-  TCP (dulu `tcp_recv(fd, 65536)` menahan 64 KiB arena per paket
-  sekecil apa pun, sekarang hanya byte yang benar-benar diterima).
-  Internal map (keys/vals/tabel hash) juga `malloc`/`realloc`:
-  tumbuh dan `map_del` membebaskan buffer lama, bukan menumpuk di
-  arena. `str`/`print` nilai bersarang dibangun dalam satu buffer
-  scratch, bukan concat arena kuadratik. Alokasi besar (>8 KiB)
-  mendapat blok persis ukurannya agar tidak menelantarkan sisa blok
-  kecil. Yang **belum** berubah: `append`/concat/`slice` tetap
-  menyalin (array immutable dan bisa beralias, jadi yang lama tidak
-  aman dibebaskan), dan tidak ada GC penelusur — tanpa mark/reset
-  berkala, loop yang terus mengalokasi tetap menumbuhkan arena.
-
-## FFI: panggil library C (`extern`, 0.7)
-
-```gw
-extern "m" fn sqrt(x: float) -> float
-extern "SDL2" fn SDL_Init(flags: int) -> int
-extern "SDL2" fn SDL_Quit()
-extern fn strcmp(a, b: str) -> int   // tanpa nama lib = libc
-print(sqrt(144.0))
-print(SDL_Init(0x20))                // SDL_INIT_VIDEO
-SDL_Quit()
-```
-
-Contoh jalan: `examples/ffi-sdl.gw`
-(`SDL_VIDEODRIVER=dummy ./gw run examples/ffi-sdl.gw` untuk headless).
-
-Aturan subsetnya, jujur dan tertutup:
-
-- Tipe parameter hanya `int`/`float`/`bool`/`str`; return ditambah
-  `void`. Tidak ada pointer, struct, varargs, callback, atau array —
-  fungsi C yang butuh itu belum bisa dipanggil.
-- `float` = C `double` persis (libm aman). `int` return = C `int`
-  (32-bit, di-sign-extend); argumen `int` dikirim 64-bit sehingga
-  callee yang membaca `int`/`unsigned int` melihat 32 bit bawahnya —
-  jadi `SDL_Init(0x20)` benar, tapi fungsi yang *mengembalikan*
-  `long`/`size_t`/`pointer` tidak boleh dideklarasikan `-> int`.
-- `str` dikirim sebagai salinan NUL-terminated (NUL di tengah
-  mengakhiri string di mata C) dan return `str` disalin dari
-  `const char *` (`NULL` jadi `""`, aslinya tidak dibebaskan —
-  cocok untuk `SDL_GetError`/`getenv`, bukan untuk `strdup`).
-- Nama lib adalah nama polos (`"m"`, `"SDL2"`), bukan path. Linker
-  memakai `lib<name>.so` bila ada, kalau tidak file runtime
-  `lib<name>*.so*` terpendek (jadi SDL2 tanpa paket -dev tetap bisa).
-- Program yang **memanggil** extern dibangun dengan `cc` sistem +
-  library-nya dan hasilnya biner dinamis biasa — bukan statis
-  standalone seperti program tanpa extern, karena library glibc
-  (SDL2) tidak bisa masuk biner musl statis. Deklarasi extern yang
-  tidak pernah dipanggil tidak menarik library apa pun.
-- `len(str)` sekarang O(1): jumlah codepoint di-cache di struct
-  string saat dibuat (concat/append menjumlah cache, bukan scan
-  ulang).
-
-## whatsmeow di Gwejh Code
-
-`whatsmeow/` berisi porting whatsmeow (fork `gwejhLabs/whatsmeow-gwejh`)
-ke Gwejh Code: token/JID/binary node, Noise handshake + pairing, Signal
-(libsignal) + store, protobuf runtime + 60 skema `proto_wa_*`/
-`proto_instamadillo_*` hasil generate, TLS 1.3 + websocket, client
-event-loop, kirim/terima pesan, grup/user/newsletter/media, appstate
-sync, types/events, argo subset, armadillo/sendfb, HTTP media,
-GraphQL, dan reporting token. Semua modul bisa diimpor dalam satu
-program (sisi features memakai nama `WmF*`/`wm_f_*`, `node_bridge.gw`
-mengonversi `WmFNode`<->`WmNode`); `whatsmeow/integration_test.gw`
-membuktikannya ujung-ke-ujung secara mock.
-
-Batas jujurnya: **belum pernah login/konek ke WhatsApp asli** — semua
-tes lokal/mock (termasuk TLS/websocket/HTTP lawan server lokal).
-Celah yang diketahui: codec argo penuh, SQL sqlstore (store file
-atomik sebagai gantinya), root store TLS/ECDSA, HTTP/2, GC penelusur
-(arena mark/reset sebagai gantinya), dan perilaku server live.
-Inventaris + cakupan persis ada di `whatsmeow/STATUS.md`.
-
-```sh
-./gw run whatsmeow/integration_test.gw
-python3 whatsmeow/tls_local_test.py
-python3 whatsmeow/websocket_local_test.py
-python3 whatsmeow/http_local_test.py ./gw
-```
-
-## Fondasi 0.8 (2026-12-29)
-
-Method pada record (`obj.method()`, `self`, tanpa inheritance),
-default argumen + default field, rest `...args`, spread `...xs`,
-pipe `x |> f()`, optional `T?`/`none`/`??`/`?.`, result
-`T!`/`ok`/`err`/`try`, enum + `match`, tuple + destructuring,
-function value + lambda tanpa capture, comprehension, `for i, x`,
-`break`/`continue`, interpolasi `"${x}"`, `format`, `print(a, b)`,
-`in`, slice `xs[1:]`, regex anti-ReDoS (Thompson NFA + Pike VM:
-`regex_match/find/find_all/replace/split/valid`, flag `i/m/s`),
-stdlib teks/array/map/JSON/tanggal-WIB/math/random/base64/url/
-crc32/sha1/md5/path/file/env, subprocess `run_cmd` tanpa shell
-(timeout + batas output), `assert`/`assert_eq` + `gw test`, modul
-`std:queue`, `std:set`, `std:http` (HTTP polos; HTTPS via TLS
-whatGw). Contoh: `examples/fondasi.gw`, panduan: `BELAJAR.md` §22.
-Sengaja tidak ada: inheritance, closure capture, generics,
-async/thread, exception, reflection/macro — alasan di BELAJAR §22.
-
-
-## 0.12.0
-
-- Package registry format: `gwejh.json` manifest with versions,
-  transitive dependencies, Git URL and local folder sources,
-  `gwejh.lock` lockfile with SHA-256 hashes, `gw pkg install` and
-  `gw pkg verify`. Installing copies `.gw` files only; package code
-  is never executed at install time. No central public registry yet —
-  sources are always explicit in the manifest.
-- LSP: definition, references, rename, document symbols, and
-  semantic tokens, on top of diagnostics/hover/completion/formatting.
-- Step-by-step tutorial: `TUTORIAL.md` / `TUTORIAL.en.md`; second
-  example project in `examples/proyek-catatan/`.
-- Generics/async decision recorded in `DESIGN.md`.
-
-## 0.12.0
-
-- `gw emit-c FILE [-o PATH]` emits the generated C for cross-compilation (including ARM64).
-- `gw fuzz FILE [N]` runs deterministic parse mutations without executing the program.
-- Static package index schema at `docs/registry.json`.
-
-## 1.3.0
-
-- Public package registry: `gw pkg search [QUERY]` and
-  `gw pkg add NAME` resolve from the static index at
-  https://gwejhlabs.github.io/gwejh-code/registry.json
-  (`GW_REGISTRY` overrides with a URL or local file). The index
-  carries a SHA-256 package hash; a mismatch at install is refused
-  and rolled back. First package: `gwejh-math`.
-  Git sources may name a subdirectory: `git+URL#rev:subdir`.
-- `gw build FILE --target aarch64` builds a static AArch64 Linux
-  binary in one command when a toolchain is available (zig via
-  `GW_ZIG`/PATH/cache, `GW_AARCH64_CC`, or aarch64 musl/gnu gcc).
-  Nothing is downloaded implicitly. Verified running under
-  qemu-aarch64. Extern/FFI is not supported for this target yet.
-- Basic VS Code extension in `editors/vscode/`: syntax, snippets,
-  check/format/run commands. `gw lsp` provides the language server;
-  a bundled language client is not included yet.
-
-## 1.3.2
-
-- Self-hosting stage 2 and 3: `selfhost/parser.gw` parses one file
-  into the same indented AST text that the new `gw ast FILE` prints,
-  and `selfhost/checker.gw` checks names and basic types on top of
-  that tree. `sh selfhost/cek.sh` proves the agreement: parser output
-  is byte-identical to `gw ast` on 24 files (fixture, every example,
-  the guides, gameGw, and the selfhost sources themselves), both
-  reject the same 5 broken inputs, and the checker agrees with
-  `gw check` on 7 small programs plus 8 error cases with the same
-  core message. The checker is a subset on purpose: it does not
-  follow imports, builtins outside its table type as unknown, and
-  `examples/fondasi.gw` / `examples/ffi-sdl.gw` are outside it.
-  The Rust compiler stays the bootstrap and the authority.
-- Integer and float literals accept `_` digit separators:
-  `12_500`, `0xFF_FF`, `1_000.5`. The selfhost fixture already used
-  `12_500`; before this release the compiler itself rejected it.
-
-## 1.3.1
-
-- Self-hosting stage 1: `selfhost/lexer.gw`, a lexer written in
-  Gwejh Code, checked against a token fixture.
-- Faster inline `append` and string concat paths.
+Apache License 2.0. See [LICENSE](LICENSE). Programs you write in
+Gwejh Code may be distributed under any license you choose.
