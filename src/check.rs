@@ -66,6 +66,9 @@ impl fmt::Display for Type {
             Type::Result(ok, err) => {
                 if **err == Type::Str { write!(f, "{ok}!") } else { write!(f, "({ok}, {err})!") }
             }
+            Type::Ptr(inner) => {
+                if **inner == Type::Void { f.write_str("ptr") } else { write!(f, "ptr[{inner}]") }
+            }
             Type::Void => f.write_str("void"),
         }
     }
@@ -94,7 +97,7 @@ fn builtin(name: &str) -> bool {
             | "fd_poll" | "fd_poll_write" | "tcp_recv_timeout" | "tcp_send_nb"
             | "tcp_set_nonblocking" | "tcp_port" | "zlib_compress" | "zlib_decompress"
             | "gzip_compress" | "gzip_decompress" | "arena_mark" | "arena_reset"
-            | "arena_used" | "gc_collect" | "gc_stats" | "gc_set_threshold" | "https_request" | "term_raw" | "read_key" | "write_str"
+            | "arena_used" | "gc_collect" | "gc_stats" | "gc_set_threshold" | "https_request" | "ptr_null" | "ptr_alloc" | "ptr_free" | "ptr_from_int" | "ptr_to_int" | "ptr_read_int" | "ptr_write_int" | "ptr_read_byte" | "ptr_write_byte" | "ptr_read_ptr" | "ptr_write_ptr" | "ptr_read_float" | "ptr_write_float" | "str_ptr" | "ptr_str" | "ptr_is_null" | "term_raw" | "read_key" | "write_str"
             | "regex_match" | "regex_find" | "regex_find_all" | "regex_replace" | "regex_split"
             | "regex_valid" | "split" | "join" | "trim" | "trim_start" | "trim_end" | "lower"
             | "upper" | "replace" | "repeat" | "pad_start" | "pad_end" | "sort" | "reverse"
@@ -1450,6 +1453,21 @@ fn expand_inheritance(
     Ok(())
 }
 
+fn ffi_type(ty: &Type, records: &HashMap<&str, &RecordDecl>) -> bool {
+    match ty {
+        Type::Int | Type::Float | Type::Bool | Type::Str | Type::Ptr(_) => true,
+        Type::Record(name) => records.get(name.as_str()).is_some_and(|decl| {
+            !decl.is_interface
+                && decl.fields.iter().all(|(_, field)| ffi_type(field, records))
+        }),
+        Type::Func(params, ret) => {
+            params.iter().all(|param| ffi_type(param, records))
+                && (**ret == Type::Void || ffi_type(ret, records))
+        }
+        _ => false,
+    }
+}
+
 fn check_once(
     program: &[Function],
     decls: &[RecordDecl],
@@ -1634,7 +1652,10 @@ fn check_once(
             }
         }
         let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for (name, ty) in &decl.args {
+        for (index, (name, ty)) in decl.args.iter().enumerate() {
+            if decl.variadic && index + 1 == decl.args.len() {
+                continue;
+            }
             if seen.contains(&name.as_str()) {
                 return Err(Error::new(
                     decl.pos,
@@ -1643,26 +1664,23 @@ fn check_once(
                 ));
             }
             seen.insert(name);
-            if !matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Str) {
+            if !ffi_type(ty, &records) {
                 return Err(Error::new(
                     decl.pos,
                     "E220",
                     format!(
-                        "extern '{}' parameter '{name}': FFI supports int, float, bool, str, got {ty}",
+                        "extern '{}' parameter '{name}': FFI supports int, float, bool, str, ptr, record structs, and fn callbacks, got {ty}",
                         decl.name
                     ),
                 ));
             }
         }
-        if !matches!(
-            decl.ret,
-            Type::Int | Type::Float | Type::Bool | Type::Str | Type::Void
-        ) {
+        if !(decl.ret == Type::Void || ffi_type(&decl.ret, &records)) {
             return Err(Error::new(
                 decl.pos,
                 "E220",
                 format!(
-                    "extern '{}' return: FFI supports int, float, bool, str, void, got {}",
+                    "extern '{}' return: FFI supports int, float, bool, str, ptr, record structs, void, got {}",
                     decl.name, decl.ret
                 ),
             ));
@@ -3613,12 +3631,29 @@ impl<'a> Body<'a, '_> {
             return self.call_user(pos, i, args, None);
         }
         if let Some(decl) = self.externs.get(name) {
-            if args.len() != decl.args.len() {
-                return Err(arity(&decl.args.len().to_string()));
+            let fixed = if decl.variadic {
+                decl.args.len().saturating_sub(1)
+            } else {
+                decl.args.len()
+            };
+            if (!decl.variadic && args.len() != fixed)
+                || (decl.variadic && args.len() < fixed)
+            {
+                return Err(arity(&fixed.to_string()));
             }
-            for ((param, want), arg) in decl.args.iter().zip(args) {
+            for ((param, want), arg) in decl.args.iter().take(fixed).zip(args) {
                 let got = self.value_expected(arg, Some(want))?;
                 self.expect(arg.pos, &format!("argument '{param}'"), want, got.clone())?;
+            }
+            for arg in &args[fixed.min(args.len())..] {
+                let got = self.value(arg)?;
+                if !matches!(got, Int | Float | Bool | Str | Ptr(_)) {
+                    return Err(Error::new(
+                        arg.pos,
+                        "E211",
+                        format!("variadic FFI argument must be int, float, bool, str, or ptr, got {got}"),
+                    ));
+                }
             }
             return Ok(decl.ret.clone());
         }
@@ -3887,6 +3922,19 @@ impl<'a> Body<'a, '_> {
             "gc_stats" => Some((&[], Array(Box::new(Int)))),
             "gc_set_threshold" => Some((&[Int], Void)),
             "https_request" => Some((&[Str, Str, Str, Str, Int, Int], Result(Box::new(Str), Box::new(Str)))),
+            "ptr_null" => Some((&[], Ptr(Box::new(Void)))),
+            "ptr_alloc" | "ptr_from_int" => Some((&[Int], Ptr(Box::new(Void)))),
+            "ptr_free" => Some((&[Ptr(Box::new(Void))], Void)),
+            "ptr_to_int" => Some((&[Ptr(Box::new(Void))], Int)),
+            "ptr_is_null" => Some((&[Ptr(Box::new(Void))], Bool)),
+            "ptr_read_int" | "ptr_read_byte" => Some((&[Ptr(Box::new(Void)), Int], Int)),
+            "ptr_write_int" | "ptr_write_byte" => Some((&[Ptr(Box::new(Void)), Int, Int], Void)),
+            "ptr_read_ptr" => Some((&[Ptr(Box::new(Void)), Int], Ptr(Box::new(Void)))),
+            "ptr_write_ptr" => Some((&[Ptr(Box::new(Void)), Int, Ptr(Box::new(Void))], Void)),
+            "ptr_read_float" => Some((&[Ptr(Box::new(Void)), Int], Float)),
+            "ptr_write_float" => Some((&[Ptr(Box::new(Void)), Int, Float], Void)),
+            "str_ptr" => Some((&[Str], Ptr(Box::new(Void)))),
+            "ptr_str" => Some((&[Ptr(Box::new(Void))], Str)),
             "arena_reset" => Some((&[Int], Bool)),
             "input" => Some((&[], Str)),
             "term_raw" => Some((&[Bool], Bool)),

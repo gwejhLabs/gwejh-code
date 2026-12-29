@@ -1,3 +1,8 @@
+## Version 1.4.0 — full FFI
+
+`extern` accepts `ptr`/`ptr[T]`, records as C structs by value,
+varargs, and `fn` callbacks. See `examples/ffi.gw`.
+
 ## Version 1.3.9 — native std:https
 
 `https_get` and `https_post` run through an OpenSSL client linked

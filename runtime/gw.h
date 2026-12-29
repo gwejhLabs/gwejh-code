@@ -578,7 +578,20 @@ gc_arr gc_regex_split(gc_str pattern, gc_str text, gc_str flags);
 gc_arr gc_regex_valid(gc_str pattern, gc_str flags);
 
 /* v0.8 optional/result/enum + stdlib wrappers */
-enum { GC_FUNC = 9 };
+enum { GC_FUNC = 9, GC_PTR = 10 };
+gc_str gc_from_ptr(void *);
+void *gc_ptr_alloc(gc_int);
+void gc_ptr_free(void *);
+gc_int gc_ptr_read_int(void *, gc_int);
+void gc_ptr_write_int(void *, gc_int, gc_int);
+gc_int gc_ptr_read_byte(void *, gc_int);
+void gc_ptr_write_byte(void *, gc_int, gc_int);
+void *gc_ptr_read_ptr(void *, gc_int);
+void gc_ptr_write_ptr(void *, gc_int, void *);
+double gc_ptr_read_float(void *, gc_int);
+void gc_ptr_write_float(void *, gc_int, double);
+void *gc_str_ptr(gc_str);
+gc_str gc_ptr_str(void *);
 gc_arr gc_opt_none(int, void *);
 gc_arr gc_opt_some(const void *, int, void *);
 gc_arr gc_result_ok(const void *, int, void *);

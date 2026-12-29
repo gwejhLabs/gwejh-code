@@ -1137,8 +1137,8 @@ fn parse_module_text(src: str) -> Node {
                     if len(param.kids) > 0 { has_default = true }
                     add(node, param)
                 }
-                if variadic || has_default {
-                    fail(p, "extern functions cannot have defaults or a rest parameter")
+                if has_default {
+                    fail(p, "extern functions cannot have defaults")
                 }
                 let ret = "void"
                 if eat(p, "->") { ret = parse_type(p) }

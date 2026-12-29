@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.3.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.4.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.3.9
+./gw --version  # Gwejh Code 1.4.0
 ```
 
 ## Langsung coba
@@ -146,7 +146,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.3.9 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.4.0 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -164,13 +164,21 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 - `std:http` hanya HTTP polos. `std:https` klien OpenSSL native;
   program yang memakainya menautkan `libssl.so.3`, program lain
   tetap statis.
-- FFI `extern` terbatas tipe dasar (`int`, `float`, `bool`, `str`,
-  `void`). Tanpa pointer, struct, varargs, dan callback.
+- Callback FFI menangkap lewat satu slot closure per parameter
+  extern, jadi callback tidak reentrant untuk panggilan bersarang
+  ke extern yang sama.
 - Checker self-hosting adalah subset: import tidak diikuti, dan
   builtin di luar tabelnya bertipe unknown. Compiler Rust yang
   menentukan.
 
 ## Rilis terakhir
+
+- **1.4.0** — FFI penuh: pointer `ptr` / `ptr[T]` dengan
+  `ptr_alloc`/`ptr_read_int`/`ptr_write_byte` dan kawan-kawan,
+  struct record dikirim dan dikembalikan by value, extern variadic
+  (`extern fn printf(fmt: str, ...args: ptr) -> int`), dan callback
+  `fn` (contohnya mengurutkan dengan `qsort` libc). Lihat
+  `examples/ffi.gw`.
 
 - **1.3.9** — `std:https` native: `https_get` dan `https_post`
   jalan lewat klien OpenSSL yang ditautkan ke program, verifikasi

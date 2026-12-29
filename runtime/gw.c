@@ -585,6 +585,49 @@ __asm__(
 
 
 
+gc_str gc_from_ptr(void *ptr) {
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "ptr:%p", ptr);
+    return arena_copy(buf, n);
+}
+void *gc_ptr_alloc(gc_int bytes) {
+    void *ptr = calloc(1, bytes > 0 ? (size_t)bytes : 1);
+    if (!ptr) fail(0, "R004 out of memory");
+    return ptr;
+}
+void gc_ptr_free(void *ptr) { free(ptr); }
+gc_int gc_ptr_read_int(void *ptr, gc_int offset) {
+    gc_int value;
+    memcpy(&value, (char *)ptr + offset, sizeof(value));
+    return value;
+}
+void gc_ptr_write_int(void *ptr, gc_int offset, gc_int value) {
+    memcpy((char *)ptr + offset, &value, sizeof(value));
+}
+gc_int gc_ptr_read_byte(void *ptr, gc_int offset) {
+    return ((unsigned char *)ptr)[offset];
+}
+void gc_ptr_write_byte(void *ptr, gc_int offset, gc_int value) {
+    ((unsigned char *)ptr)[offset] = (unsigned char)value;
+}
+void *gc_ptr_read_ptr(void *ptr, gc_int offset) {
+    void *value;
+    memcpy(&value, (char *)ptr + offset, sizeof(value));
+    return value;
+}
+void gc_ptr_write_ptr(void *ptr, gc_int offset, void *value) {
+    memcpy((char *)ptr + offset, &value, sizeof(value));
+}
+double gc_ptr_read_float(void *ptr, gc_int offset) {
+    double value;
+    memcpy(&value, (char *)ptr + offset, sizeof(value));
+    return value;
+}
+void gc_ptr_write_float(void *ptr, gc_int offset, double value) {
+    memcpy((char *)ptr + offset, &value, sizeof(value));
+}
+void *gc_str_ptr(gc_str s) { return gc_cstr_alloc(s); }
+gc_str gc_ptr_str(void *ptr) { return gc_from_cstr(ptr); }
 /* ---- native HTTPS client ---- */
 static gc_arr https_err(const char *message) {
     gc_str s = gc_string(message, (gc_int)strlen(message));

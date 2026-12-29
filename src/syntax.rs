@@ -41,6 +41,8 @@ pub enum Type {
     Func(Vec<Type>, Box<Type>),
     /// `T!` = Result(T, str); `(T, E)!` = Result(T, E).
     Result(Box<Type>, Box<Type>),
+    /// `ptr` / `ptr[T]`: opaque C pointer for FFI.
+    Ptr(Box<Type>),
     Void,
 }
 
@@ -108,6 +110,8 @@ pub struct ExternDecl {
     pub lib: Option<String>,
     pub args: Vec<(String, Type)>,
     pub ret: Type,
+    /// `extern fn printf(fmt: str, ...) -> int`
+    pub variadic: bool,
     pub pos: usize,
 }
 
@@ -653,11 +657,16 @@ impl<'a> Parser<'a> {
                 Kind::Name("str") => Type::Str,
                 Kind::Name("bytes") => Type::Bytes,
                 Kind::Name("void") => Type::Void,
+                Kind::Name("ptr") => Type::Ptr(Box::new(Type::Void)),
                 Kind::Name(name) => Type::Record(name.into()),
                 _ => return Err(self.error("expected type: int, float, bool, str, bytes, [type], {str: type}, (type, type), fn(type) -> type, type?, a record/enum name or void")),
             };
             self.tokens.pop_front();
-            if let Type::Record(name) = &ty {
+            if matches!(ty, Type::Ptr(_)) && self.eat("[") {
+                let inner = self.nested(Self::ty)?;
+                self.expect("]")?;
+                Type::Ptr(Box::new(inner))
+            } else if let Type::Record(name) = &ty {
                 if self.eat("[") {
                     let mut args = Vec::new();
                     loop {
@@ -942,15 +951,15 @@ impl<'a> Parser<'a> {
         let name = self.name()?;
         self.expect("(")?;
         let (args, defaults, variadic) = self.params()?;
-        if variadic || defaults.iter().any(|d| d.is_some()) {
-            return Err(Error::new(pos, "E_PARSE", "extern functions cannot have defaults or a rest parameter"));
+        if defaults.iter().any(|d| d.is_some()) {
+            return Err(Error::new(pos, "E_PARSE", "extern functions cannot have defaults"));
         }
         let ret = if self.eat("->") {
             self.ty()?
         } else {
             Type::Void
         };
-        Ok(ExternDecl { name, lib, args, ret, pos })
+        Ok(ExternDecl { name, lib, args, ret, variadic, pos })
     }
 
     #[inline(never)]
@@ -1677,6 +1686,13 @@ fn dump_type(ty: &Type) -> String {
                 format!("({}, {})!", dump_type(ok), dump_type(err))
             }
         }
+        Type::Ptr(inner) => {
+            if **inner == Type::Void {
+                "ptr".into()
+            } else {
+                format!("ptr[{}]", dump_type(inner))
+            }
+        }
         Type::Void => "void".into(),
     }
 }
@@ -2107,8 +2123,17 @@ pub fn dump_module(module: &Module) -> String {
                 None => format!("extern {}", decl.name),
             },
         );
-        for (name, ty) in &decl.args {
-            dump_line(&mut out, 2, &format!("param {name} {}", dump_type(ty)));
+        for (index, (name, ty)) in decl.args.iter().enumerate() {
+            let rest = decl.variadic && index + 1 == decl.args.len();
+            dump_line(
+                &mut out,
+                2,
+                &format!(
+                    "param {}{name} {}",
+                    if rest { "..." } else { "" },
+                    dump_type(ty)
+                ),
+            );
         }
         dump_line(&mut out, 2, &format!("returns {}", dump_type(&decl.ret)));
     }

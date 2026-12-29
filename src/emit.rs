@@ -43,6 +43,13 @@ pub fn emit(
     let reachable = reachable(program);
     let mut libs: Vec<String> = Vec::new();
     let mut ffi = false;
+    let reachable_externs: Vec<ExternDecl> = types
+        .externs
+        .iter()
+        .filter(|decl| reachable.contains(decl.name.as_str()))
+        .cloned()
+        .collect();
+    c.struct_types(&reachable_externs);
     for decl in &types.externs {
         if !reachable.contains(decl.name.as_str()) {
             continue;
@@ -238,6 +245,7 @@ fn c_type(ty: &Type) -> &'static str {
         Type::Map(_) => "gc_map *",
         Type::Enum(_) => "gc_int",
         Type::Func(..) => "gc_rec",
+        Type::Ptr(_) => "void *",
         Type::Void => "void",
     }
 }
@@ -254,6 +262,7 @@ fn tag_of(ty: &Type) -> &'static str {
         Type::Array(_) | Type::Optional(_) | Type::Result(..) => "GC_ARR",
         Type::Enum(_) => "GC_INT",
         Type::Func(..) => "GC_FUNC",
+        Type::Ptr(_) => "GC_PTR",
         Type::Void => unreachable!("void has no runtime tag"),
     }
 }
@@ -277,7 +286,7 @@ fn slot_member(ty: &Type) -> &'static str {
         Type::Record(_) | Type::Tuple(_) => "r",
         Type::Map(_) => "m",
         Type::Enum(_) => "i",
-        Type::Func(..) => "p",
+        Type::Func(..) | Type::Ptr(_) => "p",
         Type::Void => unreachable!("void cannot be stored"),
     }
 }
@@ -687,41 +696,228 @@ impl<'a> Emitter<'a> {
     }
 
     // One wrapper per reachable extern: the C prototype uses the
-    // real ABI types (int return, double, const char *), the wrapper
-    // speaks gc_* types and copies str arguments in/out. int
-    // arguments travel in a 64-bit register/stack slot, so a callee
-    // reading a C int or unsigned int sees the low 32 bits; an int
-    // return is a C int, sign-extended. Pointers, structs, varargs
-    // and callbacks are not in the FFI subset.
+    // real ABI types, the wrapper speaks gc_* types and converts
+    // str/ptr/record-struct/callback arguments. Variadic externs are
+    // called directly at the call site (see call()).
+    fn c_abi_type(&self, ty: &Type) -> String {
+        match ty {
+            Type::Int => "long long".into(),
+            Type::Float => "double".into(),
+            Type::Bool => "int".into(),
+            Type::Str => "const char *".into(),
+            Type::Ptr(_) => "void *".into(),
+            Type::Record(name) => format!("gw_struct_{}", symbol("", name)),
+            Type::Func(params, ret) => format!(
+                "{} (*)({})",
+                self.c_abi_type(ret),
+                if params.is_empty() {
+                    "void".to_string()
+                } else {
+                    params
+                        .iter()
+                        .map(|param| self.c_abi_type(param))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            ),
+            Type::Void => "void".into(),
+            _ => unreachable!("checked extern type"),
+        }
+    }
+
+    fn c_abi_ret(&self, ty: &Type) -> String {
+        // C int returns are sign-extended from eax; declaring long
+        // long would read garbage upper bits.
+        if *ty == Type::Int {
+            "int".into()
+        } else {
+            self.c_abi_type(ty)
+        }
+    }
+
+    fn struct_types(&mut self, decls: &[ExternDecl]) {
+        let mut seen: Vec<String> = Vec::new();
+        fn collect(
+            ty: &Type,
+            records: &HashMap<&str, &RecordDecl>,
+            seen: &mut Vec<String>,
+            out: &mut Vec<String>,
+        ) {
+            if let Type::Record(name) = ty {
+                if seen.contains(name) {
+                    return;
+                }
+                seen.push(name.clone());
+                if let Some(decl) = records.get(name.as_str()) {
+                    for (_, field) in &decl.fields {
+                        collect(field, records, seen, out);
+                    }
+                    out.push(name.clone());
+                }
+            }
+            if let Type::Func(params, ret) = ty {
+                for param in params {
+                    collect(param, records, seen, out);
+                }
+                collect(ret, records, seen, out);
+            }
+        }
+        let mut order = Vec::new();
+        for decl in decls {
+            for (_, ty) in &decl.args {
+                collect(ty, &self.records, &mut seen, &mut order);
+            }
+            collect(&decl.ret, &self.records, &mut seen, &mut order);
+        }
+        for name in order {
+            let decl = self.records[name.as_str()];
+            let sym = symbol("", &name);
+            self.open(format!("typedef struct gw_struct_{sym}"));
+            for (field, ty) in &decl.fields {
+                self.line(format!(
+                    "{} {};",
+                    self.c_abi_type(ty),
+                    symbol("", field)
+                ));
+            }
+            self.indent -= 1;
+            self.line(format!("}} gw_struct_{sym};"));
+            // record -> struct
+            self.open(format!(
+                "static gw_struct_{sym} gw_to_struct_{sym}(gc_rec gw_r)"
+            ));
+            self.line(format!("gw_struct_{sym} gw_s;"));
+            for (i, (field, ty)) in decl.fields.iter().enumerate() {
+                let slot = i + self.field_offset(&name);
+                let value = match ty {
+                    Type::Record(inner) => format!(
+                        "gw_to_struct_{}(gw_r[{slot}].r)",
+                        symbol("", inner)
+                    ),
+                    Type::Str => format!("gc_cstr_alloc(gw_r[{slot}].s)"),
+                    _ => format!("gw_r[{slot}].{}", slot_member(ty)),
+                };
+                self.line(format!("gw_s.{} = {value};", symbol("", field)));
+            }
+            self.line("return gw_s;");
+            self.close();
+            // struct -> record
+            self.open(format!(
+                "static gc_rec gw_from_struct_{sym}(gw_struct_{sym} gw_s)"
+            ));
+            self.line(format!(
+                "gc_rec gw_r = gc_record({});",
+                decl.fields.len() + self.field_offset(&name)
+            ));
+            for (i, (field, ty)) in decl.fields.iter().enumerate() {
+                let slot = i + self.field_offset(&name);
+                let value = match ty {
+                    Type::Record(inner) => format!(
+                        "gw_from_struct_{}(gw_s.{})",
+                        symbol("", inner),
+                        symbol("", field)
+                    ),
+                    Type::Str => {
+                        format!("gc_from_cstr(gw_s.{})", symbol("", field))
+                    }
+                    _ => format!("gw_s.{}", symbol("", field)),
+                };
+                self.line(format!(
+                    "gw_r[{slot}].{} = {value};",
+                    slot_member(ty)
+                ));
+            }
+            self.line("return gw_r;");
+            self.close();
+        }
+    }
+
     fn extern_wrapper(&mut self, decl: &ExternDecl) {
-        fn c_param(ty: &Type) -> &'static str {
-            match ty {
-                Type::Int => "long long",
-                Type::Float => "double",
-                Type::Bool => "int",
-                Type::Str => "const char *",
-                _ => unreachable!("checked extern type"),
+        let fixed = if decl.variadic {
+            decl.args.len().saturating_sub(1)
+        } else {
+            decl.args.len()
+        };
+        // Callback trampolines + closure storage.
+        for (i, (_, ty)) in decl.args.iter().take(fixed).enumerate() {
+            if let Type::Func(params, ret) = ty {
+                let base = format!("gw_cb_{}_{i}", symbol("", &decl.name));
+                self.line(format!("static gc_rec {base}_closure;"));
+                let param_list: Vec<String> = params
+                    .iter()
+                    .enumerate()
+                    .map(|(j, param)| {
+                        format!("{} gw_a{j}", self.c_abi_type(param))
+                    })
+                    .collect();
+                self.open(format!(
+                    "static {} {base}({})",
+                    self.c_abi_type(ret),
+                    if param_list.is_empty() {
+                        "void".to_string()
+                    } else {
+                        param_list.join(", ")
+                    }
+                ));
+                let mut call_args = vec![format!("{base}_closure")];
+                for (j, param) in params.iter().enumerate() {
+                    call_args.push(match param {
+                        Type::Str => format!("gc_from_cstr(gw_a{j})"),
+                        Type::Record(name) => format!(
+                            "gw_from_struct_{}(gw_a{j})",
+                            symbol("", name)
+                        ),
+                        _ => format!("gw_a{j}"),
+                    });
+                }
+                let mut param_types = vec!["void *".to_string()];
+                param_types.extend(params.iter().map(|param| c_type(param).to_string()));
+                let call = format!(
+                    "(({} (*)({})) {base}_closure[0].p)({})",
+                    c_type(ret),
+                    param_types.join(", "),
+                    call_args.join(", ")
+                );
+                if **ret == Type::Void {
+                    self.line(format!("{call};"));
+                } else {
+                    let converted = match &**ret {
+                        Type::Str => format!("gc_cstr_alloc({call})"),
+                        Type::Record(name) => format!(
+                            "gw_to_struct_{}({call})",
+                            symbol("", name)
+                        ),
+                        Type::Bool => format!("({call} ? 1 : 0)"),
+                        _ => call,
+                    };
+                    self.line(format!("return {converted};"));
+                }
+                self.close();
             }
         }
-        fn c_ret(ty: &Type) -> &'static str {
-            match ty {
-                Type::Int | Type::Bool => "int",
-                Type::Float => "double",
-                Type::Str => "const char *",
-                Type::Void => "void",
-                _ => unreachable!("checked extern type"),
-            }
+        let mut params: Vec<String> = decl
+            .args
+            .iter()
+            .take(fixed)
+            .map(|(_, ty)| self.c_abi_type(ty))
+            .collect();
+        if decl.variadic {
+            params.push("...".into());
         }
-        let params = if decl.args.is_empty() {
+        let params = if params.is_empty() {
             "void".to_string()
         } else {
-            decl.args
-                .iter()
-                .map(|(_, ty)| c_param(ty).to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
+            params.join(", ")
         };
-        self.line(format!("{} {}({});", c_ret(&decl.ret), decl.name, params));
+        self.line(format!(
+            "{} {}({});",
+            self.c_abi_ret(&decl.ret),
+            decl.name,
+            params
+        ));
+        if decl.variadic {
+            return; // called directly at call sites
+        }
         let wrapper_args = decl
             .args
             .iter()
@@ -741,7 +937,7 @@ impl<'a> Emitter<'a> {
         ));
         let mut call_args = Vec::new();
         let mut frees = Vec::new();
-        for (name, ty) in &decl.args {
+        for (i, (name, ty)) in decl.args.iter().enumerate() {
             let var = symbol("gw_v_", name);
             match ty {
                 Type::Str => {
@@ -751,48 +947,41 @@ impl<'a> Emitter<'a> {
                     call_args.push(tmp);
                 }
                 Type::Bool => call_args.push(format!("({var} ? 1 : 0)")),
+                Type::Record(record) => call_args.push(format!(
+                    "gw_to_struct_{}({var})",
+                    symbol("", record)
+                )),
+                Type::Func(..) => {
+                    let base = format!("gw_cb_{}_{i}", symbol("", &decl.name));
+                    self.line(format!("{base}_closure = {var};"));
+                    call_args.push(base);
+                }
                 _ => call_args.push(var),
             }
         }
         let call = format!("{}({})", decl.name, call_args.join(", "));
-        match decl.ret {
-            Type::Void => {
-                self.line(format!("{call};"));
+        if decl.ret == Type::Void {
+            self.line(format!("{call};"));
+            for free in &frees {
+                self.line(format!("gc_cstr_free({free});"));
             }
-            Type::Str => {
-                let tmp = self.fresh();
-                self.line(format!("const char *{tmp} = {call};"));
-                for free in &frees {
-                    self.line(format!("gc_cstr_free({free});"));
-                }
-                self.line(format!("return gc_from_cstr({tmp});"));
-                self.close();
-                return;
-            }
-            Type::Bool => {
-                let tmp = self.fresh();
-                self.line(format!("int {tmp} = {call};"));
-                for free in &frees {
-                    self.line(format!("gc_cstr_free({free});"));
-                }
-                self.line(format!("return {tmp} != 0;"));
-                self.close();
-                return;
-            }
-            _ => {
-                let tmp = self.fresh();
-                self.line(format!("{} {tmp} = {call};", c_type(&decl.ret)));
-                for free in &frees {
-                    self.line(format!("gc_cstr_free({free});"));
-                }
-                self.line(format!("return {tmp};"));
-                self.close();
-                return;
-            }
+            self.close();
+            return;
         }
+        let tmp = self.fresh();
+        self.line(format!("{} {tmp} = {call};", self.c_abi_ret(&decl.ret)));
         for free in &frees {
             self.line(format!("gc_cstr_free({free});"));
         }
+        let converted = match &decl.ret {
+            Type::Str => format!("gc_from_cstr({tmp})"),
+            Type::Bool => format!("{tmp} != 0"),
+            Type::Record(name) => {
+                format!("gw_from_struct_{}({tmp})", symbol("", name))
+            }
+            _ => tmp,
+        };
+        self.line(format!("return {converted};"));
         self.close();
     }
 
@@ -1170,6 +1359,7 @@ impl<'a> Emitter<'a> {
 
     fn value_to_str(&mut self, ty: &Type, value: String) -> String {
         match ty {
+            Type::Ptr(_) => format!("gc_from_ptr({value})"),
             Type::Int => format!("gc_from_int({value})"),
             Type::Float => format!("gc_from_float({value})"),
             Type::Bool => format!("gc_from_bool({value})"),
@@ -2031,7 +2221,43 @@ impl<'a> Emitter<'a> {
             return result;
         }
         let values: Vec<_> = args.iter().map(|e| self.stage(e)).collect();
-        if self.types.externs.iter().any(|decl| decl.name == name) {
+        if let Some(decl) = self
+            .types
+            .externs
+            .iter()
+            .find(|decl| decl.name == name)
+            .cloned()
+        {
+            if decl.variadic {
+                let mut call_args = Vec::new();
+                for (arg, value) in args.iter().zip(&values) {
+                    let ty = self.ty(arg).clone();
+                    call_args.push(match ty {
+                        Type::Str => format!("gc_cstr_alloc({value})"),
+                        Type::Bool => format!("({value} ? 1 : 0)"),
+                        _ => value.clone(),
+                    });
+                }
+                let call = format!("{}({})", decl.name, call_args.join(", "));
+                if decl.ret == Type::Void {
+                    self.line(format!("{call};"));
+                    return "0".into();
+                }
+                let tmp = self.fresh();
+                self.line(format!(
+                    "{} {tmp} = {call};",
+                    self.c_abi_ret(&decl.ret)
+                ));
+                return match &decl.ret {
+                    Type::Str => format!("gc_from_cstr({tmp})"),
+                    Type::Bool => format!("({tmp} != 0)"),
+                    Type::Record(record) => format!(
+                        "gw_from_struct_{}({tmp})",
+                        symbol("", record)
+                    ),
+                    _ => tmp,
+                };
+            }
             let mut all = vec!["0".to_string()];
             all.extend(values);
             return format!("{}({})", symbol("gw_x_", name), all.join(", "));
@@ -2292,6 +2518,22 @@ impl<'a> Emitter<'a> {
                 values[0],
                 values.get(1).map_or("67108864", String::as_str)
             ),
+            "ptr_null" => "((void *)0)".into(),
+            "ptr_alloc" => format!("gc_ptr_alloc({})", values[0]),
+            "ptr_free" => format!("gc_ptr_free({})", values[0]),
+            "ptr_from_int" => format!("((void *)(long long){})", values[0]),
+            "ptr_to_int" => format!("((gc_int)(long long){})", values[0]),
+            "ptr_is_null" => format!("({} == 0)", values[0]),
+            "ptr_read_int" => format!("gc_ptr_read_int({}, {})", values[0], values[1]),
+            "ptr_write_int" => format!("gc_ptr_write_int({}, {}, {})", values[0], values[1], values[2]),
+            "ptr_read_byte" => format!("gc_ptr_read_byte({}, {})", values[0], values[1]),
+            "ptr_write_byte" => format!("gc_ptr_write_byte({}, {}, {})", values[0], values[1], values[2]),
+            "ptr_read_ptr" => format!("gc_ptr_read_ptr({}, {})", values[0], values[1]),
+            "ptr_write_ptr" => format!("gc_ptr_write_ptr({}, {}, {})", values[0], values[1], values[2]),
+            "ptr_read_float" => format!("gc_ptr_read_float({}, {})", values[0], values[1]),
+            "ptr_write_float" => format!("gc_ptr_write_float({}, {}, {})", values[0], values[1], values[2]),
+            "str_ptr" => format!("gc_str_ptr({})", values[0]),
+            "ptr_str" => format!("gc_ptr_str({})", values[0]),
             "arena_mark" => "gc_arena_mark()".into(),
             "arena_used" => "gc_arena_used()".into(),
             "gc_collect" => "gc_collect()".into(),

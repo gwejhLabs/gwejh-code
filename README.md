@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.3.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.4.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.3.9
+./gw --version  # Gwejh Code 1.4.0
 ```
 
 ## Quick start
@@ -143,7 +143,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.3.9 is an early release aimed at small CLI programs on
+Version 1.4.0 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -160,13 +160,21 @@ stated plainly so you can decide whether the language fits your program.
   loop iterations.
 - `std:http` is plain HTTP. `std:https` is a native OpenSSL client;
   programs using it link `libssl.so.3`, other programs stay static.
-- The `extern` FFI is limited to basic types (`int`, `float`, `bool`,
-  `str`, `void`). No pointers, structs, varargs, or callbacks.
+- FFI callbacks capture through one closure slot per extern
+  parameter, so a callback is not reentrant across nested calls to
+  the same extern.
 - The self-hosting checker is a subset: it does not follow imports, and
   builtins outside its table type as unknown. The Rust compiler is the
   authority.
 
 ## Recent releases
+
+- **1.4.0** — full FFI: `ptr` / `ptr[T]` pointers with
+  `ptr_alloc`/`ptr_read_int`/`ptr_write_byte` and friends, record
+  structs passed and returned by value, variadic externs
+  (`extern fn printf(fmt: str, ...args: ptr) -> int`), and `fn`
+  callbacks (the example sorts with libc `qsort`). See
+  `examples/ffi.gw`.
 
 - **1.3.9** — native `std:https`: `https_get` and `https_post` run
   through an OpenSSL client linked into the program, with

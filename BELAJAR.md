@@ -1647,3 +1647,13 @@ dan `https_post(url, body, content_type, timeout_ms, max_bytes)`,
 keduanya `str!`. Kliennya OpenSSL yang ditautkan langsung ke
 program (bukan subproses curl), verifikasi sertifikat dan hostname
 selalu menyala. Contoh: `examples/https.gw`.
+
+## 38. Versi 1.4.0 — FFI penuh
+
+`extern` sekarang menerima `ptr`/`ptr[T]`, record sebagai struct C
+by value, varargs (`...args: ptr`), dan callback `fn(...) -> T`.
+Builtin pointer: `ptr_alloc`, `ptr_free`, `ptr_read_int`,
+`ptr_write_int`, `ptr_read_byte`, `ptr_write_byte`, `ptr_read_ptr`,
+`ptr_write_ptr`, `ptr_read_float`, `ptr_write_float`, `str_ptr`,
+`ptr_str`, `ptr_null`, `ptr_is_null`. Contoh: `examples/ffi.gw`
+(mengurutkan dengan `qsort` libc, struct dari `ldiv`).

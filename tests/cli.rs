@@ -1137,3 +1137,19 @@ fn gc_collect_frees_garbage_keeps_live() {
     );
     assert_eq!(out, "true 99\n");
 }
+
+#[test]
+fn ffi_pointer_varargs_callback_struct() {
+    let out = run(
+        "record Div { quot: int, rem: int }\n\
+         extern fn ldiv(numer: int, denom: int) -> Div\n\
+         extern fn qsort(base: ptr, count: int, size: int, cmp: fn(ptr, ptr) -> int)\n\
+         let xs = ptr_alloc(24)\n\
+         ptr_write_int(xs, 0, 3); ptr_write_int(xs, 8, 1); ptr_write_int(xs, 16, 2)\n\
+         qsort(xs, 3, 8, fn(a: ptr, b: ptr) -> int {\n\
+             return ptr_read_int(a, 0) - ptr_read_int(b, 0) })\n\
+         let d = ldiv(17, 5)\n\
+         print(ptr_read_int(xs, 0), ptr_read_int(xs, 8), ptr_read_int(xs, 16), d.quot, d.rem)",
+    );
+    assert_eq!(out, "1 2 3 3 2\n");
+}

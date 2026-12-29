@@ -1,0 +1,28 @@
+// FFI penuh: ptr, struct record by value, varargs, callback.
+// Program extern menautkan libc sistem lewat cc.
+record Point { x: int, y: int }
+extern fn printf(fmt: str, ...args: ptr) -> int
+extern fn qsort(base: ptr, count: int, size: int, cmp: fn(ptr, ptr) -> int)
+extern fn malloc(size: int) -> ptr
+extern fn free(p: ptr)
+let buf = ptr_alloc(64)
+ptr_write_int(buf, 0, 41)
+ptr_write_int(buf, 8, 1)
+print(ptr_read_int(buf, 0) + ptr_read_int(buf, 8))
+ptr_free(buf)
+let raw = malloc(16)
+ptr_write_byte(raw, 0, 65)
+print(ptr_read_byte(raw, 0))
+free(raw)
+printf("printf varargs: %s %d %.1f\n", "halo", 42, 1.5)
+let xs = ptr_alloc(8 * 5)
+for i in range(5) { ptr_write_int(xs, i * 8, 5 - i) }
+qsort(xs, 5, 8, fn(a: ptr, b: ptr) -> int {
+    return ptr_read_int(a, 0) - ptr_read_int(b, 0)
+})
+for i in range(5) { print(ptr_read_int(xs, i * 8)) }
+ptr_free(xs)
+record Div { quot: int, rem: int }
+extern fn ldiv(numer: int, denom: int) -> Div
+let d = ldiv(17, 5)
+print(d.quot, d.rem)

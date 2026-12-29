@@ -2,7 +2,7 @@
   "name": "gwejh-code",
   "displayName": "Gwejh Code",
   "description": "Syntax highlighting, snippets, check and format commands for Gwejh Code (.gw), using the gw compiler and its LSP server.",
-  "version": "1.3.9",
+  "version": "1.4.0",
   "publisher": "gwejhLabs",
   "license": "Apache-2.0",
   "engines": { "vscode": "^1.85.0" },
