@@ -1,8 +1,0 @@
-fn alarm_suhu(suhu:[int], batas:int) {
- let berturut=0
- for i in range(len(suhu)) {
-  if suhu[i]>batas { berturut+=1 } else { berturut=0 }
-  if berturut>=3 { return true }
- }
- return false
-}

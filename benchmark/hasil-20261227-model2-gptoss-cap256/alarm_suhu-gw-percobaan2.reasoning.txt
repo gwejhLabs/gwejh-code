@@ -1,9 +1,0 @@
-We need to provide only the function definition, no main, no markdown. The function signature: alarm_suhu(suhu: [int], batas: int) -> bool. It should return True if there exists at least three consecutive measurements all strictly greater than batas. So we need to iterate over list, count consecutive > batas. Return True if count >=3. Also ensure list not empty? The contract says [int] non-empty. But we can handle empty gracefully. Provide code. No imports needed. Just function. Ensure syntax correct for Gwejh Code? The example syntax uses fn keyword. So we need to use Gwejh syntax. The function definition: fn alarm_suhu(suhu:[int], batas:int)->bool { ... }.
-
-Return bool. Use for loop: for i in range(len(suhu)) { ... }.
-
-We need to count consecutive > batas. Use variable count=0. For each value, if > batas, increment count, else reset to 0. If count>=3 return true. After loop return false.
-
-Return type bool. In Gwejh, bool is likely 'bool' or 'bool'? The example uses int, but bool maybe 'bool'. We'll use bool.
-
-Return true/false:

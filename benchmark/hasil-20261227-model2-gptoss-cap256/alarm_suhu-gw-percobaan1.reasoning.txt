@@ -1,9 +1,0 @@
-We need to write a function in Gwejh Code. The syntax example shows a language similar to Python but with some differences: function definitions: fn name(args) = expression or fn name(args) { ... }.
-
-We need to write a function alarm_suhu(suhu: [int], batas: int) -> bool. It returns true if there exists at least three consecutive temperature measurements all exceeding the limit. Exactly at limit not included. So > batas.
-
-We need to return bool. In Gwejh Code, bool type? The example uses "true" or "false"? The example uses "ok" string. But we need to return bool. Likely "true" and "false" are valid. Or maybe "True" "False"? The example uses "ok" string. But no boolean example. But typical languages use "true" "false". We'll use "true" "false".
-
-We need to implement logic: iterate over indices from 0 to len(suhu)-3 inclusive, check if suhu[i] > batas and suhu[i+1] > batas and suhu[i+2] > batas. If found, return true. After loop, return false.
-
-We need to use Gwejh syntax: for i in range

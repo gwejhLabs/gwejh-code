@@ -1,6 +1,0 @@
-// Idiomatik Gwejh: kumpulkan potongan lalu join, 200000 x 16 byte = 3200000.
-let parts: [str] = []
-for i in range(200000) { parts = append(parts, "0123456789abcdef") }
-let s = join(parts, "")
-print(len(s))
-print(s[0] + s[len(s) - 1])

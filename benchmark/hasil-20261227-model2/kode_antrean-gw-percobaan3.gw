@@ -1,8 +1,0 @@
-fn kode_antrean(loket: str, nomor: int, prioritas: bool) -> str {
-    let kode = loket + "-" + format!("{:03}", nomor)
-    if prioritas {
-        return kode + "*"
-    } else {
-        return kode
-    }
-}

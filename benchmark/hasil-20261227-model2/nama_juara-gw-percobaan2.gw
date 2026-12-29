@@ -1,8 +1,0 @@
-fn nama_juara(peserta: [str], skor: [int]) -> str {
-    let max_skor = max(skor)
-    for i in range(len(peserta)) {
-        if skor[i] == max_skor {
-            return peserta[i]
-        }
-    }
-}

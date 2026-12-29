@@ -1,9 +1,0 @@
-fn alarm_suhu(suhu: [int], batas: int) -> bool {
-    let n = len(suhu)
-    for i in range(n - 2) {
-        if suhu[i] > batas && suhu[i + 1] > batas && suhu[i + 2] > batas {
-            return true
-        }
-    }
-    return false
-}

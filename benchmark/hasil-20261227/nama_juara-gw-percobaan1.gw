@@ -1,9 +1,0 @@
-fn nama_juara(peserta:[str], skor:[int]) {
-    let idx = 0
-    for i in range(1, len(skor)) {
-        if skor[i] > skor[idx] {
-            idx = i
-        }
-    }
-    return peserta[idx]
-}

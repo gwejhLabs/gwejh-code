@@ -3,3 +3,10 @@
 /.gw-*/
 __pycache__/
 *.pyc
+
+# benchmark trash and local-only folders
+benchmark/batch2/
+benchmark/hasil-*/
+game/
+whatsmeow/
+*.bak-*

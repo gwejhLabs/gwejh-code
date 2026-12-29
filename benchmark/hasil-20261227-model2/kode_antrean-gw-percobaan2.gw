@@ -1,8 +1,0 @@
-fn kode_antrean(loket: str, nomor: int, prioritas: bool) -> str {
-    let kode = loket + "-" + str(nomor).zfill(3)
-    if prioritas {
-        return kode + "*"
-    } else {
-        return kode
-    }
-}

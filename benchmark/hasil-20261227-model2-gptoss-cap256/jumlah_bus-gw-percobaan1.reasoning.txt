@@ -1,9 +1,0 @@
-We need to write a function in Gwejh Code. The syntax example shows a language similar to Python but with some differences: function definitions: fn name(args) = expression or fn name(args) { ... }.
-
-We need to write a function named jumlah_bus with parameters penumpang: int, kapasitas: int, returning int. It should compute minimum number of buses needed to carry all passengers at once. So ceil(penumpang / kapasitas). Since both are ints, we can compute (penumpang + kapasitas - 1) // kapasitas. But need to ensure capacity > 0. But we can assume input valid.
-
-We need to output only code, no markdown, no caller. Just the function definition. Possibly need to import nothing. So:
-
-fn jumlah_bus(penumpang: int, kapasitas: int) -> int = (penumpang + kapasitas - 1) // kapasitas
-
-But check syntax: In example, they used fn avg(a,b:int)=(a+b)/2. So they used parentheses for args, type annotation after comma. For multiple args, they used a,b:int. So for two args, we can write fn jumlah_bus(penumpang, kapasitas

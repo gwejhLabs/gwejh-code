@@ -1,1 +1,0 @@
-fn status(stok: int) -> str = stok == 0 ? "habis" : stok <= 4 ? "menipis" : "aman"

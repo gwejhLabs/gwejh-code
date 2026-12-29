@@ -1,9 +1,0 @@
-We need to provide only the function definition in Gwejh Code syntax. The function name: boleh_masuk, parameters: usia: int, punya_tiket: bool, didampingi: bool. Return bool. Logic: all visitors must have ticket, and those under 12 must be accompanied. So return punya_tiket and (usia>=12 or didampingi). That's it. Provide only code. No main. No markdown. Just the function. Also maybe need to import nothing. Just function. So output:
-
-fn boleh_masuk(usia:int, punya_tiket:bool, didampingi:bool)->bool = punya_tiket and (usia>=12 or didampingi)
-
-But Gwejh Code syntax: function definition: fn name(params) = expression. Or with braces? The example shows fn avg(a,b:int)=(a+b)/2. So we can do:
-
-fn boleh_masuk(usia:int, punya_tiket:bool, didampingi:bool)->bool = punya_tiket and (usia>=12 or didampingi)
-
-But Gwejh Code uses 'and' and 'or'? The example uses '&&' and '||' in comment. But maybe 'and' is allowed? The example

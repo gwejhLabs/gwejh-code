@@ -1,1 +1,0 @@
-fn sisa(tagihan: int, angsuran: [int]) -> int = tagihan - sum(angsuran)

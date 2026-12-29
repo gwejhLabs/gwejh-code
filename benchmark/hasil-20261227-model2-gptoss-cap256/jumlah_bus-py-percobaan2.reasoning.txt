@@ -1,6 +1,0 @@
-We need to provide only the function definition and imports if needed. The function signature: jumlah_bus(penumpang: int, kapasitas: int) -> int. Should return minimum number of buses to carry all passengers at once. So ceil division: (penumpang + kapasitas - 1) // kapasitas. Edge cases: penumpang non-negative, kapasitas > 0. So simple. Provide only code. No markdown. No extra text. So output:
-
-def jumlah_bus(penumpang: int, kapasitas: int) -> int:
-    return (penumpang + kapasitas - 1) // kapasitas
-
-No imports needed.
