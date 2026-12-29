@@ -1,6 +1,6 @@
-record Akun { user: str, device: int }
+record Jid { user: str, device: int }
 fn avg(a,b:int)=(a+b)/2
-let j=Akun{user:"628",device:0}
+let j=Jid{user:"628",device:0}
 j.device+=1
 let m: {str:int} = {}
 m["a"]=avg(4,6)

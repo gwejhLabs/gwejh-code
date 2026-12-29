@@ -94,3 +94,7 @@ learn completely and predictable for AI tools to generate and repair.
 ## License
 
 Gwejh Code is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
+
+## Tooling
+
+`gw fmt FILE [--check]` formats source; `gw lsp` runs the language server.

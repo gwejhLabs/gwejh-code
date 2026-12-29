@@ -5,7 +5,7 @@ use std::ffi::{c_char, c_int, c_void, CString, OsString};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
@@ -38,7 +38,11 @@ extern "C" {
 
 // Generated C is an internal detail: report backend failure as E_BUILD
 // instead of leaking TinyCC's own line numbers for the generated source.
-extern "C" fn ignore_tcc_error(_opaque: *mut c_void, _message: *const c_char) {}
+extern "C" fn ignore_tcc_error(_opaque: *mut c_void, message: *const c_char) {
+    if std::env::var_os("GW_DEBUG_TCC").is_some() && !message.is_null() {
+        eprintln!("tcc: {}", unsafe { std::ffi::CStr::from_ptr(message) }.to_string_lossy());
+    }
+}
 
 fn tinycc(source: &str, object: &Path, executable: &Path) -> Result<(), String> {
     const TCC_OUTPUT_EXE: c_int = 2;
@@ -84,10 +88,19 @@ impl Scratch {
     fn compile(&self, source: &str, release: bool, libs: &[String], ffi: bool) -> Result<PathBuf, String> {
         let obj = self.0.join("runtime.o");
         let exe = self.0.join("program");
-        if ffi {
-            return self.compile_ffi(source, libs);
+        let cache = cache_path(source, release, libs, ffi);
+        if let Some(cached) = &cache {
+            if valid_cached(cached) && fs::copy(cached, &exe).is_ok() {
+                let _ = fs::set_permissions(&exe, fs::Permissions::from_mode(0o755));
+                return Ok(exe);
+            }
         }
-        fs::write(&obj, RUNTIME).map_err(io_error)?;
+        if ffi {
+            let exe = self.compile_ffi(source, libs)?;
+            if let Some(cached) = &cache { store_cache(cached, &exe); }
+            return Ok(exe);
+        }
+        fs::write(&obj, pruned_runtime(source).unwrap_or_else(|| RUNTIME.to_vec())).map_err(io_error)?;
         if release {
             let input = self.0.join("program.c");
             fs::write(&input, source).map_err(io_error)?;
@@ -115,6 +128,7 @@ impl Scratch {
         } else {
             tinycc(source, &obj, &exe)?;
         }
+        if let Some(cached) = &cache { store_cache(cached, &exe); }
         Ok(exe)
     }
 }
@@ -210,9 +224,10 @@ fn io_error(e: std::io::Error) -> String {
     format!("E_IO {e}")
 }
 
-pub fn run(source: &str, args: &[OsString], libs: &[String], ffi: bool) -> Result<u8, String> {
+pub fn run(source: &str, args: &[OsString], libs: &[String], ffi: bool, material: Option<&str>) -> Result<u8, String> {
     let dir = Scratch::new(&env::temp_dir())?;
     let exe = dir.compile(source, false, libs, ffi)?;
+    if let Some(material) = material { cli_cache_store(material, false, &exe); }
     let status = Command::new(exe)
         .args(args)
         .status()
@@ -250,4 +265,229 @@ pub fn build(
     let dir = Scratch::new(parent)?;
     let exe = dir.compile(source, release, libs, ffi)?;
     fs::rename(exe, output).map_err(io_error)
+}
+
+// ---- 0.9: build cache + dead runtime elimination ----
+// Cache key covers compiler version, generated C, runtime bytes and
+// link mode. GW_NO_CACHE=1 disables; GW_CACHE_DIR overrides location.
+fn fnv(data: &[u8], mut h: u128) -> u128 {
+    for &b in data { h ^= b as u128; h = h.wrapping_mul(0x0000000001000000000000000000013b); }
+    h
+}
+fn cache_path(source: &str, release: bool, libs: &[String], ffi: bool) -> Option<PathBuf> {
+    if env::var_os("GW_NO_CACHE").is_some() { return None; }
+    let dir = env::var_os("GW_CACHE_DIR").map(PathBuf::from).or_else(|| {
+        env::var_os("XDG_CACHE_HOME").map(|d| PathBuf::from(d).join("gwejh-code"))
+            .or_else(|| env::var_os("HOME").map(|d| PathBuf::from(d).join(".cache/gwejh-code")))
+    })?;
+    let mut h: u128 = 0x6c62272e07bb014262b821756295c58d;
+    h = fnv(env!("CARGO_PKG_VERSION").as_bytes(), h);
+    h = fnv(source.as_bytes(), h);
+    h = fnv(RUNTIME, h);
+    h = fnv(&[release as u8, ffi as u8], h);
+    for l in libs { h = fnv(l.as_bytes(), h); }
+    Some(dir.join(format!("{h:032x}-{}", source.len())))
+}
+fn valid_cached(p: &Path) -> bool {
+    // Reject missing/truncated/corrupt entries; a bad cache is a miss.
+    let Ok(mut f) = fs::File::open(p) else { return false };
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic).is_ok() && &magic == b"\x7fELF"
+        && fs::metadata(p).is_ok_and(|m| m.len() > 4096)
+}
+fn store_cache(cached: &Path, exe: &Path) {
+    let Some(parent) = cached.parent() else { return };
+    if fs::create_dir_all(parent).is_err() { return; }
+    let tmp = parent.join(format!(".tmp-{}-{:?}", process::id(), cached.file_name().unwrap_or_default()));
+    if fs::copy(exe, &tmp).is_ok() {
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+        let _ = fs::rename(&tmp, cached);
+    }
+}
+
+// Prune the embedded runtime object to sections reachable from the
+// symbols the generated C references (plus crt entry/init sections),
+// following relocations. Any parse surprise falls back to the full
+// runtime, so pruning can only shrink, never break, a build.
+fn pruned_runtime(source: &str) -> Option<Vec<u8>> {
+    let d = RUNTIME;
+    if d.len() < 64 || &d[..4] != b"\x7fELF" || d[4] != 2 || d[5] != 1 { return None; }
+    let u16at = |o: usize| -> Option<u16> { Some(u16::from_le_bytes(d.get(o..o+2)?.try_into().ok()?)) };
+    let u32at = |o: usize| -> Option<u32> { Some(u32::from_le_bytes(d.get(o..o+4)?.try_into().ok()?)) };
+    let u64at = |o: usize| -> Option<u64> { Some(u64::from_le_bytes(d.get(o..o+8)?.try_into().ok()?)) };
+    let shoff = u64at(0x28)? as usize;
+    let shentsize = u16at(0x3a)? as usize;
+    let shnum = u16at(0x3c)? as usize;
+    let shstrndx = u16at(0x3e)? as usize;
+    if shentsize != 64 || shnum == 0 || shstrndx >= shnum { return None; }
+    #[derive(Clone)]
+    struct Sec { name: u32, typ: u32, flags: u64, addr: u64, off: u64, size: u64, link: u32, info: u32, align: u64, entsize: u64 }
+    let mut secs = Vec::new();
+    for i in 0..shnum {
+        let o = shoff + i * 64;
+        secs.push(Sec { name: u32at(o)?, typ: u32at(o+4)?, flags: u64at(o+8)?, addr: u64at(o+16)?,
+            off: u64at(o+24)?, size: u64at(o+32)?, link: u32at(o+40)?, info: u32at(o+44)?,
+            align: u64at(o+48)?, entsize: u64at(o+56)? });
+    }
+    let sec_name = |s: &Sec| -> String {
+        let base = secs[shstrndx].off as usize + s.name as usize;
+        let end = d[base..].iter().position(|&b| b == 0).map(|p| base + p).unwrap_or(d.len());
+        String::from_utf8_lossy(&d[base..end]).into_owned()
+    };
+    let symtab = secs.iter().position(|s| s.typ == 2)?;
+    let strtab = secs[symtab].link as usize;
+    if strtab >= shnum { return None; }
+    let nsyms = (secs[symtab].size / 24) as usize;
+    let mut sym_name = Vec::with_capacity(nsyms);
+    let mut sym_shndx = Vec::with_capacity(nsyms);
+    for i in 0..nsyms {
+        let o = secs[symtab].off as usize + i * 24;
+        let nm = u32at(o)? as usize;
+        sym_shndx.push(u16at(o + 6)?);
+        if nm == 0 { sym_name.push(String::new()); continue; }
+        let base = secs[strtab].off as usize + nm;
+        let end = d[base..].iter().position(|&b| b == 0).map(|p| base + p)?;
+        sym_name.push(String::from_utf8_lossy(&d[base..end]).into_owned());
+    }
+    // Roots: identifiers in generated C that name runtime symbols.
+    let mut idents = std::collections::HashSet::new();
+    let source = source.split("
+const char gc_file").nth(1).unwrap_or(source);
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') { i += 1; }
+            idents.insert(&source[start..i]);
+        } else { i += 1; }
+    }
+    let mut keep = vec![false; shnum];
+    for (idx, name) in sym_name.iter().enumerate() {
+        if idents.contains(name.as_str()) || matches!(name.as_str(), "_start" | "gc_file" | "main" | "gc_depth" | "gc_depth_limit" | "gc_too_deep") {
+            let sh = sym_shndx[idx] as usize;
+            if sh < shnum && secs[sh].flags & 2 != 0 { keep[sh] = true; }
+        }
+    }
+    for (idx, s) in secs.iter().enumerate() {
+        let n = sec_name(s);
+        if matches!(n.as_str(), ".init" | ".fini" | ".preinit_array" | ".init_array" | ".fini_array" | ".text" | ".rodata" | ".data" | ".bss")
+            || s.flags & 0x8000000 != 0 { keep[idx] = true; }
+    }
+    loop {
+        let mut changed = false;
+        for s in secs.iter() {
+            if s.typ == 4 && (s.info as usize) < shnum && keep[s.info as usize] {
+                for j in 0..(s.size / 24) as usize {
+                    let o = s.off as usize + j * 24;
+                    let info = u64at(o + 8)?;
+                    let sym = (info >> 32) as usize;
+                    if sym < nsyms {
+                        let sh = sym_shndx[sym] as usize;
+                        if sh < shnum && secs[sh].flags & 2 != 0 && !keep[sh] {
+                            keep[sh] = true; changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed { break; }
+    }
+    // Emit: null, kept alloc sections, their relocations, symtab, strtab, shstrtab.
+    let mut order: Vec<usize> = vec![0];
+    for i in 1..shnum { if keep[i] && secs[i].flags & 2 != 0 { order.push(i); } }
+    for i in 1..shnum { if secs[i].typ == 4 && (secs[i].info as usize) < shnum && keep[secs[i].info as usize] { order.push(i); } }
+    order.push(symtab); order.push(strtab); order.push(shstrndx);
+    let mut remap = vec![0u32; shnum];
+    for (new, &old) in order.iter().enumerate() { remap[old] = new as u32; }
+    let mut out = d[..64].to_vec();
+    let mut headers: Vec<Sec> = Vec::new();
+    for &old in &order {
+        let mut s = secs[old].clone();
+        if old == 0 { headers.push(s); continue; }
+        if s.typ == 8 { // NOBITS: no file bytes
+            s.off = out.len() as u64;
+        } else {
+            let align = s.align.max(1) as usize;
+            while out.len() % align != 0 { out.push(0); }
+            s.off = out.len() as u64;
+            let start = secs[old].off as usize;
+            let mut content = d.get(start..start + s.size as usize)?.to_vec();
+            if old == symtab {
+                // Drop symbols defined in pruned sections: left as
+                // undefined they would make the linker demand them.
+                let mut rebuilt = Vec::new();
+                let mut locals = 0u32;
+                for j in 0..nsyms {
+                    let sh = sym_shndx[j];
+                    let defined_kept = (sh as usize) < shnum && keep[sh as usize];
+                    if j != 0 && sh != 0 && sh < 0xff00 && !defined_kept { continue; }
+                    let mut entry = content[j*24..j*24+24].to_vec();
+                    if defined_kept {
+                        entry[6..8].copy_from_slice(&(remap[sh as usize] as u16).to_le_bytes());
+                    }
+                    if entry[4] >> 4 == 0 { locals += 1; }
+                    rebuilt.extend_from_slice(&entry);
+                }
+                s.size = rebuilt.len() as u64;
+                s.info = locals;
+                content = rebuilt;
+            }
+            if secs[old].typ == 4 {
+                // Remap symbol indices to the filtered symtab.
+                let mut map = vec![0u32; nsyms];
+                let mut next = 0u32;
+                for j in 0..nsyms {
+                    let sh = sym_shndx[j];
+                    let defined_kept = (sh as usize) < shnum && keep[sh as usize];
+                    if j == 0 || sh == 0 || sh >= 0xff00 || defined_kept {
+                        map[j] = next; next += 1;
+                    }
+                }
+                for j in 0..(content.len() / 24) {
+                    let info = u64::from_le_bytes(content[j*24+8..j*24+16].try_into().unwrap());
+                    let sym = (info >> 32) as usize;
+                    let new_info = ((map.get(sym).copied().unwrap_or(0) as u64) << 32) | (info & 0xffffffff);
+                    content[j*24+8..j*24+16].copy_from_slice(&new_info.to_le_bytes());
+                }
+            }
+            out.extend_from_slice(&content);
+        }
+        if s.typ == 4 { s.info = remap[s.info as usize]; s.link = remap[symtab]; }
+        if old == symtab { s.link = remap[strtab]; }
+        headers.push(s);
+    }
+    while out.len() % 8 != 0 { out.push(0); }
+    let new_shoff = out.len() as u64;
+    for s in &headers {
+        out.extend_from_slice(&s.name.to_le_bytes());
+        out.extend_from_slice(&s.typ.to_le_bytes());
+        out.extend_from_slice(&s.flags.to_le_bytes());
+        out.extend_from_slice(&s.addr.to_le_bytes());
+        out.extend_from_slice(&s.off.to_le_bytes());
+        out.extend_from_slice(&s.size.to_le_bytes());
+        out.extend_from_slice(&s.link.to_le_bytes());
+        out.extend_from_slice(&s.info.to_le_bytes());
+        out.extend_from_slice(&s.align.to_le_bytes());
+        out.extend_from_slice(&s.entsize.to_le_bytes());
+    }
+    out[0x28..0x30].copy_from_slice(&new_shoff.to_le_bytes());
+    out[0x3c..0x3e].copy_from_slice(&(order.len() as u16).to_le_bytes());
+    out[0x3e..0x40].copy_from_slice(&(remap[shstrndx] as u16).to_le_bytes());
+    if let Some(dump) = env::var_os("GW_PRUNE_DUMP") { let _ = fs::write(dump, &out); }
+    if env::var_os("GW_DEBUG_PRUNE").is_some() { eprintln!("prune {} -> {} sections {}", d.len(), out.len(), order.len()); }
+    Some(out)
+}
+
+/// CLI-level cache: keyed by entry source plus every imported file's
+/// contents, so a repeat run/build skips load, check, emit and link.
+pub fn cli_cache_lookup(material: &str, release: bool) -> Option<PathBuf> {
+    let path = cache_path(material, release, &[], false)?;
+    valid_cached(&path).then_some(path)
+}
+pub fn cli_cache_store(material: &str, release: bool, exe: &Path) {
+    if let Some(path) = cache_path(material, release, &[], false) {
+        store_cache(&path, exe);
+    }
 }

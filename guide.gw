@@ -1,8 +1,8 @@
 // Gwejh Code: top level OR fn main(). Types: int (i64), float (f64), bool, str, bytes, [T], {str:T}, records.
-record Akun { user: str, device: int }
+record Jid { user: str, device: int }
 record Node { tag: str, attrs: {str: str}, kids: [Node] }
 const limit = 10 // const global: literal int/float/bool/str, inline saat compile, tidak bisa diubah
-const server: str = "example.com" // boleh anotasi tipe; const lain boleh dirujuk: const alias = limit
+const server: str = "s.whatsapp.net" // boleh anotasi tipe; const lain boleh dirujuk: const alias = limit
 fn total(price, qty: int) = price * qty
 fn fact(n: int) -> int = n < 2 ? 1 : n * fact(n - 1) // recursion needs -> type
 let xs = [3, -1, 5] // arrays immutable, nonempty literals (or let xs: [int] = [])
@@ -10,14 +10,14 @@ let n = 0
 for x in xs { if x > 0 { n += x } }
 while n > 0 { n -= 1 }
 print("sum=" + str(sum(x for x in xs if x > 0)))
-let j = Akun{user: "628", device: 0} // all fields, any order; records/maps are shared references
+let j = Jid{user: "628", device: 0} // all fields, any order; records/maps are shared references
 j.device += 1
 let attrs = {"id": "abc"} // {str:str}; empty map needs annotation: let m: {str:int} = {}
 attrs["from"] = j.user
 let node = Node{tag: "iq", attrs: attrs, kids: []}
 node.kids = append(node.kids, Node{tag: "pair", attrs: {}, kids: []})
 print(node)
-print(j == Akun{user: "628", device: 1})
+print(j == Jid{user: "628", device: 1})
 print(map_has(attrs, "id"))
 print(map_get(attrs, "x", "-"))
 print(map_keys(attrs))

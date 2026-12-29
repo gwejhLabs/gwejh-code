@@ -511,9 +511,11 @@ pub fn check(
     }
 
     let consts = types.consts.clone();
+    // Signatures never change during body checking; cloning the whole
+    // map per function made checking quadratic in program size.
+    let signatures = types.signatures.clone();
     for i in call_order(program, &ids)? {
         let f = &program[i];
-        let signatures = types.signatures.clone();
         let known_ret = types.ret.get(&f.name).cloned();
         let mut body = Body {
             program,
@@ -2345,7 +2347,7 @@ mod tests {
     #[test]
     fn consts_type_check_and_reject_bad_uses() {
         let types = checked(
-            "const limit = 10 const server: str = \"example.com\" const on = true \
+            "const limit = 10 const server: str = \"s.whatsapp.net\" const on = true \
              const alias = limit const neg = -5 \
              fn main() { print(limit + alias + neg); print(server); print(on) }",
         )
@@ -2668,11 +2670,11 @@ mod tests {
     fn records_and_maps_type_check() {
         use Type::*;
         let types = checked(
-            r#"record Akun { user: str, device: int }
+            r#"record Jid { user: str, device: int }
              record Node { tag: str, attrs: {str: str}, kids: [Node], data: bytes }
-             fn label(j: Akun) = j.user
+             fn label(j: Jid) = j.user
              fn make() -> Node = Node{tag: "iq", attrs: {}, kids: [], data: bytes("")}
-             let j = Akun{device: 0, user: "628"}
+             let j = Jid{device: 0, user: "628"}
              j.device += 1
              let m: {str: int} = {}
              m["a"] = 1
@@ -2682,7 +2684,7 @@ mod tests {
              n.kids = append(n.kids, make())
              print(label(j) + str(m["a"]) + n.kids[0].tag)
              print(map_has(m, "a") && map_get(m, "b", 9) == 9 && len(map_keys(m)) == 1)
-             print(j == Akun{user: "628", device: 1})
+             print(j == Jid{user: "628", device: 1})
              print(str(n))
              for k in m { print(k) }
              print(map_del(m, "a"))"#,
@@ -2698,20 +2700,20 @@ mod tests {
     #[test]
     fn records_and_maps_reject_bad_programs() {
         for (src, code) in [
-            ("record Akun { user: str } let j = Akun{}", "E217"),
-            ("record Akun { user: str } let j = Akun{user: 1}", "E211"),
-            (r#"record Akun { user: str, device: int } let j = Akun{user: "a"}"#, "E217"),
-            (r#"record Akun { user: str } let j = Akun{user: "a", user: "b"}"#, "E217"),
-            (r#"record Akun { user: str } let j = Akun{user: "a", extra: 1}"#, "E217"),
-            (r#"record Akun { user: str } let j = Akun{user: "a"} print(j.device)"#, "E217"),
-            (r#"let j = Akun{user: "a"}"#, "E216"),
-            ("fn f(x: Akun) = 1 print(1)", "E216"),
-            ("record Akun { user: str } record Akun { user: str } print(1)", "E216"),
-            ("record Akun { user: str, user: int } print(1)", "E217"),
-            ("record Akun { user: void } print(1)", "E203"),
+            ("record Jid { user: str } let j = Jid{}", "E217"),
+            ("record Jid { user: str } let j = Jid{user: 1}", "E211"),
+            (r#"record Jid { user: str, device: int } let j = Jid{user: "a"}"#, "E217"),
+            (r#"record Jid { user: str } let j = Jid{user: "a", user: "b"}"#, "E217"),
+            (r#"record Jid { user: str } let j = Jid{user: "a", extra: 1}"#, "E217"),
+            (r#"record Jid { user: str } let j = Jid{user: "a"} print(j.device)"#, "E217"),
+            (r#"let j = Jid{user: "a"}"#, "E216"),
+            ("fn f(x: Jid) = 1 print(1)", "E216"),
+            ("record Jid { user: str } record Jid { user: str } print(1)", "E216"),
+            ("record Jid { user: str, user: int } print(1)", "E217"),
+            ("record Jid { user: void } print(1)", "E203"),
             ("record print { user: str } print(1)", "E216"),
-            ("record Akun { user: str } fn Akun() = 1 print(1)", "E202"),
-            ("record Akun { user: str } let Akun = 1", "E204"),
+            ("record Jid { user: str } fn Jid() = 1 print(1)", "E202"),
+            ("record Jid { user: str } let Jid = 1", "E204"),
             ("print(1 .user)", "E217"),
             ("let m = {1: 2}", "E211"),
             (r#"let m = {"a": 1, "b": true}"#, "E211"),

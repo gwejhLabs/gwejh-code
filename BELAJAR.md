@@ -1,14 +1,12 @@
-# Belajar Gwejh Code 0.8 — Panduan Bahasa
+# Belajar Gwejh Code 0.8 — Panduan Hafalan buat Pengguna
 
-
-[English](LEARN.md) · [Bahasa Indonesia](BELAJAR.md)
 Gwejh Code itu bahasa kecil bertipe statis buat program CLI kecil: file-nya
 `.gw`, perintahnya `gw`, hasil akhirnya executable Linux x86-64. Tipe statis
 artinya jenis nilai (angka/teks/benar-salah) dicek **sebelum** program jalan,
 jadi salah campur tipe ketahuan lebih awal, bukan pas sudah jalan.
 
 Panduan ini urut dari nol. Semua contoh `gw` di sini sudah dijalankan dan
-outputnya persis seperti yang ditulis. Cara mempelajarinya bukan hanya dibaca:
+outputnya persis seperti yang ditulis. Cara menghafalnya jangan dibaca doang:
 
 1. Baca satu bagian, jalankan contohnya.
 2. Tutup panduannya, tulis ulang dari ingatan.
@@ -19,17 +17,17 @@ Buat nyoba: simpan contoh ke file, misalnya `coba.gw`, lalu dari folder
 proyek ini jalankan `./gw run coba.gw`. Buat potongan super pendek bisa
 langsung `./gw eval '1 + 2'`. Detail perintah ada di bagian 11.
 
-Ringkasan 30 detik:
+Peta 30 detik, ini yang bakal dihafal:
 
 ```text
-let nama = nilai            membuat variabel
+let nama = nilai            bikin variabel
 const nama = literal        konstanta global, inline, tidak bisa diubah
 print(nilai)                tampilkan satu nilai
 if syarat { } else { }      pilih jalan
 syarat ? a : b              pilih nilai (ternari)
 for x in xs { }             kelilingi isi array/range
 while syarat { }            ulang selama syarat benar
-fn nama(a, b: int) = a + b  membuat fungsi
+fn nama(a, b: int) = a + b  bikin fungsi
 sum(x for x in xs if ...)   saring lalu jumlahkan
 ```
 
@@ -54,7 +52,7 @@ true
 [1, 2, 3]
 ```
 
-Yang perlu diingat:
+Yang perlu dihafal:
 
 - Teks ditulis di antara tanda kutip dua: `"halo"`.
 - Titik koma `;` boleh ada boleh tidak. Dua perintah sebaris butuh `;`
@@ -78,9 +76,9 @@ print(3)
 Jebakan: lupa tanda kutip. `print(halo)` artinya "tampilkan variabel bernama
 halo", bukan teks — dan kalau variabelnya tidak ada, error.
 
-## 2. Variabel: `let` membuat, `=` ubah
+## 2. Variabel: `let` bikin, `=` ubah
 
-Anggap variabel itu kotak berlabel. `let` membuat kotak baru sekalian isi
+Anggap variabel itu kotak berlabel. `let` bikin kotak baru sekalian isi
 awalnya. Sesudah itu, `=` mengganti isinya, dan `+=`/`-=`/`*=`/`/=`/`%=`
 itu singkatan "ambil isi lama, hitung, simpan lagi".
 
@@ -120,14 +118,14 @@ Aturan mainnya:
 - `let` untuk nama yang sama dua kali di tempat yang sama = error
   (`name 'x' already in use`). Mau ganti isi pakai `=`, bukan `let` lagi.
 - `=` ke nama yang belum pernah di-`let` juga error. Urutannya selalu:
-  membuat dulu, baru ubah.
+  bikin dulu, baru ubah.
 - Tipe variabel ditentukan dari isi pertamanya dan tidak bisa ganti jenis.
   `let x = 5` lalu `x = "lima"` ditolak compiler.
 - Tidak ada anotasi tipe di `let`. Tulis `let x = 5`, bukan `let x: int = 5`.
 
 ## 3. Tipe: `int`, `bool`, `str`, array
 
-Hanya ada empat jenis nilai dasar. Pelajari tabel ini, selebihnya mengikuti:
+Cuma ada empat jenis nilai. Hafalkan tabel ini, sisanya ngikut:
 
 | Tipe | Isinya | Contoh |
 |---|---|---|
@@ -175,7 +173,7 @@ Array, aturan pentingnya:
   itu array apa.
 - Array tidak bisa diubah isinya dan tidak bisa bersarang:
   `a[0] = 3` dan `[[1], [2]]` sama-sama ditolak. Mau "mengubah" array,
-  membuat array baru (misalnya pakai `cumsum`, bagian 8).
+  bikin array baru (misalnya pakai `cumsum`, bagian 8).
 - Indeks boleh hasil hitungan: `a[i + 1]` sah. Indeks di luar batas
   (termasuk negatif) menghentikan program saat jalan.
 
@@ -210,7 +208,7 @@ print((2 + 3) * 4)
 - `/` itu pembagian bulat, dibulatkan **ke arah nol**: `7 / 2` = 3,
   `-7 / 2` = -3 (bukan -4). Sisa pecahannya dibuang.
 - `%` sisa bagi: `7 % 3` = 1. Tandanya mengikuti angka kiri: `-7 % 3` = -1.
-  Catatan: `x % 2 == 0` artinya x genap.
+  Trik hafalan: `x % 2 == 0` artinya x genap.
 - Bagi atau modulo dengan nol = program berhenti dengan error saat jalan.
 - Urutan hitung seperti matematika: `*` `/` `%` duluan, baru `+` `-`.
   Ragu? Pakai kurung `()`, gratis dan jelas.
@@ -253,7 +251,7 @@ false
 
 Urutan kekuatan operator, dari paling kuat: kurung `()` → `-x`/`!x` →
 `*` `/` `%` → `+` `-` → perbandingan → `&&` → `||` → ternari `? :`.
-Tidak perlu dihafalkan secara kaku; yang penting ingat kali-bagi sebelum tambah-kurang,
+Tidak usah dihafal mati; yang penting ingat kali-bagi sebelum tambah-kurang,
 dan kurung selalu menang.
 
 ## 5. Pilihan: `if`/`else` dan ternari `? :`
@@ -299,9 +297,9 @@ ada
 - Ternari bisa dirantai seperti di atas; bacanya dari kiri: "stok 0? habis.
   Kalau tidak, stok di bawah 5? tipis. Kalau tidak, aman."
 - Dua cabang harus sejenis: `true ? 1 : "satu"` error.
-- Cabang yang tidak terpilih tidak dijalankan, sama seperti `&&`.
+- Cabang yang tidak terpilih tidak dijalankan, sama malasnya kayak `&&`.
 
-Perbedaan utamanya: mau menjalankan perintah → `if`. Mau memilih nilai →
+Hafalan bedanya: mau menjalankan perintah → `if`. Mau memilih nilai →
 ternari.
 
 ## 6. Pengulangan: `for`, `range`, `while`
@@ -321,7 +319,7 @@ for n in nilai {
 75
 ```
 
-`range` membuat urutan angka. Batas akhir **tidak ikut**:
+`range` bikin urutan angka. Batas akhir **tidak ikut**:
 
 ```gw
 for i in range(3) { print(i) }
@@ -339,7 +337,7 @@ print(len(range(2, 5)))
 3
 ```
 
-- `range(3)` = 0, 1, 2. `range(2, 5)` = 2, 3, 4. Ingat: "mulai dari
+- `range(3)` = 0, 1, 2. `range(2, 5)` = 2, 3, 4. Hafalkan: "mulai dari
   angka pertama, berhenti **sebelum** angka terakhir."
 - `range` cuma naik. `range(5, 2)` kosong, tidak jalan sama sekali.
   Angka negatif boleh: `range(-2, 3)` = -2, -1, 0, 1, 2.
@@ -373,7 +371,7 @@ di v0.1; atur syarat loop-nya dari awal.
 
 ## 7. Fungsi: `fn`
 
-Fungsi itu alat yang dibuat sekali, dipakai berkali-kali. Pola paling
+Fungsi itu alat yang dibikin sekali, dipakai berkali-kali. Pola paling
 pendek: `fn nama(parameter: tipe) = hasil`.
 
 ```gw
@@ -428,7 +426,7 @@ remedial
 ```
 
 - `-> str` menulis tipe hasil secara eksplisit. Di bentuk blok boleh juga
-  tidak ditulis dan biar diinferensi, tapi menulisnya membuat maksud jelas.
+  tidak ditulis dan biar diinferensi, tapi menulisnya bikin maksud jelas.
 - Fungsi blok tanpa `return` nilainya kosong (void): cocok buat fungsi yang
   cuma `print`. Hasilnya tidak bisa disimpan/dihitung.
 
@@ -486,7 +484,7 @@ Campur keduanya error: `use either top-level statements or fn main, not both`.
 
 ## 8. Reduksi: `sum`, `min`, `max`, `cumsum`, dan filter
 
-Ini bagian paling hemat tokennya Gwejh Code. Polanya satu:
+Ini bagian paling hemat tokennya Gwejh Code. Pola hafalannya satu:
 
 ```text
 sum(hasil for x in sumber if syarat)
@@ -616,7 +614,7 @@ dia bilang "halo"
 back\slash
 ```
 
-Pola yang paling sering digunakan: label + `str(angka)`, misalnya
+Pola yang paling sering dipakai, hafalkan: label + `str(angka)`, misalnya
 `print("Total: Rp" + str(total))`.
 
 ## 10. Error: cara baca diagnostiknya
@@ -696,7 +694,7 @@ Semua dijalankan dari folder proyek ini (yang ada file `gw`-nya).
 | `./gw eval 'ekspresi'` | jalankan potongan pendek, tampilkan nilai terakhir |
 | `./gw check file.gw` | cek tipe/sintaks saja, tidak menjalankan |
 | `./gw run file.gw` | compile lalu jalankan |
-| `./gw build file.gw -o nama` | membuat executable mandiri bernama `nama` |
+| `./gw build file.gw -o nama` | bikin executable mandiri bernama `nama` |
 | `./gw guide` / `./gw guide --mini` | ringkasan sintaks buat AI (182 / 88 token) |
 
 ```sh
@@ -791,9 +789,9 @@ Hari >= 60 menit: 2
 Kalau butuh yang belum ada, itu bukan salahmu — memang batas prototipe 0.1.
 Catat kebutuhannya, jangan diakali pakai sintaks karangan.
 
-## 14. Ringkasan satu halaman
+## 14. Lembar hafalan 1 halaman
 
-Program di bawah ini merangkum hampir semuanya dan benar-benar berjalan. Pelajari
+Program di bawah ini merangkum hampir semuanya dan beneran jalan. Hafalkan
 polanya baris per baris, bukan huruf per huruf.
 
 ```gw
@@ -836,7 +834,7 @@ len=4
 Pengingat super ringkas:
 
 ```text
-let membuat, = ubah, += tambah-simpan     if pilih jalan, ?: pilih nilai
+let bikin, = ubah, += tambah-simpan     if pilih jalan, ?: pilih nilai
 for kelilingi, while selama benar       fn alat, return hasil blok
 sum saring-jumlah, cumsum jalan terus   str(angka) sebelum ditempel teks
 range(a, b) berhenti sebelum b          indeks mulai 0, terakhir len-1
@@ -844,20 +842,20 @@ check dulu baru run                     error = file:baris:kolom kode pesan
 ```
 
 Perintah: `eval` potongan pendek · `check` cek saja · `run` jalankan ·
-`build -o nama` membuat executable · `guide [--mini]` ringkasan buat AI.
+`build -o nama` bikin executable · `guide [--mini]` ringkasan buat AI.
 
 ## 15. Latihan kecil (jawaban di bawahnya)
 
-Kerjakan dulu tanpa melihat contoh. Simpan tiap jawaban ke file atau pakai
+Kerjakan dulu tanpa ngintip. Simpan tiap jawaban ke file atau pakai
 `./gw eval` kalau pendek.
 
 1. Harga 15000, beli 4. Cetak totalnya pakai variabel.
 2. Jumlahkan bilangan genap dari 1 sampai 10 pakai reduksi filter.
-3. Membuat `fn diskon(harga, persen: int)` yang mengembalikan harga sesudah
+3. Bikin `fn diskon(harga, persen: int)` yang mengembalikan harga sesudah
    diskon persen. Tes: diskon 25% dari 200000.
 4. Dari `["teh", "kopi", "air", "susu"]`, hitung berapa kata yang
    panjangnya lebih dari 3 huruf.
-5. Membuat fungsi rekursif `pangkat(a, n)` dan cetak 2 pangkat 10.
+5. Bikin fungsi rekursif `pangkat(a, n)` dan cetak 2 pangkat 10.
 6. Perbaiki yang error ini: `print("umur: " + 20)`.
 7. Dari suhu `[30, 32, 29, 35]`, cetak selisih tertinggi dan terendah.
 8. Hitung 5 faktorial pakai `while` (tanpa fungsi rekursif).
@@ -927,13 +925,14 @@ Output: `120`
 
 </details>
 
-Selesai. Kalau semua latihan bisa ditulis ulang tanpa melihat contoh dan error
-sudah tidak membuat panik, Anda sudah menguasai Gwejh Code 0.1. Langkah
-berikutnya: sesuaikan enam contoh di `examples/` dengan kebutuhan Anda.
+Selesai. Kalau semua latihan bisa ditulis ulang tanpa ngintip dan error
+sudah tidak bikin panik, kamu sudah pegang Gwejh Code 0.1. Langkah
+berikutnya: ubah-ubah enam contoh di `examples/` jadi versi kebutuhanmu
+sendiri.
 
 ## 16. Gwejh Code 0.2 — fondasi program besar
 
-Versi 0.2 menambah fondasi untuk program dan library yang lebih besar:
+Versi 0.2 menambah fondasi menuju library besar seperti whatsmeow:
 
 - **Modul**: `import "lib.gw"` di baris atas. File yang diimpor hanya boleh
   berisi fungsi (dan import lain), bukan pernyataan lepas atau `main`.
@@ -965,9 +964,10 @@ print(hex(x25519_public(kunci)))
 print(hex(sha256(bytes("abc"))))
 ```
 
-Record dan map menyusul di 0.3 (bab 17), lalu float, dekripsi aman,
-file atomik, dan event loop di 0.4 (bab 18), serta zlib/gzip dan arena
-di 0.5 (bab 19).
+Modul whatsmeow yang sudah terporting ada di folder `whatsmeow/`;
+status lengkapnya di `whatsmeow/STATUS.md`. Record dan map menyusul
+di 0.3 (bab 17), lalu float, dekripsi aman, file atomik, dan event
+loop di 0.4 (bab 18), zlib/gzip + arena di 0.5 (bab 19).
 
 ## 17. Gwejh Code 0.3 — record dan map
 
@@ -975,19 +975,19 @@ di 0.5 (bab 19).
 sekali di level atas, lalu buat isinya dengan menyebut semua field:
 
 ```gw
-record Akun { user: str, server: str, device: int }
+record Jid { user: str, server: str, device: int }
 
-let j = Akun{user: "pengguna", server: "example.com", device: 0}
+let j = Jid{user: "62812", server: "s.whatsapp.net", device: 0}
 print(j.user)          // 62812
 j.device += 1          // field bisa diubah
-print(j)               // Akun{user: pengguna, server: example.com, device: 1}
-print(j == Akun{user: "pengguna", server: "example.com", device: 1})  // true
+print(j)               // Jid{user: 62812, server: s.whatsapp.net, device: 1}
+print(j == Jid{user: "62812", server: "s.whatsapp.net", device: 1})  // true
 ```
 
 Field yang kurang, dobel, atau salah nama langsung ditolak saat `check`
 dengan pesan yang menyebut field-nya. Record bisa jadi tipe parameter dan
-hasil fungsi (`fn label(j: Akun) = j.user`), bisa diimpor dari file lain,
-dan boleh rekursif lewat array/map — ini pola node bersarang:
+hasil fungsi (`fn label(j: Jid) = j.user`), bisa diimpor dari file lain,
+dan boleh rekursif lewat array/map — ini pola node WhatsApp:
 
 ```gw
 record Node { tag: str, attrs: {str: str}, kids: [Node], data: bytes }
@@ -1000,7 +1000,7 @@ print(node.kids[0].tag)   // pair
 
 ```gw
 let attrs = {"id": "abc", "type": "result"}
-attrs["from"] = "pengguna@example.com"   // tambah / timpa
+attrs["from"] = "62812@s.whatsapp.net"   // tambah / timpa
 print(attrs["id"])                       // abc
 print(len(attrs))                        // 3
 print(map_has(attrs, "id"))              // true
@@ -1024,7 +1024,7 @@ record/map/array sekaligus isinya.
 
 ## 18. Gwejh Code 0.4 — float, dekripsi aman, file atomik, event loop
 
-Empat tambahan untuk kebutuhan program jaringan.
+Empat tambahan buat kebutuhan client whatsmeow penuh.
 
 **Float** itu bilangan pecahan 64-bit (`float`). Tulis `1.5`, `2e3`,
 `1.25e-2`. Operasinya `+ - * / %` dan perbandingan, bisa disimpan di
@@ -1113,9 +1113,10 @@ Aturan mainnya:
   `tcp_set_nonblocking(fd, true/false)` mengatur flag fd;
   `now_ms()` jam monotonik buat menghitung deadline.
 - Pola client: timeout poll = jarak ke timer terdekat (mis. keepalive
-  berikutnya), layani semua fd yang siap, ulangi. Satu socket plus timer sesuai dengan model ini; tidak ada thread.
+  berikutnya), layani semua fd yang siap, ulangi. Satu socket WhatsApp
+  plus timer memang pas di model ini; tidak ada thread.
 
-Catatan: runtime masih arena — alokasi di loop yang hidup lama
+Catatan jujur: runtime masih arena — alokasi di loop yang hidup lama
 terus bertambah sampai program selesai. Buat client yang jalan
 berhari-hari itu dibereskan di v0.5 (bagian 19) dengan mark/reset
 eksplisit, bukan GC.
@@ -1124,8 +1125,9 @@ eksplisit, bukan GC.
 
 ## 19. Gwejh Code 0.5 — zlib/gzip dan arena mark/reset
 
-Dua kebutuhan program jaringan berumur panjang: data terkompresi
-zlib/gzip dan proses yang berjalan lama tanpa memori membengkak.
+Dua kebutuhan client whatsmeow: node yang datang terkompresi zlib,
+appstate yang dipulihkan dari gzip, dan proses yang hidup lama tanpa
+memori membengkak.
 
 **Kompresi** bentuknya sama seperti `decrypt_try`: hasilnya
 `[bytes]`, kosong `[]` kalau gagal apa pun, satu elemen kalau
@@ -1194,6 +1196,22 @@ saat tumbuh/dihapus, dan temporer seperti path file tidak lagi masuk
 arena. Yang belum ada: GC penelusur — `append` berulang tetap
 menyalin array lama, jadi loop tanpa reset tetap menumbuhkan arena.
 
+**whatsmeow-nya sendiri** sekarang sudah jauh: di `whatsmeow/` ada
+token/JID/binary node, Noise + pairing, Signal + store, protobuf +
+60 skema hasil generate, TLS 1.3 + websocket, client event-loop,
+kirim/terima pesan, grup/user/newsletter/media, appstate, types/
+events, argo subset, armadillo/sendfb, HTTP, GraphQL, dan reporting.
+Semuanya bisa satu program — sisi features namanya `WmF*`/`wm_f_*`
+supaya tidak tabrakan dengan `types_node.gw`, dan `node_bridge.gw`
+mengonversi kedua model node-nya. Coba:
+
+```sh
+./gw run whatsmeow/integration_test.gw
+```
+
+Yang **belum**: login/konek WhatsApp asli (semua tes mock/lokal),
+codec argo penuh, SQL sqlstore, root store TLS/ECDSA, HTTP/2, dan
+GC penelusur. Inventaris jujurnya di `whatsmeow/STATUS.md`.
 
 ---
 
@@ -1203,7 +1221,7 @@ Konstanta global ditulis sekali di atas, dipakai tanpa tanda kurung:
 
 ```gw
 const limit = 10
-const server: str = "example.com"
+const server: str = "s.whatsapp.net"
 const alias = limit
 print(limit + alias)
 print(server)
@@ -1221,7 +1239,7 @@ Aturannya:
 - File yang di-`import` boleh mendeklarasikan `const`, sama seperti
   fungsi dan record.
 
-Jangan membuat konstanta pakai fungsi (`fn limit() = 10` lalu
+Jangan bikin konstanta pakai fungsi (`fn limit() = 10` lalu
 `limit()`): itu panggilan fungsi tiap pemakaian dan membingungkan
 pembaca. Pakai `const`.
 
@@ -1282,7 +1300,7 @@ print(u.greet())               // halo Pengguna
 
 - `self` = record-nya sendiri. Tidak ada `class` dan tidak ada
   inheritance: gabungkan record di dalam record (komposisi), itu
-  lebih mudah dilacak AI dan manusia.
+  lebih gampang dilacak AI dan manusia.
 - Field boleh punya default literal; field tanpa default wajib diisi.
 
 ### Rest, spread, pipe, default argumen
@@ -1293,7 +1311,7 @@ print(total(1, 2, 3))        // 6
 print(total(...[4, 5]))      // 9, spread array ke rest
 let xs = [0, ...[1, 2], 3]   // spread di array literal
 fn sapa(nama: str, salam: str = "halo") = salam + " " + nama
-print("  pengguna " |> trim() |> upper())  // pipe: kiri masuk argumen pertama
+print("  andika " |> trim() |> upper())  // pipe: kiri masuk argumen pertama
 ```
 
 ### Optional `T?`, result `T!`, enum, match
@@ -1334,7 +1352,7 @@ for i, x in ["a", "b"] { print(i, x) }
 ```
 
 Lambda tidak menangkap variabel luar (state lewat record konteks) —
-itu yang membuatnya aman di arena dan mudah dilacak. `break` dan
+itu yang membuatnya aman di arena dan gampang dilacak. `break` dan
 `continue` sekarang ada. `"halo ${name}"` interpolasi string,
 `format("{} + {}", 1, 2)` format posisional, `print(a, b)` banyak
 nilai sekaligus, `x in xs`, slice `xs[1:]`, `"halo"[0]`.
@@ -1379,16 +1397,24 @@ program: hasilnya `false`/`[]`/teks utuh, cek dulu pakai
   `gw test file.gw`.
 - Modul bawaan: `import "std:queue"` (Queue push/pop), `std:set`
   (StrSet), `std:http` (`http_get(url, timeout_ms) -> str!`, HTTP
-  polos tanpa TLS — HTTPS belum termasuk dalam modul ini).
+  polos tanpa TLS — HTTPS pakai stack TLS whatGw).
 
 Yang sengaja **tidak** dimasukkan, dengan alasan: inheritance/class
 (komposisi record cukup), closure capture (state lewat record),
-generics/interface/trait (tipe konkret lebih mudah dipelajari),
+generics/interface/trait (tipe konkret lebih gampang dihafal),
 async/await dan thread (event loop satu thread + `fd_poll` yang
 sudah ada; arena tidak thread-safe), exception (pakai `T!`/`try`),
 reflection/macro/operator overload (membingungkan AI dan pemula),
 package manager (import file + `std:` cukup untuk satu executable).
 
-## Lisensi
+## 23. Versi 0.9.0 — ringan dan cepat kompilasi
 
-Gwejh Code dilisensikan di bawah Apache License, Version 2.0. Lihat [LICENSE](LICENSE).
+- Build/run berulang memakai cache aman di `~/.cache/gwejh-code`
+  (kunci dari isi sumber + impor + versi compiler). Matikan dengan
+  `GW_NO_CACHE=1`, pindah lokasi dengan `GW_CACHE_DIR`.
+- Runtime yang tidak dipakai tidak masuk binary: section runtime
+  dipangkas mengikuti simbol yang benar-benar dirujuk program.
+- `gw fmt FILE` memformat di tempat, `gw fmt FILE --check` memeriksa.
+- `gw lsp` menjalankan language server stdio: diagnostics, hover,
+  completion, formatting.
+- Checker dan emitter tidak lagi kuadratik pada program besar.

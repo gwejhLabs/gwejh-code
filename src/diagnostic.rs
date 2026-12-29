@@ -74,16 +74,29 @@ impl<'a> Locations<'a> {
 
 /// Runtime locations for a merged multi-file program.
 pub struct MapLocations {
-    map: SourceMap,
+    // Line-start index per segment, built once. Rebuilding it per
+    // packed() call made emit quadratic in program size.
+    segments: Vec<(usize, String, Vec<usize>)>,
 }
 
 impl MapLocations {
     pub fn new(map: SourceMap) -> Self {
-        Self { map }
+        let segments = map.segments.into_iter().map(|seg| {
+            let lines = std::iter::once(0)
+                .chain(seg.source.match_indices('\n').map(|(n, _)| n + 1))
+                .collect();
+            (seg.base, seg.source, lines)
+        }).collect();
+        Self { segments }
     }
 
     pub fn packed(&self, pos: usize) -> u64 {
-        let (_, line, column) = self.map.locate(pos);
+        if self.segments.is_empty() { return (1u64 << 32) | 1; }
+        let i = self.segments.partition_point(|(base, _, _)| *base <= pos).saturating_sub(1);
+        let (base, source, lines) = &self.segments[i.min(self.segments.len() - 1)];
+        let local = pos.saturating_sub(*base).min(source.len());
+        let line = lines.partition_point(|&start| start <= local);
+        let column = source[lines[line - 1]..local].chars().count() + 1;
         ((line as u64) << 32) | column as u64
     }
 }

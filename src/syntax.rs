@@ -27,7 +27,7 @@ pub enum Type {
     Str,
     Bytes,
     Array(Box<Type>),
-    /// A named `record` declaration, e.g. `Akun`.
+    /// A named `record` declaration, e.g. `Jid`.
     Record(String),
     /// A map with string keys: `{str: T}`.
     Map(Box<Type>),
@@ -1645,9 +1645,9 @@ mod tests {
     #[test]
     fn records_and_maps_parse() {
         let module = parse_module(
-            "record Akun { user: str, device: int }\n\
+            "record Jid { user: str, device: int }\n\
              record Node { tag: str, attrs: {str: str}, kids: [Node] }\n\
-             let j = Akun{user: \"628\", device: 0}\n\
+             let j = Jid{user: \"628\", device: 0}\n\
              let m: {str: int} = {}\n\
              let n = Node{tag: \"iq\", attrs: {\"id\": \"1\"}, kids: []}\n\
              print(j.user + str(m[\"x\"]) + n.kids[0].tag)\n\

@@ -3,6 +3,7 @@ mod check;
 mod diagnostic;
 mod emit;
 mod syntax;
+mod tools;
 
 use std::env;
 use std::ffi::OsString;
@@ -18,6 +19,8 @@ const HELP: &str = "Gwejh Code — Linux x86-64
   gw test FILE                          run a test file (assert failures exit nonzero)
   gw eval '1 + 2'                       run a snippet, print its last value
   gw build FILE [-o PATH] [--release]   build a standalone binary
+  gw fmt FILE [--check]                 format a file in place (or check)
+  gw lsp                                language server over stdio
   gw guide [--mini]                     runnable syntax guide for AI
   gw --licenses                         TinyCC and musl notices
 
@@ -80,6 +83,34 @@ fn cli() -> Result<u8, String> {
                 include_str!("../vendor/TinyCC.COPYING"),
                 include_str!("../vendor/musl.COPYRIGHT")
             );
+            return Ok(0);
+        }
+        "lsp" => { no_extra(&mut args)?; return tools::lsp(); }
+        "fmt" => {
+            let mut check_only = false;
+            let mut path = None;
+            for arg in args {
+                match arg.to_str() {
+                    Some("--check") => check_only = true,
+                    _ if path.is_none() => path = Some(PathBuf::from(arg)),
+                    _ => return Err("E_CLI use gw fmt FILE [--check]".into()),
+                }
+            }
+            let path = path.ok_or("E_CLI use gw fmt FILE [--check]")?;
+            let source = fs::read_to_string(&path).map_err(|e| format!("E_IO {e}"))?;
+            // Refuse to format what does not parse: never guess.
+            syntax::parse_module(&source).map_err(|e| diagnostic::render(&path.to_string_lossy(), &source, e, false))?;
+            let formatted = tools::format_source(&source);
+            if check_only {
+                if formatted != source {
+                    eprintln!("{}: not formatted; run gw fmt {}", path.display(), path.display());
+                    return Ok(1);
+                }
+                return Ok(0);
+            }
+            if formatted != source {
+                fs::write(&path, formatted).map_err(|e| format!("E_IO {e}"))?;
+            }
             return Ok(0);
         }
         "check" | "run" | "eval" | "build" | "test" => (),
@@ -189,6 +220,31 @@ fn cli() -> Result<u8, String> {
     } else {
         Some(PathBuf::from(&input))
     };
+    // Repeat run/build of unchanged sources (entry + imports) reuses
+    // the cached executable and skips every compiler phase.
+    let cache_material = if matches!(action.as_str(), "run" | "build" | "test") && !is_stdin {
+        import_material(&base_dir, &source)
+    } else { None };
+    if let Some(material) = &cache_material {
+        if let Some(cached) = backend::cli_cache_lookup(material, release) {
+            if action == "build" {
+                let path = match &output {
+                    Some(path) => path.clone(),
+                    None => PathBuf::from(OsString::from_vec(
+                        Path::new(&input).file_name().map(|n| n.as_bytes().to_vec()).unwrap_or_default()
+                    )).with_extension(""),
+                };
+                fs::copy(&cached, &path).map_err(|e| format!("E_IO {e}"))?;
+                return Ok(0);
+            }
+            let status = std::process::Command::new(&cached).args(&program_args).status()
+                .map_err(|e| format!("E_RUN {e}"))?;
+            let code = status.code().map(|n| n as u8).unwrap_or(1);
+            if action == "test" && code == 0 { println!("ok {file}"); }
+            return Ok(code);
+        }
+    }
+    let t0 = std::time::Instant::now();
     let loaded = load_program(entry_path, &file, source, &base_dir)
         .map_err(|e| diagnostic::render_map(&e.0, e.1, json))?;
     let mut functions = loaded.functions;
@@ -203,6 +259,8 @@ fn cli() -> Result<u8, String> {
             pos: 0,
         });
     }
+    if env::var_os("GW_TIMING").is_some() { eprintln!("load {:?}", t0.elapsed()); }
+    let t1 = std::time::Instant::now();
     let types = check::check(&functions, &loaded.records, &loaded.enums, &loaded.consts, &loaded.externs)
         .map_err(|e| diagnostic::render_map(&loaded.map, e, json))?;
     if action == "check" {
@@ -219,8 +277,11 @@ fn cli() -> Result<u8, String> {
             .map(|name| name.as_bytes().to_vec())
             .unwrap_or_else(|| file.as_bytes().to_vec())
     };
+    if env::var_os("GW_TIMING").is_some() { eprintln!("check {:?}", t1.elapsed()); }
+    let t2 = std::time::Instant::now();
     let (program, libs, ffi) =
         emit::emit(&functions, &types, &basename, &loaded.map, action == "eval");
+    if env::var_os("GW_TIMING").is_some() { eprintln!("emit {:?} cbytes {}", t2.elapsed(), program.len()); }
     if action == "build" {
         let path = match output {
             Some(path) => path,
@@ -228,9 +289,12 @@ fn cli() -> Result<u8, String> {
             None => PathBuf::from(OsString::from_vec(basename)).with_extension(""),
         };
         backend::build(&program, Path::new(&input), &path, release, &libs, ffi)?;
+        if let Some(material) = &cache_material {
+            backend::cli_cache_store(material, release, &path);
+        }
         Ok(0)
     } else {
-        let code = backend::run(&program, &program_args, &libs, ffi)?;
+        let code = backend::run(&program, &program_args, &libs, ffi, cache_material.as_deref())?;
         if action == "test" && code == 0 {
             println!("ok {file}");
         }
@@ -291,7 +355,7 @@ fn set_new() -> StrSet = StrSet{items: {}}
 "#;
 
 const STD_HTTP: &str = r#"
-// Plain HTTP/1.1 client (no TLS). HTTPS is not included in this module
+// Plain HTTP/1.1 client (no TLS). For HTTPS use the whatGw TLS stack
 // or a reverse proxy; this helper refuses https:// URLs clearly.
 fn http_get(url: str, timeout_ms: int) -> str! {
     if starts_with(url, "https://") { return err("https not supported by std:http; use TLS stack") }
@@ -507,4 +571,33 @@ fn load_program(
         }
     }
     Ok(Loaded { functions, records, enums, consts, externs, map })
+}
+
+/// Entry source plus contents of every transitively imported file.
+/// Returns None when an import cannot be read (the normal load path
+/// then reports the real error) or for std: modules, whose contents
+/// are versioned with the compiler and covered by the cache key.
+fn import_material(base_dir: &Path, entry_source: &str) -> Option<String> {
+    fn scan(dir: &Path, source: &str, out: &mut String, seen: &mut Vec<PathBuf>, depth: usize) -> Option<()> {
+        if depth > 32 { return None; }
+        out.push_str(source);
+        out.push('\0');
+        for line in source.lines() {
+            let line = line.trim();
+            let Some(rest) = line.strip_prefix("import \"") else { continue };
+            let Some(end) = rest.find('"') else { continue };
+            let path = &rest[..end];
+            if path.starts_with("std:") { out.push_str(path); out.push('\0'); continue; }
+            let full = dir.join(path);
+            let canon = fs::canonicalize(&full).ok()?;
+            if seen.contains(&canon) { continue; }
+            seen.push(canon);
+            let child = fs::read_to_string(&full).ok()?;
+            scan(full.parent().unwrap_or(dir), &child, out, seen, depth + 1)?;
+        }
+        Some(())
+    }
+    let mut out = String::new();
+    scan(base_dir, entry_source, &mut out, &mut Vec::new(), 0)?;
+    Some(out)
 }
