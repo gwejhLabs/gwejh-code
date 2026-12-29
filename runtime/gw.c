@@ -49,6 +49,28 @@ static unsigned char arena_dummy[8];
 
 #include <pthread.h>
 static pthread_mutex_t gc_arena_mutex = PTHREAD_MUTEX_INITIALIZER;
+typedef struct {
+    void *ptr;
+    size_t size;
+    Block *block;
+    int marked;
+} GcObject;
+static GcObject *gc_objects;
+static size_t gc_objects_len, gc_objects_cap;
+static gc_int gc_bytes_since_collect;
+static gc_int gc_threshold = 32 * 1024 * 1024;
+static int gc_workers_active;
+static uintptr_t gc_stack_base;
+static gc_int gc_collect_locked(void);
+static void gc_register_object(void *ptr, size_t size, Block *block) {
+    if (gc_objects_len == gc_objects_cap) {
+        gc_objects_cap = gc_objects_cap ? gc_objects_cap * 2 : 1024;
+        gc_objects = realloc(gc_objects, gc_objects_cap * sizeof(GcObject));
+        if (!gc_objects) fail(0, "R004 out of memory");
+    }
+    gc_objects[gc_objects_len++] = (GcObject){ptr, size, block, 0};
+    gc_bytes_since_collect += (gc_int)size;
+}
 static void *allocate_locked(size_t bytes) {
     if (!bytes) return arena_dummy;
     if (bytes > SIZE_MAX - sizeof(Block) - 7) fail(0, "R004 allocation too large");
@@ -62,6 +84,7 @@ static void *allocate_locked(size_t bytes) {
         block->left = 0;
         block->capacity = size;
         pool = block;
+        gc_register_object(block->bytes, size, block);
         return block->bytes;
     }
     if (!current || current->left < size) {
@@ -77,10 +100,15 @@ static void *allocate_locked(size_t bytes) {
         current = block;
     }
     current->left -= size;
-    return current->bytes + current->left;
+    void *ptr = current->bytes + current->left;
+    gc_register_object(ptr, size, current);
+    return ptr;
 }
 static void *allocate(size_t bytes) {
     pthread_mutex_lock(&gc_arena_mutex);
+    if (gc_threshold > 0 && gc_bytes_since_collect > gc_threshold &&
+        gc_workers_active == 0)
+        gc_collect_locked();
     void *ptr = allocate_locked(bytes);
     pthread_mutex_unlock(&gc_arena_mutex);
     return ptr;
@@ -243,6 +271,17 @@ gc_bool gc_arena_reset(gc_int id) {
             link = &(*link)->next;
         }
     }
+    {
+        size_t kept = 0;
+        for (size_t i = 0; i < gc_objects_len; i++) {
+            uintptr_t addr = (uintptr_t)gc_objects[i].ptr;
+            int dead = 0;
+            for (size_t r = 0; r < ranges_len; r++)
+                if (addr >= ranges[r][0] && addr < ranges[r][1]) dead = 1;
+            if (!dead) gc_objects[kept++] = gc_objects[i];
+        }
+        gc_objects_len = kept;
+    }
     free(ranges);
     while (pool != mark.pool) {
         Block *prev = pool->prev;
@@ -253,6 +292,180 @@ gc_bool gc_arena_reset(gc_int id) {
     if (current) current->left = mark.left;
     marks_len = at; /* this mark and every newer mark are spent */
     return 1;
+}
+
+
+/* ---- hybrid tracing collector over arena blocks ---- */
+static int gc_object_cmp(const void *a, const void *b) {
+    uintptr_t x = (uintptr_t)gc_objects[*(const size_t *)a].ptr;
+    uintptr_t y = (uintptr_t)gc_objects[*(const size_t *)b].ptr;
+    return x < y ? -1 : x > y;
+}
+static size_t *gc_sorted;
+static void gc_mark_word(uintptr_t word, size_t **work, size_t *work_len,
+                         size_t *work_cap) {
+    if (word < 4096 || (word & 7)) return;
+    size_t lo = 0, hi = gc_objects_len;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if ((uintptr_t)gc_objects[gc_sorted[mid]].ptr <= word)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == 0) return;
+    GcObject *object = &gc_objects[gc_sorted[lo - 1]];
+    if (word >= (uintptr_t)object->ptr + object->size || object->marked)
+        return;
+    object->marked = 1;
+    if (*work_len == *work_cap) {
+        *work_cap = *work_cap ? *work_cap * 2 : 1024;
+        *work = realloc(*work, *work_cap * sizeof(size_t));
+        if (!*work) fail(0, "R004 out of memory");
+    }
+    (*work)[(*work_len)++] = gc_sorted[lo - 1];
+}
+static void gc_scan_range(uintptr_t from, uintptr_t to, size_t **work,
+                          size_t *work_len, size_t *work_cap) {
+    if (from > to) { uintptr_t t = from; from = to; to = t; }
+    from = (from + 7) & ~(uintptr_t)7;
+    for (uintptr_t at = from; at + 8 <= to; at += 8) {
+        uintptr_t word;
+        memcpy(&word, (void *)at, 8);
+        gc_mark_word(word, work, work_len, work_cap);
+    }
+}
+static gc_int gc_collect_locked(void) {
+    gc_bytes_since_collect = 0;
+    if (gc_objects_len == 0) return 0;
+    gc_sorted = malloc(gc_objects_len * sizeof(size_t));
+    if (!gc_sorted) fail(0, "R004 out of memory");
+    for (size_t i = 0; i < gc_objects_len; i++) {
+        gc_objects[i].marked = 0;
+        gc_sorted[i] = i;
+    }
+    qsort(gc_sorted, gc_objects_len, sizeof(size_t), gc_object_cmp);
+    size_t *work = NULL, work_len = 0, work_cap = 0;
+    /* Roots: registers (setjmp buffer), stack, map internals. */
+    gc_jmp_buf regs;
+    gc_setjmp(&regs);
+    gc_scan_range((uintptr_t)&regs, (uintptr_t)&regs + sizeof(regs),
+                  &work, &work_len, &work_cap);
+    volatile char stack_marker;
+    uintptr_t sp = (uintptr_t)&stack_marker;
+    uintptr_t base = gc_stack_base ? gc_stack_base : sp + 8 * 1024 * 1024;
+    if (base > sp && base - sp < 512u * 1024 * 1024)
+        gc_scan_range(sp, base, &work, &work_len, &work_cap);
+    for (MapNode *node = map_nodes; node; node = node->next) {
+        gc_mark_word((uintptr_t)node->map, &work, &work_len, &work_cap);
+        /* keys/vals buffers are malloc; scan a generous window via
+         * the map struct words is not enough, so scan internals by
+         * treating the struct's pointer fields as ranges is unsafe.
+         * The map object scan below covers keys/vals pointers only;
+         * values are retained because their slots live in vals, which
+         * we scan through a helper range when marked. */
+    }
+    while (work_len) {
+        GcObject *object = &gc_objects[work[--work_len]];
+        gc_scan_range((uintptr_t)object->ptr,
+                      (uintptr_t)object->ptr + object->size,
+                      &work, &work_len, &work_cap);
+        /* Map values live in malloc buffers, not the arena struct. */
+        for (MapNode *node = map_nodes; node; node = node->next) {
+            if ((void *)node->map != object->ptr) continue;
+            struct { gc_str *keys; gc_slot *vals; gc_int len; } *head =
+                (void *)node->map;
+            if (head->len > 0) {
+                gc_scan_range((uintptr_t)head->keys,
+                              (uintptr_t)head->keys +
+                                  (uintptr_t)head->len * sizeof(gc_str),
+                              &work, &work_len, &work_cap);
+                gc_scan_range((uintptr_t)head->vals,
+                              (uintptr_t)head->vals +
+                                  (uintptr_t)head->len * sizeof(gc_slot),
+                              &work, &work_len, &work_cap);
+            }
+        }
+    }
+    free(work);
+    free(gc_sorted);
+    gc_sorted = NULL;
+    /* Sweep: free blocks with no marked object. */
+    gc_int freed = 0;
+    Block **link = &pool;
+    while (*link) {
+        Block *block = *link;
+        int live = 0;
+        for (size_t i = 0; i < gc_objects_len; i++)
+            if (gc_objects[i].block == block && gc_objects[i].marked) {
+                live = 1;
+                break;
+            }
+        if (live) {
+            link = &block->prev;
+        } else {
+            *link = block->prev;
+            if (current == block) current = NULL;
+            freed += (gc_int)block->capacity;
+            /* Release map internals owned by maps in this block. */
+            MapNode **mlink = &map_nodes;
+            while (*mlink) {
+                uintptr_t addr = (uintptr_t)(*mlink)->map;
+                if (addr >= (uintptr_t)block->bytes &&
+                    addr < (uintptr_t)block->bytes + block->capacity) {
+                    MapNode *dead = *mlink;
+                    *mlink = dead->next;
+                    map_free_internals(dead->map);
+                    free(dead);
+                } else {
+                    mlink = &(*mlink)->next;
+                }
+            }
+            free(block);
+        }
+    }
+    /* Drop registry entries whose block was freed: an entry is dead
+     * when its block is no longer in the pool. Mark survivors by
+     * checking membership through the marked flag of a kept block:
+     * rebuild with a block-membership scan (blocks are few). */
+    size_t kept = 0;
+    for (size_t i = 0; i < gc_objects_len; i++) {
+        int member = 0;
+        for (Block *block = pool; block; block = block->prev)
+            if (block == gc_objects[i].block) { member = 1; break; }
+        if (member) gc_objects[kept++] = gc_objects[i];
+    }
+    gc_objects_len = kept;
+    return freed;
+}
+gc_int gc_collect(void) {
+    pthread_mutex_lock(&gc_arena_mutex);
+    gc_int freed = gc_workers_active ? -1 : gc_collect_locked();
+    pthread_mutex_unlock(&gc_arena_mutex);
+    return freed;
+}
+gc_arr gc_stats(void) {
+    pthread_mutex_lock(&gc_arena_mutex);
+    gc_int live = 0, garbage = 0, blocks = 0;
+    for (size_t i = 0; i < gc_objects_len; i++) {
+        if (gc_objects[i].marked) live += (gc_int)gc_objects[i].size;
+        else garbage += (gc_int)gc_objects[i].size;
+    }
+    for (Block *block = pool; block; block = block->prev) blocks++;
+    gc_int objects = (gc_int)gc_objects_len;
+    pthread_mutex_unlock(&gc_arena_mutex);
+    gc_arr out = gc_array(4, GC_INT);
+    gc_int *data = out.data;
+    data[0] = objects;
+    data[1] = live;
+    data[2] = garbage;
+    data[3] = blocks;
+    return out;
+}
+void gc_set_threshold(gc_int bytes) {
+    pthread_mutex_lock(&gc_arena_mutex);
+    gc_threshold = bytes;
+    pthread_mutex_unlock(&gc_arena_mutex);
 }
 
 gc_int gc_depth_limit = 10000;
@@ -404,6 +617,9 @@ gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
     future->thunk = thunk;
     future->tag = tag;
     future->aux = aux;
+    pthread_mutex_lock(&gc_arena_mutex);
+    gc_workers_active++;
+    pthread_mutex_unlock(&gc_arena_mutex);
     if (pthread_create(&future->thread, NULL, gc_future_main, future) != 0)
         fail(0, "R007 cannot start thread");
     gc_rec rec = gc_record(1);
@@ -413,6 +629,9 @@ gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
 gc_slot gc_await(gc_rec rec, gc_int loc) {
     GcFuture *future = rec[0].p;
     pthread_join(future->thread, NULL);
+    pthread_mutex_lock(&gc_arena_mutex);
+    if (gc_workers_active > 0) gc_workers_active--;
+    pthread_mutex_unlock(&gc_arena_mutex);
     if (future->failed) {
         gc_slot slot;
         slot.s = future->error;
@@ -487,6 +706,7 @@ void gc_channel_close(gc_rec rec) {
 static int gc_argc;
 static char **gc_argv;
 void gc_init(int argc, char **argv) {
+    gc_stack_base = (uintptr_t)&argc + 4096;
     gc_argc = argc;
     gc_argv = argv;
     struct rlimit rl;

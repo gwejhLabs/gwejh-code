@@ -94,7 +94,7 @@ fn builtin(name: &str) -> bool {
             | "fd_poll" | "fd_poll_write" | "tcp_recv_timeout" | "tcp_send_nb"
             | "tcp_set_nonblocking" | "tcp_port" | "zlib_compress" | "zlib_decompress"
             | "gzip_compress" | "gzip_decompress" | "arena_mark" | "arena_reset"
-            | "arena_used" | "term_raw" | "read_key" | "write_str"
+            | "arena_used" | "gc_collect" | "gc_stats" | "gc_set_threshold" | "term_raw" | "read_key" | "write_str"
             | "regex_match" | "regex_find" | "regex_find_all" | "regex_replace" | "regex_split"
             | "regex_valid" | "split" | "join" | "trim" | "trim_start" | "trim_end" | "lower"
             | "upper" | "replace" | "repeat" | "pad_start" | "pad_end" | "sort" | "reverse"
@@ -3883,7 +3883,9 @@ impl<'a> Body<'a, '_> {
         // Fixed-signature builtins: (argument types, return type).
         let fixed: Option<(&[Type], Type)> = match name {
             "args" => Some((&[], Array(Box::new(Str)))),
-            "arena_mark" | "arena_used" => Some((&[], Int)),
+            "arena_mark" | "arena_used" | "gc_collect" => Some((&[], Int)),
+            "gc_stats" => Some((&[], Array(Box::new(Int)))),
+            "gc_set_threshold" => Some((&[Int], Void)),
             "arena_reset" => Some((&[Int], Bool)),
             "input" => Some((&[], Str)),
             "term_raw" => Some((&[Bool], Bool)),

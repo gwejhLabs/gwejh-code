@@ -273,6 +273,17 @@ gc_arr gc_gzip_decompress(gc_str, gc_int);
 gc_int gc_arena_mark(void);
 gc_bool gc_arena_reset(gc_int);
 gc_int gc_arena_used(void);
+/* Hybrid GC: arena allocation stays the fast path; gc_collect()
+ * traces reachable objects conservatively (stack, registers, maps)
+ * and frees whole arena blocks that contain no live object. A block
+ * with one live object is retained whole, so this bounds growth for
+ * loop-style garbage without moving pointers. Collection runs only
+ * when no worker thread is active; gc_collect returns bytes freed,
+ * or -1 while workers run. Auto-collection triggers in allocate
+ * past a threshold (default 32 MiB, gc_set_threshold(0) disables). */
+gc_int gc_collect(void);
+gc_arr gc_stats(void);
+void gc_set_threshold(gc_int);
 
 /* v0.7: FFI str conversion for generated extern wrappers. The copy
  * is scratch memory freed after the call; an embedded NUL ends the

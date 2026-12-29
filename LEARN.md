@@ -1,3 +1,10 @@
+## Version 1.3.8 — hybrid GC
+
+Allocation still goes through the arena; `gc_collect()` now traces
+reachable objects conservatively and frees arena blocks that hold
+only garbage. Collection runs automatically past 32 MiB of
+allocation (`gc_set_threshold` adjusts). See `examples/gc.gw`.
+
 ## Version 1.3.7 — async/await and threads
 
 Calling an `async fn` returns `Future[T]` without blocking; `await`

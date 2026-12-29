@@ -1,0 +1,34 @@
+// GC hybrid: alokasi arena tetap jalur cepat; gc_collect() menelusur
+// objek yang masih terjangkau dan membebaskan blok arena yang isinya
+// sampah semua. Koleksi otomatis jalan melewati ambang 32 MiB.
+record Node { value: int, next: Node? }
+fn make_chain(n: int) -> Node {
+    let head = Node{value: 0, next: none}
+    for i in range(1, n) {
+        head = Node{value: i, next: head}
+    }
+    return head
+}
+let keep = make_chain(1000)
+print("arena sebelum sampah:", arena_used())
+for round in range(20) {
+    let junk = make_chain(5000)
+    if junk.value < 0 { print(round) }
+}
+print("arena sesudah sampah:", arena_used())
+let freed = gc_collect()
+print("gc_collect membebaskan:", freed)
+print("arena sesudah gc:", arena_used())
+print("stats [objek, hidup, sampah, blok]:", gc_stats())
+let total = 0
+let cur: Node? = keep
+let done = false
+while !done {
+    if let node = cur {
+        total += node.value
+        cur = node.next
+    } else {
+        done = true
+    }
+}
+print("rantai yang disimpan utuh, jumlah:", total)

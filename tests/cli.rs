@@ -1121,3 +1121,19 @@ fn async_await_spawn_channel_threads() {
     );
     assert_eq!(out, "85\n10 20 99\n");
 }
+
+#[test]
+fn gc_collect_frees_garbage_keeps_live() {
+    let out = run(
+        "record Node { value: int, next: Node? }\n\
+         fn chain(n: int) -> Node {\n\
+             let head = Node{value: 0, next: none}\n\
+             for i in range(1, n) { head = Node{value: i, next: head} }\n\
+             return head }\n\
+         let keep = chain(100)\n\
+         for round in range(10) { let junk = chain(2000) }\n\
+         let freed = gc_collect()\n\
+         print(freed > 0, keep.value)",
+    );
+    assert_eq!(out, "true 99\n");
+}

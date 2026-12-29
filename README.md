@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.3.7-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.3.8-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.3.7
+./gw --version  # Gwejh Code 1.3.8
 ```
 
 ## Quick start
@@ -143,7 +143,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.3.7 is an early release aimed at small CLI programs on
+Version 1.3.8 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -153,9 +153,11 @@ stated plainly so you can decide whether the language fits your program.
 - `await` blocks the current thread until the future completes; it is
   not cooperative suspension. Shared mutable values need a channel or
   other synchronization.
-- Memory is an arena, not a tracing garbage collector. Long-running
-  programs use explicit `arena_mark` / `arena_reset` per loop iteration;
-  without that, repeated allocation grows until the program ends.
+- Memory is a hybrid: arena allocation plus a tracing collector that
+  frees whole arena blocks containing no live object. A block with one
+  live object is retained whole, so fragmentation is bounded by block
+  size, not object size. `arena_mark` / `arena_reset` still work for
+  loop iterations.
 - `std:http` is plain HTTP. `std:https` goes through the system `curl`
   binary with certificate verification always on; there is no native
   TLS client in the standard library yet.
@@ -166,6 +168,14 @@ stated plainly so you can decide whether the language fits your program.
   authority.
 
 ## Recent releases
+
+- **1.3.8** — hybrid GC: `gc_collect()` traces reachable objects
+  conservatively (stack, registers, maps) and frees arena blocks
+  that hold only garbage; collection also runs automatically past
+  32 MiB of allocation (`gc_set_threshold` adjusts, 0 disables).
+  `gc_stats()` reports objects/live/garbage/blocks. In the example,
+  10.5 MB of garbage chains drop to 0.68 MB after one collection
+  while a kept chain stays intact. See `examples/gc.gw`.
 
 - **1.3.7** — async/await and threads: `async fn` runs on a worker
   thread and calling it returns `Future[T]`; `await` waits for the

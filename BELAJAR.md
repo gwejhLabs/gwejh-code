@@ -1629,3 +1629,13 @@ Memanggil `async fn` tidak memblokir: hasilnya `Future[T]`, dan
 `await`. `spawn(fn() -> T)` menjalankan closure di thread, dan
 `channel[int]()` mengirim nilai antar thread (`send`, `recv`,
 `close`). Contoh penuh: `examples/async.gw`.
+
+## 36. Versi 1.3.8 — GC hybrid
+
+Alokasi tetap lewat arena (cepat), tapi sekarang ada kolektor
+penelusur: `gc_collect()` mencari objek yang masih terjangkau dari
+stack, register, dan map, lalu membebaskan blok arena yang isinya
+sampah semua. Koleksi jalan otomatis sesudah 32 MiB alokasi;
+`gc_set_threshold(0)` mematikannya, `gc_stats()` memberi angka
+objek/hidup/sampah/blok. Blok yang masih berisi satu objek hidup
+dipertahankan utuh. Contoh: `examples/gc.gw`.
