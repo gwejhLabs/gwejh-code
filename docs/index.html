@@ -3,213 +3,342 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gwejh Code — bahasa pemrograman ringkas untuk AI dan manusia</title>
-<meta name="description" content="Gwejh Code 0.8: bahasa bertipe statis yang ringkas, cepat, error jelas, satu executable. Regex aman, rest, pipe, method record, optional, result, enum, match, JSON, subprocess tanpa shell.">
+<title>Gwejh Code — bahasa ringkas untuk AI dan manusia</title>
+<meta name="description" content="Gwejh Code 0.8.0: bahasa bertipe statis yang ringkas, cepat, error jelas satu baris, hasil build satu executable statis Linux x86-64.">
 <style>
-:root{--bg:#f4f1fb;--card:#fff;--ink:#241b3a;--muted:#6b6285;--violet:#7c5cd6;--violet2:#a78bfa;--soft:#ede8fb;--code:#1e1832;--radius:22px}
+:root{
+--bg:#0d0b1e;--bg2:#120e2e;--surface:#17133a;--glass:rgba(255,255,255,.06);
+--ink:#edebff;--muted:#b6b0d8;--violet:#8b5cf6;--violet2:#a78bfa;
+--pink:#ff3d9a;--cyan:#2de2e6;--ok:#3dd68c;--line:rgba(167,139,250,.22);
+--code:#0a0820;--radius:20px;
+--font:"Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
+--mono:ui-monospace,"Cascadia Code","JetBrains Mono",Consolas,monospace}
 *{box-sizing:border-box;margin:0}
 html{scroll-behavior:smooth}
-body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink);line-height:1.65;overflow-x:hidden}
-.blob{position:fixed;border-radius:50%;filter:blur(70px);opacity:.45;z-index:-1;animation:drift 14s ease-in-out infinite alternate}
-.b1{width:420px;height:420px;background:#c4b5fd;top:-140px;right:-120px}
-.b2{width:340px;height:340px;background:#fbcfe8;bottom:-120px;left:-100px;animation-delay:-6s}
-@keyframes drift{to{transform:translate(-40px,50px) scale(1.12)}}
-.wrap{max-width:1020px;margin:0 auto;padding:0 20px}
-nav{display:flex;justify-content:space-between;align-items:center;padding:22px 0;flex-wrap:wrap;gap:10px}
-.logo{font-weight:800;font-size:1.25rem}.logo span{color:var(--violet)}
-nav a{color:var(--muted);text-decoration:none;margin-left:18px;font-weight:600}
-nav a:hover{color:var(--violet)}
-.hero{text-align:center;padding:56px 0 40px;animation:rise .8s ease both}
-@keyframes rise{from{opacity:0;transform:translateY(24px)}}
-.badge{display:inline-block;background:var(--soft);color:var(--violet);font-weight:700;padding:6px 16px;border-radius:999px;font-size:.85rem}
-h1{font-size:clamp(2.4rem,7vw,4.2rem);line-height:1.12;margin:18px 0 14px}
-h1 .grad{background:linear-gradient(90deg,var(--violet),#d16bd5);-webkit-background-clip:text;background-clip:text;color:transparent}
-.hero p{color:var(--muted);font-size:1.12rem;max-width:640px;margin:0 auto 28px}
-.btn{display:inline-block;padding:14px 30px;border-radius:999px;font-weight:700;text-decoration:none;transition:transform .2s,box-shadow .2s;margin:4px}
+body{font-family:var(--font);background:radial-gradient(900px 500px at 85% -5%,rgba(139,92,246,.35),transparent 60%),radial-gradient(700px 420px at -10% 30%,rgba(45,226,230,.14),transparent 60%),linear-gradient(180deg,var(--bg),var(--bg2));color:var(--ink);line-height:1.65;overflow-x:hidden}
+a{color:var(--cyan)}
+:focus-visible{outline:3px solid var(--cyan);outline-offset:3px;border-radius:8px}
+.wrap{max-width:1140px;margin:0 auto;padding:0 20px}
+header.top{position:sticky;top:0;z-index:40;backdrop-filter:blur(14px);background:rgba(13,11,30,.72);border-bottom:1px solid var(--line)}
+.topin{display:flex;align-items:center;gap:14px;padding:12px 20px;max-width:1140px;margin:0 auto}
+.burger{flex:0 0 auto;width:46px;height:46px;border:1px solid var(--line);border-radius:14px;background:var(--glass);cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px}
+.burger span{display:block;width:22px;height:3px;border-radius:3px;background:var(--ink)}
+.logo{font-weight:800;font-size:1.25rem;letter-spacing:.2px;white-space:nowrap}
+.logo b{color:var(--violet2)}
+.logo small{display:block;font-size:.68rem;font-weight:600;color:var(--muted);letter-spacing:.14em;text-transform:uppercase}
+.spacer{flex:1}
+.lang{display:flex;gap:4px;background:var(--glass);border:1px solid var(--line);border-radius:999px;padding:4px}
+.lang button{border:0;background:transparent;padding:7px 15px;border-radius:999px;cursor:pointer;font-weight:700;color:var(--muted);font-family:var(--font)}
+.lang button.active{background:var(--violet);color:#fff}
+.drawer{position:fixed;top:0;left:0;z-index:60;width:min(310px,86vw);height:100dvh;background:linear-gradient(180deg,#1b1550,#120e2e);border-right:1px solid var(--line);box-shadow:24px 0 60px rgba(0,0,0,.5);padding:22px;transform:translateX(-106%);transition:transform .32s ease;display:flex;flex-direction:column;gap:4px;overflow-y:auto}
+.drawer.open{transform:none}
+.drawer .dhead{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.drawer a{color:var(--ink);text-decoration:none;font-weight:650;padding:12px 14px;border-radius:14px;display:flex;justify-content:space-between;align-items:center}
+.drawer a:hover{background:var(--glass);color:var(--cyan)}
+.drawer a small{color:var(--muted);font-weight:600}
+.close{width:42px;height:42px;border:1px solid var(--line);border-radius:12px;background:var(--glass);color:var(--ink);font-size:1.1rem;cursor:pointer}
+.scrim{position:fixed;inset:0;z-index:55;background:rgba(5,3,18,.6);opacity:0;pointer-events:none;transition:opacity .3s}
+.scrim.open{opacity:1;pointer-events:auto}
+.hero{padding:64px 0 30px;display:grid;gap:34px}
+.badge{display:inline-flex;gap:8px;align-items:center;background:var(--glass);border:1px solid var(--line);color:var(--violet2);font-weight:700;padding:7px 16px;border-radius:999px;font-size:.85rem}
+.badge i{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block}
+h1{font-size:clamp(2.5rem,7.5vw,4.6rem);line-height:1.08;margin:20px 0 16px;letter-spacing:-.5px}
+h1 .grad{background:linear-gradient(92deg,var(--violet2),var(--pink) 60%,var(--cyan));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{color:var(--muted);font-size:1.14rem;max-width:660px}
+.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:28px}
+.btn{display:inline-block;padding:14px 28px;border-radius:999px;font-weight:750;text-decoration:none;transition:transform .2s,box-shadow .2s;border:1px solid transparent}
 .btn:hover{transform:translateY(-3px)}
-.btn-main{background:var(--violet);color:#fff;box-shadow:0 12px 28px rgba(124,92,214,.35)}
-.btn-soft{background:var(--card);color:var(--ink);box-shadow:0 8px 22px rgba(36,27,58,.10)}
-section{padding:34px 0}
-h2{font-size:1.7rem;margin-bottom:8px}
-.sub{color:var(--muted);margin-bottom:24px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px}
-.card{background:var(--card);border-radius:var(--radius);padding:24px;box-shadow:0 10px 30px rgba(36,27,58,.08);transition:transform .25s,box-shadow .25s;animation:rise .7s ease both}
-.card:hover{transform:translateY(-5px);box-shadow:0 18px 40px rgba(36,27,58,.14)}
-.card h3{margin-bottom:6px}.card p{color:var(--muted);font-size:.96rem}
-.card code,.why code{background:var(--soft);color:var(--violet);padding:1px 7px;border-radius:8px;font-size:.88em}
-pre{background:var(--code);color:#e9e4fb;border-radius:var(--radius);padding:26px;overflow-x:auto;font-size:.92rem;line-height:1.7;box-shadow:0 18px 44px rgba(30,24,50,.35)}
-pre .c{color:#9d8fd0}pre .k{color:#c4b5fd}pre .s{color:#f9a8d4}
-.why{background:var(--card);border-radius:var(--radius);padding:30px;box-shadow:0 10px 30px rgba(36,27,58,.08)}
+.btn-main{background:linear-gradient(92deg,var(--violet),var(--pink));color:#fff;box-shadow:0 14px 34px rgba(255,61,154,.30)}
+.btn-ghost{background:var(--glass);color:var(--ink);border-color:var(--line)}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:36px}
+.stat{background:var(--glass);border:1px solid var(--line);border-radius:var(--radius);padding:18px;backdrop-filter:blur(10px)}
+.stat b{font-size:1.7rem;display:block;line-height:1.1}
+.stat span{color:var(--muted);font-size:.88rem}
+.win{background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.02));border:1px solid var(--line);border-radius:24px;overflow:hidden;box-shadow:0 30px 70px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.03) inset}
+.winbar{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line);background:rgba(255,255,255,.04)}
+.dot{width:12px;height:12px;border-radius:50%}
+.tabs{display:flex;gap:6px;margin-left:10px;flex-wrap:wrap}
+.tab{border:1px solid var(--line);background:transparent;color:var(--muted);padding:6px 14px;border-radius:999px;cursor:pointer;font-family:var(--mono);font-size:.8rem}
+.tab.active{background:var(--violet);color:#fff;border-color:var(--violet)}
+pre{font-family:var(--mono);background:var(--code);color:#e9e4fb;padding:24px;overflow-x:auto;font-size:.9rem;line-height:1.75;min-height:300px}
+pre .k{color:#c4b5fd}pre .s{color:#f9a8d4}pre .c{color:#8f86c2}pre .n{color:#7dd3fc}
+.cursor{display:inline-block;width:9px;height:1.05em;background:var(--cyan);vertical-align:-2px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.out{border-top:1px solid var(--line);padding:14px 24px;font-family:var(--mono);font-size:.86rem;color:var(--ok);background:rgba(61,214,140,.06);white-space:pre-wrap}
+section{padding:52px 0 8px}
+.eyebrow{color:var(--cyan);font-weight:800;letter-spacing:.16em;text-transform:uppercase;font-size:.76rem}
+h2{font-size:clamp(1.8rem,4.5vw,2.6rem);line-height:1.15;margin:10px 0 10px}
+.sub{color:var(--muted);max-width:720px;margin-bottom:28px}
+.bento{display:grid;grid-template-columns:1fr;gap:16px}
+.card{background:var(--glass);border:1px solid var(--line);border-radius:var(--radius);padding:26px;backdrop-filter:blur(10px);transition:transform .25s,border-color .25s}
+.card:hover{transform:translateY(-4px);border-color:rgba(45,226,230,.5)}
+.card h3{margin-bottom:8px;font-size:1.12rem}
+.card p{color:var(--muted);font-size:.97rem}
+.card code,.why code{background:rgba(139,92,246,.18);color:#d6c9ff;padding:1px 7px;border-radius:8px;font-family:var(--mono);font-size:.86em}
+.big{font-size:2.2rem;font-weight:800;line-height:1}
+.term{position:relative}
+.copy{position:absolute;top:14px;right:14px;border:1px solid var(--line);background:rgba(255,255,255,.08);color:var(--ink);padding:8px 16px;border-radius:999px;cursor:pointer;font-weight:700;font-family:var(--font)}
+.copy:hover{background:var(--violet);color:#fff}
+.vs{display:grid;gap:16px}
+.vs .card.bad{border-color:rgba(255,61,154,.35)}
+.vs .card.good{border-color:rgba(61,214,140,.4)}
+.vs ul{list-style:none;padding:0;color:var(--muted)}
+.vs li{padding:7px 0;border-bottom:1px dashed rgba(167,139,250,.18)}
+.vs li:last-child{border-bottom:0}
+.docs{display:grid;gap:16px}
+.docs a.card{text-decoration:none;color:var(--ink);display:block}
+.docs .go{color:var(--cyan);font-weight:750}
+.why{background:var(--glass);border:1px solid var(--line);border-radius:var(--radius);padding:30px;backdrop-filter:blur(10px)}
 .why p{color:var(--muted);margin-bottom:12px}
-footer{text-align:center;color:var(--muted);padding:44px 0 54px;font-size:.92rem}
-footer a{color:var(--violet);font-weight:600;text-decoration:none}
-@media(max-width:560px){nav a{margin-left:12px}.hero{padding-top:34px}pre{padding:18px;font-size:.82rem}}
-.langtoggle{position:fixed;top:14px;right:14px;z-index:10;display:flex;gap:4px;background:rgba(255,255,255,.85);border:1px solid #ddd;border-radius:999px;padding:4px;box-shadow:0 4px 18px rgba(0,0,0,.08)} .langtoggle button{border:0;background:transparent;padding:6px 14px;border-radius:999px;cursor:pointer;font-weight:700;color:#555} .langtoggle button.active{background:#6d4bd8;color:#fff}
-.burger{position:fixed;top:14px;left:14px;z-index:30;width:46px;height:46px;border:0;border-radius:14px;background:rgba(255,255,255,.9);box-shadow:0 4px 18px rgba(0,0,0,.10);cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px}.burger span{display:block;width:22px;height:3px;border-radius:3px;background:var(--ink)}
-.drawer{position:fixed;top:0;left:0;z-index:29;width:min(300px,84vw);height:100dvh;background:var(--card);box-shadow:18px 0 44px rgba(36,27,58,.18);padding:84px 26px 26px;transform:translateX(-105%);transition:transform .3s ease;display:flex;flex-direction:column;gap:6px}
-.drawer.open{transform:none}.drawer a{color:var(--ink);text-decoration:none;font-weight:700;padding:12px 14px;border-radius:14px}.drawer a:hover{background:var(--soft);color:var(--violet)}
-.scrim{position:fixed;inset:0;z-index:28;background:rgba(36,27,58,.35);opacity:0;pointer-events:none;transition:opacity .3s}.scrim.open{opacity:1;pointer-events:auto}
-
-nav{padding:22px 120px 22px 64px}
-nav>div:last-child{display:none}
-@media(max-width:560px){nav{padding:20px 108px 10px 60px}.logo{font-size:1.1rem}}
+.why ul{color:var(--muted);padding-left:20px}
+details{background:var(--glass);border:1px solid var(--line);border-radius:16px;padding:18px 22px;margin-bottom:12px}
+summary{cursor:pointer;font-weight:750}
+details p{color:var(--muted);margin-top:10px}
+footer{border-top:1px solid var(--line);margin-top:64px;padding:44px 0 56px;color:var(--muted)}
+.fgrid{display:grid;gap:26px}
+footer a{color:var(--muted);text-decoration:none;display:block;padding:4px 0}
+footer a:hover{color:var(--cyan)}
+footer h4{color:var(--ink);margin-bottom:10px}
+.reveal{opacity:0;transform:translateY(26px);transition:opacity .7s ease,transform .7s ease}
+.reveal.in{opacity:1;transform:none}
+@media(min-width:768px){
+.hero{grid-template-columns:1.05fr .95fr;align-items:center;padding-top:84px}
+.stats{grid-template-columns:repeat(4,1fr)}
+.bento{grid-template-columns:repeat(3,1fr)}
+.bento .wide{grid-column:span 2}
+.bento .tall{grid-row:span 2}
+.vs{grid-template-columns:1fr 1fr}
+.docs{grid-template-columns:repeat(3,1fr)}
+.fgrid{grid-template-columns:2fr 1fr 1fr 1fr}
+}
+@media(prefers-reduced-motion:reduce){
+*{animation:none!important;transition:none!important}
+html{scroll-behavior:auto}
+.reveal{opacity:1;transform:none}
+}
 </style>
 </head>
 <body>
-<div class="langtoggle"><button id="btn-en" onclick="setLang('en')">EN</button><button id="btn-id" onclick="setLang('id')">ID</button></div>
-<button class="burger" aria-label="Menu" onclick="toggleMenu()"><span></span><span></span><span></span></button>
+<header class="top"><div class="topin">
+<button class="burger" aria-label="Menu" aria-expanded="false" id="burger" onclick="toggleMenu()"><span></span><span></span><span></span></button>
+<div class="logo">gwejh<b>Code</b><small data-id="Bahasa pemrograman" data-en="Programming language">Bahasa pemrograman</small></div>
+<div class="spacer"></div>
+<div class="lang"><button id="btn-en" onclick="setLang('en')">EN</button><button id="btn-id" onclick="setLang('id')">ID</button></div>
+</div></header>
 <div class="scrim" id="scrim" onclick="toggleMenu()"></div>
-<aside class="drawer" id="drawer">
-<a href="#beranda" onclick="toggleMenu()">Beranda</a>
-<a href="#fitur" onclick="toggleMenu()">Fitur</a>
-<a href="#contoh" onclick="toggleMenu()">Contoh</a>
-<a href="#mulai" onclick="toggleMenu()">Instalasi</a>
-<a href="https://github.com/gwejhLabs/gwejh-code/blob/main/BELAJAR.md">Dokumentasi</a>
-<a href="#status" onclick="toggleMenu()">Status</a>
-<a href="#lisensi" onclick="toggleMenu()">Lisensi</a>
-<a href="https://github.com/gwejhLabs/gwejh-code">GitHub</a>
+<aside class="drawer" id="drawer" aria-label="Menu">
+<div class="dhead"><div class="logo">gwejh<b>Code</b></div><button class="close" aria-label="Tutup" onclick="toggleMenu()">✕</button></div>
+<a href="#beranda" onclick="toggleMenu()"><span data-id="Beranda" data-en="Home">Beranda</span><small>0.8.0</small></a>
+<a href="#fitur" onclick="toggleMenu()"><span data-id="Fitur" data-en="Features">Fitur</span><small>regex · pipe</small></a>
+<a href="#contoh" onclick="toggleMenu()"><span data-id="Contoh" data-en="Example">Contoh</span><small>.gw</small></a>
+<a href="#instalasi" onclick="toggleMenu()"><span data-id="Instalasi" data-en="Installation">Instalasi</span><small>make</small></a>
+<a href="#dokumentasi" onclick="toggleMenu()"><span data-id="Dokumentasi" data-en="Documentation">Dokumentasi</span><small>EN · ID</small></a>
+<a href="#status" onclick="toggleMenu()"><span data-id="Status" data-en="Status">Status</span><small>Linux x86-64</small></a>
+<a href="#lisensi" onclick="toggleMenu()"><span data-id="Lisensi" data-en="License">Lisensi</span><small>Apache-2.0</small></a>
+<a href="#faq" onclick="toggleMenu()"><span>FAQ</span><small>?</small></a>
+<a href="https://github.com/gwejhLabs/gwejh-code"><span>GitHub</span><small>gwejhLabs</small></a>
 </aside>
-<div class="blob b1"></div><div class="blob b2"></div>
-<div class="wrap">
-<nav>
-  <div class="logo">gwejh<span>Code</span></div>
-  <div>
-    <a href="#fitur">Fitur</a><a href="#contoh">Contoh</a><a href="#mulai">Mulai</a>
-    <a href="https://github.com/gwejhLabs/gwejh-code">GitHub</a>
-  </div>
-</nav>
-
-<header class="hero" id="beranda">
-  <span class="badge">Versi 0.8.0 · Linux x86-64 · satu executable</span>
-  <h1>Bahasa yang mudah digunakan <span class="grad">AI</span>,<br>mudah dipelajari <span class="grad">manusia</span></h1>
-  <p>Gwejh Code adalah bahasa bertipe statis yang ringkas dan cepat, pesan kesalahannya jelas satu baris, dan hasil build satu executable statis. Satu cara jelas untuk tiap tugas, supaya tidak membingungkan.</p>
-  <a class="btn btn-main" href="#mulai">Memulai</a>
-  <a class="btn btn-soft" href="https://github.com/gwejhLabs/gwejh-code/blob/main/BELAJAR.md">Panduan belajar</a>
-</header>
+<main class="wrap">
+<div class="hero" id="beranda">
+<div>
+<span class="badge"><i></i><span data-id="Versi 0.8.0 · Linux x86-64 · Apache-2.0" data-en="Version 0.8.0 · Linux x86-64 · Apache-2.0">Versi 0.8.0 · Linux x86-64 · Apache-2.0</span></span>
+<h1><span data-id="Bahasa yang mudah digunakan" data-en="A language that is easy for">Bahasa yang mudah digunakan</span> <span class="grad">AI</span>,<br><span data-id="mudah dipelajari" data-en="and easy for">mudah dipelajari</span> <span class="grad" data-id="manusia" data-en="humans to learn">manusia</span></h1>
+<p class="lead" data-id="Gwejh Code adalah bahasa bertipe statis yang ringkas dan cepat. Pesan kesalahannya jelas dalam satu baris, hasil build-nya satu executable statis, dan satu cara jelas dipakai untuk tiap tugas supaya kode mudah ditulis, diperiksa, dan dihafal." data-en="Gwejh Code is a compact, statically typed language that is fast. Its errors are clear in a single line, it builds to one static executable, and one clear way is used for each task so code is easy to write, check, and memorize.">Gwejh Code adalah bahasa bertipe statis yang ringkas dan cepat. Pesan kesalahannya jelas dalam satu baris, hasil build-nya satu executable statis, dan satu cara jelas dipakai untuk tiap tugas supaya kode mudah ditulis, diperiksa, dan dihafal.</p>
+<div class="actions">
+<a class="btn btn-main" href="#instalasi" data-id="Memulai" data-en="Get started">Memulai</a>
+<a class="btn btn-ghost" href="https://github.com/gwejhLabs/gwejh-code/blob/main/BELAJAR.md" data-id="Panduan belajar" data-en="Language guide">Panduan belajar</a>
+<a class="btn btn-ghost" href="https://github.com/gwejhLabs/gwejh-code">GitHub</a>
+</div>
+<div class="stats">
+<div class="stat"><b>0.8.0</b><span data-id="versi saat ini" data-en="current version">versi saat ini</span></div>
+<div class="stat"><b>1</b><span data-id="executable statis hasil build" data-en="static executable per build">executable statis hasil build</span></div>
+<div class="stat"><b>121</b><span data-id="token, lima fungsi acuan" data-en="tokens, five reference functions">token, lima fungsi acuan</span></div>
+<div class="stat"><b>8</b><span data-id="program contoh di repositori" data-en="example programs in the repo">program contoh di repositori</span></div>
+</div>
+</div>
+<div class="win reveal">
+<div class="winbar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span>
+<div class="tabs">
+<button class="tab active" onclick="showTab(0,this)">fondasi.gw</button>
+<button class="tab" onclick="showTab(1,this)">regex.gw</button>
+<button class="tab" onclick="showTab(2,this)">pipe.gw</button>
+</div></div>
+<pre id="codebox"></pre>
+<div class="out" id="outbox"></div>
+</div>
+</div>
 
 <section id="fitur">
-  <h2>Fondasi bahasa modern</h2>
-  <p class="sub">Fitur dipilih berdasarkan kegunaan dan kejelasan. Fitur yang menambah kerumitan tanpa manfaat yang sebanding tidak disertakan.</p>
-  <div class="grid">
-    <div class="card"><h3>Regex yang aman</h3><p><code>regex_match</code>, <code>regex_find</code>, <code>regex_replace</code>, <code>regex_split</code> tanpa backtracking, sehingga pola berbahaya tidak dapat membuat program berhenti merespons. Sesuai untuk parsing perintah dan teks terstruktur.</p></div>
-    <div class="card"><h3>Rest, spread, pipe</h3><p><code>fn total(...nums: int)</code>, <code>total(...xs)</code>, dan <code>" teks " |&gt; trim() |&gt; upper()</code> mengalir dari kiri ke kanan.</p></div>
-    <div class="card"><h3>Method pada record</h3><p><code>obj.method(args)</code> dengan <code>self</code> yang jelas dan nilai bawaan field. Tanpa inheritance, komposisi lebih mudah dilacak.</p></div>
-    <div class="card"><h3>Optional dan result</h3><p><code>T?</code> dengan <code>none</code>, <code>??</code>, <code>?.</code> dan <code>T!</code> dengan <code>ok</code>/<code>err</code>/<code>try</code>. Kegagalan ditangani secara eksplisit.</p></div>
-    <div class="card"><h3>Enum dan match</h3><p><code>enum Status { Pending, Done }</code> dipilih dengan <code>match</code> tanpa fallthrough, tidak perlu <code>break</code>.</p></div>
-    <div class="card"><h3>JSON dan subprocess aman</h3><p>JSON dengan batas ukuran dan kedalaman yang jelas, plus <code>run_cmd(argv, timeout, max)</code> menjalankan program lain <b>tanpa shell</b>, sehingga tidak ada celah injeksi perintah.</p></div>
-  </div>
+<p class="eyebrow" data-id="Kenapa Gwejh Code" data-en="Why Gwejh Code">Kenapa Gwejh Code</p>
+<h2 data-id="Fondasi bahasa modern, tanpa kerumitan berlebih" data-en="A modern language foundation, without excess complexity">Fondasi bahasa modern, tanpa kerumitan berlebih</h2>
+<p class="sub" data-id="Fitur dipilih berdasarkan kegunaan dan kejelasan. Yang menambah kerumitan tanpa manfaat sebanding sengaja tidak disertakan." data-en="Features are chosen for usefulness and clarity. Anything that adds complexity without a comparable benefit is deliberately left out.">Fitur dipilih berdasarkan kegunaan dan kejelasan. Yang menambah kerumitan tanpa manfaat sebanding sengaja tidak disertakan.</p>
+<div class="bento">
+<div class="card wide reveal"><div class="big">0<span style="color:var(--pink)">.</span></div><h3 data-id="Regex tanpa backtracking" data-en="Regex without backtracking">Regex tanpa backtracking</h3><p><code>regex_match</code> <code>regex_find</code> <code>regex_replace</code> <code>regex_split</code> <span data-id="memakai Thompson NFA dan Pike VM, sehingga pola berbahaya tidak dapat membuat program berhenti merespons. Cocok untuk parsing perintah dan teks terstruktur." data-en="use a Thompson NFA and Pike VM, so hostile patterns cannot make a program stop responding. Suitable for parsing commands and structured text.">memakai Thompson NFA dan Pike VM, sehingga pola berbahaya tidak dapat membuat program berhenti merespons. Cocok untuk parsing perintah dan teks terstruktur.</span></p></div>
+<div class="card reveal"><h3>Rest · spread · pipe</h3><p><code>fn total(...nums: int)</code>, <code>total(...xs)</code>, <code>" teks " |&gt; trim() |&gt; upper()</code> <span data-id="mengalir dari kiri ke kanan, seperti cara membaca kalimat." data-en="flow left to right, the way a sentence is read.">mengalir dari kiri ke kanan, seperti cara membaca kalimat.</span></p></div>
+<div class="card reveal"><h3 data-id="Method pada record" data-en="Record methods">Method pada record</h3><p><code>obj.method(args)</code> <span data-id="dengan" data-en="with">dengan</span> <code>self</code> <span data-id="yang jelas dan nilai bawaan field. Tanpa inheritance, komposisi lebih mudah dilacak." data-en="made explicit and default field values. Without inheritance, composition is easier to follow.">yang jelas dan nilai bawaan field. Tanpa inheritance, komposisi lebih mudah dilacak.</span></p></div>
+<div class="card reveal"><h3>Optional &amp; result</h3><p><code>T?</code> <code>none</code> <code>??</code> <code>?.</code> <span data-id="dan" data-en="and">dan</span> <code>T!</code> <code>ok</code> <code>err</code> <code>try</code>. <span data-id="Kegagalan ditangani eksplisit, bukan exception tersembunyi." data-en="Failures are handled explicitly, not as hidden exceptions.">Kegagalan ditangani eksplisit, bukan exception tersembunyi.</span></p></div>
+<div class="card reveal"><h3>Enum &amp; match</h3><p><code>enum Status { Pending, Done }</code> <span data-id="dipilih dengan" data-en="selected with">dipilih dengan</span> <code>match</code> <span data-id="tanpa fallthrough, tidak perlu" data-en="without fallthrough, no">tanpa fallthrough, tidak perlu</span> <code>break</code>.</p></div>
+<div class="card wide reveal"><h3 data-id="JSON berbatas dan subprocess tanpa shell" data-en="Bounded JSON and shell-free subprocesses">JSON berbatas dan subprocess tanpa shell</h3><p><span data-id="JSON dengan batas ukuran dan kedalaman yang jelas, plus" data-en="JSON with clear size and depth limits, plus">JSON dengan batas ukuran dan kedalaman yang jelas, plus</span> <code>run_cmd(argv, timeout, max)</code> <span data-id="menjalankan program lain tanpa shell, sehingga tidak ada celah injeksi perintah. Modul bawaan" data-en="runs another program without a shell, so there is no command-injection gap. Built-in modules">menjalankan program lain tanpa shell, sehingga tidak ada celah injeksi perintah. Modul bawaan</span> <code>std:queue</code> <code>std:set</code> <code>std:http</code>, <span data-id="dan FFI" data-en="and">dan FFI</span> <code>extern</code> <span data-id="untuk fungsi C terpilih." data-en="FFI for selected C functions.">untuk fungsi C terpilih.</span></p></div>
+<div class="card reveal"><h3 data-id="Error satu baris" data-en="One-line errors">Error satu baris</h3><p><code>gw check --json</code> <span data-id="mengembalikan diagnostik terstruktur: file, baris, kolom, kode, pesan. Mudah dibaca manusia dan AI." data-en="returns a structured diagnostic: file, line, column, code, message. Easy for humans and AI to read.">mengembalikan diagnostik terstruktur: file, baris, kolom, kode, pesan. Mudah dibaca manusia dan AI.</span></p></div>
+</div>
 </section>
 
 <section id="contoh">
-  <h2>Contoh</h2>
-  <p class="sub">Dari <code>examples/fondasi.gw</code> di repositori, terverifikasi berjalan.</p>
+<p class="eyebrow" data-id="Rasa sintaksnya" data-en="The feel of the syntax">Rasa sintaksnya</p>
+<h2 data-id="Contoh" data-en="Example">Contoh</h2>
+<p class="sub"><span data-id="Dari" data-en="From">Dari</span> <code>examples/fondasi.gw</code> <span data-id="di repositori, terverifikasi berjalan." data-en="in the repository, verified to run.">di repositori, terverifikasi berjalan.</span></p>
+<div class="win reveal"><div class="winbar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span style="margin-left:10px;font-family:var(--mono);font-size:.82rem;color:var(--muted)">examples/fondasi.gw</span></div>
 <pre><span class="k">record</span> User {
     name: str,
-    age: int = 0,
+    age: int = <span class="n">0</span>,
     <span class="k">fn</span> greet(prefix: str = <span class="s">"halo"</span>) -&gt; str = prefix + <span class="s">" "</span> + self.name
 }
 <span class="k">fn</span> total(...nums: int) -&gt; int = sum(nums)
 
-<span class="k">let</span> u = User{name: <span class="s">"Pengguna"</span>, age: 20}
-print(u.greet(), total(1, 2, 3))
-print(<span class="s">"  x "</span> |&gt; trim() |&gt; upper())
+<span class="k">let</span> u = User{name: <span class="s">"Pengguna"</span>, age: <span class="n">20</span>}
+print(u.greet(), total(<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>), <span class="s">"  x "</span> |&gt; trim() |&gt; upper())
 print(regex_find(<span class="s">"^\\.([a-z]+) (.+)$"</span>, <span class="s">".menu halo"</span>))</pre>
+<div class="out">$ gw run examples/fondasi.gw
+halo Pengguna 6 X</div>
+</div>
 </section>
 
-<section id="mulai">
-  <h2>Memulai</h2>
-  <p class="sub">Kloning repositori, lalu bangun compiler dengan Make. Diperlukan Rust/Cargo 1.77+, GCC, dan GNU Make.</p>
-<pre>git clone https://github.com/gwejhLabs/gwejh-code.git
+<section id="instalasi">
+<p class="eyebrow" data-id="Mulai dalam semenit" data-en="Start in a minute">Mulai dalam semenit</p>
+<h2 data-id="Instalasi" data-en="Installation">Instalasi</h2>
+<p class="sub" data-id="Kloning repositori lalu bangun compiler dengan Make. Diperlukan Linux x86-64, Rust/Cargo 1.77+, GCC, binutils, dan GNU Make. Arsip TinyCC dan musl sudah disertakan di vendor/, tanpa dependensi crate eksternal." data-en="Clone the repository and build the compiler with Make. Linux x86-64, Rust/Cargo 1.77+, GCC, binutils, and GNU Make are required. TinyCC and musl archives are included under vendor/, with no external crate dependencies.">Kloning repositori lalu bangun compiler dengan Make. Diperlukan Linux x86-64, Rust/Cargo 1.77+, GCC, binutils, dan GNU Make. Arsip TinyCC dan musl sudah disertakan di vendor/, tanpa dependensi crate eksternal.</p>
+<div class="win term reveal"><button class="copy" id="copybtn" onclick="copyInstall()" data-id="Salin" data-en="Copy">Salin</button>
+<pre id="installcode" style="min-height:0">rustup target add x86_64-unknown-linux-musl
+git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
+make test
+make portable
 ./gw --version
-./gw run examples/fondasi.gw
-./gw build examples/stok.gw -o stok
-./stok</pre>
-  <p class="sub" style="margin-top:18px">Jalankan <code>make test</code> untuk pengujian dan <code>make portable</code> untuk membangun binary <code>gw</code>. Rincian prasyarat tersedia di README.</p>
+./gw run examples/fondasi.gw</pre></div>
+</section>
+
+<section>
+<p class="eyebrow" data-id="Perbandingan" data-en="Comparison">Perbandingan</p>
+<h2 data-id="Cara lama, cara Gwejh Code" data-en="The old way, the Gwejh Code way">Cara lama, cara Gwejh Code</h2>
+<div class="vs">
+<div class="card bad reveal"><h3 data-id="Umumnya" data-en="Typically">Umumnya</h3><ul>
+<li data-id="Regex backtracking bisa macet oleh pola jahat" data-en="Backtracking regex can hang on hostile patterns">Regex backtracking bisa macet oleh pola jahat</li>
+<li data-id="Subprocess lewat shell membuka celah injeksi" data-en="Shell subprocesses open an injection gap">Subprocess lewat shell membuka celah injeksi</li>
+<li data-id="Error panjang, lokasi masalah harus dicari" data-en="Long errors, the problem location must be hunted">Error panjang, lokasi masalah harus dicari</li>
+<li data-id="Banyak cara untuk tugas yang sama" data-en="Many ways to do the same task">Banyak cara untuk tugas yang sama</li>
+</ul></div>
+<div class="card good reveal"><h3>Gwejh Code</h3><ul>
+<li data-id="Regex NFA tanpa backtracking, pola jahat tetap aman" data-en="NFA regex without backtracking, hostile patterns stay safe">Regex NFA tanpa backtracking, pola jahat tetap aman</li>
+<li data-id="run_cmd tanpa shell, ada batas waktu dan keluaran" data-en="run_cmd without a shell, with time and output limits">run_cmd tanpa shell, ada batas waktu dan keluaran</li>
+<li data-id="Diagnostik satu baris, baris dan kolom tepat" data-en="One-line diagnostics, exact line and column">Diagnostik satu baris, baris dan kolom tepat</li>
+<li data-id="Satu cara jelas untuk tiap tugas" data-en="One clear way for each task">Satu cara jelas untuk tiap tugas</li>
+</ul></div>
+</div>
+</section>
+
+<section id="dokumentasi">
+<p class="eyebrow" data-id="Belajar" data-en="Learn">Belajar</p>
+<h2 data-id="Dokumentasi" data-en="Documentation">Dokumentasi</h2>
+<p class="sub" data-id="Penjelasan panjang tinggal di panduan, halaman ini cukup memberi rasa dan jalan masuknya." data-en="Long explanations live in the guides; this page gives the feel and the way in.">Penjelasan panjang tinggal di panduan, halaman ini cukup memberi rasa dan jalan masuknya.</p>
+<div class="docs">
+<a class="card reveal" href="https://github.com/gwejhLabs/gwejh-code/blob/main/BELAJAR.md"><h3>Panduan bahasa</h3><p data-id="Panduan lengkap berbahasa Indonesia, langkah demi langkah." data-en="The full step-by-step guide in Indonesian.">Panduan lengkap berbahasa Indonesia, langkah demi langkah.</p><p class="go">BELAJAR.md</p></a>
+<a class="card reveal" href="https://github.com/gwejhLabs/gwejh-code/blob/main/LEARN.md"><h3>Language guide</h3><p data-id="Panduan ringkas berbahasa Inggris." data-en="A summary guide in English.">Panduan ringkas berbahasa Inggris.</p><p class="go">LEARN.md</p></a>
+<a class="card reveal" href="https://github.com/gwejhLabs/gwejh-code/tree/main/examples"><h3 data-id="Program contoh" data-en="Example programs">Program contoh</h3><p data-id="Delapan program .gw yang bisa langsung dijalankan dan diubah." data-en="Eight .gw programs you can run and modify right away.">Delapan program .gw yang bisa langsung dijalankan dan diubah.</p><p class="go">examples/</p></a>
+</div>
 </section>
 
 <section id="status">
-  <div class="why">
-    <h2>Tujuan desain</h2>
-    <p>Gwejh Code dirancang agar kode mudah ditulis dan diperiksa, baik oleh manusia maupun AI. Bahasa ini ringkas, bertipe jelas, dan pesan kesalahannya menunjuk baris serta kolom yang tepat: <code>gw check --json</code> mengembalikan diagnostik terstruktur, <code>gw guide --mini</code> mencetak ringkasan sintaks yang dapat diberikan sebagai konteks kepada model AI.</p>
-    <p>Sintaks dijaga tetap ringkas dan konsisten: <code>let</code>, <code>fn</code>, <code>record</code>, <code>print</code>. Fitur modern disertakan hanya apabila memberikan manfaat yang jelas.</p>
-  </div>
+<p class="eyebrow">Status</p>
+<h2 data-id="Status dan batasan" data-en="Status and limitations">Status dan batasan</h2>
+<div class="why reveal">
+<p data-id="Gwejh Code 0.8.0 adalah versi pengembangan awal untuk program CLI kecil di Linux x86-64. Batasan yang disengaja pada versi ini:" data-en="Gwejh Code 0.8.0 is an early development version for small CLI programs on Linux x86-64. Deliberate limitations in this version:">Gwejh Code 0.8.0 adalah versi pengembangan awal untuk program CLI kecil di Linux x86-64. Batasan yang disengaja pada versi ini:</p>
+<ul>
+<li data-id="Tanpa inheritance, closure capture, generics, interface, dan trait." data-en="No inheritance, closure capture, generics, interfaces, or traits.">Tanpa inheritance, closure capture, generics, interface, dan trait.</li>
+<li data-id="Tanpa async/await dan thread; konkurensi memakai event loop satu thread." data-en="No async/await or threads; concurrency uses a single-threaded event loop.">Tanpa async/await dan thread; konkurensi memakai event loop satu thread.</li>
+<li data-id="Tanpa exception; kegagalan dinyatakan dengan tipe result." data-en="No exceptions; failures are expressed with the result type.">Tanpa exception; kegagalan dinyatakan dengan tipe result.</li>
+<li data-id="Memori memakai arena, bukan garbage collector penelusur." data-en="Memory uses an arena, not a tracing garbage collector.">Memori memakai arena, bukan garbage collector penelusur.</li>
+<li data-id="std:http hanya HTTP polos; FFI extern terbatas tipe dasar." data-en="std:http is plain HTTP only; the extern FFI is limited to basic types.">std:http hanya HTTP polos; FFI extern terbatas tipe dasar.</li>
+</ul>
+</div>
 </section>
 
 <section id="lisensi">
-  <div class="why">
-    <h2>Lisensi</h2>
-    <p>Gwejh Code dilisensikan di bawah Apache License, Version 2.0. Bahasa ini boleh digunakan, diubah, dan disebarkan, termasuk untuk keperluan komersial, dengan menyertakan pemberitahuan lisensi dan hak cipta. Program yang ditulis dengan Gwejh Code boleh disebarkan dengan lisensi apa pun pilihan pembuatnya.</p>
-    <p><a href="https://github.com/gwejhLabs/gwejh-code/blob/main/LICENSE">Baca teks lisensi lengkap</a></p>
-  </div>
-</section>
-<footer>
-  Gwejh Code 0.8.0 · <a href="https://github.com/gwejhLabs/gwejh-code">github.com/gwejhLabs/gwejh-code</a> ·
-  <a href="https://github.com/gwejhLabs/gwejh-code/blob/main/BELAJAR.md">BELAJAR.md</a>
-</footer>
+<p class="eyebrow" data-id="Lisensi" data-en="License">Lisensi</p>
+<h2>Apache License 2.0</h2>
+<div class="why reveal">
+<p data-id="Gwejh Code dilisensikan di bawah Apache License, Version 2.0. Bahasa ini boleh digunakan, diubah, dan disebarkan, termasuk untuk keperluan komersial, dengan menyertakan pemberitahuan lisensi dan hak cipta. Program yang ditulis dengan Gwejh Code boleh disebarkan dengan lisensi apa pun pilihan pembuatnya." data-en="Gwejh Code is licensed under the Apache License, Version 2.0. It may be used, modified, and distributed, including commercially, with the license and copyright notices included. Programs written in Gwejh Code may be distributed under any license chosen by their authors.">Gwejh Code dilisensikan di bawah Apache License, Version 2.0. Bahasa ini boleh digunakan, diubah, dan disebarkan, termasuk untuk keperluan komersial, dengan menyertakan pemberitahuan lisensi dan hak cipta. Program yang ditulis dengan Gwejh Code boleh disebarkan dengan lisensi apa pun pilihan pembuatnya.</p>
+<p><a href="https://github.com/gwejhLabs/gwejh-code/blob/main/LICENSE" data-id="Baca teks lisensi lengkap" data-en="Read the full license text">Baca teks lisensi lengkap</a></p>
 </div>
+</section>
+
+<section id="faq">
+<p class="eyebrow">FAQ</p>
+<h2 data-id="Pertanyaan umum" data-en="Frequently asked questions">Pertanyaan umum</h2>
+<details class="reveal"><summary data-id="Untuk apa Gwejh Code dibuat?" data-en="What is Gwejh Code for?">Untuk apa Gwejh Code dibuat?</summary><p data-id="Program CLI kecil yang mudah ditulis dan diperiksa, oleh manusia maupun AI, lalu dibangun jadi satu executable statis." data-en="Small CLI programs that are easy to write and check, by humans and AI alike, built into a single static executable.">Program CLI kecil yang mudah ditulis dan diperiksa, oleh manusia maupun AI, lalu dibangun jadi satu executable statis.</p></details>
+<details class="reveal"><summary data-id="Platform apa yang didukung?" data-en="Which platforms are supported?">Platform apa yang didukung?</summary><p data-id="Saat ini Linux x86-64. Target lain belum didukung pada versi 0.8.0." data-en="Linux x86-64 for now. Other targets are not yet supported in version 0.8.0.">Saat ini Linux x86-64. Target lain belum didukung pada versi 0.8.0.</p></details>
+<details class="reveal"><summary data-id="Apakah gw run aman untuk kode asing?" data-en="Is gw run safe for untrusted code?">Apakah gw run aman untuk kode asing?</summary><p data-id="Tidak. gw run dan gw eval menjalankan kode yang diberikan dan bukan sandbox. Jalankan hanya kode yang dipercaya." data-en="No. gw run and gw eval execute the given code and are not a sandbox. Only run code you trust.">Tidak. gw run dan gw eval menjalankan kode yang diberikan dan bukan sandbox. Jalankan hanya kode yang dipercaya.</p></details>
+<details class="reveal"><summary data-id="Bagaimana AI memakai bahasa ini?" data-en="How does AI use this language?">Bagaimana AI memakai bahasa ini?</summary><p><code>gw guide --mini</code> <span data-id="mencetak ringkasan sintaks ringkas sebagai konteks model, dan" data-en="prints a compact syntax summary as model context, and">mencetak ringkasan sintaks ringkas sebagai konteks model, dan</span> <code>gw check --json</code> <span data-id="memberi diagnostik terstruktur untuk diperbaiki." data-en="gives structured diagnostics to fix.">memberi diagnostik terstruktur untuk diperbaiki.</span></p></details>
+</section>
+</main>
+<footer><div class="wrap"><div class="fgrid">
+<div><div class="logo">gwejh<b>Code</b></div><p style="margin-top:10px" data-id="Bahasa bertipe statis yang ringkas untuk AI dan manusia. Versi 0.8.0, Linux x86-64, Apache-2.0." data-en="A compact statically typed language for AI and humans. Version 0.8.0, Linux x86-64, Apache-2.0.">Bahasa bertipe statis yang ringkas untuk AI dan manusia. Versi 0.8.0, Linux x86-64, Apache-2.0.</p></div>
+<div><h4 data-id="Jelajahi" data-en="Explore">Jelajahi</h4><a href="#fitur" data-id="Fitur" data-en="Features">Fitur</a><a href="#contoh" data-id="Contoh" data-en="Example">Contoh</a><a href="#instalasi" data-id="Instalasi" data-en="Installation">Instalasi</a></div>
+<div><h4 data-id="Dokumentasi" data-en="Documentation">Dokumentasi</h4><a href="https://github.com/gwejhLabs/gwejh-code/blob/main/BELAJAR.md">BELAJAR.md</a><a href="https://github.com/gwejhLabs/gwejh-code/blob/main/LEARN.md">LEARN.md</a><a href="https://github.com/gwejhLabs/gwejh-code/tree/main/examples">examples/</a></div>
+<div><h4 data-id="Proyek" data-en="Project">Proyek</h4><a href="https://github.com/gwejhLabs/gwejh-code">GitHub</a><a href="#status">Status</a><a href="#lisensi" data-id="Lisensi" data-en="License">Lisensi</a></div>
+</div></div></footer>
 <script>
-var I18N={
-"Versi 0.8.0 · Linux x86-64 · satu executable":"Version 0.8.0 · Linux x86-64 · single executable",
-"Gwejh Code adalah bahasa bertipe statis yang ringkas dan cepat, pesan kesalahannya jelas satu baris, dan hasil build satu executable statis. Satu cara jelas untuk tiap tugas, supaya tidak membingungkan.":"Gwejh Code is a compact, statically typed language that is fast, reports errors in one clear line, and builds to a single static executable. One clear way to express each task, without confusion.",
-"Memulai":"Get started","Beranda":"Home","Fitur":"Features","Instalasi":"Installation","Dokumentasi":"Documentation","Status":"Status","Lisensi":"License","Baca teks lisensi lengkap":"Read the full license text","Panduan belajar":"Language guide",
-"Fondasi bahasa modern":"A modern language foundation",
-"Fitur dipilih berdasarkan kegunaan dan kejelasan. Fitur yang menambah kerumitan tanpa manfaat yang sebanding tidak disertakan.":"Features are chosen for usefulness and clarity. Features that add complexity without a comparable benefit are not included.",
-"Regex yang aman":"Safe regular expressions",
-"Rest, spread, pipe":"Rest, spread, and pipe",
-"Method pada record":"Record methods",
-"Optional dan result":"Optional values and results",
-"Enum dan match":"Enums and match",
-"JSON dan subprocess aman":"JSON and safe subprocesses",
-"Contoh":"Example",
-"di repositori, terverifikasi berjalan.":"in the repository, verified to run.",
-"Kloning repositori, lalu bangun compiler dengan Make. Diperlukan Rust/Cargo 1.77+, GCC, dan GNU Make.":"Clone the repository, then build the compiler with Make. Rust/Cargo 1.77+, GCC, and GNU Make are required.",
-"Tujuan desain":"Design goals",
-"Sintaks dijaga tetap ringkas dan konsisten:":"The syntax is kept compact and consistent:",
-"Fitur modern disertakan hanya apabila memberikan manfaat yang jelas.":"Modern features are included only when they provide a clear benefit."
-};
-var FRAG={
-"tanpa backtracking, sehingga pola berbahaya tidak dapat membuat program berhenti merespons. Sesuai untuk parsing perintah dan teks terstruktur.":"without backtracking, so hostile patterns cannot make a program stop responding. Suitable for parsing commands and structured text.",
-"mengalir dari kiri ke kanan.":"flow from left to right.",
-"dengan":"with","yang jelas dan":"and","nilai bawaan field. Tanpa inheritance, komposisi lebih mudah dilacak.":"default field values. Without inheritance, composition is easier to follow.",
-"Kegagalan ditangani secara eksplisit.":"Failures are handled explicitly.",
-"dipilih dengan":"selected with","tanpa fallthrough, tidak perlu":"without fallthrough, no",
-"JSON dengan batas ukuran dan kedalaman yang jelas, plus":"Bounded JSON with clear size and depth limits, plus",
-"menjalankan program lain":"runs another program","tanpa shell":"without a shell","sehingga tidak ada celah injeksi perintah.":"so there is no command-injection gap.",
-"Dari":"From","Jalankan":"Run","untuk pengujian dan":"for tests and","untuk membangun binary":"to build the","Rincian prasyarat tersedia di README.":"Prerequisites are listed in the README.",
-"Gwejh Code dirancang agar kode mudah ditulis dan diperiksa, baik oleh manusia maupun AI. Bahasa ini ringkas, bertipe jelas, dan pesan kesalahannya menunjuk baris serta kolom yang tepat:":"Gwejh Code is designed so code is easy to write and check, for humans and AI alike. It is compact, clearly typed, and its error messages point to the exact line and column:",
-"mengembalikan diagnostik terstruktur,":"returns a structured diagnostic,",
-"mencetak ringkasan sintaks yang dapat diberikan sebagai konteks kepada model AI.":"prints a syntax summary that can be given to an AI model as context."
-};
-var TEXTNODES=[];
-function collectText(){
-  var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
-  var n; while(n=w.nextNode()){ if(n.parentElement.closest('pre,script,style,.langtoggle'))continue; TEXTNODES.push([n,n.nodeValue]); }
+var TABS=[
+{code:'<span class="k">record</span> User {\n    name: str,\n    age: int = <span class="n">0</span>,\n    <span class="k">fn</span> greet(prefix: str = <span class="s">"halo"</span>) -&gt; str =\n        prefix + <span class="s">" "</span> + self.name\n}\n<span class="k">fn</span> total(...nums: int) -&gt; int = sum(nums)\n\n<span class="k">let</span> u = User{name: <span class="s">"Pengguna"</span>, age: <span class="n">20</span>}\nprint(u.greet(), total(<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>))',
+out:'$ gw run fondasi.gw\nhalo Pengguna 6'},
+{code:'<span class="c">// pola jahat tidak bisa membuat program macet</span>\n<span class="k">let</span> cmd = regex_find(<span class="s">"^\\\\.([a-z]+) (.+)$"</span>,\n                     <span class="s">".menu halo"</span>)\nprint(cmd)\nprint(regex_valid(<span class="s">"(a+)+$"</span>))',
+out:'$ gw run regex.gw\n[".menu halo", "menu", "halo"]\n[]'},
+{code:'<span class="k">let</span> nama = <span class="s">"  gwejh code  "</span>\n    |&gt; trim()\n    |&gt; upper()\nprint(nama)\n\n<span class="k">let</span> xs = [x * x <span class="k">for</span> x <span class="k">in</span> range(<span class="n">1</span>, <span class="n">5</span>)]\nprint(xs, sum(xs))',
+out:'$ gw run pipe.gw\nGWEJH CODE\n[1, 4, 9, 16] 30'}
+];
+var typing=null;
+function showTab(i,btn){
+document.querySelectorAll('.tab').forEach(function(t){t.classList.remove('active')});
+if(btn)btn.classList.add('active');
+var box=document.getElementById('codebox'),out=document.getElementById('outbox');
+var html=TABS[i].code;out.textContent=TABS[i].out;
+if(typing)clearInterval(typing);
+if(window.matchMedia('(prefers-reduced-motion: reduce)').matches){box.innerHTML=html;return}
+var plain=html.replace(/<[^>]+>/g,''),step=0;
+box.innerHTML='<span class="cursor"></span>';
+typing=setInterval(function(){
+step+=3;
+if(step>=plain.length){clearInterval(typing);box.innerHTML=html+'<span class="cursor"></span>';return}
+box.textContent=plain.slice(0,step);
+box.insertAdjacentHTML('beforeend','<span class="cursor"></span>');
+},12);
 }
-var H1_ID=null;
+function toggleMenu(){
+var d=document.getElementById('drawer'),s=document.getElementById('scrim'),b=document.getElementById('burger');
+var open=d.classList.toggle('open');s.classList.toggle('open',open);
+b.setAttribute('aria-expanded',open?'true':'false');
+}
+document.addEventListener('keydown',function(e){
+if(e.key==='Escape'){document.getElementById('drawer').classList.remove('open');document.getElementById('scrim').classList.remove('open')}
+});
+function copyInstall(){
+var t=document.getElementById('installcode').textContent;
+var done=function(){var b=document.getElementById('copybtn');var old=b.textContent;b.textContent=(document.documentElement.lang==='en'?'Copied':'Tersalin');setTimeout(function(){b.textContent=old},1600)};
+if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(done)}
+else{var ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();done()}
+}
 function setLang(l){
-  document.documentElement.lang=l;
-  document.getElementById('btn-en').classList.toggle('active',l==='en');
-  document.getElementById('btn-id').classList.toggle('active',l==='id');
-  try{localStorage.setItem('gwejh-lang',l)}catch(e){}
-  var h1=document.querySelector('h1'); if(!H1_ID)H1_ID=h1.innerHTML;
-  h1.innerHTML=(l==='en')?'A language that is easy for <span class="grad">AI</span> to use,<br>and easy for <span class="grad">humans</span> to learn':H1_ID;
-  document.title=(l==='en')?'Gwejh Code — a compact language for AI and humans':'Gwejh Code — bahasa pemrograman ringkas untuk AI dan manusia';
-  document.querySelectorAll('h2,h3,p,a,span.badge').forEach(function(el){
-    if(el.children.length && el.tagName!=='P')return;
-    if(!el.dataset.id)el.dataset.id=el.textContent.trim();
-    var id=el.dataset.id;
-    if(l==='en'&&I18N[id]&&el.children.length===0)el.textContent=I18N[id];
-    else if(l==='id'&&el.children.length===0)el.textContent=id;
-  });
-  TEXTNODES.forEach(function(pair){
-    var node=pair[0],orig=pair[1],key=orig.trim();
-    if(l==='en'&&FRAG[key])node.nodeValue=orig.replace(key,FRAG[key]);
-    else if(l==='id')node.nodeValue=orig;
-  });
+document.documentElement.lang=l;
+document.getElementById('btn-en').classList.toggle('active',l==='en');
+document.getElementById('btn-id').classList.toggle('active',l==='id');
+try{localStorage.setItem('gwejh-lang',l)}catch(e){}
+document.querySelectorAll('[data-id]').forEach(function(el){
+el.textContent=(l==='en'&&el.dataset.en)?el.dataset.en:el.dataset.id;
+});
+document.title=(l==='en')?'Gwejh Code — a compact language for AI and humans':'Gwejh Code — bahasa ringkas untuk AI dan manusia';
 }
-function toggleMenu(){document.getElementById('drawer').classList.toggle('open');document.getElementById('scrim').classList.toggle('open')}
-collectText();
+var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{threshold:.12});
+document.querySelectorAll('.reveal').forEach(function(el){io.observe(el)});
+showTab(0,document.querySelector('.tab'));
 setLang((function(){try{return localStorage.getItem('gwejh-lang')||'id'}catch(e){return 'id'}})());
 </script>
 </body>
