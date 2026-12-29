@@ -1,3 +1,16 @@
+## Version 1.4.9 — ownership checker and borrow
+
+A plain assignment revives a moved variable; a compound assignment
+still errors because it reads the old value. `if`, `if let`,
+`match`, `try`, and ternary branches merge by fall-through path: a
+variable is moved afterwards only when every fall-through branch
+moved it, or it was already moved and not every branch revived it.
+Moving an outer variable inside a loop without reassigning it in
+the body is `E231`. New `borrow xs` reads without moving; the same
+statement may not also move or assign `xs` (`E232`). There are no
+lifetimes: a borrow lasts one statement. See
+`examples/ownership.gw`.
+
 ## Version 1.4.3 — bigger stdlib
 
 New modules: csv, config, log, xml, ws, sql, ui, ai, image, audio.

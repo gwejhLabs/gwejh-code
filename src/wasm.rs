@@ -40,7 +40,7 @@ fn is_str_expr(e: &Expr, locals: &HashMap<String, String>, functions: &HashMap<&
             .get(name.as_str())
             .map(|f| f.ret == Some(Type::Str))
             .unwrap_or(false),
-        ExprKind::Move(inner) => is_str_expr(inner, locals, functions),
+        ExprKind::Move(inner) | ExprKind::Borrow(inner) => is_str_expr(inner, locals, functions),
         _ => false,
     }
 }
@@ -53,7 +53,7 @@ fn is_arr_expr(e: &Expr, locals: &HashMap<String, String>, functions: &HashMap<&
             .get(name.as_str())
             .map(|f| f.ret == Some(Type::Array(Box::new(Type::Int))))
             .unwrap_or(false),
-        ExprKind::Move(inner) => is_arr_expr(inner, locals, functions),
+        ExprKind::Move(inner) | ExprKind::Borrow(inner) => is_arr_expr(inner, locals, functions),
         _ => false,
     }
 }
@@ -81,7 +81,7 @@ impl Emitter<'_> {
                 let _ = ty;
                 self.line(&format!("local.get ${name}"));
             }
-            ExprKind::Move(inner) => self.expr(inner)?,
+            ExprKind::Move(inner) | ExprKind::Borrow(inner) => self.expr(inner)?,
             ExprKind::Unary(op, inner) => {
                 self.expr(inner)?;
                 match op.as_str() {

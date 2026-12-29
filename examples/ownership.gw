@@ -1,0 +1,47 @@
+// Ownership: move, borrow, revival, branches, and loops.
+//
+// `move xs` transfers a non-copy value; using xs afterwards is a
+// compile error (E231). `borrow xs` is a plain read for one
+// statement: xs stays alive, but the same statement may not also
+// move or assign xs (E232). A plain assignment revives a moved
+// variable; a compound assignment reads the old value, so it does
+// not. After if/match/try a variable counts as moved only when
+// every fall-through branch moved it (or it was already moved and
+// not every branch revived it). A loop body must hand an outer
+// variable back alive: moving it without reassigning before the
+// next iteration, a continue, or a break is E231.
+
+fn consume(xs: [int]) -> int {
+    return sum(xs)
+}
+
+let data = [1, 2, 3]
+print(sum(borrow data)) // borrow reads; data is still alive
+print(sum(data))
+print(consume(move data)) // data is moved now
+// print(sum(data))       // E231: data was moved
+data = [4, 5] // plain assignment revives data
+let flag = true
+if flag {
+    print(consume(move data))
+} else {
+    print(consume(move data))
+}
+// Both branches moved data, so it is moved here too.
+data = [6, 7, 8]
+let i = 0
+while i < 2 {
+    print(sum(move data))
+    data = [i + 10] // revived before the next iteration
+    i += 1
+}
+print(sum(data))
+match len(data) {
+    case 1 { print(sum(borrow data)) }
+    else { print(0) }
+}
+try {
+    print(sum(borrow data))
+} catch (e) {
+    print(e)
+}

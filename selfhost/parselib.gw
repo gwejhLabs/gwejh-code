@@ -856,6 +856,11 @@ fn parse_prefix(p: Parser) -> Node {
         add(node, parse_expr(p, 11))
         return node
     }
+    if t.kind == "ident" && t.text == "borrow" {
+        let node = nd("borrow", "borrow")
+        add(node, parse_expr(p, 11))
+        return node
+    }
     if t.kind == "ident" && t.text == "await" {
         let node = nd("await", "await")
         add(node, parse_expr(p, 11))

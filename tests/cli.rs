@@ -1167,6 +1167,95 @@ fn effects_needs_provide_and_move() {
 }
 
 #[test]
+fn ownership_revival_branch_loop_and_borrow_run() {
+    let out = run(
+        r#"
+        fn consume(xs: [int]) -> int { return sum(xs) }
+        let data = [1, 2, 3]
+        print(sum(borrow data))
+        print(consume(move data))
+        data = [4, 5]
+        let flag = true
+        if flag { print(consume(move data)) } else { print(0) }
+        data = [6, 7, 8]
+        let i = 0
+        while i < 2 {
+            print(sum(move data))
+            data = [i + 10]
+            i += 1
+        }
+        print(sum(data))
+        let total = flag ? sum(move data) : sum(move data)
+        print(total)
+        "#,
+    );
+    assert_eq!(out, "6\n6\n9\n21\n10\n11\n11\n");
+    // The shipped example runs and prints the same story.
+    let example = run(include_str!("../examples/ownership.gw"));
+    assert_eq!(example, "6\n6\n6\n9\n21\n10\n11\n11\n11\n");
+}
+
+#[test]
+fn ownership_use_after_move_is_rejected() {
+    for (source, code) in [
+        // Plain use after move, and compound assignment (reads old).
+        ("let xs = [1]\nprint(sum(move xs))\nprint(sum(xs))", "E231"),
+        ("let xs = [1]\nprint(sum(move xs))\nxs += [2]", "E231"),
+        // Revival reads the moved value on the right-hand side.
+        ("let xs = [1]\nprint(sum(move xs))\nxs = xs", "E231"),
+        // Moved in every branch: if, match, ternary, and try.
+        (
+            "let xs = [1]\nlet c = true\nif c { print(sum(move xs)) } else { print(sum(move xs)) }\nprint(sum(xs))",
+            "E231",
+        ),
+        (
+            "let xs = [1]\nmatch len(xs) { case 1 { print(sum(move xs)) } else { print(sum(move xs)) } }\nprint(sum(xs))",
+            "E231",
+        ),
+        (
+            "let xs = [1]\nlet c = true\nlet y = c ? sum(move xs) : sum(move xs)\nprint(sum(xs))",
+            "E231",
+        ),
+        (
+            "let xs = [1]\ntry { print(sum(move xs)); throw \"x\" } catch (e) { print(sum(xs)) }",
+            "E231",
+        ),
+        // Already moved before the branch and revived in only one.
+        (
+            "let xs = [1]\nlet c = true\nprint(sum(move xs))\nif c { xs = [2] }\nprint(sum(xs))",
+            "E231",
+        ),
+        // Loop moves without revival: plain, conditional, break,
+        // continue, for, and comprehension projection.
+        (
+            "let xs = [1]\nlet i = 0\nwhile i < 2 { print(sum(move xs)); i += 1 }",
+            "E231",
+        ),
+        (
+            "let xs = [1]\nlet i = 0\nwhile i < 2 { if i == 0 { print(sum(move xs)) }; i += 1 }",
+            "E231",
+        ),
+        ("let xs = [1]\nwhile true { print(sum(move xs)); break }", "E231"),
+        (
+            "let xs = [1]\nlet i = 0\nwhile i < 2 { i += 1; print(sum(move xs)); continue }",
+            "E231",
+        ),
+        ("let xs = [1]\nfor n in [1, 2] { print(sum(move xs) + n) }", "E231"),
+        ("let xs = [1]\nlet ys = [sum(move xs) for n in [1, 2]]\nprint(ys)", "E231"),
+        // Borrow conflicts inside one statement.
+        ("let xs = [1]\nprint(sum(borrow xs) + sum(move xs))", "E232"),
+        ("let xs = [1]\nxs = borrow xs", "E232"),
+        ("let xs = [1]\nprint(sum(move xs))\nprint(sum(borrow xs))", "E231"),
+        ("let xs = [1]\nprint(sum(borrow xs[0]))", "E232"),
+    ] {
+        let project = Project::new(source);
+        let out = execute(&mut project.gw("check"), false);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(code), "{source:?}: {err}");
+    }
+}
+
+#[test]
 fn stdlib_math_path_text_time_http() {
     let out = run(
         "import \"std:math\"\nimport \"std:path\"\nimport \"std:text\"\nimport \"std:http\"\n\

@@ -1685,3 +1685,24 @@ Modul baru: `std:csv`, `std:config`, `std:log`, `std:xml`,
 `std:ws`, `std:sql`, `std:ui`, `std:ai`, `std:image`,
 `std:audio`. Contoh gabungan: `examples/stdlib.gw`. Detail dan
 batas jujurnya di STDLIB.md.
+
+## 42. Versi 1.4.9 — checker ownership dan borrow
+
+```gw
+let data = [1, 2, 3]
+print(sum(borrow data))  // borrow membaca, data tetap hidup
+print(sum(move data))    // data moved sesudah ini
+data = [4, 5]            // assignment biasa menghidupkan lagi
+print(sum(data))
+```
+
+Assignment majemuk (`data += [6]`) tetap error sesudah move karena
+membaca nilai lama. Sesudah `if`/`match`/`try`/ternary, variabel
+dianggap moved hanya bila semua cabang fall-through memindahkannya,
+atau ia sudah moved sebelumnya dan tidak semua cabang
+menghidupkannya lagi. Move variabel luar di dalam loop ditolak
+(`E231`) kecuali badan loop mengisinya ulang sebelum iterasi
+berikutnya, `continue`, atau `break`. `borrow xs` tidak boleh
+se-statement dengan move atau assignment `xs` (`E232`). Tidak ada
+lifetime: borrow berlaku satu statement. Contoh:
+`examples/ownership.gw`.

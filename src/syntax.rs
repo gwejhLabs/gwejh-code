@@ -184,6 +184,7 @@ pub enum ExprKind {
     Field(Box<Expr>, String),
     Await(Box<Expr>),
     Move(Box<Expr>),
+    Borrow(Box<Expr>),
     /// `Name{field: value, ...}`; every declared field exactly once.
     Record(String, Vec<(String, Expr)>),
     /// `{"key": value, ...}`; an empty literal needs a known map type.
@@ -482,7 +483,7 @@ pub fn shift_expr_pos(e: &mut Expr, base: usize) {
             shift_expr_pos(a, base); shift_expr_pos(b, base); shift_expr_pos(c, base);
         }
         ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
-        | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) => shift_expr_pos(a, base),
+        | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) | ExprKind::Borrow(a) => shift_expr_pos(a, base),
         ExprKind::Call(_, args) => args.iter_mut().for_each(|i| shift_expr_pos(i, base)),
         ExprKind::CallExpr(f, args) | ExprKind::MethodCall(f, _, args, _) => {
             shift_expr_pos(f, base);
@@ -1588,6 +1589,7 @@ impl<'a> Parser<'a> {
             }
             Kind::Name("await") => ExprKind::Await(Box::new(self.expr(11)?)),
             Kind::Name("move") => ExprKind::Move(Box::new(self.expr(11)?)),
+            Kind::Name("borrow") => ExprKind::Borrow(Box::new(self.expr(11)?)),
             Kind::Fixed("true") => ExprKind::Bool(true),
             Kind::Fixed("false") => ExprKind::Bool(false),
             Kind::Name(name) if self.eat("(") => self.list(Some(name))?,
@@ -1908,6 +1910,10 @@ fn dump_expr(out: &mut String, depth: usize, expr: &Expr) {
         }
         ExprKind::Move(inner) => {
             line(out, "move".into());
+            dump_expr(out, depth + 1, inner);
+        }
+        ExprKind::Borrow(inner) => {
+            line(out, "borrow".into());
             dump_expr(out, depth + 1, inner);
         }
         ExprKind::Await(inner) => {

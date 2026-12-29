@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.4.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.4.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -46,7 +46,7 @@ compiler-nya tidak punya dependensi crate eksternal.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 87 tes
+make test       # 100 tes
 make build      # target/release/gw
 ```
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.4.8
+./gw --version  # Gwejh Code 1.4.9
 ```
 
 ## Langsung coba
@@ -87,6 +87,13 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
   berkelompok, nilai bawaan, rest parameter, spread, pipe
   (`x |> trim()`), function value, dan lambda dengan closure capture by-reference
   (`examples/closure.gw`).
+- **Ownership:** `move xs` memindahkan nilai non-copy dan pemakaian
+  sesudahnya error kompilasi (`E231`); `borrow xs` membaca tanpa
+  memindahkan dan konflik dengan move atau assignment `xs` dalam
+  statement yang sama (`E232`). Assignment biasa menghidupkan lagi
+  variabel yang moved. Cabang digabung menurut jalur fall-through,
+  dan badan loop wajib mengisi ulang variabel luar yang di-move
+  sebelum iterasi berikutnya (`examples/ownership.gw`).
 - **Olah data:** comprehension dan reduksi
   (`sum(x for x in xs if x > 0)`), slice, interpolasi string
   (`"halo ${name}"`), serta `print` / `str` / `==` struktural untuk
@@ -138,7 +145,8 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 - [Pustaka standar](STDLIB.md) — semua builtin, per fungsi
 - [Contoh](examples/) — program kecil yang bisa dijalankan dan diubah:
   `kasir.gw`, `stok.gw`, `voucher.gw`, `jadwal.gw`, `nilai-siswa.gw`,
-  `rekap.gw`, `fondasi.gw` (tur fitur), `ffi-sdl.gw`, plus dua proyek
+  `rekap.gw`, `fondasi.gw` (tur fitur), `ownership.gw`,
+  `ffi-sdl.gw`, plus dua proyek
   banyak berkas
 - English: [README.md](README.md), [tutorial](TUTORIAL.en.md),
   [language guide](LEARN.md)
@@ -146,7 +154,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.4.8 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.4.9 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -170,8 +178,23 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 - Checker self-hosting adalah subset: import tidak diikuti, dan
   builtin di luar tabelnya bertipe unknown. Compiler Rust yang
   menentukan.
+- Pemeriksaan ownership hanya definite-move, tanpa lifetime:
+  `borrow xs` berlaku satu statement dan nilai pinjamannya nilai
+  biasa. Variabel yang di-move di satu cabang saja dianggap hidup
+  sesudah cabang; loop lebih ketat dan menolak move itu kecuali
+  variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.4.9** — checker ownership: assignment biasa menghidupkan lagi
+  variabel yang moved (assignment majemuk tetap error karena
+  membaca nilai lama), cabang `if` / `if let` / `match` / `try` /
+  ternary digabung menurut jalur fall-through, dan move variabel
+  luar di dalam loop ditolak kecuali badan loop mengisinya ulang
+  sebelum iterasi berikutnya, `continue`, atau `break`. Baru:
+  `borrow xs`, bacaan non-memindah yang konflik dengan move atau
+  assignment `xs` dalam statement yang sama (`E232`). Lihat
+  `examples/ownership.gw`.
 
 - **1.4.3** — perluasan stdlib: `std:csv`, `std:config`, `std:log`,
   `std:xml`, `std:ws` (klien WebSocket), `std:sql` (SQLite),

@@ -638,7 +638,7 @@ fn subst_expr(e: &mut Expr, map: &HashMap<String, Type>) {
         | ExprKind::Field(a, _)
         | ExprKind::OptField(a, _)
         | ExprKind::Spread(a)
-        | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) => subst_expr(a, map),
+        | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) | ExprKind::Borrow(a) => subst_expr(a, map),
         ExprKind::Map(entries) => {
             for (k, v) in entries {
                 subst_expr(k, map);
@@ -801,7 +801,7 @@ fn collect_expr_names(e: &Expr, out: &mut Vec<String>) {
         | ExprKind::Field(a, _)
         | ExprKind::OptField(a, _)
         | ExprKind::Spread(a)
-        | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) => collect_expr_names(a, out),
+        | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) | ExprKind::Borrow(a) => collect_expr_names(a, out),
         ExprKind::Map(entries) => {
             for (k, v) in entries {
                 collect_expr_names(k, out);
@@ -1060,7 +1060,7 @@ fn rewrite_generic_calls(stmts: &mut [Stmt], function: &str, calls: &HashMap<(St
             | ExprKind::Field(a, _)
             | ExprKind::OptField(a, _)
             | ExprKind::Spread(a)
-            | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) => expr(a, function, calls),
+            | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) | ExprKind::Borrow(a) => expr(a, function, calls),
             ExprKind::Record(_, fields) => {
                 for (_, value) in fields {
                     expr(value, function, calls);
@@ -1842,6 +1842,10 @@ fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
         },
         provided: Vec::new(),
         moved: std::collections::HashSet::new(),
+        maybe_moved: std::collections::HashSet::new(),
+        break_stack: Vec::new(),
+        continue_stack: Vec::new(),
+        throw_stack: Vec::new(),
     };
     // Defaults: literal/const only (checked with no locals in scope).
     for (index, default) in f.defaults.iter().enumerate() {
@@ -1917,7 +1921,7 @@ fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> 
                 expr(a, bound, out, program, ids); expr(b, bound, out, program, ids); expr(c, bound, out, program, ids);
             }
             ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
-            | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) => expr(a, bound, out, program, ids),
+            | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) | ExprKind::Borrow(a) => expr(a, bound, out, program, ids),
             ExprKind::Record(_, fields) => {
                 for (_, value) in fields { expr(value, bound, out, program, ids); }
             }
@@ -2065,7 +2069,7 @@ fn calls(stmts: &[Stmt], visit: &mut impl FnMut(&str)) {
                 if let Some(b) = b { expr(b, visit); }
                 if let Some(c) = c { expr(c, visit); }
             }
-            ExprKind::Unary(_, value) | ExprKind::Spread(value) | ExprKind::Try(value) | ExprKind::Await(value) | ExprKind::Move(value) => expr(value, visit),
+            ExprKind::Unary(_, value) | ExprKind::Spread(value) | ExprKind::Try(value) | ExprKind::Await(value) | ExprKind::Move(value) | ExprKind::Borrow(value) => expr(value, visit),
             ExprKind::Var(name) => visit(name),
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
             | ExprKind::NoneLit => {}
@@ -2205,6 +2209,161 @@ fn empty_literal(e: &Expr) -> bool {
         || matches!(&e.kind, ExprKind::Array(items) if items.is_empty())
 }
 
+/// Collect `borrow x` and `move x` occurrences in one expression.
+/// Lambda bodies are separate functions and are not entered: a borrow
+/// inside a lambda does not conflict with a move outside it.
+fn collect_borrow_move(
+    e: &Expr,
+    borrows: &mut Vec<(String, usize)>,
+    moves: &mut Vec<(String, usize)>,
+) {
+    match &e.kind {
+        ExprKind::Borrow(inner) => {
+            if let ExprKind::Var(name) = &inner.kind {
+                borrows.push((name.clone(), e.pos));
+            }
+            collect_borrow_move(inner, borrows, moves);
+        }
+        ExprKind::Move(inner) => {
+            if let ExprKind::Var(name) = &inner.kind {
+                moves.push((name.clone(), e.pos));
+            }
+            collect_borrow_move(inner, borrows, moves);
+        }
+        ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
+            items.iter().for_each(|i| collect_borrow_move(i, borrows, moves));
+        }
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+            collect_borrow_move(a, borrows, moves);
+            collect_borrow_move(b, borrows, moves);
+        }
+        ExprKind::Choose(a, b, c) => {
+            collect_borrow_move(a, borrows, moves);
+            collect_borrow_move(b, borrows, moves);
+            collect_borrow_move(c, borrows, moves);
+        }
+        ExprKind::Unary(_, a)
+        | ExprKind::Field(a, _)
+        | ExprKind::OptField(a, _)
+        | ExprKind::Spread(a)
+        | ExprKind::Try(a)
+        | ExprKind::Await(a) => collect_borrow_move(a, borrows, moves),
+        ExprKind::Call(_, args) => {
+            args.iter().for_each(|a| collect_borrow_move(a, borrows, moves));
+        }
+        ExprKind::CallExpr(f, args) | ExprKind::MethodCall(f, _, args, _) => {
+            collect_borrow_move(f, borrows, moves);
+            args.iter().for_each(|a| collect_borrow_move(a, borrows, moves));
+        }
+        ExprKind::Record(_, fields) => {
+            fields.iter().for_each(|(_, v)| collect_borrow_move(v, borrows, moves));
+        }
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                collect_borrow_move(k, borrows, moves);
+                collect_borrow_move(v, borrows, moves);
+            }
+        }
+        ExprKind::Slice(a, b, c) => {
+            collect_borrow_move(a, borrows, moves);
+            if let Some(b) = b {
+                collect_borrow_move(b, borrows, moves);
+            }
+            if let Some(c) = c {
+                collect_borrow_move(c, borrows, moves);
+            }
+        }
+        ExprKind::Reduce(_, proj, _, source, pred)
+        | ExprKind::Comprehension(proj, _, source, pred) => {
+            collect_borrow_move(source, borrows, moves);
+            if let Some(pred) = pred {
+                collect_borrow_move(pred, borrows, moves);
+            }
+            collect_borrow_move(proj, borrows, moves);
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Var(_)
+        | ExprKind::NoneLit => {}
+    }
+}
+
+fn root_var(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Var(name) => Some(name.as_str()),
+        ExprKind::Field(object, _) | ExprKind::Index(object, _) => root_var(object),
+        _ => None,
+    }
+}
+
+/// `borrow x` is a non-moving read that lasts one statement: the
+/// same statement may not also move or assign `x`. Only the
+/// statement's own expressions count; nested blocks are separate
+/// statements, so a borrow in a condition and a move in its branch
+/// do not conflict. This is a simple syntactic check, not a
+/// lifetime: the borrowed value itself is an ordinary value.
+fn borrow_conflict(stmt: &Stmt) -> Result<(), Error> {
+    let mut borrows = Vec::new();
+    let mut moves = Vec::new();
+    let mut assigned: Option<&str> = None;
+    match &stmt.kind {
+        StmtKind::Let(_, _, e)
+        | StmtKind::Expr(e)
+        | StmtKind::Throw(e)
+        | StmtKind::LetPattern(_, _, e)
+        | StmtKind::If(e, _, _)
+        | StmtKind::While(e, _)
+        | StmtKind::For(_, e, _)
+        | StmtKind::ForPair(_, _, e, _)
+        | StmtKind::Match(e, _, _)
+        | StmtKind::IfLet(_, e, _, _, _) => collect_borrow_move(e, &mut borrows, &mut moves),
+        StmtKind::Return(Some(e)) => collect_borrow_move(e, &mut borrows, &mut moves),
+        StmtKind::Assign(target, _, e) => {
+            collect_borrow_move(target, &mut borrows, &mut moves);
+            collect_borrow_move(e, &mut borrows, &mut moves);
+            assigned = root_var(target);
+        }
+        StmtKind::Return(None)
+        | StmtKind::Break
+        | StmtKind::Continue
+        | StmtKind::TryCatch(..)
+        | StmtKind::Provide(..) => {}
+    }
+    for (name, pos) in &borrows {
+        if moves.iter().any(|(moved, _)| moved == name) {
+            return Err(Error::new(
+                *pos,
+                "E232",
+                format!(
+                    "'{name}' is borrowed and moved in the same statement; split it into two statements"
+                ),
+            ));
+        }
+        if assigned == Some(name.as_str()) {
+            return Err(Error::new(
+                *pos,
+                "E232",
+                format!(
+                    "'{name}' is borrowed and assigned in the same statement; split it into two statements"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Ownership state at a program point: (definitely moved, maybe moved).
+/// A plain use errors only on the definite set, so a variable moved in
+/// one branch but not another stays usable after the branch; the maybe
+/// set exists so loops can reject a move that a later iteration, a
+/// `continue`, or a `break` would observe without a reassignment.
+type MovedState = (
+    std::collections::HashSet<String>,
+    std::collections::HashSet<String>,
+);
+
 struct Body<'a, 'b> {
     program: &'a [Function],
     ids: &'b HashMap<&'a str, usize>,
@@ -2221,6 +2380,12 @@ struct Body<'a, 'b> {
     needs: Option<Vec<String>>,
     provided: Vec<String>,
     moved: std::collections::HashSet<String>,
+    maybe_moved: std::collections::HashSet<String>,
+    /// Moved states at `break` / `continue` points, one frame per loop.
+    break_stack: Vec<Vec<MovedState>>,
+    continue_stack: Vec<Vec<MovedState>>,
+    /// Moved states at explicit `throw` points, one frame per `try`.
+    throw_stack: Vec<Vec<MovedState>>,
 }
 
 impl<'a> Body<'a, '_> {
@@ -2303,6 +2468,106 @@ impl<'a> Body<'a, '_> {
             ));
         }
         self.locals.insert(name.to_string(), ty);
+        self.moved.remove(name);
+        self.maybe_moved.remove(name);
+        Ok(())
+    }
+
+    fn snapshot_moved(&self) -> MovedState {
+        (self.moved.clone(), self.maybe_moved.clone())
+    }
+
+    fn restore_moved(&mut self, state: MovedState) {
+        self.moved = state.0;
+        self.maybe_moved = state.1;
+    }
+
+    /// Merge alternative branches. Only branches that fall through
+    /// count: a variable moved inside the branches is definitely
+    /// moved afterwards only when every fall-through branch moved
+    /// it, and a variable already moved before the branches stays
+    /// moved unless every fall-through branch revived it. Maybe
+    /// moved is the union over fall-through paths. `implicit` is
+    /// the path where no branch runs (a missing `else` / match
+    /// default). When every branch diverges the merged state only
+    /// feeds `finally`, so it merges all branches the same way.
+    fn merge_moved(
+        &mut self,
+        before: &MovedState,
+        branches: Vec<(MovedState, bool)>,
+        implicit: Option<MovedState>,
+    ) {
+        let mut fall: Vec<&MovedState> = branches
+            .iter()
+            .filter(|(_, diverges)| !diverges)
+            .map(|(state, _)| state)
+            .collect();
+        if let Some(state) = &implicit {
+            fall.push(state);
+        }
+        let paths: Vec<&MovedState> = if fall.is_empty() {
+            branches.iter().map(|(state, _)| state).collect()
+        } else {
+            fall
+        };
+        let mut definite: Option<std::collections::HashSet<String>> = None;
+        let mut moved_somewhere = std::collections::HashSet::new();
+        let mut maybe = std::collections::HashSet::new();
+        for state in paths {
+            definite = Some(match definite {
+                None => state.0.clone(),
+                Some(acc) => acc.intersection(&state.0).cloned().collect(),
+            });
+            moved_somewhere.extend(state.0.iter().cloned());
+            maybe.extend(state.1.iter().cloned());
+        }
+        let mut moved = definite.unwrap_or_default();
+        // Already moved before the branches and still moved on at
+        // least one fall-through path: not revived everywhere.
+        moved.extend(before.0.intersection(&moved_somewhere).cloned());
+        self.moved = moved;
+        self.maybe_moved = maybe;
+    }
+
+    /// A local leaving scope takes its ownership state with it, so a
+    /// later binding of the same name starts alive.
+    fn expire(&mut self, name: &str) {
+        self.locals.remove(name);
+        self.moved.remove(name);
+        self.maybe_moved.remove(name);
+    }
+
+    /// Reject a loop whose body can reach the next iteration, a
+    /// `continue`, or a `break` with an outer variable newly moved
+    /// (definitely or maybe) and not reassigned first. Returning or
+    /// throwing out of the loop is exempt: no later iteration and no
+    /// code after the loop observes the move. Variables declared in
+    /// the body are fresh each iteration and never checked here.
+    fn loop_boundary(
+        &self,
+        pos: usize,
+        outer: &std::collections::HashSet<String>,
+        base: &MovedState,
+        states: &[MovedState],
+    ) -> Result<(), Error> {
+        let mut gained: Vec<&str> = Vec::new();
+        for state in states {
+            for name in state.0.difference(&base.0).chain(state.1.difference(&base.1)) {
+                if outer.contains(name) && !gained.contains(&name.as_str()) {
+                    gained.push(name.as_str());
+                }
+            }
+        }
+        gained.sort_unstable();
+        if let Some(name) = gained.first() {
+            return Err(Error::new(
+                pos,
+                "E231",
+                format!(
+                    "'{name}' is moved inside a loop and not reassigned before the next iteration or the loop exit; assign a new value to '{name}' in the loop body"
+                ),
+            ));
+        }
         Ok(())
     }
 
@@ -2320,19 +2585,38 @@ impl<'a> Body<'a, '_> {
         ))
     }
 
-    // Both loop forms evaluate their source outside the iteration variable's scope.
+    // Both loop forms evaluate their source outside the iteration
+    // variable's scope. The source runs once, so a move in it stays
+    // moved afterwards; the body runs per element, so it must not
+    // leave an outer variable moved (see loop_boundary). The body
+    // also reports whether it always diverges (return/throw), which
+    // exempts its fall-through state from the boundary check.
     fn iteration<T>(
         &mut self,
         pos: usize,
         name: &'a str,
         source: &'a Expr,
-        body: impl FnOnce(&mut Self) -> Result<T, Error>,
+        body: impl FnOnce(&mut Self) -> Result<(T, bool), Error>,
     ) -> Result<T, Error> {
         let item = self.element(source)?;
+        let base = self.snapshot_moved();
+        let outer: std::collections::HashSet<String> = self.locals.keys().cloned().collect();
         self.bind(name, item, pos)?;
+        self.break_stack.push(Vec::new());
+        self.continue_stack.push(Vec::new());
         let result = body(self);
-        self.locals.remove(name);
-        result
+        let breaks = self.break_stack.pop().unwrap_or_default();
+        let continues = self.continue_stack.pop().unwrap_or_default();
+        self.expire(name);
+        let (value, diverges) = result?;
+        let mut states = continues;
+        states.extend(breaks);
+        if !diverges {
+            states.push(self.snapshot_moved());
+        }
+        self.loop_boundary(pos, &outer, &base, &states)?;
+        self.restore_moved(base);
+        Ok(value)
     }
 
     fn field_type(&self, record: &str, field: &str, pos: usize) -> Result<Type, Error> {
@@ -2420,6 +2704,7 @@ impl<'a> Body<'a, '_> {
             if returns {
                 return Err(Error::new(s.pos, "E210", "unreachable statement"));
             }
+            borrow_conflict(s)?;
             match &s.kind {
                 StmtKind::Let(name, annotation, e) => {
                     let ty = match annotation {
@@ -2442,35 +2727,87 @@ impl<'a> Body<'a, '_> {
                     names.push(name.as_str());
                 }
                 StmtKind::Assign(target, op, e) => {
-                    let ty = self.tarmap_get(target)?;
-                    match op {
-                        None => {
-                            let got = self.value_expected(e, Some(&ty))?;
-                            self.expect(e.pos, "assignment", &ty, got.clone())?;
+                    // A plain assignment to a local does not read the
+                    // old value, so it revives a moved variable. The
+                    // right-hand side is checked first: `xs = xs`
+                    // after a move still reads the moved value and
+                    // errors. A compound assignment reads the old
+                    // value, so it keeps the use-after-move error.
+                    let plain_local = match (op, &target.kind) {
+                        (None, ExprKind::Var(name)) if self.locals.contains_key(name.as_str()) => {
+                            Some(name.clone())
                         }
-                        Some(op) => {
-                            let got = self.value(e)?;
-                            let result = binary_type(op, &ty, &got, s.pos)?;
-                            self.expect(s.pos, "compound assignment", &ty, result.clone())?;
+                        _ => None,
+                    };
+                    if let Some(name) = plain_local {
+                        let ty = self.locals[name.as_str()].clone();
+                        self.types
+                            .expr
+                            .insert((self.current_fn.to_string(), target.pos), ty.clone());
+                        let got = self.value_expected(e, Some(&ty))?;
+                        self.expect(e.pos, "assignment", &ty, got.clone())?;
+                        self.moved.remove(&name);
+                        self.maybe_moved.remove(&name);
+                    } else {
+                        let ty = self.tarmap_get(target)?;
+                        match op {
+                            None => {
+                                let got = self.value_expected(e, Some(&ty))?;
+                                self.expect(e.pos, "assignment", &ty, got.clone())?;
+                            }
+                            Some(op) => {
+                                let got = self.value(e)?;
+                                let result = binary_type(op, &ty, &got, s.pos)?;
+                                self.expect(s.pos, "compound assignment", &ty, result.clone())?;
+                            }
                         }
                     }
                 }
                 StmtKind::If(cond, yes, no) => {
                     { let got = self.value(cond)?; self.expect(cond.pos, "if condition", &Type::Bool, got)?; }
+                    let before = self.snapshot_moved();
                     let then_returns = self.block(yes)?;
+                    let then_state = self.snapshot_moved();
+                    self.restore_moved(before.clone());
                     let else_returns = self.block(no)?;
+                    let else_state = self.snapshot_moved();
+                    self.merge_moved(
+                        &before,
+                        vec![(then_state, then_returns), (else_state, else_returns)],
+                        None,
+                    );
                     returns = then_returns && else_returns;
                 }
                 StmtKind::While(cond, body) => {
+                    let outer: std::collections::HashSet<String> =
+                        self.locals.keys().cloned().collect();
                     { let got = self.value(cond)?; self.expect(cond.pos, "while condition", &Type::Bool, got)?; }
+                    // The condition runs before every iteration and
+                    // once more on exit, so its own moves stay moved
+                    // after the loop; the body must hand every outer
+                    // variable back alive for the next condition.
+                    let base = self.snapshot_moved();
                     self.loop_depth += 1;
+                    self.break_stack.push(Vec::new());
+                    self.continue_stack.push(Vec::new());
                     let result = self.block(body);
+                    let breaks = self.break_stack.pop().unwrap_or_default();
+                    let continues = self.continue_stack.pop().unwrap_or_default();
                     self.loop_depth -= 1;
-                    result?;
+                    let body_returns = result?;
+                    let mut states = continues;
+                    states.extend(breaks);
+                    if !body_returns {
+                        states.push(self.snapshot_moved());
+                    }
+                    self.loop_boundary(s.pos, &outer, &base, &states)?;
+                    self.restore_moved(base);
                 }
                 StmtKind::For(name, source, body) => {
                     self.loop_depth += 1;
-                    let result = self.iteration(s.pos, name, source, |scope| scope.block(body));
+                    let result = self.iteration(s.pos, name, source, |scope| {
+                        scope.block(body).map(|returns| (returns, returns))
+                    });
                     self.loop_depth -= 1;
                     result?;
                 }
@@ -2478,36 +2815,73 @@ impl<'a> Body<'a, '_> {
                     if self.loop_depth == 0 {
                         return Err(Error::new(s.pos, "E210", "break/continue only inside a loop"));
                     }
+                    let state = self.snapshot_moved();
+                    let stack = if matches!(s.kind, StmtKind::Break) {
+                        &mut self.break_stack
+                    } else {
+                        &mut self.continue_stack
+                    };
+                    if let Some(frame) = stack.last_mut() {
+                        frame.push(state);
+                    }
                 }
                 StmtKind::ForPair(index_name, name, source, body) => {
                     let item = self.element(source)?;
+                    let base = self.snapshot_moved();
+                    let outer: std::collections::HashSet<String> =
+                        self.locals.keys().cloned().collect();
                     self.bind(index_name, Type::Int, s.pos)?;
                     let bound = self.bind(name, item, s.pos);
                     if let Err(err) = bound {
-                        self.locals.remove(index_name.as_str());
+                        self.expire(index_name.as_str());
                         return Err(err);
                     }
                     self.loop_depth += 1;
+                    self.break_stack.push(Vec::new());
+                    self.continue_stack.push(Vec::new());
                     let result = self.block(body);
+                    let breaks = self.break_stack.pop().unwrap_or_default();
+                    let continues = self.continue_stack.pop().unwrap_or_default();
                     self.loop_depth -= 1;
-                    self.locals.remove(index_name.as_str());
-                    self.locals.remove(name.as_str());
-                    result?;
+                    self.expire(index_name.as_str());
+                    self.expire(name.as_str());
+                    let body_returns = result?;
+                    let mut states = continues;
+                    states.extend(breaks);
+                    if !body_returns {
+                        states.push(self.snapshot_moved());
+                    }
+                    self.loop_boundary(s.pos, &outer, &base, &states)?;
+                    self.restore_moved(base);
                 }
                 StmtKind::Match(subject, cases, otherwise) => {
                     let subject_ty = self.value(subject)?;
                     if matches!(subject_ty, Type::Void | Type::Func(..)) {
                         return Err(Error::new(subject.pos, "E211", format!("cannot match on {subject_ty}")));
                     }
+                    let before = self.snapshot_moved();
                     let mut all_return = !otherwise.is_empty();
+                    let mut branches = Vec::new();
                     for (pattern, body) in cases {
+                        self.restore_moved(before.clone());
                         let got = self.value_expected(pattern, Some(&subject_ty))?;
                         self.expect(pattern.pos, "match case", &subject_ty, got.clone())?;
-                        all_return &= self.block(body)?;
+                        let case_returns = self.block(body)?;
+                        all_return &= case_returns;
+                        branches.push((self.snapshot_moved(), case_returns));
                     }
-                    if !otherwise.is_empty() {
-                        all_return &= self.block(otherwise)?;
-                    }
+                    // Without a default arm, matching nothing is one
+                    // more fall-through path with the entry state.
+                    let implicit = if otherwise.is_empty() {
+                        Some(before.clone())
+                    } else {
+                        self.restore_moved(before.clone());
+                        let else_returns = self.block(otherwise)?;
+                        all_return &= else_returns;
+                        branches.push((self.snapshot_moved(), else_returns));
+                        None
+                    };
+                    self.merge_moved(&before, branches, implicit);
                     returns = all_return;
                 }
                 StmtKind::LetPattern(pattern_names, record_pattern, e) => {
@@ -2546,11 +2920,20 @@ impl<'a> Body<'a, '_> {
                             if *is_ok { "a result T!" } else { "an optional T?" }
                         ))),
                     };
+                    let before = self.snapshot_moved();
                     self.bind(name, inner, s.pos)?;
-                    let then_returns = self.block(yes);
-                    self.locals.remove(name.as_str());
-                    let then_returns = then_returns?;
+                    let then_result = self.block(yes);
+                    self.expire(name.as_str());
+                    let then_returns = then_result?;
+                    let then_state = self.snapshot_moved();
+                    self.restore_moved(before.clone());
                     let else_returns = self.block(no)?;
+                    let else_state = self.snapshot_moved();
+                    self.merge_moved(
+                        &before,
+                        vec![(then_state, then_returns), (else_state, else_returns)],
+                        None,
+                    );
                     returns = then_returns && else_returns && !no.is_empty();
                 }
                 StmtKind::Return(e) => {
@@ -2583,27 +2966,54 @@ impl<'a> Body<'a, '_> {
                     if ty == Type::Void {
                         return Err(Error::new(e.pos, "E212", "cannot throw void"));
                     }
+                    let state = self.snapshot_moved();
+                    if let Some(frame) = self.throw_stack.last_mut() {
+                        frame.push(state);
+                    }
                     returns = true;
                 }
                 StmtKind::TryCatch(body, name, ty, catch_body, finally_body) => {
-                    let body_returns = self.block(body)?;
+                    let before = self.snapshot_moved();
+                    self.throw_stack.push(Vec::new());
+                    let body_result = self.block(body);
+                    let throws = self.throw_stack.pop().unwrap_or_default();
+                    let body_returns = body_result?;
+                    let body_state = self.snapshot_moved();
                     let catch_ty = match ty {
                         Some(ty) => {
                             validate_type(ty, s.pos, self.records, self.enums)?
                         }
                         None => Type::Str,
                     };
+                    // The catch arm starts where a throw left the
+                    // body: definitely moved only when every explicit
+                    // throw moved it. With no explicit throw, an
+                    // exception may arrive before any move, so the
+                    // entry state is the state before the body.
+                    if throws.is_empty() {
+                        self.restore_moved(before.clone());
+                    } else {
+                        let branches: Vec<(MovedState, bool)> =
+                            throws.into_iter().map(|state| (state, false)).collect();
+                        self.merge_moved(&before, branches, None);
+                    }
                     self.bind(name, catch_ty, s.pos)?;
-                    let catch_returns = self.block(catch_body);
-                    self.locals.remove(name.as_str());
-                    let catch_returns = catch_returns?;
+                    let catch_result = self.block(catch_body);
+                    self.expire(name.as_str());
+                    let catch_returns = catch_result?;
+                    let catch_state = self.snapshot_moved();
+                    self.merge_moved(
+                        &before,
+                        vec![(body_state, body_returns), (catch_state, catch_returns)],
+                        None,
+                    );
                     let finally_returns = self.block(finally_body)?;
                     returns = (body_returns && catch_returns) || finally_returns;
                 }
             }
         }
         for name in names {
-            self.locals.remove(name);
+            self.expire(name);
         }
         Ok(returns)
     }
@@ -2694,10 +3104,15 @@ impl<'a> Body<'a, '_> {
             }
             (ExprKind::Choose(cond, yes, no), Some(want)) if *want != Type::Void => {
                 { let got = self.value(cond)?; self.expect(cond.pos, "ternary condition", &Type::Bool, got)?; }
+                let before = self.snapshot_moved();
                 let got = self.value_expected(yes, Some(want))?;
                 self.expect(yes.pos, "ternary branches", want, got.clone())?;
+                let yes_state = self.snapshot_moved();
+                self.restore_moved(before.clone());
                 let got = self.value_expected(no, Some(want))?;
                 self.expect(no.pos, "ternary branches", want, got.clone())?;
+                let no_state = self.snapshot_moved();
+                self.merge_moved(&before, vec![(yes_state, false), (no_state, false)], None);
                 want.clone()
             }
             _ => return self.expr(e),
@@ -2768,7 +3183,7 @@ impl<'a> Body<'a, '_> {
                     return Err(Error::new(
                         e.pos,
                         "E231",
-                        format!("'{name}' was moved and cannot be used again"),
+                        format!("'{name}' was moved and cannot be used again; assign a new value to '{name}' first"),
                     ));
                 }
                 if name == "none" && !self.locals.contains_key(name.as_str())
@@ -2871,6 +3286,7 @@ impl<'a> Body<'a, '_> {
                 if let ExprKind::Var(name) = &inner.kind {
                     if !matches!(ty, Int | Float | Bool | Str | Bytes | Enum(_)) {
                         self.moved.insert(name.clone());
+                        self.maybe_moved.insert(name.clone());
                     }
                 } else {
                     return Err(Error::new(
@@ -2880,6 +3296,31 @@ impl<'a> Body<'a, '_> {
                     ));
                 }
                 ty
+            }
+            ExprKind::Borrow(inner) => {
+                // A borrow is a plain read: it checks the variable
+                // is still alive and leaves ownership untouched, so
+                // the variable stays usable in later statements.
+                // Conflicts with a move/assign of the same variable
+                // in this statement were rejected by borrow_conflict.
+                let ExprKind::Var(name) = &inner.kind else {
+                    return Err(Error::new(
+                        inner.pos,
+                        "E232",
+                        "borrow needs a variable, as in borrow xs",
+                    ));
+                };
+                if !self.locals.contains_key(name.as_str())
+                    && (self.consts.contains_key(name.as_str())
+                        || self.ids.contains_key(name.as_str()))
+                {
+                    return Err(Error::new(
+                        inner.pos,
+                        "E232",
+                        format!("borrow needs a local variable, as in borrow {name}"),
+                    ));
+                }
+                self.value(inner)?
             }
             ExprKind::Await(inner) => {
                 let inner_ty = self.value(inner)?;
@@ -2908,7 +3349,7 @@ impl<'a> Body<'a, '_> {
                     if let Some(test) = predicate {
                         { let got = scope.value(test)?; scope.expect(test.pos, "comprehension filter", &Bool, got)?; }
                     }
-                    scope.value(projection)
+                    scope.value(projection).map(|ty| (ty, false))
                 })?;
                 if matches!(projected, Tuple(_)) {
                     return Err(Error::new(projection.pos, "E203", "comprehension cannot produce tuples; use a record"));
@@ -3156,7 +3597,12 @@ impl<'a> Body<'a, '_> {
                     self.types.expr.insert((self.current_fn.to_string(), right.pos), a.clone());
                     a
                 } else {
+                    // The fallback only runs when the left is none,
+                    // so its moves merge with the skip path.
+                    let before = self.snapshot_moved();
                     let got = self.value_expected(right, Some(&inner))?;
+                    let right_state = self.snapshot_moved();
+                    self.merge_moved(&before, vec![(right_state, false)], Some(before.clone()));
                     if got == inner {
                         inner
                     } else if got == a {
@@ -3175,6 +3621,14 @@ impl<'a> Body<'a, '_> {
                     (_, Map(_)) if a == Str => Bool,
                     _ => return Err(Error::new(e.pos, "E213", format!("cannot use 'in' with {a} and {b}; use x in [..], key in map, or sub in text"))),
                 }
+            }
+            ExprKind::Binary(op, left, right) if op == "&&" || op == "||" => {
+                let a = self.value(left)?;
+                let before = self.snapshot_moved();
+                let b = self.value(right)?;
+                let right_state = self.snapshot_moved();
+                self.merge_moved(&before, vec![(right_state, false)], Some(before.clone()));
+                binary_type(op, &a, &b, e.pos)?
             }
             ExprKind::Binary(op, left, right) => {
                 // Array + array = concat (same element type).
@@ -3200,37 +3654,60 @@ impl<'a> Body<'a, '_> {
             }
             ExprKind::Choose(cond, yes, no) => {
                 { let got = self.value(cond)?; self.expect(cond.pos, "ternary condition", &Bool, got)?; }
+                // Each branch starts from the entry ownership state
+                // and the two end states merge, exactly like if/else.
+                // Branches re-checked below for an optional/empty
+                // type restart from the entry state too, so a move
+                // in a branch is never counted twice.
+                let before = self.snapshot_moved();
                 // An empty literal branch takes the other branch's type.
                 if empty_literal(yes) && !empty_literal(no) {
                     let ty = self.value(no)?;
+                    let no_state = self.snapshot_moved();
+                    self.restore_moved(before.clone());
                     let got = self.value_expected(yes, Some(&ty))?;
                     self.expect(yes.pos, "ternary branches", &ty, got.clone())?;
+                    let yes_state = self.snapshot_moved();
+                    self.merge_moved(&before, vec![(yes_state, false), (no_state, false)], None);
                     ty
                 } else if is_none_expr(yes) && !is_none_expr(no) {
                     let ty = self.value(no)?;
                     let want = Optional(Box::new(ty.clone()));
                     // Re-check no-branch as optional so emit wraps it.
+                    self.restore_moved(before.clone());
                     let got = self.value_expected(no, Some(&want))?;
                     self.expect(no.pos, "ternary branches", &want, got.clone())?;
+                    let no_state = self.snapshot_moved();
                     self.types.expr.insert((self.current_fn.to_string(), yes.pos), want.clone());
+                    self.merge_moved(&before, vec![(before.clone(), false), (no_state, false)], None);
                     want
                 } else {
                     let ty = self.value(yes)?;
+                    let yes_state = self.snapshot_moved();
                     if is_none_expr(no) {
                         let want = Optional(Box::new(ty));
+                        self.restore_moved(before.clone());
                         let got = self.value_expected(yes, Some(&want))?;
                         self.expect(yes.pos, "ternary branches", &want, got.clone())?;
+                        let yes_state = self.snapshot_moved();
                         self.types.expr.insert((self.current_fn.to_string(), no.pos), want.clone());
+                        self.merge_moved(&before, vec![(yes_state, false), (before.clone(), false)], None);
                         want
                     } else {
+                        self.restore_moved(before.clone());
                         let got = self.value_expected(no, Some(&ty))?;
+                        let no_state = self.snapshot_moved();
                         if got == ty {
+                            self.merge_moved(&before, vec![(yes_state, false), (no_state, false)], None);
                             ty
                         } else if let Optional(inner) = &got {
                             if **inner == ty {
                                 let want = got.clone();
+                                self.restore_moved(before.clone());
                                 let got_yes = self.value_expected(yes, Some(&want))?;
                                 self.expect(yes.pos, "ternary branches", &want, got_yes.clone())?;
+                                let yes_state = self.snapshot_moved();
+                                self.merge_moved(&before, vec![(yes_state, false), (no_state, false)], None);
                                 want
                             } else {
                                 return Err(Error::new(no.pos, "E211", format!("ternary branches: expected {ty}, got {got}")));
@@ -3261,7 +3738,7 @@ impl<'a> Body<'a, '_> {
                             format!("reduction value: expected int or float, got {ty}"),
                         ));
                     }
-                    Ok(ty)
+                    Ok((ty, false))
                 })?;
                 projected
             }

@@ -36,8 +36,16 @@ print(user.greet(), total([1, 2, 3]))
 - Effects: `fn f() needs fs, clock` declares capabilities
   (`fs net clock env process random io`, or `pure`). Callers must
   declare the same effects or wrap the call in `provide fs { ... }`.
-- Ownership: `move xs` transfers a value; using it afterwards is a
-  compile error. Copy types (`int`, `str`, ...) are exempt.
+- Ownership: `move xs` transfers a non-copy value; using it
+  afterwards is `E231`. `borrow xs` reads without moving; the same
+  statement may not also move or assign `xs` (`E232`). A plain
+  assignment revives a moved variable, a compound assignment does
+  not. After `if`/`match`/`try`/ternary a variable is moved only
+  when every fall-through branch moved it (or it was already moved
+  and not every branch revived it). A loop body must reassign an
+  outer variable it moves before the next iteration, `continue`,
+  or `break`. Copy types (`int`, `str`, ...) are exempt from move.
+  See `examples/ownership.gw`.
 - Concurrency: `async fn` returns `Future[T]`, `await` waits;
   `spawn(closure)` and `channel[T]()` run worker threads.
 - Memory: arena allocation plus a tracing collector

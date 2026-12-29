@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.4.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.4.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -46,7 +46,7 @@ compiler has no external crate dependencies.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 87 tests
+make test       # 100 tests
 make build      # target/release/gw
 ```
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.4.8
+./gw --version  # Gwejh Code 1.4.9
 ```
 
 ## Quick start
@@ -85,6 +85,12 @@ execute the code you give them — they are not a sandbox.
   parameters, defaults, rest parameters, spread, pipes (`x |> trim()`),
   function values, and lambdas with by-reference closure capture
   (`examples/closure.gw`).
+- **Ownership:** `move xs` transfers a non-copy value and later use
+  is a compile error (`E231`); `borrow xs` reads without moving and
+  conflicts with a move or assignment of `xs` in the same statement
+  (`E232`). A plain assignment revives a moved variable. Branches
+  merge by fall-through path, and a loop body must reassign an outer
+  variable it moves before the next iteration (`examples/ownership.gw`).
 - **Data work:** comprehensions and reductions
   (`sum(x for x in xs if x > 0)`), slices, string interpolation
   (`"hello ${name}"`), and structural `print` / `str` / `==` for arrays,
@@ -137,7 +143,8 @@ execute the code you give them — they are not a sandbox.
 - [Standard library](STDLIB.md) — every builtin, per function
 - [Examples](examples/) — small programs you can run and change:
   `kasir.gw`, `stok.gw`, `voucher.gw`, `jadwal.gw`, `nilai-siswa.gw`,
-  `rekap.gw`, `fondasi.gw` (feature tour), `ffi-sdl.gw`, plus two
+  `rekap.gw`, `fondasi.gw` (feature tour), `ownership.gw`,
+  `ffi-sdl.gw`, plus two
   multi-file projects
 - Bahasa Indonesia: [README.id.md](README.id.md),
   [panduan belajar](BELAJAR.md), [tutorial](TUTORIAL.md)
@@ -145,7 +152,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.4.8 is an early release aimed at small CLI programs on
+Version 1.4.9 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -168,8 +175,22 @@ stated plainly so you can decide whether the language fits your program.
 - The self-hosting checker is a subset: it does not follow imports, and
   builtins outside its table type as unknown. The Rust compiler is the
   authority.
+- Ownership checking is definite-move only, with no lifetimes:
+  `borrow xs` lasts one statement and the borrowed value is an
+  ordinary value. A variable moved in only one branch counts as
+  alive after the branch; loops are stricter and reject that move
+  unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.4.9** — ownership checker: a plain assignment revives a moved
+  variable (a compound assignment still errors, since it reads the
+  old value), `if` / `if let` / `match` / `try` / ternary branches
+  merge by fall-through path, and a move of an outer variable inside
+  a loop is rejected unless the body reassigns it before the next
+  iteration, a `continue`, or a `break`. New `borrow xs`: a
+  non-moving read that conflicts with a move or assignment of `xs`
+  in the same statement (`E232`). See `examples/ownership.gw`.
 
 - **1.4.8** — GC crash fix: the collector guessed the stack top as
   `&argc + 4096` and scanned past the mapped stack, segfaulting
