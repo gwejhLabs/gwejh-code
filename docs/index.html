@@ -49,6 +49,10 @@ footer a{color:var(--violet);font-weight:600;text-decoration:none}
 .drawer{position:fixed;top:0;left:0;z-index:29;width:min(300px,84vw);height:100dvh;background:var(--card);box-shadow:18px 0 44px rgba(36,27,58,.18);padding:84px 26px 26px;transform:translateX(-105%);transition:transform .3s ease;display:flex;flex-direction:column;gap:6px}
 .drawer.open{transform:none}.drawer a{color:var(--ink);text-decoration:none;font-weight:700;padding:12px 14px;border-radius:14px}.drawer a:hover{background:var(--soft);color:var(--violet)}
 .scrim{position:fixed;inset:0;z-index:28;background:rgba(36,27,58,.35);opacity:0;pointer-events:none;transition:opacity .3s}.scrim.open{opacity:1;pointer-events:auto}
+
+nav{padding:22px 120px 22px 64px}
+nav>div:last-child{display:none}
+@media(max-width:560px){nav{padding:20px 108px 10px 60px}.logo{font-size:1.1rem}}
 </style>
 </head>
 <body>
