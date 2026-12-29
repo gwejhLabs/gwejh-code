@@ -62,6 +62,7 @@ pub fn emit(
     for f in &program {
         c.line(format!("{};", signature(f, types)));
     }
+    c.vtables(&reachable);
     for f in &program {
         c.out.push('\n');
         c.next_temp = 0;
@@ -407,6 +408,119 @@ impl<'a> Emitter<'a> {
         name
     }
 
+
+    fn in_hierarchy(&self, name: &str) -> bool {
+        self.records.get(name).is_some_and(|d| {
+            d.parent.is_some()
+                || self
+                    .types
+                    .records
+                    .iter()
+                    .any(|other| other.parent.as_deref() == Some(name))
+        })
+    }
+
+    fn field_offset(&self, name: &str) -> usize {
+        // Hierarchy records carry a vtable pointer in slot 0.
+        usize::from(self.in_hierarchy(name))
+    }
+
+    fn vtables(&mut self, reachable: &std::collections::HashSet<String>) {
+        for decl in &self.types.records {
+            if decl.is_interface || !self.in_hierarchy(&decl.name) {
+                continue;
+            }
+            let entries: Vec<String> = decl
+                .methods
+                .iter()
+                .map(|method| {
+                    let full = format!("{}.{}", decl.name, method);
+                    if reachable.contains(full.as_str()) {
+                        format!("(void *){}", symbol("gw_f_", &full))
+                    } else {
+                        "0".to_string()
+                    }
+                })
+                .collect();
+            self.line(format!(
+                "static void *gw_vt_{}[] = {{{}}};",
+                symbol("", &decl.name),
+                entries.join(", ")
+            ));
+        }
+        // Interface vtables for conversions that actually occur.
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for (from, to) in self.types.coerce.values() {
+            if let (Type::Record(from), Type::Record(to)) = (from, to) {
+                if self.records.get(to.as_str()).is_some_and(|d| d.is_interface)
+                    && !pairs.contains(&(from.clone(), to.clone()))
+                {
+                    pairs.push((from.clone(), to.clone()));
+                }
+            }
+        }
+        for (from, to) in pairs {
+            let iface = self.records[to.as_str()];
+            let entries: Vec<String> = iface
+                .methods
+                .iter()
+                .map(|method| {
+                    let full = format!("{from}.{method}");
+                    if reachable.contains(full.as_str()) {
+                        format!("(void *){}", symbol("gw_f_", &full))
+                    } else {
+                        "0".to_string()
+                    }
+                })
+                .collect();
+            self.line(format!(
+                "static void *gw_vt_{}_{}[] = {{{}}};",
+                symbol("", &from),
+                symbol("", &to),
+                entries.join(", ")
+            ));
+        }
+    }
+
+    // Dynamic dispatch call through a vtable: `table` is a C
+    // expression for void**, `receiver` the object expression.
+    fn dispatch_call(
+        &mut self,
+        table: &str,
+        index: usize,
+        receiver: String,
+        params: &[Type],
+        ret: &Type,
+        args: &[Expr],
+        pos: u64,
+    ) -> String {
+        let mut values = Vec::new();
+        for arg in args {
+            values.push(self.stage(arg));
+        }
+        let mut param_types = vec!["void *".to_string(), "gc_rec".to_string()];
+        param_types.extend(params.iter().map(|t| c_type(t).to_string()));
+        let mut call_values = vec!["0".to_string(), receiver];
+        call_values.extend(values);
+        self.line(format!("gc_enter({pos});"));
+        let call = format!(
+            "(({} (*)({})) {table}[{index}])({})",
+            c_type(ret),
+            param_types.join(", "),
+            call_values.join(", ")
+        );
+        if *ret == Type::Void {
+            self.line(format!("{call};"));
+            self.line("gc_leave();");
+            "0".into()
+        } else {
+            let result = self.fresh();
+            self.line(format!("{} {result} = {call};", c_type(ret)));
+            self.line("gc_leave();");
+            result
+        }
+    }
+
     fn field_index(&self, record: &str, field: &str) -> (usize, Type) {
         let decl = self.records[record];
         let index = decl
@@ -414,7 +528,10 @@ impl<'a> Emitter<'a> {
             .iter()
             .position(|(name, _)| name == field)
             .expect("checked field");
-        (index, normalize_type(&decl.fields[index].1, self.types))
+        (
+            index + self.field_offset(record),
+            normalize_type(&decl.fields[index].1, self.types),
+        )
     }
 
     // One str/eq helper pair per record, declared before use so records
@@ -460,8 +577,9 @@ impl<'a> Emitter<'a> {
                     quoted(&label),
                     label.len()
                 ));
+                let slot = i + self.field_offset(&decl.name);
                 self.line(format!(
-                    "gc_slot_str_append(gw_r[{i}], {}, {}, gw_sb);",
+                    "gc_slot_str_append(gw_r[{slot}], {}, {}, gw_sb);",
                     tag_of(ty),
                     aux_of(ty)
                 ));
@@ -485,14 +603,18 @@ impl<'a> Emitter<'a> {
                 .enumerate()
                 .map(|(i, (_, ty))| {
                     let ty = normalize_type(ty, self.types);
+                    let slot = i + self.field_offset(&decl.name);
                     format!(
-                        "gc_slot_eq(gw_a[{i}], gw_b[{i}], {}, {})",
+                        "gc_slot_eq(gw_a[{slot}], gw_b[{slot}], {}, {})",
                         tag_of(&ty),
                         aux_of(&ty)
                     )
                 })
                 .collect();
-            self.line(format!("return {};", checks.join(" && ")));
+            self.line(format!(
+                "return {};",
+                if checks.is_empty() { "1".to_string() } else { checks.join(" && ") }
+            ));
             self.close();
         }
     }
@@ -943,6 +1065,27 @@ impl<'a> Emitter<'a> {
 
     // Emit prerequisites and return a C expression to be consumed once.
     fn expr(&mut self, e: &Expr) -> String {
+        if let Some((from, to)) = self
+            .types
+            .coerce
+            .get(&(self.current_fn.clone(), e.pos))
+            .cloned()
+        {
+            if let (Type::Record(from), Type::Record(to)) = (&from, &to) {
+                if self.records.get(to.as_str()).is_some_and(|d| d.is_interface) {
+                    let value = self.expr_raw(e);
+                    let fat = self.fresh();
+                    self.line(format!("gc_rec {fat} = gc_record(2);"));
+                    self.line(format!("{fat}[0].r = {value};"));
+                    self.line(format!(
+                        "{fat}[1].p = (void *)gw_vt_{}_{};",
+                        symbol("", from),
+                        symbol("", to)
+                    ));
+                    return fat;
+                }
+            }
+        }
         let ty = self.ty(e).clone();
         if self.types.coerced.contains(&(self.current_fn.clone(), e.pos)) {
             if let Type::Optional(inner) = &ty {
@@ -1258,6 +1401,41 @@ impl<'a> Emitter<'a> {
                     _ => unreachable!(),
                 };
                 let full = format!("{record}.{method}");
+                let decl = self.records[record.as_str()];
+                if decl.is_interface && !*optional {
+                    let index = decl.methods.iter().position(|m| m == method).unwrap();
+                    let fat = self.stage(object);
+                    let signature = self.types.signatures[&full].clone();
+                    let ret = self.types.ret[&full].clone();
+                    let table = format!("((void **){fat}[1].p)");
+                    let receiver = format!("{fat}[0].r");
+                    return self.dispatch_call(
+                        &table,
+                        index,
+                        receiver,
+                        &signature[1..],
+                        &ret,
+                        args,
+                        pos,
+                    );
+                }
+                if self.in_hierarchy(&record) && !*optional {
+                    if let Some(index) = decl.methods.iter().position(|m| m == method) {
+                        let receiver = self.stage(object);
+                        let signature = self.types.signatures[&full].clone();
+                        let ret = self.types.ret[&full].clone();
+                        let table = format!("((void **){receiver}[0].p)");
+                        return self.dispatch_call(
+                            &table,
+                            index,
+                            receiver,
+                            &signature[1..],
+                            &ret,
+                            args,
+                            pos,
+                        );
+                    }
+                }
                 if *optional {
                     let value = self.stage(object);
                     let ret = self.types.ret[&full].clone();
@@ -1288,6 +1466,7 @@ impl<'a> Emitter<'a> {
                 // Fill omitted fields from defaults (literal/const).
                 let decl = self.records[name.as_str()];
                 for (index, (field, _)) in decl.fields.iter().enumerate() {
+                    let index = index + self.field_offset(name);
                     if !values.iter().any(|(i, _, _)| *i == index) {
                         if let Some(default) = decl.defaults.get(index).and_then(|d| d.as_ref()) {
                             let (_, ty) = self.field_index(name, field);
@@ -1297,8 +1476,15 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 let record = self.fresh();
-                let count = self.records[name.as_str()].fields.len();
+                let count =
+                    self.records[name.as_str()].fields.len() + self.field_offset(name);
                 self.line(format!("gc_rec {record} = gc_record({count});"));
+                if self.in_hierarchy(name) {
+                    self.line(format!(
+                        "{record}[0].p = (void *)gw_vt_{};",
+                        symbol("", name)
+                    ));
+                }
                 for (index, ty, value) in values {
                     self.line(format!(
                         "{record}[{index}].{} = {value};",

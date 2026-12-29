@@ -28,6 +28,8 @@ pub struct Types {
     pub generic_calls: HashMap<(String, usize), String>,
     /// Instantiations to create: (template name, concrete type arguments).
     pub generic_insts: Vec<(String, Vec<Type>)>,
+    /// Subtype/interface conversions: (function, pos) -> (from, to).
+    pub coerce: HashMap<(String, usize), (Type, Type)>,
 }
 
 impl fmt::Display for Type {
@@ -327,12 +329,25 @@ pub fn check(
 ) -> Result<Types, Error> {
     let mut program: Vec<Function> = program.to_vec();
     let mut decls: Vec<RecordDecl> = decls.to_vec();
+    expand_inheritance(&mut program, &mut decls)?;
     for _ in 0..64 {
         while expand_generic_records(&mut program, &mut decls)? {}
         let mut types = check_once(&program, &decls, enum_decls, const_decls, extern_decls)?;
         if types.generic_calls.is_empty() {
             // Templates never reach the emitter.
             program.retain(|f| f.type_params.is_empty());
+            // Interface/trait declarations themselves never emit;
+            // implementing records carry concrete method clones.
+            let interfaces: std::collections::HashSet<String> = decls
+                .iter()
+                .filter(|d| d.is_interface)
+                .map(|d| d.name.clone())
+                .collect();
+            program.retain(|f| {
+                !f.name
+                    .rsplit_once('.')
+                    .is_some_and(|(base, _)| interfaces.contains(base))
+            });
             types.records.retain(|d| d.type_params.is_empty());
             types.program = program;
             return Ok(types);
@@ -1140,6 +1155,272 @@ fn unify(
     }
 }
 
+// Inheritance, interfaces, traits: expand before checking.
+// - `record Dog extends Animal` inherits Animal's fields (prefix
+//   layout, so a Dog value works where an Animal is expected) and
+//   methods; an override must keep the parent signature.
+// - `interface Speaker { fn speak() -> str }` is a structural
+//   contract; `trait` adds default method bodies that implementing
+//   records inherit. `implements` validates the contract at the
+//   declaration; conversion to an interface value also works
+//   structurally for any record with the methods.
+fn expand_inheritance(
+    program: &mut Vec<Function>,
+    decls: &mut Vec<RecordDecl>,
+) -> Result<(), Error> {
+    let index: HashMap<String, usize> = decls
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.name.clone(), i))
+        .collect();
+    // Depth order so parents expand before children.
+    fn depth(
+        name: &str,
+        decls: &[RecordDecl],
+        index: &HashMap<String, usize>,
+        seen: &mut Vec<String>,
+    ) -> Result<usize, Error> {
+        let Some(&i) = index.get(name) else { return Ok(0) };
+        let decl = &decls[i];
+        match &decl.parent {
+            None => Ok(0),
+            Some(parent) => {
+                if seen.iter().any(|n| n == parent) {
+                    return Err(Error::new(
+                        decl.pos,
+                        "E217",
+                        format!("record '{name}' inheritance cycle through '{parent}'"),
+                    ));
+                }
+                seen.push(parent.clone());
+                Ok(depth(parent, decls, index, seen)? + 1)
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..decls.len()).collect();
+    let mut depths = Vec::new();
+    for decl in decls.iter() {
+        depths.push(depth(&decl.name, decls, &index, &mut vec![decl.name.clone()])?);
+    }
+    order.sort_by_key(|&i| depths[i]);
+    for &i in &order {
+        let decl = decls[i].clone();
+        if let Some(parent_name) = &decl.parent {
+            let Some(&pi) = index.get(parent_name) else {
+                return Err(Error::new(
+                    decl.pos,
+                    "E217",
+                    format!("record '{}' extends unknown record '{parent_name}'", decl.name),
+                ));
+            };
+            let parent = decls[pi].clone();
+            if parent.is_interface {
+                return Err(Error::new(
+                    decl.pos,
+                    "E217",
+                    format!("record '{}' cannot extend interface '{parent_name}'", decl.name),
+                ));
+            }
+            for (field, _) in &decl.fields {
+                if parent.fields.iter().any(|(f, _)| f == field) {
+                    return Err(Error::new(
+                        decl.pos,
+                        "E217",
+                        format!(
+                            "record '{}' repeats inherited field '{field}'",
+                            decl.name
+                        ),
+                    ));
+                }
+            }
+            // Override signature check.
+            for method in &decl.methods {
+                if parent.methods.iter().any(|m| m == method) {
+                    let child_fn = program
+                        .iter()
+                        .find(|f| f.name == format!("{}.{}", decl.name, method));
+                    let parent_fn = program
+                        .iter()
+                        .find(|f| f.name == format!("{}.{}", parent_name, method));
+                    if let (Some(child_fn), Some(parent_fn)) = (child_fn, parent_fn) {
+                        let child_sig: Vec<Type> =
+                            child_fn.args.iter().skip(1).map(|(_, t)| t.clone()).collect();
+                        let parent_sig: Vec<Type> =
+                            parent_fn.args.iter().skip(1).map(|(_, t)| t.clone()).collect();
+                        if child_sig != parent_sig
+                            || (child_fn.ret.is_some()
+                                && parent_fn.ret.is_some()
+                                && child_fn.ret != parent_fn.ret)
+                        {
+                            return Err(Error::new(
+                                child_fn.pos,
+                                "E217",
+                                format!(
+                                    "method '{}.{}' override must keep the parent signature",
+                                    decl.name, method
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+            let mut fields = parent.fields.clone();
+            fields.extend(decl.fields.iter().cloned());
+            let mut defaults = parent.defaults.clone();
+            defaults.extend(decl.defaults.iter().cloned());
+            let mut methods = parent.methods.clone();
+            for method in &decl.methods {
+                if !methods.contains(method) {
+                    methods.push(method.clone());
+                }
+            }
+            // Inherited method clones with self retyped to the child.
+            for method in &parent.methods {
+                if decl.methods.contains(method) {
+                    continue;
+                }
+                if let Some(source) = program
+                    .iter()
+                    .find(|f| f.name == format!("{parent_name}.{method}"))
+                    .cloned()
+                {
+                    let mut clone = source;
+                    clone.name = format!("{}.{}", decl.name, method);
+                    if let Some((_, ty)) = clone.args.first_mut() {
+                        *ty = Type::Record(decl.name.clone());
+                    }
+                    if !program.iter().any(|f| f.name == clone.name) {
+                        program.push(clone);
+                    }
+                }
+            }
+            decls[i].fields = fields;
+            decls[i].defaults = defaults;
+            decls[i].methods = methods;
+        }
+    }
+    // Interfaces/traits: validate implements, inherit trait defaults.
+    for i in 0..decls.len() {
+        let decl = decls[i].clone();
+        if decl.is_interface {
+            continue;
+        }
+        for iface_name in &decl.interfaces {
+            let Some(&ii) = index.get(iface_name) else {
+                return Err(Error::new(
+                    decl.pos,
+                    "E217",
+                    format!("record '{}' implements unknown interface '{iface_name}'", decl.name),
+                ));
+            };
+            let iface = decls[ii].clone();
+            if !iface.is_interface {
+                return Err(Error::new(
+                    decl.pos,
+                    "E217",
+                    format!("'{iface_name}' is a record, not an interface"),
+                ));
+            }
+            for method in &iface.methods {
+                let iface_fn = program
+                    .iter()
+                    .find(|f| f.name == format!("{iface_name}.{method}"))
+                    .cloned();
+                let impl_fn = program
+                    .iter()
+                    .find(|f| f.name == format!("{}.{}", decl.name, method))
+                    .cloned();
+                match (iface_fn, impl_fn) {
+                    (Some(iface_fn), Some(impl_fn)) => {
+                        let iface_sig: Vec<Type> =
+                            iface_fn.args.iter().skip(1).map(|(_, t)| t.clone()).collect();
+                        let impl_sig: Vec<Type> =
+                            impl_fn.args.iter().skip(1).map(|(_, t)| t.clone()).collect();
+                        if iface_sig != impl_sig
+                            || (iface_fn.ret.is_some()
+                                && impl_fn.ret.is_some()
+                                && iface_fn.ret != impl_fn.ret)
+                        {
+                            return Err(Error::new(
+                                impl_fn.pos,
+                                "E217",
+                                format!(
+                                    "method '{}.{}' does not match interface '{iface_name}'",
+                                    decl.name, method
+                                ),
+                            ));
+                        }
+                    }
+                    (Some(iface_fn), None) => {
+                        if iface_fn.body.is_empty() {
+                            return Err(Error::new(
+                                decl.pos,
+                                "E217",
+                                format!(
+                                    "record '{}' implements '{iface_name}' but has no method '{method}'",
+                                    decl.name
+                                ),
+                            ));
+                        }
+                        // Trait default method, inherited.
+                        let mut clone = iface_fn;
+                        clone.name = format!("{}.{}", decl.name, method);
+                        if let Some((_, ty)) = clone.args.first_mut() {
+                            *ty = Type::Record(decl.name.clone());
+                        }
+                        program.push(clone.clone());
+                        if !decls[i].methods.contains(method) {
+                            decls[i].methods.push(method.clone());
+                        }
+                        // Descendants inherit the default too
+                        // (inheritance expansion already ran).
+                        let descendants: Vec<String> = decls
+                            .iter()
+                            .filter(|d| {
+                                let mut current = d.parent.clone();
+                                while let Some(parent) = current {
+                                    if parent == decl.name {
+                                        return true;
+                                    }
+                                    current = decls
+                                        .iter()
+                                        .find(|x| x.name == parent)
+                                        .and_then(|x| x.parent.clone());
+                                }
+                                false
+                            })
+                            .map(|d| d.name.clone())
+                            .collect();
+                        for descendant in descendants {
+                            if program
+                                .iter()
+                                .any(|f| f.name == format!("{descendant}.{method}"))
+                            {
+                                continue;
+                            }
+                            let mut child_clone = clone.clone();
+                            child_clone.name = format!("{descendant}.{method}");
+                            if let Some((_, ty)) = child_clone.args.first_mut() {
+                                *ty = Type::Record(descendant.clone());
+                            }
+                            program.push(child_clone);
+                            if let Some(d) =
+                                decls.iter_mut().find(|d| d.name == descendant)
+                            {
+                                if !d.methods.contains(method) {
+                                    d.methods.push(method.clone());
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_once(
     program: &[Function],
     decls: &[RecordDecl],
@@ -1162,7 +1443,7 @@ fn check_once(
                 field("obj", Type::Map(Box::new(Type::Record("Json".into())))),
             ],
             defaults: vec![None; 7],
-            methods: Vec::new(),
+            methods: Vec::new(), parent: None, interfaces: Vec::new(), is_interface: false, is_trait: false,
             pos: 0,
         });
     }
@@ -1172,7 +1453,7 @@ fn check_once(
             fields: ["year", "month", "day", "hour", "minute", "second", "weekday", "yearday"]
                 .iter().map(|n| field(n, Type::Int)).collect(),
             defaults: vec![None; 8],
-            methods: Vec::new(),
+            methods: Vec::new(), parent: None, interfaces: Vec::new(), is_interface: false, is_trait: false,
             pos: 0,
         });
     }
@@ -1181,7 +1462,7 @@ fn check_once(
             name: "TestCtx".into(), type_params: Vec::new(),
             fields: vec![field("passed", Type::Int), field("failed", Type::Int)],
             defaults: vec![None; 2],
-            methods: Vec::new(),
+            methods: Vec::new(), parent: None, interfaces: Vec::new(), is_interface: false, is_trait: false,
             pos: 0,
         });
     }
@@ -1436,6 +1717,15 @@ fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
     let f = &ctx.program[i];
     if !f.type_params.is_empty() {
         return Ok(());
+    }
+    // Interface/trait signature without a body: nothing to check.
+    if f.body.is_empty() {
+        if let Some((base, _)) = f.name.rsplit_once('.') {
+            if ctx.records.get(base).is_some_and(|d| d.is_interface) {
+                types.ret.entry(f.name.clone()).or_insert(Type::Void);
+                return Ok(());
+            }
+        }
     }
     if !types.checked_fns.insert(f.name.clone()) {
         return Ok(());
@@ -1818,6 +2108,69 @@ struct Body<'a, 'b> {
 }
 
 impl<'a> Body<'a, '_> {
+
+    // Subtype/interface-aware expectation. Records a conversion for
+    // the emitter when a record value flows into a parent-record or
+    // interface slot.
+    fn compatible(&self, want: &Type, got: &Type) -> bool {
+        if want == got {
+            return true;
+        }
+        match (want, got) {
+            (Type::Record(w), Type::Record(g)) => {
+                let Some(want_decl) = self.records.get(w.as_str()) else {
+                    return false;
+                };
+                if want_decl.is_interface {
+                    let Some(got_decl) = self.records.get(g.as_str()) else {
+                        return false;
+                    };
+                    return !got_decl.is_interface
+                        && want_decl
+                            .methods
+                            .iter()
+                            .all(|m| got_decl.methods.contains(m));
+                }
+                let mut current = g.as_str();
+                loop {
+                    let Some(decl) = self.records.get(current) else {
+                        return false;
+                    };
+                    match &decl.parent {
+                        Some(parent) if parent == w => return true,
+                        Some(parent) => current = parent.as_str(),
+                        None => return false,
+                    }
+                }
+            }
+            (Type::Optional(w), Type::Optional(g)) => self.compatible(w, g),
+            _ => false,
+        }
+    }
+
+    fn expect(
+        &mut self,
+        pos: usize,
+        context: &str,
+        want: &Type,
+        got: Type,
+    ) -> Result<(), Error> {
+        if self.compatible(want, &got) {
+            if want != &got {
+                self.types.coerce.insert(
+                    (self.current_fn.to_string(), pos),
+                    (got.clone(), want.clone()),
+                );
+            }
+            return Ok(());
+        }
+        Err(Error::new(
+            pos,
+            "E211",
+            format!("{context}: expected {want}, got {got}"),
+        ))
+    }
+
     fn bind(&mut self, name: &'a str, ty: Type, pos: usize) -> Result<(), Error> {
         if self.locals.contains_key(name)
             || self.ids.contains_key(name)
@@ -1921,7 +2274,7 @@ impl<'a> Body<'a, '_> {
             return Err(Error::new(e.pos, "E203", "default value must be a literal or const (no calls or variables)"));
         }
         let got = self.value_expected(e, Some(want))?;
-        expect(e.pos, "default value", want, &got)
+        self.expect(e.pos, "default value", want, got)
     }
 
     // Locals expire at the block boundary; inferred returns span the entire function.
@@ -1945,7 +2298,7 @@ impl<'a> Body<'a, '_> {
                             }
                             let want = validate_type(want, s.pos, self.records, self.enums)?;
                             let got = self.value_expected(e, Some(&want))?;
-                            expect(e.pos, "let annotation", &want, &got)?;
+                            self.expect(e.pos, "let annotation", &want, got.clone())?;
                             want
                         }
                         None => self.value(e)?,
@@ -1958,23 +2311,23 @@ impl<'a> Body<'a, '_> {
                     match op {
                         None => {
                             let got = self.value_expected(e, Some(&ty))?;
-                            expect(e.pos, "assignment", &ty, &got)?;
+                            self.expect(e.pos, "assignment", &ty, got.clone())?;
                         }
                         Some(op) => {
                             let got = self.value(e)?;
                             let result = binary_type(op, &ty, &got, s.pos)?;
-                            expect(s.pos, "compound assignment", &ty, &result)?;
+                            self.expect(s.pos, "compound assignment", &ty, result.clone())?;
                         }
                     }
                 }
                 StmtKind::If(cond, yes, no) => {
-                    expect(cond.pos, "if condition", &Type::Bool, &self.value(cond)?)?;
+                    { let got = self.value(cond)?; self.expect(cond.pos, "if condition", &Type::Bool, got)?; }
                     let then_returns = self.block(yes)?;
                     let else_returns = self.block(no)?;
                     returns = then_returns && else_returns;
                 }
                 StmtKind::While(cond, body) => {
-                    expect(cond.pos, "while condition", &Type::Bool, &self.value(cond)?)?;
+                    { let got = self.value(cond)?; self.expect(cond.pos, "while condition", &Type::Bool, got)?; }
                     self.loop_depth += 1;
                     let result = self.block(body);
                     self.loop_depth -= 1;
@@ -2014,7 +2367,7 @@ impl<'a> Body<'a, '_> {
                     let mut all_return = !otherwise.is_empty();
                     for (pattern, body) in cases {
                         let got = self.value_expected(pattern, Some(&subject_ty))?;
-                        expect(pattern.pos, "match case", &subject_ty, &got)?;
+                        self.expect(pattern.pos, "match case", &subject_ty, got.clone())?;
                         all_return &= self.block(body)?;
                     }
                     if !otherwise.is_empty() {
@@ -2073,8 +2426,8 @@ impl<'a> Body<'a, '_> {
                         }
                         None => (s.pos, Type::Void),
                     };
-                    if let Some(want) = &self.ret {
-                        expect(pos, "return", want, &ty)?;
+                    if let Some(want) = self.ret.clone() {
+                        self.expect(pos, "return", &want, ty.clone())?;
                     } else {
                         self.ret = Some(ty);
                     }
@@ -2121,7 +2474,13 @@ impl<'a> Body<'a, '_> {
                 }
                 (Type::Optional(inner), _) => {
                     let got = self.expr_expected(e, Some(inner))?;
-                    if got == **inner {
+                    if self.compatible(inner, &got) {
+                        if got != **inner {
+                            self.types.coerce.insert(
+                                (self.current_fn.to_string(), e.pos),
+                                (got.clone(), (**inner).clone()),
+                            );
+                        }
                         self.types.coerced.insert((self.current_fn.to_string(), e.pos));
                         self.types.expr.insert((self.current_fn.to_string(), e.pos), want.clone());
                         return Ok(want.clone());
@@ -2133,13 +2492,13 @@ impl<'a> Body<'a, '_> {
                 }
                 (Type::Result(ok, _), ExprKind::Call(name, args)) if name == "ok" && args.len() == 1 => {
                     let got = self.value_expected(&args[0], Some(ok))?;
-                    expect(args[0].pos, "ok value", ok, &got)?;
+                    self.expect(args[0].pos, "ok value", ok, got.clone())?;
                     self.types.expr.insert((self.current_fn.to_string(), e.pos), want.clone());
                     return Ok(want.clone());
                 }
                 (Type::Result(_, err), ExprKind::Call(name, args)) if name == "err" && args.len() == 1 => {
                     let got = self.value_expected(&args[0], Some(err))?;
-                    expect(args[0].pos, "err value", err, &got)?;
+                    self.expect(args[0].pos, "err value", err, got.clone())?;
                     self.types.expr.insert((self.current_fn.to_string(), e.pos), want.clone());
                     return Ok(want.clone());
                 }
@@ -2149,9 +2508,9 @@ impl<'a> Body<'a, '_> {
         let ty = match (&e.kind, expected) {
             (ExprKind::Map(entries), Some(Type::Map(value_ty))) => {
                 for (key, value) in entries {
-                    expect(key.pos, "map key", &Type::Str, &self.value(key)?)?;
+                    { let got = self.value(key)?; self.expect(key.pos, "map key", &Type::Str, got)?; }
                     let got = self.value_expected(value, Some(value_ty))?;
-                    expect(value.pos, "map value", value_ty, &got)?;
+                    self.expect(value.pos, "map value", value_ty, got.clone())?;
                 }
                 Type::Map(value_ty.clone())
             }
@@ -2160,21 +2519,21 @@ impl<'a> Body<'a, '_> {
                     if let ExprKind::Spread(inner) = &item.kind {
                         let want = Type::Array(item_ty.clone());
                         let got = self.value_expected(inner, Some(&want))?;
-                        expect(inner.pos, "spread element", &want, &got)?;
+                        self.expect(inner.pos, "spread element", &want, got.clone())?;
                         self.types.expr.insert((self.current_fn.to_string(), item.pos), want);
                     } else {
                         let got = self.value_expected(item, Some(item_ty))?;
-                        expect(item.pos, "array element", item_ty, &got)?;
+                        self.expect(item.pos, "array element", item_ty, got.clone())?;
                     }
                 }
                 Type::Array(item_ty.clone())
             }
             (ExprKind::Choose(cond, yes, no), Some(want)) if *want != Type::Void => {
-                expect(cond.pos, "ternary condition", &Type::Bool, &self.value(cond)?)?;
+                { let got = self.value(cond)?; self.expect(cond.pos, "ternary condition", &Type::Bool, got)?; }
                 let got = self.value_expected(yes, Some(want))?;
-                expect(yes.pos, "ternary branches", want, &got)?;
+                self.expect(yes.pos, "ternary branches", want, got.clone())?;
                 let got = self.value_expected(no, Some(want))?;
-                expect(no.pos, "ternary branches", want, &got)?;
+                self.expect(no.pos, "ternary branches", want, got.clone())?;
                 want.clone()
             }
             _ => return self.expr(e),
@@ -2339,7 +2698,7 @@ impl<'a> Body<'a, '_> {
             ExprKind::Comprehension(projection, name, source, predicate) => {
                 let projected = self.iteration(e.pos, name, source, |scope| {
                     if let Some(test) = predicate {
-                        expect(test.pos, "comprehension filter", &Bool, &scope.value(test)?)?;
+                        { let got = scope.value(test)?; scope.expect(test.pos, "comprehension filter", &Bool, got)?; }
                     }
                     scope.value(projection)
                 })?;
@@ -2385,11 +2744,11 @@ impl<'a> Body<'a, '_> {
                     if let ExprKind::Spread(inner) = &element.kind {
                         let want = Array(Box::new(item.clone()));
                         let got = self.value_expected(inner, Some(&want))?;
-                        expect(inner.pos, "spread element", &want, &got)?;
+                        self.expect(inner.pos, "spread element", &want, got.clone())?;
                         self.types.expr.insert((self.current_fn.to_string(), element.pos), want);
                     } else {
                         let got = self.value_expected(element, Some(&item))?;
-                        expect(element.pos, "array element", &item, &got)?;
+                        self.expect(element.pos, "array element", &item, got.clone())?;
                     }
                 }
                 Array(Box::new(item))
@@ -2414,12 +2773,12 @@ impl<'a> Body<'a, '_> {
                     }
                 };
                 for (key, value) in entries {
-                    expect(key.pos, "map key", &Str, &self.value(key)?)?;
+                    { let got = self.value(key)?; self.expect(key.pos, "map key", &Str, got)?; }
                     if seed.is_some_and(|(_, seed_value)| std::ptr::eq(value, seed_value)) {
                         continue;
                     }
                     let got = self.value_expected(value, Some(&value_ty))?;
-                    expect(value.pos, "map value", &value_ty, &got)?;
+                    self.expect(value.pos, "map value", &value_ty, got.clone())?;
                 }
                 Map(Box::new(value_ty))
             }
@@ -2448,7 +2807,7 @@ impl<'a> Body<'a, '_> {
                         return Err(Error::new(value.pos, "E217", format!("record '{name}' field '{field}' given twice")));
                     }
                     let got = self.value_expected(value, Some(&want))?;
-                    expect(value.pos, &format!("field '{field}'"), &want, &got)?;
+                    self.expect(value.pos, &format!("field '{field}'"), &want, got.clone())?;
                 }
                 // Fields with defaults may be omitted; check the default here.
                 for (index, (field, _)) in decl.fields.iter().enumerate() {
@@ -2522,10 +2881,10 @@ impl<'a> Body<'a, '_> {
                     return Err(Error::new(container.pos, "E215", format!("cannot slice {container_ty}; expected an array, str or bytes")));
                 }
                 if let Some(start) = start {
-                    expect(start.pos, "slice start", &Int, &self.value(start)?)?;
+                    { let got = self.value(start)?; self.expect(start.pos, "slice start", &Int, got)?; }
                 }
                 if let Some(end) = end {
-                    expect(end.pos, "slice end", &Int, &self.value(end)?)?;
+                    { let got = self.value(end)?; self.expect(end.pos, "slice end", &Int, got)?; }
                 }
                 container_ty
             }
@@ -2533,15 +2892,15 @@ impl<'a> Body<'a, '_> {
                 let container_ty = self.value(container)?;
                 match container_ty {
                     Bytes => {
-                        expect(index.pos, "bytes index", &Int, &self.value(index)?)?;
+                        { let got = self.value(index)?; self.expect(index.pos, "bytes index", &Int, got)?; }
                         Int
                     }
                     Array(item) => {
-                        expect(index.pos, "array index", &Int, &self.value(index)?)?;
+                        { let got = self.value(index)?; self.expect(index.pos, "array index", &Int, got)?; }
                         *item
                     }
                     Map(value_ty) => {
-                        expect(index.pos, "map key", &Str, &self.value(index)?)?;
+                        { let got = self.value(index)?; self.expect(index.pos, "map key", &Str, got)?; }
                         *value_ty
                     }
                     Tuple(items) => {
@@ -2554,7 +2913,7 @@ impl<'a> Body<'a, '_> {
                         })?
                     }
                     Str => {
-                        expect(index.pos, "str index", &Int, &self.value(index)?)?;
+                        { let got = self.value(index)?; self.expect(index.pos, "str index", &Int, got)?; }
                         Str
                     }
                     ty => {
@@ -2632,19 +2991,19 @@ impl<'a> Body<'a, '_> {
                 }
             }
             ExprKind::Choose(cond, yes, no) => {
-                expect(cond.pos, "ternary condition", &Bool, &self.value(cond)?)?;
+                { let got = self.value(cond)?; self.expect(cond.pos, "ternary condition", &Bool, got)?; }
                 // An empty literal branch takes the other branch's type.
                 if empty_literal(yes) && !empty_literal(no) {
                     let ty = self.value(no)?;
                     let got = self.value_expected(yes, Some(&ty))?;
-                    expect(yes.pos, "ternary branches", &ty, &got)?;
+                    self.expect(yes.pos, "ternary branches", &ty, got.clone())?;
                     ty
                 } else if is_none_expr(yes) && !is_none_expr(no) {
                     let ty = self.value(no)?;
                     let want = Optional(Box::new(ty.clone()));
                     // Re-check no-branch as optional so emit wraps it.
                     let got = self.value_expected(no, Some(&want))?;
-                    expect(no.pos, "ternary branches", &want, &got)?;
+                    self.expect(no.pos, "ternary branches", &want, got.clone())?;
                     self.types.expr.insert((self.current_fn.to_string(), yes.pos), want.clone());
                     want
                 } else {
@@ -2652,7 +3011,7 @@ impl<'a> Body<'a, '_> {
                     if is_none_expr(no) {
                         let want = Optional(Box::new(ty));
                         let got = self.value_expected(yes, Some(&want))?;
-                        expect(yes.pos, "ternary branches", &want, &got)?;
+                        self.expect(yes.pos, "ternary branches", &want, got.clone())?;
                         self.types.expr.insert((self.current_fn.to_string(), no.pos), want.clone());
                         want
                     } else {
@@ -2663,7 +3022,7 @@ impl<'a> Body<'a, '_> {
                             if **inner == ty {
                                 let want = got.clone();
                                 let got_yes = self.value_expected(yes, Some(&want))?;
-                                expect(yes.pos, "ternary branches", &want, &got_yes)?;
+                                self.expect(yes.pos, "ternary branches", &want, got_yes.clone())?;
                                 want
                             } else {
                                 return Err(Error::new(no.pos, "E211", format!("ternary branches: expected {ty}, got {got}")));
@@ -2684,7 +3043,7 @@ impl<'a> Body<'a, '_> {
                 }
                 let projected = self.iteration(e.pos, name, source, |scope| {
                     if let Some(test) = predicate {
-                        expect(test.pos, "reduction filter", &Bool, &scope.value(test)?)?;
+                        { let got = scope.value(test)?; scope.expect(test.pos, "reduction filter", &Bool, got)?; }
                     }
                     let ty = scope.value(projection)?;
                     if !matches!(ty, Int | Float) {
@@ -2713,7 +3072,7 @@ impl<'a> Body<'a, '_> {
                         return Err(Error::new(arg.pos, "E207", "spread is not supported when calling a function value"));
                     }
                     let got = self.value_expected(arg, Some(want))?;
-                    expect(arg.pos, "argument", want, &got)?;
+                    self.expect(arg.pos, "argument", want, got.clone())?;
                 }
                 ret
             }
@@ -2837,7 +3196,7 @@ impl<'a> Body<'a, '_> {
                 if f.variadic && param_index >= fixed {
                     let want = params[fixed].clone();
                     let got = self.value_expected(inner, Some(&want))?;
-                    expect(inner.pos, "spread argument", &want, &got)?;
+                    self.expect(inner.pos, "spread argument", &want, got.clone())?;
                     self.types.expr.insert((self.current_fn.to_string(), arg.pos), want);
                     param_index = fixed + 1;
                 } else if let ExprKind::Array(items) = &inner.kind {
@@ -2847,7 +3206,7 @@ impl<'a> Body<'a, '_> {
                         }
                         let want = params[param_index].clone();
                         let got = self.value_expected(item, Some(&want))?;
-                        expect(item.pos, "argument", &want, &got)?;
+                        self.expect(item.pos, "argument", &want, got.clone())?;
                         param_index += 1;
                     }
                     self.types.expr.insert((self.current_fn.to_string(), arg.pos), Type::Array(Box::new(
@@ -2863,13 +3222,13 @@ impl<'a> Body<'a, '_> {
             if param_index < fixed {
                 let want = params[param_index].clone();
                 let got = self.value_expected(arg, Some(&want))?;
-                expect(arg.pos, &format!("argument '{}'", f.args[skip + param_index].0), &want, &got)?;
+                self.expect(arg.pos, &format!("argument '{}'", f.args[skip + param_index].0), &want, got.clone())?;
                 param_index += 1;
             } else if f.variadic {
                 let Type::Array(item) = &params[fixed] else { unreachable!() };
                 let want = (**item).clone();
                 let got = self.value_expected(arg, Some(&want))?;
-                expect(arg.pos, "rest argument", &want, &got)?;
+                self.expect(arg.pos, "rest argument", &want, got.clone())?;
                 param_index += 1;
             } else {
                 return Err(Error::new(arg.pos, "E207", format!("too many arguments for '{}'", f.name)));
@@ -2957,7 +3316,7 @@ impl<'a> Body<'a, '_> {
             if explicit.is_some() {
                 let want = subst_type(&pattern, &map);
                 let got = self.value_expected(arg, Some(&want))?;
-                expect(arg.pos, "argument", &want, &got)?;
+                self.expect(arg.pos, "argument", &want, got.clone())?;
             } else {
                 let got = self.value(arg)?;
                 unify(&pattern, &got, &f.type_params, &mut map, arg.pos)?;
@@ -2993,7 +3352,7 @@ impl<'a> Body<'a, '_> {
             };
             let want = subst_type(&pattern, &map);
             let got = self.types.expr[&(self.current_fn.to_string(), arg.pos)].clone();
-            expect(arg.pos, "argument", &want, &got)?;
+            self.expect(arg.pos, "argument", &want, got.clone())?;
         }
         let rewrite = match method {
             Some(method) => mangle(method, &type_args),
@@ -3050,7 +3409,7 @@ impl<'a> Body<'a, '_> {
             }
             for ((param, want), arg) in decl.args.iter().zip(args) {
                 let got = self.value_expected(arg, Some(want))?;
-                expect(arg.pos, &format!("argument '{param}'"), want, &got)?;
+                self.expect(arg.pos, &format!("argument '{param}'"), want, got.clone())?;
             }
             return Ok(decl.ret.clone());
         }
@@ -3079,7 +3438,7 @@ impl<'a> Body<'a, '_> {
                 }
                 for (arg, want) in args.iter().zip(&params) {
                     let got = self.value_expected(arg, Some(want))?;
-                    expect(arg.pos, "argument", want, &got)?;
+                    self.expect(arg.pos, "argument", want, got.clone())?;
                 }
                 self.types.local_calls.insert((self.current_fn.to_string(), pos), ty);
                 return Ok(ret);
@@ -3096,8 +3455,8 @@ impl<'a> Body<'a, '_> {
                 return Err(arity("2"));
             }
             let fds = Array(Box::new(Int));
-            expect(args[0].pos, name, &fds, &self.value_expected(&args[0], Some(&fds))?)?;
-            expect(args[1].pos, name, &Int, &self.value(&args[1])?)?;
+            { let got = self.value_expected(&args[0], Some(&fds))?; self.expect(args[0].pos, name, &fds, got)?; }
+            { let got = self.value(&args[1])?; self.expect(args[1].pos, name, &Int, got)?; }
             return Ok(Array(Box::new(Int)));
         }
         // zlib/gzip: compress(data[, level]), decompress(data[, max_output]).
@@ -3111,9 +3470,9 @@ impl<'a> Body<'a, '_> {
             if args.len() != 1 && args.len() != 2 {
                 return Err(arity("1 or 2"));
             }
-            expect(args[0].pos, name, &Bytes, &self.value(&args[0])?)?;
+            { let got = self.value(&args[0])?; self.expect(args[0].pos, name, &Bytes, got)?; }
             if args.len() == 2 {
-                expect(args[1].pos, name, &Int, &self.value(&args[1])?)?;
+                { let got = self.value(&args[1])?; self.expect(args[1].pos, name, &Int, got)?; }
             }
             return Ok(Array(Box::new(Bytes)));
         }
@@ -3135,21 +3494,21 @@ impl<'a> Body<'a, '_> {
         }
         if name == "assert" {
             if args.len() != 1 && args.len() != 2 { return Err(arity("1 or 2")); }
-            expect(args[0].pos, name, &Bool, &self.value(&args[0])?)?;
-            if args.len() == 2 { expect(args[1].pos, name, &Str, &self.value(&args[1])?)?; }
+            { let got = self.value(&args[0])?; self.expect(args[0].pos, name, &Bool, got)?; }
+            if args.len() == 2 { let got = self.value(&args[1])?; self.expect(args[1].pos, name, &Str, got)?; }
             return Ok(Void);
         }
         if name == "assert_eq" {
             if args.len() != 2 && args.len() != 3 { return Err(arity("2 or 3")); }
             let a = self.value(&args[0])?;
             let got = self.value_expected(&args[1], Some(&a))?;
-            expect(args[1].pos, name, &a, &got)?;
-            if args.len() == 3 { expect(args[2].pos, name, &Str, &self.value(&args[2])?)?; }
+            self.expect(args[1].pos, name, &a, got.clone())?;
+            if args.len() == 3 { let got = self.value(&args[2])?; self.expect(args[2].pos, name, &Str, got)?; }
             return Ok(Void);
         }
         if name == "format" {
             if args.is_empty() { return Err(arity("at least 1")); }
-            expect(args[0].pos, name, &Str, &self.value(&args[0])?)?;
+            { let got = self.value(&args[0])?; self.expect(args[0].pos, name, &Str, got)?; }
             if !matches!(args[0].kind, ExprKind::Str(_)) {
                 return Err(Error::new(args[0].pos, "E211", "format template must be a string literal; use \"${x}\" interpolation for dynamic text"));
             }
@@ -3201,7 +3560,7 @@ impl<'a> Body<'a, '_> {
                 _ => return Err(Error::new(args[0].pos, "E211", format!("unwrap_or expects an optional or result, got {ty}"))),
             };
             let got = self.value_expected(&args[1], Some(&inner))?;
-            expect(args[1].pos, name, &inner, &got)?;
+            self.expect(args[1].pos, name, &inner, got.clone())?;
             return Ok(inner);
         }
         // Regex: (pattern, text[, flags]) etc.
@@ -3217,19 +3576,19 @@ impl<'a> Body<'a, '_> {
             if args.len() < min || args.len() > max {
                 return Err(arity(&format!("{min} to {max}")));
             }
-            for arg in args { expect(arg.pos, name, &Str, &self.value(arg)?)?; }
+            for arg in args { let got = self.value(arg)?; self.expect(arg.pos, name, &Str, got)?; }
             return Ok(ret);
         }
         if name == "split" {
             if args.len() != 2 { return Err(arity("2")); }
-            for arg in args { expect(arg.pos, name, &Str, &self.value(arg)?)?; }
+            for arg in args { let got = self.value(arg)?; self.expect(arg.pos, name, &Str, got)?; }
             return Ok(Array(Box::new(Str)));
         }
         if name == "join" {
             if args.len() != 2 { return Err(arity("2")); }
             let want = Array(Box::new(Str));
-            expect(args[0].pos, name, &want, &self.value_expected(&args[0], Some(&want))?)?;
-            expect(args[1].pos, name, &Str, &self.value(&args[1])?)?;
+            { let got = self.value_expected(&args[0], Some(&want))?; self.expect(args[0].pos, name, &want, got)?; }
+            { let got = self.value(&args[1])?; self.expect(args[1].pos, name, &Str, got)?; }
             return Ok(Str);
         }
         if matches!(name, "sort" | "reverse" | "unique" | "shuffle") {
@@ -3251,7 +3610,7 @@ impl<'a> Body<'a, '_> {
             };
             let item = (**item).clone();
             let got = self.value_expected(&args[1], Some(&item))?;
-            expect(args[1].pos, name, &item, &got)?;
+            self.expect(args[1].pos, name, &item, got.clone())?;
             return Ok(if name == "array_contains" { Bool } else { Int });
         }
         if name == "concat" {
@@ -3261,7 +3620,7 @@ impl<'a> Body<'a, '_> {
                 return Err(Error::new(args[0].pos, "E211", format!("concat expects arrays, got {ty}")));
             }
             let got = self.value_expected(&args[1], Some(&ty))?;
-            expect(args[1].pos, name, &ty, &got)?;
+            self.expect(args[1].pos, name, &ty, got.clone())?;
             return Ok(ty);
         }
         if matches!(name, "first_opt" | "last_opt" | "choice") {
@@ -3280,9 +3639,9 @@ impl<'a> Body<'a, '_> {
                 return Err(Error::new(args[0].pos, "E211", format!("get_or expects an array, got {ty}")));
             };
             let item = (**item).clone();
-            expect(args[1].pos, name, &Int, &self.value(&args[1])?)?;
+            { let got = self.value(&args[1])?; self.expect(args[1].pos, name, &Int, got)?; }
             let got = self.value_expected(&args[2], Some(&item))?;
-            expect(args[2].pos, name, &item, &got)?;
+            self.expect(args[2].pos, name, &item, got.clone())?;
             return Ok(item);
         }
         if name == "map_merge" {
@@ -3292,7 +3651,7 @@ impl<'a> Body<'a, '_> {
                 return Err(Error::new(args[0].pos, "E211", format!("map_merge expects maps, got {ty}")));
             }
             let got = self.value_expected(&args[1], Some(&ty))?;
-            expect(args[1].pos, name, &ty, &got)?;
+            self.expect(args[1].pos, name, &ty, got.clone())?;
             return Ok(ty);
         }
         if name == "json_stringify" {
@@ -3304,12 +3663,12 @@ impl<'a> Body<'a, '_> {
             let want = if name == "run_cmd" { 3 } else { 4 };
             if args.len() != want { return Err(arity(&want.to_string())); }
             let argv_ty = Array(Box::new(Str));
-            expect(args[0].pos, name, &argv_ty, &self.value_expected(&args[0], Some(&argv_ty))?)?;
+            { let got = self.value_expected(&args[0], Some(&argv_ty))?; self.expect(args[0].pos, name, &argv_ty, got)?; }
             let rest = if name == "run_cmd" { &args[1..] } else {
-                expect(args[1].pos, name, &Str, &self.value(&args[1])?)?;
+                { let got = self.value(&args[1])?; self.expect(args[1].pos, name, &Str, got)?; }
                 &args[2..]
             };
-            for arg in rest { expect(arg.pos, name, &Int, &self.value(arg)?)?; }
+            for arg in rest { let got = self.value(arg)?; self.expect(arg.pos, name, &Int, got)?; }
             return Ok(Tuple(vec![Int, Str, Str]));
         }
         // Fixed-signature builtins: (argument types, return type).
@@ -3430,19 +3789,19 @@ impl<'a> Body<'a, '_> {
                 return Err(arity(&want.len().to_string()));
             }
             for (arg, ty) in args.iter().zip(want) {
-                expect(arg.pos, name, ty, &self.value(arg)?)?;
+                { let got = self.value(arg)?; self.expect(arg.pos, name, ty, got)?; }
             }
             return Ok(ret);
         }
         if matches!(name, "trim" | "trim_start" | "trim_end" | "lower" | "upper" | "json_escape"
             | "url_encode" | "url_decode" | "path_basename" | "path_dirname" | "path_extname") {
             if args.len() != 1 { return Err(arity("1")); }
-            expect(args[0].pos, name, &Str, &self.value(&args[0])?)?;
+            { let got = self.value(&args[0])?; self.expect(args[0].pos, name, &Str, got)?; }
             return Ok(Str);
         }
         if name == "env_get" {
             if args.len() != 2 { return Err(arity("2")); }
-            for arg in args { expect(arg.pos, name, &Str, &self.value(arg)?)?; }
+            for arg in args { let got = self.value(arg)?; self.expect(arg.pos, name, &Str, got)?; }
             return Ok(Str);
         }
         if name == "map_clear" {
@@ -3467,23 +3826,23 @@ impl<'a> Body<'a, '_> {
             if !matches!(ty, Int | Float) {
                 return Err(Error::new(args[0].pos, "E211", format!("clamp expects int or float, got {ty}")));
             }
-            for arg in &args[1..] { expect(arg.pos, name, &ty, &self.value(arg)?)?; }
+            for arg in &args[1..] { let got = self.value(arg)?; self.expect(arg.pos, name, &ty, got)?; }
             return Ok(ty);
         }
         if name == "epoch_from_parts" {
             if args.len() != 7 { return Err(arity("7")); }
-            for arg in args { expect(arg.pos, name, &Int, &self.value(arg)?)?; }
+            for arg in args { let got = self.value(arg)?; self.expect(arg.pos, name, &Int, got)?; }
             return Ok(Array(Box::new(Int)));
         }
         if name == "input" && args.len() == 1 {
-            expect(args[0].pos, name, &Str, &self.value(&args[0])?)?;
+            { let got = self.value(&args[0])?; self.expect(args[0].pos, name, &Str, got)?; }
             return Ok(Str);
         }
         let accepts_pair = matches!(name, "range" | "min" | "max");
         if accepts_pair && args.len() == 2 {
             if name == "range" {
                 for arg in args {
-                    expect(arg.pos, name, &Int, &self.value(arg)?)?;
+                    { let got = self.value(arg)?; self.expect(arg.pos, name, &Int, got)?; }
                 }
                 return Ok(Array(Box::new(Int)));
             }
@@ -3495,7 +3854,7 @@ impl<'a> Body<'a, '_> {
                     format!("'{name}' expects int or float, got {first}"),
                 ));
             }
-            expect(args[1].pos, name, &first, &self.value(&args[1])?)?;
+            { let got = self.value(&args[1])?; self.expect(args[1].pos, name, &first, got)?; }
             return Ok(first);
         }
         if matches!(name, "map_has" | "map_keys" | "map_values" | "map_del" | "map_get") {
@@ -3518,10 +3877,10 @@ impl<'a> Body<'a, '_> {
             if name == "map_values" {
                 return Ok(Array(Box::new(value_ty)));
             }
-            expect(args[1].pos, name, &Str, &self.value(&args[1])?)?;
+            { let got = self.value(&args[1])?; self.expect(args[1].pos, name, &Str, got)?; }
             if name == "map_get" {
                 let got = self.value_expected(&args[2], Some(&value_ty))?;
-                expect(args[2].pos, "map_get default", &value_ty, &got)?;
+                self.expect(args[2].pos, "map_get default", &value_ty, got.clone())?;
                 return Ok(value_ty);
             }
             return Ok(Bool);
@@ -3535,19 +3894,19 @@ impl<'a> Body<'a, '_> {
                 let item = self.value(&args[1])?;
                 let want = Array(Box::new(item));
                 let got = self.value_expected(&args[0], Some(&want))?;
-                expect(args[0].pos, name, &want, &got)?;
+                self.expect(args[0].pos, name, &want, got.clone())?;
                 return Ok(want);
             }
             let base = self.value(&args[0])?;
             match &base {
                 Bytes => {
-                    expect(args[1].pos, name, &Int, &self.value(&args[1])?)?;
+                    { let got = self.value(&args[1])?; self.expect(args[1].pos, name, &Int, got)?; }
                     return Ok(Bytes);
                 }
                 Array(item) => {
                     let item = (**item).clone();
                     let got = self.value_expected(&args[1], Some(&item))?;
-                    expect(args[1].pos, name, &item, &got)?;
+                    self.expect(args[1].pos, name, &item, got.clone())?;
                     return Ok(base);
                 }
                 _ => {
@@ -3572,7 +3931,7 @@ impl<'a> Body<'a, '_> {
                 ));
             }
             for arg in &args[1..] {
-                expect(arg.pos, name, &Int, &self.value(arg)?)?;
+                { let got = self.value(arg)?; self.expect(arg.pos, name, &Int, got)?; }
             }
             return Ok(base);
         }
@@ -3611,7 +3970,7 @@ impl<'a> Body<'a, '_> {
             "bytes" if arg == Str => Ok(Bytes),
             "bytes" => Err(invalid("str")),
             "range" => {
-                expect(args[0].pos, "range", &Int, &arg)?;
+                self.expect(args[0].pos, "range", &Int, arg.clone())?;
                 Ok(Array(Box::new(Int)))
             }
             _ => unreachable!(),

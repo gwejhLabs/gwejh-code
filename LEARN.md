@@ -1,3 +1,12 @@
+## Version 1.3.5 — inheritance, interfaces, traits
+
+`record Dog extends Animal` inherits fields and methods and may
+override them; dispatch is dynamic, so an `Animal` or `Speaker`
+value holding a Dog calls Dog's `speak()`. `interface` declares a
+structural contract, `trait` adds default methods, and `implements`
+validates the contract at the declaration. See
+`examples/inheritance.gw`.
+
 ## Version 1.3.4 — generics
 
 Functions and records take type parameters:

@@ -1564,3 +1564,28 @@ eksplisit: `identity[int](7)`. Method boleh punya parameter tipe
 sendiri, mis. `fn map[U](f: fn(T) -> U) -> Box[U]`. Batasnya: fungsi
 generik wajib tipe return eksplisit dan tidak bisa dilewatkan sebagai
 value. Contoh penuh: `examples/generics.gw`.
+
+## 33. Versi 1.3.5 — inheritance, interface, trait
+
+```gw
+interface Speaker { fn speak() -> str }
+trait Greeter {
+    fn name() -> str
+    fn greet() -> str = "halo, " + self.name()
+}
+record Animal implements Speaker, Greeter {
+    label: str,
+    fn name() -> str = self.label
+    fn speak() -> str = "..."
+}
+record Dog extends Animal {
+    breed: str,
+    fn speak() -> str = "guk"
+}
+```
+
+`Dog` mewarisi field `label` dan method Animal, meng-override
+`speak()`. Dispatch dinamis: nilai bertipe `Animal` atau `Speaker`
+yang isinya Dog tetap memanggil `speak()` milik Dog. Trait memberi
+method default (`greet()`) yang diwarisi record pengimplementasi.
+Contoh penuh: `examples/inheritance.gw`.

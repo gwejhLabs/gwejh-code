@@ -1074,3 +1074,22 @@ fn generics_monomorphize() {
     );
     assert_eq!(out, "42 halo 10\n5 n=5\n");
 }
+
+#[test]
+fn inheritance_interface_trait_dispatch() {
+    let out = run(
+        "interface Speaker { fn speak() -> str }\n\
+         trait Greeter { fn name() -> str\n\
+             fn greet() -> str = \"halo, \" + self.name() }\n\
+         record Animal implements Speaker, Greeter { label: str,\n\
+             fn name() -> str = self.label\n\
+             fn speak() -> str = \"...\" }\n\
+         record Dog extends Animal { breed: str,\n\
+             fn speak() -> str = \"guk\" }\n\
+         fn announce(s: Speaker) -> str = s.speak()\n\
+         let d = Dog{label: \"Bimo\", breed: \"kampung\"}\n\
+         let animals: [Animal] = [d]\n\
+         print(d.greet(), announce(d), animals[0].speak())",
+    );
+    assert_eq!(out, "halo, Bimo guk guk\n");
+}

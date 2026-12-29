@@ -52,6 +52,14 @@ pub struct RecordDecl {
     pub fields: Vec<(String, Type)>,
     pub defaults: Vec<Option<Expr>>,
     pub methods: Vec<String>,
+    /// `record Dog extends Animal { ... }`
+    pub parent: Option<String>,
+    /// `record Dog implements Speaker, Greeter { ... }`
+    pub interfaces: Vec<String>,
+    /// Declared with `interface` or `trait`: no fields, method
+    /// signatures, and (trait) default method bodies.
+    pub is_interface: bool,
+    pub is_trait: bool,
     pub pos: usize,
 }
 
@@ -387,6 +395,10 @@ pub fn parse_module(source: &str) -> Result<Module, Error> {
             consts.push(parser.const_decl()?);
         } else if parser.at_enum_decl() {
             enums.push(parser.enum_decl()?);
+        } else if parser.at_interface_decl() {
+            let (decl, methods) = parser.interface_decl()?;
+            records.push(decl);
+            functions.extend(methods);
         } else if parser.at_record_decl() {
             let (decl, methods) = parser.record_decl()?;
             records.push(decl);
@@ -539,6 +551,15 @@ impl<'a> Parser<'a> {
         true
     }
 
+    fn eat_name(&mut self, text: &str) -> bool {
+        if matches!(self.tokens[0].kind, Kind::Name(s) if s == text) {
+            self.tokens.pop_front();
+            true
+        } else {
+            false
+        }
+    }
+
     fn expect(&mut self, text: &str) -> Result<(), Error> {
         if self.eat(text) {
             Ok(())
@@ -683,7 +704,11 @@ impl<'a> Parser<'a> {
     fn at_record_decl(&self) -> bool {
         matches!(self.tokens[0].kind, Kind::Name("record"))
             && matches!(self.tokens.get(1).map(|t| &t.kind), Some(Kind::Name(_)))
-            && matches!(self.tokens.get(2).map(|t| &t.kind), Some(Kind::Fixed("{" | "[")))
+            && (matches!(self.tokens.get(2).map(|t| &t.kind), Some(Kind::Fixed("{" | "[")))
+                || matches!(
+                    self.tokens.get(2).map(|t| &t.kind),
+                    Some(Kind::Name("extends" | "implements"))
+                ))
     }
 
     fn type_params(&mut self) -> Result<Vec<String>, Error> {
@@ -703,6 +728,18 @@ impl<'a> Parser<'a> {
         self.tokens.pop_front();
         let name = self.name()?;
         let type_params = self.type_params()?;
+        let parent = if self.eat_name("extends") {
+            Some(self.name()?)
+        } else {
+            None
+        };
+        let mut interfaces = Vec::new();
+        if self.eat_name("implements") {
+            loop {
+                interfaces.push(self.name()?);
+                if !self.eat(",") { break; }
+            }
+        }
         self.expect("{")?;
         let mut fields = Vec::new();
         let mut defaults = Vec::new();
@@ -733,10 +770,88 @@ impl<'a> Parser<'a> {
             }
             self.eat(",");
         }
-        if fields.is_empty() {
+        if fields.is_empty() && parent.is_none() {
             return Err(Error::new(pos, "E_PARSE", "a record needs at least one field"));
         }
-        Ok((RecordDecl { name, type_params, fields, defaults, methods, pos }, functions))
+        Ok((RecordDecl { name, type_params, fields, defaults, methods, parent, interfaces, is_interface: false, is_trait: false, pos }, functions))
+    }
+
+
+    fn at_interface_decl(&self) -> bool {
+        matches!(self.tokens[0].kind, Kind::Name("interface" | "trait"))
+            && matches!(self.tokens.get(1).map(|t| &t.kind), Some(Kind::Name(_)))
+            && matches!(self.tokens.get(2).map(|t| &t.kind), Some(Kind::Fixed("{")))
+    }
+
+    // `interface Speaker { fn speak() -> str }` and
+    // `trait Greeter { fn greet() -> str = "..."  fn name() -> str }`.
+    // A method without a body is a requirement; with a body it is a
+    // default that implementing records inherit.
+    fn interface_decl(&mut self) -> Result<(RecordDecl, Vec<Function>), Error> {
+        let pos = self.pos();
+        let is_trait = matches!(self.tokens[0].kind, Kind::Name("trait"));
+        self.tokens.pop_front();
+        let name = self.name()?;
+        self.expect("{")?;
+        let mut methods = Vec::new();
+        let mut functions = Vec::new();
+        while !self.eat("}") {
+            if matches!(self.tokens[0].kind, Kind::End) {
+                return Err(self.error("expected `}` to close interface"));
+            }
+            if self.eat(";") {
+                continue;
+            }
+            let mpos = self.pos();
+            self.expect("fn")?;
+            let method_name = self.name()?;
+            self.expect("(")?;
+            let (mut args, mut defaults, variadic) = self.params()?;
+            let ret = if self.eat("->") { Some(self.ty()?) } else { None };
+            let body = if self.eat("=") {
+                vec![Stmt {
+                    kind: StmtKind::Return(Some(self.value()?)),
+                    pos: mpos,
+                }]
+            } else if self.at("{") {
+                self.block()?
+            } else {
+                Vec::new()
+            };
+            methods.push(method_name.clone());
+            args.insert(0, ("self".into(), Type::Record(name.clone())));
+            defaults.insert(0, None);
+            functions.push(Function {
+                name: format!("{name}.{method_name}"),
+                type_params: Vec::new(),
+                args,
+                defaults,
+                variadic,
+                ret,
+                body,
+                pos: mpos,
+            });
+            self.eat(",");
+            self.eat(";");
+        }
+        if methods.is_empty() {
+            return Err(Error::new(pos, "E_PARSE", "an interface needs at least one method"));
+        }
+        Ok((
+            RecordDecl {
+                name,
+                type_params: Vec::new(),
+                fields: Vec::new(),
+                defaults: Vec::new(),
+                methods,
+                parent: None,
+                interfaces: Vec::new(),
+                is_interface: true,
+                is_trait,
+                pos,
+            },
+            functions,
+        ))
     }
 
     // Parameter list after `(`: grouped names, defaults, final rest.
@@ -1873,9 +1988,23 @@ pub fn dump_module(module: &Module) -> String {
         dump_line(&mut out, 1, &format!("import {}", dump_str(&import.path)));
     }
     for decl in &module.records {
-        dump_line(&mut out, 1, &format!("record {}{}", decl.name,
+        let kind = if decl.is_trait {
+            "trait"
+        } else if decl.is_interface {
+            "interface"
+        } else {
+            "record"
+        };
+        let mut head = format!("{kind} {}{}", decl.name,
             if decl.type_params.is_empty() { String::new() }
-            else { format!("[{}]", decl.type_params.join(",")) }));
+            else { format!("[{}]", decl.type_params.join(",")) });
+        if let Some(parent) = &decl.parent {
+            head += &format!(" extends {parent}");
+        }
+        if !decl.interfaces.is_empty() {
+            head += &format!(" implements {}", decl.interfaces.join(","));
+        }
+        dump_line(&mut out, 1, &head);
         for (i, (field, ty)) in decl.fields.iter().enumerate() {
             dump_line(&mut out, 2, &format!("field {field} {}", dump_type(ty)));
             if let Some(default) = &decl.defaults[i] {

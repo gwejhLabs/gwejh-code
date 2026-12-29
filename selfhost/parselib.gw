@@ -1038,7 +1038,9 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
 fn at_decl(p: Parser, word: str) -> bool {
     return at_name(p, word) && peek_at(p, 1).kind == "ident"
         && (peek_at(p, 2).text == "{"
-            || (word == "record" && peek_at(p, 2).text == "["))
+            || (word == "record" && (peek_at(p, 2).text == "["
+                || peek_at(p, 2).text == "extends"
+                || peek_at(p, 2).text == "implements")))
 }
 
 // Parse satu berkas. Mengembalikan node module; bila gagal, node
@@ -1133,15 +1135,65 @@ fn parse_module_text(src: str) -> Node {
                 fail(p, "an enum needs at least one variant")
             }
             enums = append(enums, nd("enum", "enum " + name + " " + join(variants, " ")))
+        } else if at_decl(p, "interface") || at_decl(p, "trait") {
+            let kind = peek(p).text
+            p.i += 1
+            let name = parse_name(p)
+            expect(p, "{")
+            let node = nd(kind, kind + " " + name)
+            let methods: [Node] = []
+            while !eat(p, "}") {
+                if peek(p).kind == "end" {
+                    fail(p, "expected `}` to close interface")
+                    break
+                }
+                if eat(p, ";") { continue }
+                expect(p, "fn")
+                let method_name = parse_name(p)
+                let method = nd("fn", "fn " + name + "." + method_name)
+                add(method, nd("param", "param self " + name))
+                expect(p, "(")
+                parse_params(p, method)
+                if eat(p, "->") {
+                    add(method, nd("returns", "returns " + parse_type(p)))
+                }
+                let body = nd("body", "body")
+                if eat(p, "=") {
+                    let ret = nd("return", "return")
+                    add(ret, parse_expr(p, 0))
+                    add(body, ret)
+                } else if at(p, "{") {
+                    for stmt in parse_block(p) { add(body, stmt) }
+                }
+                add(method, body)
+                methods = append(methods, method)
+                add(node, nd("method", "method " + method_name))
+                eat(p, ",")
+                eat(p, ";")
+            }
+            records = append(records, node)
+            for method in methods { functions = append(functions, method) }
         } else if at_decl(p, "record") {
             p.i += 1
             let name = parse_name(p)
             let type_params = parse_type_params(p)
-            expect(p, "{")
             let suffix = ""
             if len(type_params) > 0 {
                 suffix = "[" + join(type_params, ",") + "]"
             }
+            if at_name(p, "extends") {
+                p.i += 1
+                suffix = suffix + " extends " + parse_name(p)
+            }
+            if at_name(p, "implements") {
+                p.i += 1
+                let ifaces = [parse_name(p)]
+                while eat(p, ",") {
+                    ifaces = append(ifaces, parse_name(p))
+                }
+                suffix = suffix + " implements " + join(ifaces, ",")
+            }
+            expect(p, "{")
             let node = nd("record", "record " + name + suffix)
             let methods: [Node] = []
             let field_count = 0
@@ -1190,7 +1242,7 @@ fn parse_module_text(src: str) -> Node {
                 }
                 eat(p, ",")
             }
-            if field_count == 0 && p.err == "" {
+            if field_count == 0 && index_of(suffix, "extends") < 0 && p.err == "" {
                 fail(p, "a record needs at least one field")
             }
             records = append(records, node)
