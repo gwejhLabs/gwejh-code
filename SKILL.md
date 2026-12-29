@@ -1,0 +1,57 @@
+# Gwejh Code — agent skill
+
+Gwejh Code is a statically typed language that compiles `.gw` files
+to native Linux x86-64 binaries. This file is the short contract an
+agent needs to write, check, and ship a program without guessing.
+
+## Commands
+
+```sh
+gw check FILE.gw        # type-check only, fast
+gw check --json FILE.gw # one JSON diagnostic on failure
+gw run FILE.gw          # compile and run
+gw build FILE.gw -o app # static native binary
+gw test FILE.gw         # run test_* functions
+gw ast FILE.gw          # stable AST text (self-hosting parser diff)
+gw signatures FILE.gw   # JSON lines: name, params, returns, needs
+gw guide                # runnable tour of the language
+gw fmt FILE.gw          # format in place
+```
+
+## Language in one screen
+
+```gw
+record User { name: str, age: int = 0,
+    fn greet() -> str = "halo " + self.name }
+fn load(path: str) needs fs -> str { return read_file(path) }
+fn total(xs: [int]) needs pure -> int = sum(xs)
+let user = User{name: "Rina"}
+print(user.greet(), total([1, 2, 3]))
+```
+
+- Types: `int float bool str bytes [T] {str: T} T? T! (A, B)
+  fn(A) -> B ptr`, records, enums, generics `fn id[T](x: T) -> T`.
+- Errors are values: `T!` with `ok` / `err` / `try`; exceptions
+  (`throw` / `try` / `catch` / `finally`) cross many layers.
+- Effects: `fn f() needs fs, clock` declares capabilities
+  (`fs net clock env process random io`, or `pure`). Callers must
+  declare the same effects or wrap the call in `provide fs { ... }`.
+- Ownership: `move xs` transfers a value; using it afterwards is a
+  compile error. Copy types (`int`, `str`, ...) are exempt.
+- Concurrency: `async fn` returns `Future[T]`, `await` waits;
+  `spawn(closure)` and `channel[T]()` run worker threads.
+- Memory: arena allocation plus a tracing collector
+  (`gc_collect()`, `gc_stats()`); `arena_mark`/`arena_reset` for
+  loop iterations.
+- FFI: `extern "lib" fn name(x: int) -> int`, with `ptr`, record
+  structs by value, varargs, and `fn` callbacks.
+- Stdlib modules: `import "std:http"`, `std:https`, `std:db`,
+  `std:set`, `std:queue`, `std:task`. Full list in STDLIB.md.
+
+## Rules for agents
+
+1. Run `gw check` before `gw run`; fix the first diagnostic first.
+2. Read `gw signatures` instead of guessing a function's effects.
+3. Prefer `T!` results for nearby failures, exceptions for deep
+   call stacks, channels over shared mutable state.
+4. Never invent a builtin: check STDLIB.md or `gw guide`.

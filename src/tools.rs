@@ -151,7 +151,7 @@ fn diagnostics(uri: &str, text: &str) -> String {
         if !functions.iter().any(|f| f.name == "main") {
             functions.push(crate::syntax::Function {
                 name: "main".into(), type_params: Vec::new(), args: Vec::new(), defaults: Vec::new(),
-                variadic: false, body: Vec::new(), ret: None, is_async: false, pos: 0,
+                variadic: false, body: Vec::new(), ret: None, is_async: false, needs: Vec::new(), pos: 0,
             });
         }
         crate::check::check(&functions, &module.records, &module.enums, &module.consts, &module.externs)

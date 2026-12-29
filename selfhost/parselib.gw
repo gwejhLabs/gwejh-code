@@ -323,7 +323,15 @@ fn parse_function(p: Parser, name_override: str) -> Node {
     if len(type_params) > 0 { suffix = "[" + join(type_params, ",") + "]" }
     let node = nd("fn", (is_async ? "async fn " : "fn ") + name + suffix)
     expect(p, "(")
-    parse_params(p, node)
+    let holder = nd("holder", "holder")
+    parse_params(p, holder)
+    if at_name(p, "needs") {
+        p.i += 1
+        let effects: [str] = [parse_name(p)]
+        while eat(p, ",") { effects = append(effects, parse_name(p)) }
+        add(node, nd("needs", "needs " + join(effects, ",")))
+    }
+    for param in holder.kids { add(node, param) }
     if eat(p, "->") {
         add(node, nd("returns", "returns " + parse_type(p)))
     }
@@ -344,7 +352,15 @@ fn parse_lambda(p: Parser, name: str) -> Node {
     expect(p, "fn")
     let node = nd("fn", "fn " + name)
     expect(p, "(")
-    parse_params(p, node)
+    let holder = nd("holder", "holder")
+    parse_params(p, holder)
+    if at_name(p, "needs") {
+        p.i += 1
+        let effects: [str] = [parse_name(p)]
+        while eat(p, ",") { effects = append(effects, parse_name(p)) }
+        add(node, nd("needs", "needs " + join(effects, ",")))
+    }
+    for param in holder.kids { add(node, param) }
     if eat(p, "->") {
         add(node, nd("returns", "returns " + parse_type(p)))
     }
@@ -451,6 +467,14 @@ fn parse_lvalue(p: Parser) -> Node {
 
 fn parse_statement(p: Parser) -> Node {
     if p.err != "" { return nd("error", "error") }
+    if at_name(p, "provide") {
+        p.i += 1
+        let effects: [str] = [parse_name(p)]
+        while eat(p, ",") { effects = append(effects, parse_name(p)) }
+        let node = nd("provide", "provide " + join(effects, ","))
+        for stmt in parse_block(p) { add(node, stmt) }
+        return node
+    }
     if at_name(p, "throw") {
         p.i += 1
         let node = nd("throw", "throw")
@@ -827,6 +851,11 @@ fn parse_prefix(p: Parser) -> Node {
     }
     if t.kind == "keyword" && t.text == "true" { return nd("bool", "bool true") }
     if t.kind == "keyword" && t.text == "false" { return nd("bool", "bool false") }
+    if t.kind == "ident" && t.text == "move" {
+        let node = nd("move", "move")
+        add(node, parse_expr(p, 11))
+        return node
+    }
     if t.kind == "ident" && t.text == "await" {
         let node = nd("await", "await")
         add(node, parse_expr(p, 11))

@@ -1153,3 +1153,15 @@ fn ffi_pointer_varargs_callback_struct() {
     );
     assert_eq!(out, "1 2 3 3 2\n");
 }
+
+#[test]
+fn effects_needs_provide_and_move() {
+    let out = run(
+        "fn stamp() needs clock -> int { return now_ms() }\n\
+         fn double(n: int) needs pure -> int { return n * 2 }\n\
+         let xs = [1, 2, 3]\n\
+         print(sum(move xs), double(21))\n\
+         provide clock { print(stamp() > 0) }",
+    );
+    assert_eq!(out, "6 42\ntrue\n");
+}

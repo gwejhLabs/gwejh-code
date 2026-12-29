@@ -1,3 +1,10 @@
+## Version 1.4.1 — effects and move
+
+`fn load() needs fs` declares capabilities; undeclared effects are
+compile errors, `provide fs { ... }` satisfies them at a call site,
+and `move xs` transfers ownership. `gw signatures` prints JSON
+signatures. See `examples/effects.gw` and `SKILL.md`.
+
 ## Version 1.4.0 — full FFI
 
 `extern` accepts `ptr`/`ptr[T]`, records as C structs by value,

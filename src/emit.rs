@@ -145,7 +145,7 @@ fn reachable(program: &[Function]) -> std::collections::HashSet<String> {
             ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => { expr(a, out); expr(b, out); }
             ExprKind::Choose(a, b, c) => { expr(a, out); expr(b, out); expr(c, out); }
             ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
-            | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) => expr(a, out),
+            | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) => expr(a, out),
             ExprKind::Record(name, fields) => {
                 // Field defaults may reference consts only, no calls.
                 let _ = name;
@@ -178,6 +178,7 @@ fn reachable(program: &[Function]) -> std::collections::HashSet<String> {
                     stmts(catch_body, out);
                     stmts(finally_body, out);
                 }
+                StmtKind::Provide(_, body) => stmts(body, out),
                 StmtKind::Assign(target, _, e) => { expr(target, out); expr(e, out); }
                 StmtKind::If(cond, yes, no) | StmtKind::IfLet(_, cond, yes, no, _) => {
                     expr(cond, out); stmts(yes, out); stmts(no, out);
@@ -1212,6 +1213,9 @@ impl<'a> Emitter<'a> {
                         self.line(format!("return {value};"));
                     }
                 }
+                StmtKind::Provide(_, body) => {
+                    self.statements(body);
+                }
                 StmtKind::Throw(e) => {
                     let ty = self.ty(e).clone();
                     let value = self.stage(e);
@@ -1546,6 +1550,7 @@ impl<'a> Emitter<'a> {
                 out
             }
             ExprKind::Spread(inner) => self.expr(inner),
+            ExprKind::Move(inner) => self.expr(inner),
             ExprKind::Await(inner) => {
                 let future = self.stage(inner);
                 let ty = self.ty(e).clone();

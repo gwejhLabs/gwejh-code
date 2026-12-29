@@ -1,0 +1,19 @@
+fn load(path: str) needs fs -> str {
+    return read_file(path)
+}
+fn stamp() needs clock -> int {
+    return now_ms()
+}
+fn double(n: int) needs pure -> int {
+    return n * 2
+}
+fn consume(xs: [int]) -> int {
+    return sum(xs)
+}
+let data = [1, 2, 3]
+print(consume(move data))
+print(double(21))
+provide fs, clock {
+    print(len(load("guide.gw")) > 0)
+    print(stamp() > 0)
+}

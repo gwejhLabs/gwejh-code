@@ -123,7 +123,7 @@ fn cli() -> Result<u8, String> {
             }
             return Ok(0);
         }
-        "check" | "run" | "eval" | "build" | "test" | "emit-c" | "fuzz" | "ast" => (),
+        "check" | "run" | "eval" | "build" | "test" | "emit-c" | "fuzz" | "ast" | "signatures" => (),
         _ => {
             return Err(format!(
                 "E_CLI unknown command `{}`; see gw --help",
@@ -222,6 +222,30 @@ fn cli() -> Result<u8, String> {
         Some(rest) => rest.to_owned(),
         None => source,
     };
+    if action == "signatures" {
+        // Machine-readable signatures for agents: one JSON object
+        // per function with parameter/return types and effects.
+        let module = syntax::parse_module(&source)
+            .map_err(|e| diagnostic::render(&file, &source, e, false))?;
+        for function in &module.functions {
+            let params: Vec<String> = function
+                .args
+                .iter()
+                .map(|(name, ty)| format!("{{\"name\":\"{name}\",\"type\":\"{ty}\"}}"))
+                .collect();
+            let needs: Vec<String> =
+                function.needs.iter().map(|n| format!("\"{n}\"")).collect();
+            println!(
+                "{{\"name\":\"{}\",\"async\":{},\"params\":[{}],\"returns\":\"{}\",\"needs\":[{}]}}",
+                function.name,
+                function.is_async,
+                params.join(","),
+                function.ret.as_ref().map(|ty| ty.to_string()).unwrap_or_else(|| "void".into()),
+                needs.join(",")
+            );
+        }
+        return Ok(0);
+    }
     if action == "ast" {
         // One file, parse only: imports are listed, not followed, and
         // the checker does not run. selfhost/parser.gw prints the same
@@ -301,6 +325,7 @@ fn cli() -> Result<u8, String> {
             body: Vec::new(),
             ret: None,
             is_async: false,
+            needs: Vec::new(),
             pos: 0,
         });
     }

@@ -1657,3 +1657,17 @@ Builtin pointer: `ptr_alloc`, `ptr_free`, `ptr_read_int`,
 `ptr_write_ptr`, `ptr_read_float`, `ptr_write_float`, `str_ptr`,
 `ptr_str`, `ptr_null`, `ptr_is_null`. Contoh: `examples/ffi.gw`
 (mengurutkan dengan `qsort` libc, struct dari `ldiv`).
+
+## 39. Versi 1.4.1 — efek needs/provide dan move
+
+```gw
+fn load(path: str) needs fs -> str { return read_file(path) }
+fn double(n: int) needs pure -> int { return n * 2 }
+provide fs { print(load("guide.gw")) }
+let xs = [1, 2, 3]
+print(sum(move xs))   // xs tidak bisa dipakai lagi sesudah ini
+```
+
+Efek yang dikenal: `fs net clock env process random io`, plus
+`pure` untuk fungsi tanpa efek. `gw signatures berkas.gw` mencetak
+signature JSON termasuk efeknya. Contoh: `examples/effects.gw`.

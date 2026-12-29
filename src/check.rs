@@ -74,6 +74,23 @@ impl fmt::Display for Type {
     }
 }
 
+fn builtin_effect(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "read_file" | "write_file" | "write_file_atomic" | "append_file"
+        | "exists" | "list_dir" | "mkdir" | "remove_file" | "rename_file"
+        | "file_size" | "is_dir" | "read_bytes" | "write_bytes" => "fs",
+        "tcp_connect" | "tcp_listen" | "tcp_accept" | "tcp_send"
+        | "tcp_recv" | "tcp_recv_timeout" | "tcp_close" | "udp_bind"
+        | "udp_send" | "udp_recv" | "https_request" | "fd_poll" => "net",
+        "now_ms" | "sleep_ms" | "now_s" | "date_now" => "clock",
+        "env_get" | "args" | "cwd" | "exit" => "env",
+        "run_cmd" => "process",
+        "random_int" | "random_float" | "random_bytes" | "uuid" => "random",
+        "print" | "input" | "read_key" | "term_raw" | "write_str" => "io",
+        _ => return None,
+    })
+}
+
 fn core_builtin(name: &str) -> bool {
     matches!(name, "print" | "len" | "sum" | "min" | "max" | "cumsum" | "range" | "str"
         | "int" | "float" | "bool" | "bytes" | "append" | "slice")
@@ -621,7 +638,7 @@ fn subst_expr(e: &mut Expr, map: &HashMap<String, Type>) {
         | ExprKind::Field(a, _)
         | ExprKind::OptField(a, _)
         | ExprKind::Spread(a)
-        | ExprKind::Try(a) | ExprKind::Await(a) => subst_expr(a, map),
+        | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) => subst_expr(a, map),
         ExprKind::Map(entries) => {
             for (k, v) in entries {
                 subst_expr(k, map);
@@ -700,6 +717,7 @@ fn subst_block(stmts: &mut [Stmt], map: &HashMap<String, Type>) {
                 subst_block(catch_body, map);
                 subst_block(finally_body, map);
             }
+            StmtKind::Provide(_, body) => subst_block(body, map),
             _ => {}
         }
     }
@@ -783,7 +801,7 @@ fn collect_expr_names(e: &Expr, out: &mut Vec<String>) {
         | ExprKind::Field(a, _)
         | ExprKind::OptField(a, _)
         | ExprKind::Spread(a)
-        | ExprKind::Try(a) | ExprKind::Await(a) => collect_expr_names(a, out),
+        | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) => collect_expr_names(a, out),
         ExprKind::Map(entries) => {
             for (k, v) in entries {
                 collect_expr_names(k, out);
@@ -862,6 +880,7 @@ fn collect_block_names(stmts: &[Stmt], out: &mut Vec<String>) {
                 collect_block_names(catch_body, out);
                 collect_block_names(finally_body, out);
             }
+            StmtKind::Provide(_, body) => collect_block_names(body, out),
             _ => {}
         }
     }
@@ -1041,7 +1060,7 @@ fn rewrite_generic_calls(stmts: &mut [Stmt], function: &str, calls: &HashMap<(St
             | ExprKind::Field(a, _)
             | ExprKind::OptField(a, _)
             | ExprKind::Spread(a)
-            | ExprKind::Try(a) | ExprKind::Await(a) => expr(a, function, calls),
+            | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) => expr(a, function, calls),
             ExprKind::Record(_, fields) => {
                 for (_, value) in fields {
                     expr(value, function, calls);
@@ -1113,6 +1132,9 @@ fn rewrite_generic_calls(stmts: &mut [Stmt], function: &str, calls: &HashMap<(St
                 rewrite_generic_calls(body, function, calls);
                 rewrite_generic_calls(catch_body, function, calls);
                 rewrite_generic_calls(finally_body, function, calls);
+            }
+            StmtKind::Provide(_, body) => {
+                rewrite_generic_calls(body, function, calls)
             }
             _ => {}
         }
@@ -1811,6 +1833,15 @@ fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
             known_ret
         },
         current_fn: &f.name,
+        needs: if f.needs.is_empty() {
+            None
+        } else if f.needs.iter().any(|n| n == "pure") {
+            Some(Vec::new())
+        } else {
+            Some(f.needs.clone())
+        },
+        provided: Vec::new(),
+        moved: std::collections::HashSet::new(),
     };
     // Defaults: literal/const only (checked with no locals in scope).
     for (index, default) in f.defaults.iter().enumerate() {
@@ -1886,7 +1917,7 @@ fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> 
                 expr(a, bound, out, program, ids); expr(b, bound, out, program, ids); expr(c, bound, out, program, ids);
             }
             ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
-            | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) => expr(a, bound, out, program, ids),
+            | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) => expr(a, bound, out, program, ids),
             ExprKind::Record(_, fields) => {
                 for (_, value) in fields { expr(value, bound, out, program, ids); }
             }
@@ -1974,6 +2005,9 @@ fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> 
                     bound.pop();
                     block(finally_body, bound, out, program, ids);
                 }
+                StmtKind::Provide(_, body) => {
+                    block(body, bound, out, program, ids)
+                }
                 StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
             }
         }
@@ -2031,7 +2065,7 @@ fn calls(stmts: &[Stmt], visit: &mut impl FnMut(&str)) {
                 if let Some(b) = b { expr(b, visit); }
                 if let Some(c) = c { expr(c, visit); }
             }
-            ExprKind::Unary(_, value) | ExprKind::Spread(value) | ExprKind::Try(value) | ExprKind::Await(value) => expr(value, visit),
+            ExprKind::Unary(_, value) | ExprKind::Spread(value) | ExprKind::Try(value) | ExprKind::Await(value) | ExprKind::Move(value) => expr(value, visit),
             ExprKind::Var(name) => visit(name),
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
             | ExprKind::NoneLit => {}
@@ -2047,6 +2081,7 @@ fn calls(stmts: &[Stmt], visit: &mut impl FnMut(&str)) {
                 calls(catch_body, visit);
                 calls(finally_body, visit);
             }
+            StmtKind::Provide(_, body) => calls(body, visit),
             StmtKind::Assign(target, _, e) => { expr(target, visit); expr(e, visit); }
             StmtKind::If(cond, yes, no) | StmtKind::IfLet(_, cond, yes, no, _) => {
                 expr(cond, visit); calls(yes, visit); calls(no, visit);
@@ -2183,6 +2218,9 @@ struct Body<'a, 'b> {
     loop_depth: usize,
     ret: Option<Type>,
     current_fn: &'a str,
+    needs: Option<Vec<String>>,
+    provided: Vec<String>,
+    moved: std::collections::HashSet<String>,
 }
 
 impl<'a> Body<'a, '_> {
@@ -2334,6 +2372,25 @@ impl<'a> Body<'a, '_> {
     // Defaults must be literal/const so they never run code or capture
     // a caller local: numbers, strings, bool, none, enum variant,
     // const reference, and arrays/maps/records/tuples of those.
+    fn check_effect(&self, pos: usize, effect: &str, what: &str) -> Result<(), Error> {
+        if self.provided.iter().any(|p| p == effect) {
+            return Ok(());
+        }
+        if let Some(needs) = &self.needs {
+            if !needs.iter().any(|n| n == effect) {
+                return Err(Error::new(
+                    pos,
+                    "E230",
+                    format!(
+                        "'{}' uses {what} which needs '{effect}'; declare it: fn {}(...) needs {effect}",
+                        self.current_fn, self.current_fn
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn check_default(&mut self, e: &'a Expr, want: &Type) -> Result<(), Error> {
         fn literal(e: &Expr, consts: &HashMap<String, ConstValue>, enums: &HashMap<&str, &EnumDecl>) -> bool {
             match &e.kind {
@@ -2513,6 +2570,13 @@ impl<'a> Body<'a, '_> {
                 }
                 StmtKind::Expr(e) => {
                     self.expr(e)?;
+                }
+                StmtKind::Provide(effects, body) => {
+                    let mark = self.provided.len();
+                    self.provided.extend(effects.iter().cloned());
+                    let result = self.block(body);
+                    self.provided.truncate(mark);
+                    returns = result?;
                 }
                 StmtKind::Throw(e) => {
                     let ty = self.value(e)?;
@@ -2700,6 +2764,13 @@ impl<'a> Body<'a, '_> {
             ExprKind::Bool(_) => Bool,
             ExprKind::Str(_) => Str,
             ExprKind::Var(name) => {
+                if self.moved.contains(name) {
+                    return Err(Error::new(
+                        e.pos,
+                        "E231",
+                        format!("'{name}' was moved and cannot be used again"),
+                    ));
+                }
                 if name == "none" && !self.locals.contains_key(name.as_str())
                     && !self.consts.contains_key(name.as_str()) && !self.ids.contains_key(name.as_str())
                 {
@@ -2794,6 +2865,21 @@ impl<'a> Body<'a, '_> {
                     ))),
                     None => return Err(Error::new(e.pos, "E211", "try needs the function to declare a result return type, as in -> int!")),
                 }
+            }
+            ExprKind::Move(inner) => {
+                let ty = self.value(inner)?;
+                if let ExprKind::Var(name) = &inner.kind {
+                    if !matches!(ty, Int | Float | Bool | Str | Bytes | Enum(_)) {
+                        self.moved.insert(name.clone());
+                    }
+                } else {
+                    return Err(Error::new(
+                        inner.pos,
+                        "E231",
+                        "move needs a variable, as in move xs",
+                    ));
+                }
+                ty
             }
             ExprKind::Await(inner) => {
                 let inner_ty = self.value(inner)?;
@@ -3307,6 +3393,11 @@ impl<'a> Body<'a, '_> {
         self_arg: Option<&'a Expr>,
     ) -> Result<Type, Error> {
         let f = &self.program[index];
+        for effect in &f.needs {
+            if effect != "pure" {
+                self.check_effect(pos, effect, &f.name)?;
+            }
+        }
         let signature = self.signatures[f.name.as_str()].clone();
         let skip = usize::from(self_arg.is_some());
         let params = &signature[skip..];
@@ -3532,6 +3623,9 @@ impl<'a> Body<'a, '_> {
     }
 
     fn call(&mut self, pos: usize, name: &str, args: &'a [Expr]) -> Result<Type, Error> {
+        if let Some(effect) = builtin_effect(name) {
+            self.check_effect(pos, effect, name)?;
+        }
         use Type::*;
         let arity = |expected: &str| {
             let noun = if expected == "1" {
