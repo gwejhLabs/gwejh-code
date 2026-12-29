@@ -1,0 +1,3 @@
+// Anti-ReDoS: pola katastrofik untuk backtracking, linear untuk Pike VM / RE2.
+let s = repeat("a", 30) + "b"
+print(regex_match("^(a+)+$", s))

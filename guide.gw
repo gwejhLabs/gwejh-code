@@ -55,7 +55,7 @@ print(len("héllo🌏")) // len(str) O(1): jumlah codepoint di-cache di struct s
 record User08 { name: str, age: int = 0, fn greet() -> str = "halo " + self.name }
 enum Status08 { Pending, Done }
 fn total08(...nums: int) -> int = sum(nums)
-let u08 = User08{name: "Pengguna", age: 20}
+let u08 = User08{name: "Andika", age: 20}
 print(u08.greet(), total08(1, 2, 3), " x " |> trim() |> upper())
 let maybe08: int? = none
 print(maybe08 ?? 42, Status08.Done)

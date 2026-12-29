@@ -179,6 +179,125 @@ fn word_at(text: &str, line: usize, character: usize) -> String {
     chars[start..i].iter().collect()
 }
 
+// ---- LSP advanced: occurrences, symbols, semantic tokens ----
+// Identifier occurrences outside strings and // comments.
+fn occurrences(text: &str, word: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    if word.is_empty() { return out; }
+    for (line_no, line) in text.lines().enumerate() {
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        let mut in_str = false;
+        while i < chars.len() {
+            if in_str {
+                if chars[i] == '\\' { i += 1; } else if chars[i] == '"' { in_str = false; }
+                i += 1;
+                continue;
+            }
+            if chars[i] == '"' { in_str = true; i += 1; continue; }
+            if chars[i] == '/' && chars.get(i + 1) == Some(&'/') { break; }
+            if chars[i].is_alphanumeric() || chars[i] == '_' {
+                let start = i;
+                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') { i += 1; }
+                let found: String = chars[start..i].iter().collect();
+                if found == word { out.push((line_no, start)); }
+                continue;
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+fn range_json(line: usize, col: usize, len: usize) -> String {
+    format!("{{\"start\":{{\"line\":{line},\"character\":{col}}},\"end\":{{\"line\":{line},\"character\":{}}}}}", col + len)
+}
+
+fn decl_kind(line: &str) -> Option<(u32, &'static str)> {
+    let l = line.trim();
+    for (kw, kind) in [("fn ", 12), ("record ", 23), ("enum ", 10), ("const ", 14), ("extern ", 12)] {
+        if l.starts_with(kw) { return Some((kind, kw)); }
+    }
+    None
+}
+
+fn decl_name(line: &str) -> Option<(String, usize)> {
+    let (.., kw) = decl_kind(line)?;
+    let l = line.trim_start();
+    let indent = line.len() - l.len();
+    let rest = &l[kw.len()..];
+    // extern "lib" fn name(...) — skip the library string and fn keyword.
+    let rest = if kw == "extern " {
+        let after = rest.trim_start();
+        let after = after.strip_prefix('"')?;
+        let after = after.split_once('"')?.1.trim_start();
+        after.strip_prefix("fn ")?
+    } else { rest };
+    let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    if name.is_empty() { return None; }
+    let col = line.find(&name).unwrap_or(indent + kw.len());
+    Some((name, col))
+}
+
+fn document_symbols(text: &str) -> String {
+    let mut items = Vec::new();
+    for (line_no, line) in text.lines().enumerate() {
+        if let (Some((kind, _)), Some((name, col))) = (decl_kind(line), decl_name(line)) {
+            items.push(format!(
+                "{{\"name\":\"{}\",\"kind\":{kind},\"range\":{},\"selectionRange\":{}}}",
+                json_escape(&name),
+                range_json(line_no, 0, line.chars().count()),
+                range_json(line_no, col, name.chars().count())));
+        }
+    }
+    format!("[{}]", items.join(","))
+}
+
+const SEMANTIC_TYPES: &[&str] = &["keyword", "function", "variable", "type", "string", "number", "comment", "parameter"];
+fn semantic_tokens(text: &str) -> String {
+    // Delta encoding: [deltaLine, deltaStart, length, type, modifiers]
+    let mut data: Vec<String> = Vec::new();
+    let (mut prev_line, mut prev_col) = (0usize, 0usize);
+    let decls: Vec<String> = text.lines().filter_map(|l| decl_name(l).map(|(n, _)| n)).collect();
+    for (line_no, line) in text.lines().enumerate() {
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let (start, len, ty) = if chars[i] == '"' {
+                let start = i;
+                i += 1;
+                while i < chars.len() && chars[i] != '"' { if chars[i] == '\\' { i += 1; } i += 1; }
+                i = (i + 1).min(chars.len());
+                (start, i - start, 4)
+            } else if chars[i] == '/' && chars.get(i + 1) == Some(&'/') {
+                let start = i;
+                i = chars.len();
+                (start, i - start, 6)
+            } else if chars[i].is_ascii_digit() {
+                let start = i;
+                while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == '_') { i += 1; }
+                (start, i - start, 5)
+            } else if chars[i].is_alphanumeric() || chars[i] == '_' {
+                let start = i;
+                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') { i += 1; }
+                let word: String = chars[start..i].iter().collect();
+                let ty = if KEYWORDS.contains(&word.as_str()) { 0 }
+                    else if BUILTINS.iter().any(|(n, _)| *n == word) || decls.contains(&word) { 1 }
+                    else if word.chars().next().is_some_and(|c| c.is_ascii_uppercase()) { 3 }
+                    else { 2 };
+                (start, i - start, ty)
+            } else { i += 1; continue; };
+            let dline = line_no - prev_line;
+            let dcol = if dline == 0 { start - prev_col } else { start };
+            data.push(format!("{dline},{dcol},{len},{ty},0"));
+            prev_line = line_no;
+            prev_col = start;
+        }
+    }
+    format!("{{\"data\":[{}]}}", data.join(","))
+}
+
+
 pub fn lsp() -> Result<u8, String> {
     let stdin = io::stdin();
     let mut reader = io::BufReader::new(stdin.lock());
@@ -209,7 +328,7 @@ pub fn lsp() -> Result<u8, String> {
         let mut notify: Option<String> = None;
         match method.as_str() {
             "initialize" => {
-                reply = Some(format!("{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"documentFormattingProvider\":true}},\"serverInfo\":{{\"name\":\"gwejh-code\",\"version\":\"{}\"}}}}", env!("CARGO_PKG_VERSION")));
+                reply = Some(format!("{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"documentFormattingProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true,\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":[\"keyword\",\"function\",\"variable\",\"type\",\"string\",\"number\",\"comment\",\"parameter\"],\"tokenModifiers\":[]}},\"full\":true}}}},\"serverInfo\":{{\"name\":\"gwejh-code\",\"version\":\"{}\"}}}}", env!("CARGO_PKG_VERSION")));
             }
             "shutdown" => { shutdown = true; reply = Some("null".into()); }
             "exit" => return Ok(if shutdown { 0 } else { 1 }),
@@ -272,6 +391,51 @@ pub fn lsp() -> Result<u8, String> {
                 reply = Some(format!("[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":{lines},\"character\":0}}}},\"newText\":\"{}\"}}]",
                     json_escape(&formatted)));
             }
+
+            "textDocument/definition" | "textDocument/references" | "textDocument/rename"
+            | "textDocument/documentSymbol" | "textDocument/semanticTokens/full" => {
+                let uri = json_string(&msg, "uri").unwrap_or_default();
+                let text = docs.get(&uri).cloned().unwrap_or_default();
+                let word = word_at(&text, json_num(&msg, "line"), json_num(&msg, "character"));
+                reply = Some(match method.as_str() {
+                    "textDocument/documentSymbol" => document_symbols(&text),
+                    "textDocument/semanticTokens/full" => semantic_tokens(&text),
+                    "textDocument/definition" => {
+                        let mut found = "null".to_string();
+                        for (line_no, line) in text.lines().enumerate() {
+                            if let Some((name, col)) = decl_name(line) {
+                                if name == word {
+                                    found = format!("{{\"uri\":\"{}\",\"range\":{}}}",
+                                        json_escape(&uri), range_json(line_no, col, name.chars().count()));
+                                    break;
+                                }
+                            }
+                        }
+                        found
+                    }
+                    "textDocument/references" => {
+                        let items: Vec<String> = occurrences(&text, &word).iter()
+                            .map(|(l, c)| format!("{{\"uri\":\"{}\",\"range\":{}}}",
+                                json_escape(&uri), range_json(*l, *c, word.chars().count())))
+                            .collect();
+                        format!("[{}]", items.join(","))
+                    }
+                    _ => { // rename
+                        let new_name = json_string(&msg, "newName").unwrap_or_default();
+                        if new_name.is_empty()
+                            || !new_name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                            || KEYWORDS.contains(&new_name.as_str()) {
+                            "null".to_string()
+                        } else {
+                            let edits: Vec<String> = occurrences(&text, &word).iter()
+                                .map(|(l, c)| format!("{{\"range\":{},\"newText\":\"{}\"}}",
+                                    range_json(*l, *c, word.chars().count()), json_escape(&new_name)))
+                                .collect();
+                            format!("{{\"changes\":{{\"{}\":[{}]}}}}", json_escape(&uri), edits.join(","))
+                        }
+                    }
+                });
+            }
             _ => { if id.is_some() { reply = Some("null".into()); } }
         }
         if let (Some(id), Some(result)) = (id, reply) {
@@ -295,5 +459,13 @@ mod tests {
         assert_eq!(once, format_source(&once));
         assert!(once.contains("    print(\"{{\")"));
         assert!(once.contains("        print(1)"));
+    }
+
+    #[test]
+    fn lsp_occurrences_skip_strings_and_comments() {
+        let src = "fn hitung(x: int) -> int = x + 1\nfn main() { print(hitung(2)) } // hitung\nlet s = \"hitung\"\n";
+        assert_eq!(occurrences(src, "hitung").len(), 2);
+        assert!(document_symbols(src).contains("\"hitung\""));
+        assert!(semantic_tokens(src).starts_with("{\"data\":["));
     }
 }

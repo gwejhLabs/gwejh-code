@@ -1,0 +1,71 @@
+TinyCC 0.9.27 (vendored) arm64-link.c hanya mengenal
+R_AARCH64_LDST64_ABS_LO12_NC. Objek hasil clang/gcc aarch64 juga memakai
+varian LDST8/16/32/128_ABS_LO12_NC (mis. runtime Gwejh: 285 =
+LDST32, musl asm: 299 = LDST128), sehingga arm64-tcc gagal menautkan
+runtime.o aarch64: "tcc: error: Unknown relocation type for got: 285".
+
+Patch ini menambah keluarga relokasi itu. imm12 load/store unsigned
+offset ada di bit 21:10, terskala ukuran akses:
+  LDST8:   (val & 0xfff) << 10
+  LDST16:  (val & 0xffe) << 9
+  LDST32:  (val & 0xffc) << 8
+  LDST64:  (val & 0xff8) << 7   (sudah ada)
+  LDST128: (val & 0xff0) << 6
+
+Diterapkan hanya pada salinan ekstrak di work/ oleh build-arm64.sh;
+arsip vendor/tcc.tar.bz2 tidak diubah.
+
+--- a/arm64-link.c
++++ b/arm64-link.c
+@@ -36,8 +36,12 @@ int code_reloc (int reloc_type)
+         case R_AARCH64_ADR_PREL_PG_HI21:
+         case R_AARCH64_ADD_ABS_LO12_NC:
+         case R_AARCH64_ADR_GOT_PAGE:
+         case R_AARCH64_LD64_GOT_LO12_NC:
++        case R_AARCH64_LDST8_ABS_LO12_NC:
++        case R_AARCH64_LDST16_ABS_LO12_NC:
++        case R_AARCH64_LDST32_ABS_LO12_NC:
+         case R_AARCH64_LDST64_ABS_LO12_NC:
++        case R_AARCH64_LDST128_ABS_LO12_NC:
+         case R_AARCH64_GLOB_DAT:
+         case R_AARCH64_COPY:
+             return 0;
+@@ -63,7 +67,11 @@ int gotplt_entry_type (int reloc_type)
+         case R_AARCH64_MOVW_UABS_G3:
+         case R_AARCH64_ADR_PREL_PG_HI21:
+         case R_AARCH64_ADD_ABS_LO12_NC:
++        case R_AARCH64_LDST8_ABS_LO12_NC:
++        case R_AARCH64_LDST16_ABS_LO12_NC:
++        case R_AARCH64_LDST32_ABS_LO12_NC:
+         case R_AARCH64_LDST64_ABS_LO12_NC:
++        case R_AARCH64_LDST128_ABS_LO12_NC:
+         case R_AARCH64_GLOB_DAT:
+         case R_AARCH64_JUMP_SLOT:
+         case R_AARCH64_COPY:
+@@ -225,10 +237,26 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type,
+         case R_AARCH64_ADD_ABS_LO12_NC:
+             write32le(ptr, ((read32le(ptr) & 0xffc003ff) |
+                             (val & 0xfff) << 10));
+             return;
++        case R_AARCH64_LDST8_ABS_LO12_NC:
++            write32le(ptr, ((read32le(ptr) & 0xffc003ff) |
++                            (val & 0xfff) << 10));
++            return;
++        case R_AARCH64_LDST16_ABS_LO12_NC:
++            write32le(ptr, ((read32le(ptr) & 0xffc003ff) |
++                            (val & 0xffe) << 9));
++            return;
++        case R_AARCH64_LDST32_ABS_LO12_NC:
++            write32le(ptr, ((read32le(ptr) & 0xffc003ff) |
++                            (val & 0xffc) << 8));
++            return;
+         case R_AARCH64_LDST64_ABS_LO12_NC:
+             write32le(ptr, ((read32le(ptr) & 0xffc003ff) |
+                             (val & 0xff8) << 7));
+             return;
++        case R_AARCH64_LDST128_ABS_LO12_NC:
++            write32le(ptr, ((read32le(ptr) & 0xffc003ff) |
++                            (val & 0xff0) << 6));
++            return;
+         case R_AARCH64_JUMP26:
+         case R_AARCH64_CALL26:

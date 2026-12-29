@@ -1788,7 +1788,10 @@ impl<'a> Emitter<'a> {
                 let item = match self.ty(&args[0]) { Type::Array(item) => (**item).clone(), _ => unreachable!() };
                 format!("gc_last({}, {}, {})", values[0], tag_of(&item), aux_of(&item))
             }
-            "choice" => format!("gc_choice({}, {pos})", values[0]),
+            "choice" => {
+                let item = match self.ty(&args[0]) { Type::Array(item) => (**item).clone(), _ => unreachable!() };
+                format!("gc_choice({}, {pos}).{}", values[0], slot_member(&item))
+            }
             "get_or" => {
                 let item = match self.ty(&args[0]) { Type::Array(item) => (**item).clone(), _ => unreachable!() };
                 let slot = self.fresh();

@@ -1,0 +1,26 @@
+// Tes modul catatan: ./gw test examples/proyek-catatan/catatan_test.gw
+import "catatan.gw"
+
+let db = "/tmp/catatan-test.json"
+delete_file(db)
+
+let a = tambah(db, "beli kopi")
+let b = tambah(db, "belajar Gwejh Code")
+assert_eq(a.id, 1)
+assert_eq(b.id, 2)
+assert_eq(len(muat(db)), 2)
+assert_eq(muat(db)[0].judul, "beli kopi")
+assert_eq(a.label(), "[ ] 1. beli kopi")
+
+assert_eq(len(cari(muat(db), "KOPI")), 1)
+assert_eq(len(cari(muat(db), "tidak ada")), 0)
+
+assert(tandai_selesai(db, 1), "tandai selesai id 1")
+assert(muat(db)[0].selesai, "catatan 1 tersimpan selesai")
+assert(!tandai_selesai(db, 99), "id 99 tidak ada")
+
+assert(hapus(db, 2), "hapus id 2")
+assert_eq(len(muat(db)), 1)
+assert(!hapus(db, 99), "hapus id 99 gagal")
+
+print("catatan ok")

@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Belajar Gwejh Code — tutorial & referensi fungsi</title>
+<meta name="description" content="Tutorial Gwejh Code bertahap dengan contoh terverifikasi, referensi fungsi stdlib yang bisa dicari, dan kuis.">
+<style>
+:root{--bg:#0d0b1e;--surface:#17133a;--card:rgba(255,255,255,.06);--ink:#edebff;--muted:#b6b0d8;--violet:#8b5cf6;--pink:#ff3d9a;--cyan:#2de2e6;--ok:#3dd68c;--radius:18px}
+*{box-sizing:border-box;margin:0}html{scroll-behavior:smooth}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink);line-height:1.65}
+header{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;padding:14px 18px;background:rgba(13,11,30,.88);backdrop-filter:blur(14px);border-bottom:1px solid rgba(255,255,255,.08)}
+.logo{font-weight:800;font-size:1.15rem;color:var(--ink);text-decoration:none}.logo b{color:var(--violet)}
+.burger{width:44px;height:44px;border:0;border-radius:13px;background:var(--card);cursor:pointer;display:none;flex-direction:column;align-items:center;justify-content:center;gap:5px}
+.burger span{width:21px;height:3px;border-radius:3px;background:var(--ink);display:block}
+.lang{margin-left:auto;display:flex;gap:4px;background:var(--card);border-radius:999px;padding:4px}
+.lang button{border:0;background:transparent;color:var(--muted);padding:6px 14px;border-radius:999px;font-weight:700;cursor:pointer}
+.lang button.active{background:var(--violet);color:#fff}
+.layout{display:grid;grid-template-columns:250px minmax(0,1fr);max-width:1180px;margin:0 auto}
+aside{position:sticky;top:73px;height:calc(100dvh - 73px);overflow:auto;padding:22px 14px;border-right:1px solid rgba(255,255,255,.08)}
+aside a{display:block;color:var(--muted);text-decoration:none;font-weight:600;padding:10px 13px;border-radius:12px}
+aside a:hover,aside a.active{background:var(--card);color:var(--cyan)}
+main{padding:30px clamp(18px,4vw,46px) 70px;min-width:0}
+h1{font-size:clamp(2rem,6vw,3.2rem);line-height:1.15;margin-bottom:12px}
+h1 .grad{background:linear-gradient(90deg,var(--violet),var(--pink),var(--cyan));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{color:var(--muted);max-width:680px;margin-bottom:14px}
+.topic{padding:34px 0;border-top:1px solid rgba(255,255,255,.08)}
+h2{font-size:1.65rem;margin-bottom:8px}.topic>p{color:var(--muted);margin-bottom:18px}
+.example{background:var(--surface);border:1px solid rgba(255,255,255,.09);border-radius:var(--radius);overflow:hidden}
+.ex-head{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(255,255,255,.08);font-weight:700}
+.ex-head button{margin-left:auto;border:0;border-radius:999px;padding:8px 16px;font-weight:700;cursor:pointer;background:var(--violet);color:#fff}
+.ex-head button+button{margin-left:0;background:var(--card);color:var(--ink)}
+pre{padding:20px;overflow-x:auto;font-family:ui-monospace,Cascadia Mono,JetBrains Mono,monospace;font-size:.92rem;line-height:1.7}
+textarea{width:100%;min-height:150px;border:0;padding:20px;background:#100d28;color:var(--ink);font-family:ui-monospace,monospace;font-size:.92rem}
+.result{border-top:1px solid rgba(255,255,255,.08);padding:14px 16px;background:rgba(61,214,140,.06)}
+.result b{color:var(--ok);font-size:.88rem}.result pre{padding:8px 0 0}
+.pager{display:flex;justify-content:space-between;gap:12px;margin-top:20px}
+.pager a{color:var(--cyan);font-weight:700;text-decoration:none;background:var(--card);padding:11px 18px;border-radius:999px}
+.search{width:100%;padding:15px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.14);background:var(--surface);color:var(--ink);font-size:1rem;margin:16px 0}
+.fn{background:var(--card);border-radius:14px;padding:15px 18px;margin-bottom:10px}
+.fn code{color:var(--cyan);font-family:ui-monospace,monospace;word-break:break-word}
+.fn p{color:var(--muted);font-size:.94rem;margin-top:4px}
+.quiz{background:var(--surface);border-radius:var(--radius);padding:24px;margin-bottom:16px}
+.quiz button{display:block;width:100%;text-align:left;margin-top:10px;border:1px solid rgba(255,255,255,.13);background:var(--card);color:var(--ink);padding:13px 16px;border-radius:13px;cursor:pointer;font-weight:600}
+.quiz .fb{margin-top:12px;font-weight:700}
+footer{color:var(--muted);padding:34px 18px;text-align:center}footer a{color:var(--cyan)}
+@media(max-width:820px){.layout{grid-template-columns:1fr}.burger{display:flex}
+aside{position:fixed;top:73px;left:0;z-index:19;width:min(300px,84vw);background:var(--surface);transform:translateX(-105%);transition:transform .3s;box-shadow:18px 0 44px rgba(0,0,0,.35)}
+aside.open{transform:none}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}aside{transition:none}}
+:focus-visible{outline:3px solid var(--cyan);outline-offset:2px}
+</style></head><body>
+<header>
+<button class="burger" aria-label="Menu" onclick="document.querySelector('aside').classList.toggle('open')"><span></span><span></span><span></span></button>
+<a class="logo" href="index.html">gwejh<b>Code</b></a>
+<div class="lang"><button id="btn-en" onclick="setLang('en')">EN</button><button id="btn-id" onclick="setLang('id')">ID</button></div>
+</header>
+<div class="layout">
+<aside onclick="this.classList.remove('open')">
+<a href="#mulai" data-topic="mulai"><span data-id="Mulai" data-en="Get started">Mulai</span></a>
+<a href="#variabel" data-topic="variabel"><span data-id="Variabel &amp; tipe" data-en="Variables &amp; types">Variabel &amp; tipe</span></a>
+<a href="#kondisi" data-topic="kondisi"><span data-id="Kondisi" data-en="Conditions">Kondisi</span></a>
+<a href="#loop" data-topic="loop"><span data-id="Perulangan" data-en="Loops">Perulangan</span></a>
+<a href="#fungsi" data-topic="fungsi"><span data-id="Fungsi" data-en="Functions">Fungsi</span></a>
+<a href="#array" data-topic="array"><span data-id="Array &amp; map" data-en="Arrays &amp; maps">Array &amp; map</span></a>
+<a href="#record" data-topic="record"><span data-id="Record &amp; method" data-en="Records &amp; methods">Record &amp; method</span></a>
+<a href="#optional" data-topic="optional"><span data-id="Optional &amp; result" data-en="Optionals &amp; results">Optional &amp; result</span></a>
+<a href="#teks" data-topic="teks"><span data-id="Teks &amp; regex" data-en="Text &amp; regex">Teks &amp; regex</span></a>
+<a href="#json" data-topic="json"><span data-id="JSON &amp; berkas" data-en="JSON &amp; files">JSON &amp; berkas</span></a>
+<a href="#paket" data-topic="paket"><span data-id="Modul &amp; paket" data-en="Modules &amp; packages">Modul &amp; paket</span></a>
+<a href="#error" data-topic="error"><span data-id="Membaca error" data-en="Reading errors">Membaca error</span></a>
+
+<a href="#referensi"><span data-id="Referensi fungsi" data-en="Function reference">Referensi fungsi</span></a>
+<a href="#kuis"><span data-id="Kuis" data-en="Quiz">Kuis</span></a>
+<a href="index.html"><span data-id="Beranda" data-en="Home">Beranda</span></a>
+</aside>
+<main>
+<h1><span data-id="Belajar" data-en="Learn">Belajar</span> <span class="grad">Gwejh Code</span></h1>
+<p class="lead"><span data-id="Tutorial bertahap dengan contoh yang sudah diverifikasi berjalan. Panel hasil adalah keluaran contoh terverifikasi, bukan eksekusi kode bebas di browser." data-en="A step-by-step tutorial with examples verified to run. Result panels show verified example output, not arbitrary code execution in the browser.">Tutorial bertahap dengan contoh yang sudah diverifikasi berjalan. Panel hasil adalah keluaran contoh terverifikasi, bukan eksekusi kode bebas di browser.</span></p>
+
+<section class="topic" id="mulai">
+<h2><span data-id="Mulai" data-en="Get started">Mulai</span></h2>
+<p><span data-id="Program pertama mencetak teks dengan print." data-en="Your first program prints text with print.">Program pertama mencetak teks dengan print.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>fn main() {
+    print(&quot;Halo, dunia!&quot;)
+}</code></pre>
+<textarea hidden aria-label="code">fn main() {
+    print(&quot;Halo, dunia!&quot;)
+}</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>Halo, dunia!</pre></div>
+</div>
+<div class="pager">
+<span></span>
+<a href="#variabel" data-id="Berikutnya →" data-en="Next →">Berikutnya →</a>
+</div>
+</section>
+<section class="topic" id="variabel">
+<h2><span data-id="Variabel &amp; tipe" data-en="Variables &amp; types">Variabel &amp; tipe</span></h2>
+<p><span data-id="let untuk nilai berubah, const untuk tetap. Tipe ditulis jelas." data-en="let for changing values, const for fixed ones. Types are explicit.">let untuk nilai berubah, const untuk tetap. Tipe ditulis jelas.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>const batas: int = 75
+fn main() {
+    let nilai: int = 80
+    nilai = nilai + 5
+    print(nilai &gt;= batas, nilai)
+}</code></pre>
+<textarea hidden aria-label="code">const batas: int = 75
+fn main() {
+    let nilai: int = 80
+    nilai = nilai + 5
+    print(nilai &gt;= batas, nilai)
+}</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>true 85</pre></div>
+</div>
+<div class="pager">
+<a href="#mulai" data-id="← Sebelumnya" data-en="← Previous">← Sebelumnya</a>
+<a href="#kondisi" data-id="Berikutnya →" data-en="Next →">Berikutnya →</a>
+</div>
+</section>
+<section class="topic" id="kondisi">
+<h2><span data-id="Kondisi" data-en="Conditions">Kondisi</span></h2>
+<p><span data-id="if/else dan ternari cond ? a : b memilih satu jalan." data-en="if/else and the ternary cond ? a : b pick one path.">if/else dan ternari cond ? a : b memilih satu jalan.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>fn label(n: int) -&gt; str = n &gt;= 75 ? &quot;lulus&quot; : &quot;belum&quot;
+fn main() { print(label(80), label(60)) }</code></pre>
+<textarea hidden aria-label="code">fn label(n: int) -&gt; str = n &gt;= 75 ? &quot;lulus&quot; : &quot;belum&quot;
+fn main() { print(label(80), label(60)) }</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>lulus belum</pre></div>
+</div>
+<div class="pager">
+<a href="#variabel" data-id="← Sebelumnya" data-en="← Previous">← Sebelumnya</a>
+<a href="#loop" data-id="Berikutnya →" data-en="Next →">Berikutnya →</a>
+</div>
+</section>
+<section class="topic" id="loop">
+<h2><span data-id="Perulangan" data-en="Loops">Perulangan</span></h2>
+<p><span data-id="for mengulang rentang atau isi array, while mengulang syarat." data-en="for repeats a range or array items, while repeats a condition.">for mengulang rentang atau isi array, while mengulang syarat.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>fn main() {
+    let total = 0
+    for i in range(1, 6) { total = total + i }
+    print(total)
+}</code></pre>
+<textarea hidden aria-label="code">fn main() {
+    let total = 0
+    for i in range(1, 6) { total = total + i }
+    print(total)
+}</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>15</pre></div>
+</div>
+<div class="pager">
+<a href="#kondisi" data-id="← Sebelumnya" data-en="← Previous">← Sebelumnya</a>
+<a href="#fungsi" data-id="Berikutnya →" data-en="Next →">Berikutnya →</a>
+</div>
+</section>
+<section class="topic" id="fungsi">
+<h2><span data-id="Fungsi" data-en="Functions">Fungsi</span></h2>
+<p><span data-id="fn nama(arg: tipe) -&gt; tipe. Rest ...args menerima banyak nilai." data-en="fn name(arg: type) -&gt; type. Rest ...args takes many values.">fn nama(arg: tipe) -&gt; tipe. Rest ...args menerima banyak nilai.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>fn total(...nums: int) -&gt; int = sum(nums)
+fn main() { print(total(1, 2, 3, 4)) }</code></pre>
+<textarea hidden aria-label="code">fn total(...nums: int) -&gt; int = sum(nums)
+fn main() { print(total(1, 2, 3, 4)) }</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>10</pre></div>
+</div>
+<div class="pager">
+<a href="#loop" data-id="← Sebelumnya" data-en="← Previous">← Sebelumnya</a>
+<a href="#array" data-id="Berikutnya →" data-en="Next →">Berikutnya →</a>
+</div>
+</section>
+<section class="topic" id="array">
+<h2><span data-id="Array &amp; map" data-en="Arrays &amp; maps">Array &amp; map</span></h2>
+<p><span data-id="Array homogen [T], map kunci ke nilai, comprehension menyaring." data-en="Homogeneous arrays [T], maps from key to value, comprehensions filter.">Array homogen [T], map kunci ke nilai, comprehension menyaring.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>fn main() {
+    let xs = [1, 2, 3, 4]
+    print([x * 2 for x in xs if x &gt; 2])
+    let stok = {&quot;kopi&quot;: 12}
+    print(stok[&quot;kopi&quot;])
+}</code></pre>
+<textarea hidden aria-label="code">fn main() {
+    let xs = [1, 2, 3, 4]
+    print([x * 2 for x in xs if x &gt; 2])
+    let stok = {&quot;kopi&quot;: 12}
+    print(stok[&quot;kopi&quot;])
+}</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>[6, 8]
+12</pre></div>
+</div>
+<div class="pager">
+<a href="#fungsi" data-id="← Sebelumnya" data-en="← Previous">← Sebelumnya</a>
+<a href="#record" data-id="Berikutnya →" data-en="Next →">Berikutnya →</a>
+</div>
+</section>
+<section class="topic" id="record">
+<h2><span data-id="Record &amp; method" data-en="Records &amp; methods">Record &amp; method</span></h2>
+<p><span data-id="Record mengelompokkan data, method menempel dengan self jelas." data-en="Records group data, methods attach with explicit self.">Record mengelompokkan data, method menempel dengan self jelas.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>record User {
+    name: str,
+    age: int = 0,
+    fn greet() -&gt; str = &quot;halo &quot; + self.name
+}
+fn main() {
+    let u = User{name: &quot;Pengguna&quot;, age: 20}
+    print(u.greet(), u.age)
+}</code></pre>
+<textarea hidden aria-label="code">record User {
+    name: str,
+    age: int = 0,
+    fn greet() -&gt; str = &quot;halo &quot; + self.name
+}
+fn main() {
+    let u = User{name: &quot;Pengguna&quot;, age: 20}
+    print(u.greet(), u.age)
+}</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>halo Pengguna 20</pre></div>
+</div>
+<div class="pager">
+<a href="#array" data-id="← Sebelumnya" data-en="← Previous">← Sebelumnya</a>
+<a href="#optional" data-id="Berikutnya →" data-en="Next →">Berikutnya →</a>
+</div>
+</section>
+<section class="topic" id="optional">
+<h2><span data-id="Optional &amp; result" data-en="Optionals &amp; results">Optional &amp; result</span></h2>
+<p><span data-id="T? bisa none, T! bisa err. Kegagalan ditangani eksplisit." data-en="T? may be none, T! may be err. Failure is handled explicitly.">T? bisa none, T! bisa err. Kegagalan ditangani eksplisit.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>fn main() {
+    let xs = [10, 20]
+    print(first_opt(xs) ?? 0)
+    print(first_opt([]) ?? 99)
+}</code></pre>
+<textarea hidden aria-label="code">fn main() {
+    let xs = [10, 20]
+    print(first_opt(xs) ?? 0)
+    print(first_opt([]) ?? 99)
+}</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>10
+99</pre></div>
+</div>
+<div class="pager">
+<a href="#record" data-id="← Sebelumnya" data-en="← Previous">← Sebelumnya</a>
+<a href="#teks" data-id="Berikutnya →" data-en="Next →">Berikutnya →</a>
+</div>
+</section>
+<section class="topic" id="teks">
+<h2><span data-id="Teks &amp; regex" data-en="Text &amp; regex">Teks &amp; regex</span></h2>
+<p><span data-id="Regex aman tanpa backtracking, pola jahat tidak menggantung program." data-en="Safe regex without backtracking; hostile patterns cannot hang the program.">Regex aman tanpa backtracking, pola jahat tidak menggantung program.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>fn main() {
+    print(regex_find(&quot;^\\.([a-z]+) (.+)$&quot;, &quot;.menu halo&quot;))
+    print(&quot;  x &quot; |&gt; trim() |&gt; upper())
+}</code></pre>
+<textarea hidden aria-label="code">fn main() {
+    print(regex_find(&quot;^\\.([a-z]+) (.+)$&quot;, &quot;.menu halo&quot;))
+    print(&quot;  x &quot; |&gt; trim() |&gt; upper())
+}</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>[.menu halo, menu, halo]
+X</pre></div>
+</div>
+<div class="pager">
+<a href="#optional" data-id="← Sebelumnya" data-en="← Previous">← Sebelumnya</a>
+<a href="#json" data-id="Berikutnya →" data-en="Next →">Berikutnya →</a>
+</div>
+</section>
+<section class="topic" id="json">
+<h2><span data-id="JSON &amp; berkas" data-en="JSON &amp; files">JSON &amp; berkas</span></h2>
+<p><span data-id="JSON terbatas aman, berkas ditulis atomik mode 0600." data-en="Bounded safe JSON, files written atomically with mode 0600.">JSON terbatas aman, berkas ditulis atomik mode 0600.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>fn main() {
+    let doc = json_parse(&quot;{\&quot;nama\&quot;:\&quot;kopi\&quot;,\&quot;stok\&quot;:12}&quot;)[0]
+    print(json_as_str_or(json_get(doc, &quot;nama&quot;)[0], &quot;?&quot;), json_as_int_or(json_get(doc, &quot;stok&quot;)[0], 0))
+}</code></pre>
+<textarea hidden aria-label="code">fn main() {
+    let doc = json_parse(&quot;{\&quot;nama\&quot;:\&quot;kopi\&quot;,\&quot;stok\&quot;:12}&quot;)[0]
+    print(json_as_str_or(json_get(doc, &quot;nama&quot;)[0], &quot;?&quot;), json_as_int_or(json_get(doc, &quot;stok&quot;)[0], 0))
+}</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>kopi 12</pre></div>
+</div>
+<div class="pager">
+<a href="#teks" data-id="← Sebelumnya" data-en="← Previous">← Sebelumnya</a>
+<a href="#paket" data-id="Berikutnya →" data-en="Next →">Berikutnya →</a>
+</div>
+</section>
+<section class="topic" id="paket">
+<h2><span data-id="Modul &amp; paket" data-en="Modules &amp; packages">Modul &amp; paket</span></h2>
+<p><span data-id="import file, std:, dan pkg: dari manifest gwejh.json + lockfile hash." data-en="Import files, std:, and pkg: from a gwejh.json manifest with a hash lockfile.">import file, std:, dan pkg: dari manifest gwejh.json + lockfile hash.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>import &quot;std:queue&quot;
+fn main() {
+    let q = queue_new()
+    q.push(&quot;satu&quot;)
+    print(q.pop() ?? &quot;kosong&quot;)
+}</code></pre>
+<textarea hidden aria-label="code">import &quot;std:queue&quot;
+fn main() {
+    let q = queue_new()
+    q.push(&quot;satu&quot;)
+    print(q.pop() ?? &quot;kosong&quot;)
+}</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>satu</pre></div>
+</div>
+<div class="pager">
+<a href="#json" data-id="← Sebelumnya" data-en="← Previous">← Sebelumnya</a>
+<a href="#error" data-id="Berikutnya →" data-en="Next →">Berikutnya →</a>
+</div>
+</section>
+<section class="topic" id="error">
+<h2><span data-id="Membaca error" data-en="Reading errors">Membaca error</span></h2>
+<p><span data-id="Error satu baris: berkas, baris, kolom, kode, pesan. gw check --json untuk AI." data-en="One-line errors: file, line, column, code, message. gw check --json for AI.">Error satu baris: berkas, baris, kolom, kode, pesan. gw check --json untuk AI.</span></p>
+<div class="example">
+<div class="ex-head"><span data-id="Contoh" data-en="Example">Contoh</span>
+<button onclick="copyCode(this)" data-id="Salin" data-en="Copy">Salin</button>
+<button onclick="tryCode(this)" data-id="Coba sendiri" data-en="Try it yourself">Coba sendiri</button></div>
+<pre><code>fn main() {
+    print(belum_ada)
+}</code></pre>
+<textarea hidden aria-label="code">fn main() {
+    print(belum_ada)
+}</textarea>
+<div class="result"><b data-id="Hasil contoh terverifikasi" data-en="Verified example output">Hasil contoh terverifikasi</b><pre>main.gw:2:11 E205 unknown variable &#x27;belum_ada&#x27;</pre></div>
+</div>
+<div class="pager">
+<a href="#paket" data-id="← Sebelumnya" data-en="← Previous">← Sebelumnya</a>
+<a href="#referensi" data-id="Referensi fungsi →" data-en="Function reference →">Referensi fungsi →</a>
+</div>
+</section>
+<section class="topic" id="referensi">
+<h2><span data-id="Referensi fungsi" data-en="Function reference">Referensi fungsi</span></h2>
+<p><span data-id="197 fungsi stdlib. Ketik untuk mencari." data-en="197 stdlib functions. Type to search.">197 fungsi stdlib. Ketik untuk mencari.</span></p>
+<input class="search" id="fnsearch" type="search" placeholder="regex, print, json..." oninput="filterFns(this.value)">
+<div id="fnlist"></div>
+</section>
+<section class="topic" id="kuis">
+<h2><span data-id="Kuis cepat" data-en="Quick quiz">Kuis cepat</span></h2>
+<div class="quiz"><p><b>1.</b> <span data-id="Apa keluaran print(2 + 3 * 4)?" data-en="What does print(2 + 3 * 4) output?">Apa keluaran print(2 + 3 * 4)?</span></p>
+<button onclick="answer(this,false)">20</button><button onclick="answer(this,true)">14</button><button onclick="answer(this,false)">24</button><p class="fb"></p></div>
+<div class="quiz"><p><b>2.</b> <span data-id="Fungsi mana yang aman dari pola regex jahat?" data-en="Which regex is safe from hostile patterns?">Fungsi mana yang aman dari pola regex jahat?</span></p>
+<button onclick="answer(this,true)">regex_match — <span data-id="tanpa backtracking" data-en="no backtracking">tanpa backtracking</span></button>
+<button onclick="answer(this,false)">regex_match — backtracking</button><p class="fb"></p></div>
+<div class="quiz"><p><b>3.</b> <span data-id="first_opt([]) ?? 99 menghasilkan?" data-en="first_opt([]) ?? 99 gives?">first_opt([]) ?? 99 menghasilkan?</span></p>
+<button onclick="answer(this,false)">none</button><button onclick="answer(this,true)">99</button><button onclick="answer(this,false)">error</button><p class="fb"></p></div>
+</section>
+</main></div>
+<footer>Gwejh Code 0.11.0 · Apache-2.0 · <a href="https://github.com/gwejhLabs/gwejh-code">GitHub</a></footer>
+<script>
+var FUNCS=[{"name": "print", "sig": "print(values...) -> void", "desc": "Print one or more values separated by a space, plus a newline. Works structurally on arrays, maps, records, optionals (`some(9)` / `none`), results, and enums."}, {"name": "write_str", "sig": "write_str(text: str) -> void", "desc": "Print text without a trailing newline."}, {"name": "len", "sig": "len(x) -> int", "desc": "Code points for `str` (O(1), cached), bytes for `bytes`, elements for `[T]`, entries for `{str: T}`, 0/1 for `T?`, arity for a tuple."}, {"name": "str", "sig": "str(x) -> str", "desc": "Convert any value to text, same rendering as `print`."}, {"name": "int", "sig": "int(x) -> int", "desc": "From `str` (aborts if not a plain integer), `float` (truncates toward zero), `bool` (1/0), or an enum (its index)."}, {"name": "float", "sig": "float(x) -> float", "desc": "From `int`, `str` (aborts if invalid), or `bool`."}, {"name": "bool", "sig": "bool(x) -> bool", "desc": "From `str` (`\"true\"`/`\"false\"` only, aborts otherwise), `int`, or `float` (nonzero is true)."}, {"name": "bytes", "sig": "bytes(text: str) -> bytes", "desc": "UTF-8 bytes of a string. `str(bytes)` converts back."}, {"name": "hex", "sig": "hex(data: bytes) -> str", "desc": "Lowercase hex encoding."}, {"name": "unhex", "sig": "unhex(text: str) -> bytes", "desc": "Decode hex; aborts (`R008`) on invalid input."}, {"name": "range", "sig": "range(end: int) -> [int]", "desc": "`0 .. end-1`, computed lazily; empty when `end <= 0`."}, {"name": "append", "sig": "append(xs: [T], value: T) -> [T]", "desc": "New array with `value` at the end; the original is unchanged."}, {"name": "slice", "sig": "slice(xs: [T], start: int, end: int) -> [T]", "desc": "Elements `start .. end-1`. Same for `bytes`. Syntax form: `xs[start:end]`, `xs[start:]`, also on `str`."}, {"name": "type_name", "sig": "type_name(x) -> str", "desc": "Static type name, e.g. `\"int\"`, `\"[int]\"`, `\"str\"`."}, {"name": "format", "sig": "format(template, args...) -> str", "desc": "Positional formatting; the template must be a string literal. `{}` takes the next argument, `{0}`/`{1}` pick by index, `{{` and `}}` are literal braces. For dynamic text use `\"${x}\"` interpolation."}, {"name": "contains", "sig": "contains(text: str, part: str) -> bool", "desc": "True when `part` occurs in `text`. Also `part in text`."}, {"name": "starts_with", "sig": "starts_with(text: str, prefix: str) -> bool", "desc": "Prefix test."}, {"name": "ends_with", "sig": "ends_with(text: str, suffix: str) -> bool", "desc": "Suffix test."}, {"name": "index_of", "sig": "index_of(text: str, part: str) -> int", "desc": "Code-point index of the first occurrence, `-1` when absent."}, {"name": "substr", "sig": "substr(text: str, start: int, end: int) -> str", "desc": "Code points `start .. end-1` (end exclusive), like `text[start:end]`."}, {"name": "split", "sig": "split(text: str, sep: str) -> [str]", "desc": "Split on every `sep`, keeping empty parts: `split(\"a,,b\", \",\")` is `[\"a\", \"\", \"b\"]`. Empty `sep` gives `[]`."}, {"name": "split_ws", "sig": "split_ws(text: str) -> [str]", "desc": "Split on runs of ASCII whitespace, dropping empties; for parsing commands."}, {"name": "join", "sig": "join(parts: [str], sep: str) -> str", "desc": "Join with `sep` between parts."}, {"name": "trim", "sig": "trim(text: str) -> str", "desc": "Strip ASCII whitespace (`\" \\t\\r\\n\\v\\f\"`) from both ends."}, {"name": "replace", "sig": "replace(text: str, from: str, to: str) -> str", "desc": "Replace every non-overlapping occurrence, left to right."}, {"name": "repeat", "sig": "repeat(text: str, n: int) -> str", "desc": "`text` repeated `n` times; aborts when `n < 0` or the result is too large."}, {"name": "pad_start", "sig": "pad_start(text: str, width: int, fill: str) -> str", "desc": "Pad on the left with `fill` until `width` code points; no truncation."}, {"name": "pad_end", "sig": "pad_end(text: str, width: int, fill: str) -> str", "desc": "Pad on the right."}, {"name": "count_substr", "sig": "count_substr(text: str, part: str) -> int", "desc": "Non-overlapping occurrences; empty `part` counts 0."}, {"name": "parse_int_try", "sig": "parse_int_try(text: str) -> [int]", "desc": "`[value]` or `[]`. Optional sign, no spaces, whole text must be the number."}, {"name": "parse_float_try", "sig": "parse_float_try(text: str) -> [float]", "desc": "`[value]` or `[]`. Rejects spaces and written `inf`/`nan`."}, {"name": "regex_match", "sig": "regex_match(pattern: str, text: str [, flags: str]) -> bool", "desc": "True when the pattern matches anywhere in `text`."}, {"name": "regex_find", "sig": "regex_find(pattern: str, text: str [, flags: str]) -> [str]", "desc": "`[]` for no match, else `[full, group1, ...]`; a group that did not participate is `\"\"`."}, {"name": "regex_find_all", "sig": "regex_find_all(pattern: str, text: str [, flags: str]) -> [[str]]", "desc": "One `[full, group1, ...]` per match."}, {"name": "regex_replace", "sig": "regex_replace(pattern: str, text: str, replacement: str [, flags: str]) -> str", "desc": "Replace every match."}, {"name": "regex_split", "sig": "regex_split(pattern: str, text: str [, flags: str]) -> [str]", "desc": "Split `text` on matches."}, {"name": "regex_valid", "sig": "regex_valid(pattern: str [, flags: str]) -> [str]", "desc": "`[]` when valid, else `[error message]`."}, {"name": "sort", "sig": "sort(xs: [T]) -> [T]", "desc": "New array, ascending, stable. `T` must be `int`, `float`, `str`, `bool`, or an enum."}, {"name": "reverse", "sig": "reverse(xs: [T]) -> [T]", "desc": "New array in reverse order."}, {"name": "unique", "sig": "unique(xs: [T]) -> [T]", "desc": "New array without duplicates; first occurrence wins."}, {"name": "shuffle", "sig": "shuffle(xs: [T]) -> [T]", "desc": "New array in random order (cryptographic randomness)."}, {"name": "concat", "sig": "concat(a: [T], b: [T]) -> [T]", "desc": "New array with `b` after `a`. Also `a + b` for arrays and `bytes`."}, {"name": "array_contains", "sig": "array_contains(xs: [T], value: T) -> bool", "desc": "Membership test; also `value in xs`."}, {"name": "array_index", "sig": "array_index(xs: [T], value: T) -> int", "desc": "Index of the first equal element, `-1` when absent."}, {"name": "first_opt", "sig": "first_opt(xs: [T]) -> T?", "desc": "First element, or `none` when empty."}, {"name": "last_opt", "sig": "last_opt(xs: [T]) -> T?", "desc": "Last element, or `none` when empty."}, {"name": "get_or", "sig": "get_or(xs: [T], index: int, fallback: T) -> T", "desc": "Element at `index`, or `fallback` when out of range (including negative)."}, {"name": "choice", "sig": "choice(xs: [T]) -> T", "desc": "One random element. Fails at runtime on an empty array."}, {"name": "map_has", "sig": "map_has(m: {str: T}, key: str) -> bool", "desc": "True when `key` is present."}, {"name": "map_get", "sig": "map_get(m: {str: T}, key: str, fallback: T) -> T", "desc": "Value for `key`, or `fallback` when absent."}, {"name": "map_keys", "sig": "map_keys(m: {str: T}) -> [str]", "desc": "Keys in insertion order."}, {"name": "map_values", "sig": "map_values(m: {str: T}) -> [T]", "desc": "Values in insertion order."}, {"name": "map_del", "sig": "map_del(m: {str: T}, key: str) -> bool", "desc": "Remove `key`; true when it existed."}, {"name": "map_clear", "sig": "map_clear(m: {str: T}) -> bool", "desc": "Remove every entry (visible through aliases); returns true."}, {"name": "map_merge", "sig": "map_merge(a: {str: T}, b: {str: T}) -> {str: T}", "desc": "New map with `a` then `b`; on duplicate keys `b` wins. Neither input changes."}, {"name": "round", "sig": "round(x: float) -> float", "desc": "Round half away from zero."}, {"name": "trunc", "sig": "trunc(x: float) -> float", "desc": "Drop the fraction (toward zero)."}, {"name": "sqrt", "sig": "sqrt(x: float) -> float", "desc": "Square root; `nan` for negative input."}, {"name": "pow", "sig": "pow(x: float, y: float) -> float", "desc": "`x` raised to `y`."}, {"name": "exp", "sig": "exp(x: float) -> float", "desc": "e raised to `x`."}, {"name": "atan2", "sig": "atan2(y: float, x: float) -> float", "desc": "Angle of the point `(x, y)`."}, {"name": "hypot", "sig": "hypot(x: float, y: float) -> float", "desc": "`sqrt(x*x + y*y)` without overflow."}, {"name": "clamp", "sig": "clamp(x, lo, hi)", "desc": "`x` limited to `lo .. hi`; all three `int` or all three `float`."}, {"name": "gcd", "sig": "gcd(a: int, b: int) -> int", "desc": "Greatest common divisor, always `>= 0`; `gcd(0, 0)` is `0`."}, {"name": "rand_int", "sig": "rand_int(lo: int, hi: int) -> int", "desc": "Cryptographic random integer, both ends inclusive (`rand_int(1, 6)` is a die). Aborts when `lo > hi`."}, {"name": "rand_float", "sig": "rand_float() -> float", "desc": "Cryptographic random float in `[0, 1)`."}, {"name": "rand_bytes", "sig": "rand_bytes(n: int) -> bytes", "desc": "`n` cryptographic random bytes."}, {"name": "now", "sig": "now() -> int", "desc": "Current epoch time in seconds."}, {"name": "wall_ms", "sig": "wall_ms() -> int", "desc": "Current epoch time in milliseconds."}, {"name": "now_ms", "sig": "now_ms() -> int", "desc": "Monotonic milliseconds for deadlines/timers; not wall time."}, {"name": "sleep_ms", "sig": "sleep_ms(n: int) -> void", "desc": "Sleep `n` milliseconds."}, {"name": "format_wib", "sig": "format_wib(ms: int) -> str", "desc": "Epoch milliseconds as `\"1970-01-01 07:00:00 WIB\"`."}, {"name": "date_parts", "sig": "date_parts(ms: int) -> [int]", "desc": "Epoch milliseconds in WIB as `[year, month, day, hour, minute, second, weekday]`, weekday `0` = Sunday."}, {"name": "parse_date", "sig": "parse_date(text: str) -> int?", "desc": "Parse `\"2026-12-29 23:00:00\"` as WIB, giving epoch milliseconds, or `none` when invalid."}, {"name": "epoch_from_parts", "sig": "epoch_from_parts(year, month, day, hour, minute, second, offset_min: int) -> [int]", "desc": "`[epoch seconds]` for a real calendar date at a fixed UTC offset in minutes (WIB = `420`), or `[]` when invalid."}, {"name": "iso8601", "sig": "iso8601(epoch_sec: int, offset_min: int) -> [str]", "desc": "`[\"2026-12-29T23:00:00+07:00\"]`, or `[]` when the year is outside 1..9999."}, {"name": "duration_str", "sig": "duration_str(seconds: int) -> str", "desc": "`\"1d 01:01:01\"`, `\"00:01:01\"`, `\"-00:01:30\"`."}, {"name": "json_valid", "sig": "json_valid(text: str) -> bool", "desc": "True when `text` is one well-formed JSON document."}, {"name": "json_get_str", "sig": "json_get_str(text: str, key: str, fallback: str) -> str", "desc": "String field of a JSON object, else `fallback`."}, {"name": "json_get_int", "sig": "json_get_int(text: str, key: str, fallback: int) -> int", "desc": "Integer field, else `fallback`."}, {"name": "json_get_float", "sig": "json_get_float(text: str, key: str, fallback: float) -> float", "desc": "Float field, else `fallback`."}, {"name": "json_get_bool", "sig": "json_get_bool(text: str, key: str, fallback: bool) -> bool", "desc": "Bool field, else `fallback`."}, {"name": "json_keys", "sig": "json_keys(text: str) -> [str]", "desc": "Object keys in insertion order; `[]` for non-objects and invalid text."}, {"name": "json_len", "sig": "json_len(text: str) -> int", "desc": "Elements of a JSON array/object; `-1` for invalid text."}, {"name": "json_escape", "sig": "json_escape(text: str) -> str", "desc": "The text as a quoted, escaped JSON string, e.g. `\"a\\\"b\"`."}, {"name": "json_stringify", "sig": "json_stringify(x) -> str", "desc": "JSON text for a `Json` value, map, array, or scalar. A plain record becomes a JSON string of its printed form, so build structured documents with the `json_*` builders below."}, {"name": "json_parse", "sig": "json_parse(text: str) -> [Json]", "desc": "`[document]` or `[]` when invalid or over the safety limits."}, {"name": "json_push", "sig": "json_push(arr: Json, value: Json) -> bool", "desc": "Append to a JSON array; false when `arr` is not an array."}, {"name": "json_set", "sig": "json_set(obj: Json, key: str, value: Json) -> bool", "desc": "Set a field on a JSON object; false when `obj` is not an object."}, {"name": "json_kind", "sig": "json_kind(j: Json) -> int", "desc": "Kind code `0..6` as listed above."}, {"name": "json_get", "sig": "json_get(obj: Json, key: str) -> [Json]", "desc": "`[field]` or `[]` when not an object or the key is absent."}, {"name": "json_at", "sig": "json_at(arr: Json, index: int) -> [Json]", "desc": "`[element]` or `[]` when not an array or out of range."}, {"name": "json_as_str_or", "sig": "json_as_str_or(j: Json, fallback: str) -> str", "desc": "The string value, else `fallback`."}, {"name": "json_as_int_or", "sig": "json_as_int_or(j: Json, fallback: int) -> int", "desc": "The int value (a float truncates toward zero when it fits), else `fallback`."}, {"name": "json_as_float_or", "sig": "json_as_float_or(j: Json, fallback: float) -> float", "desc": "The float value (an int widens), else `fallback`."}, {"name": "json_as_bool_or", "sig": "json_as_bool_or(j: Json, fallback: bool) -> bool", "desc": "The bool value, else `fallback`."}, {"name": "base64_encode", "sig": "base64_encode(data: bytes) -> str", "desc": "Standard base64 with padding."}, {"name": "base64_decode", "sig": "base64_decode(text: str) -> [bytes]", "desc": "`[decoded]` or `[]` on invalid input."}, {"name": "url_encode", "sig": "url_encode(text: str) -> str", "desc": "Percent-encode everything except unreserved characters."}, {"name": "url_decode", "sig": "url_decode(text: str) -> str", "desc": "Decode `%XX`; an invalid `%` sequence is left as-is."}, {"name": "crc32", "sig": "crc32(data: bytes) -> int", "desc": "CRC-32 checksum as an unsigned value in an `int`."}, {"name": "sha1", "sig": "sha1(data: bytes) -> str", "desc": "SHA-1 digest as hex text."}, {"name": "md5", "sig": "md5(data: bytes) -> str", "desc": "MD5 digest as hex text."}, {"name": "sha256", "sig": "sha256(data: bytes) -> bytes", "desc": "SHA-256 digest, 32 bytes."}, {"name": "sha512", "sig": "sha512(data: bytes) -> bytes", "desc": "SHA-512 digest, 64 bytes."}, {"name": "hmac_sha256", "sig": "hmac_sha256(key: bytes, data: bytes) -> bytes", "desc": "HMAC-SHA-256, 32 bytes."}, {"name": "hkdf_sha256", "sig": "hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int) -> bytes", "desc": "HKDF-SHA-256 key derivation of `length` bytes."}, {"name": "aes_gcm_encrypt", "sig": "aes_gcm_encrypt(key: bytes, nonce: bytes, plain: bytes, aad: bytes) -> bytes", "desc": "AES-GCM ciphertext with the 16-byte tag appended."}, {"name": "aes_gcm_decrypt", "sig": "aes_gcm_decrypt(key: bytes, nonce: bytes, cipher: bytes, aad: bytes) -> bytes", "desc": "Plaintext; aborts on authentication failure."}, {"name": "aes_gcm_decrypt_try", "sig": "aes_gcm_decrypt_try(key: bytes, nonce: bytes, cipher: bytes, aad: bytes) -> [bytes]", "desc": "`[plaintext]` or `[]` on any failure; never aborts on bad data."}, {"name": "aes_cbc_encrypt", "sig": "aes_cbc_encrypt(key: bytes, iv: bytes, plain: bytes) -> bytes", "desc": "AES-CBC with PKCS7 padding."}, {"name": "aes_cbc_decrypt", "sig": "aes_cbc_decrypt(key: bytes, iv: bytes, cipher: bytes) -> bytes", "desc": "Plaintext; aborts on bad padding."}, {"name": "aes_cbc_decrypt_try", "sig": "aes_cbc_decrypt_try(key: bytes, iv: bytes, cipher: bytes) -> [bytes]", "desc": "`[plaintext]` or `[]` on any failure."}, {"name": "x25519_secret", "sig": "x25519_secret() -> bytes", "desc": "New random X25519 secret key, 32 bytes."}, {"name": "x25519_public", "sig": "x25519_public(secret: bytes) -> bytes", "desc": "Public key for a secret, 32 bytes."}, {"name": "x25519_shared", "sig": "x25519_shared(secret: bytes, public: bytes) -> bytes", "desc": "Shared secret, 32 bytes."}, {"name": "zlib_compress", "sig": "zlib_compress(data: bytes [, level: int]) -> [bytes]", "desc": "`[compressed]` or `[]`; level `0..9`, default `6`."}, {"name": "zlib_decompress", "sig": "zlib_decompress(data: bytes [, max_output: int]) -> [bytes]", "desc": "`[plain]` or `[]` on corrupt data or when the output would exceed `max_output` (default 64 MiB). State the cap explicitly for untrusted input: it is the anti zip-bomb bound."}, {"name": "gzip_compress", "sig": "gzip_compress(data: bytes [, level: int]) -> [bytes]", "desc": "Like `zlib_compress`, gzip container, deterministic header."}, {"name": "gzip_decompress", "sig": "gzip_decompress(data: bytes [, max_output: int]) -> [bytes]", "desc": "Like `zlib_decompress`, gzip container, multi-member accepted."}, {"name": "args", "sig": "args() -> [str]", "desc": "Program arguments after `--`: `gw run file.gw -- a b` gives `[\"a\", \"b\"]`."}, {"name": "input", "sig": "input() -> str", "desc": "Read one line from stdin (no prompt argument)."}, {"name": "env", "sig": "env(name: str) -> str", "desc": "Environment variable, `\"\"` when unset."}, {"name": "env_get", "sig": "env_get(name: str, fallback: str) -> str", "desc": "Environment variable or `fallback`."}, {"name": "env_has", "sig": "env_has(name: str) -> bool", "desc": "True when the variable is set."}, {"name": "env_set", "sig": "env_set(name: str, value: str) -> bool", "desc": "Set a variable for this process and its children."}, {"name": "exit", "sig": "exit(code: int) -> void", "desc": "End the program with an exit code."}, {"name": "exists", "sig": "exists(path: str) -> bool", "desc": "True when the path exists."}, {"name": "read_file", "sig": "read_file(path: str) -> str", "desc": "Whole file as text; aborts (`R007`) when it cannot be read. Check `exists` first for optional files."}, {"name": "write_file", "sig": "write_file(path: str, text: str) -> bool", "desc": "Write/overwrite text; false on failure."}, {"name": "append_file", "sig": "append_file(path: str, text: str) -> bool", "desc": "Append text, creating the file if needed."}, {"name": "read_bytes", "sig": "read_bytes(path: str) -> bytes", "desc": "Whole file as bytes; aborts when it cannot be read."}, {"name": "write_bytes", "sig": "write_bytes(path: str, data: bytes) -> bool", "desc": "Write/overwrite bytes; false on failure."}, {"name": "write_file_atomic", "sig": "write_file_atomic(path: str, text: str, mode: int) -> bool", "desc": "Write via a temp file in the same directory, fsync, chmod to `mode` (e.g. `0o600`), rename over the target. Readers never see a half-written file."}, {"name": "write_bytes_atomic", "sig": "write_bytes_atomic(path: str, data: bytes, mode: int) -> bool", "desc": "Atomic write for bytes."}, {"name": "chmod_file", "sig": "chmod_file(path: str, mode: int) -> bool", "desc": "Set permission bits."}, {"name": "file_mode", "sig": "file_mode(path: str) -> int", "desc": "Permission bits (e.g. `384` for `0o600`), `-1` when missing."}, {"name": "rename_file", "sig": "rename_file(from: str, to: str) -> bool", "desc": "Rename/move a file."}, {"name": "delete_file", "sig": "delete_file(path: str) -> bool", "desc": "Delete a file; false when it did not exist or failed."}, {"name": "copy_file", "sig": "copy_file(from: str, to: str) -> bool", "desc": "Copy a file."}, {"name": "make_dir", "sig": "make_dir(path: str) -> bool", "desc": "Create a directory including parents."}, {"name": "list_dir", "sig": "list_dir(path: str) -> [str]", "desc": "Entry names in a directory; `[]` when it cannot be read."}, {"name": "file_size", "sig": "file_size(path: str) -> int?", "desc": "Size in bytes, or `none` when missing."}, {"name": "path_join", "sig": "path_join(a: str, b: str) -> str", "desc": "Join path parts lexically; an absolute `b` replaces `a`."}, {"name": "path_basename", "sig": "path_basename(path: str) -> str", "desc": "Last component: `\"/a/b.txt\"` gives `\"b.txt\"`."}, {"name": "path_dirname", "sig": "path_dirname(path: str) -> str", "desc": "Parent part: `\"/a/b.txt\"` gives `\"/a\"`, `\"b.txt\"` gives `\".\"`."}, {"name": "path_extname", "sig": "path_extname(path: str) -> str", "desc": "Extension with dot: `\"a.tar.gz\"` gives `\".gz\"`."}, {"name": "path_stem", "sig": "path_stem(path: str) -> str", "desc": "Basename without extension: `\"a/b.txt\"` gives `\"b\"`."}, {"name": "path_clean", "sig": "path_clean(path: str) -> str", "desc": "Lexically normalize `.` and `..`; does not resolve symlinks, so it is not a sandbox by itself."}, {"name": "path_is_absolute", "sig": "path_is_absolute(path: str) -> bool", "desc": "True for paths starting with `/`."}, {"name": "path_is_within", "sig": "path_is_within(base: str, path: str) -> bool", "desc": "Lexical containment test after cleaning; pair with `path_clean` before serving files."}, {"name": "run_cmd", "sig": "run_cmd(argv: [str], timeout_ms: int, max_output: int) -> (int, str, str)", "desc": "Run a program without a shell: `(exit code, stdout, stderr)`, output capped at `max_output` bytes, killed after `timeout_ms`. A missing program gives code `127`."}, {"name": "run_cmd_input", "sig": "run_cmd_input(argv: [str], stdin: str, timeout_ms: int, max_output: int) -> (int, str, str)", "desc": "Same, feeding `stdin` to the program."}, {"name": "tcp_connect", "sig": "tcp_connect(host: str, port: int) -> int", "desc": "Connect, returning an fd or `-1`."}, {"name": "tcp_connect_timeout", "sig": "tcp_connect_timeout(host: str, port: int, timeout_ms: int) -> int", "desc": "Connect with a deadline; fd or `-1`."}, {"name": "tcp_listen", "sig": "tcp_listen(port: int) -> int", "desc": "Listening fd or `-1`."}, {"name": "tcp_accept", "sig": "tcp_accept(fd: int) -> int", "desc": "Accept one connection; new fd or `-1`."}, {"name": "tcp_send", "sig": "tcp_send(fd: int, data: bytes) -> int", "desc": "Bytes sent, or `-1` on error."}, {"name": "tcp_send_nb", "sig": "tcp_send_nb(fd: int, data: bytes) -> int", "desc": "Nonblocking send: bytes sent (`0` = would block, queue the rest yourself), `-1` on error."}, {"name": "tcp_recv", "sig": "tcp_recv(fd: int, max: int) -> bytes", "desc": "Up to `max` bytes; empty on EOF or error."}, {"name": "tcp_recv_timeout", "sig": "tcp_recv_timeout(fd: int, max: int, timeout_ms: int) -> bytes", "desc": "Like `tcp_recv` with a deadline; empty on timeout, EOF, or error (`tcp_poll` distinguishes)."}, {"name": "tcp_poll", "sig": "tcp_poll(fd: int, timeout_ms: int) -> int", "desc": "`1` readable/acceptable, `0` timeout, `-1` error or hangup."}, {"name": "fd_poll", "sig": "fd_poll(fds: [int], timeout_ms: int) -> [int]", "desc": "Per-fd readiness flags (`1`/`0`/`-1`) for reading."}, {"name": "fd_poll_write", "sig": "fd_poll_write(fds: [int], timeout_ms: int) -> [int]", "desc": "Per-fd readiness flags for writing."}, {"name": "tcp_set_nonblocking", "sig": "tcp_set_nonblocking(fd: int, on: bool) -> bool", "desc": "Switch an fd between blocking and nonblocking."}, {"name": "tcp_port", "sig": "tcp_port(fd: int) -> int", "desc": "Local port of a socket fd."}, {"name": "tcp_close", "sig": "tcp_close(fd: int) -> void", "desc": "Close an fd."}, {"name": "term_raw", "sig": "term_raw(on: bool) -> bool", "desc": "Raw terminal keyboard mode on/off, for games and TUIs."}, {"name": "read_key", "sig": "read_key(timeout_ms: int) -> str", "desc": "One key press as text, `\"\"` on timeout."}, {"name": "arena_mark", "sig": "arena_mark() -> int", "desc": "Opaque mark of the current arena position."}, {"name": "arena_reset", "sig": "arena_reset(mark: int) -> bool", "desc": "Free every arena allocation made after the mark; false for an unknown or spent mark. Not a GC: any value allocated after the mark dangles after reset, including values stored into older records/maps. Reset only at the end of a loop iteration whose long-lived state predates the mark."}, {"name": "arena_used", "sig": "arena_used() -> int", "desc": "Arena bytes currently in use."}, {"name": "assert", "sig": "assert(cond: bool [, message: str]) -> void", "desc": "Abort with location and message when `cond` is false. For program invariants, not user input."}, {"name": "assert_eq", "sig": "assert_eq(a, b [, message: str]) -> void", "desc": "Abort when `a != b`; both sides must have the same type."}, {"name": "test_new", "sig": "test_new() -> TestCtx", "desc": "New soft test context (`passed`/`failed` counters)."}, {"name": "test_check", "sig": "test_check(ctx: TestCtx, cond: bool, name: str) -> void", "desc": "Record one check, printing `ok - name` or `FAIL - name`."}, {"name": "test_done", "sig": "test_done(ctx: TestCtx) -> int", "desc": "Print the summary (`1 passed, 0 failed`) and return the failure count, suitable as an exit code."}, {"name": "queue_new", "sig": "queue_new() -> Queue", "desc": "New empty queue."}, {"name": "Queue.push", "sig": "Queue.push(text: str)", "desc": "Add to the back."}, {"name": "Queue.pop", "sig": "Queue.pop() -> str?", "desc": "Take from the front, `none` when empty."}, {"name": "Queue.size", "sig": "Queue.size() -> int", "desc": "Items waiting."}, {"name": "Queue.empty", "sig": "Queue.empty() -> bool", "desc": "True when nothing is waiting."}, {"name": "set_new", "sig": "set_new() -> StrSet", "desc": "New empty set."}, {"name": "StrSet.add", "sig": "StrSet.add(text: str)", "desc": "Insert (duplicates collapse)."}, {"name": "StrSet.has", "sig": "StrSet.has(text: str) -> bool", "desc": "Membership test."}, {"name": "StrSet.del", "sig": "StrSet.del(text: str) -> bool", "desc": "Remove; true when it existed."}, {"name": "StrSet.size", "sig": "StrSet.size() -> int", "desc": "Number of members."}, {"name": "http_get", "sig": "http_get(url: str, timeout_ms: int) -> str!", "desc": "GET an `http://` URL, returning the raw response text including headers, capped at 16 MiB. Refuses `https://` with an `err`; use `std:https` or a TLS stack for HTTPS."}, {"name": "https_get", "sig": "https_get(url: str, timeout_ms: int, max_bytes: int) -> str!", "desc": "GET an `https://` URL through the system `curl` binary, run without a shell. Certificate verification is always on; there is deliberately no insecure option. `timeout_ms` must be `1..120000`, `max_bytes` `1..67108864`; failures come back as `err`. Requires `curl` on the machine."}, {"name": "db_get", "sig": "db_get(path: str, key: str, fallback: str) -> str", "desc": "Value for `key`, or `fallback`."}, {"name": "db_set", "sig": "db_set(path: str, key: str, value: str) -> bool", "desc": "Set `key` and rewrite the file atomically."}, {"name": "db_del", "sig": "db_del(path: str, key: str) -> bool", "desc": "Clear `key` by writing JSON `null`, so `db_get` returns the fallback afterwards; the key name still appears in `db_keys`."}, {"name": "db_keys", "sig": "db_keys(path: str) -> [str]", "desc": "All key names in the file."}, {"name": "task_queue_new", "sig": "task_queue_new() -> TaskQueue", "desc": "New empty queue."}, {"name": "TaskQueue.push", "sig": "TaskQueue.push(name: str)", "desc": "Add a step name to the back."}, {"name": "TaskQueue.next", "sig": "TaskQueue.next() -> str?", "desc": "Take the next step name, `none` when done."}, {"name": "TaskQueue.pending", "sig": "TaskQueue.pending() -> int", "desc": "Steps still waiting."}];
+function renderFns(list){document.getElementById('fnlist').innerHTML=list.slice(0,80).map(function(f){
+ return '<div class="fn"><code>'+f.sig.replace(/</g,'&lt;')+'</code><p>'+f.desc.replace(/</g,'&lt;')+'</p></div>'}).join('')
+ + (list.length>80?'<p class="lead">'+list.length+' …</p>':'');}
+function filterFns(q){q=q.toLowerCase();renderFns(FUNCS.filter(function(f){return (f.name+' '+f.sig+' '+f.desc).toLowerCase().includes(q)}));}
+renderFns(FUNCS);
+function copyCode(btn){var code=btn.closest('.example').querySelector('code').textContent;
+ navigator.clipboard.writeText(code).then(function(){btn.textContent='✓';setTimeout(function(){setLang(cur)},1200)});}
+function tryCode(btn){var ex=btn.closest('.example');var ta=ex.querySelector('textarea');
+ ta.hidden=!ta.hidden;if(!ta.hidden)ta.focus();}
+function answer(btn,ok){var fb=btn.closest('.quiz').querySelector('.fb');
+ fb.textContent=ok?(cur==='en'?'Correct ✓':'Benar ✓'):(cur==='en'?'Not yet — try again.':'Belum — coba lagi.');
+ fb.style.color=ok?'var(--ok)':'var(--pink)';}
+var cur='id';
+function setLang(l){cur=l;document.documentElement.lang=l;
+ document.getElementById('btn-en').classList.toggle('active',l==='en');
+ document.getElementById('btn-id').classList.toggle('active',l==='id');
+ try{localStorage.setItem('gwejh-lang',l)}catch(e){}
+ document.querySelectorAll('[data-id]').forEach(function(el){el.textContent=el.dataset[l]});
+ document.title=l==='en'?'Learn Gwejh Code — tutorial & function reference':'Belajar Gwejh Code — tutorial & referensi fungsi';}
+setLang((function(){try{return localStorage.getItem('gwejh-lang')||'id'}catch(e){return 'id'}})());
+</script></body></html>

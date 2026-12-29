@@ -1,0 +1,5 @@
+// Concat naif bentuk sama: s += chunk di loop, 20000 x 16 byte = 320000.
+let s = ""
+for i in range(20000) { s += "0123456789abcdef" }
+print(len(s))
+print(s[0] + s[len(s) - 1])

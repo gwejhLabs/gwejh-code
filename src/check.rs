@@ -339,16 +339,16 @@ pub fn check(
         {
             return Err(Error::new(decl.pos, "E216", format!("enum '{}' already exists or is reserved", decl.name)));
         }
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for variant in &decl.variants {
             if seen.contains(&variant.as_str()) {
                 return Err(Error::new(decl.pos, "E216", format!("enum '{}' repeats variant '{variant}'", decl.name)));
             }
-            seen.push(variant);
+            seen.insert(variant);
         }
     }
     for decl in decls {
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for (field, ty) in &decl.fields {
             if seen.contains(&field.as_str()) {
                 return Err(Error::new(
@@ -357,7 +357,7 @@ pub fn check(
                     format!("record '{}' repeats field '{field}'", decl.name),
                 ));
             }
-            seen.push(field);
+            seen.insert(field);
             if *ty == Type::Void {
                 return Err(Error::new(
                     decl.pos,
@@ -430,7 +430,7 @@ pub fn check(
                 ));
             }
         }
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for (name, ty) in &decl.args {
             if seen.contains(&name.as_str()) {
                 return Err(Error::new(
@@ -439,7 +439,7 @@ pub fn check(
                     format!("extern '{}' repeats parameter '{name}'", decl.name),
                 ));
             }
-            seen.push(name);
+            seen.insert(name);
             if !matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Str) {
                 return Err(Error::new(
                     decl.pos,

@@ -98,3 +98,6 @@ Gwejh Code is licensed under the Apache License, Version 2.0. See [LICENSE](LICE
 ## Tooling
 
 `gw fmt FILE [--check]` formats source; `gw lsp` runs the language server.
+
+
+Step-by-step tutorial: [TUTORIAL.en.md](TUTORIAL.en.md). Interactive learning page: `docs/belajar.html`.

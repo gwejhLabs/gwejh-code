@@ -1,0 +1,11 @@
+// Contoh untuk bukti ELF aarch64: menyentuh append, concat, dan regex
+// supaya bagian runtime itu ikut tertaut (bukan terbuang gc-sections).
+let xs: [int] = []
+for i in range(1000) { xs = append(xs, i) }
+let s = ""
+for i in range(100) { s += "gwejh-" }
+let ms = regex_find_all("([a-z]+)-", s)
+print(sum(xs))
+print(len(s))
+print(len(ms))
+print(ms[0][1])

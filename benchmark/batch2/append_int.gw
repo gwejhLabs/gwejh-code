@@ -1,0 +1,6 @@
+// Append array int 5 juta, lalu traversal sum sebagai checksum.
+let xs: [int] = []
+for i in range(5000000) { xs = append(xs, i) }
+print(len(xs))
+print(xs[4999999])
+print(sum(xs))

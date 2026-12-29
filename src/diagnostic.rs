@@ -60,7 +60,8 @@ impl<'a> Locations<'a> {
     }
 
     fn at(&self, pos: usize) -> (usize, usize) {
-        let pos = pos.min(self.source.len());
+        let mut pos = pos.min(self.source.len());
+        while pos > 0 && !self.source.is_char_boundary(pos) { pos -= 1; }
         let line = self.lines.partition_point(|&start| start <= pos);
         let column = self.source[self.lines[line - 1]..pos].chars().count() + 1;
         (line, column)
@@ -94,7 +95,8 @@ impl MapLocations {
         if self.segments.is_empty() { return (1u64 << 32) | 1; }
         let i = self.segments.partition_point(|(base, _, _)| *base <= pos).saturating_sub(1);
         let (base, source, lines) = &self.segments[i.min(self.segments.len() - 1)];
-        let local = pos.saturating_sub(*base).min(source.len());
+        let mut local = pos.saturating_sub(*base).min(source.len());
+        while local > 0 && !source.is_char_boundary(local) { local -= 1; }
         let line = lines.partition_point(|&start| start <= local);
         let column = source[lines[line - 1]..local].chars().count() + 1;
         ((line as u64) << 32) | column as u64

@@ -1,4 +1,4 @@
-# Belajar Gwejh Code 0.8 — Panduan Hafalan buat Pengguna
+# Belajar Gwejh Code 0.8 — Panduan Hafalan buat Andika
 
 Gwejh Code itu bahasa kecil bertipe statis buat program CLI kecil: file-nya
 `.gw`, perintahnya `gw`, hasil akhirnya executable Linux x86-64. Tipe statis
@@ -39,14 +39,14 @@ sum(x for x in xs if ...)   saring lalu jumlahkan
 `true`/`false`, bahkan array.
 
 ```gw
-print("Halo, Pengguna!")
+print("Halo, Andika!")
 print(42)
 print(true)
 print([1, 2, 3])
 ```
 
 ```text
-Halo, Pengguna!
+Halo, Andika!
 42
 true
 [1, 2, 3]
@@ -139,7 +139,7 @@ Tidak ada float/pecahan desimal di v0.1. `1.5` langsung error.
 ```gw
 let umur = 20
 let aktif = true
-let nama = "Pengguna"
+let nama = "Andika"
 let nilai = [80, 90, 75]
 let kata = ["teh", "kopi"]
 let hadir = [true, false]
@@ -153,7 +153,7 @@ print(len(nilai))
 ```
 
 ```text
-Pengguna
+Andika
 20
 true
 80
@@ -378,12 +378,12 @@ pendek: `fn nama(parameter: tipe) = hasil`.
 fn luas(p, l: int) = p * l
 fn sapa(nama: str) = "Halo, " + nama
 print(luas(4, 5))
-print(sapa("Pengguna"))
+print(sapa("Andika"))
 ```
 
 ```text
 20
-Halo, Pengguna
+Halo, Andika
 ```
 
 - Parameter **wajib** ditulis tipenya. Parameter sejenis yang berurutan
@@ -434,11 +434,11 @@ remedial
 fn sapa(nama: str) {
   print("Halo, " + nama)
 }
-sapa("Pengguna")
+sapa("Andika")
 ```
 
 ```text
-Halo, Pengguna
+Halo, Andika
 ```
 
 ### Rekursi: fungsi memanggil dirinya
@@ -581,17 +581,17 @@ ke bawah ke arah nol), bukan 81,67.
   di-`for` per huruf di v0.1.
 
 ```gw
-let nama = "Pengguna"
+let nama = "Andika"
 print("Halo, " + nama + "!")
 print("umur=" + str(20))
 print(str(true))
 print(len("halo"))
 print(len("é🌱"))
-print(nama == "Pengguna")
+print(nama == "Andika")
 ```
 
 ```text
-Halo, Pengguna!
+Halo, Andika!
 umur=20
 true
 4
@@ -1294,8 +1294,8 @@ record User {
     age: int = 0,
     fn greet(prefix: str = "halo") -> str = prefix + " " + self.name
 }
-let u = User{name: "Pengguna"}   // age memakai default 0
-print(u.greet())               // halo Pengguna
+let u = User{name: "Andika"}   // age memakai default 0
+print(u.greet())               // halo Andika
 ```
 
 - `self` = record-nya sendiri. Tidak ada `class` dan tidak ada
@@ -1428,3 +1428,22 @@ package manager (import file + `std:` cukup untuk satu executable).
   sertifikat selalu aktif.
 - `std:task`: antrean tugas kooperatif tanpa thread.
 - Referensi lengkap: `STDLIB.md`. Contoh proyek: `examples/proyek-kasir/`.
+
+## 25. Versi 0.11.0 — registry, LSP lanjutan, tutorial
+
+- `gw pkg add NAME SOURCE [VERSION]`: SOURCE folder lokal atau URL
+  Git (`git+https://...#tag`). Dependensi transitif dari `gwejh.json`
+  paket ikut terpasang, konflik versi ditolak, `gwejh.lock` mencatat
+  versi, sumber, dan hash SHA-256 isi paket. `gw pkg install`
+  memasang ulang dari manifest, `gw pkg verify` memeriksa hash
+  terpasang terhadap lockfile. Install hanya menyalin file `.gw`;
+  kode paket tidak pernah dijalankan saat install. Belum ada registry
+  publik terpusat — sumber selalu eksplisit di manifest.
+- `gw lsp` sekarang juga: definition, references, rename, document
+  symbols, semantic tokens.
+- Tutorial bertahap: `TUTORIAL.md` (Indonesia) dan
+  `TUTORIAL.en.md` (English). Contoh proyek kedua:
+  `examples/proyek-catatan/`.
+- Keputusan generics/async didokumentasikan di `DESIGN.md`: belum
+  ditambahkan karena merusak kesederhanaan; `std:task` kooperatif
+  adalah jawabannya untuk konkurensi.

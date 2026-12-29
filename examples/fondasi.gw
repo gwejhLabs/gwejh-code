@@ -19,7 +19,7 @@ fn parse_age(text: str) -> int! {
 }
 fn double(x: int) -> int = x * 2
 
-let u = User{name: "Pengguna", age: 20}
+let u = User{name: "Andika", age: 20}
 print(u.greet())
 print(u.adult())
 print(total(1, 2, 3))
@@ -76,7 +76,7 @@ print(regex_find("^\\.([a-z]+) (.+)$", ".menu halo", ""))
 print(regex_match("^[0-9]+$", "12345"))
 print(regex_replace("[0-9]+", "a1b22", "#"))
 print(regex_valid("(a+)+$"))
-print(json_get_str("{\"nama\":\"Pengguna\",\"umur\":20}", "nama", "-"))
+print(json_get_str("{\"nama\":\"Andika\",\"umur\":20}", "nama", "-"))
 let doc = json_parse("[1,2,3]")[0]
 print(json_len("[1,2,3]"), json_stringify(doc))
 print(json_stringify({"a": 1}))

@@ -1,28 +1,408 @@
 # Gwejh Code standard library reference
 
-Built-in modules are imported with `import "std:name"`. They are
-written in Gwejh Code itself and versioned with the compiler.
+Reference for Gwejh Code 0.11, verified against the `gw` 0.10.0 binary
+and the compiler/runtime sources (`src/check.rs`, `runtime/gw.h`,
+`src/main.rs` for the `std:` modules). Every core builtin is listed
+below with its exact signature. Run `gw guide` for a runnable syntax
+summary, and see `TUTORIAL.md` / `TUTORIAL.en.md` to learn the
+language step by step.
 
-| Module | Contents |
+## Conventions
+
+- Core builtins need no import. Built-in modules are imported with
+  `import "std:name"`; they are written in Gwejh Code itself and
+  versioned with the compiler.
+- Types: `int` (signed 64-bit), `float` (64-bit), `bool`, `str`
+  (UTF-8), `bytes`, `[T]` array, `{str: T}` map, records, `T?`
+  optional, `T!` result (`ok`/`err`), tuples `(A, B)`, `void`.
+- Arrays and strings are immutable: functions return new values.
+  Records and maps are shared references: mutation is visible
+  through every alias.
+- Recoverable failures use a wrapper instead of aborting: `[T]`
+  with one element on success and `[]` on failure (decrypt,
+  compression, JSON parse, base64 decode, ...), `T?` with `none`
+  (file size, date parse), or `T!` with `err("...")` (the `std:`
+  HTTP helpers). Plain variants such as `int("x")` or
+  `read_file(missing)` abort with a located runtime error.
+- `int` and `float` never mix implicitly; convert with `int(x)` /
+  `float(x)`.
+
+## Core: output, conversion, sequences
+
+| Function | Description |
 | --- | --- |
-| `std:queue` | `Queue` record: `push`, `pop`, `size`, `empty`; `queue_new()` |
-| `std:set` | `StrSet` record: `add`, `has`, `del`, `size`; `set_new()` |
-| `std:http` | `http_get(url, timeout_ms) -> str!` plain HTTP/1.1, refuses https |
-| `std:https` | `https_get(url, timeout_ms, max_bytes) -> str!` via system curl, certificate verification on, no insecure option |
-| `std:db` | `db_get/db_set/db_del/db_keys` persistent JSON key-value file, atomic write mode 0600, single writer |
-| `std:task` | `TaskQueue` cooperative FIFO steps, no threads |
+| `print(values...) -> void` | Print one or more values separated by a space, plus a newline. Works structurally on arrays, maps, records, optionals (`some(9)` / `none`), results, and enums. |
+| `write_str(text: str) -> void` | Print text without a trailing newline. |
+| `len(x) -> int` | Code points for `str` (O(1), cached), bytes for `bytes`, elements for `[T]`, entries for `{str: T}`, 0/1 for `T?`, arity for a tuple. |
+| `str(x) -> str` | Convert any value to text, same rendering as `print`. |
+| `int(x) -> int` | From `str` (aborts if not a plain integer), `float` (truncates toward zero), `bool` (1/0), or an enum (its index). |
+| `float(x) -> float` | From `int`, `str` (aborts if invalid), or `bool`. |
+| `bool(x) -> bool` | From `str` (`"true"`/`"false"` only, aborts otherwise), `int`, or `float` (nonzero is true). |
+| `bytes(text: str) -> bytes` | UTF-8 bytes of a string. `str(bytes)` converts back. |
+| `hex(data: bytes) -> str` | Lowercase hex encoding. |
+| `unhex(text: str) -> bytes` | Decode hex; aborts (`R008`) on invalid input. |
+| `range(end: int) -> [int]` | `0 .. end-1`, computed lazily; empty when `end <= 0`. |
+| `range(start: int, end: int) -> [int]` | `start .. end-1`; ascending only, end excluded. |
+| `sum(xs: [int]) -> int` / `sum(xs: [float]) -> float` | Total; `0` / `0.0` for an empty sequence. Also accepts a reduction: `sum(x * x for x in xs if x > 0)`. |
+| `min(xs) -> int\|float`, `max(xs) -> int\|float` | Smallest/largest element or reduction value; aborts on an empty sequence. |
+| `min(a, b)`, `max(a, b)` | Smaller/larger of two `int` or two `float` values. |
+| `cumsum(xs: [int]) -> [int]` / `cumsum(xs: [float]) -> [float]` | Running totals, same length as the input. |
+| `append(xs: [T], value: T) -> [T]` | New array with `value` at the end; the original is unchanged. |
+| `append(data: bytes, byte: int) -> bytes` | New bytes with one byte appended. |
+| `slice(xs: [T], start: int, end: int) -> [T]` | Elements `start .. end-1`. Same for `bytes`. Syntax form: `xs[start:end]`, `xs[start:]`, also on `str`. |
+| `type_name(x) -> str` | Static type name, e.g. `"int"`, `"[int]"`, `"str"`. |
+| `format(template, args...) -> str` | Positional formatting; the template must be a string literal. `{}` takes the next argument, `{0}`/`{1}` pick by index, `{{` and `}}` are literal braces. For dynamic text use `"${x}"` interpolation. |
 
-Core builtins (no import): text (`contains`, `split`, `join`, `trim`,
-`upper`, `lower`, `replace`, `repeat`, `pad_start`, `pad_end`),
-regex (`regex_match`, `regex_find`, `regex_find_all`, `regex_replace`,
-`regex_split`, `regex_valid`), arrays (`append`, `sort`, `reverse`,
-`unique`, `slice`, `map`/`filter` via comprehension), JSON
-(`json_parse`, `json_stringify`, `json_get_str`, ...), files
-(`read_file`, `write_file_atomic`, `exists`), process
-(`run_cmd` without shell, `args`, `env`, `exit`), time (`now_ms`),
-crypto (SHA-256/512, HMAC, HKDF, AES-GCM/CBC, X25519), TCP
-(`tcp_connect_timeout`, `fd_poll`), math and random, base64/url/crc32.
-Run `gw guide` for the full runnable list with examples.
+## Text
+
+All text functions are byte-oriented for ASCII case/whitespace and
+leave UTF-8 bytes untouched where noted. Indexes count Unicode code
+points unless stated otherwise.
+
+| Function | Description |
+| --- | --- |
+| `contains(text: str, part: str) -> bool` | True when `part` occurs in `text`. Also `part in text`. |
+| `starts_with(text: str, prefix: str) -> bool` | Prefix test. |
+| `ends_with(text: str, suffix: str) -> bool` | Suffix test. |
+| `index_of(text: str, part: str) -> int` | Code-point index of the first occurrence, `-1` when absent. |
+| `substr(text: str, start: int, end: int) -> str` | Code points `start .. end-1` (end exclusive), like `text[start:end]`. |
+| `split(text: str, sep: str) -> [str]` | Split on every `sep`, keeping empty parts: `split("a,,b", ",")` is `["a", "", "b"]`. Empty `sep` gives `[]`. |
+| `split_ws(text: str) -> [str]` | Split on runs of ASCII whitespace, dropping empties; for parsing commands. |
+| `join(parts: [str], sep: str) -> str` | Join with `sep` between parts. |
+| `trim(text: str) -> str` | Strip ASCII whitespace (`" \t\r\n\v\f"`) from both ends. |
+| `trim_start(text: str) -> str` / `trim_end(text: str) -> str` | Strip ASCII whitespace from one end. |
+| `lower(text: str) -> str` / `upper(text: str) -> str` | ASCII-only case conversion; UTF-8 bytes pass through. |
+| `replace(text: str, from: str, to: str) -> str` | Replace every non-overlapping occurrence, left to right. |
+| `repeat(text: str, n: int) -> str` | `text` repeated `n` times; aborts when `n < 0` or the result is too large. |
+| `pad_start(text: str, width: int, fill: str) -> str` | Pad on the left with `fill` until `width` code points; no truncation. |
+| `pad_end(text: str, width: int, fill: str) -> str` | Pad on the right. |
+| `count_substr(text: str, part: str) -> int` | Non-overlapping occurrences; empty `part` counts 0. |
+| `parse_int_try(text: str) -> [int]` | `[value]` or `[]`. Optional sign, no spaces, whole text must be the number. |
+| `parse_float_try(text: str) -> [float]` | `[value]` or `[]`. Rejects spaces and written `inf`/`nan`. |
+
+## Regex (anti-ReDoS)
+
+Thompson NFA + Pike VM: no backtracking, so patterns like `(a+)+$`
+cannot hang the program. Backreferences and lookaround are rejected.
+An invalid pattern never aborts: results are `false` / `[]` /
+unchanged text. Check first with `regex_valid` when it matters.
+The optional last argument is flags: any combination of `"i"`
+(case-insensitive), `"m"` (`^`/`$` per line), `"s"` (`.` matches
+newline).
+
+| Function | Description |
+| --- | --- |
+| `regex_match(pattern: str, text: str [, flags: str]) -> bool` | True when the pattern matches anywhere in `text`. |
+| `regex_find(pattern: str, text: str [, flags: str]) -> [str]` | `[]` for no match, else `[full, group1, ...]`; a group that did not participate is `""`. |
+| `regex_find_all(pattern: str, text: str [, flags: str]) -> [[str]]` | One `[full, group1, ...]` per match. |
+| `regex_replace(pattern: str, text: str, replacement: str [, flags: str]) -> str` | Replace every match. |
+| `regex_split(pattern: str, text: str [, flags: str]) -> [str]` | Split `text` on matches. |
+| `regex_valid(pattern: str [, flags: str]) -> [str]` | `[]` when valid, else `[error message]`. |
+
+## Arrays
+
+| Function | Description |
+| --- | --- |
+| `sort(xs: [T]) -> [T]` | New array, ascending, stable. `T` must be `int`, `float`, `str`, `bool`, or an enum. |
+| `reverse(xs: [T]) -> [T]` | New array in reverse order. |
+| `unique(xs: [T]) -> [T]` | New array without duplicates; first occurrence wins. |
+| `shuffle(xs: [T]) -> [T]` | New array in random order (cryptographic randomness). |
+| `concat(a: [T], b: [T]) -> [T]` | New array with `b` after `a`. Also `a + b` for arrays and `bytes`. |
+| `array_contains(xs: [T], value: T) -> bool` | Membership test; also `value in xs`. |
+| `array_index(xs: [T], value: T) -> int` | Index of the first equal element, `-1` when absent. |
+| `first_opt(xs: [T]) -> T?` | First element, or `none` when empty. |
+| `last_opt(xs: [T]) -> T?` | Last element, or `none` when empty. |
+| `get_or(xs: [T], index: int, fallback: T) -> T` | Element at `index`, or `fallback` when out of range (including negative). |
+| `choice(xs: [T]) -> T` | One random element. Fails at runtime on an empty array. |
+
+Comprehensions cover mapping and filtering:
+`[x * 2 for x in xs if x > 1]`.
+
+## Maps
+
+Maps are `{str: T}`, insertion-ordered, and shared by reference.
+`m[key]` reads (missing key aborts with `R009`), `m[key] = value`
+inserts or replaces, `for k in m` iterates a snapshot of the keys
+in insertion order.
+
+| Function | Description |
+| --- | --- |
+| `map_has(m: {str: T}, key: str) -> bool` | True when `key` is present. |
+| `map_get(m: {str: T}, key: str, fallback: T) -> T` | Value for `key`, or `fallback` when absent. |
+| `map_keys(m: {str: T}) -> [str]` | Keys in insertion order. |
+| `map_values(m: {str: T}) -> [T]` | Values in insertion order. |
+| `map_del(m: {str: T}, key: str) -> bool` | Remove `key`; true when it existed. |
+| `map_clear(m: {str: T}) -> bool` | Remove every entry (visible through aliases); returns true. |
+| `map_merge(a: {str: T}, b: {str: T}) -> {str: T}` | New map with `a` then `b`; on duplicate keys `b` wins. Neither input changes. |
+
+## Optional and result helpers
+
+| Function | Description |
+| --- | --- |
+| `is_none(x: T?) -> bool` / `is_none(x: T!) -> bool` | True for `none`, or for an `err` result. |
+| `unwrap_or(x: T?, fallback: T) -> T` / `unwrap_or(x: T!, fallback: T) -> T` | The wrapped value, or `fallback`. Syntax forms: `x ?? fallback`, `x?.field`, `if let v = x { ... }`, `if ok v = r { ... }`, and `try expr` inside a `-> T!` function. |
+
+## Math and random
+
+Float domain errors produce `nan`/`inf` (IEEE), never an abort.
+
+| Function | Description |
+| --- | --- |
+| `floor(x: float) -> float` / `ceil(x: float) -> float` | Round down / up to an integral float. |
+| `round(x: float) -> float` | Round half away from zero. |
+| `trunc(x: float) -> float` | Drop the fraction (toward zero). |
+| `sqrt(x: float) -> float` | Square root; `nan` for negative input. |
+| `pow(x: float, y: float) -> float` | `x` raised to `y`. |
+| `log(x: float) -> float` / `log10(x: float) -> float` | Natural / base-10 logarithm. |
+| `exp(x: float) -> float` | e raised to `x`. |
+| `sin(x: float) -> float`, `cos(x: float) -> float`, `tan(x: float) -> float` | Trigonometry, radians. |
+| `asin(x: float) -> float`, `acos(x: float) -> float`, `atan(x: float) -> float` | Inverse trigonometry. |
+| `atan2(y: float, x: float) -> float` | Angle of the point `(x, y)`. |
+| `hypot(x: float, y: float) -> float` | `sqrt(x*x + y*y)` without overflow. |
+| `abs(x: int) -> int` / `abs(x: float) -> float` | Absolute value, same type as the input. |
+| `sign(x: int) -> int` / `sign(x: float) -> float` | `-1`, `0`, or `1` in the input type. |
+| `clamp(x, lo, hi)` | `x` limited to `lo .. hi`; all three `int` or all three `float`. |
+| `gcd(a: int, b: int) -> int` | Greatest common divisor, always `>= 0`; `gcd(0, 0)` is `0`. |
+| `pi() -> float` / `e() -> float` | The constants π and e. |
+| `is_nan(x: float) -> bool` / `is_inf(x: float) -> bool` / `is_finite(x: float) -> bool` | Float classification. |
+| `rand_int(lo: int, hi: int) -> int` | Cryptographic random integer, both ends inclusive (`rand_int(1, 6)` is a die). Aborts when `lo > hi`. |
+| `rand_float() -> float` | Cryptographic random float in `[0, 1)`. |
+| `rand_bytes(n: int) -> bytes` | `n` cryptographic random bytes. |
+
+## Date and time
+
+WIB is UTC+7. Epoch values below say explicitly whether they are
+seconds or milliseconds.
+
+| Function | Description |
+| --- | --- |
+| `now() -> int` | Current epoch time in **seconds**. |
+| `wall_ms() -> int` | Current epoch time in **milliseconds**. |
+| `now_ms() -> int` | Monotonic milliseconds for deadlines/timers; not wall time. |
+| `sleep_ms(n: int) -> void` | Sleep `n` milliseconds. |
+| `format_wib(ms: int) -> str` | Epoch milliseconds as `"1970-01-01 07:00:00 WIB"`. |
+| `date_parts(ms: int) -> [int]` | Epoch milliseconds in WIB as `[year, month, day, hour, minute, second, weekday]`, weekday `0` = Sunday. |
+| `parse_date(text: str) -> int?` | Parse `"2026-12-29 23:00:00"` as WIB, giving epoch **milliseconds**, or `none` when invalid. |
+| `epoch_from_parts(year, month, day, hour, minute, second, offset_min: int) -> [int]` | `[epoch seconds]` for a real calendar date at a fixed UTC offset in minutes (WIB = `420`), or `[]` when invalid. |
+| `iso8601(epoch_sec: int, offset_min: int) -> [str]` | `["2026-12-29T23:00:00+07:00"]`, or `[]` when the year is outside 1..9999. |
+| `duration_str(seconds: int) -> str` | `"1d 01:01:01"`, `"00:01:01"`, `"-00:01:30"`. |
+
+## JSON
+
+Two levels: quick getters on JSON text, and a dynamic `Json` record
+for building and walking documents. `Json` kinds: `0` null, `1`
+bool, `2` int, `3` float, `4` str, `5` array, `6` object. Parsing
+is strict and bounded (input size, depth, node count); duplicate
+keys keep the last value.
+
+| Function | Description |
+| --- | --- |
+| `json_valid(text: str) -> bool` | True when `text` is one well-formed JSON document. |
+| `json_get_str(text: str, key: str, fallback: str) -> str` | String field of a JSON object, else `fallback`. |
+| `json_get_int(text: str, key: str, fallback: int) -> int` | Integer field, else `fallback`. |
+| `json_get_float(text: str, key: str, fallback: float) -> float` | Float field, else `fallback`. |
+| `json_get_bool(text: str, key: str, fallback: bool) -> bool` | Bool field, else `fallback`. |
+| `json_keys(text: str) -> [str]` | Object keys in insertion order; `[]` for non-objects and invalid text. |
+| `json_len(text: str) -> int` | Elements of a JSON array/object; `-1` for invalid text. |
+| `json_escape(text: str) -> str` | The text as a quoted, escaped JSON string, e.g. `"a\"b"`. |
+| `json_stringify(x) -> str` | JSON text for a `Json` value, map, array, or scalar. A plain record becomes a JSON string of its printed form, so build structured documents with the `json_*` builders below. |
+| `json_parse(text: str) -> [Json]` | `[document]` or `[]` when invalid or over the safety limits. |
+| `json_null() -> Json`, `json_bool(v: bool) -> Json`, `json_int(v: int) -> Json`, `json_float(v: float) -> Json`, `json_str(v: str) -> Json` | Scalar `Json` builders. |
+| `json_array() -> Json` / `json_object() -> Json` | Empty array/object builders. |
+| `json_push(arr: Json, value: Json) -> bool` | Append to a JSON array; false when `arr` is not an array. |
+| `json_set(obj: Json, key: str, value: Json) -> bool` | Set a field on a JSON object; false when `obj` is not an object. |
+| `json_kind(j: Json) -> int` | Kind code `0..6` as listed above. |
+| `json_get(obj: Json, key: str) -> [Json]` | `[field]` or `[]` when not an object or the key is absent. |
+| `json_at(arr: Json, index: int) -> [Json]` | `[element]` or `[]` when not an array or out of range. |
+| `json_as_str_or(j: Json, fallback: str) -> str` | The string value, else `fallback`. |
+| `json_as_int_or(j: Json, fallback: int) -> int` | The int value (a float truncates toward zero when it fits), else `fallback`. |
+| `json_as_float_or(j: Json, fallback: float) -> float` | The float value (an int widens), else `fallback`. |
+| `json_as_bool_or(j: Json, fallback: bool) -> bool` | The bool value, else `fallback`. |
+
+## Encoding, crypto, compression
+
+| Function | Description |
+| --- | --- |
+| `base64_encode(data: bytes) -> str` | Standard base64 with padding. |
+| `base64_decode(text: str) -> [bytes]` | `[decoded]` or `[]` on invalid input. |
+| `url_encode(text: str) -> str` | Percent-encode everything except unreserved characters. |
+| `url_decode(text: str) -> str` | Decode `%XX`; an invalid `%` sequence is left as-is. |
+| `crc32(data: bytes) -> int` | CRC-32 checksum as an unsigned value in an `int`. |
+| `sha1(data: bytes) -> str` | SHA-1 digest as hex text. |
+| `md5(data: bytes) -> str` | MD5 digest as hex text. |
+| `sha256(data: bytes) -> bytes` | SHA-256 digest, 32 bytes. |
+| `sha512(data: bytes) -> bytes` | SHA-512 digest, 64 bytes. |
+| `hmac_sha256(key: bytes, data: bytes) -> bytes` | HMAC-SHA-256, 32 bytes. |
+| `hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int) -> bytes` | HKDF-SHA-256 key derivation of `length` bytes. |
+| `aes_gcm_encrypt(key: bytes, nonce: bytes, plain: bytes, aad: bytes) -> bytes` | AES-GCM ciphertext with the 16-byte tag appended. |
+| `aes_gcm_decrypt(key: bytes, nonce: bytes, cipher: bytes, aad: bytes) -> bytes` | Plaintext; aborts on authentication failure. |
+| `aes_gcm_decrypt_try(key: bytes, nonce: bytes, cipher: bytes, aad: bytes) -> [bytes]` | `[plaintext]` or `[]` on any failure; never aborts on bad data. |
+| `aes_cbc_encrypt(key: bytes, iv: bytes, plain: bytes) -> bytes` | AES-CBC with PKCS7 padding. |
+| `aes_cbc_decrypt(key: bytes, iv: bytes, cipher: bytes) -> bytes` | Plaintext; aborts on bad padding. |
+| `aes_cbc_decrypt_try(key: bytes, iv: bytes, cipher: bytes) -> [bytes]` | `[plaintext]` or `[]` on any failure. |
+| `x25519_secret() -> bytes` | New random X25519 secret key, 32 bytes. |
+| `x25519_public(secret: bytes) -> bytes` | Public key for a secret, 32 bytes. |
+| `x25519_shared(secret: bytes, public: bytes) -> bytes` | Shared secret, 32 bytes. |
+| `zlib_compress(data: bytes [, level: int]) -> [bytes]` | `[compressed]` or `[]`; level `0..9`, default `6`. |
+| `zlib_decompress(data: bytes [, max_output: int]) -> [bytes]` | `[plain]` or `[]` on corrupt data or when the output would exceed `max_output` (default 64 MiB). State the cap explicitly for untrusted input: it is the anti zip-bomb bound. |
+| `gzip_compress(data: bytes [, level: int]) -> [bytes]` | Like `zlib_compress`, gzip container, deterministic header. |
+| `gzip_decompress(data: bytes [, max_output: int]) -> [bytes]` | Like `zlib_decompress`, gzip container, multi-member accepted. |
+
+## Files, paths, environment, process
+
+| Function | Description |
+| --- | --- |
+| `args() -> [str]` | Program arguments after `--`: `gw run file.gw -- a b` gives `["a", "b"]`. |
+| `input() -> str` | Read one line from stdin (no prompt argument). |
+| `env(name: str) -> str` | Environment variable, `""` when unset. |
+| `env_get(name: str, fallback: str) -> str` | Environment variable or `fallback`. |
+| `env_has(name: str) -> bool` | True when the variable is set. |
+| `env_set(name: str, value: str) -> bool` | Set a variable for this process and its children. |
+| `exit(code: int) -> void` | End the program with an exit code. |
+| `exists(path: str) -> bool` | True when the path exists. |
+| `read_file(path: str) -> str` | Whole file as text; aborts (`R007`) when it cannot be read. Check `exists` first for optional files. |
+| `write_file(path: str, text: str) -> bool` | Write/overwrite text; false on failure. |
+| `append_file(path: str, text: str) -> bool` | Append text, creating the file if needed. |
+| `read_bytes(path: str) -> bytes` | Whole file as bytes; aborts when it cannot be read. |
+| `write_bytes(path: str, data: bytes) -> bool` | Write/overwrite bytes; false on failure. |
+| `write_file_atomic(path: str, text: str, mode: int) -> bool` | Write via a temp file in the same directory, fsync, chmod to `mode` (e.g. `0o600`), rename over the target. Readers never see a half-written file. |
+| `write_bytes_atomic(path: str, data: bytes, mode: int) -> bool` | Atomic write for bytes. |
+| `chmod_file(path: str, mode: int) -> bool` | Set permission bits. |
+| `file_mode(path: str) -> int` | Permission bits (e.g. `384` for `0o600`), `-1` when missing. |
+| `rename_file(from: str, to: str) -> bool` | Rename/move a file. |
+| `delete_file(path: str) -> bool` | Delete a file; false when it did not exist or failed. |
+| `copy_file(from: str, to: str) -> bool` | Copy a file. |
+| `make_dir(path: str) -> bool` | Create a directory including parents. |
+| `list_dir(path: str) -> [str]` | Entry names in a directory; `[]` when it cannot be read. |
+| `is_dir(path: str) -> bool` / `is_file(path: str) -> bool` | Path type tests. |
+| `file_size(path: str) -> int?` | Size in bytes, or `none` when missing. |
+| `path_join(a: str, b: str) -> str` | Join path parts lexically; an absolute `b` replaces `a`. |
+| `path_basename(path: str) -> str` | Last component: `"/a/b.txt"` gives `"b.txt"`. |
+| `path_dirname(path: str) -> str` | Parent part: `"/a/b.txt"` gives `"/a"`, `"b.txt"` gives `"."`. |
+| `path_extname(path: str) -> str` | Extension with dot: `"a.tar.gz"` gives `".gz"`. |
+| `path_stem(path: str) -> str` | Basename without extension: `"a/b.txt"` gives `"b"`. |
+| `path_clean(path: str) -> str` | Lexically normalize `.` and `..`; does not resolve symlinks, so it is not a sandbox by itself. |
+| `path_is_absolute(path: str) -> bool` | True for paths starting with `/`. |
+| `path_is_within(base: str, path: str) -> bool` | Lexical containment test after cleaning; pair with `path_clean` before serving files. |
+| `cwd() -> str` / `home_dir() -> str` / `temp_dir() -> str` | Current directory, home directory, temp directory. |
+| `run_cmd(argv: [str], timeout_ms: int, max_output: int) -> (int, str, str)` | Run a program **without a shell**: `(exit code, stdout, stderr)`, output capped at `max_output` bytes, killed after `timeout_ms`. A missing program gives code `127`. |
+| `run_cmd_input(argv: [str], stdin: str, timeout_ms: int, max_output: int) -> (int, str, str)` | Same, feeding `stdin` to the program. |
+
+## TCP, event loop, terminal
+
+Handles are file descriptors; `-1` means failure. The concurrency
+model is a single-threaded event loop: poll many fds, service the
+ready ones, repeat. There are no threads; the arena and shared
+records/maps are not thread-safe. Timeouts: `< 0` waits forever,
+`0` returns immediately.
+
+| Function | Description |
+| --- | --- |
+| `tcp_connect(host: str, port: int) -> int` | Connect, returning an fd or `-1`. |
+| `tcp_connect_timeout(host: str, port: int, timeout_ms: int) -> int` | Connect with a deadline; fd or `-1`. |
+| `tcp_listen(port: int) -> int` | Listening fd or `-1`. |
+| `tcp_accept(fd: int) -> int` | Accept one connection; new fd or `-1`. |
+| `tcp_send(fd: int, data: bytes) -> int` | Bytes sent, or `-1` on error. |
+| `tcp_send_nb(fd: int, data: bytes) -> int` | Nonblocking send: bytes sent (`0` = would block, queue the rest yourself), `-1` on error. |
+| `tcp_recv(fd: int, max: int) -> bytes` | Up to `max` bytes; empty on EOF or error. |
+| `tcp_recv_timeout(fd: int, max: int, timeout_ms: int) -> bytes` | Like `tcp_recv` with a deadline; empty on timeout, EOF, or error (`tcp_poll` distinguishes). |
+| `tcp_poll(fd: int, timeout_ms: int) -> int` | `1` readable/acceptable, `0` timeout, `-1` error or hangup. |
+| `fd_poll(fds: [int], timeout_ms: int) -> [int]` | Per-fd readiness flags (`1`/`0`/`-1`) for reading. |
+| `fd_poll_write(fds: [int], timeout_ms: int) -> [int]` | Per-fd readiness flags for writing. |
+| `tcp_set_nonblocking(fd: int, on: bool) -> bool` | Switch an fd between blocking and nonblocking. |
+| `tcp_port(fd: int) -> int` | Local port of a socket fd. |
+| `tcp_close(fd: int) -> void` | Close an fd. |
+| `term_raw(on: bool) -> bool` | Raw terminal keyboard mode on/off, for games and TUIs. |
+| `read_key(timeout_ms: int) -> str` | One key press as text, `""` on timeout. |
+| `arena_mark() -> int` | Opaque mark of the current arena position. |
+| `arena_reset(mark: int) -> bool` | Free every arena allocation made after the mark; false for an unknown or spent mark. **Not a GC:** any value allocated after the mark dangles after reset, including values stored into older records/maps. Reset only at the end of a loop iteration whose long-lived state predates the mark. |
+| `arena_used() -> int` | Arena bytes currently in use. |
+
+## Tests
+
+| Function | Description |
+| --- | --- |
+| `assert(cond: bool [, message: str]) -> void` | Abort with location and message when `cond` is false. For program invariants, not user input. |
+| `assert_eq(a, b [, message: str]) -> void` | Abort when `a != b`; both sides must have the same type. |
+| `test_new() -> TestCtx` | New soft test context (`passed`/`failed` counters). |
+| `test_check(ctx: TestCtx, cond: bool, name: str) -> void` | Record one check, printing `ok - name` or `FAIL - name`. |
+| `test_done(ctx: TestCtx) -> int` | Print the summary (`1 passed, 0 failed`) and return the failure count, suitable as an exit code. |
+
+Run a test file with `gw test file.gw`: assertion failures exit
+nonzero, success prints `ok file.gw`.
+
+## Built-in modules (`std:`)
+
+### `std:queue` — FIFO queue of strings
+
+```gw
+import "std:queue"
+let q = queue_new()
+q.push("satu")
+print(q.pop() ?? "-", q.size(), q.empty())
+```
+
+| Function | Description |
+| --- | --- |
+| `queue_new() -> Queue` | New empty queue. |
+| `Queue.push(text: str)` | Add to the back. |
+| `Queue.pop() -> str?` | Take from the front, `none` when empty. |
+| `Queue.size() -> int` | Items waiting. |
+| `Queue.empty() -> bool` | True when nothing is waiting. |
+
+### `std:set` — set of strings
+
+```gw
+import "std:set"
+let seen = set_new()
+seen.add("628")
+print(seen.has("628"), seen.size(), seen.del("628"))
+```
+
+| Function | Description |
+| --- | --- |
+| `set_new() -> StrSet` | New empty set. |
+| `StrSet.add(text: str)` | Insert (duplicates collapse). |
+| `StrSet.has(text: str) -> bool` | Membership test. |
+| `StrSet.del(text: str) -> bool` | Remove; true when it existed. |
+| `StrSet.size() -> int` | Number of members. |
+
+### `std:http` — plain HTTP/1.1 GET
+
+| Function | Description |
+| --- | --- |
+| `http_get(url: str, timeout_ms: int) -> str!` | GET an `http://` URL, returning the raw response text including headers, capped at 16 MiB. Refuses `https://` with an `err`; use `std:https` or a TLS stack for HTTPS. |
+
+### `std:https` — HTTPS GET via system curl
+
+| Function | Description |
+| --- | --- |
+| `https_get(url: str, timeout_ms: int, max_bytes: int) -> str!` | GET an `https://` URL through the system `curl` binary, run without a shell. Certificate verification is always on; there is deliberately no insecure option. `timeout_ms` must be `1..120000`, `max_bytes` `1..67108864`; failures come back as `err`. Requires `curl` on the machine. |
+
+### `std:db` — persistent JSON key-value file
+
+One JSON object file, values are strings (encode numbers/JSON
+yourself), written atomically with mode `0600`. Single writer at a
+time; a missing or corrupt file reads as empty.
+
+| Function | Description |
+| --- | --- |
+| `db_get(path: str, key: str, fallback: str) -> str` | Value for `key`, or `fallback`. |
+| `db_set(path: str, key: str, value: str) -> bool` | Set `key` and rewrite the file atomically. |
+| `db_del(path: str, key: str) -> bool` | Clear `key` by writing JSON `null`, so `db_get` returns the fallback afterwards; the key name still appears in `db_keys`. |
+| `db_keys(path: str) -> [str]` | All key names in the file. |
+
+### `std:task` — cooperative task queue
+
+Named steps run one at a time in FIFO order. No threads and no data
+races; split long work into steps and keep state in a record you own.
+
+| Function | Description |
+| --- | --- |
+| `task_queue_new() -> TaskQueue` | New empty queue. |
+| `TaskQueue.push(name: str)` | Add a step name to the back. |
+| `TaskQueue.next() -> str?` | Take the next step name, `none` when done. |
+| `TaskQueue.pending() -> int` | Steps still waiting. |
 
 ## Packages
 
@@ -31,3 +411,8 @@ Run `gw guide` for the full runnable list with examples.
 `.gw-packages/NAME`; import it with `import "pkg:NAME/file.gw"`.
 `gw pkg list` shows installed packages. There is no public registry
 yet; packages are local folders you control.
+
+Local imports work the same way without packaging:
+`import "lib.gw"` loads functions, records, enums, and consts from a
+sibling file (imported files may not contain top-level statements
+or `main`). Each file is included once; import cycles are an error.

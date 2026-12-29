@@ -2,6 +2,7 @@ mod backend;
 mod check;
 mod diagnostic;
 mod emit;
+mod pkg;
 mod syntax;
 mod tools;
 
@@ -21,7 +22,7 @@ const HELP: &str = "Gwejh Code — Linux x86-64
   gw build FILE [-o PATH] [--release]   build a standalone binary
   gw fmt FILE [--check]                 format a file in place (or check)
   gw lsp                                language server over stdio
-  gw pkg init|add NAME PATH|list        local packages in .gw-packages/
+  gw pkg init|add NAME SOURCE [VER]|install|verify|list  packages
   gw guide [--mini]                     runnable syntax guide for AI
   gw --licenses                         TinyCC and musl notices
 
@@ -695,55 +696,4 @@ fn import_material(base_dir: &Path, entry_source: &str) -> Option<String> {
     Some(out)
 }
 
-/// Minimal local package manager: packages are folders of .gw files
-/// copied into .gw-packages/NAME and imported as pkg:NAME/file.gw.
-/// No registry yet; PATH may be a local folder. A manifest
-/// gwejh.json records name and source for reproducibility.
-fn pkg_command(sub: &str, rest: &[String]) -> Result<u8, String> {
-    let root = PathBuf::from(".gw-packages");
-    match sub {
-        "init" => {
-            fs::create_dir_all(&root).map_err(|e| format!("E_IO {e}"))?;
-            if !Path::new("gwejh.json").exists() {
-                fs::write("gwejh.json", "{\n  \"name\": \"app\",\n  \"dependencies\": {}\n}\n")
-                    .map_err(|e| format!("E_IO {e}"))?;
-            }
-            println!("initialized .gw-packages/ and gwejh.json");
-            Ok(0)
-        }
-        "add" => {
-            let (name, path) = match rest {
-                [name, path] => (name, path),
-                _ => return Err("E_CLI use gw pkg add NAME PATH".into()),
-            };
-            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
-                return Err("E_CLI package name must be alphanumeric, - or _".into());
-            }
-            let src = Path::new(path);
-            if !src.is_dir() { return Err(format!("E_IO {path} is not a folder")); }
-            let dst = root.join(name);
-            fs::create_dir_all(&dst).map_err(|e| format!("E_IO {e}"))?;
-            let mut copied = 0;
-            for entry in fs::read_dir(src).map_err(|e| format!("E_IO {e}"))? {
-                let entry = entry.map_err(|e| format!("E_IO {e}"))?;
-                if entry.path().extension().is_some_and(|e| e == "gw") {
-                    fs::copy(entry.path(), dst.join(entry.file_name()))
-                        .map_err(|e| format!("E_IO {e}"))?;
-                    copied += 1;
-                }
-            }
-            if copied == 0 { return Err(format!("E_IO no .gw files in {path}")); }
-            println!("added {name} ({copied} files) -> .gw-packages/{name}");
-            Ok(0)
-        }
-        "list" => {
-            if let Ok(entries) = fs::read_dir(&root) {
-                for entry in entries.flatten() {
-                    if entry.path().is_dir() { println!("{}", entry.file_name().to_string_lossy()); }
-                }
-            }
-            Ok(0)
-        }
-        _ => Err("E_CLI use gw pkg init|add NAME PATH|list".into()),
-    }
-}
+fn pkg_command(sub: &str, rest: &[String]) -> Result<u8, String> { pkg::command(sub, rest) }

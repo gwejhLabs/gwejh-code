@@ -1,0 +1,68 @@
+// Aplikasi catatan baris perintah.
+//   ./gw run examples/proyek-catatan/main.gw -- tambah beli kopi
+//   ./gw run examples/proyek-catatan/main.gw -- list
+//   ./gw run examples/proyek-catatan/main.gw -- cari kopi
+//   ./gw run examples/proyek-catatan/main.gw -- selesai 1
+//   ./gw run examples/proyek-catatan/main.gw -- hapus 1
+// Berkas data bawaan catatan.json di folder saat ini;
+// ganti lewat variabel lingkungan CATATAN_DB.
+import "catatan.gw"
+
+fn bantuan() {
+    print("pemakaian: main.gw -- <perintah> [isi]")
+    print("  tambah <judul>   tambah catatan")
+    print("  list             tampilkan semua catatan")
+    print("  cari <kata>      cari catatan dari judulnya")
+    print("  selesai <id>     tandai catatan selesai")
+    print("  hapus <id>       hapus catatan")
+}
+
+fn tampil(daftar: [Catatan]) {
+    if len(daftar) == 0 {
+        print("(belum ada catatan)")
+        return
+    }
+    for c in daftar { print(c.label()) }
+}
+
+fn id_dari(a: [str]) -> int {
+    if len(a) < 2 { return -1 }
+    let id = parse_int_try(a[1])
+    return len(id) == 0 ? -1 : id[0]
+}
+
+fn main() {
+    let a = args()
+    let db = env_get("CATATAN_DB", "catatan.json")
+    if len(a) == 0 {
+        bantuan()
+        return
+    }
+    let perintah = a[0]
+    if perintah == "tambah" {
+        if len(a) < 2 {
+            print("judulnya mana? contoh: tambah beli kopi")
+            return
+        }
+        let judul = join(slice(a, 1, len(a)), " ")
+        print("ditambah:", tambah(db, judul).label())
+    } else if perintah == "list" {
+        tampil(muat(db))
+    } else if perintah == "cari" {
+        if len(a) < 2 {
+            print("kata kuncinya mana? contoh: cari kopi")
+            return
+        }
+        tampil(cari(muat(db), join(slice(a, 1, len(a)), " ")))
+    } else if perintah == "selesai" {
+        let id = id_dari(a)
+        print(tandai_selesai(db, id) ? "selesai: " + str(id) : "id tidak ditemukan: " + str(id))
+    } else if perintah == "hapus" {
+        let id = id_dari(a)
+        print(hapus(db, id) ? "dihapus: " + str(id) : "id tidak ditemukan: " + str(id))
+    } else {
+        print("perintah tidak dikenal:", perintah)
+        bantuan()
+        exit(1)
+    }
+}
