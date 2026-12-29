@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.4.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.4.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.4.6
+./gw --version  # Gwejh Code 1.4.7
 ```
 
 ## Quick start
@@ -106,7 +106,7 @@ execute the code you give them — they are not a sandbox.
   and `gw pkg search` / `gw pkg add` against a static public index.
   Installing copies `.gw` files only; package code never runs at install
   time.
-- **Self-hosting:** `selfhost/` contains a lexer, parser, and checker
+- **Self-hosting:** `selfhost/` contains a lexer, parser, checker, and C emitter
   subset written in Gwejh Code itself. `gw ast file.gw` prints a file's
   syntax tree as indented text; `selfhost/parser.gw` prints byte-identical
   output on 24 test files, and `selfhost/checker.gw` agrees with
@@ -145,7 +145,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.4.6 is an early release aimed at small CLI programs on
+Version 1.4.7 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -170,6 +170,14 @@ stated plainly so you can decide whether the language fits your program.
   authority.
 
 ## Recent releases
+
+- **1.4.7** — self-hosting stage 4: `selfhost/emit.gw` is a C
+  emitter written in Gwejh Code (int/bool/str functions, let,
+  assign, if/while/for-range, return, print). `sh selfhost/cek.sh`
+  compiles its output with `cc` and diffs the result against
+  `gw run`. Lexer, parser, checker, and emitter subsets now exist
+  in the language itself; the Rust compiler remains the bootstrap
+  and the authority outside those subsets.
 
 - **1.4.6** — WebAssembly int arrays: `[int]` literals, indexing,
   `len`, `sum`, and `for x in xs` in `gw wasm`, length-prefixed in

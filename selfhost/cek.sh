@@ -20,7 +20,7 @@ echo "selfhost lexer ok"
 ast_files="selfhost/fixture.gw examples/*.gw examples/proyek-kasir/*.gw
 examples/proyek-catatan/*.gw guide.gw guide-mini.gw game/*.gw
 selfhost/lexer.gw selfhost/lexlib.gw selfhost/parser.gw
-selfhost/parselib.gw selfhost/checker.gw"
+selfhost/parselib.gw selfhost/checker.gw selfhost/emit.gw"
 count=0
 for f in $ast_files; do
     ./gw ast "$f" > /tmp/gw-ast-rust.txt
@@ -74,3 +74,25 @@ for f in selfhost/cases/*.gw; do
     count=$((count + 1))
 done
 echo "selfhost checker ok ($count berkas setuju dengan gw check)"
+
+# Emitter C subset: hasil emit.gw dikompilasi cc, keluarannya harus
+# sama dengan gw run pada program yang sama.
+cat > /tmp/gw-emit-src.gw <<'EOF'
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+let x = 0
+while x < 3 {
+    x += 1
+}
+for i in range(3) {
+    print(i, fib(10), "halo")
+}
+EOF
+./gw run selfhost/emit.gw -- /tmp/gw-emit-src.gw > /tmp/gw-emit.c
+cc -o /tmp/gw-emit-bin /tmp/gw-emit.c
+/tmp/gw-emit-bin > /tmp/gw-emit-out.txt
+./gw run /tmp/gw-emit-src.gw > /tmp/gw-emit-want.txt
+diff -u /tmp/gw-emit-want.txt /tmp/gw-emit-out.txt
+echo "selfhost emit ok (C dari emit.gw sama keluaran dengan gw run)"
