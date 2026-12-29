@@ -1724,3 +1724,22 @@ host Node. Bool tercetak 1/0 lewat import host, pembagian nol dan
 kunci map yang tidak ada membuat modul trap, dan equality
 struktural record/map serta format `str(float)` tetap di luar
 subset (error menyebut konstruksinya).
+
+## 44. Versi 1.5.1 — checker self-hosting mengikuti import
+
+Dulu `selfhost/checker.gw` menolak semua `import`. Sekarang import
+relatif `.gw` diikuti transitif: path relatif terhadap berkas
+pengimpor, deklarasi (fungsi, const, record, enum, extern) dari
+semua berkas digabung sebelum dicek, dan berkas yang tercapai dua
+kali dimuat sekali. Berkas hilang dilaporkan `cannot import '...'`
+seperti compiler, galat tipe di berkas impor ketahuan, dan berkas
+impor tidak boleh berisi statement top-level atau `main`. Siklus
+ditolak dengan siklusnya disebut; ini lebih ketat dari compiler
+Rust yang memuat tiap berkas sekali dan menerima siklus. Import
+`std:` dan `pkg:` tetap belum didukung checker subset dan ditolak
+menyebut namanya. Coba:
+
+```sh
+./gw run selfhost/checker.gw -- examples/proyek-catatan/main.gw
+sh selfhost/cek.sh
+```

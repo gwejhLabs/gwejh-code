@@ -1,3 +1,22 @@
+## Version 1.5.1 — self-hosting checker follows imports
+
+`selfhost/checker.gw` used to reject every `import`. It now follows
+relative `.gw` imports transitively: paths resolve against the
+importing file, declarations (functions, consts, records, enums,
+externs) from all files merge before checking, and a file reached
+twice loads once. A missing file reports `cannot import '...'` like
+the compiler, a type error inside an imported file is caught, and
+an imported file may not hold top-level statements or `main`.
+Cycles are rejected with the cycle spelled out, which is stricter
+than the Rust compiler (it loads each file once and accepts
+cycles). `std:` and `pkg:` imports stay unsupported in the checker
+subset and are rejected by name. Try it:
+
+```sh
+./gw run selfhost/checker.gw -- examples/proyek-catatan/main.gw
+sh selfhost/cek.sh
+```
+
 ## Version 1.5.0 — WebAssembly float, records, and maps
 
 The `gw wasm` subset now covers real float arithmetic, comparison,

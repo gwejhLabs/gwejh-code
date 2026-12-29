@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.5.0-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.5.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.5.0
+./gw --version  # Gwejh Code 1.5.1
 ```
 
 ## Quick start
@@ -153,7 +153,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.5.0 is an early release aimed at small CLI programs on
+Version 1.5.1 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -173,9 +173,11 @@ stated plainly so you can decide whether the language fits your program.
 - FFI callbacks capture through one closure slot per extern
   parameter, so a callback is not reentrant across nested calls to
   the same extern.
-- The self-hosting checker is a subset: it does not follow imports, and
-  builtins outside its table type as unknown. The Rust compiler is the
-  authority.
+- The self-hosting checker is a subset: it follows relative `.gw`
+  imports transitively (paths resolve against the importing file,
+  cycles and missing files are errors, `std:`/`pkg:` imports are
+  rejected as unsupported), and builtins outside its table type as
+  unknown. The Rust compiler is the authority.
 - The Wasm target is a subset: int, float, bool, str, `[int]`,
   records with int/float/bool/str/`[int]`/record/`{str: int}`
   fields and methods, and `{str: int}` maps. Bool prints as 1/0
@@ -189,6 +191,22 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.5.1** — self-hosting checker imports: `selfhost/checker.gw`
+  now follows relative `.gw` imports transitively instead of
+  rejecting them. Paths resolve against the importing file,
+  function/const/record/enum/extern declarations from every file
+  are merged before checking, a file reached twice loads once, and
+  a missing file reports `cannot import '...'` like the compiler.
+  Import cycles are rejected with the cycle spelled out
+  (`import cycle detected: a.gw -> b.gw -> a.gw`); the Rust
+  compiler loads each file once and accepts cycles, so the checker
+  subset is stricter there. `std:` and `pkg:` imports are rejected
+  as unsupported, and an imported file with top-level statements or
+  `main` is rejected with the compiler's own message.
+  `sh selfhost/cek.sh` covers a multi-file program that agrees with
+  `gw check`, a cycle, a missing import, a type error inside an
+  imported file rejected by both, and the `std:`/`pkg:` rejections.
 
 - **1.5.0** — WebAssembly float, records, and maps: `gw wasm` now
   does real f64 arithmetic, comparison, unary minus, `%`, and

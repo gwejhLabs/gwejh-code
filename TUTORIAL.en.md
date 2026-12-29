@@ -470,7 +470,9 @@ Follow-up exercises for this project:
   that does not know the language yet (`--mini` for the short one).
 - `selfhost/` — a lexer, parser, and checker subset written in
   Gwejh Code itself; `sh selfhost/cek.sh` diffs them against the
-  compiler. `./gw ast file.gw` prints the syntax tree.
+  compiler. The checker follows relative `.gw` imports (cycles and
+  missing files are errors; `std:`/`pkg:` are unsupported there).
+  `./gw ast file.gw` prints the syntax tree.
 
 Deliberately absent, so the language stays easy for humans and AI
 to memorize: inheritance/classes (record composition is enough),

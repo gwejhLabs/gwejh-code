@@ -62,6 +62,10 @@ print(user.greet(), total([1, 2, 3]))
   outside the subset errors by name. See `examples/wasm2.gw`.
 - Stdlib modules: `import "std:http"`, `std:https`, `std:db`,
   `std:set`, `std:queue`, `std:task`. Full list in STDLIB.md.
+- Self-hosting checker (`selfhost/checker.gw`, 1.5.1): follows
+  relative `.gw` imports transitively, merging declarations;
+  cycles and missing files are errors, `std:`/`pkg:` imports are
+  rejected as unsupported. Verify with `sh selfhost/cek.sh`.
 
 ## Rules for agents
 

@@ -467,7 +467,9 @@ Latihan lanjutan buat proyek ini:
   dikirim ke AI yang belum kenal bahasanya (`--mini` versi pendek).
 - `selfhost/` — lexer, parser, dan checker subset yang ditulis
   dalam Gwejh Code sendiri; `sh selfhost/cek.sh` membandingkannya
-  dengan compiler. `./gw ast berkas.gw` mencetak pohon sintaksnya.
+  dengan compiler. Checker-nya mengikuti import relatif `.gw`
+  (siklus dan berkas hilang error; `std:`/`pkg:` belum didukung di
+  sana). `./gw ast berkas.gw` mencetak pohon sintaksnya.
 
 Yang sengaja tidak ada, biar bahasanya gampang dihafal manusia dan
 AI: inheritance/class (komposisi record cukup), closure capture

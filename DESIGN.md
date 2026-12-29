@@ -84,3 +84,34 @@ saat perlu dan tidak pernah membebaskan: subset ini untuk modul
 kecil, dan kolektor berarti runtime kedua yang harus dijaga
 benar. Bool tercetak 1/0 lewat import host, bukan memformat teks
 di dalam modul.
+
+## Self-hosting checker imports / import checker self-hosting
+
+The checker subset loads imports itself, in Gwejh Code: a small
+recursive loader canonicalizes each path lexically (absolute, then
+`path_clean`), keeps a stack for cycle detection and a done list so
+a file reached twice loads once, and appends modules post-order so
+an imported const is known before the importer's const is inferred.
+Cycle detection is lexical, so two symlinks to one file look like
+two files; that is accepted for a subset whose job is agreeing with
+`gw check` on the cases in `selfhost/cek.sh`, not replacing it.
+Rejecting cycles while the Rust loader accepts them is deliberate:
+a cycle in a teaching subset is a mistake worth naming, and the
+message spells the cycle out. `std:`/`pkg:` imports are rejected by
+name instead of being silently skipped, because a checker that
+passes what it did not read is worse than one that refuses.
+
+Checker subset memuat import sendiri, dalam Gwejh Code: loader
+rekursif kecil menormalkan tiap path secara leksikal (absolut, lalu
+`path_clean`), menyimpan stack untuk deteksi siklus dan daftar
+selesai supaya berkas yang tercapai dua kali dimuat sekali, dan
+menambahkan modul post-order supaya const impor dikenal sebelum
+const pengimpor diinferensi. Deteksi siklus bersifat leksikal,
+jadi dua symlink ke satu berkas terlihat seperti dua berkas; itu
+diterima untuk subset yang tugasnya setuju dengan `gw check` pada
+kasus di `selfhost/cek.sh`, bukan menggantikannya. Menolak siklus
+padahal loader Rust menerimanya disengaja: siklus di subset belajar
+adalah kesalahan yang layak disebut, dan pesannya menyebut
+siklusnya. Import `std:`/`pkg:` ditolak menyebut nama, bukan
+dilewati diam-diam, karena checker yang meluluskan yang tidak
+dibacanya lebih buruk daripada yang menolak.

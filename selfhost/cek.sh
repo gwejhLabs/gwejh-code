@@ -5,8 +5,10 @@
 # 2. parser.gw (AST teks) harus sama byte-per-byte dengan `gw ast`
 #    pada fixture, semua examples, guide, game, dan berkas selfhost.
 # 3. checker.gw harus setuju dengan `gw check`: berkas subset lulus,
-#    dan kasus galat di selfhost/cases/ ditolak dua-duanya dengan
-#    pesan inti yang sama (baris pertama cases/<nama>.txt).
+#    kasus galat di selfhost/cases/ ditolak dua-duanya dengan pesan
+#    inti yang sama (baris pertama cases/<nama>.txt), dan import
+#    relatif multi-berkas diikuti transitif (siklus/hilang/std:/pkg:
+#    ditolak; galat tipe di berkas impor ditolak dua-duanya).
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -48,9 +50,10 @@ for bad in 'let x = ' 'fn f(x) {}' 'if true {' 'let s = "abc' 'print(1 +)'; do
 done
 echo "selfhost parser menolak 5 berkas rusak, sama dengan gw ast"
 
-# Subset checker: program kecil tanpa record/enum/extern/import dan
-# tanpa builtin di luar tabel checker.gw. fondasi.gw dan ffi-sdl.gw
-# sengaja di luar subset ini; parser tetap mencakup keduanya di atas.
+# Subset checker: program kecil tanpa builtin di luar tabel
+# checker.gw; import relatif diikuti (kasus multi-berkas di bawah).
+# fondasi.gw dan ffi-sdl.gw sengaja di luar subset ini; parser tetap
+# mencakup keduanya di atas.
 check_files="selfhost/fixture.gw examples/kasir.gw examples/voucher.gw
 examples/stok.gw examples/jadwal.gw examples/nilai-siswa.gw
 examples/rekap.gw"
@@ -73,7 +76,80 @@ for f in selfhost/cases/*.gw; do
     grep -qF "$want" /tmp/gw-check-gw.txt
     count=$((count + 1))
 done
-echo "selfhost checker ok ($count berkas setuju dengan gw check)"
+
+# Import relatif: transitif, relatif terhadap pengimpor (lib/tengah
+# mengimpor base di foldernya sendiri), deklarasi fungsi/const/
+# record/enum digabung, berkas sama lewat dua jalur dimuat sekali.
+rm -rf /tmp/gw-check-import
+mkdir -p /tmp/gw-check-import/lib
+cat > /tmp/gw-check-import/lib/base.gw <<'EOF'
+const BATAS: int = 10
+record Titik { x: int, y: int }
+enum Warna { Merah, Biru }
+fn jumlah(t: Titik) -> int = t.x + t.y
+EOF
+cat > /tmp/gw-check-import/lib/tengah.gw <<'EOF'
+import "base.gw"
+fn total(t: Titik) -> int = jumlah(t) + BATAS
+fn warna() -> Warna = Warna.Merah
+EOF
+cat > /tmp/gw-check-import/main.gw <<'EOF'
+import "lib/tengah.gw"
+import "lib/base.gw"
+let t = Titik{x: 1, y: 2}
+print(total(t), warna())
+EOF
+./gw check /tmp/gw-check-import/main.gw
+./gw run selfhost/checker.gw -- /tmp/gw-check-import/main.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+count=$((count + 1))
+
+# Siklus import ditolak checker.gw (compiler Rust memuat tiap berkas
+# sekali sehingga menerima siklus; checker subset lebih ketat).
+printf 'import "b.gw"\nfn fa() -> int = fb()\nprint(fa())\n' > /tmp/gw-check-import/a.gw
+printf 'import "a.gw"\nfn fb() -> int = 1\n' > /tmp/gw-check-import/b.gw
+if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/a.gw > /tmp/gw-check-gw.txt 2>&1; then
+    echo "checker.gw harus menolak siklus import" >&2; exit 1
+fi
+grep -qF 'import cycle detected: a.gw -> b.gw -> a.gw' /tmp/gw-check-gw.txt
+count=$((count + 1))
+
+# Import hilang ditolak dua-duanya dengan pesan inti yang sama.
+printf 'import "hilang.gw"\nprint(1)\n' > /tmp/gw-check-import/hilang-main.gw
+if ./gw check /tmp/gw-check-import/hilang-main.gw > /tmp/gw-check-rust.txt 2>&1; then
+    echo "gw check harus menolak import hilang" >&2; exit 1
+fi
+grep -qF "cannot import 'hilang.gw'" /tmp/gw-check-rust.txt
+if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/hilang-main.gw > /tmp/gw-check-gw.txt 2>&1; then
+    echo "checker.gw harus menolak import hilang" >&2; exit 1
+fi
+grep -qF "cannot import 'hilang.gw'" /tmp/gw-check-gw.txt
+count=$((count + 1))
+
+# Galat tipe di berkas impor ditolak dua-duanya, pesan inti sama.
+printf 'fn rusak(a: int) -> int = a + "x"\n' > /tmp/gw-check-import/lib/rusak.gw
+printf 'import "lib/rusak.gw"\nprint(rusak(1))\n' > /tmp/gw-check-import/rusak-main.gw
+if ./gw check /tmp/gw-check-import/rusak-main.gw > /tmp/gw-check-rust.txt 2>&1; then
+    echo "gw check harus menolak galat tipe di berkas impor" >&2; exit 1
+fi
+grep -qF "cannot apply '+' to int and str" /tmp/gw-check-rust.txt
+if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/rusak-main.gw > /tmp/gw-check-gw.txt 2>&1; then
+    echo "checker.gw harus menolak galat tipe di berkas impor" >&2; exit 1
+fi
+grep -qF "cannot apply '+' to int and str" /tmp/gw-check-gw.txt
+count=$((count + 1))
+
+# Import std:/pkg: belum didukung checker subset: ditolak jelas,
+# bukan diam-diam lulus.
+for imp in 'std:math' 'pkg:foo/bar.gw'; do
+    printf 'import "%s"\nprint(1)\n' "$imp" > /tmp/gw-check-import/unsupported.gw
+    if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/unsupported.gw > /tmp/gw-check-gw.txt 2>&1; then
+        echo "checker.gw harus menolak import $imp" >&2; exit 1
+    fi
+    grep -qF "unsupported: import \"$imp\"" /tmp/gw-check-gw.txt
+    count=$((count + 1))
+done
+echo "selfhost checker ok ($count kasus; subset setuju dengan gw check)"
 
 # Emitter C subset: hasil emit.gw dikompilasi cc, keluarannya harus
 # sama dengan gw run pada program yang sama.

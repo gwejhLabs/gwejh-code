@@ -7,11 +7,17 @@
 // kasus-kasus itu; selfhost/cek.sh membandingkannya dengan
 // `gw check` pada subset examples dan selfhost/cases/.
 //
-// Di luar subset (disebut apa adanya, bukan diam-diam lulus):
-// import tidak diikuti dan ditolak sebagai unsupported, builtin di
-// luar tabel di bawah dikenal namanya tapi tipenya unknown, metode
-// pada tipe unknown tidak dicek, optional/result hanya dasar,
-// tidak ada cek exhaustiveness match, mutabilitas, atau kode mati.
+// Import relatif berkas .gw diikuti transitif: path relatif terhadap
+// berkas pengimpor, deklarasi fungsi/const/record/enum/extern dari
+// semua berkas digabung, siklus dan berkas hilang ditolak, berkas
+// yang sama lewat dua jalur hanya dimuat sekali. Import std:/pkg:
+// belum didukung dan ditolak sebagai unsupported.
+//
+// Di luar subset lain (disebut apa adanya, bukan diam-diam lulus):
+// builtin di luar tabel di bawah dikenal namanya tapi tipenya
+// unknown, metode pada tipe unknown tidak dicek, optional/result
+// hanya dasar, tidak ada cek exhaustiveness match, mutabilitas,
+// atau kode mati.
 
 import "parselib.gw"
 
@@ -736,7 +742,84 @@ fn scan_return_ty(c: Checker, node: Node) -> str {
     return ""
 }
 
-fn collect_and_check(module: Node) -> void {
+
+// Loader import: modules terurut post-order (impor sebelum
+// pengimpor) supaya const impor dikenal saat const pengimpor
+// diinferensi; entry_flags sejajar modules.
+record Loader {
+    stack: [str],
+    done: [str],
+    modules: [Node],
+    entry_flags: [bool]
+}
+
+// Node import berteks: import "path" (path ter-escape).
+fn import_path_of(node: Node) -> str {
+    let raw = substr(node.text, 8, len(node.text) - 1)
+    let out = ""
+    let data = bytes(raw)
+    let i = 0
+    while i < len(data) {
+        if data[i] == 92 && i + 1 < len(data) {
+            i += 1
+            if data[i] == 110 { out += "\n" }
+            else if data[i] == 116 { out += "\t" }
+            else { out += substr(raw, i, i + 1) }
+        } else {
+            out += substr(raw, i, i + 1)
+        }
+        i += 1
+    }
+    return out
+}
+
+fn canon_path(path: str) -> str {
+    if path_is_absolute(path) { return path_clean(path) }
+    return path_clean(path_join(cwd(), path))
+}
+
+fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
+    let canon = canon_path(path)
+    let cycle_at = array_index(loader.stack, canon)
+    if cycle_at >= 0 {
+        let names: [str] = []
+        let i = cycle_at
+        while i < len(loader.stack) {
+            names = append(names, path_basename(loader.stack[i]))
+            i += 1
+        }
+        names = append(names, path_basename(canon))
+        check_fail("import cycle detected: " + join(names, " -> "))
+    }
+    if canon in loader.done { return }
+    let module = parse_module_text(read_file(path))
+    if module.kind == "error" {
+        print(path + ": " + module.text)
+        exit(1)
+    }
+    loader.stack = append(loader.stack, canon)
+    for node in module.kids {
+        if node.kind == "import" {
+            let imp = import_path_of(node)
+            if starts_with(imp, "std:") || starts_with(imp, "pkg:") {
+                check_fail("unsupported: import \"" + imp
+                    + "\" (checker subset tidak mengikuti import std:/pkg:)")
+            }
+            let target = path_join(path_dirname(path), imp)
+            if !is_file(target) {
+                check_fail("cannot import '" + imp
+                    + "': No such file or directory (os error 2)")
+            }
+            load_module(loader, target, false)
+        }
+    }
+    loader.stack = slice(loader.stack, 0, len(loader.stack) - 1)
+    loader.done = append(loader.done, canon)
+    loader.modules = append(loader.modules, module)
+    loader.entry_flags = append(loader.entry_flags, is_entry)
+}
+
+fn collect_and_check(loader: Loader) -> void {
     let empty_fns: {str: str} = {}
     let empty_records: {str: str} = {}
     let empty_enums: {str: str} = {}
@@ -749,9 +832,14 @@ fn collect_and_check(module: Node) -> void {
     let functions: [Node] = []
     let toplevel = nd("toplevel", "toplevel")
     let has_toplevel = false
+    let module_index = 0
+    while module_index < len(loader.modules) {
+    let module = loader.modules[module_index]
+    let is_entry = loader.entry_flags[module_index]
+    module_index += 1
     for node in module.kids {
         if node.kind == "import" {
-            check_fail("unsupported: import (checker subset tidak mengikuti import)")
+            // Sudah diikuti loader; deklarasinya ada di modules.
         } else if node.kind == "record" {
             let fields: [str] = []
             for kid in node.kids {
@@ -781,6 +869,11 @@ fn collect_and_check(module: Node) -> void {
             }
             c.fns[name] = sig
         } else if node.kind == "fn" {
+            if !is_entry && header_rest(node) == "main" {
+                check_fail("imported file may only declare functions, "
+                    + "records, consts and externs, not top-level "
+                    + "statements or main")
+            }
             functions = append(functions, node)
             let sig = ""
             for kid in node.kids {
@@ -799,9 +892,15 @@ fn collect_and_check(module: Node) -> void {
             }
             c.fns[header_rest(node)] = sig
         } else if node.kind == "toplevel" {
+            if !is_entry {
+                check_fail("imported file may only declare functions, "
+                    + "records, consts and externs, not top-level "
+                    + "statements or main")
+            }
             toplevel = node
             has_toplevel = true
         }
+    }
     }
     // Fungsi tanpa anotasi return: tebak dari return-nya supaya
     // pemanggil tetap dicek. Rekursi tanpa anotasi tetap unknown
@@ -848,11 +947,17 @@ fn main() {
         print("pakai: gw run selfhost/checker.gw -- berkas.gw")
         return
     }
-    let module = parse_module_text(read_file(argv[0]))
-    if module.kind == "error" {
-        print(module.text)
-        exit(1)
+    if !is_file(argv[0]) {
+        check_fail("cannot read '" + argv[0]
+            + "': No such file or directory (os error 2)")
     }
-    collect_and_check(module)
+    let empty_stack: [str] = []
+    let empty_done: [str] = []
+    let empty_modules: [Node] = []
+    let empty_flags: [bool] = []
+    let loader = Loader{stack: empty_stack, done: empty_done,
+        modules: empty_modules, entry_flags: empty_flags}
+    load_module(loader, argv[0], true)
+    collect_and_check(loader)
     print("ok")
 }
