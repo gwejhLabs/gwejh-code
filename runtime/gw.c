@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
 #include "gw.h"
@@ -979,7 +980,18 @@ void gc_channel_close(gc_rec rec) {
 static int gc_argc;
 static char **gc_argv;
 void gc_init(int argc, char **argv) {
-    gc_stack_base = (uintptr_t)&argc + 4096;
+    /* Real stack top from pthread: scanning past the mapped stack
+     * (a guessed base above argc) segfaults depending on ASLR and
+     * environment size. */
+    gc_stack_base = (uintptr_t)&argc;
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        void *addr = NULL;
+        size_t size = 0;
+        if (pthread_attr_getstack(&attr, &addr, &size) == 0 && addr && size)
+            gc_stack_base = (uintptr_t)addr + size;
+        pthread_attr_destroy(&attr);
+    }
     gc_argc = argc;
     gc_argv = argv;
     struct rlimit rl;
