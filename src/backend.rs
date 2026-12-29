@@ -246,13 +246,15 @@ pub fn build(
     libs: &[String],
     ffi: bool,
 ) -> Result<(), String> {
-    let output = env::current_dir().map_err(io_error)?.join(output);
+    let cwd = env::current_dir().map_err(io_error)?;
+    let output = cwd.join(output);
+    let input_abs = cwd.join(input);
     if let Ok(dst) = fs::metadata(&output) {
         let same_file = |path: &Path| {
             fs::metadata(path).is_ok_and(|f| (f.dev(), f.ino()) == (dst.dev(), dst.ino()))
         };
         if !dst.is_file()
-            || same_file(input)
+            || same_file(&input_abs)
             || env::current_exe().is_ok_and(|p| same_file(&p))
             || dst.mode() & 0o111 == 0
         {

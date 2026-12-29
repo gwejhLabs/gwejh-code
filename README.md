@@ -111,7 +111,7 @@ python3 tools/timing.py --repeat 25 --release      # sertakan perbandingan cc
 ```
 
 `trial.py` menyiapkan delapan tugas tertahan dan menguji jawaban yang sudah
-Andika tinjau; `usage.py` merangkum token API nyata dari log yang sama. Lihat
+Pengguna tinjau; `usage.py` merangkum token API nyata dari log yang sama. Lihat
 [protokol lengkap](benchmark/README.md).
 
 Pada lima fungsi referensi `o200k_base`, penulisan Gwejh awal butuh 206 token,

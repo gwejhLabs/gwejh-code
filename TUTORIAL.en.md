@@ -53,12 +53,12 @@ machine. This is **not a sandbox** — only run code you trust.
 from the first value and cannot change later.
 
 ```gw
-let name = "Andika"      // str
+let name = "Pengguna"      // str
 let age = 20             // int (64-bit)
 let temp = 36.5          // float (64-bit)
 let passed = true        // bool
 age += 1
-print(name, age, temp, passed)   // Andika 21 36.5 true
+print(name, age, temp, passed)   // Pengguna 21 36.5 true
 print("hello ${name}, age ${age}")   // string interpolation
 ```
 
@@ -158,7 +158,7 @@ fn total(...nums: int) -> int = sum(nums)
 
 print(pay(12000, 3, 5000))     // 31000
 print(factorial(5))            // 120
-print(greet("Andika"))         // hi Andika
+print(greet("Pengguna"))         // hi Pengguna
 print(total(1, 2, 3))          // 6
 print(total(...[4, 5]))        // 9, spread an array into rest
 print("  andika " |> trim() |> upper())   // ANDIKA, pipe into first argument
@@ -232,12 +232,12 @@ record User {
     fn adult() -> bool = self.age >= 18
 }
 
-let u = User{name: "Andika", age: 20}
-print(u.greet())         // hi Andika
+let u = User{name: "Pengguna", age: 20}
+print(u.greet())         // hi Pengguna
 print(u.adult())         // true
 u.age += 1
 let {name, age} = u
-print(name, age)         // Andika 21
+print(name, age)         // Pengguna 21
 ```
 
 Records are shared references like maps. They may be recursive
@@ -262,8 +262,8 @@ let maybe: int? = none
 print(maybe ?? 42)               // 42
 
 record User { name: str }
-let user: User? = User{name: "Andika"}
-print(user?.name ?? "-")         // Andika, ?. is safe on none
+let user: User? = User{name: "Pengguna"}
+print(user?.name ?? "-")         // Pengguna, ?. is safe on none
 if let name = user?.name { print(name) }
 
 fn parse_age(text: str) -> int! {
@@ -307,7 +307,7 @@ JSON comes in two levels: quick getters over JSON text, or a
 `Json` document to build and walk:
 
 ```gw
-print(json_get_str("{\"name\":\"Andika\"}", "name", "-"))  // Andika
+print(json_get_str("{\"name\":\"Pengguna\"}", "name", "-"))  // Pengguna
 let doc = json_parse("[1,2,3]")
 if len(doc) > 0 { print(json_stringify(doc[0])) }          // [1,2,3]
 print(json_stringify({"a": 1}))                            // {"a":1}

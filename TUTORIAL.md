@@ -53,12 +53,12 @@ dipercaya.
 pertama dan tidak bisa berubah di tengah jalan.
 
 ```gw
-let nama = "Andika"      // str
+let nama = "Pengguna"      // str
 let umur = 20            // int (64-bit)
 let suhu = 36.5          // float (64-bit)
 let lulus = true         // bool
 umur += 1
-print(nama, umur, suhu, lulus)   // Andika 21 36.5 true
+print(nama, umur, suhu, lulus)   // Pengguna 21 36.5 true
 print("halo ${nama}, umur ${umur}")   // interpolasi string
 ```
 
@@ -157,7 +157,7 @@ fn total(...nums: int) -> int = sum(nums)
 
 print(bayar(12000, 3, 5000))   // 31000
 print(faktorial(5))            // 120
-print(sapa("Andika"))          // halo Andika
+print(sapa("Pengguna"))          // halo Pengguna
 print(total(1, 2, 3))          // 6
 print(total(...[4, 5]))        // 9, spread array ke rest
 print("  andika " |> trim() |> upper())   // ANDIKA, pipe ke argumen pertama
@@ -232,12 +232,12 @@ record User {
     fn adult() -> bool = self.age >= 18
 }
 
-let u = User{name: "Andika", age: 20}
-print(u.greet())         // halo Andika
+let u = User{name: "Pengguna", age: 20}
+print(u.greet())         // halo Pengguna
 print(u.adult())         // true
 u.age += 1
 let {name, age} = u
-print(name, age)         // Andika 21
+print(name, age)         // Pengguna 21
 ```
 
 Record juga referensi bersama seperti map. Record boleh rekursif
@@ -262,8 +262,8 @@ let maybe: int? = none
 print(maybe ?? 42)               // 42
 
 record User { name: str }
-let user: User? = User{name: "Andika"}
-print(user?.name ?? "-")         // Andika, ?. aman kalau none
+let user: User? = User{name: "Pengguna"}
+print(user?.name ?? "-")         // Pengguna, ?. aman kalau none
 if let name = user?.name { print(name) }
 
 fn parse_age(text: str) -> int! {
@@ -307,7 +307,7 @@ JSON dua tingkat: getter cepat dari teks, atau dokumen `Json`
 buat dibangun dan ditelusuri:
 
 ```gw
-print(json_get_str("{\"nama\":\"Andika\"}", "nama", "-"))  // Andika
+print(json_get_str("{\"nama\":\"Pengguna\"}", "nama", "-"))  // Pengguna
 let doc = json_parse("[1,2,3]")
 if len(doc) > 0 { print(json_stringify(doc[0])) }          // [1,2,3]
 print(json_stringify({"a": 1}))                            // {"a":1}
