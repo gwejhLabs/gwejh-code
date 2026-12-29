@@ -443,6 +443,11 @@ const char gc_file").nth(1).unwrap_or(source);
             idents.insert(&source[start..i]);
         } else { i += 1; }
     }
+    // Inline fast paths in gw.h call these only on the slow branch;
+    // generated C names the wrapper, not the runtime symbol.
+    let mut idents = idents;
+    if idents.contains("gc_append_int") { idents.insert("gc_append"); }
+    if idents.contains("gc_concat_fast") { idents.insert("gc_concat"); }
     let mut keep = vec![false; shnum];
     for (idx, name) in sym_name.iter().enumerate() {
         if idents.contains(name.as_str()) || matches!(name.as_str(), "_start" | "gc_file" | "main" | "gc_depth" | "gc_depth_limit" | "gc_too_deep") {

@@ -1,9 +1,14 @@
-# Gwejh Code 0.8
+# Gwejh Code
 
-Prototipe bahasa bertipe statis untuk menulis, memeriksa, dan memperbaiki
-program kecil dengan sedikit token. Ekstensi `.gw`, perintah `gw`, target
-**Linux x86-64**. Fokus pengukuran: total token dan waktu sampai tes lulus,
-bukan hanya panjang kode.
+Bahasa kecil bertipe statis untuk program CLI di Linux. Berkasnya `.gw`,
+perintahnya `gw`, hasil build-nya satu executable statis yang bisa disalin
+ke mesin lain tanpa memasang runtime.
+
+Gwejh Code dibuat dengan dua pembaca dalam pikiran: manusia yang baru
+belajar, dan model AI yang harus menulis kode yang benar dalam sekali
+jalan. Karena itu sintaksnya pendek, pesan kesalahannya satu baris dengan
+posisi yang tepat, dan `gw guide --mini` mencetak ringkasan bahasa yang
+bisa langsung diberikan sebagai konteks ke model mana pun.
 
 ## Langsung coba
 
@@ -473,3 +478,33 @@ bahasa, jadi `.gitattributes` menandainya vendored untuk GitHub
 Linguist; runtime C tetap dihitung apa adanya. GitHub belum mengenal
 bahasa `.gw`, jadi bahasa ini belum muncul di bilah Languages sampai
 Linguist menerimanya.
+
+
+## 1.3.1
+
+Dua hal berubah di rilis ini.
+
+Pertama, compiler mulai menulis dirinya sendiri. `selfhost/lexer.gw`
+adalah lexer Gwejh Code yang ditulis dalam Gwejh Code: ia membaca berkas
+`.gw` dan mencetak tokennya satu per baris. `selfhost/cek.sh` memeriksa
+keluarannya terhadap fixture dan menjalankannya atas dirinya sendiri.
+Parser dan pemeriksa tipe masih di Rust; lexer ini langkah pertama, bukan
+klaim selesai.
+
+Kedua, dua idiom loop yang paling sering dipakai sekarang punya jalur
+cepat di header runtime. `s += potongan` dan `xs = append(xs, n)` tidak
+lagi memanggil fungsi runtime bila buffer-nya masih punya ruang. Di mesin
+pengembangan kami, menyambung 200.000 potongan teks pada build
+`--release` turun ke sekitar 10 ms, setara `strings.Builder` Go pada
+pola yang sama; append 2.000.000 int sekitar 70-110 ms melawan sekitar
+150 ms Go. Angka ini dari satu mesin dan satu pola, bukan janji untuk
+semua program.
+
+## 1.3.1 (English)
+
+Two things changed. The compiler started writing itself:
+`selfhost/lexer.gw` is a Gwejh Code lexer written in Gwejh Code, checked
+against a fixture and run over its own source by `selfhost/cek.sh`. The
+parser and type checker are still Rust. And the two common loop idioms,
+`s += piece` and `xs = append(xs, n)`, now extend their buffer inline
+when it has spare capacity instead of calling into the runtime.

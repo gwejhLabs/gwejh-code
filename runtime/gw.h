@@ -61,6 +61,21 @@ gc_int gc_mod(gc_int, gc_int, gc_int);
 gc_int gc_neg(gc_int, gc_int);
 gc_str gc_string(const char *, gc_int);
 gc_str gc_concat(gc_str, gc_str);
+/* Fast paths for the two loop idioms that dominate small programs:
+ * s += piece and xs = append(xs, n). When the growable buffer has
+ * spare capacity and this value is still its tip, extend in place
+ * without a call into the runtime. Anything else falls back to the
+ * general function, which owns allocation and aliasing rules. */
+static inline gc_str gc_concat_fast(gc_str a, gc_str b) {
+    gc_int n = a.len + b.len;
+    if (b.len && a.cap >= n && ((const gc_int *)a.data)[-2] == a.len) {
+        __builtin_memcpy((char *)a.data + a.len, b.data, b.len);
+        ((gc_int *)a.data)[-2] = n;
+        a.len = n; a.cp += b.cp;
+        return a;
+    }
+    return gc_concat(a, b);
+}
 gc_bool gc_eq(gc_str, gc_str);
 gc_str gc_from_int(gc_int);
 gc_str gc_from_bool(gc_bool);
@@ -102,6 +117,15 @@ gc_int gc_shr(gc_int, gc_int);
 gc_int gc_byte_at(gc_str, gc_int, gc_int);
 gc_str gc_append_byte(gc_str, gc_int);
 gc_arr gc_append(gc_arr, const void *, int);
+static inline gc_arr gc_append_int(gc_arr a, gc_int v) {
+    if (a.cap > a.len && ((const gc_int *)a.data)[-2] == a.len) {
+        ((gc_int *)a.data)[a.len] = v;
+        a.len += 1;
+        ((gc_int *)a.data)[-2] = a.len;
+        return a;
+    }
+    return gc_append(a, &v, GC_INT);
+}
 gc_str gc_slice_bytes(gc_str, gc_int, gc_int, gc_int);
 gc_arr gc_slice_arr(gc_arr, gc_int, gc_int, gc_int);
 gc_int gc_parse_int(gc_str, gc_int);

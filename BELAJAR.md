@@ -1485,3 +1485,19 @@ package manager (import file + `std:` cukup untuk satu executable).
   tersedia untuk aarch64 di sysroot toolchain.
 - Penomoran versi: mulai 1.3.0, naik angka terakhir; sesudah 1.3.9
   menjadi 1.4.0, sesudah 1.9.9 menjadi 2.0.0.
+
+
+## 29. Versi 1.3.1 — compiler mulai menulis dirinya
+
+Di folder `selfhost/` ada lexer yang ditulis dalam Gwejh Code sendiri.
+Coba jalankan:
+
+```sh
+./gw run selfhost/lexer.gw -- examples/stok.gw
+```
+
+Keluarannya daftar token, satu per baris, misalnya `keyword:let` lalu
+`ident:stok`. Ini tahap pertama self-hosting: bagian compiler yang
+paling sederhana dipindah ke bahasanya sendiri, hasilnya dibandingkan
+dengan fixture, dan compiler Rust tetap menjadi bootstrap. Parser dan
+pemeriksa tipe menyusul bertahap, belum sekarang.

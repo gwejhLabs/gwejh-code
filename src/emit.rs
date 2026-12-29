@@ -1356,7 +1356,7 @@ impl<'a> Emitter<'a> {
     fn apply_op(&mut self, op: &str, a: &str, b: &str, ty: &Type, pos: u64) -> String {
         match op {
             "+" if matches!(ty, Type::Str | Type::Bytes) => {
-                format!("gc_concat({a}, {b})")
+                format!("gc_concat_fast({a}, {b})")
             }
             "+" if matches!(ty, Type::Array(_)) => format!("gc_concat_arr({a}, {b})"),
             "==" | "!=" => {
@@ -1608,6 +1608,9 @@ impl<'a> Emitter<'a> {
             "append" => match self.ty(&args[0]) {
                 Type::Bytes => format!("gc_append_byte({}, {})", values[0], values[1]),
                 _ => {
+                    if matches!(element_type(self.ty(&args[0])), Type::Int) {
+                        return format!("gc_append_int({}, {})", values[0], values[1]);
+                    }
                     let tag = tag_of(element_type(self.ty(&args[0])));
                     // Pass the element by address through a staged temporary.
                     let elem = self.fresh();

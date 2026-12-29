@@ -125,3 +125,12 @@ Step-by-step tutorial: [TUTORIAL.en.md](TUTORIAL.en.md). Interactive learning pa
   aarch64 in the toolchain sysroot.
 - Versioning: starting at 1.3.0, the last number increments; after
   1.3.9 comes 1.4.0, after 1.9.9 comes 2.0.0.
+
+
+## 1.3.1
+
+`selfhost/lexer.gw` tokenizes Gwejh Code source and is written in Gwejh
+Code. Run `./gw run selfhost/lexer.gw -- examples/stok.gw` to see one
+token per line. The Rust compiler remains the bootstrap; the parser and
+checker move over in later steps. String and integer-array appends in
+loops also got an inline fast path in this release.

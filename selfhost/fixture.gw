@@ -1,0 +1,6 @@
+fn total(xs: [int]) -> int = sum(xs)
+// komentar
+let harga = 12_500
+let rasio = 1.5
+let nama = "stok \"aman\""
+if harga >= 100 && nama != "" { print(total([1, 2]) + harga) }
