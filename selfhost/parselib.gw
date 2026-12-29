@@ -140,6 +140,14 @@ fn parse_type(p: Parser) -> str {
         if t.kind == "ident" {
             p.i += 1
             base = t.text
+            if eat(p, "[") {
+                let args: [str] = []
+                while true {
+                    args = append(args, parse_type(p))
+                    if !eat(p, ",") { expect(p, "]"); break }
+                }
+                base = base + "[" + join(args, ",") + "]"
+            }
         } else {
             fail(p, "expected a type")
             return ""
@@ -291,13 +299,27 @@ fn parse_params(p: Parser, parent: Node) -> bool {
     return variadic
 }
 
+fn parse_type_params(p: Parser) -> [str] {
+    let params: [str] = []
+    if eat(p, "[") {
+        while true {
+            params = append(params, parse_name(p))
+            if !eat(p, ",") { expect(p, "]"); break }
+        }
+    }
+    return params
+}
+
 fn parse_function(p: Parser, name_override: str) -> Node {
     // Token sekarang di `fn` (atau sudah lewat untuk method? tidak:
     // method juga mulai dari fn, namanya diganti pemanggil).
     expect(p, "fn")
     let name = parse_name(p)
+    let type_params = parse_type_params(p)
     if name_override != "" { name = name_override }
-    let node = nd("fn", "fn " + name)
+    let suffix = ""
+    if len(type_params) > 0 { suffix = "[" + join(type_params, ",") + "]" }
+    let node = nd("fn", "fn " + name + suffix)
     expect(p, "(")
     parse_params(p, node)
     if eat(p, "->") {
@@ -783,6 +805,30 @@ fn parse_prefix(p: Parser) -> Node {
         if eat(p, "(") {
             return parse_list(p, t.text, true)
         }
+        if at(p, "[") {
+            // identity[int](5) / Box[int]{...}: argumen tipe, bukan
+            // indeks. Spekulatif: gagal -> kembali jadi variabel.
+            let saved = p.i
+            let saved_err = p.err
+            p.i += 1
+            let args: [str] = []
+            while p.err == "" {
+                args = append(args, parse_type(p))
+                if !eat(p, ",") { expect(p, "]"); break }
+            }
+            let mangled = t.text + "[" + join(args, ",") + "]"
+            if p.err == "" && eat(p, "(") {
+                return parse_list(p, mangled, true)
+            }
+            if p.err == "" && at(p, "{")
+                && ((peek_at(p, 1).kind == "ident"
+                    && peek_at(p, 2).text == ":")
+                    || peek_at(p, 1).text == "}") {
+                return parse_record_literal(p, mangled)
+            }
+            p.i = saved
+            p.err = saved_err
+        }
         // Name{field: ...} literal record; Name{} huruf besar juga.
         if at(p, "{") && ((peek_at(p, 1).kind == "ident" && peek_at(p, 2).text == ":")
             || (starts_upper(t.text) && peek_at(p, 1).text == "}")) {
@@ -991,7 +1037,8 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
 // ---- modul ----
 fn at_decl(p: Parser, word: str) -> bool {
     return at_name(p, word) && peek_at(p, 1).kind == "ident"
-        && peek_at(p, 2).text == "{"
+        && (peek_at(p, 2).text == "{"
+            || (word == "record" && peek_at(p, 2).text == "["))
 }
 
 // Parse satu berkas. Mengembalikan node module; bila gagal, node
@@ -1089,8 +1136,13 @@ fn parse_module_text(src: str) -> Node {
         } else if at_decl(p, "record") {
             p.i += 1
             let name = parse_name(p)
+            let type_params = parse_type_params(p)
             expect(p, "{")
-            let node = nd("record", "record " + name)
+            let suffix = ""
+            if len(type_params) > 0 {
+                suffix = "[" + join(type_params, ",") + "]"
+            }
+            let node = nd("record", "record " + name + suffix)
             let methods: [Node] = []
             let field_count = 0
             while !eat(p, "}") {
@@ -1106,6 +1158,19 @@ fn parse_module_text(src: str) -> Node {
                         break
                     }
                     let method = parse_function(p, name + "." + method_name)
+                    if len(type_params) > 0 {
+                        // Compiler menyimpan parameter record + method.
+                        let own = ""
+                        let open = index_of(method.text, "[")
+                        if open >= 0 {
+                            own = substr(method.text, open + 1,
+                                len(method.text) - 1)
+                        }
+                        let all = join(type_params, ",")
+                        if own != "" { all = all + "," + own }
+                        method.text = "fn " + name + "." + method_name
+                            + "[" + all + "]"
+                    }
                     let self_param = nd("param", "param self " + name)
                     method.kids = concat([self_param], method.kids)
                     methods = append(methods, method)

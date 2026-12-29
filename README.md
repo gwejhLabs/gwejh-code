@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.3.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.3.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.3.3
+./gw --version  # Gwejh Code 1.3.4
 ```
 
 ## Quick start
@@ -143,11 +143,11 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.3.3 is an early release aimed at small CLI programs on
+Version 1.3.4 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
-- No inheritance, generics, interfaces, or traits.
+- No inheritance, interfaces, or traits.
   Records with methods and composition cover the common cases.
 - No async/await and no threads. Concurrency is a single-threaded event
   loop (`fd_poll`, `std:task`).
@@ -165,6 +165,13 @@ stated plainly so you can decide whether the language fits your program.
   authority.
 
 ## Recent releases
+
+- **1.3.4** — generics: `fn identity[T](x: T) -> T` and
+  `record Box[T] { value: T }`, monomorphized per concrete
+  instantiation. Type arguments are inferred from arguments or
+  written explicitly (`identity[int](7)`, `Box[int]{value: 5}`).
+  Generic functions need an explicit return type and must be called
+  directly, not passed as values. See `examples/generics.gw`.
 
 - **1.3.3** — closure capture: lambdas capture enclosing locals by
   reference, so counters keep state between calls and each loop

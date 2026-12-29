@@ -294,6 +294,7 @@ fn cli() -> Result<u8, String> {
     if library && !functions.iter().any(|f| f.name == "main") {
         functions.push(syntax::Function {
             name: "main".into(),
+            type_params: Vec::new(),
             args: Vec::new(),
             defaults: Vec::new(),
             variadic: false,
@@ -323,7 +324,7 @@ fn cli() -> Result<u8, String> {
     if env::var_os("GW_TIMING").is_some() { eprintln!("check {:?}", t1.elapsed()); }
     let t2 = std::time::Instant::now();
     let (program, libs, ffi) =
-        emit::emit(&functions, &types, &basename, &loaded.map, action == "eval");
+        emit::emit(&types.program, &types, &basename, &loaded.map, action == "eval");
     if env::var_os("GW_TIMING").is_some() { eprintln!("emit {:?} cbytes {}", t2.elapsed(), program.len()); }
     if action == "emit-c" {
         match output { Some(path) => fs::write(&path, &program).map_err(|e| format!("E_IO {e}"))?, None => print!("{program}") }

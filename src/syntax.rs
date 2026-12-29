@@ -47,6 +47,8 @@ pub enum Type {
 #[derive(Clone, Debug)]
 pub struct RecordDecl {
     pub name: String,
+    /// Generic type parameters: `record Box[T] { value: T }`.
+    pub type_params: Vec<String>,
     pub fields: Vec<(String, Type)>,
     pub defaults: Vec<Option<Expr>>,
     pub methods: Vec<String>,
@@ -104,6 +106,8 @@ pub struct ExternDecl {
 #[derive(Clone, Debug)]
 pub struct Function {
     pub name: String,
+    /// Generic type parameters: `fn identity[T](x: T) -> T`.
+    pub type_params: Vec<String>,
     pub args: Vec<(String, Type)>,
     /// Parallel to `args`: default expression per parameter, if any.
     pub defaults: Vec<Option<Expr>>,
@@ -178,7 +182,7 @@ pub enum ExprKind {
     Reduce(String, Box<Expr>, String, Box<Expr>, Option<Box<Expr>>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Kind<'a> {
     Fixed(&'a str), // Keywords, operators and punctuation.
     Name(&'a str),
@@ -188,6 +192,7 @@ enum Kind<'a> {
 }
 
 #[derive(Debug)]
+#[derive(Clone)]
 struct Token<'a> {
     kind: Kind<'a>,
     pos: usize,
@@ -406,6 +411,7 @@ pub fn parse_module(source: &str) -> Result<Module, Error> {
     if synthetic_main {
         functions.push(Function {
             name: "main".into(),
+            type_params: Vec::new(),
             args: Vec::new(),
             defaults: Vec::new(),
             variadic: false,
@@ -615,7 +621,20 @@ impl<'a> Parser<'a> {
                 _ => return Err(self.error("expected type: int, float, bool, str, bytes, [type], {str: type}, (type, type), fn(type) -> type, type?, a record/enum name or void")),
             };
             self.tokens.pop_front();
-            ty
+            if let Type::Record(name) = &ty {
+                if self.eat("[") {
+                    let mut args = Vec::new();
+                    loop {
+                        args.push(dump_type(&self.nested(Self::ty)?));
+                        if !self.eat(",") { self.expect("]")?; break; }
+                    }
+                    Type::Record(format!("{name}[{}]", args.join(",")))
+                } else {
+                    ty
+                }
+            } else {
+                ty
+            }
         };
         if self.eat("?") {
             if matches!(base, Type::Void | Type::Optional(_)) {
@@ -664,7 +683,18 @@ impl<'a> Parser<'a> {
     fn at_record_decl(&self) -> bool {
         matches!(self.tokens[0].kind, Kind::Name("record"))
             && matches!(self.tokens.get(1).map(|t| &t.kind), Some(Kind::Name(_)))
-            && matches!(self.tokens.get(2).map(|t| &t.kind), Some(Kind::Fixed("{")))
+            && matches!(self.tokens.get(2).map(|t| &t.kind), Some(Kind::Fixed("{" | "[")))
+    }
+
+    fn type_params(&mut self) -> Result<Vec<String>, Error> {
+        let mut params = Vec::new();
+        if self.eat("[") {
+            loop {
+                params.push(self.name()?);
+                if !self.eat(",") { self.expect("]")?; break; }
+            }
+        }
+        Ok(params)
     }
 
     #[inline(never)]
@@ -672,6 +702,7 @@ impl<'a> Parser<'a> {
         let pos = self.pos();
         self.tokens.pop_front();
         let name = self.name()?;
+        let type_params = self.type_params()?;
         self.expect("{")?;
         let mut fields = Vec::new();
         let mut defaults = Vec::new();
@@ -685,6 +716,9 @@ impl<'a> Parser<'a> {
                 let mut method = self.function()?;
                 if method.name == "main" { return Err(Error::new(method.pos, "E_PARSE", "a method cannot be named main")); }
                 methods.push(method.name.clone());
+                let mut params = type_params.clone();
+                params.extend(method.type_params.iter().cloned());
+                method.type_params = params;
                 method.name = format!("{name}.{}", method.name);
                 method.args.insert(0, ("self".into(), Type::Record(name.clone())));
                 method.defaults.insert(0, None);
@@ -702,7 +736,7 @@ impl<'a> Parser<'a> {
         if fields.is_empty() {
             return Err(Error::new(pos, "E_PARSE", "a record needs at least one field"));
         }
-        Ok((RecordDecl { name, fields, defaults, methods, pos }, functions))
+        Ok((RecordDecl { name, type_params, fields, defaults, methods, pos }, functions))
     }
 
     // Parameter list after `(`: grouped names, defaults, final rest.
@@ -793,6 +827,7 @@ impl<'a> Parser<'a> {
         let pos = self.pos();
         self.expect("fn")?;
         let name = self.name()?;
+        let type_params = self.type_params()?;
         self.expect("(")?;
         let (args, defaults, variadic) = self.params()?;
         let ret = if self.eat("->") { Some(self.ty()?) } else { None };
@@ -800,7 +835,7 @@ impl<'a> Parser<'a> {
         let body = if self.eat("=") {
             vec![Stmt { kind: StmtKind::Return(Some(self.value()?)), pos: body_pos }]
         } else { self.block()? };
-        Ok(Function { name, args, defaults, variadic, ret, body, pos })
+        Ok(Function { name, type_params, args, defaults, variadic, ret, body, pos })
     }
 
     #[inline(never)]
@@ -1358,7 +1393,7 @@ impl<'a> Parser<'a> {
                 } else { self.block()? };
                 self.lambda_count += 1;
                 let name = format!("__lambda_{}_{}", pos, self.lambda_count);
-                self.lambdas.push(Function { name: name.clone(), args, defaults, variadic, ret, body, pos });
+                self.lambdas.push(Function { name: name.clone(), type_params: Vec::new(), args, defaults, variadic, ret, body, pos });
                 ExprKind::Var(name)
             }
             Kind::Name("try") if matches!(self.tokens[0].kind, Kind::Name(_) | Kind::Fixed("(" | "[" | "{")) => {
@@ -1367,6 +1402,41 @@ impl<'a> Parser<'a> {
             Kind::Fixed("true") => ExprKind::Bool(true),
             Kind::Fixed("false") => ExprKind::Bool(false),
             Kind::Name(name) if self.eat("(") => self.list(Some(name))?,
+            Kind::Name(name) if matches!(self.tokens[0].kind, Kind::Fixed("[")) => {
+                // `identity[int](5)` or `Box[int]{value: 5}`: type
+                // arguments, not indexing. Speculative: if the bracket
+                // content is not a type list followed by `(` or `{`,
+                // restore and treat it as a plain variable (indexing
+                // is handled by the postfix loop).
+                let saved = self.tokens.clone();
+                let attempt = (|| -> Result<Option<ExprKind>, Error> {
+                    self.expect("[")?;
+                    let mut args = Vec::new();
+                    loop {
+                        args.push(dump_type(&self.ty()?));
+                        if !self.eat(",") { self.expect("]")?; break; }
+                    }
+                    let mangled = format!("{name}[{}]", args.join(","));
+                    if self.eat("(") {
+                        Ok(Some(self.list(Some(&mangled))?))
+                    } else if matches!(self.tokens[0].kind, Kind::Fixed("{"))
+                        && ((matches!(self.tokens.get(1).map(|t| &t.kind), Some(Kind::Name(_)))
+                            && matches!(self.tokens.get(2).map(|t| &t.kind), Some(Kind::Fixed(":"))))
+                            || matches!(self.tokens.get(1).map(|t| &t.kind), Some(Kind::Fixed("}"))))
+                    {
+                        Ok(Some(self.record_literal(&mangled)?))
+                    } else {
+                        Ok(None)
+                    }
+                })();
+                match attempt {
+                    Ok(Some(kind)) => kind,
+                    _ => {
+                        self.tokens = saved;
+                        ExprKind::Var(name.into())
+                    }
+                }
+            }
             // `Name{field: ...}` is a record literal. Requiring `field:`
             // after `{` keeps `if ok { ... }` a block, never a literal.
             // `Name{}` with an uppercase name is an (incomplete) record
@@ -1770,7 +1840,9 @@ fn dump_stmt(out: &mut String, depth: usize, stmt: &Stmt) {
 }
 
 fn dump_function(out: &mut String, depth: usize, function: &Function) {
-    dump_line(out, depth, &format!("fn {}", function.name));
+    dump_line(out, depth, &format!("fn {}{}", function.name,
+        if function.type_params.is_empty() { String::new() }
+        else { format!("[{}]", function.type_params.join(",")) }));
     for (i, (name, ty)) in function.args.iter().enumerate() {
         let rest = function.variadic && i + 1 == function.args.len();
         dump_line(
@@ -1801,7 +1873,9 @@ pub fn dump_module(module: &Module) -> String {
         dump_line(&mut out, 1, &format!("import {}", dump_str(&import.path)));
     }
     for decl in &module.records {
-        dump_line(&mut out, 1, &format!("record {}", decl.name));
+        dump_line(&mut out, 1, &format!("record {}{}", decl.name,
+            if decl.type_params.is_empty() { String::new() }
+            else { format!("[{}]", decl.type_params.join(",")) }));
         for (i, (field, ty)) in decl.fields.iter().enumerate() {
             dump_line(&mut out, 2, &format!("field {field} {}", dump_type(ty)));
             if let Some(default) = &decl.defaults[i] {

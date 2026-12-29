@@ -1543,3 +1543,24 @@ di dalam loop mengingat nilai iterasinya masing-masing. Contoh penuh:
 `examples/closure.gw`. Batasnya: lambda tidak bisa menangkap dirinya
 sendiri lewat variabel tempat ia disimpan (`let f = fn(...) = f(...)`
 ditolak); untuk rekursi pakai fungsi bernama.
+
+## 32. Versi 1.3.4 — generics
+
+Fungsi dan record bisa berparameter tipe. Compiler membuat salinan
+konkret per instansiasi (monomorfisasi), jadi tidak ada biaya runtime.
+
+```gw
+fn identity[T](x: T) -> T = x
+record Box[T] {
+    value: T,
+    fn get() -> T = self.value
+}
+let b: Box[int] = Box[int]{value: 5}
+print(identity("halo"), b.get())
+```
+
+Argumen tipe disimpulkan dari argumen panggilan, atau ditulis
+eksplisit: `identity[int](7)`. Method boleh punya parameter tipe
+sendiri, mis. `fn map[U](f: fn(T) -> U) -> Box[U]`. Batasnya: fungsi
+generik wajib tipe return eksplisit dan tidak bisa dilewatkan sebagai
+value. Contoh penuh: `examples/generics.gw`.

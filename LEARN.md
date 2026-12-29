@@ -1,3 +1,14 @@
+## Version 1.3.4 — generics
+
+Functions and records take type parameters:
+`fn identity[T](x: T) -> T`, `record Box[T] { value: T }`. The
+compiler monomorphizes one concrete copy per instantiation, so there
+is no runtime cost. Type arguments are inferred from call arguments
+or written explicitly (`identity[int](7)`). Methods may add their own
+parameters (`fn map[U](f: fn(T) -> U) -> Box[U]`). Generic functions
+need an explicit return type and cannot be passed as values. See
+`examples/generics.gw`.
+
 ## Version 1.3.3 — closure capture
 
 Lambdas capture enclosing locals **by reference**: a captured variable

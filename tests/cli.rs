@@ -1060,3 +1060,17 @@ fn closures_capture_by_reference() {
     );
     assert_eq!(out, "11 12 101\n28\n0 10 20\n");
 }
+
+#[test]
+fn generics_monomorphize() {
+    let out = run(
+        "fn identity[T](x: T) -> T = x\n\
+         fn first[T](xs: [T]) -> T = xs[0]\n\
+         record Box[T] { value: T, fn get() -> T = self.value\n\
+             fn map[U](f: fn(T) -> U) -> Box[U] = Box[U]{value: f(self.value)} }\n\
+         print(identity(42), identity(\"halo\"), first([10, 20]))\n\
+         let b: Box[int] = Box[int]{value: 5}\n\
+         print(b.get(), b.map(fn(x: int) -> str = \"n=\" + str(x)).get())",
+    );
+    assert_eq!(out, "42 halo 10\n5 n=5\n");
+}

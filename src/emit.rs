@@ -29,6 +29,7 @@ pub fn emit(
         current_ret: Type::Void,
         current_captures: Vec::new(),
         current_boxed: Vec::new(),
+        current_fn: String::new(),
     };
     c.line(format!("\nconst char gc_file[] = {};", quoted_bytes(file)));
     c.record_helpers();
@@ -65,6 +66,7 @@ pub fn emit(
         c.out.push('\n');
         c.next_temp = 0;
         c.current_ret = types.ret[&f.name].clone();
+        c.current_fn = f.name.clone();
         c.current_captures = types.captures.get(&f.name).cloned().unwrap_or_default();
         c.current_boxed = types.boxed.get(&f.name).cloned().unwrap_or_default();
         c.open(signature(f, types));
@@ -362,6 +364,7 @@ struct Emitter<'a> {
     current_ret: Type,
     current_captures: Vec<(String, Type)>,
     current_boxed: Vec<String>,
+    current_fn: String,
 }
 
 impl<'a> Emitter<'a> {
@@ -384,7 +387,18 @@ impl<'a> Emitter<'a> {
     }
 
     fn ty(&self, e: &Expr) -> &'a Type {
-        &self.types.expr[&e.pos]
+        // Default-value expressions are checked under the callee's
+        // name but emitted at the call site; fall back to any entry
+        // with the same position for those.
+        if let Some(ty) = self.types.expr.get(&(self.current_fn.clone(), e.pos)) {
+            return ty;
+        }
+        self.types
+            .expr
+            .iter()
+            .find(|((_, pos), _)| *pos == e.pos)
+            .map(|(_, ty)| ty)
+            .expect("checked expression type")
     }
 
     fn fresh(&mut self) -> String {
@@ -930,7 +944,7 @@ impl<'a> Emitter<'a> {
     // Emit prerequisites and return a C expression to be consumed once.
     fn expr(&mut self, e: &Expr) -> String {
         let ty = self.ty(e).clone();
-        if self.types.coerced.contains(&e.pos) {
+        if self.types.coerced.contains(&(self.current_fn.clone(), e.pos)) {
             if let Type::Optional(inner) = &ty {
                 let value = self.expr_raw(e);
                 return self.wrap_optional(value, inner);
@@ -1587,7 +1601,7 @@ impl<'a> Emitter<'a> {
         if self.program.contains_key(name) {
             return self.call_user(name, args, None, pos);
         }
-        if let Some(Type::Func(params, ret)) = self.types.local_calls.get(&src_pos).cloned() {
+        if let Some(Type::Func(params, ret)) = self.types.local_calls.get(&(self.current_fn.clone(), src_pos)).cloned() {
             let fn_ty = Type::Func(params.clone(), ret.clone());
             let place = self.var_place(name, &fn_ty);
             let fn_value = self.fresh();

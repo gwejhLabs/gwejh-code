@@ -4,13 +4,13 @@ use std::fmt;
 
 #[derive(Debug, Default)]
 pub struct Types {
-    pub expr: HashMap<usize, Type>,
+    pub expr: HashMap<(String, usize), Type>,
     pub ret: HashMap<String, Type>,
     pub records: Vec<RecordDecl>,
     pub enums: Vec<EnumDecl>,
     pub signatures: HashMap<String, Vec<Type>>,
-    pub coerced: std::collections::HashSet<usize>,
-    pub local_calls: HashMap<usize, Type>,
+    pub coerced: std::collections::HashSet<(String, usize)>,
+    pub local_calls: HashMap<(String, usize), Type>,
     pub consts: HashMap<String, ConstValue>,
     pub externs: Vec<ExternDecl>,
     /// Closure captures per lambda: (name, type) in slot order.
@@ -19,6 +19,15 @@ pub struct Types {
     /// per enclosing function name.
     pub boxed: HashMap<String, Vec<String>>,
     pub checked_fns: std::collections::HashSet<String>,
+    /// Final program after generic instantiation (monomorphization);
+    /// generic templates are removed, concrete clones added.
+    pub program: Vec<Function>,
+    /// Generic call sites in one checking pass: (function, pos) -> mangled name.
+    /// Expression types are keyed the same way, because instantiated
+    /// generic clones share source positions with their template.
+    pub generic_calls: HashMap<(String, usize), String>,
+    /// Instantiations to create: (template name, concrete type arguments).
+    pub generic_insts: Vec<(String, Vec<Type>)>,
 }
 
 impl fmt::Display for Type {
@@ -113,11 +122,22 @@ fn validate_type(
     records: &HashMap<&str, &RecordDecl>,
     enums: &HashMap<&str, &EnumDecl>,
 ) -> Result<Type, Error> {
+    validate_type_params(ty, pos, records, enums, &[])
+}
+
+fn validate_type_params(
+    ty: &Type,
+    pos: usize,
+    records: &HashMap<&str, &RecordDecl>,
+    enums: &HashMap<&str, &EnumDecl>,
+    allowed: &[String],
+) -> Result<Type, Error> {
     fn inner(
         ty: &Type,
         pos: usize,
         records: &HashMap<&str, &RecordDecl>,
         enums: &HashMap<&str, &EnumDecl>,
+        allowed: &[String],
         top: bool,
     ) -> Result<Type, Error> {
         Ok(match ty {
@@ -125,27 +145,27 @@ fn validate_type(
                 if **item == Type::Void || matches!(**item, Type::Tuple(_)) {
                     return Err(Error::new(pos, "E203", "void/tuple cannot be stored in an array"));
                 }
-                Type::Array(Box::new(inner(item, pos, records, enums, false)?))
+                Type::Array(Box::new(inner(item, pos, records, enums, allowed, false)?))
             }
             Type::Map(item) => {
                 if **item == Type::Void || matches!(**item, Type::Tuple(_)) {
                     return Err(Error::new(pos, "E203", "void/tuple cannot be stored in a map"));
                 }
-                Type::Map(Box::new(inner(item, pos, records, enums, false)?))
+                Type::Map(Box::new(inner(item, pos, records, enums, allowed, false)?))
             }
             Type::Optional(item) => {
                 if matches!(**item, Type::Void | Type::Tuple(_) | Type::Optional(_)) {
                     return Err(Error::new(pos, "E203", "optional cannot wrap void, tuple or optional"));
                 }
-                Type::Optional(Box::new(inner(item, pos, records, enums, false)?))
+                Type::Optional(Box::new(inner(item, pos, records, enums, allowed, false)?))
             }
             Type::Result(ok, err) => {
                 if matches!(**ok, Type::Void | Type::Tuple(_)) || matches!(**err, Type::Void | Type::Tuple(_)) {
                     return Err(Error::new(pos, "E203", "result cannot wrap void or tuple"));
                 }
                 Type::Result(
-                    Box::new(inner(ok, pos, records, enums, false)?),
-                    Box::new(inner(err, pos, records, enums, false)?),
+                    Box::new(inner(ok, pos, records, enums, allowed, false)?),
+                    Box::new(inner(err, pos, records, enums, allowed, false)?),
                 )
             }
             Type::Tuple(items) => {
@@ -157,15 +177,44 @@ fn validate_type(
                     if matches!(item, Type::Void | Type::Tuple(_)) {
                         return Err(Error::new(pos, "E203", "tuple cannot contain void or tuple"));
                     }
-                    out.push(inner(item, pos, records, enums, false)?);
+                    out.push(inner(item, pos, records, enums, allowed, false)?);
                 }
                 Type::Tuple(out)
             }
             Type::Func(params, ret) => Type::Func(
-                params.iter().map(|p| inner(p, pos, records, enums, false)).collect::<Result<_, _>>()?,
-                Box::new(inner(ret, pos, records, enums, false)?),
+                params.iter().map(|p| inner(p, pos, records, enums, allowed, false)).collect::<Result<_, _>>()?,
+                Box::new(inner(ret, pos, records, enums, allowed, false)?),
             ),
+            Type::Record(name) if allowed.iter().any(|p| p == name) => Type::Record(name.clone()),
+            Type::Record(name)
+                if split_mangled(name).is_some_and(|(base, args)| {
+                    records
+                        .get(base)
+                        .is_some_and(|d| d.type_params.len() == args.len())
+                        && args.iter().all(|a| {
+                            inner(a, pos, records, enums, allowed, false).is_ok()
+                        })
+                }) =>
+            {
+                Type::Record(name.clone())
+            }
             Type::Record(name) if enums.contains_key(name.as_str()) => Type::Enum(name.clone()),
+            Type::Record(name)
+                if records.get(name.as_str()).is_some_and(|d| {
+                    !d.type_params.is_empty()
+                        && !d.type_params.iter().all(|p| allowed.contains(p))
+                }) =>
+            {
+                let decl = records[name.as_str()];
+                return Err(Error::new(
+                    pos,
+                    "E216",
+                    format!(
+                        "record '{name}' is generic; write {name}[{}]",
+                        decl.type_params.join(", ")
+                    ),
+                ));
+            }
             Type::Record(name) if !records.contains_key(name.as_str()) => {
                 return Err(Error::new(
                     pos,
@@ -176,7 +225,7 @@ fn validate_type(
             other => other.clone(),
         })
     }
-    inner(ty, pos, records, enums, true)
+    inner(ty, pos, records, enums, allowed, true)
 }
 
 // Resolve a const value: a literal, a negated numeric literal, or a
@@ -276,6 +325,828 @@ pub fn check(
     const_decls: &[ConstDecl],
     extern_decls: &[ExternDecl],
 ) -> Result<Types, Error> {
+    let mut program: Vec<Function> = program.to_vec();
+    let mut decls: Vec<RecordDecl> = decls.to_vec();
+    for _ in 0..64 {
+        while expand_generic_records(&mut program, &mut decls)? {}
+        let mut types = check_once(&program, &decls, enum_decls, const_decls, extern_decls)?;
+        if types.generic_calls.is_empty() {
+            // Templates never reach the emitter.
+            program.retain(|f| f.type_params.is_empty());
+            types.records.retain(|d| d.type_params.is_empty());
+            types.program = program;
+            return Ok(types);
+        }
+        for f in program.iter_mut() {
+            let name = f.name.clone();
+            rewrite_generic_calls(&mut f.body, &name, &types.generic_calls);
+        }
+        for (template, args) in &types.generic_insts {
+            let mangled = mangle(template, args);
+            if program.iter().any(|f| f.name == mangled) {
+                continue;
+            }
+            let Some(source) = program.iter().find(|f| &f.name == template).cloned() else {
+                continue;
+            };
+            let map: HashMap<String, Type> = source
+                .type_params
+                .iter()
+                .cloned()
+                .zip(args.iter().cloned())
+                .collect();
+            let mut clone = subst_function(&source, &map);
+            clone.name = mangled;
+            clone.type_params = Vec::new();
+            program.push(clone);
+        }
+        if program.len() > 4096 {
+            return Err(Error::new(
+                0,
+                "E216",
+                "generic instantiation did not converge (recursive generic call with growing types?)",
+            ));
+        }
+    }
+    Err(Error::new(
+        0,
+        "E216",
+        "generic instantiation did not converge (recursive generic call with growing types?)",
+    ))
+}
+
+// ---- Generics by monomorphization ----
+// `fn identity[T](x: T) -> T` and `record Box[T] { value: T }` are
+// templates. A checking pass records each generic call site and the
+// concrete type arguments inferred there; the wrapper below rewrites
+// those call sites to mangled names (`identity[int]`), appends a
+// substituted clone of the template, and checks again. Generic record
+// instantiations named in types or literals (`Box[int]`) are expanded
+// before each pass. Templates never reach the emitter.
+
+fn split_mangled(name: &str) -> Option<(&str, Vec<Type>)> {
+    let open = name.find('[')?;
+    if !name.ends_with(']') {
+        return None;
+    }
+    let base = &name[..open];
+    let inner = &name[open + 1..name.len() - 1];
+    let mut args = Vec::new();
+    let mut rest = inner;
+    loop {
+        let (ty, tail) = parse_type_text(rest)?;
+        args.push(ty);
+        rest = tail.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        rest = rest.strip_prefix(',')?.trim_start();
+    }
+    Some((base, args))
+}
+
+fn parse_type_text(text: &str) -> Option<(Type, &str)> {
+    let text = text.trim_start();
+    if let Some(rest) = text.strip_prefix('[') {
+        let (item, rest) = parse_type_text(rest)?;
+        let rest = rest.trim_start().strip_prefix(']')?;
+        return Some((finish_type_text(Type::Array(Box::new(item)), rest)));
+    }
+    if let Some(rest) = text.strip_prefix("{str:") {
+        let (item, rest) = parse_type_text(rest)?;
+        let rest = rest.trim_start().strip_prefix('}')?;
+        return Some(finish_type_text(Type::Map(Box::new(item)), rest));
+    }
+    if let Some(rest) = text.strip_prefix("fn(") {
+        let mut params = Vec::new();
+        let mut rest = rest;
+        if !rest.starts_with(')') {
+            loop {
+                let (ty, tail) = parse_type_text(rest)?;
+                params.push(ty);
+                rest = tail.trim_start();
+                if let Some(tail) = rest.strip_prefix(',') {
+                    rest = tail;
+                } else {
+                    break;
+                }
+            }
+        }
+        let rest = rest.strip_prefix(')')?.trim_start().strip_prefix("->")?;
+        let (ret, rest) = parse_type_text(rest)?;
+        return Some((Type::Func(params, Box::new(ret)), rest));
+    }
+    if text.starts_with('(') {
+        // Tuple, or `(ok, err)!` result.
+        let mut items = Vec::new();
+        let mut rest = &text[1..];
+        loop {
+            let (ty, tail) = parse_type_text(rest)?;
+            items.push(ty);
+            rest = tail.trim_start();
+            if let Some(tail) = rest.strip_prefix(',') {
+                rest = tail;
+            } else {
+                break;
+            }
+        }
+        let rest = rest.strip_prefix(')')?;
+        if let Some(rest) = rest.strip_prefix('!') {
+            if items.len() == 2 {
+                let err = items.pop().unwrap();
+                let ok = items.pop().unwrap();
+                return Some((Type::Result(Box::new(ok), Box::new(err)), rest));
+            }
+            return None;
+        }
+        return Some(finish_type_text(Type::Tuple(items), rest));
+    }
+    let end = text
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(text.len());
+    if end == 0 {
+        return None;
+    }
+    let name = &text[..end];
+    let rest = &text[end..];
+    let base = match name {
+        "int" => Type::Int,
+        "float" => Type::Float,
+        "bool" => Type::Bool,
+        "str" => Type::Str,
+        "bytes" => Type::Bytes,
+        "void" => Type::Void,
+        _ => {
+            if let Some(rest) = rest.strip_prefix('[') {
+                // Name[args]: find the matching close bracket.
+                let mut depth = 1usize;
+                let mut close = None;
+                for (i, c) in rest.char_indices() {
+                    match c {
+                        '[' | '(' | '{' => depth += 1,
+                        ']' | ')' | '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                close = Some(i);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let close = close?;
+                let mangled = format!("{name}[{}]", &rest[..close]);
+                return Some(finish_type_text(Type::Record(mangled), &rest[close + 1..]));
+            }
+            Type::Record(name.to_string())
+        }
+    };
+    Some(finish_type_text(base, rest))
+}
+
+fn finish_type_text(base: Type, rest: &str) -> (Type, &str) {
+    if let Some(rest) = rest.strip_prefix('?') {
+        (Type::Optional(Box::new(base)), rest)
+    } else if let Some(rest) = rest.strip_prefix('!') {
+        (Type::Result(Box::new(base), Box::new(Type::Str)), rest)
+    } else {
+        (base, rest)
+    }
+}
+
+fn mangle(base: &str, args: &[Type]) -> String {
+    format!(
+        "{base}[{}]",
+        args.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(",")
+    )
+}
+
+fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
+    match ty {
+        Type::Record(name) => {
+            if let Some(concrete) = map.get(name) {
+                return concrete.clone();
+            }
+            if let Some((base, args)) = split_mangled(name) {
+                let args: Vec<Type> = args.iter().map(|a| subst_type(a, map)).collect();
+                return Type::Record(mangle(base, &args));
+            }
+            ty.clone()
+        }
+        Type::Array(item) => Type::Array(Box::new(subst_type(item, map))),
+        Type::Map(item) => Type::Map(Box::new(subst_type(item, map))),
+        Type::Optional(item) => Type::Optional(Box::new(subst_type(item, map))),
+        Type::Tuple(items) => {
+            Type::Tuple(items.iter().map(|i| subst_type(i, map)).collect())
+        }
+        Type::Func(params, ret) => Type::Func(
+            params.iter().map(|p| subst_type(p, map)).collect(),
+            Box::new(subst_type(ret, map)),
+        ),
+        Type::Result(ok, err) => Type::Result(
+            Box::new(subst_type(ok, map)),
+            Box::new(subst_type(err, map)),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn subst_expr(e: &mut Expr, map: &HashMap<String, Type>) {
+    match &mut e.kind {
+        ExprKind::Record(name, fields) => {
+            if let Type::Record(mangled) = subst_type(&Type::Record(name.clone()), map) {
+                *name = mangled;
+            }
+            for (_, value) in fields {
+                subst_expr(value, map);
+            }
+        }
+        ExprKind::Call(name, args) => {
+            if let Some((base, type_args)) = split_mangled(name) {
+                let type_args: Vec<Type> =
+                    type_args.iter().map(|a| subst_type(a, map)).collect();
+                *name = mangle(base, &type_args);
+            }
+            for arg in args {
+                subst_expr(arg, map);
+            }
+        }
+        ExprKind::CallExpr(callee, args) => {
+            subst_expr(callee, map);
+            for arg in args {
+                subst_expr(arg, map);
+            }
+        }
+        ExprKind::MethodCall(object, _, args, _) => {
+            subst_expr(object, map);
+            for arg in args {
+                subst_expr(arg, map);
+            }
+        }
+        ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
+            for item in items {
+                subst_expr(item, map);
+            }
+        }
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+            subst_expr(a, map);
+            subst_expr(b, map);
+        }
+        ExprKind::Choose(a, b, c) => {
+            subst_expr(a, map);
+            subst_expr(b, map);
+            subst_expr(c, map);
+        }
+        ExprKind::Unary(_, a)
+        | ExprKind::Field(a, _)
+        | ExprKind::OptField(a, _)
+        | ExprKind::Spread(a)
+        | ExprKind::Try(a) => subst_expr(a, map),
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                subst_expr(k, map);
+                subst_expr(v, map);
+            }
+        }
+        ExprKind::Slice(a, b, c) => {
+            subst_expr(a, map);
+            if let Some(b) = b {
+                subst_expr(b, map);
+            }
+            if let Some(c) = c {
+                subst_expr(c, map);
+            }
+        }
+        ExprKind::Comprehension(proj, _, source, pred)
+        | ExprKind::Reduce(_, proj, _, source, pred) => {
+            subst_expr(proj, map);
+            subst_expr(source, map);
+            if let Some(pred) = pred {
+                subst_expr(pred, map);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn subst_block(stmts: &mut [Stmt], map: &HashMap<String, Type>) {
+    for stmt in stmts {
+        match &mut stmt.kind {
+            StmtKind::Let(_, annotation, e) => {
+                if let Some(ty) = annotation {
+                    *ty = subst_type(ty, map);
+                }
+                subst_expr(e, map);
+            }
+            StmtKind::LetPattern(_, _, e) => subst_expr(e, map),
+            StmtKind::Assign(target, _, e) => {
+                subst_expr(target, map);
+                subst_expr(e, map);
+            }
+            StmtKind::If(cond, yes, no) => {
+                subst_expr(cond, map);
+                subst_block(yes, map);
+                subst_block(no, map);
+            }
+            StmtKind::IfLet(_, source, yes, no, _) => {
+                subst_expr(source, map);
+                subst_block(yes, map);
+                subst_block(no, map);
+            }
+            StmtKind::While(cond, body) => {
+                subst_expr(cond, map);
+                subst_block(body, map);
+            }
+            StmtKind::For(_, source, body) | StmtKind::ForPair(_, _, source, body) => {
+                subst_expr(source, map);
+                subst_block(body, map);
+            }
+            StmtKind::Match(subject, cases, otherwise) => {
+                subst_expr(subject, map);
+                for (pattern, body) in cases {
+                    subst_expr(pattern, map);
+                    subst_block(body, map);
+                }
+                subst_block(otherwise, map);
+            }
+            StmtKind::Return(Some(e)) | StmtKind::Expr(e) => subst_expr(e, map),
+            _ => {}
+        }
+    }
+}
+
+fn subst_function(f: &Function, map: &HashMap<String, Type>) -> Function {
+    let mut clone = f.clone();
+    clone.args = f
+        .args
+        .iter()
+        .map(|(name, ty)| (name.clone(), subst_type(ty, map)))
+        .collect();
+    clone.ret = f.ret.as_ref().map(|ty| subst_type(ty, map));
+    for default in clone.defaults.iter_mut().flatten() {
+        subst_expr(default, map);
+    }
+    subst_block(&mut clone.body, map);
+    clone
+}
+
+fn collect_type_names(ty: &Type, out: &mut Vec<String>) {
+    match ty {
+        Type::Record(name) => {
+            if name.contains('[') {
+                out.push(name.clone());
+            }
+            if let Some((_, args)) = split_mangled(name) {
+                for arg in &args {
+                    collect_type_names(arg, out);
+                }
+            }
+        }
+        Type::Array(item) | Type::Map(item) | Type::Optional(item) => {
+            collect_type_names(item, out)
+        }
+        Type::Tuple(items) => items.iter().for_each(|i| collect_type_names(i, out)),
+        Type::Func(params, ret) => {
+            params.iter().for_each(|p| collect_type_names(p, out));
+            collect_type_names(ret, out);
+        }
+        Type::Result(ok, err) => {
+            collect_type_names(ok, out);
+            collect_type_names(err, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_expr_names(e: &Expr, out: &mut Vec<String>) {
+    match &e.kind {
+        ExprKind::Record(name, fields) => {
+            if name.contains('[') {
+                out.push(name.clone());
+            }
+            for (_, value) in fields {
+                collect_expr_names(value, out);
+            }
+        }
+        ExprKind::Call(_, args) => args.iter().for_each(|a| collect_expr_names(a, out)),
+        ExprKind::CallExpr(callee, args) => {
+            collect_expr_names(callee, out);
+            args.iter().for_each(|a| collect_expr_names(a, out));
+        }
+        ExprKind::MethodCall(object, _, args, _) => {
+            collect_expr_names(object, out);
+            args.iter().for_each(|a| collect_expr_names(a, out));
+        }
+        ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
+            items.iter().for_each(|i| collect_expr_names(i, out))
+        }
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+            collect_expr_names(a, out);
+            collect_expr_names(b, out);
+        }
+        ExprKind::Choose(a, b, c) => {
+            collect_expr_names(a, out);
+            collect_expr_names(b, out);
+            collect_expr_names(c, out);
+        }
+        ExprKind::Unary(_, a)
+        | ExprKind::Field(a, _)
+        | ExprKind::OptField(a, _)
+        | ExprKind::Spread(a)
+        | ExprKind::Try(a) => collect_expr_names(a, out),
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                collect_expr_names(k, out);
+                collect_expr_names(v, out);
+            }
+        }
+        ExprKind::Slice(a, b, c) => {
+            collect_expr_names(a, out);
+            if let Some(b) = b {
+                collect_expr_names(b, out);
+            }
+            if let Some(c) = c {
+                collect_expr_names(c, out);
+            }
+        }
+        ExprKind::Comprehension(proj, _, source, pred)
+        | ExprKind::Reduce(_, proj, _, source, pred) => {
+            collect_expr_names(proj, out);
+            collect_expr_names(source, out);
+            if let Some(pred) = pred {
+                collect_expr_names(pred, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_block_names(stmts: &[Stmt], out: &mut Vec<String>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::Let(_, annotation, e) => {
+                if let Some(ty) = annotation {
+                    collect_type_names(ty, out);
+                }
+                collect_expr_names(e, out);
+            }
+            StmtKind::LetPattern(_, _, e) => collect_expr_names(e, out),
+            StmtKind::Assign(target, _, e) => {
+                collect_expr_names(target, out);
+                collect_expr_names(e, out);
+            }
+            StmtKind::If(cond, yes, no) => {
+                collect_expr_names(cond, out);
+                collect_block_names(yes, out);
+                collect_block_names(no, out);
+            }
+            StmtKind::IfLet(_, source, yes, no, _) => {
+                collect_expr_names(source, out);
+                collect_block_names(yes, out);
+                collect_block_names(no, out);
+            }
+            StmtKind::While(cond, body) => {
+                collect_expr_names(cond, out);
+                collect_block_names(body, out);
+            }
+            StmtKind::For(_, source, body) | StmtKind::ForPair(_, _, source, body) => {
+                collect_expr_names(source, out);
+                collect_block_names(body, out);
+            }
+            StmtKind::Match(subject, cases, otherwise) => {
+                collect_expr_names(subject, out);
+                for (pattern, body) in cases {
+                    collect_expr_names(pattern, out);
+                    collect_block_names(body, out);
+                }
+                collect_block_names(otherwise, out);
+            }
+            StmtKind::Return(Some(e)) | StmtKind::Expr(e) => collect_expr_names(e, out),
+            _ => {}
+        }
+    }
+}
+
+// Expand every `Box[int]` named in the program into a concrete record
+// declaration plus concrete method clones. Returns true if anything
+// was added (nested instantiations may need another round).
+fn expand_generic_records(
+    program: &mut Vec<Function>,
+    decls: &mut Vec<RecordDecl>,
+) -> Result<bool, Error> {
+    let mut candidates: Vec<String> = Vec::new();
+    for f in program.iter() {
+        for (_, ty) in &f.args {
+            collect_type_names(ty, &mut candidates);
+        }
+        if let Some(ret) = &f.ret {
+            collect_type_names(ret, &mut candidates);
+        }
+        collect_block_names(&f.body, &mut candidates);
+    }
+    for decl in decls.iter() {
+        for (_, ty) in &decl.fields {
+            collect_type_names(ty, &mut candidates);
+        }
+    }
+    // Candidates still mentioning a type parameter (Box[U] inside a
+    // generic method) expand later, once substitution makes them
+    // concrete.
+    let placeholders: std::collections::HashSet<String> = program
+        .iter()
+        .flat_map(|f| f.type_params.iter().cloned())
+        .chain(decls.iter().flat_map(|d| d.type_params.iter().cloned()))
+        .collect();
+    fn has_placeholder(ty: &Type, placeholders: &std::collections::HashSet<String>) -> bool {
+        match ty {
+            Type::Record(name) => {
+                placeholders.contains(name)
+                    || split_mangled(name).is_some_and(|(_, args)| {
+                        args.iter().any(|a| has_placeholder(a, placeholders))
+                    })
+            }
+            Type::Array(i) | Type::Map(i) | Type::Optional(i) => {
+                has_placeholder(i, placeholders)
+            }
+            Type::Tuple(items) => items.iter().any(|i| has_placeholder(i, placeholders)),
+            Type::Func(params, ret) => {
+                params.iter().any(|p| has_placeholder(p, placeholders))
+                    || has_placeholder(ret, placeholders)
+            }
+            Type::Result(ok, err) => {
+                has_placeholder(ok, placeholders) || has_placeholder(err, placeholders)
+            }
+            _ => false,
+        }
+    }
+    let mut added = false;
+    for candidate in candidates {
+        if decls.iter().any(|d| d.name == candidate) {
+            continue;
+        }
+        let Some((base, args)) = split_mangled(&candidate) else {
+            continue;
+        };
+        if args.iter().any(|a| has_placeholder(a, &placeholders)) {
+            continue;
+        }
+        let Some(template) = decls
+            .iter()
+            .find(|d| d.name == base && !d.type_params.is_empty())
+            .cloned()
+        else {
+            continue;
+        };
+        if args.len() != template.type_params.len() {
+            return Err(Error::new(
+                template.pos,
+                "E216",
+                format!(
+                    "record '{base}' takes {} type argument(s), got {}",
+                    template.type_params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let mut map: HashMap<String, Type> = template
+            .type_params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        map.insert(base.to_string(), Type::Record(candidate.clone()));
+        let mut decl = template.clone();
+        decl.name = candidate.clone();
+        decl.type_params = Vec::new();
+        decl.fields = template
+            .fields
+            .iter()
+            .map(|(name, ty)| (name.clone(), subst_type(ty, &map)))
+            .collect();
+        for default in decl.defaults.iter_mut().flatten() {
+            subst_expr(default, &map);
+        }
+        decls.push(decl);
+        // Concrete method clones: Box.get -> Box[int].get. A method
+        // with its own type parameters stays generic in the clone.
+        let methods: Vec<Function> = program
+            .iter()
+            .filter(|f| {
+                f.name
+                    .strip_prefix(&format!("{base}."))
+                    .is_some_and(|m| !m.contains('.'))
+            })
+            .cloned()
+            .collect();
+        for method in methods {
+            let suffix = method.name[base.len()..].to_string();
+            let mut clone = subst_function(&method, &map);
+            clone.name = format!("{candidate}{suffix}");
+            clone.type_params = method
+                .type_params
+                .iter()
+                .filter(|p| !template.type_params.contains(p))
+                .cloned()
+                .collect();
+            if !program.iter().any(|f| f.name == clone.name) {
+                program.push(clone);
+            }
+        }
+        added = true;
+    }
+    Ok(added)
+}
+
+fn rewrite_generic_calls(stmts: &mut [Stmt], function: &str, calls: &HashMap<(String, usize), String>) {
+    fn expr(e: &mut Expr, function: &str, calls: &HashMap<(String, usize), String>) {
+        match &mut e.kind {
+            ExprKind::Call(name, args) => {
+                if let Some(mangled) = calls.get(&(function.to_string(), e.pos)) {
+                    *name = mangled.clone();
+                }
+                for arg in args {
+                    expr(arg, function, calls);
+                }
+            }
+            ExprKind::MethodCall(object, method, args, _) => {
+                if let Some(mangled) = calls.get(&(function.to_string(), e.pos)) {
+                    *method = mangled.clone();
+                }
+                expr(object, function, calls);
+                for arg in args {
+                    expr(arg, function, calls);
+                }
+            }
+            ExprKind::CallExpr(callee, args) => {
+                expr(callee, function, calls);
+                for arg in args {
+                    expr(arg, function, calls);
+                }
+            }
+            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
+                for item in items {
+                    expr(item, function, calls);
+                }
+            }
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+                expr(a, function, calls);
+                expr(b, function, calls);
+            }
+            ExprKind::Choose(a, b, c) => {
+                expr(a, function, calls);
+                expr(b, function, calls);
+                expr(c, function, calls);
+            }
+            ExprKind::Unary(_, a)
+            | ExprKind::Field(a, _)
+            | ExprKind::OptField(a, _)
+            | ExprKind::Spread(a)
+            | ExprKind::Try(a) => expr(a, function, calls),
+            ExprKind::Record(_, fields) => {
+                for (_, value) in fields {
+                    expr(value, function, calls);
+                }
+            }
+            ExprKind::Map(entries) => {
+                for (k, v) in entries {
+                    expr(k, function, calls);
+                    expr(v, function, calls);
+                }
+            }
+            ExprKind::Slice(a, b, c) => {
+                expr(a, function, calls);
+                if let Some(b) = b {
+                    expr(b, function, calls);
+                }
+                if let Some(c) = c {
+                    expr(c, function, calls);
+                }
+            }
+            ExprKind::Comprehension(proj, _, source, pred)
+            | ExprKind::Reduce(_, proj, _, source, pred) => {
+                expr(proj, function, calls);
+                expr(source, function, calls);
+                if let Some(pred) = pred {
+                    expr(pred, function, calls);
+                }
+            }
+            _ => {}
+        }
+    }
+    for stmt in stmts {
+        match &mut stmt.kind {
+            StmtKind::Let(_, _, e) | StmtKind::LetPattern(_, _, e) => expr(e, function, calls),
+            StmtKind::Assign(target, _, e) => {
+                expr(target, function, calls);
+                expr(e, function, calls);
+            }
+            StmtKind::If(cond, yes, no) => {
+                expr(cond, function, calls);
+                rewrite_generic_calls(yes, function, calls);
+                rewrite_generic_calls(no, function, calls);
+            }
+            StmtKind::IfLet(_, source, yes, no, _) => {
+                expr(source, function, calls);
+                rewrite_generic_calls(yes, function, calls);
+                rewrite_generic_calls(no, function, calls);
+            }
+            StmtKind::While(cond, body) => {
+                expr(cond, function, calls);
+                rewrite_generic_calls(body, function, calls);
+            }
+            StmtKind::For(_, source, body) | StmtKind::ForPair(_, _, source, body) => {
+                expr(source, function, calls);
+                rewrite_generic_calls(body, function, calls);
+            }
+            StmtKind::Match(subject, cases, otherwise) => {
+                expr(subject, function, calls);
+                for (pattern, body) in cases {
+                    expr(pattern, function, calls);
+                    rewrite_generic_calls(body, function, calls);
+                }
+                rewrite_generic_calls(otherwise, function, calls);
+            }
+            StmtKind::Return(Some(e)) | StmtKind::Expr(e) => expr(e, function, calls),
+            _ => {}
+        }
+    }
+}
+
+fn unify(
+    pattern: &Type,
+    got: &Type,
+    params: &[String],
+    map: &mut HashMap<String, Type>,
+    pos: usize,
+) -> Result<(), Error> {
+    match (pattern, got) {
+        (Type::Record(name), _) if params.iter().any(|p| p == name) => {
+            match map.get(name) {
+                Some(existing) if existing != got => Err(Error::new(
+                    pos,
+                    "E211",
+                    format!("type parameter {name}: expected {existing}, got {got}"),
+                )),
+                _ => {
+                    map.insert(name.clone(), got.clone());
+                    Ok(())
+                }
+            }
+        }
+        (Type::Record(p), Type::Record(g)) => {
+            if let (Some((pb, pa)), Some((gb, ga))) = (split_mangled(p), split_mangled(g)) {
+                if pb == gb && pa.len() == ga.len() {
+                    for (p, g) in pa.iter().zip(ga.iter()) {
+                        unify(p, g, params, map, pos)?;
+                    }
+                    return Ok(());
+                }
+            }
+            if p == g {
+                Ok(())
+            } else {
+                Err(Error::new(
+                    pos,
+                    "E211",
+                    format!("argument: expected {pattern}, got {got}"),
+                ))
+            }
+        }
+        (Type::Array(p), Type::Array(g))
+        | (Type::Map(p), Type::Map(g))
+        | (Type::Optional(p), Type::Optional(g)) => unify(p, g, params, map, pos),
+        (Type::Tuple(p), Type::Tuple(g)) if p.len() == g.len() => {
+            for (p, g) in p.iter().zip(g.iter()) {
+                unify(p, g, params, map, pos)?;
+            }
+            Ok(())
+        }
+        (Type::Func(pp, pr), Type::Func(gp, gr)) if pp.len() == gp.len() => {
+            for (p, g) in pp.iter().zip(gp.iter()) {
+                unify(p, g, params, map, pos)?;
+            }
+            unify(pr, gr, params, map, pos)
+        }
+        (Type::Result(po, pe), Type::Result(go, ge)) => {
+            unify(po, go, params, map, pos)?;
+            unify(pe, ge, params, map, pos)
+        }
+        _ if pattern == got => Ok(()),
+        _ => Err(Error::new(
+            pos,
+            "E211",
+            format!("argument: expected {pattern}, got {got}"),
+        )),
+    }
+}
+
+fn check_once(
+    program: &[Function],
+    decls: &[RecordDecl],
+    enum_decls: &[EnumDecl],
+    const_decls: &[ConstDecl],
+    extern_decls: &[ExternDecl],
+) -> Result<Types, Error> {
     let mut ids = HashMap::new();
     // Built-in records for JSON/date/test helpers, unless the program
     // declares its own with the same name.
@@ -283,7 +1154,7 @@ pub fn check(
     let field = |name: &str, ty: Type| (name.to_string(), ty);
     if !owned_decls.iter().any(|d| d.name == "Json") {
         owned_decls.push(RecordDecl {
-            name: "Json".into(),
+            name: "Json".into(), type_params: Vec::new(),
             fields: vec![
                 field("kind", Type::Int), field("b", Type::Bool), field("i", Type::Int),
                 field("f", Type::Float), field("s", Type::Str),
@@ -297,7 +1168,7 @@ pub fn check(
     }
     if !owned_decls.iter().any(|d| d.name == "DateTime") {
         owned_decls.push(RecordDecl {
-            name: "DateTime".into(),
+            name: "DateTime".into(), type_params: Vec::new(),
             fields: ["year", "month", "day", "hour", "minute", "second", "weekday", "yearday"]
                 .iter().map(|n| field(n, Type::Int)).collect(),
             defaults: vec![None; 8],
@@ -307,7 +1178,7 @@ pub fn check(
     }
     if !owned_decls.iter().any(|d| d.name == "TestCtx") {
         owned_decls.push(RecordDecl {
-            name: "TestCtx".into(),
+            name: "TestCtx".into(), type_params: Vec::new(),
             fields: vec![field("passed", Type::Int), field("failed", Type::Int)],
             defaults: vec![None; 2],
             methods: Vec::new(),
@@ -371,7 +1242,7 @@ pub fn check(
                     format!("field '{field}' cannot be void"),
                 ));
             }
-            validate_type(ty, decl.pos, &records, &enums)?;
+            validate_type_params(ty, decl.pos, &records, &enums, &decl.type_params)?;
         }
     }
     // Register consts before functions so bodies can use them and name
@@ -499,7 +1370,7 @@ pub fn check(
             if *ty == Type::Void {
                 return Err(Error::new(f.pos, "E203", format!("parameter '{name}' cannot be void")));
             }
-            signature.push(validate_type(ty, f.pos, &records, &enums)?);
+            signature.push(validate_type_params(ty, f.pos, &records, &enums, &f.type_params)?);
             let has_default = f.defaults.get(index).is_some_and(|d| d.is_some());
             if has_default { seen_default = true; }
             if seen_default && !has_default && !(f.variadic && index + 1 == f.args.len()) {
@@ -507,8 +1378,15 @@ pub fn check(
             }
         }
         types.signatures.insert(f.name.clone(), signature);
+        if !f.type_params.is_empty() && f.ret.is_none() {
+            return Err(Error::new(
+                f.pos,
+                "E208",
+                format!("generic function '{}' needs an explicit return type", f.name),
+            ));
+        }
         if let Some(ty) = &f.ret {
-            let ty = validate_type(ty, f.pos, &records, &enums)?;
+            let ty = validate_type_params(ty, f.pos, &records, &enums, &f.type_params)?;
             types.ret.insert(f.name.clone(), ty);
         }
     }
@@ -532,7 +1410,7 @@ pub fn check(
     for i in call_order(program, &ids)? {
         // Lambdas are checked at their definition site, where the
         // enclosing scope (and therefore capture types) is known.
-        if program[i].name.starts_with("__lambda_") {
+        if program[i].name.starts_with("__lambda_") || !program[i].type_params.is_empty() {
             continue;
         }
         check_one(&ctx, &mut types, i)?;
@@ -556,6 +1434,9 @@ struct CheckCtx<'a, 'b> {
 
 fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
     let f = &ctx.program[i];
+    if !f.type_params.is_empty() {
+        return Ok(());
+    }
     if !types.checked_fns.insert(f.name.clone()) {
         return Ok(());
     }
@@ -986,6 +1867,29 @@ impl<'a> Body<'a, '_> {
     }
 
     fn field_type(&self, record: &str, field: &str, pos: usize) -> Result<Type, Error> {
+        if !self.records.contains_key(record) {
+            // Generic instantiation not expanded yet (it appears as a
+            // generic call's return type); answer from the template.
+            // The expansion wrapper creates the concrete decl before
+            // the next pass.
+            if let Some((base, args)) = split_mangled(record) {
+                if let Some(template) = self.records.get(base) {
+                    if template.type_params.len() == args.len() {
+                        let map: HashMap<String, Type> = template
+                            .type_params
+                            .iter()
+                            .cloned()
+                            .zip(args.iter().cloned())
+                            .collect();
+                        if let Some((_, ty)) =
+                            template.fields.iter().find(|(n, _)| n == field)
+                        {
+                            return Ok(subst_type(ty, &map));
+                        }
+                    }
+                }
+            }
+        }
         let decl = self.records[record];
         let (_, ty) = decl.fields.iter().find(|(n, _)| n == field).ok_or_else(|| {
             Error::new(pos, "E217", format!(
@@ -1207,19 +2111,19 @@ impl<'a> Body<'a, '_> {
         if let Some(want) = expected {
             match (want, &e.kind) {
                 (Type::Optional(_), ExprKind::NoneLit) => {
-                    self.types.expr.insert(e.pos, want.clone());
+                    self.types.expr.insert((self.current_fn.to_string(), e.pos), want.clone());
                     return Ok(want.clone());
                 }
                 (Type::Optional(_), ExprKind::Var(name)) if name == "none"
                     && !self.locals.contains_key(name.as_str()) => {
-                    self.types.expr.insert(e.pos, want.clone());
+                    self.types.expr.insert((self.current_fn.to_string(), e.pos), want.clone());
                     return Ok(want.clone());
                 }
                 (Type::Optional(inner), _) => {
                     let got = self.expr_expected(e, Some(inner))?;
                     if got == **inner {
-                        self.types.coerced.insert(e.pos);
-                        self.types.expr.insert(e.pos, want.clone());
+                        self.types.coerced.insert((self.current_fn.to_string(), e.pos));
+                        self.types.expr.insert((self.current_fn.to_string(), e.pos), want.clone());
                         return Ok(want.clone());
                     }
                     if got == *want {
@@ -1230,13 +2134,13 @@ impl<'a> Body<'a, '_> {
                 (Type::Result(ok, _), ExprKind::Call(name, args)) if name == "ok" && args.len() == 1 => {
                     let got = self.value_expected(&args[0], Some(ok))?;
                     expect(args[0].pos, "ok value", ok, &got)?;
-                    self.types.expr.insert(e.pos, want.clone());
+                    self.types.expr.insert((self.current_fn.to_string(), e.pos), want.clone());
                     return Ok(want.clone());
                 }
                 (Type::Result(_, err), ExprKind::Call(name, args)) if name == "err" && args.len() == 1 => {
                     let got = self.value_expected(&args[0], Some(err))?;
                     expect(args[0].pos, "err value", err, &got)?;
-                    self.types.expr.insert(e.pos, want.clone());
+                    self.types.expr.insert((self.current_fn.to_string(), e.pos), want.clone());
                     return Ok(want.clone());
                 }
                 _ => {}
@@ -1257,7 +2161,7 @@ impl<'a> Body<'a, '_> {
                         let want = Type::Array(item_ty.clone());
                         let got = self.value_expected(inner, Some(&want))?;
                         expect(inner.pos, "spread element", &want, &got)?;
-                        self.types.expr.insert(item.pos, want);
+                        self.types.expr.insert((self.current_fn.to_string(), item.pos), want);
                     } else {
                         let got = self.value_expected(item, Some(item_ty))?;
                         expect(item.pos, "array element", item_ty, &got)?;
@@ -1275,7 +2179,7 @@ impl<'a> Body<'a, '_> {
             }
             _ => return self.expr(e),
         };
-        self.types.expr.insert(e.pos, ty.clone());
+        self.types.expr.insert((self.current_fn.to_string(), e.pos), ty.clone());
         Ok(ty)
     }
 
@@ -1290,11 +2194,11 @@ impl<'a> Body<'a, '_> {
             )),
             ExprKind::Var(_) | ExprKind::Field(_, _) => self.value(e),
             ExprKind::Index(container, _) => {
-                let container_ty = self.types.expr.get(&container.pos).cloned();
+                let container_ty = self.types.expr.get(&(self.current_fn.to_string(), container.pos)).cloned();
                 let ty = self.value(e)?;
                 // value() just recorded the container type.
                 let container_ty = container_ty
-                    .or_else(|| self.types.expr.get(&container.pos).cloned())
+                    .or_else(|| self.types.expr.get(&(self.current_fn.to_string(), container.pos)).cloned())
                     .unwrap();
                 if matches!(container_ty, Type::Map(_)) {
                     Ok(ty)
@@ -1345,6 +2249,15 @@ impl<'a> Body<'a, '_> {
                 if self.locals.contains_key(name.as_str()) || self.consts.contains_key(name.as_str()) {
                     self.local(name, e.pos)?
                 } else if self.ids.contains_key(name.as_str()) {
+                    if !self.program[self.ids[name.as_str()]].type_params.is_empty() {
+                        return Err(Error::new(
+                            e.pos,
+                            "E216",
+                            format!(
+                                "generic function '{name}' must be called so its type parameters can be inferred"
+                            ),
+                        ));
+                    }
                     // Function value: fn(params) -> ret. A lambda
                     // captures enclosing locals by reference: resolve
                     // its free variables against the current scope,
@@ -1465,7 +2378,7 @@ impl<'a> Body<'a, '_> {
                 for element in items {
                     if std::ptr::eq(element, seed.unwrap()) {
                         if matches!(element.kind, ExprKind::Spread(_)) {
-                            self.types.expr.insert(element.pos, Array(Box::new(item.clone())));
+                            self.types.expr.insert((self.current_fn.to_string(), element.pos), Array(Box::new(item.clone())));
                         }
                         continue;
                     }
@@ -1473,7 +2386,7 @@ impl<'a> Body<'a, '_> {
                         let want = Array(Box::new(item.clone()));
                         let got = self.value_expected(inner, Some(&want))?;
                         expect(inner.pos, "spread element", &want, &got)?;
-                        self.types.expr.insert(element.pos, want);
+                        self.types.expr.insert((self.current_fn.to_string(), element.pos), want);
                     } else {
                         let got = self.value_expected(element, Some(&item))?;
                         expect(element.pos, "array element", &item, &got)?;
@@ -1519,6 +2432,16 @@ impl<'a> Body<'a, '_> {
                     )
                 })?;
                 let decl = *decl;
+                if !decl.type_params.is_empty() {
+                    return Err(Error::new(
+                        e.pos,
+                        "E216",
+                        format!(
+                            "record '{name}' is generic; write {name}[{}]{{...}}",
+                            decl.type_params.join(", ")
+                        ),
+                    ));
+                }
                 for (field, value) in fields {
                     let want = self.field_type(name, field, value.pos)?;
                     if fields.iter().filter(|(f, _)| f == field).count() > 1 {
@@ -1560,7 +2483,7 @@ impl<'a> Body<'a, '_> {
                 if let ExprKind::Var(name) = &object.kind {
                     if let Some(decl) = self.enums.get(name.as_str()) {
                         if decl.variants.iter().any(|v| v == field) {
-                            self.types.expr.insert(object.pos, Enum(name.clone()));
+                            self.types.expr.insert((self.current_fn.to_string(), object.pos), Enum(name.clone()));
                             Enum(name.clone())
                         } else {
                             return Err(Error::new(e.pos, "E217", format!(
@@ -1625,7 +2548,7 @@ impl<'a> Body<'a, '_> {
                         let ExprKind::Int(n) = index.kind else {
                             return Err(Error::new(index.pos, "E215", "tuple index must be a literal, as in pair[0]"));
                         };
-                        self.types.expr.insert(index.pos, Int);
+                        self.types.expr.insert((self.current_fn.to_string(), index.pos), Int);
                         items.get(n as usize).cloned().ok_or_else(|| {
                             Error::new(index.pos, "E215", format!("tuple has {} values, index {n} is out of range", items.len()))
                         })?
@@ -1663,7 +2586,7 @@ impl<'a> Body<'a, '_> {
                 };
                 let inner = (**inner).clone();
                 if is_none_expr(right) {
-                    self.types.expr.insert(right.pos, a.clone());
+                    self.types.expr.insert((self.current_fn.to_string(), right.pos), a.clone());
                     a
                 } else {
                     let got = self.value_expected(right, Some(&inner))?;
@@ -1722,7 +2645,7 @@ impl<'a> Body<'a, '_> {
                     // Re-check no-branch as optional so emit wraps it.
                     let got = self.value_expected(no, Some(&want))?;
                     expect(no.pos, "ternary branches", &want, &got)?;
-                    self.types.expr.insert(yes.pos, want.clone());
+                    self.types.expr.insert((self.current_fn.to_string(), yes.pos), want.clone());
                     want
                 } else {
                     let ty = self.value(yes)?;
@@ -1730,7 +2653,7 @@ impl<'a> Body<'a, '_> {
                         let want = Optional(Box::new(ty));
                         let got = self.value_expected(yes, Some(&want))?;
                         expect(yes.pos, "ternary branches", &want, &got)?;
-                        self.types.expr.insert(no.pos, want.clone());
+                        self.types.expr.insert((self.current_fn.to_string(), no.pos), want.clone());
                         want
                     } else {
                         let got = self.value_expected(no, Some(&ty))?;
@@ -1807,13 +2730,47 @@ impl<'a> Body<'a, '_> {
                 };
                 let full = format!("{record}.{method}");
                 let Some(&i) = self.ids.get(full.as_str()) else {
+                    // Generic instantiation not expanded yet: answer
+                    // from the template method, substituted.
+                    if let Some((base, type_args)) = split_mangled(&record) {
+                        let template_full = format!("{base}.{method}");
+                        if let (Some(&ti), Some(template)) = (
+                            self.ids.get(template_full.as_str()),
+                            self.records.get(base),
+                        ) {
+                            if template.type_params.len() == type_args.len() {
+                                for arg in args {
+                                    self.value(arg)?;
+                                }
+                                let map: HashMap<String, Type> = template
+                                    .type_params
+                                    .iter()
+                                    .cloned()
+                                    .zip(type_args.iter().cloned())
+                                    .collect();
+                                let ret =
+                                    self.types.ret[template_full.as_str()].clone();
+                                let _ = ti;
+                                let ret = subst_type(&ret, &map);
+                                return Ok(if wrap_optional {
+                                    Optional(Box::new(ret))
+                                } else {
+                                    ret
+                                });
+                            }
+                        }
+                    }
                     let decl = &self.records[record.as_str()];
                     return Err(Error::new(e.pos, "E217", format!(
                         "record '{record}' has no method '{method}' (methods: {})",
                         if decl.methods.is_empty() { "none".into() } else { decl.methods.join(", ") }
                     )));
                 };
-                let ret = self.call_user(e.pos, i, args, Some(object))?;
+                let ret = if !self.program[i].type_params.is_empty() {
+                    self.generic_call(e.pos, i, args, None, Some(object), Some(method))?
+                } else {
+                    self.call_user(e.pos, i, args, Some(object))?
+                };
                 if wrap_optional {
                     if ret == Void {
                         return Err(Error::new(e.pos, "E212", "optional method call cannot return void"));
@@ -1822,7 +2779,7 @@ impl<'a> Body<'a, '_> {
                 } else { ret }
             }
         };
-        self.types.expr.insert(e.pos, ty.clone());
+        self.types.expr.insert((self.current_fn.to_string(), e.pos), ty.clone());
         Ok(ty)
     }
 
@@ -1881,7 +2838,7 @@ impl<'a> Body<'a, '_> {
                     let want = params[fixed].clone();
                     let got = self.value_expected(inner, Some(&want))?;
                     expect(inner.pos, "spread argument", &want, &got)?;
-                    self.types.expr.insert(arg.pos, want);
+                    self.types.expr.insert((self.current_fn.to_string(), arg.pos), want);
                     param_index = fixed + 1;
                 } else if let ExprKind::Array(items) = &inner.kind {
                     for item in items {
@@ -1893,7 +2850,7 @@ impl<'a> Body<'a, '_> {
                         expect(item.pos, "argument", &want, &got)?;
                         param_index += 1;
                     }
-                    self.types.expr.insert(arg.pos, Type::Array(Box::new(
+                    self.types.expr.insert((self.current_fn.to_string(), arg.pos), Type::Array(Box::new(
                         match &params[param_index.saturating_sub(1).min(params.len() - 1)] {
                             t => t.clone(),
                         },
@@ -1924,6 +2881,132 @@ impl<'a> Body<'a, '_> {
         Ok(self.types.ret[f.name.as_str()].clone())
     }
 
+
+    // Call to a generic template: infer type arguments from the
+    // argument types (or take explicit ones), record the instantiation
+    // for the expansion wrapper, and return the substituted type.
+    // `rewrite` is what the call site becomes: the mangled function
+    // name, or the mangled method name for a method call.
+    fn generic_call(
+        &mut self,
+        pos: usize,
+        index: usize,
+        args: &'a [Expr],
+        explicit: Option<Vec<Type>>,
+        self_arg: Option<&'a Expr>,
+        method: Option<&str>,
+    ) -> Result<Type, Error> {
+        let f = &self.program[index];
+        let signature = self.signatures[f.name.as_str()].clone();
+        let skip = usize::from(self_arg.is_some());
+        let params = &signature[skip..];
+        let defaults = &f.defaults[skip.min(f.defaults.len())..];
+        let required = params
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| defaults.get(*i).is_none_or(|d| d.is_none()))
+            .count()
+            - usize::from(f.variadic);
+        if args.len() < required || (!f.variadic && args.len() > params.len()) {
+            return Err(Error::new(
+                pos,
+                "E207",
+                format!(
+                    "'{}' expects {} arguments, got {}",
+                    f.name,
+                    params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let mut map: HashMap<String, Type> = HashMap::new();
+        if let Some(explicit) = &explicit {
+            if explicit.len() != f.type_params.len() {
+                return Err(Error::new(
+                    pos,
+                    "E216",
+                    format!(
+                        "'{}' takes {} type argument(s), got {}",
+                        f.name,
+                        f.type_params.len(),
+                        explicit.len()
+                    ),
+                ));
+            }
+            for (param, ty) in f.type_params.iter().zip(explicit) {
+                map.insert(param.clone(), ty.clone());
+            }
+        }
+        let fixed = params.len() - usize::from(f.variadic);
+        for (i, arg) in args.iter().enumerate() {
+            if matches!(arg.kind, ExprKind::Spread(_)) {
+                return Err(Error::new(
+                    arg.pos,
+                    "E207",
+                    "spread is not supported in a generic call; pass arguments one by one",
+                ));
+            }
+            let pattern = if i < fixed {
+                params[i].clone()
+            } else {
+                match &params[fixed] {
+                    Type::Array(item) => (**item).clone(),
+                    other => other.clone(),
+                }
+            };
+            if explicit.is_some() {
+                let want = subst_type(&pattern, &map);
+                let got = self.value_expected(arg, Some(&want))?;
+                expect(arg.pos, "argument", &want, &got)?;
+            } else {
+                let got = self.value(arg)?;
+                unify(&pattern, &got, &f.type_params, &mut map, arg.pos)?;
+            }
+        }
+        let mut type_args = Vec::new();
+        for param in &f.type_params {
+            match map.get(param) {
+                Some(ty) => type_args.push(ty.clone()),
+                None => {
+                    return Err(Error::new(
+                        pos,
+                        "E216",
+                        format!(
+                            "cannot infer type parameter {param} of '{}'; write {}[{}](...)",
+                            f.name,
+                            f.name,
+                            f.type_params.join(", ")
+                        ),
+                    ))
+                }
+            }
+        }
+        // Verify every argument against the substituted signature.
+        for (i, arg) in args.iter().enumerate() {
+            let pattern = if i < fixed {
+                params[i].clone()
+            } else {
+                match &params[fixed] {
+                    Type::Array(item) => (**item).clone(),
+                    other => other.clone(),
+                }
+            };
+            let want = subst_type(&pattern, &map);
+            let got = self.types.expr[&(self.current_fn.to_string(), arg.pos)].clone();
+            expect(arg.pos, "argument", &want, &got)?;
+        }
+        let rewrite = match method {
+            Some(method) => mangle(method, &type_args),
+            None => mangle(&f.name, &type_args),
+        };
+        self.types.generic_calls.insert((self.current_fn.to_string(), pos), rewrite);
+        self.types
+            .generic_insts
+            .push((f.name.clone(), type_args));
+        let ret = self.types.ret[f.name.as_str()].clone();
+        Ok(subst_type(&ret, &map))
+    }
+
     fn call(&mut self, pos: usize, name: &str, args: &'a [Expr]) -> Result<Type, Error> {
         use Type::*;
         let arity = |expected: &str| {
@@ -1939,6 +3022,26 @@ impl<'a> Body<'a, '_> {
             )
         };
         if let Some(&i) = self.ids.get(name) {
+            if self.program[i].type_params.is_empty() {
+                return self.call_user(pos, i, args, None);
+            }
+        }
+        if let Some(&i) = self.ids.get(name) {
+            if self.program[i].type_params.is_empty() {
+                return self.call_user(pos, i, args, None);
+            }
+        }
+        if let Some((base, type_args)) = split_mangled(name) {
+            if let Some(&i) = self.ids.get(base) {
+                if !self.program[i].type_params.is_empty() {
+                    return self.generic_call(pos, i, args, Some(type_args), None, None);
+                }
+            }
+        }
+        if let Some(&i) = self.ids.get(name) {
+            if !self.program[i].type_params.is_empty() {
+                return self.generic_call(pos, i, args, None, None, None);
+            }
             return self.call_user(pos, i, args, None);
         }
         if let Some(decl) = self.externs.get(name) {
@@ -1978,7 +3081,7 @@ impl<'a> Body<'a, '_> {
                     let got = self.value_expected(arg, Some(want))?;
                     expect(arg.pos, "argument", want, &got)?;
                 }
-                self.types.local_calls.insert(pos, ty);
+                self.types.local_calls.insert((self.current_fn.to_string(), pos), ty);
                 return Ok(ret);
                 }
             }
@@ -2560,7 +3663,9 @@ mod tests {
         ];
         assert_eq!(types.expr.len(), nodes.len());
         for (text, ty) in nodes {
-            assert_eq!(types.expr[&src.find(text).unwrap()], ty, "{text}");
+            let pos = src.find(text).unwrap();
+            let got = types.expr.iter().find(|((_, p), _)| *p == pos).map(|(_, t)| t);
+            assert_eq!(got, Some(&ty), "{text}");
         }
     }
 
@@ -2713,9 +3818,9 @@ mod tests {
         let types = checked(src).unwrap();
         assert_eq!(types.ret["pick"], Type::Array(Box::new(Type::Str)));
         assert_eq!(types.ret["total"], Type::Int);
-        assert_eq!(types.expr[&src.find("sum(").unwrap()], Type::Int);
-        assert_eq!(types.expr[&src.find("keep(").unwrap()], Type::Bool);
-        assert_eq!(types.expr[&src.find("word)").unwrap()], Type::Str);
+        assert_eq!(types.expr[&("total".to_string(), src.find("sum(").unwrap())], Type::Int);
+        assert_eq!(types.expr[&("total".to_string(), src.find("keep(").unwrap())], Type::Bool);
+        assert_eq!(types.expr[&("total".to_string(), src.find("word)").unwrap())], Type::Str);
         for (src, code) in [
             ("1 ? 2 : 3", "E211"),
             ("true ? 2 : false", "E211"),

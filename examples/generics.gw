@@ -1,0 +1,27 @@
+// Generics: fungsi dan record berparameter tipe, dimonomorfisasi
+// per instansiasi konkret. Argumen tipe disimpulkan dari argumen,
+// atau ditulis eksplisit seperti identity[int](7).
+fn identity[T](x: T) -> T = x
+fn first[T](xs: [T]) -> T = xs[0]
+fn pair[A, B](a: A, b: B) -> (A, B) = (a, b)
+fn apply[T, U](x: T, f: fn(T) -> U) -> U = f(x)
+
+record Box[T] {
+    value: T,
+    fn get() -> T = self.value
+    fn map[U](f: fn(T) -> U) -> Box[U] {
+        return Box[U]{value: f(self.value)}
+    }
+}
+
+print(identity(42), identity("halo"), identity[int](7))
+print(first([10, 20]), first(["a", "b"]))
+let p = pair(1, "satu")
+print(p[0], p[1])
+print(apply(21, fn(x: int) -> int = x * 2))
+let b: Box[int] = Box[int]{value: 5}
+print(b.get(), b.value)
+let c = b.map(fn(x: int) -> str = "n=" + str(x))
+print(c.get())
+let nested: Box[Box[str]] = Box[Box[str]]{value: Box[str]{value: "dalam"}}
+print(nested.value.value)

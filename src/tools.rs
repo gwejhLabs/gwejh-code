@@ -150,7 +150,7 @@ fn diagnostics(uri: &str, text: &str) -> String {
         let mut functions = module.functions;
         if !functions.iter().any(|f| f.name == "main") {
             functions.push(crate::syntax::Function {
-                name: "main".into(), args: Vec::new(), defaults: Vec::new(),
+                name: "main".into(), type_params: Vec::new(), args: Vec::new(), defaults: Vec::new(),
                 variadic: false, body: Vec::new(), ret: None, pos: 0,
             });
         }
