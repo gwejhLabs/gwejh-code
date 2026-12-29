@@ -14,6 +14,7 @@ fn wat_type(ty: &Type) -> Result<&'static str, String> {
         Type::Float => "f64",
         Type::Bool => "i32",
         Type::Str => "i32",
+        Type::Array(inner) if **inner == Type::Int => "i32",
         Type::Void => "",
         other => return Err(format!("wasm subset: type {other} is not supported yet")),
     })
@@ -40,6 +41,19 @@ fn is_str_expr(e: &Expr, locals: &HashMap<String, String>, functions: &HashMap<&
             .map(|f| f.ret == Some(Type::Str))
             .unwrap_or(false),
         ExprKind::Move(inner) => is_str_expr(inner, locals, functions),
+        _ => false,
+    }
+}
+
+fn is_arr_expr(e: &Expr, locals: &HashMap<String, String>, functions: &HashMap<&str, &Function>) -> bool {
+    match &e.kind {
+        ExprKind::Array(_) => true,
+        ExprKind::Var(name) => locals.get(name).map(|t| t == "[int]").unwrap_or(false),
+        ExprKind::Call(name, _) => functions
+            .get(name.as_str())
+            .map(|f| f.ret == Some(Type::Array(Box::new(Type::Int))))
+            .unwrap_or(false),
+        ExprKind::Move(inner) => is_arr_expr(inner, locals, functions),
         _ => false,
     }
 }
@@ -155,6 +169,30 @@ impl Emitter<'_> {
                 self.depth -= 1;
                 self.line("end");
             }
+            ExprKind::Array(items) => {
+                self.line(&format!("i32.const {}", items.len()));
+                self.line("call $arr_alloc");
+                self.line("local.set $tmp_arr");
+                for (i, item) in items.iter().enumerate() {
+                    self.line("local.get $tmp_arr");
+                    self.line(&format!("i32.const {}", 4 + i * 8));
+                    self.line("i32.add");
+                    self.expr(item)?;
+                    self.line("i64.store");
+                }
+                self.line("local.get $tmp_arr");
+            }
+            ExprKind::Index(base, index) => {
+                self.expr(base)?;
+                self.expr(index)?;
+                self.line("i32.wrap_i64");
+                self.line("i32.const 8");
+                self.line("i32.mul");
+                self.line("i32.add");
+                self.line("i32.const 4");
+                self.line("i32.add");
+                self.line("i64.load");
+            }
             ExprKind::Str(text) => {
                 let addr = self.next_addr;
                 self.next_addr += 4 + text.len() as i32;
@@ -162,7 +200,12 @@ impl Emitter<'_> {
                 self.line(&format!("i32.const {addr}"));
             }
             ExprKind::Call(name, args) => {
-                if name == "len" && args.len() == 1 && is_str_expr(&args[0], &self.locals, &self.functions) {
+                if name == "sum" && args.len() == 1 && is_arr_expr(&args[0], &self.locals, &self.functions) {
+                    self.expr(&args[0])?;
+                    self.line("call $arr_sum");
+                    return Ok(());
+                }
+                if name == "len" && args.len() == 1 && (is_str_expr(&args[0], &self.locals, &self.functions) || is_arr_expr(&args[0], &self.locals, &self.functions)) {
                     self.expr(&args[0])?;
                     self.line("call $str_len");
                     self.line("i64.extend_i32_u");
@@ -223,10 +266,11 @@ impl Emitter<'_> {
                         ExprKind::Float(_) => "f64".into(),
                         ExprKind::Bool(_) => "i32".into(),
                         ExprKind::Str(_) => "str".into(),
+                        ExprKind::Array(_) => "[int]".into(),
                         _ => "i64".into(),
                     },
                 };
-                let ty = if annotation == &Some(Type::Str) || is_str_expr(value, &self.locals, &self.functions) { "str".to_string() } else { ty };
+                let ty = if is_arr_expr(value, &self.locals, &self.functions) { "[int]".to_string() } else if annotation == &Some(Type::Str) || is_str_expr(value, &self.locals, &self.functions) { "str".to_string() } else { ty };
                 self.locals.insert(name.clone(), ty);
                 self.expr(value)?;
                 self.line(&format!("local.set ${name}"));
@@ -282,6 +326,45 @@ impl Emitter<'_> {
                 self.line("end");
             }
             StmtKind::For(name, source, body) => {
+                if is_arr_expr(source, &self.locals, &self.functions) {
+                    let idx = format!("idx_{name}");
+                    self.locals.insert(name.clone(), "i64".into());
+                    self.expr(source)?;
+                    self.line("local.set $tmp_arr");
+                    self.line("i64.const 0");
+                    self.line(&format!("local.set ${idx}"));
+                    self.line("block");
+                    self.depth += 1;
+                    self.line("loop");
+                    self.depth += 1;
+                    self.line(&format!("local.get ${idx}"));
+                    self.line("local.get $tmp_arr");
+                    self.line("call $str_len");
+                    self.line("i64.extend_i32_u");
+                    self.line("i64.ge_s");
+                    self.line("br_if 1");
+                    self.line("local.get $tmp_arr");
+                    self.line(&format!("local.get ${idx}"));
+                    self.line("i32.wrap_i64");
+                    self.line("i32.const 8");
+                    self.line("i32.mul");
+                    self.line("i32.add");
+                    self.line("i32.const 4");
+                    self.line("i32.add");
+                    self.line("i64.load");
+                    self.line(&format!("local.set ${name}"));
+                    self.block(body)?;
+                    self.line(&format!("local.get ${idx}"));
+                    self.line("i64.const 1");
+                    self.line("i64.add");
+                    self.line(&format!("local.set ${idx}"));
+                    self.line("br 0");
+                    self.depth -= 1;
+                    self.line("end");
+                    self.depth -= 1;
+                    self.line("end");
+                    return Ok(());
+                }
                 // for i in range(end) / range(start, end)
                 let ExprKind::Call(callee, args) = &source.kind else {
                     return Err("wasm subset: for needs range(...)".into());
@@ -348,10 +431,11 @@ fn collect_locals(body: &[Stmt], locals: &mut Vec<(String, String)>, functions: 
                         ExprKind::Float(_) => "f64".into(),
                         ExprKind::Bool(_) => "i32".into(),
                         ExprKind::Str(_) => "str".into(),
+                        ExprKind::Array(_) => "[int]".into(),
                         _ => "i64".into(),
                     },
                 };
-                let ty = if annotation == &Some(Type::Str) || is_str_expr(value, &locals.iter().cloned().collect(), functions) { "str".to_string() } else { ty };
+                let ty = if is_arr_expr(value, &locals.iter().cloned().collect(), functions) { "[int]".to_string() } else if annotation == &Some(Type::Str) || is_str_expr(value, &locals.iter().cloned().collect(), functions) { "str".to_string() } else { ty };
                 if !locals.iter().any(|(n, _)| n == name) {
                     locals.push((name.clone(), ty));
                 }
@@ -366,6 +450,10 @@ fn collect_locals(body: &[Stmt], locals: &mut Vec<(String, String)>, functions: 
             StmtKind::For(name, _, body) => {
                 if !locals.iter().any(|(n, _)| n == name) {
                     locals.push((name.clone(), "i64".into()));
+                }
+                let idx = format!("idx_{name}");
+                if !locals.iter().any(|(n, _)| n == &idx) {
+                    locals.push((idx, "i64".into()));
                 }
                 collect_locals(body, locals, functions);
             }
@@ -495,6 +583,50 @@ const WASM_STR_HELPERS: &str = r#"
           br $cmp))
       i32.const 1
     end)
+  (func $arr_alloc (param $n i32) (result i32)
+    (local $out i32)
+    global.get $heap
+    local.set $out
+    local.get $out
+    local.get $n
+    i32.store
+    global.get $heap
+    i32.const 4
+    i32.add
+    local.get $n
+    i32.const 8
+    i32.mul
+    i32.add
+    global.set $heap
+    local.get $out)
+  (func $arr_sum (param $p i32) (result i64)
+    (local $n i32) (local $i i32) (local $total i64)
+    local.get $p
+    call $str_len
+    local.set $n
+    (block $done
+      (loop $each
+        local.get $i
+        local.get $n
+        i32.ge_u
+        br_if $done
+        local.get $total
+        local.get $p
+        i32.const 4
+        i32.add
+        local.get $i
+        i32.const 8
+        i32.mul
+        i32.add
+        i64.load
+        i64.add
+        local.set $total
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br $each))
+    local.get $total)
 "#;
 
 pub fn emit_wat(module: &Module) -> Result<String, String> {
@@ -532,7 +664,7 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
         let local_decls: Vec<String> = locals
             .iter()
             .filter(|(name, _)| !function.args.iter().any(|(a, _)| a == name))
-            .map(|(name, ty)| format!("(local ${name} {})", if ty == "str" { "i32" } else { ty }))
+            .map(|(name, ty)| format!("(local ${name} {})", if ty == "str" || ty == "[int]" { "i32" } else { ty }))
             .collect();
         out.push_str(&format!(
             "  (func ${} (export \"{}\") {} {} {}\n",
@@ -544,7 +676,7 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
             } else {
                 format!("(result {})", wat_type(&ret)?)
             },
-            format!("{} (local $tmp_str i32)", local_decls.join(" "))
+            format!("{} (local $tmp_str i32) (local $tmp_arr i32)", local_decls.join(" "))
         ));
         let mut emitter = Emitter {
             functions: functions.clone(),
@@ -552,7 +684,7 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
                 .args
                 .iter()
                 .map(|(name, ty)| {
-                    (name.clone(), if *ty == Type::Str { "str".to_string() } else { wat_type(ty).unwrap_or("i64").to_string() })
+                    (name.clone(), if *ty == Type::Str { "str".to_string() } else if *ty == Type::Array(Box::new(Type::Int)) { "[int]".to_string() } else { wat_type(ty).unwrap_or("i64").to_string() })
                 })
                 .chain(locals.iter().cloned())
                 .collect(),
@@ -565,7 +697,7 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
         if ret != Type::Void {
             emitter.line(match ret {
                 Type::Float => "f64.const 0",
-                Type::Bool | Type::Str => "i32.const 0",
+                Type::Bool | Type::Str | Type::Array(_) => "i32.const 0",
                 _ => "i64.const 0",
             });
         }

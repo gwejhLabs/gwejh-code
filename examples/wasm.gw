@@ -16,3 +16,12 @@ let pesan = sapa("dunia")
 print(pesan)
 print(len(pesan))
 print(pesan == "halo dunia")
+let angka = [10, 20, 30, 40]
+print(len(angka))
+print(angka[2])
+print(sum(angka))
+let total2 = 0
+for x in angka {
+    total2 += x
+}
+print(total2)

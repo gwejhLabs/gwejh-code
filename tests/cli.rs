@@ -1195,3 +1195,15 @@ fn wasm_strings_concat_len_eq() {
     assert!(wat.contains("(data (i32.const"), "{wat}");
     assert!(wat.contains("(memory (export \"memory\")"), "{wat}");
 }
+
+#[test]
+fn wasm_int_arrays() {
+    let project = Project::new(
+        "let angka = [10, 20, 30]\nprint(len(angka))\nprint(angka[1])\nprint(sum(angka))\n\
+         let total = 0\nfor x in angka { total += x }\nprint(total)",
+    );
+    let out = execute(&mut project.gw("wasm"), true);
+    let wat = String::from_utf8(out.stdout).unwrap();
+    assert!(wat.contains("$arr_alloc"), "{wat}");
+    assert!(wat.contains("$arr_sum"), "{wat}");
+}
