@@ -1,0 +1,426 @@
+// Part of the self-hosting C emitter (expr group):
+// emit_expr .. collect_used. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn emit_expr(node: Node, ctx: EmitCtx) -> str {
+    return emit_expr_want(node, ctx, "")
+}
+
+fn emit_binary(node: Node, ctx: EmitCtx, want: str) -> str {
+    let left = node.kids[0]
+    let right = node.kids[1]
+    let lt0 = node_type(left, ctx)
+    let rt0 = node_type(right, ctx)
+    let complex = is_any_optional_type(lt0, ctx) ||
+        is_any_optional_type(rt0, ctx) ||
+        is_result_type(lt0) || is_result_type(rt0) ||
+        is_tuple_type(lt0) || is_tuple_type(rt0) ||
+        lt0 == "ok" || lt0 == "err" || rt0 == "ok" || rt0 == "err" ||
+        lt0 == "none" || rt0 == "none" ||
+        ((node_rest(node) == "==" || node_rest(node) == "!=") &&
+            is_fn_type(lt0))
+    // ??, &&, ||: C itself guarantees order and short-circuit,
+    // so the right operand must not be evaluated up front
+    // (driver pattern: len(parsed) == 1 && parsed[0] > 0).
+    if node_rest(node) == "??" || node_rest(node) == "&&" ||
+        node_rest(node) == "||" ||
+        (!complex && !contains_call(left) &&
+            !contains_call(right)) {
+        return emit_binary_inner(node, ctx, want, "", "")
+    }
+    // Resolve the shared type for ok/err/none/empty-array operands
+    // so temporaries get a concrete C type.
+    let shared = ""
+    if is_result_type(lt0) { shared = lt0 }
+    if is_result_type(rt0) { shared = rt0 }
+    if is_any_optional_type(lt0, ctx) { shared = lt0 }
+    if is_any_optional_type(rt0, ctx) { shared = rt0 }
+    if is_tuple_type(lt0) { shared = lt0 }
+    if is_tuple_type(rt0) { shared = rt0 }
+    if is_array_type(lt0) { shared = lt0 }
+    if is_array_type(rt0) { shared = rt0 }
+    if shared == "" && lt0 == "ok" {
+        shared = inferred_result_type(left, ctx)
+    }
+    if shared == "" { shared = want }
+    let lty = lt0 == "[]" || lt0 == "none" || lt0 == "ok" ||
+        lt0 == "err" ? shared : lt0
+    let rty = rt0 == "[]" || rt0 == "none" || rt0 == "ok" ||
+        rt0 == "err" ? shared : rt0
+    if lty == "" || rty == "" || !supported_type(lty, ctx) ||
+        !supported_type(rty, ctx) {
+        return emit_fail("operand " + lt0 + " and " + rt0)
+    }
+    register_type(ctx, lty)
+    register_type(ctx, rty)
+    let a = fresh(ctx, "a")
+    let b = fresh(ctx, "b")
+    let l = emit_expr_want(left, ctx, lty)
+    let r = emit_expr_want(right, ctx, rty)
+    return "({ " + decl_of(lty, a, ctx) + " = " + l + "; " +
+        decl_of(rty, b, ctx) + " = " + r + "; " +
+        emit_binary_inner(node, ctx, want, a, b) + "; })"
+}
+
+// l/r empty means operand diemit langsung; filled means name
+// temporary that already evaluated in order by emit_binary.
+fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
+    r0: str) -> str {
+    let op = node_rest(node)
+    let left = node.kids[0]
+    let right = node.kids[1]
+    let lt = node_type(left, ctx)
+    let rt = node_type(right, ctx)
+    if lt == "" {
+        emit_expr(left, ctx)
+        return emit_fail("type operand kiri unknown")
+    }
+    if rt == "" {
+        emit_expr(right, ctx)
+        return emit_fail("type operand kanan unknown")
+    }
+    if op == "??" {
+        if !is_any_optional_type(lt, ctx) {
+            return emit_fail("?? only for optional, not " + lt)
+        }
+        let base = optional_base(lt)
+        if rt != base && rt != lt && rt != "none" {
+            return emit_fail("fallback ?? must be " + base + " or " + lt)
+        }
+        // Once evaluation: call in kiri not run twice,
+        // and fallback only evaluated when kiri none.
+        let tmp = fresh(ctx, "v")
+        let left_code = l0 == "" ? emit_expr_want(left, ctx, lt) : l0
+        if lt == "str?" || is_optional_record_type(lt, ctx) {
+            // Pointer optionals: NULL is none, the value itself
+            // is the wrapped record/string.
+            return "({ " + decl_of(lt, tmp, ctx) + " = " + left_code +
+                "; " + tmp + " != NULL ? " + tmp + " : " +
+                emit_expr_want(right, ctx, rt == "none" ? lt : rt) +
+                "; })"
+        }
+        if rt == lt || rt == "none" {
+            return "({ " + decl_of(lt, tmp, ctx) + " = " + left_code +
+                "; " + tmp + ".has ? " + tmp + " : " +
+                emit_expr_want(right, ctx, lt) + "; })"
+        }
+        return "({ " + decl_of(lt, tmp, ctx) + " = " + left_code +
+            "; " + tmp + ".has ? " + tmp + ".val : " +
+            emit_expr_want(right, ctx, base) + "; })"
+    }
+    if op == "in" && is_map_type(rt) {
+        if lt != "str" || !supported_type(rt, ctx) {
+            return emit_fail("in needs a str key and a map, not " +
+                lt + " in " + rt)
+        }
+        // Left operand first, then the map, like native.
+        let key_tmp = fresh(ctx, "k")
+        let map_tmp = fresh(ctx, "m")
+        return "({ const char *" + key_tmp + " = " +
+            (l0 == "" ? emit_expr(left, ctx) : l0) + "; " +
+            c_type(rt, ctx) + " " + map_tmp + " = " +
+            (r0 == "" ? emit_expr(right, ctx) : r0) +
+            "; gw_map_has_" + map_suffix(rt, ctx) + "(" + map_tmp + ", " +
+            key_tmp + "); })"
+    }
+    if op == "&&" || op == "||" {
+        if lt != "bool" || rt != "bool" {
+            return emit_fail(op + " needs bool both sides")
+        }
+        return "(" + (l0 == "" ? emit_expr(left, ctx) : l0) + " " + op + " " +
+            (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
+    }
+    if op == "in" {
+        if !is_array_type(rt) || !supported_type(rt, ctx) ||
+            lt != elem_type(rt) {
+            return emit_fail("in needs value and array of the same type, not " +
+                lt + " and " + rt)
+        }
+        let elem = elem_type(rt)
+        let val_tmp = fresh(ctx, "v")
+        let arr_tmp = fresh(ctx, "arr")
+        let idx_tmp = fresh(ctx, "i")
+        let found_tmp = fresh(ctx, "found")
+        let cmp = ""
+        if elem == "str" {
+            cmp = "strcmp(" + val_tmp + ", " + arr_tmp + ".data[" +
+                idx_tmp + "]) == 0"
+        } else if is_record_type(elem, ctx) {
+            cmp = "gw_eq_rec_" + elem + "(" + val_tmp + ", " + arr_tmp +
+                ".data[" + idx_tmp + "])"
+        } else if is_map_type(elem) {
+            cmp = "gw_map_eq_" + map_suffix(elem, ctx) + "(" + val_tmp +
+                ", " + arr_tmp + ".data[" + idx_tmp + "])"
+        } else {
+            cmp = val_tmp + " == " + arr_tmp + ".data[" + idx_tmp + "]"
+        }
+        return "({ " + decl_of(lt, val_tmp, ctx) + " = " +
+            (l0 == "" ? emit_expr_want(left, ctx, lt) : l0) + "; " +
+            decl_of(rt, arr_tmp, ctx) + " = " +
+            (r0 == "" ? emit_expr_want(right, ctx, rt) : r0) +
+            "; int " + found_tmp + " = 0; for (long long " + idx_tmp +
+            " = 0; " + idx_tmp + " < " + arr_tmp + ".len; " + idx_tmp +
+            "++) { if (" + cmp + ") { " + found_tmp +
+            " = 1; break; } } " + found_tmp + "; })"
+    }
+    if op == "==" || op == "!=" {
+        // Shared comparison type: ok/err/none/[] borrow the other
+        // side; otherwise both sides must already agree (native
+        // rejects int? == int, result == other result type, ...).
+        let ty = lt
+        if lt == "[]" || lt == "none" || lt == "ok" || lt == "err" {
+            ty = rt
+        }
+        if rt == "[]" || rt == "none" || rt == "ok" || rt == "err" {
+            ty = lt == "[]" || lt == "none" || lt == "ok" ||
+                lt == "err" ? rt : lt
+        }
+        if lt == "ok" && rt == "ok" {
+            ty = inferred_result_type(left, ctx)
+        }
+        if !supported_type(ty, ctx) || ty == "" || ty == "void" ||
+            ty == "none" || ty == "ok" || ty == "err" || ty == "[]" {
+            return emit_fail("perbandingan " + lt + " with " + rt)
+        }
+        if lt == "none" || rt == "none" {
+            return emit_fail("perbandingan with none")
+        }
+        let pseudo_l = lt == "[]" || lt == "ok" || lt == "err"
+        let pseudo_r = rt == "[]" || rt == "ok" || rt == "err"
+        if lt != rt && !pseudo_l && !pseudo_r {
+            return emit_fail("perbandingan " + lt + " with " + rt)
+        }
+        if !kind_fits(ty, left, ctx) || !kind_fits(ty, right, ctx) {
+            return emit_fail("perbandingan " + lt + " with " + rt)
+        }
+        if is_array_type(ty) && is_fn_type(elem_type(ty)) {
+            return emit_fail("perbandingan type " + ty)
+        }
+        register_type(ctx, ty)
+        let a = l0 == "" ? emit_expr_want(left, ctx, ty) : l0
+        let b = r0 == "" ? emit_expr_want(right, ctx, ty) : r0
+        if is_fn_type(ty) {
+            // Function identity: same code and same environment.
+            let same_fn = "({ " + decl_of(ty, "_gw_a", ctx) + " = " + a +
+                "; " + decl_of(ty, "_gw_b", ctx) + " = " + b +
+                "; _gw_a.fn == _gw_b.fn && " +
+                "_gw_a.env == _gw_b.env; })"
+            return op == "==" ? same_fn : "(!" + same_fn + ")"
+        }
+        // Direct operands here are side-effect-free or already
+        // sequenced into temporaries by emit_binary.
+        let same = eq_code(ty, a, b, ctx)
+        return op == "==" ? same : "(!" + same + ")"
+    }
+    if op == "<" || op == ">" || op == "<=" || op == ">=" {
+        if lt != rt || (lt != "int" && lt != "float") {
+            return emit_fail(op + " needs int/float of the same type, not " +
+                lt + " and " + rt)
+        }
+        return "(" + (l0 == "" ? emit_expr(left, ctx) : l0) + " " + op + " " +
+            (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
+    }
+    if op == "+" && lt == "bytes" && rt == "bytes" {
+        return "gw_bytes_concat(" +
+            (l0 == "" ? emit_expr(left, ctx) : l0) + ", " +
+            (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
+    }
+    if op == "+" && lt == "str" && rt == "str" {
+        return "gw_concat(" + (l0 == "" ? emit_expr(left, ctx) : l0) + ", " +
+            (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
+    }
+    if op == "+" && lt == "bytes" && rt == "bytes" {
+        return "gw_bytes_concat(" +
+            (l0 == "" ? emit_expr(left, ctx) : l0) + ", " +
+            (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
+    }
+    if op == "+" && (is_array_type(lt) || lt == "[]" ||
+        is_array_type(rt) || rt == "[]") {
+        let ty = is_array_type(want) ? want :
+            is_array_type(lt) ? lt : rt
+        if !is_array_type(ty) || !supported_type(ty, ctx) ||
+            !kind_fits(ty, left, ctx) || !kind_fits(ty, right, ctx) {
+            return emit_fail("array concatenation must be of the same type, not " +
+                lt + " and " + rt)
+        }
+        return "gw_arr_concat_" + arr_helper_suffix(ty, ctx) + "(" +
+            (l0 == "" ? emit_expr_want(left, ctx, ty) : l0) + ", " +
+            (r0 == "" ? emit_expr_want(right, ctx, ty) : r0) + ")"
+    }
+    if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
+        if lt != rt || (lt != "int" && lt != "float") {
+            return emit_fail("operator " + op + " for " + lt +
+                " and " + rt)
+        }
+        let l = l0 == "" ? emit_expr(left, ctx) : l0
+        let r = r0 == "" ? emit_expr(right, ctx) : r0
+        if lt == "int" && op == "+" {
+            return "gw_iadd(" + l + ", " + r + ")"
+        }
+        if lt == "int" && op == "-" {
+            return "gw_isub(" + l + ", " + r + ")"
+        }
+        if lt == "int" && op == "*" {
+            return "gw_imul(" + l + ", " + r + ")"
+        }
+        if lt == "int" && op == "/" {
+            return "gw_idiv(" + l + ", " + r + ")"
+        }
+        if lt == "int" && op == "%" {
+            return "gw_imod(" + l + ", " + r + ")"
+        }
+        if lt == "float" && op == "%" {
+            return "gw_fmod(" + l + ", " + r + ")"
+        }
+        return "(" + l + " " + op + " " + r + ")"
+    }
+    return emit_fail("operator " + op)
+}
+
+fn need_args(name: str, node: Node, count: int) -> bool {
+    if len(node.kids) != count {
+        emit_fail(name + " needs " + str(count) + " argument")
+        return false
+    }
+    return true
+}
+
+fn emit_queue_method(node: Node, ctx: EmitCtx) -> str {
+    let parts = split(node_rest(node), " ")
+    let method = parts[0]
+    if len(parts) > 1 {
+        return emit_fail("optional method " + method +
+            " is outside the emit subset")
+    }
+    if node_type(node.kids[0], ctx) != "Queue" || !ctx.queue_ok {
+        return emit_fail("method " + method + " for type " +
+            node_type(node.kids[0], ctx))
+    }
+    let tmp = fresh(ctx, "q")
+    let recv = "({ GwQueue *" + tmp + " = " +
+        emit_expr_want(node.kids[0], ctx, "Queue") + "; "
+    if method == "push" {
+        if len(node.kids) != 2 {
+            return emit_fail("Queue.push needs 1 argument")
+        }
+        if node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("Queue.push needs str")
+        }
+        let arg = fresh(ctx, "a")
+        return recv + "const char *" + arg + " = " +
+            emit_expr_want(node.kids[1], ctx, "str") +
+            "; gw_queue_push(" + tmp + ", " + arg + "); })"
+    }
+    if len(node.kids) != 1 {
+        return emit_fail("Queue." + method + " needs 0 arguments")
+    }
+    if method == "pop" { return recv + "gw_queue_pop(" + tmp + "); })" }
+    if method == "size" { return recv + "gw_queue_size(" + tmp + "); })" }
+    if method == "empty" {
+        return recv + "(gw_queue_size(" + tmp + ") == 0); })"
+    }
+    return emit_fail("Queue method " + method)
+}
+
+fn emit_method(node: Node, ctx: EmitCtx) -> str {
+    let method = node_rest(node)
+    if len(node.kids) == 0 {
+        return emit_fail("method " + method + " without receiver")
+    }
+    let base = node_type(node.kids[0], ctx)
+    if !is_channel_type(base) {
+        return emit_fail("method " + method +
+            " only supports Channel[int]/Channel[str], not " + base)
+    }
+    let sfx = async_suffix(base)
+    if method == "send" {
+        if len(node.kids) != 2 {
+            return emit_fail("channel send needs one argument")
+        }
+        if !kind_fits(inner_type(base), node.kids[1], ctx) {
+            return emit_fail("channel send needs " + inner_type(base))
+        }
+        return emit_call2("gw_chan_send_" + sfx, node.kids[0], base,
+            node.kids[1], inner_type(base), ctx)
+    }
+    if method == "recv" || method == "close" {
+        if len(node.kids) != 1 {
+            return emit_fail("channel " + method + " takes no argument")
+        }
+        return "gw_chan_" + method + "_" + sfx + "(" +
+            emit_expr_want(node.kids[0], ctx, base) + ")"
+    }
+    return emit_fail("channel method " + method)
+}
+
+fn name_list_has(names: [str], name: str) -> bool {
+    for item in names {
+        if item == name { return true }
+    }
+    return false
+}
+
+fn collect_declared(node: Node, into: [str]) -> [str] {
+    if node.kind == "let" {
+        into = append(into, split(node_rest(node), " ")[0])
+    }
+    if node.kind == "for" {
+        into = append(into, node_rest(node))
+    }
+    if node.kind == "param" {
+        into = append(into, split(node.text, " ")[1])
+    }
+    if node.kind == "catch" || node.kind == "if-let" ||
+        node.kind == "if-ok" {
+        into = append(into, split(node_rest(node), " ")[0])
+    }
+    for kid in node.kids {
+        into = collect_declared(kid, into)
+    }
+    return into
+}
+
+fn contains_var(node: Node, name: str) -> bool {
+    if node.kind == "var" && node_rest(node) == name {
+        return true
+    }
+    for kid in node.kids {
+        if contains_var(kid, name) { return true }
+    }
+    return false
+}
+
+// Free variables of a lambda body, in first-use order. A nested
+// lambda reference also pulls in that lambda's free variables, so
+// capture through an intermediate spawn closure keeps working.
+fn collect_used(node: Node, ctx: EmitCtx, excluded: [str],
+    seen: {str: str}, out: [str]) -> [str] {
+    if node.kind == "var" {
+        let name = node_rest(node)
+        if is_lambda_name(name) && map_has(ctx.lambda_nodes, name) &&
+            !map_has(seen, "lambda:" + name) {
+            seen["lambda:" + name] = "1"
+            let inner = ctx.lambda_nodes[name]
+            let inner_excluded = collect_declared(inner, excluded)
+            for kid in inner.kids {
+                out = collect_used(kid, ctx, inner_excluded, seen, out)
+            }
+            return out
+        }
+        if name != "none" && !name_list_has(excluded, name) &&
+            !map_has(ctx.fn_rets, name) && !map_has(seen, name) {
+            seen[name] = "1"
+            out = append(out, name)
+        }
+        return out
+    }
+    for kid in node.kids {
+        out = collect_used(kid, ctx, excluded, seen, out)
+    }
+    return out
+}

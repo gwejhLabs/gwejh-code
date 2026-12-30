@@ -1,0 +1,427 @@
+// Part of the self-hosting C emitter (closures group):
+// normalize_type .. fn_param_names. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn normalize_type(ty: str, enums: {str: str}) -> str {
+    let text = trim(ty)
+    if map_has(enums, text) { return "enum:" + text }
+    if is_fn_type(text) {
+        let params: [str] = []
+        for param in fn_param_types(text) {
+            params = append(params, normalize_type(param, enums))
+        }
+        return make_fn_type(params,
+            normalize_type(fn_return_type(text), enums))
+    }
+    if is_array_type(text) {
+        return "[" + normalize_type(elem_type(text), enums) + "]"
+    }
+    if is_map_type(text) {
+        return "{str:" + normalize_type(map_value_type(text),
+            enums) + "}"
+    }
+    if is_generic_record_type(text) {
+        let args: [str] = []
+        for arg in bracket_args(text) {
+            args = append(args, normalize_type(arg, enums))
+        }
+        return bracket_base(text) + "[" + join(args, ",") + "]"
+    }
+    if is_tuple_type(text) {
+        let elems: [str] = []
+        for elem in tuple_elems(text) {
+            elems = append(elems, normalize_type(elem, enums))
+        }
+        return "(" + join(elems, ", ") + ")"
+    }
+    if len(text) > 1 && (substr(text, len(text) - 1, len(text)) == "?" ||
+        substr(text, len(text) - 1, len(text)) == "!") {
+        return normalize_type(substr(text, 0, len(text) - 1), enums) +
+            substr(text, len(text) - 1, len(text))
+    }
+    return text
+}
+
+// Internal enum:Name types read as plain Name in error messages.
+fn display_type(ty: str) -> str {
+    if is_enum_type(ty) { return enum_name_of(ty) }
+    if is_fn_type(ty) {
+        let params: [str] = []
+        for param in fn_param_types(ty) {
+            params = append(params, display_type(param))
+        }
+        return make_fn_type(params, display_type(fn_return_type(ty)))
+    }
+    if is_array_type(ty) {
+        return "[" + display_type(elem_type(ty)) + "]"
+    }
+    if is_tuple_type(ty) {
+        let elems: [str] = []
+        for elem in tuple_elems(ty) {
+            elems = append(elems, display_type(elem))
+        }
+        return "(" + join(elems, ", ") + ")"
+    }
+    if len(ty) > 1 && (substr(ty, len(ty) - 1, len(ty)) == "?" ||
+        substr(ty, len(ty) - 1, len(ty)) == "!") {
+        return display_type(substr(ty, 0, len(ty) - 1)) +
+            substr(ty, len(ty) - 1, len(ty))
+    }
+    return ty
+}
+
+fn enum_variant_index(ctx: EmitCtx, enum_name: str, variant: str) -> int {
+    if !map_has(ctx.enums, enum_name) { return -1 }
+    let variants = split(ctx.enums[enum_name], " ")
+    for i in range(len(variants)) {
+        if variants[i] == variant { return i }
+    }
+    return -1
+}
+
+fn scalar_suffix(ty: str) -> str {
+    if ty == "int" { return "i" }
+    if ty == "str" { return "s" }
+    if ty == "bool" { return "b" }
+    return "f"
+}
+
+// Inferred result type of an ok(...) call without context: the ok
+// value type with the default str error. err(...) alone has no
+// inferable ok type in this subset and needs a typed context.
+fn inferred_result_type(node: Node, ctx: EmitCtx) -> str {
+    if node.kind == "call" && node_rest(node) == "ok" &&
+        len(node.kids) == 1 {
+        let inner = node_type(node.kids[0], ctx)
+        if is_scalar_type(inner) { return inner + "!" }
+    }
+    return ""
+}
+
+// Field holding a scalar inside GwRes (ok side / err side).
+fn result_field(ty: str, is_err: bool) -> str {
+    let base = scalar_suffix(ty)
+    return is_err ? "e" + base : base
+}
+
+// C expression converting a side-effect-free value expression of a
+// supported type to its native text form (print / str() / template).
+fn str_expr_code(ty: str, expr: str, ctx: EmitCtx) -> str {
+    return str_expr_code_in(ty, expr, false, ctx)
+}
+
+// Inside a container native prints optionals as [v]/[] and results
+// as [v]/[e, e]; at top level they print some(v)/none, ok/err.
+fn str_expr_code_in(ty: str, expr: str, in_container: bool,
+    ctx: EmitCtx) -> str {
+    if is_fn_type(ty) { return "\"<fn>\"" }
+    if is_enum_type(ty) {
+        // Native prints an enum alone as Enum.Variant but as its
+        // index inside a tuple.
+        return in_container ? "gw_str_int(" + expr + ")" :
+            "gw_enum_name_" + enum_name_of(ty) + "(" + expr + ")"
+    }
+    if ty == "bytes" { return "gw_bytes_hex(" + expr + ")" }
+    if ty == "ptr" { return "gw_str_ptr(" + expr + ")" }
+    if ty == "str" { return expr }
+    if ty == "int" { return "gw_str_int(" + expr + ")" }
+    if ty == "float" { return "gw_str_float(" + expr + ")" }
+    if ty == "bool" {
+        return "((" + expr + ") ? \"true\" : \"false\")"
+    }
+    if is_any_optional_type(ty, ctx) {
+        if is_optional_record_type(ty, ctx) {
+            let rec_text = "gw_str_rec_" + optional_base(ty) +
+                "(" + expr + ", 0)"
+            if in_container {
+                return "((" + expr + " != NULL) ? gw_concat(\"[\", " +
+                    "gw_concat(" + rec_text + ", \"]\")) : \"[]\")"
+            }
+            return "((" + expr + " != NULL) ? gw_concat(\"some(\", " +
+                "gw_concat(" + rec_text + ", \")\")) : \"none\")"
+        }
+        if !in_container {
+            return "gw_str_opt_" + scalar_suffix(optional_base(ty)) +
+                "(" + expr + ")"
+        }
+        let has = ty == "str?" ? expr + " != NULL" : expr + ".has"
+        let val = ty == "str?" ? expr : expr + ".val"
+        return "((" + has + ") ? gw_concat(\"[\", gw_concat(" +
+            str_expr_code(optional_base(ty), val, ctx) +
+            ", \"]\")) : \"[]\")"
+    }
+    if is_result_type(ty) {
+        if !in_container {
+            return "gw_str_res_" + scalar_suffix(result_ok_type(ty)) +
+                "_" + scalar_suffix(result_err_type(ty)) + "(" + expr + ")"
+        }
+        let ok_text = str_expr_code(result_ok_type(ty),
+            expr + "." + result_field(result_ok_type(ty), false), ctx)
+        let err_text = str_expr_code(result_err_type(ty),
+            expr + "." + result_field(result_err_type(ty), true), ctx)
+        return "((" + expr + ".ok) ? gw_concat(\"[\", gw_concat(" +
+            ok_text + ", \"]\")) : gw_concat(\"[\", gw_concat(" +
+            err_text + ", gw_concat(\", \", gw_concat(" + err_text +
+            ", \"]\")))))"
+    }
+    if is_record_type(ty, ctx) {
+        return "gw_str_rec_" + ty + "(" + expr + ", 0)"
+    }
+    if is_map_type(ty) && supported_type(ty, ctx) {
+        return "gw_map_str_" + map_suffix(ty, ctx) + "(" + expr + ")"
+    }
+    if is_array_type(ty) && is_record_type(elem_type(ty), ctx) {
+        return "gw_str_arr_" + elem_type(ty) + "(" + expr + ", 0)"
+    }
+    if is_array_type(ty) && supported_type(ty, ctx) {
+        return "gw_str_arr_" + arr_suffix(ty, ctx) + "(" + expr + ")"
+    }
+    if is_tuple_type(ty) && supported_type(ty, ctx) {
+        return "gw_str_" + tuple_c_name(ty) + "(" + expr + ")"
+    }
+    return emit_fail("teks for type " + display_type(ty))
+}
+
+// C statements printing a side-effect-free value expression exactly
+// as native print does (some(x)/none, ok(x)/err(x), tuples).
+fn print_code(ty: str, expr: str, ctx: EmitCtx) -> str {
+    return print_code_in(ty, expr, false, ctx)
+}
+
+fn print_code_in(ty: str, expr: str, in_container: bool,
+    ctx: EmitCtx) -> str {
+    if is_fn_type(ty) {
+        return "(void)" + expr + "; printf(\"<fn>\"); "
+    }
+    if is_enum_type(ty) {
+        if in_container {
+            return "printf(\"%lld\", " + expr + "); "
+        }
+        return "printf(\"%s\", gw_enum_name_" + enum_name_of(ty) +
+            "(" + expr + ")); "
+    }
+    if ty == "str" { return "printf(\"%s\", " + expr + "); " }
+    if ty == "ptr" {
+        return "printf(\"%s\", gw_str_ptr(" + expr + ")); "
+    }
+    if ty == "int" { return "printf(\"%lld\", " + expr + "); " }
+    if ty == "bool" {
+        return "printf(\"%s\", " + expr + " ? \"true\" : \"false\"); "
+    }
+    if ty == "float" {
+        return "{ char _gw_buf[64]; printf(\"%s\", gw_fmt_float(" +
+            expr + ", _gw_buf)); } "
+    }
+    if ty == "str?" {
+        if in_container {
+            return "if (" + expr + " != NULL) { printf(\"[%s]\", " +
+                expr + "); } else { printf(\"[]\"); } "
+        }
+        return "if (" + expr + " != NULL) { printf(\"some(%s)\", " +
+            expr + "); } else { printf(\"none\"); } "
+    }
+    if is_any_optional_type(ty, ctx) {
+        let ptr_opt = is_optional_record_type(ty, ctx)
+        let has = ptr_opt ? expr + " != NULL" : expr + ".has"
+        let val = ptr_opt ? expr : expr + ".val"
+        if in_container {
+            return "if (" + has + ") { printf(\"[\"); " +
+                print_code(optional_base(ty), val, ctx) +
+                "printf(\"]\"); } else { printf(\"[]\"); } "
+        }
+        return "if (" + has + ") { printf(\"some(\"); " +
+            print_code(optional_base(ty), val, ctx) +
+            "printf(\")\"); } else { printf(\"none\"); } "
+    }
+    if is_result_type(ty) {
+        if in_container {
+            return "if (" + expr + ".ok) { printf(\"[\"); " +
+                print_code(result_ok_type(ty),
+                    expr + "." + result_field(result_ok_type(ty), false),
+                    ctx) +
+                "printf(\"]\"); } else { printf(\"[\"); " +
+                print_code(result_err_type(ty),
+                    expr + "." + result_field(result_err_type(ty), true),
+                    ctx) +
+                "printf(\", \"); " +
+                print_code(result_err_type(ty),
+                    expr + "." + result_field(result_err_type(ty), true),
+                    ctx) +
+                "printf(\"]\"); } "
+        }
+        return "if (" + expr + ".ok) { printf(\"ok(\"); " +
+            print_code(result_ok_type(ty),
+                expr + "." + result_field(result_ok_type(ty), false),
+                ctx) +
+            "printf(\")\"); } else { printf(\"err(\"); " +
+            print_code(result_err_type(ty),
+                expr + "." + result_field(result_err_type(ty), true),
+                ctx) +
+            "printf(\")\"); } "
+    }
+    if ty == "Queue" {
+        return "gw_print_queue(" + expr + "); "
+    }
+    if ty == "bytes" {
+        return "printf(\"%s\", gw_bytes_hex(" + expr + ")); "
+    }
+    if is_object_type(ty, ctx) {
+        return "GwPrint_" + ty + "(" + expr + "); "
+    }
+    if is_array_type(ty) && is_object_type(elem_type(ty), ctx) {
+        return "GwPrintArr_" + elem_type(ty) + "(" + expr + "); "
+    }
+    if is_record_type(ty, ctx) || is_generic_record_type(ty) ||
+        is_map_type(ty) {
+        return print_field_code(expr, ty, ctx)
+    }
+    if is_array_type(ty) && is_record_type(elem_type(ty), ctx) {
+        return "printf(\"%s\", gw_str_arr_" + elem_type(ty) +
+            "(" + expr + ", 0)); "
+    }
+    if is_array_type(ty) && supported_type(ty, ctx) {
+        return "gw_print_" + arr_suffix(ty, ctx) + "(" + expr + "); "
+    }
+    if is_tuple_type(ty) && supported_type(ty, ctx) {
+        let out = "printf(\"(\"); "
+        let elems = tuple_elems(ty)
+        for i in range(len(elems)) {
+            if i > 0 { out = out + "printf(\", \"); " }
+            out = out + print_code_in(elems[i], expr + ".f" + str(i),
+                true, ctx)
+        }
+        return out + "printf(\")\"); "
+    }
+    return emit_fail("print type " + ty)
+}
+
+// C equality expression for two side-effect-free value expressions.
+fn eq_code(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
+    if is_fn_type(ty) {
+        return "(" + a + ".fn == " + b + ".fn && " + a +
+            ".env == " + b + ".env)"
+    }
+    if is_enum_type(ty) { return "(" + a + " == " + b + ")" }
+    if ty == "str" { return "(strcmp(" + a + ", " + b + ") == 0)" }
+    if ty == "Queue" {
+        return "gw_queue_eq(" + a + ", " + b + ")"
+    }
+    if ty == "bytes" {
+        return "gw_bytes_eq(" + a + ", " + b + ")"
+    }
+    if is_object_type(ty, ctx) ||
+        (is_array_type(ty) && is_object_type(elem_type(ty), ctx)) {
+        return eq_helper_name(ty, ctx) + "(" + a + ", " + b + ")"
+    }
+    if ty == "int" || ty == "bool" || ty == "float" || ty == "ptr" {
+        return "(" + a + " == " + b + ")"
+    }
+    if ty == "str?" {
+        return "(" + a + " == " + b + " || (" + a + " != NULL && " +
+            b + " != NULL && strcmp(" + a + ", " + b + ") == 0))"
+    }
+    if is_optional_record_type(ty, ctx) {
+        return "((" + a + " == NULL) == (" + b + " == NULL) && (" +
+            a + " == NULL || " +
+            eq_code(optional_base(ty), a, b, ctx) + "))"
+    }
+    if is_optional_type(ty) {
+        return "(" + a + ".has == " + b + ".has && (!" + a +
+            ".has || " + eq_code(optional_base(ty), a + ".val",
+                b + ".val", ctx) + "))"
+    }
+    if is_result_type(ty) {
+        return "(" + a + ".ok == " + b + ".ok && (" + a + ".ok ? " +
+            eq_code(result_ok_type(ty),
+                a + "." + result_field(result_ok_type(ty), false),
+                b + "." + result_field(result_ok_type(ty), false), ctx) +
+            " : " +
+            eq_code(result_err_type(ty),
+                a + "." + result_field(result_err_type(ty), true),
+                b + "." + result_field(result_err_type(ty), true), ctx) +
+            "))"
+    }
+    if is_record_type(ty, ctx) || is_generic_record_type(ty) ||
+        is_map_type(ty) {
+        return "(" + eq_field_code(a, b, ty, ctx) + ")"
+    }
+    if is_array_type(ty) && supported_type(ty, ctx) &&
+        !is_fn_type(elem_type(ty)) {
+        return "gw_eq_" + arr_suffix(ty, ctx) + "(" + a + ", " + b + ")"
+    }
+    if is_tuple_type(ty) && supported_type(ty, ctx) {
+        let parts: [str] = []
+        let elems = tuple_elems(ty)
+        for i in range(len(elems)) {
+            parts = append(parts, eq_code(elems[i],
+                a + ".f" + str(i), b + ".f" + str(i), ctx))
+        }
+        return "(" + join(parts, " && ") + ")"
+    }
+    return emit_fail("perbandingan type " + ty)
+}
+
+fn none_code(ty: str, ctx: EmitCtx) -> str {
+    if ty == "str?" || is_optional_record_type(ty, ctx) {
+        return "NULL"
+    }
+    return "(" + c_type(ty, ctx) + "){0, 0}"
+}
+
+fn wrap_optional_code(ty: str, value: str, ctx: EmitCtx) -> str {
+    if ty == "str?" || is_optional_record_type(ty, ctx) {
+        return value
+    }
+    return "(" + c_type(ty, ctx) + "){1, " + value + "}"
+}
+
+// GwRes compound literal with only the relevant field set.
+fn make_result_code(ty: str, is_ok: bool, value: str) -> str {
+    let defaults = ["0", "0", "0", "0", "NULL", "0", "0", "0", "NULL"]
+    let names = ["ok", "i", "b", "f", "s", "ei", "eb", "ef", "es"]
+    let want = result_field(
+        is_ok ? result_ok_type(ty) : result_err_type(ty), !is_ok)
+    let fields: [str] = []
+    for i in range(len(names)) {
+        if i == 0 {
+            fields = append(fields, is_ok ? "1" : "0")
+        } else if names[i] == want {
+            fields = append(fields, value)
+        } else {
+            fields = append(fields, defaults[i])
+        }
+    }
+    return "(GwRes){" + join(fields, ", ") + "}"
+}
+
+// ---- closure capture analysis ----
+// A lambda body is a lifted fn node; its captures are the free
+// variables of that body, including captures of lambdas nested
+// inside it that are not bound there. Walking every scope with
+// the types in force at each lambda reference records capture
+// types and which declarations must be boxed in heap cells.
+// Types that depend on a lambda whose return type is still being
+// inferred set info.pending and the whole walk repeats until
+// stable, so nested returning lambdas resolve inside out.
+
+fn find_fn_node(fn_nodes: [Node], name: str) -> Node {
+    for node in fn_nodes {
+        if node_rest(node) == name { return node }
+    }
+    return nd("missing", "missing")
+}
+
+fn fn_param_names(node: Node) -> [str] {
+    let names: [str] = []
+    for kid in node.kids {
+        if kid.kind == "param" {
+            names = append(names, header_name(kid.text))
+        }
+    }
+    return names
+}

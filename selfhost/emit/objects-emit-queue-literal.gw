@@ -1,0 +1,437 @@
+// Part of the self-hosting C emitter (objects group):
+// emit_queue_literal .. field_entry_name. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+// Literal Queue{items: [...], head: n}; head default 0 like
+// record std:queue, items wajib. Value field evaluated in order
+// in order tulis.
+fn emit_queue_literal(node: Node, ctx: EmitCtx) -> str {
+    if !ctx.queue_ok {
+        return emit_fail("type Queue needs import \"std:queue\"")
+    }
+    let items_expr = ""
+    let head_expr = "0LL"
+    let prefix = ""
+    for field in node.kids {
+        let field_name = node_rest(field)
+        if field_name == "items" {
+            if items_expr != "" {
+                return emit_fail("duplicate Queue field items")
+            }
+            if !kind_fits("[str]", field.kids[0], ctx) {
+                return emit_fail("Queue.items needs [str]")
+            }
+            let tmp = fresh(ctx, "a")
+            prefix = prefix + "GwArrS " + tmp + " = " +
+                emit_expr_want(field.kids[0], ctx, "[str]") + "; "
+            items_expr = tmp
+        } else if field_name == "head" {
+            if head_expr != "0LL" {
+                return emit_fail("duplicate Queue field head")
+            }
+            if node_type(field.kids[0], ctx) != "int" {
+                return emit_fail("Queue.head needs int")
+            }
+            let tmp = fresh(ctx, "a")
+            prefix = prefix + "long long " + tmp + " = " +
+                emit_expr_want(field.kids[0], ctx, "int") + "; "
+            head_expr = tmp
+        } else {
+            return emit_fail("Queue field " + field_name)
+        }
+    }
+    if items_expr == "" {
+        return emit_fail("Queue literal needs items")
+    }
+    return "({ " + prefix + "gw_queue_make(" + items_expr + ", " +
+        head_expr + "); })"
+}
+
+// Assign to field Queue: q.items = [str] / q.head = int, including
+// majemuk int for head. Receiver evaluated before value.
+fn emit_field_assign(node: Node, ctx: EmitCtx) -> str {
+    let field_node = node.kids[0]
+    let field_name = node_rest(field_node)
+    let receiver = field_node.kids[0]
+    let value = node.kids[1]
+    if node_type(receiver, ctx) != "Queue" || !ctx.queue_ok {
+        return emit_fail("assign to field " + field_name + " of type " +
+            node_type(receiver, ctx))
+    }
+    let tmp = fresh(ctx, "q")
+    let prefix = "{ GwQueue *" + tmp + " = " +
+        emit_expr_want(receiver, ctx, "Queue") + "; "
+    if node_rest(node) != "" {
+        let op = node_rest(node)
+        if field_name != "head" || node_type(value, ctx) != "int" {
+            return emit_fail("compound assign " + op + "= to Queue." +
+                field_name)
+        }
+        let emitted = emit_expr_want(value, ctx, "int")
+        if op == "+" || op == "-" || op == "*" || op == "/" ||
+            op == "%" {
+            let helper = op == "+" ? "gw_iadd" : op == "-" ? "gw_isub" :
+                op == "*" ? "gw_imul" : op == "/" ? "gw_idiv" : "gw_imod"
+            return prefix + tmp + "->head = " + helper + "(" + tmp +
+                "->head, " + emitted + "); }\n"
+        }
+        return emit_fail("compound assign " + op + "= to Queue.head")
+    }
+    if field_name == "items" {
+        if !kind_fits("[str]", value, ctx) {
+            return emit_fail("Queue.items needs [str]")
+        }
+        return prefix + tmp + "->items = " +
+            emit_expr_want(value, ctx, "[str]") + "; }\n"
+    }
+    if field_name == "head" {
+        if node_type(value, ctx) != "int" {
+            return emit_fail("Queue.head needs int")
+        }
+        return prefix + tmp + "->head = " +
+            emit_expr_want(value, ctx, "int") + "; }\n"
+    }
+    return emit_fail("Queue field " + field_name)
+}
+
+
+// Sumber .gw modul std: that didukung, disalin exactly from konstanta
+// STD_* in src/main.rs (satu-satunya sumber modul std: in repo;
+// not exists file stdlib/*.gw). Diparse parselib and function-
+// fungsinya diconcat to program, so semantiknya mengikuti sumber
+// native, not tafsiran ulang. std:queue not in-inline because
+// record+method outside the subset; ia runtime C GwQueue over.
+
+fn std_source_math() -> str {
+    return "// Statistics and number helpers over [float] / [int].\n" +
+        "fn math_mean(xs: [float]) -> float {\n" +
+        "    if len(xs) == 0 { return 0.0 }\n" +
+        "    return sum(xs) / float(len(xs))\n" +
+        "}\n" +
+        "fn math_mean_int(xs: [int]) -> float {\n" +
+        "    if len(xs) == 0 { return 0.0 }\n" +
+        "    return float(sum(xs)) / float(len(xs))\n" +
+        "}\n" +
+        "fn math_median(xs: [float]) -> float {\n" +
+        "    if len(xs) == 0 { return 0.0 }\n" +
+        "    let sorted = sort(xs)\n" +
+        "    let mid = len(sorted) / 2\n" +
+        "    if len(sorted) % 2 == 1 { return sorted[mid] }\n" +
+        "    return (sorted[mid - 1] + sorted[mid]) / 2.0\n" +
+        "}\n" +
+        "fn math_variance(xs: [float]) -> float {\n" +
+        "    if len(xs) == 0 { return 0.0 }\n" +
+        "    let mean = math_mean(xs)\n" +
+        "    let total = 0.0\n" +
+        "    for x in xs { total = total + (x - mean) * (x - mean) }\n" +
+        "    return total / float(len(xs))\n" +
+        "}\n" +
+        "fn math_stddev(xs: [float]) -> float { return sqrt(math_variance(xs)) }\n" +
+        "fn math_lerp(a: float, b: float, t: float) -> float { return a + (b - a) * t }\n" +
+        "fn math_is_prime(n: int) -> bool {\n" +
+        "    if n < 2 { return false }\n" +
+        "    if n % 2 == 0 { return n == 2 }\n" +
+        "    let d = 3\n" +
+        "    while d * d <= n {\n" +
+        "        if n % d == 0 { return false }\n" +
+        "        d += 2\n" +
+        "    }\n" +
+        "    return true\n" +
+        "}\n" +
+        "fn math_factorial(n: int) -> int {\n" +
+        "    let out = 1\n" +
+        "    for i in range(2, n + 1) { out = out * i }\n" +
+        "    return out\n" +
+        "}\n"
+}
+
+fn std_source_path() -> str {
+    return "// POSIX path helpers (forward slashes). Pure text, no filesystem access.\n" +
+        "fn path_join(a: str, b: str) -> str {\n" +
+        "    if a == \"\" { return b }\n" +
+        "    if b == \"\" { return a }\n" +
+        "    if ends_with(a, \"/\") { return a + b }\n" +
+        "    return a + \"/\" + b\n" +
+        "}\n" +
+        "fn path_base(path: str) -> str {\n" +
+        "    let slash = -1\n" +
+        "    for i in range(len(path)) {\n" +
+        "        if substr(path, i, i + 1) == \"/\" { slash = i }\n" +
+        "    }\n" +
+        "    return slash < 0 ? path : substr(path, slash + 1, len(path))\n" +
+        "}\n" +
+        "fn path_dir(path: str) -> str {\n" +
+        "    let slash = -1\n" +
+        "    for i in range(len(path)) {\n" +
+        "        if substr(path, i, i + 1) == \"/\" { slash = i }\n" +
+        "    }\n" +
+        "    if slash < 0 { return \".\" }\n" +
+        "    if slash == 0 { return \"/\" }\n" +
+        "    return substr(path, 0, slash)\n" +
+        "}\n" +
+        "fn path_ext(path: str) -> str {\n" +
+        "    let base = path_base(path)\n" +
+        "    let dot = -1\n" +
+        "    for i in range(len(base)) {\n" +
+        "        if substr(base, i, i + 1) == \".\" { dot = i }\n" +
+        "    }\n" +
+        "    return dot <= 0 ? \"\" : substr(base, dot + 1, len(base))\n" +
+        "}\n" +
+        "fn path_stem(path: str) -> str {\n" +
+        "    let base = path_base(path)\n" +
+        "    let ext = path_ext(path)\n" +
+        "    return ext == \"\" ? base : substr(base, 0, len(base) - len(ext) - 1)\n" +
+        "}\n"
+}
+
+fn std_source_text() -> str {
+    return "// Text shaping helpers beyond the core builtins.\n" +
+        "fn text_slug(text: str) -> str {\n" +
+        "    let lowered = lower(trim(text))\n" +
+        "    let out = \"\"\n" +
+        "    let last_dash = true\n" +
+        "    for i in range(len(lowered)) {\n" +
+        "        let c = substr(lowered, i, i + 1)\n" +
+        "        let code = ord(c)\n" +
+        "        if (code >= 97 && code <= 122) || (code >= 48 && code <= 57) {\n" +
+        "            out = out + c\n" +
+        "            last_dash = false\n" +
+        "        } else if !last_dash {\n" +
+        "            out = out + \"-\"\n" +
+        "            last_dash = true\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return ends_with(out, \"-\") ? substr(out, 0, len(out) - 1) : out\n" +
+        "}\n" +
+        "fn text_title(text: str) -> str {\n" +
+        "    let words: [str] = []\n" +
+        "    for word in split_ws(lower(text)) {\n" +
+        "        words = append(words, upper(substr(word, 0, 1)) + substr(word, 1, len(word)))\n" +
+        "    }\n" +
+        "    return join(words, \" \")\n" +
+        "}\n" +
+        "fn text_truncate(text: str, width: int) -> str {\n" +
+        "    if len(text) <= width { return text }\n" +
+        "    if width <= 3 { return substr(text, 0, width) }\n" +
+        "    return substr(text, 0, width - 3) + \"...\"\n" +
+        "}\n" +
+        "fn text_word_count(text: str) -> int { return len(split_ws(text)) }\n" +
+        "fn text_initials(name: str) -> str {\n" +
+        "    let out = \"\"\n" +
+        "    for word in split_ws(name) {\n" +
+        "        out = out + upper(substr(word, 0, 1))\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n"
+}
+
+fn std_source_color() -> str {
+    return "// RGB color helpers over \"#rrggbb\" text. Parsing also accepts\n" +
+        "// \"rrggbb\" and the short \"#rgb\" form; invalid input yields []\n" +
+        "// from color_parse and \"\" from the text-returning helpers.\n" +
+        "fn color_clamp(value: int) -> int {\n" +
+        "    if value < 0 { return 0 }\n" +
+        "    if value > 255 { return 255 }\n" +
+        "    return value\n" +
+        "}\n" +
+        "fn color_byte_hex(value: int) -> str {\n" +
+        "    let digits = \"0123456789abcdef\"\n" +
+        "    let v = color_clamp(value)\n" +
+        "    return substr(digits, v / 16, v / 16 + 1) +\n" +
+        "        substr(digits, v % 16, v % 16 + 1)\n" +
+        "}\n" +
+        "fn color_hex(r: int, g: int, b: int) -> str {\n" +
+        "    return \"#\" + color_byte_hex(r) + color_byte_hex(g) + color_byte_hex(b)\n" +
+        "}\n" +
+        "fn color_digit(text: str, at: int) -> int {\n" +
+        "    return index_of(\"0123456789abcdef\", substr(text, at, at + 1))\n" +
+        "}\n" +
+        "fn color_parse(text: str) -> [int] {\n" +
+        "    let body = lower(trim(text))\n" +
+        "    if starts_with(body, \"#\") { body = substr(body, 1, len(body)) }\n" +
+        "    if len(body) == 3 {\n" +
+        "        body = substr(body, 0, 1) + substr(body, 0, 1) +\n" +
+        "            substr(body, 1, 2) + substr(body, 1, 2) +\n" +
+        "            substr(body, 2, 3) + substr(body, 2, 3)\n" +
+        "    }\n" +
+        "    if len(body) != 6 {\n" +
+        "        let empty: [int] = []\n" +
+        "        return empty\n" +
+        "    }\n" +
+        "    let out: [int] = []\n" +
+        "    for i in range(3) {\n" +
+        "        let hi = color_digit(body, i * 2)\n" +
+        "        let lo = color_digit(body, i * 2 + 1)\n" +
+        "        if hi < 0 || lo < 0 {\n" +
+        "            let empty: [int] = []\n" +
+        "            return empty\n" +
+        "        }\n" +
+        "        out = append(out, hi * 16 + lo)\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "// Blend two colors: t = 0 gives a, t = 1 gives b, clamped.\n" +
+        "fn color_mix(a: str, b: str, t: float) -> str {\n" +
+        "    let from = color_parse(a)\n" +
+        "    let to = color_parse(b)\n" +
+        "    if len(from) != 3 || len(to) != 3 { return \"\" }\n" +
+        "    let k = t\n" +
+        "    if k < 0.0 { k = 0.0 }\n" +
+        "    if k > 1.0 { k = 1.0 }\n" +
+        "    let mixed: [int] = []\n" +
+        "    for i in range(3) {\n" +
+        "        mixed = append(mixed,\n" +
+        "            int(float(from[i]) * (1.0 - k) + float(to[i]) * k + 0.5))\n" +
+        "    }\n" +
+        "    return color_hex(mixed[0], mixed[1], mixed[2])\n" +
+        "}\n" +
+        "// Perceived brightness 0.0 (black) to 1.0 (white).\n" +
+        "fn color_brightness(r: int, g: int, b: int) -> float {\n" +
+        "    return (0.299 * float(color_clamp(r)) +\n" +
+        "        0.587 * float(color_clamp(g)) +\n" +
+        "        0.114 * float(color_clamp(b))) / 255.0\n" +
+        "}\n" +
+        "// Readable text color on a background: black on light, white on\n" +
+        "// dark, \"\" when the background does not parse.\n" +
+        "fn color_text_on(background: str) -> str {\n" +
+        "    let rgb = color_parse(background)\n" +
+        "    if len(rgb) != 3 { return \"\" }\n" +
+        "    if color_brightness(rgb[0], rgb[1], rgb[2]) > 0.6 {\n" +
+        "        return \"#000000\"\n" +
+        "    }\n" +
+        "    return \"#ffffff\"\n" +
+        "}\n"
+}
+
+fn std_source_xml() -> str {
+    return "// At least XML helpers: escaping, building, and tag text extraction.\n" +
+        "// Not a full parser: no namespaces, entities beyond the five basics.\n" +
+        "fn xml_escape(text: str) -> str {\n" +
+        "    let out = replace(text, \"&\", \"&amp;\")\n" +
+        "    out = replace(out, \"<\", \"&lt;\")\n" +
+        "    out = replace(out, \">\", \"&gt;\")\n" +
+        "    out = replace(out, \"\\\"\", \"&quot;\")\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn xml_unescape(text: str) -> str {\n" +
+        "    let out = replace(text, \"&lt;\", \"<\")\n" +
+        "    out = replace(out, \"&gt;\", \">\")\n" +
+        "    out = replace(out, \"&quot;\", \"\\\"\")\n" +
+        "    out = replace(out, \"&apos;\", \"'\")\n" +
+        "    out = replace(out, \"&amp;\", \"&\")\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn xml_tag(name: str, text: str) -> str {\n" +
+        "    return \"<\" + name + \">\" + xml_escape(text) + \"</\" + name + \">\"\n" +
+        "}\n" +
+        "fn xml_text(xml: str, name: str) -> str {\n" +
+        "    let open = \"<\" + name + \">\"\n" +
+        "    let close = \"</\" + name + \">\"\n" +
+        "    let start = index_of(xml, open)\n" +
+        "    if start < 0 { return \"\" }\n" +
+        "    let from = start + len(open)\n" +
+        "    let end = index_of(substr(xml, from, len(xml)), close)\n" +
+        "    if end < 0 { return \"\" }\n" +
+        "    return xml_unescape(substr(xml, from, from + end))\n" +
+        "}\n"
+}
+
+// All modul std: that known native (std_module in
+// src/main.rs); outside that didukung rejected clearly.
+fn known_std_module(path: str) -> bool {
+    let known = ["std:queue", "std:set", "std:http", "std:db", "std:https", "std:task", "std:csv", "std:config", "std:log", "std:xml", "std:ws", "std:sql", "std:ui", "std:ai", "std:image", "std:audio", "std:math", "std:path", "std:text", "std:time", "std:uuid", "std:base32", "std:jsonpath", "std:retry", "std:validate", "std:money", "std:geo", "std:semver", "std:units", "std:cache", "std:ratelimit", "std:diff", "std:heap", "std:bloom", "std:trie", "std:hash", "std:color", "std:fuzzy", "std:glob", "std:stack", "std:graph", "std:unionfind"]
+    for name in known {
+        if name == path { return true }
+    }
+    return false
+}
+
+fn std_source_for(path: str) -> str {
+    if path == "std:math" { return std_source_math() }
+    if path == "std:path" { return std_source_path() }
+    if path == "std:text" { return std_source_text() }
+    if path == "std:color" { return std_source_color() }
+    if path == "std:xml" { return std_source_xml() }
+    return ""
+}
+
+// Byte length of a str literal node text (quoted, escapes already
+// normalized by parselib): an escape is one byte, any other
+// codepoint is its UTF-8 byte count. Lets bytes("a\\0b") keep
+// the NUL byte that a plain C string length would lose.
+fn literal_byte_len(text: str) -> int {
+    let total = 0
+    let i = 1
+    while i < len(text) - 1 {
+        let ch = substr(text, i, i + 1)
+        if ch == "\\" {
+            total += 1
+            i += 2
+        } else {
+            total += len(bytes(ch))
+            i += 1
+        }
+    }
+    return total
+}
+
+fn method_name_of(node: Node) -> str {
+    return split(node_rest(node), " ")[0]
+}
+
+fn csv_list(text: str) -> [str] {
+    if text == "" { return [] }
+    return split(text, ",")
+}
+
+fn is_object_record_type(ty: str, ctx: EmitCtx) -> bool {
+    return map_has(ctx.record_parent, ty)
+}
+
+fn is_iface_type(ty: str, ctx: EmitCtx) -> bool {
+    return map_has(ctx.iface_kind, ty)
+}
+
+fn is_object_type(ty: str, ctx: EmitCtx) -> bool {
+    return is_object_record_type(ty, ctx) || is_iface_type(ty, ctx)
+}
+
+// Rantai record from diri own to ancestors tertinggi.
+fn record_chain(name: str, ctx: EmitCtx) -> [str] {
+    let out: [str] = []
+    let current = name
+    while current != "" && is_object_record_type(current, ctx) &&
+        !list_has(out, current) {
+        out = append(out, current)
+        current = ctx.record_parent[current]
+    }
+    return out
+}
+
+// All field "name:type", ancestors first, like order literal
+// and cetakan native.
+fn all_field_entries(name: str, ctx: EmitCtx) -> [str] {
+    let chain = record_chain(name, ctx)
+    let out: [str] = []
+    let i = len(chain) - 1
+    while i >= 0 {
+        let own = ctx.record_fields[chain[i]]
+        if own != "" {
+            for entry in split(own, ";") {
+                out = append(out, entry)
+            }
+        }
+        i -= 1
+    }
+    return out
+}
+
+fn field_entry_name(entry: str) -> str {
+    let colon = index_of(entry, ":")
+    return substr(entry, 0, colon)
+}

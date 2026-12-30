@@ -22,7 +22,8 @@ echo "selfhost lexer ok"
 ast_files="selfhost/fixture.gw examples/*.gw examples/cashier-project/*.gw
 examples/notes-project/*.gw guide.gw guide-mini.gw
 selfhost/lexer.gw selfhost/lexlib.gw selfhost/parser.gw
-selfhost/parselib.gw selfhost/checker.gw selfhost/emit.gw
+selfhost/parselib.gw selfhost/checker.gw selfhost/checker/*.gw
+selfhost/emit.gw selfhost/emit/*.gw
 selfhost/driver.gw selfhost/bootstrap-src.gw"
 # game/ is local and gitignored: absent in a clean clone, so it is
 # only included when the files actually exist.
@@ -66,12 +67,13 @@ check_files="selfhost/fixture.gw examples/async.gw examples/closure.gw
 examples/effects.gw examples/exceptions.gw examples/ffi-sdl.gw
 examples/ffi.gw examples/foundations.gw examples/gc.gw
 examples/generics.gw examples/https.gw examples/inheritance.gw
+examples/nested-maps.gw
 examples/schedule.gw examples/cashier.gw examples/student-grades.gw
 examples/ownership.gw examples/recap.gw examples/sqlite.gw
 examples/stdlib.gw examples/stdlib2.gw examples/stdlib3.gw
 examples/stdlib4.gw examples/stdlib5.gw examples/stdlib6.gw
 examples/stdlib7.gw examples/stdlib8.gw examples/stdlib9.gw examples/stdlib10.gw
-examples/stdlib11.gw
+examples/stdlib11.gw examples/stdlib12.gw
 examples/stock.gw
 examples/voucher.gw examples/wasm.gw examples/wasm2.gw
 examples/wasm3.gw examples/wasm4.gw examples/wasm5.gw
@@ -310,6 +312,31 @@ for spec in "std11-fuzzy.gw|argument 'max_distance': expected int, got str" \
     count=$((count + 1))
 done
 
+# std stack/graph/unionfind modules: correct use accepted by
+# both; wrong arguments on each module rejected by both.
+printf 'import "std:stack"\nimport "std:graph"\nimport "std:unionfind"\nlet s = stack_from(["a", "b"])\nlet g = graph_new()\ng.link("a", "b")\nlet u = unionfind_new()\nu.union("a", "b")\nprint(s.peek(), g.bfs("a"), u.connected("a", "b"))\n' > /tmp/gw-check-import/std12-ok.gw
+./gw check /tmp/gw-check-import/std12-ok.gw
+./gw run selfhost/checker.gw -- /tmp/gw-check-import/std12-ok.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+count=$((count + 1))
+printf 'import "std:stack"\nlet s = stack_new()\ns.push(1)\n' > /tmp/gw-check-import/std12-stack.gw
+printf 'import "std:graph"\nlet g = graph_new()\nprint(g.add_edge("a", "b", "far"))\n' > /tmp/gw-check-import/std12-graph.gw
+printf 'import "std:unionfind"\nlet u = unionfind_new()\nprint(u.union("a", 2))\n' > /tmp/gw-check-import/std12-unionfind.gw
+for spec in "std12-stack.gw|argument 'text': expected str, got int" \
+    "std12-graph.gw|argument 'weight': expected int, got str" \
+    "std12-unionfind.gw|argument 'b': expected str, got int"; do
+    file=${spec%%|*}; want=${spec#*|}
+    if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
+        echo "gw check must reject $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-rust.txt
+    if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
+        echo "checker.gw must reject $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-gw.txt
+    count=$((count + 1))
+done
+
 # Errors on new subset features rejected by both, same core message:
 # reversed subtype, unknown variable in a lambda, typed catch
 # used wrongly.
@@ -349,7 +376,7 @@ for i in range(3) {
 }
 EOF
 ./gw run selfhost/emit.gw -- /tmp/gw-emit-src.gw > /tmp/gw-emit.c
-cc -o /tmp/gw-emit-bin /tmp/gw-emit.c
+cc -o /tmp/gw-emit-bin /tmp/gw-emit.c -lm
 /tmp/gw-emit-bin > /tmp/gw-emit-out.txt
 ./gw run /tmp/gw-emit-src.gw > /tmp/gw-emit-want.txt
 diff -u /tmp/gw-emit-want.txt /tmp/gw-emit-out.txt
@@ -380,7 +407,7 @@ let d: str? = greet(a)
 print(d)
 EOF
 ./gw run selfhost/emit.gw -- /tmp/gw-emit-opt.gw > /tmp/gw-emit-opt.c
-cc -o /tmp/gw-emit-opt-bin /tmp/gw-emit-opt.c
+cc -o /tmp/gw-emit-opt-bin /tmp/gw-emit-opt.c -lm
 /tmp/gw-emit-opt-bin > /tmp/gw-emit-opt-out.txt
 ./gw run /tmp/gw-emit-opt.gw > /tmp/gw-emit-opt-want.txt
 diff -u /tmp/gw-emit-opt-want.txt /tmp/gw-emit-opt-out.txt

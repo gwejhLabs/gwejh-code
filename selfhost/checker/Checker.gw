@@ -1,0 +1,434 @@
+// Part of the self-hosting checker: Checker ..
+// expect_ty. Split along declaration boundaries so
+// each file stays short to read and edit; selfhost/checker.gw
+// imports every module in the original declaration order,
+// so the merged program is unchanged. Not standalone.
+
+import "../parselib.gw"
+
+record Checker {
+    fns: {str: str},
+    records: {str: str},
+    enums: {str: str},
+    consts: {str: str},
+    // Variabel let tingkat atas: lambda terangkat (__lambda_*)
+    // menangkapnya sebagai variabel bebas, jadi tipenya diikat
+    // di sini sebelum badan fungsi dicek.
+    globals: {str: str},
+    // Supertype langsung per record/interface/trait, dipisah spasi.
+    supers: {str: str},
+    // Snapshot lingkungan per lambda terangkat (__lambda_*):
+    // "nama\ttipe;nama\ttipe" dari titik rujukannya.
+    captures: {str: str},
+    env_names: [str],
+    env_types: [str],
+    // Sejajar env_names: true bila ikatan itu lokal yang melarang
+    // shadowing, false untuk tangkapan closure dan ikatan internal.
+    env_flags: [bool],
+    // Nama extern yang dideklarasikan (sig-nya juga di fns).
+    externs: {str: str},
+    ret_type: str,
+    // Expected type context for the next infer() call ("" = none),
+    // mirroring the Rust checker's value_expected: it gives array
+    // and map literals, none, and ok/err their element/value type.
+    expected: str,
+    // Ownership: definitely / maybe moved local names.
+    moved: [str],
+    maybe_moved: [str],
+    // Effects: declared needs per function ("fs clock"), the
+    // function being checked, its needs, and provide blocks.
+    fn_effects: {str: str},
+    cur_fn: str,
+    cur_effects: str,
+    has_effects: bool,
+    provided: [str],
+    // Generic type parameters per record / function ("T U"),
+    // and record field default nodes keyed "Record.field".
+    record_params: {str: str},
+    fn_params: {str: str},
+    field_defaults: {str: Node}
+}
+
+fn check_fail(msg: str) -> void {
+    print("error: " + msg)
+    exit(1)
+}
+
+// Nama fungsi dari node fn: "fn nama" atau "async fn nama".
+fn fn_name_of(node: Node) -> str {
+    if starts_with(node.text, "async fn ") {
+        return substr(node.text, 9, len(node.text))
+    }
+    return header_rest(node)
+}
+
+fn header_rest(node: Node) -> str {
+    let space = index_of(node.text, " ")
+    if space < 0 { return "" }
+    return substr(node.text, space + 1, len(node.text))
+}
+
+fn word_at(text: str, n: int) -> str {
+    let parts = split(text, " ")
+    if n >= len(parts) { return "" }
+    return parts[n]
+}
+
+// Teks sesudah kata ke-n (0-based), untuk tipe yang mengandung spasi.
+fn after_words(text: str, n: int) -> str {
+    let i = 0
+    let seen = 0
+    let data = bytes(text)
+    while i < len(data) && seen <= n {
+        if data[i] == 32 { seen += 1 }
+        i += 1
+    }
+    if seen <= n { return "" }
+    return substr(text, i, len(text))
+}
+
+fn is_array_ty(ty: str) -> bool {
+    return starts_with(ty, "[") && ends_with(ty, "]")
+}
+
+fn elem_ty(ty: str) -> str = substr(ty, 1, len(ty) - 1)
+
+fn is_map_ty(ty: str) -> bool {
+    return starts_with(ty, "{str:") && ends_with(ty, "}")
+}
+
+fn map_value_ty(ty: str) -> str = trim(substr(ty, 5, len(ty) - 1))
+
+fn is_optional_ty(ty: str) -> bool {
+    return ends_with(ty, "?") && !starts_with(ty, "fn(")
+}
+
+fn is_result_ty(ty: str) -> bool = ends_with(ty, "!")
+
+// Result types spell T! (error str) or (T, E)! (error E).
+fn result_ok_ty(ty: str) -> str {
+    if starts_with(ty, "(") && ends_with(ty, ")!") {
+        let parts = split_top(substr(ty, 1, len(ty) - 2))
+        if len(parts) == 2 { return parts[0] }
+    }
+    return substr(ty, 0, len(ty) - 1)
+}
+
+fn result_err_ty(ty: str) -> str {
+    if starts_with(ty, "(") && ends_with(ty, ")!") {
+        let parts = split_top(substr(ty, 1, len(ty) - 2))
+        if len(parts) == 2 { return parts[1] }
+    }
+    return "str"
+}
+
+fn known(ty: str) -> bool = ty != "" && ty != "unknown"
+
+// Parameter tipe generics ditulis satu huruf kapital (T, A, U);
+// tipe yang memuatnya tidak bisa dibandingkan konkret di subset ini.
+fn has_type_var(ty: str) -> bool {
+    let data = bytes(ty)
+    let i = 0
+    while i < len(data) {
+        if data[i] >= 65 && data[i] <= 90 {
+            let before_ok = i == 0 || !(data[i - 1] >= 65
+                && data[i - 1] <= 90) && !(data[i - 1] >= 97
+                && data[i - 1] <= 122) && !(data[i - 1] >= 48
+                && data[i - 1] <= 57) && data[i - 1] != 95
+            let after_ok = i + 1 >= len(data) || !(data[i + 1] >= 65
+                && data[i + 1] <= 90) && !(data[i + 1] >= 97
+                && data[i + 1] <= 122) && !(data[i + 1] >= 48
+                && data[i + 1] <= 57) && data[i + 1] != 95
+            if before_ok && after_ok { return true }
+        }
+        i += 1
+    }
+    return false
+}
+
+// "Box[int]" -> "Box", "identity[T]" -> "identity".
+fn strip_generic(name: str) -> str {
+    let bracket = index_of(name, "[")
+    if bracket > 0 { return substr(name, 0, bracket) }
+    return name
+}
+
+// Split on commas that are not nested in [] {} () <>.
+fn split_top(text: str) -> [str] {
+    let out: [str] = []
+    let depth = 0
+    let start = 0
+    let data = bytes(text)
+    let i = 0
+    while i < len(data) {
+        let ch = data[i]
+        if ch == 91 || ch == 123 || ch == 40 || ch == 60 { depth += 1 }
+        if ch == 93 || ch == 125 || ch == 41 || ch == 62 { depth -= 1 }
+        if ch == 44 && depth == 0 {
+            out = append(out, trim(substr(text, start, i)))
+            start = i + 1
+        }
+        i += 1
+    }
+    let last = trim(substr(text, start, len(text)))
+    if last != "" || len(out) > 0 { out = append(out, last) }
+    return out
+}
+
+// "identity[T,U]" -> ["T", "U"]; plain names give [].
+fn type_params_of(name: str) -> [str] {
+    let bracket = index_of(name, "[")
+    if bracket < 0 || !ends_with(name, "]") {
+        let empty: [str] = []
+        return empty
+    }
+    return split_top(substr(name, bracket + 1, len(name) - 1))
+}
+
+// Substitute whole-word type parameters in a type spelling.
+fn subst_ty(ty: str, params: [str], args: [str]) -> str {
+    if len(params) == 0 { return ty }
+    let out = ""
+    let data = bytes(ty)
+    let i = 0
+    while i < len(data) {
+        let ch = data[i]
+        let is_word = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
+            || (ch >= 48 && ch <= 57) || ch == 95
+        if is_word {
+            let j = i
+            while j < len(data) && ((data[j] >= 65 && data[j] <= 90)
+                || (data[j] >= 97 && data[j] <= 122)
+                || (data[j] >= 48 && data[j] <= 57) || data[j] == 95) {
+                j += 1
+            }
+            let word = substr(ty, i, j)
+            let param_at = array_index(params, word)
+            if param_at >= 0 && param_at < len(args) {
+                out += args[param_at]
+            } else {
+                out += word
+            }
+            i = j
+        } else {
+            out += substr(ty, i, i + 1)
+            i += 1
+        }
+    }
+    return out
+}
+
+fn subst_map(ty: str, subst: {str: str}) -> str {
+    let params: [str] = []
+    let args: [str] = []
+    for key in subst {
+        params = append(params, key)
+        args = append(args, subst[key])
+    }
+    return subst_ty(ty, params, args)
+}
+
+// A single capital that names a declared enum/record is a real
+// type, not a generic type parameter.
+fn has_type_var_c(c: Checker, ty: str) -> bool {
+    let data = bytes(ty)
+    let i = 0
+    while i < len(data) {
+        if data[i] >= 65 && data[i] <= 90 {
+            let before_ok = i == 0 || !(data[i - 1] >= 65
+                && data[i - 1] <= 90) && !(data[i - 1] >= 97
+                && data[i - 1] <= 122) && !(data[i - 1] >= 48
+                && data[i - 1] <= 57) && data[i - 1] != 95
+            let after_ok = i + 1 >= len(data) || !(data[i + 1] >= 65
+                && data[i + 1] <= 90) && !(data[i + 1] >= 97
+                && data[i + 1] <= 122) && !(data[i + 1] >= 48
+                && data[i + 1] <= 57) && data[i + 1] != 95
+            if before_ok && after_ok {
+                let name = substr(ty, i, i + 1)
+                if !map_has(c.enums, name) && !map_has(c.records, name) {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    return false
+}
+
+// Unify a generic pattern type against a concrete argument type,
+// recording type parameter bindings; conflicts keep the Rust
+// checker's message.
+fn unify_ty(c: Checker, pattern: str, got: str,
+    params: [str], subst: {str: str}, strict: bool) -> void {
+    if pattern in params {
+        if map_has(subst, pattern) {
+            if strict && subst[pattern] != got && known(got)
+                && !has_type_var_c(c, got) {
+                check_fail("type parameter " + pattern + ": expected "
+                    + subst[pattern] + ", got " + got)
+            }
+        } else if known(got) {
+            subst[pattern] = got
+        }
+        return
+    }
+    if is_array_ty(pattern) && is_array_ty(got) {
+        unify_ty(c, elem_ty(pattern), elem_ty(got), params, subst, strict)
+        return
+    }
+    if is_map_ty(pattern) && is_map_ty(got) {
+        unify_ty(c, map_value_ty(pattern), map_value_ty(got),
+            params, subst, strict)
+        return
+    }
+    if is_optional_ty(pattern) && is_optional_ty(got) {
+        unify_ty(c, substr(pattern, 0, len(pattern) - 1),
+            substr(got, 0, len(got) - 1), params, subst, strict)
+        return
+    }
+    if is_result_ty(pattern) && is_result_ty(got)
+        && !starts_with(pattern, "fn(") {
+        unify_ty(c, result_ok_ty(pattern), result_ok_ty(got),
+            params, subst, strict)
+        unify_ty(c, result_err_ty(pattern), result_err_ty(got),
+            params, subst, strict)
+        return
+    }
+    if starts_with(pattern, "(") && ends_with(pattern, ")")
+        && starts_with(got, "(") && ends_with(got, ")") {
+        let want_items = split_top(substr(pattern, 1, len(pattern) - 1))
+        let got_items = split_top(substr(got, 1, len(got) - 1))
+        let i = 0
+        while i < len(want_items) && i < len(got_items) {
+            unify_ty(c, want_items[i], got_items[i], params, subst, strict)
+            i += 1
+        }
+        return
+    }
+    if starts_with(pattern, "fn(") && starts_with(got, "fn(") {
+        let want_arrow = index_of(pattern, " -> ")
+        let got_arrow = index_of(got, " -> ")
+        if want_arrow > 0 && got_arrow > 0 {
+            let want_params = split_top(substr(pattern, 3,
+                want_arrow - 1))
+            let got_params = split_top(substr(got, 3, got_arrow - 1))
+            let i = 0
+            while i < len(want_params) && i < len(got_params) {
+                unify_ty(c, want_params[i], got_params[i],
+                    params, subst, strict)
+                i += 1
+            }
+            unify_ty(c, substr(pattern, want_arrow + 4, len(pattern)),
+                substr(got, got_arrow + 4, len(got)), params, subst, strict)
+        }
+        return
+    }
+    let want_base = strip_generic(pattern)
+    if want_base != pattern && strip_generic(got) == want_base {
+        let want_args = type_params_of(pattern)
+        let got_args = type_params_of(got)
+        let i = 0
+        while i < len(want_args) && i < len(got_args) {
+            unify_ty(c, want_args[i], got_args[i], params, subst, strict)
+            i += 1
+        }
+    }
+}
+
+// Infer with an expected type context. An optional context
+// unwraps to its inner type first (the Rust checker does the
+// same, so a ternary branch holding none is still rejected),
+// except that none itself takes the optional type.
+fn infer_expect(c: Checker, node: Node, want: str) -> str {
+    if want == "" { return infer(c, node) }
+    if is_optional_ty(want) {
+        if node.kind == "var" && header_rest(node) == "none"
+            && env_lookup(c, "none") == "" {
+            return want
+        }
+        let inner = substr(want, 0, len(want) - 1)
+        let got = infer_expect(c, node, inner)
+        if got == want || got == inner || is_subtype(c, got, inner) {
+            return want
+        }
+        return got
+    }
+    let saved = c.expected
+    c.expected = want
+    let got = infer(c, node)
+    c.expected = saved
+    return got
+}
+
+// Semua supertype transitif (extends + implements) dari record.
+fn super_closure(c: Checker, record: str) -> [str] {
+    let out: [str] = []
+    let queue: [str] = [record]
+    while len(queue) > 0 {
+        let cur = queue[0]
+        queue = slice(queue, 1, len(queue))
+        if map_has(c.supers, cur) {
+            for sup in split(c.supers[cur], " ") {
+                if sup != "" && !(sup in out) {
+                    out = append(out, sup)
+                    queue = append(queue, sup)
+                }
+            }
+        }
+    }
+    return out
+}
+
+fn is_subtype(c: Checker, got: str, want: str) -> bool {
+    if got == want { return true }
+    return want in super_closure(c, strip_generic(got))
+}
+
+fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
+    if !known(want) || !known(got) { return }
+    if want == got { return }
+    if has_type_var_c(c, want) || has_type_var_c(c, got) { return }
+    if starts_with(want, "fn(") && starts_with(got, "fn(") {
+        // Function types compare part by part; an unknown part
+        // (a lambda return type not scanned yet) matches anything.
+        let want_arrow = index_of(want, " -> ")
+        let got_arrow = index_of(got, " -> ")
+        if want_arrow > 0 && got_arrow > 0 {
+            let want_params = split_top(substr(want, 3, want_arrow - 1))
+            let got_params = split_top(substr(got, 3, got_arrow - 1))
+            let same = len(want_params) == len(got_params)
+            let i = 0
+            while same && i < len(want_params) {
+                if want_params[i] != got_params[i]
+                    && known(want_params[i]) && known(got_params[i]) {
+                    same = false
+                }
+                i += 1
+            }
+            let want_ret = substr(want, want_arrow + 4, len(want))
+            let got_ret = substr(got, got_arrow + 4, len(got))
+            if want_ret != got_ret && known(want_ret)
+                && known(got_ret) {
+                same = false
+            }
+            if same { return }
+        }
+    }
+    if is_subtype(c, got, want) { return }
+    if is_array_ty(want) && is_array_ty(got)
+        && is_subtype(c, elem_ty(got), elem_ty(want)) { return }
+    // Tabel std menulis {str: str}, inferensi menulis {str:str}.
+    if replace(want, " ", "") == replace(got, " ", "") { return }
+    if got == "none" && is_optional_ty(want) { return }
+    if is_optional_ty(want) && got == substr(want, 0, len(want) - 1) {
+        return
+    }
+    if is_result_ty(want) && is_result_ty(got)
+        && result_ok_ty(want) == result_ok_ty(got)
+        && result_err_ty(want) == result_err_ty(got) {
+        return
+    }
+    if is_array_ty(want) && got == "[unknown]" { return }
+    if is_map_ty(want) && got == "{str:unknown}" { return }
+    check_fail(context + ": expected " + want + ", got " + got)
+}

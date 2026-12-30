@@ -1,0 +1,28 @@
+record Item { name: str, price: int }
+record Shop { stock: {str: Item}, grid: {str: {str: int}} }
+record Node { tag: str, kids: {str: Node} }
+let rows: [{str: int}] = [{"a": 1}, {"b": 2}]
+print(rows, rows[0]["a"], len(rows))
+rows = append(rows, {"c": 3})
+print(rows, reverse(rows), rows[0:2], rows + [{"d": 4}])
+print(concat(rows, rows[0:1]))
+print(rows == [{"a": 1}, {"b": 2}, {"c": 3}], {"a": 1} in rows)
+print(array_index(rows, {"b": 2}), array_index(rows, {"z": 9}))
+print(str(rows))
+for row in rows { print(row) }
+let shop = Shop{stock: {"pen": Item{name: "pen", price: 3}},
+    grid: {"a": {"x": 1}}}
+print(shop)
+print(shop.stock["pen"].price, shop.grid["a"]["x"])
+shop.grid["a"]["y"] = 2
+shop.stock["book"] = Item{name: "book", price: 10}
+print(shop, str(shop))
+let shelves: {str: {str: Item}} = {
+    "front": {"pen": Item{name: "pen", price: 3}}}
+print(shelves, shelves["front"]["pen"].name, str(shelves))
+print(map_values(shelves))
+let loop = Node{tag: "loop", kids: {}}
+loop.kids["self"] = loop
+print(loop == loop)
+print(str(loop))
+print(loop.kids)

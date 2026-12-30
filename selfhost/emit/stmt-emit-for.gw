@@ -1,0 +1,422 @@
+// Part of the self-hosting C emitter (stmt group):
+// emit_for .. arr_helpers. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn emit_for(node: Node, ctx: EmitCtx) -> str {
+    let source = node.kids[0]
+    let var_name = node_rest(node)
+    let boxed_var = map_has(ctx.boxed, var_name) && ctx.boxed[var_name]
+    if source.kind == "call" && node_rest(source) == "range" {
+        if len(source.kids) < 1 || len(source.kids) > 2 {
+            return emit_fail("range needs 1-2 argument")
+        }
+        for kid in source.kids {
+            if node_type(kid, ctx) != "int" {
+                return emit_fail("range needs int")
+            }
+        }
+        // Bounds evaluated once, like native. A captured loop
+        // variable gets a fresh heap cell on every iteration.
+        let start = len(source.kids) >= 2 ?
+            emit_expr(source.kids[0], ctx) : "0"
+        let end_expr = emit_expr(
+            source.kids[len(source.kids) >= 2 ? 1 : 0], ctx)
+        let start_tmp = fresh(ctx, "start")
+        let end_tmp = fresh(ctx, "end")
+        let snapshot = snapshot_scope(ctx)
+        let cname = declare_var(ctx, var_name, "int")
+        ctx.loop_depths = append(ctx.loop_depths,
+            len(ctx.finally_blocks))
+        let out = ""
+        if boxed_var {
+            let counter_tmp = fresh(ctx, "counter")
+            ctx.var_expr[var_name] = "(*" + cname + ")"
+            ctx.cell_expr[var_name] = cname
+            let body = emit_block(node.kids[1], ctx)
+            out = "{ long long " + start_tmp + " = " + start +
+                "; long long " + end_tmp + " = " + end_expr +
+                "; for (long long " + counter_tmp + " = " +
+                start_tmp + "; " + counter_tmp + " < " + end_tmp +
+                "; " + counter_tmp + "++) { " +
+                cell_decl("int", cname, ctx) +
+                " = malloc(sizeof(long long)); *" + cname + " = " +
+                counter_tmp + ";\n" + body + "} }\n"
+        } else {
+            ctx.var_expr[var_name] = ""
+            ctx.cell_expr[var_name] = ""
+            let body = emit_block(node.kids[1], ctx)
+            out = "{ long long " + start_tmp + " = " + start +
+                "; long long " + end_tmp + " = " + end_expr +
+                "; for (volatile long long " + cname + " = " +
+                start_tmp + "; " + cname + " < " + end_tmp + "; " +
+                cname + "++) {\n" + body + "} }\n"
+        }
+        ctx.loop_depths = ctx.loop_depths[0:len(ctx.loop_depths) - 1]
+        restore_scope(ctx, snapshot)
+        return out
+    }
+    let ty = node_type(source, ctx)
+    if is_map_type(ty) {
+        if !supported_type(ty, ctx) {
+            return emit_fail("for over map type " + ty)
+        }
+        let keys_tmp = fresh(ctx, "keys")
+        let idx_tmp = fresh(ctx, "i")
+        let emitted = emit_expr_want(source, ctx, ty)
+        mark_var(ctx, var_name, "str")
+        return "{ GwArrS " + keys_tmp + " = gw_map_keys_" +
+            map_suffix(ty, ctx) + "(" + emitted + "); for (long long " +
+            idx_tmp + " = 0; " + idx_tmp + " < " + keys_tmp +
+            ".len; " + idx_tmp + "++) { const char *" + var_name +
+            " = " + keys_tmp + ".data[" + idx_tmp + "];\n" +
+            emit_block(node.kids[1], ctx) + "} }\n"
+    }
+    if !is_array_type(ty) || !supported_type(ty, ctx) {
+        return emit_fail("for only range(...), array, or map, " +
+            "not " + ty)
+    }
+    collect_signature(ctx, ty)
+    let arr_tmp = fresh(ctx, "arr")
+    let idx_tmp = fresh(ctx, "i")
+    let emitted = emit_expr_want(source, ctx, ty)
+    let elem = elem_type(ty)
+    collect_signature(ctx, elem)
+    let snapshot = snapshot_scope(ctx)
+    let cname = declare_var(ctx, var_name, elem)
+    ctx.loop_depths = append(ctx.loop_depths, len(ctx.finally_blocks))
+    let out = ""
+    if boxed_var {
+        ctx.var_expr[var_name] = "(*" + cname + ")"
+        ctx.cell_expr[var_name] = cname
+        let body = emit_block(node.kids[1], ctx)
+        out = "{ " + c_type(ty, ctx) + " " + arr_tmp + " = " + emitted +
+            "; for (long long " + idx_tmp + " = 0; " + idx_tmp +
+            " < " + arr_tmp + ".len; " + idx_tmp + "++) { " +
+            cell_decl(elem, cname, ctx) + " = malloc(sizeof(" +
+            c_type(elem, ctx) + ")); *" + cname + " = " + arr_tmp +
+            ".data[" + idx_tmp + "];\n" + body + "} }\n"
+    } else {
+        ctx.var_expr[var_name] = ""
+        ctx.cell_expr[var_name] = ""
+        let body = emit_block(node.kids[1], ctx)
+        out = "{ " + c_type(ty, ctx) + " " + arr_tmp + " = " + emitted +
+            "; for (long long " + idx_tmp + " = 0; " + idx_tmp +
+            " < " + arr_tmp + ".len; " + idx_tmp + "++) { " +
+            user_decl(elem, cname, ctx) + " = " + arr_tmp + ".data[" +
+            idx_tmp + "];\n" + body + "} }\n"
+    }
+    ctx.loop_depths = ctx.loop_depths[0:len(ctx.loop_depths) - 1]
+    restore_scope(ctx, snapshot)
+    return out
+}
+
+fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
+    c_name: str, self_type: str) -> str {
+    let async = is_async_fn(node)
+    let name = fn_name_of(node)
+    let lambda = is_lambda_name(name)
+    let ctx = fresh_fn_ctx(base, name)
+    ctx.subst = subst
+    let mono = ctx.mono
+    if !lambda && is_c_keyword(name) {
+        return emit_fail("function name " + name +
+            " collides with a C keyword")
+    }
+    let param_names: [str] = []
+    let param_cnames: [str] = []
+    let param_types: [str] = []
+    let params: [str] = []
+    let ret = "void"
+    let body: [Node] = []
+    let prologue = ""
+    if lambda {
+        if !map_has(ctx.info.lambda_types, name) {
+            return emit_fail("lambda type is unknown for " + name)
+        }
+        ctx.ret_type = fn_return_type(ctx.info.lambda_types[name])
+        params = append(params, "void *_gw_env_v")
+        for pair in capture_pairs(ctx.info, name) {
+            let cap = capture_name(pair)
+            mark_var(ctx, cap, capture_type(pair))
+            ctx.var_expr[cap] = "(*_gw_env->" + cap + ")"
+            ctx.cell_expr[cap] = "_gw_env->" + cap
+        }
+        if len(capture_pairs(ctx.info, name)) > 0 {
+            prologue = "GwEnv_" + name + " *_gw_env = (GwEnv_" +
+                name + " *)_gw_env_v;\n"
+        }
+    }
+    for kid in node.kids {
+        if kid.kind == "param" {
+            let pname = header_name(kid.text)
+            let raw_ty = header_type(kid.text)
+            let ty = subst_type(normalize_type(
+                raw_ty == "" ? "int" : raw_ty, ctx.enums), subst)
+            if pname == "self" && self_type != "" {
+                ty = self_type
+            }
+            if starts_with(pname, "...") ||
+                (!supported_type(ty, ctx) &&
+                    !concrete_ok(ty, mono)) || ty == "void" {
+                return emit_fail("type parameter " + display_type(ty))
+            }
+            register_record_type(mono, ty)
+            collect_signature(ctx, ty)
+            let pcname = declare_var(ctx, pname, ty)
+            param_names = append(param_names, pname)
+            param_cnames = append(param_cnames, pcname)
+            param_types = append(param_types, ty)
+            params = append(params, user_decl(ty, pcname, ctx))
+            if map_has(ctx.boxed, pname) && ctx.boxed[pname] {
+                let cell = fresh(ctx, "cell")
+                prologue = prologue + cell_decl(ty, cell, ctx) +
+                    " = malloc(sizeof(" + c_type(ty, ctx) +
+                    ")); *" + cell + " = " + pcname + ";\n"
+                ctx.var_expr[pname] = "(*" + cell + ")"
+                ctx.cell_expr[pname] = cell
+            }
+        } else if kid.kind == "returns" {
+            let declared = subst_type(normalize_type(
+                node_rest(kid), ctx.enums), subst)
+            if lambda && declared != ctx.ret_type {
+                return emit_fail("type result " + node_rest(kid))
+            }
+            ctx.ret_type = declared
+            if ctx.ret_type != "void" &&
+                !supported_type(ctx.ret_type, ctx) &&
+                !concrete_ok(ctx.ret_type, mono) {
+                return emit_fail("type result " +
+                    display_type(ctx.ret_type))
+            }
+            register_record_type(mono, ctx.ret_type)
+            collect_signature(ctx, ctx.ret_type)
+            if async && ctx.ret_type != "int" &&
+                ctx.ret_type != "str" && ctx.ret_type != "bool" &&
+                ctx.ret_type != "void" {
+                return emit_fail("async fn " + name +
+                    " must return int, str, bool, or void, not " +
+                    ctx.ret_type)
+            }
+        } else if kid.kind == "body" {
+            body = kid.kids
+        } else {
+            return emit_fail("part function " + kid.kind)
+        }
+    }
+    if lambda {
+        collect_signature(ctx, ctx.ret_type)
+    }
+    ret = c_type(ctx.ret_type, ctx)
+    if async && ctx.ret_type == "" {
+        ctx.ret_type = "void"
+        ret = "void"
+    }
+    if name == "main" && self_type == "" &&
+        (len(param_names) > 0 || ctx.ret_type != "void") {
+        return emit_fail("fn main must take no parameters and " +
+            "return void")
+    }
+    let impl_name = async ? "gw_impl_" + c_name : c_name
+    let ret_sep = substr(ret, len(ret) - 1, len(ret)) == "*" ? "" : " "
+    let out = (async ? "static " : "") + ret + ret_sep + impl_name +
+        "(" + (len(params) == 0 ? "void" : join(params, ", ")) +
+        ") {\n" + prologue
+    for stmt in body {
+        out = out + emit_stmt(stmt, ctx)
+    }
+    if ctx.ret_type != "void" && ctx.ret_type != "" {
+        out = out + emit_default_return(ctx.ret_type, ctx)
+    }
+    out = out + "}\n"
+    if !async {
+        return out
+    }
+    // Async wrapper: pack arguments, run the impl on a new thread,
+    // return the Future. The original name stays the wrapper so
+    // calls (including recursion) always yield a Future.
+    let future_ty = "Future[" + ctx.ret_type + "]"
+    let task_ty = "GwTaskAsync_" + c_name
+    let fields = ""
+    let unpack = ""
+    for i in range(len(param_names)) {
+        fields = fields + decl_of(param_types[i], param_names[i],
+            ctx) + "; "
+        unpack = unpack + decl_of(param_types[i], param_cnames[i],
+            ctx) + " = task->" + param_names[i] + "; "
+    }
+    out = out + "typedef struct { " + decl_of(future_ty, "future",
+        ctx) + "; " + fields + "} " + task_ty + ";\n"
+    out = out + "static void *gw_thread_async_" + c_name +
+        "(void *p) { " + task_ty + " *task = (" + task_ty +
+        " *)p; " + decl_of(future_ty, "future", ctx) +
+        " = task->future; " + unpack + "free(task); " +
+        (ctx.ret_type == "void" ? "" : "future->value = ") +
+        impl_name + "(" +
+        join(param_cnames, ", ") + "); return NULL; }\n"
+    out = out + decl_of(future_ty, c_name, ctx) + "(" +
+        (len(params) == 0 ? "void" : join(params, ", ")) +
+        ") { " + decl_of(future_ty, "future", ctx) +
+        " = malloc(sizeof(" +
+        substr(c_type(future_ty, ctx), 0,
+            len(c_type(future_ty, ctx)) - 2) +
+        ")); future->joined = 0; " + task_ty + " *task = malloc(" +
+        "sizeof(" + task_ty + ")); task->future = future; "
+    for i in range(len(param_names)) {
+        out = out + "task->" + param_names[i] + " = " +
+            param_cnames[i] + "; "
+    }
+    out = out + "gw_gc_threads = 1; " +
+        "if (pthread_create(&future->thread, NULL, " +
+        "gw_thread_async_" + c_name + ", task) != 0) { " +
+        "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
+        "return future; }\n"
+    return out
+}
+
+// Helper C per type array, built from one template: append, concat,
+// slice, equality, reverse, sort, print, min, max. All copy
+// data, not pernah change array asal. Array record (suffix
+// arr_Nama) without sort/min/max: native menolak sort record.
+fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
+    let out = ""
+    out = out + "static __attribute__((unused)) " + arr + " gw_append_" + sfx + "(" + arr +
+        " a, " + elem + " v) { " + arr + " r; r.len = a.len + 1; " +
+        "r.data = malloc(sizeof(" + elem + ") * (size_t)r.len); " +
+        "for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i]; " +
+        "r.data[a.len] = v; return r; }\n"
+    out = out + "static __attribute__((unused)) " + arr + " gw_arr_concat_" + sfx + "(" + arr +
+        " a, " + arr + " b) { " + arr + " r; r.len = a.len + b.len; " +
+        "r.data = r.len ? malloc(sizeof(" + elem + ") * (size_t)r.len) " +
+        ": NULL; for (long long i = 0; i < a.len; i++) " +
+        "r.data[i] = a.data[i]; for (long long i = 0; i < b.len; i++) " +
+        "r.data[a.len + i] = b.data[i]; return r; }\n"
+    out = out + "static __attribute__((unused)) " + arr + " gw_slice_" + sfx + "(" + arr +
+        " a, long long lo, long long hi) { if (lo < 0 || hi < lo || " +
+        "hi > a.len) { fprintf(stderr, \"slice out of bounds\\n\"); " +
+        "exit(1); } " + arr + " r; r.len = hi - lo; r.data = r.len ? " +
+        "malloc(sizeof(" + elem + ") * (size_t)r.len) : NULL; " +
+        "for (long long i = 0; i < r.len; i++) " +
+        "r.data[i] = a.data[lo + i]; return r; }\n"
+    let eq_elem = sfx == "bytes" ?
+        "!gw_bytes_eq(a.data[i], b.data[i])" :
+        sfx == "s" ? "strcmp(a.data[i], b.data[i]) != 0" :
+        starts_with(sfx, "maparr_") ?
+            "!gw_map_eq_" + substr(sfx, 7, len(sfx)) +
+                "_d(a.data[i], b.data[i], depth + 1)" :
+        starts_with(sfx, "arr_") ?
+            "!gw_eq_rec_" + substr(sfx, 4, len(sfx)) +
+                "(a.data[i], b.data[i])" :
+            "a.data[i] != b.data[i]"
+    if starts_with(sfx, "maparr_") {
+        out = out + "static __attribute__((unused)) int gw_eq_" + sfx +
+            "_d(" + arr + " a, " + arr + " b, long long depth) { " +
+            "if (depth > 127) { fprintf(stderr, \"R010 equality " +
+            "too deep (cyclic value?)\\n\"); exit(1); } " +
+            "if (a.len != b.len) return 0; " +
+            "for (long long i = 0; i < a.len; i++) if (" + eq_elem +
+            ") return 0; return 1; }\n"
+        out = out + "static __attribute__((unused)) int gw_eq_" + sfx +
+            "(" + arr + " a, " + arr + " b) { return gw_eq_" + sfx +
+            "_d(a, b, 0); }\n"
+    } else {
+        out = out + "static __attribute__((unused)) int gw_eq_" + sfx +
+            "(" + arr + " a, " + arr +
+            " b) { if (a.len != b.len) return 0; " +
+            "for (long long i = 0; i < a.len; i++) if (" + eq_elem +
+            ") return 0; return 1; }\n"
+    }
+    let eq_found = sfx == "bytes" ? "gw_bytes_eq(a.data[i], v)" :
+        sfx == "s" ? "strcmp(a.data[i], v) == 0" :
+        starts_with(sfx, "maparr_") ?
+            "gw_map_eq_" + substr(sfx, 7, len(sfx)) + "(a.data[i], v)" :
+            "a.data[i] == v"
+    out = out + "static __attribute__((unused)) long long gw_index_" + sfx + "(" + arr +
+        " a, " + elem + " v) { for (long long i = 0; i < a.len; i++) " +
+        "if (" + eq_found + ") return i; return -1; }\n"
+    out = out + "static __attribute__((unused)) " + arr + " gw_reverse_" + sfx + "(" + arr +
+        " a) { " + arr + " r; r.len = a.len; r.data = r.len ? " +
+        "malloc(sizeof(" + elem + ") * (size_t)r.len) : NULL; " +
+        "for (long long i = 0; i < a.len; i++) " +
+        "r.data[i] = a.data[a.len - 1 - i]; return r; }\n"
+    let cmp = ""
+    if sfx == "s" {
+        cmp = "return strcmp(*(const char * const *)x, " +
+            "*(const char * const *)y);"
+    } else if sfx == "f" {
+        cmp = "double d = *(const double *)x - *(const double *)y; " +
+            "return d < 0 ? -1 : d > 0 ? 1 : 0;"
+    } else if sfx == "bytes" {
+        cmp = "return 0;"
+    } else if sfx == "o" {
+        cmp = "void *d = *(void * const *)x; void *e = " +
+            "*(void * const *)y; return (d > e) - (d < e);"
+    } else {
+        cmp = elem + " d = *(" + elem + " const *)x; " + elem +
+            " e = *(" + elem + " const *)y; return (d > e) - (d < e);"
+    }
+    if !starts_with(sfx, "arr_") && !starts_with(sfx, "maparr_") {
+        out = out + "static __attribute__((unused)) int gw_cmp_" + sfx + "(const void *x, " +
+            "const void *y) { " + cmp + " }\n"
+        out = out + "static __attribute__((unused)) " + arr + " gw_sort_" + sfx + "(" + arr +
+            " a) { " + arr + " r = gw_reverse_" + sfx + "(a); " +
+            "if (r.len > 1) qsort(r.data, (size_t)r.len, sizeof(" + elem +
+            "), gw_cmp_" + sfx + "); return r; }\n"
+    }
+    let print_elem = ""
+    if sfx == "i" {
+        print_elem = "printf(\"%lld\", a.data[i]);"
+    } else if sfx == "s" {
+        print_elem = "printf(\"%s\", a.data[i]);"
+    } else if sfx == "b" {
+        print_elem = "printf(\"%s\", a.data[i] ? \"true\" : \"false\");"
+    } else if sfx == "bytes" {
+        print_elem = "printf(\"%s\", gw_bytes_hex(a.data[i]));"
+    } else if sfx == "o" {
+        print_elem = "printf(\"%p\", a.data[i]);"
+    } else if starts_with(sfx, "maparr_") {
+        print_elem = "gw_map_print_" + substr(sfx, 7, len(sfx)) +
+            "_d(a.data[i], depth + 1);"
+    } else if starts_with(sfx, "arr_") {
+        print_elem = "printf(\"%s\", gw_str_rec_" +
+            substr(sfx, 4, len(sfx)) + "(a.data[i], 0));"
+    } else {
+        print_elem = "{ char buf[64]; printf(\"%s\", " +
+            "gw_fmt_float(a.data[i], buf)); }"
+    }
+    if starts_with(sfx, "maparr_") {
+        out = out + "static __attribute__((unused)) void gw_print_" +
+            sfx + "_d(" + arr + " a, long long depth) { " +
+            "if (depth >= 64) { printf(\"...\"); return; } " +
+            "printf(\"[\"); for (long long i = 0; i < a.len; i++) { " +
+            "if (i) printf(\", \"); " + print_elem +
+            " } printf(\"]\"); }\n"
+        out = out + "static __attribute__((unused)) void gw_print_" +
+            sfx + "(" + arr + " a) { gw_print_" + sfx + "_d(a, 0); }\n"
+    } else {
+        out = out + "static __attribute__((unused)) void gw_print_" +
+            sfx + "(" + arr + " a) { " +
+            "printf(\"[\"); for (long long i = 0; i < a.len; i++) { " +
+            "if (i) printf(\", \"); " + print_elem +
+            " } printf(\"]\"); }\n"
+    }
+    if sfx == "i" || sfx == "f" {
+        let lt = "a.data[i] < best"
+        let gt = "a.data[i] > best"
+        out = out + "static __attribute__((unused)) " + elem + " gw_min_" + sfx + "(" + arr +
+            " a) { if (!a.len) { fprintf(stderr, \"min of empty\\n\"); " +
+            "exit(1); } " + elem + " best = a.data[0]; " +
+            "for (long long i = 1; i < a.len; i++) if (" + lt +
+            ") best = a.data[i]; return best; }\n"
+        out = out + "static __attribute__((unused)) " + elem + " gw_max_" + sfx + "(" + arr +
+            " a) { if (!a.len) { fprintf(stderr, \"max of empty\\n\"); " +
+            "exit(1); } " + elem + " best = a.data[0]; " +
+            "for (long long i = 1; i < a.len; i++) if (" + gt +
+            ") best = a.data[i]; return best; }\n"
+    }
+    return out
+}

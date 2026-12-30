@@ -1,0 +1,293 @@
+// Part of the self-hosting C emitter (closures group):
+// closure_typedef .. restore_scope. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn closure_typedef(ty: str, ctx: EmitCtx) -> str {
+    let out = "typedef struct { void *env; " +
+        c_type(fn_return_type(ty), ctx) + " (*fn)(void *"
+    for param in fn_param_types(ty) {
+        out = out + ", " + c_type(param, ctx)
+    }
+    return out + "); } " + closure_type_name(ty) + ";\n"
+}
+
+// Prototypes for the inner container helpers a nested array's
+// eq/print/str helpers call. The definitions live later in the C
+// header (scalar array/map helpers) or earlier in this typedef
+// list (shorter nested types first), so a prototype is always
+// safe and sometimes required.
+fn nested_helper_protos(elem: str, ctx: EmitCtx) -> str {
+    if is_array_type(elem) {
+        let sfx = arr_suffix(elem, ctx)
+        let arr = c_type(elem, ctx)
+        return "static int gw_eq_" + sfx + "(" + arr + " a, " +
+            arr + " b);\n" +
+            "static void gw_print_" + sfx + "(" + arr + " a);\n" +
+            "static const char *gw_str_arr_" + sfx + "(" + arr +
+            " a);\n"
+    }
+    if is_map_type(elem) {
+        let sfx = map_suffix(elem, ctx)
+        let map_ty = c_type(elem, ctx)
+        return "static int gw_map_eq_" + sfx + "(" + map_ty +
+            " a, " + map_ty + " b);\n" +
+            "static void gw_map_print_" + sfx + "(" + map_ty +
+            " a);\n" +
+            "static const char *gw_map_str_" + sfx + "(" + map_ty +
+            " a);\n"
+    }
+    if is_tuple_type(elem) {
+        let out = "static const char *gw_str_" +
+            tuple_c_name(elem) + "(" + tuple_c_name(elem) +
+            " v);\n"
+        for part in tuple_elems(elem) {
+            if is_array_type(part) || is_map_type(part) ||
+                is_tuple_type(part) {
+                out = out + nested_helper_protos(part, ctx)
+            }
+        }
+        return out
+    }
+    return ""
+}
+
+// Typedef plus helpers for a generic array type: an array of
+// functions, or a nested array (array/map/tuple element). The
+// nested form also gets eq/index/print/str helpers built from
+// the element type's own eq/print/str code.
+fn fn_array_typedef(ty: str, ctx: EmitCtx) -> str {
+    let arr = c_type(ty, ctx)
+    let elem = c_type(elem_type(ty), ctx)
+    let sfx = arr_helper_suffix(ty, ctx)
+    let out = "typedef struct { " + elem +
+        " *data; long long len; } " + arr + ";\n"
+    out = out + "static __attribute__((unused)) " + arr +
+        " gw_append_" + sfx + "(" + arr + " a, " + elem +
+        " v) { " + arr + " r; r.len = a.len + 1; " +
+        "r.data = malloc(sizeof(" + elem + ") * (size_t)r.len); " +
+        "for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i]; " +
+        "r.data[a.len] = v; return r; }\n"
+    out = out + "static __attribute__((unused)) " + arr +
+        " gw_arr_concat_" + sfx + "(" + arr + " a, " + arr +
+        " b) { " + arr + " r; r.len = a.len + b.len; " +
+        "r.data = r.len ? malloc(sizeof(" + elem +
+        ") * (size_t)r.len) : NULL; " +
+        "for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i]; " +
+        "for (long long i = 0; i < b.len; i++) " +
+        "r.data[a.len + i] = b.data[i]; return r; }\n"
+    out = out + "static __attribute__((unused)) " + arr +
+        " gw_slice_" + sfx + "(" + arr +
+        " a, long long lo, long long hi) { " +
+        "if (lo < 0 || hi < lo || hi > a.len) { " +
+        "fprintf(stderr, \"slice out of bounds\\n\"); exit(1); } " +
+        arr + " r; r.len = hi - lo; r.data = r.len ? " +
+        "malloc(sizeof(" + elem + ") * (size_t)r.len) : NULL; " +
+        "for (long long i = 0; i < r.len; i++) " +
+        "r.data[i] = a.data[lo + i]; return r; }\n"
+    out = out + "static __attribute__((unused)) " + arr +
+        " gw_reverse_" + sfx + "(" + arr + " a) { " + arr +
+        " r; r.len = a.len; r.data = r.len ? malloc(sizeof(" +
+        elem + ") * (size_t)r.len) : NULL; " +
+        "for (long long i = 0; i < a.len; i++) " +
+        "r.data[i] = a.data[a.len - 1 - i]; return r; }\n"
+    let elem_ty = elem_type(ty)
+    if is_array_type(elem_ty) || is_map_type(elem_ty) ||
+        is_tuple_type(elem_ty) {
+        out = nested_helper_protos(elem_ty, ctx) + out
+        out = out + "static __attribute__((unused)) int gw_eq_" +
+            sfx + "(" + arr + " a, " + arr + " b) { " +
+            "if (a.len != b.len) return 0; " +
+            "for (long long i = 0; i < a.len; i++) if (!" +
+            eq_code(elem_ty, "a.data[i]", "b.data[i]", ctx) +
+            ") return 0; return 1; }\n"
+        out = out + "static __attribute__((unused)) long long " +
+            "gw_index_" + sfx + "(" + arr + " a, " + elem +
+            " v) { for (long long i = 0; i < a.len; i++) if (" +
+            eq_code(elem_ty, "a.data[i]", "v", ctx) +
+            ") return i; return -1; }\n"
+        out = out + "static __attribute__((unused)) void " +
+            "gw_print_" + sfx + "(" + arr + " a) { " +
+            "printf(\"[\"); for (long long i = 0; i < a.len; " +
+            "i++) { if (i) printf(\", \"); " +
+            print_code_in(elem_ty, "a.data[i]", true, ctx) +
+            "} printf(\"]\"); }\n"
+        out = out + "static __attribute__((unused)) const char *" +
+            "gw_str_arr_" + sfx + "(" + arr + " a) { " +
+            "const char *out = \"[\"; " +
+            "for (long long i = 0; i < a.len; i++) { " +
+            "if (i) out = gw_concat(out, \", \"); " +
+            "out = gw_concat(out, " +
+            str_expr_code_in(elem_ty, "a.data[i]", true, ctx) +
+            "); } return gw_concat(out, \"]\"); }\n"
+    }
+    return out
+}
+
+// Closure and function-array structs, inner types first (a
+// contained type string is always shorter than its container),
+// then one environment struct per capturing lambda.
+fn tuple_typedef(ty: str, ctx: EmitCtx) -> str {
+    let elems = tuple_elems(ty)
+    let fields: [str] = []
+    for i in range(len(elems)) {
+        fields = append(fields, decl_of(elems[i], "f" + str(i), ctx))
+    }
+    return "typedef struct { " + join(fields, "; ") + "; } " +
+        tuple_c_name(ty) + ";\n"
+}
+
+// Closure, function-array, and tuple structs, inner types first
+// (a contained type string is always shorter than its container:
+// a closure taking a tuple, a tuple holding an array), then one
+// environment struct per capturing lambda.
+fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
+    let info = ctx.info
+    let all = union_names(union_names(info.fn_signatures,
+        info.fn_array_types), info.tuple_types)
+    let out = ""
+    for ty in sorted_by_length(all) {
+        if is_fn_type(ty) {
+            out = out + closure_typedef(ty, ctx)
+        } else if is_tuple_type(ty) {
+            out = out + tuple_typedef(ty, ctx)
+        } else {
+            out = out + fn_array_typedef(ty, ctx)
+        }
+    }
+    for node in fn_nodes {
+        let name = node_rest(node)
+        if is_lambda_name(name) {
+            let pairs = capture_pairs(info, name)
+            if len(pairs) > 0 {
+                out = out + "typedef struct { "
+                for pair in pairs {
+                    out = out + c_type(capture_type(pair), ctx) + " *" +
+                        capture_name(pair) + "; "
+                }
+                out = out + "} GwEnv_" + name + ";\n"
+            }
+        }
+    }
+    return out
+}
+
+fn fn_c_signature(node: Node, ctx: EmitCtx) -> str {
+    let info = ctx.info
+    let fn_rets = ctx.fn_rets
+    let name = node_rest(node)
+    let ret = "void"
+    if is_lambda_name(name) {
+        if map_has(info.lambda_types, name) {
+            ret = fn_return_type(info.lambda_types[name])
+        }
+    } else if map_has(fn_rets, name) {
+        ret = fn_rets[name]
+    }
+    let params: [str] = []
+    if is_lambda_name(name) {
+        params = append(params, "void *_gw_env_v")
+    }
+    for kid in node.kids {
+        if kid.kind == "param" {
+            let ty = header_type(kid.text)
+            ty = ty == "" ? "int" : normalize_type(ty, info.enums)
+            params = append(params, decl_of(ty, header_name(kid.text), ctx))
+        }
+    }
+    return c_type(ret, ctx) + " " + name + "(" + join(params, ", ") + ")"
+}
+
+fn emit_prototypes(fn_nodes: [Node], ctx: EmitCtx) -> str {
+    let out = ""
+    for node in fn_nodes {
+        if is_lambda_name(node_rest(node)) {
+            out = out + fn_c_signature(node, ctx) + ";\n"
+        }
+    }
+    return out
+}
+
+fn emit_wrappers(fn_nodes: [Node], ctx: EmitCtx) -> str {
+    let info = ctx.info
+    let fn_rets = ctx.fn_rets
+    let fn_params = ctx.fn_params
+    let out = ""
+    for name in info.named_value_fns {
+        let node = find_fn_node(fn_nodes, name)
+        if node.kind == "missing" || index_of(name, ".") >= 0 {
+            return emit_fail("function value " + name)
+        }
+        for kid in node.kids {
+            if kid.kind == "param" &&
+                (len(kid.kids) > 0 ||
+                    (len(header_name(kid.text)) >= 3 &&
+                        substr(header_name(kid.text), 0, 3) == "...")) {
+                return emit_fail("function value with default or " +
+                    "rest parameter " + name)
+            }
+        }
+        let ty = fn_signature_type(name, fn_rets, fn_params)
+        let wants = fn_param_types(ty)
+        let ret = fn_return_type(ty)
+        let params: [str] = ["void *_gw_env_v"]
+        let args: [str] = []
+        for i in range(len(wants)) {
+            params = append(params, decl_of(wants[i],
+                "_gw_a" + str(i), ctx))
+            args = append(args, "_gw_a" + str(i))
+        }
+        out = out + "static __attribute__((unused)) " +
+            c_type(ret, ctx) + " gw_wrap_" + name + "(" +
+            join(params, ", ") + ") { (void)_gw_env_v; " +
+            (ret == "void" ? "" : "return ") + c_fn_name(name) + "(" +
+            join(args, ", ") + "); }\n"
+    }
+    return out
+}
+
+fn c_var_name(ctx: EmitCtx, name: str) -> str {
+    return map_has(ctx.var_names, name) ? ctx.var_names[name] : name
+}
+
+fn declare_var(ctx: EmitCtx, name: str, kind: str) -> str {
+    let cname = fresh(ctx, "v")
+    mark_var(ctx, name, kind)
+    ctx.var_names[name] = cname
+    return cname
+}
+
+// Variable user volatile: nilainya can berubah between setjmp
+// and longjmp then dibaca in catch/finally; without volatile C
+// menganggapnya tak tentu after longjmp.
+fn user_decl(ty: str, cname: str, ctx: EmitCtx) -> str {
+    let decl = c_type(ty, ctx)
+    if substr(decl, len(decl) - 1, len(decl)) == "*" {
+        return decl + " volatile " + cname
+    }
+    return "volatile " + decl + " " + cname
+}
+
+fn copy_str_map(source: {str: str}) -> {str: str} {
+    let out: {str: str} = {}
+    for key in map_keys(source) { out[key] = source[key] }
+    return out
+}
+
+// Snapshot of the name scope: types plus the C expression and
+// cell expression each name resolves to (boxed captures).
+fn snapshot_scope(ctx: EmitCtx) -> [{str: str}] {
+    return [copy_str_map(ctx.var_types), copy_str_map(ctx.var_names),
+        copy_str_map(ctx.var_expr), copy_str_map(ctx.cell_expr)]
+}
+
+fn restore_scope(ctx: EmitCtx, snapshot: [{str: str}]) {
+    ctx.var_types = copy_str_map(snapshot[0])
+    ctx.var_names = copy_str_map(snapshot[1])
+    ctx.var_expr = copy_str_map(snapshot[2])
+    ctx.cell_expr = copy_str_map(snapshot[3])
+}

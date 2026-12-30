@@ -1,0 +1,5 @@
+// A recursive record has no finite C struct to cross FFI by
+// value; both the native checker (E220) and the emitter reject it.
+record Node { next: Node, value: int }
+extern fn labs(n: Node) -> int
+print(1)

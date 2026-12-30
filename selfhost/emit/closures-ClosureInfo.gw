@@ -1,0 +1,409 @@
+// Part of the self-hosting C emitter (closures group):
+// ClosureInfo .. cell_decl. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+// State emitter per function: type variable that known, signature
+// all function, type result function that being emitted, and counter
+// name temporary unik (map so that mutationnya visible to pemanggil).
+// Closure subset: a function value is a C struct {env, fn} per
+// signature, where fn takes the environment pointer first. A
+// captured variable lives in a heap cell allocated at its
+// declaration, so captures are by reference exactly like native:
+// writes on either side are seen on the other, a counter keeps its
+// cell after the maker returns, and each loop iteration allocates
+// a fresh cell for its loop variable and body lets. Named
+// functions used as values get a wrapper with a NULL environment.
+// Record methods stay outside the subset and are rejected clearly.
+record ClosureInfo {
+    lambda_types: {str: str},
+    lambda_captures: {str: str},
+    boxed_scopes: {str: str},
+    scope_returns: {str: str},
+    fn_signatures: [str],
+    fn_array_types: [str],
+    tuple_types: [str],
+    nested_map_types: [str],
+    map_array_types: [str],
+    enums: {str: str},
+    named_value_fns: [str],
+    pending: bool
+}
+
+fn is_enum_type(ty: str) -> bool {
+    if len(ty) <= 5 || substr(ty, 0, 5) != "enum:" { return false }
+    for i in range(5, len(ty)) {
+        let code = bytes(substr(ty, i, i + 1))[0]
+        let ok = (code >= 48 && code <= 57) ||
+            (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
+            code == 95
+        if !ok { return false }
+    }
+    return true
+}
+
+fn enum_name_of(ty: str) -> str {
+    return substr(ty, 5, len(ty))
+}
+
+fn is_optional_type(ty: str) -> bool {
+    return len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" &&
+        is_scalar_type(substr(ty, 0, len(ty) - 1))
+}
+
+// Optional plain record, e.g. Animal? for a declared record
+// Animal. Its C value is the record pointer, NULL for none.
+// Optional enums/objects stay outside the subset: their base is
+// not in ctx.records, so they never match here.
+fn is_optional_record_type(ty: str, ctx: EmitCtx) -> bool {
+    return len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" &&
+        is_record_type(substr(ty, 0, len(ty) - 1), ctx)
+}
+
+fn is_any_optional_type(ty: str, ctx: EmitCtx) -> bool {
+    return is_optional_type(ty) || is_optional_record_type(ty, ctx)
+}
+
+fn optional_base(ty: str) -> str {
+    return substr(ty, 0, len(ty) - 1)
+}
+
+// Split a type list on top-level commas: "(int, [str])" inner text
+// gives ["int", "[str]"]. Nested brackets keep their commas.
+fn split_type_list(text: str) -> [str] {
+    let parts: [str] = []
+    let depth = 0
+    let start = 0
+    for i in range(len(text)) {
+        let ch = substr(text, i, i + 1)
+        if ch == "(" || ch == "[" || ch == "{" { depth += 1 }
+        if ch == ")" || ch == "]" || ch == "}" { depth -= 1 }
+        if ch == "," && depth == 0 {
+            parts = append(parts, trim(substr(text, start, i)))
+            start = i + 1
+        }
+    }
+    parts = append(parts, trim(substr(text, start, len(text))))
+    return parts
+}
+
+fn is_tuple_type(ty: str) -> bool {
+    if len(ty) < 5 || substr(ty, 0, 1) != "(" ||
+        substr(ty, len(ty) - 1, len(ty)) != ")" {
+        return false
+    }
+    return len(tuple_elems(ty)) >= 2
+}
+
+fn tuple_elems(ty: str) -> [str] {
+    return split_type_list(substr(ty, 1, len(ty) - 1))
+}
+
+// Result types: T! means ok T with a str error; (T, E)! names the
+// error type too. Only scalar T/E are in this subset.
+fn is_result_type(ty: str) -> bool {
+    if len(ty) < 2 || substr(ty, len(ty) - 1, len(ty)) != "!" {
+        return false
+    }
+    let inner = substr(ty, 0, len(ty) - 1)
+    if is_scalar_type(inner) { return true }
+    if is_tuple_type(inner) {
+        let elems = tuple_elems(inner)
+        return len(elems) == 2 && is_scalar_type(elems[0]) &&
+            is_scalar_type(elems[1])
+    }
+    return false
+}
+
+fn result_ok_type(ty: str) -> str {
+    let inner = substr(ty, 0, len(ty) - 1)
+    return is_scalar_type(inner) ? inner : tuple_elems(inner)[0]
+}
+
+fn result_err_type(ty: str) -> str {
+    let inner = substr(ty, 0, len(ty) - 1)
+    return is_scalar_type(inner) ? "str" : tuple_elems(inner)[1]
+}
+
+fn is_builtin_name(name: str) -> bool {
+    return name == "print" || name == "len" || name == "append" ||
+        name == "sort" || name == "reverse" || name == "join" ||
+        name == "split" || name == "sum" || name == "min" ||
+        name == "max" || name == "abs" || name == "str" ||
+        name == "int" || name == "float" || name == "contains" ||
+        name == "starts_with" || name == "ends_with" ||
+        name == "is_none" || name == "range" || name == "ok" ||
+        name == "err" || name == "unwrap_or" ||
+        name == "spawn" || name == "channel" || name == "args" ||
+        name == "write" || name == "read_file" ||
+        name == "write_file" || name == "append_file" ||
+        name == "is_file" || name == "is_dir" || name == "exists" ||
+        name == "index_of" || name == "replace" || name == "repeat" ||
+        name == "trim" || name == "upper" || name == "lower" ||
+        name == "chr" || name == "ord" || name == "path_join" ||
+        name == "path_dirname" || name == "path_basename" ||
+        name == "path_clean" || name == "map_has" ||
+        name == "map_get" || name == "map_keys" ||
+        name == "map_values" || name == "map_merge" ||
+        name == "substr" || name == "starts" || name == "ends" ||
+        name == "ptr_null" || name == "ptr_alloc" ||
+        name == "ptr_free" || name == "ptr_from_int" ||
+        name == "ptr_to_int" || name == "ptr_is_null" ||
+        name == "ptr_read_int" || name == "ptr_write_int" ||
+        name == "ptr_read_byte" || name == "ptr_write_byte" ||
+        name == "ptr_read_ptr" || name == "ptr_write_ptr" ||
+        name == "ptr_read_float" || name == "ptr_write_float" ||
+        name == "str_ptr" || name == "ptr_str"
+}
+
+fn contains_str(xs: [str], want: str) -> bool {
+    for x in xs {
+        if x == want { return true }
+    }
+    return false
+}
+
+fn add_unique(xs: [str], name: str) -> [str] {
+    return contains_str(xs, name) ? xs : append(xs, name)
+}
+
+fn union_names(a: [str], b: [str]) -> [str] {
+    let out = a
+    for name in b { out = add_unique(out, name) }
+    return out
+}
+
+fn trim_spaces(text: str) -> str {
+    let lo = 0
+    let hi = len(text)
+    while lo < hi && substr(text, lo, lo + 1) == " " { lo += 1 }
+    while hi > lo && substr(text, hi - 1, hi) == " " { hi -= 1 }
+    return substr(text, lo, hi)
+}
+
+// Split on a one-character separator that sits at nesting depth
+// zero, so fn(int, str) -> int keeps its inner comma.
+fn split_top_level(text: str, sep: str) -> [str] {
+    let parts: [str] = []
+    let depth = 0
+    let start = 0
+    for i in range(len(text)) {
+        let ch = substr(text, i, i + 1)
+        if ch == "(" || ch == "[" || ch == "{" {
+            depth += 1
+        } else if ch == ")" || ch == "]" || ch == "}" {
+            depth -= 1
+        } else if ch == sep && depth == 0 {
+            parts = append(parts, trim_spaces(substr(text, start, i)))
+            start = i + 1
+        }
+    }
+    parts = append(parts, trim_spaces(substr(text, start, len(text))))
+    return parts
+}
+
+fn is_fn_type(ty: str) -> bool {
+    return len(ty) >= 3 && substr(ty, 0, 3) == "fn("
+}
+
+// Index of the ")" closing the parameter list of a fn type.
+fn fn_type_close(ty: str) -> int {
+    let depth = 0
+    for i in range(2, len(ty)) {
+        let ch = substr(ty, i, i + 1)
+        if ch == "(" || ch == "[" || ch == "{" {
+            depth += 1
+        } else if ch == ")" || ch == "]" || ch == "}" {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+    }
+    return -1
+}
+
+fn fn_param_types(ty: str) -> [str] {
+    let close = fn_type_close(ty)
+    if close < 0 { return [] }
+    let inner = trim_spaces(substr(ty, 3, close))
+    if inner == "" { return [] }
+    return split_top_level(inner, ",")
+}
+
+fn fn_return_type(ty: str) -> str {
+    let close = fn_type_close(ty)
+    if close < 0 { return "" }
+    let rest = trim_spaces(substr(ty, close + 1, len(ty)))
+    if len(rest) < 2 || substr(rest, 0, 2) != "->" { return "" }
+    return trim_spaces(substr(rest, 2, len(rest)))
+}
+
+fn make_fn_type(params: [str], ret: str) -> str {
+    return "fn(" + join(params, ", ") + ") -> " + ret
+}
+
+// Injective type mangling for C struct/helper names: alphanumerics
+// stay, every other character becomes "_" plus its byte code, so
+// fn(int?) and fn(bool?) can never collide.
+fn type_mangle(ty: str) -> str {
+    let out = ""
+    for i in range(len(ty)) {
+        let ch = substr(ty, i, i + 1)
+        let code = bytes(ch)[0]
+        let alnum = (code >= 48 && code <= 57) ||
+            (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+        out = out + (alnum ? ch : "_" + str(code))
+    }
+    return out
+}
+
+fn tuple_c_name(ty: str) -> str {
+    return "GwTup" + type_mangle(ty)
+}
+
+fn register_type(ctx: EmitCtx, ty: str) {
+    collect_signature(ctx, ty)
+}
+
+// Helper-name suffix for an array type; function arrays get their
+// mangled type so they never collide with the float helpers.
+fn arr_helper_suffix(ty: str, ctx: EmitCtx) -> str {
+    if is_fn_type(elem_type(ty)) { return type_mangle(ty) }
+    return arr_suffix(ty, ctx)
+}
+
+fn closure_type_name(ty: str) -> str {
+    return "GwFn_" + type_mangle(ty)
+}
+
+// Remember every closure signature, function-array type, tuple
+// type, nested-map type, and array-of-map type the program uses,
+// so the C header can declare their structs and helpers. Inner
+// types are collected too; the header orders by type length, and
+// a contained type string is always shorter than its container.
+fn collect_signature(ctx: EmitCtx, ty: str) -> void {
+    let info = ctx.info
+    if is_fn_type(ty) {
+        if !contains_str(info.fn_signatures, ty) {
+            info.fn_signatures = append(info.fn_signatures, ty)
+        }
+        for param in fn_param_types(ty) {
+            collect_signature(ctx, param)
+        }
+        collect_signature(ctx, fn_return_type(ty))
+    } else if is_tuple_type(ty) {
+        if supported_type(ty, ctx) &&
+            !contains_str(info.tuple_types, ty) {
+            info.tuple_types = append(info.tuple_types, ty)
+        }
+        for elem in tuple_elems(ty) {
+            collect_signature(ctx, elem)
+        }
+    } else if is_array_type(ty) {
+        let elem = elem_type(ty)
+        if is_map_type(elem) && supported_type(ty, ctx) &&
+            !contains_str(info.map_array_types, ty) {
+            info.map_array_types = append(info.map_array_types, ty)
+        } else if (is_fn_type(elem) || is_array_type(elem) ||
+            is_tuple_type(elem)) &&
+            supported_type(ty, ctx) &&
+            !contains_str(info.fn_array_types, ty) {
+            info.fn_array_types = append(info.fn_array_types, ty)
+        }
+        collect_signature(ctx, elem)
+    } else if is_map_type(ty) {
+        // A nested map ({str:{str:int}}, {str:{str:Item}}, deeper)
+        // gets its own helper set; map_values of it is an array
+        // of the inner map, so register that array type too.
+        if is_map_type(map_value_type(ty)) &&
+            supported_type(ty, ctx) &&
+            !contains_str(info.nested_map_types, ty) {
+            info.nested_map_types = append(info.nested_map_types, ty)
+        }
+        collect_signature(ctx, map_value_type(ty))
+        collect_signature(ctx, "[" + map_value_type(ty) + "]")
+    } else if is_any_optional_type(ty, ctx) {
+        collect_signature(ctx, optional_base(ty))
+    } else if is_result_type(ty) {
+        collect_signature(ctx, result_ok_type(ty))
+        collect_signature(ctx, result_err_type(ty))
+    }
+}
+
+// Parameter and let header text carries the type after the name;
+// a fn type contains spaces, so join everything after the name.
+fn header_name(text: str) -> str {
+    return split(text, " ")[1]
+}
+
+fn header_type(text: str) -> str {
+    let parts = split(text, " ")
+    if len(parts) <= 2 { return "" }
+    let out = parts[2]
+    for i in range(3, len(parts)) { out = out + " " + parts[i] }
+    return out
+}
+
+fn let_name_of(node: Node) -> str {
+    return split(node_rest(node), " ")[0]
+}
+
+fn let_type_of(node: Node) -> str {
+    let parts = split(node_rest(node), " ")
+    if len(parts) <= 1 { return "" }
+    let out = parts[1]
+    for i in range(2, len(parts)) { out = out + " " + parts[i] }
+    return out
+}
+
+fn fn_signature_type(name: str, fn_rets: {str: str},
+    fn_params: {str: str}) -> str {
+    let params: [str] = []
+    if map_has(fn_params, name) && fn_params[name] != "" {
+        params = split(fn_params[name], ";")
+    }
+    let ret = map_has(fn_rets, name) ? fn_rets[name] : "void"
+    return make_fn_type(params, ret)
+}
+
+fn capture_pairs(info: ClosureInfo, lambda_name: str) -> [str] {
+    if !map_has(info.lambda_captures, lambda_name) { return [] }
+    if info.lambda_captures[lambda_name] == "" { return [] }
+    return split(info.lambda_captures[lambda_name], ";")
+}
+
+fn capture_name(pair: str) -> str {
+    return substr(pair, 0, index_of(pair, ":"))
+}
+
+fn capture_type(pair: str) -> str {
+    return substr(pair, index_of(pair, ":") + 1, len(pair))
+}
+
+fn boxed_names_for(info: ClosureInfo, scope: str) -> [str] {
+    if !map_has(info.boxed_scopes, scope) { return [] }
+    if info.boxed_scopes[scope] == "" { return [] }
+    return split(info.boxed_scopes[scope], ",")
+}
+
+fn lhs_of(ctx: EmitCtx, name: str) -> str {
+    if map_has(ctx.var_expr, name) && ctx.var_expr[name] != "" {
+        return ctx.var_expr[name]
+    }
+    return map_has(ctx.var_names, name) && ctx.var_names[name] != "" ?
+        ctx.var_names[name] : name
+}
+
+// Heap cell for a captured variable. The pointee is volatile:
+// a closure may write it between setjmp and longjmp and the
+// catch/finally side then reads it, so the value must not be
+// cached in a register across the jump.
+fn cell_decl(ty: str, name: str, ctx: EmitCtx) -> str {
+    if ty == "str" || ty == "str?" {
+        return "const char * volatile *" + name
+    }
+    return "volatile " + c_type(ty, ctx) + " *" + name
+}

@@ -1,0 +1,7 @@
+// Printing a ptr: native writes ptr:%p, so an address is not
+// comparable between runs; the null form is, in an FFI program
+// built by the system cc like the emitted C.
+extern fn malloc(size: int) -> ptr
+let p = malloc(8)
+print(ptr_is_null(p), ptr_is_null(ptr_null()))
+print(ptr_null(), str(ptr_null()))

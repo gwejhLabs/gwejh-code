@@ -1,0 +1,21 @@
+// Async functions and spawn closures may return bool or void,
+// not only int/str. Calling one gives Future[bool] or
+// Future[void]; await waits for the result, or for a void
+// future simply waits until the work is done.
+async fn ready(n: int) -> bool {
+    return n > 2
+}
+async fn work(label: str) {
+    print("in work", label)
+}
+
+print(await ready(5), await ready(1))
+let pending = ready(9)
+print(await pending)
+let f = work("a")
+await f
+print("after void")
+print(await spawn(fn() -> bool { return true }))
+let h = spawn(fn() { print("spawn void") })
+await h
+print("done")

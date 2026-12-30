@@ -1,0 +1,22 @@
+// An optional record type, Animal?, holds either an Animal or
+// none. It works in let, parameter, return, and field positions,
+// including a recursive linked-list field (next: Node?).
+record Animal { label: str, age: int = 3 }
+record Node { value: int, next: Node? = none }
+
+fn find(code: int) -> Animal? {
+    if code == 1 { return Animal{label: "cat", age: 4} }
+    return none
+}
+
+let pet: Animal? = find(1)
+let missing: Animal? = find(9)
+print(pet, missing)
+print(is_none(pet), is_none(missing))
+print(pet ?? Animal{label: "dog"}, missing ?? Animal{label: "dog"})
+if let found = pet {
+    print("found", found.label)
+} else {
+    print("no pet")
+}
+print(Node{value: 1, next: Node{value: 2}})

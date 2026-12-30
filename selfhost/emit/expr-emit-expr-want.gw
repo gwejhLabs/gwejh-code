@@ -1,0 +1,594 @@
+// Part of the self-hosting C emitter (expr group):
+// emit_expr_want .. emit_expr_want. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
+    register_type(ctx, want)
+    register_type(ctx, node_type(node, ctx))
+    if is_any_optional_type(want, ctx) && node.kind != "var" &&
+        node_type(node, ctx) == optional_base(want) {
+        return wrap_optional_code(want,
+            emit_expr_want(node, ctx, optional_base(want)), ctx)
+    }
+    if node.kind == "int" {
+        if strip_us(node_rest(node)) == "-9223372036854775808" {
+            return "(-9223372036854775807LL - 1LL)"
+        }
+        return strip_us(node_rest(node)) + "LL"
+    }
+    if node.kind == "float" { return strip_us(node_rest(node)) }
+    if node.kind == "bool" { return node_rest(node) == "true" ? "1" : "0" }
+    if node.kind == "str" { return node_rest(node) }
+    if node.kind == "template" {
+        // Parts evaluate left to right into temporaries, then join.
+        let out = "({ "
+        let parts: [str] = []
+        for kid in node.kids {
+            let ty = node_type(kid, ctx)
+            if ty == "ok" { ty = inferred_result_type(kid, ctx) }
+        if !supported_type(ty, ctx) || ty == "" || ty == "void" ||
+                ty == "none" || ty == "err" {
+                return emit_fail("interpolation type " + ty)
+            }
+            let tmp = fresh(ctx, "p")
+            out = out + decl_of(ty, tmp, ctx) + " = " +
+                emit_expr_want(kid, ctx, ty) + "; "
+            parts = append(parts, str_expr_code(ty, tmp, ctx))
+        }
+        if len(parts) == 0 { return out + "\"\"; })" }
+        let joined = parts[0]
+        for i in range(1, len(parts)) {
+            joined = "gw_concat(" + joined + ", " + parts[i] + ")"
+        }
+        return out + joined + "; })"
+    }
+    if node.kind == "tuple" {
+        let ty = is_tuple_type(want) ? want : node_type(node, ctx)
+        if !is_tuple_type(ty) || !supported_type(ty, ctx) {
+            return emit_fail("type tuple " + ty)
+        }
+        if !kind_fits(ty, node, ctx) {
+            return emit_fail("tuple does not match " + ty)
+        }
+        register_type(ctx, ty)
+        let elems = tuple_elems(ty)
+        let tmp = fresh(ctx, "t")
+        let out = "({ " + c_type(ty, ctx) + " " + tmp + "; "
+        for i in range(len(elems)) {
+            out = out + tmp + ".f" + str(i) + " = " +
+                emit_expr_want(node.kids[i], ctx, elems[i]) + "; "
+        }
+        return out + tmp + "; })"
+    }
+    if node.kind == "try" {
+        let inner = node_type(node.kids[0], ctx)
+        if !is_result_type(inner) {
+            return emit_fail("try needs result, not " + inner)
+        }
+        if !is_result_type(ctx.ret_type) {
+            return emit_fail("try only in function result")
+        }
+        if result_err_type(inner) != result_err_type(ctx.ret_type) {
+            return emit_fail("try err " + result_err_type(inner) +
+                " does not match result " + ctx.ret_type)
+        }
+        let tmp = fresh(ctx, "r")
+        let err_field = result_field(result_err_type(inner), true)
+        return "({ GwRes " + tmp + " = " +
+            emit_expr_want(node.kids[0], ctx, inner) + "; if (!" + tmp +
+            ".ok) return " + make_result_code(ctx.ret_type, false,
+                tmp + "." + err_field) + "; " + tmp + "." +
+            result_field(result_ok_type(inner), false) + "; })"
+    }
+    if node.kind == "var" {
+        if is_none_node(node) {
+            if is_any_optional_type(want, ctx) {
+                return none_code(want, ctx)
+            }
+            if want == "" { return "NULL" }
+            return emit_fail("none for type " + want)
+        }
+        let name = node_rest(node)
+        if map_has(ctx.var_types, name) &&
+            ctx.var_types[name] != "" {
+            if is_any_optional_type(want, ctx) &&
+                ctx.var_types[name] == optional_base(want) {
+                return wrap_optional_code(want, lhs_of(ctx, name), ctx)
+            }
+            return lhs_of(ctx, name)
+        }
+        if is_lambda_name(name) || map_has(ctx.fn_rets, name) {
+            return emit_closure_value(name, ctx)
+        }
+        return emit_fail("variable unknown " + name)
+    }
+    if node.kind == "call-expr" {
+        let args: [Node] = []
+        for i in range(1, len(node.kids)) {
+            args = append(args, node.kids[i])
+        }
+        return emit_fn_value_call(node.kids[0], args, ctx, want)
+    }
+    if node.kind == "field" && len(node.kids) == 1 &&
+        node.kids[0].kind == "var" &&
+        !map_has(ctx.var_types, node_rest(node.kids[0])) &&
+        map_has(ctx.enums, node_rest(node.kids[0])) {
+        let enum_name = node_rest(node.kids[0])
+        let variant = node_rest(node)
+        let index = enum_variant_index(ctx, enum_name, variant)
+        if index < 0 {
+            return emit_fail("enum " + enum_name +
+                " has no variant " + variant)
+        }
+        return str(index) + "LL"
+    }
+    if node.kind == "record-lit" && node_rest(node) == "Queue" {
+        return emit_queue_literal(node, ctx)
+    }
+    if node.kind == "record-lit" &&
+        is_object_type(node_rest(node), ctx) {
+        return emit_object_literal(node, ctx)
+    }
+    if node.kind == "field" &&
+        is_object_type(node_type(node.kids[0], ctx), ctx) {
+        return emit_field_access(node, ctx)
+    }
+    if node.kind == "method" && len(node.kids) > 0 &&
+        is_object_type(node_type(node.kids[0], ctx), ctx) {
+        return emit_method_call(node, ctx)
+    }
+    if node.kind == "field" &&
+        node_type(node.kids[0], ctx) == "Queue" {
+        return emit_field(node, ctx)
+    }
+    if node.kind == "record-lit" &&
+        is_record_type(node_rest(node), ctx) {
+        let name = node_rest(node)
+        if want != "" && want != name && want != name + "?" {
+            return emit_fail("record " + name + " for context " + want)
+        }
+        let tmp = fresh(ctx, "r")
+        let out = "({ " + decl_of(name, tmp, ctx) +
+            " = malloc(sizeof(*" + tmp + ")); "
+        // Field that given evaluated in order written order,
+        // like native; field missing uses default literalnya
+        // (evaluated fresh each literal, so array/record default
+        // not shared), or rejected when tak has a default.
+        let seen: [str] = []
+        for kid in node.kids {
+            let fname = node_rest(kid)
+            let fty = field_type(name, fname, ctx)
+            if fty == "" {
+                return emit_fail("record " + name +
+                    " has no field " + fname)
+            }
+            if fname in seen {
+                return emit_fail("record " + name + " field " + fname +
+                    " diberi dua kali")
+            }
+            seen = append(seen, fname)
+            if !kind_fits(fty, kid.kids[0], ctx) {
+                return emit_fail("field " + fname + " needs " + fty)
+            }
+            out = out + tmp + "->f_" + fname + " = " +
+                emit_expr_want(kid.kids[0], ctx, fty) + "; "
+        }
+        for entry in record_fields(name, ctx) {
+            if entry_name(entry) in seen { continue }
+            let key = name + "." + entry_name(entry)
+            if !map_has(ctx.defaults, key) {
+                return emit_fail("record " + name + " less field " +
+                    entry_name(entry) + " (without default)")
+            }
+            // Default does not read variable caller locals.
+            let dctx = fresh_fn_ctx(ctx, "")
+            dctx.ret_type = ctx.ret_type
+            if !kind_fits(entry_type(entry), ctx.defaults[key],
+                dctx) {
+                return emit_fail("default field " + entry_name(entry) +
+                    " needs " + entry_type(entry))
+            }
+            out = out + tmp + "->f_" + entry_name(entry) + " = " +
+                emit_expr_want(ctx.defaults[key], dctx, entry_type(entry)) + "; "
+        }
+        return out + tmp + "; })"
+    }
+    if node.kind == "field" &&
+        is_record_type(node_type(node.kids[0], ctx), ctx) {
+        let base = node.kids[0]
+        let bt = node_type(base, ctx)
+        let fname = node_rest(node)
+        if field_type(bt, fname, ctx) == "" {
+            return emit_fail("record " + bt + " has no field " + fname)
+        }
+        let tmp = fresh(ctx, "t")
+        return "({ " + decl_of(bt, tmp, ctx) + " = " +
+            emit_expr_want(base, ctx, bt) + "; " + tmp + "->f_" +
+            fname + "; })"
+    }
+    if node.kind == "method" && len(node.kids) > 0 &&
+        is_record_type(node_type(node.kids[0], ctx), ctx) {
+        let parts = split(node_rest(node), " ")
+        if len(parts) > 1 {
+            return emit_fail("method opsional ?." + parts[0])
+        }
+        let mname = parts[0]
+        let bt = node_type(node.kids[0], ctx)
+        let key = bt + "." + mname
+        if !map_has(ctx.fn_rets, key) {
+            return emit_fail("record " + bt + " has no method " +
+                mname)
+        }
+        let wants: [str] = []
+        if ctx.fn_params[key] != "" {
+            wants = split(ctx.fn_params[key], ";")
+        }
+        return emit_call_args(c_fn_name(key), key, wants, node.kids,
+            ctx)
+    }
+    if node.kind == "array" {
+        let ty = is_array_type(want) ? want : node_type(node, ctx)
+        if !supported_type(ty, ctx) || !is_array_type(ty) {
+            if len(node.kids) == 0 {
+                return emit_fail("empty array needs an annotation or type context")
+            }
+            return emit_fail("type array " + ty)
+        }
+        let elem = elem_type(ty)
+        collect_signature(ctx, ty)
+        let tmp = fresh(ctx, "a")
+        let out = "({ " + c_type(ty, ctx) + " " + tmp + "; " + tmp + ".len = " +
+            str(len(node.kids)) + "; " + tmp + ".data = " +
+            (len(node.kids) == 0 ? "NULL" :
+                "malloc(sizeof(" + c_type(elem, ctx) + ") * " +
+                str(len(node.kids)) + ")") + "; "
+        for i in range(len(node.kids)) {
+            if !kind_fits(elem, node.kids[i], ctx) {
+                return emit_fail("element array " + str(i + 1) +
+                    " needs " + elem)
+            }
+            out = out + tmp + ".data[" + str(i) + "] = " +
+                emit_expr_want(node.kids[i], ctx, elem) + "; "
+        }
+        return out + tmp + "; })"
+    }
+    if node.kind == "map" {
+        let ty = is_map_type(want) ? want : node_type(node, ctx)
+        if !supported_type(ty, ctx) || !is_map_type(ty) {
+            if len(node.kids) == 0 {
+                return emit_fail("empty map needs an annotation or " +
+                    "a typed context, as in let m: {str:int} = {}")
+            }
+            return emit_fail("map type " + ty)
+        }
+        let value_ty = map_value_type(ty)
+        let tmp = fresh(ctx, "m")
+        let out = "({ " + c_type(ty, ctx) + " " + tmp + " = gw_map_new_" +
+            map_suffix(ty, ctx) + "(); "
+        for entry in node.kids {
+            if node_type(entry.kids[0], ctx) != "str" {
+                return emit_fail("map key must be str")
+            }
+            if !kind_fits(value_ty, entry.kids[1], ctx) {
+                return emit_fail("map value must be " + value_ty)
+            }
+            let key_tmp = fresh(ctx, "k")
+            let val_tmp = fresh(ctx, "v")
+            out = out + "const char *" + key_tmp + " = " +
+                emit_expr_want(entry.kids[0], ctx, "str") + "; " +
+                decl_of(value_ty, val_tmp, ctx) + " = " +
+                emit_expr_want(entry.kids[1], ctx, value_ty) + "; " +
+                "gw_map_put_" + map_suffix(ty, ctx) + "(" + tmp + ", " +
+                key_tmp + ", " + val_tmp + "); "
+        }
+        return out + tmp + "; })"
+    }
+    if node.kind == "index" {
+        let base = node.kids[0]
+        let bt = node_type(base, ctx)
+        if is_map_type(bt) {
+            if !supported_type(bt, ctx) {
+                return emit_fail("index into map type " + bt)
+            }
+            if node_type(node.kids[1], ctx) != "str" {
+                return emit_fail("map index needs a str key")
+            }
+            return emit_call2("gw_map_at_" + map_suffix(bt, ctx), base, bt,
+                node.kids[1], "str", ctx)
+        }
+        if node_type(node.kids[1], ctx) != "int" {
+            return emit_fail("index needs int")
+        }
+        if bt == "bytes" {
+            return emit_call2("gw_bytes_at", base, "bytes",
+                node.kids[1], "int", ctx)
+        }
+        if bt == "str" {
+            return emit_call2("gw_str_at", base, "str", node.kids[1],
+                "int", ctx)
+        }
+        if is_tuple_type(bt) {
+            if node.kids[1].kind != "int" {
+                return emit_fail("index tuple must be literal")
+            }
+            let idx = int(node_rest(node.kids[1]))
+            let elems = tuple_elems(bt)
+            if idx < 0 || idx >= len(elems) {
+                return emit_fail("index tuple outside jangkauan")
+            }
+            let tmp = fresh(ctx, "t")
+            return "({ " + c_type(bt, ctx) + " " + tmp + " = " +
+                emit_expr_want(base, ctx, bt) + "; " + tmp + ".f" +
+                str(idx) + "; })"
+        }
+        if is_array_type(bt) && supported_type(bt, ctx) {
+            let tmp = fresh(ctx, "t")
+            return "({ " + c_type(bt, ctx) + " " + tmp + " = " +
+                emit_expr_want(base, ctx, bt) + "; " + tmp +
+                ".data[gw_bounds(" + tmp + ".len, " +
+                emit_expr_want(node.kids[1], ctx, "int") + ")]; })"
+        }
+        return emit_fail("index for type " + bt)
+    }
+    if node.kind == "slice" {
+        let base = node.kids[0]
+        let bt = node_type(base, ctx)
+        if bt != "str" && bt != "bytes" &&
+            !(is_array_type(bt) && supported_type(bt, ctx)) {
+            return emit_fail("slice for type " + bt)
+        }
+        let tmp = fresh(ctx, "t")
+        let lo = "0"
+        let hi = bt == "str" ? "gw_str_len(" + tmp + ")" : tmp + ".len"
+        if bt == "bytes" { hi = tmp + ".len" }
+        if node.kids[1].kind != "missing" {
+            if node_type(node.kids[1], ctx) != "int" {
+                return emit_fail("bounds slice needs int")
+            }
+            lo = emit_expr_want(node.kids[1], ctx, "int")
+        }
+        if node.kids[2].kind != "missing" {
+            if node_type(node.kids[2], ctx) != "int" {
+                return emit_fail("bounds slice needs int")
+            }
+            hi = emit_expr_want(node.kids[2], ctx, "int")
+        }
+        let helper = bt == "str" ? "gw_str_slice" :
+            bt == "bytes" ? "gw_bytes_slice" :
+            "gw_slice_" + arr_helper_suffix(bt, ctx)
+        let lo_tmp = fresh(ctx, "lo")
+        let hi_tmp = fresh(ctx, "hi")
+        return "({ " + decl_of(bt, tmp, ctx) + " = " +
+            emit_expr_want(base, ctx, bt) + "; long long " + lo_tmp +
+            " = " + lo + "; long long " + hi_tmp + " = " + hi + "; " +
+            helper + "(" + tmp + ", " + lo_tmp + ", " + hi_tmp +
+            "); })"
+    }
+    if node.kind == "binary" {
+        return emit_binary(node, ctx, want)
+    }
+    if node.kind == "unary" {
+        let op = node_rest(node)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "" {
+            emit_expr(node.kids[0], ctx)
+            return emit_fail("type operand unary unknown")
+        }
+        if op == "!" {
+            if ty != "bool" { return emit_fail("! needs bool") }
+            return "(!" + emit_expr_want(node.kids[0], ctx, "bool") + ")"
+        }
+        if op == "-" || op == "+" {
+            if ty != "int" && ty != "float" {
+                return emit_fail(op + " unary needs int/float")
+            }
+            if op == "-" && ty == "int" {
+                if node.kids[0].kind == "int" &&
+                    strip_us(node_rest(node.kids[0])) ==
+                        "9223372036854775808" {
+                    return "(-9223372036854775807LL - 1LL)"
+                }
+                return "gw_ineg(" + emit_expr_want(node.kids[0], ctx, ty) + ")"
+            }
+            return "(" + op + emit_expr_want(node.kids[0], ctx, ty) + ")"
+        }
+        return emit_fail("operator unary " + op)
+    }
+    if node.kind == "choose" {
+        if node_type(node.kids[0], ctx) != "bool" {
+            return emit_fail("kondisi ? : needs bool")
+        }
+        let ty = node_type(node, ctx)
+        if want != "" { ty = want }
+        if !supported_type(ty, ctx) || ty == "" || ty == "[]" ||
+            ty == "void" {
+            return emit_fail("type branch ? : " + ty)
+        }
+        // Native rejects/mangles optional-vs-none branches; reject
+        // them here instead of emitting different C.
+        let left_ty = node_type(node.kids[1], ctx)
+        let right_ty = node_type(node.kids[2], ctx)
+        if (is_any_optional_type(left_ty, ctx) &&
+            right_ty == "none") ||
+            (is_any_optional_type(right_ty, ctx) &&
+            left_ty == "none") {
+            return emit_fail("branch ? : optional with none")
+        }
+        if !kind_fits(ty, node.kids[1], ctx) ||
+            !kind_fits(ty, node.kids[2], ctx) {
+            return emit_fail("branch ? : must be both " + ty)
+        }
+        register_type(ctx, ty)
+        return "(" + emit_expr_want(node.kids[0], ctx, "bool") + " ? " +
+            emit_expr_want(node.kids[1], ctx, ty) + " : " +
+            emit_expr_want(node.kids[2], ctx, ty) + ")"
+    }
+    if node.kind == "record-lit" {
+        let name = node_rest(node)
+        let base = bracket_base(name)
+        if !map_has(ctx.mono.record_sigs, base) {
+            return emit_fail("record " + base +
+                " is unknown or non-generic, outside the emit subset")
+        }
+        if index_of(name, "[") < 0 {
+            return emit_fail("generic record literal needs explicit " +
+                "type arguments, as in " + base + "[int]{...}")
+        }
+        let args: [str] = []
+        for arg in bracket_args(name) {
+            args = append(args, subst_type(arg, ctx.subst))
+        }
+        let params = sig_type_params(ctx.mono.record_sigs[base])
+        if len(args) != len(params) {
+            return emit_fail(base + " needs " + str(len(params)) +
+                " type arguments, got " + str(len(args)))
+        }
+        for arg in args {
+            if !is_scalar_type(arg) && !is_record_type(arg, ctx) {
+                return emit_fail("type argument " + arg + " for " +
+                    base + " must be a scalar or plain record " +
+                    "type in the emit subset")
+            }
+        }
+        let ty = base + "[" + join(args, ",") + "]"
+        register_record_type(ctx.mono, ty)
+        let subst = zip_subst(params, args)
+        let provided: {str: str} = {}
+        let tmp = fresh(ctx, "r")
+        let out = "({ " + decl_of(ty, tmp, ctx) + "; "
+        for kid in node.kids {
+            let field = node_rest(kid)
+            let pattern = field_pattern(ctx.mono.record_sigs[base],
+                field)
+            if pattern == "" {
+                return emit_fail("unknown field " + base + "." + field)
+            }
+            if map_has(provided, field) {
+                return emit_fail("duplicate field " + base + "." +
+                    field)
+            }
+            provided[field] = "1"
+            let field_ty = subst_type(pattern, subst)
+            if !concrete_ok(field_ty, ctx.mono) {
+                return emit_fail("record field type outside the emit " +
+                    "subset: " + base + "." + field + ": " + field_ty)
+            }
+            register_record_type(ctx.mono, field_ty)
+            if !kind_fits(field_ty, kid.kids[0], ctx) {
+                return emit_fail("field " + base + "." + field +
+                    " needs " + field_ty)
+            }
+            out = out + tmp + "." + field + " = " +
+                emit_expr_want(kid.kids[0], ctx, field_ty) + "; "
+        }
+        let specs = split(split(ctx.mono.record_sigs[base], "|")[1],
+            ";")
+        for spec in specs {
+            let field = substr(spec, 0, index_of(spec, ":"))
+            if !map_has(provided, field) {
+                return emit_fail("missing field " + base + "." + field +
+                    " (field defaults are outside the emit subset)")
+            }
+        }
+        return out + tmp + "; })"
+    }
+    if node.kind == "field" {
+        let rt = node_type(node.kids[0], ctx)
+        if rt == "" {
+            emit_expr(node.kids[0], ctx)
+        }
+        if !concrete_ok(rt, ctx.mono) || !is_generic_record_type(rt) {
+            return emit_fail("field access for type " + rt)
+        }
+        let pattern = field_pattern(
+            ctx.mono.record_sigs[bracket_base(rt)], node_rest(node))
+        if pattern == "" {
+            return emit_fail("unknown field " + bracket_base(rt) +
+                "." + node_rest(node))
+        }
+        let field_ty = subst_type(pattern, receiver_subst(rt, ctx.mono))
+        if !concrete_ok(field_ty, ctx.mono) {
+            return emit_fail("record field type outside the emit " +
+                "subset: " + rt + "." + node_rest(node) + ": " +
+                field_ty)
+        }
+        register_record_type(ctx.mono, rt)
+        register_record_type(ctx.mono, field_ty)
+        let tmp = fresh(ctx, "r")
+        return "({ " + decl_of(rt, tmp, ctx) + " = " +
+            emit_expr_want(node.kids[0], ctx, rt) + "; " + tmp + "." +
+            node_rest(node) + "; })"
+    }
+    if node.kind == "await" {
+        if len(node.kids) != 1 {
+            return emit_fail("await needs one future")
+        }
+        let base = node_type(node.kids[0], ctx)
+        if !is_future_type(base) {
+            return emit_fail("await only supports Future[int]/" +
+                "Future[str]/Future[bool]/Future[void], not " + base)
+        }
+        return "gw_await_" + async_suffix(base) + "(" +
+            emit_expr_want(node.kids[0], ctx, base) + ")"
+    }
+    if node.kind == "method" {
+        if len(node.kids) > 0 &&
+            node_type(node.kids[0], ctx) == "Queue" {
+            return emit_queue_method(node, ctx)
+        }
+        if len(node.kids) > 0 &&
+            is_channel_type(node_type(node.kids[0], ctx)) {
+            return emit_method(node, ctx)
+        }
+        let rt = node_type(node.kids[0], ctx)
+        if rt == "" {
+            emit_expr(node.kids[0], ctx)
+        }
+        if !concrete_ok(rt, ctx.mono) || !is_generic_record_type(rt) {
+            return emit_fail("method call for type " + rt)
+        }
+        let display = bracket_base(rt) + "." + node_rest(node)
+        if !map_has(ctx.mono.method_sigs, display) {
+            return emit_fail("unknown method " + display)
+        }
+        let sig = ctx.mono.method_sigs[display]
+        if substr(sig, 0, 1) == "!" {
+            return emit_fail(substr(sig, 1, len(sig)))
+        }
+        let subst = receiver_subst(rt, ctx.mono)
+        let wants = concat([rt],
+            subst_types(sig_param_types(sig), subst))
+        let ret = subst_type(sig_ret(sig), subst)
+        register_record_type(ctx.mono, rt)
+        register_types(ctx.mono, wants)
+        register_record_type(ctx.mono, ret)
+        let key = "method|" + display + "|" +
+            join(bracket_args(rt), ",")
+        let preferred = "gw_" + bracket_base(rt) + "_" +
+            node_rest(node) + "_" +
+            join(subst_types(bracket_args(rt), subst), "_")
+        let inst_name = register_instance(ctx.mono, key, preferred)
+        return emit_user_call(inst_name, display, wants, node.kids, ctx)
+    }
+    if node.kind == "call" {
+        return emit_call(node, ctx, want)
+    }
+    if node.kind == "method" &&
+        node_type(node.kids[0], ctx) == "Queue" {
+        return emit_queue_method(node, ctx)
+    }
+    if node.kind == "method" { return emit_method(node, ctx) }
+    if node.kind == "field" { return emit_field(node, ctx) }
+    if node.kind == "record-lit" {
+        if node_rest(node) == "Queue" {
+            return emit_queue_literal(node, ctx)
+        }
+        return emit_fail("record literal " + node_rest(node))
+    }
+    return emit_fail("expression " + node.kind)
+}

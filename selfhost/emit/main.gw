@@ -1,0 +1,753 @@
+// Entry point of the self-hosting C emitter (emit_main): loads the program,
+// merges std: source modules, runs the declaration passes, and
+// writes the C header, typedefs, record/object declarations,
+// and function definitions in that order. Kept in its own file
+// so selfhost/emit.gw stays a short import list with a thin
+// main() calling emit_main(); imported last, exactly where
+// main() stood in the single file (an imported file may not
+// declare main itself).
+
+import "../parselib.gw"
+
+fn emit_main() {
+    let argv = args()
+    if len(argv) == 0 {
+        print("usage: gw run selfhost/emit.gw -- file.gw")
+        return
+    }
+    let empty_seen: [str] = []
+    let empty_fns: [Node] = []
+    let empty_records: [Node] = []
+    let empty_consts: [Node] = []
+    let empty_enums: [Node] = []
+    let empty_ifaces: [Node] = []
+    let empty_externs: [Node] = []
+    let empty_std: [str] = []
+    let empty_others: [Node] = []
+    let empty_top: [Node] = []
+    let loader = EmitLoader{seen: empty_seen, fns: empty_fns,
+        records: empty_records, consts: empty_consts,
+        enums: empty_enums, ifaces: empty_ifaces,
+        externs: empty_externs, std_imports: empty_std,
+        others: empty_others, toplevel: empty_top}
+    load_emit_module(loader, argv[0], true)
+    if len(loader.others) > 0 {
+        emit_fail("declarations " + loader.others[0].kind)
+    }
+    // std: imports: queue is a C runtime type, the source
+    // modules merge their functions in, the rest reject clearly.
+    let queue_ok = false
+    let std_fns: {str: bool} = {}
+    let user_fn_names: {str: bool} = {}
+    for kid in loader.fns {
+        user_fn_names[fn_name_of(kid)] = true
+    }
+    let seen_std: {str: bool} = {}
+    for path in loader.std_imports {
+        if map_has(seen_std, path) { continue }
+        seen_std[path] = true
+        if path == "std:queue" {
+            if map_has(user_fn_names, "queue_new") {
+                emit_fail("duplicate function queue_new from " + path)
+            }
+            queue_ok = true
+            std_fns["queue_new"] = true
+        } else {
+            let source = std_source_for(path)
+            if source == "" {
+                if known_std_module(path) {
+                    emit_fail("unsupported import " + path)
+                } else {
+                    emit_fail("unknown std module " + path)
+                }
+            }
+            let std_module = parse_module_text(source)
+            if std_module.kind == "error" {
+                emit_fail("internal std source " + path + ": " +
+                    std_module.text)
+            }
+            for part in std_module.kids {
+                if part.kind == "fn" {
+                    let name = node_rest(part)
+                    if map_has(user_fn_names, name) ||
+                        map_has(std_fns, name) {
+                        emit_fail("duplicate function " + name +
+                            " from " + path)
+                    }
+                    std_fns[name] = true
+                    loader.fns = append(loader.fns, part)
+                } else if part.kind != "toplevel" {
+                    emit_fail("internal std source " + path +
+                        " declaration " + part.kind)
+                }
+            }
+        }
+    }
+    let mono = Mono{plain: {}, fn_sigs: {}, method_sigs: {},
+        record_sigs: {}, seen: {}, queue: [], used: {},
+        user_names: {}}
+    let empty_subst: {str: str} = {}
+    let empty_sigs: [str] = []
+    let empty_arrays: [str] = []
+    let empty_tuples: [str] = []
+    let empty_named: [str] = []
+    let empty_nested: [str] = []
+    let empty_map_arrays: [str] = []
+    let info = ClosureInfo{lambda_types: {}, lambda_captures: {},
+        boxed_scopes: {}, scope_returns: {},
+        fn_signatures: empty_sigs, fn_array_types: empty_arrays,
+        tuple_types: empty_tuples,
+        nested_map_types: empty_nested,
+        map_array_types: empty_map_arrays, enums: {},
+        named_value_fns: empty_named, pending: false}
+    let empty_blocks: [Node] = []
+    let empty_scopes: [[{str: str}]] = []
+    let empty_loops: [[int]] = []
+    let empty_depths: [int] = []
+    let ctx = EmitCtx{var_types: {}, var_names: {},
+        const_types: {}, fn_rets: {},
+        fn_params: {}, externs: {}, fn_async: {}, lambda_nodes: {},
+        extra: {"code": ""}, shared: {"n": 0}, enums: info.enums,
+        ret_type: "void",
+        counter: {"n": 0}, subst: empty_subst, mono: mono,
+        records: {}, defaults: {}, fn_defaults: {},
+        var_expr: {}, cell_expr: {}, boxed: {}, info: info,
+        finally_blocks: empty_blocks,
+        finally_scopes: empty_scopes,
+        finally_loop_depths: empty_loops,
+        loop_depths: empty_depths,
+        queue_ok: queue_ok, std_fns: std_fns,
+        record_parent: {}, record_fields: {}, record_methods: {},
+        record_ifaces: {}, iface_kind: {}, iface_methods: {},
+        method_sigs: {}, method_has_body: {}, method_required: {},
+        fn_required: {}, decl_order: [], method_order: [],
+        default_keys: [], default_nodes: []}
+    mono.plain = ctx.records
+    // Enums first, so signatures can name them; a declared enum
+    // name becomes the internal enum:Name type everywhere.
+    for kid in loader.enums {
+        let parts = split(node_rest(kid), " ")
+        let name = parts[0]
+        if name == "int" || name == "str" || name == "bool" ||
+            name == "float" || name == "void" {
+            emit_fail("enum name " + name)
+        }
+        if map_has(ctx.enums, name) {
+            emit_fail("duplicate enum " + name)
+        }
+        if len(parts) < 2 {
+            emit_fail("enum " + name + " needs a variant")
+        }
+        for i in range(1, len(parts)) {
+            for j in range(i + 1, len(parts)) {
+                if parts[i] == parts[j] {
+                    emit_fail("enum " + name +
+                        " repeats variant " + parts[i])
+                }
+            }
+        }
+        ctx.enums[name] = join(slice(parts, 1, len(parts)), " ")
+    }
+    // Records first, generic and plain alike, so signatures and
+    // fields may name records declared later (recursive plain
+    // records included).
+    // Object classification: a record with extends/implements,
+    // its ancestors and its descendants use the vtable object
+    // representation; other records stay plain.
+    let object_records: {str: bool} = {}
+    let record_parents: {str: str} = {}
+    for kid in loader.records {
+        let parts = split(node_rest(kid), " ")
+        let parent = ""
+        let has_iface = false
+        let i = 1
+        while i < len(parts) {
+            if parts[i] == "extends" && i + 1 < len(parts) {
+                parent = parts[i + 1]
+                i += 2
+            } else if parts[i] == "implements" && i + 1 < len(parts) {
+                has_iface = true
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        record_parents[parts[0]] = parent
+        if parent != "" || has_iface {
+            object_records[parts[0]] = true
+        }
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for name in map_keys(record_parents) {
+            let parent = record_parents[name]
+            if parent != "" && map_has(object_records, name) &&
+                !map_has(object_records, parent) {
+                object_records[parent] = true
+                changed = true
+            }
+            if parent != "" && map_has(object_records, parent) &&
+                !map_has(object_records, name) {
+                object_records[name] = true
+                changed = true
+            }
+        }
+    }
+    for kid in loader.ifaces {
+        let parts = split(node_rest(kid), " ")
+        let name = parts[0]
+        check_decl_name(name, ctx)
+        ctx.iface_kind[name] = kid.kind
+        ctx.decl_order = append(ctx.decl_order, name)
+        let methods: [str] = []
+        for part in kid.kids {
+            if part.kind != "method" {
+                emit_fail("unexpected " + kid.kind + " part: " +
+                    part.kind)
+            }
+            let method = node_rest(part)
+            if list_has(methods, method) {
+                emit_fail("duplicate method: " + name + "." + method)
+            }
+            methods = append(methods, method)
+            note_method_name(ctx, method)
+        }
+        ctx.iface_methods[name] = join(methods, ",")
+    }
+    let record_names: [str] = []
+    for kid in loader.records {
+        let rest = node_rest(kid)
+        let parts = split(rest, " ")
+        if len(parts) > 1 && index_of(parts[0], "[") >= 0 {
+            emit_fail("generic record inheritance/interface " +
+                "outside the emit subset: " + rest)
+        }
+        if index_of(parts[0], "[") >= 0 {
+            let base = bracket_base(parts[0])
+            let params = bracket_args(parts[0])
+            if base == "" || len(params) == 0 {
+                emit_fail("record " + rest + " outside the subset")
+            }
+            if map_has(mono.record_sigs, base) ||
+                map_has(ctx.records, base) {
+                emit_fail("duplicate record " + base)
+            }
+            for i in range(len(params)) {
+                for j in range(len(params)) {
+                    if i < j && params[i] == params[j] {
+                        emit_fail("duplicate type parameter " +
+                            params[i] + " of record " + base)
+                    }
+                }
+            }
+            let specs: [str] = []
+            for part in kid.kids {
+                if part.kind == "field" {
+                    let pieces = split(part.text, " ")
+                    let field = pieces[1]
+                    for spec in specs {
+                        if entry_name(spec) == field {
+                            emit_fail("duplicate field " + base + "." +
+                                field)
+                        }
+                    }
+                    specs = append(specs, field + ":" +
+                        join_from(pieces, 2))
+                } else if part.kind != "method" {
+                    emit_fail("part record " + part.kind)
+                }
+            }
+            mono.record_sigs[base] = join(params, ",") + "|" +
+                join(specs, ";")
+        } else if map_has(object_records, parts[0]) {
+            let name = parts[0]
+            check_decl_name(name, ctx)
+            if map_has(ctx.records, name) ||
+                map_has(mono.record_sigs, name) {
+                emit_fail("duplicate record " + name)
+            }
+            let parent = ""
+            let ifaces: [str] = []
+            let i = 1
+            while i < len(parts) {
+                if parts[i] == "extends" && i + 1 < len(parts) {
+                    parent = parts[i + 1]
+                    i += 2
+                } else if parts[i] == "implements" &&
+                    i + 1 < len(parts) {
+                    for iface in split(parts[i + 1], ",") {
+                        if !list_has(ifaces, iface) {
+                            ifaces = append(ifaces, iface)
+                        }
+                    }
+                    i += 2
+                } else {
+                    emit_fail("unexpected record declaration: " + rest)
+                    i += 1
+                }
+            }
+            ctx.record_parent[name] = parent
+            ctx.record_ifaces[name] = join(ifaces, ",")
+            ctx.decl_order = append(ctx.decl_order, name)
+            let entries: [str] = []
+            let methods: [str] = []
+            for part in kid.kids {
+                if part.kind == "field" {
+                    let pieces = split(part.text, " ")
+                    let field = pieces[1]
+                    let fty = normalize_type(join_from(pieces, 2),
+                        ctx.enums)
+                    for entry in entries {
+                        if field_entry_name(entry) == field {
+                            emit_fail("duplicate field: " + name +
+                                "." + field)
+                        }
+                    }
+                    entries = append(entries, field + ":" + fty)
+                    if len(part.kids) > 0 {
+                        register_default(ctx,
+                            "field:" + name + "." + field,
+                            part.kids[0].kids[0])
+                    }
+                } else if part.kind == "method" {
+                    let method = node_rest(part)
+                    if list_has(methods, method) {
+                        emit_fail("duplicate method: " + name +
+                            "." + method)
+                    }
+                    methods = append(methods, method)
+                    note_method_name(ctx, method)
+                } else {
+                    emit_fail("unexpected record part: " + part.kind)
+                }
+            }
+            ctx.record_fields[name] = join(entries, ";")
+            ctx.record_methods[name] = join(methods, ",")
+        } else {
+            if map_has(ctx.records, parts[0]) ||
+                map_has(mono.record_sigs, parts[0]) {
+                emit_fail("record " + parts[0] +
+                    " declared dua kali")
+            }
+            ctx.records[parts[0]] = ""
+            record_names = append(record_names, parts[0])
+        }
+    }
+    // Function signatures: plain, async, plain-record methods and
+    // lambdas keep the maps; generic functions and generic-record
+    // methods go to the mono registry.
+    let fn_names: [str] = []
+    let has_user_main = false
+    for kid in loader.fns {
+        let name = fn_name_of(kid)
+        let dot = index_of(name, ".")
+        if dot >= 0 {
+            let rec_base = substr(name, 0, dot)
+            let remainder = substr(name, dot + 1, len(name))
+            if map_has(mono.record_sigs, rec_base) {
+                if is_async_fn(kid) {
+                    emit_fail("async method outside the emit " +
+                        "subset: " + name)
+                }
+                let method = bracket_base(remainder)
+                let mparams = bracket_args(remainder)
+                let key_name = rec_base + "." + method
+                if map_has(mono.method_sigs, key_name) {
+                    emit_fail("duplicate method " + key_name)
+                }
+                let method_has_ret = false
+                for part in kid.kids {
+                    if part.kind == "returns" {
+                        method_has_ret = true
+                    }
+                }
+                if !method_has_ret {
+                    emit_fail("generic method " + key_name +
+                        " needs an explicit return type")
+                }
+                let rec_params = sig_type_params(
+                    mono.record_sigs[rec_base])
+                if len(mparams) > len(rec_params) {
+                    mono.method_sigs[key_name] =
+                        "!generic method with its own type " +
+                        "parameters outside the emit subset: " +
+                        key_name
+                } else {
+                    mono.method_sigs[key_name] = build_sig(kid,
+                        rec_params, mono, true, key_name)
+                }
+                continue
+            }
+            if !map_has(ctx.records, rec_base) &&
+                !is_object_type(rec_base, ctx) {
+                emit_fail("method of unknown record outside the " +
+                    "emit subset: " + name)
+            }
+        }
+        if index_of(name, "[") >= 0 && dot < 0 {
+            if is_async_fn(kid) {
+                emit_fail("async generic function outside the " +
+                    "emit subset: " + name)
+            }
+            let base = bracket_base(name)
+            let params = bracket_args(name)
+            if base == "main" {
+                emit_fail("generic main outside the emit subset")
+            }
+            if map_has(mono.fn_sigs, base) ||
+                map_has(ctx.fn_rets, base) {
+                emit_fail("duplicate function " + base)
+            }
+            for i in range(len(params)) {
+                for j in range(len(params)) {
+                    if i < j && params[i] == params[j] {
+                        emit_fail("duplicate type parameter " +
+                            params[i] + " of " + base)
+                    }
+                }
+            }
+            let has_ret = false
+            for part in kid.kids {
+                if part.kind == "returns" { has_ret = true }
+            }
+            if !has_ret {
+                emit_fail("generic function " + base +
+                    " needs an explicit return type")
+            }
+            mono.fn_sigs[base] = build_sig(kid, params, mono,
+                false, base)
+            continue
+        }
+        if map_has(mono.fn_sigs, name) {
+            emit_fail("duplicate function " + name)
+        }
+        if map_has(ctx.fn_rets, name) {
+            emit_fail("function duplicate " + name)
+        }
+        fn_names = append(fn_names, name)
+        let types: [str] = []
+        let ret = "void"
+        let idx = 0
+        for part in kid.kids {
+            if part.kind == "param" {
+                let pieces = split(part.text, " ")
+                types = append(types, normalize_type(
+                    len(pieces) > 2 ? join_from(pieces, 2) : "int",
+                    ctx.enums))
+                if len(part.kids) > 0 {
+                    ctx.fn_defaults[name + "#" + str(idx)] =
+                        part.kids[0].kids[0]
+                }
+                idx += 1
+            } else if part.kind == "returns" {
+                ret = normalize_type(node_rest(part), ctx.enums)
+            }
+        }
+        ctx.fn_params[name] = join(types, ";")
+        if is_lambda_name(name) {
+            ctx.fn_rets[name] = ret
+            ctx.lambda_nodes[name] = kid
+        } else if is_async_fn(kid) {
+            if name == "main" {
+                emit_fail("async main outside the emit subset")
+            }
+            ctx.fn_rets[name] = "Future[" + ret + "]"
+            ctx.fn_async[name] = "1"
+            mono.user_names[name] = "1"
+            mono.used[name] = "1"
+        } else {
+            ctx.fn_rets[name] = ret
+            mono.user_names[name] = "1"
+            mono.used[name] = "1"
+            if name == "main" { has_user_main = true }
+        }
+    }
+    for kid in loader.fns {
+        let name = fn_name_of(kid)
+        let dot = index_of(name, ".")
+        if dot < 0 { continue }
+        let owner = substr(name, 0, dot)
+        if !is_object_type(owner, ctx) { continue }
+        let method = substr(name, dot + 1, len(name))
+        let declared = is_object_record_type(owner, ctx) ?
+            csv_list(ctx.record_methods[owner]) :
+            csv_list(ctx.iface_methods[owner])
+        if !list_has(declared, method) {
+            emit_fail("undeclared method: " + name)
+        }
+        let types: [str] = []
+        if ctx.fn_params[name] != "" {
+            types = split(ctx.fn_params[name], ";")
+        }
+        let sig = ctx.fn_rets[name]
+        for i in range(len(types)) {
+            if i > 0 { sig = sig + ";" + types[i] }
+        }
+        ctx.method_sigs[name] = sig
+        let has_body = false
+        let required = 0
+        let arg_index = 0
+        let first_param = true
+        for part in kid.kids {
+            if part.kind == "body" {
+                has_body = len(part.kids) > 0
+            } else if part.kind == "param" {
+                let pieces = split(part.text, " ")
+                if first_param && pieces[1] == "self" {
+                    first_param = false
+                    continue
+                }
+                first_param = false
+                if len(part.kids) > 0 {
+                    register_default(ctx,
+                        "method:" + name + ":" + str(arg_index),
+                        part.kids[0].kids[0])
+                } else {
+                    required += 1
+                }
+                arg_index += 1
+            }
+        }
+        ctx.method_has_body[name] = has_body ? "1" : ""
+        ctx.method_required[name] = required
+    }
+    validate_declarations(ctx)
+    if has_user_main && map_has(mono.user_names, "_gw_main") {
+        emit_fail("C name collision for main: _gw_main")
+    }
+    // Consts from every loaded file.
+    let const_out = ""
+    for decl in loader.consts {
+        let parts = split(node_rest(decl), " ")
+        let name = parts[0]
+        if map_has(ctx.const_types, name) {
+            emit_fail("const duplicate " + name)
+        }
+        if map_has(ctx.fn_rets, name) {
+            emit_fail("const conflicts with function " + name)
+        }
+        if map_has(ctx.records, name) ||
+            map_has(mono.record_sigs, name) {
+            emit_fail("const conflicts with record " + name)
+        }
+        let value = const_literal(decl.kids[0], loader.consts, [name])
+        if len(parts) > 1 && parts[1] != value[0] {
+            emit_fail("const " + name + ": annotation " + parts[1] +
+                " does not match value " + value[0])
+        }
+        ctx.const_types[name] = value[0]
+        let c_decl = value[0] == "str" ?
+            "static const char * const " + name +
+                " __attribute__((unused))" :
+            "static const " + decl_of(value[0], name, ctx) +
+                " __attribute__((unused))"
+        const_out = const_out + c_decl + " = " + value[1] + ";\n"
+    }
+    // Plain record fields, defaults included.
+    for kid in loader.records {
+        let name = split(node_rest(kid), " ")[0]
+        if index_of(name, "[") >= 0 { continue }
+        if is_object_record_type(name, ctx) { continue }
+        let entries: [str] = []
+        for part in kid.kids {
+            if part.kind == "method" { continue }
+            if part.kind != "field" {
+                emit_fail("part record " + part.kind)
+            }
+            let pieces = split(part.text, " ")
+            if len(pieces) < 3 {
+                emit_fail("field record " + name + " " + part.text)
+            }
+            let fname = pieces[1]
+            let fty = normalize_type(join_from(pieces, 2),
+                ctx.enums)
+            for entry in entries {
+                if entry_name(entry) == fname {
+                    emit_fail("record " + name + " field " + fname +
+                        " declared dua kali")
+                }
+            }
+            if !field_supported_type(fty, ctx) {
+                emit_fail("field " + name + "." + fname +
+                    " type " + fty + " outside the subset")
+            }
+            entries = append(entries, fname + ":" + fty)
+            ctx.records[name] = join(entries, ";")
+            if len(part.kids) > 0 {
+                let def = part.kids[0].kids[0]
+                check_default_literal(def, ctx,
+                    "field " + name + "." + fname)
+                ctx.defaults[name + "." + fname] = def
+            }
+        }
+        if len(entries) == 0 {
+            emit_fail("record " + name + " without field")
+        }
+    }
+    // Extern declarations after the plain record fields above:
+    // a record crossing FFI by value needs its field list to
+    // build the GwFfi_ twin and its conversions. Closure analysis
+    // still runs after the extern signatures are registered, so a
+    // lambda passed as a callback is analysed against them.
+    let extern_code = ""
+    for kid in loader.externs {
+        extern_code = extern_code + emit_extern_decl(kid, ctx)
+    }
+    analyze_closures(loader.fns, loader.toplevel, ctx)
+    // Plain, async and plain-method definitions first; generic
+    // calls and spawns register instantiations as they are found.
+    let plain_defs = ""
+    for kid in loader.fns {
+        let name = fn_name_of(kid)
+        if index_of(name, "[") >= 0 &&
+            !map_has(ctx.fn_rets, name) {
+            continue
+        }
+        let dot = index_of(name, ".")
+        if dot >= 0 && map_has(mono.record_sigs,
+            substr(name, 0, dot)) {
+            continue
+        }
+        if is_abstract_method(name, ctx) { continue }
+        if dot >= 0 && is_object_type(substr(name, 0, dot), ctx) {
+            let owner = substr(name, 0, dot)
+            plain_defs = plain_defs + emit_fn(kid, ctx, empty_subst,
+                method_c_name(owner, substr(name, dot + 1,
+                    len(name))), owner)
+            continue
+        }
+        plain_defs = plain_defs + emit_fn(kid, ctx, empty_subst,
+            c_fn_name(name), "")
+    }
+    let top_ctx = fresh_fn_ctx(ctx, "__toplevel")
+    let main_body = ""
+    for stmt in loader.toplevel {
+        main_body = main_body + emit_stmt(stmt, top_ctx)
+    }
+    if has_user_main && len(loader.toplevel) > 0 {
+        emit_fail("toplevel and fn main not may bersamaan")
+    }
+    if has_user_main && len(loader.toplevel) == 0 {
+        main_body = "_gw_main();\n"
+    }
+    // Worklist of generic instantiations.
+    let mono_defs = ""
+    let index = 0
+    while index < len(mono.queue) {
+        let key = mono.queue[index]
+        let parts = split(key, "|")
+        if parts[0] == "fn" {
+            let sig = mono.fn_sigs[parts[1]]
+            let subst = zip_subst(sig_type_params(sig),
+                split(parts[2], ","))
+            mono_defs = mono_defs + emit_fn(
+                find_generic_fn(loader.fns, parts[1]), ctx, subst,
+                mono.seen[key], "")
+        } else if parts[0] == "method" {
+            let sig = mono.method_sigs[parts[1]]
+            let subst = zip_subst(sig_type_params(sig),
+                split(parts[2], ","))
+            let rec_base = substr(parts[1], 0,
+                index_of(parts[1], "."))
+            mono_defs = mono_defs + emit_fn(
+                find_method_fn(loader.fns, parts[1]), ctx, subst,
+                mono.seen[key], rec_base + "[" + parts[2] + "]")
+        }
+        index += 1
+    }
+    let typedefs = ""
+    let done: {str: str} = {}
+    let pending = true
+    while pending {
+        pending = false
+        for key in mono.queue {
+            if starts_with(key, "record|") && !map_has(done, key) {
+                pending = true
+                let visiting: {str: str} = {}
+                typedefs = typedefs + record_typedef(key,
+                    loader.records, mono, done, visiting, ctx)
+            }
+        }
+    }
+    let prototypes = ""
+    let helper_defs = ""
+    for key in mono.queue {
+        let parts = split(key, "|")
+        if parts[0] == "record" {
+            prototypes = prototypes + record_helper_protos(key, mono)
+            helper_defs = helper_defs + record_helper_defs(key,
+                loader.records, mono, ctx)
+        } else if parts[0] == "fn" {
+            let sig = mono.fn_sigs[parts[1]]
+            let subst = zip_subst(sig_type_params(sig),
+                split(parts[2], ","))
+            prototypes = prototypes + prototype_code(mono.seen[key],
+                subst_types(sig_param_types(sig), subst),
+                subst_type(sig_ret(sig), subst), ctx)
+        } else if parts[0] == "method" {
+            let sig = mono.method_sigs[parts[1]]
+            let subst = zip_subst(sig_type_params(sig),
+                split(parts[2], ","))
+            let rec_base = substr(parts[1], 0,
+                index_of(parts[1], "."))
+            let wants = concat([rec_base + "[" + parts[2] + "]"],
+                subst_types(sig_param_types(sig), subst))
+            prototypes = prototypes + prototype_code(mono.seen[key],
+                wants, subst_type(sig_ret(sig), subst), ctx)
+        }
+    }
+    // Plain/async/method prototypes.
+    let plain_names: [str] = []
+    for name in fn_names {
+        if is_lambda_name(name) { continue }
+        if map_has(ctx.fn_async, name) {
+            if !is_future_type(ctx.fn_rets[name]) {
+                emit_fail("async fn " + name +
+                    " must return int, str, bool, or void, not " +
+                    inner_type(ctx.fn_rets[name]))
+            }
+            let types: [str] = []
+            if ctx.fn_params[name] != "" {
+                types = split(ctx.fn_params[name], ";")
+            }
+            prototypes = prototypes + prototype_code(name, types,
+                ctx.fn_rets[name], ctx)
+        } else {
+            plain_names = append(plain_names, name)
+        }
+    }
+    let filtered_names: [str] = []
+    for name in plain_names {
+        let dot = index_of(name, ".")
+        if dot >= 0 && is_object_type(substr(name, 0, dot), ctx) {
+            if is_abstract_method(name, ctx) { continue }
+            let owner = substr(name, 0, dot)
+            let types: [str] = []
+            if ctx.fn_params[name] != "" {
+                types = split(ctx.fn_params[name], ";")
+            }
+            prototypes = prototypes + prototype_code(
+                method_c_name(owner, substr(name, dot + 1,
+                    len(name))), types, ctx.fn_rets[name], ctx)
+            continue
+        }
+        filtered_names = append(filtered_names, name)
+    }
+    prototypes = prototypes + fn_prototypes(ctx, filtered_names)
+    prototypes = prototypes + extern_code
+    prototypes = prototypes + emit_prototypes(loader.fns, ctx)
+    prototypes = prototypes + emit_wrappers(loader.fns, ctx)
+    let out = prototypes + helper_defs +
+        ctx.extra["code"] + mono_defs + emit_vtables(ctx) +
+        plain_defs +
+        "int main(int _gw_argc, char **_gw_argv) {\n" +
+        "gw_gc_stack_base = (void *)&_gw_argc;\n" +
+        "gw_argc = _gw_argc; gw_argv = _gw_argv;\n" + main_body +
+        "return 0;\n}\n"
+    collect_declared_types(ctx, record_names, loader.records)
+    write_str(c_header(ctx, record_names, loader.fns) + typedefs +
+        record_c(ctx, record_names) +
+        emit_object_declarations(ctx) + nested_map_helpers(ctx) +
+        const_out + out)
+}

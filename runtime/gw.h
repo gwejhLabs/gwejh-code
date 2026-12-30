@@ -268,9 +268,11 @@ static inline int gc_int_digits(gc_int n, char *tmp) {
  * general function, which owns allocation and aliasing rules. */
 static inline gc_str gc_concat_fast(gc_str a, gc_str b) {
     gc_int n = a.len + b.len;
-    if (b.len && a.cap >= n && ((const gc_int *)a.data)[-2] == a.len) {
-        __builtin_memcpy((char *)a.data + a.len, b.data, b.len);
-        ((gc_int *)a.data)[-2] = n;
+    if (b.len > 0 && a.len >= 0 && n >= 0 && a.cap >= n &&
+        ((const gc_int *)a.data)[-2] == a.len) {
+        __builtin_memcpy((char *)a.data + a.len, b.data,
+            (unsigned long)b.len);
+        __builtin_memcpy((char *)a.data - 16, &n, sizeof(n));
         a.len = n; a.cp += b.cp;
         return a;
     }
@@ -285,8 +287,8 @@ static inline gc_str gc_concat_fast(gc_str a, gc_str b) {
     char *base = (char *)gc_arena_alloc_fast((unsigned long)(16 + cap));
     char *buf = base + 16;
     ((gc_int *)base)[0] = n;
-    __builtin_memcpy(buf, a.data, a.len);
-    __builtin_memcpy(buf + a.len, b.data, b.len);
+    __builtin_memcpy(buf, a.data, (unsigned long)a.len);
+    __builtin_memcpy(buf + a.len, b.data, (unsigned long)b.len);
     gc_str out;
     out.data = buf; out.len = n; out.cap = cap; out.cp = a.cp + b.cp;
     return out;
@@ -304,10 +306,11 @@ static inline gc_str gc_concat_int_fast(gc_str a, gc_int n) {
     char tmp[20];
     int digits = gc_int_digits(n, tmp);
     gc_int total = a.len + digits;
-    if (a.cap >= total && ((const gc_int *)a.data)[-2] == a.len) {
+    if (a.len >= 0 && total >= 0 && a.cap >= total &&
+        ((const gc_int *)a.data)[-2] == a.len) {
         char *buf = (char *)a.data;
         for (int i = 0; i < digits; i++) buf[a.len + i] = tmp[digits - 1 - i];
-        ((gc_int *)buf)[-2] = total;
+        __builtin_memcpy(buf - 16, &total, sizeof(total));
         a.len = total; a.cp += digits;
         return a;
     }
@@ -346,10 +349,11 @@ static inline gc_str gc_int_concat_fast(gc_int n, gc_str b) {
  * aliasing semantics are unchanged; anything else falls back. */
 static inline void gc_concat_inplace(gc_str *a, gc_str b) {
     gc_int n = a->len + b.len;
-    if (b.len && n >= 0 && a->cap >= n &&
+    if (b.len > 0 && a->len >= 0 && n >= 0 && a->cap >= n &&
         ((const gc_int *)a->data)[-2] == a->len) {
-        __builtin_memcpy((char *)a->data + a->len, b.data, b.len);
-        ((gc_int *)a->data)[-2] = n;
+        __builtin_memcpy((char *)a->data + a->len, b.data,
+            (unsigned long)b.len);
+        __builtin_memcpy((char *)a->data - 16, &n, sizeof(n));
         a->len = n;
         a->cp += b.cp;
         return;

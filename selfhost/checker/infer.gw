@@ -1,0 +1,491 @@
+// Part of the self-hosting checker: infer ..
+// infer. Split along declaration boundaries so
+// each file stays short to read and edit; selfhost/checker.gw
+// imports every module in the original declaration order,
+// so the merged program is unchanged. Not standalone.
+
+import "../parselib.gw"
+
+// Inferensi tipe ekspresi; "unknown" berarti di luar subset.
+fn infer(c: Checker, node: Node) -> str {
+    let kind = node.kind
+    let expected = c.expected
+    c.expected = ""
+    if kind == "int" { return "int" }
+    if kind == "float" { return "float" }
+    if kind == "bool" { return "bool" }
+    if kind == "str" || kind == "template" {
+        for kid in node.kids { infer(c, kid) }
+        return "str"
+    }
+    if kind == "var" {
+        let name = header_rest(node)
+        if starts_with(name, "__lambda_")
+            && !map_has(c.captures, name) {
+            let parts: [str] = []
+            let ci = 0
+            while ci < len(c.env_names) {
+                parts = append(parts, c.env_names[ci] + "\t"
+                    + c.env_types[ci])
+                ci += 1
+            }
+            c.captures[name] = join(parts, ";")
+        }
+        let ty = env_lookup(c, name)
+        if ty != "" || map_has(c.globals, name) {
+            if name in c.moved {
+                check_fail("'" + name + "' was moved and cannot be "
+                    + "used again; assign a new value to '" + name
+                    + "' first")
+            }
+            if ty != "" { return ty }
+            return c.globals[name]
+        }
+        if map_has(c.consts, name) { return c.consts[name] }
+        if name == "none" {
+            check_fail("none needs an optional type, as in "
+                + "let x: int? = none")
+            return "none"
+        }
+        if map_has(c.enums, name) { return name }
+        if map_has(c.fns, name) {
+            let sig = split(c.fns[name], ";")
+            let params: [str] = []
+            let i = 1
+            while i < len(sig) {
+                let entry = sig[i]
+                let tab = index_of(entry, "\t")
+                if tab >= 0 { entry = substr(entry, tab + 1, len(entry)) }
+                params = append(params, replace(entry, "...", ""))
+                i += 1
+            }
+            if sig[0] == "" && !starts_with(name, "__lambda_") {
+                return "unknown"
+            }
+            let ret = sig[0] == "" ? "unknown" : sig[0]
+            return "fn(" + join(params, ", ") + ") -> " + ret
+        }
+        check_fail("unknown variable '" + name + "'")
+        return "unknown"
+    }
+    if kind == "array" {
+        if is_array_ty(expected) {
+            let want_elem = elem_ty(expected)
+            for kid in node.kids {
+                if kid.kind == "spread" {
+                    let ty = infer_expect(c, kid.kids[0], expected)
+                    expect_ty(c, "spread element", expected, ty)
+                } else {
+                    let ty = infer_expect(c, kid, want_elem)
+                    expect_ty(c, "array element", want_elem, ty)
+                }
+            }
+            return expected
+        }
+        let elem = "unknown"
+        for kid in node.kids {
+            let ty = "unknown"
+            if kid.kind == "var" && header_rest(kid) == "none"
+                && is_optional_ty(elem) {
+                ty = elem
+            } else {
+                ty = infer(c, kid)
+            }
+            if kid.kind == "spread" && is_array_ty(ty) { ty = elem_ty(ty) }
+            if elem == "unknown" {
+                elem = ty
+            } else if elem != ty && known(elem) && known(ty)
+                && !has_type_var_c(c, elem)
+                && !has_type_var_c(c, ty) {
+                if is_subtype(c, ty, elem) {
+                    // Elemen tetap tipe supertype yang pertama.
+                } else if is_subtype(c, elem, ty) {
+                    elem = ty
+                } else {
+                    let common = ""
+                    for sup in super_closure(c, strip_generic(elem)) {
+                        if common == "" && is_subtype(c, ty, sup) {
+                            common = sup
+                        }
+                    }
+                    if common != "" {
+                        elem = common
+                    } else {
+                        expect_ty(c, "array element", elem, ty)
+                    }
+                }
+            }
+        }
+        return "[" + elem + "]"
+    }
+    if kind == "tuple" {
+        let wants: [str] = []
+        if starts_with(expected, "(") && ends_with(expected, ")") {
+            wants = split_top(substr(expected, 1, len(expected) - 1))
+        }
+        let items: [str] = []
+        let ti = 0
+        for kid in node.kids {
+            let want = ti < len(wants) ? wants[ti] : ""
+            items = append(items, infer_expect(c, kid, want))
+            ti += 1
+        }
+        return "(" + join(items, ", ") + ")"
+    }
+    if kind == "map" {
+        if is_map_ty(expected) {
+            let want_value = map_value_ty(expected)
+            for entry in node.kids {
+                expect_ty(c, "map key", "str",
+                    infer(c, entry.kids[0]))
+                let ty = infer_expect(c, entry.kids[1], want_value)
+                expect_ty(c, "map value", want_value, ty)
+            }
+            return "{str:" + want_value + "}"
+        }
+        let value = "unknown"
+        for entry in node.kids {
+            expect_ty(c, "map key", "str", infer(c, entry.kids[0]))
+            let ty = "unknown"
+            if entry.kids[1].kind == "var"
+                && header_rest(entry.kids[1]) == "none"
+                && is_optional_ty(value) {
+                ty = value
+            } else {
+                ty = infer(c, entry.kids[1])
+            }
+            if value == "unknown" {
+                value = ty
+            } else {
+                expect_ty(c, "map value", value, ty)
+            }
+        }
+        return "{str:" + value + "}"
+    }
+    if kind == "record-lit" {
+        let name = header_rest(node)
+        let base_name = strip_generic(name)
+        if !map_has(c.records, base_name) {
+            check_fail("unknown record '" + base_name
+                + "'; declare it with `record " + base_name
+                + " { ... }`")
+        }
+        if map_has(c.record_params, base_name)
+            && type_params_of(name) == type_params_of(base_name)
+            && index_of(name, "[") < 0 {
+            check_fail("record '" + base_name + "' is generic; write "
+                + base_name + "["
+                + replace(c.record_params[base_name], " ", ",")
+                + "]{...}")
+        }
+        let given: [str] = []
+        for field in node.kids {
+            let field_name = header_rest(field)
+            if field_name in given {
+                check_fail("record '" + name + "' field '"
+                    + field_name + "' given twice")
+            }
+            given = append(given, field_name)
+            let want = record_field_ty(c, name, field_name)
+            if want == "" {
+                check_fail("record '" + name + "' has no field '"
+                    + field_name + "'")
+            }
+            let ty = infer_expect(c, field.kids[0], want)
+            expect_ty(c, "field '" + field_name + "'", want, ty)
+        }
+        let missing: [str] = []
+        for part in record_all_fields(c, name) {
+            let eq = index_of(part, "=")
+            let field_name = substr(part, 0, eq)
+            if !(field_name in given) {
+                let field_ty = substr(part, eq + 1, len(part))
+                if index_of(field_ty, "\t") >= 0 {
+                    // Omitted field with a default: the default
+                    // itself is checked, like the Rust checker.
+                    let key = base_name + "." + field_name
+                    if map_has(c.field_defaults, key) {
+                        let want = record_field_ty(c, name,
+                            field_name)
+                        check_default_value(c,
+                            c.field_defaults[key], want)
+                    }
+                } else {
+                    missing = append(missing, field_name)
+                }
+            }
+        }
+        if len(missing) > 0 {
+            check_fail("record '" + name + "' is missing field(s): "
+                + join(missing, ", "))
+        }
+        return name
+    }
+    if kind == "index" {
+        let base = infer(c, node.kids[0])
+        let index = infer(c, node.kids[1])
+        if is_array_ty(base) {
+            expect_ty(c, "index", "int", index)
+            return elem_ty(base)
+        }
+        if is_map_ty(base) {
+            expect_ty(c, "map key", "str", index)
+            return map_value_ty(base)
+        }
+        if base == "str" { return "str" }
+        if base == "bytes" { return "int" }
+        if starts_with(base, "(") && node.kids[1].kind == "int" {
+            let items = split(substr(base, 1, len(base) - 1), ", ")
+            let idx = int(header_rest(node.kids[1]))
+            if idx >= 0 && idx < len(items) { return items[idx] }
+        }
+        return "unknown"
+    }
+    if kind == "slice" {
+        let base = infer(c, node.kids[0])
+        if node.kids[1].kind != "missing" { infer(c, node.kids[1]) }
+        if node.kids[2].kind != "missing" { infer(c, node.kids[2]) }
+        return base
+    }
+    if kind == "field" || kind == "opt-field" {
+        let field = word_at(node.text, 1)
+        let base = infer(c, node.kids[0])
+        if map_has(c.enums, base) {
+            if field in split(c.enums[base], " ") { return base }
+            check_fail("enum '" + base + "' has no variant '" + field + "'")
+        }
+        let record = is_optional_ty(base) ? substr(base, 0, len(base) - 1) : base
+        let ty = record_field_ty(c, record, field)
+        if ty != "" {
+            return kind == "opt-field" ? ty + "?" : ty
+        }
+        if map_has(c.records, strip_generic(record)) {
+            check_fail("record '" + record + "' has no field '" + field + "'")
+        }
+        return "unknown"
+    }
+    if kind == "unary" {
+        let op = header_rest(node)
+        let ty = infer(c, node.kids[0])
+        if op == "!" {
+            if known(ty) && ty != "bool" {
+                check_fail("cannot apply '!' to " + ty)
+            }
+            return "bool"
+        }
+        if op == "~" {
+            if known(ty) && ty != "int" {
+                check_fail("cannot apply '~' to " + ty)
+            }
+            return "int"
+        }
+        if known(ty) && ty != "int" && ty != "float" {
+            check_fail("cannot apply '-' to " + ty)
+        }
+        return ty
+    }
+    if kind == "binary" {
+        return infer_binary(c, node)
+    }
+    if kind == "choose" {
+        expect_ty(c, "ternary condition", "bool", infer(c, node.kids[0]))
+        let before_moved = c.moved
+        let before_maybe = c.maybe_moved
+        if expected == "" {
+            let yes_none = node.kids[1].kind == "var"
+                && header_rest(node.kids[1]) == "none"
+            let no_none = node.kids[2].kind == "var"
+                && header_rest(node.kids[2]) == "none"
+            if yes_none != no_none {
+                let other = infer(c, node.kids[yes_none ? 2 : 1])
+                if known(other) && !is_optional_ty(other) {
+                    return other + "?"
+                }
+                return other
+            }
+            let yes_empty = (node.kids[1].kind == "array"
+                || node.kids[1].kind == "map")
+                && len(node.kids[1].kids) == 0
+            let no_empty = (node.kids[2].kind == "array"
+                || node.kids[2].kind == "map")
+                && len(node.kids[2].kids) == 0
+            if yes_empty != no_empty {
+                let other = infer(c, node.kids[yes_empty ? 2 : 1])
+                let other_moved = c.moved
+                let other_maybe = c.maybe_moved
+                c.moved = before_moved
+                c.maybe_moved = before_maybe
+                infer_expect(c, node.kids[yes_empty ? 1 : 2], other)
+                merge_moved(c, before_moved,
+                    [other_moved, c.moved],
+                    [other_maybe, c.maybe_moved])
+                return other
+            }
+        }
+        let yes = infer_expect(c, node.kids[1], expected)
+        let yes_moved = c.moved
+        let yes_maybe = c.maybe_moved
+        c.moved = before_moved
+        c.maybe_moved = before_maybe
+        let no = infer_expect(c, node.kids[2], expected)
+        let no_moved = c.moved
+        let no_maybe = c.maybe_moved
+        merge_moved(c, before_moved, [yes_moved, no_moved],
+            [yes_maybe, no_maybe])
+        if expected != "" {
+            expect_ty(c, "ternary branches", expected, yes)
+            expect_ty(c, "ternary branches", expected, no)
+            return expected
+        }
+        if known(yes) && known(no) && yes != no {
+            expect_ty(c, "ternary branches", yes, no)
+        }
+        return known(yes) ? yes : no
+    }
+    if kind == "call" {
+        return infer_call(c, node, expected)
+    }
+    if kind == "call-expr" {
+        let callee = infer(c, node.kids[0])
+        if starts_with(callee, "fn(") {
+            return check_fn_value_call(c, "function value", callee,
+                node, 1)
+        }
+        let i = 1
+        while i < len(node.kids) {
+            infer(c, node.kids[i])
+            i += 1
+        }
+        return "unknown"
+    }
+    if kind == "method" || kind == "opt-method" {
+        let method = word_at(node.text, 1)
+        let base = infer(c, node.kids[0])
+        let record = is_optional_ty(base) ? substr(base, 0, len(base) - 1) : base
+        if starts_with(base, "Channel<") {
+            let elem = substr(base, 8, len(base) - 1)
+            if method == "send" {
+                if len(node.kids) != 2 {
+                    check_fail("send expects 1 argument")
+                }
+                let ty = infer_expect(c, node.kids[1], elem)
+                expect_ty(c, "send", elem, ty)
+                return "void"
+            }
+            if method == "recv" { return elem }
+            if method == "close" { return "void" }
+        }
+        if starts_with(base, "Future<") && method == "await" {
+            return substr(base, 7, len(base) - 1)
+        }
+        let target = ""
+        let full = record + "." + method
+        if map_has(c.fns, full) {
+            target = full
+        } else {
+            for sup in super_closure(c, strip_generic(record)) {
+                let inherited = sup + "." + method
+                if target == "" && map_has(c.fns, inherited) {
+                    target = inherited
+                }
+            }
+            let generic_full = strip_generic(record) + "." + method
+            if target == "" && map_has(c.fns, generic_full) {
+                target = generic_full
+            }
+        }
+        if target != "" {
+            check_fn_effects(c, target)
+            let gen_params: [str] = []
+            let gen_args: [str] = []
+            if map_has(c.fn_params, target) {
+                gen_params = split(c.fn_params[target], " ")
+                gen_args = type_params_of(record)
+            }
+            let wants: [str] = []
+            for want in sig_param_tys(c.fns[target], true) {
+                wants = append(wants,
+                    subst_ty(want, gen_params, gen_args))
+            }
+            let arg_types = infer_args(c, node, 1, wants)
+            let ret = check_sig_args(c, target, c.fns[target],
+                arg_types, true, gen_params, gen_args)
+            if kind == "opt-method" && known(ret) {
+                return ret + "?"
+            }
+            return ret
+        }
+        let i = 1
+        while i < len(node.kids) {
+            infer(c, node.kids[i])
+            i += 1
+        }
+        return "unknown"
+    }
+    if kind == "await" {
+        let ty = infer(c, node.kids[0])
+        if starts_with(ty, "Future<") && ends_with(ty, ">") {
+            return substr(ty, 7, len(ty) - 1)
+        }
+        if known(ty) {
+            check_fail("await needs a Future[T], got " + ty)
+        }
+        return "unknown"
+    }
+    if kind == "move" {
+        if node.kids[0].kind != "var" {
+            check_fail("move needs a variable, as in move xs")
+        }
+        let name = header_rest(node.kids[0])
+        let ty = infer(c, node.kids[0])
+        let copy = ty in ["int", "float", "bool", "str", "bytes"]
+            || map_has(c.enums, ty)
+        if !copy {
+            c.moved = add_name(c.moved, name)
+            c.maybe_moved = add_name(c.maybe_moved, name)
+        }
+        return ty
+    }
+    if kind == "borrow" {
+        if node.kids[0].kind != "var" {
+            check_fail("borrow needs a variable, as in borrow xs")
+        }
+        let name = header_rest(node.kids[0])
+        if env_lookup(c, name) == ""
+            && !map_has(c.globals, name)
+            && (map_has(c.consts, name) || map_has(c.fns, name)) {
+            check_fail("borrow needs a local variable, as in borrow "
+                + name)
+        }
+        return infer(c, node.kids[0])
+    }
+    if kind == "spread" {
+        let want = is_array_ty(expected) ? expected : ""
+        return infer_expect(c, node.kids[0], want)
+    }
+    if kind == "try" {
+        let want = expected == "" ? "" : expected + "!"
+        let ty = infer_expect(c, node.kids[0], want)
+        if is_result_ty(ty) {
+            return result_ok_ty(ty)
+        }
+        return ty
+    }
+    if kind == "comprehension" || kind == "reduce" {
+        let variable = kind == "comprehension" ? header_rest(node)
+            : word_at(node.text, 2)
+        let source = infer(c, node.kids[1])
+        let mark = env_mark(c)
+        bind_local(c, variable, is_array_ty(source) ? elem_ty(source) : "unknown")
+        let proj_want = kind == "comprehension"
+            && is_array_ty(expected) ? elem_ty(expected) : expected
+        let proj = infer_expect(c, node.kids[0], proj_want)
+        if node.kids[2].kind != "missing" {
+            expect_ty(c, kind == "comprehension" ? "comprehension filter"
+                : "reduction filter", "bool", infer(c, node.kids[2]))
+        }
+        env_restore(c, mark)
+        return kind == "comprehension" ? "[" + proj + "]" : proj
+    }
+    return "unknown"
+}

@@ -1,0 +1,193 @@
+// Part of the self-hosting C emitter (expr group):
+// check_no_capture_assign .. emit_spawn. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn check_no_capture_assign(node: Node, captures: {str: str}) -> void {
+    if node.kind == "assign" && len(node.kids) > 0 &&
+        node.kids[0].kind == "var" &&
+        map_has(captures, node_rest(node.kids[0])) {
+        emit_fail("assign to captured variable " +
+            node_rest(node.kids[0]) +
+            " is outside the emit async subset")
+    }
+    if node.kind == "let" && len(node.kids) > 0 &&
+        map_has(captures, split(node_rest(node), " ")[0]) &&
+        contains_var(node.kids[0], split(node_rest(node), " ")[0]) {
+        emit_fail("let shadowing captured variable " +
+            split(node_rest(node), " ")[0] +
+            " is outside the emit async subset")
+    }
+    for kid in node.kids {
+        check_no_capture_assign(kid, captures)
+    }
+}
+
+fn lambda_signature(node: Node) -> str {
+    // "param_count,return_type"
+    let params = 0
+    let ret = "void"
+    for kid in node.kids {
+        if kid.kind == "param" { params += 1 }
+        if kid.kind == "returns" { ret = node_rest(kid) }
+    }
+    return str(params) + "," + ret
+}
+
+fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
+    need_args("spawn", node, 1)
+    let arg = node.kids[0]
+    if arg.kind != "var" {
+        return emit_fail("spawn needs a fn() closure or function name")
+    }
+    let target = node_rest(arg)
+    if is_lambda_name(target) {
+        if !map_has(ctx.lambda_nodes, target) {
+            return emit_fail("spawn of unknown closure " + target)
+        }
+        let lambda = ctx.lambda_nodes[target]
+        let sig = split(lambda_signature(lambda), ",")
+        if sig[0] != "0" {
+            return emit_fail("spawn closure must take no parameters")
+        }
+        let ret = sig[1]
+        if ret != "int" && ret != "str" && ret != "bool" &&
+            ret != "void" {
+            return emit_fail("spawn closure must return int, str, " +
+                "bool, or void, not " + ret)
+        }
+        let no_names: [str] = []
+        let declared = collect_declared(lambda, no_names)
+        let seen: {str: str} = {}
+        let empty: [str] = []
+        let captures = collect_used(lambda, ctx, declared, seen, empty)
+        let capture_set: {str: str} = {}
+        for name in captures {
+            capture_set[name] = "1"
+            if !map_has(ctx.var_types, name) {
+                return emit_fail("captured variable " + name +
+                    " is not known at the spawn site")
+            }
+            let ty = ctx.var_types[name]
+            if !supported_type(ty, ctx) || ty == "void" || ty == "" {
+                return emit_fail("captured variable " + name +
+                    " has unsupported type " + ty)
+            }
+        }
+        check_no_capture_assign(lambda, capture_set)
+        ctx.shared["n"] = ctx.shared["n"] + 1
+        let inst = target + "_s" + str(ctx.shared["n"])
+        let future_ty = "Future[" + ret + "]"
+        let impl_ctx = fresh_fn_ctx(ctx, "")
+        impl_ctx.ret_type = ret
+        let params: [str] = []
+        let fields = ""
+        let unpack = ""
+        let call_args: [str] = []
+        for name in captures {
+            let ty = ctx.var_types[name]
+            impl_ctx.var_types[name] = ty
+            params = append(params, decl_of(ty, name, ctx))
+            fields = fields + decl_of(ty, name, ctx) + "; "
+            unpack = unpack + decl_of(ty, name, ctx) + " = task->" + name +
+                "; "
+            call_args = append(call_args, name)
+        }
+        let body: [Node] = []
+        for kid in lambda.kids {
+            if kid.kind == "body" { body = kid.kids }
+            if kid.kind == "needs" {
+                return emit_fail("effects on spawn closure")
+            }
+        }
+        let impl = "static " + c_type(ret, ctx) + " gw_impl_" + inst +
+            "(" + (len(params) == 0 ? "void" : join(params, ", ")) +
+            ") {\n"
+        for stmt in body {
+            impl = impl + emit_stmt(stmt, impl_ctx)
+        }
+        if ret != "void" {
+            impl = impl + emit_default_return(ret, ctx)
+        }
+        impl = impl + "}\n"
+        let task_ty = "GwTask_" + inst
+        let code = impl +
+            "typedef struct { " + decl_of(future_ty, "future", ctx) + "; " +
+            fields + "} " + task_ty + ";\n" +
+            "static void *gw_thread_" + inst + "(void *p) { " +
+            task_ty + " *task = (" + task_ty + " *)p; " +
+            decl_of(future_ty, "future", ctx) + " = task->future; " +
+            unpack + "free(task); " +
+            (ret == "void" ? "" : "future->value = ") +
+            "gw_impl_" + inst +
+            "(" + join(call_args, ", ") + "); return NULL; }\n" +
+            "static " + decl_of(future_ty, "gw_spawn_" + inst, ctx) + "(" +
+            (len(params) == 0 ? "void" : join(params, ", ")) + ") { " +
+            decl_of(future_ty, "future", ctx) + " = malloc(sizeof(" +
+            substr(c_type(future_ty, ctx), 0, len(c_type(future_ty, ctx)) - 2) +
+            ")); future->joined = 0; " + task_ty + " *task = malloc(" +
+            "sizeof(" + task_ty + ")); task->future = future; "
+        for name in captures {
+            code = code + "task->" + name + " = " + name + "; "
+        }
+        code = code + "if (pthread_create(&future->thread, NULL, " +
+            "gw_thread_" + inst + ", task) != 0) { " +
+            "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
+            "return future; }\n"
+        ctx.extra["code"] = ctx.extra["code"] + code
+        let spawn_args: [str] = []
+        for name in captures {
+            spawn_args = append(spawn_args, lhs_of(ctx, name))
+        }
+        return "gw_spawn_" + inst + "(" + join(spawn_args, ", ") + ")"
+    }
+    if !map_has(ctx.fn_rets, target) {
+        return emit_fail("spawn of unknown function " + target)
+    }
+    if ctx.fn_params[target] != "" {
+        return emit_fail("spawn function " + target +
+            " must take no parameters")
+    }
+    let ret = ctx.fn_rets[target]
+    if map_has(ctx.fn_async, target) {
+        if !is_future_type(ret) {
+            return emit_fail("spawn async function " + target +
+                " must return int, str, bool, or void")
+        }
+        return target + "()"
+    }
+    if ret != "int" && ret != "str" && ret != "bool" &&
+        ret != "void" {
+        return emit_fail("spawn function " + target +
+            " must return int, str, bool, or void, not " + ret)
+    }
+    let helper = "gw_spawn_fn_" + target
+    if !map_has(ctx.extra, helper) {
+        ctx.extra[helper] = "1"
+        let future_ty = "Future[" + ret + "]"
+        let task_ty = "GwTaskFn_" + target
+        ctx.extra["code"] = ctx.extra["code"] +
+            "typedef struct { " + decl_of(future_ty, "future", ctx) +
+            "; } " + task_ty + ";\n" +
+            "static void *gw_thread_fn_" + target + "(void *p) { " +
+            task_ty + " *task = (" + task_ty + " *)p; " +
+            decl_of(future_ty, "future", ctx) + " = task->future; " +
+            "free(task); " +
+            (ret == "void" ? "" : "future->value = ") + target +
+            "(); return NULL; }\n" +
+            "static " + decl_of(future_ty, helper, ctx) + "(void) { " +
+            decl_of(future_ty, "future", ctx) + " = malloc(sizeof(" +
+            substr(c_type(future_ty, ctx), 0, len(c_type(future_ty, ctx)) - 2) +
+            ")); future->joined = 0; " + task_ty + " *task = malloc(" +
+            "sizeof(" + task_ty + ")); task->future = future; " +
+            "if (pthread_create(&future->thread, NULL, " +
+            "gw_thread_fn_" + target + ", task) != 0) { " +
+            "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
+            "return future; }\n"
+    }
+    return helper + "()"
+}

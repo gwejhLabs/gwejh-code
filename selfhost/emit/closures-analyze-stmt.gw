@@ -1,0 +1,434 @@
+// Part of the self-hosting C emitter (closures group):
+// analyze_stmt .. sorted_by_length. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn analyze_stmt(node: Node, env: ScopeEnv, scope: str,
+    base: EmitCtx, fn_nodes: [Node]) -> ScopeEnv {
+    let info = base.info
+    let fn_rets = base.fn_rets
+    let fn_params = base.fn_params
+    if node.kind == "let" {
+        analyze_expr(node.kids[0], env, scope, base, fn_nodes)
+        let name = let_name_of(node)
+        if env_has(env, name) {
+            emit_fail("duplicate or shadowed name " + name)
+            return env
+        }
+        let ty = let_type_of(node)
+        if ty != "" {
+            ty = normalize_type(ty, info.enums)
+            collect_signature(base, ty)
+        } else {
+            let ctx = ctx_from_env(env, base)
+            ty = node_type(node.kids[0], ctx)
+            if ty == "ok" {
+                ty = inferred_result_type(node.kids[0], ctx)
+            }
+            if ty == "[]" { ty = "" }
+            if ty == "" && (node.kids[0].kind == "map" ||
+                node.kids[0].kind == "record-lit" ||
+                node.kids[0].kind == "method" ||
+                node.kids[0].kind == "field") {
+                ty = node.kids[0].kind
+            }
+        }
+        return env_add(env, name, ty, true)
+    }
+    if node.kind == "assign" {
+        if node.kids[0].kind != "var" {
+            analyze_expr(node.kids[0], env, scope, base, fn_nodes)
+        }
+        analyze_expr(node.kids[1], env, scope, base, fn_nodes)
+        return env
+    }
+    if node.kind == "return" {
+        let ty = "void"
+        if len(node.kids) > 0 {
+            analyze_expr(node.kids[0], env, scope, base, fn_nodes)
+            let ctx = ctx_from_env(env, base)
+            ty = node_type(node.kids[0], ctx)
+            if ty == "ok" {
+                ty = inferred_result_type(node.kids[0], ctx)
+            }
+            // An annotated lambda return needs no inference, so
+            // err(...)/none returns there are not pending.
+            let annotated = ""
+            if is_lambda_name(scope) {
+                annotated = fn_annotated_return(
+                    find_fn_node(fn_nodes, scope), info)
+            }
+            if ty == "err" && is_lambda_name(scope) &&
+                annotated == "" {
+                ty = ""
+            }
+            if ty == "" && is_lambda_name(scope) &&
+                annotated == "" {
+                info.pending = true
+            }
+        }
+        let seen: [str] = []
+        if map_has(info.scope_returns, scope) &&
+            info.scope_returns[scope] != "" {
+            seen = split(info.scope_returns[scope], ";")
+        }
+        info.scope_returns[scope] = join(append(seen, ty), ";")
+        return env
+    }
+    if node.kind == "if" {
+        analyze_expr(node.kids[0], env, scope, base, fn_nodes)
+        analyze_stmts(node.kids[1].kids, env, scope, base, fn_nodes)
+        if len(node.kids) > 2 {
+            analyze_stmts(node.kids[2].kids, env, scope, base, fn_nodes)
+        }
+        return env
+    }
+    if node.kind == "while" {
+        analyze_expr(node.kids[0], env, scope, base, fn_nodes)
+        analyze_stmts(node.kids[1].kids, env, scope, base, fn_nodes)
+        return env
+    }
+    if node.kind == "for" {
+        analyze_expr(node.kids[0], env, scope, base, fn_nodes)
+        let name = node_rest(node)
+        if env_has(env, name) {
+            emit_fail("duplicate or shadowed name " + name)
+            return env
+        }
+        let ty = "int"
+        let source = node.kids[0]
+        if !(source.kind == "call" && node_rest(source) == "range") {
+            let ctx = ctx_from_env(env, base)
+            let source_type = node_type(source, ctx)
+            ty = is_array_type(source_type) ?
+                elem_type(source_type) : ""
+        }
+        let inner = env_add(env, name, ty, true)
+        analyze_stmts(node.kids[1].kids, inner, scope, base, fn_nodes)
+        return env
+    }
+    if node.kind == "let-pattern" {
+        analyze_expr(node.kids[0], env, scope, base, fn_nodes)
+        let parts = split(node_rest(node), " ")
+        if parts[0] != "seq" { return env }
+        let ctx = ctx_from_env(env, base)
+        let ty = node_type(node.kids[0], ctx)
+        let current = env
+        for i in range(1, len(parts)) {
+            let name = parts[i]
+            if env_has(current, name) {
+                emit_fail("duplicate or shadowed name " + name)
+                return env
+            }
+            let elem = ""
+            if is_tuple_type(ty) && i - 1 < len(tuple_elems(ty)) {
+                elem = tuple_elems(ty)[i - 1]
+            } else if is_array_type(ty) {
+                elem = elem_type(ty)
+            }
+            collect_signature(base, elem)
+            current = env_add(current, name, elem, true)
+        }
+        return current
+    }
+    if node.kind == "if-let" || node.kind == "if-ok" {
+        analyze_expr(node.kids[0], env, scope, base, fn_nodes)
+        let ctx = ctx_from_env(env, base)
+        let ty = node_type(node.kids[0], ctx)
+        let bind_ty = ""
+        if node.kind == "if-let" && is_any_optional_type(ty, ctx) {
+            bind_ty = optional_base(ty)
+        } else if node.kind == "if-ok" && is_result_type(ty) {
+            bind_ty = result_ok_type(ty)
+        }
+        if env_has(env, node_rest(node)) {
+            emit_fail("duplicate or shadowed name " + node_rest(node))
+            return env
+        }
+        let inner = env_add(env, node_rest(node), bind_ty, true)
+        analyze_stmts(node.kids[1].kids, inner, scope, base, fn_nodes)
+        if len(node.kids) > 2 {
+            analyze_stmts(node.kids[2].kids, env, scope, base, fn_nodes)
+        }
+        return env
+    }
+    if node.kind == "match" {
+        analyze_expr(node.kids[0], env, scope, base, fn_nodes)
+        for i in range(1, len(node.kids)) {
+            let part = node.kids[i]
+            if part.kind == "case" {
+                analyze_expr(part.kids[0], env, scope, base, fn_nodes)
+                let body: [Node] = []
+                for j in range(1, len(part.kids)) {
+                    body = append(body, part.kids[j])
+                }
+                analyze_stmts(body, env, scope, base, fn_nodes)
+            } else {
+                analyze_stmts(part.kids, env, scope, base, fn_nodes)
+            }
+        }
+        return env
+    }
+    if node.kind == "try" {
+        // Exception try statement; a try expression only appears
+        // inside other statements and is walked by analyze_expr.
+        let total = len(node.kids)
+        let has_finally = total > 0 &&
+            node.kids[total - 1].kind == "finally"
+        let catch_at = has_finally ? total - 2 : total - 1
+        if catch_at < 0 || node.kids[catch_at].kind != "catch" {
+            analyze_expr(node, env, scope, base, fn_nodes)
+            return env
+        }
+        let body: [Node] = []
+        for i in range(catch_at) { body = append(body, node.kids[i]) }
+        analyze_stmts(body, env, scope, base, fn_nodes)
+        let catch_parts = split(node_rest(node.kids[catch_at]), " ")
+        if env_has(env, catch_parts[0]) {
+            emit_fail("duplicate or shadowed name " + catch_parts[0])
+            return env
+        }
+        let catch_ty = len(catch_parts) > 1 ? catch_parts[1] : "str"
+        let inner = env_add(env, catch_parts[0], catch_ty, true)
+        analyze_stmts(node.kids[catch_at].kids, inner, scope, base, fn_nodes)
+        if has_finally {
+            analyze_stmts(node.kids[total - 1].kids, env, scope,
+                base, fn_nodes)
+        }
+        return env
+    }
+    analyze_expr(node, env, scope, base, fn_nodes)
+    return env
+}
+
+fn analyze_fn_scope(node: Node, base: EmitCtx,
+    fn_nodes: [Node]) {
+    let info = base.info
+    let fn_rets = base.fn_rets
+    let fn_params = base.fn_params
+    let name = node_rest(node)
+    let names: [str] = []
+    let types: [str] = []
+    let declared: [bool] = []
+    let env = ScopeEnv{names: names, types: types,
+        declared: declared}
+    let param_names = fn_param_names(node)
+    let param_types = fn_param_type_list(node, info)
+    for i in range(len(param_names)) {
+        collect_signature(base, param_types[i])
+        env = env_add(env, param_names[i], param_types[i], true)
+    }
+    if is_lambda_name(name) {
+        for pair in capture_pairs(info, name) {
+            env = env_add(env, capture_name(pair),
+                capture_type(pair), false)
+        }
+    }
+    let annotated = fn_annotated_return(node, info)
+    if annotated != "" { collect_signature(base, annotated) }
+    analyze_stmts(fn_body_stmts(node), env, name, base, fn_nodes)
+    if is_lambda_name(name) {
+        let ret = annotated
+        if ret == "" {
+            let seen: [str] = []
+            if map_has(info.scope_returns, name) &&
+                info.scope_returns[name] != "" {
+                seen = split(info.scope_returns[name], ";")
+            }
+            ret = "void"
+            for ty in seen {
+                if ty == "" {
+                    info.pending = true
+                } else if ret == "void" && ty != "void" {
+                    ret = ty
+                } else if ty != ret && ty != "void" {
+                    emit_fail("lambda return types differ: " + ret +
+                        " and " + ty)
+                    return
+                }
+            }
+            if info.pending && map_has(info.lambda_types, name) {
+                return
+            }
+        }
+        info.lambda_types[name] = make_fn_type(param_types, ret)
+        collect_signature(base, info.lambda_types[name])
+    }
+}
+
+fn analyze_closures(fn_nodes: [Node], toplevel: [Node],
+    base: EmitCtx) {
+    let info = base.info
+    let fn_rets = base.fn_rets
+    let fn_params = base.fn_params
+    for node in fn_nodes {
+        let name = node_rest(node)
+        if is_lambda_name(name) {
+            let annotated = fn_annotated_return(node, info)
+            if annotated != "" {
+                info.lambda_types[name] = make_fn_type(
+                    fn_param_type_list(node, info), annotated)
+            }
+        }
+    }
+    for pass in range(16) {
+        info.lambda_captures = {}
+        info.boxed_scopes = {}
+        info.scope_returns = {}
+        info.named_value_fns = []
+        info.pending = false
+        let names: [str] = []
+        let types: [str] = []
+        let declared: [bool] = []
+        let env = ScopeEnv{names: names, types: types,
+            declared: declared}
+        analyze_stmts(toplevel, env, "__toplevel", base, fn_nodes)
+        for node in fn_nodes {
+            if !is_lambda_name(node_rest(node)) {
+                analyze_fn_scope(node, base, fn_nodes)
+            }
+        }
+        let done: [str] = []
+        let progress = true
+        while progress {
+            progress = false
+            for node in fn_nodes {
+                let name = node_rest(node)
+                if is_lambda_name(name) &&
+                    !contains_str(done, name) &&
+                    map_has(info.lambda_captures, name) {
+                    analyze_fn_scope(node, base, fn_nodes)
+                    done = append(done, name)
+                    progress = true
+                }
+            }
+        }
+        for node in fn_nodes {
+            let name = node_rest(node)
+            if is_lambda_name(name) && !contains_str(done, name) {
+                emit_fail("lambda in an unsupported position")
+                return
+            }
+        }
+        if !info.pending { return }
+    }
+    emit_fail("cannot infer a closure capture or return type")
+}
+
+// ---- function values at emission ----
+
+fn emit_closure_value(name: str, ctx: EmitCtx) -> str {
+    if is_lambda_name(name) {
+        if !map_has(ctx.info.lambda_types, name) {
+            return emit_fail("lambda type is unknown for " + name)
+        }
+        let ty = ctx.info.lambda_types[name]
+        collect_signature(ctx, ty)
+        let pairs = capture_pairs(ctx.info, name)
+        if len(pairs) == 0 {
+            // Each evaluation creates a distinct closure value,
+            // so even a capture-free lambda gets a unique env
+            // token; equality compares env identity like native.
+            let token = fresh(ctx, "env")
+            return "({ void *" + token + " = malloc(1); (" +
+                closure_type_name(ty) + "){" + token + ", " +
+                name + "}; })"
+        }
+        let env_tmp = fresh(ctx, "env")
+        let out = "({ GwEnv_" + name + " *" + env_tmp +
+            " = malloc(sizeof(GwEnv_" + name + ")); "
+        for pair in pairs {
+            let cap = capture_name(pair)
+            if !map_has(ctx.cell_expr, cap) ||
+                ctx.cell_expr[cap] == "" {
+                return emit_fail("closure capture cell is missing " +
+                    "for " + cap)
+            }
+            out = out + env_tmp + "->" + cap + " = " +
+                ctx.cell_expr[cap] + "; "
+        }
+        return out + "(" + closure_type_name(ty) + "){" + env_tmp +
+            ", " + name + "}; })"
+    }
+    if map_has(ctx.fn_rets, name) {
+        if index_of(name, ".") >= 0 {
+            return emit_fail("record method value " + name)
+        }
+        let ty = fn_signature_type(name, ctx.fn_rets, ctx.fn_params)
+        if !supported_type(ty, ctx) {
+            return emit_fail("function value type " + ty)
+        }
+        collect_signature(ctx, ty)
+        if !contains_str(ctx.info.named_value_fns, name) {
+            ctx.info.named_value_fns = append(
+                ctx.info.named_value_fns, name)
+        }
+        let token = fresh(ctx, "env")
+        return "({ void *" + token + " = malloc(1); (" +
+            closure_type_name(ty) + "){" + token + ", gw_wrap_" +
+            name + "}; })"
+    }
+    return emit_fail("unknown variable " + name)
+}
+
+// Call through a function value: the callee is evaluated first,
+// then arguments left to right, then fn(env, args...).
+fn emit_fn_value_call(callee: Node, args: [Node], ctx: EmitCtx,
+    want: str) -> str {
+    let ty = node_type(callee, ctx)
+    if !is_fn_type(ty) || !supported_type(ty, ctx) {
+        return emit_fail("call of a non-function value of type " + ty)
+    }
+    collect_signature(ctx, ty)
+    let wants = fn_param_types(ty)
+    if len(wants) != len(args) {
+        return emit_fail("function value needs " +
+            str(len(wants)) + " arguments")
+    }
+    let callee_tmp = fresh(ctx, "fn")
+    let out = "({ " + decl_of(ty, callee_tmp, ctx) + " = " +
+        emit_expr_want(callee, ctx, ty) + "; "
+    let parts: [str] = []
+    for i in range(len(wants)) {
+        if !kind_fits(wants[i], args[i], ctx) {
+            return emit_fail("argument " + str(i + 1) +
+                " of a function value: needs " + wants[i])
+        }
+        let emitted = emit_expr_want(args[i], ctx, wants[i])
+        if contains_call(args[i]) || len(wants) > 1 {
+            let tmp = fresh(ctx, "a")
+            out = out + decl_of(wants[i], tmp, ctx) + " = " + emitted +
+                "; "
+            parts = append(parts, tmp)
+        } else {
+            parts = append(parts, emitted)
+        }
+    }
+    let call = callee_tmp + ".fn(" + callee_tmp + ".env"
+    if len(parts) > 0 { call = call + ", " + join(parts, ", ") }
+    return out + call + "); })"
+}
+
+fn sorted_by_length(xs: [str]) -> [str] {
+    let remaining = xs
+    let out: [str] = []
+    while len(remaining) > 0 {
+        let best = 0
+        for i in range(len(remaining)) {
+            if len(remaining[i]) < len(remaining[best]) {
+                best = i
+            }
+        }
+        out = append(out, remaining[best])
+        let rest: [str] = []
+        for i in range(len(remaining)) {
+            if i != best { rest = append(rest, remaining[i]) }
+        }
+        remaining = rest
+    }
+    return out
+}

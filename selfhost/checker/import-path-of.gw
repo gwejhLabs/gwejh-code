@@ -1,0 +1,118 @@
+// Part of the self-hosting checker: import_path_of ..
+// load_module. Split along declaration boundaries so
+// each file stays short to read and edit; selfhost/checker.gw
+// imports every module in the original declaration order,
+// so the merged program is unchanged. Not standalone.
+
+import "../parselib.gw"
+
+// Node import berteks: import "path" (path ter-escape).
+fn import_path_of(node: Node) -> str {
+    let raw = substr(node.text, 8, len(node.text) - 1)
+    let out = ""
+    let data = bytes(raw)
+    let i = 0
+    while i < len(data) {
+        if data[i] == 92 && i + 1 < len(data) {
+            i += 1
+            if data[i] == 110 { out += "\n" }
+            else if data[i] == 116 { out += "\t" }
+            else { out += substr(raw, i, i + 1) }
+        } else {
+            out += substr(raw, i, i + 1)
+        }
+        i += 1
+    }
+    return out
+}
+
+fn canon_path(path: str) -> str {
+    if path_is_absolute(path) { return path_clean(path) }
+    return path_clean(path_join(cwd(), path))
+}
+
+fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
+    let canon = canon_path(path)
+    let cycle_at = array_index(loader.stack, canon)
+    if cycle_at >= 0 {
+        let names: [str] = []
+        let i = cycle_at
+        while i < len(loader.stack) {
+            names = append(names, path_basename(loader.stack[i]))
+            i += 1
+        }
+        names = append(names, path_basename(canon))
+        check_fail("import cycle detected: " + join(names, " -> "))
+    }
+    if canon in loader.done { return }
+    let module = parse_module_text(read_file(path))
+    if module.kind == "error" {
+        print(path + ": " + module.text)
+        exit(1)
+    }
+    loader.stack = append(loader.stack, canon)
+    for node in module.kids {
+        if node.kind == "import" {
+            let imp = import_path_of(node)
+            if starts_with(imp, "std:") {
+                // Modul std dikenal: deklarasinya milik compiler,
+                // fungsi std diinferensi unknown seperti builtin di
+                // luar tabel. Modul tak dikenal ditolak sama seperti
+                // compiler Rust.
+                let std_known = ["std:queue", "std:set", "std:http",
+                    "std:db", "std:https", "std:task", "std:csv",
+                    "std:config", "std:log", "std:xml", "std:ws",
+                    "std:sql", "std:ui", "std:ai", "std:image",
+                    "std:audio", "std:math", "std:path", "std:text",
+                    "std:time", "std:uuid", "std:base32",
+                    "std:jsonpath", "std:retry", "std:validate",
+                    "std:money", "std:geo", "std:semver",
+                    "std:units", "std:cache",
+                    "std:ratelimit", "std:diff", "std:heap",
+                    "std:bloom", "std:trie", "std:hash",
+                    "std:color", "std:fuzzy", "std:glob", "std:stack",
+                    "std:graph", "std:unionfind"]
+                if !(imp in std_known) {
+                    check_fail("unknown std module '" + imp + "'")
+                }
+                if !(imp in loader.std_imports) {
+                    loader.std_imports = append(loader.std_imports, imp)
+                }
+                continue
+            }
+            let target = path_join(path_dirname(path), imp)
+            if starts_with(imp, "pkg:") {
+                // pkg:name/file.gw -> .gw-packages/name/file.gw,
+                // dicari ke atas dari berkas pengimpor (maks 8
+                // tingkat), sama seperti compiler Rust.
+                let rest = substr(imp, 4, len(imp))
+                let dir = canon_path(path_dirname(path))
+                let found = ""
+                let hops = 0
+                while hops < 8 && found == "" {
+                    let cand = path_join(path_join(dir,
+                        ".gw-packages"), rest)
+                    if is_file(cand) { found = cand }
+                    let parent = path_dirname(dir)
+                    if parent == dir { hops = 8 }
+                    dir = parent
+                    hops += 1
+                }
+                if found == "" {
+                    check_fail("package '" + imp
+                        + "' not found; run gw pkg add")
+                }
+                target = found
+            }
+            if !is_file(target) {
+                check_fail("cannot import '" + imp
+                    + "': No such file or directory (os error 2)")
+            }
+            load_module(loader, target, false)
+        }
+    }
+    loader.stack = slice(loader.stack, 0, len(loader.stack) - 1)
+    loader.done = append(loader.done, canon)
+    loader.modules = append(loader.modules, module)
+    loader.entry_flags = append(loader.entry_flags, is_entry)
+}

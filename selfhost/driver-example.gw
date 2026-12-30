@@ -1,0 +1,43 @@
+// Example program for the selfhost driver `run` command:
+//
+//   ./gw run selfhost/driver.gw -- run selfhost/driver-example.gw -- World
+//
+// The driver chains emit.gw -> cc -> execute: this file is emitted
+// to C, built into a temporary binary, run with the arguments after
+// `--`, and the temporary binary is removed afterwards. The output
+// and exit code are this program's own, forwarded by the driver.
+// With the argument "fail" it writes to stderr and exits 3, which
+// demonstrates stderr and exit-code forwarding:
+//
+//   ./gw run selfhost/driver.gw -- run selfhost/driver-example.gw -- fail
+//   echo $?   # 3
+//
+// Only constructs emit.gw can emit are used (str/int functions,
+// let, if/while/for-range, print, args(), exit()).
+
+fn greet(name: str) -> str {
+    return "hello, " + name + "!"
+}
+
+fn quantity(n: int) -> int {
+    let total = 0
+    let i = 1
+    while i <= n {
+        total += i
+        i += 1
+    }
+    return total
+}
+
+let argv = args()
+let name = "world"
+if len(argv) > 0 { name = argv[0] }
+if name == "fail" {
+    append_file("/dev/stderr", "driver-example: failing on request\n")
+    print("driver-example: about to exit 3")
+    exit(3)
+}
+print(greet(name))
+for i in range(3) {
+    print(i, quantity(i + 1))
+}

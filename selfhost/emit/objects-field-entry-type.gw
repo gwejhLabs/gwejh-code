@@ -1,0 +1,336 @@
+// Part of the self-hosting C emitter (objects group):
+// field_entry_type .. note_method_name. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn field_entry_type(entry: str) -> str {
+    let colon = index_of(entry, ":")
+    return substr(entry, colon + 1, len(entry))
+}
+
+fn field_type_of(record: str, field: str, ctx: EmitCtx) -> str {
+    for entry in all_field_entries(record, ctx) {
+        if field_entry_name(entry) == field {
+            return field_entry_type(entry)
+        }
+    }
+    return ""
+}
+
+// Interface/trait that diimplementasikan, ancestors first: order
+// this that menentukan method default pemenang in native.
+fn all_ifaces(record: str, ctx: EmitCtx) -> [str] {
+    let chain = record_chain(record, ctx)
+    let out: [str] = []
+    let i = len(chain) - 1
+    while i >= 0 {
+        for iface in csv_list(ctx.record_ifaces[chain[i]]) {
+            if !list_has(out, iface) {
+                out = append(out, iface)
+            }
+        }
+        i -= 1
+    }
+    return out
+}
+
+// Pemilik declarations method for type statis: record/ancestors that
+// mendeklarasikannya, or interface/trait first that punya.
+fn method_decl_owner(owner_type: str, method: str,
+    ctx: EmitCtx) -> str {
+    if is_iface_type(owner_type, ctx) {
+        if list_has(csv_list(ctx.iface_methods[owner_type]), method) {
+            return owner_type
+        }
+        return ""
+    }
+    if is_object_record_type(owner_type, ctx) {
+        for record in record_chain(owner_type, ctx) {
+            if list_has(csv_list(ctx.record_methods[record]), method) {
+                return record
+            }
+        }
+        for iface in all_ifaces(owner_type, ctx) {
+            if list_has(csv_list(ctx.iface_methods[iface]), method) {
+                return iface
+            }
+        }
+    }
+    return ""
+}
+
+fn method_sig_of(owner_type: str, method: str, ctx: EmitCtx) -> str {
+    let owner = method_decl_owner(owner_type, method, ctx)
+    if owner == "" { return "" }
+    let key = owner + "." + method
+    return map_has(ctx.method_sigs, key) ? ctx.method_sigs[key] : ""
+}
+
+// Pemilik implementasi method for record konkret: override
+// own/ancestors first, then default interface/trait first.
+fn method_impl_owner(record: str, method: str, ctx: EmitCtx) -> str {
+    for owner in record_chain(record, ctx) {
+        if list_has(csv_list(ctx.record_methods[owner]), method) {
+            return owner
+        }
+    }
+    for iface in all_ifaces(record, ctx) {
+        let key = iface + "." + method
+        if list_has(csv_list(ctx.iface_methods[iface]), method) &&
+            map_has(ctx.method_has_body, key) &&
+            ctx.method_has_body[key] == "1" {
+            return iface
+        }
+    }
+    return ""
+}
+
+fn is_subtype(got: str, want: str, ctx: EmitCtx) -> bool {
+    if got == want { return true }
+    if !is_object_record_type(got, ctx) { return false }
+    if is_object_record_type(want, ctx) {
+        return list_has(record_chain(got, ctx), want)
+    }
+    if is_iface_type(want, ctx) {
+        return list_has(all_ifaces(got, ctx), want)
+    }
+    return false
+}
+
+fn sig_return(sig: str) -> str {
+    let parts = split(sig, ";")
+    return parts[0]
+}
+
+fn sig_params(sig: str) -> [str] {
+    let parts = split(sig, ";")
+    let out: [str] = []
+    for i in range(len(parts)) {
+        if i > 0 { out = append(out, parts[i]) }
+    }
+    return out
+}
+
+fn method_c_name(owner: str, method: str) -> str {
+    return "GwMethod_" + owner + "_" + method
+}
+
+fn default_node_for(ctx: EmitCtx, key: str) -> Node {
+    for i in range(len(ctx.default_keys)) {
+        if ctx.default_keys[i] == key {
+            return ctx.default_nodes[i]
+        }
+    }
+    return nd("missing", "missing")
+}
+
+fn is_literal_node(node: Node, ctx: EmitCtx) -> bool {
+    if node.kind == "int" || node.kind == "float" ||
+        node.kind == "str" || node.kind == "bool" {
+        return true
+    }
+    if is_none_node(node) { return true }
+    if node.kind == "array" || node.kind == "binary" ||
+        node.kind == "choose" {
+        for kid in node.kids {
+            if !is_literal_node(kid, ctx) { return false }
+        }
+        return true
+    }
+    if node.kind == "unary" {
+        return is_literal_node(node.kids[0], ctx)
+    }
+    if node.kind == "record-lit" {
+        if !is_object_record_type(node_rest(node), ctx) { return false }
+        for kid in node.kids {
+            if len(kid.kids) != 1 ||
+                !is_literal_node(kid.kids[0], ctx) {
+                return false
+            }
+        }
+        return true
+    }
+    return false
+}
+
+fn emit_object_literal(node: Node, ctx: EmitCtx) -> str {
+    let name = node_rest(node)
+    if index_of(name, "[") >= 0 {
+        return emit_fail("generic record literal is outside the " +
+            "emit subset: " + name)
+    }
+    if is_iface_type(name, ctx) {
+        return emit_fail("cannot construct " + ctx.iface_kind[name] +
+            " " + name)
+    }
+    if !is_object_record_type(name, ctx) {
+        return emit_fail("unknown record " + name)
+    }
+    let entries = all_field_entries(name, ctx)
+    let provided: [str] = []
+    let tmp = fresh(ctx, "obj")
+    let out = "({ GwObj_" + name + " *" + tmp +
+        " = malloc(sizeof(GwObj_" + name + ")); " + tmp +
+        "->_gw_vt = &GwVTableFor_" + name + "; "
+    // Value field evaluated in order tertulis in literal.
+    for kid in node.kids {
+        let field = node_rest(kid)
+        if list_has(provided, field) {
+            return emit_fail("record " + name + " field " + field +
+                " given twice")
+        }
+        let ty = field_type_of(name, field, ctx)
+        if ty == "" {
+            return emit_fail("record " + name + " has no field " +
+                field)
+        }
+        if len(kid.kids) != 1 || !kind_fits(ty, kid.kids[0], ctx) {
+            return emit_fail("field " + name + "." + field +
+                " needs " + ty)
+        }
+        provided = append(provided, field)
+        out = out + tmp + "->" + field + " = " +
+            emit_expr_want(kid.kids[0], ctx, ty) + "; "
+    }
+    for entry in entries {
+        let field = field_entry_name(entry)
+        if !list_has(provided, field) {
+            let fallback = default_node_for(ctx,
+                "field:" + name + "." + field)
+            // Default can declared in ancestors pemilik field.
+            if fallback.kind == "missing" {
+                for owner in record_chain(name, ctx) {
+                    let candidate = default_node_for(ctx,
+                        "field:" + owner + "." + field)
+                    if candidate.kind != "missing" {
+                        fallback = candidate
+                    }
+                }
+            }
+            if fallback.kind == "missing" {
+                return emit_fail("record " + name +
+                    " is missing field " + field)
+            }
+            out = out + tmp + "->" + field + " = " +
+                emit_expr_want(fallback, ctx,
+                    field_entry_type(entry)) + "; "
+        }
+    }
+    return out + tmp + "; })"
+}
+
+fn emit_field_access(node: Node, ctx: EmitCtx) -> str {
+    let base = node.kids[0]
+    let base_type = node_type(base, ctx)
+    let field = node_rest(node)
+    if is_iface_type(base_type, ctx) {
+        return emit_fail(ctx.iface_kind[base_type] + " " + base_type +
+            " has no field " + field)
+    }
+    if !is_object_record_type(base_type, ctx) {
+        return emit_fail("field access on type " + base_type)
+    }
+    if field_type_of(base_type, field, ctx) == "" {
+        return emit_fail("record " + base_type + " has no field " +
+            field)
+    }
+    return "(" + emit_expr(base, ctx) + ")->" + field
+}
+
+// Call method always lewat vtable objek konkret, so
+// override anak terpanggil even though type statisnya induk/interface.
+// Penerima and argument evaluated once, kiri to kanan.
+fn emit_method_call(node: Node, ctx: EmitCtx) -> str {
+    let name = method_name_of(node)
+    if index_of(node_rest(node), " optional") >= 0 {
+        return emit_fail("optional method call ?." + name +
+            " is outside the emit subset")
+    }
+    let base = node.kids[0]
+    if base.kind == "var" && node_rest(base) == "super" {
+        return emit_fail("super method calls are outside the " +
+            "emit subset")
+    }
+    let base_type = node_type(base, ctx)
+    if !is_object_type(base_type, ctx) {
+        return emit_fail("method call ." + name + " on type " +
+            base_type)
+    }
+    let owner = method_decl_owner(base_type, name, ctx)
+    if owner == "" {
+        return emit_fail("type " + base_type + " has no method " +
+            name)
+    }
+    let sig = ctx.method_sigs[owner + "." + name]
+    let params = sig_params(sig)
+    let required = ctx.method_required[owner + "." + name]
+    let given = len(node.kids) - 1
+    if given < required || given > len(params) {
+        return emit_fail(name + " needs " + str(required) + "-" +
+            str(len(params)) + " arguments")
+    }
+    let recv = fresh(ctx, "recv")
+    let out = "({ " + decl_of(base_type, recv, ctx) + " = " +
+        emit_expr(base, ctx) + "; "
+    let parts: [str] = [recv]
+    for i in range(len(params)) {
+        let tmp = fresh(ctx, "arg")
+        let value = ""
+        if i < given {
+            if !kind_fits(params[i], node.kids[i + 1], ctx) {
+                return emit_fail("argument " + str(i + 1) + " of " +
+                    name + " needs " + params[i])
+            }
+            value = emit_expr_want(node.kids[i + 1], ctx, params[i])
+        } else {
+            let fallback = default_node_for(ctx,
+                "method:" + owner + "." + name + ":" + str(i))
+            if fallback.kind == "missing" {
+                return emit_fail(name + " is missing argument " +
+                    str(i + 1))
+            }
+            value = emit_expr_want(fallback, ctx, params[i])
+        }
+        out = out + decl_of(params[i], tmp, ctx) + " = " + value +
+            "; "
+        parts = append(parts, tmp)
+    }
+    return out + recv + "->_gw_vt->" + name + "(" +
+        join(parts, ", ") + "); })"
+}
+
+fn eq_helper_name(ty: str, ctx: EmitCtx) -> str {
+    if is_object_type(ty, ctx) { return "GwEq_" + ty }
+    if is_array_type(ty) && is_object_type(elem_type(ty), ctx) {
+        return "GwEqArr_" + elem_type(ty)
+    }
+    return "gw_eq_" + arr_suffix(ty, ctx)
+}
+
+fn check_decl_name(name: str, ctx: EmitCtx) -> bool {
+    if name == "int" || name == "bool" || name == "str" ||
+        name == "float" || name == "void" || is_c_keyword(name) {
+        emit_fail("declaration name is reserved: " + name)
+        return false
+    }
+    if is_object_type(name, ctx) {
+        emit_fail("duplicate declaration: " + name)
+        return false
+    }
+    return true
+}
+
+fn register_default(ctx: EmitCtx, key: str, node: Node) {
+    ctx.default_keys = append(ctx.default_keys, key)
+    ctx.default_nodes = append(ctx.default_nodes, node)
+}
+
+fn note_method_name(ctx: EmitCtx, method: str) {
+    if !list_has(ctx.method_order, method) {
+        ctx.method_order = append(ctx.method_order, method)
+    }
+}

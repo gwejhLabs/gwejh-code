@@ -1,0 +1,32 @@
+record Item { name: str, price: int, qty: int = 1 }
+fn stock_value(inv: {str: Item}) -> int {
+    let total = 0
+    for key in inv { total += inv[key].price * inv[key].qty }
+    return total
+}
+fn make_inventory() -> {str: Item} {
+    return {"pen": Item{name: "pen", price: 3},
+        "book": Item{name: "book", price: 10, qty: 2}}
+}
+let inv = make_inventory()
+print(inv)
+print(inv["pen"], inv["pen"].name, stock_value(inv), len(inv))
+inv["bag"] = Item{name: "bag", price: 25}
+inv["pen"].qty += 4
+print(inv, stock_value(inv))
+print(map_keys(inv), map_values(inv))
+print(map_has(inv, "bag"), "pen" in inv, "none" in inv)
+print(map_get(inv, "none", Item{name: "none", price: 0}))
+for key in inv { print(key, inv[key].name, inv[key].price) }
+let alias = inv
+alias["pen"].price = 99
+print(inv["pen"].price, inv == alias)
+print(inv != make_inventory())
+let merged = map_merge(inv, {"hat": Item{name: "hat", price: 7}})
+print(merged, len(inv), len(merged))
+print(map_del(merged, "hat"), map_del(merged, "hat"), merged)
+print(str(inv))
+print("inventory=${inv}")
+let empty: {str: Item} = {}
+print(empty, len(empty), map_keys(empty), map_values(empty))
+print(map_clear(alias), inv, len(inv))

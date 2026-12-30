@@ -792,3 +792,60 @@ keeps the matching texts in input order,
 matches, and `glob_escape(text) -> str` escapes text so it
 matches only itself as a pattern. See
 `examples/stdlib11.gw`.
+
+## Built-in modules (stack, graph, unionfind)
+
+### `std:stack`
+
+LIFO stack of strings (`stack_new() -> Stack`,
+`stack_from(items) -> Stack` with the last item on top), for
+undo lists, backtracking, and expression evaluation.
+`push(text)`, `pop() -> str?`, and `peek() -> str?` work at the
+top (`none` when empty), `size() -> int`, `empty() -> bool`,
+and `clear()` report or reset the stack, `to_list() -> [str]`
+copies it bottom-to-top, and `contains(text) -> bool` scans
+for a value. See `examples/stdlib12.gw`.
+
+### `std:graph`
+
+Directed weighted graph with string nodes (`graph_new() ->
+Graph`), for routes, dependencies, and reachability.
+`add_node(name) -> bool` is false when the node already
+exists; `add_edge(from_name, to_name, weight) -> bool` creates
+missing endpoint nodes, clamps a negative weight to 0, and
+returns false while updating the weight when the edge already
+exists; `link(from_name, to_name) -> bool` is the weight-1
+form. Queries never create nodes: `has_node(name) -> bool`,
+`node_count() -> int`, `edge_count() -> int`,
+`has_edge(from_name, to_name) -> bool`,
+`weight(from_name, to_name) -> int?` (`none` when absent), and
+`neighbors(name) -> [str]` in edge insertion order.
+`bfs(start) -> [str]` and `dfs(start) -> [str]` visit in
+deterministic neighbour order (`[]` for an unknown start),
+`reachable(from_name, to_name) -> bool` follows directed
+paths (a known node reaches itself),
+`shortest_path(from_name, to_name) -> [str]` is the cheapest
+route by total weight with endpoints included (`[]` when
+unknown or unreachable) and `distance(from_name, to_name) ->
+int?` its total (`none` when unreachable).
+`topo_sort() -> [str]` is a Kahn topological order with ties
+by node insertion order, `[]` when the graph has a cycle, and
+`has_cycle() -> bool` tells that apart from an empty graph.
+`clear()` removes every node and edge. See
+`examples/stdlib12.gw`.
+
+### `std:unionfind`
+
+Disjoint-set union over string elements (`unionfind_new() ->
+UnionFind`), for grouping and connectivity. `add(name) ->
+bool` is false when the element already exists,
+`union(a, b) -> bool` creates missing elements and merges
+their sets (false when already together), and queries never
+create elements: `has(name) -> bool`, `find(name) -> str?`
+(the set representative, `none` when unknown),
+`connected(a, b) -> bool`, `components() -> int` (number of
+sets), `size() -> int` (number of elements), and
+`members(name) -> [str]` in insertion order (`[]` when
+unknown). `clear()` forgets every element. Path compression
+and union by rank keep operations near-constant amortised
+time. See `examples/stdlib12.gw`.

@@ -1,14 +1,16 @@
 #!/bin/sh
 # Self-hosting C emitter corpus (separate from check.sh): each program
 # in selfhost/emit-cases/*.gw uses only the subset already
-# supported by emit.gw (functions/recursion, while/for-range, if/else/choose,
-# str concat, str? some/none/??/is_none, bool/logic, comparisons).
+# supported by emit.gw, which includes maps with record values
+# ({str: Item}), nested maps ({str: {str: int}} at any depth),
+# arrays of maps ([{str: int}]), str? and Record? some/none/??/
+# is_none, and async/spawn returning int/str/bool/void.
 # emit.gw output is compiled with cc and its output compared byte
 # for byte with `gw run` on the same program; any difference at all
 # fails the harness. Valid programs outside the subset live in
 # emit-cases/reject/: gw run must accept them, emit.gw must
 # reject them with an "error: emit subset: ..." message, not silently
-# wrong C (string interpolation is among those rejected for now).
+# wrong C.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -32,7 +34,7 @@ for f in selfhost/emit-cases/*.gw; do
         cat "$tmp/$name.c" "$tmp/$name.emit.err" >&2
         exit 1
     fi
-    if ! cc -o "$tmp/$name.bin" "$tmp/$name.c" 2> "$tmp/$name.cc.err"; then
+    if ! cc -o "$tmp/$name.bin" "$tmp/$name.c" -lm 2> "$tmp/$name.cc.err"; then
         echo "FAIL: cc rejects emitted C for $f" >&2
         cat "$tmp/$name.cc.err" >&2
         exit 1

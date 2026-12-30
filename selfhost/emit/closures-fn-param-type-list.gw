@@ -1,0 +1,332 @@
+// Part of the self-hosting C emitter (closures group):
+// fn_param_type_list .. analyze_stmts. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn fn_param_type_list(node: Node, info: ClosureInfo) -> [str] {
+    let types: [str] = []
+    for kid in node.kids {
+        if kid.kind == "param" {
+            let ty = header_type(kid.text)
+            types = append(types, ty == "" ? "int" :
+                normalize_type(ty, info.enums))
+        }
+    }
+    return types
+}
+
+fn fn_body_stmts(node: Node) -> [Node] {
+    for kid in node.kids {
+        if kid.kind == "body" { return kid.kids }
+    }
+    let empty: [Node] = []
+    return empty
+}
+
+fn fn_annotated_return(node: Node, info: ClosureInfo) -> str {
+    for kid in node.kids {
+        if kid.kind == "returns" {
+            return normalize_type(node_rest(kid), info.enums)
+        }
+    }
+    return ""
+}
+
+fn free_in_stmts(stmts: [Node], bound: [str], base: EmitCtx,
+    fn_nodes: [Node]) -> [str] {
+    let info = base.info
+    let out: [str] = []
+    let scope = bound
+    for stmt in stmts {
+        if stmt.kind == "let" {
+            out = union_names(out, free_in_node(stmt.kids[0], scope,
+                base, fn_nodes))
+            scope = add_unique(scope, let_name_of(stmt))
+        } else if stmt.kind == "let-pattern" {
+            out = union_names(out, free_in_node(stmt.kids[0], scope,
+                base, fn_nodes))
+            let parts = split(node_rest(stmt), " ")
+            for i in range(1, len(parts)) {
+                scope = add_unique(scope, parts[i])
+            }
+        } else {
+            out = union_names(out, free_in_node(stmt, scope, base, fn_nodes))
+        }
+    }
+    return out
+}
+
+fn lambda_free_names(name: str, base: EmitCtx,
+    fn_nodes: [Node]) -> [str] {
+    let node = find_fn_node(fn_nodes, name)
+    if node.kind == "missing" { return [] }
+    return free_in_stmts(fn_body_stmts(node), fn_param_names(node),
+        base, fn_nodes)
+}
+
+fn free_in_node(node: Node, bound: [str], base: EmitCtx,
+    fn_nodes: [Node]) -> [str] {
+    let info = base.info
+    let fn_rets = base.fn_rets
+    if node.kind == "var" {
+        let name = node_rest(node)
+        if name == "none" || contains_str(bound, name) ||
+            is_builtin_name(name) {
+            return []
+        }
+        if is_lambda_name(name) {
+            let out: [str] = []
+            for cap in lambda_free_names(name, base, fn_nodes) {
+                if !contains_str(bound, cap) {
+                    out = add_unique(out, cap)
+                }
+            }
+            return out
+        }
+        if map_has(fn_rets, name) { return [] }
+        return [name]
+    }
+    if node.kind == "call" {
+        let name = node_rest(node)
+        let out: [str] = []
+        if !contains_str(bound, name) && !is_builtin_name(name) &&
+            !map_has(fn_rets, name) && !is_lambda_name(name) {
+            out = [name]
+        }
+        for kid in node.kids {
+            out = union_names(out, free_in_node(kid, bound, base, fn_nodes))
+        }
+        return out
+    }
+    if node.kind == "let" {
+        return free_in_node(node.kids[0], bound, base, fn_nodes)
+    }
+    if node.kind == "assign" {
+        let out: [str] = []
+        let target = node.kids[0]
+        if target.kind == "var" {
+            let name = node_rest(target)
+            if !contains_str(bound, name) && !is_builtin_name(name) &&
+                !map_has(fn_rets, name) {
+                out = [name]
+            }
+        } else {
+            out = free_in_node(target, bound, base, fn_nodes)
+        }
+        return union_names(out, free_in_node(node.kids[1], bound,
+            base, fn_nodes))
+    }
+    if node.kind == "if" {
+        let out = free_in_node(node.kids[0], bound, base, fn_nodes)
+        out = union_names(out, free_in_stmts(node.kids[1].kids,
+            bound, base, fn_nodes))
+        if len(node.kids) > 2 {
+            out = union_names(out, free_in_stmts(node.kids[2].kids,
+                bound, base, fn_nodes))
+        }
+        return out
+    }
+    if node.kind == "while" {
+        let out = free_in_node(node.kids[0], bound, base, fn_nodes)
+        return union_names(out, free_in_stmts(node.kids[1].kids,
+            bound, base, fn_nodes))
+    }
+    if node.kind == "for" {
+        let out = free_in_node(node.kids[0], bound, base, fn_nodes)
+        let inner = add_unique(bound, node_rest(node))
+        return union_names(out, free_in_stmts(node.kids[1].kids,
+            inner, base, fn_nodes))
+    }
+    if node.kind == "field" {
+        // Enum.Variant: the enum name is not a variable capture.
+        if len(node.kids) == 1 && node.kids[0].kind == "var" &&
+            map_has(info.enums, node_rest(node.kids[0])) {
+            return []
+        }
+        let out: [str] = []
+        for kid in node.kids {
+            out = union_names(out, free_in_node(kid, bound, base, fn_nodes))
+        }
+        return out
+    }
+    if node.kind == "match" {
+        let out = free_in_node(node.kids[0], bound, base, fn_nodes)
+        for i in range(1, len(node.kids)) {
+            let part = node.kids[i]
+            if part.kind == "case" {
+                out = union_names(out, free_in_node(part.kids[0],
+                    bound, base, fn_nodes))
+                let body: [Node] = []
+                for j in range(1, len(part.kids)) {
+                    body = append(body, part.kids[j])
+                }
+                out = union_names(out, free_in_stmts(body, bound,
+                    base, fn_nodes))
+            } else {
+                out = union_names(out, free_in_stmts(part.kids,
+                    bound, base, fn_nodes))
+            }
+        }
+        return out
+    }
+    if node.kind == "try" && len(node.kids) > 0 &&
+        (node.kids[len(node.kids) - 1].kind == "catch" ||
+            node.kids[len(node.kids) - 1].kind == "finally") {
+        // Exception try statement (a try expression has one kid).
+        let total = len(node.kids)
+        let has_finally = node.kids[total - 1].kind == "finally"
+        let catch_at = has_finally ? total - 2 : total - 1
+        let body: [Node] = []
+        for i in range(catch_at) { body = append(body, node.kids[i]) }
+        let out = free_in_stmts(body, bound, base, fn_nodes)
+        let catch_name = split(node_rest(node.kids[catch_at]), " ")[0]
+        out = union_names(out, free_in_stmts(
+            node.kids[catch_at].kids, add_unique(bound, catch_name),
+            base, fn_nodes))
+        if has_finally {
+            out = union_names(out, free_in_stmts(
+                node.kids[total - 1].kids, bound, base, fn_nodes))
+        }
+        return out
+    }
+    if node.kind == "if-let" || node.kind == "if-ok" {
+        let out = free_in_node(node.kids[0], bound, base, fn_nodes)
+        let inner = add_unique(bound, node_rest(node))
+        out = union_names(out, free_in_stmts(node.kids[1].kids,
+            inner, base, fn_nodes))
+        if len(node.kids) > 2 {
+            out = union_names(out, free_in_stmts(node.kids[2].kids,
+                bound, base, fn_nodes))
+        }
+        return out
+    }
+    if node.kind == "body" || node.kind == "then" ||
+        node.kind == "else" {
+        return free_in_stmts(node.kids, bound, base, fn_nodes)
+    }
+    let out: [str] = []
+    for kid in node.kids {
+        out = union_names(out, free_in_node(kid, bound, base, fn_nodes))
+    }
+    return out
+}
+
+record ScopeEnv {
+    names: [str],
+    types: [str],
+    declared: [bool]
+}
+
+fn env_has(env: ScopeEnv, name: str) -> bool {
+    return contains_str(env.names, name)
+}
+
+fn env_type(env: ScopeEnv, name: str) -> str {
+    let found = ""
+    for i in range(len(env.names)) {
+        if env.names[i] == name { found = env.types[i] }
+    }
+    return found
+}
+
+fn env_declared(env: ScopeEnv, name: str) -> bool {
+    let found = false
+    for i in range(len(env.names)) {
+        if env.names[i] == name { found = env.declared[i] }
+    }
+    return found
+}
+
+fn env_add(env: ScopeEnv, name: str, ty: str,
+    declared: bool) -> ScopeEnv {
+    return ScopeEnv{names: append(env.names, name),
+        types: append(env.types, ty),
+        declared: append(env.declared, declared)}
+}
+
+fn ctx_from_env(env: ScopeEnv, base: EmitCtx) -> EmitCtx {
+    let ctx = fresh_fn_ctx(base, "")
+    for i in range(len(env.names)) {
+        if env.types[i] != "" {
+            ctx.var_types[env.names[i]] = env.types[i]
+        }
+    }
+    return ctx
+}
+
+fn record_lambda_ref(name: str, env: ScopeEnv, scope: str,
+    base: EmitCtx, fn_nodes: [Node]) {
+    let info = base.info
+    let fn_rets = base.fn_rets
+    let fn_params = base.fn_params
+    let pairs: [str] = []
+    for cap in lambda_free_names(name, base, fn_nodes) {
+        if !env_has(env, cap) {
+            emit_fail("closure capture " + cap +
+                " is not in scope here")
+            return
+        }
+        let ty = env_type(env, cap)
+        if ty == "" {
+            info.pending = true
+            ty = "int"
+        }
+        if !supported_type(ty, base) || ty == "void" {
+            emit_fail("closure capture " + cap + " of type " + ty)
+            return
+        }
+        collect_signature(base, ty)
+        pairs = append(pairs, cap + ":" + ty)
+        if env_declared(env, cap) {
+            let boxed = add_unique(boxed_names_for(info, scope), cap)
+            info.boxed_scopes[scope] = join(boxed, ",")
+        }
+    }
+    info.lambda_captures[name] = join(pairs, ";")
+    if map_has(info.lambda_types, name) {
+        collect_signature(base, info.lambda_types[name])
+    }
+}
+
+fn analyze_expr(node: Node, env: ScopeEnv, scope: str,
+    base: EmitCtx, fn_nodes: [Node]) -> void {
+    let info = base.info
+    let fn_rets = base.fn_rets
+    let fn_params = base.fn_params
+    if node.kind == "var" {
+        let name = node_rest(node)
+        if is_lambda_name(name) {
+            record_lambda_ref(name, env, scope, base, fn_nodes)
+        } else if !env_has(env, name) && map_has(fn_rets, name) {
+            info.named_value_fns = add_unique(info.named_value_fns,
+                name)
+            collect_signature(base, fn_signature_type(name, fn_rets,
+                fn_params))
+        }
+        return
+    }
+    if node.kind == "field" && len(node.kids) == 1 &&
+        node.kids[0].kind == "var" &&
+        map_has(info.enums, node_rest(node.kids[0])) {
+        return
+    }
+    for kid in node.kids {
+        analyze_expr(kid, env, scope, base, fn_nodes)
+    }
+}
+
+fn analyze_stmts(stmts: [Node], env: ScopeEnv, scope: str,
+    base: EmitCtx, fn_nodes: [Node]) -> ScopeEnv {
+    let info = base.info
+    let fn_rets = base.fn_rets
+    let fn_params = base.fn_params
+    let current = env
+    for stmt in stmts {
+        current = analyze_stmt(stmt, current, scope, base, fn_nodes)
+    }
+    return current
+}

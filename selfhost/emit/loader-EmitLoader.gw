@@ -1,0 +1,168 @@
+// Part of the self-hosting C emitter (loader group):
+// EmitLoader .. const_literal. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+// Declarations compound all file that dimuat. `seen` berisi path
+// kanonis that already/sedang dimuat: recorded before import anak
+// diproses, so file same (diamond) and siklus dimuat once,
+// same as load_program compiler Rust.
+record EmitLoader {
+    seen: [str],
+    fns: [Node],
+    records: [Node],
+    consts: [Node],
+    enums: [Node],
+    ifaces: [Node],
+    externs: [Node],
+    std_imports: [str],
+    others: [Node],
+    toplevel: [Node]
+}
+
+// Node import berteks: import "path" (path ter-escape), same
+// like checker.gw.
+fn import_path_of(node: Node) -> str {
+    let raw = substr(node.text, 8, len(node.text) - 1)
+    let out = ""
+    let data = bytes(raw)
+    let i = 0
+    while i < len(data) {
+        if data[i] == 92 && i + 1 < len(data) {
+            i += 1
+            if data[i] == 110 { out += "\n" }
+            else if data[i] == 116 { out += "\t" }
+            else { out += substr(raw, i, i + 1) }
+        } else {
+            out += substr(raw, i, i + 1)
+        }
+        i += 1
+    }
+    return out
+}
+
+fn canon_path(path: str) -> str {
+    if path_is_absolute(path) { return path_clean(path) }
+    return path_clean(path_join(cwd(), path))
+}
+
+// Muat satu file and import relatifnya secara rekursif. Path
+// import relatif terhadap file pengimpor. File impor only
+// may declarations: toplevel/main in sana rejected, like Rust.
+fn load_emit_module(loader: EmitLoader, path: str, is_entry: bool) -> void {
+    let canon = canon_path(path)
+    if canon in loader.seen { return }
+    loader.seen = append(loader.seen, canon)
+    if !is_file(path) {
+        emit_fail("file not found: " + path)
+    }
+    let module = parse_module_text(read_file(path))
+    if module.kind == "error" {
+        print(path + ": " + module.text)
+        exit(1)
+    }
+    for kid in module.kids {
+        if kid.kind == "import" {
+            let imp = import_path_of(kid)
+            if starts_with(imp, "std:") {
+                if !(imp in loader.std_imports) {
+                    loader.std_imports = append(loader.std_imports, imp)
+                }
+                continue
+            }
+            if starts_with(imp, "pkg:") {
+                emit_fail("import pkg: not supported yet emitter: " + imp)
+            }
+            let target = path_join(path_dirname(path), imp)
+            if !is_file(target) {
+                emit_fail("import not found: " + imp +
+                    " (from " + path + ")")
+            }
+            load_emit_module(loader, target, false)
+        } else if kid.kind == "fn" {
+            if !is_entry && node_rest(kid) == "main" {
+                emit_fail("file import only declarations, not main: " +
+                    path)
+            }
+            loader.fns = append(loader.fns, kid)
+        } else if kid.kind == "record" {
+            loader.records = append(loader.records, kid)
+        } else if kid.kind == "const" {
+            loader.consts = append(loader.consts, kid)
+        } else if kid.kind == "enum" {
+            loader.enums = append(loader.enums, kid)
+        } else if kid.kind == "interface" || kid.kind == "trait" {
+            loader.ifaces = append(loader.ifaces, kid)
+        } else if kid.kind == "extern" {
+            loader.externs = append(loader.externs, kid)
+        } else if kid.kind == "toplevel" {
+            // Node toplevel juga muncul for file without function
+            // (main sintetis native): file impor does the same rejected
+            // compiler Rust and checker.gw, so in sini juga.
+            if !is_entry {
+                emit_fail("file import only declarations, " +
+                    "not toplevel: " + path)
+            }
+            loader.toplevel = kid.kids
+        } else {
+            // enum/extern/lambda: diconcat first, rejected
+            // clear in main like declarations outside the subset other.
+            loader.others = append(loader.others, kid)
+        }
+    }
+}
+
+// Value const as [type gw, expression C literal]. Same as
+// compiler Rust: literal int/float/bool/str, negative numerik, or
+// rujukan const other (rantai diselesaikan sampai literal, so
+// order declarations bebas and static const C always konstan).
+fn const_literal(node: Node, decls: [Node], seen: [str]) -> [str] {
+    if node.kind == "int" {
+        if strip_us(node_rest(node)) == "-9223372036854775808" {
+            return ["int", "(-9223372036854775807LL - 1LL)"]
+        }
+        return ["int", strip_us(node_rest(node)) + "LL"]
+    }
+    if node.kind == "float" {
+        return ["float", strip_us(node_rest(node))]
+    }
+    if node.kind == "bool" {
+        return ["bool", node_rest(node) == "true" ? "1" : "0"]
+    }
+    if node.kind == "str" {
+        return ["str", node_rest(node)]
+    }
+    if node.kind == "unary" && node_rest(node) == "-" &&
+        len(node.kids) == 1 {
+        let inner = node.kids[0]
+        if inner.kind == "int" {
+            if strip_us(node_rest(inner)) == "9223372036854775808" {
+                return ["int", "(-9223372036854775807LL - 1LL)"]
+            }
+            return ["int", "-" + strip_us(node_rest(inner)) + "LL"]
+        }
+        if inner.kind == "float" {
+            return ["float", "-" + strip_us(node_rest(inner))]
+        }
+    }
+    if node.kind == "var" {
+        let name = node_rest(node)
+        if name in seen {
+            emit_fail("const " + name + " refers to dirinya own")
+        }
+        for decl in decls {
+            if split(node_rest(decl), " ")[0] == name {
+                return const_literal(decl.kids[0], decls,
+                    append(seen, name))
+            }
+        }
+        emit_fail("const refers to const unknown " + name)
+    }
+    emit_fail("const must be literal int/float/bool/str, negative " +
+        "numerik, or const other, not " + node.kind)
+    return ["", ""]
+}

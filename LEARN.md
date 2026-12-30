@@ -1,3 +1,16 @@
+## Version 1.7.0 — self-hosting fixed point, nested maps, stack/graph/unionfind
+
+The `.gw` C emitter compiles itself twice with byte-identical C
+output (`sh selfhost/bootstrap.sh`), and emitted programs carry a
+conservative mark-sweep GC runtime. The emitter covers nested
+maps, maps of records, arrays of maps, nested arrays of scalar
+containers, optional plain records, async bool/void, and FFI
+callbacks and plain records by value to libc/libm.
+`selfhost/driver.gw run` chains emit, `cc`, and execute. New
+`std:stack`, `std:graph`, `std:unionfind`
+(`examples/stdlib12.gw`). Emitter and checker sources are split
+into short modules under `selfhost/emit/` and `selfhost/checker/`.
+
 ## Version 1.6.9 — GC pacing, grouped marking, fuzzy/glob, Wasm float maps
 
 The collector paces itself against the live heap instead of

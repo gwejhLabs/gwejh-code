@@ -1907,3 +1907,17 @@ import std:, FFI, bytes, dan inheritance. Jalankan
 `sh selfhost/check-emit.sh` untuk melihat 60 kasus positif
 cocok persis dengan `gw run` dan 44 kasus negatif ditolak
 jelas. Fixed point belum tercapai: bootstrap tahap 2 adalah 2/5.
+
+## 61. Versi 1.7.0 — titik tetap self-hosting, map bersarang, stack/graph/unionfind
+
+Emitter C `.gw` mengompilasi dirinya sendiri dua kali dengan
+output C identik byte-per-byte (`sh selfhost/bootstrap.sh`), dan
+program hasil emit membawa runtime GC mark-sweep konservatif.
+Emitter mencakup map bersarang, map berisi record, array berisi
+map, array bersarang berisi kontainer skalar, record opsional,
+async bool/void, dan callback FFI plus record polos by-value ke
+libc/libm. `selfhost/driver.gw run` merantai emit, `cc`, lalu
+menjalankan hasilnya. Modul baru `std:stack`, `std:graph`,
+`std:unionfind` (`examples/stdlib12.gw`). Sumber emitter dan
+checker dipecah jadi modul pendek di `selfhost/emit/` dan
+`selfhost/checker/`.

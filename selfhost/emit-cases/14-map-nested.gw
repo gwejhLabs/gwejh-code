@@ -1,0 +1,36 @@
+fn total(grid: {str: {str: int}}) -> int {
+    let acc = 0
+    for row in grid {
+        for col in grid[row] { acc += grid[row][col] }
+    }
+    return acc
+}
+fn pick(flag: bool) -> {str: {str: int}} {
+    return flag ? {"a": {"x": 1}} : {}
+}
+let grid: {str: {str: int}} = {"b": {"y": 2}, "a": {"x": 1, "y": 2}}
+print(grid)
+print(grid["a"], grid["a"]["x"], len(grid), len(grid["a"]), total(grid))
+grid["a"]["z"] = 9
+grid["c"] = {"x": 7}
+grid["a"]["x"] += 10
+print(grid, total(grid))
+print(map_keys(grid), map_values(grid))
+print(map_has(grid, "c"), "a" in grid, "none" in grid)
+print(map_get(grid, "none", {"x": 0}))
+for row in grid { print(row, grid[row]) }
+for i, row in grid { print(i, row) }
+let alias = grid
+alias["a"]["y"] = 22
+print(grid["a"]["y"], grid == alias, grid != pick(true))
+let merged = map_merge(grid, {"a": {"x": 9, "z": 3}, "d": {}})
+print(merged, grid)
+print(map_del(merged, "d"), map_del(merged, "d"), merged)
+print(pick(true), pick(false))
+print(str(grid))
+print("grid=${grid}")
+let deep: {str: {str: {str: int}}} = {"a": {"b": {"c": 7}}}
+print(deep, deep["a"]["b"]["c"], str(deep), map_values(deep))
+let empty: {str: {str: int}} = {}
+print(empty, len(empty), map_keys(empty), map_values(empty))
+print(map_clear(alias), grid, len(grid))

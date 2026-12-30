@@ -1,0 +1,49 @@
+// Part of the self-hosting C emitter (expr group):
+// emit_print .. emit_print. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn emit_print(node: Node, ctx: EmitCtx) -> str {
+    if len(node.kids) == 0 {
+        return emit_fail("print needs at least 1 argument")
+    }
+    // All argument evaluated first to temporary, then printed:
+    // native does the same, so print side effects from call argument
+    // not menyela in middle baris.
+    let out = "{ "
+    let tmps: [str] = []
+    let tys: [str] = []
+    for kid in node.kids {
+        let ty = node_type(kid, ctx)
+        if ty == "none" { ty = "str?" }
+        if ty == "ok" { ty = inferred_result_type(kid, ctx) }
+        if ty == "" {
+            emit_expr(kid, ctx)
+            return emit_fail("print expression " + kid.kind)
+        }
+        if !supported_type(ty, ctx) || ty == "void" ||
+            is_future_type(ty) || is_channel_type(ty) ||
+            (is_array_type(ty) && is_fn_type(elem_type(ty))) {
+            emit_expr_want(kid, ctx, "")
+            return emit_fail("print type " + display_type(ty))
+        }
+        register_record_type(ctx.mono, ty)
+        collect_signature(ctx, ty)
+        let tmp = fresh(ctx, "p")
+        tmps = append(tmps, tmp)
+        tys = append(tys, ty)
+        let decl = c_type(ty, ctx)
+        let sep = substr(decl, len(decl) - 1, len(decl)) == "*" ? "" : " "
+        out = out + decl + sep + tmp + " = " +
+            emit_expr_want(kid, ctx, ty) + "; "
+    }
+    for i in range(len(tmps)) {
+        if i > 0 { out = out + "printf(\" \"); " }
+        out = out + print_code(tys[i], tmps[i], ctx)
+    }
+    return out + "printf(\"\\n\"); }\n"
+}

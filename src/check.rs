@@ -1476,15 +1476,49 @@ fn expand_inheritance(
 }
 
 fn ffi_type(ty: &Type, records: &HashMap<&str, &RecordDecl>) -> bool {
+    ffi_type_inner(ty, records, true, &mut Vec::new())
+}
+
+// A type that can cross the FFI boundary by value: a scalar, a
+// record whose fields can all cross, or -- only as a direct
+// extern parameter -- a callback whose parameters and result
+// can cross. A fn inside a record field or nested inside a
+// callback has no closure slot to capture through, and a
+// recursive record has no finite C struct; both are rejected
+// here instead of reaching the emitter.
+fn ffi_type_inner(
+    ty: &Type,
+    records: &HashMap<&str, &RecordDecl>,
+    allow_callback: bool,
+    seen: &mut Vec<String>,
+) -> bool {
     match ty {
         Type::Int | Type::Float | Type::Bool | Type::Str | Type::Ptr(_) => true,
-        Type::Record(name) => records.get(name.as_str()).is_some_and(|decl| {
-            !decl.is_interface
-                && decl.fields.iter().all(|(_, field)| ffi_type(field, records))
-        }),
+        Type::Record(name) => {
+            if seen.contains(name) {
+                return false;
+            }
+            let Some(decl) = records.get(name.as_str()) else {
+                return false;
+            };
+            if decl.is_interface {
+                return false;
+            }
+            seen.push(name.clone());
+            let ok = decl
+                .fields
+                .iter()
+                .all(|(_, field)| ffi_type_inner(field, records, false, seen));
+            seen.pop();
+            ok
+        }
         Type::Func(params, ret) => {
-            params.iter().all(|param| ffi_type(param, records))
-                && (**ret == Type::Void || ffi_type(ret, records))
+            allow_callback
+                && params
+                    .iter()
+                    .all(|param| ffi_type_inner(param, records, false, seen))
+                && (**ret == Type::Void
+                    || ffi_type_inner(ret, records, false, seen))
         }
         _ => false,
     }
@@ -1697,7 +1731,10 @@ fn check_once(
                 ));
             }
         }
-        if !(decl.ret == Type::Void || ffi_type(&decl.ret, &records)) {
+        if !(decl.ret == Type::Void
+            || (!matches!(decl.ret, Type::Func(..))
+                && ffi_type(&decl.ret, &records)))
+        {
             return Err(Error::new(
                 decl.pos,
                 "E220",
@@ -5095,10 +5132,14 @@ mod tests {
         let types = checked(
             "extern \"m\" fn cbrt(x: float) -> float\n\
              extern fn strcmp(a, b: str) -> int\n\
+             record Div { quot: int, rem: int }\n\
+             extern fn ldiv(numer: int, denom: int) -> Div\n\
+             extern fn qsort(base: ptr, count: int, size: int, \
+             cmp: fn(ptr, ptr) -> int)\n\
              print(cbrt(27.0) + float(strcmp(\"a\", \"b\")))",
         )
         .unwrap();
-        assert_eq!(types.externs.len(), 2);
+        assert_eq!(types.externs.len(), 4);
         for (source, code) in [
             ("extern fn f(xs: [int]) -> int\nprint(1)", "E220"),
             ("extern fn f(x: bytes) -> int\nprint(1)", "E220"),
@@ -5110,6 +5151,25 @@ mod tests {
             ("extern fn f(x: int) -> int\nfn f(x: int) = x\nprint(f(1))", "E202"),
             ("extern fn f(x: int) -> int\nprint(f(\"a\"))", "E211"),
             ("extern fn f(x: int) -> int\nprint(f())", "E207"),
+            (
+                "record Node { next: Node, value: int }\n\
+                 extern fn f(n: Node) -> int\nprint(1)",
+                "E220",
+            ),
+            (
+                "record Holder { cmp: fn(ptr, ptr) -> int, n: int }\n\
+                 extern fn f(h: Holder) -> int\nprint(1)",
+                "E220",
+            ),
+            (
+                "extern fn f(cmp: fn(fn(int) -> int) -> int)\nprint(1)",
+                "E220",
+            ),
+            (
+                "extern fn f(sig: int, handler: fn(int) -> void) \
+                 -> fn(int) -> void\nprint(1)",
+                "E220",
+            ),
         ] {
             rejects(source, code);
         }

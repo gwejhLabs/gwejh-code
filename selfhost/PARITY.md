@@ -1,6 +1,19 @@
 # Self-hosting parity inventory
 
-Measured 2026-12-30 for 1.6.9 with `sh selfhost/measure-parity.sh`: emitter pass=8 reject=28 wrong=0 skip=4 of 36 measured examples; checker agree=40 disagree=0 of 40. Emit corpus: 60 positive cases match `gw run` byte for byte, 44 negative cases rejected clearly. Bootstrap stage 2 is 2/5; fixed point not reached. Nothing in this file is a target or a promise; every number below came from running the commands in the method section and recording the exit code and first output line.
+Measured 2026-12-30 for 1.7.0 with `sh selfhost/measure-parity.sh`: emitter
+pass=12 reject=28 wrong=0 skip=4 of 40 measured examples (44 in total);
+checker agree=44 disagree=0 of 44. Emit corpus: 72 positive cases match `gw
+run` byte for byte, 43 negative cases rejected clearly. Bootstrap stage 2
+reaches the fixed point: compiler A (built by the Rust `gw`) emits the
+emitter source, compiler B built from that C emits it again, and stage2.c ==
+stage3.c byte for byte (1,394,861 bytes). Stage 3 probes pass 3/4 as-is
+files (checker, parser, lexer; the driver still stops at `run_cmd`). The
+emitter covers nested maps, maps of records, arrays of maps, optional plain
+records, async bool/void, and FFI callbacks plus plain records by value to
+libc/libm. The tables below are the older 1.6.7-era measurement and are kept
+as history, not current state. Nothing in this file is a target or a
+promise; every number here came from running the commands and recording the
+exit code and first output line.
 
 ## Method
 

@@ -1,0 +1,53 @@
+// Stack, directed graph, and union-find: LIFO order, routes
+// and dependency order, and disjoint-set grouping.
+import "std:stack"
+import "std:graph"
+import "std:unionfind"
+
+let s = stack_new()
+print(s.empty(), s.pop(), s.peek())
+s.push("first")
+s.push("second")
+s.push("third")
+print(s.size(), s.peek(), s.to_list(), s.contains("second"))
+print(s.pop(), s.pop(), s.size(), s.empty())
+let t = stack_from(["x", "y"])
+print(t.pop(), t.to_list())
+t.clear()
+print(t.empty(), t.size())
+
+let g = graph_new()
+print(g.add_edge("home", "market", 4),
+    g.add_edge("home", "station", 2),
+    g.add_edge("station", "market", 1))
+print(g.add_edge("market", "office", 3),
+    g.add_edge("station", "office", 7),
+    g.add_edge("office", "park", 2))
+print(g.add_node("home"), g.add_edge("home", "market", 4),
+    g.node_count(), g.edge_count())
+print(g.has_node("park"), g.has_node("moon"),
+    g.has_edge("station", "market"), g.has_edge("market", "station"))
+print(g.weight("station", "market"), g.weight("market", "station"),
+    g.neighbors("home"), g.neighbors("park"))
+print(g.bfs("home"))
+print(g.dfs("home"))
+print(g.bfs("moon"), g.reachable("home", "park"),
+    g.reachable("park", "home"), g.reachable("home", "home"))
+print(g.shortest_path("home", "park"), g.distance("home", "park"))
+print(g.shortest_path("park", "home"), g.distance("park", "home"),
+    g.shortest_path("home", "home"), g.distance("home", "home"))
+print(g.topo_sort(), g.has_cycle())
+let cyclic = graph_new()
+cyclic.link("x", "y")
+cyclic.link("y", "x")
+print(cyclic.topo_sort(), cyclic.has_cycle(),
+    cyclic.reachable("x", "y"))
+
+let u = unionfind_new()
+print(u.union("a", "b"), u.union("b", "c"), u.add("d"),
+    u.union("e", "f"))
+print(u.components(), u.size(), u.connected("a", "c"),
+    u.connected("a", "d"), u.connected("a", "ghost"))
+print(u.members("a"), u.members("e"), u.members("ghost"),
+    u.union("a", "c"), u.components())
+print(u.has("d"), u.has("ghost"), u.find("ghost"))

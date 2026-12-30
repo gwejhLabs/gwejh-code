@@ -1,0 +1,424 @@
+// Part of the self-hosting C emitter (ctx group):
+// Mono .. receiver_subst. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+// State emitter per function: type variable that known, signature
+// all function, type result function that being emitted, and counter
+// name temporary unik (map so that mutationnya visible to pemanggil).
+// Generic declarations and the instantiations discovered while
+// emitting. Signatures are stored encoded: functions and methods
+// as "T,U|param;param|return", records as "T|field:type;field:type".
+// A leading "!" marks a declaration outside the subset; it is
+// rejected with that message only when actually used, matching
+// monomorphization (an unused generic is never emitted).
+record Mono {
+    plain: {str: str},
+    fn_sigs: {str: str},
+    method_sigs: {str: str},
+    record_sigs: {str: str},
+    seen: {str: str},
+    queue: [str],
+    used: {str: str},
+    user_names: {str: str}
+}
+
+record Infer {
+    subst: {str: str},
+    error: str
+}
+
+record EmitCtx {
+    var_types: {str: str},
+    const_types: {str: str},
+    var_names: {str: str},
+    fn_rets: {str: str},
+    fn_params: {str: str},
+    externs: {str: str},
+    fn_async: {str: str},
+    lambda_nodes: {str: Node},
+    extra: {str: str},
+    shared: {str: int},
+    enums: {str: str},
+    ret_type: str,
+    counter: {str: int},
+    subst: {str: str},
+    mono: Mono,
+    records: {str: str},
+    defaults: {str: Node},
+    fn_defaults: {str: Node},
+    var_expr: {str: str},
+    cell_expr: {str: str},
+    boxed: {str: bool},
+    info: ClosureInfo,
+    finally_blocks: [Node],
+    finally_scopes: [[{str: str}]],
+    finally_loop_depths: [[int]],
+    loop_depths: [int],
+    queue_ok: bool,
+    std_fns: {str: bool},
+    record_parent: {str: str},
+    record_fields: {str: str},
+    record_methods: {str: str},
+    record_ifaces: {str: str},
+    iface_kind: {str: str},
+    iface_methods: {str: str},
+    method_sigs: {str: str},
+    method_has_body: {str: str},
+    method_required: {str: int},
+    fn_required: {str: int},
+    decl_order: [str],
+    method_order: [str],
+    default_keys: [str],
+    default_nodes: [Node]
+}
+
+// A fresh context sharing every registry of the base; callers
+// reset var_types/ret_type for a new function scope.
+fn clone_ctx(base: EmitCtx) -> EmitCtx {
+    return EmitCtx{var_types: base.var_types,
+        var_names: base.var_names,
+        const_types: base.const_types, fn_rets: base.fn_rets,
+        fn_params: base.fn_params, externs: base.externs,
+        fn_async: base.fn_async,
+        lambda_nodes: base.lambda_nodes, extra: base.extra,
+        shared: base.shared, enums: base.enums,
+        ret_type: base.ret_type,
+        counter: base.counter, subst: base.subst, mono: base.mono,
+        records: base.records, defaults: base.defaults,
+        fn_defaults: base.fn_defaults, var_expr: base.var_expr,
+        cell_expr: base.cell_expr, boxed: base.boxed,
+        info: base.info, finally_blocks: base.finally_blocks,
+        finally_scopes: base.finally_scopes,
+        finally_loop_depths: base.finally_loop_depths,
+        loop_depths: base.loop_depths,
+        queue_ok: base.queue_ok, std_fns: base.std_fns,
+        record_parent: base.record_parent,
+        record_fields: base.record_fields,
+        record_methods: base.record_methods,
+        record_ifaces: base.record_ifaces,
+        iface_kind: base.iface_kind,
+        iface_methods: base.iface_methods,
+        method_sigs: base.method_sigs,
+        method_has_body: base.method_has_body,
+        method_required: base.method_required,
+        fn_required: base.fn_required,
+        decl_order: base.decl_order,
+        method_order: base.method_order,
+        default_keys: base.default_keys,
+        default_nodes: base.default_nodes}
+}
+
+fn fresh_fn_ctx(base: EmitCtx, scope: str) -> EmitCtx {
+    let ctx = clone_ctx(base)
+    ctx.var_types = {}
+    ctx.var_names = {}
+    ctx.var_expr = {}
+    ctx.cell_expr = {}
+    ctx.boxed = {}
+    let empty_blocks: [Node] = []
+    let empty_scopes: [[{str: str}]] = []
+    let empty_loops: [[int]] = []
+    let empty_depths: [int] = []
+    ctx.finally_blocks = empty_blocks
+    ctx.finally_scopes = empty_scopes
+    ctx.finally_loop_depths = empty_loops
+    ctx.loop_depths = empty_depths
+    ctx.ret_type = "void"
+    for name in boxed_names_for(base.info, scope) {
+        ctx.boxed[name] = true
+    }
+    for cname in base.const_types {
+        mark_var(ctx, cname, base.const_types[cname])
+    }
+    return ctx
+}
+
+fn fn_name_of(node: Node) -> str {
+    if starts_with(node.text, "async fn ") {
+        return substr(node.text, 9, len(node.text))
+    }
+    return node_rest(node)
+}
+
+fn is_async_fn(node: Node) -> bool {
+    return starts_with(node.text, "async fn ")
+}
+
+fn is_lambda_name(name: str) -> bool {
+    return starts_with(name, "__lambda_")
+}
+
+// Future[int]/[str]/[bool]/[void] and Channel[int]/[str] only.
+fn is_future_type(ty: str) -> bool {
+    return ty == "Future[int]" || ty == "Future[str]" ||
+        ty == "Future[bool]" || ty == "Future[void]"
+}
+
+fn is_channel_type(ty: str) -> bool {
+    return ty == "Channel[int]" || ty == "Channel[str]"
+}
+
+fn inner_type(ty: str) -> str {
+    let open = index_of(ty, "[")
+    return substr(ty, open + 1, len(ty) - 1)
+}
+
+fn async_suffix(ty: str) -> str {
+    let inner = inner_type(ty)
+    if inner == "int" { return "i" }
+    if inner == "bool" { return "b" }
+    if inner == "void" { return "v" }
+    return "s"
+}
+
+// Name user that colliding with keyword C rejected clearly,
+// not menghasilkan C that gagal cc.
+fn is_c_keyword(name: str) -> bool {
+    let words = ["auto", "break", "case", "char", "const",
+        "continue", "default", "do", "double", "else", "enum",
+        "extern", "float", "for", "goto", "if", "inline", "int",
+        "long", "register", "restrict", "return", "short", "signed",
+        "sizeof", "static", "struct", "switch", "typedef", "union",
+        "unsigned", "void", "volatile", "while", "_Bool", "_Complex"]
+    for word in words {
+        if word == name { return true }
+    }
+    return false
+}
+
+fn emit_fail(msg: str) -> str {
+    print("error: emit subset: " + msg)
+    exit(1)
+    return ""
+}
+
+fn node_rest(node: Node) -> str {
+    let space = index_of(node.text, " ")
+    return space < 0 ? "" : substr(node.text, space + 1, len(node.text))
+}
+
+fn list_has(items: [str], wanted: str) -> bool {
+    for item in items {
+        if item == wanted { return true }
+    }
+    return false
+}
+
+// Split on a one-character separator at bracket depth zero, so
+// "Box[int],str" splits into two type arguments, not three.
+// Type text in a param/field node may contain spaces (tuple and
+// fn types); rejoin everything after the name.
+fn join_from(pieces: [str], start: int) -> str {
+    let out = ""
+    for i in range(len(pieces)) {
+        if i >= start {
+            out = out == "" ? pieces[i] : out + " " + pieces[i]
+        }
+    }
+    return out
+}
+
+fn split_top(text: str, sep: str) -> [str] {
+    let parts: [str] = []
+    if text == "" { return parts }
+    let depth = 0
+    let start = 0
+    for i in range(len(text)) {
+        let ch = substr(text, i, i + 1)
+        if ch == "[" || ch == "(" || ch == "{" { depth += 1 }
+        if ch == "]" || ch == ")" || ch == "}" { depth -= 1 }
+        if ch == sep && depth == 0 {
+            parts = append(parts, substr(text, start, i))
+            start = i + 1
+        }
+    }
+    return append(parts, substr(text, start, len(text)))
+}
+
+fn bracket_base(ty: str) -> str {
+    let open = index_of(ty, "[")
+    return open < 0 ? ty : substr(ty, 0, open)
+}
+
+fn bracket_args(ty: str) -> [str] {
+    let empty: [str] = []
+    let open = index_of(ty, "[")
+    if open < 0 || substr(ty, len(ty) - 1, len(ty)) != "]" {
+        return empty
+    }
+    return split_top(substr(ty, open + 1, len(ty) - 1), ",")
+}
+
+fn is_scalar_type(ty: str) -> bool {
+    return ty == "int" || ty == "str" || ty == "float" || ty == "bool"
+}
+
+// Syntactic record instantiation shape, e.g. Box[int]; whether the
+// record exists and the arguments are concrete is concrete_ok.
+fn is_generic_record_type(ty: str) -> bool {
+    let base = bracket_base(ty)
+    // Future[T]/Channel[T] are the async subset types, not
+    // generic records, even though they share the bracket shape.
+    return base != "" && base != ty && !is_scalar_type(base) &&
+        base != "void" && base != "Future" && base != "Channel" &&
+        len(bracket_args(ty)) > 0
+}
+
+fn is_record_type(ty: str, ctx: EmitCtx) -> bool {
+    return map_has(ctx.records, ty)
+}
+
+fn mangle_type(ty: str) -> str {
+    let out = ""
+    for i in range(len(ty)) {
+        let ch = substr(ty, i, i + 1)
+        if ch == "[" {
+            out = out + "_"
+        } else if ch == "]" {
+            out = out + ""
+        } else if ch == "?" {
+            out = out + "_opt"
+        } else if ch == "," {
+            out = out + "_"
+        } else if (ord(ch) >= 65 && ord(ch) <= 90) ||
+            (ord(ch) >= 97 && ord(ch) <= 122) ||
+            (ord(ch) >= 48 && ord(ch) <= 57) || ch == "_" {
+            out = out + ch
+        } else {
+            out = out + "_"
+        }
+    }
+    return out
+}
+
+fn c_record_name(ty: str) -> str {
+    return "GwRec_" + mangle_type(ty)
+}
+
+fn subst_type(ty: str, subst: {str: str}) -> str {
+    if map_has(subst, ty) { return subst[ty] }
+    if is_array_type(ty) {
+        return "[" + subst_type(elem_type(ty), subst) + "]"
+    }
+    if is_generic_record_type(ty) {
+        let args: [str] = []
+        for arg in bracket_args(ty) {
+            args = append(args, subst_type(arg, subst))
+        }
+        return bracket_base(ty) + "[" + join(args, ",") + "]"
+    }
+    if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
+        return subst_type(substr(ty, 0, len(ty) - 1), subst) + "?"
+    }
+    return ty
+}
+
+// A type pattern in a generic signature: a type parameter, a
+// concrete supported type, [T] or [scalar], or Name[T,...] for a
+// declared generic record. Tuples, fn types, maps, nested arrays
+// and T? are outside the subset.
+fn pattern_ok(ty: str, params: [str], mono: Mono,
+    allow_void: bool) -> bool {
+    if list_has(params, ty) { return true }
+    if is_scalar_type(ty) || ty == "str?" || ty == "bytes" ||
+        ty == "Queue" || is_enum_type(ty) || is_optional_type(ty) ||
+        is_result_type(ty) || is_tuple_type(ty) || is_fn_type(ty) ||
+        is_map_type(ty) { return true }
+    if map_has(mono.plain, ty) { return true }
+    if len(ty) > 0 && ord(substr(ty, 0, 1)) >= 65 &&
+        ord(substr(ty, 0, 1)) <= 90 && index_of(ty, "[") < 0 {
+        return true
+    }
+    if ty == "void" { return allow_void }
+    if is_array_type(ty) {
+        let elem = elem_type(ty)
+        return pattern_ok(elem, params, mono, false)
+    }
+    if is_generic_record_type(ty) && map_has(mono.record_sigs, bracket_base(ty)) {
+        let want = split(split(mono.record_sigs[bracket_base(ty)],
+            "|")[0], ",")
+        let args = bracket_args(ty)
+        if len(args) != len(want) { return false }
+        for arg in args {
+            if !pattern_ok(arg, params, mono, false) {
+                return false
+            }
+        }
+        return true
+    }
+    return false
+}
+
+fn concrete_ok(ty: str, mono: Mono) -> bool {
+    if ty == "" || !(is_scalar_type(ty) || ty == "str?" ||
+        ty == "bytes" || ty == "Queue" || is_enum_type(ty) ||
+        is_optional_type(ty) || is_result_type(ty) ||
+        is_tuple_type(ty) || is_fn_type(ty) || is_map_type(ty) ||
+        ty == "void" || is_future_type(ty) || is_channel_type(ty) ||
+        is_generic_record_type(ty) || map_has(mono.plain, ty) ||
+        (len(ty) > 0 && ord(substr(ty, 0, 1)) >= 65 &&
+            ord(substr(ty, 0, 1)) <= 90 && index_of(ty, "[") < 0) ||
+        (is_array_type(ty) && concrete_ok(elem_type(ty), mono))) {
+        return false
+    }
+    if is_generic_record_type(ty) {
+        if !map_has(mono.record_sigs, bracket_base(ty)) { return false }
+        let want = split(split(mono.record_sigs[bracket_base(ty)],
+            "|")[0], ",")
+        return len(bracket_args(ty)) == len(want)
+    }
+    return true
+}
+
+fn sig_type_params(sig: str) -> [str] {
+    let head = split(sig, "|")[0]
+    if head == "" {
+        let empty: [str] = []
+        return empty
+    }
+    return split(head, ",")
+}
+
+fn sig_param_types(sig: str) -> [str] {
+    let parts = split(sig, "|")
+    if len(parts) < 2 || parts[1] == "" {
+        let empty: [str] = []
+        return empty
+    }
+    return split(parts[1], ";")
+}
+
+fn sig_ret(sig: str) -> str {
+    let parts = split(sig, "|")
+    return len(parts) > 2 ? parts[2] : "void"
+}
+
+fn field_pattern(sig: str, field: str) -> str {
+    let parts = split(sig, "|")
+    if len(parts) < 2 || parts[1] == "" { return "" }
+    for spec in split(parts[1], ";") {
+        let colon = index_of(spec, ":")
+        if colon > 0 && substr(spec, 0, colon) == field {
+            return substr(spec, colon + 1, len(spec))
+        }
+    }
+    return ""
+}
+
+fn zip_subst(params: [str], args: [str]) -> {str: str} {
+    let subst: {str: str} = {}
+    for i in range(len(params)) {
+        if i < len(args) { subst[params[i]] = args[i] }
+    }
+    return subst
+}
+
+fn receiver_subst(rt: str, mono: Mono) -> {str: str} {
+    let params = sig_type_params(mono.record_sigs[bracket_base(rt)])
+    return zip_subst(params, bracket_args(rt))
+}

@@ -1,0 +1,397 @@
+// Part of the self-hosting C emitter (ctx group):
+// register_instance .. prototype_code. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+// Register one instantiation key ("fn|name|int,str",
+// "method|Box.get|int", "record|Box|int") and return its C name.
+// Discovery order is the queue order; the worklist in main emits
+// every queued function/method exactly once.
+fn register_instance(mono: Mono, key: str, preferred: str) -> str {
+    if map_has(mono.seen, key) { return mono.seen[key] }
+    if len(mono.queue) >= 128 {
+        return emit_fail("too many generic instantiations (limit 128)")
+    }
+    let name = preferred
+    while map_has(mono.used, name) { name = name + "_x" }
+    mono.used[name] = "1"
+    mono.seen[key] = name
+    mono.queue = append(mono.queue, key)
+    return name
+}
+
+fn register_record_type(mono: Mono, ty: str) {
+    if !is_generic_record_type(ty) || !concrete_ok(ty, mono) { return }
+    let key = "record|" + bracket_base(ty) + "|" +
+        join(bracket_args(ty), ",")
+    if map_has(mono.seen, key) { return }
+    // c_type derives these names from the type alone, so a clash
+    // with a user function cannot be renamed away; reject clearly.
+    let names = [c_record_name(ty),
+        "gw_print_rec_" + mangle_type(ty),
+        "gw_eq_rec_" + mangle_type(ty)]
+    for name in names {
+        if map_has(mono.used, name) {
+            emit_fail("C name collision for generic record " + ty +
+                ": " + name)
+        }
+    }
+    mono.used[names[1]] = "1"
+    mono.used[names[2]] = "1"
+    register_instance(mono, key, c_record_name(ty))
+}
+
+fn register_types(mono: Mono, types: [str]) {
+    for ty in types { register_record_type(mono, ty) }
+}
+
+// Unify one signature pattern with a concrete argument type,
+// binding type parameters in subst. Returns "" or an error text.
+fn unify_pattern(pattern: str, concrete: str, params: [str],
+    subst: {str: str}, display: str) -> str {
+    if list_has(params, pattern) {
+        if concrete == "" || concrete == "void" ||
+            concrete == "none" || concrete == "[]" {
+            return "type argument for " + pattern + " of " + display +
+                " is outside the emit subset, got " + concrete
+        }
+        if map_has(subst, pattern) && subst[pattern] != concrete {
+            return "conflicting type arguments for " + pattern +
+                " of " + display + ": " + subst[pattern] + " and " +
+                concrete
+        }
+        subst[pattern] = concrete
+        return ""
+    }
+    if is_array_type(pattern) {
+        if concrete == "[]" {
+            if list_has(params, elem_type(pattern)) {
+                return "cannot infer " + elem_type(pattern) + " of " +
+                    display + " from an empty array; write explicit " +
+                    "type arguments"
+            }
+            return ""
+        }
+        if !is_array_type(concrete) {
+            return display + " argument must be " + pattern +
+                ", got " + concrete
+        }
+        return unify_pattern(elem_type(pattern), elem_type(concrete),
+            params, subst, display)
+    }
+    if is_generic_record_type(pattern) {
+        if !is_generic_record_type(concrete) ||
+            bracket_base(concrete) != bracket_base(pattern) ||
+            len(bracket_args(concrete)) != len(bracket_args(pattern)) {
+            return display + " argument must be " + pattern +
+                ", got " + concrete
+        }
+        let pargs = bracket_args(pattern)
+        let cargs = bracket_args(concrete)
+        for i in range(len(pargs)) {
+            let err = unify_pattern(pargs[i], cargs[i], params, subst,
+                display)
+            if err != "" { return err }
+        }
+        return ""
+    }
+    if pattern == concrete { return "" }
+    if pattern == "str?" &&
+        (concrete == "str" || concrete == "none") { return "" }
+    if is_array_type(pattern) && concrete == "[]" { return "" }
+    return display + " argument must be " + pattern + ", got " + concrete
+}
+
+fn call_base(name: str) -> str {
+    return bracket_base(name)
+}
+
+fn call_explicit(name: str) -> [str] {
+    return bracket_args(name)
+}
+
+// Infer the substitution for one generic call from explicit type
+// arguments or from the argument types, like the native checker.
+fn infer_generic(base: str, explicit: [str], arg_nodes: [Node],
+    ctx: EmitCtx) -> Infer {
+    let subst: {str: str} = {}
+    let sig = ctx.mono.fn_sigs[base]
+    if substr(sig, 0, 1) == "!" {
+        return Infer{subst: subst, error: substr(sig, 1, len(sig))}
+    }
+    let params = sig_type_params(sig)
+    let wants = sig_param_types(sig)
+    if len(arg_nodes) != len(wants) {
+        return Infer{subst: subst, error: base + " needs " +
+            str(len(wants)) + " argument"}
+    }
+    if len(explicit) > 0 {
+        if len(explicit) != len(params) {
+            return Infer{subst: subst, error: base + " needs " +
+                str(len(params)) + " explicit type arguments, got " +
+                str(len(explicit))}
+        }
+        for i in range(len(params)) {
+            let arg = subst_type(explicit[i], ctx.subst)
+            if arg == "" || arg == "void" {
+                return Infer{subst: subst, error: "type argument " +
+                    arg + " for " + base +
+                    " is outside the emit subset"}
+            }
+            subst[params[i]] = arg
+        }
+    }
+    for i in range(len(wants)) {
+        let concrete = node_type(arg_nodes[i], ctx)
+        if concrete == "" {
+            return Infer{subst: subst, error: "cannot infer the type " +
+                "of argument " + str(i + 1) + " of " + base}
+        }
+        let err = unify_pattern(wants[i], concrete, params, subst, base)
+        if err != "" { return Infer{subst: subst, error: err} }
+    }
+    for param in params {
+        if !map_has(subst, param) {
+            return Infer{subst: subst, error: "cannot infer type " +
+                "parameter " + param + " of " + base +
+                "; write explicit type arguments"}
+        }
+    }
+    return Infer{subst: subst, error: ""}
+}
+
+fn subst_types(types: [str], subst: {str: str}) -> [str] {
+    let out: [str] = []
+    for ty in types { out = append(out, subst_type(ty, subst)) }
+    return out
+}
+
+// Shared user-call emission (plain, generic instantiation, method)
+// with left-to-right argument evaluation preserved through temps.
+fn emit_user_call(c_name: str, display: str, wants: [str],
+    arg_nodes: [Node], ctx: EmitCtx) -> str {
+    if len(wants) != len(arg_nodes) {
+        return emit_fail(display + " needs " + str(len(wants)) +
+            " argument")
+    }
+    let parts: [str] = []
+    let any_call = false
+    for kid in arg_nodes {
+        if contains_call(kid) { any_call = true }
+    }
+    let prefix = ""
+    for i in range(len(wants)) {
+        if !kind_fits(wants[i], arg_nodes[i], ctx) {
+            return emit_fail("argument " + str(i + 1) + " " + display +
+                ": needs " + wants[i])
+        }
+        let emitted = emit_expr_want(arg_nodes[i], ctx, wants[i])
+        if any_call && len(wants) > 1 {
+            let tmp = fresh(ctx, "a")
+            prefix = prefix + decl_of(wants[i], tmp, ctx) + " = " +
+                emitted + "; "
+            parts = append(parts, tmp)
+        } else {
+            parts = append(parts, emitted)
+        }
+    }
+    if prefix != "" {
+        return "({ " + prefix + c_name + "(" + join(parts, ", ") +
+            "); })"
+    }
+    return c_name + "(" + join(parts, ", ") + ")"
+}
+
+fn find_generic_fn(fns: [Node], base: str) -> Node {
+    for kid in fns {
+        if kid.kind == "fn" && index_of(node_rest(kid), ".") < 0 &&
+            bracket_base(node_rest(kid)) == base &&
+            index_of(node_rest(kid), "[") >= 0 {
+            return kid
+        }
+    }
+    return nd("missing", "missing")
+}
+
+fn find_method_fn(fns: [Node], key_name: str) -> Node {
+    for kid in fns {
+        if kid.kind == "fn" &&
+            (node_rest(kid) == key_name ||
+                starts_with(node_rest(kid), key_name + "[")) {
+            return kid
+        }
+    }
+    return nd("missing", "missing")
+}
+
+fn find_record_node(records: [Node], base: str) -> Node {
+    for kid in records {
+        if kid.kind == "record" &&
+            bracket_base(split(node_rest(kid), " ")[0]) == base {
+            return kid
+        }
+    }
+    return nd("missing", "missing")
+}
+
+fn print_field_code(expr: str, ty: str, ctx: EmitCtx) -> str {
+    if ty == "int" { return "printf(\"%lld\", " + expr + "); " }
+    if ty == "ptr" {
+        return "printf(\"%lld\", (long long)(" + expr + ")); "
+    }
+    if ty == "str" { return "printf(\"%s\", " + expr + "); " }
+    if ty == "bool" {
+        return "printf(\"%s\", " + expr + " ? \"true\" : \"false\"); "
+    }
+    if ty == "float" {
+        return "{ char _gw_buf[64]; printf(\"%s\", gw_fmt_float(" +
+            expr + ", _gw_buf)); } "
+    }
+    if ty == "str?" {
+        // Inside a record native prints an optional as [x] or [].
+        return "if (" + expr + " != NULL) { printf(\"[%s]\", " +
+            expr + "); } else { printf(\"[]\"); } "
+    }
+    if is_optional_record_type(ty, ctx) {
+        return "if (" + expr + " != NULL) { printf(\"[%s]\", " +
+            "gw_str_rec_" + optional_base(ty) + "(" + expr +
+            ", 0)); } else { printf(\"[]\"); } "
+    }
+    if is_generic_record_type(ty) {
+        return "gw_print_rec_" + mangle_type(ty) + "(" + expr + "); "
+    }
+    if is_record_type(ty, ctx) {
+        return "gw_print_rec_" + ty + "(" + expr + "); "
+    }
+    if is_map_type(ty) {
+        return "gw_map_print_" + map_suffix(ty, ctx) + "(" + expr + "); "
+    }
+    return "gw_print_" + arr_suffix(ty, ctx) + "(" + expr + "); "
+}
+
+fn eq_field_code(left: str, right: str, ty: str, ctx: EmitCtx) -> str {
+    if ty == "str" {
+        return "strcmp(" + left + ", " + right + ") == 0"
+    }
+    if ty == "str?" {
+        return "(" + left + " == " + right + " || (" + left +
+            " != NULL && " + right + " != NULL && strcmp(" + left +
+            ", " + right + ") == 0))"
+    }
+    if is_generic_record_type(ty) {
+        return "gw_eq_rec_" + mangle_type(ty) + "(" + left + ", " +
+            right + ")"
+    }
+    if is_record_type(ty, ctx) {
+        return "gw_eq_rec_" + ty + "(" + left + ", " + right + ")"
+    }
+    if is_map_type(ty) {
+        return "gw_map_eq_" + map_suffix(ty, ctx) + "(" + left + ", " +
+            right + ")"
+    }
+    if is_enum_type(ty) || is_any_optional_type(ty, ctx) ||
+        is_tuple_type(ty) || is_result_type(ty) {
+        return eq_code(ty, left, right, ctx)
+    }
+    if is_array_type(ty) {
+        return "gw_eq_" + arr_suffix(ty, ctx) + "(" + left + ", " + right + ")"
+    }
+    return left + " == " + right
+}
+
+// One C struct typedef per record instantiation, nested record
+// fields first so their typedefs are already declared.
+fn record_typedef(key: str, records: [Node], mono: Mono,
+    done: {str: str}, visiting: {str: str}, ctx: EmitCtx) -> str {
+    if map_has(done, key) { return "" }
+    if map_has(visiting, key) {
+        return emit_fail("recursive generic record outside the emit " +
+            "subset: " + key)
+    }
+    visiting[key] = "1"
+    let parts = split(key, "|")
+    let base = parts[1]
+    let args = split(parts[2], ",")
+    let subst = zip_subst(sig_type_params(mono.record_sigs[base]), args)
+    let node = find_record_node(records, base)
+    let out = ""
+    let fields = ""
+    for kid in node.kids {
+        if kid.kind == "field" {
+            let pieces = split(kid.text, " ")
+            let ty = subst_type(join_from(pieces, 2), subst)
+            if !concrete_ok(ty, mono) {
+                return emit_fail("record field type outside the emit " +
+                    "subset: " + base + "." + pieces[1] + ": " + ty)
+            }
+            if is_generic_record_type(ty) {
+                register_record_type(mono, ty)
+                let nested = "record|" + bracket_base(ty) + "|" +
+                    join(bracket_args(ty), ",")
+                out = out + record_typedef(nested, records, mono, done,
+                    visiting, ctx)
+            }
+            fields = fields + "    " + decl_of(ty, pieces[1], ctx) + ";\n"
+        }
+    }
+    done[key] = "1"
+    return out + "typedef struct {\n" + fields + "} " +
+        mono.seen[key] + ";\n"
+}
+
+fn record_helper_protos(key: str, mono: Mono) -> str {
+    let parts = split(key, "|")
+    let ty = parts[1] + "[" + parts[2] + "]"
+    let name = mono.seen[key]
+    return "static void gw_print_rec_" + mangle_type(ty) + "(" + name +
+        " v);\n" + "static int gw_eq_rec_" + mangle_type(ty) + "(" +
+        name + " a, " + name + " b);\n"
+}
+
+fn record_helper_defs(key: str, records: [Node], mono: Mono,
+    ctx: EmitCtx) -> str {
+    let parts = split(key, "|")
+    let base = parts[1]
+    let ty = base + "[" + parts[2] + "]"
+    let subst = zip_subst(sig_type_params(mono.record_sigs[base]),
+        split(parts[2], ","))
+    let node = find_record_node(records, base)
+    let print_out = "static __attribute__((unused)) void gw_print_rec_" + mangle_type(ty) +
+        "(" + mono.seen[key] + " v) { printf(\"" + ty + "{\"); "
+    let eq_parts: [str] = []
+    let first = true
+    for kid in node.kids {
+        if kid.kind == "field" {
+            let pieces = split(kid.text, " ")
+            let field_ty = subst_type(join_from(pieces, 2), subst)
+            if !first { print_out = print_out + "printf(\", \"); " }
+            first = false
+            print_out = print_out + "printf(\"" + pieces[1] +
+                ": \"); " + print_field_code("v." + pieces[1], field_ty, ctx)
+            eq_parts = append(eq_parts, eq_field_code("a." + pieces[1],
+                "b." + pieces[1], field_ty, ctx))
+        }
+    }
+    print_out = print_out + "printf(\"}\"); }\n"
+    let eq_out = "static __attribute__((unused)) int gw_eq_rec_" + mangle_type(ty) + "(" +
+        mono.seen[key] + " a, " + mono.seen[key] + " b) { return " +
+        (len(eq_parts) == 0 ? "1" : join(eq_parts, " && ")) + "; }\n"
+    return print_out + eq_out
+}
+
+fn prototype_code(c_name: str, param_types: [str], ret: str,
+    ctx: EmitCtx) -> str {
+    let decls: [str] = []
+    for ty in param_types {
+        decls = append(decls, decl_of(ty, "", ctx))
+    }
+    let ret_decl = c_type(ret, ctx)
+    let sep = substr(ret_decl, len(ret_decl) - 1, len(ret_decl)) == "*" ?
+        "" : " "
+    return ret_decl + sep + c_name + "(" +
+        (len(decls) == 0 ? "void" : join(decls, ", ")) + ");\n"
+}

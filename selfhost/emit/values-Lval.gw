@@ -1,0 +1,412 @@
+// Part of the self-hosting C emitter (values group):
+// Lval .. buf_value_at. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+// Result mengurai target assign: type target, statement awalan
+// (materialisasi basis record), and kode C that can diassign.
+record Lval {
+    ty: str,
+    prefix: str,
+    code: str
+}
+
+fn is_map_type(ty: str) -> bool {
+    return len(ty) > 6 && substr(ty, 0, 5) == "{str:" &&
+        substr(ty, len(ty) - 1, len(ty)) == "}"
+}
+
+fn map_value_type(ty: str) -> str {
+    return substr(ty, 5, len(ty) - 1)
+}
+
+// Helper suffix per map value type, same letters as arrays.
+fn map_suffix(ty: str, ctx: EmitCtx) -> str {
+    let value = map_value_type(ty)
+    if value == "int" { return "i" }
+    if value == "str" { return "s" }
+    if value == "bool" { return "b" }
+    if value == "float" { return "f" }
+    if value == "bytes" { return "bytes" }
+    if is_enum_type(value) { return "enum_" + enum_name_of(value) }
+    if is_object_type(value, ctx) { return "obj_" + value }
+    if is_record_type(value, ctx) { return "rec_" + value }
+    if is_map_type(value) { return "map_" + map_suffix(value, ctx) }
+    return "f"
+}
+
+// Type field record in subset: scalar without str?, record other,
+// or array scalar/[record]. Map, opsional, and array nested
+// outside the subset.
+fn field_supported_type(ty: str, ctx: EmitCtx) -> bool {
+    if ty == "void" || ty == "" ||
+        is_future_type(ty) || is_channel_type(ty) {
+        return false
+    }
+    return supported_type(ty, ctx)
+}
+
+// Field record terdaftar as "name:type;name:type" in
+// ctx.records; urutannya order declarations (for print native).
+fn record_fields(name: str, ctx: EmitCtx) -> [str] {
+    if !map_has(ctx.records, name) || ctx.records[name] == "" {
+        let empty: [str] = []
+        return empty
+    }
+    return split(ctx.records[name], ";")
+}
+
+fn entry_name(entry: str) -> str {
+    return substr(entry, 0, index_of(entry, ":"))
+}
+
+fn entry_type(entry: str) -> str {
+    return substr(entry, index_of(entry, ":") + 1, len(entry))
+}
+
+fn field_type(rec: str, fname: str, ctx: EmitCtx) -> str {
+    for entry in record_fields(rec, ctx) {
+        if entry_name(entry) == fname { return entry_type(entry) }
+    }
+    return ""
+}
+
+// Name C function: method Dot.geser becomes gw_m_Titik_geser;
+// fn main becomes _gw_main so that not conflicts with
+// int main(void) pembungkus C.
+fn c_fn_name(name: str) -> str {
+    if index_of(name, ".") >= 0 {
+        return "gw_m_" + join(split(name, "."), "_")
+    }
+    return name == "main" ? "_gw_main" : name
+}
+
+// Call function user or method: argument dicek terhadap
+// signature, that missing filled with default parameter when exists, and
+// order evaluation left-to-right kept through temporary when exists
+// call in argument/default. `nodes` for method already
+// including the receiver as argument first (self).
+fn emit_call_args(cname: str, label: str, wants: [str],
+    nodes: [Node], ctx: EmitCtx) -> str {
+    if len(nodes) > len(wants) {
+        return emit_fail(label + " needs " + str(len(wants)) +
+            " argument")
+    }
+    let full: [Node] = []
+    for i in range(len(wants)) {
+        if i < len(nodes) {
+            full = append(full, nodes[i])
+        } else if map_has(ctx.fn_defaults, label + "#" + str(i)) {
+            full = append(full, ctx.fn_defaults[label + "#" + str(i)])
+        } else {
+            return emit_fail(label + " needs " + str(len(wants)) +
+                " argument")
+        }
+    }
+    let any_call = false
+    for kid in full {
+        if contains_call(kid) { any_call = true }
+    }
+    let parts: [str] = []
+    let prefix = ""
+    for i in range(len(wants)) {
+        if !kind_fits(wants[i], full[i], ctx) {
+            return emit_fail("argument " + str(i + 1) + " " + label +
+                ": needs " + wants[i])
+        }
+        let emitted = emit_expr_want(full[i], ctx, wants[i])
+        if any_call && len(wants) > 1 {
+            let tmp = fresh(ctx, "a")
+            prefix = prefix + decl_of(wants[i], tmp, ctx) + " = " +
+                emitted + "; "
+            parts = append(parts, tmp)
+        } else {
+            parts = append(parts, emitted)
+        }
+    }
+    if prefix != "" {
+        return "({ " + prefix + cname + "(" + join(parts, ", ") +
+            "); })"
+    }
+    return cname + "(" + join(parts, ", ") + ")"
+}
+
+// Three-argument helper call, left-to-right order preserved.
+fn emit_call3(helper: str, a_node: Node, a_ty: str, b_node: Node,
+    b_ty: str, c_node: Node, c_ty: str, ctx: EmitCtx) -> str {
+    let a = emit_expr_want(a_node, ctx, a_ty)
+    let b = emit_expr_want(b_node, ctx, b_ty)
+    let c = emit_expr_want(c_node, ctx, c_ty)
+    if !contains_call(a_node) && !contains_call(b_node) &&
+        !contains_call(c_node) {
+        return helper + "(" + a + ", " + b + ", " + c + ")"
+    }
+    let ta = fresh(ctx, "a")
+    let tb = fresh(ctx, "b")
+    let tc = fresh(ctx, "c")
+    return "({ " + decl_of(a_ty, ta, ctx) + " = " + a + "; " +
+        decl_of(b_ty, tb, ctx) + " = " + b + "; " + decl_of(c_ty, tc, ctx) +
+        " = " + c + "; " + helper + "(" + ta + ", " + tb + ", " +
+        tc + "); })"
+}
+
+// Target assign: variable, or field record from basis apa pun
+// (variable, field nested, index array record, result function).
+// Basis materialized once to temporary so that side effects
+// not run twice and alias still points to record that same.
+// Assign to element array rejected: array immutable, like native.
+fn emit_assign_target(node: Node, ctx: EmitCtx) -> Lval {
+    if node.kind == "var" {
+        let name = node_rest(node)
+        if !map_has(ctx.var_types, name) {
+            emit_fail("assign to target unknown " + name)
+        }
+        return Lval{ty: ctx.var_types[name], prefix: "",
+            code: lhs_of(ctx, name)}
+    }
+    if node.kind == "field" {
+        let base = node.kids[0]
+        let bt = node_type(base, ctx)
+        let fname = node_rest(node)
+        if is_generic_record_type(bt) {
+            let pattern = field_pattern(
+                ctx.mono.record_sigs[bracket_base(bt)], fname)
+            if pattern == "" {
+                emit_fail("unknown field " + bracket_base(bt) + "." +
+                    fname)
+            }
+            let gfty = subst_type(pattern,
+                receiver_subst(bt, ctx.mono))
+            register_record_type(ctx.mono, bt)
+            if base.kind == "var" {
+                return Lval{ty: gfty, prefix: "",
+                    code: lhs_of(ctx, node_rest(base)) + "." + fname}
+            }
+            let inner = emit_assign_target(base, ctx)
+            return Lval{ty: gfty, prefix: inner.prefix,
+                code: inner.code + "." + fname}
+        }
+        if is_object_record_type(bt, ctx) {
+            let ofty = field_type_of(bt, fname, ctx)
+            if ofty == "" {
+                emit_fail("record " + bt + " has no field " + fname)
+            }
+            let otmp = fresh(ctx, "t")
+            return Lval{ty: ofty, prefix: decl_of(bt, otmp, ctx) +
+                " = " + emit_expr_want(base, ctx, bt) + ";\n",
+                code: otmp + "->" + fname}
+        }
+        if !is_record_type(bt, ctx) {
+            emit_fail("assign field ." + fname + " for type " + bt)
+        }
+        let fty = field_type(bt, fname, ctx)
+        if fty == "" {
+            emit_fail("record " + bt + " has no field " + fname)
+        }
+        let tmp = fresh(ctx, "t")
+        let prefix = decl_of(bt, tmp, ctx) + " = " +
+            emit_expr_want(base, ctx, bt) + ";\n"
+        return Lval{ty: fty, prefix: prefix,
+            code: tmp + "->f_" + fname}
+    }
+    if node.kind == "index" {
+        emit_fail("assign to element array (array immutable, " +
+            "use append then assign the result)")
+    }
+    emit_fail("assign to target " + node.kind)
+    return Lval{ty: "", prefix: "", code: ""}
+}
+
+// Index assignment mutates the shared map table, so the change is
+// visible through every alias, like native. Plain assignment runs
+// base, key, then value; compound assignment reads the current
+// value (trapping on a missing key) before the value runs.
+fn emit_index_assign(node: Node, ctx: EmitCtx) -> str {
+    let target = node.kids[0]
+    let base = target.kids[0]
+    let key = target.kids[1]
+    let value = node.kids[1]
+    let op = node_rest(node)
+    let bt = node_type(base, ctx)
+    if !is_map_type(bt) || !supported_type(bt, ctx) {
+        return emit_fail("index assignment is only for maps in " +
+            "the subset, not " + bt)
+    }
+    if node_type(key, ctx) != "str" {
+        return emit_fail("map index assignment needs a str key")
+    }
+    let value_ty = map_value_type(bt)
+    let sfx = map_suffix(bt, ctx)
+    let map_tmp = fresh(ctx, "m")
+    let key_tmp = fresh(ctx, "k")
+    let val_tmp = fresh(ctx, "v")
+    let head = "({ " + c_type(bt, ctx) + " " + map_tmp + " = " +
+        emit_expr_want(base, ctx, bt) + "; const char *" + key_tmp +
+        " = " + emit_expr_want(key, ctx, "str") + "; "
+    if op == "" {
+        if !kind_fits(value_ty, value, ctx) {
+            return emit_fail("map assignment needs a " + value_ty +
+                " value")
+        }
+        return head + decl_of(value_ty, val_tmp, ctx) + " = " +
+            emit_expr_want(value, ctx, value_ty) + "; gw_map_put_" +
+            sfx + "(" + map_tmp + ", " + key_tmp + ", " + val_tmp +
+            "); });\n"
+    }
+    if node_type(value, ctx) != value_ty {
+        return emit_fail("compound map assignment " + op + "= " +
+            value_ty + " with " + node_type(value, ctx))
+    }
+    let cur_tmp = fresh(ctx, "cur")
+    let combined = ""
+    if value_ty == "str" && op == "+" {
+        combined = "gw_concat(" + cur_tmp + ", " + val_tmp + ")"
+    } else if value_ty == "int" && op == "+" {
+        combined = "gw_iadd(" + cur_tmp + ", " + val_tmp + ")"
+    } else if value_ty == "int" && op == "-" {
+        combined = "gw_isub(" + cur_tmp + ", " + val_tmp + ")"
+    } else if value_ty == "int" && op == "*" {
+        combined = "gw_imul(" + cur_tmp + ", " + val_tmp + ")"
+    } else if value_ty == "int" && op == "/" {
+        combined = "gw_idiv(" + cur_tmp + ", " + val_tmp + ")"
+    } else if value_ty == "int" && op == "%" {
+        combined = "gw_imod(" + cur_tmp + ", " + val_tmp + ")"
+    } else if value_ty == "float" && op == "%" {
+        combined = "gw_fmod(" + cur_tmp + ", " + val_tmp + ")"
+    } else if value_ty == "float" && (op == "+" || op == "-" ||
+        op == "*" || op == "/") {
+        combined = "(" + cur_tmp + " " + op + " " + val_tmp + ")"
+    } else {
+        return emit_fail("compound map assignment " + op + "= for " +
+            value_ty)
+    }
+    return head + decl_of(value_ty, cur_tmp, ctx) + " = gw_map_at_" + sfx +
+        "(" + map_tmp + ", " + key_tmp + "); " +
+        decl_of(value_ty, val_tmp, ctx) + " = " +
+        emit_expr_want(value, ctx, value_ty) + "; gw_map_put_" + sfx +
+        "(" + map_tmp + ", " + key_tmp + ", " + combined + "); });\n"
+}
+
+// for-pair binds an int index first: over a map the second name is
+// the key (from the same key snapshot as plain for), over an array
+// the element, over range(...) the value.
+fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
+    let names = split(node_rest(node), " ")
+    let first = names[0]
+    let second = names[1]
+    let source = node.kids[0]
+    if source.kind == "call" && node_rest(source) == "range" {
+        if len(source.kids) < 1 || len(source.kids) > 2 {
+            return emit_fail("range needs 1-2 argument")
+        }
+        for kid in source.kids {
+            if node_type(kid, ctx) != "int" {
+                return emit_fail("range needs int")
+            }
+        }
+        let start = len(source.kids) >= 2 ?
+            emit_expr(source.kids[0], ctx) : "0"
+        let end_expr = emit_expr(
+            source.kids[len(source.kids) >= 2 ? 1 : 0], ctx)
+        let start_tmp = fresh(ctx, "start")
+        let end_tmp = fresh(ctx, "end")
+        let idx_tmp = fresh(ctx, "i")
+        mark_var(ctx, first, "int")
+        mark_var(ctx, second, "int")
+        return "{ long long " + start_tmp + " = " + start +
+            "; long long " + end_tmp + " = " + end_expr +
+            "; long long " + idx_tmp + " = 0; for (long long " +
+            second + " = " + start_tmp + "; " + second + " < " +
+            end_tmp + "; " + second + "++, " + idx_tmp +
+            "++) { long long " + first + " = " + idx_tmp + ";\n" +
+            emit_block(node.kids[1], ctx) + "} }\n"
+    }
+    let ty = node_type(source, ctx)
+    if is_map_type(ty) && supported_type(ty, ctx) {
+        let keys_tmp = fresh(ctx, "keys")
+        let idx_tmp = fresh(ctx, "i")
+        let emitted = emit_expr_want(source, ctx, ty)
+        mark_var(ctx, first, "int")
+        mark_var(ctx, second, "str")
+        return "{ GwArrS " + keys_tmp + " = gw_map_keys_" +
+            map_suffix(ty, ctx) + "(" + emitted + "); for (long long " +
+            idx_tmp + " = 0; " + idx_tmp + " < " + keys_tmp +
+            ".len; " + idx_tmp + "++) { long long " + first + " = " +
+            idx_tmp + "; const char *" + second + " = " + keys_tmp +
+            ".data[" + idx_tmp + "];\n" +
+            emit_block(node.kids[1], ctx) + "} }\n"
+    }
+    if is_array_type(ty) && supported_type(ty, ctx) {
+        let arr_tmp = fresh(ctx, "arr")
+        let idx_tmp = fresh(ctx, "i")
+        let emitted = emit_expr_want(source, ctx, ty)
+        mark_var(ctx, first, "int")
+        mark_var(ctx, second, elem_type(ty))
+        return "{ " + c_type(ty, ctx) + " " + arr_tmp + " = " + emitted +
+            "; for (long long " + idx_tmp + " = 0; " + idx_tmp +
+            " < " + arr_tmp + ".len; " + idx_tmp + "++) { long long " +
+            first + " = " + idx_tmp + "; " +
+            decl_of(elem_type(ty), second, ctx) + " = " + arr_tmp +
+            ".data[" + idx_tmp + "];\n" +
+            emit_block(node.kids[1], ctx) + "} }\n"
+    }
+    return emit_fail("for-pair only over range(...), an array, or " +
+        "a map, not " + ty)
+}
+
+// C statement appending a value of type ty to buffer b. depth is
+// the C expression for this value's nesting depth: native counts
+// every record, map, and array level and prints "..." at depth
+// 64, so a cyclic record reached through a map or an array
+// truncates exactly where native truncates it. level only names
+// the generated loop variables, so nested arrays do not collide.
+fn buf_value(ty: str, expr: str, depth: str, ctx: EmitCtx) -> str {
+    return buf_value_at(ty, expr, depth, ctx, 0)
+}
+
+fn buf_value_at(ty: str, expr: str, depth: str, ctx: EmitCtx,
+    level: int) -> str {
+    if ty == "int" { return "gw_buf_int(b, " + expr + "); " }
+    if ty == "ptr" {
+        // Inside a record native prints a ptr field as its raw
+        // address integer, unlike a top-level ptr ("ptr:<n>").
+        return "gw_buf_int(b, (long long)(" + expr + ")); "
+    }
+    if ty == "float" { return "gw_buf_float(b, " + expr + "); " }
+    if ty == "bool" {
+        return "gw_buf_puts(b, " + expr + " ? \"true\" : \"false\"); "
+    }
+    if ty == "str" { return "gw_buf_puts(b, " + expr + "); " }
+    if is_record_type(ty, ctx) {
+        return "gw_buf_rec_" + ty + "(b, " + expr + ", " + depth +
+            "); "
+    }
+    if is_optional_record_type(ty, ctx) {
+        return "if (" + expr + ") { gw_buf_puts(b, \"[\"); " +
+            "gw_buf_rec_" + optional_base(ty) + "(b, " + expr +
+            ", " + depth + "); gw_buf_puts(b, \"]\"); } else { " +
+            "gw_buf_puts(b, \"[]\"); } "
+    }
+    if is_map_type(ty) && supported_type(ty, ctx) {
+        return "gw_buf_puts(b, gw_map_str_" + map_suffix(ty, ctx) +
+            "_d(" + expr + ", " + depth + ")); "
+    }
+    if !is_array_type(ty) {
+        return "gw_buf_puts(b, " +
+            str_expr_code_in(ty, expr, true, ctx) + "); "
+    }
+    let elem = elem_type(ty)
+    let var = level == 0 ? "i" : "i" + str(level)
+    return "{ if (" + depth + " >= 64) { gw_buf_puts(b, \"...\"); " +
+        "} else { gw_buf_puts(b, \"[\"); " +
+        "for (long long " + var + " = 0; " + var + " < " + expr +
+        ".len; " + var + "++) { if (" + var +
+        ") gw_buf_puts(b, \", \"); " +
+        buf_value_at(elem, expr + ".data[" + var + "]",
+            "(" + depth + " + 1)", ctx, level + 1) +
+        "} gw_buf_puts(b, \"]\"); } } "
+}

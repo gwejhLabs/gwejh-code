@@ -1,0 +1,243 @@
+// Part of the self-hosting C emitter (stmt group): ord/chr, path, and text-form helpers.
+// One of three c_header template parts, split so each file
+// stays short; c_header concatenates them in order, so the
+// emitted C is byte-identical. Not a standalone program.
+
+import "../parselib.gw"
+
+fn c_header_part3(ctx: EmitCtx, record_names: [str],
+    fn_nodes: [Node]) -> str {
+    let out = ""
+    out = out + "static __attribute__((unused)) long long gw_ord(const char *s) {\n"
+    out = out + "    const unsigned char *p = (const unsigned char *)s;\n"
+    out = out + "    if (!*p) return -1;\n"
+    out = out + "    if (*p < 0x80) return *p;\n"
+    out = out + "    int need; long long cp;\n"
+    out = out + "    if ((*p & 0xE0) == 0xC0) { need = 1; cp = *p & 0x1F; }\n"
+    out = out + "    else if ((*p & 0xF0) == 0xE0) { need = 2; cp = *p & 0x0F; }\n"
+    out = out + "    else if ((*p & 0xF8) == 0xF0) { need = 3; cp = *p & 0x07; }\n"
+    out = out + "    else return *p;\n"
+    out = out + "    for (int i = 1; i <= need; i++) {\n"
+    out = out + "        if ((p[i] & 0xC0) != 0x80) return *p;\n"
+    out = out + "        cp = (cp << 6) | (p[i] & 0x3F);\n"
+    out = out + "    }\n"
+    out = out + "    return cp;\n"
+    out = out + "}\n"
+    out = out + "static __attribute__((unused)) GwArrI gw_parse_int_try(const char *s) {\n"
+    out = out + "    GwArrI r; r.data = NULL; r.len = 0;\n"
+    out = out + "    const char *p = s;\n"
+    out = out + "    if (*p == '+' || *p == '-') p++;\n"
+    out = out + "    if (!*p) return r;\n"
+    out = out + "    for (const char *q = p; *q; q++)\n"
+    out = out + "        if (*q < '0' || *q > '9') return r;\n"
+    out = out + "    errno = 0; char *end;\n"
+    out = out + "    long long v = strtoll(s, &end, 10);\n"
+    out = out + "    if (errno || *end) return r;\n"
+    out = out + "    r.data = malloc(sizeof(long long)); r.data[0] = v; r.len = 1;\n"
+    out = out + "    return r;\n"
+    out = out + "}\n"
+    out = out + "static __attribute__((unused)) GwArrF gw_parse_float_try(const char *s) {\n"
+    out = out + "    GwArrF r; r.data = NULL; r.len = 0;\n"
+    out = out + "    const char *p = s;\n"
+    out = out + "    if (*p == '+' || *p == '-') p++;\n"
+    out = out + "    if (!((*p >= '0' && *p <= '9') || *p == '.')) return r;\n"
+    out = out + "    char *end;\n"
+    out = out + "    double v = strtod(s, &end);\n"
+    out = out + "    if (end == s || *end || isinf(v) || isnan(v)) return r;\n"
+    out = out + "    r.data = malloc(sizeof(double)); r.data[0] = v; r.len = 1;\n"
+    out = out + "    return r;\n"
+    out = out + "}\n"
+    out = out + "static __attribute__((unused)) const char *gw_env(const char *name) {\n"
+    out = out + "    const char *v = getenv(name);\n"
+    out = out + "    return v ? v : \"\";\n"
+    out = out + "}\n"
+    out = out + "static __attribute__((unused)) const char *gw_env_get(const char *name, const char *fallback) {\n"
+    out = out + "    const char *v = getenv(name);\n"
+    out = out + "    return v ? v : fallback;\n"
+    out = out + "}\n"
+    out = out + "static __attribute__((unused)) const char *gw_cwd(void) {\n"
+    out = out + "    size_t cap = 256;\n"
+    out = out + "    for (;;) {\n"
+    out = out + "        char *buf = (char *)malloc(cap);\n"
+    out = out + "        if (getcwd(buf, cap)) return buf;\n"
+    out = out + "        free(buf);\n"
+    out = out + "        if (errno != ERANGE) return \"\";\n"
+    out = out + "        cap *= 2;\n"
+    out = out + "    }\n"
+    out = out + "}\n"
+    out = out +
+        "static __attribute__((unused)) GwArrS gw_split_ws(const char *s) {\n" +
+        "    if (strlen(s) > 16777216) {\n" +
+        "        fprintf(stderr, \"split_ws result too large\\n\"); exit(1);\n" +
+        "    }\n" +
+        "    GwArrS r; r.data = NULL; r.len = 0;\n" +
+        "    long long cap = 0;\n" +
+        "    const char *p = s;\n" +
+        "    while (*p) {\n" +
+        "        while (*p && gw_is_space(*p)) p++;\n" +
+        "        if (!*p) break;\n" +
+        "        const char *start = p;\n" +
+        "        while (*p && !gw_is_space(*p)) p++;\n" +
+        "        if (r.len >= 100000) {\n" +
+        "            fprintf(stderr, \"split_ws result too large\\n\"); exit(1);\n" +
+        "        }\n" +
+        "        if (r.len == cap) {\n" +
+        "            cap = cap ? cap * 2 : 16;\n" +
+        "            r.data = realloc(r.data, sizeof(const char *) * (size_t)cap);\n" +
+        "        }\n" +
+        "        size_t n = (size_t)(p - start);\n" +
+        "        char *part = (char *)malloc(n + 1);\n" +
+        "        memcpy(part, start, n); part[n] = 0;\n" +
+        "        r.data[r.len++] = part;\n" +
+        "    }\n" +
+        "    return r;\n" +
+        "}\n" +
+        "static __attribute__((unused)) double gw_sqrt(double x) {\n" +
+        "    if (isnan(x) || x < 0) return NAN;\n" +
+        "    if (x == 0 || isinf(x)) return x;\n" +
+        "#if defined(__x86_64__)\n" +
+        "    double r;\n" +
+        "    __asm__(\"sqrtsd %1, %0\" : \"=x\"(r) : \"x\"(x));\n" +
+        "    return r;\n" +
+        "#else\n" +
+        "    double scale = 1.0, scaled = x;\n" +
+        "    while (scaled >= 4) { scaled /= 4; scale *= 2; }\n" +
+        "    while (scaled < 1) { scaled *= 4; scale /= 2; }\n" +
+        "    double guess = scale;\n" +
+        "    for (int i = 0; i < 12; i++) guess = (guess + x / guess) / 2;\n" +
+        "    return guess;\n" +
+        "#endif\n" +
+        "}\n"
+    out = out + "static __attribute__((unused)) const char *gw_path_join(const char *a, const char *b) {\n"
+    out = out + "    if (b[0] == '/') return gw_dup_range(b, strlen(b));\n"
+    out = out + "    if (!a[0]) return gw_dup_range(b, strlen(b));\n"
+    out = out + "    if (!b[0]) return gw_dup_range(a, strlen(a));\n"
+    out = out + "    size_t n = strlen(a), m = strlen(b);\n"
+    out = out + "    int sep = a[n - 1] != '/';\n"
+    out = out + "    char *out = (char *)malloc(n + (size_t)sep + m + 1);\n"
+    out = out + "    memcpy(out, a, n);\n"
+    out = out + "    if (sep) out[n++] = '/';\n"
+    out = out + "    memcpy(out + n, b, m + 1);\n"
+    out = out + "    return out;\n"
+    out = out + "}\n"
+    out = out + "static __attribute__((unused)) const char *gw_path_dirname(const char *path) {\n"
+    out = out + "    size_t n = strlen(path);\n"
+    out = out + "    while (n > 1 && path[n - 1] == '/') n--;\n"
+    out = out + "    if (n == 0) return \".\";\n"
+    out = out + "    if (n == 1 && path[0] == '/') return \"/\";\n"
+    out = out + "    size_t i = n;\n"
+    out = out + "    while (i > 0 && path[i - 1] != '/') i--;\n"
+    out = out + "    if (i == 0) return \".\";\n"
+    out = out + "    size_t end = i - 1;\n"
+    out = out + "    while (end > 0 && path[end - 1] == '/') end--;\n"
+    out = out + "    if (end == 0) return \"/\";\n"
+    out = out + "    return gw_dup_range(path, end);\n"
+    out = out + "}\n"
+    out = out + "static __attribute__((unused)) const char *gw_path_basename(const char *path) {\n"
+    out = out + "    size_t n = strlen(path);\n"
+    out = out + "    if (n == 0) return \".\";\n"
+    out = out + "    while (n > 0 && path[n - 1] == '/') n--;\n"
+    out = out + "    if (n == 0) return \"/\";\n"
+    out = out + "    size_t i = n;\n"
+    out = out + "    while (i > 0 && path[i - 1] != '/') i--;\n"
+    out = out + "    return gw_dup_range(path + i, n - i);\n"
+    out = out + "}\n"
+    out = out + "static __attribute__((unused)) const char *gw_path_clean(const char *path) {\n"
+    out = out + "    int absolute = path[0] == '/';\n"
+    out = out + "    size_t cap = 8, count = 0;\n"
+    out = out + "    const char **parts = malloc(sizeof(const char *) * cap);\n"
+    out = out + "    size_t *lens = malloc(sizeof(size_t) * cap);\n"
+    out = out + "    const char *p = path;\n"
+    out = out + "    while (*p) {\n"
+    out = out + "        while (*p == '/') p++;\n"
+    out = out + "        if (!*p) break;\n"
+    out = out + "        const char *start = p;\n"
+    out = out + "        while (*p && *p != '/') p++;\n"
+    out = out + "        size_t len = (size_t)(p - start);\n"
+    out = out + "        if (len == 1 && start[0] == '.') continue;\n"
+    out = out + "        if (len == 2 && start[0] == '.' && start[1] == '.') {\n"
+    out = out + "            if (count && !(lens[count - 1] == 2 &&\n"
+    out = out + "                parts[count - 1][0] == '.' &&\n"
+    out = out + "                parts[count - 1][1] == '.')) {\n"
+    out = out + "                count--; continue;\n"
+    out = out + "            }\n"
+    out = out + "            if (absolute) continue;\n"
+    out = out + "        }\n"
+    out = out + "        if (count == cap) {\n"
+    out = out + "            cap *= 2;\n"
+    out = out + "            parts = realloc(parts, sizeof(const char *) * cap);\n"
+    out = out + "            lens = realloc(lens, sizeof(size_t) * cap);\n"
+    out = out + "        }\n"
+    out = out + "        parts[count] = start; lens[count] = len; count++;\n"
+    out = out + "    }\n"
+    out = out + "    if (!count) return absolute ? \"/\" : \".\";\n"
+    out = out + "    size_t total = absolute ? 1 : 0;\n"
+    out = out + "    for (size_t i = 0; i < count; i++) total += lens[i] + 1;\n"
+    out = out + "    char *out = (char *)malloc(total + 1);\n"
+    out = out + "    char *w = out;\n"
+    out = out + "    if (absolute) *w++ = '/';\n"
+    out = out + "    for (size_t i = 0; i < count; i++) {\n"
+    out = out + "        if (i) *w++ = '/';\n"
+    out = out + "        memcpy(w, parts[i], lens[i]); w += lens[i];\n"
+    out = out + "    }\n"
+    out = out + "    *w = 0;\n"
+    out = out + "    return out;\n"
+    out = out + "}\n"
+    // Text forms of optional/result/array values, matching print.
+    out = out + "static __attribute__((unused)) const char *gw_str_opt_s(const char *v) {\n" +
+        "    return v ? gw_concat(\"some(\", gw_concat(v, \")\")) : \"none\";\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_str_opt_i(GwOptI v) {\n" +
+        "    return v.has ? gw_concat(\"some(\", gw_concat(gw_str_int(v.val), \")\")) : \"none\";\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_str_opt_b(GwOptB v) {\n" +
+        "    return v.has ? gw_concat(\"some(\", gw_concat(v.val ? \"true\" : \"false\", \")\")) : \"none\";\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_str_opt_f(GwOptF v) {\n" +
+        "    return v.has ? gw_concat(\"some(\", gw_concat(gw_str_float(v.val), \")\")) : \"none\";\n}\n"
+    for ok_ty in ["int", "bool", "float", "str"] {
+        for err_ty in ["int", "bool", "float", "str"] {
+            let ok_field = result_field(ok_ty, false)
+            let err_field = result_field(err_ty, true)
+            let ok_text = str_expr_code(ok_ty, "v." + ok_field, ctx)
+            let err_text = str_expr_code(err_ty, "v." + err_field, ctx)
+            out = out + "static __attribute__((unused)) const char *gw_str_res_" +
+                scalar_suffix(ok_ty) + "_" + scalar_suffix(err_ty) +
+                "(GwRes v) {\n    return v.ok ? gw_concat(\"ok(\", " +
+                "gw_concat(" + ok_text + ", \")\")) : " +
+                "gw_concat(\"err(\", gw_concat(" + err_text +
+                ", \")\"));\n}\n"
+        }
+    }
+    for arr_ty in ["[int]", "[str]", "[bool]", "[float]"] {
+        let elem = elem_type(arr_ty)
+        out = out + "static __attribute__((unused)) const char *gw_str_arr_" +
+            arr_suffix(arr_ty, ctx) + "(" + c_type(arr_ty, ctx) + " a) {\n" +
+            "    const char *out = \"[\";\n" +
+            "    for (long long i = 0; i < a.len; i++) {\n" +
+            "        if (i) out = gw_concat(out, \", \");\n" +
+            "        out = gw_concat(out, " +
+            str_expr_code(elem, "a.data[i]", ctx) + ");\n    }\n" +
+            "    return gw_concat(out, \"]\");\n}\n"
+    }
+    out = out + enum_name_helpers(ctx.enums)
+    for enum_name in map_keys(ctx.enums) {
+        out = out + map_helpers("enum_" + enum_name,
+            "GwMapEnum_" + enum_name, "long long", "GwArrI")
+    }
+    out = out + nested_map_protos(ctx, record_names)
+    // Tuple structs registered while emitting, plus their text form.
+    for ty in ctx.info.tuple_types {
+        let elems = tuple_elems(ty)
+        out = out + "static __attribute__((unused)) const char *gw_str_" +
+            tuple_c_name(ty) + "(" + tuple_c_name(ty) + " v) {\n" +
+            "    const char *out = \"(\";\n"
+        for i in range(len(elems)) {
+            if i > 0 {
+                out = out + "    out = gw_concat(out, \", \");\n"
+            }
+            out = out + "    out = gw_concat(out, " +
+                str_expr_code_in(elems[i], "v.f" + str(i), true, ctx) +
+                ");\n"
+        }
+        out = out + "    return gw_concat(out, \")\");\n}\n"
+    }
+    return out
+}

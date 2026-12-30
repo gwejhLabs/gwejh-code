@@ -1,0 +1,51 @@
+// FFI callbacks: a capturing lambda, a named function, and a
+// void handler cross to libc as C function pointers through one
+// closure slot per extern parameter.
+// qsort is declared variadic on purpose: a fixed callback
+// argument of a variadic extern converts at the call site,
+// while bsearch below goes through the fixed wrapper.
+extern fn qsort(base: ptr, count: int, size: int,
+cmp: fn(ptr, ptr) -> int, ...args: ptr)
+extern fn bsearch(key: ptr, base: ptr, count: int, size: int,
+cmp: fn(ptr, ptr) -> int) -> ptr
+extern fn atexit(handler: fn() -> void) -> int
+
+fn cmp_desc(a: ptr, b: ptr) -> int {
+    return ptr_read_int(b, 0) - ptr_read_int(a, 0)
+}
+
+let xs = ptr_alloc(40)
+for i in range(5) { ptr_write_int(xs, i * 8, 5 - i) }
+qsort(xs, 5, 8, fn(a: ptr, b: ptr) -> int {
+    return ptr_read_int(a, 0) - ptr_read_int(b, 0)
+})
+for i in range(5) { print(ptr_read_int(xs, i * 8)) }
+
+let direction = 0 - 1
+qsort(xs, 5, 8, fn(a: ptr, b: ptr) -> int {
+    return direction * (ptr_read_int(a, 0) - ptr_read_int(b, 0))
+})
+print(ptr_read_int(xs, 0), ptr_read_int(xs, 32))
+
+qsort(xs, 5, 8, cmp_desc)
+print(ptr_read_int(xs, 0), ptr_read_int(xs, 32))
+qsort(xs, 5, 8, fn(a: ptr, b: ptr) -> int {
+    return ptr_read_int(a, 0) - ptr_read_int(b, 0)
+})
+
+let key = ptr_alloc(8)
+ptr_write_int(key, 0, 3)
+let found = bsearch(key, xs, 5, 8, fn(a: ptr, b: ptr) -> int {
+    return ptr_read_int(a, 0) - ptr_read_int(b, 0)
+})
+print(ptr_is_null(found), ptr_read_int(found, 0))
+ptr_write_int(key, 0, 9)
+let missing = bsearch(key, xs, 5, 8, fn(a: ptr, b: ptr) -> int {
+    return ptr_read_int(a, 0) - ptr_read_int(b, 0)
+})
+print(ptr_is_null(missing))
+ptr_free(key)
+ptr_free(xs)
+
+print(atexit(fn() -> void { print("atexit handler") }))
+print("main done")

@@ -1,0 +1,46 @@
+// Optional plain record (Record?): let/parameter/return/field
+// positions, none, ??, is_none, equality, if-let, print/str,
+// and a recursive Node? field. Output must match gw run exactly.
+record Animal { label: str, age: int = 3 }
+record Node { value: int, next: Node? = none }
+fn find(code: int) -> Animal? {
+    if code == 1 { return Animal{label: "cat", age: 4} }
+    if code == 2 { return Animal{label: "bird", age: 2} }
+    return none
+}
+fn describe(pet: Animal?) -> str {
+    if let found = pet { return "pet " + found.label }
+    return "no pet"
+}
+let a: Animal? = find(1)
+let b: Animal? = find(9)
+print(a, b)
+print(is_none(a), is_none(b), len(a), len(b))
+print(a ?? Animal{label: "dog"}, b ?? Animal{label: "dog"})
+print(unwrap_or(b, Animal{label: "dog"}))
+print(a == find(1), a != b, b == find(9))
+print(describe(a), describe(b), describe(Animal{label: "fish"}))
+print("${a} ${b}", str(a))
+b = Animal{label: "bird", age: 2}
+print(b, b == find(2))
+let plain = Animal{label: "cat", age: 4}
+let wrapped: Animal? = plain
+print(wrapped, wrapped == a)
+let head = Node{value: 1, next: Node{value: 2}}
+print(head)
+print(head.next ?? Node{value: 9})
+let tail: Node? = head.next
+print(tail, is_none(tail))
+head.next = none
+print(head, head.next ?? Node{value: 9})
+match a {
+    case Animal{label: "cat", age: 4} { print("match cat") }
+    case none { print("match none") }
+    else { print("match other") }
+}
+match b {
+    case none { print("match b none") }
+    else { print("match b some") }
+}
+let pair: (Animal?, int) = (a, 7)
+print(pair)

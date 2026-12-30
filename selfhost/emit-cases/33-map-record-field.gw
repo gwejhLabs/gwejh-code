@@ -1,0 +1,7 @@
+record Inner { x: int }
+record Outer { m: {str: Inner}, items: [Inner] }
+fn main() {
+    let o = Outer{m: {"k": Inner{x: 7}}, items: [Inner{x: 1}]}
+    print(o.m["k"].x + o.items[0].x)
+    print(o)
+}

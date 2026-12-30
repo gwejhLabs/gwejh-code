@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.6.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.7.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -46,7 +46,7 @@ compiler has no external crate dependencies.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 105 tests
+make test       # 128 tests
 make build      # target/release/gw
 ```
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.6.9
+./gw --version  # Gwejh Code 1.7.0
 ```
 
 ## Quick start
@@ -105,20 +105,34 @@ execute the code you give them — they are not a sandbox.
   `std:db`, `std:task`, `std:csv`, `std:config`, `std:log`,
   `std:xml`, `std:ws`, `std:sql`, `std:ui`, `std:ai`, `std:image`,
   `std:audio`, `std:math`, `std:path`, `std:text`, `std:time`,
-  `std:uuid`, `std:base32`, `std:jsonpath`.
+  `std:uuid`, `std:base32`, `std:jsonpath`, `std:retry`,
+  `std:validate`, `std:money`, `std:geo`, `std:semver`,
+  `std:units`, `std:cache`, `std:ratelimit`, `std:diff`,
+  `std:heap`, `std:bloom`, `std:trie`, `std:hash`, `std:color`,
+  `std:fuzzy`, `std:glob`, `std:stack`, `std:graph`,
+  `std:unionfind`.
 - **FFI:** `extern "m" fn sqrt(x: float) -> float` calls C library
-  functions with basic types. Programs that call externs link against the
-  system libraries and are ordinary dynamic binaries.
+  functions with int/float/bool/str/ptr, plain record structs by
+  value, `fn` callbacks, and varargs; `ptr_alloc`/`ptr_read_int`
+  and friends move raw memory. Programs that call externs link
+  against the system libraries and are ordinary dynamic binaries.
+  The self-hosting emitter covers the same surface for libc and
+  libm (emitted C links `-lm`); see `examples/ffi.gw` and
+  `selfhost/emit-cases/27-ffi-*.gw`.
 - **Packages:** `gwejh.json` manifests, a lockfile with SHA-256 hashes,
   and `gw pkg search` / `gw pkg add` against a static public index.
   Installing copies `.gw` files only; package code never runs at install
   time.
 - **Self-hosting:** `selfhost/` contains a lexer, parser, checker, and C emitter
-  subset written in Gwejh Code itself. `gw ast file.gw` prints a file's
-  syntax tree as indented text; `selfhost/parser.gw` prints byte-identical
-  output on 24 test files, and `selfhost/checker.gw` agrees with
-  `gw check` on the programs and error cases in `sh selfhost/check.sh`.
-  The Rust compiler remains the bootstrap.
+  subset written in Gwejh Code itself, split into short modules
+  under `selfhost/emit/` and `selfhost/checker/`. `gw ast file.gw`
+  prints a file's syntax tree as indented text;
+  `selfhost/parser.gw` prints byte-identical output on 99 files,
+  `selfhost/checker.gw` agrees with `gw check` on 186 parity cases,
+  and the emitter reaches a fixed point: it compiles itself twice
+  and the two C outputs match byte for byte
+  (`sh selfhost/bootstrap.sh`). The Rust compiler remains the
+  stage-1 bootstrap that produces the first emitter binary.
 
 ## Tooling
 
@@ -155,7 +169,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.6.9 is an early release aimed at small CLI programs on
+Version 1.7.0 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -203,6 +217,32 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.7.0** — self-hosting fixed point and wider emitter. The
+  `.gw` C emitter compiles itself: compiler A (built by the Rust
+  `gw`) emits the emitter source, compiler B built from that C
+  emits it again, and the two C outputs match byte for byte
+  (1,394,861 bytes; `sh selfhost/bootstrap.sh` stage 2). Emitted
+  programs carry a conservative mark-sweep GC runtime, so a
+  compiler-sized emitted program no longer leaks every string
+  concatenation. The emitter also covers nested maps
+  (`{str: {str: int}}`), maps of records, arrays of maps, nested
+  arrays of scalar containers, optional plain records (`Record?`),
+  async/spawn returning bool or void, and FFI callbacks plus plain
+  records by value to libc and libm. `selfhost/driver.gw` gains a
+  `run` command (emit, `cc`, execute) over the no-shell `run_cmd`
+  builtin. New standard modules `std:stack`, `std:graph`, and
+  `std:unionfind` (`examples/stdlib12.gw`). The emitter and checker
+  sources are split into short modules under `selfhost/emit/`
+  (31 files) and `selfhost/checker/` (8 files), most under 500
+  lines, so each file is cheap to read and edit. Measured:
+  128 tests pass (`make test`); parser AST byte-identical on
+  99 files; checker agrees with `gw check` on 186 parity cases
+  and on all 44 examples; emitter passes 12 of 40 measured
+  examples, rejects 28 clearly, and gets 0 wrong; the emit corpus
+  is 72 positive cases matching `gw run` byte for byte and
+  43 negative cases rejected clearly. `--release` builds no
+  longer warn about a missing `.note.GNU-stack` or
+  `-Wstringop-overflow`, and the stack is not executable.
 - **1.6.9** — self-hosting phase A completed: the `.gw` C emitter
   (about 9,900 lines) now covers imports, plain and generic records,
   maps (including record/enum/object/bytes values), enums,

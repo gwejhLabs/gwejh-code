@@ -1,0 +1,426 @@
+// Part of the self-hosting checker: check_borrow_conflict ..
+// Loader. Split along declaration boundaries so
+// each file stays short to read and edit; selfhost/checker.gw
+// imports every module in the original declaration order,
+// so the merged program is unchanged. Not standalone.
+
+import "../parselib.gw"
+
+fn check_borrow_conflict(node: Node) -> void {
+    let roots: [Node] = []
+    let assigned = ""
+    if node.kind == "let" || node.kind == "let-pattern"
+        || node.kind == "expr" || node.kind == "throw"
+        || node.kind == "if" || node.kind == "while"
+        || node.kind == "for" || node.kind == "for-pair"
+        || node.kind == "match" || node.kind == "if-let"
+        || node.kind == "if-ok" {
+        if len(node.kids) > 0 { roots = append(roots, node.kids[0]) }
+    } else if node.kind == "return" {
+        if len(node.kids) > 0 { roots = append(roots, node.kids[0]) }
+    } else if node.kind == "assign" {
+        roots = append(roots, node.kids[0])
+        roots = append(roots, node.kids[1])
+        assigned = root_var_name(node.kids[0])
+    } else {
+        return
+    }
+    let borrows: [str] = []
+    let moves: [str] = []
+    for root in roots {
+        let found = collect_borrow_move(root)
+        let bar = index_of(found, "|")
+        for name in split(substr(found, 0, bar), " ") {
+            if name != "" { borrows = add_name(borrows, name) }
+        }
+        for name in split(substr(found, bar + 1, len(found)), " ") {
+            if name != "" { moves = add_name(moves, name) }
+        }
+    }
+    for name in borrows {
+        if name in moves {
+            check_fail("'" + name + "' is borrowed and moved in the "
+                + "same statement; split it into two statements")
+        }
+        if assigned == name {
+            check_fail("'" + name + "' is borrowed and assigned in "
+                + "the same statement; split it into two statements")
+        }
+    }
+}
+
+// A loop body must hand outer variables back alive.
+fn check_loop_boundary(c: Checker, outer: [str],
+    base_moved: [str], base_maybe: [str]) -> void {
+    for name in outer {
+        let gained = (name in c.moved && !(name in base_moved))
+            || (name in c.maybe_moved && !(name in base_maybe))
+        if gained {
+            check_fail("'" + name + "' is moved inside a loop and "
+                + "not reassigned before the next iteration or the "
+                + "loop exit; assign a new value to '" + name
+                + "' in the loop body")
+        }
+    }
+    c.moved = base_moved
+    c.maybe_moved = base_maybe
+}
+
+fn check_stmt(c: Checker, node: Node) -> void {
+    let kind = node.kind
+    check_borrow_conflict(node)
+    if kind == "let" {
+        let name = word_at(node.text, 1)
+        let annotation = after_words(node.text, 1)
+        let ty = infer_expect(c, node.kids[0], annotation)
+        if annotation != "" {
+            expect_ty(c, "let annotation", annotation, ty)
+            bind_local(c, name, annotation)
+        } else {
+            bind_local(c, name, ty)
+        }
+        return
+    }
+    if kind == "let-pattern" {
+        let record = word_at(node.text, 1) == "record"
+        let ty = infer(c, node.kids[0])
+        let names = split(after_words(node.text, 1), " ")
+        let i = 0
+        while i < len(names) {
+            let bound = "unknown"
+            if record {
+                bound = record_field_ty(c, ty, names[i])
+                if bound == "" { bound = "unknown" }
+            } else if is_array_ty(ty) {
+                bound = elem_ty(ty)
+            } else if starts_with(ty, "(") {
+                let items = split_top(substr(ty, 1, len(ty) - 1))
+                if i < len(items) { bound = items[i] }
+            }
+            bind_local(c, names[i], bound)
+            i += 1
+        }
+        return
+    }
+    if kind == "assign" {
+        // Const tidak bisa ditugasi, termasuk compound (+= dst.) dan
+        // const dari berkas impor; nama const tidak bisa dinaungi
+        // deklarasi lokal, jadi cek nama saja setara compiler.
+        // Ditolak sebelum nilai diinferensi, sama seperti compiler.
+        if node.kids[0].kind == "var" {
+            let target_name = header_rest(node.kids[0])
+            if map_has(c.consts, target_name) {
+                check_fail("cannot assign to const '" + target_name + "'")
+            }
+        }
+        let op = header_rest(node)
+        if op == "" && node.kids[0].kind == "var" {
+            // A plain assignment does not read the old value, so
+            // it revives a moved variable; the right-hand side
+            // is checked first and still sees the moved state.
+            let target_name = header_rest(node.kids[0])
+            let target_ty = env_lookup(c, target_name)
+            if target_ty == "" && map_has(c.globals, target_name) {
+                target_ty = c.globals[target_name]
+            }
+            if target_ty == "" {
+                target_ty = infer(c, node.kids[0])
+            }
+            let value_ty = infer_expect(c, node.kids[1], target_ty)
+            expect_ty(c, "assignment", target_ty, value_ty)
+            c.moved = remove_name(c.moved, target_name)
+            c.maybe_moved = remove_name(c.maybe_moved, target_name)
+            return
+        }
+        let target_ty = infer(c, node.kids[0])
+        if op == "" {
+            let value_ty = infer_expect(c, node.kids[1], target_ty)
+            expect_ty(c, "assignment", target_ty, value_ty)
+        } else {
+            let value_ty = infer(c, node.kids[1])
+            let fake = nd("binary", "binary " + op)
+            let left = nd("var", "var __target")
+            let right = nd("var", "var __value")
+            let mark = env_mark(c)
+            env_bind(c, "__target", target_ty)
+            env_bind(c, "__value", value_ty)
+            add(fake, left)
+            add(fake, right)
+            let result = infer_binary(c, fake)
+            env_restore(c, mark)
+            expect_ty(c, "compound assignment", target_ty, result)
+        }
+        return
+    }
+    if kind == "if" {
+        expect_ty(c, "if condition", "bool", infer(c, node.kids[0]))
+        let before_moved = c.moved
+        let before_maybe = c.maybe_moved
+        check_block(c, node.kids[1])
+        let then_moved = c.moved
+        let then_maybe = c.maybe_moved
+        c.moved = before_moved
+        c.maybe_moved = before_maybe
+        check_block(c, node.kids[2])
+        if block_diverges(node.kids[1])
+            && !block_diverges(node.kids[2]) {
+            // Only the else branch falls through.
+        } else if block_diverges(node.kids[2])
+            && !block_diverges(node.kids[1]) {
+            c.moved = then_moved
+            c.maybe_moved = then_maybe
+        } else {
+            merge_moved(c, before_moved, [then_moved, c.moved],
+                [then_maybe, c.maybe_moved])
+        }
+        return
+    }
+    if kind == "if-let" || kind == "if-ok" {
+        let source = infer(c, node.kids[0])
+        let bound = "unknown"
+        if kind == "if-let" && is_optional_ty(source) {
+            bound = substr(source, 0, len(source) - 1)
+        }
+        if kind == "if-ok" && is_result_ty(source) {
+            bound = result_ok_ty(source)
+        }
+        let before_moved = c.moved
+        let before_maybe = c.maybe_moved
+        let mark = env_mark(c)
+        bind_local(c, header_rest(node), bound)
+        for stmt in node.kids[1].kids { check_stmt(c, stmt) }
+        env_restore(c, mark)
+        let then_moved = c.moved
+        let then_maybe = c.maybe_moved
+        c.moved = before_moved
+        c.maybe_moved = before_maybe
+        check_block(c, node.kids[2])
+        merge_moved(c, before_moved, [then_moved, c.moved],
+            [then_maybe, c.maybe_moved])
+        return
+    }
+    if kind == "while" {
+        expect_ty(c, "while condition", "bool", infer(c, node.kids[0]))
+        let outer = c.env_names
+        let base_moved = c.moved
+        let base_maybe = c.maybe_moved
+        check_block(c, node.kids[1])
+        if block_diverges(node.kids[1]) {
+            c.moved = base_moved
+            c.maybe_moved = base_maybe
+        } else {
+            check_loop_boundary(c, outer, base_moved, base_maybe)
+        }
+        return
+    }
+    if kind == "for" {
+        let source = infer(c, node.kids[0])
+        let bound = "unknown"
+        if is_array_ty(source) { bound = elem_ty(source) }
+        if is_map_ty(source) { bound = "str" }
+        if source == "str" { bound = "str" }
+        let outer = c.env_names
+        let base_moved = c.moved
+        let base_maybe = c.maybe_moved
+        let mark = env_mark(c)
+        bind_local(c, header_rest(node), bound)
+        for stmt in node.kids[1].kids { check_stmt(c, stmt) }
+        env_restore(c, mark)
+        if block_diverges(node.kids[1]) {
+            c.moved = base_moved
+            c.maybe_moved = base_maybe
+        } else {
+            check_loop_boundary(c, outer, base_moved, base_maybe)
+        }
+        return
+    }
+    if kind == "for-pair" {
+        let source = infer(c, node.kids[0])
+        let first = "unknown"
+        let second = "unknown"
+        if is_array_ty(source) {
+            first = "int"
+            second = elem_ty(source)
+        }
+        if is_map_ty(source) {
+            first = "str"
+            second = map_value_ty(source)
+        }
+        let outer = c.env_names
+        let base_moved = c.moved
+        let base_maybe = c.maybe_moved
+        let mark = env_mark(c)
+        bind_local(c, word_at(node.text, 1), first)
+        bind_local(c, word_at(node.text, 2), second)
+        for stmt in node.kids[1].kids { check_stmt(c, stmt) }
+        env_restore(c, mark)
+        if block_diverges(node.kids[1]) {
+            c.moved = base_moved
+            c.maybe_moved = base_maybe
+        } else {
+            check_loop_boundary(c, outer, base_moved, base_maybe)
+        }
+        return
+    }
+    if kind == "match" {
+        let subject = infer(c, node.kids[0])
+        let before_moved = c.moved
+        let before_maybe = c.maybe_moved
+        let states_moved: [[str]] = []
+        let states_maybe: [[str]] = []
+        let has_else = false
+        let i = 1
+        while i < len(node.kids) {
+            let part = node.kids[i]
+            c.moved = before_moved
+            c.maybe_moved = before_maybe
+            if part.kind == "case" {
+                let pattern_ty = infer_expect(c, part.kids[0],
+                    subject)
+                expect_ty(c, "match case", subject, pattern_ty)
+                let mark = env_mark(c)
+                let j = 1
+                while j < len(part.kids) {
+                    check_stmt(c, part.kids[j])
+                    j += 1
+                }
+                env_restore(c, mark)
+                let diverges = len(part.kids) > 1
+                    && stmt_diverges(part.kids[len(part.kids) - 1])
+                if !diverges {
+                    states_moved = append(states_moved, c.moved)
+                    states_maybe = append(states_maybe,
+                        c.maybe_moved)
+                }
+            } else {
+                has_else = true
+                check_block(c, part)
+                if !block_diverges(part) {
+                    states_moved = append(states_moved, c.moved)
+                    states_maybe = append(states_maybe,
+                        c.maybe_moved)
+                }
+            }
+            i += 1
+        }
+        if !has_else {
+            states_moved = append(states_moved, before_moved)
+            states_maybe = append(states_maybe, before_maybe)
+        }
+        if len(states_moved) == 0 {
+            c.moved = before_moved
+            c.maybe_moved = before_maybe
+        } else {
+            merge_moved(c, before_moved, states_moved, states_maybe)
+        }
+        return
+    }
+    if kind == "return" {
+        if len(node.kids) > 0 {
+            let want = c.ret_type
+            if want == "void" || want == "unknown" { want = "" }
+            let ty = infer_expect(c, node.kids[0], want)
+            if c.ret_type != "" && c.ret_type != "void" {
+                expect_ty(c, "return", c.ret_type, ty)
+            }
+        }
+        return
+    }
+    if kind == "expr" {
+        infer(c, node.kids[0])
+        return
+    }
+    if kind == "provide" {
+        let mark = env_mark(c)
+        let saved_provided = c.provided
+        for effect in split(header_rest(node), ",") {
+            if effect != "" {
+                c.provided = append(c.provided, effect)
+            }
+        }
+        for stmt in node.kids { check_stmt(c, stmt) }
+        c.provided = saved_provided
+        env_restore(c, mark)
+        return
+    }
+    if kind == "try" {
+        // kids: pernyataan try..., lalu catch/finally bila ada.
+        // catch (e) mengikat pesan str; catch (e: int) tipe itu.
+        let before_moved = c.moved
+        let before_maybe = c.maybe_moved
+        let try_moved: [str] = []
+        let try_maybe: [str] = []
+        let has_catch = false
+        let phase = 0
+        for kid in node.kids {
+            if kid.kind == "catch" {
+                if phase == 0 {
+                    try_moved = c.moved
+                    try_maybe = c.maybe_moved
+                    phase = 1
+                }
+                has_catch = true
+                c.moved = before_moved
+                c.maybe_moved = before_maybe
+                let mark = env_mark(c)
+                let bound = word_at(kid.text, 1)
+                let bound_ty = after_words(kid.text, 1)
+                if bound != "" {
+                    bind_local(c, bound, bound_ty == "" ? "str" : bound_ty)
+                }
+                for stmt in kid.kids { check_stmt(c, stmt) }
+                env_restore(c, mark)
+                merge_moved(c, before_moved, [try_moved, c.moved],
+                    [try_maybe, c.maybe_moved])
+                phase = 2
+            } else if kid.kind == "finally" {
+                if phase == 0 {
+                    try_moved = c.moved
+                    try_maybe = c.maybe_moved
+                    merge_moved(c, before_moved,
+                        [try_moved, before_moved],
+                        [try_maybe, before_maybe])
+                    phase = 2
+                }
+                let mark = env_mark(c)
+                for stmt in kid.kids { check_stmt(c, stmt) }
+                env_restore(c, mark)
+            } else {
+                check_stmt(c, kid)
+            }
+        }
+        if phase == 0 {
+            merge_moved(c, before_moved, [c.moved, before_moved],
+                [c.maybe_moved, before_maybe])
+        }
+        return
+    }
+    if kind == "throw" {
+        if len(node.kids) > 0 { infer(c, node.kids[0]) }
+        return
+    }
+    // break/continue tidak membawa tipe.
+}
+
+// Tipe return fungsi tanpa anotasi: dari pernyataan return-nya.
+fn scan_return_ty(c: Checker, node: Node) -> str {
+    if node.kind == "return" && len(node.kids) > 0 {
+        return infer(c, node.kids[0])
+    }
+    for kid in node.kids {
+        let ty = scan_return_ty(c, kid)
+        if ty != "" { return ty }
+    }
+    return ""
+}
+
+// Loader import: modules terurut post-order (impor sebelum
+// pengimpor) supaya const impor dikenal saat const pengimpor
+// diinferensi; entry_flags sejajar modules.
+record Loader {
+    stack: [str],
+    done: [str],
+    modules: [Node],
+    entry_flags: [bool],
+    std_imports: [str]
+}

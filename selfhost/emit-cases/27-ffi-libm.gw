@@ -1,0 +1,5 @@
+// FFI to libm: extern "m" crosses like libc, because the
+// emitted C is compiled and linked with -lm.
+extern "m" fn sqrt(x: float) -> float
+extern "m" fn cbrt(x: float) -> float
+print(sqrt(144.0), cbrt(27.0))

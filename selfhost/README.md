@@ -21,9 +21,9 @@ with the Rust front end on a named, repeatable set of inputs.
 | `lexer.gw` | 24 | Command-line front end for `lexlib.gw`. Prints one `kind:text` line per token, without the end token. | Same fixture, byte for byte |
 | `parselib.gw` | 1,359 | Parser library over `lexlib.gw` tokens. Builds a tree of `Node` records (`kind`, `text`, `kids`); the `text` of each node is the header line `gw ast` prints for that node, and `dump_ast` renders the tree back to that text. | `gw ast`, byte for byte |
 | `parser.gw` | 19 | Command-line front end for `parselib.gw`. Prints the AST text for one file. | `gw ast`, byte for byte |
-| `checker.gw` | 1,428 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; prints the error and exits nonzero otherwise. | `gw check`, accept/reject plus core message |
-| `emit.gw` | 459 | C emitter over the `parselib.gw` tree. Writes C to standard output. | `cc` output versus `gw run` output |
-| `check.sh` | 390 | The parity script. Runs all four stages against the Rust compiler and stops at the first mismatch. | — |
+| `checker.gw` + `checker/*.gw` | 85 + 2,933 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; prints the error and exits nonzero otherwise. | `gw check`, accept/reject plus core message |
+| `emit.gw` + `emit/*.gw` | 78 + 11,284 | C emitter over the `parselib.gw` tree, in 31 short modules under `emit/` (most under 500 lines), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
+| `check.sh` | 423 | The parity script. Runs all four stages against the Rust compiler and stops at the first mismatch. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
 | `cases/` | — | Ten programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
 
@@ -35,7 +35,57 @@ and the parser as part of their own work.
 
 ## The driver
 
-Since 1.6.9 `driver.gw` dispatches check/emit/ast/lex to the stages below over subprocesses, forwarding stdout, stderr, and exit code exactly. It also has a `build` command that chains `emit.gw` and `cc`: the emitted C goes to a temporary `OUTPUT.gw-build.c`, `cc` (or `$CC`) builds `OUTPUT.gw-build-bin`, and only when both succeed is the temporary binary renamed to `OUTPUT`. If the emitter refuses or `cc` fails, the refusal or compiler output goes to stderr, the failing stage's exit code becomes the driver's, the temporaries are removed, and a previous `OUTPUT` is left untouched. `build` does not run the checker first; refusing programs outside the subset is the emitter's own decision. All of this is orchestration over subprocesses of the Rust `gw` plus an external `cc`, not yet a single-process compiler and not evidence that `emit.gw` can compile itself. Each stage also has its own
+Since 1.6.9 `driver.gw` dispatches check/emit/ast/lex to the stages below
+over subprocesses, forwarding stdout, stderr, and exit code exactly. It also
+has a `build` command that chains `emit.gw` and `cc`: the emitted C goes to
+a temporary `OUTPUT.gw-build.c`, `cc` (or `$CC`) builds
+`OUTPUT.gw-build-bin`, and only when both succeed is the temporary binary
+renamed to `OUTPUT`. If the emitter refuses or `cc` fails, the refusal or
+compiler output goes to stderr, the failing stage's exit code becomes the
+driver's, the temporaries are removed, and a previous `OUTPUT` is left
+untouched. `build` does not run the checker first; refusing programs outside
+the subset is the emitter's own decision. The `run` command chains all three
+stages itself — emit, `cc`, execute — through `run_cmd`, the no-shell
+subprocess builtin that captures stdout, stderr, and the exit code:
+
+```sh
+./gw run selfhost/driver.gw -- run file.gw -- program-args...
+```
+
+The emitted C goes to the temporary `file.gw.gw-run.c` and the binary to
+`file.gw.gw-run-bin` (an existing temporary is never overwritten); the
+driver then executes the binary with the arguments after `--`, forwards its
+stdout, stderr, and exit code exactly, and removes the temporaries on
+success, failure, and timeout alike. A failing emit or `cc` stage is
+reported on stderr with an `error: driver run:` prefix and that stage's exit
+code, and the program is not run; a program that exceeds
+`GW_DRIVER_RUN_TIMEOUT_MS` (falling back to `GW_DRIVER_TIMEOUT_MS`, default
+120 s) is killed and exits 124. `selfhost/driver-example.gw` is a worked
+example — `./gw run selfhost/driver.gw -- run selfhost/driver-example.gw --
+World`, or `-- fail` for stderr plus exit 3 — and `sh
+selfhost/check-driver.sh` tests the whole driver: run output against `gw
+run`, literal argument passing (no shell), stdout/stderr/exit forwarding,
+emit refusal, `cc` failure, timeout, temporary refusal, and the `build` and
+dispatch regressions. The  command chains all three stages itself — emit, ,
+execute — through , the no-shell subprocess builtin that captures stdout,
+stderr, and the exit code:
+
+
+
+The emitted C goes to the temporary  and the binary to  (an existing
+temporary is never overwritten); the driver then executes the binary with
+the arguments after , forwards its stdout, stderr, and exit code exactly,
+and removes the temporaries on success, failure, and timeout alike. A
+failing emit or  stage is reported on stderr with an  prefix and that
+stage's exit code, and the program is not run; a program that exceeds
+(falling back to , default 120 s) is killed and exits 124.  is a worked
+example — , or  for stderr plus exit 3 — and  tests the whole driver: run
+output against , literal argument passing (no shell), stdout/stderr/exit
+forwarding, emit refusal,  failure, timeout, temporary refusal, and the  and
+dispatch regressions. All of this is orchestration over subprocesses of the
+Rust `gw` plus an external `cc`, not yet a single-process compiler.
+(`emit.gw` compiling itself is proven separately by `bootstrap.sh`, below.)
+Each stage also has its own
 `main()` and is invoked on its own:
 
 ```sh
@@ -45,22 +95,24 @@ Since 1.6.9 `driver.gw` dispatches check/emit/ast/lex to the stages below over s
 ./gw run selfhost/emit.gw    -- file.gw > file.c
 cc -o file file.c
 ./gw run selfhost/driver.gw  -- build file.gw file   # emit + cc, as above
+./gw run selfhost/driver.gw  -- run file.gw -- args  # emit + cc + execute
+./gw run selfhost/driver.gw  -- run file.gw -- args  # emit + cc + execute
 ```
 
 No command chains load, check, emit, and compile into one step:
-`driver.gw build` chains emit and `cc` only, and `emit.gw` does not
+`driver.gw build` chains emit and `cc`, `driver.gw run` adds
+executing the result, and `emit.gw` does not
 run `checker.gw` first; it does its own limited type tracking for
 the types it supports and refuses the rest. The other orchestration
 that exists is `check.sh` and `bootstrap.sh`, shell scripts, and the
-Rust `gw` binary underneath all of it. `bootstrap.sh` proves stage 1
-(the subset program `bootstrap-src.gw` through `emit.gw` and `cc`,
-output identical to `gw run`) and then probes stage 2 honestly: it
-tries to emit `checker.gw`, `emit.gw`, `driver.gw`, `parser.gw`, and
-`lexer.gw` exactly as they are, prints each refusal verbatim, and
-would only call a file passed after its emitted binary also matches
-`gw run` on a safe fixture argument. Its summary states that the
-fixed point is not reached while `emit.gw` cannot compile itself
-and no second-stage result has been shown to match. The native backend, the Wasm
+Rust `gw` binary underneath all of it. `bootstrap.sh` proves three stages: stage 1, the subset program
+`bootstrap-src.gw` through `emit.gw` and `cc`, output identical
+to `gw run`; stage 2, the fixed point for the emitter (below);
+and stage 3, reported-only probes that try to emit `checker.gw`,
+`driver.gw`, `parser.gw`, and `lexer.gw` exactly as they are and
+print each refusal verbatim. A probe only counts as passing
+after its emitted binary also matches `gw run` on a safe fixture
+argument. The native backend, the Wasm
 backend, the runtime, the standard library, the package commands,
 the formatter, and the language server have no counterpart in this
 directory.
@@ -87,16 +139,21 @@ run. A passing run in the current tree prints:
 
 ```text
 selfhost lexer ok
-selfhost parser ok (59 files match gw ast)
+selfhost parser ok (99 files match gw ast)
 selfhost parser rejects 5 broken files, same as gw ast
-selfhost checker ok (140 cases; subset agrees with gw check)
+selfhost checker ok (186 cases; subset agrees with gw check)
 selfhost emit ok (C from emit.gw matches gw run output)
 selfhost emit str? ok (some/none matches gw run, outside subset rejected)
 ```
 
 The script's own messages are in Indonesian; the summary above is
-the literal output. The whole run takes a few seconds.
-`sh selfhost/measure-parity.sh` instead measures every `examples/*.gw` file without stopping at the first mismatch: emitter pass/reject/wrong plus checker agreement, never executing the network/server/SDL examples.
+the literal output. `check.sh` then runs the emit corpus
+(`check-emit.sh`: 72 positive cases, 43 negative) and
+`bootstrap.sh` (stage 1, the stage-2 fixed point, and stage-3
+probes).
+`sh selfhost/measure-parity.sh` instead measures every `examples/*.gw` file
+without stopping at the first mismatch: emitter pass/reject/wrong plus
+checker agreement, never executing the network/server/SDL examples.
 
 ## What the numbers mean
 
@@ -111,22 +168,23 @@ every `examples/*.gw` file without an error token; for the examples
 the output is discarded, so this stage proves the lexer survives
 those files, not that every token in them is right.
 
-**Parser: 59 files.** For each file, the output of `parser.gw` and
-the output of `gw ast` must be byte-identical (`cmp`). The 57 are
-the fixture, the 40 files in `examples/`, the 5 files in the two
-example projects, `guide.gw` and `guide-mini.gw`, the 6 `.gw` files
-in this directory, and 3 files under `game/`. The `game/` directory
-is gitignored and local, so a clean checkout reports 54, not 57;
-the script adds `game/*.gw` only when those files exist. Five
+**Parser: 99 files.** For each file, the output of `parser.gw` and
+the output of `gw ast` must be byte-identical (`cmp`). The 99 are
+the fixture, the 44 files in `examples/`, the 5 files in the two
+example projects, `guide.gw` and `guide-mini.gw`, the 8 entry
+`.gw` files in this directory, the 8 `checker/*.gw` modules, and
+the 31 `emit/*.gw` modules. Files under `game/` are added only
+when they exist (that directory is gitignored and local). Five
 further malformed inputs (an unfinished `let`, a parameter without
 a type, an unclosed block, an unterminated string, a dangling
 operator) must be rejected by both parsers; the wording of the two
 errors is not compared. Adding a file to `examples/` raises the
 parser count on its own, because the script globs that directory.
 
-**Checker: 140 cases.** The 140 break down as 49 accepted files + 65 error cases in `cases/` + 26 generated import/std/pkg cases:
+**Checker: 186 cases.** The cases break down as 54 accepted files + 102
+error cases in `cases/` + 30 generated import/std/pkg cases:
 
-- 47 programs both checkers must accept, with `checker.gw`
+- 54 programs both checkers must accept, with `checker.gw`
   printing exactly `ok`. The list is written out in `check.sh` — it
   is not a glob. It covers the fixture, most of `examples/`, both
   guides, the entry points of the two example projects, and
@@ -135,44 +193,39 @@ parser count on its own, because the script globs that directory.
   only ever imported (`lexlib.gw`, `parselib.gw`, the project
   modules) are not on the list, because `gw check` does not treat
   them as standalone programs either.
-- 10 rejected programs in `cases/`. Both checkers must reject each
-  one, and both messages must contain the core text in the matching
-  `.txt` file: an argument of the wrong type, a wrong argument
-  count, a wrong array element type, a bad binary operation,
-  assignment to a `const` (plain and compound), a wrong `if`
-  condition, a wrong `let` annotation, an unknown function, and an
-  unknown variable.
-- 26 cases the script generates under `/tmp/gw-check-import/`:
+- 102 rejected programs in `cases/`. Both checkers must reject
+  each one, and both messages must contain the core text in the
+  matching `.txt` file.
+- 30 cases the script generates under `/tmp/gw-check-import/`:
   transitive relative imports with declarations merged across files
   and a file reached by two paths loaded once; a missing import, a
   type error inside an imported file, and assignment to an imported
   `const`, each rejected by both with the same core message; known
   and unknown `std:` modules; `std:` argument type, count, and
-  method errors; correct and incorrect use of `std:heap`,
-  `std:bloom`, `std:trie`, `std:hash`, `std:color`, `std:fuzzy`,
-  and `std:glob`; a `pkg:` import resolved through `.gw-packages`
+  method errors; correct and incorrect use of the newer `std:`
+  modules through `std:stack`/`std:graph`/`std:unionfind`; a
+  `pkg:` import resolved through `.gw-packages`
   and a missing package; a reversed subtype assignment; an unknown
   variable inside a lambda; and a typed `catch` binding used at the
   wrong type.
 
-One of the 140 is not agreement. An import cycle is rejected by
-`checker.gw` with a message that spells the cycle out
+One generated case is not agreement. An import cycle is rejected
+by `checker.gw` with a message that spells the cycle out
 (`import cycle detected: a.gw -> b.gw -> a.gw`), while the Rust
 loader loads each file once and accepts the cycle. The subset is
-deliberately stricter there. The other 82 require the same verdict
-from both checkers, and for rejected programs the same core message
-as a substring — not the same full text, and not the same position
-information.
+deliberately stricter there. The other cases require the same
+verdict from both checkers, and for rejected programs the same
+core message as a substring — not the same full text, and not the
+same position information.
 
-**Emitter: two programs and one refusal.** `check.sh` emits C for a
-program using recursion, `while`, `for` over `range`, and `print`,
-compiles it with `cc`, and diffs its output against `gw run` on the
-same source. It then does the same for a `str?` program covering
-`some`/`none` printing, `??`, `is_none`, and equality by content.
-A third program that adds a `str?` to a `str` must be refused with
-an `error: emit subset:` message instead of producing C. There is
-no count for this stage, and two programs is the whole of the
-evidence.
+**Emitter: the `emit-cases/` corpus.** `check.sh` itself emits C
+for two programs (recursion/`while`/`for`/`print`, and a `str?`
+program) plus one refusal, but the real evidence is
+`check-emit.sh`: every program in `selfhost/emit-cases/*.gw`
+(72 at the time of writing) is emitted, compiled with `cc`, and
+diffed byte for byte against `gw run`, and every program in
+`emit-cases/reject/` and `emit-cases/reject-invalid/` (43) must
+be refused with a clear `error: emit subset:` message.
 
 ## Subset limits
 
@@ -229,7 +282,7 @@ Not checked, stated plainly:
 - Builtins outside the checker's table are known by name but typed
   `unknown`, and anything typed `unknown` passes. A method call on
   an `unknown` value is not checked at all. The checker can
-  therefore accept programs `gw check` rejects; the 140 cases are
+  therefore accept programs `gw check` rejects; the checked cases are
   where the two are known to agree, not a bound on where they
   differ.
 - Generic type parameters (a single capital letter) are treated as
@@ -250,75 +303,64 @@ Not checked, stated plainly:
 
 ### Emitter
 
-The emitter covers functions and top-level statements over four
-types — `int`, `bool`, `str`, and `str?` — with `let` (including
-a `str?` annotation), assignment, `if`, `while`, `for` over
-`range(...)`, `return`, `print`, binary and unary operators, `??`
-and `is_none` for `str?`, and calls between declared functions,
-including `str?` parameters and results. `str?` is represented in
-C as `const char *` with `none` as `NULL`, so a `str` value needs
-no conversion to enter a `str?`, and `str?` equality compares
-contents, not addresses. The generated C includes only `<stdio.h>`,
-`<stdlib.h>`, and `<string.h>`, plus a `gw_concat` helper when
-string concatenation is used. There is no runtime and no garbage
-collector in the output.
+The emitter covers most of the language the self-hosted sources
+use: scalar, array, map, plain and generic records, enums,
+interpolation, tuples, optionals, results, closures with
+captures, exceptions, generics, async/spawn/channel, file
+imports, `std:` imports (math, path, text, color, xml, queue),
+FFI to libc with `ptr`, bytes, inheritance/interface/trait
+records, and nested arrays whose containers hold scalars
+(`[[int]]`, `[[str]]`, `[{str: str}]`, `[[{str: str}]]`). A
+user-declared function shadows a same-named non-reserved builtin,
+as in the Rust compiler. The exact boundary is the corpus:
+`emit-cases/` for what works, `emit-cases/reject/` and
+`emit-cases/reject-invalid/` for what is refused with a clear
+`error: emit subset:` message (nested maps, maps of arrays,
+nested arrays of records/objects, `pkg:` imports, non-libc FFI,
+async bool/void results, and more).
 
-Most other constructs are refused with an `error: emit subset:`
-message: array and map expressions, record and enum declarations,
-imports, `match`, a `float` type annotation, and any other
-declaration or statement kind outside the list above. Some of
-those refusal messages are in Indonesian.
-
-The refusal is not complete, because the emitter never sees a
-checked program and its own type tracking covers only the four
-types above. Three holes are known. An unannotated float literal
-is emitted into an integer variable (`let x = 1.5` becomes
-`long long x = 1.5;`), so the C compiles and prints `1`. A call
-to a function the emitter does not know — a builtin such as
-`read_file` or `args` — is emitted as a plain C call to an
-undefined function, so the C does not compile. A lambda is lifted
-to a C function but the variable holding it is declared as an
-integer, which also does not compile. Programs for the emitter
-must stay inside the subset by construction; `check.sh` proves the
-two programs it emits and the one refusal it tests, nothing more.
+The generated C carries its own runtime: a conservative
+mark-sweep garbage collector (stack, data segment, and register
+roots; collection disabled once a thread has spawned), because
+string building otherwise leaks every intermediate concat and a
+compiler-sized program exhausts memory. Strings are still
+NUL-terminated `const char *`, so a `str` value containing a NUL
+byte does not survive emission: the `"\0"` literal in
+`lexlib.gw` is the one known place this bites (see the fixed
+point below).
 
 ## Bootstrap map and the fixed point
 
 A fixed point is the point where the compiler, compiled by itself,
 produces a compiler that compiles itself to the same output again.
-This directory is not there. The stages reached so far:
+For the emitter, this directory is there. The stages reached so
+far:
 
 | Stage | State |
 |---|---|
-| 0. Rust compiler (`src/`) | Builds `gw`; compiles and runs every `.gw` program, including all of this directory. The bootstrap. |
+| 0. Rust compiler (`src/`) | Builds `gw`; compiles and runs every `.gw` program, including all of this directory. The stage-1 bootstrap. |
 | 1. Lexer in Gwejh Code | Done as a subset. Tokenizes its own source and every example; exact match on the fixture. |
-| 2. Parser in Gwejh Code | Done for the surface grammar of one file. Byte-identical AST text against `gw ast` on the files `check.sh` lists, including its own source. |
-| 3. Checker in Gwejh Code | Done as a subset. Checks its own source and agrees with `gw check` on the 140 cases above, with the holes listed under Checker. |
-| 4. C emitter in Gwejh Code | Done as a narrow subset: four types, no records, arrays, maps, or imports. Output matches `gw run` on two programs. |
-| 5. Self-compilation | Not started in any usable form. `emit.gw` cannot emit `lexlib.gw`, `parselib.gw`, `checker.gw`, or itself: those files use records, arrays, maps, string operations, file reading, `args()`, and `exit()`, all outside the emitter subset. |
-| 6. Fixed point | Not reached. No stage-5 compiler exists, so there is nothing to compare against itself. |
+| 2. Parser in Gwejh Code | Done for the surface grammar of one file. Byte-identical AST text against `gw ast` on the files `check.sh` lists, including its own source and the `emit/*.gw` modules. |
+| 3. Checker in Gwejh Code | Done as a subset. Checks its own source and agrees with `gw check` on the cases above, with the holes listed under Checker. It also emits and runs through the emitter (bootstrap stage 3 probe). |
+| 4. C emitter in Gwejh Code | Done for the subset above; the `emit-cases/` corpus matches `gw run` byte for byte through `cc`. |
+| 5. Self-compilation | Done for the emitter: `emit.gw` (with `parselib.gw`/`lexlib.gw`) emits itself, `cc` builds compiler A, and A emits the same source again. |
+| 6. Fixed point | Reached for the emitter: compiler B, built from A's output, emits C byte-identical to A's output (`bootstrap.sh` stage 2, hard-failing). |
 
-Checking its own source (stage 3) and parsing its own source
-(stage 2) are not self-compilation. Both run inside the Rust
-compiler's code generation and runtime.
+The one known stage-1/stage-2 difference is the `"\0"` string
+literal in `lexlib.gw`: the Rust runtime keeps the NUL byte in
+the token value, the emitted C runtime's NUL-terminated strings
+read it back as `""`, so compiler A's output differs from the
+Rust-run emitter's output in exactly that one literal. A and B
+agree with each other, which is the fixed point; programs whose
+own source contains a `"\0"` literal are the visible casualty
+of the C string representation.
 
-Closing the gap needs, in order:
-
-1. An emitter that covers the language the self-hosted sources
-   actually use: records, arrays, maps, the string and file
-   builtins, `args()` and `exit()`, and multi-file programs with
-   imports resolved the way the checker loader resolves them.
-2. A driver that runs load, check, and emit in one process and
-   hands the C to `cc`, so the result is a standalone binary
-   rather than a stage invoked through `gw run`.
-3. A C runtime whose behaviour matches the Rust runtime for the
-   subset in use — allocation, string handling, printing formats,
-   and error exits — since the emitted compiler would depend on it
-   for every operation.
-4. The fixed-point test itself: compile the self-hosted compiler
-   with the Rust-built `gw` path to get compiler A; use A to
-   compile the same sources to get compiler B; use B to compile
-   them again to get compiler C. The fixed point is B and C
-   producing identical output. Until that comparison exists and
-   passes, "self-hosting" in this repository means stages 1–4
-   above, and the Rust compiler remains required.
+What is not self-hosted: the Rust compiler remains the stage-1
+bootstrap that runs `emit.gw` to produce compiler A, `driver.gw`
+still cannot be emitted (`run_cmd` is outside the subset), and
+the native backend, Wasm backend, runtime, standard library,
+package commands, formatter, and language server have no
+counterpart in this directory. The emitted compiler is also
+slow — roughly a minute to emit itself, against a few seconds
+under the Rust runtime — because its string building is
+quadratic; the GC keeps it near 100 MB while it does so.

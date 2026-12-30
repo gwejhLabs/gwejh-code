@@ -1,0 +1,424 @@
+// Part of the self-hosting C emitter (objects group):
+// emit_match .. ffi_type_error. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+// Match statement: the scrutinee is evaluated once, case
+// expressions run in order until one compares equal (native
+// order, including side effects), and else is only a fallback
+// wherever it was written. Break/continue/return inside a case
+// keep their C meaning. Names declared in a case stay in it.
+// Scrutinee types: int/str/bool/enum plus the optional, result,
+// tuple, and scalar-array types; a pattern may use the wrapped
+// forms native accepts (a plain value or none against an
+// optional, ok(...)/err(...) against a result). Float and
+// function scrutinees stay outside the subset.
+fn emit_match(node: Node, ctx: EmitCtx) -> str {
+    let scrutinee = node.kids[0]
+    let ty = node_type(scrutinee, ctx)
+    if ty == "ok" { ty = inferred_result_type(scrutinee, ctx) }
+    if ty != "int" && ty != "str" && ty != "bool" &&
+        !is_enum_type(ty) && !is_any_optional_type(ty, ctx) &&
+        !is_result_type(ty) && !is_tuple_type(ty) &&
+        !(is_array_type(ty) && supported_type(ty, ctx)) {
+        if ty == "" { emit_expr_want(scrutinee, ctx, "") }
+        return emit_fail("match over type " + display_type(ty))
+    }
+    register_type(ctx, ty)
+    let tmp = fresh(ctx, "match")
+    let snapshot = snapshot_scope(ctx)
+    let out = "{ " + decl_of(ty, tmp, ctx) + " = " +
+        emit_expr_want(scrutinee, ctx, ty) + "; "
+    let first = true
+    let else_body: [Node] = []
+    let has_else = false
+    for i in range(1, len(node.kids)) {
+        let part = node.kids[i]
+        if part.kind == "else" {
+            has_else = true
+            else_body = part.kids
+        } else if part.kind == "case" {
+            restore_scope(ctx, snapshot)
+            let pattern = part.kids[0]
+            if !kind_fits(ty, pattern, ctx) {
+                if node_type(pattern, ctx) == "" {
+                    emit_expr_want(pattern, ctx, "")
+                }
+                return emit_fail("match case needs " + display_type(ty) +
+                    ", got " + display_type(node_type(pattern, ctx)))
+            }
+            // Stage the pattern once: equality over a tuple or
+            // result reads its fields more than once.
+            let pat_tmp = fresh(ctx, "pat")
+            let condition = "({ " + decl_of(ty, pat_tmp, ctx) + " = " +
+                emit_expr_want(pattern, ctx, ty) + "; " +
+                eq_code(ty, tmp, pat_tmp, ctx) + "; })"
+            out = out + (first ? "if (" : "else if (") + condition +
+                ") {\n"
+            first = false
+            for j in range(1, len(part.kids)) {
+                out = out + emit_stmt(part.kids[j], ctx)
+            }
+            out = out + "} "
+        } else {
+            return emit_fail("match part " + part.kind)
+        }
+    }
+    if has_else && len(else_body) > 0 {
+        restore_scope(ctx, snapshot)
+        out = out + (first ? "{\n" : "else {\n")
+        for stmt in else_body {
+            out = out + emit_stmt(stmt, ctx)
+        }
+        out = out + "} "
+    }
+    restore_scope(ctx, snapshot)
+    return out + "}\n"
+}
+
+fn copy_int_list(source: [int]) -> [int] {
+    let out: [int] = []
+    for value in source { out = append(out, value) }
+    return out
+}
+
+// Emit blok with lingkup own: let in in not bocor exit
+// and bayangan variable outside pulih sesudahnya.
+fn emit_scoped_block(node: Node, ctx: EmitCtx) -> str {
+    let snapshot = snapshot_scope(ctx)
+    let out = emit_block(node, ctx)
+    restore_scope(ctx, snapshot)
+    return out
+}
+
+// Emit finally in lingkup leksikalnya (saat try dimulai), not
+// lingkup dot return/break that memicunya.
+fn emit_finally_block(node: Node, ctx: EmitCtx,
+    snapshot: [{str: str}], loop_depths: [int]) -> str {
+    if len(node.kids) == 0 { return "" }
+    let saved = snapshot_scope(ctx)
+    let saved_loops = copy_int_list(ctx.loop_depths)
+    restore_scope(ctx, snapshot)
+    ctx.loop_depths = copy_int_list(loop_depths)
+    let out = "{\n" + emit_block(node, ctx) + "}\n"
+    restore_scope(ctx, saved)
+    ctx.loop_depths = saved_loops
+    return out
+}
+
+// Jalankan finally all try over `depth`, terdalam first, sambil
+// mem-pop frame exception-nya. For return (depth 0) and
+// break/continue (depth saat loop dimulai). Tumpukan compile-time
+// dipulihkan sesudahnya so that branch other tetap melihat try that
+// same; saat finally diemit tumpukan dipotong in below finally that
+// so that return/break in in finally menjalankan finally outside,
+// not dirinya lagi.
+fn emit_leave_tries(ctx: EmitCtx, depth: int) -> str {
+    let saved_blocks = ctx.finally_blocks
+    let saved_scopes = ctx.finally_scopes
+    let saved_loop_depths = ctx.finally_loop_depths
+    let out = ""
+    let i = len(saved_blocks) - 1
+    while i >= depth {
+        ctx.finally_blocks = saved_blocks[0:i]
+        ctx.finally_scopes = saved_scopes[0:i]
+        ctx.finally_loop_depths = saved_loop_depths[0:i]
+        out = out + "gw_exc_pop();\n" +
+            emit_finally_block(saved_blocks[i], ctx, saved_scopes[i],
+                saved_loop_depths[i])
+        i -= 1
+    }
+    ctx.finally_blocks = saved_blocks
+    ctx.finally_scopes = saved_scopes
+    ctx.finally_loop_depths = saved_loop_depths
+    return out
+}
+
+// Declare a binding (let-pattern name, if-let/if-ok name) with an
+// initializer, boxing it in a heap cell when a closure captures
+// it, exactly like a captured let.
+fn declare_binding(ctx: EmitCtx, name: str, ty: str,
+    init: str) -> str {
+    collect_signature(ctx, ty)
+    let cname = declare_var(ctx, name, ty)
+    if map_has(ctx.boxed, name) && ctx.boxed[name] {
+        ctx.var_expr[name] = "(*" + cname + ")"
+        ctx.cell_expr[name] = cname
+        return cell_decl(ty, cname, ctx) + " = malloc(sizeof(" +
+            c_type(ty, ctx) + ")); *" + cname + " = " + init + ";\n"
+    }
+    ctx.var_expr[name] = ""
+    ctx.cell_expr[name] = ""
+    return user_decl(ty, cname, ctx) + " = " + init + ";\n"
+}
+
+// try { body } catch (e [: int|str]) { ... } [finally { ... }]
+// Frame setjmp dipasang selama badan try; throw longjmp to sini.
+// catch without type mengikat message str (int so teksnya, exactly
+// native); catch bertipe that tak cocok menjalankan finally then
+// meneruskan exception that same. finally juga jalan after badan
+// try normal and after catch done normal; return/break/
+// continue from badan try menjalankannya lewat emit_leave_tries.
+// Exit from catch lewat return/break/continue/throw TIDAK
+// menjalankan finally, same like native gw run.
+fn emit_try(node: Node, ctx: EmitCtx) -> str {
+    let total = len(node.kids)
+    let has_finally = total > 0 && node.kids[total - 1].kind == "finally"
+    let catch_at = has_finally ? total - 2 : total - 1
+    if catch_at < 0 || node.kids[catch_at].kind != "catch" {
+        return emit_fail("try without catch")
+    }
+    let catch_node = node.kids[catch_at]
+    let finally_node = has_finally ? node.kids[total - 1] :
+        nd("finally", "finally")
+    let parts = split(node_rest(catch_node), " ")
+    let catch_name = parts[0]
+    let catch_ty = len(parts) > 1 ? parts[1] : ""
+    if catch_ty != "" && catch_ty != "int" && catch_ty != "str" {
+        return emit_fail("catch type " + catch_ty +
+            " (only int/str in emit subset)")
+    }
+    let entry_scope = snapshot_scope(ctx)
+    let entry_loops = copy_int_list(ctx.loop_depths)
+    let frame = fresh(ctx, "exc")
+    let out = "{ GwExcFrame " + frame + "; gw_exc_push(&" + frame +
+        ");\nif (setjmp(" + frame + ".buf) == 0) {\n"
+    ctx.finally_blocks = append(ctx.finally_blocks, finally_node)
+    ctx.finally_scopes = append(ctx.finally_scopes, entry_scope)
+    ctx.finally_loop_depths = append(ctx.finally_loop_depths, entry_loops)
+    for i in range(catch_at) {
+        out = out + emit_stmt(node.kids[i], ctx)
+    }
+    ctx.finally_blocks = ctx.finally_blocks[0:len(ctx.finally_blocks) - 1]
+    ctx.finally_scopes = ctx.finally_scopes[0:len(ctx.finally_scopes) - 1]
+    ctx.finally_loop_depths =
+        ctx.finally_loop_depths[0:len(ctx.finally_loop_depths) - 1]
+    restore_scope(ctx, entry_scope)
+    let tag = fresh(ctx, "tag")
+    let ival = fresh(ctx, "ival")
+    let sval = fresh(ctx, "sval")
+    out = out + "gw_exc_pop();\n} else {\n" +
+        "gw_exc_pop();\n" +
+        "int " + tag + " = gw_exc_tag;\n" +
+        "long long " + ival + " = gw_exc_int;\n" +
+        "const char *" + sval + " = gw_exc_str;\n"
+    if catch_ty != "" {
+        let want_tag = catch_ty == "int" ? "1" : "2"
+        out = out + "if (" + tag + " != " + want_tag + ") {\n" +
+            emit_finally_block(finally_node, ctx, entry_scope,
+                entry_loops) +
+            "gw_rethrow(" + tag + ", " + ival + ", " + sval +
+            ");\n} else {\n"
+    }
+    let bind_ty = catch_ty == "" ? "str" : catch_ty
+    let bind_value = catch_ty == "int" ? ival :
+        catch_ty == "str" ? sval :
+        "(" + tag + " == 1 ? gw_str_int(" + ival + ") : " + sval + ")"
+    out = out + declare_binding(ctx, catch_name, bind_ty,
+        bind_value) + emit_block(catch_node, ctx)
+    restore_scope(ctx, entry_scope)
+    if catch_ty != "" { out = out + "}\n" }
+    out = out + "}\n" +
+        emit_finally_block(finally_node, ctx, entry_scope,
+            entry_loops) +
+        "}\n"
+    return out
+}
+
+fn enum_name_helpers(enums: {str: str}) -> str {
+    let out = ""
+    for name in map_keys(enums) {
+        let variants = split(enums[name], " ")
+        out = out + "static __attribute__((unused)) const char *" +
+            "gw_enum_name_" + name + "(long long v) { switch (v) { "
+        for i in range(len(variants)) {
+            out = out + "case " + str(i) + ": return \"" + name + "." +
+                variants[i] + "\"; "
+        }
+        out = out + "default: return \"" + name + ".?\"; } }\n"
+    }
+    return out
+}
+
+// Call function user/extern with jumlah and type argument
+// dicek, order evaluation left-to-right kept through temporary.
+// Extern variadic dipanggil langsung to prototype asm-label with
+// konversi scalar (str disalin, bool so int 1/0) and konversi
+// result bool/str; extern tetap lewat wrapper gw_extern_<name>.
+fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
+    let name = node_rest(node)
+    let is_extern = map_has(ctx.externs, name)
+    let variadic = is_extern && ctx.externs[name] == "variadic"
+    let wants: [str] = []
+    if ctx.fn_params[name] != "" {
+        wants = split(ctx.fn_params[name], ";")
+    }
+    if variadic {
+        if len(node.kids) < len(wants) {
+            return emit_fail(name + " needs at least " +
+                str(len(wants)) + " argument")
+        }
+    } else if len(wants) != len(node.kids) {
+        return emit_fail(name + " needs " + str(len(wants)) + " argument")
+    }
+    let arg_types: [str] = []
+    for i in range(len(node.kids)) {
+        if i < len(wants) {
+            if !kind_fits(wants[i], node.kids[i], ctx) {
+                return emit_fail("argument " + str(i + 1) + " " + name +
+                    ": needs " + wants[i])
+            }
+            arg_types = append(arg_types, wants[i])
+        } else {
+            let got = node_type(node.kids[i], ctx)
+            if got != "int" && got != "float" && got != "bool" &&
+                got != "str" && got != "ptr" {
+                return emit_fail("argument variadic " + str(i + 1) + " " +
+                    name + ": needs int/float/bool/str/ptr, not " + got)
+            }
+            arg_types = append(arg_types, got)
+        }
+    }
+    let any_call = false
+    for kid in node.kids {
+        if contains_call(kid) { any_call = true }
+    }
+    let parts: [str] = []
+    let prefix = ""
+    for i in range(len(node.kids)) {
+        let emitted = emit_expr_want(node.kids[i], ctx, arg_types[i])
+        if variadic && arg_types[i] == "str" {
+            emitted = "gw_concat(" + emitted + ", \"\")"
+        }
+        if variadic && arg_types[i] == "bool" {
+            emitted = "(" + emitted + " ? 1 : 0)"
+        }
+        // A variadic extern has no wrapper, so a fixed record or
+        // callback argument converts at the call site: the record
+        // to its GwFfi_ twin, the closure into its trampoline
+        // slot, in argument order.
+        let fixed_ffi = variadic && i < len(wants)
+        if any_call && len(node.kids) > 1 {
+            let tmp = fresh(ctx, "a")
+            let tmp_type = variadic && arg_types[i] == "bool" ?
+                "int" : arg_types[i]
+            prefix = prefix + decl_of(tmp_type, tmp, ctx) + " = " +
+                emitted + "; "
+            if fixed_ffi && is_record_type(arg_types[i], ctx) {
+                parts = append(parts,
+                    "gw_to_ffi_" + arg_types[i] + "(" + tmp + ")")
+            } else if fixed_ffi && is_fn_type(arg_types[i]) {
+                prefix = prefix + "gw_cb_" + name + "_" + str(i) +
+                    "_closure = " + tmp + "; "
+                parts = append(parts, "gw_cb_" + name + "_" + str(i))
+            } else {
+                parts = append(parts, tmp)
+            }
+        } else if fixed_ffi && is_record_type(arg_types[i], ctx) {
+            parts = append(parts,
+                "gw_to_ffi_" + arg_types[i] + "(" + emitted + ")")
+        } else if fixed_ffi && is_fn_type(arg_types[i]) {
+            prefix = prefix + "gw_cb_" + name + "_" + str(i) +
+                "_closure = " + emitted + "; "
+            parts = append(parts, "gw_cb_" + name + "_" + str(i))
+        } else {
+            parts = append(parts, emitted)
+        }
+    }
+    let call = callee + "(" + join(parts, ", ") + ")"
+    if prefix != "" {
+        call = "({ " + prefix + call + "; })"
+    }
+    if variadic && ctx.fn_rets[name] == "bool" {
+        return "(" + call + " != 0)"
+    }
+    if variadic && ctx.fn_rets[name] == "str" {
+        let tmp = fresh(ctx, "r")
+        return "({ const char *" + tmp + " = " + call + "; " + tmp +
+            " == NULL ? \"\" : gw_concat(" + tmp + ", \"\"); })"
+    }
+    if variadic && is_record_type(ctx.fn_rets[name], ctx) {
+        // A variadic extern has no wrapper, so the struct result
+        // is converted at the call site, like bool/str above.
+        return "gw_from_ffi_" + ctx.fn_rets[name] + "(" + call + ")"
+    }
+    return call
+}
+
+// ---- FFI extern subset ----
+// Name math C may shadow builtin (like compiler); name
+// builtin/reserved other, awalan gw_/gc_, and colliding with with
+// function user/extern other rejected clearly.
+fn is_math_extern_name(name: str) -> bool {
+    return name in ["sqrt", "pow", "floor", "ceil", "round", "trunc",
+        "log", "exp", "sin", "cos", "tan", "asin", "acos", "atan",
+        "atan2", "abs"]
+}
+
+fn is_reserved_extern_name(name: str) -> bool {
+    if is_math_extern_name(name) { return false }
+    return name in ["print", "len", "sum", "min", "max", "cumsum",
+        "range", "str", "int", "float", "bool", "bytes", "void",
+        "slice", "append", "args", "input", "env", "exit", "now",
+        "sleep_ms", "read_file", "write_file", "write_str", "exists",
+        "contains", "starts_with", "ends_with", "index_of", "substr",
+        "map_has", "map_get", "map_keys", "map_values", "map_del",
+        "split", "join", "trim", "lower", "upper", "replace",
+        "repeat", "sort", "reverse", "sign", "clamp", "pi", "e",
+        "is_none", "unwrap_or", "type_name", "assert", "format",
+        "ptr_alloc", "ptr_free", "ptr_from_int", "ptr_is_null",
+        "ptr_null", "ptr_read_byte", "ptr_read_float", "ptr_read_int",
+        "ptr_read_ptr", "ptr_str", "ptr_to_int", "ptr_write_byte",
+        "ptr_write_float", "ptr_write_int", "ptr_write_ptr",
+        "gc_collect", "https_request", "udp_bind", "udp_send",
+        "udp_recv", "str_ptr", "chr", "ord", "spawn", "channel",
+        "main", "record", "const", "extern", "enum", "fn", "let",
+        "if", "else", "while", "for", "return", "true", "false",
+        "none", "some"]
+}
+
+fn is_ffi_scalar(ty: str) -> bool {
+    return ty == "int" || ty == "float" || ty == "bool" ||
+        ty == "str" || ty == "ptr"
+}
+
+// Why a type cannot cross the FFI boundary by value, or "" when it
+// can: a scalar, or a plain record whose fields can all cross.
+// Object records carry a vtable pointer in this emitter and
+// generic records are monomorphised structs, so neither has the
+// plain C layout a by-value argument needs; a recursive record
+// has no finite C struct at all. A fn type is handled by the
+// caller, as a callback parameter only.
+fn ffi_type_error(ty: str, ctx: EmitCtx, seen: [str]) -> str {
+    if is_ffi_scalar(ty) { return "" }
+    if is_object_type(ty, ctx) {
+        return "object record " + ty +
+            " cannot cross FFI by value in the emit subset"
+    }
+    if is_generic_record_type(ty) {
+        return "generic record " + ty +
+            " cannot cross FFI by value in the emit subset"
+    }
+    if is_record_type(ty, ctx) {
+        if ty in seen {
+            return "recursive record " + ty +
+                " cannot cross FFI by value"
+        }
+        let fields = record_fields(ty, ctx)
+        if len(fields) == 0 {
+            return "record " + ty + " has no fields to cross FFI"
+        }
+        for entry in fields {
+            let err = ffi_type_error(entry_type(entry), ctx,
+                append(seen, ty))
+            if err != "" { return err }
+        }
+        return ""
+    }
+    return "type " + display_type(ty) +
+        " cannot cross FFI in the emit subset"
+}

@@ -3160,6 +3160,367 @@ fn glob_escape(text: str) -> str {
 }
 "##;
 
+const STD_STACK: &str = r##"
+// LIFO stack of strings: the last value pushed pops first,
+// which suits undo lists, backtracking, and expression
+// evaluation. push/pop/peek are constant time (amortised for
+// push); to_list and contains scan the whole stack.
+record Stack {
+    items: [str],
+    fn push(text: str) { self.items = append(self.items, text) }
+    fn pop() -> str? {
+        if len(self.items) == 0 { return none }
+        let value = self.items[len(self.items) - 1]
+        self.items = slice(self.items, 0, len(self.items) - 1)
+        return value
+    }
+    fn peek() -> str? {
+        if len(self.items) == 0 { return none }
+        let value = self.items[len(self.items) - 1]
+        return value
+    }
+    fn size() -> int = len(self.items)
+    fn empty() -> bool = len(self.items) == 0
+    fn clear() { self.items = [] }
+    // Bottom-to-top copy; the stack itself is unchanged.
+    fn to_list() -> [str] = self.items
+    fn contains(text: str) -> bool = text in self.items
+}
+fn stack_new() -> Stack = Stack{items: []}
+// Stack holding items bottom-to-top, so the last item pops first.
+fn stack_from(items: [str]) -> Stack = Stack{items: items}
+"##;
+
+const STD_GRAPH: &str = r##"
+// Directed weighted graph with string nodes, for routes,
+// dependencies, and reachability. Edges are stored once per
+// ordered pair: adding the same edge again updates its weight
+// and returns false. add_edge and link create missing endpoint
+// nodes; queries never create nodes. Weights are clamped to
+// zero or more so shortest_path (Dijkstra) stays valid.
+// Traversal order is deterministic: neighbours are visited in
+// edge insertion order, topo_sort breaks ties by node
+// insertion order.
+fn graph_put_str(xs: [str], at: int, value: str) -> [str] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+fn graph_put_int(xs: [int], at: int, value: int) -> [int] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+fn graph_put_bool(xs: [bool], at: int, value: bool) -> [bool] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+record Graph {
+    nodes: [str],
+    froms: [str],
+    tos: [str],
+    weights: [int],
+    // True when the node was new, false when it already existed.
+    fn add_node(name: str) -> bool {
+        if name in self.nodes { return false }
+        self.nodes = append(self.nodes, name)
+        return true
+    }
+    fn has_node(name: str) -> bool = name in self.nodes
+    fn node_count() -> int = len(self.nodes)
+    fn edge_count() -> int = len(self.froms)
+    // True for a new edge; a repeated edge updates the weight
+    // and returns false. Negative weights clamp to 0.
+    fn add_edge(from_name: str, to_name: str, weight: int) -> bool {
+        self.add_node(from_name)
+        self.add_node(to_name)
+        let w = weight
+        if w < 0 { w = 0 }
+        for i in range(len(self.froms)) {
+            if self.froms[i] == from_name && self.tos[i] == to_name {
+                self.weights = graph_put_int(self.weights, i, w)
+                return false
+            }
+        }
+        self.froms = append(self.froms, from_name)
+        self.tos = append(self.tos, to_name)
+        self.weights = append(self.weights, w)
+        return true
+    }
+    // Unweighted edge (weight 1), same rules as add_edge.
+    fn link(from_name: str, to_name: str) -> bool {
+        return self.add_edge(from_name, to_name, 1)
+    }
+    fn has_edge(from_name: str, to_name: str) -> bool {
+        for i in range(len(self.froms)) {
+            if self.froms[i] == from_name && self.tos[i] == to_name {
+                return true
+            }
+        }
+        return false
+    }
+    // Edge weight, or none when the edge does not exist.
+    fn weight(from_name: str, to_name: str) -> int? {
+        for i in range(len(self.froms)) {
+            if self.froms[i] == from_name && self.tos[i] == to_name {
+                let w = self.weights[i]
+                return w
+            }
+        }
+        return none
+    }
+    // Direct successors in edge insertion order.
+    fn neighbors(name: str) -> [str] {
+        let out: [str] = []
+        for i in range(len(self.froms)) {
+            if self.froms[i] == name {
+                out = append(out, self.tos[i])
+            }
+        }
+        return out
+    }
+    // Breadth-first visit order from start; [] for unknown start.
+    fn bfs(start: str) -> [str] {
+        if !(start in self.nodes) { return [] }
+        let seen: [str] = [start]
+        let order: [str] = []
+        let head = 0
+        while head < len(seen) {
+            let cur = seen[head]
+            head += 1
+            order = append(order, cur)
+            for nxt in self.neighbors(cur) {
+                if !(nxt in seen) { seen = append(seen, nxt) }
+            }
+        }
+        return order
+    }
+    // Depth-first preorder from start; [] for unknown start.
+    fn dfs(start: str) -> [str] {
+        if !(start in self.nodes) { return [] }
+        let seen: [str] = []
+        let order: [str] = []
+        let todo: [str] = [start]
+        while len(todo) > 0 {
+            let cur = todo[len(todo) - 1]
+            todo = slice(todo, 0, len(todo) - 1)
+            if cur in seen { continue }
+            seen = append(seen, cur)
+            order = append(order, cur)
+            let nexts = self.neighbors(cur)
+            let i = len(nexts) - 1
+            while i >= 0 {
+                if !(nexts[i] in seen) {
+                    todo = append(todo, nexts[i])
+                }
+                i -= 1
+            }
+        }
+        return order
+    }
+    // True when a directed path from_name -> to_name exists.
+    // A node reaches itself; unknown nodes reach nothing.
+    fn reachable(from_name: str, to_name: str) -> bool {
+        return to_name in self.bfs(from_name)
+    }
+    // Cheapest path by total weight (Dijkstra), endpoints
+    // included; [] when unknown or unreachable, [from_name]
+    // when both ends are the same known node.
+    fn shortest_path(from_name: str, to_name: str) -> [str] {
+        if !(from_name in self.nodes) { return [] }
+        if !(to_name in self.nodes) { return [] }
+        if from_name == to_name { return [from_name] }
+        let n = len(self.nodes)
+        let dist: [int] = []
+        let prev: [str] = []
+        let done: [bool] = []
+        for i in range(n) {
+            dist = append(dist, -1)
+            prev = append(prev, "")
+            done = append(done, false)
+        }
+        dist = graph_put_int(dist,
+            array_index(self.nodes, from_name), 0)
+        while true {
+            let best = -1
+            let best_dist = -1
+            for i in range(n) {
+                if !done[i] && dist[i] >= 0 &&
+                        (best < 0 || dist[i] < best_dist) {
+                    best = i
+                    best_dist = dist[i]
+                }
+            }
+            if best < 0 { break }
+            done = graph_put_bool(done, best, true)
+            if self.nodes[best] == to_name { break }
+            for e in range(len(self.froms)) {
+                if self.froms[e] == self.nodes[best] {
+                    let at = array_index(self.nodes, self.tos[e])
+                    let cand = best_dist + self.weights[e]
+                    if dist[at] < 0 || cand < dist[at] {
+                        dist = graph_put_int(dist, at, cand)
+                        prev = graph_put_str(prev, at,
+                            self.nodes[best])
+                    }
+                }
+            }
+        }
+        let target = array_index(self.nodes, to_name)
+        if dist[target] < 0 { return [] }
+        let path: [str] = [to_name]
+        let cur = to_name
+        while cur != from_name {
+            cur = prev[array_index(self.nodes, cur)]
+            if cur == "" { return [] }
+            path = append(path, cur)
+        }
+        return reverse(path)
+    }
+    // Total weight of shortest_path, or none when unreachable.
+    fn distance(from_name: str, to_name: str) -> int? {
+        let path = self.shortest_path(from_name, to_name)
+        if len(path) == 0 { return none }
+        let total = 0
+        for i in range(len(path) - 1) {
+            total += unwrap_or(self.weight(path[i], path[i + 1]), 0)
+        }
+        return total
+    }
+    // Kahn topological order, ties by node insertion order.
+    // [] when the graph has a cycle (an empty graph is [] too;
+    // use has_cycle to tell the two apart).
+    fn topo_sort() -> [str] {
+        let n = len(self.nodes)
+        let indeg: [int] = []
+        let taken: [bool] = []
+        for i in range(n) {
+            indeg = append(indeg, 0)
+            taken = append(taken, false)
+        }
+        for e in range(len(self.tos)) {
+            let at = array_index(self.nodes, self.tos[e])
+            indeg = graph_put_int(indeg, at, indeg[at] + 1)
+        }
+        let order: [str] = []
+        while len(order) < n {
+            let progress = false
+            for i in range(n) {
+                if !taken[i] && indeg[i] == 0 {
+                    taken = graph_put_bool(taken, i, true)
+                    order = append(order, self.nodes[i])
+                    progress = true
+                    for e in range(len(self.froms)) {
+                        if self.froms[e] == self.nodes[i] {
+                            let at = array_index(self.nodes,
+                                self.tos[e])
+                            indeg = graph_put_int(indeg, at,
+                                indeg[at] - 1)
+                        }
+                    }
+                }
+            }
+            if !progress { return [] }
+        }
+        return order
+    }
+    fn has_cycle() -> bool = len(self.topo_sort()) != len(self.nodes)
+    fn clear() {
+        self.nodes = []
+        self.froms = []
+        self.tos = []
+        self.weights = []
+    }
+}
+fn graph_new() -> Graph {
+    return Graph{nodes: [], froms: [], tos: [], weights: []}
+}
+"##;
+
+const STD_UNIONFIND: &str = r##"
+// Disjoint-set union (union-find) over string elements, for
+// grouping, connectivity, and Kruskal-style merging. union
+// creates missing elements; queries (find, connected, members)
+// never do. find compresses paths and union attaches by rank,
+// so operations are near-constant amortised time.
+record UnionFind {
+    parents: {str: str},
+    ranks: {str: int},
+    groups: int,
+    // True when the element was new, false when it existed.
+    fn add(name: str) -> bool {
+        if map_has(self.parents, name) { return false }
+        self.parents[name] = name
+        self.ranks[name] = 0
+        self.groups += 1
+        return true
+    }
+    fn has(name: str) -> bool = map_has(self.parents, name)
+    // Representative of name's set, or none when unknown.
+    fn find(name: str) -> str? {
+        if !map_has(self.parents, name) { return none }
+        let root = name
+        while self.parents[root] != root {
+            root = self.parents[root]
+        }
+        let cur = name
+        while self.parents[cur] != root {
+            let next = self.parents[cur]
+            self.parents[cur] = root
+            cur = next
+        }
+        return root
+    }
+    // Merge the sets of a and b, creating them when missing.
+    // True when two sets merged, false when already together.
+    fn union(a: str, b: str) -> bool {
+        self.add(a)
+        self.add(b)
+        let ra = unwrap_or(self.find(a), a)
+        let rb = unwrap_or(self.find(b), b)
+        if ra == rb { return false }
+        if self.ranks[ra] < self.ranks[rb] {
+            self.parents[ra] = rb
+        } else if self.ranks[ra] > self.ranks[rb] {
+            self.parents[rb] = ra
+        } else {
+            self.parents[rb] = ra
+            self.ranks[ra] = self.ranks[ra] + 1
+        }
+        self.groups -= 1
+        return true
+    }
+    // True when both are known and in the same set.
+    fn connected(a: str, b: str) -> bool {
+        if !map_has(self.parents, a) { return false }
+        if !map_has(self.parents, b) { return false }
+        return unwrap_or(self.find(a), a) ==
+            unwrap_or(self.find(b), b)
+    }
+    // Number of disjoint sets.
+    fn components() -> int = self.groups
+    // Number of known elements.
+    fn size() -> int = len(self.parents)
+    // Every element in name's set, insertion order; [] when
+    // name is unknown.
+    fn members(name: str) -> [str] {
+        if !map_has(self.parents, name) { return [] }
+        let root = unwrap_or(self.find(name), name)
+        let out: [str] = []
+        for key in map_keys(self.parents) {
+            if unwrap_or(self.find(key), key) == root { out = append(out, key) }
+        }
+        return out
+    }
+    fn clear() {
+        self.parents = {}
+        self.ranks = {}
+        self.groups = 0
+    }
+}
+fn unionfind_new() -> UnionFind {
+    return UnionFind{parents: {}, ranks: {}, groups: 0}
+}
+"##;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -3201,6 +3562,9 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:color" => Some(STD_COLOR),
         "std:fuzzy" => Some(STD_FUZZY),
         "std:glob" => Some(STD_GLOB),
+        "std:stack" => Some(STD_STACK),
+        "std:graph" => Some(STD_GRAPH),
+        "std:unionfind" => Some(STD_UNIONFIND),
         _ => None,
     }
 }
@@ -3308,7 +3672,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie, std:hash, std:color, std:fuzzy, std:glob", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie, std:hash, std:color, std:fuzzy, std:glob, std:stack, std:graph, std:unionfind", import.path),
                     ),
                 ));
             }

@@ -1,0 +1,374 @@
+// Part of the self-hosting C emitter (stmt group):
+// mark_var .. emit_default_return. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+// Catat type variable let/parameter; type old ditimpa so that
+// shadowing not menyisakan tanda basi. Name C unik per declarations
+// so that finally/catch that refers to variable outside not tertangkap
+// declarations bayangan in badan try.
+fn mark_var(ctx: EmitCtx, name: str, kind: str) {
+    if map_has(ctx.enums, name) {
+        emit_fail("name " + name + " is an enum")
+    }
+    ctx.var_types[name] = kind
+}
+
+fn emit_block(node: Node, ctx: EmitCtx) -> str {
+    let out = ""
+    for kid in node.kids {
+        out = out + emit_stmt(kid, ctx)
+    }
+    return out
+}
+
+fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
+    if node.kind == "let-pattern" {
+        let parts = split(node_rest(node), " ")
+        if parts[0] != "seq" {
+            return emit_fail("destructure record")
+        }
+        let names = parts[1:]
+        let value = node.kids[0]
+        let ty = node_type(value, ctx)
+        if is_tuple_type(ty) && supported_type(ty, ctx) {
+            let elems = tuple_elems(ty)
+            if len(names) != len(elems) {
+                return emit_fail("destructure tuple " + ty + " needs " +
+                    str(len(elems)) + " name")
+            }
+            register_type(ctx, ty)
+            let tmp = fresh(ctx, "t")
+            let out = c_type(ty, ctx) + " " + tmp + " = " +
+                emit_expr_want(value, ctx, ty) + ";\n"
+            for i in range(len(names)) {
+                out = out + declare_binding(ctx, names[i], elems[i],
+                    tmp + ".f" + str(i))
+            }
+            return out
+        }
+        if is_array_type(ty) && supported_type(ty, ctx) {
+            let elem = elem_type(ty)
+            let tmp = fresh(ctx, "t")
+            let out = c_type(ty, ctx) + " " + tmp + " = " +
+                emit_expr_want(value, ctx, ty) + ";\n"
+            for i in range(len(names)) {
+                out = out + declare_binding(ctx, names[i], elem,
+                    tmp + ".data[gw_bounds(" + tmp + ".len, " +
+                    str(i) + "LL)]")
+            }
+            return out
+        }
+        return emit_fail("destructure type " + ty)
+    }
+    if node.kind == "if-let" || node.kind == "if-ok" {
+        let name = node_rest(node)
+        let ty = node_type(node.kids[0], ctx)
+        let bind_ty = ""
+        let cond = ""
+        let bind_expr = ""
+        let tmp = fresh(ctx, "v")
+        if node.kind == "if-let" && is_any_optional_type(ty, ctx) {
+            bind_ty = optional_base(ty)
+            let ptr_opt = ty == "str?" ||
+                is_optional_record_type(ty, ctx)
+            cond = ptr_opt ? tmp + " != NULL" : tmp + ".has"
+            bind_expr = ptr_opt ? tmp : tmp + ".val"
+        } else if node.kind == "if-ok" && is_result_type(ty) {
+            bind_ty = result_ok_type(ty)
+            cond = tmp + ".ok"
+            bind_expr = tmp + "." + result_field(bind_ty, false)
+        } else {
+            return emit_fail(node.kind + " for type " + ty)
+        }
+        let emitted = emit_expr_want(node.kids[0], ctx, ty)
+        let snapshot = snapshot_scope(ctx)
+        let bind_decl = declare_binding(ctx, name, bind_ty,
+            bind_expr)
+        let then_code = emit_block(node.kids[1], ctx)
+        restore_scope(ctx, snapshot)
+        let out = "{ " + decl_of(ty, tmp, ctx) + " = " + emitted +
+            "; if (" + cond + ") { " + bind_decl + then_code + "}"
+        if len(node.kids) > 2 && len(node.kids[2].kids) > 0 {
+            out = out + " else {\n" + emit_block(node.kids[2], ctx) + "}"
+        }
+        return out + " }\n"
+    }
+    if node.kind == "let" {
+        let name = let_name_of(node)
+        check_std_shadow(ctx, name)
+        let value = node.kids[0]
+        // Annotation explicit wins; without annotation type value
+        // menentukan (let c = a with a str? ikut str?).
+        let annotation = let_type_of(node)
+        let kind = annotation != "" ?
+            subst_type(normalize_type(annotation, ctx.enums),
+                ctx.subst) :
+            node_type(value, ctx)
+        if kind == "ok" { kind = inferred_result_type(value, ctx) }
+        if kind == "err" {
+            return emit_fail("err() needs an annotation result, e.g.. let " +
+                name + ": int! = err(\"gagal\")")
+        }
+        register_type(ctx, kind)
+        if kind == "none" {
+            return emit_fail("none needs an annotation, e.g.. let " + name + ": str? = none")
+        }
+        if kind == "[]" {
+            return emit_fail("empty array needs an annotation, e.g.. let " +
+                name + ": [int] = []")
+        }
+        if kind == "{}" {
+            return emit_fail("empty map needs an annotation, as in " +
+                "let " + name + ": {str:int} = {}")
+        }
+        if !supported_type(kind, ctx) || kind == "" || kind == "void" {
+            // Arrays/maps of optional records are outside the
+            // subset; name the annotated type instead of probing
+            // the value, which would infer the plain record type.
+            if (is_array_type(kind) &&
+                is_optional_record_type(elem_type(kind), ctx)) ||
+                (is_map_type(kind) &&
+                is_optional_record_type(map_value_type(kind), ctx)) {
+                return emit_fail("type let " + display_type(kind) +
+                    " (optional records in arrays/maps are outside" +
+                    " the emit subset)")
+            }
+            // Emit the value first so a specific rejection (such as
+            // channel[bool]) wins over the generic let message.
+            let probe = emit_expr_want(value, ctx, "")
+            return emit_fail("type let " + display_type(kind))
+        }
+        register_record_type(ctx.mono, kind)
+        if !kind_fits(kind, value, ctx) {
+            return emit_fail("let " + name + ": " + display_type(kind) +
+                " does not match value " +
+                display_type(node_type(value, ctx)))
+        }
+        // Value diemit before name recorded, so that let x = x
+        // membaca x outside, not dirinya own.
+        collect_signature(ctx, kind)
+        let emitted = emit_expr_want(value, ctx, kind)
+        return declare_binding(ctx, name, kind, emitted)
+    }
+    if node.kind == "assign" && node.kids[0].kind == "index" {
+        return emit_index_assign(node, ctx)
+    }
+    if node.kind == "assign" && node.kids[0].kind == "field" &&
+        node_type(node.kids[0].kids[0], ctx) == "Queue" {
+        return emit_field_assign(node, ctx)
+    }
+    if node.kind == "assign" {
+        let lval = emit_assign_target(node.kids[0], ctx)
+        let target = lval.code
+        let value = node.kids[1]
+        if node.kids[0].kind == "var" &&
+            map_has(ctx.const_types, target) {
+            return emit_fail("assign to const " + target)
+        }
+        let kind = lval.ty
+        if node_rest(node) != "" {
+            let op = node_rest(node)
+            let vt = node_type(value, ctx)
+            if op == "+" && kind == "bytes" && vt == "bytes" {
+                let emitted_b = emit_expr(value, ctx)
+                let pre_b = lval.prefix
+                if contains_call(value) {
+                    let vtmp_b = fresh(ctx, "v")
+                    pre_b = pre_b + decl_of(kind, vtmp_b, ctx) + " = " +
+                        emitted_b + ";\n"
+                    emitted_b = vtmp_b
+                }
+                return pre_b + target + " = gw_bytes_concat(" + target +
+                    ", " + emitted_b + ");\n"
+            }
+            if op == "+" && kind == "str" && vt == "str" {
+                let emitted_s = emit_expr(value, ctx)
+                let pre_s = lval.prefix
+                if contains_call(value) {
+                    let vtmp = fresh(ctx, "v")
+                    pre_s = pre_s + decl_of(kind, vtmp, ctx) + " = " +
+                        emitted_s + ";\n"
+                    emitted_s = vtmp
+                }
+                return pre_s + target + " = gw_concat(" + target +
+                    ", " + emitted_s + ");\n"
+            }
+            if op == "+" && kind == "bytes" && vt == "bytes" {
+                return target + " = gw_bytes_concat(" + target + ", " +
+                    emit_expr(value, ctx) + ");\n"
+            }
+            if kind != "int" && kind != "float" {
+                return emit_fail("assign compound " + op + "= for " + kind)
+            }
+            if vt != kind {
+                return emit_fail("assign compound " + op + "= " + kind +
+                    " with " + vt)
+            }
+            let emitted = emit_expr(value, ctx)
+            let pre = lval.prefix
+            if contains_call(value) {
+                let vtmp = fresh(ctx, "v")
+                pre = pre + decl_of(kind, vtmp, ctx) + " = " +
+                    emitted + ";\n"
+                emitted = vtmp
+            }
+            if op == "/" && kind == "int" {
+                return pre + target + " = gw_idiv(" + target + ", " +
+                    emitted + ");\n"
+            }
+            if op == "%" && kind == "int" {
+                return pre + target + " = gw_imod(" + target + ", " +
+                    emitted + ");\n"
+            }
+            if op == "%" && kind == "float" {
+                return pre + target + " = gw_fmod(" + target + ", " +
+                    emitted + ");\n"
+            }
+            if kind == "int" && (op == "+" || op == "-" || op == "*") {
+                let helper = op == "+" ? "gw_iadd" :
+                    op == "-" ? "gw_isub" : "gw_imul"
+                return pre + target + " = " + helper + "(" + target +
+                    ", " + emitted + ");\n"
+            }
+            if op == "+" || op == "-" || op == "*" || op == "/" {
+                return pre + target + " " + op + "= " + emitted +
+                    ";\n"
+            }
+            return emit_fail("assign compound " + op + "=")
+        }
+        if !kind_fits(kind, value, ctx) {
+            return emit_fail("assign to " + target + ": " + kind +
+                " needs value " + kind)
+        }
+        return lval.prefix + target + " = " +
+            emit_expr_want(value, ctx, kind) + ";\n"
+    }
+    if node.kind == "return" {
+        if len(node.kids) == 0 {
+            if ctx.ret_type != "void" && ctx.ret_type != "" {
+                return emit_fail("return empty in function " + ctx.ret_type)
+            }
+            return emit_leave_tries(ctx, 0) + "return;\n"
+        }
+        if ctx.ret_type == "void" || ctx.ret_type == "" {
+            return emit_fail("return bernilai in function void")
+        }
+        if !kind_fits(ctx.ret_type, node.kids[0], ctx) {
+            emit_expr_want(node.kids[0], ctx, ctx.ret_type)
+            return emit_fail("return needs " + ctx.ret_type)
+        }
+        // Value staged first: finally may change variable that
+        // dipakai expression return, result return not ikut berubah.
+        // When expression return throw, frame is still installed so
+        // catch/finally that menangani, not return this.
+        let emitted = emit_expr_want(node.kids[0], ctx, ctx.ret_type)
+        let tmp = fresh(ctx, "ret")
+        return "{ " + decl_of(ctx.ret_type, tmp, ctx) + " = " + emitted +
+            ";\n" + emit_leave_tries(ctx, 0) + "return " + tmp +
+            "; }\n"
+    }
+    if node.kind == "expr" {
+        let inner = node.kids[0]
+        if inner.kind == "call" && node_rest(inner) == "print" {
+            return emit_print(inner, ctx)
+        }
+        return emit_expr(inner, ctx) + ";\n"
+    }
+    if node.kind == "if" {
+        if node_type(node.kids[0], ctx) != "bool" {
+            return emit_fail("kondisi if needs bool")
+        }
+        let out = "if (" + emit_expr(node.kids[0], ctx) + ") {\n" +
+            emit_scoped_block(node.kids[1], ctx) + "}"
+        if len(node.kids) > 2 && len(node.kids[2].kids) > 0 {
+            out = out + " else {\n" +
+                emit_scoped_block(node.kids[2], ctx) + "}"
+        }
+        return out + "\n"
+    }
+    if node.kind == "while" {
+        if node_type(node.kids[0], ctx) != "bool" {
+            return emit_fail("kondisi while needs bool")
+        }
+        let cond = emit_expr(node.kids[0], ctx)
+        ctx.loop_depths = append(ctx.loop_depths,
+            len(ctx.finally_blocks))
+        let body = emit_scoped_block(node.kids[1], ctx)
+        ctx.loop_depths = ctx.loop_depths[0:len(ctx.loop_depths) - 1]
+        return "while (" + cond + ") {\n" + body + "}\n"
+    }
+    if node.kind == "for" {
+        return emit_for(node, ctx)
+    }
+    if node.kind == "for-pair" {
+        return emit_for_pair(node, ctx)
+    }
+    if node.kind == "match" {
+        return emit_match(node, ctx)
+    }
+    if node.kind == "break" || node.kind == "continue" {
+        if len(ctx.loop_depths) == 0 {
+            return emit_fail(node.kind + " outside a loop")
+        }
+        let depth = ctx.loop_depths[len(ctx.loop_depths) - 1]
+        return emit_leave_tries(ctx, depth) + node.kind + ";\n"
+    }
+    if node.kind == "throw" {
+        let value = node.kids[0]
+        let ty = node_type(value, ctx)
+        if ty == "int" || is_enum_type(ty) {
+            // An enum throws as its index, exactly like native.
+            return "gw_throw_int(" + emit_expr(value, ctx) + ");\n"
+        }
+        if ty == "str" {
+            return "gw_throw_str(" + emit_expr(value, ctx) + ");\n"
+        }
+        return emit_fail("throw type " + display_type(ty) +
+            " (only int/str/enum in emit subset)")
+    }
+    if node.kind == "try" {
+        return emit_try(node, ctx)
+    }
+    return emit_fail("statement " + node.kind)
+}
+
+fn emit_default_return(ty: str, ctx: EmitCtx) -> str {
+    if is_fn_type(ty) {
+        return "return (" + c_type(ty, ctx) + "){NULL, NULL};\n"
+    }
+    if is_result_type(ty) {
+        return "return (GwRes){0};\n"
+    }
+    if is_tuple_type(ty) {
+        return "return (" + c_type(ty, ctx) + "){0};\n"
+    }
+    if is_object_type(ty, ctx) || is_record_type(ty, ctx) {
+        return "return NULL;\n"
+    }
+    if ty == "bytes" { return "return (GwBytes){NULL, 0};\n" }
+    if ty == "Queue" { return "return gw_queue_new();\n" }
+    if ty == "ptr" { return "return NULL;\n" }
+    if ty == "str?" || is_future_type(ty) || is_channel_type(ty) ||
+        is_record_type(ty, ctx) || is_any_optional_type(ty, ctx) {
+        return "return " + none_code(ty, ctx) + ";\n"
+    }
+    if ty == "str" { return "return \"\";\n" }
+    if is_object_type(ty, ctx) || is_record_type(ty, ctx) {
+        return "return NULL;\n"
+    }
+    if ty == "bytes" { return "return (GwBytes){NULL, 0};\n" }
+    if ty == "float" { return "return 0.0;\n" }
+    if is_array_type(ty) {
+        return "return (" + c_type(ty, ctx) + "){NULL, 0};\n"
+    }
+    if is_generic_record_type(ty) {
+        return "return (" + c_type(ty, ctx) + "){0};\n"
+    }
+    if is_map_type(ty) { return "return NULL;\n" }
+    return "return 0;\n"
+}

@@ -1,0 +1,141 @@
+// Part of the self-hosting checker: check_function ..
+// check_lambda. Split along declaration boundaries so
+// each file stays short to read and edit; selfhost/checker.gw
+// imports every module in the original declaration order,
+// so the merged program is unchanged. Not standalone.
+
+import "../parselib.gw"
+
+// Cek satu fungsi biasa: parameter terikat, ret_type dari sig.
+fn check_function(c: Checker, function: Node) -> void {
+    // Lingkungan bersih per fungsi: let tingkat atas milik main,
+    // jadi lokal fungsi boleh memakai nama yang sama dengannya.
+    let saved_names = c.env_names
+    let saved_types = c.env_types
+    let saved_flags = c.env_flags
+    let empty_names: [str] = []
+    let empty_types: [str] = []
+    let empty_flags: [bool] = []
+    c.env_names = empty_names
+    c.env_types = empty_types
+    c.env_flags = empty_flags
+    for kid in function.kids {
+        if kid.kind == "param" {
+            bind_local(c, replace(word_at(kid.text, 1), "...", ""),
+                after_words(kid.text, 1))
+        }
+    }
+    let saved_fn = c.cur_fn
+    let saved_effects = c.cur_effects
+    let saved_has_effects = c.has_effects
+    let saved_moved = c.moved
+    let saved_maybe = c.maybe_moved
+    c.cur_fn = strip_generic(fn_name_of(function))
+    c.cur_effects = ""
+    c.has_effects = false
+    for kid in function.kids {
+        if kid.kind == "needs" {
+            c.has_effects = true
+            let needs = replace(header_rest(kid), ",", " ")
+            c.cur_effects = needs == "pure" ? "" : needs
+        }
+    }
+    let fresh_moved: [str] = []
+    c.moved = fresh_moved
+    c.maybe_moved = fresh_moved
+    for kid in function.kids {
+        if kid.kind == "param" && len(kid.kids) > 0 {
+            let default_node = kid.kids[0]
+            if default_node.kind == "default"
+                && len(default_node.kids) > 0 {
+                default_node = default_node.kids[0]
+            }
+            check_default_value(c, default_node,
+                after_words(kid.text, 1))
+        }
+    }
+    c.ret_type = split(c.fns[strip_generic(fn_name_of(function))],
+        ";")[0]
+    if starts_with(c.ret_type, "Future<") {
+        c.ret_type = substr(c.ret_type, 7, len(c.ret_type) - 1)
+    }
+    let body = function.kids[len(function.kids) - 1]
+    for stmt in body.kids { check_stmt(c, stmt) }
+    c.env_names = saved_names
+    c.env_types = saved_types
+    c.env_flags = saved_flags
+    c.cur_fn = saved_fn
+    c.cur_effects = saved_effects
+    c.has_effects = saved_has_effects
+    c.moved = saved_moved
+    c.maybe_moved = saved_maybe
+}
+
+// Cek lambda terangkat dengan snapshot tangkapannya; return
+// tanpa anotasi ditebak dulu dari badan dengan tangkapan itu.
+fn check_lambda(c: Checker, function: Node) -> void {
+    let name = fn_name_of(function)
+    let saved_names = c.env_names
+    let saved_types = c.env_types
+    let saved_flags = c.env_flags
+    let empty_names: [str] = []
+    let empty_types: [str] = []
+    let empty_flags: [bool] = []
+    c.env_names = empty_names
+    c.env_types = empty_types
+    c.env_flags = empty_flags
+    if map_has(c.captures, name) && c.captures[name] != "" {
+        for entry in split(c.captures[name], ";") {
+            let tab = index_of(entry, "\t")
+            if tab > 0 {
+                env_bind(c, substr(entry, 0, tab),
+                    substr(entry, tab + 1, len(entry)))
+            }
+        }
+    }
+    for kid in function.kids {
+        if kid.kind == "param" {
+            bind_local(c, replace(word_at(kid.text, 1), "...", ""),
+                after_words(kid.text, 1))
+        }
+    }
+    let saved_fn = c.cur_fn
+    let saved_effects = c.cur_effects
+    let saved_has_effects = c.has_effects
+    let saved_moved = c.moved
+    let saved_maybe = c.maybe_moved
+    c.cur_fn = name
+    c.cur_effects = ""
+    c.has_effects = false
+    let fresh_moved: [str] = []
+    c.moved = fresh_moved
+    c.maybe_moved = fresh_moved
+    for kid in function.kids {
+        if kid.kind == "param" && len(kid.kids) > 0 {
+            let default_node = kid.kids[0]
+            if default_node.kind == "default"
+                && len(default_node.kids) > 0 {
+                default_node = default_node.kids[0]
+            }
+            check_default_value(c, default_node,
+                after_words(kid.text, 1))
+        }
+    }
+    let sig = c.fns[name]
+    if starts_with(sig, ";") || sig == "" {
+        let body = function.kids[len(function.kids) - 1]
+        c.fns[name] = scan_return_ty(c, body) + sig
+        sig = c.fns[name]
+    }
+    c.ret_type = split(sig, ";")[0]
+    let body = function.kids[len(function.kids) - 1]
+    for stmt in body.kids { check_stmt(c, stmt) }
+    c.env_names = saved_names
+    c.env_types = saved_types
+    c.env_flags = saved_flags
+    c.cur_fn = saved_fn
+    c.cur_effects = saved_effects
+    c.has_effects = saved_has_effects
+    c.moved = saved_moved
+    c.maybe_moved = saved_maybe
+}

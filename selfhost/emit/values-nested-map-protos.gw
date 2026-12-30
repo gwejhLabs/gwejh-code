@@ -1,0 +1,127 @@
+// Part of the self-hosting C emitter (values group):
+// nested_map_protos .. collect_declared_types. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn nested_map_protos(ctx: EmitCtx, record_names: [str]) -> str {
+    let out = ""
+    for name in record_names {
+        out = out + map_protos("rec_" + name, "GwMapRec_" + name,
+            "GwRec_" + name + " *", "GwArrRec_" + name)
+    }
+    for enum_name in map_keys(ctx.enums) {
+        out = out + map_protos("enum_" + enum_name,
+            "GwMapEnum_" + enum_name, "long long", "GwArrI")
+    }
+    for name in ctx.decl_order {
+        out = out + map_protos("obj_" + name, "GwMapObj_" + name,
+            c_type(name, ctx), "GwArrO")
+    }
+    for ty in ctx.info.nested_map_types {
+        out = out + map_protos(map_suffix(ty, ctx), "GwMapNested",
+            "void *", "GwArrMap")
+    }
+    for ty in ctx.info.map_array_types {
+        let sfx = arr_suffix(ty, ctx)
+        out = out + "static GwArrMap gw_append_" + sfx +
+            "(GwArrMap a, void *v);\n"
+        out = out + "static GwArrMap gw_arr_concat_" + sfx +
+            "(GwArrMap a, GwArrMap b);\n"
+        out = out + "static GwArrMap gw_slice_" + sfx +
+            "(GwArrMap a, long long lo, long long hi);\n"
+        out = out + "static int gw_eq_" + sfx +
+            "(GwArrMap a, GwArrMap b);\n"
+        out = out + "static long long gw_index_" + sfx +
+            "(GwArrMap a, void *v);\n"
+        out = out + "static GwArrMap gw_reverse_" + sfx +
+            "(GwArrMap a);\n"
+        out = out + "static int gw_eq_" + sfx +
+            "_d(GwArrMap a, GwArrMap b, long long depth);\n"
+        out = out + "static void gw_print_" + sfx + "(GwArrMap a);\n"
+        out = out + "static void gw_print_" + sfx +
+            "_d(GwArrMap a, long long depth);\n"
+        out = out + "static const char *gw_str_arr_" + sfx +
+            "(GwArrMap a);\n"
+        out = out + "static const char *gw_str_arr_" + sfx +
+            "_d(GwArrMap a, long long depth);\n"
+    }
+    return out
+}
+
+// Definitions for the helpers declared above, from the same
+// map_helpers/arr_helpers templates as every other map/array
+// type. Shortest type first, so an inner nested map's equality,
+// print, and text helpers exist before the outer map uses them.
+fn nested_map_helpers(ctx: EmitCtx) -> str {
+    let out = ""
+    for ty in sorted_by_length(ctx.info.nested_map_types) {
+        out = out + map_helpers(map_suffix(ty, ctx), "GwMapNested",
+            "void *", "GwArrMap")
+    }
+    for ty in sorted_by_length(ctx.info.map_array_types) {
+        let sfx = arr_suffix(ty, ctx)
+        out = out + arr_helpers(sfx, "GwArrMap", "void *")
+        out = out + "static __attribute__((unused)) const char *gw_str_arr_" +
+            sfx + "_d(GwArrMap a, long long depth) {\n" +
+            "    if (depth >= 64) return \"...\";\n" +
+            "    const char *out = \"[\";\n" +
+            "    for (long long i = 0; i < a.len; i++) {\n" +
+            "        if (i) out = gw_concat(out, \", \");\n" +
+            "        out = gw_concat(out, gw_map_str_" +
+            map_suffix(elem_type(ty), ctx) +
+            "_d(a.data[i], depth + 1));\n    }\n" +
+            "    return gw_concat(out, \"]\");\n}\n"
+        out = out + "static __attribute__((unused)) const char *gw_str_arr_" +
+            sfx + "(GwArrMap a) { return gw_str_arr_" + sfx +
+            "_d(a, 0); }\n"
+    }
+    return out
+}
+
+// Sweep declared types that emission may never visit as an
+// expression: function signatures, record and object fields, and
+// generic-record fields. A nested map named only there still
+// needs its helpers for the generated print/equality code.
+fn collect_declared_types(ctx: EmitCtx, record_names: [str],
+    records: [Node]) {
+    for name in map_keys(ctx.fn_rets) {
+        collect_signature(ctx, ctx.fn_rets[name])
+        if map_has(ctx.fn_params, name) && ctx.fn_params[name] != "" {
+            for ty in split(ctx.fn_params[name], ";") {
+                collect_signature(ctx, ty)
+            }
+        }
+    }
+    for name in map_keys(ctx.info.lambda_types) {
+        collect_signature(ctx, ctx.info.lambda_types[name])
+    }
+    for name in record_names {
+        for entry in record_fields(name, ctx) {
+            collect_signature(ctx, entry_type(entry))
+        }
+    }
+    for name in ctx.decl_order {
+        for entry in all_field_entries(name, ctx) {
+            collect_signature(ctx, field_entry_type(entry))
+        }
+    }
+    for key in ctx.mono.queue {
+        let parts = split(key, "|")
+        if parts[0] != "record" { continue }
+        let subst = zip_subst(
+            sig_type_params(ctx.mono.record_sigs[parts[1]]),
+            split(parts[2], ","))
+        let node = find_record_node(records, parts[1])
+        for kid in node.kids {
+            if kid.kind == "field" {
+                let pieces = split(kid.text, " ")
+                collect_signature(ctx,
+                    subst_type(join_from(pieces, 2), subst))
+            }
+        }
+    }
+}

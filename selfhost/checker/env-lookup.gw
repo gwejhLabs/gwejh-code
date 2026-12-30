@@ -1,0 +1,388 @@
+// Part of the self-hosting checker: env_lookup ..
+// check_fn_value_call. Split along declaration boundaries so
+// each file stays short to read and edit; selfhost/checker.gw
+// imports every module in the original declaration order,
+// so the merged program is unchanged. Not standalone.
+
+import "../parselib.gw"
+
+fn env_lookup(c: Checker, name: str) -> str {
+    let i = len(c.env_names) - 1
+    while i >= 0 {
+        if c.env_names[i] == name { return c.env_types[i] }
+        i -= 1
+    }
+    return ""
+}
+
+fn env_bind(c: Checker, name: str, ty: str) -> void {
+    c.env_names = append(c.env_names, name)
+    c.env_types = append(c.env_types, ty)
+    c.env_flags = append(c.env_flags, false)
+}
+
+fn is_core_builtin(name: str) -> bool {
+    return name in ["print", "len", "sum", "min", "max", "cumsum",
+        "range", "str", "int", "float", "bool", "bytes", "append",
+        "slice"]
+}
+
+// Nama builtin penuh compiler: terlarang untuk deklarasi
+// record/enum/const/extern (fungsi dan lokal hanya builtin inti).
+fn is_decl_builtin(name: str) -> bool {
+    return is_builtin(name) || name in ["https_request", "udp_bind",
+        "udp_send", "udp_recv", "str_ptr", "chr", "ord", "spawn",
+        "channel"]
+}
+
+// Satu namespace untuk semua nama: lokal sekitar yang terikat,
+// fungsi (termasuk std yang diimpor), record, enum, const,
+// extern, dan builtin inti tidak boleh dipakai ulang.
+fn name_in_use(c: Checker, name: str) -> bool {
+    let i = 0
+    while i < len(c.env_names) {
+        if c.env_flags[i] && c.env_names[i] == name { return true }
+        i += 1
+    }
+    return map_has(c.fns, name) || map_has(c.records, name)
+        || map_has(c.enums, name) || map_has(c.consts, name)
+        || map_has(c.externs, name) || is_core_builtin(name)
+}
+
+fn bind_local(c: Checker, name: str, ty: str) -> void {
+    if name_in_use(c, name) {
+        check_fail("name '" + name + "' already in use")
+    }
+    c.moved = remove_name(c.moved, name)
+    c.maybe_moved = remove_name(c.maybe_moved, name)
+    c.env_names = append(c.env_names, name)
+    c.env_types = append(c.env_types, ty)
+    c.env_flags = append(c.env_flags, true)
+}
+
+fn env_mark(c: Checker) -> int = len(c.env_names)
+
+fn env_restore(c: Checker, mark: int) -> void {
+    c.env_names = slice(c.env_names, 0, mark)
+    c.env_types = slice(c.env_types, 0, mark)
+    c.env_flags = slice(c.env_flags, 0, mark)
+}
+
+fn remove_name(names: [str], name: str) -> [str] {
+    let out: [str] = []
+    for item in names {
+        if item != name { out = append(out, item) }
+    }
+    return out
+}
+
+fn add_name(names: [str], name: str) -> [str] {
+    if name in names { return names }
+    return append(names, name)
+}
+
+// Merge branch ownership states: definitely moved only when
+// every fall-through branch moved it (or it was already moved
+// and at least one branch left it moved); maybe moved is the
+// union. States are "moved;maybe" name lists joined by spaces.
+fn merge_moved(c: Checker, before_moved: [str],
+    states_moved: [[str]], states_maybe: [[str]]) -> void {
+    let definite: [str] = []
+    let somewhere: [str] = []
+    let maybe: [str] = []
+    let first = true
+    let i = 0
+    while i < len(states_moved) {
+        if first {
+            definite = states_moved[i]
+            first = false
+        } else {
+            let kept: [str] = []
+            for name in definite {
+                if name in states_moved[i] {
+                    kept = append(kept, name)
+                }
+            }
+            definite = kept
+        }
+        for name in states_moved[i] {
+            somewhere = add_name(somewhere, name)
+        }
+        for name in states_maybe[i] {
+            maybe = add_name(maybe, name)
+        }
+        i += 1
+    }
+    for name in before_moved {
+        if name in somewhere {
+            definite = add_name(definite, name)
+        }
+    }
+    c.moved = definite
+    c.maybe_moved = maybe
+}
+
+fn record_field_ty(c: Checker, record: str, field: str) -> str {
+    for name in concat([strip_generic(record)],
+        super_closure(c, strip_generic(record))) {
+        if map_has(c.records, name) {
+            for part in split(c.records[name], ";") {
+                let eq = index_of(part, "=")
+                if eq > 0 && substr(part, 0, eq) == field {
+                    let ty = substr(part, eq + 1, len(part))
+                    let tab = index_of(ty, "\t")
+                    if tab >= 0 { ty = substr(ty, 0, tab) }
+                    if map_has(c.record_params, name) {
+                        let params = split(c.record_params[name], " ")
+                        let args = type_params_of(record)
+                        if len(args) == len(params) {
+                            ty = subst_ty(ty, params, args)
+                        }
+                    }
+                    return ty
+                }
+            }
+        }
+    }
+    return ""
+}
+
+fn is_builtin(name: str) -> bool {
+    let names = ["print", "len", "sum", "min", "max", "cumsum", "range",
+        "str", "int", "float", "bool", "bytes", "hex", "unhex", "slice",
+        "append", "args", "input", "env", "exit", "now", "sleep_ms",
+        "read_file", "write_file", "append_file", "read_bytes",
+        "write_bytes", "exists", "rand_bytes", "sha256", "sha512",
+        "hmac_sha256", "hkdf_sha256", "aes_gcm_encrypt",
+        "aes_gcm_decrypt", "aes_cbc_encrypt", "aes_cbc_decrypt",
+        "x25519_secret", "x25519_public", "x25519_shared", "tcp_connect",
+        "tcp_listen", "tcp_accept", "tcp_send", "tcp_recv", "tcp_close",
+        "contains", "starts_with", "ends_with", "index_of", "substr",
+        "map_has", "map_get", "map_keys", "map_values", "map_del",
+        "aes_gcm_decrypt_try", "aes_cbc_decrypt_try", "chmod_file",
+        "rename_file", "delete_file", "file_mode", "make_dir",
+        "write_file_atomic", "write_bytes_atomic", "now_ms",
+        "tcp_connect_timeout", "tcp_poll", "fd_poll", "fd_poll_write",
+        "tcp_recv_timeout", "tcp_send_nb", "tcp_set_nonblocking",
+        "tcp_port", "zlib_compress", "zlib_decompress", "gzip_compress",
+        "gzip_decompress", "arena_mark", "arena_reset", "arena_used",
+        "term_raw", "read_key", "write_str", "regex_match", "regex_find",
+        "regex_find_all", "regex_replace", "regex_split", "regex_valid",
+        "split", "join", "trim", "trim_start", "trim_end", "lower",
+        "upper", "replace", "repeat", "pad_start", "pad_end", "sort",
+        "reverse", "array_contains", "array_index", "unique", "concat",
+        "first_opt", "last_opt", "get_or", "map_clear", "map_merge",
+        "floor", "ceil", "round", "trunc", "sqrt", "pow", "abs", "sign",
+        "clamp", "log", "exp", "sin", "cos", "tan", "asin", "acos",
+        "atan", "atan2", "pi", "e", "rand_int", "rand_float", "choice",
+        "shuffle", "wall_ms", "format_wib", "format_utc7", "date_parts", "parse_date",
+        "json_valid", "json_get_str", "json_get_int", "json_get_float",
+        "json_get_bool", "json_keys", "json_len", "json_stringify",
+        "json_escape", "base64_encode", "base64_decode", "url_encode",
+        "url_decode", "crc32", "sha1", "md5", "path_join",
+        "path_basename", "path_dirname", "path_extname", "list_dir",
+        "is_dir", "is_file", "file_size", "copy_file", "cwd", "home_dir",
+        "temp_dir", "env_get", "env_has", "env_set", "run_cmd",
+        "run_cmd_input", "assert", "assert_eq", "format", "type_name",
+        "is_none", "unwrap_or", "json_parse", "json_null", "json_bool",
+        "json_int", "json_float", "json_str", "json_array",
+        "json_object", "json_push", "json_set", "json_kind", "json_get",
+        "json_at", "json_as_str_or", "json_as_int_or",
+        "json_as_float_or", "json_as_bool_or", "log10", "hypot",
+        "is_nan", "is_inf", "is_finite", "gcd", "count_substr",
+        "split_ws", "parse_int_try", "parse_float_try", "path_stem",
+        "path_clean", "path_is_absolute", "path_is_within", "test_new",
+        "test_check", "test_done", "duration_str", "epoch_from_parts",
+        "iso8601", "ptr_alloc", "ptr_free", "ptr_from_int",
+        "ptr_is_null", "ptr_null", "ptr_read_byte", "ptr_read_float",
+        "ptr_read_int", "ptr_read_ptr", "ptr_str", "ptr_to_int",
+        "ptr_write_byte", "ptr_write_float", "ptr_write_int",
+        "ptr_write_ptr", "gc_collect", "gc_stats",
+        "gc_set_threshold", "chr", "ord"]
+    return name in names
+}
+
+// All fields of a record, inherited first, as "name=type" with
+// a trailing tab marker when the field has a default.
+fn record_all_fields(c: Checker, record: str) -> [str] {
+    let out: [str] = []
+    let names = super_closure(c, strip_generic(record))
+    let i = len(names) - 1
+    while i >= 0 {
+        if map_has(c.records, names[i]) {
+            for part in split(c.records[names[i]], ";") {
+                if part != "" { out = append(out, part) }
+            }
+        }
+        i -= 1
+    }
+    let own = strip_generic(record)
+    if map_has(c.records, own) {
+        for part in split(c.records[own], ";") {
+            if part != "" { out = append(out, part) }
+        }
+    }
+    return out
+}
+
+fn is_default_literal(c: Checker, node: Node) -> bool {
+    if node.kind == "int" || node.kind == "float"
+        || node.kind == "bool" || node.kind == "str" {
+        return true
+    }
+    if node.kind == "var" {
+        let name = header_rest(node)
+        return name == "none" || map_has(c.consts, name)
+    }
+    if node.kind == "unary" && header_rest(node) == "-" {
+        return is_default_literal(c, node.kids[0])
+    }
+    if node.kind == "array" || node.kind == "tuple" {
+        for kid in node.kids {
+            if !is_default_literal(c, kid) { return false }
+        }
+        return true
+    }
+    if node.kind == "map" {
+        for entry in node.kids {
+            if !is_default_literal(c, entry.kids[0])
+                || !is_default_literal(c, entry.kids[1]) {
+                return false
+            }
+        }
+        return true
+    }
+    if node.kind == "record-lit" {
+        for field in node.kids {
+            if !is_default_literal(c, field.kids[0]) { return false }
+        }
+        return true
+    }
+    if node.kind == "field" && node.kids[0].kind == "var" {
+        return map_has(c.enums, header_rest(node.kids[0]))
+    }
+    return false
+}
+
+fn check_default_value(c: Checker, node: Node, want: str) -> void {
+    if !is_default_literal(c, node) {
+        check_fail("default value must be a literal or const "
+            + "(no calls or variables)")
+    }
+    let got = infer_expect(c, node, want)
+    expect_ty(c, "default value", want, got)
+}
+
+// Effect a builtin needs, mirroring the Rust checker's table.
+fn builtin_effect(name: str) -> str {
+    if name in ["read_file", "write_file", "write_file_atomic",
+        "append_file", "exists", "list_dir", "mkdir", "remove_file",
+        "rename_file", "file_size", "is_dir", "read_bytes",
+        "write_bytes"] {
+        return "fs"
+    }
+    if name in ["tcp_connect", "tcp_listen", "tcp_accept", "tcp_send",
+        "tcp_recv", "tcp_recv_timeout", "tcp_close", "udp_bind",
+        "udp_send", "udp_recv", "https_request", "fd_poll"] {
+        return "net"
+    }
+    if name in ["now_ms", "sleep_ms", "now_s", "date_now"] {
+        return "clock"
+    }
+    if name in ["env_get", "args", "cwd", "exit"] { return "env" }
+    if name == "run_cmd" { return "process" }
+    if name in ["random_int", "random_float", "random_bytes",
+        "uuid"] {
+        return "random"
+    }
+    if name in ["print", "input", "read_key", "term_raw",
+        "write_str"] {
+        return "io"
+    }
+    return ""
+}
+
+fn check_effect(c: Checker, effect: str, what: str) -> void {
+    if effect == "" || effect == "pure" { return }
+    if effect in c.provided { return }
+    if c.has_effects
+        && !(effect in split(c.cur_effects, " ")) {
+        check_fail("'" + c.cur_fn + "' uses " + what + " which needs '"
+            + effect + "'; declare it: fn " + c.cur_fn
+            + "(...) needs " + effect)
+    }
+}
+
+fn check_fn_effects(c: Checker, name: str) -> void {
+    if map_has(c.fn_effects, name) {
+        for effect in split(c.fn_effects[name], " ") {
+            check_effect(c, effect, name)
+        }
+    }
+}
+
+// Parameter type spellings of a signature, defaults/rest stripped.
+fn sig_param_tys(sig: str, skip_self: bool) -> [str] {
+    let parts = split(sig, ";")
+    let out: [str] = []
+    let i = skip_self ? 2 : 1
+    while i < len(parts) {
+        let entry = parts[i]
+        let tab = index_of(entry, "\t")
+        let ty = tab >= 0 ? substr(entry, tab + 1, len(entry)) : entry
+        if starts_with(ty, "...") {
+            ty = elem_ty(substr(ty, 3, len(ty)))
+        }
+        if ends_with(ty, "=") { ty = substr(ty, 0, len(ty) - 1) }
+        out = append(out, ty)
+        i += 1
+    }
+    return out
+}
+
+// Infer argument types starting at kid `start`, giving each an
+// expected type where one is known concretely.
+fn infer_args(c: Checker, node: Node, start: int,
+    wants: [str]) -> [str] {
+    let out: [str] = []
+    let i = start
+    while i < len(node.kids) {
+        let want = i - start < len(wants) ? wants[i - start] : ""
+        if want != "" && has_type_var_c(c, want) { want = "" }
+        let kid = node.kids[i]
+        let ty = infer_expect(c, kid, want)
+        if kid.kind == "spread" && is_array_ty(ty) {
+            ty = elem_ty(ty)
+        }
+        out = append(out, ty)
+        i += 1
+    }
+    return out
+}
+
+// Check a call through a function value type fn(params) -> ret.
+fn check_fn_value_call(c: Checker, label: str, fn_ty: str,
+    node: Node, start: int) -> str {
+    let arrow = index_of(fn_ty, " -> ")
+    if arrow < 0 { return "unknown" }
+    let params = split_top(substr(fn_ty, 3, arrow - 1))
+    if len(params) == 1 && params[0] == "" {
+        let empty: [str] = []
+        params = empty
+    }
+    let arg_types = infer_args(c, node, start, params)
+    if len(arg_types) != len(params) {
+        let noun = len(params) == 1 && label != "function value"
+            ? "argument" : "arguments"
+        let shown = label == "function value" ? label
+            : "'" + label + "'"
+        check_fail(shown + " expects " + str(len(params))
+            + " " + noun + ", got " + str(len(arg_types)))
+    }
+    let i = 0
+    while i < len(params) {
+        expect_ty(c, "argument", params[i], arg_types[i])
+        i += 1
+    }
+    return substr(fn_ty, arrow + 4, len(fn_ty))
+}

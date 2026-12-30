@@ -43,9 +43,12 @@ print(arena_reset(mark)) // values allocated after the mark dangle after reset; 
 // Terminal/game: term_raw(bool)->bool raw keyboard, read_key(ms)->str key/timeout "",
 // write_str(s) without newline. Game library: game/gamegw.gw (ANSI canvas, collision, loop).
 print(args())
-// FFI (0.7): extern "m" fn sqrt(x: float) -> float / extern "SDL2" fn SDL_Init(flags: int) -> int
-// extern fn strcmp(a, b: str) -> int (no lib name = libc). Types: int/float/bool/str, return +void.
-// int return = C int; str = NUL-terminated copy, return copied (NULL->""). No pointer/struct/varargs/callback.
+// FFI: extern "m" fn sqrt(x: float) -> float / extern "SDL2" fn SDL_Init(flags: int) -> int
+// extern fn strcmp(a, b: str) -> int (no lib name = libc). Types: int/float/bool/str/ptr, plain
+// record structs by value, fn callbacks, varargs (...args: ptr); return also +void/record.
+// int return = C int; str = NUL-terminated copy, return copied (NULL->""). A callback captures
+// through one closure slot per extern parameter, so it is not reentrant on the same extern.
+// ptr_alloc/ptr_read_int/ptr_write_byte/ptr_is_null/str_ptr/ptr_str and friends move raw memory.
 // Programs that CALL extern functions are built with the system cc + its library (dynamic, not static standalone).
 print(len("héllo🌏")) // len(str) O(1): codepoint count cached in the string struct
 // 0.8 foundations: method record + default field/arg, rest/spread/pipe,

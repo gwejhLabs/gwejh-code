@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.6.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.7.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -46,7 +46,7 @@ compiler-nya tidak punya dependensi crate eksternal.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 105 tes
+make test       # 128 tes
 make build      # target/release/gw
 ```
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.6.9
+./gw --version  # Gwejh Code 1.7.0
 ```
 
 ## Langsung coba
@@ -108,21 +108,32 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
   `std:http`, `std:https`, `std:db`, `std:task`, `std:csv`,
   `std:config`, `std:log`, `std:xml`, `std:ws`, `std:sql`, `std:ui`,
   `std:ai`, `std:image`, `std:audio`, `std:math`, `std:path`,
-  `std:text`, `std:time`, `std:uuid`, `std:base32`, `std:jsonpath`.
+  `std:text`, `std:time`, `std:uuid`, `std:base32`, `std:jsonpath`,
+  `std:retry`, `std:validate`, `std:money`, `std:geo`, `std:semver`,
+  `std:units`, `std:cache`, `std:ratelimit`, `std:diff`, `std:heap`,
+  `std:bloom`, `std:trie`, `std:hash`, `std:color`, `std:fuzzy`,
+  `std:glob`, `std:stack`, `std:graph`, `std:unionfind`.
 - **FFI:** `extern "m" fn sqrt(x: float) -> float` memanggil fungsi
-  library C dengan tipe dasar. Program yang memanggil extern ditautkan
-  ke library sistem dan menjadi binary dinamis biasa.
+  library C dengan int/float/bool/str/ptr, record polos by-value,
+  callback `fn`, dan varargs. Program yang memanggil extern
+  ditautkan ke library sistem dan menjadi binary dinamis biasa.
+  Emitter self-hosting mencakup permukaan yang sama untuk libc dan
+  libm (C hasil emit menautkan `-lm`); lihat `examples/ffi.gw`.
 - **Paket:** manifest `gwejh.json`, lockfile dengan hash SHA-256, dan
   `gw pkg search` / `gw pkg add` dari indeks publik statis. Pemasangan
   hanya menyalin berkas `.gw`; kode paket tidak pernah dijalankan saat
   dipasang.
-- **Self-hosting:** `selfhost/` berisi lexer, parser, dan checker
-  subset yang ditulis dalam Gwejh Code sendiri. `gw ast berkas.gw`
-  mencetak pohon sintaks sebagai teks berindentasi;
-  `selfhost/parser.gw` mencetak teks yang sama byte-per-byte pada 24
-  berkas uji, dan `selfhost/checker.gw` setuju dengan `gw check` pada
-  program dan kasus galat di `sh selfhost/check.sh`. Compiler Rust tetap
-  bootstrap-nya.
+- **Self-hosting:** `selfhost/` berisi lexer, parser, checker, dan
+  emitter C subset yang ditulis dalam Gwejh Code sendiri, dipecah
+  jadi modul pendek di `selfhost/emit/` dan `selfhost/checker/`.
+  `gw ast berkas.gw` mencetak pohon sintaks sebagai teks
+  berindentasi; `selfhost/parser.gw` mencetak teks yang sama
+  byte-per-byte pada 99 berkas, `selfhost/checker.gw` sepakat
+  dengan `gw check` pada 186 kasus paritas, dan emitter mencapai
+  titik tetap: mengompilasi dirinya dua kali dan dua output C-nya
+  identik byte-per-byte (`sh selfhost/bootstrap.sh`). Compiler
+  Rust tetap bootstrap tahap 1 yang menghasilkan binary emitter
+  pertama.
 
 ## Peralatan
 
@@ -158,7 +169,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.6.9 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.7.0 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -201,6 +212,33 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.7.0** — titik tetap self-hosting dan emitter lebih luas.
+  Emitter C `.gw` mengompilasi dirinya sendiri: compiler A (dibangun
+  `gw` Rust) meng-emit sumber emitter, compiler B dari C itu
+  meng-emit lagi, dan dua output C-nya identik byte-per-byte
+  (1.394.861 byte; `sh selfhost/bootstrap.sh` tahap 2). Program
+  hasil emit membawa runtime GC mark-sweep konservatif, jadi
+  program sebesar compiler tidak lagi membocorkan tiap gabungan
+  string. Emitter juga mencakup map bersarang
+  (`{str: {str: int}}`), map berisi record, array berisi map,
+  array bersarang berisi kontainer skalar, record opsional
+  (`Record?`), async/spawn yang mengembalikan bool atau void, dan
+  callback FFI plus record polos by-value ke libc dan libm.
+  `selfhost/driver.gw` dapat perintah `run` (emit, `cc`, jalankan)
+  lewat builtin `run_cmd` tanpa shell. Modul standar baru
+  `std:stack`, `std:graph`, dan `std:unionfind`
+  (`examples/stdlib12.gw`). Sumber emitter dan checker dipecah
+  jadi modul pendek di `selfhost/emit/` (31 berkas) dan
+  `selfhost/checker/` (8 berkas), kebanyakan di bawah 500 baris,
+  supaya tiap berkas murah dibaca dan diedit. Terukur: 128 tes
+  lulus (`make test`); AST parser identik byte-per-byte pada
+  99 berkas; checker sepakat dengan `gw check` pada 186 kasus
+  paritas dan semua 44 contoh; emitter lulus 12 dari 40 contoh
+  terukur, menolak 28 dengan jelas, dan 0 yang salah; korpus emit
+  72 kasus positif cocok `gw run` byte-per-byte dan 43 kasus
+  negatif ditolak jelas. Build `--release` tidak lagi memberi
+  peringatan `.note.GNU-stack` hilang atau
+  `-Wstringop-overflow`, dan stack tidak executable.
 - **1.6.9** — self-hosting fase A: emitter C `.gw` kini mencakup
   array, float, dan builtin inti dengan urutan evaluasi dan galat
   overflow sama native; checker `.gw` menolak tabrakan deklarasi,

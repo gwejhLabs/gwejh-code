@@ -1,0 +1,25 @@
+record Box {
+    scopes: [[{str: str}]],
+    depths: [[int]],
+    snap: [{str: str}],
+    names: [[str]]
+}
+fn main() {
+    let b = Box{scopes: [[{"a": "1"}]], depths: [[1, 2], [3]],
+        snap: [{"x": "y"}], names: [["p", "q"]]}
+    print(b)
+    print(b.depths)
+    print(b.scopes)
+    print(b.snap)
+    print(b.names == [["p", "q"]])
+    print(str(b.depths))
+    let m = [[1, 2], [3]]
+    print(m)
+    print(append(m, [9]))
+    print(m[0][1] + len(m))
+    let grid: [[str]] = []
+    print(append(grid, ["a"]))
+    let deep = [[[1]], [[2, 3]]]
+    print(deep)
+    print(deep == [[[1]], [[2, 3]]])
+}

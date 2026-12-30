@@ -1,0 +1,46 @@
+// FFI records by value: a plain record crosses as its C struct
+// twin, as an argument, as a result, nested inside another
+// record, and with str/bool/ptr fields converted both ways.
+// Complex is the layout of C double _Complex, so cabs/conj take
+// and return it by value; Div is the layout of ldiv_t. A
+// single-field record crosses like its one field, which is how
+// Message/Name/Flag/Boxed exercise their field conversions.
+record Div { quot: int, rem: int }
+record Pair { x: int, y: int }
+record Wrapped { inner: Div }
+record Complex { re: float, im: float }
+record WrappedComplex { inner: Complex }
+record Message { text: str }
+record Name { text: str }
+record Flag { value: bool }
+record Boxed { p: ptr }
+
+extern fn ldiv(numer: int, denom: int) -> Div
+// lldiv is declared variadic on purpose: a fixed record
+// argument and a record result convert at the call site.
+extern fn lldiv(p: Pair, ...args: ptr) -> Wrapped
+extern fn cabs(z: Complex) -> float
+extern fn conj(z: Complex) -> Complex
+extern fn creal(z: WrappedComplex) -> float
+extern fn strerror(n: int) -> Message
+extern fn atol(s: Name) -> int
+extern fn labs(f: Flag) -> int
+extern fn strlen(s: Boxed) -> int
+
+let d = ldiv(17, 5)
+print(d.quot, d.rem)
+let wrapped = lldiv(Pair{x: 20, y: 6})
+print(wrapped.inner.quot, wrapped.inner.rem)
+
+let z = Complex{re: 3.0, im: 4.0}
+print(cabs(z))
+let w = conj(z)
+print(w.re, w.im, z.re, z.im)
+print(creal(WrappedComplex{inner: Complex{re: 1.5, im: 2.5}}))
+print(w == Complex{re: 3.0, im: 0.0 - 4.0})
+
+let message = strerror(0)
+print(message.text)
+print(atol(Name{text: "42"}))
+print(labs(Flag{value: true}), labs(Flag{value: false}))
+print(strlen(Boxed{p: str_ptr("halo")}))

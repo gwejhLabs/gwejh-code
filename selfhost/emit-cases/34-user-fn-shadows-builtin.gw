@@ -1,0 +1,9 @@
+record Env { names: [str] }
+fn env_has(env: Env, name: str) -> bool {
+    return name in env.names
+}
+fn main() {
+    let env = Env{names: ["a", "b"]}
+    print(env_has(env, "a"))
+    print(env_has(env, "z"))
+}

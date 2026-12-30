@@ -1,0 +1,9 @@
+// An object record carries a vtable pointer in the emit subset,
+// so it has no plain C layout to cross FFI by value; only plain
+// records do. The native compiler accepts this program.
+record Base { x: int }
+record Pair extends Base { y: int }
+record Div { quot: int, rem: int }
+extern fn ldiv(p: Pair) -> Div
+let d = ldiv(Pair{x: 17, y: 5})
+print(d.quot, d.rem)

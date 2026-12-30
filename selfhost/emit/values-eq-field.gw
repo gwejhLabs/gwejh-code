@@ -1,0 +1,422 @@
+// Part of the self-hosting C emitter (values group):
+// eq_field .. map_protos. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+// C statement: return 0 when two field values differ. Structural
+// equality is recursive; depth bounds a non-identical cycle so
+// it fails cleanly like native (R010) instead of overflowing.
+fn eq_field(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
+    if ty == "int" || ty == "bool" || ty == "float" ||
+        ty == "ptr" {
+        return "if (" + a + " != " + b + ") return 0; "
+    }
+    if ty == "str" {
+        return "if (strcmp(" + a + ", " + b + ") != 0) return 0; "
+    }
+    if is_record_type(ty, ctx) {
+        return "if (!gw_eq_rec_" + ty + "_d(" + a + ", " + b +
+            ", depth + 1)) return 0; "
+    }
+    if is_map_type(ty) && supported_type(ty, ctx) {
+        return "if (!gw_map_eq_" + map_suffix(ty, ctx) + "_d(" + a +
+            ", " + b + ", depth + 1)) return 0; "
+    }
+    if !is_array_type(ty) {
+        return "if (!" + eq_code(ty, a, b, ctx) + ") return 0; "
+    }
+    let elem = elem_type(ty)
+    if is_record_type(elem, ctx) {
+        return "{ if (" + a + ".len != " + b + ".len) return 0; " +
+            "for (long long i = 0; i < " + a + ".len; i++) " +
+            "if (!gw_eq_rec_" + elem + "_d(" + a + ".data[i], " + b +
+            ".data[i], depth + 1)) return 0; } "
+    }
+    if is_map_type(elem) && supported_type(ty, ctx) {
+        return "if (!gw_eq_" + arr_suffix(ty, ctx) + "_d(" + a +
+            ", " + b + ", depth + 1)) return 0; "
+    }
+    return "if (!gw_eq_" + arr_suffix(ty, ctx) + "(" + a + ", " + b +
+        ")) return 0; "
+}
+
+// Declarations C all record: forward typedef first (record rekursif
+// and saling refers to can declared), typedef array record,
+// definisi struct, then helper equality/print/str per record.
+fn record_c(ctx: EmitCtx, names: [str]) -> str {
+    if len(names) == 0 { return "" }
+    let out = "typedef struct { char *data; size_t len; " +
+        "size_t cap; } GwBuf;\n"
+    out = out + "static __attribute__((unused)) void gw_buf_puts(GwBuf *b, const char *s) {\n" +
+        "    size_t n = strlen(s);\n" +
+        "    if (b->len + n + 1 > b->cap) {\n" +
+        "        size_t cap = b->cap ? b->cap : 64;\n" +
+        "        while (b->len + n + 1 > cap) cap *= 2;\n" +
+        "        b->data = (char *)realloc(b->data, cap); b->cap = cap;\n" +
+        "    }\n" +
+        "    memcpy(b->data + b->len, s, n + 1); b->len += n;\n}\n"
+    out = out + "static __attribute__((unused)) void gw_buf_int(GwBuf *b, long long v) {\n" +
+        "    char tmp[32]; snprintf(tmp, 32, \"%lld\", v);\n" +
+        "    gw_buf_puts(b, tmp);\n}\n"
+    out = out + "static __attribute__((unused)) void gw_buf_float(GwBuf *b, double v) {\n" +
+        "    char tmp[64]; gw_buf_puts(b, gw_fmt_float(v, tmp));\n}\n"
+    for name in names {
+        out = out + "typedef struct GwRec_" + name + " GwRec_" + name +
+            ";\n"
+    }
+    // GwArrRec_*/GwMapRec_* typedefs live in c_header, before
+    // every struct definition, so record fields of those types
+    // can name them here.
+    for name in names {
+        out = out + "struct GwRec_" + name + " {\n"
+        for entry in record_fields(name, ctx) {
+            out = out + "    " +
+                decl_of(entry_type(entry), "f_" + entry_name(entry),
+                ctx) + ";\n"
+        }
+        out = out + "};\n"
+    }
+    for name in names {
+        out = out + "static int gw_eq_rec_" + name + "_d(GwRec_" + name +
+            " *a, GwRec_" + name + " *b, long long depth);\n"
+        out = out + "static __attribute__((unused)) int gw_eq_rec_" +
+            name + "(GwRec_" + name + " *a, GwRec_" + name + " *b);\n"
+        out = out + "static void gw_buf_rec_" + name +
+            "(GwBuf *b, GwRec_" + name + " *v, long long depth);\n"
+        out = out + "static __attribute__((unused)) const char *gw_str_rec_" +
+            name + "(GwRec_" + name + " *v, long long depth);\n"
+        out = out + "static __attribute__((unused)) const char *gw_str_arr_" +
+            name + "(GwArrRec_" + name + " a, long long depth);\n"
+    }
+    for name in names {
+        out = out + "static int gw_eq_rec_" + name + "_d(GwRec_" + name +
+            " *a, GwRec_" + name + " *b, long long depth) {\n" +
+            "    if (a == b) return 1;\n" +
+            "    if (!a || !b) return 0;\n" +
+            "    if (depth > 127) { fprintf(stderr, \"R010 equality " +
+            "too deep (cyclic value?)\\n\"); exit(1); }\n    "
+        for entry in record_fields(name, ctx) {
+            out = out + eq_field(entry_type(entry),
+                "a->f_" + entry_name(entry),
+                "b->f_" + entry_name(entry), ctx)
+        }
+        out = out + "\n    return 1;\n}\n"
+        out = out + "static __attribute__((unused)) int gw_eq_rec_" +
+            name + "(GwRec_" + name + " *a, GwRec_" + name +
+            " *b) { return gw_eq_rec_" + name + "_d(a, b, 0); }\n"
+        out = out + "static void gw_buf_rec_" + name +
+            "(GwBuf *b, GwRec_" + name + " *v, long long depth) {\n" +
+            "    if (depth >= 64) { gw_buf_puts(b, \"...\"); return; }\n" +
+            "    if (!v) { gw_buf_puts(b, \"none\"); return; }\n" +
+            "    gw_buf_puts(b, \"" + name + "{\");\n    "
+        let first = true
+        for entry in record_fields(name, ctx) {
+            if !first { out = out + "gw_buf_puts(b, \", \"); " }
+            first = false
+            out = out + "gw_buf_puts(b, \"" + entry_name(entry) +
+                ": \"); " +
+                buf_value(entry_type(entry),
+                    "v->f_" + entry_name(entry), "depth + 1", ctx)
+        }
+        out = out + "\n    gw_buf_puts(b, \"}\");\n}\n"
+        out = out + "static __attribute__((unused)) const char *gw_str_rec_" +
+            name + "(GwRec_" + name + " *v, long long depth) {\n" +
+            "    GwBuf b = {NULL, 0, 0};\n" +
+            "    gw_buf_rec_" + name + "(&b, v, depth);\n" +
+            "    return b.data;\n}\n"
+        out = out + "static __attribute__((unused)) void gw_print_rec_" +
+            name + "(GwRec_" + name + " *v) {\n" +
+            "    printf(\"%s\", gw_str_rec_" + name + "(v, 0));\n}\n"
+        out = out + "static __attribute__((unused)) const char *gw_str_arr_" +
+            name + "(GwArrRec_" + name + " a, long long depth) {\n" +
+            "    if (depth >= 64) return \"...\";\n" +
+            "    GwBuf b = {NULL, 0, 0};\n" +
+            "    gw_buf_puts(&b, \"[\");\n" +
+            "    for (long long i = 0; i < a.len; i++) {\n" +
+            "        if (i) gw_buf_puts(&b, \", \");\n" +
+            "        gw_buf_rec_" + name + "(&b, a.data[i], depth + 1);\n" +
+            "    }\n    gw_buf_puts(&b, \"]\");\n    return b.data;\n}\n"
+        out = out + arr_helpers("arr_" + name, "GwArrRec_" + name,
+            "GwRec_" + name + " *")
+        out = out + map_helpers("rec_" + name, "GwMapRec_" + name,
+            "GwRec_" + name + " *", "GwArrRec_" + name)
+    }
+    return out
+}
+
+// Prototype function/method user, so that call to function
+// that defined later (including other methods) valid in C.
+fn fn_prototypes(ctx: EmitCtx, names: [str]) -> str {
+    let out = ""
+    let seen: [str] = []
+    for name in names {
+        if name in seen { continue }
+        seen = append(seen, name)
+        let ret = ctx.fn_rets[name]
+        if !supported_type(ret, ctx) {
+            return emit_fail("type result " + ret)
+        }
+        let ctypes: [str] = []
+        if ctx.fn_params[name] != "" {
+            for ty in split(ctx.fn_params[name], ";") {
+                if !supported_type(ty, ctx) || ty == "void" ||
+                    ty == "" {
+                    return emit_fail("type parameter " + ty)
+                }
+                ctypes = append(ctypes, c_type(ty, ctx))
+            }
+        }
+        out = out + c_type(ret, ctx) + " " + c_fn_name(name) + "(" +
+            (len(ctypes) == 0 ? "void" : join(ctypes, ", ")) + ");\n"
+    }
+    return out
+}
+
+// Default field record native must be a literal; call/variable
+// rejected clearly, not evaluated silently.
+fn check_default_literal(node: Node, ctx: EmitCtx, label: str) -> bool {
+    if node.kind == "int" || node.kind == "float" ||
+        node.kind == "bool" || node.kind == "str" {
+        return true
+    }
+    if node.kind == "var" && is_none_node(node) { return true }
+    if node.kind == "var" &&
+        map_has(ctx.const_types, node_rest(node)) { return true }
+    if node.kind == "unary" &&
+        (node_rest(node) == "-" || node_rest(node) == "+") {
+        check_default_literal(node.kids[0], ctx, label)
+        return true
+    }
+    if node.kind == "array" {
+        for kid in node.kids { check_default_literal(kid, ctx, label) }
+        return true
+    }
+    if node.kind == "record-lit" && is_record_type(node_rest(node), ctx) {
+        for kid in node.kids {
+            check_default_literal(kid.kids[0], ctx, label)
+        }
+        return true
+    }
+    emit_fail("default " + label + " must be literal")
+    return false
+}
+
+// C helpers per map value type, from one template: an
+// insertion-ordered table of parallel key/value arrays with linear
+// search. Put replaces in place (keeping the first position) or
+// appends; delete shifts left; merge puts the left map then the
+// right one into a fresh table. A NULL map (only from the default
+// return of a map function) reads as empty.
+fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
+    let out = ""
+    out = out + "static __attribute__((unused)) " + map_ty + " gw_map_new_" + sfx +
+        "(void) { " + map_ty + " m = malloc(sizeof(*m)); " +
+        "m->keys = NULL; m->vals = NULL; m->len = 0; m->cap = 0; " +
+        "return m; }\n"
+    out = out + "static __attribute__((unused)) long long gw_map_find_" + sfx +
+        "(" + map_ty + " m, const char *k) { if (!m) return -1; " +
+        "for (long long i = 0; i < m->len; i++) " +
+        "if (strcmp(m->keys[i], k) == 0) return i; return -1; }\n"
+    out = out + "static __attribute__((unused)) void gw_map_put_" + sfx + "(" +
+        map_ty + " m, const char *k, " + val_ty + " v) { " +
+        "long long i = gw_map_find_" + sfx + "(m, k); " +
+        "if (i >= 0) { m->vals[i] = v; return; } " +
+        "if (m->len == m->cap) { m->cap = m->cap ? m->cap * 2 : 8; " +
+        "m->keys = realloc(m->keys, sizeof(const char *) * " +
+        "(size_t)m->cap); m->vals = realloc(m->vals, sizeof(" +
+        val_ty + ") * (size_t)m->cap); } m->keys[m->len] = k; " +
+        "m->vals[m->len] = v; m->len++; }\n"
+    out = out + "static __attribute__((unused)) " + val_ty + " gw_map_at_" + sfx +
+        "(" + map_ty + " m, const char *k) { long long i = " +
+        "gw_map_find_" + sfx + "(m, k); if (i < 0) { " +
+        "fprintf(stderr, \"map has no key '%s'\\n\", k); exit(1); } " +
+        "return m->vals[i]; }\n"
+    out = out + "static __attribute__((unused)) int gw_map_has_" + sfx + "(" +
+        map_ty + " m, const char *k) { return gw_map_find_" + sfx +
+        "(m, k) >= 0; }\n"
+    out = out + "static __attribute__((unused)) " + val_ty + " gw_map_get_or_" +
+        sfx + "(" + map_ty + " m, const char *k, " + val_ty +
+        " fallback) { long long i = gw_map_find_" + sfx +
+        "(m, k); return i < 0 ? fallback : m->vals[i]; }\n"
+    out = out + "static __attribute__((unused)) int gw_map_del_" + sfx + "(" +
+        map_ty + " m, const char *k) { long long i = gw_map_find_" +
+        sfx + "(m, k); if (i < 0) return 0; " +
+        "for (long long j = i + 1; j < m->len; j++) { " +
+        "m->keys[j - 1] = m->keys[j]; m->vals[j - 1] = m->vals[j]; } " +
+        "m->len--; return 1; }\n"
+    out = out + "static __attribute__((unused)) int gw_map_clear_" + sfx + "(" +
+        map_ty + " m) { if (m) m->len = 0; return 1; }\n"
+    out = out + "static __attribute__((unused)) long long gw_map_len_" + sfx +
+        "(" + map_ty + " m) { return m ? m->len : 0; }\n"
+    out = out + "static __attribute__((unused)) GwArrS gw_map_keys_" + sfx +
+        "(" + map_ty + " m) { GwArrS r; r.data = NULL; r.len = 0; " +
+        "if (!m || !m->len) return r; r.len = m->len; " +
+        "r.data = malloc(sizeof(const char *) * (size_t)r.len); " +
+        "for (long long i = 0; i < r.len; i++) r.data[i] = m->keys[i]; " +
+        "return r; }\n"
+    out = out + "static __attribute__((unused)) " + arr_ty + " gw_map_values_" +
+        sfx + "(" + map_ty + " m) { " + arr_ty + " r; r.data = NULL; " +
+        "r.len = 0; if (!m || !m->len) return r; r.len = m->len; " +
+        "r.data = malloc(sizeof(" + val_ty + ") * (size_t)r.len); " +
+        "for (long long i = 0; i < r.len; i++) r.data[i] = m->vals[i]; " +
+        "return r; }\n"
+    out = out + "static __attribute__((unused)) " + map_ty + " gw_map_merge_" +
+        sfx + "(" + map_ty + " a, " + map_ty + " b) { " + map_ty +
+        " r = gw_map_new_" + sfx + "(); " +
+        "if (a) for (long long i = 0; i < a->len; i++) " +
+        "gw_map_put_" + sfx + "(r, a->keys[i], a->vals[i]); " +
+        "if (b) for (long long i = 0; i < b->len; i++) " +
+        "gw_map_put_" + sfx + "(r, b->keys[i], b->vals[i]); " +
+        "return r; }\n"
+    let val_neq = ""
+    if starts_with(sfx, "map_") {
+        val_neq = "!gw_map_eq_" + substr(sfx, 4, len(sfx)) +
+            "_d(a->vals[i], b->vals[j], depth + 1)"
+    } else if starts_with(sfx, "rec_") {
+        val_neq = "!gw_eq_rec_" + substr(sfx, 4, len(sfx)) +
+            "_d(a->vals[i], b->vals[j], depth + 1)"
+    } else if starts_with(sfx, "obj_") {
+        val_neq = "!GwEq_" + substr(sfx, 4, len(sfx)) +
+            "(a->vals[i], b->vals[j])"
+    } else if sfx == "bytes" {
+        val_neq = "!gw_bytes_eq(a->vals[i], b->vals[j])"
+    } else if sfx == "s" {
+        val_neq = "strcmp(a->vals[i], b->vals[j]) != 0"
+    } else if sfx == "f" {
+        val_neq = "!(a->vals[i] == b->vals[j] || " +
+            "(isnan(a->vals[i]) && isnan(b->vals[j])))"
+    } else {
+        val_neq = "a->vals[i] != b->vals[j]"
+    }
+    // Equality, print, and text carry a nesting depth like the
+    // record helpers: a record reached through a map value (or a
+    // map inside a record field) must truncate at depth 64 and
+    // fail equality past 127 exactly as native does, not recurse
+    // until the C stack runs out. The plain names wrap depth 0.
+    out = out + "static __attribute__((unused)) int gw_map_eq_" + sfx +
+        "_d(" + map_ty + " a, " + map_ty + " b, long long depth) { " +
+        "if (a == b) return 1; " +
+        "if (depth > 127) { fprintf(stderr, \"R010 equality " +
+        "too deep (cyclic value?)\\n\"); exit(1); } " +
+        "long long la = a ? a->len : 0, lb = b ? b->len : 0; " +
+        "if (la != lb) return 0; " +
+        "for (long long i = 0; i < la; i++) { long long j = " +
+        "gw_map_find_" + sfx + "(b, a->keys[i]); " +
+        "if (j < 0 || " + val_neq + ") return 0; } return 1; }\n"
+    out = out + "static __attribute__((unused)) int gw_map_eq_" + sfx +
+        "(" + map_ty + " a, " + map_ty + " b) { return gw_map_eq_" +
+        sfx + "_d(a, b, 0); }\n"
+    let print_val = ""
+    let text_val = ""
+    if starts_with(sfx, "map_") {
+        print_val = "gw_map_print_" + substr(sfx, 4, len(sfx)) +
+            "_d(m->vals[i], depth + 1);"
+        text_val = "gw_map_str_" + substr(sfx, 4, len(sfx)) +
+            "_d(m->vals[i], depth + 1)"
+    } else if starts_with(sfx, "rec_") {
+        print_val = "printf(\"%s\", gw_str_rec_" +
+            substr(sfx, 4, len(sfx)) + "(m->vals[i], depth + 1));"
+        text_val = "gw_str_rec_" + substr(sfx, 4, len(sfx)) +
+            "(m->vals[i], depth + 1)"
+    } else if starts_with(sfx, "obj_") {
+        print_val = "GwPrint_" + substr(sfx, 4, len(sfx)) +
+            "(m->vals[i]);"
+        text_val = "\"" + substr(sfx, 4, len(sfx)) + "{}\""
+    } else if starts_with(sfx, "enum_") {
+        print_val = "printf(\"%lld\", m->vals[i]);"
+        text_val = "gw_str_int(m->vals[i])"
+    } else if sfx == "bytes" {
+        print_val = "printf(\"%s\", gw_bytes_hex(m->vals[i]));"
+        text_val = "gw_bytes_hex(m->vals[i])"
+    } else if sfx == "i" {
+        print_val = "printf(\"%lld\", m->vals[i]);"
+        text_val = "gw_str_int(m->vals[i])"
+    } else if sfx == "s" {
+        print_val = "printf(\"%s\", m->vals[i]);"
+        text_val = "m->vals[i]"
+    } else if sfx == "b" {
+        print_val = "printf(\"%s\", m->vals[i] ? \"true\" : \"false\");"
+        text_val = "m->vals[i] ? \"true\" : \"false\""
+    } else {
+        print_val = "{ char buf[64]; printf(\"%s\", " +
+            "gw_fmt_float(m->vals[i], buf)); }"
+        text_val = "gw_str_float(m->vals[i])"
+    }
+    out = out + "static __attribute__((unused)) void gw_map_print_" +
+        sfx + "_d(" + map_ty + " m, long long depth) { " +
+        "if (depth >= 64) { printf(\"...\"); return; } " +
+        "printf(\"{\"); " +
+        "if (m) for (long long i = 0; i < m->len; i++) { " +
+        "if (i) printf(\", \"); printf(\"%s: \", m->keys[i]); " +
+        print_val + " } printf(\"}\"); }\n"
+    out = out + "static __attribute__((unused)) void gw_map_print_" +
+        sfx + "(" + map_ty + " m) { gw_map_print_" + sfx +
+        "_d(m, 0); }\n"
+    out = out + "static __attribute__((unused)) const char *gw_map_str_" +
+        sfx + "_d(" + map_ty + " m, long long depth) { " +
+        "if (depth >= 64) return \"...\"; " +
+        "const char *out = \"{\"; " +
+        "if (m) for (long long i = 0; i < m->len; i++) { " +
+        "if (i) out = gw_concat(out, \", \"); " +
+        "out = gw_concat(out, m->keys[i]); " +
+        "out = gw_concat(out, \": \"); " +
+        "out = gw_concat(out, " + text_val + "); } " +
+        "return gw_concat(out, \"}\"); }\n"
+    out = out + "static __attribute__((unused)) const char *gw_map_str_" +
+        sfx + "(" + map_ty + " m) { return gw_map_str_" + sfx +
+        "_d(m, 0); }\n"
+    return out
+}
+
+// Prototypes for map helpers whose definitions come after the
+// record and object helpers (an inner {str:Item} or {str:Obj}
+// map needs those first, and a nested map needs its inner map),
+// while record, object, generic-record, and tuple print/equality
+// code emitted before them may already call gw_map_str_*,
+// gw_map_eq_*, or gw_map_print_* for a map field. Nested maps use
+// the shared void* representation, which converts implicitly to
+// and from every inner map pointer type at call sites.
+fn map_protos(sfx: str, map_ty: str, val_ty: str,
+    arr_ty: str) -> str {
+    let out = ""
+    out = out + "static " + map_ty + " gw_map_new_" + sfx + "(void);\n"
+    out = out + "static long long gw_map_find_" + sfx + "(" + map_ty +
+        " m, const char *k);\n"
+    out = out + "static void gw_map_put_" + sfx + "(" + map_ty +
+        " m, const char *k, " + val_ty + " v);\n"
+    out = out + "static " + val_ty + " gw_map_at_" + sfx + "(" +
+        map_ty + " m, const char *k);\n"
+    out = out + "static int gw_map_has_" + sfx + "(" + map_ty +
+        " m, const char *k);\n"
+    out = out + "static " + val_ty + " gw_map_get_or_" + sfx + "(" +
+        map_ty + " m, const char *k, " + val_ty + " fallback);\n"
+    out = out + "static int gw_map_del_" + sfx + "(" + map_ty +
+        " m, const char *k);\n"
+    out = out + "static int gw_map_clear_" + sfx + "(" + map_ty +
+        " m);\n"
+    out = out + "static long long gw_map_len_" + sfx + "(" + map_ty +
+        " m);\n"
+    out = out + "static GwArrS gw_map_keys_" + sfx + "(" + map_ty +
+        " m);\n"
+    out = out + "static " + arr_ty + " gw_map_values_" + sfx + "(" +
+        map_ty + " m);\n"
+    out = out + "static " + map_ty + " gw_map_merge_" + sfx + "(" +
+        map_ty + " a, " + map_ty + " b);\n"
+    out = out + "static int gw_map_eq_" + sfx + "(" + map_ty +
+        " a, " + map_ty + " b);\n"
+    out = out + "static int gw_map_eq_" + sfx + "_d(" + map_ty +
+        " a, " + map_ty + " b, long long depth);\n"
+    out = out + "static void gw_map_print_" + sfx + "(" + map_ty +
+        " m);\n"
+    out = out + "static void gw_map_print_" + sfx + "_d(" + map_ty +
+        " m, long long depth);\n"
+    out = out + "static const char *gw_map_str_" + sfx + "(" +
+        map_ty + " m);\n"
+    out = out + "static const char *gw_map_str_" + sfx + "_d(" +
+        map_ty + " m, long long depth);\n"
+    return out
+}

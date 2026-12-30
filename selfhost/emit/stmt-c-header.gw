@@ -1,0 +1,267 @@
+// Part of the self-hosting C emitter (stmt group): includes, typedefs, GC/exception/scalar helpers.
+// One of three c_header template parts, split so each file
+// stays short; c_header concatenates them in order, so the
+// emitted C is byte-identical. Not a standalone program.
+
+import "../parselib.gw"
+
+fn c_header_part1(ctx: EmitCtx, record_names: [str],
+    fn_nodes: [Node]) -> str {
+    let out = "#include <stdio.h>\n#include <stdlib.h>\n" +
+        "#include <string.h>\n#include <math.h>\n" +
+        "#include <pthread.h>\n#include <time.h>\n" +
+        "#include <unistd.h>\n#include <sys/stat.h>\n" +
+        "#include <errno.h>\n#include <setjmp.h>\n"
+    out = out + gc_runtime()
+    out = out + "static int gw_argc = 0;\n" +
+        "static char **gw_argv = NULL;\n"
+    out = out + "typedef struct { long long *data; long long len; } GwArrI;\n"
+    out = out + "typedef struct { const char **data; long long len; } GwArrS;\n"
+    out = out + "typedef struct { int *data; long long len; } GwArrB;\n"
+    out = out + "typedef struct { double *data; long long len; } GwArrF;\n"
+    out = out + "typedef struct GwMapI { const char **keys; long long *vals; long long len; long long cap; } *GwMapI;\n"
+    out = out + "typedef struct GwMapS { const char **keys; const char **vals; long long len; long long cap; } *GwMapS;\n"
+    out = out + "typedef struct GwMapB { const char **keys; int *vals; long long len; long long cap; } *GwMapB;\n"
+    out = out + "typedef struct { GwArrS items; long long head; } GwQueue;\n"
+    out = out + "typedef struct { unsigned char *data; long long len; } GwBytes;\n"
+    out = out + "typedef struct { void **data; long long len; } GwArrO;\n"
+    out = out + "typedef struct { GwBytes *data; long long len; } GwArrBytes;\n"
+    out = out + "typedef struct GwMapF { const char **keys; double *vals; long long len; long long cap; } *GwMapF;\n"
+    // A map whose value is itself a map, and an array of maps,
+    // share one void* representation at every depth: the inner
+    // map is always a pointer, so no per-depth struct is needed
+    // and these typedefs can precede record/object declarations.
+    // Helper suffixes (map_i, map_rec_Item, maparr_i, ...) still
+    // distinguish equality, print, and text per inner type.
+    out = out + "typedef struct GwMapNested { const char **keys; void **vals; long long len; long long cap; } *GwMapNested;\n"
+    out = out + "typedef struct { void **data; long long len; } GwArrMap;\n"
+    out = out + "typedef struct { int has; long long val; } GwOptI;\n"
+    out = out + "typedef struct { int has; int val; } GwOptB;\n"
+    out = out + "typedef struct { int has; double val; } GwOptF;\n"
+    out = out + "typedef struct { int ok; long long i; int b; " +
+        "double f; const char *s; long long ei; int eb; double ef; " +
+        "const char *es; } GwRes;\n"
+    for rec_name in record_names {
+        out = out + "typedef struct GwRec_" + rec_name + " GwRec_" +
+            rec_name + ";\n"
+        // Tuple text helpers in this header may stringify a record
+        // (or optional record) element before record_c defines it.
+        out = out + "static const char *gw_str_rec_" + rec_name +
+            "(GwRec_" + rec_name + " *v, long long depth);\n"
+    }
+    // Array/map typedefs for record, enum, and object values come
+    // before every struct definition, so a record, object,
+    // generic-record, tuple, or closure field/parameter of type
+    // {str:Item}, [{str:int}], or {str:{str:int}} can name its C
+    // type wherever it is declared. Only pointers to the value
+    // types are needed here, so forward declarations suffice.
+    for rec_name in record_names {
+        out = out + "typedef struct { GwRec_" + rec_name +
+            " **data; long long len; } GwArrRec_" + rec_name + ";\n"
+        out = out + "typedef struct GwMapRec_" + rec_name +
+            " { const char **keys; GwRec_" + rec_name +
+            " **vals; long long len; long long cap; } *GwMapRec_" +
+            rec_name + ";\n"
+    }
+    for enum_name in map_keys(ctx.enums) {
+        out = out + "typedef struct GwMapEnum_" + enum_name +
+            " { const char **keys; long long *vals; long long len; " +
+            "long long cap; } *GwMapEnum_" + enum_name + ";\n"
+    }
+    if len(ctx.decl_order) > 0 {
+        out = out + "typedef struct GwObj GwObj;\n"
+        for name in ctx.decl_order {
+            if is_object_record_type(name, ctx) {
+                out = out + "typedef struct GwObj_" + name +
+                    " GwObj_" + name + ";\n"
+            }
+        }
+        for name in ctx.decl_order {
+            out = out + "typedef struct GwMapObj_" + name +
+                " { const char **keys; " + c_type(name, ctx) +
+                "*vals; long long len; long long cap; } *GwMapObj_" +
+                name + ";\n"
+        }
+    }
+    // Exception int/str: tumpukan frame setjmp. Tag 1=int, 2=str.
+    // Throw without frame = uncaught, message+exit same like native.
+    out = out + "typedef struct GwExcFrame { jmp_buf buf; " +
+        "struct GwExcFrame *prev; } GwExcFrame;\n" +
+        "static GwExcFrame *gw_exc_top = NULL;\n" +
+        "static int gw_exc_tag = 0;\n" +
+        "static long long gw_exc_int = 0;\n" +
+        "static const char *gw_exc_str = NULL;\n" +
+        "static __attribute__((unused)) void gw_exc_push(GwExcFrame *f) {" +
+        " f->prev = gw_exc_top; gw_exc_top = f; }\n" +
+        "static __attribute__((unused)) void gw_exc_pop(void) {" +
+        " if (gw_exc_top) gw_exc_top = gw_exc_top->prev; }\n" +
+        "static __attribute__((unused)) void gw_throw_int(long long v) {\n" +
+        "    gw_exc_tag = 1; gw_exc_int = v; gw_exc_str = NULL;\n" +
+        "    if (!gw_exc_top) { fprintf(stderr, " +
+        "\"uncaught exception: %lld\\n\", v); exit(1); }\n" +
+        "    longjmp(gw_exc_top->buf, 1);\n}\n" +
+        "static __attribute__((unused)) void gw_throw_str(const char *v) {\n" +
+        "    gw_exc_tag = 2; gw_exc_str = v; gw_exc_int = 0;\n" +
+        "    if (!gw_exc_top) { fprintf(stderr, " +
+        "\"uncaught exception: %s\\n\", v); exit(1); }\n" +
+        "    longjmp(gw_exc_top->buf, 1);\n}\n" +
+        "static __attribute__((unused)) void gw_rethrow(int tag, " +
+        "long long ival, const char *sval) {\n" +
+        "    if (tag == 1) gw_throw_int(ival); else gw_throw_str(sval);\n" +
+        "}\n"
+    out = out + "static __attribute__((unused)) const char *gw_concat(const char *a, const char *b) {\n" +
+        "    size_t n = strlen(a) + strlen(b) + 1;\n" +
+        "    char *out = (char *)malloc(n);\n" +
+        "    strcpy(out, a); strcat(out, b); return out;\n}\n"
+    // Raw pointer builtins, mirroring the native runtime: alloc
+    // zero-fills, reads and writes memcpy at a byte offset, and
+    // str_ptr/ptr_str copy across the NUL-terminated boundary.
+    out = out + "static __attribute__((unused)) void *gw_ptr_alloc(long long bytes) {\n" +
+        "    void *p = calloc(1, bytes > 0 ? (size_t)bytes : 1);\n" +
+        "    if (!p) { fprintf(stderr, \"R004 out of memory\\n\"); exit(1); }\n" +
+        "    return p;\n}\n"
+    out = out + "static __attribute__((unused)) void gw_ptr_free(void *p) { free(p); }\n"
+    out = out + "static __attribute__((unused)) long long gw_ptr_read_int(void *p, long long off) {\n" +
+        "    long long v; memcpy(&v, (char *)p + off, sizeof(v)); return v;\n}\n"
+    out = out + "static __attribute__((unused)) void gw_ptr_write_int(void *p, long long off, long long v) {\n" +
+        "    memcpy((char *)p + off, &v, sizeof(v));\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_ptr_read_byte(void *p, long long off) {\n" +
+        "    return ((unsigned char *)p)[off];\n}\n"
+    out = out + "static __attribute__((unused)) void gw_ptr_write_byte(void *p, long long off, long long v) {\n" +
+        "    ((unsigned char *)p)[off] = (unsigned char)v;\n}\n"
+    out = out + "static __attribute__((unused)) void *gw_ptr_read_ptr(void *p, long long off) {\n" +
+        "    void *v; memcpy(&v, (char *)p + off, sizeof(v)); return v;\n}\n"
+    out = out + "static __attribute__((unused)) void gw_ptr_write_ptr(void *p, long long off, void *v) {\n" +
+        "    memcpy((char *)p + off, &v, sizeof(v));\n}\n"
+    out = out + "static __attribute__((unused)) double gw_ptr_read_float(void *p, long long off) {\n" +
+        "    double v; memcpy(&v, (char *)p + off, sizeof(v)); return v;\n}\n"
+    out = out + "static __attribute__((unused)) void gw_ptr_write_float(void *p, long long off, double v) {\n" +
+        "    memcpy((char *)p + off, &v, sizeof(v));\n}\n"
+    // Same format as the native runtime: "ptr:%p" (glibc writes
+    // ptr:(nil) for null, the static musl build writes ptr:0).
+    out = out + "static __attribute__((unused)) const char *gw_str_ptr(void *p) {\n" +
+        "    char *out = (char *)malloc(32);\n" +
+        "    snprintf(out, 32, \"ptr:%p\", p);\n" +
+        "    return out;\n}\n"
+    // Bytes keep their length, so NUL and non-UTF-8 bytes survive
+    // every operation below; only str(bytes) crosses into the
+    // NUL-terminated str representation and rejects a NUL byte.
+    out = out + "static __attribute__((unused)) GwBytes gw_bytes_lit(const char *s, long long n) {\n" +
+        "    GwBytes r; r.len = n;\n" +
+        "    r.data = (unsigned char *)malloc(n ? (size_t)n : 1);\n" +
+        "    memcpy(r.data, s, (size_t)n); return r;\n}\n"
+    out = out + "static __attribute__((unused)) GwBytes gw_bytes_from_str(const char *s) {\n" +
+        "    return gw_bytes_lit(s, (long long)strlen(s));\n}\n"
+    out = out + "static __attribute__((unused)) GwBytes gw_bytes_append(GwBytes a, long long v) {\n" +
+        "    GwBytes r; r.len = a.len + 1;\n" +
+        "    r.data = (unsigned char *)malloc((size_t)r.len);\n" +
+        "    memcpy(r.data, a.data, (size_t)a.len);\n" +
+        "    r.data[a.len] = (unsigned char)(v & 0xff); return r;\n}\n"
+    out = out + "static __attribute__((unused)) GwBytes gw_bytes_concat(GwBytes a, GwBytes b) {\n" +
+        "    GwBytes r; r.len = a.len + b.len;\n" +
+        "    r.data = (unsigned char *)malloc(r.len ? (size_t)r.len : 1);\n" +
+        "    memcpy(r.data, a.data, (size_t)a.len);\n" +
+        "    memcpy(r.data + a.len, b.data, (size_t)b.len); return r;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_bytes_at(GwBytes a, long long i) {\n" +
+        "    if (i < 0 || i >= a.len) {\n" +
+        "        fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n" +
+        "    return a.data[i];\n}\n"
+    out = out + "static __attribute__((unused)) GwBytes gw_bytes_slice(GwBytes a, long long lo, long long hi) {\n" +
+        "    if (lo < 0 || hi < lo || hi > a.len) {\n" +
+        "        fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n" +
+        "    GwBytes r; r.len = hi - lo;\n" +
+        "    r.data = (unsigned char *)malloc(r.len ? (size_t)r.len : 1);\n" +
+        "    memcpy(r.data, a.data + lo, (size_t)r.len); return r;\n}\n"
+    out = out + "static __attribute__((unused)) int gw_bytes_eq(GwBytes a, GwBytes b) {\n" +
+        "    return a.len == b.len &&\n" +
+        "        memcmp(a.data, b.data, (size_t)a.len) == 0;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_bytes_hex(GwBytes a) {\n" +
+        "    static const char digits[] = \"0123456789abcdef\";\n" +
+        "    char *out = (char *)malloc((size_t)a.len * 2 + 1);\n" +
+        "    for (long long i = 0; i < a.len; i++) {\n" +
+        "        out[i * 2] = digits[a.data[i] >> 4];\n" +
+        "        out[i * 2 + 1] = digits[a.data[i] & 15]; }\n" +
+        "    out[a.len * 2] = 0; return out;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_bytes_to_str(GwBytes a) {\n" +
+        "    for (long long i = 0; i < a.len; i++) if (!a.data[i]) {\n" +
+        "        fprintf(stderr, \"str(bytes) with a NUL byte is outside the emit subset\\n\");\n" +
+        "        exit(1); }\n" +
+        "    char *out = (char *)malloc((size_t)a.len + 1);\n" +
+        "    memcpy(out, a.data, (size_t)a.len); out[a.len] = 0;\n" +
+        "    return out;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_fmt_float(double v, char *buf) {\n" +
+        "    if (isnan(v)) { strcpy(buf, \"nan\"); return buf; }\n" +
+        "    snprintf(buf, 64, \"%.15g\", v);\n" +
+        "    if (!strchr(buf, '.') && !strchr(buf, 'e') &&\n" +
+        "        !strchr(buf, 'n') && !strchr(buf, 'i')) strcat(buf, \".0\");\n" +
+        "    return buf;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_str_float(double v) {\n" +
+        "    char *buf = (char *)malloc(64);\n" +
+        "    gw_fmt_float(v, buf); return buf;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_str_int(long long v) {\n" +
+        "    char *buf = (char *)malloc(32);\n" +
+        "    snprintf(buf, 32, \"%lld\", v); return buf;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_parse_int(const char *s) {\n" +
+        "    char *end; long long v = strtoll(s, &end, 10);\n" +
+        "    while (*end == ' ' || *end == '\\t') end++;\n" +
+        "    if (end == s || *end) { fprintf(stderr, \"bad int\\n\"); exit(1); }\n" +
+        "    return v;\n}\n"
+    out = out + "static __attribute__((unused)) double gw_parse_float(const char *s) {\n" +
+        "    char *end; double v = strtod(s, &end);\n" +
+        "    while (*end == ' ' || *end == '\\t') end++;\n" +
+        "    if (end == s || *end) { fprintf(stderr, \"bad float\\n\"); exit(1); }\n" +
+        "    return v;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_iadd(long long a, long long b) {\n" +
+        "    long long r;\n" +
+        "    if (__builtin_add_overflow(a, b, &r)) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return r;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_isub(long long a, long long b) {\n" +
+        "    long long r;\n" +
+        "    if (__builtin_sub_overflow(a, b, &r)) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return r;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_imul(long long a, long long b) {\n" +
+        "    long long r;\n" +
+        "    if (__builtin_mul_overflow(a, b, &r)) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return r;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_ineg(long long a) {\n" +
+        "    if (a == (-9223372036854775807LL - 1LL)) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return -a;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_iabs(long long a) {\n" +
+        "    if (a == (-9223372036854775807LL - 1LL)) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return a < 0 ? -a : a;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_idiv(long long a, long long b) {\n" +
+        "    if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n" +
+        "    if (a == (-9223372036854775807LL - 1LL) && b == -1) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return a / b;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_imod(long long a, long long b) {\n" +
+        "    if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n" +
+        "    if (a == (-9223372036854775807LL - 1LL) && b == -1) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return a % b;\n}\n"
+    out = out + "static __attribute__((unused)) double gw_fmod(double a, double b) {\n" +
+        "    if (isnan(a) || isnan(b) || isinf(a) || b == 0) return NAN;\n" +
+        "    if (isinf(b)) return a;\n" +
+        "    double r = fabs(a), d = fabs(b);\n" +
+        "    if (r < d) return a;\n" +
+        "    double scaled = d;\n" +
+        "    while (scaled <= r / 2) scaled *= 2;\n" +
+        "    while (scaled >= d) {\n" +
+        "        if (r >= scaled) r -= scaled;\n" +
+        "        scaled /= 2;\n" +
+        "    }\n" +
+        "    return a < 0 ? -r : r;\n}\n"
+    return out
+}
+
+fn c_header(ctx: EmitCtx, record_names: [str],
+    fn_nodes: [Node]) -> str {
+    return c_header_part1(ctx, record_names, fn_nodes) +
+        c_header_part2(ctx, record_names, fn_nodes) +
+        c_header_part3(ctx, record_names, fn_nodes)
+}

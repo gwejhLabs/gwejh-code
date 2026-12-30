@@ -1,0 +1,339 @@
+// Part of the self-hosting C emitter (objects group):
+// validate_declarations .. default_target_type. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn validate_declarations(ctx: EmitCtx) {
+    // Satu name method = satu slot vtable = satu signature.
+    let slots: {str: str} = {}
+    for name in ctx.decl_order {
+        let methods = is_object_record_type(name, ctx) ?
+            csv_list(ctx.record_methods[name]) :
+            csv_list(ctx.iface_methods[name])
+        for method in methods {
+            let key = name + "." + method
+            if !map_has(ctx.method_sigs, key) {
+                emit_fail("method has no definition: " + key)
+                return
+            }
+            let sig = ctx.method_sigs[key]
+            if map_has(slots, method) && slots[method] != sig {
+                emit_fail("method name " + method + " is used " +
+                    "with different signatures, outside the emit " +
+                    "subset")
+                return
+            }
+            slots[method] = sig
+        }
+    }
+    for name in ctx.decl_order {
+        if is_object_record_type(name, ctx) {
+            let parent = ctx.record_parent[name]
+            if parent != "" && !is_object_record_type(parent, ctx) {
+                emit_fail("record " + name + " extends unknown " +
+                    "record " + parent)
+                return
+            }
+            for iface in csv_list(ctx.record_ifaces[name]) {
+                if !is_iface_type(iface, ctx) {
+                    emit_fail("record " + name + " implements " +
+                        "unknown interface/trait " + iface)
+                    return
+                }
+            }
+        }
+    }
+    for name in ctx.decl_order {
+        if is_object_record_type(name, ctx) {
+            let seen: [str] = []
+            let current = name
+            while current != "" {
+                if list_has(seen, current) {
+                    emit_fail("inheritance cycle at record " + name)
+                    return
+                }
+                seen = append(seen, current)
+                current = ctx.record_parent[current]
+            }
+            let fields_seen: [str] = []
+            for entry in all_field_entries(name, ctx) {
+                let field = field_entry_name(entry)
+                let ty = field_entry_type(entry)
+                if list_has(fields_seen, field) {
+                    emit_fail("record " + name + " repeats " +
+                        "inherited field " + field)
+                    return
+                }
+                fields_seen = append(fields_seen, field)
+                if !supported_type(ty, ctx) || ty == "void" ||
+                    ty == "" {
+                    emit_fail("field type is outside the emit " +
+                        "subset: " + name + "." + field + ": " + ty)
+                    return
+                }
+                if method_decl_owner(name, field, ctx) != "" {
+                    emit_fail("record " + name + " has field and " +
+                        "method both named " + field)
+                    return
+                }
+            }
+            for iface in all_ifaces(name, ctx) {
+                for method in csv_list(ctx.iface_methods[iface]) {
+                    if method_impl_owner(name, method, ctx) == "" {
+                        emit_fail("record " + name + " does not " +
+                            "implement method " + method + " of " +
+                            iface)
+                        return
+                    }
+                }
+            }
+        }
+    }
+    for i in range(len(ctx.default_keys)) {
+        let key = ctx.default_keys[i]
+        let node = ctx.default_nodes[i]
+        if !is_literal_node(node, ctx) {
+            emit_fail("default value must be a literal: " + key)
+            return
+        }
+        let ty = default_target_type(ctx, key)
+        if !kind_fits(ty, node, ctx) {
+            emit_fail("default value does not fit " + ty + ": " +
+                key)
+            return
+        }
+        // Emit once so that default rusak (e.g.. literal record
+        // less field) ketahuan even though not pernah dipakai.
+        emit_expr_want(node, ctx, ty)
+    }
+}
+
+fn is_abstract_method(name: str, ctx: EmitCtx) -> bool {
+    return index_of(name, ".") >= 0 &&
+        map_has(ctx.method_has_body, name) &&
+        ctx.method_has_body[name] != "1"
+}
+
+// Signature slot vtable for satu name method (already divalidasi
+// same in all pemilik).
+fn slot_sig(method: str, ctx: EmitCtx) -> str {
+    for name in ctx.decl_order {
+        let key = name + "." + method
+        if map_has(ctx.method_sigs, key) {
+            return ctx.method_sigs[key]
+        }
+    }
+    return "void"
+}
+
+fn slot_c_type(method: str, ctx: EmitCtx) -> str {
+    let sig = slot_sig(method, ctx)
+    let out = c_type(sig_return(sig), ctx) + " (*)(void *"
+    for param in sig_params(sig) {
+        out = out + ", " + c_type(param, ctx)
+    }
+    return out + ")"
+}
+
+// Statement cetak satu value field/element, format native in
+// in record: str? prints [isi] or [].
+fn print_value_stmt(ty: str, expr: str, ctx: EmitCtx) -> str {
+    if ty == "int" {
+        return "printf(\"%lld\", " + expr + "); "
+    }
+    if ty == "float" {
+        return "{ char _gw_buf[64]; printf(\"%s\", " +
+            "gw_fmt_float(" + expr + ", _gw_buf)); } "
+    }
+    if ty == "bool" {
+        return "printf(\"%s\", " + expr +
+            " ? \"true\" : \"false\"); "
+    }
+    if ty == "str" {
+        return "printf(\"%s\", " + expr + "); "
+    }
+    if ty == "str?" {
+        return "if (" + expr + " != NULL) { printf(\"[%s]\", " +
+            expr + "); } else { printf(\"[]\"); } "
+    }
+    if is_object_type(ty, ctx) {
+        return "GwPrint_" + ty + "(" + expr + "); "
+    }
+    if is_array_type(ty) && is_object_type(elem_type(ty), ctx) {
+        return "GwPrintArr_" + elem_type(ty) + "(" + expr + "); "
+    }
+    return print_code_in(ty, expr, true, ctx)
+}
+
+fn eq_value_expr(ty: str, left: str, right: str,
+    ctx: EmitCtx) -> str {
+    if ty == "str" {
+        return "(strcmp(" + left + ", " + right + ") == 0)"
+    }
+    if ty == "str?" {
+        let a = fresh(ctx, "eqa")
+        let b = fresh(ctx, "eqb")
+        return "({ const char *" + a + " = " + left +
+            "; const char *" + b + " = " + right + "; " + a +
+            " == " + b + " || (" + a + " != NULL && " + b +
+            " != NULL && strcmp(" + a + ", " + b + ") == 0); })"
+    }
+    if is_object_type(ty, ctx) ||
+        (is_array_type(ty) && is_object_type(elem_type(ty), ctx)) {
+        return eq_helper_name(ty, ctx) + "(" + left + ", " + right +
+            ")"
+    }
+    return eq_code(ty, left, right, ctx)
+}
+
+// Helper cetak/equality per type declarations, mengikuti type
+// statis like native, plus varian array-nya.
+fn emit_print_eq(name: str, ctx: EmitCtx) -> str {
+    let ty = c_type(name, ctx)
+    let out = ""
+    if is_iface_type(name, ctx) {
+        out = out + "static __attribute__((unused)) void GwPrint_" +
+            name + "(" + ty + "obj) { (void)obj; printf(\"" + name +
+            "{}\"); }\n"
+        out = out + "static __attribute__((unused)) int GwEq_" +
+            name + "(" + ty + "a, " + ty + "b) { (void)a; " +
+            "(void)b; return 1; }\n"
+    } else {
+        out = out + "static __attribute__((unused)) void GwPrint_" +
+            name + "(" + ty + "obj) { printf(\"" + name + "{\"); "
+        let entries = all_field_entries(name, ctx)
+        for i in range(len(entries)) {
+            let field = field_entry_name(entries[i])
+            if i > 0 { out = out + "printf(\", \"); " }
+            out = out + "printf(\"" + field + ": \"); " +
+                print_value_stmt(field_entry_type(entries[i]),
+                    "obj->" + field, ctx)
+        }
+        out = out + "printf(\"}\"); }\n"
+        out = out + "static __attribute__((unused)) int GwEq_" +
+            name + "(" + ty + "a, " + ty + "b) { return "
+        if len(entries) == 0 {
+            out = out + "1"
+        }
+        for i in range(len(entries)) {
+            let field = field_entry_name(entries[i])
+            if i > 0 { out = out + " && " }
+            out = out + eq_value_expr(field_entry_type(entries[i]),
+                "a->" + field, "b->" + field, ctx)
+        }
+        out = out + "; }\n"
+    }
+    out = out + "static __attribute__((unused)) void GwPrintArr_" +
+        name + "(GwArrO a) { printf(\"[\"); " +
+        "for (long long i = 0; i < a.len; i++) { " +
+        "if (i) printf(\", \"); GwPrint_" + name + "((" + ty +
+        ")a.data[i]); } printf(\"]\"); }\n"
+    out = out + "static __attribute__((unused)) int GwEqArr_" +
+        name + "(GwArrO a, GwArrO b) { if (a.len != b.len) " +
+        "return 0; for (long long i = 0; i < a.len; i++) " +
+        "if (!GwEq_" + name + "((" + ty + ")a.data[i], (" + ty +
+        ")b.data[i])) return 0; return 1; }\n"
+    return out
+}
+
+// Declarations C before definisi function: vtable, struct objek
+// (field ancestors first so that cast anak to induk sah), prototype
+// all function/method, helper cetak/equality, and instans
+// vtable per record konkret.
+fn emit_object_declarations(ctx: EmitCtx) -> str {
+    let out = ""
+    if len(ctx.decl_order) > 0 {
+        out = out + "typedef struct GwVTable GwVTable;\n"
+        out = out + "struct GwObj { const GwVTable *_gw_vt; };\n"
+        out = out + "struct GwVTable {\n"
+        if len(ctx.method_order) == 0 {
+            out = out + "    int _gw_unused;\n"
+        }
+        for method in ctx.method_order {
+            let sig = slot_sig(method, ctx)
+            out = out + "    " + c_type(sig_return(sig), ctx) +
+                " (*" + method + ")(void *self"
+            for param in sig_params(sig) {
+                out = out + ", " + c_type(param, ctx)
+            }
+            out = out + ");\n"
+        }
+        out = out + "};\n"
+        for name in ctx.decl_order {
+            if is_object_record_type(name, ctx) {
+                out = out + "struct GwObj_" + name +
+                    " { const GwVTable *_gw_vt;"
+                for entry in all_field_entries(name, ctx) {
+                    out = out + " " +
+                        decl_of(field_entry_type(entry),
+                            field_entry_name(entry), ctx) + ";"
+                }
+                out = out + " };\n"
+            }
+        }
+        for name in ctx.decl_order {
+            let ty = c_type(name, ctx)
+            out = out + "static __attribute__((unused)) void GwPrint_" +
+                name + "(" + ty + "obj);\n"
+            out = out + "static __attribute__((unused)) int GwEq_" +
+                name + "(" + ty + "a, " + ty + "b);\n"
+            out = out + "static __attribute__((unused)) void GwPrintArr_" +
+                name + "(GwArrO a);\n"
+            out = out + "static __attribute__((unused)) int GwEqArr_" +
+                name + "(GwArrO a, GwArrO b);\n"
+        }
+    }
+    for name in ctx.decl_order {
+        out = out + emit_print_eq(name, ctx)
+    }
+    for name in ctx.decl_order {
+        out = out + map_helpers("obj_" + name, "GwMapObj_" + name,
+            c_type(name, ctx), "GwArrO")
+    }
+    return out
+}
+
+fn emit_vtables(ctx: EmitCtx) -> str {
+    let out = ""
+    for name in ctx.decl_order {
+        if is_object_record_type(name, ctx) {
+            let parts: [str] = []
+            for method in ctx.method_order {
+                let owner = method_impl_owner(name, method, ctx)
+                if owner != "" {
+                    parts = append(parts, "." + method + " = (" +
+                        slot_c_type(method, ctx) + ")" +
+                        method_c_name(owner, method))
+                }
+            }
+            out = out + "static const GwVTable GwVTableFor_" + name +
+                " = { " + (len(parts) == 0 ? "0" :
+                    join(parts, ", ")) + " };\n"
+        }
+    }
+    return out
+}
+
+fn default_target_type(ctx: EmitCtx, key: str) -> str {
+    if starts_with(key, "field:") {
+        let rest = substr(key, 6, len(key))
+        let dot = index_of(rest, ".")
+        return field_type_of(substr(rest, 0, dot),
+            substr(rest, dot + 1, len(rest)), ctx)
+    }
+    if starts_with(key, "method:") {
+        let rest = substr(key, 7, len(key))
+        let colon = index_of(rest, ":")
+        let params = sig_params(ctx.method_sigs[
+            substr(rest, 0, colon)])
+        return params[int(substr(rest, colon + 1, len(rest)))]
+    }
+    let rest = substr(key, 3, len(key))
+    let colon = index_of(rest, ":")
+    let types = split(ctx.fn_params[substr(rest, 0, colon)], ";")
+    return types[int(substr(rest, colon + 1, len(rest)))]
+}

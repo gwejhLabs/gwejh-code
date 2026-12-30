@@ -7,33 +7,43 @@
 #   functions + loops + str) to C, cc builds it, and the binary's
 #   output must match `gw run` on the same file exactly.
 #
-# Stage 2 (not yet claimed, reported only, not a script failure):
-#   emit.gw is tried on checker.gw, emit.gw, driver.gw, parser.gw,
-#   and lexer.gw exactly as they are, and each exact rejection is
-#   recorded. Files with imports are also tried again on a copy
-#   without the import lines (in a temporary folder, the original
-#   files untouched) so the next rejection after imports is
-#   recorded too; that diagnostic result does not count as a
-#   stage 2 pass. If a file as-is ever passes emit + cc, its
-#   binary is not called passing until it is tested against
-#   `gw run` on the same file with a safe example argument
-#   (a fixture, see the probes below): output and exit code must
-#   match exactly.
+# Stage 2 (claimed passing, hard-fails on any difference): the
+#   fixed point for the emitter. emit.gw (through the Rust ./gw)
+#   emits itself to stage1.c and cc builds compiler A; A emits
+#   the same source to stage2.c and cc builds compiler B; B
+#   emits it again to stage3.c. Stage2.c and stage3.c must be
+#   byte-identical. Stage1.c is reported against stage2.c but
+#   not required to match: the one known difference is the
+#   "\0" string literal in lexlib.gw, which the emitted C
+#   runtime (NUL-terminated strings) reads back as "" when A
+#   parses it, while the Rust runtime keeps the NUL byte. A and
+#   B therefore agree with each other, which is the fixed point.
+#   The emitted compiler is slow (quadratic string building,
+#   roughly a minute per self-emit) and needs the conservative
+#   GC in the emitted runtime to stay near 100 MB; the bounds
+#   below are sized for that.
 #
-# The fixed point is NOT reached while emit.gw cannot compile
-# itself and the second-stage result (the emitted compiler
-# recompiling the same source) has not been shown to match.
-# Even passing emit + cc + fixture for all five files is not the
-# fixed point; it is only material for the second-stage
-# comparison. Until then the Rust compiler (./gw) stays the
-# bootstrap.
+# Stage 3 (reported only, not a script failure): emit.gw is
+#   tried on checker.gw, driver.gw, parser.gw, and lexer.gw
+#   exactly as they are, and each exact rejection is recorded.
+#   Files with imports are also tried again on a copy without
+#   the import lines (in a temporary folder, the original files
+#   untouched) so the next rejection after imports is recorded
+#   too; that diagnostic result does not count as a pass. A
+#   file is only called passing after its emitted binary also
+#   matches `gw run` on a safe fixture argument exactly.
+#
+# The Rust compiler (./gw) stays the stage-1 bootstrap: it is
+# what runs emit.gw to produce compiler A. What stage 2 proves
+# is that A and B, neither of which contains any Rust, compile
+# the emitter source to identical C.
 #
 # Every command this script runs is bounded so it cannot disturb
 # other services: a wall-clock timeout, CPU and virtual-memory
 # ulimits, and nice. The bounds can be changed through
-# GW_BOOTSTRAP_TIMEOUT_S (seconds, default 60),
-# GW_BOOTSTRAP_CPU_S (CPU seconds, default 55), and
-# GW_BOOTSTRAP_MEM_KB (KiB of virtual memory, default 2097152).
+# GW_BOOTSTRAP_TIMEOUT_S (seconds, default 120),
+# GW_BOOTSTRAP_CPU_S (CPU seconds, default 115), and
+# GW_BOOTSTRAP_MEM_KB (KiB of virtual memory, default 4194304).
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -45,9 +55,9 @@ fail() {
     exit 1
 }
 
-timeout_s=${GW_BOOTSTRAP_TIMEOUT_S:-60}
-cpu_s=${GW_BOOTSTRAP_CPU_S:-55}
-mem_kb=${GW_BOOTSTRAP_MEM_KB:-2097152}
+timeout_s=${GW_BOOTSTRAP_TIMEOUT_S:-120}
+cpu_s=${GW_BOOTSTRAP_CPU_S:-115}
+mem_kb=${GW_BOOTSTRAP_MEM_KB:-4194304}
 for v in "$timeout_s" "$cpu_s" "$mem_kb"; do
     case $v in
         ''|*[!0-9]*) fail "GW_BOOTSTRAP_* bounds must be positive integers, got '$v'" ;;
@@ -78,7 +88,7 @@ run_bounded ./gw run selfhost/emit.gw -- selfhost/bootstrap-src.gw \
          fail "emit.gw rejects selfhost/bootstrap-src.gw"; }
 grep -q 'int main' "$work/bootstrap.c" \
     || fail "emitted bootstrap-src.gw does not contain main"
-run_bounded cc -o "$work/bootstrap-bin" "$work/bootstrap.c" \
+run_bounded cc -o "$work/bootstrap-bin" "$work/bootstrap.c" -lm \
     || fail "cc failed to build the C emitted from bootstrap-src.gw"
 run_bounded "$work/bootstrap-bin" > "$work/out.txt" \
     || fail "binary emitted from bootstrap-src.gw exited non-zero"
@@ -107,7 +117,7 @@ probe() {
     echo "-- try emitting $label"
     if run_bounded ./gw run selfhost/emit.gw -- "$file" \
             > "$work/probe.c" 2> "$work/probe.err"; then
-        if ! run_bounded cc -o "$work/probe-bin" "$work/probe.c" \
+        if ! run_bounded cc -o "$work/probe-bin" "$work/probe.c" -lm \
                 2> "$work/probe-cc.err"; then
             echo "   NOT YET: emit passes but cc rejects its C:"
             sed 's/^/   /' "$work/probe-cc.err"
@@ -143,13 +153,41 @@ probe() {
 # fixture/bootstrap-src already in the repo, write no files, and
 # run no other command except the driver's check, which is its
 # job (a gw subprocess + checker.gw).
-echo "== stage 2: emit checker/emit/driver/parser/lexer as-is (not yet claimed)"
-stage2_pass=0
-stage2_total=0
-emit_self_pass=0
-# probe_diagnostic file arguments...: a copy without the import
-# lines, only a diagnostic for the next blocker, never counted
-# as passing.
+echo "== stage 2: fixed point (emit.gw compiles itself, twice)"
+run_bounded ./gw run selfhost/emit.gw -- selfhost/emit.gw \
+    > "$work/stage1.c" 2> "$work/stage1.err" \
+    || { cat "$work/stage1.c" "$work/stage1.err" >&2; \
+         fail "emit.gw rejects its own source"; }
+run_bounded cc -O1 -o "$work/emit-a" "$work/stage1.c" \
+    || fail "cc failed to build stage1.c (compiler A)"
+echo "compiler A built; A emits the emitter source"
+run_bounded "$work/emit-a" selfhost/emit.gw \
+    > "$work/stage2.c" 2> "$work/stage2.err" \
+    || { cat "$work/stage2.err" >&2; \
+         fail "compiler A failed to emit the emitter source"; }
+run_bounded cc -O1 -o "$work/emit-b" "$work/stage2.c" \
+    || fail "cc failed to build stage2.c (compiler B)"
+echo "compiler B built; B emits the emitter source"
+run_bounded "$work/emit-b" selfhost/emit.gw \
+    > "$work/stage3.c" 2> "$work/stage3.err" \
+    || { cat "$work/stage3.err" >&2; \
+         fail "compiler B failed to emit the emitter source"; }
+if ! cmp -s "$work/stage2.c" "$work/stage3.c"; then
+    diff "$work/stage2.c" "$work/stage3.c" | head -n 20 >&2 || true
+    fail "stage2.c and stage3.c differ: no fixed point"
+fi
+echo "stage2.c == stage3.c byte for byte ($(wc -c < "$work/stage2.c") bytes)"
+if cmp -s "$work/stage1.c" "$work/stage2.c"; then
+    echo "stage1.c == stage2.c as well"
+else
+    echo "stage1.c differs from stage2.c in $(diff "$work/stage1.c" "$work/stage2.c" | grep -c '^[<>]') line(s) (known: the lexlib.gw \"\\0\" literal, see header)"
+    diff "$work/stage1.c" "$work/stage2.c" | head -n 6 || true
+fi
+echo "stage 2 ok: fixed point reached for the emitter"
+
+echo "== stage 3: emit checker/driver/parser/lexer as-is (reported only)"
+stage3_pass=0
+stage3_total=0
 probe_diagnostic() {
     file=$1
     shift
@@ -158,53 +196,37 @@ probe_diagnostic() {
         "$work/without-import.gw" "$@" || true
 }
 
-stage2_total=$((stage2_total + 1))
+stage3_total=$((stage3_total + 1))
 if probe "selfhost/checker.gw (as-is)" \
         selfhost/checker.gw selfhost/fixture.gw; then
-    stage2_pass=$((stage2_pass + 1))
+    stage3_pass=$((stage3_pass + 1))
 fi
 probe_diagnostic selfhost/checker.gw selfhost/fixture.gw
 
-stage2_total=$((stage2_total + 1))
-if probe "selfhost/emit.gw (as-is)" \
-        selfhost/emit.gw selfhost/bootstrap-src.gw; then
-    stage2_pass=$((stage2_pass + 1))
-    emit_self_pass=1
-fi
-probe_diagnostic selfhost/emit.gw selfhost/bootstrap-src.gw
-
-stage2_total=$((stage2_total + 1))
+stage3_total=$((stage3_total + 1))
 if probe "selfhost/driver.gw (as-is)" \
         selfhost/driver.gw check selfhost/fixture.gw; then
-    stage2_pass=$((stage2_pass + 1))
+    stage3_pass=$((stage3_pass + 1))
 fi
 # driver.gw has no import lines, so there is no without-import
 # diagnostic for it; the as-is rejection above is its real
 # first blocker.
 
-stage2_total=$((stage2_total + 1))
+stage3_total=$((stage3_total + 1))
 if probe "selfhost/parser.gw (as-is)" \
         selfhost/parser.gw selfhost/fixture.gw; then
-    stage2_pass=$((stage2_pass + 1))
+    stage3_pass=$((stage3_pass + 1))
 fi
 probe_diagnostic selfhost/parser.gw selfhost/fixture.gw
 
-stage2_total=$((stage2_total + 1))
+stage3_total=$((stage3_total + 1))
 if probe "selfhost/lexer.gw (as-is)" \
         selfhost/lexer.gw selfhost/fixture.gw; then
-    stage2_pass=$((stage2_pass + 1))
+    stage3_pass=$((stage3_pass + 1))
 fi
 probe_diagnostic selfhost/lexer.gw selfhost/fixture.gw
 
 echo "== bootstrap summary"
 echo "stage 1 PASS: the bootstrap-src.gw subset program via emit.gw + cc matches gw run output"
-if [ "$stage2_pass" -eq "$stage2_total" ]; then
-    echo "stage 2: $stage2_pass/$stage2_total as-is files pass emit + cc + fixture test against gw run"
-else
-    echo "stage 2 NOT YET: only $stage2_pass/$stage2_total as-is files pass emit + cc + fixture test (exact rejections above)"
-fi
-if [ "$emit_self_pass" -eq 1 ]; then
-    echo "fixed point NOT reached: emit.gw passes emit + cc + fixture for itself, but the second-stage result (the emitted compiler recompiling the same source) has not been shown to match; the Rust ./gw stays the bootstrap"
-else
-    echo "fixed point NOT reached: emit.gw cannot yet compile itself and the second-stage result has not been shown to match; the Rust ./gw stays the bootstrap"
-fi
+echo "stage 2 PASS: fixed point reached for the emitter (stage2.c == stage3.c); the Rust ./gw remains the stage-1 bootstrap that produces compiler A"
+echo "stage 3: $stage3_pass/$stage3_total other as-is files pass emit + cc + fixture test against gw run (exact rejections above)"

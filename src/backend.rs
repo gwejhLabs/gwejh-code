@@ -120,6 +120,7 @@ impl Scratch {
                     "-static",
                     "-nostdlib",
                     "-Wl,--gc-sections",
+                    "-Wl,-z,noexecstack",
                     "-s",
                 ])
                 .arg(input)
@@ -478,7 +479,7 @@ const char gc_file").nth(1).unwrap_or(source);
     }
     for (idx, s) in secs.iter().enumerate() {
         let n = sec_name(s);
-        if matches!(n.as_str(), ".init" | ".fini" | ".preinit_array" | ".init_array" | ".fini_array" | ".text" | ".rodata" | ".data" | ".bss")
+        if matches!(n.as_str(), ".init" | ".fini" | ".preinit_array" | ".init_array" | ".fini_array" | ".text" | ".rodata" | ".data" | ".bss" | ".note.GNU-stack")
             || s.flags & 0x8000000 != 0 { keep[idx] = true; }
     }
     loop {
@@ -502,7 +503,9 @@ const char gc_file").nth(1).unwrap_or(source);
     }
     // Emit: null, kept alloc sections, their relocations, symtab, strtab, shstrtab.
     let mut order: Vec<usize> = vec![0];
-    for i in 1..shnum { if keep[i] && secs[i].flags & 2 != 0 { order.push(i); } }
+    // .note.GNU-stack is not alloc, but dropping it makes the
+    // linker warn and mark the stack executable.
+    for i in 1..shnum { if keep[i] && (secs[i].flags & 2 != 0 || sec_name(&secs[i]) == ".note.GNU-stack") { order.push(i); } }
     for i in 1..shnum { if secs[i].typ == 4 && (secs[i].info as usize) < shnum && keep[secs[i].info as usize] { order.push(i); } }
     order.push(symtab); order.push(strtab); order.push(shstrndx);
     let mut remap = vec![0u32; shnum];

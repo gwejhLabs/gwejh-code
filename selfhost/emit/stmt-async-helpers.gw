@@ -1,0 +1,255 @@
+// Part of the self-hosting C emitter (stmt group):
+// async_helpers .. gc_runtime. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+// Futures (int/str/bool/void) and channels for subset async:
+// thread and result; await join once saja. Channel queue tak
+// bounded mutex+cond; send always go into queue (also after
+// close, like native), recv waits until exists value or
+// channel closed and empty (error runtime).
+fn async_helpers() -> str {
+    let out = ""
+    out = out + "typedef struct { pthread_t thread; int joined; " +
+        "long long value; } GwFutureI;\n"
+    out = out + "typedef struct { pthread_t thread; int joined; " +
+        "const char *value; } GwFutureS;\n"
+    out = out + "typedef struct { pthread_t thread; int joined; " +
+        "int value; } GwFutureB;\n"
+    out = out + "typedef struct { pthread_t thread; int joined; " +
+        "int value; } GwFutureV;\n"
+    out = out + "static __attribute__((unused)) long long gw_await_i(GwFutureI *f) {\n" +
+        "    if (!f || f->joined) { fflush(stdout); fprintf(stderr, " +
+        "\"await of completed future\\n\"); exit(1); }\n" +
+        "    f->joined = 1; pthread_join(f->thread, NULL);\n" +
+        "    return f->value;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_await_s(GwFutureS *f) {\n" +
+        "    if (!f || f->joined) { fflush(stdout); fprintf(stderr, " +
+        "\"await of completed future\\n\"); exit(1); }\n" +
+        "    f->joined = 1; pthread_join(f->thread, NULL);\n" +
+        "    return f->value;\n}\n"
+    out = out + "static __attribute__((unused)) int gw_await_b(GwFutureB *f) {\n" +
+        "    if (!f || f->joined) { fflush(stdout); fprintf(stderr, " +
+        "\"await of completed future\\n\"); exit(1); }\n" +
+        "    f->joined = 1; pthread_join(f->thread, NULL);\n" +
+        "    return f->value;\n}\n"
+    out = out + "static __attribute__((unused)) void gw_await_v(GwFutureV *f) {\n" +
+        "    if (!f || f->joined) { fflush(stdout); fprintf(stderr, " +
+        "\"await of completed future\\n\"); exit(1); }\n" +
+        "    f->joined = 1; pthread_join(f->thread, NULL);\n}\n"
+    out = out + "static __attribute__((unused)) void gw_sleep_ms(long long ms) {\n" +
+        "    if (ms <= 0) return;\n" +
+        "    struct timespec ts; ts.tv_sec = ms / 1000;\n" +
+        "    ts.tv_nsec = (ms % 1000) * 1000000L;\n" +
+        "    nanosleep(&ts, NULL);\n}\n"
+    out = out + chan_helpers("i", "GwChanI", "long long")
+    out = out + chan_helpers("s", "GwChanS", "const char *")
+    return out
+}
+
+fn chan_helpers(sfx: str, chan: str, elem: str) -> str {
+    let out = "typedef struct { pthread_mutex_t mutex; " +
+        "pthread_cond_t cond; " + elem + " *buf; long long head; " +
+        "long long len; long long cap; int closed; } " + chan + ";\n"
+    out = out + "static __attribute__((unused)) " + chan + " *gw_chan_new_" + sfx +
+        "(void) { " + chan + " *c = malloc(sizeof(" + chan + ")); " +
+        "pthread_mutex_init(&c->mutex, NULL); " +
+        "pthread_cond_init(&c->cond, NULL); c->buf = NULL; " +
+        "c->head = 0; c->len = 0; c->cap = 0; c->closed = 0; " +
+        "return c; }\n"
+    out = out + "static __attribute__((unused)) void gw_chan_send_" + sfx + "(" +
+        chan + " *c, " + elem + " v) { " +
+        "pthread_mutex_lock(&c->mutex); " +
+        "if (c->head + c->len == c->cap) { " +
+        "if (c->head > 0) { memmove(c->buf, c->buf + c->head, " +
+        "sizeof(" + elem + ") * (size_t)c->len); c->head = 0; } " +
+        "else { c->cap = c->cap ? c->cap * 2 : 8; " +
+        "c->buf = realloc(c->buf, sizeof(" + elem +
+        ") * (size_t)c->cap); } } " +
+        "c->buf[c->head + c->len] = v; c->len++; " +
+        "pthread_cond_signal(&c->cond); " +
+        "pthread_mutex_unlock(&c->mutex); }\n"
+    out = out + "static __attribute__((unused)) " + elem + " gw_chan_recv_" + sfx +
+        "(" + chan + " *c) { pthread_mutex_lock(&c->mutex); " +
+        "while (c->len == 0 && !c->closed) " +
+        "pthread_cond_wait(&c->cond, &c->mutex); " +
+        "if (c->len == 0) { pthread_mutex_unlock(&c->mutex); " +
+        "fflush(stdout); " +
+        "fprintf(stderr, \"recv on closed channel\\n\"); " +
+        "exit(1); } " + elem + " v = c->buf[c->head]; c->head++; " +
+        "c->len--; if (c->len == 0) c->head = 0; " +
+        "pthread_mutex_unlock(&c->mutex); return v; }\n"
+    out = out + "static __attribute__((unused)) void gw_chan_close_" + sfx + "(" +
+        chan + " *c) { pthread_mutex_lock(&c->mutex); " +
+        "c->closed = 1; pthread_cond_broadcast(&c->cond); " +
+        "pthread_mutex_unlock(&c->mutex); }\n"
+    return out
+}
+
+// Conservative mark-sweep GC runtime for the emitted C (see
+// the C comment inside). Without it every intermediate
+// string concat leaks, and a compiler-sized emitted
+// program exhausts memory long before it finishes.
+fn gc_runtime() -> str {
+    let lines = [
+        "#include <stdint.h>",
+        "/* Conservative mark-sweep collector for emitted programs.",
+        "   Every malloc/calloc/realloc/free in the generated code and its",
+        "   helpers is redirected here (macros at the end of this block);",
+        "   without it, string building leaks every intermediate concat",
+        "   and a compiler-sized program exhausts memory. Roots are the",
+        "   stack (from the generated main frame), the data segment, and",
+        "   the registers captured by setjmp; heap blocks are scanned",
+        "   word by word, so interior pointers also retain their block.",
+        "   False retention is possible and harmless. Collection is",
+        "   disabled once a thread has been spawned (other stacks are not",
+        "   scanned), so async programs allocate without collecting, as",
+        "   before. Pointers that did not come from this allocator (FFI)",
+        "   are passed through to the real realloc/free. */",
+        "typedef struct GwGcBlock {",
+        "    size_t magic;",
+        "    struct GwGcBlock *next;",
+        "    size_t size;",
+        "    unsigned char mark;",
+        "} GwGcBlock;",
+        "#define GW_GC_MAGIC ((size_t)0x67776763626c6f63ULL)",
+        "static GwGcBlock *gw_gc_blocks = NULL;",
+        "static size_t gw_gc_live_bytes = 0;",
+        "static size_t gw_gc_next_collect = (size_t)32 * 1024 * 1024;",
+        "static void *gw_gc_stack_base = NULL;",
+        "static volatile int gw_gc_threads = 0;",
+        "extern char __data_start;",
+        "extern char _end;",
+        "static int gw_gc_block_cmp(const void *x, const void *y) {",
+        "    uintptr_t a = (uintptr_t)*(GwGcBlock *const *)x;",
+        "    uintptr_t b = (uintptr_t)*(GwGcBlock *const *)y;",
+        "    return (a > b) - (a < b);",
+        "}",
+        "static void gw_gc_collect(void) {",
+        "    size_t count = 0;",
+        "    for (GwGcBlock *b = gw_gc_blocks; b; b = b->next) {",
+        "        b->mark = 0;",
+        "        count++;",
+        "    }",
+        "    if (!count) return;",
+        "    GwGcBlock **sorted = (GwGcBlock **)malloc(",
+        "        sizeof(GwGcBlock *) * count);",
+        "    GwGcBlock **work = (GwGcBlock **)malloc(",
+        "        sizeof(GwGcBlock *) * count);",
+        "    if (!sorted || !work) { free(sorted); free(work); return; }",
+        "    size_t i = 0;",
+        "    for (GwGcBlock *b = gw_gc_blocks; b; b = b->next)",
+        "        sorted[i++] = b;",
+        "    qsort(sorted, count, sizeof(GwGcBlock *), gw_gc_block_cmp);",
+        "    uintptr_t lo = (uintptr_t)(sorted[0] + 1);",
+        "    uintptr_t hi = (uintptr_t)(sorted[count - 1] + 1) +",
+        "        sorted[count - 1]->size;",
+        "    size_t work_len = 0;",
+        "    /* Mark from one root region [begin, end). */",
+        "    #define GW_GC_SCAN(begin, end) do { \\",
+        "        uintptr_t *p_ = (uintptr_t *)(begin); \\",
+        "        uintptr_t *e_ = (uintptr_t *)(end); \\",
+        "        for (; p_ < e_; p_++) { \\",
+        "            uintptr_t v_ = *p_; \\",
+        "            if (v_ < lo || v_ >= hi) continue; \\",
+        "            size_t a_ = 0, z_ = count; \\",
+        "            while (a_ + 1 < z_) { \\",
+        "                size_t m_ = (a_ + z_) / 2; \\",
+        "                if ((uintptr_t)(sorted[m_] + 1) <= v_) a_ = m_; \\",
+        "                else z_ = m_; \\",
+        "            } \\",
+        "            GwGcBlock *b_ = sorted[a_]; \\",
+        "            if (v_ < (uintptr_t)(b_ + 1) + b_->size && \\",
+        "                !b_->mark) { \\",
+        "                b_->mark = 1; \\",
+        "                work[work_len++] = b_; \\",
+        "            } \\",
+        "        } \\",
+        "    } while (0)",
+        "    jmp_buf regs;",
+        "    memset(regs, 0, sizeof(regs));",
+        "    setjmp(regs);",
+        "    GW_GC_SCAN(regs, (char *)regs + sizeof(regs));",
+        "    if (gw_gc_stack_base) {",
+        "        uintptr_t sp = (uintptr_t)&sp;",
+        "        uintptr_t base = (uintptr_t)gw_gc_stack_base;",
+        "        if (sp < base) GW_GC_SCAN(sp, base + sizeof(void *));",
+        "        else GW_GC_SCAN(base, sp + sizeof(void *));",
+        "    }",
+        "    GW_GC_SCAN(&__data_start, &_end);",
+        "    while (work_len) {",
+        "        GwGcBlock *b = work[--work_len];",
+        "        GW_GC_SCAN(b + 1, (char *)(b + 1) + b->size);",
+        "    }",
+        "    #undef GW_GC_SCAN",
+        "    free(sorted);",
+        "    free(work);",
+        "    GwGcBlock **link = &gw_gc_blocks;",
+        "    size_t live = 0;",
+        "    while (*link) {",
+        "        GwGcBlock *b = *link;",
+        "        if (b->mark) {",
+        "            live += b->size;",
+        "            link = &b->next;",
+        "        } else {",
+        "            *link = b->next;",
+        "            free(b);",
+        "        }",
+        "    }",
+        "    gw_gc_live_bytes = live;",
+        "    gw_gc_next_collect = live * 2 + (size_t)16 * 1024 * 1024;",
+        "}",
+        "static void *gw_gc_malloc(size_t n) {",
+        "    if (!n) n = 1;",
+        "    if (gw_gc_stack_base && !gw_gc_threads &&",
+        "        gw_gc_live_bytes > gw_gc_next_collect)",
+        "        gw_gc_collect();",
+        "    GwGcBlock *b = (GwGcBlock *)malloc(sizeof(GwGcBlock) + n);",
+        "    if (!b) {",
+        "        gw_gc_collect();",
+        "        b = (GwGcBlock *)malloc(sizeof(GwGcBlock) + n);",
+        "    }",
+        "    if (!b) {",
+        "        fprintf(stderr, \"out of memory\\n\");",
+        "        exit(1);",
+        "    }",
+        "    b->magic = GW_GC_MAGIC;",
+        "    b->next = gw_gc_blocks;",
+        "    b->size = n;",
+        "    b->mark = 0;",
+        "    gw_gc_blocks = b;",
+        "    gw_gc_live_bytes += n;",
+        "    return (void *)(b + 1);",
+        "}",
+        "static GwGcBlock *gw_gc_block_of(void *p) {",
+        "    if (!p) return NULL;",
+        "    GwGcBlock *b = ((GwGcBlock *)p) - 1;",
+        "    return b->magic == GW_GC_MAGIC ? b : NULL;",
+        "}",
+        "static void *gw_gc_calloc(size_t count, size_t size) {",
+        "    void *p = gw_gc_malloc(count * size);",
+        "    memset(p, 0, count * size);",
+        "    return p;",
+        "}",
+        "static void *gw_gc_realloc(void *p, size_t n) {",
+        "    if (!p) return gw_gc_malloc(n);",
+        "    GwGcBlock *b = gw_gc_block_of(p);",
+        "    if (!b) return realloc(p, n);",
+        "    void *fresh = gw_gc_malloc(n);",
+        "    memcpy(fresh, p, b->size < n ? b->size : n);",
+        "    return fresh;",
+        "}",
+        "static void gw_gc_free(void *p) {",
+        "    if (p && !gw_gc_block_of(p)) free(p);",
+        "}",
+        "#define malloc gw_gc_malloc",
+        "#define calloc gw_gc_calloc",
+        "#define realloc gw_gc_realloc",
+        "#define free gw_gc_free",
+    ]
+    return join(lines, "\n") + "\n"
+}

@@ -1163,6 +1163,42 @@ fn async_await_spawn_channel_threads() {
 }
 
 #[test]
+fn async_bool_void_and_optional_record() {
+    // Future[bool] and Future[void] (async fn and spawn closure):
+    // a void future is awaited for its effect, never as a value.
+    // Record? wraps a record or none in let/return/field position.
+    let out = run(
+        "record Animal { label: str, age: int = 3 }\n\
+         record Node { value: int, next: Node? = none }\n\
+         async fn ready(n: int) -> bool { return n > 2 }\n\
+         async fn work() { print(\"in work\") }\n\
+         fn find(code: int) -> Animal? {\n\
+             if code == 1 { return Animal{label: \"cat\", age: 4} }\n\
+             return none }\n\
+         print(await ready(5), await ready(1))\n\
+         let f = work()\n\
+         await f\n\
+         print(\"after void\")\n\
+         let g = spawn(fn() -> bool { return true })\n\
+         print(await g)\n\
+         let h = spawn(fn() { print(\"spawn void\") })\n\
+         await h\n\
+         let a: Animal? = find(1)\n\
+         let b: Animal? = find(9)\n\
+         print(a, b, is_none(a), is_none(b))\n\
+         print(a ?? Animal{label: \"dog\"}, b ?? Animal{label: \"dog\"})\n\
+         print(Node{value: 1, next: Node{value: 2}})",
+    );
+    assert_eq!(
+        out,
+        "true false\nin work\nafter void\ntrue\nspawn void\n\
+         some(Animal{label: cat, age: 4}) none false true\n\
+         Animal{label: cat, age: 4} Animal{label: dog, age: 3}\n\
+         Node{value: 1, next: [Node{value: 2, next: []}]}\n"
+    );
+}
+
+#[test]
 fn gc_collect_frees_garbage_keeps_live() {
     let out = run(
         "record Node { value: int, next: Node? }\n\
@@ -1219,6 +1255,28 @@ fn ffi_pointer_varargs_callback_struct() {
              return ptr_read_int(a, 0) - ptr_read_int(b, 0) })\n\
          let d = ldiv(17, 5)\n\
          print(ptr_read_int(xs, 0), ptr_read_int(xs, 8), ptr_read_int(xs, 16), d.quot, d.rem)",
+    );
+    assert_eq!(out, "1 2 3 3 2\n");
+}
+
+#[test]
+fn ffi_variadic_record_and_callback_fixed_args() {
+    // A variadic extern has no wrapper, so its fixed record and
+    // callback arguments must convert at the call site.
+    let out = run(
+        "record Pair { x: int, y: int }\n\
+         record Div { quot: int, rem: int }\n\
+         extern fn lldiv(p: Pair, ...args: ptr) -> Div\n\
+         extern fn qsort(base: ptr, count: int, size: int, \
+         cmp: fn(ptr, ptr) -> int, ...args: ptr)\n\
+         let xs = ptr_alloc(24)\n\
+         ptr_write_int(xs, 0, 3); ptr_write_int(xs, 8, 1); \
+         ptr_write_int(xs, 16, 2)\n\
+         qsort(xs, 3, 8, fn(a: ptr, b: ptr) -> int {\n\
+             return ptr_read_int(a, 0) - ptr_read_int(b, 0) })\n\
+         let d = lldiv(Pair{x: 17, y: 5})\n\
+         print(ptr_read_int(xs, 0), ptr_read_int(xs, 8), \
+         ptr_read_int(xs, 16), d.quot, d.rem)",
     );
     assert_eq!(out, "1 2 3 3 2\n");
 }
@@ -2029,4 +2087,89 @@ fn wasm_float_value_map() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(needle), "{source:?}: {err}");
     }
+}
+
+#[test]
+fn stdlib_stack_graph_and_unionfind() {
+    let out = run(
+        "import \"std:stack\"\nimport \"std:graph\"\n\
+         import \"std:unionfind\"\n\
+         let s = stack_new()\n\
+         print(s.empty(), s.pop(), s.peek())\n\
+         s.push(\"first\")\ns.push(\"second\")\ns.push(\"third\")\n\
+         print(s.size(), s.peek(), s.to_list(), s.contains(\"second\"))\n\
+         print(s.pop(), s.pop(), s.size(), s.empty())\n\
+         let t = stack_from([\"x\", \"y\"])\n\
+         print(t.pop(), t.to_list())\nt.clear()\n\
+         print(t.empty(), t.size())\n\
+         let g = graph_new()\n\
+         print(g.add_edge(\"home\", \"market\", 4), \
+         g.add_edge(\"home\", \"station\", 2), \
+         g.add_edge(\"station\", \"market\", 1))\n\
+         print(g.add_edge(\"market\", \"office\", 3), \
+         g.add_edge(\"station\", \"office\", 7), \
+         g.add_edge(\"office\", \"park\", 2))\n\
+         print(g.add_node(\"home\"), g.add_edge(\"home\", \"market\", 4), \
+         g.node_count(), g.edge_count())\n\
+         print(g.has_node(\"park\"), g.has_node(\"moon\"), \
+         g.has_edge(\"station\", \"market\"), \
+         g.has_edge(\"market\", \"station\"))\n\
+         print(g.weight(\"station\", \"market\"), \
+         g.weight(\"market\", \"station\"), g.neighbors(\"home\"), \
+         g.neighbors(\"park\"))\n\
+         print(g.bfs(\"home\"))\nprint(g.dfs(\"home\"))\n\
+         print(g.bfs(\"moon\"), g.reachable(\"home\", \"park\"), \
+         g.reachable(\"park\", \"home\"), g.reachable(\"home\", \"home\"))\n\
+         print(g.shortest_path(\"home\", \"park\"), \
+         g.distance(\"home\", \"park\"))\n\
+         print(g.shortest_path(\"park\", \"home\"), \
+         g.distance(\"park\", \"home\"), \
+         g.shortest_path(\"home\", \"home\"), \
+         g.distance(\"home\", \"home\"))\n\
+         print(g.topo_sort(), g.has_cycle())\n\
+         let cyclic = graph_new()\ncyclic.link(\"x\", \"y\")\n\
+         cyclic.link(\"y\", \"x\")\n\
+         print(cyclic.topo_sort(), cyclic.has_cycle(), \
+         cyclic.reachable(\"x\", \"y\"))\n\
+         let u = unionfind_new()\n\
+         print(u.union(\"a\", \"b\"), u.union(\"b\", \"c\"), u.add(\"d\"), \
+         u.union(\"e\", \"f\"))\n\
+         print(u.components(), u.size(), u.connected(\"a\", \"c\"), \
+         u.connected(\"a\", \"d\"), u.connected(\"a\", \"ghost\"))\n\
+         print(u.members(\"a\"), u.members(\"e\"), \
+         u.members(\"ghost\"), u.union(\"a\", \"c\"), u.components())\n\
+         print(u.has(\"d\"), u.has(\"ghost\"), u.find(\"ghost\"))",
+    );
+    for needle in [
+        "true none none",
+        "3 some(third) [first, second, third] true",
+        "some(third) some(second) 1 false",
+        "some(y) [x]",
+        "true 0",
+        "true true true",
+        "false false 5 6",
+        "true false true false",
+        "some(1) none [market, station] []",
+        "[home, market, station, office, park]",
+        "[home, market, office, park, station]",
+        "[] true false true",
+        "[home, station, market, office, park] some(8)",
+        "[] none [home] some(0)",
+        "[home, station, market, office, park] false",
+        "[] true true",
+        "3 6 true false false",
+        "[a, b, c] [e, f] [] false 3",
+        "true false none",
+    ] {
+        assert!(out.contains(needle), "missing {needle}: {out}");
+    }
+    // Unknown std module names list the new modules too.
+    let bad = Project::new("import \"std:nope\"\nprint(1)");
+    let out = execute(&mut bad.gw("check"), false);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("std:stack") && err.contains("std:graph")
+            && err.contains("std:unionfind"),
+        "{err}"
+    );
 }

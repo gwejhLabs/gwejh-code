@@ -1,0 +1,862 @@
+// Part of the self-hosting C emitter (expr group):
+// emit_call .. emit_call. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
+    let name = node_rest(node)
+    if map_has(ctx.var_types, name) && ctx.var_types[name] != "" {
+        if is_fn_type(ctx.var_types[name]) {
+            return emit_fn_value_call(nd("var", "var " + name),
+                node.kids, ctx, want)
+        }
+        return emit_fail("call of a non-function variable " + name)
+    }
+    if is_user_fn(ctx, name) && name != "print" &&
+        name != "spawn" && name != "channel" &&
+        name != "ok" && name != "err" {
+        let wants: [str] = []
+        if ctx.fn_params[name] != "" {
+            wants = split(ctx.fn_params[name], ";")
+        }
+        return emit_call_args(c_fn_name(name), name, wants,
+            node.kids, ctx)
+    }
+    if name == "print" { return emit_fail("print only as statement") }
+    if name == "sleep_ms" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "int" {
+            return emit_fail("sleep_ms needs int")
+        }
+        return "gw_sleep_ms(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "channel[int]" || name == "channel[str]" {
+        need_args(name, node, 0)
+        return "gw_chan_new_" + (name == "channel[int]" ? "i" : "s") +
+            "()"
+    }
+    if name == "channel" || starts_with(name, "channel[") {
+        return emit_fail("only channel[int] and channel[str] are " +
+            "in the emit async subset, not " + name)
+    }
+    if name == "spawn" {
+        return emit_spawn(node, ctx)
+    }
+    if is_lambda_name(name) {
+        return emit_fail("closure calls only supported via spawn")
+    }
+    if name == "ok" || name == "err" {
+        need_args(name, node, 1)
+        let ty = is_result_type(want) ? want :
+            name == "ok" ? inferred_result_type(node, ctx) : ""
+        if !is_result_type(ty) {
+            return emit_fail(name + "() needs result context")
+        }
+        let inner = name == "ok" ? result_ok_type(ty) :
+            result_err_type(ty)
+        if !kind_fits(inner, node.kids[0], ctx) {
+            return emit_fail(name + " needs " + inner)
+        }
+        return make_result_code(ty, name == "ok",
+            emit_expr_want(node.kids[0], ctx, inner))
+    }
+    if name == "is_none" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "str?" || is_optional_record_type(ty, ctx) {
+            return "(" + emit_expr_want(node.kids[0], ctx, ty) +
+                " == NULL)"
+        }
+        if is_optional_type(ty) {
+            let tmp = fresh(ctx, "v")
+            return "({ " + decl_of(ty, tmp, ctx) + " = " +
+                emit_expr_want(node.kids[0], ctx, ty) + "; !" + tmp +
+                ".has; })"
+        }
+        if is_result_type(ty) {
+            let tmp = fresh(ctx, "v")
+            return "({ GwRes " + tmp + " = " +
+                emit_expr_want(node.kids[0], ctx, ty) + "; !" + tmp +
+                ".ok; })"
+        }
+        return emit_fail("is_none for type " + ty)
+    }
+    if name == "unwrap_or" {
+        need_args(name, node, 2)
+        let ty = node_type(node.kids[0], ctx)
+        if is_any_optional_type(ty, ctx) {
+            let base = optional_base(ty)
+            if !kind_fits(base, node.kids[1], ctx) {
+                return emit_fail("unwrap_or fallback must be " + base)
+            }
+            // Fallback is a plain call argument: native evaluates
+            // it eagerly, unlike the lazy ?? operator.
+            let tmp = fresh(ctx, "v")
+            let fallback = fresh(ctx, "f")
+            let first = emit_expr_want(node.kids[0], ctx, ty)
+            let second = emit_expr_want(node.kids[1], ctx, base)
+            if ty == "str?" || is_optional_record_type(ty, ctx) {
+                return "({ " + decl_of(ty, tmp, ctx) + " = " + first +
+                    "; " + decl_of(base, fallback, ctx) + " = " + second +
+                    "; " + tmp + " != NULL ? " + tmp + " : " +
+                    fallback + "; })"
+            }
+            return "({ " + decl_of(ty, tmp, ctx) + " = " + first + "; " +
+                decl_of(base, fallback, ctx) + " = " + second + "; " + tmp +
+                ".has ? " + tmp + ".val : " + fallback + "; })"
+        }
+        if is_result_type(ty) {
+            let base = result_ok_type(ty)
+            if !kind_fits(base, node.kids[1], ctx) {
+                return emit_fail("unwrap_or fallback must be " + base)
+            }
+            let tmp = fresh(ctx, "v")
+            let fallback = fresh(ctx, "f")
+            let first = emit_expr_want(node.kids[0], ctx, ty)
+            let second = emit_expr_want(node.kids[1], ctx, base)
+            return "({ GwRes " + tmp + " = " + first + "; " +
+                decl_of(base, fallback, ctx) + " = " + second + "; " + tmp +
+                ".ok ? " + tmp + "." + result_field(base, false) +
+                " : " + fallback + "; })"
+        }
+        return emit_fail("unwrap_or for type " + ty)
+    }
+    if name == "len" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "str" {
+            return "gw_str_len(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        if ty == "bytes" {
+            let tmp = fresh(ctx, "t")
+            return "({ GwBytes " + tmp + " = " +
+                emit_expr(node.kids[0], ctx) + "; " + tmp + ".len; })"
+        }
+        if is_array_type(ty) && supported_type(ty, ctx) {
+            let tmp = fresh(ctx, "t")
+            return "({ " + c_type(ty, ctx) + " " + tmp + " = " +
+                emit_expr(node.kids[0], ctx) + "; " + tmp + ".len; })"
+        }
+        if is_map_type(ty) && supported_type(ty, ctx) {
+            return "gw_map_len_" + map_suffix(ty, ctx) + "(" +
+                emit_expr(node.kids[0], ctx) + ")"
+        }
+        if is_any_optional_type(ty, ctx) {
+            let tmp = fresh(ctx, "v")
+            if ty == "str?" || is_optional_record_type(ty, ctx) {
+                return "({ " + decl_of(ty, tmp, ctx) + " = " +
+                    emit_expr_want(node.kids[0], ctx, ty) + "; " + tmp +
+                    " != NULL ? 1LL : 0LL; })"
+            }
+            return "({ " + decl_of(ty, tmp, ctx) + " = " +
+                emit_expr(node.kids[0], ctx) + "; " + tmp +
+                ".has ? 1LL : 0LL; })"
+        }
+        if is_tuple_type(ty) && supported_type(ty, ctx) {
+            register_type(ctx, ty)
+            let tmp = fresh(ctx, "t")
+            return "({ " + c_type(ty, ctx) + " " + tmp + " = " +
+                emit_expr(node.kids[0], ctx) + "; " +
+                str(len(tuple_elems(ty))) + "LL; })"
+        }
+        return emit_fail("len for type " + ty)
+    }
+    if (name == "hex" || name == "unhex") &&
+        !map_has(ctx.fn_rets, name) {
+        return emit_fail(name + "() is outside the bytes emit subset")
+    }
+    if name == "bytes" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("bytes() needs str, not " +
+                node_type(node.kids[0], ctx))
+        }
+        if node.kids[0].kind == "str" {
+            return "gw_bytes_lit(" + node_rest(node.kids[0]) + ", " +
+                str(literal_byte_len(node_rest(node.kids[0]))) + "LL)"
+        }
+        return "gw_bytes_from_str(" +
+            emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "slice" {
+        need_args(name, node, 3)
+        let slice_ty = node_type(node.kids[0], ctx)
+        if slice_ty != "bytes" && slice_ty != "str" &&
+            !(is_array_type(slice_ty) &&
+                supported_type(slice_ty, ctx)) {
+            return emit_fail("slice() in the emit subset needs bytes, not " +
+                slice_ty)
+        }
+        if node_type(node.kids[1], ctx) != "int" ||
+            node_type(node.kids[2], ctx) != "int" {
+            return emit_fail("slice() bounds need int")
+        }
+        let data_tmp = fresh(ctx, "t")
+        let lo_tmp = fresh(ctx, "lo")
+        let hi_tmp = fresh(ctx, "hi")
+        let slice_helper = slice_ty == "bytes" ? "gw_bytes_slice" :
+            slice_ty == "str" ? "gw_str_slice" :
+            "gw_slice_" + arr_helper_suffix(slice_ty, ctx)
+        return "({ " + decl_of(slice_ty, data_tmp, ctx) + " = " +
+            emit_expr(node.kids[0], ctx) + "; long long " + lo_tmp +
+            " = " + emit_expr(node.kids[1], ctx) + "; long long " +
+            hi_tmp + " = " + emit_expr(node.kids[2], ctx) +
+            "; " + slice_helper + "(" + data_tmp + ", " + lo_tmp +
+            ", " + hi_tmp + "); })"
+    }
+    if name == "slice" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 3)
+        let slice_ty = node_type(node.kids[0], ctx)
+        if slice_ty != "bytes" && slice_ty != "str" &&
+            !(is_array_type(slice_ty) &&
+                supported_type(slice_ty, ctx)) {
+            return emit_fail("slice() in the emit subset needs bytes, not " +
+                slice_ty)
+        }
+        if node_type(node.kids[1], ctx) != "int" ||
+            node_type(node.kids[2], ctx) != "int" {
+            return emit_fail("slice() bounds need int")
+        }
+        let data_tmp = fresh(ctx, "t")
+        let lo_tmp = fresh(ctx, "lo")
+        let hi_tmp = fresh(ctx, "hi")
+        let slice_helper = slice_ty == "bytes" ? "gw_bytes_slice" :
+            slice_ty == "str" ? "gw_str_slice" :
+            "gw_slice_" + arr_helper_suffix(slice_ty, ctx)
+        return "({ " + decl_of(slice_ty, data_tmp, ctx) + " = " +
+            emit_expr(node.kids[0], ctx) + "; long long " + lo_tmp +
+            " = " + emit_expr(node.kids[1], ctx) + "; long long " +
+            hi_tmp + " = " + emit_expr(node.kids[2], ctx) +
+            "; " + slice_helper + "(" + data_tmp + ", " + lo_tmp +
+            ", " + hi_tmp + "); })"
+    }
+    if name == "append" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) == "bytes" {
+            if node_type(node.kids[1], ctx) != "int" {
+                return emit_fail("append(bytes, byte) needs an int byte")
+            }
+            return emit_call2("gw_bytes_append", node.kids[0],
+                "bytes", node.kids[1], "int", ctx)
+        }
+        if node_type(node.kids[0], ctx) == "bytes" {
+            if node_type(node.kids[1], ctx) != "int" {
+                return emit_fail("append(bytes, byte) needs an int byte")
+            }
+            return emit_call2("gw_bytes_append", node.kids[0],
+                "bytes", node.kids[1], "int", ctx)
+        }
+        let ty = node_type(node, ctx)
+        if is_array_type(want) { ty = want }
+        if !is_array_type(ty) || !supported_type(ty, ctx) {
+            return emit_fail("append for type " + ty)
+        }
+        if !kind_fits(ty, node.kids[0], ctx) {
+            return emit_fail("append needs array " + ty)
+        }
+        if !kind_fits(elem_type(ty), node.kids[1], ctx) {
+            return emit_fail("append element needs " + elem_type(ty))
+        }
+        collect_signature(ctx, ty)
+        return emit_call2("gw_append_" + arr_helper_suffix(ty, ctx),
+            node.kids[0], ty, node.kids[1], elem_type(ty), ctx)
+    }
+    if name == "sort" || name == "reverse" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if is_array_type(want) && ty == "[]" { ty = want }
+        if name == "sort" && is_array_type(ty) &&
+            (is_record_type(elem_type(ty), ctx) ||
+                is_fn_type(elem_type(ty)) ||
+                is_map_type(elem_type(ty))) {
+            return emit_fail("sort for array record/fn/map")
+        }
+        if !is_array_type(ty) || !supported_type(ty, ctx) ||
+            !kind_fits(ty, node.kids[0], ctx) {
+            return emit_fail(name + " needs array, not " + ty)
+        }
+        collect_signature(ctx, ty)
+        return "gw_" + name + "_" + arr_helper_suffix(ty, ctx) + "(" +
+            emit_expr_want(node.kids[0], ctx, ty) + ")"
+    }
+    if name == "join" {
+        need_args(name, node, 2)
+        if !kind_fits("[str]", node.kids[0], ctx) ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("join needs [str] and str")
+        }
+        return emit_call2("gw_join", node.kids[0], "[str]",
+            node.kids[1], "str", ctx)
+    }
+    if name == "split" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("split needs str and str")
+        }
+        return emit_call2("gw_split", node.kids[0], "str",
+            node.kids[1], "str", ctx)
+    }
+    if name == "sum" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty != "[int]" && ty != "[float]" {
+            return emit_fail("sum needs [int] or [float], not " + ty)
+        }
+        return "gw_sum_" + arr_suffix(ty, ctx) + "(" +
+            emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "abs" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "int" {
+            return "gw_iabs(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        if ty == "float" {
+            return "fabs(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        return emit_fail("abs needs int/float, not " + ty)
+    }
+    if name == "min" || name == "max" {
+        if len(node.kids) == 1 {
+            let ty = node_type(node.kids[0], ctx)
+            if ty != "[int]" && ty != "[float]" {
+                return emit_fail(name + " array needs [int]/[float]")
+            }
+            return "gw_" + name + "_" + arr_suffix(ty, ctx) + "(" +
+                emit_expr(node.kids[0], ctx) + ")"
+        }
+        need_args(name, node, 2)
+        let lt = node_type(node.kids[0], ctx)
+        let rt = node_type(node.kids[1], ctx)
+        if lt != rt || (lt != "int" && lt != "float") {
+            return emit_fail(name + " needs two values of the same type")
+        }
+        let tmpa = fresh(ctx, "a")
+        let tmpb = fresh(ctx, "b")
+        let cmp = tmpa + (name == "min" ? " <= " : " >= ") + tmpb
+        return "({ " + c_type(lt, ctx) + " " + tmpa + " = " +
+            emit_expr(node.kids[0], ctx) + "; " + c_type(lt, ctx) + " " +
+            tmpb + " = " + emit_expr(node.kids[1], ctx) + "; " + cmp +
+            " ? " + tmpa + " : " + tmpb + "; })"
+    }
+    if name == "str" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "str" { return emit_expr(node.kids[0], ctx) }
+        if ty == "bytes" {
+            return "gw_bytes_to_str(" +
+                emit_expr(node.kids[0], ctx) + ")"
+        }
+        if ty == "int" {
+            return "gw_str_int(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        if ty == "float" {
+            return "gw_str_float(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        if ty == "bool" {
+            return "((" + emit_expr(node.kids[0], ctx) +
+                ") ? \"true\" : \"false\")"
+        }
+        if ty == "ptr" {
+            return "gw_str_ptr(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        if is_record_type(ty, ctx) {
+            return "gw_str_rec_" + ty + "(" +
+                emit_expr(node.kids[0], ctx) + ", 0)"
+        }
+        if is_array_type(ty) && is_record_type(elem_type(ty), ctx) {
+            return "gw_str_arr_" + elem_type(ty) + "(" +
+                emit_expr(node.kids[0], ctx) + ", 0)"
+        }
+        if is_enum_type(ty) {
+            return "gw_enum_name_" + enum_name_of(ty) + "(" +
+                emit_expr(node.kids[0], ctx) + ")"
+        }
+        if ty == "ok" { ty = inferred_result_type(node.kids[0], ctx) }
+        if is_any_optional_type(ty, ctx) || is_result_type(ty) ||
+            is_tuple_type(ty) || is_array_type(ty) ||
+            is_map_type(ty) || is_fn_type(ty) {
+            if !supported_type(ty, ctx) {
+                return emit_fail("str() for type " + ty)
+            }
+            register_type(ctx, ty)
+            let tmp = fresh(ctx, "v")
+            return "({ " + decl_of(ty, tmp, ctx) + " = " +
+                emit_expr_want(node.kids[0], ctx, ty) + "; " +
+                str_expr_code(ty, tmp, ctx) + "; })"
+        }
+        return emit_fail("str() for type " + ty)
+    }
+    if name == "int" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "int" || is_enum_type(ty) {
+            return emit_expr(node.kids[0], ctx)
+        }
+        if ty == "float" || ty == "bool" {
+            return "((long long)(" + emit_expr(node.kids[0], ctx) + "))"
+        }
+        if ty == "str" {
+            return "gw_parse_int(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        return emit_fail("int() for type " + ty)
+    }
+    if name == "float" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "float" { return emit_expr(node.kids[0], ctx) }
+        if ty == "int" || ty == "bool" {
+            return "((double)(" + emit_expr(node.kids[0], ctx) + "))"
+        }
+        if ty == "str" {
+            return "gw_parse_float(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        return emit_fail("float() for type " + ty)
+    }
+    if name == "map_has" || name == "map_del" {
+        need_args(name, node, 2)
+        let ty = node_type(node.kids[0], ctx)
+        if !is_map_type(ty) || !supported_type(ty, ctx) ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail(name + " needs a map and a str key")
+        }
+        let helper = name == "map_has" ? "gw_map_has_" : "gw_map_del_"
+        return emit_call2(helper + map_suffix(ty, ctx), node.kids[0], ty,
+            node.kids[1], "str", ctx)
+    }
+    if name == "map_get" {
+        need_args(name, node, 3)
+        let ty = node_type(node.kids[0], ctx)
+        if !is_map_type(ty) || !supported_type(ty, ctx) ||
+            node_type(node.kids[1], ctx) != "str" ||
+            !kind_fits(map_value_type(ty), node.kids[2], ctx) {
+            return emit_fail("map_get needs a map, a str key, and a " +
+                "fallback of the value type")
+        }
+        // The fallback is evaluated eagerly, like native; all three
+        // arguments run left to right through temporaries.
+        let map_tmp = fresh(ctx, "m")
+        let key_tmp = fresh(ctx, "k")
+        let fb_tmp = fresh(ctx, "v")
+        return "({ " + c_type(ty, ctx) + " " + map_tmp + " = " +
+            emit_expr_want(node.kids[0], ctx, ty) +
+            "; const char *" + key_tmp + " = " +
+            emit_expr_want(node.kids[1], ctx, "str") + "; " +
+            decl_of(map_value_type(ty), fb_tmp, ctx) + " = " +
+            emit_expr_want(node.kids[2], ctx, map_value_type(ty)) +
+            "; gw_map_get_or_" + map_suffix(ty, ctx) + "(" + map_tmp +
+            ", " + key_tmp + ", " + fb_tmp + "); })"
+    }
+    if name == "map_keys" || name == "map_values" ||
+        name == "map_clear" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if !is_map_type(ty) || !supported_type(ty, ctx) {
+            return emit_fail(name + " needs a map, not " + ty)
+        }
+        return "gw_" + name + "_" + map_suffix(ty, ctx) + "(" +
+            emit_expr_want(node.kids[0], ctx, ty) + ")"
+    }
+    if name == "map_merge" {
+        need_args(name, node, 2)
+        let ty = node_type(node.kids[0], ctx)
+        if !is_map_type(ty) || !supported_type(ty, ctx) ||
+            !kind_fits(ty, node.kids[1], ctx) ||
+            node_type(node.kids[1], ctx) == "{}" {
+            return emit_fail("map_merge needs two maps of one type")
+        }
+        return emit_call2("gw_map_merge_" + map_suffix(ty, ctx),
+            node.kids[0], ty, node.kids[1], ty, ctx)
+    }
+    if name == "contains" || name == "starts_with" ||
+        name == "ends_with" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail(name + " needs str and str")
+        }
+        let helper = name == "contains" ? "gw_contains" :
+            name == "starts_with" ? "gw_starts" : "gw_ends"
+        return emit_call2(helper, node.kids[0], "str", node.kids[1],
+            "str", ctx)
+    }
+    if (name == "hex" || name == "unhex") &&
+        !map_has(ctx.fn_rets, name) {
+        return emit_fail(name + "() is outside the bytes emit subset")
+    }
+    if name == "bytes" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("bytes() needs str, not " +
+                node_type(node.kids[0], ctx))
+        }
+        if node.kids[0].kind == "str" {
+            return "gw_bytes_lit(" + node_rest(node.kids[0]) + ", " +
+                str(literal_byte_len(node_rest(node.kids[0]))) + "LL)"
+        }
+        return "gw_bytes_from_str(" +
+            emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "queue_new" && ctx.queue_ok {
+        need_args(name, node, 0)
+        return "gw_queue_new()"
+    }
+    if name == "split_ws" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("split_ws needs str")
+        }
+        return "gw_split_ws(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "sqrt" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "float" {
+            return emit_fail("sqrt needs float")
+        }
+        return "gw_sqrt(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    // Raw pointer builtins: the FFI surface a callback or a
+    // record argument is usually exercised through (qsort over a
+    // ptr_alloc buffer, for example). Argument types are checked
+    // against the native signatures; evaluation order is
+    // left-to-right through emit_call2/emit_call3.
+    if name == "ptr_null" {
+        need_args(name, node, 0)
+        return "((void *)0)"
+    }
+    if name == "ptr_alloc" || name == "ptr_from_int" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "int" {
+            return emit_fail(name + " needs int")
+        }
+        let arg = emit_expr(node.kids[0], ctx)
+        return name == "ptr_alloc" ? "gw_ptr_alloc(" + arg + ")" :
+            "((void *)(long long)(" + arg + "))"
+    }
+    if name == "ptr_free" || name == "ptr_to_int" ||
+        name == "ptr_is_null" || name == "ptr_str" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "ptr" {
+            return emit_fail(name + " needs ptr")
+        }
+        let arg = emit_expr(node.kids[0], ctx)
+        if name == "ptr_free" { return "gw_ptr_free(" + arg + ")" }
+        if name == "ptr_to_int" {
+            return "((long long)(" + arg + "))"
+        }
+        if name == "ptr_is_null" { return "(" + arg + " == 0)" }
+        return "({ const char *_gw_s = (const char *)(" + arg +
+            "); _gw_s == NULL ? \"\" : gw_concat(_gw_s, \"\"); })"
+    }
+    if name == "str_ptr" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("str_ptr needs str")
+        }
+        return "((void *)gw_concat(" +
+            emit_expr(node.kids[0], ctx) + ", \"\"))"
+    }
+    if name == "ptr_read_int" || name == "ptr_read_byte" ||
+        name == "ptr_read_ptr" || name == "ptr_read_float" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "ptr" ||
+            node_type(node.kids[1], ctx) != "int" {
+            return emit_fail(name + " needs ptr and int")
+        }
+        return emit_call2("gw_" + name, node.kids[0], "ptr",
+            node.kids[1], "int", ctx)
+    }
+    if name == "ptr_write_int" || name == "ptr_write_byte" ||
+        name == "ptr_write_ptr" || name == "ptr_write_float" {
+        need_args(name, node, 3)
+        let value_ty = name == "ptr_write_ptr" ? "ptr" :
+            name == "ptr_write_float" ? "float" : "int"
+        if node_type(node.kids[0], ctx) != "ptr" ||
+            node_type(node.kids[1], ctx) != "int" ||
+            node_type(node.kids[2], ctx) != value_ty {
+            return emit_fail(name + " needs ptr, int, " + value_ty)
+        }
+        return emit_call3("gw_" + name, node.kids[0], "ptr",
+            node.kids[1], "int", node.kids[2], value_ty, ctx)
+    }
+    if map_has(ctx.externs, name) {
+        let callee = ctx.externs[name] == "variadic" ?
+            "gw_ffi_" + name : "gw_extern_" + name
+        return emit_checked_call(node, ctx, callee)
+    }
+    // Generic function: infer the substitution, register the
+    // instantiation for the worklist, call its mangled C name.
+    let base = call_base(name)
+    if map_has(ctx.mono.fn_sigs, base) {
+        let early_sig = ctx.mono.fn_sigs[base]
+        if substr(early_sig, 0, 1) == "!" {
+            return emit_fail(substr(early_sig, 1, len(early_sig)))
+        }
+        for kid in node.kids {
+            if node_type(kid, ctx) == "" {
+                emit_expr(kid, ctx)
+            }
+        }
+        let inferred = infer_generic(base, call_explicit(name),
+            node.kids, ctx)
+        if inferred.error != "" {
+            return emit_fail(inferred.error)
+        }
+        let sig = ctx.mono.fn_sigs[base]
+        let wants = subst_types(sig_param_types(sig), inferred.subst)
+        let ret = subst_type(sig_ret(sig), inferred.subst)
+        register_types(ctx.mono, wants)
+        register_record_type(ctx.mono, ret)
+        let args: [str] = []
+        for param in sig_type_params(sig) {
+            args = append(args, inferred.subst[param])
+        }
+        let key = "fn|" + base + "|" + join(args, ",")
+        let mangled_args: [str] = []
+        for arg in args {
+            mangled_args = append(mangled_args, mangle_type(arg))
+        }
+        let inst_name = register_instance(ctx.mono, key,
+            "gw_" + base + "_" + join(mangled_args, "_"))
+        return emit_user_call(inst_name, base, wants, node.kids, ctx)
+    }
+    if map_has(ctx.var_types, name) &&
+        is_fn_type(ctx.var_types[name]) {
+        return emit_fn_value_call(nd("var", "var " + name), node.kids,
+            ctx, want)
+    }
+    if index_of(name, "[") >= 0 {
+        return emit_fail("explicit type arguments only for generic " +
+            "functions: " + name)
+    }
+    if name == "substr" {
+        need_args(name, node, 3)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "int" ||
+            node_type(node.kids[2], ctx) != "int" {
+            return emit_fail("substr needs str, int, int")
+        }
+        return emit_call3("gw_str_slice", node.kids[0], "str",
+            node.kids[1], "int", node.kids[2], "int", ctx)
+    }
+    if name == "index_of" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("index_of needs str and str")
+        }
+        return emit_call2("gw_index_of", node.kids[0], "str",
+            node.kids[1], "str", ctx)
+    }
+    if name == "replace" {
+        need_args(name, node, 3)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" ||
+            node_type(node.kids[2], ctx) != "str" {
+            return emit_fail("replace needs str, str, str")
+        }
+        return emit_call3("gw_replace", node.kids[0], "str",
+            node.kids[1], "str", node.kids[2], "str", ctx)
+    }
+    if name == "trim" || name == "trim_start" || name == "trim_end" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail(name + " needs str")
+        }
+        let mode = name == "trim" ? "1, 1" :
+            name == "trim_start" ? "1, 0" : "0, 1"
+        return "gw_trim(" + emit_expr(node.kids[0], ctx) + ", " +
+            mode + ")"
+    }
+    if name == "upper" || name == "lower" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail(name + " needs str")
+        }
+        return "gw_case(" + emit_expr(node.kids[0], ctx) + ", " +
+            (name == "upper" ? "1" : "0") + ")"
+    }
+    if name == "chr" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "int" {
+            return emit_fail("chr needs int")
+        }
+        return "gw_chr(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "ord" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("ord needs str")
+        }
+        return "gw_ord(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "repeat" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "int" {
+            return emit_fail("repeat needs str and int")
+        }
+        return emit_call2("gw_repeat", node.kids[0], "str",
+            node.kids[1], "int", ctx)
+    }
+    if name == "parse_int_try" || name == "parse_float_try" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail(name + " needs str")
+        }
+        return "gw_" + name + "(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "concat" {
+        need_args(name, node, 2)
+        let ty = node_type(node, ctx)
+        if is_array_type(want) { ty = want }
+        if !is_array_type(ty) || !supported_type(ty, ctx) ||
+            !kind_fits(ty, node.kids[0], ctx) ||
+            !kind_fits(ty, node.kids[1], ctx) {
+            return emit_fail("concat needs two arrays of the same type, not " +
+                node_type(node.kids[0], ctx) + " and " +
+                node_type(node.kids[1], ctx))
+        }
+        return emit_call2("gw_arr_concat_" + arr_suffix(ty, ctx),
+            node.kids[0], ty, node.kids[1], ty, ctx)
+    }
+    if name == "slice" {
+        need_args(name, node, 3)
+        let ty = node_type(node.kids[0], ctx)
+        if is_array_type(want) && ty == "[]" { ty = want }
+        if !is_array_type(ty) || !supported_type(ty, ctx) ||
+            !kind_fits(ty, node.kids[0], ctx) ||
+            node_type(node.kids[1], ctx) != "int" ||
+            node_type(node.kids[2], ctx) != "int" {
+            return emit_fail("slice needs array, int, int")
+        }
+        return emit_call3("gw_slice_" + arr_suffix(ty, ctx), node.kids[0],
+            ty, node.kids[1], "int", node.kids[2], "int", ctx)
+    }
+    if name == "array_index" {
+        need_args(name, node, 2)
+        let ty = node_type(node.kids[0], ctx)
+        if !is_array_type(ty) || !supported_type(ty, ctx) ||
+            !kind_fits(elem_type(ty), node.kids[1], ctx) {
+            return emit_fail("array_index needs array and its element")
+        }
+        return emit_call2("gw_index_" + arr_suffix(ty, ctx), node.kids[0],
+            ty, node.kids[1], elem_type(ty), ctx)
+    }
+    if name == "read_file" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("read_file needs str")
+        }
+        return "gw_read_file(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "write_file" || name == "append_file" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail(name + " needs str and str")
+        }
+        return emit_call2("gw_" + name, node.kids[0], "str",
+            node.kids[1], "str", ctx)
+    }
+    if name == "args" {
+        need_args(name, node, 0)
+        return "gw_args()"
+    }
+    if name == "exit" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "int" {
+            return emit_fail("exit needs int")
+        }
+        return "exit((int)(" + emit_expr(node.kids[0], ctx) + "))"
+    }
+    if name == "write_str" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("write_str needs str")
+        }
+        return "gw_write_str(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "env" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("env needs str")
+        }
+        return "gw_env(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "env_get" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("env_get needs str and str")
+        }
+        return emit_call2("gw_env_get", node.kids[0], "str",
+            node.kids[1], "str", ctx)
+    }
+    if name == "cwd" {
+        need_args(name, node, 0)
+        return "gw_cwd()"
+    }
+    if name == "is_file" || name == "is_dir" || name == "exists" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail(name + " needs str")
+        }
+        return "gw_" + name + "(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "path_join" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("path_join needs str and str")
+        }
+        return emit_call2("gw_path_join", node.kids[0], "str",
+            node.kids[1], "str", ctx)
+    }
+    if name == "path_dirname" || name == "path_basename" ||
+        name == "path_clean" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail(name + " needs str")
+        }
+        return "gw_" + name + "(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "path_is_absolute" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("path_is_absolute needs str")
+        }
+        let tmp = fresh(ctx, "t")
+        return "({ const char *" + tmp + " = " +
+            emit_expr(node.kids[0], ctx) + "; " + tmp +
+            "[0] == '/'; })"
+    }
+    if name in ["bytes", "run_cmd", "run_cmd_input", "now_ms", "wall_ms",
+        "now", "sleep_ms", "input", "list_dir", "file_size",
+        "delete_file", "make_dir", "rename_file", "copy_file",
+        "home_dir", "temp_dir", "env_set", "env_has", "assert",
+        "assert_eq", "type_name", "format", "count_substr",
+        "split_ws", "unique", "array_contains", "first_opt",
+        "last_opt", "get_or", "cumsum", "bool"] {
+        return emit_fail("builtin " + name +
+            " not supported yet in subset emit")
+    }
+    // Function user: must be known, jumlah and type argument dicek
+    // so that value outside the subset not silently go into.
+    if is_record_type(name, ctx) {
+        return emit_fail("konstruktor record pakai " + name + "{...}")
+    }
+    if !map_has(ctx.fn_rets, name) {
+        return emit_fail("call unknown " + name)
+    }
+    let wants: [str] = []
+    if ctx.fn_params[name] != "" {
+        wants = split(ctx.fn_params[name], ";")
+    }
+    return emit_call_args(c_fn_name(name), name, wants, node.kids, ctx)
+}

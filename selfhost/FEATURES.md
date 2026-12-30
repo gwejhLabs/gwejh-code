@@ -1,5 +1,12 @@
 # Self-hosting feature audit
 
+Historical audit from the 1.6.7 era, kept for the method and the
+prioritisation reasoning. The corpus has since grown and split
+into short modules (`selfhost/emit/*.gw`, `selfhost/checker/*.gw`),
+and the emitter reached its fixed point in 1.7.0; the counts
+below are not current state. Current numbers live in
+`selfhost/README.md` and `selfhost/PARITY.md`.
+
 Which language features and builtins the self-hosted compiler sources
 actually use, and which emitter gaps block compiling them. The point of
 the audit is prioritisation: features with a count of zero here do not

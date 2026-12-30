@@ -1,0 +1,45 @@
+// Nested maps and maps of records.
+//
+// A map value can be another map ({str: {str: int}}) or a record
+// ({str: Item}). Inner maps and records are shared, so writing
+// through one alias is visible through every other alias, exactly
+// like a plain map or record.
+record Item { name: str, price: int, qty: int = 1 }
+
+fn stock_value(inventory: {str: Item}) -> int {
+    let total = 0
+    for key in inventory {
+        total += inventory[key].price * inventory[key].qty
+    }
+    return total
+}
+
+fn score_total(scores: {str: {str: int}}) -> int {
+    let total = 0
+    for student in scores {
+        for subject in scores[student] {
+            total += scores[student][subject]
+        }
+    }
+    return total
+}
+
+let inventory: {str: Item} = {
+    "pen": Item{name: "pen", price: 3, qty: 10},
+    "book": Item{name: "book", price: 10, qty: 2},
+}
+print(inventory)
+print("stock value:", stock_value(inventory))
+inventory["pen"].qty += 5
+print(inventory["pen"], stock_value(inventory))
+
+let scores: {str: {str: int}} = {
+    "rani": {"math": 90, "english": 85},
+    "bima": {"math": 78},
+}
+print(scores)
+print("rani math:", scores["rani"]["math"])
+scores["bima"]["english"] = 88
+print(scores, score_total(scores))
+print(map_keys(scores), map_values(scores))
+print(str(scores))

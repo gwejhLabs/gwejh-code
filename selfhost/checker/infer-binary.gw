@@ -1,0 +1,402 @@
+// Part of the self-hosting checker: infer_binary ..
+// root_var_name. Split along declaration boundaries so
+// each file stays short to read and edit; selfhost/checker.gw
+// imports every module in the original declaration order,
+// so the merged program is unchanged. Not standalone.
+
+import "../parselib.gw"
+
+fn infer_binary(c: Checker, node: Node) -> str {
+    let op = header_rest(node)
+    let a = infer(c, node.kids[0])
+    let b_want = op == "??" && is_optional_ty(a) ? a : ""
+    let b = infer_expect(c, node.kids[1], b_want)
+    if op == "??" {
+        if is_optional_ty(a) {
+            let inner = substr(a, 0, len(a) - 1)
+            if known(b) && b != inner && b != a {
+                check_fail("?? fallback: expected " + inner + " or " + a
+                    + ", got " + b)
+            }
+            return inner
+        }
+        return known(a) ? a : b
+    }
+    if op == "in" {
+        if is_array_ty(b) {
+            expect_ty(c, "in element", elem_ty(b), a)
+        } else if b == "str" {
+            expect_ty(c, "in element", "str", a)
+        } else if is_map_ty(b) {
+            expect_ty(c, "map key", "str", a)
+        }
+        return "bool"
+    }
+    if !known(a) || !known(b) {
+        if op == "==" || op == "!=" || op == "&&" || op == "||"
+            || op == "<" || op == ">" || op == "<=" || op == ">=" {
+            return "bool"
+        }
+        return known(a) ? a : b
+    }
+    if op == "+" && a == "str" && b == "str" { return "str" }
+    if op == "+" && a == "bytes" && b == "bytes" { return "bytes" }
+    let numeric_ops = ["+", "-", "*", "/", "%"]
+    if op in numeric_ops && a == "int" && b == "int" { return "int" }
+    if op in numeric_ops && a == "float" && b == "float" { return "float" }
+    let bit_ops = ["&", "|", "^", "<<", ">>"]
+    if op in bit_ops && a == "int" && b == "int" { return "int" }
+    if (op == "<" || op == ">" || op == "<=" || op == ">=")
+        && a == b && (a == "int" || a == "float") { return "bool" }
+    if (op == "==" || op == "!=") && (a == b || a == "none" || b == "none") {
+        return "bool"
+    }
+    if (op == "&&" || op == "||") && a == "bool" && b == "bool" {
+        return "bool"
+    }
+    check_fail("cannot apply '" + op + "' to " + a + " and " + b)
+    return "unknown"
+}
+
+// sig: "ret;param;param" — param rest diawali ..., param ber-default
+// diakhiri =. skip_self untuk method record.
+fn check_sig_args(c: Checker, name: str, sig: str,
+    arg_types: [str], skip_self: bool, gen_params: [str],
+    gen_args: [str]) -> str {
+    let subst: {str: str} = {}
+    let gi = 0
+    while gi < len(gen_params) && gi < len(gen_args) {
+        subst[gen_params[gi]] = gen_args[gi]
+        gi += 1
+    }
+    if len(gen_params) > 0 {
+        let patterns = sig_param_tys(sig, skip_self)
+        let pi = 0
+        while pi < len(patterns) && pi < len(arg_types) {
+            unify_ty(c, patterns[pi], arg_types[pi], gen_params,
+                subst, len(gen_args) == 0)
+            pi += 1
+        }
+    }
+    let parts = split(sig, ";")
+    let params: [str] = []
+    let i = skip_self ? 2 : 1
+    while i < len(parts) {
+        params = append(params, parts[i])
+        i += 1
+    }
+    let variadic = false
+    if len(params) > 0 {
+        let last = params[len(params) - 1]
+        let tab = index_of(last, "\t")
+        variadic = tab >= 0 && starts_with(substr(last, tab + 1, len(last)), "...")
+    }
+    let required = 0
+    for param in params {
+        let tab = index_of(param, "\t")
+        let ty = tab >= 0 ? substr(param, tab + 1, len(param)) : param
+        if !starts_with(ty, "...") && !ends_with(ty, "=") {
+            required += 1
+        }
+    }
+    if !variadic && (len(arg_types) > len(params)
+        || len(arg_types) < required) {
+        if required == len(params) {
+            let noun = len(params) == 1
+                && map_has(c.externs, name) ? "argument" : "arguments"
+            check_fail("'" + name + "' expects " + str(len(params))
+                + " " + noun + ", got " + str(len(arg_types)))
+        }
+        check_fail("'" + name + "' expects " + str(required) + " to "
+            + str(len(params)) + " arguments, got "
+            + str(len(arg_types)))
+    }
+    if variadic && len(arg_types) < required {
+        check_fail("'" + name + "' expects at least " + str(required)
+            + " arguments, got " + str(len(arg_types)))
+    }
+    let j = 0
+    while j < len(arg_types) {
+        let want = "unknown"
+        let arg_name = str(j + 1)
+        if j < len(params) || variadic {
+            let entry = j < len(params) ? params[j] : params[len(params) - 1]
+            let tab = index_of(entry, "\t")
+            if tab >= 0 {
+                arg_name = substr(entry, 0, tab)
+                want = substr(entry, tab + 1, len(entry))
+            } else {
+                want = entry
+            }
+        }
+        let context = len(gen_params) > 0 ? "argument"
+            : "argument '" + arg_name + "'"
+        if starts_with(want, "...") {
+            want = elem_ty(substr(want, 3, len(want)))
+            context = "rest argument"
+        }
+        if ends_with(want, "=") {
+            want = substr(want, 0, len(want) - 1)
+        }
+        expect_ty(c, context, subst_map(want, subst), arg_types[j])
+        j += 1
+    }
+    if parts[0] == "" { return "unknown" }
+    return subst_map(parts[0], subst)
+}
+
+fn infer_call(c: Checker, node: Node, expected: str) -> str {
+    let no_wants: [str] = []
+    let name = header_rest(node)
+    // Variabel berisi fungsi mengalahkan builtin/fungsi global.
+    let local = env_lookup(c, name)
+    let local_ty = local
+    if local_ty == "" && map_has(c.globals, name) {
+        local_ty = c.globals[name]
+    }
+    if local_ty != "" {
+        if starts_with(local_ty, "fn(") {
+            return check_fn_value_call(c, name, local_ty, node, 0)
+        }
+        infer_args(c, node, 0, no_wants)
+        return "unknown"
+    }
+    if name == "spawn" {
+        let arg_types = infer_args(c, node, 0, no_wants)
+        if len(arg_types) != 1 {
+            check_fail("'spawn' expects 1 argument, got "
+                + str(len(arg_types)))
+        }
+        let arg = len(arg_types) > 0 ? arg_types[0] : "unknown"
+        if starts_with(arg, "fn() -> ") {
+            return "Future<" + substr(arg, 8, len(arg)) + ">"
+        }
+        if known(arg) {
+            check_fail("spawn needs a fn() -> T closure, got " + arg)
+        }
+        return "unknown"
+    }
+    if starts_with(name, "channel[") && ends_with(name, "]") {
+        infer_args(c, node, 0, no_wants)
+        return "Channel<" + substr(name, 8, len(name) - 1) + ">"
+    }
+    if name == "channel" {
+        check_fail("channel needs a type argument, as in channel[int]()")
+    }
+    if name == "ok" || name == "err" {
+        if is_result_ty(expected) && len(node.kids) == 1 {
+            if name == "ok" {
+                let inner = result_ok_ty(expected)
+                let ty = infer_expect(c, node.kids[0], inner)
+                expect_ty(c, "ok value", inner, ty)
+            } else {
+                let err_ty = result_err_ty(expected)
+                let ty = infer_expect(c, node.kids[0], err_ty)
+                expect_ty(c, "err value", err_ty, ty)
+            }
+            return expected
+        }
+        let arg_types = infer_args(c, node, 0, no_wants)
+        if name == "err" {
+            return "unknown"
+        }
+        if len(arg_types) > 0 && known(arg_types[0]) {
+            return arg_types[0] + "!"
+        }
+        return "unknown"
+    }
+    if name == "append" && len(node.kids) == 2 {
+        let base = infer(c, node.kids[0])
+        if is_array_ty(base) {
+            let elem = elem_ty(base)
+            let ty = infer_expect(c, node.kids[1], elem)
+            expect_ty(c, "append", elem, ty)
+        } else {
+            infer(c, node.kids[1])
+        }
+        return base
+    }
+    if name == "unwrap_or" && len(node.kids) == 2 {
+        let base = infer(c, node.kids[0])
+        if is_optional_ty(base) || is_result_ty(base) {
+            let inner = is_result_ty(base) ? result_ok_ty(base)
+                : substr(base, 0, len(base) - 1)
+            let ty = infer_expect(c, node.kids[1], inner)
+            expect_ty(c, "unwrap_or fallback", inner, ty)
+            return inner
+        }
+        infer(c, node.kids[1])
+        return base
+    }
+    let bare = strip_generic(name)
+    if map_has(c.fns, bare) {
+        check_fn_effects(c, bare)
+        let gen_params: [str] = []
+        let gen_args: [str] = []
+        if map_has(c.fn_params, bare) {
+            gen_params = split(c.fn_params[bare], " ")
+            gen_args = type_params_of(name)
+        }
+        let wants: [str] = []
+        for want in sig_param_tys(c.fns[bare], false) {
+            wants = append(wants, subst_ty(want, gen_params, gen_args))
+        }
+        let arg_types = infer_args(c, node, 0, wants)
+        return check_sig_args(c, bare, c.fns[bare], arg_types,
+            false, gen_params, gen_args)
+    }
+    if is_builtin(name) {
+        check_effect(c, builtin_effect(name), name)
+        // Pointer builtins have fixed signatures in the Rust
+        // checker; check their arguments with its message shape.
+        let ptr_wants: [str] = []
+        if name in ["ptr_alloc", "ptr_from_int"] {
+            ptr_wants = ["int"]
+        } else if name in ["ptr_free", "ptr_to_int", "ptr_is_null",
+            "ptr_str"] {
+            ptr_wants = ["ptr"]
+        } else if name in ["ptr_read_int", "ptr_read_byte",
+            "ptr_read_ptr", "ptr_read_float"] {
+            ptr_wants = ["ptr", "int"]
+        } else if name in ["ptr_write_int", "ptr_write_byte"] {
+            ptr_wants = ["ptr", "int", "int"]
+        } else if name == "ptr_write_float" {
+            ptr_wants = ["ptr", "int", "float"]
+        } else if name == "ptr_write_ptr" {
+            ptr_wants = ["ptr", "int", "ptr"]
+        }
+        let arg_types = infer_args(c, node, 0, ptr_wants)
+        let pi = 0
+        while pi < len(ptr_wants) && pi < len(arg_types) {
+            expect_ty(c, name, ptr_wants[pi], arg_types[pi])
+            pi += 1
+        }
+        return builtin_type(name, arg_types)
+    }
+    infer_args(c, node, 0, no_wants)
+    check_fail("unknown function '" + name + "'")
+    return "unknown"
+}
+
+fn builtin_type(name: str, args: [str]) -> str {
+    let first = len(args) > 0 ? args[0] : "unknown"
+    if name == "print" || name == "exit" || name == "assert"
+        || name == "assert_eq" || name == "write_str" { return "void" }
+    if name == "len" || name == "index_of" || name == "count_substr"
+        || name == "now_ms" || name == "wall_ms" || name == "array_index"
+        || name == "crc32" { return "int" }
+    if name == "str" || name == "upper" || name == "lower"
+        || name == "trim" || name == "trim_start" || name == "trim_end"
+        || name == "join" || name == "substr" || name == "replace"
+        || name == "repeat" || name == "pad_start" || name == "pad_end"
+        || name == "read_file" || name == "hex" || name == "format"
+        || name == "type_name" || name == "env_get" || name == "input"
+        || name == "base64_encode" || name == "url_encode"
+        || name == "url_decode" || name == "json_escape"
+        || name == "json_stringify" { return "str" }
+    if name == "int" || name == "ord" { return "int" }
+    if name == "chr" { return "str" }
+    if name == "float" { return "float" }
+    if name == "bool" || name == "contains" || name == "starts_with"
+        || name == "ends_with" || name == "map_has" || name == "map_del"
+        || name == "exists" || name == "is_dir" || name == "is_file"
+        || name == "is_none" || name == "array_contains"
+        || name == "regex_match" || name == "regex_valid"
+        || name == "json_valid" { return "bool" }
+    if name == "bytes" || name == "unhex" || name == "sha256"
+        || name == "sha1" || name == "md5" { return "bytes" }
+    if name == "args" || name == "split" || name == "split_ws"
+        || name == "list_dir" { return "[str]" }
+    if name == "range" { return "[int]" }
+    if name == "sum" || name == "min" || name == "max" {
+        if is_array_ty(first) { return elem_ty(first) }
+        return first
+    }
+    if name == "cumsum" || name == "sort" || name == "reverse"
+        || name == "unique" || name == "append" || name == "slice"
+        || name == "concat" { return first }
+    if name == "first_opt" || name == "last_opt" {
+        return is_array_ty(first) ? elem_ty(first) + "?" : "unknown"
+    }
+    if name == "map_keys" { return "[str]" }
+    if name == "map_values" {
+        return is_map_ty(first) ? "[" + map_value_ty(first) + "]" : "unknown"
+    }
+    if name == "map_get" {
+        return is_map_ty(first) ? map_value_ty(first) : "unknown"
+    }
+    if name == "parse_int_try" { return "[int]" }
+    if name == "parse_float_try" { return "[float]" }
+    if name == "ptr_alloc" || name == "ptr_from_int"
+        || name == "ptr_null" || name == "ptr_read_ptr" {
+        return "ptr"
+    }
+    if name == "ptr_read_int" || name == "ptr_read_byte"
+        || name == "ptr_to_int" || name == "gc_collect"
+        || name == "arena_used" { return "int" }
+    if name == "ptr_read_float" { return "float" }
+    if name == "ptr_is_null" { return "bool" }
+    if name == "ptr_str" { return "str" }
+    if name == "gc_stats" { return "[int]" }
+    if starts_with(name, "ptr_write_") || name == "ptr_free" {
+        return "void"
+    }
+    // Builtin dikenal tapi di luar tabel tipe subset ini.
+    return "unknown"
+}
+
+fn check_block(c: Checker, node: Node) -> void {
+    let mark = env_mark(c)
+    for stmt in node.kids { check_stmt(c, stmt) }
+    env_restore(c, mark)
+}
+
+fn block_diverges(node: Node) -> bool {
+    if len(node.kids) == 0 { return false }
+    return stmt_diverges(node.kids[len(node.kids) - 1])
+}
+
+fn stmt_diverges(node: Node) -> bool {
+    if node.kind == "return" || node.kind == "throw"
+        || node.kind == "break" || node.kind == "continue" {
+        return true
+    }
+    if node.kind == "if" && len(node.kids) > 2 {
+        return block_diverges(node.kids[1])
+            && block_diverges(node.kids[2])
+    }
+    return false
+}
+
+// Collect "borrows|moves" names in one statement's own
+// expressions; nested blocks are separate statements.
+fn collect_borrow_move(node: Node) -> str {
+    if node.kind == "borrow" && len(node.kids) > 0
+        && node.kids[0].kind == "var" {
+        return header_rest(node.kids[0]) + "|"
+    }
+    if node.kind == "move" && len(node.kids) > 0
+        && node.kids[0].kind == "var" {
+        return "|" + header_rest(node.kids[0])
+    }
+    let borrows: [str] = []
+    let moves: [str] = []
+    for kid in node.kids {
+        if kid.kind == "body" || kid.kind == "block" { continue }
+        let found = collect_borrow_move(kid)
+        let bar = index_of(found, "|")
+        for name in split(substr(found, 0, bar), " ") {
+            if name != "" { borrows = add_name(borrows, name) }
+        }
+        for name in split(substr(found, bar + 1, len(found)), " ") {
+            if name != "" { moves = add_name(moves, name) }
+        }
+    }
+    return join(borrows, " ") + "|" + join(moves, " ")
+}
+
+fn root_var_name(node: Node) -> str {
+    if node.kind == "var" { return header_rest(node) }
+    if len(node.kids) > 0 { return root_var_name(node.kids[0]) }
+    return ""
+}

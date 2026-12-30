@@ -1,0 +1,4 @@
+// A fn returned from C has no closure slot to capture through;
+// both the native checker (E220) and the emitter reject it.
+extern fn signal(sig: int, handler: fn(int) -> void) -> fn(int) -> void
+print(1)

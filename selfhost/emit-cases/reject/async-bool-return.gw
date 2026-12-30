@@ -1,4 +1,0 @@
-async fn ready() -> bool {
-    return true
-}
-print(await ready())

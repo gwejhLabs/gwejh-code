@@ -128,7 +128,7 @@ for f in examples/*.gw; do
                     detail="emit-failed rc=$emit_rc without subset marker${detail:+; $detail}"
                 fi
             else
-                run_timed cc -o "$tmp/$name.bin" "$tmp/$name.c" 2>"$tmp/$name.cc.err"
+                run_timed cc -o "$tmp/$name.bin" "$tmp/$name.c" -lm 2>"$tmp/$name.cc.err"
                 cc_rc=$?
                 if [ "$cc_rc" -ne 0 ]; then
                     emitter=wrong

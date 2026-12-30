@@ -1,0 +1,41 @@
+// Async bool/void results: async fn and spawn closure returning
+// bool (Future[bool]) or void (Future[void]). A void future is
+// awaited for its effect, never used as a value. Deterministic:
+// every await happens before the next print that depends on it.
+async fn ready(n: int) -> bool {
+    return n > 2
+}
+async fn work(label: str) {
+    print("in work", label)
+}
+fn job() -> bool {
+    return true
+}
+fn chore() {
+    print("in chore")
+}
+print(await ready(5), await ready(1))
+let pending: Future[bool] = ready(9)
+print(await pending)
+let f = work("a")
+await f
+print("after void")
+let g = spawn(fn() -> bool { return true })
+print(await g)
+let h = spawn(fn() { print("spawn void") })
+await h
+print(await spawn(job))
+let c = spawn(chore)
+await c
+let both = spawn(fn() -> bool {
+    let inner = ready(3)
+    return await inner
+})
+print(await both)
+async fn announce() {
+    let inner = spawn(fn() { print("nested void") })
+    await inner
+    print("announced")
+}
+await announce()
+print("done")

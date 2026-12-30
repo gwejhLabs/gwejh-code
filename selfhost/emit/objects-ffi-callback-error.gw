@@ -1,0 +1,413 @@
+// Part of the self-hosting C emitter (objects group):
+// ffi_callback_error .. emit_field. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+// A callback signature crosses as a C function pointer: every
+// parameter and the result must cross by value, the result may
+// also be void, and a nested callback cannot (the trampoline
+// would have no closure slot for it).
+fn ffi_callback_error(ty: str, ctx: EmitCtx) -> str {
+    let empty: [str] = []
+    for param in fn_param_types(ty) {
+        let err = ffi_type_error(param, ctx, empty)
+        if err != "" { return err }
+    }
+    let ret = fn_return_type(ty)
+    if ret == "" {
+        return "callback type " + display_type(ty) +
+            " needs an explicit result type"
+    }
+    if ret != "void" {
+        return ffi_type_error(ret, ctx, empty)
+    }
+    return ""
+}
+
+// C ABI type: int crosses in a 64-bit register, an int result is
+// declared as C int and then widened (like the compiler), bool is
+// int, str is const char *, ptr is void *, a plain record is its
+// GwFfi_ struct, and a callback is a function pointer over the
+// same ABI types.
+fn abi_type(ty: str, is_return: bool, ctx: EmitCtx) -> str {
+    if ty == "int" { return is_return ? "int" : "long long" }
+    if ty == "bool" { return "int" }
+    if ty == "float" { return "double" }
+    if ty == "str" { return "const char *" }
+    if ty == "ptr" { return "void *" }
+    if is_record_type(ty, ctx) { return "GwFfi_" + ty }
+    if is_fn_type(ty) {
+        let params: [str] = []
+        for param in fn_param_types(ty) {
+            params = append(params, abi_type(param, false, ctx))
+        }
+        return abi_type(fn_return_type(ty), true, ctx) + " (*)(" +
+            (len(params) == 0 ? "void" : join(params, ", ")) + ")"
+    }
+    return "void"
+}
+
+fn abi_decl(ty: str, name: str, ctx: EmitCtx) -> str {
+    let decl = abi_type(ty, false, ctx)
+    let sep = substr(decl, len(decl) - 1, len(decl)) == "*" ? "" : " "
+    return decl + sep + name
+}
+
+// Conversion between a plain record (GwRec_<name> *, fields f_<x>)
+// and its C struct twin GwFfi_<name>, emitted once per record an
+// extern signature names, nested records first. A str field is
+// copied in both directions (NULL becomes ""), a bool field is
+// normalised, and gw_ffi_free_<name> releases the copies
+// gw_to_ffi_<name> made once the C call is done. A null record
+// crosses as a zeroed struct instead of dereferencing NULL.
+fn ffi_struct_code(ty: str, ctx: EmitCtx) -> str {
+    let key = "ffi_struct_" + ty
+    if map_has(ctx.extra, key) { return "" }
+    ctx.extra[key] = "1"
+    let out = ""
+    for entry in record_fields(ty, ctx) {
+        if is_record_type(entry_type(entry), ctx) {
+            out = out + ffi_struct_code(entry_type(entry), ctx)
+        }
+    }
+    out = out + "typedef struct GwFfi_" + ty + " {\n"
+    for entry in record_fields(ty, ctx) {
+        out = out + "    " +
+            abi_decl(entry_type(entry), "f_" + entry_name(entry),
+                ctx) + ";\n"
+    }
+    out = out + "} GwFfi_" + ty + ";\n"
+    out = out + "static __attribute__((unused)) GwFfi_" + ty +
+        " gw_to_ffi_" + ty + "(GwRec_" + ty + " *gw_r) {\n" +
+        "    GwFfi_" + ty + " gw_s;\n" +
+        "    memset(&gw_s, 0, sizeof(gw_s));\n" +
+        "    if (!gw_r) return gw_s;\n"
+    for entry in record_fields(ty, ctx) {
+        let field = "f_" + entry_name(entry)
+        let value = "gw_r->" + field
+        if entry_type(entry) == "str" {
+            value = value + " ? gw_concat(" + value + ", \"\") : \"\""
+        } else if entry_type(entry) == "bool" {
+            value = "(" + value + " ? 1 : 0)"
+        } else if is_record_type(entry_type(entry), ctx) {
+            value = "gw_to_ffi_" + entry_type(entry) + "(" + value + ")"
+        }
+        out = out + "    gw_s." + field + " = " + value + ";\n"
+    }
+    out = out + "    return gw_s;\n}\n"
+    out = out + "static __attribute__((unused)) GwRec_" + ty +
+        " *gw_from_ffi_" + ty + "(GwFfi_" + ty + " gw_s) {\n" +
+        "    GwRec_" + ty + " *gw_r = malloc(sizeof(*gw_r));\n"
+    for entry in record_fields(ty, ctx) {
+        let field = "f_" + entry_name(entry)
+        let value = "gw_s." + field
+        if entry_type(entry) == "str" {
+            value = value + " ? gw_concat(" + value + ", \"\") : \"\""
+        } else if entry_type(entry) == "bool" {
+            value = value + " != 0"
+        } else if is_record_type(entry_type(entry), ctx) {
+            value = "gw_from_ffi_" + entry_type(entry) + "(" + value +
+                ")"
+        }
+        out = out + "    gw_r->" + field + " = " + value + ";\n"
+    }
+    out = out + "    return gw_r;\n}\n"
+    out = out + "static __attribute__((unused)) void gw_ffi_free_" +
+        ty + "(GwFfi_" + ty + " gw_s) {\n"
+    for entry in record_fields(ty, ctx) {
+        if entry_type(entry) == "str" {
+            out = out + "    free((void *)gw_s.f_" +
+                entry_name(entry) + ");\n"
+        } else if is_record_type(entry_type(entry), ctx) {
+            out = out + "    gw_ffi_free_" + entry_type(entry) +
+                "(gw_s.f_" + entry_name(entry) + ");\n"
+        }
+    }
+    return out + "}\n"
+}
+
+// Every record a type names, itself or inside a callback
+// signature, so their GwFfi_ twins exist before the prototype,
+// trampoline, or wrapper that mentions them.
+fn ffi_structs_for(ty: str, ctx: EmitCtx) -> str {
+    if is_record_type(ty, ctx) {
+        return ffi_struct_code(ty, ctx)
+    }
+    if is_fn_type(ty) {
+        let out = ""
+        for param in fn_param_types(ty) {
+            out = out + ffi_structs_for(param, ctx)
+        }
+        return out + ffi_structs_for(fn_return_type(ty), ctx)
+    }
+    return ""
+}
+
+// One trampoline per callback parameter: the wrapper stores the
+// closure in a static slot, C calls the trampoline, and the
+// trampoline converts ABI arguments back to Gwejh values and the
+// result back to the ABI. The single slot means a callback is
+// not reentrant across nested calls to the same extern, the same
+// limit the native compiler documents.
+fn ffi_callback_code(name: str, index: int, ty: str,
+    ctx: EmitCtx) -> str {
+    collect_signature(ctx, ty)
+    let base = "gw_cb_" + name + "_" + str(index)
+    let ret = fn_return_type(ty)
+    let params = fn_param_types(ty)
+    let out = "static " + closure_type_name(ty) + " " + base +
+        "_closure;\n"
+    let decls: [str] = []
+    for i in range(len(params)) {
+        decls = append(decls,
+            abi_decl(params[i], "gw_a" + str(i), ctx))
+    }
+    out = out + "static __attribute__((unused)) " +
+        abi_type(ret, true, ctx) + " " + base + "(" +
+        (len(decls) == 0 ? "void" : join(decls, ", ")) + ") {\n"
+    let args: [str] = []
+    for i in range(len(params)) {
+        let value = "gw_a" + str(i)
+        if params[i] == "str" {
+            value = value + " ? gw_concat(" + value + ", \"\") : \"\""
+        } else if params[i] == "bool" {
+            value = value + " != 0"
+        } else if is_record_type(params[i], ctx) {
+            value = "gw_from_ffi_" + params[i] + "(" + value + ")"
+        }
+        args = append(args, value)
+    }
+    let call = base + "_closure.fn(" + base + "_closure.env" +
+        (len(args) == 0 ? "" : ", " + join(args, ", ")) + ")"
+    if ret == "void" {
+        return out + "    " + call + ";\n}\n"
+    }
+    if ret == "str" {
+        return out + "    const char *gw_r = " + call + ";\n" +
+            "    return gw_concat(gw_r ? gw_r : \"\", \"\");\n}\n"
+    }
+    if ret == "bool" {
+        return out + "    return (" + call + " ? 1 : 0);\n}\n"
+    }
+    if ret == "int" {
+        return out + "    return (int)(" + call + ");\n}\n"
+    }
+    if is_record_type(ret, ctx) {
+        return out + "    return gw_to_ffi_" + ret + "(" + call +
+            ");\n}\n"
+    }
+    return out + "    return " + call + ";\n}\n"
+}
+
+// An extern declaration becomes an asm-label prototype
+// gw_ffi_<name> (the real C name only in the label, so it cannot
+// clash with libc header declarations like abs/strlen) plus a
+// wrapper gw_extern_<name> for a fixed signature: str arguments
+// are copied and freed, bool arguments normalised, a record
+// argument converted to its GwFfi_ twin and its str copies freed
+// after the call, a callback argument stored in its trampoline
+// slot, and a bool/str/record result converted back (str NULL
+// becomes "", copied before the argument copies are freed). A
+// variadic extern has no wrapper and is called directly by
+// emit_checked_call, which converts its fixed record/callback
+// arguments and a record result at the call site. Only libc and
+// libm: another library is rejected because the emitted C is
+// compiled by cc with -lm as its only extra -l flag.
+fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
+    let fn_rets = ctx.fn_rets
+    let fn_params = ctx.fn_params
+    let externs = ctx.externs
+    let rest = node_rest(node)
+    let lib = ""
+    let name = rest
+    if starts_with(rest, "\"") {
+        let parts = split(rest, " ")
+        if len(parts) != 2 {
+            return emit_fail("declarations extern " + rest)
+        }
+        lib = substr(parts[0], 1, len(parts[0]) - 1)
+        name = parts[1]
+    }
+    if lib != "" && lib != "c" && lib != "m" {
+        return emit_fail("extern library \"" + lib +
+            "\" not in subset emit (only libc and libm)")
+    }
+    if name == "" || index_of(name, " ") >= 0 ||
+        starts_with(name, "gw_") || starts_with(name, "gc_") ||
+        is_reserved_extern_name(name) {
+        return emit_fail("extern '" + name +
+            "' already exists or reserved")
+    }
+    if map_has(externs, name) || map_has(fn_rets, name) ||
+        map_has(ctx.records, name) || map_has(ctx.enums, name) ||
+        map_has(ctx.const_types, name) {
+        return emit_fail("extern '" + name +
+            "' already exists or reserved")
+    }
+    let param_types: [str] = []
+    let seen_params: [str] = []
+    let variadic = false
+    let ret = "void"
+    let empty: [str] = []
+    for kid in node.kids {
+        if kid.kind == "param" {
+            let parts = split(kid.text, " ")
+            let param_name = parts[1]
+            let ty_parts: [str] = []
+            for i in range(2, len(parts)) {
+                ty_parts = append(ty_parts, parts[i])
+            }
+            let ty = normalize_type(join(ty_parts, " "), ctx.enums)
+            if starts_with(param_name, "...") {
+                if ty != "[int]" && ty != "[float]" && ty != "[bool]" &&
+                    ty != "[str]" && ty != "[ptr]" {
+                    return emit_fail("extern '" + name +
+                        "' variadic needs ...args scalar, not " + ty)
+                }
+                variadic = true
+            } else {
+                if param_name in seen_params {
+                    return emit_fail("extern '" + name +
+                        "' repeats parameter '" + param_name + "'")
+                }
+                seen_params = append(seen_params, param_name)
+                let err = is_fn_type(ty) ?
+                    ffi_callback_error(ty, ctx) :
+                    ffi_type_error(ty, ctx, empty)
+                if err != "" {
+                    return emit_fail("extern '" + name +
+                        "' parameter '" + param_name + "': " + err)
+                }
+                param_types = append(param_types, ty)
+            }
+        } else if kid.kind == "returns" {
+            ret = normalize_type(node_rest(kid), ctx.enums)
+        } else {
+            return emit_fail("part extern " + kid.kind)
+        }
+    }
+    if is_fn_type(ret) {
+        return emit_fail("extern '" + name +
+            "' result: a fn returned from C is outside the emit " +
+            "subset, not " + display_type(ret))
+    }
+    if ret != "void" {
+        let err = ffi_type_error(ret, ctx, empty)
+        if err != "" {
+            return emit_fail("extern '" + name + "' result: " + err)
+        }
+    }
+    fn_rets[name] = ret
+    fn_params[name] = join(param_types, ";")
+    externs[name] = variadic ? "variadic" : "fixed"
+    let out = ""
+    for ty in param_types {
+        out = out + ffi_structs_for(ty, ctx)
+    }
+    out = out + ffi_structs_for(ret, ctx)
+    for i in range(len(param_types)) {
+        if is_fn_type(param_types[i]) {
+            out = out + ffi_callback_code(name, i, param_types[i],
+                ctx)
+        }
+    }
+    let abi_params: [str] = []
+    for ty in param_types {
+        abi_params = append(abi_params, abi_type(ty, false, ctx))
+    }
+    if variadic { abi_params = append(abi_params, "...") }
+    let proto_params = len(abi_params) == 0 ? "void" :
+        join(abi_params, ", ")
+    out = out + "extern " + abi_type(ret, true, ctx) + " gw_ffi_" +
+        name + "(" + proto_params + ") __asm__(\"" + name + "\");\n"
+    if variadic { return out }
+    let wrapper_params: [str] = []
+    for i in range(len(param_types)) {
+        wrapper_params = append(wrapper_params,
+            decl_of(param_types[i], "gw_a" + str(i), ctx))
+    }
+    let wrapper_sig = len(wrapper_params) == 0 ? "void" :
+        join(wrapper_params, ", ")
+    let decl = c_type(ret, ctx)
+    let sep = substr(decl, len(decl) - 1, len(decl)) == "*" ? "" : " "
+    out = out + "static __attribute__((unused)) " + decl + sep +
+        "gw_extern_" + name + "(" + wrapper_sig + ") {\n"
+    let call_args: [str] = []
+    for i in range(len(param_types)) {
+        let arg = "gw_a" + str(i)
+        if param_types[i] == "str" {
+            out = out + "    char *gw_s" + str(i) +
+                " = (char *)gw_concat(" + arg + ", \"\");\n"
+            arg = "gw_s" + str(i)
+        } else if param_types[i] == "bool" {
+            arg = "(" + arg + " ? 1 : 0)"
+        } else if is_record_type(param_types[i], ctx) {
+            out = out + "    GwFfi_" + param_types[i] + " gw_t" +
+                str(i) + " = gw_to_ffi_" + param_types[i] + "(" +
+                arg + ");\n"
+            arg = "gw_t" + str(i)
+        } else if is_fn_type(param_types[i]) {
+            out = out + "    gw_cb_" + name + "_" + str(i) +
+                "_closure = " + arg + ";\n"
+            arg = "gw_cb_" + name + "_" + str(i)
+        }
+        call_args = append(call_args, arg)
+    }
+    let call = "gw_ffi_" + name + "(" + join(call_args, ", ") + ")"
+    if ret == "void" {
+        out = out + "    " + call + ";\n"
+    } else {
+        out = out + "    " + abi_type(ret, true, ctx) + " gw_r = " +
+            call + ";\n"
+        if ret == "str" {
+            out = out + "    const char *gw_out = gw_r == NULL ?" +
+                " \"\" : gw_concat(gw_r, \"\");\n"
+        } else if is_record_type(ret, ctx) {
+            out = out + "    GwRec_" + ret + " *gw_out = " +
+                "gw_from_ffi_" + ret + "(gw_r);\n"
+        }
+    }
+    for i in range(len(param_types)) {
+        if param_types[i] == "str" {
+            out = out + "    free(gw_s" + str(i) + ");\n"
+        } else if is_record_type(param_types[i], ctx) {
+            out = out + "    gw_ffi_free_" + param_types[i] +
+                "(gw_t" + str(i) + ");\n"
+        }
+    }
+    if ret == "int" { out = out + "    return (long long)gw_r;\n" }
+    if ret == "bool" { out = out + "    return gw_r != 0;\n" }
+    if ret == "str" || is_record_type(ret, ctx) {
+        out = out + "    return gw_out;\n"
+    }
+    if ret == "float" || ret == "ptr" {
+        out = out + "    return gw_r;\n"
+    }
+    return out + "}\n"
+}
+
+// Name from import std: not may ditimpa let/parameter/variable
+// for (native E204); function user bertabrakan rejected in main.
+fn check_std_shadow(ctx: EmitCtx, name: str) {
+    if map_has(ctx.std_fns, name) {
+        emit_fail("name " + name + " already in use from a std import")
+    }
+}
+
+fn emit_field(node: Node, ctx: EmitCtx) -> str {
+    if node_type(node.kids[0], ctx) != "Queue" || !ctx.queue_ok {
+        return emit_fail("field " + node_rest(node) + " for type " +
+            node_type(node.kids[0], ctx))
+    }
+    if node_rest(node) != "items" && node_rest(node) != "head" {
+        return emit_fail("Queue field " + node_rest(node))
+    }
+    let tmp = fresh(ctx, "q")
+    return "({ GwQueue *" + tmp + " = " +
+        emit_expr_want(node.kids[0], ctx, "Queue") + "; " + tmp +
+        "->" + node_rest(node) + "; })"
+}

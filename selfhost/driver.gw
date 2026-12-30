@@ -1,3 +1,35 @@
+// Self-hosting stage 5: the build driver, written in Gwejh Code.
+// One entry point to the selfhost stages, each run as a subprocess
+// through run_cmd (no shell, argv passed as-is, stdout/stderr/exit
+// code captured and forwarded):
+//
+//   ./gw run selfhost/driver.gw -- check file.gw
+//   ./gw run selfhost/driver.gw -- emit file.gw
+//   ./gw run selfhost/driver.gw -- ast file.gw
+//   ./gw run selfhost/driver.gw -- lex file.gw
+//   ./gw run selfhost/driver.gw -- build file.gw output
+//   ./gw run selfhost/driver.gw -- run file.gw [-- program-args...]
+//
+// `run` is the full chain in one command: emit.gw emits C to the
+// temporary file.gw.gw-run.c, cc (or $CC) builds file.gw.gw-run-bin,
+// and the driver then executes that binary itself through run_cmd,
+// forwarding the program arguments after `--` (bare extra arguments
+// are also taken as program arguments), its stdout to stdout, its
+// stderr to stderr, and its exit code as the driver's exit code.
+// The temporary C and binary are removed afterwards, also
+// when a stage fails or times out (a driver crash can leave one); if either temporary already
+// exists the driver refuses to overwrite it (exit 1). A failing
+// emit/cc stage reports to stderr with the "error: driver run:"
+// prefix and that stage's exit code, and the program is not run.
+// Each stage (emit, cc, and the program) gets the full
+// GW_DRIVER_TIMEOUT_MS / GW_DRIVER_MAX_OUTPUT budget (the
+// program stage alone can override it with
+// GW_DRIVER_RUN_TIMEOUT_MS); a program
+// that times out exits 124. Output is captured, not streamed, and
+// stdin is not forwarded, exactly as for the other commands.
+// This is still orchestration over subprocesses of the Rust `gw`
+// plus an external cc, not a standalone compiler.
+//
 // Self-hosting, tahap 5: penggerak (driver) build dalam Gwejh Code.
 // Satu pintu masuk ke komponen selfhost yang sudah ada:
 //
@@ -54,13 +86,16 @@
 // timeout yang sama, dan 1 berarti berkas sementara/rename gagal.
 
 fn usage() -> str {
-    return "pakai: gw run selfhost/driver.gw -- <check|emit|ast|lex> berkas.gw\n"
-    + "       gw run selfhost/driver.gw -- build berkas.gw keluaran\n"
-    + "  check  checker.gw: cek tipe subset, cetak ok atau error\n"
-    + "  emit   emit.gw: cetak C subset ke stdout\n"
-    + "  ast    parser.gw: cetak AST teks\n"
-    + "  lex    lexer.gw: cetak token per baris\n"
-    + "  build  emit.gw lalu cc: bangun biner keluaran dari berkas.gw\n"
+    return "usage: gw run selfhost/driver.gw -- <check|emit|ast|lex> file.gw\n"
+    + "       gw run selfhost/driver.gw -- build file.gw output\n"
+    + "       gw run selfhost/driver.gw -- run file.gw [-- program-args...]\n"
+    + "  check  checker.gw: type-check the subset, print ok or the error\n"
+    + "  emit   emit.gw: print the subset C to stdout\n"
+    + "  ast    parser.gw: print the AST text\n"
+    + "  lex    lexer.gw: print one token per line\n"
+    + "  build  emit.gw then cc: build the output binary from file.gw\n"
+    + "  run    emit.gw then cc then run: build a temporary binary,\n"
+    + "         execute it, forward stdout/stderr/exit code, remove it\n"
 }
 
 // Tidak ada builtin tulis-stderr; di Linux append ke /dev/stderr
@@ -133,6 +168,92 @@ fn not_found(component: str) -> void {
     exit(127)
 }
 
+// Shared emit -> cc chain for build and run: emit.gw (a subprocess
+// of the Rust gw) writes C to c_path, cc (or $CC) builds bin_path.
+// Returns 0 on success, otherwise the exit code the caller should
+// use: the failing stage's code, 124 on a stage timeout, or 1 when
+// the temporary C cannot be written. Failures are reported to
+// stderr with the "error: driver <label>:" prefix; c_path is
+// removed once cc has run, and bin_path is removed when cc fails,
+// so a nonzero return leaves no temporaries behind. On success
+// bin_path exists and belongs to the caller (build renames it, run
+// executes and then removes it).
+fn emit_cc(src: str, c_path: str, bin_path: str, label: str,
+fail_note: str, display_out: str) -> int {
+    let found = resolve("emit.gw")
+    if len(found) == 0 { not_found("emit.gw") }
+    let gw_bin = found[0]
+    let timeout_ms = env_positive_int("GW_DRIVER_TIMEOUT_MS", 120000)
+    let max_output = env_positive_int("GW_DRIVER_MAX_OUTPUT", 67108864)
+    let emitted = run_cmd(
+    [gw_bin, "run", path_join(found[1], "emit.gw"), "--", src],
+    timeout_ms, max_output)
+    if emitted[0] != 0 {
+        if emitted[0] == -1 {
+            write_err("error: driver " + label
+            + ": emit.gw melewati "
+            + "timeout untuk '" + src + "'; " + fail_note + "\n")
+            write_err(emitted[1])
+            write_err(emitted[2])
+            return 124
+        }
+        write_err("error: driver " + label + ": emit.gw menolak '"
+        + src + "' (exit " + str(emitted[0])
+        + "); " + fail_note + "\n")
+        // Penolakan emit.gw datang lewat stdout; di sini itu
+        // bukan C, jadi diteruskan ke stderr apa adanya.
+        write_err(emitted[1])
+        write_err(emitted[2])
+        if emitted[0] == 127 && emitted[1] == "" && emitted[2] == "" {
+            write_err("error: driver " + label
+            + ": tidak bisa "
+            + "menjalankan '" + gw_bin + "'\n")
+        }
+        if emitted[0] < 0 { return 1 }
+        return emitted[0]
+    }
+    write_err(emitted[2])
+    if !write_file(c_path, emitted[1]) {
+        delete_file(c_path)
+        write_err("error: driver " + label
+        + ": tidak bisa menulis C "
+        + "sementara '" + c_path + "'\n")
+        return 1
+    }
+    // Emitted C uses libm (math helpers, extern "m"): link -lm.
+    let cc = env("CC")
+    if cc == "" { cc = "cc" }
+    let built = run_cmd([cc, "-o", bin_path, c_path, "-lm"],
+    timeout_ms, max_output)
+    delete_file(c_path)
+    if built[0] != 0 {
+        delete_file(bin_path)
+        if built[0] == -1 {
+            write_err("error: driver " + label + ": cc ('" + cc
+            + "') melewati timeout untuk '" + src
+            + "'; " + fail_note + "\n")
+            write_err(built[1])
+            write_err(built[2])
+            return 124
+        }
+        write_err("error: driver " + label + ": cc ('" + cc
+        + "') gagal membangun '" + display_out + "' dari '" + src
+        + "' (exit " + str(built[0]) + ")\n")
+        write_err(built[1])
+        write_err(built[2])
+        if built[0] == 127 && built[1] == "" && built[2] == "" {
+            write_err("error: driver " + label
+            + ": tidak bisa "
+            + "menjalankan cc '" + cc + "'\n")
+        }
+        if built[0] < 0 { return 1 }
+        return built[0]
+    }
+    write_err(built[1])
+    write_err(built[2])
+    return 0
+}
+
 // build berkas.gw keluaran: emit.gw (subprocess gw Rust) -> C
 // sementara -> cc -> biner sementara -> rename ke keluaran.
 // Gagal di tahap mana pun: pesan jelas ke stderr, exit code
@@ -156,71 +277,9 @@ fn do_build(src: str, out: str) -> void {
         + "menolak menimpanya, hapus atau ganti nama keluaran\n")
         exit(1)
     }
-    let found = resolve("emit.gw")
-    if len(found) == 0 { not_found("emit.gw") }
-    let gw_bin = found[0]
-    let timeout_ms = env_positive_int("GW_DRIVER_TIMEOUT_MS", 120000)
-    let max_output = env_positive_int("GW_DRIVER_MAX_OUTPUT", 67108864)
-    let emitted = run_cmd(
-    [gw_bin, "run", path_join(found[1], "emit.gw"), "--", src],
-    timeout_ms, max_output)
-    if emitted[0] != 0 {
-        if emitted[0] == -1 {
-            write_err("error: driver build: emit.gw melewati "
-            + "timeout untuk '" + src + "'; biner tidak dibuat\n")
-            write_err(emitted[1])
-            write_err(emitted[2])
-            exit(124)
-        }
-        write_err("error: driver build: emit.gw menolak '"
-        + src + "' (exit " + str(emitted[0])
-        + "); biner tidak dibuat\n")
-        // Penolakan emit.gw datang lewat stdout; di build itu
-        // bukan C, jadi diteruskan ke stderr apa adanya.
-        write_err(emitted[1])
-        write_err(emitted[2])
-        if emitted[0] == 127 && emitted[1] == "" && emitted[2] == "" {
-            write_err("error: driver build: tidak bisa "
-            + "menjalankan '" + gw_bin + "'\n")
-        }
-        if emitted[0] < 0 { exit(1) }
-        exit(emitted[0])
-    }
-    write_err(emitted[2])
-    if !write_file(c_path, emitted[1]) {
-        write_err("error: driver build: tidak bisa menulis C "
-        + "sementara '" + c_path + "'\n")
-        exit(1)
-    }
-    let cc = env("CC")
-    if cc == "" { cc = "cc" }
-    let built = run_cmd([cc, "-o", bin_path, c_path],
-    timeout_ms, max_output)
-    delete_file(c_path)
-    if built[0] != 0 {
-        delete_file(bin_path)
-        if built[0] == -1 {
-            write_err("error: driver build: cc ('" + cc
-            + "') melewati timeout untuk '" + src
-            + "'; biner tidak dibuat\n")
-            write_err(built[1])
-            write_err(built[2])
-            exit(124)
-        }
-        write_err("error: driver build: cc ('" + cc
-        + "') gagal membangun '" + out + "' dari '" + src
-        + "' (exit " + str(built[0]) + ")\n")
-        write_err(built[1])
-        write_err(built[2])
-        if built[0] == 127 && built[1] == "" && built[2] == "" {
-            write_err("error: driver build: tidak bisa "
-            + "menjalankan cc '" + cc + "'\n")
-        }
-        if built[0] < 0 { exit(1) }
-        exit(built[0])
-    }
-    write_err(built[1])
-    write_err(built[2])
+    let code = emit_cc(src, c_path, bin_path, "build",
+    "biner tidak dibuat", out)
+    if code != 0 { exit(code) }
     if !rename_file(bin_path, out) {
         delete_file(bin_path)
         write_err("error: driver build: tidak bisa memindah "
@@ -228,6 +287,62 @@ fn do_build(src: str, out: str) -> void {
         exit(1)
     }
     write_str("build ok: " + out + "\n")
+}
+
+// run file.gw [program-args...]: the emit -> cc chain into
+// temporaries next to the source, then execute the binary through
+// run_cmd (no shell) and forward its stdout, stderr, and exit
+// code. The temporary binary is removed before forwarding, so it
+// is gone on success, failure, and timeout alike.
+fn do_run(src: str, prog_args: [str]) -> void {
+    let c_path = src + ".gw-run.c"
+    let bin_path = src + ".gw-run-bin"
+    if exists(c_path) || exists(bin_path) {
+        write_err("error: driver run: temporary file '"
+        + c_path + "' or '" + bin_path + "' already exists; "
+        + "refusing to overwrite it, remove it or rename the "
+        + "source\n")
+        exit(1)
+    }
+    let code = emit_cc(src, c_path, bin_path, "run",
+    "program tidak dijalankan", bin_path)
+    if code != 0 { exit(code) }
+    // run_cmd execs without a shell, so a bare file name would be
+    // searched on PATH, not in cwd; anchor it with ./ when the
+    // source path carries no directory part.
+    let exec_path = bin_path
+    if count_substr(bin_path, "/") == 0 {
+        exec_path = "./" + bin_path
+    }
+    let argv: [str] = [exec_path]
+    let j = 0
+    while j < len(prog_args) {
+        argv = append(argv, prog_args[j])
+        j += 1
+    }
+    // The program stage may need a different budget than emit/cc:
+    // GW_DRIVER_RUN_TIMEOUT_MS overrides GW_DRIVER_TIMEOUT_MS for
+    // the executed program only.
+    let timeout_ms = env_positive_int("GW_DRIVER_RUN_TIMEOUT_MS",
+    env_positive_int("GW_DRIVER_TIMEOUT_MS", 120000))
+    let max_output = env_positive_int("GW_DRIVER_MAX_OUTPUT", 67108864)
+    let result = run_cmd(argv, timeout_ms, max_output)
+    delete_file(bin_path)
+    if result[0] == -1 {
+        write_err("error: driver run: program '" + src
+        + "' timed out after " + str(timeout_ms) + " ms\n")
+        write_str(result[1])
+        write_err(result[2])
+        exit(124)
+    }
+    write_str(result[1])
+    write_err(result[2])
+    if result[0] < 0 { exit(1) }
+    if result[0] == 127 && result[1] == "" && result[2] == "" {
+        write_err("error: driver run: cannot execute the built "
+        + "binary '" + bin_path + "'\n")
+    }
+    exit(result[0])
 }
 
 fn main() {
@@ -241,7 +356,20 @@ fn main() {
         do_build(argv[1], argv[2])
         return
     }
-    if len(argv) != 2 || argv[0] == "build" {
+    if len(argv) >= 2 && argv[0] == "run" {
+        // Everything after the source is a program argument; one
+        // leading "--" separator is dropped, mirroring gw run.
+        let prog_args: [str] = []
+        let i = 2
+        if len(argv) > 2 && argv[2] == "--" { i = 3 }
+        while i < len(argv) {
+            prog_args = append(prog_args, argv[i])
+            i += 1
+        }
+        do_run(argv[1], prog_args)
+        return
+    }
+    if len(argv) != 2 || argv[0] == "build" || argv[0] == "run" {
         // build butuh tepat 3 argumen (sudah ditangani di atas);
         // jumlah lain adalah argumen salah, bukan perintah asing.
         write_err(usage())

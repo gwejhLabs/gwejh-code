@@ -1,0 +1,398 @@
+// Part of the self-hosting C emitter (expr group):
+// is_none_node .. is_bool_node. Split along declaration
+// boundaries so each file stays short to read and edit;
+// selfhost/emit.gw imports every module in the original
+// declaration order, so the merged program is unchanged.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+
+fn is_none_node(node: Node) -> bool {
+    return node.kind == "var" && node_rest(node) == "none"
+}
+
+// A plain function the program itself declares. Native resolves
+// a call to it ahead of a same-named builtin that is not reserved
+// (fn env_has(env, name) in this emitter shadows the env_has
+// builtin), so typing and emission must too. Std-imported and
+// extern functions keep their existing dispatch, and methods,
+// lambdas, and generic instantiations are not plain calls.
+fn is_user_fn(ctx: EmitCtx, name: str) -> bool {
+    return map_has(ctx.fn_rets, name) &&
+        !map_has(ctx.std_fns, name) &&
+        !map_has(ctx.externs, name) &&
+        index_of(name, ".") < 0 && index_of(name, "[") < 0 &&
+        !is_lambda_name(name)
+}
+
+// Type value node: int/bool/str/str?/float/[elem]/none/[] (array
+// empty untyped yet), or "" when unknown/unsupported.
+// Not gagal own; pemeriksaan subset exists in emit_expr.
+fn node_type(node: Node, ctx: EmitCtx) -> str {
+    if node.kind == "int" { return "int" }
+    if node.kind == "float" { return "float" }
+    if node.kind == "bool" { return "bool" }
+    if node.kind == "str" || node.kind == "template" { return "str" }
+    if node.kind == "tuple" {
+        let elems: [str] = []
+        for kid in node.kids {
+            elems = append(elems, node_type(kid, ctx))
+        }
+        return "(" + join(elems, ", ") + ")"
+    }
+    if node.kind == "map" {
+        if len(node.kids) > 0 && len(node.kids[0].kids) > 1 {
+            return "{str:" + node_type(node.kids[0].kids[1], ctx) + "}"
+        }
+        return "{str:}"
+    }
+    if node.kind == "record-lit" { return node_rest(node) }
+    if node.kind == "try" {
+        let inner = node_type(node.kids[0], ctx)
+        return is_result_type(inner) ? result_ok_type(inner) : ""
+    }
+    if node.kind == "var" {
+        if is_none_node(node) { return "none" }
+        let name = node_rest(node)
+        if map_has(ctx.var_types, name) &&
+            ctx.var_types[name] != "" {
+            return ctx.var_types[name]
+        }
+        if map_has(ctx.info.lambda_types, name) {
+            return ctx.info.lambda_types[name]
+        }
+        if map_has(ctx.fn_rets, name) && !is_builtin_name(name) {
+            return fn_signature_type(name, ctx.fn_rets, ctx.fn_params)
+        }
+        return ""
+    }
+    if node.kind == "array" {
+        if len(node.kids) == 0 { return "[]" }
+        return "[" + node_type(node.kids[0], ctx) + "]"
+    }
+    if node.kind == "record-lit" {
+        let name = node_rest(node)
+        if is_record_type(name, ctx) { return name }
+        let base = bracket_base(name)
+        if !map_has(ctx.mono.record_sigs, base) ||
+            index_of(name, "[") < 0 {
+            return ""
+        }
+        let args: [str] = []
+        for arg in bracket_args(name) {
+            args = append(args, subst_type(arg, ctx.subst))
+        }
+        return base + "[" + join(args, ",") + "]"
+    }
+    if node.kind == "field" {
+        if len(node.kids) == 1 && node.kids[0].kind == "var" &&
+            !map_has(ctx.var_types, node_rest(node.kids[0])) &&
+            enum_variant_index(ctx, node_rest(node.kids[0]),
+                node_rest(node)) >= 0 {
+            return "enum:" + node_rest(node.kids[0])
+        }
+        let base = node_type(node.kids[0], ctx)
+        if is_object_record_type(base, ctx) {
+            return field_type_of(base, node_rest(node), ctx)
+        }
+        if base == "Queue" && ctx.queue_ok {
+            if node_rest(node) == "items" { return "[str]" }
+            if node_rest(node) == "head" { return "int" }
+            return ""
+        }
+        if is_record_type(base, ctx) {
+            return field_type(base, node_rest(node), ctx)
+        }
+        if !concrete_ok(base, ctx.mono) ||
+            !is_generic_record_type(base) {
+            return ""
+        }
+        let pattern = field_pattern(
+            ctx.mono.record_sigs[bracket_base(base)], node_rest(node))
+        if pattern == "" { return "" }
+        return subst_type(pattern, receiver_subst(base, ctx.mono))
+    }
+    if node.kind == "method" {
+        if len(node.kids) == 0 { return "" }
+        let base = node_type(node.kids[0], ctx)
+        let mname = split(node_rest(node), " ")[0]
+        let key = base + "." + mname
+        if is_object_type(base, ctx) {
+            let owner = method_decl_owner(base, mname, ctx)
+            if owner == "" { return "" }
+            return sig_return(ctx.method_sigs[owner + "." + mname])
+        }
+        if base == "Queue" && ctx.queue_ok {
+            if mname == "push" { return "void" }
+            if mname == "pop" { return "str?" }
+            if mname == "size" { return "int" }
+            if mname == "empty" { return "bool" }
+            return ""
+        }
+        if map_has(ctx.fn_rets, key) { return ctx.fn_rets[key] }
+        if is_channel_type(base) {
+            if mname == "recv" { return inner_type(base) }
+            if mname == "send" || mname == "close" { return "void" }
+            return ""
+        }
+        if !concrete_ok(base, ctx.mono) ||
+            !is_generic_record_type(base) {
+            return ""
+        }
+        let key_name = bracket_base(base) + "." + mname
+        if !map_has(ctx.mono.method_sigs, key_name) { return "" }
+        let sig = ctx.mono.method_sigs[key_name]
+        if substr(sig, 0, 1) == "!" { return "" }
+        return subst_type(sig_ret(sig),
+            receiver_subst(base, ctx.mono))
+    }
+    if node.kind == "map" {
+        if len(node.kids) == 0 { return "{}" }
+        return "{str:" + node_type(node.kids[0].kids[1], ctx) + "}"
+    }
+    if node.kind == "index" {
+        let base = node_type(node.kids[0], ctx)
+        if base == "bytes" { return "int" }
+        if base == "str" { return "str" }
+        if base == "bytes" { return "int" }
+        if is_array_type(base) { return elem_type(base) }
+        if is_map_type(base) { return map_value_type(base) }
+        if is_tuple_type(base) && node.kids[1].kind == "int" {
+            let idx = int(node_rest(node.kids[1]))
+            let elems = tuple_elems(base)
+            if idx >= 0 && idx < len(elems) { return elems[idx] }
+        }
+        return ""
+    }
+    if node.kind == "slice" {
+        return node_type(node.kids[0], ctx)
+    }
+    if node.kind == "unary" {
+        if node_rest(node) == "!" { return "bool" }
+        return node_type(node.kids[0], ctx)
+    }
+    if node.kind == "choose" {
+        let a = node_type(node.kids[1], ctx)
+        let b = node_type(node.kids[2], ctx)
+        if a == "[]" { return b }
+        if b == "[]" { return a }
+        if a == "{}" { return b }
+        if b == "{}" { return a }
+        if a == "none" && (is_scalar_type(b) ||
+            is_record_type(b, ctx)) { return b + "?" }
+        if b == "none" && (is_scalar_type(a) ||
+            is_record_type(a, ctx)) { return a + "?" }
+        if (a == "ok" || a == "err") && is_result_type(b) { return b }
+        if (b == "ok" || b == "err") && is_result_type(a) { return a }
+        return a
+    }
+    if node.kind == "binary" {
+        let op = node_rest(node)
+        let lt = node_type(node.kids[0], ctx)
+        let rt = node_type(node.kids[1], ctx)
+        if op == "??" {
+            if is_any_optional_type(lt, ctx) {
+                return rt == lt || rt == "none" ? lt : optional_base(lt)
+            }
+            return ""
+        }
+        if op == "==" || op == "!=" || op == "<" || op == ">" ||
+            op == "<=" || op == ">=" || op == "&&" || op == "||" ||
+            op == "in" {
+            return "bool"
+        }
+        if op == "+" && lt == "str" && rt == "str" { return "str" }
+        if op == "+" && lt == "bytes" && rt == "bytes" {
+            return "bytes"
+        }
+        if op == "+" && lt == "bytes" && rt == "bytes" { return "bytes" }
+        if op == "+" && is_array_type(lt) { return lt }
+        if op == "+" && lt == "[]" { return rt }
+        return lt
+    }
+    if node.kind == "await" {
+        if len(node.kids) != 1 { return "" }
+        let base = node_type(node.kids[0], ctx)
+        return is_future_type(base) ? inner_type(base) : ""
+    }
+    if node.kind == "call-expr" {
+        let callee_type = node_type(node.kids[0], ctx)
+        if is_fn_type(callee_type) {
+            return fn_return_type(callee_type)
+        }
+        return callee_type == "" ? "" : "non-function"
+    }
+    if node.kind == "call" {
+        let name = node_rest(node)
+if map_has(ctx.externs, name) {
+            return ctx.fn_rets[name]
+        }
+        if map_has(ctx.var_types, name) &&
+            ctx.var_types[name] != "" {
+            return is_fn_type(ctx.var_types[name]) ?
+                fn_return_type(ctx.var_types[name]) :
+                "non-function"
+        }
+        if is_user_fn(ctx, name) && name != "ok" &&
+            name != "err" && name != "spawn" &&
+            name != "channel" {
+            return ctx.fn_rets[name]
+        }
+        if name == "ok" || name == "err" { return name }
+        if name == "unwrap_or" {
+            if len(node.kids) == 2 {
+                let base = node_type(node.kids[0], ctx)
+                if is_any_optional_type(base, ctx) {
+                    return optional_base(base)
+                }
+                if is_result_type(base) { return result_ok_type(base) }
+            }
+            return ""
+        }
+        if name == "bytes" || name == "unhex" { return "bytes" }
+        if name == "hex" { return "str" }
+        if name == "queue_new" && ctx.queue_ok { return "Queue" }
+        if name == "split_ws" { return "[str]" }
+        if name == "sqrt" { return "float" }
+        if name == "sleep_ms" { return "void" }
+        if name == "channel[int]" { return "Channel[int]" }
+        if name == "channel[str]" { return "Channel[str]" }
+        if name == "spawn" {
+            if len(node.kids) != 1 || node.kids[0].kind != "var" {
+                return ""
+            }
+            let target = node_rest(node.kids[0])
+            if !map_has(ctx.fn_rets, target) { return "" }
+            let ret = ctx.fn_rets[target]
+            if is_future_type(ret) { return ret }
+            if ret == "int" || ret == "str" || ret == "bool" ||
+                ret == "void" {
+                return "Future[" + ret + "]"
+            }
+            return ""
+        }
+        let generic_base = call_base(name)
+        if map_has(ctx.mono.fn_sigs, generic_base) {
+            let inferred = infer_generic(generic_base,
+                call_explicit(name), node.kids, ctx)
+            if inferred.error != "" { return "" }
+            return subst_type(sig_ret(ctx.mono.fn_sigs[generic_base]),
+                inferred.subst)
+        }
+        if index_of(name, "[") >= 0 { return "" }
+        if name == "is_none" || name == "contains" ||
+            name == "starts_with" || name == "ends_with" ||
+            name == "map_has" || name == "map_del" ||
+            name == "map_clear" || name == "is_file" ||
+            name == "is_dir" || name == "exists" ||
+            name == "write_file" || name == "append_file" ||
+            name == "path_is_absolute" {
+            return "bool"
+        }
+        if name == "map_keys" { return "[str]" }
+        if name == "map_values" {
+            if len(node.kids) == 1 {
+                let base = node_type(node.kids[0], ctx)
+                return is_map_type(base) ?
+                    "[" + map_value_type(base) + "]" : ""
+            }
+            return ""
+        }
+        if name == "map_get" {
+            if len(node.kids) == 3 {
+                let base = node_type(node.kids[0], ctx)
+                return is_map_type(base) ? map_value_type(base) : ""
+            }
+            return ""
+        }
+        if name == "map_merge" {
+            if len(node.kids) == 2 {
+                return node_type(node.kids[0], ctx)
+            }
+            return ""
+        }
+        if name == "ptr_null" || name == "ptr_alloc" ||
+            name == "ptr_from_int" || name == "ptr_read_ptr" ||
+            name == "str_ptr" { return "ptr" }
+        if name == "ptr_is_null" { return "bool" }
+        if name == "ptr_read_float" { return "float" }
+        if name == "ptr_str" { return "str" }
+        if name == "ptr_free" || name == "ptr_write_int" ||
+            name == "ptr_write_byte" || name == "ptr_write_ptr" ||
+            name == "ptr_write_float" { return "void" }
+        if name == "len" || name == "int" ||
+            name == "index_of" || name == "ord" ||
+            name == "ptr_to_int" || name == "ptr_read_int" ||
+            name == "ptr_read_byte" ||
+            name == "array_index" { return "int" }
+        if name == "float" { return "float" }
+        if name == "exit" || name == "write_str" { return "void" }
+        if name == "bytes" { return "bytes" }
+        if name == "run_cmd" { return "run_cmd" }
+        if name == "str" || name == "join" || name == "substr" ||
+            name == "replace" || name == "trim" ||
+            name == "trim_start" || name == "trim_end" ||
+            name == "upper" || name == "lower" || name == "chr" ||
+            name == "repeat" || name == "read_file" || name == "env" ||
+            name == "env_get" || name == "cwd" ||
+            name == "path_join" || name == "path_dirname" ||
+            name == "path_basename" || name == "path_clean" {
+            return "str"
+        }
+        if name == "split" || name == "args" { return "[str]" }
+        if name == "parse_int_try" { return "[int]" }
+        if name == "parse_float_try" { return "[float]" }
+        if name == "concat" {
+            if len(node.kids) == 2 {
+                let base = node_type(node.kids[0], ctx)
+                if base != "[]" { return base }
+                return node_type(node.kids[1], ctx)
+            }
+            return ""
+        }
+        if name == "slice" {
+            return len(node.kids) == 3 ?
+                node_type(node.kids[0], ctx) : ""
+        }
+        if name == "append" {
+            if len(node.kids) == 2 {
+                let base = node_type(node.kids[0], ctx)
+                if base != "[]" { return base }
+                return "[" + node_type(node.kids[1], ctx) + "]"
+            }
+            return ""
+        }
+        if name == "sort" || name == "reverse" {
+            return len(node.kids) == 1 ? node_type(node.kids[0], ctx) : ""
+        }
+        if name == "sum" {
+            if len(node.kids) == 1 {
+                let base = node_type(node.kids[0], ctx)
+                return is_array_type(base) ? elem_type(base) : ""
+            }
+            return ""
+        }
+        if name == "abs" || name == "min" || name == "max" {
+            if len(node.kids) == 0 { return "" }
+            let first = node_type(node.kids[0], ctx)
+            if len(node.kids) == 1 && is_array_type(first) {
+                return elem_type(first)
+            }
+            return first
+        }
+        return map_has(ctx.fn_rets, name) ? ctx.fn_rets[name] : ""
+    }
+    return ""
+}
+
+fn is_opt_node(node: Node, ctx: EmitCtx) -> bool {
+    return node_type(node, ctx) == "str?"
+}
+
+fn is_str_node(node: Node, ctx: EmitCtx) -> bool {
+    return node_type(node, ctx) == "str"
+}
+
+fn is_bool_node(node: Node, ctx: EmitCtx) -> bool {
+    return node_type(node, ctx) == "bool"
+}

@@ -264,6 +264,14 @@ fn c_type(ty: &Type) -> &'static str {
     }
 }
 
+// Runtime tag for a future's result slot. A void future stores a
+// dummy int (the thunk writes i = 0 and await discards it), so it
+// borrows GC_INT; every other void use is rejected by the checker
+// before emission and keeps hitting tag_of's unreachable arm.
+fn future_tag(ty: &Type) -> &'static str {
+    if *ty == Type::Void { "GC_INT" } else { tag_of(ty) }
+}
+
 fn tag_of(ty: &Type) -> &'static str {
     match ty {
         Type::Int => "GC_INT",
@@ -2473,7 +2481,7 @@ impl<'a> Emitter<'a> {
             self.line(format!(
                 "gc_rec {result} = gc_spawn({closure}, gw_async_thunk_{}, {}, {});",
                 symbol("", name),
-                tag_of(ret),
+                future_tag(ret),
                 aux_of(ret)
             ));
             return result;
@@ -2534,12 +2542,30 @@ impl<'a> Emitter<'a> {
             .cloned()
         {
             if decl.variadic {
+                // No wrapper exists to convert through, so fixed
+                // record/callback arguments convert here, at the
+                // call site, exactly as the fixed wrapper would.
+                let fixed = decl.args.len().saturating_sub(1);
                 let mut call_args = Vec::new();
-                for (arg, value) in args.iter().zip(&values) {
-                    let ty = self.ty(arg).clone();
+                for (i, (arg, value)) in args.iter().zip(&values).enumerate() {
+                    let ty = if i < fixed {
+                        decl.args[i].1.clone()
+                    } else {
+                        self.ty(arg).clone()
+                    };
                     call_args.push(match ty {
                         Type::Str => format!("gc_cstr_alloc({value})"),
                         Type::Bool => format!("({value} ? 1 : 0)"),
+                        Type::Record(record) => format!(
+                            "gw_to_struct_{}({value})",
+                            symbol("", &record)
+                        ),
+                        Type::Func(..) => {
+                            let base =
+                                format!("gw_cb_{}_{i}", symbol("", &decl.name));
+                            self.line(format!("{base}_closure = {value};"));
+                            base
+                        }
                         _ => value.clone(),
                     });
                 }
@@ -2577,7 +2603,7 @@ impl<'a> Emitter<'a> {
                     values[0],
                     symbol("", &self.current_fn),
                     src_pos,
-                    tag_of(&ret),
+                    future_tag(&ret),
                     aux_of(&ret)
                 )
             }
