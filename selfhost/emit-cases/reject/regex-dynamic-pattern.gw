@@ -1,4 +1,5 @@
-// The emit subset transforms a literal regex pattern at emit
-// time; a pattern built at runtime is rejected clearly.
+// regex_match takes a dynamic pattern, but the rest of the
+// family transforms a literal pattern at emit time; a
+// pattern built at runtime is rejected clearly there.
 let pattern = "a" + "+"
-print(regex_match(pattern, "aaa"))
+print(regex_find(pattern, "aaa", ""))

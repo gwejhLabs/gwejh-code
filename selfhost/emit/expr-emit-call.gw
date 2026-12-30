@@ -8,113 +8,17 @@
 import "../parselib.gw"
 
 
-// regex_match subset: only a literal pattern that POSIX ERE
-// (regex.h) matches with the same meaning as the native
-// Thompson NFA, plus literal "i"/"m" flags. Anything else
-// (dynamic pattern, \d-style classes, lazy quantifiers, a
-// bare "." or a negated class, which are codepoint-wise
-// natively but byte-wise in POSIX, the "s" flag) rejects
-// clearly instead of silently diverging. An invalid pattern
-// inside the subset is false at runtime, like native.
-fn regex_subset_ok(pat: str) -> bool {
-    let data = bytes(pat)
-    let i = 0
-    while i < len(data) {
-        let b = data[i]
-        if b < 32 && b != 9 { return false }
-        if b > 126 { return false }
-        if b == 92 {
-            // Escape: punctuation only, never \d / \w / \1.
-            if i + 1 >= len(data) { return false }
-            let next = data[i + 1]
-            let alnum = (next >= 48 && next <= 57) ||
-                (next >= 65 && next <= 90) ||
-                (next >= 97 && next <= 122)
-            if alnum { return false }
-            i += 2
-            continue
-        }
-        if b == 46 { return false }
-        if b == 91 {
-            // Character class: no negation, no escapes, no
-            // POSIX [:class:] (native meaning differs).
-            let j = i + 1
-            if j < len(data) && data[j] == 94 { return false }
-            let closed = false
-            while j < len(data) {
-                if data[j] == 92 { return false }
-                if data[j] == 91 && j + 1 < len(data) &&
-                    data[j + 1] == 58 { return false }
-                if data[j] == 93 && j > i + 1 {
-                    closed = true
-                    break
-                }
-                j += 1
-            }
-            if !closed { return false }
-            i = j + 1
-            continue
-        }
-        if b == 40 && i + 1 < len(data) && data[i + 1] == 63 {
-            return false
-        }
-        if (b == 42 || b == 43 || b == 63) &&
-            i + 1 < len(data) && data[i + 1] == 63 {
-            return false
-        }
-        if b == 123 {
-            // {n} / {n,} / {n,m} only.
-            let j = i + 1
-            let digits = 0
-            while j < len(data) && data[j] >= 48 &&
-                data[j] <= 57 {
-                j += 1
-                digits += 1
-            }
-            if digits == 0 { return false }
-            if j < len(data) && data[j] == 44 {
-                j += 1
-                while j < len(data) && data[j] >= 48 &&
-                    data[j] <= 57 { j += 1 }
-            }
-            if j >= len(data) || data[j] != 125 { return false }
-            if j + 1 < len(data) && data[j + 1] == 63 {
-                return false
-            }
-            i = j + 1
-            continue
-        }
-        i += 1
-    }
-    return true
-}
-
-// Decode a quoted str literal node text to its value for the
-// subset check; "" plus ok=false on an escape outside the
-// subset. Returns [value, "1"] or ["", ""].
-fn regex_literal_value(text: str) -> [str] {
-    let inner = substr(text, 1, len(text) - 1)
-    let data = bytes(inner)
-    let out = ""
-    let i = 0
-    while i < len(data) {
-        if data[i] == 92 {
-            if i + 1 >= len(data) { return ["", ""] }
-            let next = substr(inner, i + 1, i + 2)
-            if next == "n" { out += "\n" }
-            else if next == "t" { out += "\t" }
-            else if next == "r" { out += "\r" }
-            else if next == "\\" { out += "\\" }
-            else if next == "\"" { out += "\"" }
-            else { return ["", ""] }
-            i += 2
-        } else {
-            out += substr(inner, i, i + 1)
-            i += 1
-        }
-    }
-    return [out, "1"]
-}
+// regex_match: pattern, text, and flags are ordinary str
+// expressions (dynamic engine below); the rest of the regex
+// family (find/find_all/split/replace/valid) takes a literal
+// pattern transformed at emit time. regex_match details:
+// expressions. The emitted gw_regex_match (C header)
+// translates the native pattern syntax to POSIX ERE at
+// runtime -- \d-style classes, non-capturing and named
+// groups, lazy quantifiers, inline (?ims) flags, \b/\B,
+// \A/\z, codepoint dot -- and an invalid pattern or flag
+// is false, like native. See the header for the exact
+// supported set and its remaining limits.
 
 fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     let name = node_rest(node)
@@ -1009,6 +913,33 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail(name + " needs " + str(min_args) +
                 " or " + str(max_args) + " argument")
         }
+        if name == "regex_match" {
+            if node_type(node.kids[0], ctx) != "str" {
+                return emit_fail("regex_match needs str pattern")
+            }
+            if node_type(node.kids[1], ctx) != "str" {
+                return emit_fail("regex_match needs str text")
+            }
+            let pat_tmp = fresh(ctx, "t")
+            let text_tmp = fresh(ctx, "t")
+            let out = "({ const char *" + pat_tmp + " = " +
+                emit_expr(node.kids[0], ctx) +
+                "; const char *" + text_tmp + " = " +
+                emit_expr(node.kids[1], ctx) + "; "
+            if len(node.kids) == 3 {
+                if node_type(node.kids[2], ctx) != "str" {
+                    return emit_fail("regex_match needs str flags")
+                }
+                let flag_tmp = fresh(ctx, "t")
+                out = out + "const char *" + flag_tmp + " = " +
+                    emit_expr(node.kids[2], ctx) +
+                    "; gw_regex_match(" + pat_tmp + ", " +
+                    text_tmp + ", " + flag_tmp + "); })"
+                return out
+            }
+            return out + "gw_regex_match(" + pat_tmp + ", " +
+                text_tmp + ", \"\"); })"
+        }
         if node.kids[0].kind != "str" {
             return emit_fail(name + " pattern must be a " +
                 "str literal in the emit subset")
@@ -1080,10 +1011,6 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                 text_tmp + ", " + repl_tmp + ", " + str(flags) +
                 ", \"" + map_text + "\"); })"
             return out
-        }
-        if name == "regex_match" {
-            return out + "gw_regex_match(\"" + pat_text +
-                "\", " + text_tmp + ", " + str(flags) + "); })"
         }
         if name == "regex_find_all" {
             collect_signature(ctx, "[[str]]")

@@ -709,6 +709,20 @@ fn collect_and_check(loader: Loader) -> void {
 // exits 1 through check_fail, exactly as checker.gw main did.
 // gwc.gw calls this in-process before emitting.
 fn check_program(path: str) -> void {
+    check_program_mode(path, false)
+}
+
+// Check one document alone, the way the Rust language
+// server checks it: imports are not followed, std: modules
+// are not registered, and names an import would have
+// provided are unknown. gwc lsp diagnostics use this, so a
+// document that only collides with an imported std: module
+// reports nothing, exactly like the Rust server.
+fn check_document(path: str) -> void {
+    check_program_mode(path, true)
+}
+
+fn check_program_mode(path: str, single: bool) -> void {
     if !is_file(path) {
         check_fail_plain("cannot read '" + path
             + "': No such file or directory (os error 2)")
@@ -719,7 +733,7 @@ fn check_program(path: str) -> void {
     let empty_flags: [bool] = []
     let loader = Loader{stack: empty_stack, done: empty_done,
         modules: empty_modules, entry_flags: empty_flags,
-        std_imports: empty_done}
+        std_imports: empty_done, single: single}
     load_module(loader, path, true)
     collect_and_check(loader)
 }

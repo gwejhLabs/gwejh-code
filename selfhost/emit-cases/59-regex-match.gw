@@ -1,0 +1,23 @@
+// regex_match with dynamic pattern and flags, \d-style
+// classes, non-capturing groups, lazy quantifiers, inline
+// flags, word boundaries, codepoint dot, and invalid
+// pattern/flag as false.
+fn main() {
+    let pat = "^[0-9]{2,3}$"
+    print(regex_match(pat, "123"), regex_match(pat, "1234"))
+    print(regex_match("\\d+\\s\\w+", "42 abc"))
+    print(regex_match("(?:ab|cd)+$", "abcdab"))
+    print(regex_match("a+?", "aaa"), regex_match("(?i)abc", "ABC"))
+    print(regex_match("a.c", "a\nc", "s"), regex_match("a.c", "a\nc"))
+    print(regex_match("^b", "a\nb", "m"), regex_match("^b", "a\nb"))
+    print(regex_match("\\bword\\b", "a word here"))
+    print(regex_match("[^0-9]+", "abc"), regex_match("[\\D]+", "abc"))
+    print(regex_match("^.$", "é"), regex_match("é+", "éé"))
+    print(regex_match("[", "x"), regex_match("a", "a", "x"))
+    let flags = "i"
+    print(regex_match("abc", "ABC", flags))
+    print(regex_match("(?P<n>[0-9]+)", "42"))
+    print(regex_match("[[:alpha:]]+", "abc"))
+    print(regex_match("\\Aabc\\z", "abc"))
+    print(regex_match("(?i:a)b", "Ab"), regex_match("(?i:a)b", "AB"))
+}

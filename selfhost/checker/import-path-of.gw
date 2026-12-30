@@ -42,7 +42,7 @@ fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
     }
     loader.stack = append(loader.stack, canon)
     for node in module.kids {
-        if node.kind == "import" {
+        if node.kind == "import" && !loader.single {
             let imp = check_import_path_of(node)
             if starts_with(imp, "std:") {
                 // Modul std dikenal: deklarasinya milik compiler,

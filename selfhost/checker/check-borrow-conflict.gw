@@ -481,5 +481,6 @@ record Loader {
     done: [str],
     modules: [Node],
     entry_flags: [bool],
-    std_imports: [str]
+    std_imports: [str],
+    single: bool
 }

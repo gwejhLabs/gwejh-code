@@ -1,15 +1,16 @@
-// Part of the self-hosted tools: local package commands,
-// mirroring src/pkg.rs for local folder sources. Manifest
-// gwejh.json, lockfile gwejh.lock, packages copied into
-// .gw-packages/<name>; installing only copies .gw files and
-// the manifest, package code is never executed at install.
-// The emit subset has no list_dir/make_dir/copy_file, so
-// directory creation, removal, and recursive listing go
-// through run_cmd (mkdir/rm/find, no shell); parsing,
-// rendering, copying, and the SHA-256 package hash are
-// Gwejh Code. Git sources and the registry (search, and
-// add NAME without a source) are refused clearly instead of
-// being fetched. Not standalone.
+// Part of the self-hosted tools: package commands,
+// mirroring src/pkg.rs for local folder, git, and registry
+// sources. Manifest gwejh.json, lockfile gwejh.lock,
+// packages copied into .gw-packages/<name>; installing only
+// copies .gw files and the manifest, package code is never
+// executed at install. The emit subset has no
+// list_dir/make_dir/copy_file, so directory creation,
+// removal, and recursive listing go through run_cmd
+// (mkdir/rm/find, no shell), git sources clone through
+// run_cmd git, and the registry index is fetched through
+// run_cmd curl (or read from a file:// / plain path
+// GW_REGISTRY); parsing, rendering, copying, and the
+// SHA-256 package hash are Gwejh Code. Not standalone.
 
 // Run a helper without a shell; returns [code, stdout, stderr]
 // with the code as text.
@@ -107,6 +108,164 @@ fn gwc_pkg_dirname(path: str) -> str {
     return substr(path, 0, slash)
 }
 
+fn gwc_pkg_ref_chars_ok(text: str, allow_empty: bool) -> bool {
+    if text == "" { return allow_empty }
+    let allowed = "abcdefghijklmnopqrstuvwxyz"
+        + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_/"
+    let i = 0
+    while i < len(text) {
+        if index_of(allowed, substr(text, i, i + 1)) < 0 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// Fetch one dependency source, mirroring fetch_source:
+// returns [src_dir, cleanup_root, error]; cleanup_root is
+// the temporary clone to remove after resolving (""
+// for a local folder). Git form: [git+]URL[#REV[:SUBDIR]],
+// cloned shallow with git clone --depth 1 [--branch REV].
+fn gwc_pkg_fetch(source: str, base: str) -> [str] {
+    if !gwc_pkg_is_git_source(source) {
+        let src = gwc_pkg_join(base, source)
+        if !is_dir(src) {
+            return ["", "", "E_PKG source '" + source
+                + "' is not a folder"]
+        }
+        return [src, "", ""]
+    }
+    let raw = source
+    if starts_with(raw, "git+") {
+        raw = substr(raw, 4, len(raw))
+    }
+    let url = raw
+    let rev = ""
+    let subdir = ""
+    let hash_at = -1
+    let i = 0
+    while i < len(raw) {
+        if substr(raw, i, i + 1) == "#" { hash_at = i }
+        i += 1
+    }
+    if hash_at >= 0 {
+        let frag = substr(raw, hash_at + 1, len(raw))
+        let frag_rev = frag
+        let frag_sub = ""
+        let colon = index_of(frag, ":")
+        if colon >= 0 {
+            frag_rev = substr(frag, 0, colon)
+            frag_sub = substr(frag, colon + 1, len(frag))
+        }
+        if gwc_pkg_ref_chars_ok(frag_rev, true)
+            && (colon < 0 || (frag_sub != ""
+                && !contains(frag_sub, "..")
+                && gwc_pkg_ref_chars_ok(frag_sub, false))) {
+            url = substr(raw, 0, hash_at)
+            rev = frag_rev
+            subdir = frag_sub
+        }
+    }
+    if starts_with(url, "-") {
+        return ["", "", "E_PKG bad git url"]
+    }
+    let tmp_base = env("TMPDIR")
+    if tmp_base == "" { tmp_base = "/tmp" }
+    let url_bytes: [int] = []
+    for byte in gwc_utf8_bytes(url) {
+        url_bytes = append(url_bytes, byte)
+    }
+    let tmp = tmp_base + "/gwc-pkg-"
+        + substr(gwc_sha256_hex(url_bytes), 0, 12)
+        + "-" + str(now_ms())
+    gwc_pkg_remove_tree(tmp)
+    let argv: [str] = ["git", "clone", "--quiet",
+        "--depth", "1"]
+    if rev != "" {
+        argv = append(argv, "--branch")
+        argv = append(argv, rev)
+    }
+    argv = append(argv, "--")
+    argv = append(argv, url)
+    argv = append(argv, tmp)
+    let result = run_cmd(argv, 300000, 16777216)
+    if result[0] == 127 {
+        return ["", "", "E_PKG git not available: "
+            + "No such file or directory (os error 2)"]
+    }
+    if result[0] != 0 || !is_dir(tmp) {
+        // The Rust clone inherits stderr, so git's own
+        // fatal lines reach the user before the E_PKG line.
+        gwc_write_err(result[2])
+        gwc_pkg_remove_tree(tmp)
+        return ["", "", "E_PKG git clone failed for " + url]
+    }
+    if subdir != "" {
+        let sub = tmp + "/" + subdir
+        if !is_dir(sub) {
+            gwc_pkg_remove_tree(tmp)
+            return ["", "", "E_PKG subdir '" + subdir
+                + "' not in " + url]
+        }
+        return [sub, tmp, ""]
+    }
+    return [tmp, tmp, ""]
+}
+
+fn gwc_pkg_registry_url() -> str {
+    let url = env("GW_REGISTRY")
+    if url != "" { return url }
+    return "https://gwejhlabs.github.io/gwejh-code"
+        + "/registry.json"
+}
+
+// Fetch and parse the registry index, mirroring
+// fetch_registry: file:// and plain paths are read, http(s)
+// goes through curl with the same bounds. Failures land in
+// the returned record's error.
+fn gwc_pkg_fetch_registry() -> GwcRegistry {
+    let url = gwc_pkg_registry_url()
+    let text = ""
+    if starts_with(url, "file://") {
+        let path = substr(url, 7, len(url))
+        if !is_file(path) {
+            let registry = gwc_pkg_new_registry()
+            registry.error = "E_PKG registry file: No such"
+                + " file or directory (os error 2)"
+            return registry
+        }
+        text = read_file(path)
+    } else if starts_with(url, "https://")
+        || starts_with(url, "http://") {
+        let result = run_cmd(["curl", "-fsSL", "--max-time",
+            "20", "--max-filesize", "1048576", "--", url],
+            30000, 2097152)
+        if result[0] == 127 {
+            let registry = gwc_pkg_new_registry()
+            registry.error = "E_PKG registry needs curl: "
+                + "No such file or directory (os error 2)"
+            return registry
+        }
+        if result[0] != 0 {
+            let registry = gwc_pkg_new_registry()
+            registry.error = "E_PKG registry fetch failed"
+                + " for " + url
+            return registry
+        }
+        text = result[1]
+    } else {
+        if !is_file(url) {
+            let registry = gwc_pkg_new_registry()
+            registry.error = "E_PKG registry file: No such"
+                + " file or directory (os error 2)"
+            return registry
+        }
+        text = read_file(url)
+    }
+    return gwc_pkg_parse_registry(text)
+}
+
 // Resolve dependencies into .gw-packages, mirroring resolve:
 // version conflicts and mismatches are errors, transitive
 // dependencies resolve relative to the package source folder,
@@ -134,17 +293,15 @@ depth: int) -> void {
             }
             continue
         }
-        if gwc_pkg_is_git_source(source) {
-            locked.error = "E_PKG git source '" + source
-                + "' is not supported in gwc pkg"
-                + " (local folders only)"
+        let fetched = gwc_pkg_fetch(source, base)
+        if fetched[2] != "" {
+            locked.error = fetched[2]
             return
         }
-        let src = gwc_pkg_join(base, source)
-        if !is_dir(src) {
-            locked.error = "E_PKG source '" + source
-                + "' is not a folder"
-            return
+        let src = fetched[0]
+        if fetched[1] != "" {
+            locked.cleanups = append(locked.cleanups,
+                fetched[1])
         }
         let pkg_versions: {str: str} = {}
         let pkg_sources: {str: str} = {}
@@ -217,8 +374,10 @@ fn gwc_pkg_new_locked() -> GwcLocked {
     let sources: {str: str} = {}
     let hashes: {str: str} = {}
     let files: {str: int} = {}
+    let cleanups: [str] = []
     return GwcLocked{versions: versions, sources: sources,
-        hashes: hashes, files: files, error: ""}
+        hashes: hashes, files: files, cleanups: cleanups,
+        error: ""}
 }
 
 // Install from ./gwejh.json and write ./gwejh.lock.
@@ -240,6 +399,9 @@ fn gwc_pkg_install() -> GwcLocked {
     }
     gwc_pkg_resolve(manifest.dep_versions,
         manifest.dep_sources, ".", locked, 0)
+    for cleanup in locked.cleanups {
+        gwc_pkg_remove_tree(cleanup)
+    }
     if locked.error != "" { return locked }
     if !write_file("gwejh.lock", gwc_pkg_render_lock(locked)) {
         locked.error = "E_IO cannot write 'gwejh.lock'"
@@ -306,21 +468,72 @@ fn gwc_cmd_pkg_list() -> void {
     }
 }
 
-fn gwc_cmd_pkg_add(argv: [str]) -> void {
-    // argv is the full command line: pkg add NAME SOURCE [VER]
-    if len(argv) == 3 {
-        gwc_pkg_fail("E_PKG registry add is not supported"
-            + " in gwc pkg; use gwc pkg add NAME SOURCE"
-            + " [VERSION]")
+fn gwc_cmd_pkg_search(argv: [str]) -> void {
+    // argv is the full command line: pkg search [QUERY...]
+    let query = ""
+    let i = 2
+    while i < len(argv) {
+        if query != "" { query = query + " " }
+        query = query + argv[i]
+        i += 1
     }
-    if len(argv) != 4 && len(argv) != 5 {
+    query = lower(query)
+    let registry = gwc_pkg_fetch_registry()
+    if registry.error != "" {
+        gwc_pkg_fail(registry.error)
+    }
+    let shown = 0
+    let reg_at = 0
+    while reg_at < len(registry.names) {
+        let hay = lower(registry.names[reg_at] + " "
+            + registry.desc_en[reg_at] + " "
+            + registry.desc_id[reg_at])
+        if query == "" || contains(hay, query) {
+            write_str(registry.names[reg_at] + " "
+                + registry.versions[reg_at] + " — "
+                + registry.desc_en[reg_at] + "\n")
+            shown += 1
+        }
+        reg_at += 1
+    }
+    if shown == 0 { write_str("no packages match\n") }
+}
+
+fn gwc_cmd_pkg_add(argv: [str]) -> void {
+    // argv is the full command line: pkg add NAME [SOURCE
+    // [VERSION]]; without a source the package resolves
+    // from the registry index and its hash must match.
+    if len(argv) < 3 || len(argv) > 5 {
         gwc_pkg_fail("E_CLI use gw pkg add NAME"
             + " [SOURCE [VERSION]]")
     }
     let pkg_name = argv[2]
-    let source = argv[3]
+    let source = ""
     let version = "*"
-    if len(argv) == 5 { version = argv[4] }
+    let want_hash = ""
+    if len(argv) == 3 {
+        let registry = gwc_pkg_fetch_registry()
+        if registry.error != "" {
+            gwc_pkg_fail(registry.error)
+        }
+        let reg_at = 0
+        while reg_at < len(registry.names)
+            && registry.names[reg_at] != pkg_name {
+            reg_at += 1
+        }
+        if reg_at >= len(registry.names) {
+            gwc_pkg_fail("E_PKG '" + pkg_name
+                + "' not in registry "
+                + gwc_pkg_registry_url()
+                + "; try gw pkg search")
+        }
+        source = registry.sources[reg_at]
+        version = registry.versions[reg_at]
+        want_hash = registry.hashes[reg_at]
+    } else {
+        source = argv[3]
+        if len(argv) == 5 { version = argv[4] }
+    }
     if !gwc_pkg_valid_name(pkg_name) {
         gwc_pkg_fail("E_CLI package name must be"
             + " alphanumeric, - or _")
@@ -349,6 +562,15 @@ fn gwc_cmd_pkg_add(argv: [str]) -> void {
     if locked.error != "" {
         write_file("gwejh.json", before)
         gwc_pkg_fail(locked.error)
+    }
+    if want_hash != ""
+        && locked.hashes[pkg_name] != want_hash {
+        write_file("gwejh.json", before)
+        gwc_pkg_remove_tree(".gw-packages/" + pkg_name)
+        gwc_pkg_fail("E_PKG registry hash mismatch for '"
+            + pkg_name + "': index " + want_hash
+            + ", downloaded " + locked.hashes[pkg_name]
+            + "; refusing")
     }
     write_str("added " + pkg_name + " "
         + locked.versions[pkg_name] + " ("
@@ -402,7 +624,8 @@ fn gwc_cmd_pkg_verify() -> void {
     if bad > 0 { exit(1) }
 }
 
-// gwc pkg init|add NAME SOURCE [VERSION]|install|verify|list
+// gwc pkg init|search [QUERY]|add NAME [SOURCE [VERSION]]
+// |install|verify|list
 // Extra arguments to init/install/verify/list are ignored,
 // as in the Rust command.
 fn gwc_cmd_pkg(argv: [str]) -> void {
@@ -419,8 +642,7 @@ fn gwc_cmd_pkg(argv: [str]) -> void {
     } else if sub == "list" {
         gwc_cmd_pkg_list()
     } else if sub == "search" {
-        gwc_pkg_fail("E_PKG registry search is not supported"
-            + " in gwc pkg (local folders only)")
+        gwc_cmd_pkg_search(argv)
     } else {
         gwc_pkg_fail("E_CLI use gw pkg init|search [QUERY]|add"
             + " NAME [SOURCE [VERSION]]|install|verify|list")
