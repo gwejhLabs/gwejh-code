@@ -18,6 +18,9 @@
 //   gwc lex file.gw                   print one token per line
 //   gwc build [--no-check] file.gw output
 //   gwc run [--no-check] file.gw [-- program-args...]
+//   gwc fmt file.gw [--check]         format in place, or check
+//   gwc pkg init|add NAME SOURCE [VERSION]|install|verify|list
+//   gwc lsp                           language server over stdio
 //
 // build/run check first (the checker subset), then emit (the
 // emitter subset), then cc. A program outside either subset is
@@ -25,11 +28,13 @@
 // --no-check skips the checker for programs the emitter accepts
 // but the checker subset does not. The subsets and their limits
 // are the ones README.md lists for checker.gw and emit.gw; gwc
-// adds no language coverage of its own. What stays outside:
-// the native and Wasm backends, the package commands, the
-// formatter, and the language server have no .gw counterpart,
-// and producing the first gwc binary still needs the Rust
-// bootstrap (or a gwc binary built earlier).
+// adds no language coverage of its own. fmt, the local package
+// commands, and a basic language server (initialize,
+// diagnostics, formatting) live in tools/*.gw and mirror the
+// Rust tools; git/registry package sources and the advanced
+// LSP features stay outside, as do the native and Wasm
+// backends, and producing the first gwc binary still needs
+// the Rust bootstrap (or a gwc binary built earlier).
 //
 // build writes C to OUTPUT.gw-build.c and the binary to
 // OUTPUT.gw-build-bin, renaming to OUTPUT only after cc
@@ -80,17 +85,27 @@ import "emit/objects-emit-queue-literal.gw"
 import "emit/objects-field-entry-type.gw"
 import "emit/objects-validate-declarations.gw"
 import "emit/main.gw"
+import "tools/common.gw"
+import "tools/format.gw"
+import "tools/sha256.gw"
+import "tools/pkg-manifest.gw"
+import "tools/pkg.gw"
+import "tools/lsp.gw"
 
 fn gwc_usage() -> str {
     return "usage: gwc <check|emit|ast|lex> file.gw\n"
     + "       gwc build [--no-check] file.gw output\n"
     + "       gwc run [--no-check] file.gw [-- program-args...]\n"
+    + "       gwc fmt file.gw [--check] | gwc pkg ... | gwc lsp\n"
     + "  check  type-check the subset, print ok or the error\n"
     + "  emit   print the subset C to stdout (no check first)\n"
     + "  ast    print the AST text\n"
     + "  lex    print one token per line\n"
     + "  build  check, emit, then cc: build the output binary\n"
     + "  run    check, emit, cc, then execute the program\n"
+    + "  fmt    format a file in place (or --check)\n"
+    + "  pkg    init|add NAME SOURCE [VERSION]|install|verify|list\n"
+    + "  lsp    language server over stdio\n"
 }
 
 // No stderr builtin; appending to /dev/stderr writes to fd 2.
@@ -266,6 +281,23 @@ fn main() {
             i += 1
         }
         gwc_run(argv[first], prog_args, do_check)
+        return
+    }
+    if len(argv) >= 1 && argv[0] == "fmt" {
+        gwc_cmd_fmt(argv)
+        return
+    }
+    if len(argv) >= 1 && argv[0] == "pkg" {
+        gwc_cmd_pkg(argv)
+        return
+    }
+    if len(argv) >= 1 && argv[0] == "lsp" {
+        if len(argv) != 1 {
+            gwc_write_err("E_CLI unexpected `" + argv[1]
+            + "`; see gw --help\n")
+            exit(1)
+        }
+        gwc_cmd_lsp()
         return
     }
     if len(argv) != 2 {
