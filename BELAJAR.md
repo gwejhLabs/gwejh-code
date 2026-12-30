@@ -1861,3 +1861,9 @@ Wasm kini mendukung `[float]` dan `[bool]` selain `[int]` dan
 `[str]`, termasuk `sum` atas `[float]`. Contoh
 `examples/wasm6.gw`. Panic native pada literal array
 optional/result diperbaiki.
+
+## 56. Versi 1.6.3 — std:cache, std:ratelimit, std:diff
+
+`std:cache` (LRU + TTL), `std:ratelimit` (token bucket per
+kunci), dan `std:diff` (diff baris LCS). Waktu jadi parameter
+milidetik. Contoh `examples/stdlib7.gw`.

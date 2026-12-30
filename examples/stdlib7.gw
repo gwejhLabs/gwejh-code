@@ -1,0 +1,31 @@
+import "std:cache"
+import "std:ratelimit"
+import "std:diff"
+
+let cache = cache_new(2, 1000)
+cache.set("a", "satu", 0)
+cache.set("b", "dua", 0)
+print(cache.get("a", 10))
+cache.set("c", "tiga", 20)
+print(is_none(cache.get("b", 30)))
+print(cache.get("c", 30))
+print(cache.size())
+print(is_none(cache.get("a", 2000)))
+print(cache.del("c"), cache.size())
+cache.clear()
+print(cache.size())
+
+let limit = ratelimit_new(2.0, 1.0)
+print(limit.allow("rina", 0))
+print(limit.allow("rina", 0))
+print(limit.allow("rina", 0))
+print(limit.remaining("rina", 500))
+print(limit.allow("rina", 1000))
+print(limit.allow("budi", 1000))
+print(limit.reset("rina"))
+print(limit.allow("rina", 1000))
+
+for line in diff_lines("satu\ndua\ntiga", "satu\nDUA\ntiga\nempat") {
+    print(line)
+}
+print(diff_changed("a", "a"), diff_count("a\nb", "a\nc"))

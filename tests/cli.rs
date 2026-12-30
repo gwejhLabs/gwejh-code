@@ -1545,6 +1545,28 @@ fn wasm_results() {
 }
 
 #[test]
+fn stdlib_cache_ratelimit_diff() {
+    let out = run(
+        "import \"std:cache\"\nimport \"std:ratelimit\"\n\
+         import \"std:diff\"\n\
+         let c = cache_new(2, 1000)\n\
+         c.set(\"a\", \"satu\", 0)\nc.set(\"b\", \"dua\", 0)\n\
+         print(c.get(\"a\", 10))\nc.set(\"c\", \"tiga\", 20)\n\
+         print(is_none(c.get(\"b\", 30)))\n\
+         print(is_none(c.get(\"a\", 2000)))\n\
+         let limit = ratelimit_new(2.0, 1.0)\n\
+         print(limit.allow(\"rina\", 0), limit.allow(\"rina\", 0), \
+         limit.allow(\"rina\", 0), limit.allow(\"rina\", 1000))\n\
+         for line in diff_lines(\"satu\\ndua\", \"satu\\nDUA\") \
+         { print(line) }",
+    );
+    for needle in ["some(satu)", "true\ntrue", "true true false true",
+                   "  satu", "- dua", "+ DUA"] {
+        assert!(out.contains(needle), "missing {needle}: {out}");
+    }
+}
+
+#[test]
 fn wasm_float_bool_arrays() {
     let project = Project::new(
         "let skor = [0.5, 1.25, 2.5]\nprint(sum(skor))\n\

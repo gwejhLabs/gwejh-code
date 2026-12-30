@@ -63,7 +63,7 @@ check_files="selfhost/fixture.gw examples/kasir.gw examples/voucher.gw
 examples/stok.gw examples/jadwal.gw examples/nilai-siswa.gw
 examples/rekap.gw examples/async.gw examples/stdlib2.gw
 examples/stdlib3.gw examples/stdlib4.gw examples/stdlib5.gw
-examples/stdlib6.gw"
+examples/stdlib6.gw examples/stdlib7.gw"
 count=0
 for f in $check_files; do
     ./gw check "$f"

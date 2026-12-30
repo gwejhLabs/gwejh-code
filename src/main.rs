@@ -2145,6 +2145,241 @@ fn parse_duration_ms(text: str) -> int! {
 "##;
 
 
+
+const STD_CACHE: &str = r##"
+// Least-recently-used string cache with optional TTL. Time is a
+// parameter (milliseconds) so callers and tests control the
+// clock; ttl_ms <= 0 means entries never expire. Capacity <= 0
+// means unbounded. get() refreshes recency and drops expired
+// entries instead of returning them.
+fn cache_put_str(xs: [str], at: int, value: str) -> [str] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+fn cache_put_int(xs: [int], at: int, value: int) -> [int] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+record Cache {
+    keys: [str],
+    vals: [str],
+    expires: [int],
+    capacity: int,
+    ttl_ms: int,
+    fn find(key: str) -> int {
+        let i = 0
+        while i < len(self.keys) {
+            if self.keys[i] == key { return i }
+            i += 1
+        }
+        return -1
+    }
+    fn drop_at(at: int) {
+        self.keys = concat(slice(self.keys, 0, at),
+            slice(self.keys, at + 1, len(self.keys)))
+        self.vals = concat(slice(self.vals, 0, at),
+            slice(self.vals, at + 1, len(self.vals)))
+        self.expires = concat(slice(self.expires, 0, at),
+            slice(self.expires, at + 1, len(self.expires)))
+    }
+    fn touch(at: int) {
+        let key = self.keys[at]
+        let value = self.vals[at]
+        let expiry = self.expires[at]
+        self.drop_at(at)
+        self.keys = append(self.keys, key)
+        self.vals = append(self.vals, value)
+        self.expires = append(self.expires, expiry)
+    }
+    fn get(key: str, now_ms: int) -> str? {
+        let at = self.find(key)
+        if at < 0 { return none }
+        if self.expires[at] > 0 && now_ms >= self.expires[at] {
+            self.drop_at(at)
+            return none
+        }
+        let value = self.vals[at]
+        self.touch(at)
+        return value
+    }
+    fn set(key: str, value: str, now_ms: int) {
+        let expiry = self.ttl_ms > 0 ? now_ms + self.ttl_ms : 0
+        let at = self.find(key)
+        if at >= 0 {
+            self.vals = cache_put_str(self.vals, at, value)
+            self.expires = cache_put_int(self.expires, at, expiry)
+            self.touch(at)
+            return
+        }
+        self.keys = append(self.keys, key)
+        self.vals = append(self.vals, value)
+        self.expires = append(self.expires, expiry)
+        if self.capacity > 0 {
+            while len(self.keys) > self.capacity { self.drop_at(0) }
+        }
+    }
+    fn del(key: str) -> bool {
+        let at = self.find(key)
+        if at < 0 { return false }
+        self.drop_at(at)
+        return true
+    }
+    fn size() -> int = len(self.keys)
+    fn clear() {
+        self.keys = []
+        self.vals = []
+        self.expires = []
+    }
+}
+fn cache_new(capacity: int, ttl_ms: int) -> Cache {
+    return Cache{keys: [], vals: [], expires: [],
+        capacity: capacity, ttl_ms: ttl_ms}
+}
+"##;
+
+const STD_RATELIMIT: &str = r##"
+// Per-key token bucket rate limiter. Time is a parameter
+// (milliseconds) so callers and tests control the clock. A new
+// key starts with a full bucket; allow() refills by elapsed
+// time, capped at capacity, and spends one token when allowed.
+fn rl_put_float(xs: [float], at: int, value: float) -> [float] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+fn rl_put_int(xs: [int], at: int, value: int) -> [int] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+record RateLimit {
+    keys: [str],
+    tokens: [float],
+    updated: [int],
+    capacity: float,
+    refill_per_sec: float,
+    fn find(key: str) -> int {
+        let i = 0
+        while i < len(self.keys) {
+            if self.keys[i] == key { return i }
+            i += 1
+        }
+        return -1
+    }
+    fn refill(at: int, now_ms: int) {
+        if now_ms > self.updated[at] {
+            let gained = float(now_ms - self.updated[at]) / 1000.0
+                * self.refill_per_sec
+            let refilled = self.tokens[at] + gained
+            if refilled > self.capacity { refilled = self.capacity }
+            self.tokens = rl_put_float(self.tokens, at, refilled)
+            self.updated = rl_put_int(self.updated, at, now_ms)
+        }
+    }
+    fn ensure(key: str, now_ms: int) -> int {
+        let at = self.find(key)
+        if at >= 0 { return at }
+        self.keys = append(self.keys, key)
+        self.tokens = append(self.tokens, self.capacity)
+        self.updated = append(self.updated, now_ms)
+        return len(self.keys) - 1
+    }
+    fn allow(key: str, now_ms: int) -> bool {
+        let at = self.ensure(key, now_ms)
+        self.refill(at, now_ms)
+        if self.tokens[at] >= 1.0 {
+            self.tokens = rl_put_float(self.tokens, at,
+                self.tokens[at] - 1.0)
+            return true
+        }
+        return false
+    }
+    fn remaining(key: str, now_ms: int) -> float {
+        let at = self.ensure(key, now_ms)
+        self.refill(at, now_ms)
+        return self.tokens[at]
+    }
+    fn reset(key: str) -> bool {
+        let at = self.find(key)
+        if at < 0 { return false }
+        self.keys = concat(slice(self.keys, 0, at),
+            slice(self.keys, at + 1, len(self.keys)))
+        self.tokens = concat(slice(self.tokens, 0, at),
+            slice(self.tokens, at + 1, len(self.tokens)))
+        self.updated = concat(slice(self.updated, 0, at),
+            slice(self.updated, at + 1, len(self.updated)))
+        return true
+    }
+}
+fn ratelimit_new(capacity: float, refill_per_sec: float) -> RateLimit {
+    return RateLimit{keys: [], tokens: [], updated: [],
+        capacity: capacity, refill_per_sec: refill_per_sec}
+}
+"##;
+
+const STD_DIFF: &str = r##"
+// Line diff by longest common subsequence. Output lines carry a
+// two-character prefix: "  " unchanged, "- " removed, "+ "
+// added. The table is quadratic in line count, which suits
+// config and text files, not megabyte logs.
+fn diff_lines(before: str, after: str) -> [str] {
+    let a = before == "" ? [] : split(before, "\n")
+    let b = after == "" ? [] : split(after, "\n")
+    let n = len(a)
+    let m = len(b)
+    // dp[i][j] in a map keyed "i,j"; missing means 0.
+    let dp: {str: int} = {}
+    let i = n - 1
+    while i >= 0 {
+        let j = m - 1
+        while j >= 0 {
+            if a[i] == b[j] {
+                dp[str(i) + "," + str(j)] =
+                    map_get(dp, str(i + 1) + "," + str(j + 1), 0) + 1
+            } else {
+                let down = map_get(dp, str(i + 1) + "," + str(j), 0)
+                let right = map_get(dp, str(i) + "," + str(j + 1), 0)
+                dp[str(i) + "," + str(j)] = down > right ? down : right
+            }
+            j -= 1
+        }
+        i -= 1
+    }
+    let out: [str] = []
+    let x = 0
+    let y = 0
+    while x < n && y < m {
+        if a[x] == b[y] {
+            out = append(out, "  " + a[x])
+            x += 1
+            y += 1
+        } else if map_get(dp, str(x + 1) + "," + str(y), 0)
+                >= map_get(dp, str(x) + "," + str(y + 1), 0) {
+            out = append(out, "- " + a[x])
+            x += 1
+        } else {
+            out = append(out, "+ " + b[y])
+            y += 1
+        }
+    }
+    while x < n {
+        out = append(out, "- " + a[x])
+        x += 1
+    }
+    while y < m {
+        out = append(out, "+ " + b[y])
+        y += 1
+    }
+    return out
+}
+fn diff_changed(before: str, after: str) -> bool = before != after
+fn diff_count(before: str, after: str) -> int {
+    let n = 0
+    for line in diff_lines(before, after) {
+        if !starts_with(line, "  ") { n += 1 }
+    }
+    return n
+}
+"##;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -2176,6 +2411,9 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:geo" => Some(STD_GEO),
         "std:semver" => Some(STD_SEMVER),
         "std:units" => Some(STD_UNITS),
+        "std:cache" => Some(STD_CACHE),
+        "std:ratelimit" => Some(STD_RATELIMIT),
+        "std:diff" => Some(STD_DIFF),
         _ => None,
     }
 }
@@ -2283,7 +2521,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff", import.path),
                     ),
                 ));
             }

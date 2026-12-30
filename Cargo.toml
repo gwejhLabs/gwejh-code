@@ -1,6 +1,6 @@
 [package]
 name = "gwejh-code"
-version = "1.6.2"
+version = "1.6.3"
 description = "A compact, statically checked language for AI-assisted coding"
 edition = "2021"
 rust-version = "1.77"

@@ -1,3 +1,9 @@
+## Version 1.6.3 — std:cache, std:ratelimit, std:diff
+
+`std:cache` (LRU + TTL), `std:ratelimit` (per-key token
+bucket), and `std:diff` (LCS line diff). Time is a millisecond
+parameter. See `examples/stdlib7.gw`.
+
 ## Version 1.6.2 — [float] and [bool] arrays in Wasm
 
 Wasm now supports `[float]` and `[bool]` alongside `[int]` and

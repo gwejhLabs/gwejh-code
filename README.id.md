@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.6.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.6.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.6.2
+./gw --version  # Gwejh Code 1.6.3
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.6.2 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.6.3 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -199,6 +199,15 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.6.3** — tiga modul stdlib. `std:cache` adalah cache
+  string least-recently-used dengan TTL opsional;
+  `std:ratelimit` adalah token bucket per kunci; keduanya
+  menerima waktu sebagai parameter milidetik supaya tes
+  mengendalikan jamnya. `std:diff` memberi diff baris LCS
+  dengan awalan `  `/`- `/`+ `. Tabel checker self-hosting
+  naik ke 185 entri dan `examples/stdlib7.gw` masuk
+  subsetnya.
 
 - **1.6.2** — array `[float]` dan `[bool]` di Wasm: literal,
   index, `len`, for-in dengan atau tanpa index, parameter,

@@ -665,3 +665,25 @@ with or without spaces, or a plain number as milliseconds.
 Parsers accept a decimal fraction and round to the nearest
 byte/millisecond; negative or malformed input is an `err`, never
 a crash. See `examples/stdlib6.gw`.
+
+## Built-in modules (1.6.3 additions)
+
+### `std:cache`
+
+`cache_new(capacity, ttl_ms) -> Cache`; capacity <= 0 is
+unbounded, ttl_ms <= 0 never expires. `get(key, now_ms) -> str?`
+refreshes recency and drops expired entries; `set(key, value,
+now_ms)`, `del(key) -> bool`, `size() -> int`, `clear()`.
+
+### `std:ratelimit`
+
+`ratelimit_new(capacity, refill_per_sec) -> RateLimit`. A new
+key starts full. `allow(key, now_ms) -> bool` refills by
+elapsed time (capped) and spends one token;
+`remaining(key, now_ms) -> float`; `reset(key) -> bool`.
+
+### `std:diff`
+
+`diff_lines(before, after) -> [str]` with `  `/`- `/`+ `
+prefixes (LCS, quadratic in line count), `diff_changed` and
+`diff_count`. See `examples/stdlib7.gw`.
