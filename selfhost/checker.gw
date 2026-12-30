@@ -10,7 +10,9 @@
 // Import relatif berkas .gw diikuti transitif: path relatif terhadap
 // berkas pengimpor, deklarasi fungsi/const/record/enum/extern dari
 // semua berkas digabung, siklus dan berkas hilang ditolak, berkas
-// yang sama lewat dua jalur hanya dimuat sekali. Import std:/pkg:
+// yang sama lewat dua jalur hanya dimuat sekali. Import std:
+// yang dikenal diterima (deklarasi milik compiler), pkg: diikuti
+// dari .gw-packages ke atas seperti compiler.
 // belum didukung dan ditolak sebagai unsupported.
 //
 // Di luar subset lain (disebut apa adanya, bukan diam-diam lulus):
@@ -750,7 +752,8 @@ record Loader {
     stack: [str],
     done: [str],
     modules: [Node],
-    entry_flags: [bool]
+    entry_flags: [bool],
+    std_imports: [str]
 }
 
 // Node import berteks: import "path" (path ter-escape).
@@ -801,11 +804,50 @@ fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
     for node in module.kids {
         if node.kind == "import" {
             let imp = import_path_of(node)
-            if starts_with(imp, "std:") || starts_with(imp, "pkg:") {
-                check_fail("unsupported: import \"" + imp
-                    + "\" (checker subset tidak mengikuti import std:/pkg:)")
+            if starts_with(imp, "std:") {
+                // Modul std dikenal: deklarasinya milik compiler,
+                // fungsi std diinferensi unknown seperti builtin di
+                // luar tabel. Modul tak dikenal ditolak sama seperti
+                // compiler Rust.
+                let std_known = ["std:queue", "std:set", "std:http",
+                    "std:db", "std:https", "std:task", "std:csv",
+                    "std:config", "std:log", "std:xml", "std:ws",
+                    "std:sql", "std:ui", "std:ai", "std:image",
+                    "std:audio", "std:math", "std:path", "std:text",
+                    "std:time", "std:uuid", "std:base32",
+                    "std:jsonpath", "std:retry"]
+                if !(imp in std_known) {
+                    check_fail("unknown std module '" + imp + "'")
+                }
+                if !(imp in loader.std_imports) {
+                    loader.std_imports = append(loader.std_imports, imp)
+                }
+                continue
             }
             let target = path_join(path_dirname(path), imp)
+            if starts_with(imp, "pkg:") {
+                // pkg:name/file.gw -> .gw-packages/name/file.gw,
+                // dicari ke atas dari berkas pengimpor (maks 8
+                // tingkat), sama seperti compiler Rust.
+                let rest = substr(imp, 4, len(imp))
+                let dir = canon_path(path_dirname(path))
+                let found = ""
+                let hops = 0
+                while hops < 8 && found == "" {
+                    let cand = path_join(path_join(dir,
+                        ".gw-packages"), rest)
+                    if is_file(cand) { found = cand }
+                    let parent = path_dirname(dir)
+                    if parent == dir { hops = 8 }
+                    dir = parent
+                    hops += 1
+                }
+                if found == "" {
+                    check_fail("package '" + imp
+                        + "' not found; run gw pkg add")
+                }
+                target = found
+            }
             if !is_file(target) {
                 check_fail("cannot import '" + imp
                     + "': No such file or directory (os error 2)")
@@ -829,6 +871,25 @@ fn collect_and_check(loader: Loader) -> void {
     let c = Checker{fns: empty_fns, records: empty_records,
         enums: empty_enums, consts: empty_consts,
         env_names: empty_names, env_types: empty_types, ret_type: ""}
+    // Fungsi modul std yang diimpor: nama + tipe hasil dari tabel
+    // compiler; argumen tidak dicek (variadic unknown), hasil tetap
+    // dikenal supaya pemakaian berikutnya terinferensi.
+    let std_table = "std:ai=ai_chat:str!;std:audio=audio_tone:[int],audio_wav_bytes:bytes;std:base32=base32_decode:[bytes],base32_encode:str,base32_pow:int;std:config=config_get:str,config_parse:unknown;std:csv=csv_format:str,csv_parse:[[str]];std:db=db_del:bool,db_get:str,db_keys:[str],db_load:str,db_set:bool;std:http=http_body:str,http_get:str!,http_header:str,http_json_reply:unknown,http_path_only:str,http_post:str!,http_query_parse:unknown,http_reply:unknown,http_route_match:[,http_router_new:unknown,http_serve:int,http_status:int;std:https=https_get:str!,https_post:str!;std:image=image_solid:bytes,image_write_ppm:bool;std:jsonpath=jsonpath_bool:bool,jsonpath_exists:bool,jsonpath_float:float,jsonpath_get:[Json],jsonpath_int:int,jsonpath_str:str;std:log=log_debug:unknown,log_error:unknown,log_info:unknown,log_line:unknown,log_warn:unknown;std:math=math_factorial:int,math_is_prime:bool,math_lerp:float,math_mean:float,math_mean_int:float,math_median:float,math_stddev:float,math_variance:float;std:path=path_base:str,path_dir:str,path_ext:str,path_join:str,path_stem:str;std:queue=queue_new:unknown;std:retry=backoff_delay:int,retry:unknown;std:set=set_new:unknown;std:sql=sql_open:unknown;std:task=task_queue_new:unknown;std:text=text_initials:str,text_slug:str,text_title:str,text_truncate:str,text_word_count:int;std:time=time_add_days:int,time_ago:str,time_days_between:int,time_is_weekend:bool;std:ui=ui_blue:str,ui_bold:str,ui_box:str,ui_choose:int,ui_clear:unknown,ui_color:str,ui_confirm:bool,ui_green:str,ui_progress:str,ui_red:str,ui_select_render:str,ui_spinner:str,ui_table:str,ui_yellow:str;std:uuid=uuid_new:str,uuid_nil:str,uuid_valid:bool;std:ws=ws_connect:unknown;std:xml=xml_escape:str,xml_tag:str,xml_text:str,xml_unescape:str"
+    for imp in loader.std_imports {
+        for row in split(std_table, ";") {
+            let eq = index_of(row, "=")
+            if substr(row, 0, eq) == imp {
+                for entry in split(substr(row, eq + 1, len(row)), ",") {
+                    let colon = index_of(entry, ":")
+                    let fname = substr(entry, 0, colon)
+                    let fret = substr(entry, colon + 1, len(entry))
+                    if !map_has(c.fns, fname) {
+                        c.fns[fname] = fret + ";args\t...[unknown]"
+                    }
+                }
+            }
+        }
+    }
     let functions: [Node] = []
     let toplevel = nd("toplevel", "toplevel")
     let has_toplevel = false
@@ -956,7 +1017,7 @@ fn main() {
     let empty_modules: [Node] = []
     let empty_flags: [bool] = []
     let loader = Loader{stack: empty_stack, done: empty_done,
-        modules: empty_modules, entry_flags: empty_flags}
+        modules: empty_modules, entry_flags: empty_flags, std_imports: empty_done}
     load_module(loader, argv[0], true)
     collect_and_check(loader)
     print("ok")

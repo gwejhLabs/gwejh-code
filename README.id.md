@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.5.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.5.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.5.3
+./gw --version  # Gwejh Code 1.5.4
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.5.3 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.5.4 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -197,6 +197,17 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.5.4** — enum dan optional di Wasm, import checker, retry,
+  dan halaman status yang jujur. `gw wasm` kini mencakup enum
+  (`match`, cetak `Status.Done`), optional `T?` dengan `??`, `?.`,
+  dan `if let`; `examples/wasm3.gw` mencetak identik native dan
+  Wasm. Checker self-hosting mengikuti import `pkg:` lewat
+  `.gw-packages` dan menerima modul `std:` yang dikenal. Modul
+  baru `std:retry` dengan `backoff_delay` eksponensial terbatas.
+  Program yang terbukti satu thread meng-inline penghitung
+  kedalaman panggilan. Bagian status website tidak lagi menulis
+  batasan yang sudah dibuang di 1.3.3-1.4.0.
 
 - **1.5.3** — optimasi runtime terukur, tanpa perubahan bahasa.
   `+` / `-` / unary `-` yang terperiksa kini mengembang inline di C

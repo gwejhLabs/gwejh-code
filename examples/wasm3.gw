@@ -1,0 +1,101 @@
+// WebAssembly subset: enum and optional (T?) values.
+// Run natively with `gw run examples/wasm3.gw`, or emit WAT with
+// `gw wasm examples/wasm3.gw` and assemble it with wat2wasm.
+// Every line matches between the native and Wasm runs: enum and
+// optional values print exactly as natively ("Status.Done",
+// "none", "some(41)").
+enum Status { Pending, Done, Failed }
+
+record User {
+    name: str,
+    age: int = 0,
+    fn greet() -> str = "halo " + self.name
+}
+
+record Tugas {
+    judul: str,
+    status: Status = Status.Pending,
+    skor: int? = none,
+}
+
+fn label(s: Status) -> str {
+    match s {
+        case Status.Pending { return "pending" }
+        case Status.Done { return "done" }
+        else { return "failed" }
+    }
+}
+
+fn cari(n: int) -> int? {
+    if n > 0 { return n }
+    return none
+}
+
+fn sapa(x: int? = none, s: Status = Status.Pending) -> int {
+    return (x ?? 0) + int(s)
+}
+
+let s = Status.Done
+print(s)
+print(label(s))
+print(label(Status.Failed))
+print(str(Status.Pending) + "!")
+print(int(Status.Failed))
+if s == Status.Done { print("sama") } else { print("beda") }
+match s {
+    case Status.Done { print("selesai") }
+    else { print("belum") }
+}
+
+let kosong: int? = none
+let isi: int? = 41
+print(kosong)
+print(isi)
+print(kosong ?? 42)
+print(isi ?? 42)
+print(kosong ?? isi ?? 99)
+print(cari(7) ?? -1)
+print(cari(0) ?? -1)
+print(len(kosong))
+print(len(isi))
+if isi == cari(41) { print("isi sama") } else { print("isi beda") }
+if kosong == cari(0) { print("kosong sama") } else { print("kosong beda") }
+if let x = isi { print(x + 1) } else { print("none") }
+if let y = kosong { print(y) } else { print("kosong") }
+let pilih = true ? isi : kosong
+print(pilih ?? -3)
+let negatif: int? = -7
+print(negatif)
+print(sapa())
+print(sapa(5, Status.Done))
+
+let nama: str? = "rina"
+let tanpa: str? = none
+print(nama)
+print(tanpa ?? "-")
+print(len(nama ?? ""))
+let aktif: bool? = true
+print(aktif)
+let suhu: float? = 36.5
+print(suhu ?? 0.0)
+let berikut: Status? = Status.Failed
+print(berikut)
+print(berikut ?? Status.Pending)
+
+let u: User? = User{name: "Rina", age: 20}
+let v: User? = none
+print(u?.name ?? "-")
+print(v?.name ?? "-")
+print(u?.age ?? -1)
+print(u?.greet() ?? "-")
+print(v?.greet() ?? "-")
+
+let t = Tugas{judul: "laporan"}
+print(t.status)
+print(t.skor ?? -1)
+t.status = Status.Done
+t.skor = 90
+print(t.status)
+print(t.skor)
+t.skor = none
+print(t.skor ?? -1)

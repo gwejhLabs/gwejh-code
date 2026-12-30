@@ -1311,7 +1311,7 @@ print(total(1, 2, 3))        // 6
 print(total(...[4, 5]))      // 9, spread array ke rest
 let xs = [0, ...[1, 2], 3]   // spread di array literal
 fn sapa(nama: str, salam: str = "halo") = salam + " " + nama
-print("  andika " |> trim() |> upper())  // pipe: kiri masuk argumen pertama
+print("  rina " |> trim() |> upper())  // pipe: kiri masuk argumen pertama
 ```
 
 ### Optional `T?`, result `T!`, enum, match
@@ -1776,3 +1776,18 @@ dengan pola yang sama memakai ulang pola yang sudah dikompilasi.
 Node, dan Rust; fib rekursif masih titik lemahnya (sekitar 4x lebih
 lambat dari Go pada build `--release`), sedangkan append, concat
 string, dan regex di depan Go di mesin lab.
+
+## 47. Versi 1.5.4 — enum/optional di Wasm, checker import, retry
+
+`gw wasm` kini menerima enum dan optional: `Status.Done`,
+`match`, `let x: int? = none`, `x ?? 42`, `p?.nama`, dan
+`if let`. Contoh `examples/wasm3.gw` mencetak sama persis native
+dan Wasm. Checker self-hosting mengikuti import `pkg:` dari
+`.gw-packages` dan menerima modul `std:` yang dikenal, jadi
+program berimport tidak lagi ditolak mentah. Modul baru
+`std:retry`: `retry(3, 100, 1000, fn() -> int! { ... })`
+mengulang operasi yang gagal dengan jeda eksponensial terbatas
+`backoff_delay`. Program satu thread juga lebih ringan: penghitung
+kedalaman panggilan di-inline, fib(32) `--release` terukur 28 ms
+lawan Go 27 ms dan Rust 18 ms di mesin lab (median 9 jalan). Halaman status website diperbaiki:
+batasan lama yang sudah dibuang tidak ditulis lagi.

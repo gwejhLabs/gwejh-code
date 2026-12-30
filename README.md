@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.5.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.5.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.5.3
+./gw --version  # Gwejh Code 1.5.4
 ```
 
 ## Quick start
@@ -154,11 +154,13 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.5.3 is an early release aimed at small CLI programs on
+Version 1.5.4 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
-  Records with methods and composition cover the common cases.
+- Inheritance is single, with method override; interfaces and
+  traits cover shared behavior. Records with methods and
+  composition cover the common cases.
 - Failures are usually values (`T!` results, `ok` / `err` / `try`);
   exceptions exist for crossing many call layers.
 - `await` blocks the current thread until the future completes; it is
@@ -174,17 +176,19 @@ stated plainly so you can decide whether the language fits your program.
 - FFI callbacks capture through one closure slot per extern
   parameter, so a callback is not reentrant across nested calls to
   the same extern.
-- The self-hosting checker is a subset: it follows relative `.gw`
-  imports transitively (paths resolve against the importing file,
-  cycles and missing files are errors, `std:`/`pkg:` imports are
-  rejected as unsupported), and builtins outside its table type as
-  unknown. The Rust compiler is the authority.
+- The self-hosting checker is a subset: it follows relative `.gw` imports,
+  `pkg:` imports resolve through `.gw-packages` searched upward
+  like the compiler, known `std:` modules register their function
+  names and result types (arguments are not checked), and
+  builtins outside its table type as unknown. The Rust compiler
+  is the authority.
 - The Wasm target is a subset: int, float, bool, str, `[int]`,
-  records with int/float/bool/str/`[int]`/record/`{str: int}`
-  fields and methods, and `{str: int}` maps. Bool prints as 1/0
-  through the host imports, and division by zero or a missing map
-  key traps. Everything else errors by name; see
-  `examples/wasm.gw` and `examples/wasm2.gw`.
+  records with methods, `{str: int}` maps, enums, `match`, and
+  optionals `T?` over those types (`??`, `?.`, `if let`). Bool
+  prints as 1/0 through the host imports, and division by zero or
+  a missing map key traps. Everything else errors by name; see
+  `examples/wasm.gw`, `examples/wasm2.gw`, and
+  `examples/wasm3.gw`.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -192,6 +196,25 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.5.4** — Wasm enums and optionals, checker imports, retry,
+  and honest status pages. `gw wasm` now covers enums (`match`,
+  `Status.Done` printing), optionals `T?` with `??`, `?.`, and
+  `if let` over the supported types; `examples/wasm3.gw` prints
+  identically natively and in Wasm. The self-hosting checker
+  follows `pkg:` imports through `.gw-packages` and accepts known
+  `std:` modules instead of refusing both. New `std:retry`:
+  `retry(attempts, base_ms, cap_ms, work)` with capped exponential
+  `backoff_delay`. Programs the compiler proves single-threaded
+  (no async, spawn, or extern) inline the call-depth counter
+  instead of paying two runtime calls per user call; recursive
+  fib(32) `--release` now measures 28 ms against Go 27 ms and
+  Rust 18 ms on the lab machine (median of 9, shared host), where
+  1.5.3 lost to Go by about 4x. The website
+  status section no longer lists limitations that were removed
+  in 1.3.3-1.4.0 (inheritance, closure capture, generics,
+  interfaces, traits, async/await, threads, exceptions, tracing
+  GC, native HTTPS, full FFI); it states the limits that remain.
 
 - **1.5.3** — measured runtime optimizations, no language changes.
   Checked `+` / `-` / unary `-` now expand inline in generated C

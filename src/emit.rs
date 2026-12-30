@@ -13,7 +13,14 @@ pub fn emit(
     map: &SourceMap,
     eval: bool,
 ) -> (String, Vec<String>, bool) {
+    // Single-threaded proof for the inline depth fast path: no
+    // async functions, no spawn sites, no extern callbacks that
+    // could re-enter from a C thread.
+    let single_thread = program.iter().all(|f| !f.is_async)
+        && types.spawn_sites.is_empty()
+        && types.externs.is_empty();
     let mut c = Emitter {
+        single_thread,
         types,
         program: program.iter().map(|f| (f.name.as_str(), f)).collect(),
         enums: types.enums.iter().map(|d| (d.name.as_str(), d)).collect(),
@@ -375,6 +382,7 @@ fn const_element(e: &Expr, element: &Type) -> Option<String> {
 }
 
 struct Emitter<'a> {
+    single_thread: bool,
     types: &'a Types,
     program: HashMap<&'a str, &'a Function>,
     enums: HashMap<&'a str, &'a EnumDecl>,
@@ -392,6 +400,22 @@ struct Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
+    fn enter(&mut self, pos: u64) {
+        if self.single_thread {
+            self.line(format!("gc_enter_fast({pos});"));
+        } else {
+            self.line(format!("gc_enter({pos});"));
+        }
+    }
+
+    fn leave(&mut self) {
+        if self.single_thread {
+            self.line("gc_leave_fast();");
+        } else {
+            self.line("gc_leave();");
+        }
+    }
+
     fn line(&mut self, text: impl AsRef<str>) {
         for _ in 0..self.indent {
             self.out.push_str("    ");
@@ -525,7 +549,7 @@ impl<'a> Emitter<'a> {
         param_types.extend(params.iter().map(|t| c_type(t).to_string()));
         let mut call_values = vec!["0".to_string(), receiver];
         call_values.extend(values);
-        self.line(format!("gc_enter({pos});"));
+        self.enter(pos);
         let call = format!(
             "(({} (*)({})) {table}[{index}])({})",
             c_type(ret),
@@ -534,12 +558,12 @@ impl<'a> Emitter<'a> {
         );
         if *ret == Type::Void {
             self.line(format!("{call};"));
-            self.line("gc_leave();");
+            self.leave();
             "0".into()
         } else {
             let result = self.fresh();
             self.line(format!("{} {result} = {call};", c_type(ret)));
-            self.line("gc_leave();");
+            self.leave();
             result
         }
     }
@@ -1733,16 +1757,16 @@ impl<'a> Emitter<'a> {
                 let param_types = param_types.join(", ");
                 let mut call_values = vec![fn_value.clone()];
                 call_values.extend(values);
-                self.line(format!("gc_enter({pos});"));
+                self.enter(pos);
                 let call = format!("(({} (*)({})) {fn_value}[0].p)({})", c_type(ret), param_types, call_values.join(", "));
                 if **ret == Type::Void {
                     self.line(format!("{call};"));
-                    self.line("gc_leave();");
+                    self.leave();
                     "0".into()
                 } else {
                     let result = self.fresh();
                     self.line(format!("{} {result} = {call};", c_type(ret)));
-                    self.line("gc_leave();");
+                    self.leave();
                     result
                 }
             }
@@ -2183,16 +2207,16 @@ impl<'a> Emitter<'a> {
             return result;
         }
         let (ty, void) = (c_type(ret), *ret == Type::Void);
-        self.line(format!("gc_enter({pos});"));
+        self.enter(pos);
         let call = format!("{}({})", symbol("gw_f_", name), call_args.join(", "));
         if void {
             self.line(format!("{call};"));
-            self.line("gc_leave();");
+            self.leave();
             String::from("0")
         } else {
             let result = self.fresh();
             self.line(format!("{ty} {result} = {call};"));
-            self.line("gc_leave();");
+            self.leave();
             result
         }
     }
@@ -2213,16 +2237,16 @@ impl<'a> Emitter<'a> {
             let param_types = param_types.join(", ");
             let mut call_values = vec![fn_value.clone()];
             call_values.extend(values);
-            self.line(format!("gc_enter({pos});"));
+            self.enter(pos);
             let call = format!("(({} (*)({})) {fn_value}[0].p)({})", c_type(&ret), param_types, call_values.join(", "));
             if *ret == Type::Void {
                 self.line(format!("{call};"));
-                self.line("gc_leave();");
+                self.leave();
                 return "0".into();
             }
             let result = self.fresh();
             self.line(format!("{} {result} = {call};", c_type(&ret)));
-            self.line("gc_leave();");
+            self.leave();
             return result;
         }
         let values: Vec<_> = args.iter().map(|e| self.stage(e)).collect();

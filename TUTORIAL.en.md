@@ -161,7 +161,7 @@ print(factorial(5))            // 120
 print(greet("Rina"))         // hi Rina
 print(total(1, 2, 3))          // 6
 print(total(...[4, 5]))        // 9, spread an array into rest
-print("  andika " |> trim() |> upper())   // ANDIKA, pipe into first argument
+print("  rina " |> trim() |> upper())   // RINA, pipe into first argument
 ```
 
 The block form uses an explicit `return`. A program is either

@@ -47,8 +47,19 @@ extern const char gc_file[];
 void gc_cleanup(void);
 void gc_init(int, char **);
 void gc_enter(gc_int);
-void gc_leave(void);
 void gc_too_deep(gc_int);
+void gc_leave(void);
+/* Fast path for programs the compiler proved single-threaded (no
+ * async/spawn/extern): depth lives in one plain global, so a user
+ * call pays an increment and a compare instead of two runtime
+ * calls. gc_exc_push/gc_throw read and restore this same counter
+ * on the main thread, so exceptions stay exact. */
+extern gc_int gc_main_depth;
+extern gc_int gc_depth_limit;
+static inline void gc_enter_fast(gc_int loc) {
+    if (++gc_main_depth > gc_depth_limit) gc_too_deep(loc);
+}
+static inline void gc_leave_fast(void) { --gc_main_depth; }
 void gc_overflow(gc_int);
 /* Exceptions: throw/catch over setjmp. A frame lives on the C stack
  * of the try block; throw stores the value and longjmps to the

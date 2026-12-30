@@ -582,3 +582,14 @@ at 512 characters and 64 segments. `jsonpath_str` / `jsonpath_int`
 `jsonpath_exists(text, path)` cover the common reads. Regex and
 hashing stay core builtins (`regex_match`, `sha256`, ...), so there
 is no `std:regex` or `std:hash` module duplicating them.
+
+## Built-in modules (1.5.4 additions)
+
+### `std:retry` — retry with capped exponential backoff
+
+`retry(attempts, base_ms, cap_ms, work: fn() -> T!) -> T!` calls
+`work` until it returns `ok`, sleeping `backoff_delay(attempt,
+base_ms, cap_ms)` between attempts. Attempts clamp to 1..100 and
+delays to 0..60000 ms; when every attempt fails the last error is
+returned unchanged. `backoff_delay` doubles from `base_ms` and
+never exceeds `cap_ms`. See `examples/stdlib4.gw`.

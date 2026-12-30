@@ -1,0 +1,13 @@
+import "std:retry"
+
+// Retry: gagal dua kali, berhasil di percobaan ketiga.
+let tries = 0
+let result = retry(3, 1, 4, fn() -> int! {
+    tries += 1
+    if tries < 3 { return err("belum") }
+    return ok(42)
+})
+if ok value = result { print(value, tries) }
+print(backoff_delay(0, 100, 1000), backoff_delay(2, 100, 1000), backoff_delay(9, 100, 1000))
+let failed = retry(2, 0, 0, fn() -> str! { return err("tetap gagal") })
+if ok text = failed { print(text) } else { print("gagal sesuai rencana") }

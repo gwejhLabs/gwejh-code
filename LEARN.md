@@ -1,3 +1,14 @@
+## Version 1.5.4 — Wasm enums/optionals, checker imports, retry
+
+`gw wasm` accepts enums and optionals: `Status.Done`, `match`,
+`let x: int? = none`, `x ?? 42`, `p?.name`, `if let`.
+`examples/wasm3.gw` prints identically natively and in Wasm. The
+self-hosting checker follows `pkg:` imports through
+`.gw-packages` and accepts known `std:` modules. New `std:retry`
+repeats a fallible operation with capped exponential
+`backoff_delay`. Single-threaded programs inline the call-depth
+counter. The website status section lists only limits that remain.
+
 ## Version 1.5.3 — faster runtime, same language
 
 Nothing to relearn: every program that ran on 1.5.2 runs the same.

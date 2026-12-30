@@ -2,12 +2,19 @@
 //!
 //! Supported subset: int (i64), float (f64), bool (i32, prints as
 //! 1/0), str and [int] (length-prefixed in linear memory), records
-//! with int/float/bool/str/[int]/record/{str: int} fields (one
-//! 8-byte slot per field, passed and returned as a pointer), record
-//! methods, and {str: int} maps (a handle cell pointing at a
-//! growable entry table, so growth is visible through every alias).
-//! Functions, locals, if/while/for-range/for-array/for-map,
-//! recursion, and print of numbers and strings through the host
+//! with int/float/bool/str/[int]/record/{str: int}/enum/optional
+//! fields (one 8-byte slot per field, passed and returned as a
+//! pointer), record methods, {str: int} maps (a handle cell
+//! pointing at a growable entry table, so growth is visible
+//! through every alias), enums (an i32 variant index; print and
+//! str give "Status.Done", int gives 0 for the first variant and
+//! 1 for any other, exactly as natively), and optionals
+//! `T?` for any supported T (a pointer to an 8-byte cell holding
+//! the value, or 0 for none; print and str give "none"/"some(x)"
+//! for int/bool/str/enum inners). Functions, locals,
+//! if/while/for-range/for-array/for-map, match, if-let, `??`,
+//! `?.` field and method access, recursion, and print of numbers
+//! and strings through the host
 //! imports env.print_i64, env.print_f64, and env.print_str.
 //! Anything outside the subset is a clear error naming the
 //! construct, never a silent miscompile. Assemble with wat2wasm or
@@ -15,22 +22,31 @@
 //! way WebAssembly itself reports them.
 
 use crate::syntax::{
-    ConstDecl, Expr, ExprKind, Function, Module, RecordDecl, Stmt, StmtKind, Type,
+    ConstDecl, EnumDecl, Expr, ExprKind, Function, Module, RecordDecl, Stmt, StmtKind, Type,
 };
 use std::collections::HashMap;
 
-fn supported(ty: &Type, records: &HashMap<&str, &RecordDecl>) -> bool {
+fn supported(ty: &Type, ctx: &Ctx) -> bool {
     match ty {
         Type::Int | Type::Float | Type::Bool | Type::Str | Type::Void => true,
         Type::Array(inner) => **inner == Type::Int,
         Type::Map(value) => **value == Type::Int,
-        Type::Record(name) => records.contains_key(name.as_str()),
+        // The parser spells every named type Record(name); an enum
+        // name only becomes Type::Enum after checking, which the
+        // wasm path does not run, so both spellings count here.
+        Type::Record(name) => {
+            ctx.records.contains_key(name.as_str()) || ctx.enums.contains_key(name.as_str())
+        }
+        Type::Enum(name) => ctx.enums.contains_key(name.as_str()),
+        Type::Optional(inner) => {
+            !matches!(**inner, Type::Void | Type::Optional(_)) && supported(inner, ctx)
+        }
         _ => false,
     }
 }
 
-fn wat_type(ty: &Type, records: &HashMap<&str, &RecordDecl>) -> Result<&'static str, String> {
-    if !supported(ty, records) {
+fn wat_type(ty: &Type, ctx: &Ctx) -> Result<&'static str, String> {
+    if !supported(ty, ctx) {
         return Err(format!("wasm subset: type {ty} is not supported yet"));
     }
     Ok(match ty {
@@ -39,6 +55,16 @@ fn wat_type(ty: &Type, records: &HashMap<&str, &RecordDecl>) -> Result<&'static 
         Type::Void => "",
         _ => "i32",
     })
+}
+
+/// `none` parses as a plain variable name; the checker gives it
+/// meaning, and a local or const named `none` shadows it.
+fn is_none_expr(e: &Expr, shadowed: bool) -> bool {
+    match &e.kind {
+        ExprKind::NoneLit => true,
+        ExprKind::Var(name) => name == "none" && !shadowed,
+        _ => false,
+    }
 }
 
 fn load_instr(ty: &Type) -> &'static str {
@@ -93,10 +119,36 @@ fn kind_name(e: &Expr) -> &'static str {
 struct Ctx<'a> {
     functions: HashMap<&'a str, &'a Function>,
     records: HashMap<&'a str, &'a RecordDecl>,
+    enums: HashMap<&'a str, &'a EnumDecl>,
     consts: HashMap<&'a str, &'a ConstDecl>,
 }
 
 impl Ctx<'_> {
+    /// Resolve the parser's Record(name) spelling of an enum type
+    /// to Type::Enum(name), recursively, so type comparisons in
+    /// this backend see one spelling only.
+    fn norm(&self, ty: &Type) -> Type {
+        match ty {
+            Type::Record(name) if self.enums.contains_key(name.as_str()) => {
+                Type::Enum(name.clone())
+            }
+            Type::Array(inner) => Type::Array(Box::new(self.norm(inner))),
+            Type::Map(value) => Type::Map(Box::new(self.norm(value))),
+            Type::Optional(inner) => Type::Optional(Box::new(self.norm(inner))),
+            Type::Tuple(items) => {
+                Type::Tuple(items.iter().map(|item| self.norm(item)).collect())
+            }
+            Type::Result(ok, err) => {
+                Type::Result(Box::new(self.norm(ok)), Box::new(self.norm(err)))
+            }
+            Type::Func(params, ret) => Type::Func(
+                params.iter().map(|param| self.norm(param)).collect(),
+                Box::new(self.norm(ret)),
+            ),
+            other => other.clone(),
+        }
+    }
+
     fn const_type(&self, decl: &ConstDecl) -> Result<Type, String> {
         Ok(match &decl.value.kind {
             ExprKind::Int(_) => Type::Int,
@@ -126,7 +178,7 @@ impl Ctx<'_> {
     /// (`fn f(x: int) = x + 1` parses with no declared return).
     fn ret_of(&self, function: &Function, depth: usize) -> Type {
         if let Some(ret) = &function.ret {
-            return ret.clone();
+            return self.norm(ret);
         }
         if depth > 16 {
             return Type::Void;
@@ -136,7 +188,11 @@ impl Ctx<'_> {
             ..
         }] = function.body.as_slice()
         {
-            let locals: HashMap<String, Type> = function.args.iter().cloned().collect();
+            let locals: HashMap<String, Type> = function
+                .args
+                .iter()
+                .map(|(name, ty)| (name.clone(), self.norm(ty)))
+                .collect();
             if let Ok(ty) = self.infer(value, &locals, depth + 1) {
                 return ty;
             }
@@ -159,6 +215,12 @@ impl Ctx<'_> {
                 Some(ty) => ty.clone(),
                 None => match self.consts.get(name.as_str()) {
                     Some(decl) => self.const_type(decl)?,
+                    None if name == "none" => {
+                        return Err(
+                            "wasm subset: none needs an optional type context, as in let x: int? = none"
+                                .into(),
+                        );
+                    }
                     None => {
                         return Err(format!("wasm subset: unknown variable '{name}'"));
                     }
@@ -186,6 +248,19 @@ impl Ctx<'_> {
                 Type::Record(name.clone())
             }
             ExprKind::Field(base, field) => {
+                // `Status.Done`: an enum variant, not a field access.
+                if let ExprKind::Var(name) = &base.kind {
+                    if !locals.contains_key(name) {
+                        if let Some(decl) = self.enums.get(name.as_str()) {
+                            if !decl.variants.iter().any(|v| v == field) {
+                                return Err(format!(
+                                    "wasm subset: enum {name} has no variant '{field}'"
+                                ));
+                            }
+                            return Ok(Type::Enum(name.clone()));
+                        }
+                    }
+                }
                 let base_ty = self.infer(base, locals, depth)?;
                 let Type::Record(name) = &base_ty else {
                     return Err(format!(
@@ -196,10 +271,43 @@ impl Ctx<'_> {
                 decl.fields
                     .iter()
                     .find(|(fname, _)| fname == field)
-                    .map(|(_, ty)| ty.clone())
+                    .map(|(_, ty)| self.norm(ty))
                     .ok_or_else(|| {
                         format!("wasm subset: record {name} has no field '{field}'")
                     })?
+            }
+            ExprKind::OptField(base, field) => {
+                let base_ty = self.infer(base, locals, depth)?;
+                let Type::Optional(inner) = &base_ty else {
+                    return Err(format!(
+                        "wasm subset: '?.{field}' needs an optional record, got {base_ty}"
+                    ));
+                };
+                let Type::Record(name) = &**inner else {
+                    return Err(format!(
+                        "wasm subset: '?.{field}' needs an optional record, got {base_ty}"
+                    ));
+                };
+                let decl = self.records[name.as_str()];
+                let field_ty = decl
+                    .fields
+                    .iter()
+                    .find(|(fname, _)| fname == field)
+                    .map(|(_, ty)| self.norm(ty))
+                    .ok_or_else(|| {
+                        format!("wasm subset: record {name} has no field '{field}'")
+                    })?;
+                // An already-optional field stays as it is (flattened).
+                match field_ty {
+                    Type::Optional(_) => field_ty,
+                    other => Type::Optional(Box::new(other)),
+                }
+            }
+            ExprKind::NoneLit => {
+                return Err(
+                    "wasm subset: none needs an optional type context, as in let x: int? = none"
+                        .into(),
+                );
             }
             ExprKind::Index(base, _) => match self.infer(base, locals, depth)? {
                 Type::Array(inner) => *inner,
@@ -212,7 +320,33 @@ impl Ctx<'_> {
                 }
             },
             ExprKind::Unary(_, inner) => self.infer(inner, locals, depth)?,
-            ExprKind::Binary(op, left, _) => match op.as_str() {
+            ExprKind::Binary(op, left, right) => match op.as_str() {
+                "??" => {
+                    let left_ty = self.infer(left, locals, depth)?;
+                    let Type::Optional(inner) = &left_ty else {
+                        return Err(format!(
+                            "wasm subset: '??' needs an optional on the left, got {left_ty}"
+                        ));
+                    };
+                    if is_none_expr(
+                        right,
+                        locals.contains_key("none")
+                            || self.consts.contains_key("none"),
+                    ) {
+                        return Ok(left_ty);
+                    }
+                    let right_ty = self.infer(right, locals, depth)?;
+                    if right_ty == **inner {
+                        (**inner).clone()
+                    } else if right_ty == left_ty {
+                        left_ty
+                    } else {
+                        return Err(format!(
+                            "wasm subset: '??' fallback is {right_ty}, expected {} or {left_ty}",
+                            **inner
+                        ));
+                    }
+                }
                 "&&" | "||" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" => Type::Bool,
                 "+" => {
                     let left_ty = self.infer(left, locals, depth)?;
@@ -224,9 +358,46 @@ impl Ctx<'_> {
                 }
                 _ => self.infer(left, locals, depth)?,
             },
-            ExprKind::Choose(_, yes, no) => self
-                .infer(yes, locals, depth)
-                .or_else(|_| self.infer(no, locals, depth))?,
+            ExprKind::Choose(_, yes, no) => {
+                let yes_ty = self.infer(yes, locals, depth).ok();
+                let no_ty = self.infer(no, locals, depth).ok();
+                match (yes_ty, no_ty) {
+                    (Some(a), Some(b)) if a == b => a,
+                    (Some(Type::Optional(inner)), Some(b)) if *inner == b => {
+                        Type::Optional(inner)
+                    }
+                    (Some(a), Some(Type::Optional(inner))) if a == *inner => {
+                        Type::Optional(inner)
+                    }
+                    (Some(a), None)
+                        if is_none_expr(
+                            no,
+                            locals.contains_key("none")
+                                || self.consts.contains_key("none"),
+                        ) =>
+                    {
+                        match a {
+                            Type::Optional(_) => a,
+                            other => Type::Optional(Box::new(other)),
+                        }
+                    }
+                    (None, Some(b))
+                        if is_none_expr(
+                            yes,
+                            locals.contains_key("none")
+                                || self.consts.contains_key("none"),
+                        ) =>
+                    {
+                        match b {
+                            Type::Optional(_) => b,
+                            other => Type::Optional(Box::new(other)),
+                        }
+                    }
+                    (Some(a), _) => a,
+                    (None, Some(b)) => b,
+                    (None, None) => self.infer(yes, locals, depth)?,
+                }
+            }
             ExprKind::Call(name, args) => match name.as_str() {
                 "print" => Type::Void,
                 "len" | "int" => Type::Int,
@@ -270,21 +441,41 @@ impl Ctx<'_> {
                     }
                 },
             },
-            ExprKind::MethodCall(base, method, _, _) => {
+            ExprKind::MethodCall(base, method, _, optional) => {
                 let base_ty = self.infer(base, locals, depth)?;
-                let Type::Record(name) = &base_ty else {
+                let record_ty = if *optional {
+                    match &base_ty {
+                        Type::Optional(inner) => (**inner).clone(),
+                        other => {
+                            return Err(format!(
+                                "wasm subset: '?.{method}()' needs an optional record, got {other}"
+                            ));
+                        }
+                    }
+                } else {
+                    base_ty.clone()
+                };
+                let Type::Record(name) = &record_ty else {
                     return Err(format!(
                         "wasm subset: method '{method}' on {base_ty} is not supported yet"
                     ));
                 };
                 let full = format!("{name}.{method}");
-                match self.functions.get(full.as_str()) {
+                let ret = match self.functions.get(full.as_str()) {
                     Some(function) => self.ret_of(function, depth + 1),
                     None => {
                         return Err(format!(
                             "wasm subset: record {name} has no method '{method}'"
                         ));
                     }
+                };
+                if *optional {
+                    match ret {
+                        Type::Optional(_) | Type::Void => ret,
+                        other => Type::Optional(Box::new(other)),
+                    }
+                } else {
+                    ret
                 }
             }
             other => {
@@ -386,6 +577,174 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    fn str_literal(&mut self, text: &str) {
+        let addr = self.next_addr;
+        self.next_addr += 4 + text.len() as i32;
+        self.literals.push((addr, text.to_string()));
+        self.line(&format!("i32.const {addr}"));
+    }
+
+    /// Box the value already on the stack into a fresh optional
+    /// cell (8 bytes, the value in the first slot) and leave the
+    /// cell pointer on the stack.
+    fn box_value(&mut self, inner: &Type) -> Result<(), String> {
+        let value = self.fresh(wat_type(inner, self.ctx)?);
+        self.line(&format!("local.set ${value}"));
+        let cell = self.fresh("i32");
+        self.line("i32.const 8");
+        self.line("call $alloc");
+        self.line(&format!("local.set ${cell}"));
+        self.line(&format!("local.get ${cell}"));
+        self.line(&format!("local.get ${value}"));
+        self.line(store_instr(inner));
+        self.line(&format!("local.get ${cell}"));
+        Ok(())
+    }
+
+    /// Emit `e` where a value of type `expected` is needed. This is
+    /// where optional coercion happens: `none` becomes 0 and a
+    /// plain T is boxed into a T? cell. A plain type mismatch is
+    /// an error here, because `gw wasm` does not run the checker.
+    fn expr_expected(&mut self, e: &Expr, expected: &Type) -> Result<(), String> {
+        let expected = &self.ctx.norm(expected);
+        if let Type::Optional(inner) = expected {
+            if is_none_expr(
+                e,
+                self.locals.contains_key("none")
+                    || self.ctx.consts.contains_key("none"),
+            ) {
+                self.line("i32.const 0");
+                return Ok(());
+            }
+            match self.infer(e) {
+                Ok(ty) if ty == *expected => return self.expr(e),
+                Ok(ty) if ty == **inner => {
+                    self.expr(e)?;
+                    return self.box_value(inner);
+                }
+                Ok(ty) => {
+                    return Err(format!(
+                        "wasm subset: expected {expected}, got {ty}"
+                    ));
+                }
+                Err(_) => {
+                    // An empty array/map literal has no inferable
+                    // type of its own; box it when that is the inner.
+                    let empty_literal = match &e.kind {
+                        ExprKind::Array(items) => items.is_empty(),
+                        ExprKind::Map(entries) => entries.is_empty(),
+                        _ => false,
+                    };
+                    if empty_literal
+                        && matches!(&**inner, Type::Array(_) | Type::Map(_))
+                    {
+                        self.expr(e)?;
+                        return self.box_value(inner);
+                    }
+                    return self.expr(e);
+                }
+            }
+        }
+        if let Ok(ty) = self.infer(e) {
+            if ty != *expected {
+                return Err(format!(
+                    "wasm subset: expected {expected}, got {ty}"
+                ));
+            }
+        }
+        self.expr(e)
+    }
+
+    /// Convert the value already on the stack to a str pointer,
+    /// matching native print/str formatting: "Status.Done",
+    /// "true"/"false", "none"/"some(x)".
+    fn str_of_value(&mut self, ty: &Type) -> Result<(), String> {
+        match ty {
+            Type::Str => Ok(()),
+            Type::Int => {
+                self.line("call $i64_to_str");
+                Ok(())
+            }
+            Type::Bool => {
+                self.line("if (result i32)");
+                self.depth += 1;
+                self.str_literal("true");
+                self.depth -= 1;
+                self.line("else");
+                self.depth += 1;
+                self.str_literal("false");
+                self.depth -= 1;
+                self.line("end");
+                Ok(())
+            }
+            Type::Enum(name) => {
+                let decl = *self.ctx.enums.get(name.as_str()).ok_or_else(|| {
+                    format!("wasm subset: unknown enum '{name}'")
+                })?;
+                if decl.variants.is_empty() {
+                    return Err(format!("wasm subset: enum {name} has no variants"));
+                }
+                let tmp = self.fresh("i32");
+                self.line(&format!("local.set ${tmp}"));
+                let (last, rest) = decl.variants.split_last().unwrap();
+                for (i, variant) in rest.iter().enumerate() {
+                    self.line(&format!("local.get ${tmp}"));
+                    self.line(&format!("i32.const {i}"));
+                    self.line("i32.eq");
+                    self.line("if (result i32)");
+                    self.depth += 1;
+                    self.str_literal(&format!("{name}.{variant}"));
+                    self.depth -= 1;
+                    self.line("else");
+                    self.depth += 1;
+                }
+                self.str_literal(&format!("{name}.{last}"));
+                for _ in rest {
+                    self.depth -= 1;
+                    self.line("end");
+                }
+                Ok(())
+            }
+            Type::Optional(inner)
+                if matches!(
+                    &**inner,
+                    Type::Int | Type::Bool | Type::Str | Type::Enum(_)
+                ) =>
+            {
+                let tmp = self.fresh("i32");
+                self.line(&format!("local.set ${tmp}"));
+                self.line(&format!("local.get ${tmp}"));
+                self.line("i32.eqz");
+                self.line("if (result i32)");
+                self.depth += 1;
+                self.str_literal("none");
+                self.depth -= 1;
+                self.line("else");
+                self.depth += 1;
+                self.str_literal("some(");
+                self.line(&format!("local.get ${tmp}"));
+                self.line(load_instr(inner));
+                if matches!(&**inner, Type::Enum(_)) {
+                    // Native parity: an enum inside an optional
+                    // prints as its raw index, some(2), not its name.
+                    self.line("i64.extend_i32_u");
+                    self.line("call $i64_to_str");
+                } else {
+                    self.str_of_value(inner)?;
+                }
+                self.line("call $str_concat");
+                self.str_literal(")");
+                self.line("call $str_concat");
+                self.depth -= 1;
+                self.line("end");
+                Ok(())
+            }
+            other => Err(format!(
+                "wasm subset: str({other}) formatting is not supported yet"
+            )),
+        }
+    }
+
     fn expr(&mut self, e: &Expr) -> Result<(), String> {
         match &e.kind {
             ExprKind::Int(n) => self.line(&format!("i64.const {n}")),
@@ -397,6 +756,11 @@ impl Emitter<'_> {
                 } else if let Some(decl) = self.ctx.consts.get(name.as_str()) {
                     let value = decl.value.clone();
                     self.expr(&value)?;
+                } else if name == "none" {
+                    return Err(
+                        "wasm subset: none needs an optional type context, as in let x: int? = none"
+                            .into(),
+                    );
                 } else {
                     return Err(format!("wasm subset: unknown variable '{name}'"));
                 }
@@ -464,6 +828,40 @@ impl Emitter<'_> {
                     self.line("call $map_has");
                     return Ok(());
                 }
+                if op == "??" {
+                    // Short-circuit: the fallback runs only for none.
+                    let result_ty = self.infer(e)?;
+                    let left_ty = self.infer(left)?;
+                    let Type::Optional(inner) = &left_ty else {
+                        return Err(format!(
+                            "wasm subset: '??' needs an optional on the left, got {left_ty}"
+                        ));
+                    };
+                    let inner = (**inner).clone();
+                    let tmp = self.fresh("i32");
+                    self.expr(left)?;
+                    self.line(&format!("local.set ${tmp}"));
+                    self.line(&format!("local.get ${tmp}"));
+                    self.line("i32.eqz");
+                    self.line(&format!(
+                        "if (result {})",
+                        wat_type(&result_ty, self.ctx)?
+                    ));
+                    self.depth += 1;
+                    self.expr_expected(right, &result_ty)?;
+                    self.depth -= 1;
+                    self.line("else");
+                    self.depth += 1;
+                    if result_ty == left_ty {
+                        self.line(&format!("local.get ${tmp}"));
+                    } else {
+                        self.line(&format!("local.get ${tmp}"));
+                        self.line(load_instr(&inner));
+                    }
+                    self.depth -= 1;
+                    self.line("end");
+                    return Ok(());
+                }
                 let left_ty = self.infer(left)?;
                 let right_ty = self.infer(right)?;
                 if left_ty != right_ty {
@@ -478,7 +876,7 @@ impl Emitter<'_> {
                             self.expr(right)?;
                             self.line("call $str_eq");
                         }
-                        Type::Int | Type::Float | Type::Bool => {
+                        Type::Int | Type::Float | Type::Bool | Type::Enum(_) => {
                             self.expr(left)?;
                             self.expr(right)?;
                             let prefix = match left_ty {
@@ -491,6 +889,64 @@ impl Emitter<'_> {
                                 if op == "==" { "eq" } else { "ne" }
                             ));
                             return Ok(());
+                        }
+                        Type::Optional(inner) => {
+                            let inner = (**inner).clone();
+                            if !matches!(
+                                inner,
+                                Type::Int
+                                    | Type::Float
+                                    | Type::Bool
+                                    | Type::Str
+                                    | Type::Enum(_)
+                            ) {
+                                return Err(format!(
+                                    "wasm subset: structural equality on {left_ty} is not supported yet"
+                                ));
+                            }
+                            let a = self.fresh("i32");
+                            self.expr(left)?;
+                            self.line(&format!("local.set ${a}"));
+                            let b = self.fresh("i32");
+                            self.expr(right)?;
+                            self.line(&format!("local.set ${b}"));
+                            // Both none, or both some with equal inners.
+                            self.line(&format!("local.get ${a}"));
+                            self.line("i32.eqz");
+                            self.line(&format!("local.get ${b}"));
+                            self.line("i32.eqz");
+                            self.line("i32.and");
+                            self.line("if (result i32)");
+                            self.depth += 1;
+                            self.line("i32.const 1");
+                            self.depth -= 1;
+                            self.line("else");
+                            self.depth += 1;
+                            self.line(&format!("local.get ${a}"));
+                            self.line("i32.eqz");
+                            self.line(&format!("local.get ${b}"));
+                            self.line("i32.eqz");
+                            self.line("i32.or");
+                            self.line("if (result i32)");
+                            self.depth += 1;
+                            self.line("i32.const 0");
+                            self.depth -= 1;
+                            self.line("else");
+                            self.depth += 1;
+                            self.line(&format!("local.get ${a}"));
+                            self.line(load_instr(&inner));
+                            self.line(&format!("local.get ${b}"));
+                            self.line(load_instr(&inner));
+                            match inner {
+                                Type::Str => self.line("call $str_eq"),
+                                Type::Int => self.line("i64.eq"),
+                                Type::Float => self.line("f64.eq"),
+                                _ => self.line("i32.eq"),
+                            }
+                            self.depth -= 1;
+                            self.line("end");
+                            self.depth -= 1;
+                            self.line("end");
                         }
                         other => {
                             return Err(format!(
@@ -544,18 +1000,18 @@ impl Emitter<'_> {
             }
             ExprKind::Choose(cond, yes, no) => {
                 let ty = self.infer(e)?;
-                let result = wat_type(&ty, &self.ctx.records)?;
+                let result = wat_type(&ty, self.ctx)?;
                 if result.is_empty() {
                     return Err("wasm subset: ternary with a void branch".into());
                 }
                 self.expr(cond)?;
                 self.line(&format!("if (result {result})"));
                 self.depth += 1;
-                self.expr(yes)?;
+                self.expr_expected(yes, &ty)?;
                 self.depth -= 1;
                 self.line("else");
                 self.depth += 1;
-                self.expr(no)?;
+                self.expr_expected(no, &ty)?;
                 self.depth -= 1;
                 self.line("end");
             }
@@ -642,12 +1098,30 @@ impl Emitter<'_> {
                     self.line(&format!("local.get ${tmp}"));
                     self.line(&format!("i32.const {}", i * 8));
                     self.line("i32.add");
-                    self.expr(value)?;
+                    self.expr_expected(value, field_ty)?;
                     self.line(store_instr(field_ty));
                 }
                 self.line(&format!("local.get ${tmp}"));
             }
             ExprKind::Field(base, field) => {
+                // `Status.Done`: an enum variant index.
+                if let ExprKind::Var(name) = &base.kind {
+                    if !self.locals.contains_key(name) {
+                        if let Some(decl) = self.ctx.enums.get(name.as_str()) {
+                            let index = decl
+                                .variants
+                                .iter()
+                                .position(|v| v == field)
+                                .ok_or_else(|| {
+                                    format!(
+                                        "wasm subset: enum {name} has no variant '{field}'"
+                                    )
+                                })?;
+                            self.line(&format!("i32.const {index}"));
+                            return Ok(());
+                        }
+                    }
+                }
                 let base_ty = self.infer(base)?;
                 let Type::Record(name) = &base_ty else {
                     return Err(format!(
@@ -660,7 +1134,7 @@ impl Emitter<'_> {
                     .iter()
                     .enumerate()
                     .find(|(_, (fname, _))| fname == field)
-                    .map(|(i, (_, ty))| (i, ty.clone()))
+                    .map(|(i, (_, ty))| (i, self.ctx.norm(ty)))
                     .ok_or_else(|| {
                         format!("wasm subset: record {name} has no field '{field}'")
                     })?;
@@ -671,6 +1145,58 @@ impl Emitter<'_> {
                 self.line(&format!("i32.const {}", index * 8));
                 self.line("i32.add");
                 self.line(load_instr(&field_ty));
+            }
+            ExprKind::OptField(base, field) => {
+                let result_ty = self.infer(e)?;
+                let base_ty = self.infer(base)?;
+                let Type::Optional(inner) = &base_ty else {
+                    return Err(format!(
+                        "wasm subset: '?.{field}' needs an optional record, got {base_ty}"
+                    ));
+                };
+                let Type::Record(name) = &**inner else {
+                    return Err(format!(
+                        "wasm subset: '?.{field}' needs an optional record, got {base_ty}"
+                    ));
+                };
+                let decl = self.ctx.records[name.as_str()];
+                let (index, field_ty) = decl
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (fname, _))| fname == field)
+                    .map(|(i, (_, ty))| (i, self.ctx.norm(ty)))
+                    .ok_or_else(|| {
+                        format!("wasm subset: record {name} has no field '{field}'")
+                    })?;
+                let tmp = self.fresh("i32");
+                self.expr(base)?;
+                self.line(&format!("local.set ${tmp}"));
+                self.line(&format!("local.get ${tmp}"));
+                self.line("i32.eqz");
+                self.line("if (result i32)");
+                self.depth += 1;
+                self.line("i32.const 0");
+                self.depth -= 1;
+                self.line("else");
+                self.depth += 1;
+                // The cell holds the record pointer.
+                self.line(&format!("local.get ${tmp}"));
+                self.line("i32.load");
+                self.line(&format!("i32.const {}", index * 8));
+                self.line("i32.add");
+                self.line(load_instr(&field_ty));
+                if result_ty != field_ty {
+                    self.box_value(&field_ty)?;
+                }
+                self.depth -= 1;
+                self.line("end");
+            }
+            ExprKind::NoneLit => {
+                return Err(
+                    "wasm subset: none needs an optional type context, as in let x: int? = none"
+                        .into(),
+                );
             }
             ExprKind::Index(base, index) => {
                 let base_ty = self.infer(base)?;
@@ -711,9 +1237,21 @@ impl Emitter<'_> {
                 self.line(&format!("i32.const {addr}"));
             }
             ExprKind::Call(name, args) => self.call(name, args)?,
-            ExprKind::MethodCall(base, method, args, _) => {
+            ExprKind::MethodCall(base, method, args, optional) => {
                 let base_ty = self.infer(base)?;
-                let Type::Record(record) = &base_ty else {
+                let record_ty = if *optional {
+                    match &base_ty {
+                        Type::Optional(inner) => (**inner).clone(),
+                        other => {
+                            return Err(format!(
+                                "wasm subset: '?.{method}()' needs an optional record, got {other}"
+                            ));
+                        }
+                    }
+                } else {
+                    base_ty.clone()
+                };
+                let Type::Record(record) = &record_ty else {
                     return Err(format!(
                         "wasm subset: method '{method}' on {base_ty} is not supported yet"
                     ));
@@ -722,9 +1260,49 @@ impl Emitter<'_> {
                 let function = *self.ctx.functions.get(full.as_str()).ok_or_else(|| {
                     format!("wasm subset: record {record} has no method '{method}'")
                 })?;
+                if !*optional {
+                    self.expr(base)?;
+                    self.call_args(function, args, 1)?;
+                    self.line(&format!("call ${full}"));
+                    return Ok(());
+                }
+                // `u?.greet()`: none stays none, the method runs
+                // only on a present record, and a plain return
+                // value is boxed into the optional result.
+                let ret = self.ctx.ret_of(function, 0);
+                let tmp = self.fresh("i32");
                 self.expr(base)?;
-                self.call_args(function, args, 1)?;
-                self.line(&format!("call ${full}"));
+                self.line(&format!("local.set ${tmp}"));
+                self.line(&format!("local.get ${tmp}"));
+                self.line("i32.eqz");
+                if ret == Type::Void {
+                    self.line("if");
+                    self.depth += 1;
+                    self.line("else");
+                    self.depth += 1;
+                    self.line(&format!("local.get ${tmp}"));
+                    self.line("i32.load");
+                    self.call_args(function, args, 1)?;
+                    self.line(&format!("call ${full}"));
+                    self.depth -= 1;
+                    self.line("end");
+                } else {
+                    self.line("if (result i32)");
+                    self.depth += 1;
+                    self.line("i32.const 0");
+                    self.depth -= 1;
+                    self.line("else");
+                    self.depth += 1;
+                    self.line(&format!("local.get ${tmp}"));
+                    self.line("i32.load");
+                    self.call_args(function, args, 1)?;
+                    self.line(&format!("call ${full}"));
+                    if !matches!(ret, Type::Optional(_)) {
+                        self.box_value(&ret)?;
+                    }
+                    self.depth -= 1;
+                    self.line("end");
+                }
             }
             other => {
                 let _ = other;
@@ -754,14 +1332,16 @@ impl Emitter<'_> {
                 args.len()
             ));
         }
-        for arg in args {
-            self.expr(arg)?;
+        for (i, arg) in args.iter().enumerate() {
+            let param_ty = function.args[skip + i].1.clone();
+            self.expr_expected(arg, &param_ty)?;
         }
         for i in args.len()..params {
             match function.defaults.get(skip + i).and_then(|d| d.as_ref()) {
                 Some(default) => {
                     let default = default.clone();
-                    self.expr(&default)?;
+                    let param_ty = function.args[skip + i].1.clone();
+                    self.expr_expected(&default, &param_ty)?;
                 }
                 None => {
                     return Err(format!(
@@ -803,6 +1383,21 @@ impl Emitter<'_> {
                             self.line("i64.extend_i32_u");
                             self.line("call $print_i64");
                         }
+                        ty @ (Type::Enum(_) | Type::Optional(_)) => {
+                            self.expr(arg)?;
+                            self.str_of_value(&ty).map_err(|_| {
+                                format!(
+                                    "wasm subset: print of {ty} is not supported yet"
+                                )
+                            })?;
+                            let tmp = self.fresh("i32");
+                            self.line(&format!("local.tee ${tmp}"));
+                            self.line("i32.const 4");
+                            self.line("i32.add");
+                            self.line(&format!("local.get ${tmp}"));
+                            self.line("call $str_len");
+                            self.line("call $print_str");
+                        }
                         other => {
                             return Err(format!(
                                 "wasm subset: print of {other} is not supported yet"
@@ -821,6 +1416,11 @@ impl Emitter<'_> {
                     Type::Map(_) => {
                         self.expr(&args[0])?;
                         self.line("call $map_len");
+                    }
+                    Type::Optional(_) => {
+                        self.expr(&args[0])?;
+                        self.line("i32.const 0");
+                        self.line("i32.ne");
                     }
                     other => {
                         return Err(format!(
@@ -860,6 +1460,13 @@ impl Emitter<'_> {
                 match ty {
                     Type::Float => self.line("i64.trunc_f64_s"),
                     Type::Bool => self.line("i64.extend_i32_u"),
+                    // Native parity: int(enum) is 0 for the first
+                    // variant and 1 for any other, not the index.
+                    Type::Enum(_) => {
+                        self.line("i32.const 0");
+                        self.line("i32.ne");
+                        self.line("i64.extend_i32_u");
+                    }
                     Type::Int => {}
                     other => {
                         return Err(format!(
@@ -890,12 +1497,8 @@ impl Emitter<'_> {
             }
             "str" if args.len() == 1 => {
                 let ty = self.infer(&args[0])?;
-                if ty != Type::Str {
-                    return Err(format!(
-                        "wasm subset: str({ty}) formatting is not supported yet"
-                    ));
-                }
                 self.expr(&args[0])?;
+                self.str_of_value(&ty)?;
             }
             "abs" if args.len() == 1 => {
                 let ty = self.infer(&args[0])?;
@@ -1037,11 +1640,11 @@ impl Emitter<'_> {
         match &stmt.kind {
             StmtKind::Let(name, annotation, value) => {
                 let ty = match annotation {
-                    Some(ty) => ty.clone(),
+                    Some(ty) => self.ctx.norm(ty),
                     None => self.infer(value)?,
                 };
-                wat_type(&ty, &self.ctx.records)?;
-                self.expr(value)?;
+                wat_type(&ty, self.ctx)?;
+                self.expr_expected(value, &ty)?;
                 self.locals.insert(name.clone(), ty);
                 self.line(&format!("local.set ${name}"));
             }
@@ -1054,7 +1657,7 @@ impl Emitter<'_> {
                         self.line(&format!("local.get ${name}"));
                         self.compound(&ty, op, value)?;
                     } else {
-                        self.expr(value)?;
+                        self.expr_expected(value, &ty)?;
                     }
                     self.line(&format!("local.set ${name}"));
                 }
@@ -1071,7 +1674,7 @@ impl Emitter<'_> {
                         .iter()
                         .enumerate()
                         .find(|(_, (fname, _))| fname == field)
-                        .map(|(i, (_, ty))| (i, ty.clone()))
+                        .map(|(i, (_, ty))| (i, self.ctx.norm(ty)))
                         .ok_or_else(|| {
                             format!(
                                 "wasm subset: record {record} has no field '{field}'"
@@ -1080,7 +1683,7 @@ impl Emitter<'_> {
                     let tmp = self.fresh("i32");
                     self.expr(base)?;
                     self.line(&format!("local.set ${tmp}"));
-                    let value_tmp = self.fresh(wat_type(&field_ty, &self.ctx.records)?);
+                    let value_tmp = self.fresh(wat_type(&field_ty, self.ctx)?);
                     if let Some(op) = op {
                         self.line(&format!("local.get ${tmp}"));
                         self.line(&format!("i32.const {}", index * 8));
@@ -1088,7 +1691,7 @@ impl Emitter<'_> {
                         self.line(load_instr(&field_ty));
                         self.compound(&field_ty, op, value)?;
                     } else {
-                        self.expr(value)?;
+                        self.expr_expected(value, &field_ty)?;
                     }
                     self.line(&format!("local.set ${value_tmp}"));
                     self.line(&format!("local.get ${tmp}"));
@@ -1187,7 +1790,18 @@ impl Emitter<'_> {
             },
             StmtKind::Return(value) => {
                 match value {
-                    Some(value) => self.expr(value)?,
+                    Some(value) => {
+                        let ret = self.ret.clone();
+                        if ret == Type::Void {
+                            let value_ty = self.infer(value).unwrap_or(Type::Void);
+                            self.expr(value)?;
+                            if value_ty != Type::Void {
+                                self.line("drop");
+                            }
+                        } else {
+                            self.expr_expected(value, &ret)?;
+                        }
+                    }
                     None if self.ret != Type::Void => {
                         self.line(match self.ret {
                             Type::Float => "f64.const 0",
@@ -1206,6 +1820,57 @@ impl Emitter<'_> {
                     self.line("drop");
                 }
             }
+            StmtKind::Match(subject, cases, otherwise) => {
+                let ty = self.infer(subject)?;
+                if !matches!(
+                    ty,
+                    Type::Int | Type::Float | Type::Bool | Type::Str | Type::Enum(_)
+                ) {
+                    return Err(format!(
+                        "wasm subset: match on {ty} is not supported yet"
+                    ));
+                }
+                // The subject is evaluated once, then compared
+                // against each case in order.
+                let tmp = self.fresh(wat_type(&ty, self.ctx)?);
+                self.expr(subject)?;
+                self.line(&format!("local.set ${tmp}"));
+                self.match_chain(&tmp, &ty, cases, otherwise)?;
+            }
+            StmtKind::IfLet(name, source, yes, no, is_ok) => {
+                if *is_ok {
+                    return Err(
+                        "wasm subset: if ok (result) is not supported yet".into(),
+                    );
+                }
+                let source_ty = self.infer(source)?;
+                let Type::Optional(inner) = &source_ty else {
+                    return Err(format!(
+                        "wasm subset: if let needs an optional, got {source_ty}"
+                    ));
+                };
+                let inner = (**inner).clone();
+                wat_type(&inner, self.ctx)?;
+                let tmp = self.fresh("i32");
+                self.expr(source)?;
+                self.line(&format!("local.set ${tmp}"));
+                self.line(&format!("local.get ${tmp}"));
+                self.line("if");
+                self.depth += 1;
+                self.line(&format!("local.get ${tmp}"));
+                self.line(load_instr(&inner));
+                self.locals.insert(name.clone(), inner);
+                self.line(&format!("local.set ${name}"));
+                self.block(yes)?;
+                self.depth -= 1;
+                if !no.is_empty() {
+                    self.line("else");
+                    self.depth += 1;
+                    self.block(no)?;
+                    self.depth -= 1;
+                }
+                self.line("end");
+            }
             StmtKind::Provide(_, body) => self.block(body)?,
             other => {
                 let name = match other {
@@ -1221,6 +1886,47 @@ impl Emitter<'_> {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// Emit the case chain of a match whose subject is already in
+    /// `tmp`: compare, run the first matching body, else fall
+    /// through to `otherwise` (which may be empty).
+    fn match_chain(
+        &mut self,
+        tmp: &str,
+        ty: &Type,
+        cases: &[(Expr, Vec<Stmt>)],
+        otherwise: &[Stmt],
+    ) -> Result<(), String> {
+        let Some(((pattern, body), rest)) = cases.split_first() else {
+            return self.block(otherwise);
+        };
+        let pattern_ty = self.infer(pattern)?;
+        if pattern_ty != *ty {
+            return Err(format!(
+                "wasm subset: match case is {pattern_ty}, subject is {ty}"
+            ));
+        }
+        self.line(&format!("local.get ${tmp}"));
+        self.expr(pattern)?;
+        match ty {
+            Type::Str => self.line("call $str_eq"),
+            Type::Int => self.line("i64.eq"),
+            Type::Float => self.line("f64.eq"),
+            _ => self.line("i32.eq"),
+        }
+        self.line("if");
+        self.depth += 1;
+        self.block(body)?;
+        self.depth -= 1;
+        if !rest.is_empty() || !otherwise.is_empty() {
+            self.line("else");
+            self.depth += 1;
+            self.match_chain(tmp, ty, rest, otherwise)?;
+            self.depth -= 1;
+        }
+        self.line("end");
         Ok(())
     }
 
@@ -1397,7 +2103,7 @@ fn collect_locals(
         match &stmt.kind {
             StmtKind::Let(name, annotation, value) => {
                 let ty = match annotation {
-                    Some(ty) => ty.clone(),
+                    Some(ty) => ctx.norm(ty),
                     None => ctx.infer(value, locals, 0).unwrap_or(Type::Int),
                 };
                 declare(name, ty, locals, out);
@@ -1408,6 +2114,21 @@ fn collect_locals(
             }
             StmtKind::While(_, body) | StmtKind::Provide(_, body) => {
                 collect_locals(ctx, body, locals, out)
+            }
+            StmtKind::Match(_, cases, otherwise) => {
+                for (_, body) in cases {
+                    collect_locals(ctx, body, locals, out);
+                }
+                collect_locals(ctx, otherwise, locals, out);
+            }
+            StmtKind::IfLet(name, source, yes, no, is_ok) => {
+                if !is_ok {
+                    if let Ok(Type::Optional(inner)) = ctx.infer(source, locals, 0) {
+                        declare(name, *inner, locals, out);
+                    }
+                }
+                collect_locals(ctx, yes, locals, out);
+                collect_locals(ctx, no, locals, out);
             }
             StmtKind::For(name, source, body) => {
                 let source_ty = ctx.infer(source, locals, 0).unwrap_or(Type::Int);
@@ -1589,6 +2310,97 @@ const WASM_HELPERS: &str = r#"
           br $cmp))
       i32.const 1
     end)
+  (func $i64_to_str (param $n i64) (result i32)
+    (local $out i32) (local $mag i64) (local $tmp i64)
+    (local $len i32) (local $neg i32) (local $pos i32)
+    i32.const 24
+    call $alloc
+    local.set $out
+    local.get $n
+    i64.const 0
+    i64.lt_s
+    local.set $neg
+    local.get $neg
+    if (result i64)
+      i64.const 0
+      local.get $n
+      i64.sub
+    else
+      local.get $n
+    end
+    local.set $mag
+    local.get $mag
+    local.set $tmp
+    i32.const 1
+    local.set $len
+    (block $count_done
+      (loop $count
+        local.get $tmp
+        i64.const 10
+        i64.lt_u
+        br_if $count_done
+        local.get $tmp
+        i64.const 10
+        i64.div_u
+        local.set $tmp
+        local.get $len
+        i32.const 1
+        i32.add
+        local.set $len
+        br $count))
+    local.get $out
+    local.get $len
+    local.get $neg
+    i32.add
+    i32.store
+    local.get $out
+    i32.const 4
+    i32.add
+    local.get $len
+    i32.add
+    local.get $neg
+    i32.add
+    local.set $pos
+    (block $digits_done
+      (loop $digits
+        local.get $mag
+        i64.eqz
+        br_if $digits_done
+        local.get $pos
+        i32.const 1
+        i32.sub
+        local.set $pos
+        local.get $pos
+        i32.const 48
+        local.get $mag
+        i64.const 10
+        i64.rem_u
+        i32.wrap_i64
+        i32.add
+        i32.store8
+        local.get $mag
+        i64.const 10
+        i64.div_u
+        local.set $mag
+        br $digits))
+    local.get $neg
+    if
+      local.get $out
+      i32.const 4
+      i32.add
+      i32.const 45
+      i32.store8
+    end
+    local.get $n
+    i64.eqz
+    if
+      local.get $out
+      i32.const 4
+      i32.add
+      i32.const 48
+      i32.store8
+    end
+    local.get $out)
   (func $arr_alloc (param $n i32) (result i32)
     (local $out i32)
     i32.const 4
@@ -2099,6 +2911,11 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
             .iter()
             .map(|r| (r.name.as_str(), r))
             .collect(),
+        enums: module
+            .enums
+            .iter()
+            .map(|e| (e.name.as_str(), e))
+            .collect(),
         consts: module
             .consts
             .iter()
@@ -2125,7 +2942,7 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
             ));
         }
         for (field, ty) in &record.fields {
-            if !supported(ty, &ctx.records) {
+            if !supported(ty, &ctx) {
                 return Err(format!(
                     "wasm subset: record {} field '{field}' of type {ty} is not supported yet",
                     record.name
@@ -2147,20 +2964,28 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
             ));
         }
         let ret = ctx.ret_of(function, 0);
-        wat_type(&ret, &ctx.records)?;
+        wat_type(&ret, &ctx)?;
         let params: Vec<String> = function
             .args
             .iter()
             .map(|(name, ty)| {
-                Ok(format!("(param ${name} {})", wat_type(ty, &ctx.records)?))
+                Ok(format!("(param ${name} {})", wat_type(ty, &ctx)?))
             })
             .collect::<Result<_, String>>()?;
-        let mut locals_map: HashMap<String, Type> = function.args.iter().cloned().collect();
+        let mut locals_map: HashMap<String, Type> = function
+            .args
+            .iter()
+            .map(|(name, ty)| (name.clone(), ctx.norm(ty)))
+            .collect();
         let mut local_decls: Vec<(String, Type)> = Vec::new();
         collect_locals(&ctx, &function.body, &mut locals_map, &mut local_decls);
         let mut emitter = Emitter {
             ctx: &ctx,
-            locals: function.args.iter().cloned().collect(),
+            locals: function
+                .args
+                .iter()
+                .map(|(name, ty)| (name.clone(), ctx.norm(ty)))
+                .collect(),
             out: String::new(),
             depth: 2,
             literals: Vec::new(),
@@ -2184,7 +3009,7 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
             .map(|(name, ty)| {
                 format!(
                     "(local ${name} {})",
-                    wat_type(ty, &ctx.records).unwrap_or("i32")
+                    wat_type(ty, &ctx).unwrap_or("i32")
                 )
             })
             .collect();
@@ -2199,7 +3024,7 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
             if ret == Type::Void {
                 String::new()
             } else {
-                format!("(result {})", wat_type(&ret, &ctx.records)?)
+                format!("(result {})", wat_type(&ret, &ctx)?)
             },
             decls.join(" ")
         ));

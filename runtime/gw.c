@@ -478,6 +478,7 @@ void gc_set_threshold(gc_int bytes) {
 }
 
 gc_int gc_depth_limit = 10000;
+gc_int gc_main_depth = 0;
 typedef struct {
     gc_int depth;
     gc_exc_frame *exc;
@@ -509,14 +510,28 @@ static GcThreadState *gc_state(void) {
 }
 
 void gc_too_deep(gc_int loc) { fail(loc, "R006 recursion too deep"); }
+static int gc_is_main(void) {
+    return gc_main_ready && pthread_equal(pthread_self(), gc_main_tid);
+}
 void gc_enter(gc_int loc) {
+    if (gc_is_main()) {
+        if (++gc_main_depth > gc_depth_limit) gc_too_deep(loc);
+        gc_main_state.depth = gc_main_depth;
+        return;
+    }
     if (++gc_state()->depth > gc_depth_limit) gc_too_deep(loc);
 }
-void gc_leave(void) { --gc_state()->depth; }
+void gc_leave(void) {
+    if (gc_is_main()) {
+        gc_main_state.depth = --gc_main_depth;
+        return;
+    }
+    --gc_state()->depth;
+}
 
 void gc_exc_push(gc_exc_frame *frame) {
     frame->prev = gc_state()->exc;
-    frame->depth = gc_state()->depth;
+    frame->depth = gc_is_main() ? gc_main_depth : gc_state()->depth;
     gc_state()->exc = frame;
 }
 void gc_exc_pop(void) {
@@ -534,6 +549,7 @@ void gc_throw(gc_slot value, int tag, void *aux, gc_int loc) {
     frame->tag = tag;
     frame->aux = aux;
     gc_state()->depth = frame->depth;
+    if (gc_is_main()) gc_main_depth = frame->depth;
     gc_longjmp(&frame->buf, 1);
 }
 

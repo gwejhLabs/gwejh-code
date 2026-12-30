@@ -7,8 +7,8 @@
 # 3. checker.gw harus setuju dengan `gw check`: berkas subset lulus,
 #    kasus galat di selfhost/cases/ ditolak dua-duanya dengan pesan
 #    inti yang sama (baris pertama cases/<nama>.txt), dan import
-#    relatif multi-berkas diikuti transitif (siklus/hilang/std:/pkg:
-#    ditolak; galat tipe di berkas impor ditolak dua-duanya).
+#    relatif multi-berkas diikuti transitif; std: dikenal dan
+#    pkg: dari .gw-packages diterima, siklus/hilang ditolak.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -139,16 +139,44 @@ fi
 grep -qF "cannot apply '+' to int and str" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
-# Import std:/pkg: belum didukung checker subset: ditolak jelas,
-# bukan diam-diam lulus.
-for imp in 'std:math' 'pkg:foo/bar.gw'; do
-    printf 'import "%s"\nprint(1)\n' "$imp" > /tmp/gw-check-import/unsupported.gw
-    if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/unsupported.gw > /tmp/gw-check-gw.txt 2>&1; then
-        echo "checker.gw harus menolak import $imp" >&2; exit 1
-    fi
-    grep -qF "unsupported: import \"$imp\"" /tmp/gw-check-gw.txt
-    count=$((count + 1))
-done
+# Import std: yang dikenal diterima (fungsi std terdaftar dari
+# tabel compiler), modul tak dikenal ditolak dua-duanya.
+printf 'import "std:queue"\nlet q = queue_new()\nprint(q.size())\n' > /tmp/gw-check-import/std-main.gw
+./gw check /tmp/gw-check-import/std-main.gw
+./gw run selfhost/checker.gw -- /tmp/gw-check-import/std-main.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+count=$((count + 1))
+printf 'import "std:nope"\nprint(1)\n' > /tmp/gw-check-import/std-bad.gw
+if ./gw check /tmp/gw-check-import/std-bad.gw > /tmp/gw-check-rust.txt 2>&1; then
+    echo "gw check harus menolak std:nope" >&2; exit 1
+fi
+grep -qF "unknown std module 'std:nope'" /tmp/gw-check-rust.txt
+if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/std-bad.gw > /tmp/gw-check-gw.txt 2>&1; then
+    echo "checker.gw harus menolak std:nope" >&2; exit 1
+fi
+grep -qF "unknown std module 'std:nope'" /tmp/gw-check-gw.txt
+count=$((count + 1))
+
+# Import pkg: diikuti dari .gw-packages ke atas seperti compiler;
+# paket hilang ditolak dua-duanya.
+mkdir -p /tmp/gw-check-import/.gw-packages/demo
+printf 'fn demo_val() -> int = 42\n' > /tmp/gw-check-import/.gw-packages/demo/lib.gw
+printf 'import "pkg:demo/lib.gw"\nprint(demo_val())\n' > /tmp/gw-check-import/pkg-main.gw
+./gw check /tmp/gw-check-import/pkg-main.gw
+./gw run selfhost/checker.gw -- /tmp/gw-check-import/pkg-main.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+count=$((count + 1))
+printf 'import "pkg:hilang/lib.gw"\nprint(1)\n' > /tmp/gw-check-import/pkg-bad.gw
+if ./gw check /tmp/gw-check-import/pkg-bad.gw > /tmp/gw-check-rust.txt 2>&1; then
+    echo "gw check harus menolak pkg hilang" >&2; exit 1
+fi
+grep -qF "package 'pkg:hilang/lib.gw' not found" /tmp/gw-check-rust.txt
+if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/pkg-bad.gw > /tmp/gw-check-gw.txt 2>&1; then
+    echo "checker.gw harus menolak pkg hilang" >&2; exit 1
+fi
+grep -qF "package 'pkg:hilang/lib.gw' not found" /tmp/gw-check-gw.txt
+count=$((count + 1))
+
 echo "selfhost checker ok ($count kasus; subset setuju dengan gw check)"
 
 # Emitter C subset: hasil emit.gw dikompilasi cc, keluarannya harus

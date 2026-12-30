@@ -457,7 +457,7 @@ const char gc_file").nth(1).unwrap_or(source);
     if idents.contains("gc_concat_fast") { idents.insert("gc_concat"); }
     let mut keep = vec![false; shnum];
     for (idx, name) in sym_name.iter().enumerate() {
-        if idents.contains(name.as_str()) || matches!(name.as_str(), "_start" | "gc_file" | "main" | "gc_depth" | "gc_depth_limit" | "gc_too_deep") {
+        if idents.contains(name.as_str()) || matches!(name.as_str(), "_start" | "gc_file" | "main" | "gc_depth" | "gc_depth_limit" | "gc_main_depth" | "gc_too_deep") {
             let sh = sym_shndx[idx] as usize;
             if sh < shnum && secs[sh].flags & 2 != 0 { keep[sh] = true; }
         }

@@ -1624,6 +1624,40 @@ fn jsonpath_bool(text: str, path: str, fallback: bool) -> bool {
 }
 "##;
 
+const STD_RETRY: &str = r##"
+// Retry a fallible operation with capped exponential backoff.
+// Attempts are clamped to 1..100, delays to 0..60000 ms; the last
+// error is returned unchanged when every attempt fails.
+fn backoff_delay(attempt: int, base_ms: int, cap_ms: int) -> int {
+    let base = base_ms < 0 ? 0 : base_ms > 60000 ? 60000 : base_ms
+    let cap = cap_ms < base ? base : cap_ms > 60000 ? 60000 : cap_ms
+    let delay = base
+    let i = 0
+    while i < attempt && delay < cap {
+        delay = delay * 2 > cap ? cap : delay * 2
+        i += 1
+    }
+    return delay
+}
+fn retry[T](attempts: int, base_ms: int, cap_ms: int,
+    work: fn() -> T!) -> T! {
+    let total = attempts < 1 ? 1 : attempts > 100 ? 100 : attempts
+    let attempt = 0
+    let last: T! = err("retry: no attempt ran")
+    while attempt < total {
+        let result = work()
+        if ok value = result { return ok(value) }
+        last = result
+        attempt += 1
+        if attempt < total {
+            let delay = backoff_delay(attempt - 1, base_ms, cap_ms)
+            if delay > 0 { sleep_ms(delay) }
+        }
+    }
+    return last
+}
+"##;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -1649,6 +1683,7 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:uuid" => Some(STD_UUID),
         "std:base32" => Some(STD_BASE32),
         "std:jsonpath" => Some(STD_JSONPATH),
+        "std:retry" => Some(STD_RETRY),
         _ => None,
     }
 }
@@ -1756,7 +1791,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry", import.path),
                     ),
                 ));
             }
