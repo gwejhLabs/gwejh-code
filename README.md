@@ -4,7 +4,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.7.0-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.7.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -57,7 +57,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.7.0
+./gw --version  # Gwejh Code 1.7.1
 ```
 
 ## Quick start
@@ -171,7 +171,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.7.0 is an early release aimed at small CLI programs on
+Version 1.7.1 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -203,7 +203,7 @@ stated plainly so you can decide whether the language fits your program.
   is the authority.
 - The Wasm target is a subset: int, float, bool, str, arrays of
   any supported type (nested arrays, `[int?]`, `[int!]` included),
-  records with methods, `{str: int}` and `{str: float}` maps,
+  records with methods, `{str: int}`, `{str: float}`, `{str: bool}`, and `{str: str}` maps,
   enums, `match`,
   optionals `T?` (`??`, `?.`, `if let`), and results `T!` /
   `(T, E)!` (`ok`/`err`, `if ok`, `try`, `is_none`, `unwrap_or`)
@@ -218,6 +218,18 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.7.1** — the driver joins the fixed point. The `.gw` emitter
+  now supports `run_cmd` / `run_cmd_input`, so all four self-hosting
+  components (lexer, parser, checker, driver) emit and run as
+  native binaries (bootstrap stage 3: 4/4; emit corpus 73 positive
+  cases match `gw run`, 45 rejected clearly). The native runtime
+  `run_cmd` no longer crashes with SIGPIPE or deadlocks on large
+  input: stdin, stdout, and stderr share one poll loop and one
+  deadline. Wasm maps gain `{str: bool}` and `{str: str}` values.
+  New standard modules `std:deque` and `std:bitset`. The compiler
+  builds with `#![deny(warnings)]` and CI runs build plus tests on
+  every push.
 
 - **1.7.0** — self-hosting fixed point and wider emitter. The
   `.gw` C emitter compiles itself: compiler A (built by the Rust

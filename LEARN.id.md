@@ -1908,7 +1908,7 @@ import std:, FFI, bytes, dan inheritance. Jalankan
 cocok persis dengan `gw run` dan 44 kasus negatif ditolak
 jelas. Fixed point belum tercapai: bootstrap tahap 2 adalah 2/5.
 
-## 61. Versi 1.7.0 — titik tetap self-hosting, map bersarang, stack/graph/unionfind
+## 61. Versi 1.7.1 — titik tetap driver, run_cmd, deque/bitset, map bool/str Wasm
 
 Emitter C `.gw` mengompilasi dirinya sendiri dua kali dengan
 output C identik byte-per-byte (`sh selfhost/bootstrap.sh`), dan

@@ -1,4 +1,4 @@
-## Version 1.7.0 — self-hosting fixed point, nested maps, stack/graph/unionfind
+## Version 1.7.1 — driver fixed point, run_cmd, deque/bitset, Wasm bool/str maps
 
 The `.gw` C emitter compiles itself twice with byte-identical C
 output (`sh selfhost/bootstrap.sh`), and emitted programs carry a

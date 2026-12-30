@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.7.0-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.7.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -57,7 +57,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.7.0
+./gw --version  # Gwejh Code 1.7.1
 ```
 
 ## Langsung coba
@@ -171,7 +171,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.7.0 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.7.1 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -213,6 +213,17 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.7.1** — driver ikut titik tetap. Emitter `.gw` sekarang
+  mendukung `run_cmd` / `run_cmd_input`, jadi keempat komponen
+  self-hosting (lexer, parser, checker, driver) bisa di-emit dan
+  jalan sebagai binary native (bootstrap tahap 3: 4/4; korpus emit
+  73 kasus positif cocok `gw run`, 45 ditolak jelas). Runtime
+  native `run_cmd` tidak lagi crash SIGPIPE atau deadlock pada
+  input besar. Map Wasm bertambah nilai `{str: bool}` dan
+  `{str: str}`. Modul standar baru `std:deque` dan `std:bitset`.
+  Compiler dibangun dengan `#![deny(warnings)]` dan CI menjalankan
+  build plus tes di setiap push.
 
 - **1.7.0** — titik tetap self-hosting dan emitter lebih luas.
   Emitter C `.gw` mengompilasi dirinya sendiri: compiler A (dibangun

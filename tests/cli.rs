@@ -2406,6 +2406,7 @@ fn stdlib_deque_and_bitset() {
     assert!(
         err.contains("std:deque") && err.contains("std:bitset"),
         "{err}"
+    );
 }
 
 #[test]

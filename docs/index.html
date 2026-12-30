@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
 <title>Gwejh Code — a small language writing its own compiler</title>
-<meta name="description" content="Gwejh Code 1.7.0: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
+<meta name="description" content="Gwejh Code 1.7.1: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Gwejh Code">
@@ -229,7 +229,7 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <header class="masthead">
 <div class="wrap mast-in">
 <a class="wordmark" href="#home"><img src="logo.svg" alt="" width="36" height="36">gwejh<b>Code</b></a>
-<span class="mast-meta">v1.7.0 · Linux x86-64 · Apache-2.0</span>
+<span class="mast-meta">v1.7.1 · Linux x86-64 · Apache-2.0</span>
 <nav class="main" aria-label="Main">
 <a href="#language" data-id="Bahasa" data-en="Language">Language</a>
 <a href="#selfhost" data-id="Self-hosting" data-en="Self-hosting">Self-hosting</a>
@@ -303,10 +303,10 @@ data-en="A record with a method and a field default, a rest parameter, and a com
 data-en="Where it stands, in numbers">Where it stands, in numbers</h2></div>
 <div class="table-scroll">
 <table class="ledger">
-<caption data-id="Angka dari rilis 1.7.0 dan skrip pemeriksa di repositori."
-data-en="Figures from the 1.7.0 release and the checker scripts in the repository.">Figures from the 1.7.0 release and the checker scripts in the repository.</caption>
+<caption data-id="Angka dari rilis 1.7.1 dan skrip pemeriksa di repositori."
+data-en="Figures from the 1.7.1 release and the checker scripts in the repository.">Figures from the 1.7.1 release and the checker scripts in the repository.</caption>
 <tbody>
-<tr><td>1.7.0</td>
+<tr><td>1.7.1</td>
 <td data-id="Versi saat ini. Rilis awal untuk program CLI kecil, bukan bahasa serbaguna yang sudah matang."
 data-en="Current version. An early release for small CLI programs, not a finished general-purpose language.">Current version. An early release for small CLI programs, not a finished general-purpose language.</td></tr>
 <tr><td>128</td>
@@ -431,18 +431,18 @@ data-en="AST byte-identical to gw ast on 99 files, including its own source.">AS
 data-en="Checks its own source and agrees with gw check on 186 parity cases. Builtins outside its table type as unknown.">Checks its own source and agrees with gw check on 186 parity cases. Builtins outside its table type as unknown.</td></tr>
 <tr><td>Emitter C</td>
 <td><span class="status part" data-id="subset" data-en="subset">subset</span></td>
-<td data-id="Di 1.7.0 mencakup record, map bersarang, closure, generics, async bool/void, record opsional, dan callback FFI ke libc/libm. Korpus: 72 kasus positif cocok gw run byte-per-byte, 43 ditolak jelas; 12 dari 40 contoh terukur lulus, 28 ditolak, 0 salah."
-data-en="In 1.7.0 it covers records, nested maps, closures, generics, async bool/void, optional records, and FFI callbacks to libc/libm. Corpus: 72 positive cases match gw run byte for byte, 43 rejected clearly; 12 of 40 measured examples pass, 28 rejected, 0 wrong.">In 1.7.0 it covers records, nested maps, closures, generics, async bool/void, optional records, and FFI callbacks to libc/libm. Corpus: 79 positive cases match gw run byte for byte, 43 rejected clearly; 14 of 46 measured examples pass, 32 rejected, 0 wrong.</td></tr>
+<td data-id="Di 1.7.1 mencakup record, map bersarang, closure, generics, async bool/void, record opsional, dan callback FFI ke libc/libm. Korpus: 73 kasus positif cocok gw run byte-per-byte, 45 ditolak jelas."
+data-en="In 1.7.1 it covers records, nested maps, closures, generics, async bool/void, optional records, and FFI callbacks to libc/libm. Corpus: 73 positive cases match gw run byte for byte, 45 rejected clearly.">In 1.7.1 it covers records, nested maps, closures, generics, async bool/void, optional records, and FFI callbacks to libc/libm. Corpus: 73 positive cases match gw run byte for byte, 45 rejected clearly.</td></tr>
 <tr><td data-id="Kompilasi diri" data-en="Self-compilation">Self-compilation</td>
 <td><span class="status done" data-id="titik tetap emitter" data-en="emitter fixed point">emitter fixed point</span></td>
-<td data-id="Emitter mengompilasi dirinya dua kali, output C identik byte-per-byte (1.394.861 byte). Checker dan parser juga lulus emit + cc pada fixture; driver belum (run_cmd)."
-data-en="The emitter compiles itself twice with byte-identical C output (1,394,861 bytes). Checker and parser also pass emit + cc on the fixture; the driver does not yet (run_cmd).">The emitter compiles itself twice with byte-identical C output (1,394,861 bytes). Checker and parser also pass emit + cc on the fixture; the driver does not yet (run_cmd).</td></tr>
+<td data-id="Emitter mengompilasi dirinya dua kali, output C identik byte-per-byte (1.423.127 byte). Checker dan parser juga lulus emit + cc pada fixture; driver juga lulus (run_cmd)."
+data-en="The emitter compiles itself twice with byte-identical C output (1,423,127 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).">The emitter compiles itself twice with byte-identical C output (1,423,127 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).</td></tr>
 </tbody>
 </table>
 </div>
 <div class="note">
-<p data-id="Titik tetap itu untuk emitter saja: binary emitter pertama masih dihasilkan compiler Rust, dan checker/driver belum jadi satu compiler mandiri."
-data-en="The fixed point is for the emitter only: the first emitter binary still comes from the Rust compiler, and checker/driver are not yet one standalone compiler.">The fixed point is for the emitter only: the first emitter binary still comes from the Rust compiler, and checker/driver are not yet one standalone compiler.</p>
+<p data-id="Titik tetap itu untuk emitter: binary emitter pertama masih dihasilkan compiler Rust. Sejak 1.7.1 keempat komponen (lexer, parser, checker, driver) bisa di-emit dan jalan native, tapi belum jadi satu compiler mandiri."
+data-en="The fixed point is for the emitter: the first emitter binary still comes from the Rust compiler. Since 1.7.1 all four components (lexer, parser, checker, driver) emit and run natively, but they are not yet one standalone compiler.">The fixed point is for the emitter: the first emitter binary still comes from the Rust compiler. Since 1.7.1 all four components (lexer, parser, checker, driver) emit and run natively, but they are not yet one standalone compiler.</p>
 </div>
 </div>
 </section>
@@ -511,7 +511,7 @@ data-id="Salin perintah" data-en="Copy commands">Copy commands</button>
 cd gwejh-code
 make test       <span class="c"># 123 tests</span>
 make build      <span class="c"># target/release/gw</span>
-./target/release/gw --version   <span class="c"># Gwejh Code 1.7.0</span>
+./target/release/gw --version   <span class="c"># Gwejh Code 1.7.1</span>
 ./target/release/gw run examples/stock.gw</code></pre>
 </div>
 <p class="spec-note"
@@ -527,8 +527,8 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 data-en="Limits that still apply">Limits that still apply</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
-<span data-id="1.7.0 ditujukan untuk program CLI kecil di Linux x86-64. Platform lain belum didukung."
-data-en="1.7.0 targets small CLI programs on Linux x86-64. Other platforms are not supported yet.">1.7.0 targets small CLI programs on Linux x86-64. Other platforms are not supported yet.</span></li>
+<span data-id="1.7.1 ditujukan untuk program CLI kecil di Linux x86-64. Platform lain belum didukung."
+data-en="1.7.1 targets small CLI programs on Linux x86-64. Other platforms are not supported yet.">1.7.1 targets small CLI programs on Linux x86-64. Other platforms are not supported yet.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
 data-en="blocks the current thread until the future completes; it is not cooperative suspension.">blocks the current thread until the future completes; it is not cooperative suspension.</span></li>
@@ -640,13 +640,13 @@ data-en="A statically typed language for Linux x86-64 CLI programs, writing its 
 <div>
 <h3 data-id="Keadaan" data-en="State">State</h3>
 <ul>
-<li>v1.7.0</li>
+<li>v1.7.1</li>
 <li>Linux x86-64</li>
 <li data-id="Build dari sumber" data-en="Build from source">Build from source</li>
 </ul>
 </div>
 </div>
-<p class="colophon">gwejhLabs · Gwejh Code 1.7.0 · Apache-2.0</p>
+<p class="colophon">gwejhLabs · Gwejh Code 1.7.1 · Apache-2.0</p>
 </div>
 </footer>
 
