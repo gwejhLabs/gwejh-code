@@ -181,10 +181,10 @@ operator) must be rejected by both parsers; the wording of the two
 errors is not compared. Adding a file to `examples/` raises the
 parser count on its own, because the script globs that directory.
 
-**Checker: 186 cases.** The cases break down as 54 accepted files + 102
-error cases in `cases/` + 30 generated import/std/pkg cases:
+**Checker: 190 cases.** The cases break down as 55 accepted files + 102
+error cases in `cases/` + 33 generated import/std/pkg cases:
 
-- 54 programs both checkers must accept, with `checker.gw`
+- 55 programs both checkers must accept, with `checker.gw`
   printing exactly `ok`. The list is written out in `check.sh` — it
   is not a glob. It covers the fixture, most of `examples/`, both
   guides, the entry points of the two example projects, and
@@ -196,14 +196,14 @@ error cases in `cases/` + 30 generated import/std/pkg cases:
 - 102 rejected programs in `cases/`. Both checkers must reject
   each one, and both messages must contain the core text in the
   matching `.txt` file.
-- 30 cases the script generates under `/tmp/gw-check-import/`:
+- 33 cases the script generates under `/tmp/gw-check-import/`:
   transitive relative imports with declarations merged across files
   and a file reached by two paths loaded once; a missing import, a
   type error inside an imported file, and assignment to an imported
   `const`, each rejected by both with the same core message; known
   and unknown `std:` modules; `std:` argument type, count, and
   method errors; correct and incorrect use of the newer `std:`
-  modules through `std:stack`/`std:graph`/`std:unionfind`; a
+  modules through `std:deque`/`std:bitset`; a
   `pkg:` import resolved through `.gw-packages`
   and a missing package; a reversed subtype assignment; an unknown
   variable inside a lambda; and a typed `catch` binding used at the

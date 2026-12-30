@@ -3521,6 +3521,190 @@ fn unionfind_new() -> UnionFind {
 }
 "##;
 
+const STD_DEQUE: &str = r##"
+// Double-ended queue of strings: values enter and leave at
+// either end, which suits work-stealing lists, sliding
+// windows, and undo/redo buffers. Back operations and
+// pop_front are constant time (amortised); push_front reuses
+// space freed at the front when there is any and otherwise
+// copies the queue. to_list and contains scan the live items.
+fn deque_put_str(xs: [str], at: int, value: str) -> [str] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+record Deque {
+    items: [str],
+    head: int = 0,
+    fn push_back(text: str) { self.items = append(self.items, text) }
+    fn push_front(text: str) {
+        if self.head > 0 {
+            self.head -= 1
+            self.items = deque_put_str(self.items, self.head, text)
+        } else {
+            self.items = concat([text], self.items)
+        }
+    }
+    fn pop_front() -> str? {
+        if self.size() == 0 { return none }
+        let value = self.items[self.head]
+        self.head += 1
+        if self.size() == 0 {
+            self.items = []
+            self.head = 0
+        } else if self.head > 1024 && self.head * 2 > len(self.items) {
+            self.items = slice(self.items, self.head, len(self.items))
+            self.head = 0
+        }
+        return value
+    }
+    fn pop_back() -> str? {
+        if self.size() == 0 { return none }
+        let value = self.items[len(self.items) - 1]
+        self.items = slice(self.items, 0, len(self.items) - 1)
+        if self.size() == 0 {
+            self.items = []
+            self.head = 0
+        }
+        return value
+    }
+    fn peek_front() -> str? {
+        if self.size() == 0 { return none }
+        return self.items[self.head]
+    }
+    fn peek_back() -> str? {
+        if self.size() == 0 { return none }
+        return self.items[len(self.items) - 1]
+    }
+    fn size() -> int = len(self.items) - self.head
+    fn empty() -> bool = self.size() == 0
+    fn clear() {
+        self.items = []
+        self.head = 0
+    }
+    // Front-to-back copy; the deque itself is unchanged.
+    fn to_list() -> [str] = slice(self.items, self.head, len(self.items))
+    fn contains(text: str) -> bool = text in self.to_list()
+}
+fn deque_new() -> Deque = Deque{items: []}
+// Deque holding items front-to-back, so items[0] pops first
+// from the front and the last item pops first from the back.
+fn deque_from(items: [str]) -> Deque = Deque{items: items}
+"##;
+
+const STD_BITSET: &str = r##"
+// Fixed-size set of bits addressed by index, for flags,
+// permissions, sieve marks, and set operations over small
+// integer domains. Out-of-range set/unset/flip return false
+// and test returns false, so a stray index cannot grow or
+// corrupt the set. bitset_new clamps size to 0..1048576, so
+// a bad size cannot allocate without bound. and_with,
+// or_with, and xor_with return a new bitset as wide as the
+// wider operand, treating missing bits as false; neither
+// operand changes.
+fn bitset_put_bool(xs: [bool], at: int, value: bool) -> [bool] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+fn bitset_filled(size: int, value: bool) -> [bool] {
+    let bits: [bool] = []
+    let i = 0
+    while i < size {
+        bits = append(bits, value)
+        i += 1
+    }
+    return bits
+}
+record BitSet {
+    bits: [bool],
+    fn set(at: int) -> bool {
+        if at < 0 || at >= len(self.bits) { return false }
+        self.bits = bitset_put_bool(self.bits, at, true)
+        return true
+    }
+    fn unset(at: int) -> bool {
+        if at < 0 || at >= len(self.bits) { return false }
+        self.bits = bitset_put_bool(self.bits, at, false)
+        return true
+    }
+    fn flip(at: int) -> bool {
+        if at < 0 || at >= len(self.bits) { return false }
+        self.bits = bitset_put_bool(self.bits, at, !self.bits[at])
+        return true
+    }
+    fn test(at: int) -> bool {
+        if at < 0 || at >= len(self.bits) { return false }
+        return self.bits[at]
+    }
+    fn count() -> int {
+        let total = 0
+        for bit in self.bits {
+            if bit { total += 1 }
+        }
+        return total
+    }
+    fn size() -> int = len(self.bits)
+    fn any() -> bool = self.count() > 0
+    fn all() -> bool = len(self.bits) > 0 && self.count() == len(self.bits)
+    fn none_set() -> bool = self.count() == 0
+    fn clear() { self.bits = bitset_filled(len(self.bits), false) }
+    fn fill(value: bool) { self.bits = bitset_filled(len(self.bits), value) }
+    // Indices of the set bits, in increasing order.
+    fn indices() -> [int] {
+        let out: [int] = []
+        let i = 0
+        while i < len(self.bits) {
+            if self.bits[i] { out = append(out, i) }
+            i += 1
+        }
+        return out
+    }
+    fn combine(other: BitSet, mode: int) -> BitSet {
+        let size = len(self.bits)
+        if len(other.bits) > size { size = len(other.bits) }
+        let out = BitSet{bits: bitset_filled(size, false)}
+        let i = 0
+        while i < size {
+            let a = i < len(self.bits) ? self.bits[i] : false
+            let b = i < len(other.bits) ? other.bits[i] : false
+            let value = false
+            if mode == 0 { value = a && b }
+            if mode == 1 { value = a || b }
+            if mode == 2 { value = a != b }
+            if value { out.bits = bitset_put_bool(out.bits, i, true) }
+            i += 1
+        }
+        return out
+    }
+    fn and_with(other: BitSet) -> BitSet = self.combine(other, 0)
+    fn or_with(other: BitSet) -> BitSet = self.combine(other, 1)
+    fn xor_with(other: BitSet) -> BitSet = self.combine(other, 2)
+    fn equals(other: BitSet) -> bool {
+        if len(self.bits) != len(other.bits) { return false }
+        let i = 0
+        while i < len(self.bits) {
+            if self.bits[i] != other.bits[i] { return false }
+            i += 1
+        }
+        return true
+    }
+}
+fn bitset_new(size: int) -> BitSet {
+    let clamped = size
+    if clamped < 0 { clamped = 0 }
+    if clamped > 1048576 { clamped = 1048576 }
+    return BitSet{bits: bitset_filled(clamped, false)}
+}
+// Bitset of the given size with the listed indices set;
+// out-of-range indices are ignored.
+fn bitset_from(size: int, indices: [int]) -> BitSet {
+    let out = bitset_new(size)
+    for at in indices {
+        out.set(at)
+    }
+    return out
+}
+"##;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -3565,6 +3749,8 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:stack" => Some(STD_STACK),
         "std:graph" => Some(STD_GRAPH),
         "std:unionfind" => Some(STD_UNIONFIND),
+        "std:deque" => Some(STD_DEQUE),
+        "std:bitset" => Some(STD_BITSET),
         _ => None,
     }
 }
@@ -3672,7 +3858,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie, std:hash, std:color, std:fuzzy, std:glob, std:stack, std:graph, std:unionfind", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie, std:hash, std:color, std:fuzzy, std:glob, std:stack, std:graph, std:unionfind, std:deque, std:bitset", import.path),
                     ),
                 ));
             }

@@ -344,7 +344,7 @@ fn std_source_xml() -> str {
 // All modul std: that known native (std_module in
 // src/main.rs); outside that didukung rejected clearly.
 fn known_std_module(path: str) -> bool {
-    let known = ["std:queue", "std:set", "std:http", "std:db", "std:https", "std:task", "std:csv", "std:config", "std:log", "std:xml", "std:ws", "std:sql", "std:ui", "std:ai", "std:image", "std:audio", "std:math", "std:path", "std:text", "std:time", "std:uuid", "std:base32", "std:jsonpath", "std:retry", "std:validate", "std:money", "std:geo", "std:semver", "std:units", "std:cache", "std:ratelimit", "std:diff", "std:heap", "std:bloom", "std:trie", "std:hash", "std:color", "std:fuzzy", "std:glob", "std:stack", "std:graph", "std:unionfind"]
+    let known = ["std:queue", "std:set", "std:http", "std:db", "std:https", "std:task", "std:csv", "std:config", "std:log", "std:xml", "std:ws", "std:sql", "std:ui", "std:ai", "std:image", "std:audio", "std:math", "std:path", "std:text", "std:time", "std:uuid", "std:base32", "std:jsonpath", "std:retry", "std:validate", "std:money", "std:geo", "std:semver", "std:units", "std:cache", "std:ratelimit", "std:diff", "std:heap", "std:bloom", "std:trie", "std:hash", "std:color", "std:fuzzy", "std:glob", "std:stack", "std:graph", "std:unionfind", "std:deque", "std:bitset"]
     for name in known {
         if name == path { return true }
     }

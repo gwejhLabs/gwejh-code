@@ -1,0 +1,35 @@
+// Deque and bitset: values entering and leaving at either
+// end, plus fixed-size flags with set operations.
+import "std:deque"
+import "std:bitset"
+
+let d = deque_new()
+print(d.empty(), d.pop_front(), d.pop_back())
+d.push_back("middle")
+d.push_front("front")
+d.push_back("back")
+print(d.size(), d.peek_front(), d.peek_back(), d.to_list())
+print(d.contains("middle"), d.contains("missing"))
+print(d.pop_front(), d.pop_back(), d.to_list(), d.size())
+d.push_front("again")
+print(d.to_list(), d.pop_front(), d.pop_front(), d.empty())
+let e = deque_from(["a", "b", "c"])
+print(e.pop_back(), e.to_list())
+e.clear()
+print(e.empty(), e.size(), e.peek_front())
+
+let flags = bitset_new(8)
+print(flags.size(), flags.count(), flags.any(), flags.none_set())
+print(flags.set(1), flags.set(3), flags.set(8), flags.set(-1))
+print(flags.test(1), flags.test(2), flags.test(99), flags.indices())
+print(flags.flip(1), flags.flip(2), flags.indices(), flags.count())
+print(flags.unset(3), flags.indices(), flags.all())
+let other = bitset_from(10, [2, 4, 9, 99])
+print(other.indices(), other.size())
+print(flags.or_with(other).indices(), flags.and_with(other).indices())
+print(flags.xor_with(other).indices(), flags.indices())
+print(flags.equals(bitset_from(8, [2])), flags.equals(other))
+flags.fill(true)
+print(flags.all(), flags.count())
+flags.clear()
+print(flags.none_set(), flags.count(), bitset_new(-3).size())
