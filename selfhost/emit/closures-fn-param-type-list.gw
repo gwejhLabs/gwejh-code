@@ -309,6 +309,28 @@ fn analyze_expr(node: Node, env: ScopeEnv, scope: str,
         }
         return
     }
+    if node.kind == "comprehension" || node.kind == "reduce" {
+        analyze_expr(node.kids[1], env, scope, base, fn_nodes)
+        let parts = split(node.text, " ")
+        let variable = node.kind == "comprehension" ?
+            parts[1] : parts[2]
+        if env_has(env, variable) {
+            emit_fail("duplicate or shadowed name " + variable)
+            return
+        }
+        let ctx = ctx_from_env(env, base)
+        let source_ty = node_type(node.kids[1], ctx)
+        let elem = is_array_type(source_ty) ?
+            elem_type(source_ty) :
+            is_map_type(source_ty) ? "str" : ""
+        let inner = env_add(env, variable, elem, true)
+        analyze_expr(node.kids[0], inner, scope, base, fn_nodes)
+        if node.kids[2].kind != "missing" {
+            analyze_expr(node.kids[2], inner, scope, base,
+                fn_nodes)
+        }
+        return
+    }
     if node.kind == "field" && len(node.kids) == 1 &&
         node.kids[0].kind == "var" &&
         map_has(info.enums, node_rest(node.kids[0])) {

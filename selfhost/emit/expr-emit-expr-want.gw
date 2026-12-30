@@ -7,6 +7,114 @@
 
 import "../parselib.gw"
 
+// Comprehension [proj for x in source if filter] and reduction
+// sum/min/max(proj for x in source if filter). Source is an array
+// (range(...) included, it types as [int]) or a map (keys, as in
+// for-over-map). The source is evaluated once; projection and
+// filter run per element, in order, only for kept elements.
+// min/max of an empty sequence is the native R005 runtime error.
+fn emit_comprehension(node: Node, ctx: EmitCtx, want: str) -> str {
+    let is_comp = node.kind == "comprehension"
+    let parts = split(node.text, " ")
+    let variable = is_comp ? parts[1] : parts[2]
+    let op = is_comp ? "" : parts[1]
+    let source = node.kids[1]
+    let source_ty = node_type(source, ctx)
+    let elem = is_array_type(source_ty) ? elem_type(source_ty) :
+        is_map_type(source_ty) ? "str" : ""
+    if elem == "" || !supported_type(source_ty, ctx) {
+        return emit_fail(node.kind +
+            " source needs an array or map, not " + source_ty)
+    }
+    let src_tmp = fresh(ctx, "src")
+    let idx_tmp = fresh(ctx, "i")
+    let acc_tmp = fresh(ctx, "acc")
+    let seen_tmp = fresh(ctx, "seen")
+    let proj_tmp = fresh(ctx, "p")
+    let src_code = is_map_type(source_ty) ?
+        "GwArrS " + src_tmp + " = gw_map_keys_" +
+            map_suffix(source_ty, ctx) + "(" +
+            emit_expr_want(source, ctx, source_ty) + "); " :
+        decl_of(source_ty, src_tmp, ctx) + " = " +
+            emit_expr_want(source, ctx, source_ty) + "; "
+    let boxed_var = map_has(ctx.boxed, variable) &&
+        ctx.boxed[variable]
+    let snapshot = snapshot_scope(ctx)
+    let cname = declare_var(ctx, variable, elem)
+    let bind_code = ""
+    if boxed_var {
+        ctx.var_expr[variable] = "(*" + cname + ")"
+        ctx.cell_expr[variable] = cname
+        bind_code = cell_decl(elem, cname, ctx) +
+            " = malloc(sizeof(" + c_type(elem, ctx) + ")); *" +
+            cname + " = " + src_tmp + ".data[" + idx_tmp + "]; "
+    } else {
+        ctx.var_expr[variable] = ""
+        ctx.cell_expr[variable] = ""
+        bind_code = decl_of(elem, cname, ctx) + " = " + src_tmp +
+            ".data[" + idx_tmp + "]; "
+    }
+    let proj = node.kids[0]
+    let proj_ty = node_type(proj, ctx)
+    if is_comp && is_array_type(want) &&
+        (proj_ty == "" || proj_ty == "[]" || proj_ty == "{}") {
+        proj_ty = elem_type(want)
+    }
+    let result_ty = is_comp ? "[" + proj_ty + "]" : proj_ty
+    if proj_ty == "" || proj_ty == "void" || proj_ty == "none" ||
+        !supported_type(result_ty, ctx) ||
+        (!is_comp && proj_ty != "int" && proj_ty != "float") ||
+        !kind_fits(proj_ty, proj, ctx) {
+        restore_scope(ctx, snapshot)
+        return emit_fail(node.kind + " projection type " + proj_ty)
+    }
+    let filter_code = ""
+    if node.kids[2].kind != "missing" {
+        if node_type(node.kids[2], ctx) != "bool" {
+            restore_scope(ctx, snapshot)
+            return emit_fail(node.kind + " filter needs bool")
+        }
+        filter_code = "if (" + emit_expr(node.kids[2], ctx) + ") "
+    }
+    let proj_code = emit_expr_want(proj, ctx, proj_ty)
+    restore_scope(ctx, snapshot)
+    collect_signature(ctx, result_ty)
+    let init_code = ""
+    let update_code = ""
+    if is_comp {
+        init_code = decl_of(result_ty, acc_tmp, ctx) + " = (" +
+            c_type(result_ty, ctx) + "){NULL, 0}; "
+        update_code = acc_tmp + " = gw_append_" +
+            arr_helper_suffix(result_ty, ctx) + "(" + acc_tmp +
+            ", " + proj_code + "); "
+    } else if op == "sum" {
+        init_code = decl_of(proj_ty, acc_tmp, ctx) + " = " +
+            (proj_ty == "int" ? "0" : "0.0") + "; "
+        update_code = acc_tmp + " = " +
+            (proj_ty == "int" ?
+                "gw_iadd(" + acc_tmp + ", " + proj_code + ")" :
+                acc_tmp + " + " + proj_code) + "; "
+    } else {
+        init_code = decl_of(proj_ty, acc_tmp, ctx) + " = " +
+            (proj_ty == "int" ? "0" : "0.0") + "; int " +
+            seen_tmp + " = 0; "
+        update_code = "{ " + decl_of(proj_ty, proj_tmp, ctx) +
+            " = " + proj_code + "; if (!" + seen_tmp + " || " +
+            proj_tmp + (op == "min" ? " < " : " > ") + acc_tmp +
+            ") { " + acc_tmp + " = " + proj_tmp + "; } " +
+            seen_tmp + " = 1; } "
+    }
+    let out = "({ " + src_code + init_code +
+        "for (long long " + idx_tmp + " = 0; " + idx_tmp + " < " +
+        src_tmp + ".len; " + idx_tmp + "++) { " + bind_code +
+        filter_code + "{ " + update_code + "} } "
+    if !is_comp && op != "sum" {
+        out = out + "if (!" + seen_tmp + ") { fprintf(stderr, " +
+            "\"R005 min/max of empty sequence\\n\"); exit(1); } "
+    }
+    return out + acc_tmp + "; })"
+}
+
 fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
     register_type(ctx, want)
     register_type(ctx, node_type(node, ctx))
@@ -574,6 +682,16 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             join(subst_types(bracket_args(rt), subst), "_")
         let inst_name = register_instance(ctx.mono, key, preferred)
         return emit_user_call(inst_name, display, wants, node.kids, ctx)
+    }
+    if node.kind == "move" || node.kind == "borrow" {
+        if len(node.kids) != 1 || node.kids[0].kind != "var" {
+            return emit_fail(node.kind +
+                " needs a variable, as in " + node.kind + " xs")
+        }
+        return emit_expr_want(node.kids[0], ctx, want)
+    }
+    if node.kind == "comprehension" || node.kind == "reduce" {
+        return emit_comprehension(node, ctx, want)
     }
     if node.kind == "call" {
         return emit_call(node, ctx, want)

@@ -1,0 +1,10 @@
+// move/borrow are compile-time markers over the wrapped value;
+// cumsum and range(...) are typed array builtins; the clock
+// builtins type as int (only deterministic comparisons print).
+fn consume(xs: [int]) -> int { return sum(xs) }
+let data = [1, 2, 3]
+print(sum(borrow data))
+print(consume(move data))
+data = [4, 5]
+print(cumsum(data), cumsum([1.5, 2.5]), sum(range(4)))
+print(now() > 0, now_ms() >= 0, wall_ms() > now())

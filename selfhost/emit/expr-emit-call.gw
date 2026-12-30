@@ -310,6 +310,40 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return "gw_sum_" + arr_suffix(ty, ctx) + "(" +
             emit_expr(node.kids[0], ctx) + ")"
     }
+    if name == "cumsum" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty != "[int]" && ty != "[float]" {
+            return emit_fail(
+                "cumsum needs [int] or [float], not " + ty)
+        }
+        return "gw_cumsum_" + arr_suffix(ty, ctx) + "(" +
+            emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "range" {
+        if len(node.kids) < 1 || len(node.kids) > 2 {
+            return emit_fail("range needs 1-2 argument")
+        }
+        for kid in node.kids {
+            if node_type(kid, ctx) != "int" {
+                return emit_fail("range needs int")
+            }
+        }
+        if len(node.kids) == 1 {
+            return "gw_range_i(0, " +
+                emit_expr(node.kids[0], ctx) + ")"
+        }
+        let lo_tmp = fresh(ctx, "lo")
+        let hi_tmp = fresh(ctx, "hi")
+        return "({ long long " + lo_tmp + " = " +
+            emit_expr(node.kids[0], ctx) + "; long long " +
+            hi_tmp + " = " + emit_expr(node.kids[1], ctx) +
+            "; gw_range_i(" + lo_tmp + ", " + hi_tmp + "); })"
+    }
+    if name == "now" || name == "now_ms" || name == "wall_ms" {
+        need_args(name, node, 0)
+        return "gw_" + name + "()"
+    }
     if name == "abs" {
         need_args(name, node, 1)
         let ty = node_type(node.kids[0], ctx)
@@ -841,13 +875,13 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         name == "count_substr" {
         return emit_process_builtin(node, ctx, name)
     }
-    if name in ["bytes", "now_ms", "wall_ms",
-        "now", "sleep_ms", "input", "list_dir", "file_size",
+    if name in ["bytes",
+        "input", "list_dir", "file_size",
         "make_dir", "copy_file",
         "home_dir", "temp_dir", "env_set", "env_has", "assert",
         "assert_eq", "type_name", "format",
         "split_ws", "unique", "array_contains", "first_opt",
-        "last_opt", "get_or", "cumsum", "bool"] {
+        "last_opt", "get_or", "bool"] {
         return emit_fail("builtin " + name +
             " not supported yet in subset emit")
     }

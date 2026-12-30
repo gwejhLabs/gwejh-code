@@ -47,6 +47,34 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
         return "{str:}"
     }
     if node.kind == "record-lit" { return node_rest(node) }
+    if node.kind == "move" || node.kind == "borrow" {
+        // Ownership markers are compile-time only; the value and
+        // its type are the wrapped variable's.
+        return len(node.kids) == 1 ?
+            node_type(node.kids[0], ctx) : ""
+    }
+    if node.kind == "comprehension" || node.kind == "reduce" {
+        // kids: projection, source, filter-or-missing. The loop
+        // variable is bound only while typing projection/filter.
+        if len(node.kids) != 3 { return "" }
+        let parts = split(node.text, " ")
+        let variable = node.kind == "comprehension" ?
+            parts[1] : parts[2]
+        let source_ty = node_type(node.kids[1], ctx)
+        let elem = is_array_type(source_ty) ?
+            elem_type(source_ty) :
+            is_map_type(source_ty) ? "str" : ""
+        if elem == "" { return "" }
+        let snapshot = snapshot_scope(ctx)
+        ctx.var_types[variable] = elem
+        let proj = node_type(node.kids[0], ctx)
+        restore_scope(ctx, snapshot)
+        if proj == "" || proj == "void" || proj == "none" {
+            return ""
+        }
+        return node.kind == "comprehension" ?
+            "[" + proj + "]" : proj
+    }
     if node.kind == "try" {
         let inner = node_type(node.kids[0], ctx)
         return is_result_type(inner) ? result_ok_type(inner) : ""
@@ -254,6 +282,17 @@ if map_has(ctx.externs, name) {
         if name == "queue_new" && ctx.queue_ok { return "Queue" }
         if name == "split_ws" { return "[str]" }
         if name == "sqrt" { return "float" }
+        if name == "now" || name == "now_ms" ||
+            name == "wall_ms" { return "int" }
+        if name == "range" { return "[int]" }
+        if name == "cumsum" {
+            if len(node.kids) == 1 {
+                let base = node_type(node.kids[0], ctx)
+                return base == "[int]" || base == "[float]" ?
+                    base : ""
+            }
+            return ""
+        }
         if name == "sleep_ms" { return "void" }
         if name == "channel[int]" { return "Channel[int]" }
         if name == "channel[str]" { return "Channel[str]" }

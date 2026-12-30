@@ -1,0 +1,13 @@
+// Functions and plain-record methods declared without a return
+// type: expression-bodied, block-bodied with a tracked local,
+// chained through another inferred function, and used as a
+// function value.
+fn base(n: int) = n + 1
+fn twice(n: int) { let m = base(n) return m * 2 }
+fn label(n: int) { if n > 0 { return "pos" } return "neg" }
+fn pair(n: int) = [n, n + 1]
+record P { v: int, fn double() = self.v * 2 }
+let p = P{v: 21}
+print(twice(10), label(1), label(-1), pair(5), p.double())
+let f = twice
+print(f(3))

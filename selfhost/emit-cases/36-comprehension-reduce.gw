@@ -1,0 +1,15 @@
+// Comprehensions and sum/min/max reductions over arrays, maps,
+// and range(...), with filters and a lambda capturing the loop
+// variable. Empty sum is 0; the loop variable does not leak.
+let xs = [3, 1, 4]
+print([x * x for x in xs if x != 1])
+print(sum(x * 2 for x in xs if x > 1))
+print(min(x for x in xs), max(x + 1 for x in xs))
+print(sum(y for y in range(5)))
+print([k for k in {"b": 2, "a": 1}])
+print([[y for y in [x, x + 1]] for x in [10, 20]])
+print(sum(v * 1.5 for v in [1.0, 2.0]))
+let e: [int] = []
+print([v for v in e], sum(v for v in e))
+let fs = [fn() -> int { return x * 10 } for x in xs]
+print(fs[0](), fs[2]())

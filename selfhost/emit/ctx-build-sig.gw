@@ -50,6 +50,106 @@ fn build_sig(node: Node, params: [str], mono: Mono,
     return join(params, ",") + "|" + join(types, ";") + "|" + ret
 }
 
+// Return-type inference for a plain function or plain-record
+// method declared without "-> T" (expression-bodied functions
+// included: the parser already turned the body into a return).
+// Every value return must agree on one known type; a bare return,
+// an unknown type, or a disagreement keeps the old void verdict,
+// so the body is still rejected clearly instead of guessed.
+// Local lets and loop variables are tracked in walk order; the
+// closure analysis rejects shadowed names, so a binding seen in
+// one branch cannot silently retype a later use.
+fn merge_inferred_return(seen: str, ty: str) -> str {
+    if seen == "?" || ty == "" || ty == "void" ||
+        ty == "none" || ty == "err" {
+        return "?"
+    }
+    if seen == "" { return ty }
+    if seen == ty { return seen }
+    if seen == "[]" && is_array_type(ty) { return ty }
+    if ty == "[]" && is_array_type(seen) { return seen }
+    if seen == "{}" && is_map_type(ty) { return ty }
+    if ty == "{}" && is_map_type(seen) { return seen }
+    return "?"
+}
+
+fn collect_return_types(node: Node, ctx: EmitCtx,
+    state: [str]) -> [str] {
+    if node.kind == "return" {
+        if len(node.kids) == 0 {
+            return [state[0], "bare"]
+        }
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "ok" {
+            ty = inferred_result_type(node.kids[0], ctx)
+        }
+        return [merge_inferred_return(state[0], ty), state[1]]
+    }
+    if node.kind == "let" {
+        let annotation = let_type_of(node)
+        let ty = annotation != "" ?
+            normalize_type(annotation, ctx.enums) :
+            node_type(node.kids[0], ctx)
+        if ty == "ok" {
+            ty = inferred_result_type(node.kids[0], ctx)
+        }
+        ctx.var_types[let_name_of(node)] = ty
+        return state
+    }
+    if node.kind == "for" {
+        let source_ty = node_type(node.kids[0], ctx)
+        ctx.var_types[node_rest(node)] =
+            is_array_type(source_ty) ? elem_type(source_ty) :
+            is_map_type(source_ty) ? "str" : "int"
+        return collect_return_types(node.kids[1], ctx, state)
+    }
+    if node.kind == "if-let" {
+        let ty = node_type(node.kids[0], ctx)
+        if is_any_optional_type(ty, ctx) {
+            ctx.var_types[node_rest(node)] = optional_base(ty)
+        }
+    }
+    for kid in node.kids {
+        state = collect_return_types(kid, ctx, state)
+    }
+    return state
+}
+
+fn infer_fn_return(node: Node, ctx: EmitCtx,
+    self_type: str) -> str {
+    let inner = clone_ctx(ctx)
+    inner.var_types = {}
+    inner.var_names = {}
+    inner.var_expr = {}
+    inner.cell_expr = {}
+    if self_type != "" { inner.var_types["self"] = self_type }
+    for cname in ctx.const_types {
+        inner.var_types[cname] = ctx.const_types[cname]
+    }
+    let state: [str] = ["", ""]
+    for part in node.kids {
+        if part.kind == "param" {
+            let pieces = split(part.text, " ")
+            let ty = len(pieces) > 2 ?
+                normalize_type(join_from(pieces, 2), ctx.enums) :
+                "int"
+            if pieces[1] == "self" && self_type != "" {
+                ty = self_type
+            }
+            inner.var_types[pieces[1]] = ty
+        } else if part.kind == "body" {
+            for stmt in part.kids {
+                state = collect_return_types(stmt, inner, state)
+            }
+        }
+    }
+    if state[1] == "bare" || state[0] == "" || state[0] == "?" ||
+        state[0] == "[]" || state[0] == "{}" {
+        return ""
+    }
+    return state[0]
+}
+
 fn fresh(ctx: EmitCtx, prefix: str) -> str {
     ctx.counter["n"] = ctx.counter["n"] + 1
     return "_gw_" + prefix + str(ctx.counter["n"])

@@ -105,6 +105,31 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    double t = 0;\n" +
         "    for (long long i = 0; i < a.len; i++) t += a.data[i];\n" +
         "    return t;\n}\n"
+    out = out + "static __attribute__((unused)) GwArrI gw_cumsum_i(GwArrI a) {\n" +
+        "    GwArrI r; r.len = a.len;\n" +
+        "    r.data = r.len ? malloc(sizeof(long long) * (size_t)r.len) : NULL;\n" +
+        "    long long t = 0;\n" +
+        "    for (long long i = 0; i < a.len; i++) { t = gw_iadd(t, a.data[i]); r.data[i] = t; }\n" +
+        "    return r;\n}\n"
+    out = out + "static __attribute__((unused)) GwArrF gw_cumsum_f(GwArrF a) {\n" +
+        "    GwArrF r; r.len = a.len;\n" +
+        "    r.data = r.len ? malloc(sizeof(double) * (size_t)r.len) : NULL;\n" +
+        "    double t = 0;\n" +
+        "    for (long long i = 0; i < a.len; i++) { t += a.data[i]; r.data[i] = t; }\n" +
+        "    return r;\n}\n"
+    out = out + "static __attribute__((unused)) GwArrI gw_range_i(long long lo, long long hi) {\n" +
+        "    GwArrI r; r.len = hi > lo ? hi - lo : 0;\n" +
+        "    r.data = r.len ? malloc(sizeof(long long) * (size_t)r.len) : NULL;\n" +
+        "    for (long long i = 0; i < r.len; i++) r.data[i] = lo + i;\n" +
+        "    return r;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_now(void) {\n" +
+        "    return (long long)time(NULL);\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_now_ms(void) {\n" +
+        "    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);\n" +
+        "    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_wall_ms(void) {\n" +
+        "    struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);\n" +
+        "    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_join(GwArrS a, const char *sep) {\n" +
         "    size_t n = 1;\n" +
         "    for (long long i = 0; i < a.len; i++)\n" +

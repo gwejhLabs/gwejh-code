@@ -372,6 +372,12 @@ fn collect_declared(node: Node, into: [str]) -> [str] {
     if node.kind == "for" {
         into = append(into, node_rest(node))
     }
+    if node.kind == "comprehension" {
+        into = append(into, split(node.text, " ")[1])
+    }
+    if node.kind == "reduce" {
+        into = append(into, split(node.text, " ")[2])
+    }
     if node.kind == "param" {
         into = append(into, split(node.text, " ")[1])
     }
