@@ -80,7 +80,7 @@ fn nested_map_helpers(ctx: EmitCtx) -> str {
             out = out + "typedef struct GwMapOptRec_" +
                 mangle_type(base) + " { const char **keys; " +
                 "GwOptRec_" + mangle_type(base) + " *vals; " +
-                "long long len; long long cap; } *GwMapOptRec_" +
+                "long long len; long long cap; long long *slots; long long slot_cap; } *GwMapOptRec_" +
                 mangle_type(base) + ";\n"
             out = out + "typedef struct { GwOptRec_" +
                 mangle_type(base) + " *data; long long len; } " +

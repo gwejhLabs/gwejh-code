@@ -636,7 +636,7 @@ fn emit_program(entry_path: str) -> str {
         emit_fail("C name collision for main: _gw_main")
     }
     // Consts from every loaded file.
-    let const_out = ""
+    let const_out: [str] = []
     for decl in loader.consts {
         let parts = split(node_rest(decl), " ")
         let name = parts[0]
@@ -661,7 +661,7 @@ fn emit_program(entry_path: str) -> str {
                 " __attribute__((unused))" :
             "static const " + decl_of(value[0], name, ctx) +
                 " __attribute__((unused))"
-        const_out = const_out + c_decl + " = " + value[1] + ";\n"
+        const_out = append(const_out, c_decl + " = " + value[1] + ";\n")
     }
     // Plain record fields, defaults included.
     for kid in loader.records {
@@ -709,9 +709,9 @@ fn emit_program(entry_path: str) -> str {
     // build the GwFfi_ twin and its conversions. Closure analysis
     // still runs after the extern signatures are registered, so a
     // lambda passed as a callback is analysed against them.
-    let extern_code = ""
+    let extern_code: [str] = []
     for kid in loader.externs {
-        extern_code = extern_code + emit_extern_decl(kid, ctx)
+        extern_code = append(extern_code, emit_extern_decl(kid, ctx))
     }
     // Functions declared without a return type: infer it from
     // their value returns (see infer_fn_return). Runs after
@@ -774,7 +774,7 @@ fn emit_program(entry_path: str) -> str {
     analyze_closures(loader.fns, loader.toplevel, ctx)
     // Plain, async and plain-method definitions first; generic
     // calls and spawns register instantiations as they are found.
-    let plain_defs = ""
+    let plain_defs: [str] = []
     for kid in loader.fns {
         let name = fn_name_of(kid)
         if index_of(name, "[") >= 0 &&
@@ -789,27 +789,27 @@ fn emit_program(entry_path: str) -> str {
         if is_abstract_method(name, ctx) { continue }
         if dot >= 0 && is_object_type(substr(name, 0, dot), ctx) {
             let owner = substr(name, 0, dot)
-            plain_defs = plain_defs + emit_fn(kid, ctx, empty_subst,
+            plain_defs = append(plain_defs, emit_fn(kid, ctx, empty_subst,
                 method_c_name(owner, substr(name, dot + 1,
-                    len(name))), owner)
+                    len(name))), owner))
             continue
         }
-        plain_defs = plain_defs + emit_fn(kid, ctx, empty_subst,
-            c_fn_name(name), "")
+        plain_defs = append(plain_defs, emit_fn(kid, ctx, empty_subst,
+            c_fn_name(name), ""))
     }
     let top_ctx = fresh_fn_ctx(ctx, "__toplevel")
-    let main_body = ""
+    let main_body: [str] = []
     for stmt in loader.toplevel {
-        main_body = main_body + emit_stmt(stmt, top_ctx)
+        main_body = append(main_body, emit_stmt(stmt, top_ctx))
     }
     if has_user_main && len(loader.toplevel) > 0 {
         emit_fail("toplevel and fn main not may bersamaan")
     }
     if has_user_main && len(loader.toplevel) == 0 {
-        main_body = "_gw_main();\n"
+        main_body = ["_gw_main();\n"]
     }
     // Worklist of generic instantiations.
-    let mono_defs = ""
+    let mono_defs: [str] = []
     let index = 0
     while index < len(mono.queue) {
         let key = mono.queue[index]
@@ -818,9 +818,9 @@ fn emit_program(entry_path: str) -> str {
             let sig = mono.fn_sigs[parts[1]]
             let subst = zip_subst(sig_type_params(sig),
                 split(parts[2], ";"))
-            mono_defs = mono_defs + emit_fn(
+            mono_defs = append(mono_defs, emit_fn(
                 find_generic_fn(loader.fns, parts[1]), ctx, subst,
-                mono.seen[key], "")
+                mono.seen[key], ""))
         } else if parts[0] == "method" {
             let sig = mono.method_sigs[parts[1]]
             let subst = zip_subst(sig_type_params(sig),
@@ -830,14 +830,14 @@ fn emit_program(entry_path: str) -> str {
             let rec_count = len(sig_type_params(
                 mono.record_sigs[rec_base]))
             let rec_args = split(parts[2], ";")[0:rec_count]
-            mono_defs = mono_defs + emit_fn(
+            mono_defs = append(mono_defs, emit_fn(
                 find_method_fn(loader.fns, parts[1]), ctx, subst,
                 mono.seen[key],
-                rec_base + "[" + join(rec_args, ",") + "]")
+                rec_base + "[" + join(rec_args, ",") + "]"))
         }
         index += 1
     }
-    let typedefs = ""
+    let typedefs: [str] = []
     let done: {str: str} = {}
     let pending = true
     while pending {
@@ -846,36 +846,36 @@ fn emit_program(entry_path: str) -> str {
             if starts_with(key, "record|") && !map_has(done, key) {
                 pending = true
                 let visiting: {str: str} = {}
-                typedefs = typedefs + record_typedef(key,
-                    loader.records, mono, done, visiting, ctx)
+                typedefs = append(typedefs, record_typedef(key,
+                    loader.records, mono, done, visiting, ctx))
             }
         }
     }
     for ty in ctx.info.opt_record_types {
         if !map_has(done, "opt|" + ty) {
             done["opt|" + ty] = "1"
-            typedefs = typedefs + "typedef struct { int has; " +
+            typedefs = append(typedefs, "typedef struct { int has; " +
                 c_record_name(optional_base(ty)) + " val; } " +
-                "GwOptRec_" + mangle_type(optional_base(ty)) + ";\n"
+                "GwOptRec_" + mangle_type(optional_base(ty)) + ";\n")
         }
     }
-    let prototypes = ""
-    let rec_protos = ""
-    let helper_defs = ""
+    let prototypes: [str] = []
+    let rec_protos: [str] = []
+    let helper_defs: [str] = []
     for key in mono.queue {
         let parts = split(key, "|")
         if parts[0] == "record" {
-            rec_protos = rec_protos + record_helper_protos(key, mono)
-            prototypes = prototypes + record_helper_protos(key, mono)
-            helper_defs = helper_defs + record_helper_defs(key,
-                loader.records, mono, ctx)
+            rec_protos = append(rec_protos, record_helper_protos(key, mono))
+            prototypes = append(prototypes, record_helper_protos(key, mono))
+            helper_defs = append(helper_defs, record_helper_defs(key,
+                loader.records, mono, ctx))
         } else if parts[0] == "fn" {
             let sig = mono.fn_sigs[parts[1]]
             let subst = zip_subst(sig_type_params(sig),
                 split(parts[2], ";"))
-            prototypes = prototypes + prototype_code(mono.seen[key],
+            prototypes = append(prototypes, prototype_code(mono.seen[key],
                 subst_types(sig_param_types(sig), subst),
-                subst_type(sig_ret(sig), subst), ctx)
+                subst_type(sig_ret(sig), subst), ctx))
         } else if parts[0] == "method" {
             let sig = mono.method_sigs[parts[1]]
             let subst = zip_subst(sig_type_params(sig),
@@ -888,8 +888,8 @@ fn emit_program(entry_path: str) -> str {
             let wants = concat(
                 [rec_base + "[" + join(rec_args, ",") + "]"],
                 subst_types(sig_param_types(sig), subst))
-            prototypes = prototypes + prototype_code(mono.seen[key],
-                wants, subst_type(sig_ret(sig), subst), ctx)
+            prototypes = append(prototypes, prototype_code(mono.seen[key],
+                wants, subst_type(sig_ret(sig), subst), ctx))
         }
     }
     // Plain/async/method prototypes.
@@ -906,8 +906,8 @@ fn emit_program(entry_path: str) -> str {
             if ctx.fn_params[name] != "" {
                 types = split(ctx.fn_params[name], ";")
             }
-            prototypes = prototypes + prototype_code(name, types,
-                ctx.fn_rets[name], ctx)
+            prototypes = append(prototypes, prototype_code(name, types,
+                ctx.fn_rets[name], ctx))
         } else {
             plain_names = append(plain_names, name)
         }
@@ -922,24 +922,27 @@ fn emit_program(entry_path: str) -> str {
             if ctx.fn_params[name] != "" {
                 types = split(ctx.fn_params[name], ";")
             }
-            prototypes = prototypes + prototype_code(
+            prototypes = append(prototypes, prototype_code(
                 method_c_name(owner, substr(name, dot + 1,
-                    len(name))), types, ctx.fn_rets[name], ctx)
+                    len(name))), types, ctx.fn_rets[name], ctx))
             continue
         }
         filtered_names = append(filtered_names, name)
     }
-    prototypes = prototypes + fn_prototypes(ctx, filtered_names)
-    prototypes = prototypes + extern_code
-    prototypes = prototypes + emit_prototypes(loader.fns, ctx)
-    prototypes = prototypes + emit_wrappers(loader.fns, ctx)
-    let out = prototypes + helper_defs +
-        ctx.extra["code"] + mono_defs + emit_vtables(ctx) +
-        plain_defs +
+    prototypes = append(prototypes, fn_prototypes(ctx, filtered_names))
+    prototypes = append(prototypes, join(extern_code, ""))
+    prototypes = append(prototypes, emit_prototypes(loader.fns, ctx))
+    prototypes = append(prototypes, emit_wrappers(loader.fns, ctx))
+    // Chunk lists joined once: accumulating these sections with
+    // string + recopied the whole output per function (quadratic
+    // bytes allocated, which also kept the GC collecting).
+    let out = join([join(prototypes, ""), join(helper_defs, ""),
+        ctx.extra["code"], join(mono_defs, ""), emit_vtables(ctx),
+        join(plain_defs, ""),
         "int main(int _gw_argc, char **_gw_argv) {\n" +
         "gw_gc_set_stack_base((void *)&_gw_argc);\n" +
-        "gw_argc = _gw_argc; gw_argv = _gw_argv;\n" + main_body +
-        "return 0;\n}\n"
+        "gw_argc = _gw_argc; gw_argv = _gw_argv;\n",
+        join(main_body, ""), "return 0;\n}\n"], "")
     collect_declared_types(ctx, record_names, loader.records)
     // Embedded-runtime marker: the first line names the runtime
     // source (the emit/*.gw templates above, not runtime/gw.c)
@@ -950,9 +953,8 @@ fn emit_program(entry_path: str) -> str {
     let marker = "/* gw-runtime: selfhost-gw/1 sha256:" +
         hex(sha256(bytes(header))) + " bytes:" +
         str(len(header)) + " */\n"
-    return marker + header + typedefs +
-        record_c(ctx, record_names) +
-        emit_object_declarations(ctx) + rec_protos +
-        nested_map_helpers(ctx) +
-        const_out + out
+    return join([marker, header, join(typedefs, ""),
+        record_c(ctx, record_names),
+        emit_object_declarations(ctx), join(rec_protos, ""),
+        nested_map_helpers(ctx), join(const_out, ""), out], "")
 }

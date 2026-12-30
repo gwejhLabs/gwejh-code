@@ -1196,10 +1196,14 @@ fn parse_module_text(src: str) -> Node {
         }
     }
     // Comments are dropped for the parser; the lexer CLI still shows them.
-    let clean: [Token] = []
+    let empty_clean: [Token] = []
+    let empty_clean_all: [Token] = []
+    let clean_buf = TokBuf{all: empty_clean_all,
+        cur: empty_clean}
     for t in toks {
-        if t.kind != "comment" { clean = append(clean, t) }
+        if t.kind != "comment" { tok_push(clean_buf, t) }
     }
+    let clean = tok_finish(clean_buf)
     let empty_lambdas: [Node] = []
     let p = Parser{toks: clean, i: 0, lambdas: empty_lambdas,
         lambda_count: 0, pos_offset: 0, depth: 0, err: ""}

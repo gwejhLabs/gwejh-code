@@ -633,6 +633,12 @@ counterpart is the subset above, not the full Rust backend. The
 emitted compiler is also
 slow — about 13 minutes for one self-build stage on the lab
 VPS after the 1.7.5 merge, against a few seconds under the
-Rust runtime — because its string building is quadratic. The
-checker scripts' default per-stage bound is therefore 1800 s
-(`GW_GWC_TIMEOUT_S` / `GW_NATIVE_TIMEOUT_S`).
+Rust runtime — because its string building was quadratic.
+Chunk-list accumulation in the emitter, block-collected lexer
+tokens, a memcpy `gw_join`, and a hash slot index for map
+lookup cut that to roughly 41 s to emit `gwc.gw` and 18 s to
+check it on the same box (from 155 s and 111 s measured just
+before, same session); the conservative GC scan is now the
+dominant cost. The checker scripts' default per-stage bound
+stays 1800 s (`GW_GWC_TIMEOUT_S` / `GW_NATIVE_TIMEOUT_S`) so
+a loaded box does not flake the proof.

@@ -31,7 +31,9 @@
 #
 # Bounds: GW_NATIVE_TIMEOUT_S (default 1800) per command; the
 # self-build stage alone measured about 13 minutes on the lab
-# VPS after the 1.7.5 merge grew gwc.gw.
+# VPS after the 1.7.5 merge grew gwc.gw, and about a minute
+# (check + emit) after the gw176-v string-builder/map-index
+# work. The generous bound stays for loaded boxes.
 set -eu
 cd "$(dirname "$0")/.."
 

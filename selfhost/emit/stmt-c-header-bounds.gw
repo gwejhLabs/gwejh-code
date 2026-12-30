@@ -128,13 +128,13 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         let arr_ty = "[" + base + "?]"
         out = out + "typedef struct GwMapArr_opt_" + letter +
             " { const char **keys; " + c_type(arr_ty, ctx) +
-            " *vals; long long len; long long cap; } " +
+            " *vals; long long len; long long cap; long long *slots; long long slot_cap; } " +
             "*GwMapArr_opt_" + letter + ";\n"
         out = out + map_helpers("arr_opt_" + letter,
             "GwMapArr_opt_" + letter, c_type(arr_ty, ctx),
             c_type("[" + arr_ty + "]", ctx))
     }
-    out = out + "typedef struct GwMapBytes { const char **keys; GwBytes *vals; long long len; long long cap; } *GwMapBytes;\n"
+    out = out + "typedef struct GwMapBytes { const char **keys; GwBytes *vals; long long len; long long cap; long long *slots; long long slot_cap; } *GwMapBytes;\n"
     out = out + map_helpers("bytes", "GwMapBytes", "GwBytes", "GwArrBytes")
     out = out + "static __attribute__((unused)) long long gw_sum_i(GwArrI a) {\n" +
         "    long long t = 0;\n" +
@@ -174,10 +174,12 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    for (long long i = 0; i < a.len; i++)\n" +
         "        n += strlen(a.data[i]) + (i ? strlen(sep) : 0);\n" +
         "    char *out = (char *)malloc(n); out[0] = 0;\n" +
+        "    size_t at = 0; size_t sep_len = strlen(sep);\n" +
         "    for (long long i = 0; i < a.len; i++) {\n" +
-        "        if (i) strcat(out, sep);\n" +
-        "        strcat(out, a.data[i]);\n" +
-        "    }\n    return out;\n}\n"
+        "        if (i) { memcpy(out + at, sep, sep_len); at += sep_len; }\n" +
+        "        size_t part_len = strlen(a.data[i]);\n" +
+        "        memcpy(out + at, a.data[i], part_len); at += part_len;\n" +
+        "    }\n    out[at] = 0; return out;\n}\n"
     out = out + "static __attribute__((unused)) GwArrS gw_split(const char *s, const char *sep) {\n" +
         "    GwArrS r; r.data = NULL; r.len = 0;\n" +
         "    if (!*sep) return r;\n" +

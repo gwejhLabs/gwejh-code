@@ -18,8 +18,9 @@
 #
 # Every command is bounded (timeout + ulimit + nice), like
 # bootstrap.sh; bounds via GW_GWC_TIMEOUT_S / GW_GWC_CPU_S /
-# GW_GWC_MEM_KB. Self-emit takes roughly half a minute per stage
-# on the lab VPS, so the default bound is generous.
+# GW_GWC_MEM_KB. Self-emit takes roughly 40 s per stage on the
+# lab VPS (about 155 s before the gw176-v string-builder and
+# map-index work), so the default bound is generous.
 set -eu
 cd "$(dirname "$0")/.."
 

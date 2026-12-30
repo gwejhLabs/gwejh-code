@@ -222,21 +222,40 @@ fn check_default_literal(node: Node, ctx: EmitCtx, label: str) -> bool {
 }
 
 // C helpers per map value type, from one template: an
-// insertion-ordered table of parallel key/value arrays with linear
-// search. Put replaces in place (keeping the first position) or
-// appends; delete shifts left; merge puts the left map then the
-// right one into a fresh table. A NULL map (only from the default
-// return of a map function) reads as empty.
+// insertion-ordered table of parallel key/value arrays. Find
+// probes a hash slot index (slots hold entry index + 1, 0 is
+// empty; no tombstones, delete rebuilds the index) so lookups
+// stay near-constant as a map grows; keys/vals keep insertion
+// order for keys/values/print/eq. Put replaces in place
+// (keeping the first position) or appends; delete shifts left;
+// merge puts the left map then the right one into a fresh
+// table. A NULL map (only from the default return of a map
+// function) reads as empty.
 fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
     let out = ""
     out = out + "static __attribute__((unused)) " + map_ty + " gw_map_new_" + sfx +
         "(void) { " + map_ty + " m = malloc(sizeof(*m)); " +
         "m->keys = NULL; m->vals = NULL; m->len = 0; m->cap = 0; " +
-        "return m; }\n"
+        "m->slots = NULL; m->slot_cap = 0; return m; }\n"
+    out = out + "static __attribute__((unused)) size_t gw_map_hash_" + sfx +
+        "(const char *k) { size_t h = (size_t)1469598103934665603ULL; " +
+        "while (*k) { h ^= (unsigned char)*k++; " +
+        "h *= (size_t)1099511628211ULL; } return h; }\n"
+    out = out + "static __attribute__((unused)) void gw_map_reindex_" + sfx +
+        "(" + map_ty + " m) { if (!m->slot_cap) return; " +
+        "for (long long i = 0; i < m->slot_cap; i++) m->slots[i] = 0; " +
+        "size_t mask = (size_t)m->slot_cap - 1; " +
+        "for (long long i = 0; i < m->len; i++) { " +
+        "size_t at = gw_map_hash_" + sfx + "(m->keys[i]) & mask; " +
+        "while (m->slots[at]) at = (at + 1) & mask; " +
+        "m->slots[at] = i + 1; } }\n"
     out = out + "static __attribute__((unused)) long long gw_map_find_" + sfx +
-        "(" + map_ty + " m, const char *k) { if (!m) return -1; " +
-        "for (long long i = 0; i < m->len; i++) " +
-        "if (strcmp(m->keys[i], k) == 0) return i; return -1; }\n"
+        "(" + map_ty + " m, const char *k) { if (!m || !m->slot_cap) " +
+        "return -1; size_t mask = (size_t)m->slot_cap - 1; " +
+        "size_t at = gw_map_hash_" + sfx + "(k) & mask; " +
+        "while (m->slots[at]) { long long i = m->slots[at] - 1; " +
+        "if (strcmp(m->keys[i], k) == 0) return i; " +
+        "at = (at + 1) & mask; } return -1; }\n"
     out = out + "static __attribute__((unused)) void gw_map_put_" + sfx + "(" +
         map_ty + " m, const char *k, " + val_ty + " v) { " +
         "long long i = gw_map_find_" + sfx + "(m, k); " +
@@ -244,8 +263,16 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
         "if (m->len == m->cap) { m->cap = m->cap ? m->cap * 2 : 8; " +
         "m->keys = realloc(m->keys, sizeof(const char *) * " +
         "(size_t)m->cap); m->vals = realloc(m->vals, sizeof(" +
-        val_ty + ") * (size_t)m->cap); } m->keys[m->len] = k; " +
-        "m->vals[m->len] = v; m->len++; }\n"
+        val_ty + ") * (size_t)m->cap); } " +
+        "if ((m->len + 1) * 2 > m->slot_cap) { " +
+        "m->slot_cap = m->slot_cap ? m->slot_cap * 2 : 16; " +
+        "m->slots = realloc(m->slots, sizeof(long long) * " +
+        "(size_t)m->slot_cap); gw_map_reindex_" + sfx + "(m); } " +
+        "m->keys[m->len] = k; m->vals[m->len] = v; m->len++; " +
+        "size_t mask = (size_t)m->slot_cap - 1; " +
+        "size_t at = gw_map_hash_" + sfx + "(k) & mask; " +
+        "while (m->slots[at]) at = (at + 1) & mask; " +
+        "m->slots[at] = m->len; }\n"
     out = out + "static __attribute__((unused)) " + val_ty + " gw_map_at_" + sfx +
         "(" + map_ty + " m, const char *k) { long long i = " +
         "gw_map_find_" + sfx + "(m, k); if (i < 0) { " +
@@ -263,9 +290,10 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
         sfx + "(m, k); if (i < 0) return 0; " +
         "for (long long j = i + 1; j < m->len; j++) { " +
         "m->keys[j - 1] = m->keys[j]; m->vals[j - 1] = m->vals[j]; } " +
-        "m->len--; return 1; }\n"
+        "m->len--; gw_map_reindex_" + sfx + "(m); return 1; }\n"
     out = out + "static __attribute__((unused)) int gw_map_clear_" + sfx + "(" +
-        map_ty + " m) { if (m) m->len = 0; return 1; }\n"
+        map_ty + " m) { if (m) { m->len = 0; " +
+        "gw_map_reindex_" + sfx + "(m); } return 1; }\n"
     out = out + "static __attribute__((unused)) long long gw_map_len_" + sfx +
         "(" + map_ty + " m) { return m ? m->len : 0; }\n"
     out = out + "static __attribute__((unused)) GwArrS gw_map_keys_" + sfx +

@@ -21,7 +21,12 @@ test` passes 138 tests. `sh selfhost/check-gwc.sh` reaches the unified fixed
 point (stage2.c == stage3.c, 3,733,277 bytes, stage1.c matching
 as well) in 17m44s total; one self-build stage measured about
 13 minutes, past the old 600 s per-stage bound, so the default
-bound in `check-gwc.sh`/`check-native.sh` is now 1800 s. The
+bound in `check-gwc.sh`/`check-native.sh` is now 1800 s. After
+the lane gw176-v string-builder/map-index work the same script
+reaches the fixed point (3,798,348 bytes, stage1.c matching as
+well) in about 5m53s under parallel load; emitting `gwc.gw`
+alone measured 155 s before and 41 s after, checking it 111 s
+before and 18 s after, same session. The 1800 s bound stays. The
 lane measurements below are the per-lane records that fed this
 merge; where a lane note says a gap is still open (variadic
 parameters, git/registry pkg, the native backend, Wasm
