@@ -3,7 +3,8 @@
 // literal dan variabel, operator biner/unary, anotasi let, kondisi
 // if/while/ternary, argumen dan hasil fungsi yang dideklarasikan di
 // berkas yang sama, elemen array/map, field record, varian enum,
-// return. Pesan galat meniru compiler Rust kata-per-kata untuk
+// return, dan assignment ke const (termasuk compound dan const
+// impor) ditolak. Pesan galat meniru compiler Rust kata-per-kata untuk
 // kasus-kasus itu; selfhost/cek.sh membandingkannya dengan
 // `gw check` pada subset examples dan selfhost/cases/.
 //
@@ -19,8 +20,10 @@
 // Di luar subset lain (disebut apa adanya, bukan diam-diam lulus):
 // builtin di luar tabel di bawah dikenal namanya tapi tipenya
 // unknown, metode pada tipe unknown tidak dicek, optional/result
-// hanya dasar, tidak ada cek exhaustiveness match, mutabilitas,
-// atau kode mati.
+// hanya dasar, tidak ada cek exhaustiveness match (compiler Rust
+// pun menerima match enum yang kurang varian) atau kode mati;
+// mutabilitas lain di luar assignment ke const, mis. deklarasi
+// yang menaungi nama const, belum dicek.
 
 import "parselib.gw"
 
@@ -29,6 +32,10 @@ record Checker {
     records: {str: str},
     enums: {str: str},
     consts: {str: str},
+    // Variabel let tingkat atas: lambda terangkat (__lambda_*)
+    // menangkapnya sebagai variabel bebas, jadi tipenya diikat
+    // di sini sebelum badan fungsi dicek.
+    globals: {str: str},
     env_names: [str],
     env_types: [str],
     ret_type: str
@@ -37,6 +44,14 @@ record Checker {
 fn check_fail(msg: str) -> void {
     print("error: " + msg)
     exit(1)
+}
+
+// Nama fungsi dari node fn: "fn nama" atau "async fn nama".
+fn fn_name_of(node: Node) -> str {
+    if starts_with(node.text, "async fn ") {
+        return substr(node.text, 9, len(node.text))
+    }
+    return header_rest(node)
 }
 
 fn header_rest(node: Node) -> str {
@@ -190,6 +205,7 @@ fn infer(c: Checker, node: Node) -> str {
         let ty = env_lookup(c, name)
         if ty != "" { return ty }
         if map_has(c.consts, name) { return c.consts[name] }
+        if map_has(c.globals, name) { return c.globals[name] }
         if name == "none" { return "none" }
         if map_has(c.enums, name) { return name }
         if map_has(c.fns, name) {
@@ -361,6 +377,27 @@ fn infer(c: Checker, node: Node) -> str {
         if map_has(c.fns, full) {
             return check_sig_args(c, full, c.fns[full], arg_types, true)
         }
+        if starts_with(base, "Channel<") {
+            let elem = substr(base, 8, len(base) - 1)
+            if method == "send" {
+                if len(arg_types) > 0 {
+                    expect_ty("argument 'value'", elem, arg_types[0])
+                }
+                return "void"
+            }
+            if method == "recv" { return elem }
+            if method == "close" { return "void" }
+        }
+        if starts_with(base, "Future<") && method == "await" {
+            return substr(base, 7, len(base) - 1)
+        }
+        return "unknown"
+    }
+    if kind == "await" {
+        let ty = infer(c, node.kids[0])
+        if starts_with(ty, "Future<") && ends_with(ty, ">") {
+            return substr(ty, 7, len(ty) - 1)
+        }
         return "unknown"
     }
     if kind == "spread" || kind == "try" {
@@ -526,6 +563,26 @@ fn infer_call(c: Checker, node: Node) -> str {
         }
         return "unknown"
     }
+    if name == "spawn" {
+        if len(arg_types) != 1 {
+            check_fail("'spawn' expects 1 argument, got "
+                + str(len(arg_types)))
+        }
+        let arg = len(arg_types) > 0 ? arg_types[0] : "unknown"
+        if starts_with(arg, "fn() -> ") {
+            return "Future<" + substr(arg, 8, len(arg)) + ">"
+        }
+        if known(arg) {
+            check_fail("spawn needs a fn() -> T closure, got " + arg)
+        }
+        return "unknown"
+    }
+    if starts_with(name, "channel[") && ends_with(name, "]") {
+        return "Channel<" + substr(name, 8, len(name) - 1) + ">"
+    }
+    if name == "channel" {
+        check_fail("channel needs a type argument, as in channel[int]()")
+    }
     if name == "ok" || name == "err" { return "unknown" }
     if map_has(c.fns, name) {
         return check_sig_args(c, name, c.fns[name], arg_types, false)
@@ -631,6 +688,16 @@ fn check_stmt(c: Checker, node: Node) -> void {
         return
     }
     if kind == "assign" {
+        // Const tidak bisa ditugasi, termasuk compound (+= dst.) dan
+        // const dari berkas impor; nama const tidak bisa dinaungi
+        // deklarasi lokal, jadi cek nama saja setara compiler.
+        // Ditolak sebelum nilai diinferensi, sama seperti compiler.
+        if node.kids[0].kind == "var" {
+            let target_name = header_rest(node.kids[0])
+            if map_has(c.consts, target_name) {
+                check_fail("cannot assign to const '" + target_name + "'")
+            }
+        }
         let target_ty = infer(c, node.kids[0])
         let value_ty = infer(c, node.kids[1])
         let op = header_rest(node)
@@ -743,6 +810,25 @@ fn check_stmt(c: Checker, node: Node) -> void {
         infer(c, node.kids[0])
         return
     }
+    if kind == "try" {
+        // kids: pernyataan try..., node catch terakhir bila ada.
+        for kid in node.kids {
+            if kid.kind == "catch" {
+                let mark = env_mark(c)
+                let bound = header_rest(kid)
+                if bound != "" { env_bind(c, bound, "unknown") }
+                for stmt in kid.kids { check_stmt(c, stmt) }
+                env_restore(c, mark)
+            } else {
+                check_stmt(c, kid)
+            }
+        }
+        return
+    }
+    if kind == "throw" {
+        if len(node.kids) > 0 { infer(c, node.kids[0]) }
+        return
+    }
     // break/continue tidak membawa tipe.
 }
 
@@ -830,7 +916,8 @@ fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
                     "std:audio", "std:math", "std:path", "std:text",
                     "std:time", "std:uuid", "std:base32",
                     "std:jsonpath", "std:retry", "std:validate",
-                    "std:money", "std:geo"]
+                    "std:money", "std:geo", "std:semver",
+                    "std:units"]
                 if !(imp in std_known) {
                     check_fail("unknown std module '" + imp + "'")
                 }
@@ -883,8 +970,9 @@ fn collect_and_check(loader: Loader) -> void {
     let empty_consts: {str: str} = {}
     let empty_names: [str] = []
     let empty_types: [str] = []
+    let empty_globals: {str: str} = {}
     let c = Checker{fns: empty_fns, records: empty_records,
-        enums: empty_enums, consts: empty_consts,
+        enums: empty_enums, consts: empty_consts, globals: empty_globals,
         env_names: empty_names, env_types: empty_types, ret_type: ""}
     // Fungsi modul std yang diimpor: signature penuh (nama
     // parameter, tipe argumen, tipe hasil) dari deklarasi std di
@@ -893,7 +981,7 @@ fn collect_and_check(loader: Loader) -> void {
     // modul|record:Nama|field=tipe;... untuk record std beserta
     // method-nya (Nama.method). retry generik: parameter konkret
     // dicek, work dan hasil unknown.
-    let std_table = "std:queue|Queue.push|void;self\tQueue;text\tstr\nstd:queue|Queue.pop|str?;self\tQueue\nstd:queue|Queue.size|int;self\tQueue\nstd:queue|Queue.empty|bool;self\tQueue\nstd:queue|queue_new|Queue\nstd:set|StrSet.add|void;self\tStrSet;text\tstr\nstd:set|StrSet.has|bool;self\tStrSet;text\tstr\nstd:set|StrSet.del|bool;self\tStrSet;text\tstr\nstd:set|StrSet.size|int;self\tStrSet\nstd:set|set_new|StrSet\nstd:http|http_get|str!;url\tstr;timeout_ms\tint\nstd:http|http_post|str!;url\tstr;body\tstr;content_type\tstr;timeout_ms\tint\nstd:http|http_body|str;response\tstr\nstd:http|http_status|int;response\tstr\nstd:http|http_serve|int;port\tint;handler\tfn(str, str) -> str;max_requests\tint\nstd:http|http_reply|HttpReply;status\tint;body\tstr\nstd:http|http_json_reply|HttpReply;status\tint;body\tstr\nstd:http|http_path_only|str;target\tstr\nstd:http|http_query_parse|{str: str};target\tstr\nstd:http|http_header|str;raw\tstr;name\tstr\nstd:http|http_route_match|[{str: str}];pattern\tstr;path\tstr\nstd:http|HttpRouter.add|bool;self\tHttpRouter;method\tstr;pattern\tstr;handler\tfn({str: str}, {str: str}, str, str) -> HttpReply\nstd:http|HttpRouter.dispatch|HttpReply;self\tHttpRouter;method\tstr;target\tstr;body\tstr;headers\tstr\nstd:http|HttpRouter.serve|int;self\tHttpRouter;port\tint;max_requests\tint\nstd:http|http_router_new|HttpRouter\nstd:db|db_load|str;path\tstr\nstd:db|db_get|str;path\tstr;key\tstr;fallback\tstr\nstd:db|db_set|bool;path\tstr;key\tstr;value\tstr\nstd:db|db_del|bool;path\tstr;key\tstr\nstd:db|db_keys|[str];path\tstr\nstd:https|https_get|str!;url\tstr;timeout_ms\tint;max_bytes\tint\nstd:https|https_post|str!;url\tstr;body\tstr;content_type\tstr;timeout_ms\tint;max_bytes\tint\nstd:task|TaskQueue.push|void;self\tTaskQueue;name\tstr\nstd:task|TaskQueue.next|str?;self\tTaskQueue\nstd:task|TaskQueue.pending|int;self\tTaskQueue\nstd:task|task_queue_new|TaskQueue\nstd:csv|csv_parse|[[str]];text\tstr\nstd:csv|csv_format|str;rows\t[[str]]\nstd:config|config_parse|{str: str};text\tstr\nstd:config|config_get|str;cfg\t{str: str};key\tstr;fallback\tstr\nstd:log|log_line|void;level\tstr;message\tstr\nstd:log|log_info|void;message\tstr\nstd:log|log_warn|void;message\tstr\nstd:log|log_error|void;message\tstr\nstd:log|log_debug|void;message\tstr\nstd:xml|xml_escape|str;text\tstr\nstd:xml|xml_unescape|str;text\tstr\nstd:xml|xml_tag|str;name\tstr;text\tstr\nstd:xml|xml_text|str;xml\tstr;name\tstr\nstd:ws|WsClient.send_text|bool;self\tWsClient;text\tstr\nstd:ws|WsClient.recv_text|str;self\tWsClient;timeout_ms\tint\nstd:ws|WsClient.close|void;self\tWsClient\nstd:ws|ws_connect|WsClient!;host\tstr;port\tint;path\tstr\nstd:sql|SqlDb.exec|bool;self\tSqlDb;sql\tstr\nstd:sql|SqlDb.query|[[str]];self\tSqlDb;sql\tstr\nstd:sql|SqlDb.prepare_params|ptr;self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.exec_params|bool;self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.query_params|[[str]];self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.begin|bool;self\tSqlDb\nstd:sql|SqlDb.commit|bool;self\tSqlDb\nstd:sql|SqlDb.rollback|bool;self\tSqlDb\nstd:sql|SqlDb.tx|bool;self\tSqlDb;handler\tfn(SqlDb) -> bool\nstd:sql|SqlDb.last_insert_id|int;self\tSqlDb\nstd:sql|SqlDb.close|void;self\tSqlDb\nstd:sql|sql_open|SqlDb!;path\tstr\nstd:ui|ui_color|str;text\tstr;code\tint\nstd:ui|ui_bold|str;text\tstr\nstd:ui|ui_red|str;text\tstr\nstd:ui|ui_green|str;text\tstr\nstd:ui|ui_yellow|str;text\tstr\nstd:ui|ui_blue|str;text\tstr\nstd:ui|ui_clear|void\nstd:ui|ui_progress|str;done\tint;total\tint;width\tint\nstd:ui|ui_box|str;title\tstr;lines\t[str]\nstd:ui|ui_spinner|str;frame\tint\nstd:ui|ui_table|str;headers\t[str];rows\t[[str]]\nstd:ui|ui_select_render|str;title\tstr;options\t[str];selected\tint\nstd:ui|ui_choose|int;title\tstr;options\t[str]\nstd:ui|ui_confirm|bool;prompt\tstr\nstd:ai|ai_chat|str!;base_url\tstr;model\tstr;key_env\tstr;prompt\tstr\nstd:image|image_write_ppm|bool;path\tstr;width\tint;height\tint;pixels\tbytes\nstd:image|image_solid|bytes;width\tint;height\tint;r\tint;g\tint;b\tint\nstd:audio|audio_wav_bytes|bytes;samples\t[int];sample_rate\tint\nstd:audio|audio_tone|[int];freq\tint;millis\tint;sample_rate\tint\nstd:math|math_mean|float;xs\t[float]\nstd:math|math_mean_int|float;xs\t[int]\nstd:math|math_median|float;xs\t[float]\nstd:math|math_variance|float;xs\t[float]\nstd:math|math_stddev|float;xs\t[float]\nstd:math|math_lerp|float;a\tfloat;b\tfloat;t\tfloat\nstd:math|math_is_prime|bool;n\tint\nstd:math|math_factorial|int;n\tint\nstd:path|path_join|str;a\tstr;b\tstr\nstd:path|path_base|str;path\tstr\nstd:path|path_dir|str;path\tstr\nstd:path|path_ext|str;path\tstr\nstd:path|path_stem|str;path\tstr\nstd:text|text_slug|str;text\tstr\nstd:text|text_title|str;text\tstr\nstd:text|text_truncate|str;text\tstr;width\tint\nstd:text|text_word_count|int;text\tstr\nstd:text|text_initials|str;name\tstr\nstd:time|time_add_days|int;ms\tint;days\tint\nstd:time|time_days_between|int;a_ms\tint;b_ms\tint\nstd:time|time_is_weekend|bool;ms\tint\nstd:time|time_ago|str;ms\tint\nstd:uuid|uuid_new|str\nstd:uuid|uuid_nil|str\nstd:uuid|uuid_valid|bool;text\tstr\nstd:base32|base32_encode|str;data\tbytes\nstd:base32|base32_pow|int;base\tint;exp\tint\nstd:base32|base32_decode|[bytes];text\tstr\nstd:jsonpath|jsonpath_get|[Json];text\tstr;path\tstr\nstd:jsonpath|jsonpath_exists|bool;text\tstr;path\tstr\nstd:jsonpath|jsonpath_str|str;text\tstr;path\tstr;fallback\tstr\nstd:jsonpath|jsonpath_int|int;text\tstr;path\tstr;fallback\tint\nstd:jsonpath|jsonpath_float|float;text\tstr;path\tstr;fallback\tfloat\nstd:jsonpath|jsonpath_bool|bool;text\tstr;path\tstr;fallback\tbool\nstd:retry|backoff_delay|int;attempt\tint;base_ms\tint;cap_ms\tint\nstd:retry|retry|unknown;attempts\tint;base_ms\tint;cap_ms\tint;work\tunknown\nstd:validate|valid_email|bool;text\tstr\nstd:validate|valid_url|bool;text\tstr\nstd:validate|valid_ipv4|bool;text\tstr\nstd:validate|valid_slug|bool;text\tstr\nstd:validate|valid_hex_color|bool;text\tstr\nstd:validate|valid_username|bool;text\tstr\nstd:validate|phone_id_normalize|str!;text\tstr\nstd:validate|valid_phone_id|bool;text\tstr\nstd:money|money_group|str;amount\tint;separator\tstr\nstd:money|format_idr|str;amount\tint\nstd:money|parse_idr|int!;text\tstr\nstd:money|money_format|str;cents\tint;symbol\tstr\nstd:money|money_split|[int];amount\tint;people\tint\nstd:money|money_percent|int;amount\tint;percent\tint\nstd:geo|geo_radians|float;degrees\tfloat\nstd:geo|geo_valid|bool;lat\tfloat;lon\tfloat\nstd:geo|geo_distance_km|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_distance_m|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_bearing_deg|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_midpoint|(float, float);lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:queue|record:Queue|items=[str];head=int\nstd:set|record:StrSet|items={str: bool}\nstd:http|record:HttpReply|status=int;body=str;content_type=str\nstd:http|record:HttpRouter|methods=[str];patterns=[str];handlers=[fn({str: str}, {str: str}, str, str) -> HttpReply]\nstd:task|record:TaskQueue|names=[str];head=int\nstd:ws|record:WsClient|fd=int\nstd:sql|record:SqlDb|handle=ptr"
+    let std_table = "std:queue|Queue.push|void;self\tQueue;text\tstr\nstd:queue|Queue.pop|str?;self\tQueue\nstd:queue|Queue.size|int;self\tQueue\nstd:queue|Queue.empty|bool;self\tQueue\nstd:queue|queue_new|Queue\nstd:set|StrSet.add|void;self\tStrSet;text\tstr\nstd:set|StrSet.has|bool;self\tStrSet;text\tstr\nstd:set|StrSet.del|bool;self\tStrSet;text\tstr\nstd:set|StrSet.size|int;self\tStrSet\nstd:set|set_new|StrSet\nstd:http|http_get|str!;url\tstr;timeout_ms\tint\nstd:http|http_post|str!;url\tstr;body\tstr;content_type\tstr;timeout_ms\tint\nstd:http|http_body|str;response\tstr\nstd:http|http_status|int;response\tstr\nstd:http|http_serve|int;port\tint;handler\tfn(str, str) -> str;max_requests\tint\nstd:http|http_reply|HttpReply;status\tint;body\tstr\nstd:http|http_json_reply|HttpReply;status\tint;body\tstr\nstd:http|http_path_only|str;target\tstr\nstd:http|http_query_parse|{str: str};target\tstr\nstd:http|http_header|str;raw\tstr;name\tstr\nstd:http|http_route_match|[{str: str}];pattern\tstr;path\tstr\nstd:http|HttpRouter.add|bool;self\tHttpRouter;method\tstr;pattern\tstr;handler\tfn({str: str}, {str: str}, str, str) -> HttpReply\nstd:http|HttpRouter.dispatch|HttpReply;self\tHttpRouter;method\tstr;target\tstr;body\tstr;headers\tstr\nstd:http|HttpRouter.serve|int;self\tHttpRouter;port\tint;max_requests\tint\nstd:http|http_router_new|HttpRouter\nstd:db|db_load|str;path\tstr\nstd:db|db_get|str;path\tstr;key\tstr;fallback\tstr\nstd:db|db_set|bool;path\tstr;key\tstr;value\tstr\nstd:db|db_del|bool;path\tstr;key\tstr\nstd:db|db_keys|[str];path\tstr\nstd:https|https_get|str!;url\tstr;timeout_ms\tint;max_bytes\tint\nstd:https|https_post|str!;url\tstr;body\tstr;content_type\tstr;timeout_ms\tint;max_bytes\tint\nstd:task|TaskQueue.push|void;self\tTaskQueue;name\tstr\nstd:task|TaskQueue.next|str?;self\tTaskQueue\nstd:task|TaskQueue.pending|int;self\tTaskQueue\nstd:task|task_queue_new|TaskQueue\nstd:csv|csv_parse|[[str]];text\tstr\nstd:csv|csv_format|str;rows\t[[str]]\nstd:config|config_parse|{str: str};text\tstr\nstd:config|config_get|str;cfg\t{str: str};key\tstr;fallback\tstr\nstd:log|log_line|void;level\tstr;message\tstr\nstd:log|log_info|void;message\tstr\nstd:log|log_warn|void;message\tstr\nstd:log|log_error|void;message\tstr\nstd:log|log_debug|void;message\tstr\nstd:xml|xml_escape|str;text\tstr\nstd:xml|xml_unescape|str;text\tstr\nstd:xml|xml_tag|str;name\tstr;text\tstr\nstd:xml|xml_text|str;xml\tstr;name\tstr\nstd:ws|WsClient.send_text|bool;self\tWsClient;text\tstr\nstd:ws|WsClient.recv_text|str;self\tWsClient;timeout_ms\tint\nstd:ws|WsClient.close|void;self\tWsClient\nstd:ws|ws_connect|WsClient!;host\tstr;port\tint;path\tstr\nstd:sql|SqlDb.exec|bool;self\tSqlDb;sql\tstr\nstd:sql|SqlDb.query|[[str]];self\tSqlDb;sql\tstr\nstd:sql|SqlDb.prepare_params|ptr;self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.exec_params|bool;self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.query_params|[[str]];self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.begin|bool;self\tSqlDb\nstd:sql|SqlDb.commit|bool;self\tSqlDb\nstd:sql|SqlDb.rollback|bool;self\tSqlDb\nstd:sql|SqlDb.tx|bool;self\tSqlDb;handler\tfn(SqlDb) -> bool\nstd:sql|SqlDb.last_insert_id|int;self\tSqlDb\nstd:sql|SqlDb.close|void;self\tSqlDb\nstd:sql|sql_open|SqlDb!;path\tstr\nstd:ui|ui_color|str;text\tstr;code\tint\nstd:ui|ui_bold|str;text\tstr\nstd:ui|ui_red|str;text\tstr\nstd:ui|ui_green|str;text\tstr\nstd:ui|ui_yellow|str;text\tstr\nstd:ui|ui_blue|str;text\tstr\nstd:ui|ui_clear|void\nstd:ui|ui_progress|str;done\tint;total\tint;width\tint\nstd:ui|ui_box|str;title\tstr;lines\t[str]\nstd:ui|ui_spinner|str;frame\tint\nstd:ui|ui_table|str;headers\t[str];rows\t[[str]]\nstd:ui|ui_select_render|str;title\tstr;options\t[str];selected\tint\nstd:ui|ui_choose|int;title\tstr;options\t[str]\nstd:ui|ui_confirm|bool;prompt\tstr\nstd:ai|ai_chat|str!;base_url\tstr;model\tstr;key_env\tstr;prompt\tstr\nstd:image|image_write_ppm|bool;path\tstr;width\tint;height\tint;pixels\tbytes\nstd:image|image_solid|bytes;width\tint;height\tint;r\tint;g\tint;b\tint\nstd:audio|audio_wav_bytes|bytes;samples\t[int];sample_rate\tint\nstd:audio|audio_tone|[int];freq\tint;millis\tint;sample_rate\tint\nstd:math|math_mean|float;xs\t[float]\nstd:math|math_mean_int|float;xs\t[int]\nstd:math|math_median|float;xs\t[float]\nstd:math|math_variance|float;xs\t[float]\nstd:math|math_stddev|float;xs\t[float]\nstd:math|math_lerp|float;a\tfloat;b\tfloat;t\tfloat\nstd:math|math_is_prime|bool;n\tint\nstd:math|math_factorial|int;n\tint\nstd:path|path_join|str;a\tstr;b\tstr\nstd:path|path_base|str;path\tstr\nstd:path|path_dir|str;path\tstr\nstd:path|path_ext|str;path\tstr\nstd:path|path_stem|str;path\tstr\nstd:text|text_slug|str;text\tstr\nstd:text|text_title|str;text\tstr\nstd:text|text_truncate|str;text\tstr;width\tint\nstd:text|text_word_count|int;text\tstr\nstd:text|text_initials|str;name\tstr\nstd:time|time_add_days|int;ms\tint;days\tint\nstd:time|time_days_between|int;a_ms\tint;b_ms\tint\nstd:time|time_is_weekend|bool;ms\tint\nstd:time|time_ago|str;ms\tint\nstd:uuid|uuid_new|str\nstd:uuid|uuid_nil|str\nstd:uuid|uuid_valid|bool;text\tstr\nstd:base32|base32_encode|str;data\tbytes\nstd:base32|base32_pow|int;base\tint;exp\tint\nstd:base32|base32_decode|[bytes];text\tstr\nstd:jsonpath|jsonpath_get|[Json];text\tstr;path\tstr\nstd:jsonpath|jsonpath_exists|bool;text\tstr;path\tstr\nstd:jsonpath|jsonpath_str|str;text\tstr;path\tstr;fallback\tstr\nstd:jsonpath|jsonpath_int|int;text\tstr;path\tstr;fallback\tint\nstd:jsonpath|jsonpath_float|float;text\tstr;path\tstr;fallback\tfloat\nstd:jsonpath|jsonpath_bool|bool;text\tstr;path\tstr;fallback\tbool\nstd:retry|backoff_delay|int;attempt\tint;base_ms\tint;cap_ms\tint\nstd:retry|retry|unknown;attempts\tint;base_ms\tint;cap_ms\tint;work\tunknown\nstd:validate|valid_email|bool;text\tstr\nstd:validate|valid_url|bool;text\tstr\nstd:validate|valid_ipv4|bool;text\tstr\nstd:validate|valid_slug|bool;text\tstr\nstd:validate|valid_hex_color|bool;text\tstr\nstd:validate|valid_username|bool;text\tstr\nstd:validate|phone_id_normalize|str!;text\tstr\nstd:validate|valid_phone_id|bool;text\tstr\nstd:money|money_group|str;amount\tint;separator\tstr\nstd:money|format_idr|str;amount\tint\nstd:money|parse_idr|int!;text\tstr\nstd:money|money_format|str;cents\tint;symbol\tstr\nstd:money|money_split|[int];amount\tint;people\tint\nstd:money|money_percent|int;amount\tint;percent\tint\nstd:geo|geo_radians|float;degrees\tfloat\nstd:geo|geo_valid|bool;lat\tfloat;lon\tfloat\nstd:geo|geo_distance_km|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_distance_m|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_bearing_deg|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_midpoint|(float, float);lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:semver|semver_parse|Semver!;text\tstr\nstd:semver|semver_valid|bool;text\tstr\nstd:semver|semver_format|str;version\tSemver\nstd:semver|semver_compare|int!;a\tstr;b\tstr\nstd:units|format_bytes|str;size\tint\nstd:units|parse_bytes|int!;text\tstr\nstd:units|format_duration_ms|str;ms\tint\nstd:units|parse_duration_ms|int!;text\tstr\nstd:queue|record:Queue|items=[str];head=int\nstd:set|record:StrSet|items={str: bool}\nstd:http|record:HttpReply|status=int;body=str;content_type=str\nstd:http|record:HttpRouter|methods=[str];patterns=[str];handlers=[fn({str: str}, {str: str}, str, str) -> HttpReply]\nstd:task|record:TaskQueue|names=[str];head=int\nstd:ws|record:WsClient|fd=int\nstd:sql|record:SqlDb|handle=ptr\nstd:semver|record:Semver|major=int;minor=int;patch=int;prerelease=str"
     for imp in loader.std_imports {
         for row in split(std_table, "\n") {
             let first = index_of(row, "|")
@@ -953,7 +1041,7 @@ fn collect_and_check(loader: Loader) -> void {
             }
             c.fns[name] = sig
         } else if node.kind == "fn" {
-            if !is_entry && header_rest(node) == "main" {
+            if !is_entry && fn_name_of(node) == "main" {
                 check_fail("imported file may only declare functions, "
                     + "records, consts and externs, not top-level "
                     + "statements or main")
@@ -962,6 +1050,9 @@ fn collect_and_check(loader: Loader) -> void {
             let sig = ""
             for kid in node.kids {
                 if kid.kind == "returns" { sig = header_rest(kid) }
+            }
+            if starts_with(node.text, "async fn ") && sig != "" {
+                sig = "Future<" + sig + ">"
             }
             for kid in node.kids {
                 if kid.kind == "param" {
@@ -974,7 +1065,7 @@ fn collect_and_check(loader: Loader) -> void {
                         + "\t" + ty
                 }
             }
-            c.fns[header_rest(node)] = sig
+            c.fns[fn_name_of(node)] = sig
         } else if node.kind == "toplevel" {
             if !is_entry {
                 check_fail("imported file may only declare functions, "
@@ -990,7 +1081,7 @@ fn collect_and_check(loader: Loader) -> void {
     // pemanggil tetap dicek. Rekursi tanpa anotasi tetap unknown
     // di sini; compiler menolaknya, subset ini tidak.
     for function in functions {
-        let name = header_rest(function)
+        let name = fn_name_of(function)
         let sig = c.fns[name]
         if starts_with(sig, ";") || sig == "" {
             let mark = env_mark(c)
@@ -1006,6 +1097,44 @@ fn collect_and_check(loader: Loader) -> void {
             c.fns[name] = ret + sig
         }
     }
+    // Ikat let tingkat atas dulu: badan lambda terangkat
+    // menangkapnya, dan lambda dicek sebagai fungsi biasa.
+    // Inferensi di sini hanya untuk tipe tangkapan; galat di
+    // nilai awal tetap dilaporkan saat toplevel dicek di bawah,
+    // jadi nilai yang gagal diinferensi diikat unknown.
+    if has_toplevel {
+        for stmt in toplevel.kids {
+            if stmt.kind == "let" {
+                let annotation = after_words(stmt.text, 1)
+                c.globals[word_at(stmt.text, 1)] = annotation == ""
+                    ? "unknown" : annotation
+            }
+        }
+        // Putaran kedua mengisi tipe dari nilai awal yang
+        // sederhana (literal, panggilan fungsi/std dikenal).
+        for stmt in toplevel.kids {
+            if stmt.kind == "let"
+                && c.globals[word_at(stmt.text, 1)] == "unknown" {
+                let kid = stmt.kids[0]
+                if kid.kind == "int" {
+                    c.globals[word_at(stmt.text, 1)] = "int"
+                } else if kid.kind == "str" || kid.kind == "template" {
+                    c.globals[word_at(stmt.text, 1)] = "str"
+                } else if kid.kind == "float" {
+                    c.globals[word_at(stmt.text, 1)] = "float"
+                } else if kid.kind == "bool" {
+                    c.globals[word_at(stmt.text, 1)] = "bool"
+                } else if kid.kind == "call"
+                    && map_has(c.fns, header_rest(kid)) {
+                    c.globals[word_at(stmt.text, 1)] =
+                        split(c.fns[header_rest(kid)], ";")[0]
+                } else if kid.kind == "call"
+                    && header_rest(kid) == "spawn" {
+                    c.globals[word_at(stmt.text, 1)] = "unknown"
+                }
+            }
+        }
+    }
     for function in functions {
         let mark = env_mark(c)
         for kid in function.kids {
@@ -1014,7 +1143,10 @@ fn collect_and_check(loader: Loader) -> void {
                     after_words(kid.text, 1))
             }
         }
-        c.ret_type = split(c.fns[header_rest(function)], ";")[0]
+        c.ret_type = split(c.fns[fn_name_of(function)], ";")[0]
+        if starts_with(c.ret_type, "Future<") {
+            c.ret_type = substr(c.ret_type, 7, len(c.ret_type) - 1)
+        }
         let body = function.kids[len(function.kids) - 1]
         for stmt in body.kids { check_stmt(c, stmt) }
         env_restore(c, mark)

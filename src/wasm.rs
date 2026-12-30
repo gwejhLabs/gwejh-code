@@ -1,8 +1,10 @@
 //! WebAssembly text (WAT) backend.
 //!
 //! Supported subset: int (i64), float (f64), bool (i32, prints as
-//! 1/0), str and [int] (length-prefixed in linear memory), records
-//! with int/float/bool/str/[int]/record/{str: int}/enum/optional
+//! 1/0), str, [int], and [str] (length-prefixed in linear memory;
+//! array elements sit in 8-byte slots after the length, so a str
+//! element is its pointer in the low half of its slot), records
+//! with int/float/bool/str/[int]/[str]/record/{str: int}/enum/optional
 //! fields (one 8-byte slot per field, passed and returned as a
 //! pointer), record methods, {str: int} maps (a handle cell
 //! pointing at a growable entry table, so growth is visible
@@ -34,7 +36,7 @@ use std::collections::HashMap;
 fn supported(ty: &Type, ctx: &Ctx) -> bool {
     match ty {
         Type::Int | Type::Float | Type::Bool | Type::Str | Type::Void => true,
-        Type::Array(inner) => **inner == Type::Int,
+        Type::Array(inner) => matches!(**inner, Type::Int | Type::Str),
         Type::Map(value) => **value == Type::Int,
         // The parser spells every named type Record(name); an enum
         // name only becomes Type::Enum after checking, which the
@@ -242,7 +244,7 @@ impl Ctx<'_> {
             }
             ExprKind::Array(items) => {
                 let first = items.first().ok_or(
-                    "wasm subset: cannot infer the type of an empty array; annotate it, as in let xs: [int] = []",
+                    "wasm subset: cannot infer the type of an empty array; annotate it, as in let xs: [int] = [] or let xs: [str] = []",
                 )?;
                 Type::Array(Box::new(self.infer(first, locals, depth)?))
             }
@@ -1254,14 +1256,31 @@ impl Emitter<'_> {
                 self.line("end");
             }
             ExprKind::Array(items) => {
+                // [int] and [str] share the layout: a length prefix
+                // then one 8-byte slot per element (an i64, or a
+                // str pointer in the low half of the slot). An empty
+                // literal reaches here only with an expected type
+                // (annotated let, parameter, return, record field),
+                // which expr_expected has already checked.
+                let mut elem_ty: Option<Type> = None;
                 for item in items {
                     let ty = self.infer(item)?;
-                    if ty != Type::Int {
+                    if !matches!(ty, Type::Int | Type::Str) {
                         return Err(format!(
-                            "wasm subset: array of {ty} is not supported yet (only [int])"
+                            "wasm subset: array of {ty} is not supported yet (only [int] and [str])"
                         ));
                     }
+                    match &elem_ty {
+                        None => elem_ty = Some(ty),
+                        Some(first) if *first != ty => {
+                            return Err(format!(
+                                "wasm subset: array mixes {first} and {ty} elements"
+                            ));
+                        }
+                        _ => {}
+                    }
                 }
+                let store = store_instr(elem_ty.as_ref().unwrap_or(&Type::Int));
                 let tmp = self.fresh("i32");
                 self.line(&format!("i32.const {}", items.len()));
                 self.line("call $arr_alloc");
@@ -1271,7 +1290,7 @@ impl Emitter<'_> {
                     self.line(&format!("i32.const {}", 4 + i * 8));
                     self.line("i32.add");
                     self.expr(item)?;
-                    self.line("i64.store");
+                    self.line(store);
                 }
                 self.line(&format!("local.get ${tmp}"));
             }
@@ -1439,7 +1458,15 @@ impl Emitter<'_> {
             ExprKind::Index(base, index) => {
                 let base_ty = self.infer(base)?;
                 match &base_ty {
-                    Type::Array(inner) if **inner == Type::Int => {
+                    Type::Array(inner)
+                        if matches!(**inner, Type::Int | Type::Str) =>
+                    {
+                        let inner = (**inner).clone();
+                        if self.infer(index)? != Type::Int {
+                            return Err(
+                                "wasm subset: array index must be int".into(),
+                            );
+                        }
                         self.expr(base)?;
                         self.expr(index)?;
                         self.line("i32.wrap_i64");
@@ -1448,7 +1475,7 @@ impl Emitter<'_> {
                         self.line("i32.add");
                         self.line("i32.const 4");
                         self.line("i32.add");
-                        self.line("i64.load");
+                        self.line(load_instr(&inner));
                     }
                     Type::Map(value) if **value == Type::Int => {
                         if self.infer(index)? != Type::Str {
@@ -2293,10 +2320,18 @@ impl Emitter<'_> {
         }
         let source_ty = self.infer(source)?;
         let is_map = source_ty == Type::Map(Box::new(Type::Int));
-        let is_array = source_ty == Type::Array(Box::new(Type::Int));
-        if !is_map && !is_array {
+        // The element type of an array source; a map iterates its
+        // str keys from a snapshot instead (4-byte slots there,
+        // 8-byte slots in a real [int]/[str]).
+        let array_elem = match &source_ty {
+            Type::Array(inner) if matches!(**inner, Type::Int | Type::Str) => {
+                Some((**inner).clone())
+            }
+            _ => None,
+        };
+        if !is_map && array_elem.is_none() {
             return Err(format!(
-                "wasm subset: for over {source_ty} is not supported yet (only range, [int], and {{str: int}})"
+                "wasm subset: for over {source_ty} is not supported yet (only range, [int], [str], and {{str: int}})"
             ));
         }
         let tmp = self.fresh("i32");
@@ -2311,20 +2346,17 @@ impl Emitter<'_> {
         self.line(&format!("local.set ${idx}"));
         // Loop variables: a single name gets the element (the key
         // for a map); a pair gets index + element, as natively.
-        match (is_map, second) {
-            (true, None) => {
-                self.locals.insert(name.to_string(), Type::Str);
+        let elem_ty = match &array_elem {
+            Some(ty) => ty.clone(),
+            None => Type::Str,
+        };
+        match second {
+            None => {
+                self.locals.insert(name.to_string(), elem_ty.clone());
             }
-            (true, Some(key_name)) => {
+            Some(elem_name) => {
                 self.locals.insert(name.to_string(), Type::Int);
-                self.locals.insert(key_name.clone(), Type::Str);
-            }
-            (false, None) => {
-                self.locals.insert(name.to_string(), Type::Int);
-            }
-            (false, Some(elem_name)) => {
-                self.locals.insert(name.to_string(), Type::Int);
-                self.locals.insert(elem_name.clone(), Type::Int);
+                self.locals.insert(elem_name.clone(), elem_ty.clone());
             }
         }
         let (end, lp) = self.loop_labels();
@@ -2368,7 +2400,7 @@ impl Emitter<'_> {
             self.line("i32.add");
             self.line("i32.const 4");
             self.line("i32.add");
-            self.line("i64.load");
+            self.line(load_instr(&elem_ty));
             self.line(&format!("local.set ${elem_name}"));
         }
         self.loops.push((end.clone(), lp.clone()));
@@ -2444,10 +2476,10 @@ fn collect_locals(
             }
             StmtKind::For(name, source, body) => {
                 let source_ty = ctx.infer(source, locals, 0).unwrap_or(Type::Int);
-                let var_ty = if source_ty == Type::Map(Box::new(Type::Int)) {
-                    Type::Str
-                } else {
-                    Type::Int
+                let var_ty = match &source_ty {
+                    Type::Map(_) => Type::Str,
+                    Type::Array(inner) => (**inner).clone(),
+                    _ => Type::Int,
                 };
                 declare(name, var_ty, locals, out);
                 let idx = format!("idx_{name}");
@@ -2456,10 +2488,10 @@ fn collect_locals(
             }
             StmtKind::ForPair(first, second, source, body) => {
                 let source_ty = ctx.infer(source, locals, 0).unwrap_or(Type::Int);
-                let second_ty = if source_ty == Type::Map(Box::new(Type::Int)) {
-                    Type::Str
-                } else {
-                    Type::Int
+                let second_ty = match &source_ty {
+                    Type::Map(_) => Type::Str,
+                    Type::Array(inner) => (**inner).clone(),
+                    _ => Type::Int,
                 };
                 declare(first, Type::Int, locals, out);
                 declare(second, second_ty, locals, out);

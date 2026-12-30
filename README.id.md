@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.5.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.6.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.5.9
+./gw --version  # Gwejh Code 1.6.1
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.5.9 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.6.1 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -179,17 +179,19 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   extern, jadi callback tidak reentrant untuk panggilan bersarang
   ke extern yang sama.
 - Checker self-hosting adalah subset: import relatif `.gw` diikuti
-  transitif (path relatif terhadap berkas pengimpor, siklus dan
-  berkas hilang adalah error, import `std:`/`pkg:` ditolak sebagai
-  unsupported), dan builtin di luar tabelnya bertipe unknown.
+  transitif, import `pkg:` dicari lewat `.gw-packages` ke atas
+  seperti compiler, modul `std:` yang dikenal mendaftarkan
+  signature penuh sehingga argumen std dicek seperti fungsi
+  pengguna, assignment ke const ditolak, dan builtin di luar
+  tabelnya bertipe unknown.
   Compiler Rust yang menentukan.
-- Target Wasm adalah subset: int, float, bool, str, `[int]`,
+- Target Wasm adalah subset: int, float, bool, str, `[int]`, `[str]`,
   record beserta method-nya, map `{str: int}`, enum, optional
   `T?`, dan result `T!` / `(T, E)!` (`ok`/`err`, `if ok`, `try`,
   `is_none`, `unwrap_or`). Bool tercetak 1/0 lewat import host,
   dan pembagian nol atau kunci map yang tidak ada membuat modul
   trap. Sisanya error menyebut konstruksinya; lihat
-  `examples/wasm.gw` sampai `examples/wasm4.gw`.
+  `examples/wasm.gw` sampai `examples/wasm5.gw`.
 - Pemeriksaan ownership hanya definite-move, tanpa lifetime:
   `borrow xs` berlaku satu statement dan nilai pinjamannya nilai
   biasa. Variabel yang di-move di satu cabang saja dianggap hidup
@@ -197,6 +199,28 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.6.1** — checker self-hosting belajar async dan capture.
+  Hasil `async fn` bertipe `Future<T>`, `await` membukanya,
+  `spawn` mewajibkan closure `fn() -> T` dan mengembalikan
+  `Future<T>`, `channel[T]()` bertipe `Channel<T>` dengan
+  `send`/`recv`/`close` yang dicek, dan pernyataan
+  try/catch/throw ikut dicek. Variabel `let` tingkat atas
+  diikat lebih dulu beserta tipenya, jadi badan lambda
+  terangkat yang menangkapnya (penghitung, router, channel)
+  lulus cek, bukan gagal di nama tangkapan.
+  `examples/async.gw` dan `examples/stdlib2.gw` sampai
+  `stdlib6.gw` masuk subset checker di `selfhost/cek.sh`.
+  `--release` kini mengompilasi dengan `-O3`.
+
+- **1.6.0** — batch paralel. Target Wasm dapat array `[str]`
+  (literal, index, `len`, for-in, parameter dan return;
+  `examples/wasm5.gw` tercetak identik byte-per-byte di native
+  dan Wasm). Dua modul stdlib: `std:semver` (parse, validasi,
+  format, compare) dan `std:units` (format/parse byte dan
+  durasi), dicek di checker self-hosting seperti modul `std:`
+  lain. Checker itu juga menolak assignment ke `const`, sama
+  seperti compiler. Lihat `examples/stdlib6.gw`.
 
 - **1.5.9** — optimasi terukur. Fungsi pengguna membawa hint
   inline untuk compiler release, tambah/kurang integer memakai

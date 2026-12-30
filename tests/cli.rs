@@ -1403,6 +1403,42 @@ fn stdlib_validate_money_geo() {
 }
 
 #[test]
+fn stdlib_semver_units() {
+    let project = Project::new(
+        "import \"std:semver\"\nimport \"std:units\"\n\
+         print(semver_valid(\"1.5.8\"), semver_valid(\"01.2.3\"))\n\
+         if ok v = semver_parse(\"v1.5.8+build.42\") { print(semver_format(v)) }\n\
+         print(semver_compare(\"2.0.0\", \"2.0.0-rc.1\"))\n\
+         print(semver_compare(\"1.0.0-beta.2\", \"1.0.0-beta.11\"))\n\
+         print(semver_parse(\"bukan versi\"))\n\
+         print(format_bytes(1536), format_bytes(1048575))\n\
+         print(parse_bytes(\"1.5 KB\"), parse_bytes(\"xyz\"))\n\
+         print(format_duration_ms(3661001))\n\
+         print(parse_duration_ms(\"1h 30m\"), parse_duration_ms(\"1h 30\"))",
+    );
+    let out = execute(&mut project.gw("run"), true);
+    let text = String::from_utf8(out.stdout).unwrap();
+    for needle in [
+        "true false",
+        "1.5.8",
+        "ok(1)",
+        "ok(-1)",
+        "err(not a semantic version: bukan versi)",
+        "1.5 KB 1 MB",
+        "ok(1536) err(not a byte size: xyz)",
+        "1h 1m 1s 1ms",
+        "ok(5400000) err(not a duration: 1h 30)",
+    ] {
+        assert!(text.contains(needle), "missing {needle}: {text}");
+    }
+    // Unknown std module names list the new modules too.
+    let bad = Project::new("import \"std:nope\"\nprint(1)");
+    let out = execute(&mut bad.gw("check"), false);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("std:semver") && err.contains("std:units"), "{err}");
+}
+
+#[test]
 fn wasm_strings_concat_len_eq() {
     let project = Project::new(
         "fn sapa(nama: str) -> str { return \"halo \" + nama }\n\
@@ -1426,6 +1462,36 @@ fn wasm_int_arrays() {
     let wat = String::from_utf8(out.stdout).unwrap();
     assert!(wat.contains("$arr_alloc"), "{wat}");
     assert!(wat.contains("$arr_sum"), "{wat}");
+}
+
+#[test]
+fn wasm_str_arrays() {
+    let project = Project::new(
+        "fn buat() -> [str] { return [\"kopi\", \"teh\"] }\n\
+         fn gabung(xs: [str], pemisah: str) -> str { let out = \"\"\n\
+         for x in xs { if len(out) > 0 { out += pemisah }\nout += x }\nreturn out }\n\
+         let minuman = buat()\nprint(len(minuman))\nprint(minuman[1])\n\
+         for i, nama in minuman { print(i)\nprint(nama) }\n\
+         print(gabung(minuman, \"-\"))\nprint(gabung([], \"+\"))\n\
+         let hampa: [str] = []\nprint(len(hampa))",
+    );
+    let out = execute(&mut project.gw("wasm"), true);
+    let wat = String::from_utf8(out.stdout).unwrap();
+    for needle in ["$arr_alloc", "(param $xs i32)", "(result i32)"] {
+        assert!(wat.contains(needle), "missing {needle}: {wat}");
+    }
+    // Mixed and unsupported element types, and a non-int index,
+    // are named errors, never invalid WAT.
+    for (source, needle) in [
+        ("let xs = [\"a\", 1]\nprint(xs[0])", "mixes str and int"),
+        ("print(len([1.5]))", "only [int] and [str]"),
+        ("let xs = [\"a\"]\nprint(xs[\"a\"])", "array index must be int"),
+    ] {
+        let bad = Project::new(source);
+        let out = execute(&mut bad.gw("wasm"), false);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(needle), "{source:?}: {err}");
+    }
 }
 
 #[test]

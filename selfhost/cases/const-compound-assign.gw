@@ -1,0 +1,3 @@
+const BATAS: int = 10
+fn naik() -> void { BATAS += 1 }
+print(BATAS)

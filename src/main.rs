@@ -1858,6 +1858,293 @@ fn geo_midpoint(lat1: float, lon1: float,
 }
 "##;
 
+const STD_SEMVER: &str = r##"
+// Semantic versions (semver.org): MAJOR.MINOR.PATCH with an
+// optional -prerelease. A leading "v" and +build metadata are
+// accepted when parsing and dropped from the canonical form;
+// build metadata never affects precedence. Each numeric part is
+// at most 9 digits with no leading zero. Invalid input is false
+// or an err result, never a crash.
+record Semver {
+    major: int,
+    minor: int,
+    patch: int,
+    prerelease: str = ""
+}
+fn semver_number(text: str) -> int! {
+    if len(text) == 0 || len(text) > 9
+        || !regex_match("^[0-9]+$", text)
+        || (len(text) > 1 && starts_with(text, "0")) {
+        return err("bad version number: " + text)
+    }
+    return ok(int(text))
+}
+fn semver_parse(text: str) -> Semver! {
+    let body = trim(text)
+    if starts_with(body, "v") { body = substr(body, 1, len(body)) }
+    let plus = split(body, "+")
+    if len(plus) > 2 { return err("not a semantic version: " + text) }
+    if len(plus) == 2 {
+        if !regex_match("^[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*$", plus[1]) {
+            return err("not a semantic version: " + text)
+        }
+        body = plus[0]
+    }
+    let dash = split(body, "-")
+    let core = split(dash[0], ".")
+    if len(core) != 3 { return err("not a semantic version: " + text) }
+    let numbers: [int] = []
+    for part in core {
+        if ok value = semver_number(part) {
+            numbers = append(numbers, value)
+        } else {
+            return err("not a semantic version: " + text)
+        }
+    }
+    let prerelease = ""
+    if len(dash) > 1 {
+        // Prerelease identifiers may contain "-" themselves.
+        prerelease = substr(body, len(dash[0]) + 1, len(body))
+        for ident in split(prerelease, ".") {
+            if !regex_match("^[0-9A-Za-z-]+$", ident) {
+                return err("not a semantic version: " + text)
+            }
+            if regex_match("^[0-9]+$", ident) {
+                if ok value = semver_number(ident) {
+                    if value < 0 {
+                        return err("not a semantic version: " + text)
+                    }
+                } else {
+                    return err("not a semantic version: " + text)
+                }
+            }
+        }
+    }
+    return ok(Semver{major: numbers[0], minor: numbers[1],
+        patch: numbers[2], prerelease: prerelease})
+}
+fn semver_valid(text: str) -> bool {
+    if ok version = semver_parse(text) { return version.major >= 0 }
+    return false
+}
+fn semver_format(version: Semver) -> str {
+    let core = str(version.major) + "." + str(version.minor)
+        + "." + str(version.patch)
+    return version.prerelease == "" ? core
+        : core + "-" + version.prerelease
+}
+fn semver_text_compare(a: str, b: str) -> int {
+    let shared = len(a) < len(b) ? len(a) : len(b)
+    for i in range(shared) {
+        let diff = ord(substr(a, i, i + 1)) - ord(substr(b, i, i + 1))
+        if diff != 0 { return diff < 0 ? -1 : 1 }
+    }
+    if len(a) == len(b) { return 0 }
+    return len(a) < len(b) ? -1 : 1
+}
+fn semver_compare(a: str, b: str) -> int! {
+    let left = Semver{major: 0, minor: 0, patch: 0}
+    if ok parsed = semver_parse(a) { left = parsed }
+    else { return err("not a semantic version: " + a) }
+    let right = Semver{major: 0, minor: 0, patch: 0}
+    if ok parsed = semver_parse(b) { right = parsed }
+    else { return err("not a semantic version: " + b) }
+    if left.major != right.major {
+        return ok(left.major < right.major ? -1 : 1)
+    }
+    if left.minor != right.minor {
+        return ok(left.minor < right.minor ? -1 : 1)
+    }
+    if left.patch != right.patch {
+        return ok(left.patch < right.patch ? -1 : 1)
+    }
+    if left.prerelease == right.prerelease { return ok(0) }
+    if left.prerelease == "" { return ok(1) }
+    if right.prerelease == "" { return ok(-1) }
+    let la = split(left.prerelease, ".")
+    let ra = split(right.prerelease, ".")
+    let shared = len(la) < len(ra) ? len(la) : len(ra)
+    for i in range(shared) {
+        if la[i] != ra[i] {
+            let lnum = regex_match("^[0-9]+$", la[i])
+            let rnum = regex_match("^[0-9]+$", ra[i])
+            if lnum && rnum {
+                return ok(int(la[i]) < int(ra[i]) ? -1 : 1)
+            }
+            if lnum { return ok(-1) }
+            if rnum { return ok(1) }
+            return ok(semver_text_compare(la[i], ra[i]))
+        }
+    }
+    if len(la) == len(ra) { return ok(0) }
+    return ok(len(la) < len(ra) ? -1 : 1)
+}
+"##;
+
+const STD_UNITS: &str = r##"
+// Human sizes and durations. Bytes use binary steps (1 KB =
+// 1024 B) with one decimal, up to TB; durations are exact
+// composites like "1h 30m 5s". The parsers accept what the
+// formatters print, plus plain numbers (bytes / milliseconds)
+// and decimals like "1.5 KB" or "1.5s", rounded to the nearest
+// byte or millisecond. Garbage and negative input are err
+// results, never a crash; negative values only format, with a
+// leading "-".
+fn units_number(text: str) -> [int] {
+    let parts = split(text, ".")
+    if len(parts) > 2 { return [] }
+    if len(parts[0]) == 0 || len(parts[0]) > 15
+        || !regex_match("^[0-9]+$", parts[0]) {
+        return []
+    }
+    let frac = 0
+    let digits = 0
+    if len(parts) == 2 {
+        if len(parts[1]) == 0 || len(parts[1]) > 6
+            || !regex_match("^[0-9]+$", parts[1]) {
+            return []
+        }
+        frac = int(parts[1])
+        digits = len(parts[1])
+    }
+    return [int(parts[0]), frac, digits]
+}
+fn units_scaled(number: [int], unit: int) -> int! {
+    if number[0] > 9000000000000000 / unit {
+        return err("value too large")
+    }
+    let scale = 1
+    for i in range(number[2]) { scale = scale * 10 }
+    let extra = (number[1] * unit + scale / 2) / scale
+    return ok(number[0] * unit + extra)
+}
+fn format_bytes(size: int) -> str {
+    let units = ["B", "KB", "MB", "GB", "TB"]
+    let negative = size < 0
+    let value = negative ? 0 - size : size
+    let unit = 1
+    let index = 0
+    while index < 4 && value >= unit * 1024 {
+        unit = unit * 1024
+        index += 1
+    }
+    let sign = negative ? "-" : ""
+    if index == 0 { return sign + str(value) + " B" }
+    let whole = value / unit
+    let rest = value % unit
+    let tenths = (rest * 10 + unit / 2) / unit
+    if tenths == 10 {
+        whole += 1
+        tenths = 0
+    }
+    if whole == 1024 && index < 4 {
+        return sign + "1 " + units[index + 1]
+    }
+    if tenths == 0 { return sign + str(whole) + " " + units[index] }
+    return sign + str(whole) + "." + str(tenths) + " " + units[index]
+}
+fn parse_bytes(text: str) -> int! {
+    let body = trim(text)
+    let lowered = lower(body)
+    let unit = 1
+    let number_text = body
+    if ends_with(lowered, "kb") {
+        unit = 1024
+        number_text = substr(body, 0, len(body) - 2)
+    } else if ends_with(lowered, "mb") {
+        unit = 1024 * 1024
+        number_text = substr(body, 0, len(body) - 2)
+    } else if ends_with(lowered, "gb") {
+        unit = 1024 * 1024 * 1024
+        number_text = substr(body, 0, len(body) - 2)
+    } else if ends_with(lowered, "tb") {
+        unit = 1024 * 1024 * 1024 * 1024
+        number_text = substr(body, 0, len(body) - 2)
+    } else if ends_with(lowered, "b") {
+        number_text = substr(body, 0, len(body) - 1)
+    }
+    let number = units_number(trim(number_text))
+    if len(number) == 0 { return err("not a byte size: " + text) }
+    if ok value = units_scaled(number, unit) { return ok(value) }
+    return err("byte size too large: " + text)
+}
+fn format_duration_ms(ms: int) -> str {
+    let negative = ms < 0
+    let rest = negative ? 0 - ms : ms
+    let hours = rest / 3600000
+    rest = rest % 3600000
+    let minutes = rest / 60000
+    rest = rest % 60000
+    let seconds = rest / 1000
+    let millis = rest % 1000
+    let parts: [str] = []
+    if hours > 0 { parts = append(parts, str(hours) + "h") }
+    if minutes > 0 { parts = append(parts, str(minutes) + "m") }
+    if seconds > 0 { parts = append(parts, str(seconds) + "s") }
+    if millis > 0 || len(parts) == 0 {
+        parts = append(parts, str(millis) + "ms")
+    }
+    return (negative ? "-" : "") + join(parts, " ")
+}
+fn parse_duration_ms(text: str) -> int! {
+    let body = lower(trim(text))
+    if len(body) == 0 { return err("not a duration: " + text) }
+    let plain = units_number(body)
+    if len(plain) > 0 {
+        if ok value = units_scaled(plain, 1) { return ok(value) }
+        return err("duration too large: " + text)
+    }
+    let total = 0
+    let seen = false
+    let i = 0
+    while i < len(body) {
+        while i < len(body) && substr(body, i, i + 1) == " " { i += 1 }
+        if i >= len(body) { break }
+        let start = i
+        while i < len(body) {
+            let c = substr(body, i, i + 1)
+            let code = ord(c)
+            if (code >= 48 && code <= 57) || c == "." { i += 1 }
+            else { break }
+        }
+        if start == i { return err("not a duration: " + text) }
+        let number = units_number(substr(body, start, i))
+        if len(number) == 0 { return err("not a duration: " + text) }
+        while i < len(body) && substr(body, i, i + 1) == " " { i += 1 }
+        if i >= len(body) { return err("not a duration: " + text) }
+        let unit = 0
+        if substr(body, i, i + 1) == "m" && i + 1 < len(body)
+            && substr(body, i + 1, i + 2) == "s" {
+            unit = 1
+            i += 2
+        } else if substr(body, i, i + 1) == "s" {
+            unit = 1000
+            i += 1
+        } else if substr(body, i, i + 1) == "m" {
+            unit = 60000
+            i += 1
+        } else if substr(body, i, i + 1) == "h" {
+            unit = 3600000
+            i += 1
+        } else {
+            return err("not a duration: " + text)
+        }
+        if ok value = units_scaled(number, unit) {
+            total += value
+        } else {
+            return err("duration too large: " + text)
+        }
+        if total > 9000000000000000 {
+            return err("duration too large: " + text)
+        }
+        seen = true
+    }
+    if !seen { return err("not a duration: " + text) }
+    return ok(total)
+}
+"##;
+
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -1887,6 +2174,8 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:validate" => Some(STD_VALIDATE),
         "std:money" => Some(STD_MONEY),
         "std:geo" => Some(STD_GEO),
+        "std:semver" => Some(STD_SEMVER),
+        "std:units" => Some(STD_UNITS),
         _ => None,
     }
 }
@@ -1994,7 +2283,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units", import.path),
                     ),
                 ));
             }

@@ -1,4 +1,4 @@
-# Belajar Gwejh Code — Panduan Hafalan
+# Belajar Gwejh Code — Panduan Belajar
 
 Gwejh Code itu bahasa kecil bertipe statis buat program CLI kecil: file-nya
 `.gw`, perintahnya `gw`, hasil akhirnya executable Linux x86-64. Tipe statis
@@ -208,7 +208,7 @@ print((2 + 3) * 4)
 - `/` itu pembagian bulat, dibulatkan **ke arah nol**: `7 / 2` = 3,
   `-7 / 2` = -3 (bukan -4). Sisa pecahannya dibuang.
 - `%` sisa bagi: `7 % 3` = 1. Tandanya mengikuti angka kiri: `-7 % 3` = -1.
-  Trik hafalan: `x % 2 == 0` artinya x genap.
+  Trik mengingat: `x % 2 == 0` artinya x genap.
 - Bagi atau modulo dengan nol = program berhenti dengan error saat jalan.
 - Urutan hitung seperti matematika: `*` `/` `%` duluan, baru `+` `-`.
   Ragu? Pakai kurung `()`, gratis dan jelas.
@@ -299,7 +299,7 @@ ada
 - Dua cabang harus sejenis: `true ? 1 : "satu"` error.
 - Cabang yang tidak terpilih tidak dijalankan, sama malasnya kayak `&&`.
 
-Hafalan bedanya: mau menjalankan perintah → `if`. Mau memilih nilai →
+Ingat bedanya: mau menjalankan perintah → `if`. Mau memilih nilai →
 ternari.
 
 ## 6. Pengulangan: `for`, `range`, `while`
@@ -484,7 +484,7 @@ Campur keduanya error: `use either top-level statements or fn main, not both`.
 
 ## 8. Reduksi: `sum`, `min`, `max`, `cumsum`, dan filter
 
-Ini bagian paling hemat tokennya Gwejh Code. Pola hafalannya satu:
+Ini bagian paling hemat tokennya Gwejh Code. Pola ingatannya satu:
 
 ```text
 sum(hasil for x in sumber if syarat)
@@ -789,7 +789,7 @@ Hari >= 60 menit: 2
 Kalau butuh yang belum ada, itu bukan salahmu — memang batas prototipe 0.1.
 Catat kebutuhannya, jangan diakali pakai sintaks karangan.
 
-## 14. Lembar hafalan 1 halaman
+## 14. Lembar ringkasan 1 halaman
 
 Program di bawah ini merangkum hampir semuanya dan beneran jalan. Hafalkan
 polanya baris per baris, bukan huruf per huruf.
@@ -1834,3 +1834,23 @@ dan Blood 0.0.26: `--release` menang lawan Go/Python/Node di
 semua beban (fib 28 ms lawan Go 32), Rust dan Blood masih lebih
 cepat di kebanyakan baris, PCRE PHP menang regex. Tabel penuh
 di README; ulangi dengan `python3 benchmark/perf.py --runs 7`.
+
+## 53. Versi 1.6.0 — array [str] di Wasm, std:semver, std:units
+
+Target Wasm kini mendukung array `[str]`: literal, index, `len`,
+for-in (dengan index), parameter, dan return.
+`examples/wasm5.gw` tercetak identik byte-per-byte di native dan
+Wasm. Dua modul baru: `std:semver` (`semver_parse`,
+`semver_valid`, `semver_format`, `semver_compare`) dan
+`std:units` (`format_bytes`, `parse_bytes`,
+`format_duration_ms`, `parse_duration_ms`); contoh
+`examples/stdlib6.gw`. Checker self-hosting mengenal kedua
+modul itu dan menolak assignment ke `const`, sama seperti
+compiler.
+
+## 54. Versi 1.6.1 — checker async dan capture
+
+Checker self-hosting kini paham `async fn`/`Future<T>`, `await`,
+`spawn`, `channel[T]`, try/catch/throw, dan variabel tangkapan
+lambda dari `let` tingkat atas. `examples/async.gw` dan
+stdlib2–6 masuk subset checker. `--release` memakai `-O3`.

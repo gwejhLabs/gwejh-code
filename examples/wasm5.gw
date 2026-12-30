@@ -1,0 +1,71 @@
+// WebAssembly subset: [str] arrays.
+// Run natively with `gw run examples/wasm5.gw`, or emit WAT with
+// `gw wasm examples/wasm5.gw` and assemble it with wat2wasm.
+// Every line matches between the native and Wasm runs.
+record Menu {
+    nama: str,
+    isi: [str] = ["nasi"],
+    fn pertama() -> str = self.isi[0]
+}
+
+fn buat() -> [str] {
+    return ["kopi", "teh", "susu"]
+}
+
+fn gabung(xs: [str], pemisah: str) -> str {
+    let out = ""
+    for x in xs {
+        if len(out) > 0 { out += pemisah }
+        out += x
+    }
+    return out
+}
+
+fn sapa_semua(xs: [str] = ["tamu"]) -> str {
+    return gabung(xs, ", ")
+}
+
+fn kosong() -> [str] {
+    return []
+}
+
+fn jumlah(xs: [str]) -> int {
+    return len(xs)
+}
+
+let minuman = buat()
+print(len(minuman))
+print(minuman[0])
+print(minuman[1] + "!")
+print(len(minuman[2]))
+print(minuman[len(minuman) - 1])
+print(str(minuman[0] == "kopi"))
+for nama in minuman {
+    print(nama)
+}
+for i, nama in minuman {
+    print(i)
+    print(nama)
+}
+print(gabung(minuman, "-"))
+print(gabung(["apel", "jeruk"], "+"))
+print(sapa_semua())
+print(sapa_semua(minuman))
+let hampa: [str] = []
+print(len(hampa))
+print(jumlah([]))
+print(len(kosong()))
+let sapaan = ["halo " + "dunia", minuman[2]]
+print(sapaan[0])
+print(sapaan[1])
+let m = Menu{nama: "paket", isi: minuman}
+print(m.nama)
+print(m.pertama())
+print(len(m.isi))
+print(m.isi[2])
+let m2 = Menu{nama: "hemat"}
+print(m2.pertama())
+m2.isi = ["roti", "keju"]
+print(m2.isi[1])
+let hasil: [str]! = ok(["berhasil"])
+if ok zs = hasil { print(zs[0]) } else { print("gagal") }

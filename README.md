@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.5.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.6.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.5.9
+./gw --version  # Gwejh Code 1.6.1
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.5.9 is an early release aimed at small CLI programs on
+Version 1.6.1 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -184,14 +184,14 @@ stated plainly so you can decide whether the language fits your program.
   user functions, and builtins outside its table type as
   unknown. The Rust compiler
   is the authority.
-- The Wasm target is a subset: int, float, bool, str, `[int]`,
+- The Wasm target is a subset: int, float, bool, str, `[int]`, `[str]`,
   records with methods, `{str: int}` maps, enums, `match`,
   optionals `T?` (`??`, `?.`, `if let`), and results `T!` /
   `(T, E)!` (`ok`/`err`, `if ok`, `try`, `is_none`, `unwrap_or`)
   over those types. Bool prints as 1/0 through the host imports,
   and division by zero or a missing map key traps. Everything
   else errors by name; see `examples/wasm.gw` through
-  `examples/wasm4.gw`.
+  `examples/wasm5.gw`.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -199,6 +199,29 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.6.1** — the self-hosting checker learns async and
+  captures. `async fn` results type as `Future<T>`, `await`
+  unwraps them, `spawn` requires a `fn() -> T` closure and
+  returns `Future<T>`, `channel[T]()` types as `Channel<T>`
+  with checked `send`/`recv`/`close`, and try/catch/throw
+  statements are checked. Top-level `let` variables are
+  pre-bound with their types, so lifted lambda bodies that
+  capture them (a counter, a router, a channel) check instead
+  of failing on the captured name. `examples/async.gw` and
+  `examples/stdlib2.gw` through `stdlib6.gw` join the checker
+  subset in `selfhost/cek.sh`. `--release` now compiles with
+  `-O3`.
+
+- **1.6.0** — parallel batch. The Wasm target gains `[str]`
+  arrays (literal, index, `len`, for-in, parameter and return;
+  `examples/wasm5.gw` prints byte-identically natively and in
+  Wasm). Two stdlib modules: `std:semver` (parse, validate,
+  format, compare) and `std:units` (byte and duration
+  format/parse), checked in the self-hosting checker like the
+  other `std:` modules. That checker also rejects assignment
+  to a `const`, matching the compiler. See
+  `examples/stdlib6.gw`.
 
 - **1.5.9** — measured optimization. User functions carry an
   inline hint for the release compiler, integer add/subtract use

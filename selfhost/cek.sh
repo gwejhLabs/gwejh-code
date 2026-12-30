@@ -20,9 +20,14 @@ for f in examples/*.gw; do ./gw run selfhost/lexer.gw -- "$f" > /dev/null; done
 echo "selfhost lexer ok"
 
 ast_files="selfhost/fixture.gw examples/*.gw examples/proyek-kasir/*.gw
-examples/proyek-catatan/*.gw guide.gw guide-mini.gw game/*.gw
+examples/proyek-catatan/*.gw guide.gw guide-mini.gw
 selfhost/lexer.gw selfhost/lexlib.gw selfhost/parser.gw
 selfhost/parselib.gw selfhost/checker.gw selfhost/emit.gw"
+# game/ lokal dan gitignored: di clone bersih tidak ada, jadi hanya
+# dimasukkan bila berkasnya memang ada.
+for f in game/*.gw; do
+    if [ -e "" ]; then ast_files=" "; fi
+done
 count=0
 for f in $ast_files; do
     ./gw ast "$f" > /tmp/gw-ast-rust.txt
@@ -56,7 +61,9 @@ echo "selfhost parser menolak 5 berkas rusak, sama dengan gw ast"
 # mencakup keduanya di atas.
 check_files="selfhost/fixture.gw examples/kasir.gw examples/voucher.gw
 examples/stok.gw examples/jadwal.gw examples/nilai-siswa.gw
-examples/rekap.gw"
+examples/rekap.gw examples/async.gw examples/stdlib2.gw
+examples/stdlib3.gw examples/stdlib4.gw examples/stdlib5.gw
+examples/stdlib6.gw"
 count=0
 for f in $check_files; do
     ./gw check "$f"
@@ -137,6 +144,19 @@ if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/rusak-main.gw > /tmp/gw-
     echo "checker.gw harus menolak galat tipe di berkas impor" >&2; exit 1
 fi
 grep -qF "cannot apply '+' to int and str" /tmp/gw-check-gw.txt
+count=$((count + 1))
+
+# Assignment ke const impor ditolak dua-duanya, pesan inti sama
+# (BATAS dari lib/base.gw di atas).
+printf 'import "lib/base.gw"\nBATAS = 11\nprint(BATAS)\n' > /tmp/gw-check-import/const-main.gw
+if ./gw check /tmp/gw-check-import/const-main.gw > /tmp/gw-check-rust.txt 2>&1; then
+    echo "gw check harus menolak assignment ke const impor" >&2; exit 1
+fi
+grep -qF "cannot assign to const 'BATAS'" /tmp/gw-check-rust.txt
+if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/const-main.gw > /tmp/gw-check-gw.txt 2>&1; then
+    echo "checker.gw harus menolak assignment ke const impor" >&2; exit 1
+fi
+grep -qF "cannot assign to const 'BATAS'" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
 # Import std: yang dikenal diterima (fungsi std terdaftar dari

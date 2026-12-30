@@ -1,3 +1,22 @@
+## Version 1.6.1 — async and captures in the checker
+
+The self-hosting checker now understands `async fn`/`Future<T>`,
+`await`, `spawn`, `channel[T]`, try/catch/throw, and lambda
+captures from top-level `let` variables. `examples/async.gw` and
+stdlib2–6 join the checker subset. `--release` uses `-O3`.
+
+## Version 1.6.0 — Wasm [str] arrays, std:semver, std:units
+
+The Wasm target now supports `[str]` arrays: literals, indexing,
+`len`, for-in (with index), parameters, and returns.
+`examples/wasm5.gw` prints byte-identically natively and in
+Wasm. Two new modules: `std:semver` (`semver_parse`,
+`semver_valid`, `semver_format`, `semver_compare`) and
+`std:units` (`format_bytes`, `parse_bytes`,
+`format_duration_ms`, `parse_duration_ms`); see
+`examples/stdlib6.gw`. The self-hosting checker knows both
+modules and rejects assignment to a `const`, like the compiler.
+
 ## Version 1.5.9 — measured optimization, PHP and Blood benchmarks
 
 User functions carry an inline hint, integer arithmetic uses the

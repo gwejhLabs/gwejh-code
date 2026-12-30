@@ -114,7 +114,7 @@ impl Scratch {
             let status = Command::new(&cc)
                 .args([
                     "-std=c99",
-                    "-O2",
+                    "-O3",
                     "-fno-pie",
                     "-fno-stack-protector",
                     "-static",

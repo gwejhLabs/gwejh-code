@@ -636,3 +636,32 @@ Spherical Earth, radius 6371 km, coordinates in decimal degrees.
 (degrees clockwise from north, 0..360), and
 `geo_midpoint(...) -> (float, float)`. Jakarta to Bandung
 measures about 117 km. See `examples/stdlib5.gw`.
+
+## Built-in modules (1.6.0 additions)
+
+### `std:semver`
+
+`semver_parse(text) -> Semver!` reads `x.y.z` with an optional
+prerelease (`1.5.8-beta.1`); a leading `v` and `+build` metadata
+are accepted and dropped from the canonical form. Core numbers
+have no leading zeros and at most 9 digits. `semver_valid(text)
+-> bool` is the boolean form, `semver_format(version) -> str`
+prints the canonical text, and `semver_compare(a, b) -> int!`
+returns `-1`, `0`, or `1` following semver.org precedence
+(numeric prerelease identifiers compare below alphanumeric ones,
+a shorter prerelease list is smaller); invalid input is an
+`err` naming the text. There is no range syntax (`^`, `~`).
+See `examples/stdlib6.gw`.
+
+### `std:units`
+
+`format_bytes(size) -> str` renders binary units with one
+decimal (`512 B`, `1.5 KB`, `1 MB`, up to `TB`), and
+`parse_bytes(text) -> int!` reads that form back, including a
+plain number as bytes. `format_duration_ms(ms) -> str` renders
+composite durations (`500ms`, `1m 30s`, `1h 1m 1s 1ms`), and
+`parse_duration_ms(text) -> int!` reads `h`/`m`/`s`/`ms` parts
+with or without spaces, or a plain number as milliseconds.
+Parsers accept a decimal fraction and round to the nearest
+byte/millisecond; negative or malformed input is an `err`, never
+a crash. See `examples/stdlib6.gw`.

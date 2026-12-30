@@ -54,7 +54,7 @@ print(user.greet(), total([1, 2, 3]))
   loop iterations.
 - FFI: `extern "lib" fn name(x: int) -> int`, with `ptr`, record
   structs by value, varargs, and `fn` callbacks.
-- Wasm subset (`gw wasm`): int, float, bool, str, `[int]`,
+- Wasm subset (`gw wasm`): int, float, bool, str, `[int]`, `[str]`,
   records (int/float/bool/str/`[int]`/record/`{str: int}` fields,
   methods, record params/returns), and `{str: int}` maps with
   entry assignment. Host imports: `env.print_i64`,
