@@ -1,3 +1,5 @@
+<p><img src="docs/logo.svg" alt="Gwejh Code logo" width="72" height="72"></p>
+
 # Gwejh Code
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**

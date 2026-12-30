@@ -1,3 +1,5 @@
+<p><img src="docs/logo.svg" alt="Logo Gwejh Code" width="72" height="72"></p>
+
 # Gwejh Code
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
