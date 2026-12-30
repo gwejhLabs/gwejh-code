@@ -1,4 +1,4 @@
-"""Tes integrasi offline, dengan fungsi buatan dan angka usage ilustratif."""
+"""Offline integration tests, with a fake function and illustrative usage numbers."""
 
 import io
 import json
@@ -89,7 +89,7 @@ class SubmitTests(unittest.TestCase):
     def test_retry_after_restart_and_missing_final_lf(self):
         out = self.submit(self.gw, 1, code=1)
         self.assertNotIn("723", out)
-        self.assertIn("Perbaiki", out)
+        self.assertIn("Fix", out)
         first = self.log.read_text().rstrip()
         self.log.write_text("\n" + first)
         self.gw.write_text("fn copy(x:int)=x")
@@ -114,7 +114,7 @@ class SubmitTests(unittest.TestCase):
     def test_interrupt_and_exhausted_budget(self):
         self.submit(self.gw, 1, code=1)
         self.submit(self.gw, 2, code=1)
-        self.assertIn("Batas", self.submit(self.gw, 3, code=1))
+        self.assertIn("limit", self.submit(self.gw, 3, code=1))
         self.cli("interrupt", "copy", "py", "api_error", *self.settings, "--attempt", 1)
         self.submit(self.py, 1, code=2)
         report = usage.summarize(usage.sessions(self.log.read_text().splitlines()))

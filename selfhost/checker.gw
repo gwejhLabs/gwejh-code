@@ -1,44 +1,43 @@
-// Self-hosting, tahap 3: checker subset dalam Gwejh Code, di atas
-// AST parselib.gw. Yang dicek: nama variabel/fungsi dikenal, tipe
-// literal dan variabel, operator biner/unary, anotasi let, kondisi
-// if/while/ternary, argumen dan hasil fungsi yang dideklarasikan di
-// berkas yang sama, elemen array/map, field record, varian enum,
-// return, dan assignment ke const (termasuk compound dan const
-// impor) ditolak. Pesan galat meniru compiler Rust kata-per-kata untuk
-// kasus-kasus itu; selfhost/check.sh membandingkannya dengan
-// `gw check` pada subset examples dan selfhost/cases/.
+// Self-hosting, stage 3: checker subset in Gwejh Code, on top of the
+// parselib.gw AST. Checked: known variable/function names, literal and
+// variable types, binary/unary operators, let annotations, if/while/
+// ternary conditions, arguments and results of functions declared in
+// the same file, array/map elements, record fields, enum variants,
+// return, and assignment to const (including compound assignment and
+// imported consts) is rejected. Error messages mimic the Rust compiler
+// word for word for those cases; selfhost/check.sh compares them with
+// `gw check` on a subset of examples and selfhost/cases/.
 //
-// Import relatif berkas .gw diikuti transitif: path relatif terhadap
-// berkas pengimpor, deklarasi fungsi/const/record/enum/extern dari
-// semua berkas digabung, siklus dan berkas hilang ditolak, berkas
-// yang sama lewat dua jalur hanya dimuat sekali. Import std:
-// yang dikenal diterima dan argumennya dicek dari tabel
-// signature std, pkg: diikuti
-// dari .gw-packages ke atas seperti compiler.
-// belum didukung dan ditolak sebagai unsupported.
+// Relative .gw imports are followed transitively: paths are relative to
+// the importing file, function/const/record/enum/extern declarations
+// from all files are merged, cycles and missing files are rejected, and
+// the same file reached through two paths is loaded only once. Known
+// std: imports are accepted and their arguments are checked from the
+// std signature table; pkg: imports are followed upward from
+// .gw-packages like the compiler. Anything else is unsupported and
+// rejected as unsupported.
 //
-// Di luar subset lain (disebut apa adanya, bukan diam-diam lulus):
-// builtin di luar tabel di bawah dikenal namanya tapi tipenya
-// unknown, metode pada tipe unknown tidak dicek, optional/result
-// hanya dasar, tidak ada cek exhaustiveness match (compiler Rust
-// pun menerima match enum yang kurang varian) atau kode mati.
-// Integritas deklarasi dicek penuh seperti compiler: tabrakan
-// nama antar record/enum/const/extern/fungsi (termasuk nama std
-// yang diimpor dan nama builtin/reserved), field/varian/parameter
-// extern berulang, field warisan berulang, const harus literal
-// atau rujukan const lain tanpa siklus, tanda tangan main,
-// parameter void dan urutan default, generic tanpa return, dan
-// tidak ada shadowing: let/parameter/for/pattern/catch/if-let/
-// comprehension yang memakai nama yang sudah dipakai (lokal
-// sekitar, fungsi, record, enum, const, extern, builtin inti)
-// ditolak; tangkapan closure bukan lokal sehingga parameter dan
-// let lambda boleh menaunginya, sama seperti compiler. Closure
-// dicek dengan
-// snapshot lingkungan di titik rujukan lambda terangkatnya;
-// generics diterima dengan parameter tipe (satu huruf kapital)
-// sebagai unknown, bukan dimonomorfisasi; inheritance/interface/
-// trait dicek lewat rantai supertype (extends/implements), field
-// dan method warisan ikut dicari ke atas.
+// Other limits outside the subset (stated plainly, not silently passed):
+// builtins outside the table below are known by name but typed unknown,
+// methods on unknown types are not checked, optional/result support is
+// basic, there is no match exhaustiveness check (the Rust compiler also
+// accepts an enum match missing variants) and no dead-code check.
+// Declaration integrity is checked fully like the compiler: name
+// collisions between records/enums/consts/externs/functions (including
+// imported std names and builtin/reserved names), repeated extern
+// fields/variants/parameters, repeated inherited fields, consts must be
+// literals or references to other consts without cycles, the main
+// signature, void parameters and default order, generics without a
+// return, and no shadowing: let/parameter/for/pattern/catch/if-let/
+// comprehension bindings that reuse a name already in use (surrounding
+// locals, functions, records, enums, consts, externs, core builtins)
+// are rejected; closure captures are not locals, so lambda parameters
+// and lets may shadow them, same as the compiler. Closures are checked
+// with an environment snapshot at the lifted lambda's reference point;
+// generics are accepted with type parameters (one capital letter) as
+// unknown, not monomorphized; inheritance/interface/trait are checked
+// through the supertype chain (extends/implements), and inherited
+// fields and methods are looked up upward.
 
 import "parselib.gw"
 
@@ -47,21 +46,21 @@ record Checker {
     records: {str: str},
     enums: {str: str},
     consts: {str: str},
-    // Variabel let tingkat atas: lambda terangkat (__lambda_*)
-    // menangkapnya sebagai variabel bebas, jadi tipenya diikat
-    // di sini sebelum badan fungsi dicek.
+    // Top-level let variables: lifted lambdas (__lambda_*) capture
+    // them as free variables, so their types are bound here before
+    // function bodies are checked.
     globals: {str: str},
-    // Supertype langsung per record/interface/trait, dipisah spasi.
+    // Direct supertypes per record/interface/trait, space-separated.
     supers: {str: str},
-    // Snapshot lingkungan per lambda terangkat (__lambda_*):
-    // "nama\ttipe;nama\ttipe" dari titik rujukannya.
+    // Environment snapshot per lifted lambda (__lambda_*):
+    // "name\ttype;name\ttype" from its reference point.
     captures: {str: str},
     env_names: [str],
     env_types: [str],
-    // Sejajar env_names: true bila ikatan itu lokal yang melarang
-    // shadowing, false untuk tangkapan closure dan ikatan internal.
+    // Parallel to env_names: true for local bindings that forbid
+    // shadowing, false for closure captures and internal bindings.
     env_flags: [bool],
-    // Nama extern yang dideklarasikan (sig-nya juga di fns).
+    // Declared extern names (their sigs are also in fns).
     externs: {str: str},
     ret_type: str
 }
@@ -71,7 +70,7 @@ fn check_fail(msg: str) -> void {
     exit(1)
 }
 
-// Nama fungsi dari node fn: "fn nama" atau "async fn nama".
+// Function name from an fn node: "fn name" or "async fn name".
 fn fn_name_of(node: Node) -> str {
     if starts_with(node.text, "async fn ") {
         return substr(node.text, 9, len(node.text))
@@ -91,7 +90,7 @@ fn word_at(text: str, n: int) -> str {
     return parts[n]
 }
 
-// Teks sesudah kata ke-n (0-based), untuk tipe yang mengandung spasi.
+// Text after the nth word (0-based), for types containing spaces.
 fn after_words(text: str, n: int) -> str {
     let i = 0
     let seen = 0
@@ -119,8 +118,8 @@ fn is_result_ty(ty: str) -> bool = ends_with(ty, "!")
 
 fn known(ty: str) -> bool = ty != "" && ty != "unknown"
 
-// Parameter tipe generics ditulis satu huruf kapital (T, A, U);
-// tipe yang memuatnya tidak bisa dibandingkan konkret di subset ini.
+// Generic type parameters are written as one capital letter (T, A, U);
+// types containing one cannot be compared concretely in this subset.
 fn has_type_var(ty: str) -> bool {
     let data = bytes(ty)
     let i = 0
@@ -148,7 +147,7 @@ fn strip_generic(name: str) -> str {
     return name
 }
 
-// Semua supertype transitif (extends + implements) dari record.
+// All transitive supertypes (extends + implements) of a record.
 fn super_closure(c: Checker, record: str) -> [str] {
     let out: [str] = []
     let queue: [str] = [record]
@@ -179,7 +178,7 @@ fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
     if is_subtype(c, got, want) { return }
     if is_array_ty(want) && is_array_ty(got)
         && is_subtype(c, elem_ty(got), elem_ty(want)) { return }
-    // Tabel std menulis {str: str}, inferensi menulis {str:str}.
+    // The std table writes {str: str}; inference writes {str:str}.
     if replace(want, " ", "") == replace(got, " ", "") { return }
     if got == "none" && is_optional_ty(want) { return }
     if is_optional_ty(want) && got == substr(want, 0, len(want) - 1) {
@@ -211,17 +210,17 @@ fn is_core_builtin(name: str) -> bool {
         "slice"]
 }
 
-// Nama builtin penuh compiler: terlarang untuk deklarasi
-// record/enum/const/extern (fungsi dan lokal hanya builtin inti).
+// Full compiler builtin names: forbidden for record/enum/const/extern
+// declarations (functions and locals only forbid core builtins).
 fn is_decl_builtin(name: str) -> bool {
     return is_builtin(name) || name in ["https_request", "udp_bind",
         "udp_send", "udp_recv", "str_ptr", "chr", "ord", "spawn",
         "channel"]
 }
 
-// Satu namespace untuk semua nama: lokal sekitar yang terikat,
-// fungsi (termasuk std yang diimpor), record, enum, const,
-// extern, dan builtin inti tidak boleh dipakai ulang.
+// One namespace for all names: bound surrounding locals, functions
+// (including imported std), records, enums, consts, externs, and core
+// builtins must not be reused.
 fn name_in_use(c: Checker, name: str) -> bool {
     let i = 0
     while i < len(c.env_names) {
@@ -293,7 +292,7 @@ fn is_builtin(name: str) -> bool {
         "floor", "ceil", "round", "trunc", "sqrt", "pow", "abs", "sign",
         "clamp", "log", "exp", "sin", "cos", "tan", "asin", "acos",
         "atan", "atan2", "pi", "e", "rand_int", "rand_float", "choice",
-        "shuffle", "wall_ms", "format_wib", "date_parts", "parse_date",
+        "shuffle", "wall_ms", "format_wib", "format_utc7", "date_parts", "parse_date",
         "json_valid", "json_get_str", "json_get_int", "json_get_float",
         "json_get_bool", "json_keys", "json_len", "json_stringify",
         "json_escape", "base64_encode", "base64_decode", "url_encode",
@@ -320,7 +319,7 @@ fn is_builtin(name: str) -> bool {
     return name in names
 }
 
-// Inferensi tipe ekspresi; "unknown" berarti di luar subset.
+// Expression type inference; "unknown" means outside the subset.
 fn infer(c: Checker, node: Node) -> str {
     let kind = node.kind
     if kind == "int" { return "int" }
@@ -376,7 +375,7 @@ fn infer(c: Checker, node: Node) -> str {
             } else if elem != ty && known(elem) && known(ty)
                 && !has_type_var(elem) && !has_type_var(ty) {
                 if is_subtype(c, ty, elem) {
-                    // Elemen tetap tipe supertype yang pertama.
+                    // Elements keep the first supertype.
                 } else if is_subtype(c, elem, ty) {
                     elem = ty
                 } else {
@@ -645,8 +644,8 @@ fn infer_binary(c: Checker, node: Node) -> str {
     return "unknown"
 }
 
-// sig: "ret;param;param" — param rest diawali ..., param ber-default
-// diakhiri =. skip_self untuk method record.
+// sig: "ret;param;param" — rest parameters are prefixed with ...,
+// defaulted parameters end with =. skip_self is for record methods.
 fn check_sig_args(c: Checker, name: str, sig: str,
     arg_types: [str], skip_self: bool) -> str {
     let parts = split(sig, ";")
@@ -714,14 +713,14 @@ fn check_sig_args(c: Checker, name: str, sig: str,
 
 fn infer_call(c: Checker, node: Node) -> str {
     let name = header_rest(node)
-    // Variabel berisi fungsi mengalahkan builtin/fungsi global.
+    // A variable holding a function beats builtins/global functions.
     let local = env_lookup(c, name)
     let arg_types: [str] = []
     for kid in node.kids {
         let ty = infer(c, kid)
         if kid.kind == "spread" && is_array_ty(ty) {
-            // Spread array literal dihitung per elemen oleh compiler;
-            // di sini tipe elemennya yang dicek terhadap parameter.
+            // The compiler counts a spread array literal per element;
+            // here its element type is checked against the parameter.
             ty = elem_ty(ty)
         }
         arg_types = append(arg_types, ty)
@@ -830,7 +829,7 @@ fn builtin_type(name: str, args: [str]) -> str {
     if starts_with(name, "ptr_write_") || name == "ptr_free" {
         return "void"
     }
-    // Builtin dikenal tapi di luar tabel tipe subset ini.
+    // Known builtin, but outside this subset's type table.
     return "unknown"
 }
 
@@ -876,10 +875,11 @@ fn check_stmt(c: Checker, node: Node) -> void {
         return
     }
     if kind == "assign" {
-        // Const tidak bisa ditugasi, termasuk compound (+= dst.) dan
-        // const dari berkas impor; nama const tidak bisa dinaungi
-        // deklarasi lokal, jadi cek nama saja setara compiler.
-        // Ditolak sebelum nilai diinferensi, sama seperti compiler.
+        // Consts cannot be assigned, including compound assignment
+        // (+= etc.) and consts from imported files; const names cannot
+        // be shadowed by local declarations, so checking the name alone
+        // is equivalent to the compiler. Rejected before the value is
+        // inferred, same as the compiler.
         if node.kids[0].kind == "var" {
             let target_name = header_rest(node.kids[0])
             if map_has(c.consts, target_name) {
@@ -999,8 +999,8 @@ fn check_stmt(c: Checker, node: Node) -> void {
         return
     }
     if kind == "try" {
-        // kids: pernyataan try..., lalu catch/finally bila ada.
-        // catch (e) mengikat pesan str; catch (e: int) tipe itu.
+        // kids: try statements..., then catch/finally if present.
+        // catch (e) binds a str message; catch (e: int) binds that type.
         for kid in node.kids {
             if kid.kind == "catch" {
                 let mark = env_mark(c)
@@ -1025,10 +1025,10 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if len(node.kids) > 0 { infer(c, node.kids[0]) }
         return
     }
-    // break/continue tidak membawa tipe.
+    // break/continue carry no type.
 }
 
-// Tipe return fungsi tanpa anotasi: dari pernyataan return-nya.
+// Return type of a function without annotation: from its returns.
 fn scan_return_ty(c: Checker, node: Node) -> str {
     if node.kind == "return" && len(node.kids) > 0 {
         return infer(c, node.kids[0])
@@ -1041,9 +1041,9 @@ fn scan_return_ty(c: Checker, node: Node) -> str {
 }
 
 
-// Loader import: modules terurut post-order (impor sebelum
-// pengimpor) supaya const impor dikenal saat const pengimpor
-// diinferensi; entry_flags sejajar modules.
+// Import loader: modules are ordered post-order (imports before the
+// importer) so imported consts are known when the importer's consts
+// are inferred; entry_flags is parallel to modules.
 record Loader {
     stack: [str],
     done: [str],
@@ -1052,7 +1052,7 @@ record Loader {
     std_imports: [str]
 }
 
-// Node import berteks: import "path" (path ter-escape).
+// Import node with text: import "path" (path is escaped).
 fn import_path_of(node: Node) -> str {
     let raw = substr(node.text, 8, len(node.text) - 1)
     let out = ""
@@ -1101,10 +1101,10 @@ fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
         if node.kind == "import" {
             let imp = import_path_of(node)
             if starts_with(imp, "std:") {
-                // Modul std dikenal: deklarasinya milik compiler,
-                // fungsi std diinferensi unknown seperti builtin di
-                // luar tabel. Modul tak dikenal ditolak sama seperti
-                // compiler Rust.
+                // Known std module: its declarations belong to the
+                // compiler, and std functions infer as unknown like
+                // builtins outside the table. Unknown modules are
+                // rejected the same as by the Rust compiler.
                 let std_known = ["std:queue", "std:set", "std:http",
                     "std:db", "std:https", "std:task", "std:csv",
                     "std:config", "std:log", "std:xml", "std:ws",
@@ -1128,8 +1128,8 @@ fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
             let target = path_join(path_dirname(path), imp)
             if starts_with(imp, "pkg:") {
                 // pkg:name/file.gw -> .gw-packages/name/file.gw,
-                // dicari ke atas dari berkas pengimpor (maks 8
-                // tingkat), sama seperti compiler Rust.
+                // searched upward from the importing file (max 8
+                // levels), same as the Rust compiler.
                 let rest = substr(imp, 4, len(imp))
                 let dir = canon_path(path_dirname(path))
                 let found = ""
@@ -1179,13 +1179,13 @@ fn collect_and_check(loader: Loader) -> void {
         supers: empty_supers, captures: empty_captures,
         env_names: empty_names, env_types: empty_types,
         env_flags: empty_flags, externs: empty_externs, ret_type: ""}
-    // Fungsi modul std yang diimpor: signature penuh (nama
-    // parameter, tipe argumen, tipe hasil) dari deklarasi std di
-    // compiler, jadi argumen std dicek sama seperti fungsi
-    // pengguna. Baris: modul|nama|hasil;param\ttipe;... dan
-    // modul|record:Nama|field=tipe;... untuk record std beserta
-    // method-nya (Nama.method). retry generik: parameter konkret
-    // dicek, work dan hasil unknown.
+    // Imported std module functions: full signatures (parameter names,
+    // argument types, result types) from the compiler's std
+    // declarations, so std arguments are checked like user functions.
+    // Lines: module|name|result;param\ttype;... and
+    // module|record:Name|field=type;... for std records with their
+    // methods (Name.method). Generic retry: concrete parameters are
+    // checked; work and result are unknown.
     let std_table = "std:queue|Queue.push|void;self\tQueue;text\tstr\nstd:queue|Queue.pop|str?;self\tQueue\nstd:queue|Queue.size|int;self\tQueue\nstd:queue|Queue.empty|bool;self\tQueue\nstd:queue|queue_new|Queue\nstd:set|StrSet.add|void;self\tStrSet;text\tstr\nstd:set|StrSet.has|bool;self\tStrSet;text\tstr\nstd:set|StrSet.del|bool;self\tStrSet;text\tstr\nstd:set|StrSet.size|int;self\tStrSet\nstd:set|set_new|StrSet\nstd:http|http_get|str!;url\tstr;timeout_ms\tint\nstd:http|http_post|str!;url\tstr;body\tstr;content_type\tstr;timeout_ms\tint\nstd:http|http_body|str;response\tstr\nstd:http|http_status|int;response\tstr\nstd:http|http_serve|int;port\tint;handler\tfn(str, str) -> str;max_requests\tint\nstd:http|http_reply|HttpReply;status\tint;body\tstr\nstd:http|http_json_reply|HttpReply;status\tint;body\tstr\nstd:http|http_path_only|str;target\tstr\nstd:http|http_query_parse|{str: str};target\tstr\nstd:http|http_header|str;raw\tstr;name\tstr\nstd:http|http_route_match|[{str: str}];pattern\tstr;path\tstr\nstd:http|HttpRouter.add|bool;self\tHttpRouter;method\tstr;pattern\tstr;handler\tfn({str: str}, {str: str}, str, str) -> HttpReply\nstd:http|HttpRouter.dispatch|HttpReply;self\tHttpRouter;method\tstr;target\tstr;body\tstr;headers\tstr\nstd:http|HttpRouter.serve|int;self\tHttpRouter;port\tint;max_requests\tint\nstd:http|http_router_new|HttpRouter\nstd:db|db_load|str;path\tstr\nstd:db|db_get|str;path\tstr;key\tstr;fallback\tstr\nstd:db|db_set|bool;path\tstr;key\tstr;value\tstr\nstd:db|db_del|bool;path\tstr;key\tstr\nstd:db|db_keys|[str];path\tstr\nstd:https|https_get|str!;url\tstr;timeout_ms\tint;max_bytes\tint\nstd:https|https_post|str!;url\tstr;body\tstr;content_type\tstr;timeout_ms\tint;max_bytes\tint\nstd:task|TaskQueue.push|void;self\tTaskQueue;name\tstr\nstd:task|TaskQueue.next|str?;self\tTaskQueue\nstd:task|TaskQueue.pending|int;self\tTaskQueue\nstd:task|task_queue_new|TaskQueue\nstd:csv|csv_parse|[[str]];text\tstr\nstd:csv|csv_format|str;rows\t[[str]]\nstd:config|config_parse|{str: str};text\tstr\nstd:config|config_get|str;cfg\t{str: str};key\tstr;fallback\tstr\nstd:log|log_line|void;level\tstr;message\tstr\nstd:log|log_info|void;message\tstr\nstd:log|log_warn|void;message\tstr\nstd:log|log_error|void;message\tstr\nstd:log|log_debug|void;message\tstr\nstd:xml|xml_escape|str;text\tstr\nstd:xml|xml_unescape|str;text\tstr\nstd:xml|xml_tag|str;name\tstr;text\tstr\nstd:xml|xml_text|str;xml\tstr;name\tstr\nstd:ws|WsClient.send_text|bool;self\tWsClient;text\tstr\nstd:ws|WsClient.recv_text|str;self\tWsClient;timeout_ms\tint\nstd:ws|WsClient.close|void;self\tWsClient\nstd:ws|ws_connect|WsClient!;host\tstr;port\tint;path\tstr\nstd:sql|SqlDb.exec|bool;self\tSqlDb;sql\tstr\nstd:sql|SqlDb.query|[[str]];self\tSqlDb;sql\tstr\nstd:sql|SqlDb.prepare_params|ptr;self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.exec_params|bool;self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.query_params|[[str]];self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.begin|bool;self\tSqlDb\nstd:sql|SqlDb.commit|bool;self\tSqlDb\nstd:sql|SqlDb.rollback|bool;self\tSqlDb\nstd:sql|SqlDb.tx|bool;self\tSqlDb;handler\tfn(SqlDb) -> bool\nstd:sql|SqlDb.last_insert_id|int;self\tSqlDb\nstd:sql|SqlDb.close|void;self\tSqlDb\nstd:sql|sql_open|SqlDb!;path\tstr\nstd:ui|ui_color|str;text\tstr;code\tint\nstd:ui|ui_bold|str;text\tstr\nstd:ui|ui_red|str;text\tstr\nstd:ui|ui_green|str;text\tstr\nstd:ui|ui_yellow|str;text\tstr\nstd:ui|ui_blue|str;text\tstr\nstd:ui|ui_clear|void\nstd:ui|ui_progress|str;done\tint;total\tint;width\tint\nstd:ui|ui_box|str;title\tstr;lines\t[str]\nstd:ui|ui_spinner|str;frame\tint\nstd:ui|ui_table|str;headers\t[str];rows\t[[str]]\nstd:ui|ui_select_render|str;title\tstr;options\t[str];selected\tint\nstd:ui|ui_choose|int;title\tstr;options\t[str]\nstd:ui|ui_confirm|bool;prompt\tstr\nstd:ai|ai_chat|str!;base_url\tstr;model\tstr;key_env\tstr;prompt\tstr\nstd:image|image_write_ppm|bool;path\tstr;width\tint;height\tint;pixels\tbytes\nstd:image|image_solid|bytes;width\tint;height\tint;r\tint;g\tint;b\tint\nstd:audio|audio_wav_bytes|bytes;samples\t[int];sample_rate\tint\nstd:audio|audio_tone|[int];freq\tint;millis\tint;sample_rate\tint\nstd:math|math_mean|float;xs\t[float]\nstd:math|math_mean_int|float;xs\t[int]\nstd:math|math_median|float;xs\t[float]\nstd:math|math_variance|float;xs\t[float]\nstd:math|math_stddev|float;xs\t[float]\nstd:math|math_lerp|float;a\tfloat;b\tfloat;t\tfloat\nstd:math|math_is_prime|bool;n\tint\nstd:math|math_factorial|int;n\tint\nstd:path|path_join|str;a\tstr;b\tstr\nstd:path|path_base|str;path\tstr\nstd:path|path_dir|str;path\tstr\nstd:path|path_ext|str;path\tstr\nstd:path|path_stem|str;path\tstr\nstd:text|text_slug|str;text\tstr\nstd:text|text_title|str;text\tstr\nstd:text|text_truncate|str;text\tstr;width\tint\nstd:text|text_word_count|int;text\tstr\nstd:text|text_initials|str;name\tstr\nstd:time|time_add_days|int;ms\tint;days\tint\nstd:time|time_days_between|int;a_ms\tint;b_ms\tint\nstd:time|time_is_weekend|bool;ms\tint\nstd:time|time_ago|str;ms\tint\nstd:uuid|uuid_new|str\nstd:uuid|uuid_nil|str\nstd:uuid|uuid_valid|bool;text\tstr\nstd:base32|base32_encode|str;data\tbytes\nstd:base32|base32_pow|int;base\tint;exp\tint\nstd:base32|base32_decode|[bytes];text\tstr\nstd:jsonpath|jsonpath_get|[Json];text\tstr;path\tstr\nstd:jsonpath|jsonpath_exists|bool;text\tstr;path\tstr\nstd:jsonpath|jsonpath_str|str;text\tstr;path\tstr;fallback\tstr\nstd:jsonpath|jsonpath_int|int;text\tstr;path\tstr;fallback\tint\nstd:jsonpath|jsonpath_float|float;text\tstr;path\tstr;fallback\tfloat\nstd:jsonpath|jsonpath_bool|bool;text\tstr;path\tstr;fallback\tbool\nstd:retry|backoff_delay|int;attempt\tint;base_ms\tint;cap_ms\tint\nstd:retry|retry|unknown;attempts\tint;base_ms\tint;cap_ms\tint;work\tunknown\nstd:validate|valid_email|bool;text\tstr\nstd:validate|valid_url|bool;text\tstr\nstd:validate|valid_ipv4|bool;text\tstr\nstd:validate|valid_slug|bool;text\tstr\nstd:validate|valid_hex_color|bool;text\tstr\nstd:validate|valid_username|bool;text\tstr\nstd:validate|phone_id_normalize|str!;text\tstr\nstd:validate|valid_phone_id|bool;text\tstr\nstd:money|money_group|str;amount\tint;separator\tstr\nstd:money|format_idr|str;amount\tint\nstd:money|parse_idr|int!;text\tstr\nstd:money|money_format|str;cents\tint;symbol\tstr\nstd:money|money_split|[int];amount\tint;people\tint\nstd:money|money_percent|int;amount\tint;percent\tint\nstd:geo|geo_radians|float;degrees\tfloat\nstd:geo|geo_valid|bool;lat\tfloat;lon\tfloat\nstd:geo|geo_distance_km|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_distance_m|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_bearing_deg|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_midpoint|(float, float);lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:semver|semver_number|int!;text\tstr\nstd:semver|semver_parse|Semver!;text\tstr\nstd:semver|semver_valid|bool;text\tstr\nstd:semver|semver_format|str;version\tSemver\nstd:semver|semver_text_compare|int;a\tstr;b\tstr\nstd:semver|semver_compare|int!;a\tstr;b\tstr\nstd:units|units_number|[int];text\tstr\nstd:units|units_scaled|int!;number\t[int];unit\tint\nstd:units|format_bytes|str;size\tint\nstd:units|parse_bytes|int!;text\tstr\nstd:units|format_duration_ms|str;ms\tint\nstd:units|parse_duration_ms|int!;text\tstr\nstd:cache|cache_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:cache|cache_put_int|[int];xs\t[int];at\tint;value\tint\nstd:cache|Cache.find|int;self\tCache;key\tstr\nstd:cache|Cache.drop_at|void;self\tCache;at\tint\nstd:cache|Cache.touch|void;self\tCache;at\tint\nstd:cache|Cache.get|str?;self\tCache;key\tstr;now_ms\tint\nstd:cache|Cache.set|void;self\tCache;key\tstr;value\tstr;now_ms\tint\nstd:cache|Cache.del|bool;self\tCache;key\tstr\nstd:cache|Cache.size|int;self\tCache\nstd:cache|Cache.clear|void;self\tCache\nstd:cache|cache_new|Cache;capacity\tint;ttl_ms\tint\nstd:ratelimit|rl_put_float|[float];xs\t[float];at\tint;value\tfloat\nstd:ratelimit|rl_put_int|[int];xs\t[int];at\tint;value\tint\nstd:ratelimit|RateLimit.find|int;self\tRateLimit;key\tstr\nstd:ratelimit|RateLimit.refill|void;self\tRateLimit;at\tint;now_ms\tint\nstd:ratelimit|RateLimit.ensure|int;self\tRateLimit;key\tstr;now_ms\tint\nstd:ratelimit|RateLimit.allow|bool;self\tRateLimit;key\tstr;now_ms\tint\nstd:ratelimit|RateLimit.remaining|float;self\tRateLimit;key\tstr;now_ms\tint\nstd:ratelimit|RateLimit.reset|bool;self\tRateLimit;key\tstr\nstd:ratelimit|ratelimit_new|RateLimit;capacity\tfloat;refill_per_sec\tfloat\nstd:diff|diff_lines|[str];before\tstr;after\tstr\nstd:diff|diff_changed|bool;before\tstr;after\tstr\nstd:diff|diff_count|int;before\tstr;after\tstr\nstd:heap|heap_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:heap|heap_put_int|[int];xs\t[int];at\tint;value\tint\nstd:heap|Heap.before|bool;self\tHeap;a\tint;b\tint\nstd:heap|Heap.swap|void;self\tHeap;a\tint;b\tint\nstd:heap|Heap.push|void;self\tHeap;value\tstr;priority\tint\nstd:heap|Heap.pop|str?;self\tHeap\nstd:heap|Heap.peek|str?;self\tHeap\nstd:heap|Heap.peek_priority|int?;self\tHeap\nstd:heap|Heap.size|int;self\tHeap\nstd:heap|Heap.empty|bool;self\tHeap\nstd:heap|Heap.clear|void;self\tHeap\nstd:heap|heap_new|Heap\nstd:bloom|bloom_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:bloom|bloom_blank|[bool];size_bits\tint\nstd:bloom|Bloom.positions|[int];self\tBloom;text\tstr\nstd:bloom|Bloom.add|void;self\tBloom;text\tstr\nstd:bloom|Bloom.has|bool;self\tBloom;text\tstr\nstd:bloom|Bloom.count|int;self\tBloom\nstd:bloom|Bloom.capacity|int;self\tBloom\nstd:bloom|Bloom.load|float;self\tBloom\nstd:bloom|Bloom.clear|void;self\tBloom\nstd:bloom|bloom_new|Bloom;size_bits\tint;hashes\tint\nstd:trie|trie_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:trie|trie_put_strs|[[str]];xs\t[[str]];at\tint;value\t[str]\nstd:trie|trie_put_ints|[[int]];xs\t[[int]];at\tint;value\t[int]\nstd:trie|Trie.child|int;self\tTrie;node\tint;ch\tstr\nstd:trie|Trie.walk|int;self\tTrie;text\tstr\nstd:trie|Trie.add|bool;self\tTrie;word\tstr\nstd:trie|Trie.has|bool;self\tTrie;word\tstr\nstd:trie|Trie.has_prefix|bool;self\tTrie;prefix\tstr\nstd:trie|Trie.collect|[str];self\tTrie;node\tint;prefix\tstr;out\t[str]\nstd:trie|Trie.complete|[str];self\tTrie;prefix\tstr;limit\tint\nstd:trie|Trie.del|bool;self\tTrie;word\tstr\nstd:trie|Trie.size|int;self\tTrie\nstd:trie|Trie.clear|void;self\tTrie\nstd:trie|trie_new|Trie\nstd:queue|record:Queue|items=[str];head=int\nstd:set|record:StrSet|items={str: bool}\nstd:http|record:HttpReply|status=int;body=str;content_type=str\nstd:http|record:HttpRouter|methods=[str];patterns=[str];handlers=[fn({str: str}, {str: str}, str, str) -> HttpReply]\nstd:task|record:TaskQueue|names=[str];head=int\nstd:ws|record:WsClient|fd=int\nstd:sql|record:SqlDb|handle=ptr\nstd:semver|record:Semver|major=int;minor=int;patch=int;prerelease=str\nstd:cache|record:Cache|keys=[str];vals=[str];expires=[int];capacity=int;ttl_ms=int\nstd:ratelimit|record:RateLimit|keys=[str];tokens=[float];updated=[int];capacity=float;refill_per_sec=float\nstd:heap|record:Heap|values=[str];priorities=[int];seqs=[int];next_seq=int\nstd:bloom|record:Bloom|bits=[bool];hashes=int;added=int\nstd:trie|record:Trie|chars=[[str]];nodes=[[int]];ends=[bool];total=int\nstd:hash|hash_fnv1a|int;text\tstr\nstd:hash|hash_djb2|int;text\tstr\nstd:hash|hash_hex|str;text\tstr\nstd:hash|hash_bucket|int;text\tstr;buckets\tint\nstd:color|color_clamp|int;value\tint\nstd:color|color_byte_hex|str;value\tint\nstd:color|color_hex|str;r\tint;g\tint;b\tint\nstd:color|color_digit|int;text\tstr;at\tint\nstd:color|color_parse|[int];text\tstr\nstd:color|color_mix|str;a\tstr;b\tstr;t\tfloat\nstd:color|color_brightness|float;r\tint;g\tint;b\tint\nstd:color|color_text_on|str;background\tstr\nstd:fuzzy|fuzzy_min3|int;a\tint;b\tint;c\tint\nstd:fuzzy|fuzzy_distance|int;a\tstr;b\tstr\nstd:fuzzy|fuzzy_similarity|float;a\tstr;b\tstr\nstd:fuzzy|fuzzy_closest|str?;word\tstr;candidates\t[str]\nstd:fuzzy|fuzzy_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:fuzzy|fuzzy_put_int|[int];xs\t[int];at\tint;value\tint\nstd:fuzzy|fuzzy_matches|[str];word\tstr;candidates\t[str];max_distance\tint\nstd:glob|glob_parse|GlobPat;pattern\tstr\nstd:glob|glob_str_le|bool;a\tstr;b\tstr\nstd:glob|glob_class_has|bool;body\tstr;ch\tstr\nstd:glob|glob_token_match|bool;pat\tGlobPat;at\tint;ch\tstr\nstd:glob|glob_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:glob|glob_match|bool;pattern\tstr;text\tstr\nstd:glob|glob_filter|[str];pattern\tstr;texts\t[str]\nstd:glob|glob_any|bool;patterns\t[str];text\tstr\nstd:glob|glob_escape|str;text\tstr\nstd:glob|record:GlobPat|kinds=[int];lits=[str];classes=[str];negs=[bool]"
     for imp in loader.std_imports {
         for row in split(std_table, "\n") {
@@ -1206,10 +1206,10 @@ fn collect_and_check(loader: Loader) -> void {
             }
         }
     }
-    // Deklarasi dikumpulkan dulu, lalu didaftarkan per fase
-    // dengan urutan yang sama seperti compiler (record, enum,
-    // field, const, extern, fungsi) supaya tabrakan nama
-    // dilaporkan dengan pesan yang sama apa pun urutan sumbernya.
+    // Declarations are collected first, then registered per phase in
+    // the same order as the compiler (records, enums, fields, consts,
+    // externs, functions) so name collisions are reported with the
+    // same message whatever the source order.
     let functions: [Node] = []
     let record_nodes: [Node] = []
     let enum_nodes: [Node] = []
@@ -1224,7 +1224,7 @@ fn collect_and_check(loader: Loader) -> void {
     module_index += 1
     for node in module.kids {
         if node.kind == "import" {
-            // Sudah diikuti loader; deklarasinya ada di modules.
+            // Already followed by the loader; its declarations are in modules.
         } else if node.kind == "record" || node.kind == "interface"
             || node.kind == "trait" {
             record_nodes = append(record_nodes, node)
@@ -1252,7 +1252,7 @@ fn collect_and_check(loader: Loader) -> void {
         }
     }
     }
-    // Fase record/interface/trait.
+    // Record/interface/trait phase.
     for node in record_nodes {
         let record_name = strip_generic(word_at(node.text, 1))
         if is_decl_builtin(record_name) || record_name in ["int",
@@ -1270,7 +1270,7 @@ fn collect_and_check(loader: Loader) -> void {
         }
         c.records[record_name] = join(fields, ";")
         // "record Dog extends Animal" / "record Animal
-        // implements Speaker,Greeter": supertype langsung.
+        // implements Speaker,Greeter": direct supertypes.
         let words = split(node.text, " ")
         let sups: [str] = []
         let wi = 2
@@ -1290,7 +1290,7 @@ fn collect_and_check(loader: Loader) -> void {
             c.supers[record_name] = join(sups, " ")
         }
     }
-    // Fase enum, termasuk varian berulang.
+    // Enum phase, including repeated variants.
     for node in enum_nodes {
         let enum_name = word_at(node.text, 1)
         if is_decl_builtin(enum_name) || enum_name in ["int",
@@ -1312,7 +1312,7 @@ fn collect_and_check(loader: Loader) -> void {
         }
         c.enums[enum_name] = after_words(node.text, 1)
     }
-    // Field berulang, field void, dan field warisan berulang.
+    // Repeated fields, void fields, and repeated inherited fields.
     for node in record_nodes {
         let record_name = strip_generic(word_at(node.text, 1))
         let seen_fields: [str] = []
@@ -1343,9 +1343,9 @@ fn collect_and_check(loader: Loader) -> void {
             }
         }
     }
-    // Fase const: nama didaftarkan semua dulu, lalu nilai harus
-    // literal int/float/bool/str (boleh dinegasi) atau rujukan
-    // const lain tanpa siklus, dan cocok dengan anotasinya.
+    // Const phase: all names are registered first, then values must be
+    // int/float/bool/str literals (may be negated) or references to
+    // other consts without cycles, and must match their annotation.
     for node in const_nodes {
         let const_name = word_at(node.text, 1)
         if is_decl_builtin(const_name) || const_name in ["int",
@@ -1418,8 +1418,9 @@ fn collect_and_check(loader: Loader) -> void {
             c.consts[const_name] = value_ty
         }
     }
-    // Fase extern: nama builtin hanya boleh untuk fungsi math C,
-    // awalan gc_/gw_ terlarang, parameter tidak boleh berulang.
+    // Extern phase: builtin names are allowed only for C math
+    // functions, gc_/gw_ prefixes are forbidden, parameters must not
+    // repeat.
     for node in extern_nodes {
         let name = word_at(node.text, len(split(node.text, " ")) - 1)
         let math_extern = name in ["sqrt", "pow", "floor", "ceil",
@@ -1454,8 +1455,8 @@ fn collect_and_check(loader: Loader) -> void {
                     seen_params = append(seen_params, param_name)
                 }
                 param_index += 1
-                // Varargs extern (...args: ptr) menerima tipe
-                // apa pun di titik panggil, seperti compiler.
+                // Extern varargs (...args: ptr) accept any type at the
+                // call site, like the compiler.
                 let param_ty = after_words(kid.text, 1)
                 if variadic { param_ty = "...[unknown]" }
                 sig += ";" + replace(param_name, "...", "")
@@ -1468,11 +1469,11 @@ fn collect_and_check(loader: Loader) -> void {
         c.externs[name] = sig
         c.fns[name] = sig
     }
-    // Fase fungsi (termasuk method Record.nama dan lambda
-    // terangkat): tabrakan dengan builtin inti, record, enum,
-    // const, extern, fungsi/std lain ditolak; tanda tangan main,
-    // parameter void, urutan default, dan generic tanpa return
-    // juga dicek di sini seperti compiler.
+    // Function phase (including Record.name methods and lifted
+    // lambdas): collisions with core builtins, records, enums, consts,
+    // externs, and other functions/std are rejected; the main
+    // signature, void parameters, default order, and generics without
+    // a return are also checked here like the compiler.
     for node in functions {
         let raw_name = fn_name_of(node)
         let name = strip_generic(raw_name)
@@ -1536,11 +1537,11 @@ fn collect_and_check(loader: Loader) -> void {
         }
         c.fns[name] = sig
     }
-    // Ikat let tingkat atas dulu: badan lambda terangkat
-    // menangkapnya, dan lambda dicek sebagai fungsi biasa.
-    // Inferensi di sini hanya untuk tipe tangkapan; galat di
-    // nilai awal tetap dilaporkan saat toplevel dicek di bawah,
-    // jadi nilai yang gagal diinferensi diikat unknown.
+    // Bind top-level lets first: lifted lambda bodies capture them,
+    // and lambdas are checked as ordinary functions. Inference here is
+    // only for capture types; errors in initial values are still
+    // reported when the top level is checked below, so values that
+    // fail inference are bound as unknown.
     if has_toplevel {
         for stmt in toplevel.kids {
             if stmt.kind == "let" {
@@ -1549,8 +1550,8 @@ fn collect_and_check(loader: Loader) -> void {
                     ? "unknown" : annotation
             }
         }
-        // Putaran kedua mengisi tipe dari nilai awal yang
-        // sederhana (literal, panggilan fungsi/std dikenal).
+        // A second pass fills types from simple initial values
+        // (literals, known function/std calls).
         for stmt in toplevel.kids {
             if stmt.kind == "let"
                 && c.globals[word_at(stmt.text, 1)] == "unknown" {
@@ -1575,11 +1576,11 @@ fn collect_and_check(loader: Loader) -> void {
             }
         }
     }
-    // Fungsi tanpa anotasi return: tebak dari return-nya supaya
-    // pemanggil tetap dicek. Rekursi tanpa anotasi tetap unknown
-    // di sini; compiler menolaknya, subset ini tidak. Lambda
-    // terangkat ditunda: return-nya bisa memakai variabel
-    // tangkapan yang baru dikenal sesudah snapshot di bawah.
+    // Functions without a return annotation: guess from their returns
+    // so callers are still checked. Unannotated recursion stays
+    // unknown here; the compiler rejects it, this subset does not.
+    // Lifted lambdas are deferred: their returns may use capture
+    // variables only known after the snapshot below.
     for function in functions {
         let name = strip_generic(fn_name_of(function))
         if starts_with(name, "__lambda_") { continue }
@@ -1598,9 +1599,9 @@ fn collect_and_check(loader: Loader) -> void {
             c.fns[name] = ret + sig
         }
     }
-    // Toplevel dan fungsi biasa dicek sebelum lambda: rujukan
-    // __lambda_* di dalamnya merekam snapshot lingkungan
-    // (tangkapan closure) untuk badan lambda itu.
+    // Top level and ordinary functions are checked before lambdas:
+    // __lambda_* references inside them record the environment
+    // snapshot (closure captures) for that lambda body.
     c.ret_type = ""
     if has_toplevel {
         for stmt in toplevel.kids { check_stmt(c, stmt) }
@@ -1609,9 +1610,9 @@ fn collect_and_check(loader: Loader) -> void {
         if starts_with(fn_name_of(function), "__lambda_") { continue }
         check_function(c, function)
     }
-    // Lambda dicek sesudah snapshot-nya ada; lambda bersarang
-    // menunggu lambda luarnya, jadi ulangi sampai tidak ada
-    // kemajuan, sisanya (tak pernah dirujuk) dicek apa adanya.
+    // Lambdas are checked after their snapshot exists; nested lambdas
+    // wait for the outer lambda, so repeat until no progress is made;
+    // the rest (never referenced) are checked as they are.
     let pending: [Node] = []
     for function in functions {
         if starts_with(fn_name_of(function), "__lambda_") {
@@ -1638,10 +1639,10 @@ fn collect_and_check(loader: Loader) -> void {
     c.ret_type = ""
 }
 
-// Cek satu fungsi biasa: parameter terikat, ret_type dari sig.
+// Check one ordinary function: parameters bound, ret_type from sig.
 fn check_function(c: Checker, function: Node) -> void {
-    // Lingkungan bersih per fungsi: let tingkat atas milik main,
-    // jadi lokal fungsi boleh memakai nama yang sama dengannya.
+    // Clean environment per function: top-level lets belong to main,
+    // so function locals may reuse the same names.
     let saved_names = c.env_names
     let saved_types = c.env_types
     let saved_flags = c.env_flags
@@ -1669,8 +1670,8 @@ fn check_function(c: Checker, function: Node) -> void {
     c.env_flags = saved_flags
 }
 
-// Cek lambda terangkat dengan snapshot tangkapannya; return
-// tanpa anotasi ditebak dulu dari badan dengan tangkapan itu.
+// Check a lifted lambda with its capture snapshot; an unannotated
+// return is guessed first from the body with those captures.
 fn check_lambda(c: Checker, function: Node) -> void {
     let name = fn_name_of(function)
     let saved_names = c.env_names
@@ -1714,7 +1715,7 @@ fn check_lambda(c: Checker, function: Node) -> void {
 fn main() {
     let argv = args()
     if len(argv) == 0 {
-        print("pakai: gw run selfhost/checker.gw -- berkas.gw")
+        print("usage: gw run selfhost/checker.gw -- file.gw")
         return
     }
     if !is_file(argv[0]) {

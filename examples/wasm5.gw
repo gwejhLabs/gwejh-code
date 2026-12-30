@@ -3,69 +3,69 @@
 // `gw wasm examples/wasm5.gw` and assemble it with wat2wasm.
 // Every line matches between the native and Wasm runs.
 record Menu {
-    nama: str,
-    isi: [str] = ["nasi"],
-    fn pertama() -> str = self.isi[0]
+    name: str,
+    contents: [str] = ["rice"],
+    fn first() -> str = self.contents[0]
 }
 
-fn buat() -> [str] {
-    return ["kopi", "teh", "susu"]
+fn make() -> [str] {
+    return ["coffee", "tea", "milk"]
 }
 
-fn gabung(xs: [str], pemisah: str) -> str {
+fn join(xs: [str], separator: str) -> str {
     let out = ""
     for x in xs {
-        if len(out) > 0 { out += pemisah }
+        if len(out) > 0 { out += separator }
         out += x
     }
     return out
 }
 
-fn sapa_semua(xs: [str] = ["tamu"]) -> str {
-    return gabung(xs, ", ")
+fn greet_all(xs: [str] = ["guest"]) -> str {
+    return join(xs, ", ")
 }
 
-fn kosong() -> [str] {
+fn empty() -> [str] {
     return []
 }
 
-fn jumlah(xs: [str]) -> int {
+fn quantity(xs: [str]) -> int {
     return len(xs)
 }
 
-let minuman = buat()
-print(len(minuman))
-print(minuman[0])
-print(minuman[1] + "!")
-print(len(minuman[2]))
-print(minuman[len(minuman) - 1])
-print(str(minuman[0] == "kopi"))
-for nama in minuman {
-    print(nama)
+let drinks = make()
+print(len(drinks))
+print(drinks[0])
+print(drinks[1] + "!")
+print(len(drinks[2]))
+print(drinks[len(drinks) - 1])
+print(str(drinks[0] == "coffee"))
+for name in drinks {
+    print(name)
 }
-for i, nama in minuman {
+for i, name in drinks {
     print(i)
-    print(nama)
+    print(name)
 }
-print(gabung(minuman, "-"))
-print(gabung(["apel", "jeruk"], "+"))
-print(sapa_semua())
-print(sapa_semua(minuman))
-let hampa: [str] = []
-print(len(hampa))
-print(jumlah([]))
-print(len(kosong()))
-let sapaan = ["halo " + "dunia", minuman[2]]
-print(sapaan[0])
-print(sapaan[1])
-let m = Menu{nama: "paket", isi: minuman}
-print(m.nama)
-print(m.pertama())
-print(len(m.isi))
-print(m.isi[2])
-let m2 = Menu{nama: "hemat"}
-print(m2.pertama())
-m2.isi = ["roti", "keju"]
-print(m2.isi[1])
-let hasil: [str]! = ok(["berhasil"])
-if ok zs = hasil { print(zs[0]) } else { print("gagal") }
+print(join(drinks, "-"))
+print(join(["apple", "orange"], "+"))
+print(greet_all())
+print(greet_all(drinks))
+let blank: [str] = []
+print(len(blank))
+print(quantity([]))
+print(len(empty()))
+let greeting = ["hello " + "world", drinks[2]]
+print(greeting[0])
+print(greeting[1])
+let m = Menu{name: "bundle", contents: drinks}
+print(m.name)
+print(m.first())
+print(len(m.contents))
+print(m.contents[2])
+let m2 = Menu{name: "saver"}
+print(m2.first())
+m2.contents = ["bread", "cheese"]
+print(m2.contents[1])
+let result: [str]! = ok(["succeeded"])
+if ok zs = result { print(zs[0]) } else { print("failed") }

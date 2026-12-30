@@ -1,93 +1,93 @@
-// Modul catatan: record + simpan/muat JSON ke satu berkas.
-// Berkas yang diimpor hanya berisi record dan fungsi, tanpa
-// pernyataan lepas; titik masuknya ada di main.gw.
+// Notes module: a record + JSON save/load to one file.
+// An imported file holds only records and functions, with no
+// loose statements; the entry point is in main.gw.
 
-record Catatan {
+record Note {
     id: int,
-    judul: str,
-    selesai: bool = false,
-    fn label() -> str = (self.selesai ? "[x] " : "[ ] ") + str(self.id) + ". " + self.judul
+    title: str,
+    done: bool = false,
+    fn label() -> str = (self.done ? "[x] " : "[ ] ") + str(self.id) + ". " + self.title
 }
 
-// Muat semua catatan dari berkas JSON. Berkas belum ada atau
-// isinya rusak berarti daftar kosong, bukan program berhenti.
-fn muat(path: str) -> [Catatan] {
-    let hasil: [Catatan] = []
-    if !exists(path) { return hasil }
+// Load all notes from the JSON file. A missing file or corrupt
+// contents mean an empty list, not a stopped program.
+fn load(path: str) -> [Note] {
+    let result: [Note] = []
+    if !exists(path) { return result }
     let text = read_file(path)
     let doc = json_parse(text)
-    if len(doc) == 0 || json_kind(doc[0]) != 5 { return hasil }
+    if len(doc) == 0 || json_kind(doc[0]) != 5 { return result }
     for i in range(json_len(text)) {
         let item = json_at(doc[0], i)
         if len(item) == 0 { continue }
         let id = json_get(item[0], "id")
-        let judul = json_get(item[0], "judul")
-        let selesai = json_get(item[0], "selesai")
-        hasil = append(hasil, Catatan{
+        let title = json_get(item[0], "title")
+        let done = json_get(item[0], "done")
+        result = append(result, Note{
             id: len(id) == 0 ? 0 : json_as_int_or(id[0], 0),
-            judul: len(judul) == 0 ? "" : json_as_str_or(judul[0], ""),
-            selesai: len(selesai) == 0 ? false : json_as_bool_or(selesai[0], false),
+            title: len(title) == 0 ? "" : json_as_str_or(title[0], ""),
+            done: len(done) == 0 ? false : json_as_bool_or(done[0], false),
         })
     }
-    return hasil
+    return result
 }
 
-// Simpan semua catatan sebagai JSON array, tulis atomik mode 0600:
-// pembaca tidak pernah melihat berkas setengah jadi.
-fn simpan(path: str, daftar: [Catatan]) -> bool {
+// Save all notes as a JSON array, written atomically with mode 0600:
+// a reader never sees a half-written file.
+fn save(path: str, list: [Note]) -> bool {
     let arr = json_array()
-    for c in daftar {
+    for c in list {
         let obj = json_object()
         json_set(obj, "id", json_int(c.id))
-        json_set(obj, "judul", json_str(c.judul))
-        json_set(obj, "selesai", json_bool(c.selesai))
+        json_set(obj, "title", json_str(c.title))
+        json_set(obj, "done", json_bool(c.done))
         json_push(arr, obj)
     }
     return write_file_atomic(path, json_stringify(arr), 0o600)
 }
 
-// Tambah catatan baru; id-nya satu lebih besar dari id terbesar.
-fn tambah(path: str, judul: str) -> Catatan {
-    let daftar = muat(path)
-    let id_baru = 1
-    for c in daftar {
-        if c.id >= id_baru { id_baru = c.id + 1 }
+// Add a new note; its id is one more than the largest id.
+fn add(path: str, title: str) -> Note {
+    let list = load(path)
+    let new_id = 1
+    for c in list {
+        if c.id >= new_id { new_id = c.id + 1 }
     }
-    let baru = Catatan{id: id_baru, judul: judul}
-    simpan(path, append(daftar, baru))
-    return baru
+    let note = Note{id: new_id, title: title}
+    save(path, append(list, note))
+    return note
 }
 
-// Cari catatan yang judulnya mengandung kata (huruf besar/kecil bebas).
-fn cari(daftar: [Catatan], kata: str) -> [Catatan] {
-    let hasil: [Catatan] = []
-    for c in daftar {
-        if contains(lower(c.judul), lower(kata)) {
-            hasil = append(hasil, c)
+// Search notes whose title contains the word (case-insensitive).
+fn search(list: [Note], word: str) -> [Note] {
+    let result: [Note] = []
+    for c in list {
+        if contains(lower(c.title), lower(word)) {
+            result = append(result, c)
         }
     }
-    return hasil
+    return result
 }
 
-// Tandai catatan selesai. false kalau id tidak ditemukan.
-fn tandai_selesai(path: str, id: int) -> bool {
-    let daftar = muat(path)
-    for c in daftar {
+// Mark a note done. false when the id is not found.
+fn mark_done(path: str, id: int) -> bool {
+    let list = load(path)
+    for c in list {
         if c.id == id {
-            c.selesai = true
-            return simpan(path, daftar)
+            c.done = true
+            return save(path, list)
         }
     }
     return false
 }
 
-// Hapus catatan. false kalau id tidak ditemukan.
-fn hapus(path: str, id: int) -> bool {
-    let daftar = muat(path)
-    let sisa: [Catatan] = []
-    for c in daftar {
-        if c.id != id { sisa = append(sisa, c) }
+// Delete a note. false when the id is not found.
+fn delete(path: str, id: int) -> bool {
+    let list = load(path)
+    let remaining: [Note] = []
+    for c in list {
+        if c.id != id { remaining = append(remaining, c) }
     }
-    if len(sisa) == len(daftar) { return false }
-    return simpan(path, sisa)
+    if len(remaining) == len(list) { return false }
+    return save(path, remaining)
 }

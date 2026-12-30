@@ -6,7 +6,7 @@ PROVIDER = sys.argv[1] if len(sys.argv)>1 else 'zai-free'
 m = re.search(r'"'+re.escape(PROVIDER)+r'": \{.*?"baseURL": "([^"]+)".*?"apiKey": "([^"]+)"', cfg, re.S)
 base, key = m.group(1), m.group(2)
 MODEL = sys.argv[2] if len(sys.argv)>2 else 'glm-4.7-flash'
-outdir = 'benchmark/hasil-20261227-model2'
+outdir = 'benchmark/results-20261227-model2'
 os.makedirs(outdir, exist_ok=True)
 log = outdir + '/runs.jsonl'
 if os.path.exists(log): os.remove(log)
@@ -43,9 +43,9 @@ for line in plan:
         reasoning = msg.get('reasoning_content') or msg.get('reasoning') or ''
         code = re.sub(r'^```[a-z]*\n|```$','',raw.strip(),flags=re.M).strip()+'\n'
         ext = 'gw' if lang=='gw' else 'py'
-        fn = f'{outdir}/{task}-{lang}-percobaan{attempt}.{ext}'
+        fn = f'{outdir}/{task}-{lang}-attempt{attempt}.{ext}'
         open(fn,'w').write(code)
-        if reasoning: open(f'{outdir}/{task}-{lang}-percobaan{attempt}.reasoning.txt','w').write(reasoning)
+        if reasoning: open(f'{outdir}/{task}-{lang}-attempt{attempt}.reasoning.txt','w').write(reasoning)
         inp, out = usage.get('prompt_tokens'), usage.get('completion_tokens')
         ctd = usage.get('completion_tokens_details') or {}
         rec = {'task':task,'lang':lang,'attempt':attempt,'input':inp,'output':out,
@@ -72,8 +72,8 @@ for line in plan:
         if ok:
             passed=True; break
         messages.append({'role':'assistant','content':code})
-        messages.append({'role':'user','content':'Tes gagal. Diagnostik: '+diag[:500]+'\nPerbaiki. Hanya kode, tanpa Markdown.'})
-    print('=>',task,lang,'LULUS' if passed else 'GAGAL/PUTUS', flush=True)
-    json.dump(results, open(outdir+'/ringkasan-mentah.json','w'), indent=1)
+        messages.append({'role':'user','content':'Tests failed. Diagnostics: '+diag[:500]+'\nFix it. Only code, without Markdown.'})
+    print('=>',task,lang,'PASSED' if passed else 'FAILED/INTERRUPTED', flush=True)
+    json.dump(results, open(outdir+'/raw-summary.json','w'), indent=1)
 print(subprocess.run(['python3','benchmark/usage.py','--plan',outdir+'/plan.tsv',log], capture_output=True, text=True).stdout)
 print(subprocess.run(['python3','benchmark/usage.py',log], capture_output=True, text=True).stdout)

@@ -1,17 +1,17 @@
-// Self-hosting, tahap 2: parser Gwejh Code yang ditulis dalam
-// Gwejh Code, di atas token lexlib.gw. Hasilnya pohon Node; teks
-// header tiap node persis baris yang dicetak `gw ast`, jadi
-// dump_ast di sini harus sama byte-per-byte dengan compiler Rust
-// untuk berkas yang sama. selfhost/check.sh membuktikannya pada
-// fixture, semua examples/*.gw, guide, dan berkas selfhost sendiri.
+// Self-hosting, stage 2: Gwejh Code parser written in Gwejh Code, on
+// top of lexlib.gw tokens. The result is a Node tree; each node's header
+// text is exactly the line `gw ast` prints, so dump_ast here must match
+// the Rust compiler byte for byte on the same file. selfhost/check.sh
+// proves it on the fixture, all examples/*.gw, the guide, and the
+// selfhost files themselves.
 //
-// Cakupan: seluruh tata bahasa permukaan satu berkas — import,
-// record+method, enum, const, extern, fn (grouped param, default,
-// rest), lambda, template string, comprehension, reduce, pipe,
-// ??. , ?. , spread, slice, match, if-let/if-ok, destructuring.
-// Yang belum: batas kedalaman persis compiler (di sini 200, Rust
-// 48/128), pesan galat tidak selalu sama kata-katanya, dan import
-// hanya dicatat, tidak diikuti (sama seperti `gw ast`).
+// Coverage: the whole surface grammar of one file — import,
+// record+method, enum, const, extern, fn (grouped parameters, defaults,
+// rest), lambda, template strings, comprehension, reduce, pipe, ??, ?.,
+// spread, slice, match, if-let/if-ok, destructuring.
+// Not yet: the compiler's exact depth limits (200 here, 48/128 in Rust),
+// error messages do not always match word for word, and imports are
+// only recorded, not followed (same as `gw ast`).
 
 import "lexlib.gw"
 
@@ -82,7 +82,7 @@ fn skip_comments(p: Parser) {
     while peek(p).kind == "comment" { p.i += 1 }
 }
 
-// ---- tipe: langsung dirender seperti dump compiler ----
+// ---- types: rendered directly like the compiler dump ----
 fn parse_type(p: Parser) -> str {
     if p.err != "" { return "" }
     let base = ""
@@ -165,7 +165,7 @@ fn parse_type(p: Parser) -> str {
             fail(p, "result type cannot wrap void")
             return ""
         }
-        // (T, E)! tetap ditulis begitu; T! juga. Sama dengan compiler.
+        // (T, E)! stays written that way; T! too. Same as the compiler.
         return base + "!"
     }
     return base
@@ -210,7 +210,7 @@ fn parse_int_text(p: Parser, text: str) -> int {
 
 fn parse_float_text(p: Parser, text: str) -> float {
     let clean = strip_underscores(text)
-    // Jaga float() runtime dari overflow: eksponen di atas 308 pasti inf.
+    // Guard runtime float() from overflow: exponent above 308 is surely inf.
     let epos = index_of(clean, "e")
     if epos < 0 { epos = index_of(clean, "E") }
     if epos >= 0 {
@@ -248,9 +248,9 @@ fn escape_str(value: str) -> str {
     return out + str(data[chunk:len(data)]) + "\""
 }
 
-// ---- parameter & fungsi ----
+// ---- parameters & functions ----
 fn parse_params(p: Parser, parent: Node) -> bool {
-    // Token sekarang sesudah `(`. Mengembalikan variadic.
+    // Current token is after `(`. Returns whether variadic.
     let variadic = false
     while !eat(p, ")") {
         if p.err != "" { return variadic }
@@ -311,8 +311,8 @@ fn parse_type_params(p: Parser) -> [str] {
 }
 
 fn parse_function(p: Parser, name_override: str) -> Node {
-    // Token sekarang di `fn` (atau sudah lewat untuk method? tidak:
-    // method juga mulai dari fn, namanya diganti pemanggil).
+    // Current token is at `fn` (or already past it for methods? no:
+    // methods also start at fn; the caller replaces the name).
     let is_async = false
     if at_name(p, "async") { p.i += 1; is_async = true }
     expect(p, "fn")
@@ -347,7 +347,7 @@ fn parse_function(p: Parser, name_override: str) -> Node {
     return node
 }
 
-// Lambda: fn(params) [-> type] (= expr | block), tanpa nama.
+// Lambda: fn(params) [-> type] (= expr | block), unnamed.
 fn parse_lambda(p: Parser, name: str) -> Node {
     expect(p, "fn")
     let node = nd("fn", "fn " + name)
@@ -398,10 +398,10 @@ fn block_node(p: Parser, kind: str) -> Node {
     return node
 }
 
-// ---- pernyataan ----
-// Target assignment: nama lalu langkah .field / [index], diakhiri
-// = atau operator majemuk. Lihat sejauh rantai itu supaya
-// `a.b == c` tetap ekspresi. Mengembalikan operator atau "".
+// ---- statements ----
+// Assignment target: a name, then .field / [index] steps, ending in
+// = or a compound operator. Look ahead along the chain so `a.b == c`
+// stays an expression. Returns the operator or "".
 fn assignment_op(p: Parser) -> str {
     if peek(p).kind != "ident" { return "" }
     let i = p.i + 1
@@ -641,7 +641,7 @@ fn parse_statement(p: Parser) -> Node {
         if op == "<<" || op == ">>" { expect(p, "=") }
         let node = nd("assign", op == "=" ? "assign"
             : "assign " + substr(op, 0, len(op) - 1))
-        // <<= dan >>=: operator majemuknya << / >> tanpa = tambahan.
+        // <<= and >>=: the compound operator is << / >>, no extra =.
         if op == "<<" || op == ">>" { node.text = "assign " + op }
         add(node, target)
         add(node, parse_expr(p, 0))
@@ -652,7 +652,7 @@ fn parse_statement(p: Parser) -> Node {
     return node
 }
 
-// ---- ekspresi ----
+// ---- expressions ----
 fn parse_template(p: Parser, value: str, pos: int) -> Node {
     let node = nd("template", "template")
     let data = bytes(value)
@@ -715,8 +715,8 @@ fn parse_template(p: Parser, value: str, pos: int) -> Node {
     return node
 }
 
-// Daftar argumen/elemen sesudah `(` atau `[` yang sudah dimakan.
-// call_name "" berarti literal array; selain itu panggilan nama itu.
+// Argument/element list after an already-consumed `(` or `[`.
+// call_name "" means an array literal; otherwise it is that call name.
 fn parse_list(p: Parser, call_name: str, is_call: bool) -> Node {
     let end = is_call ? ")" : "]"
     let node = is_call ? nd("call", "call " + call_name) : nd("array", "array")
@@ -797,7 +797,7 @@ fn parse_record_literal(p: Parser, name: str) -> Node {
 }
 
 fn parse_map_literal(p: Parser) -> Node {
-    // `{` sudah dimakan pemanggil.
+    // `{` was already consumed by the caller.
     let node = nd("map", "map")
     while !eat(p, "}") {
         if peek(p).kind == "end" {
@@ -839,9 +839,9 @@ fn parse_prefix(p: Parser) -> Node {
     if t.kind == "keyword" && t.text == "fn" {
         p.i -= 1
         let pos = t.pos + p.pos_offset
-        // Nama lambda sama dengan compiler: __lambda_<pos>_<n>.
-        // Nomor diberikan sesudah badan selesai dibaca, jadi lambda
-        // bersarang mendapat nomor lebih dulu, sama seperti compiler.
+        // Lambda names match the compiler: __lambda_<pos>_<n>. Numbers
+        // are assigned after the body is read, so nested lambdas get
+        // earlier numbers, same as the compiler.
         let function = parse_lambda(p, "?")
         p.lambda_count += 1
         let name = "__lambda_" + str(pos) + "_" + str(p.lambda_count)
@@ -877,8 +877,8 @@ fn parse_prefix(p: Parser) -> Node {
             return parse_list(p, t.text, true)
         }
         if at(p, "[") {
-            // identity[int](5) / Box[int]{...}: argumen tipe, bukan
-            // indeks. Spekulatif: gagal -> kembali jadi variabel.
+            // identity[int](5) / Box[int]{...}: type arguments, not an
+            // index. Speculative: failure falls back to a variable.
             let saved = p.i
             let saved_err = p.err
             p.i += 1
@@ -900,7 +900,7 @@ fn parse_prefix(p: Parser) -> Node {
             p.i = saved
             p.err = saved_err
         }
-        // Name{field: ...} literal record; Name{} huruf besar juga.
+        // Name{field: ...} record literal; capital Name{} too.
         if at(p, "{") && ((peek_at(p, 1).kind == "ident" && peek_at(p, 2).text == ":")
             || (starts_upper(t.text) && peek_at(p, 1).text == "}")) {
             return parse_record_literal(p, t.text)
@@ -969,7 +969,7 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
         return fail(p, "too much nesting")
     }
     let left = parse_prefix(p)
-    // Rantai postfix: index, slice, field, method, panggil nilai.
+    // Postfix chain: index, slice, field, method, value call.
     let chaining = true
     while chaining && p.err == "" {
         if at(p, "[") {
@@ -1105,7 +1105,7 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
     return left
 }
 
-// ---- modul ----
+// ---- module ----
 fn at_decl(p: Parser, word: str) -> bool {
     return at_name(p, word) && peek_at(p, 1).kind == "ident"
         && (peek_at(p, 2).text == "{"
@@ -1114,8 +1114,8 @@ fn at_decl(p: Parser, word: str) -> bool {
                 || peek_at(p, 2).text == "implements")))
 }
 
-// Parse satu berkas. Mengembalikan node module; bila gagal, node
-// kind "error" dengan pesan di text.
+// Parse one file. Returns a module node; on failure, a node of kind
+// "error" with the message in text.
 fn parse_module_text(src: str) -> Node {
     let toks = lex_tokens(src)
     for t in toks {
@@ -1123,7 +1123,7 @@ fn parse_module_text(src: str) -> Node {
             return nd("error", "parse error at byte " + str(t.pos) + ": " + t.text)
         }
     }
-    // Komentar dibuang untuk parser; lexer CLI tetap menampilkannya.
+    // Comments are dropped for the parser; the lexer CLI still shows them.
     let clean: [Token] = []
     for t in toks {
         if t.kind != "comment" { clean = append(clean, t) }
@@ -1141,7 +1141,7 @@ fn parse_module_text(src: str) -> Node {
     let has_main = false
     while peek(p).kind != "end" && p.err == "" {
         if eat(p, ";") {
-            // pemisah kosong di tingkat atas
+            // empty separator at top level
         } else if eat(p, "import") {
             let t = peek(p)
             if t.kind == "string" {
@@ -1282,7 +1282,7 @@ fn parse_module_text(src: str) -> Node {
                     }
                     let method = parse_function(p, name + "." + method_name)
                     if len(type_params) > 0 {
-                        // Compiler menyimpan parameter record + method.
+                        // The compiler stores record parameters + methods.
                         let own = ""
                         let open = index_of(method.text, "[")
                         if open >= 0 {

@@ -45,8 +45,8 @@
 //! as natively). That holds inside arrays (`[1.5, 2.0]`,
 //! `[{a: 1}]`), optionals and results (`some(1.5)`,
 //! `ok({a: 1})`, and the container forms `[[1.5], []]`), and
-//! record fields (`Name{harga: 2.0, stok: {a: 1}}`,
-//! `Name{skor: {a: 1.5}}`), alongside
+//! record fields (`Name{price: 2.0, stock: {a: 1}}`,
+//! `Name{score: {a: 1.5}}`), alongside
 //! the existing container formatting: `[1, 2]`, `[[1], []]`
 //! for a [int?] (an optional inside a container prints as a
 //! 0/1-element array, a result as `[x]` or `[err, err]`, and

@@ -1,16 +1,16 @@
-fn terjual(transaksi: [int]) -> int {
-    let jumlah = 0
-    for unit in transaksi {
+fn sold(transactions: [int]) -> int {
+    let quantity = 0
+    for unit in transactions {
         if unit > 0 {
-            jumlah = jumlah + unit
+            quantity = quantity + unit
         }
     }
-    return jumlah
+    return quantity
 }
 
 fn main() {
-    // Angka negatif menandai barang yang dikembalikan.
-    let transaksi = [4, -1, 2, 3, -2]
-    print("Terjual: " + str(terjual(transaksi)))
-    print("Penjualan bersih: " + str(sum(transaksi)))
+    // Negative numbers mark returned items.
+    let transactions = [4, -1, 2, 3, -2]
+    print("Sold: " + str(sold(transactions)))
+    print("Net sales: " + str(sum(transactions)))
 }

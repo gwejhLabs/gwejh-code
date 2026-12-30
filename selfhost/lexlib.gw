@@ -1,10 +1,10 @@
-// Self-hosting, tahap 1: lexer Gwejh Code yang ditulis dalam Gwejh Code.
-// Berkas ini pustakanya; lexer.gw adalah CLI-nya, parser.gw memakai
-// token yang sama. Aturan token mengikuti lexer Rust di src/syntax.rs:
-// kata kunci persis daftar Rust (record/enum/none/ok/err/try adalah
-// nama biasa), angka heksadesimal 0x, oktal 0o, garis bawah pemisah
-// digit, eksponen float. Beda yang disengaja: spasi non-ASCII dan
-// nama non-ASCII ditolak di sini, compiler Rust menerima sebagian.
+// Self-hosting, stage 1: Gwejh Code lexer written in Gwejh Code.
+// This file is the library; lexer.gw is its CLI, and parser.gw uses the
+// same tokens. Token rules follow the Rust lexer in src/syntax.rs:
+// keywords exactly as in the Rust list (record/enum/none/ok/err/try are
+// ordinary names), hexadecimal 0x and octal 0o numbers, underscore digit
+// separators, float exponents. Deliberate difference: non-ASCII spaces
+// and non-ASCII names are rejected here; the Rust compiler accepts some.
 
 record Token { kind: str, text: str, value: str, pos: int, line: int }
 
@@ -24,8 +24,8 @@ fn tok(kind: str, text: str, pos: int, line: int) -> Token {
     return Token{kind: kind, text: text, value: text, pos: pos, line: line}
 }
 
-// Tokenisasi seluruh sumber. Galat leksikal jadi satu token kind
-// "error" dengan pesan di text; pemanggil berhenti di situ.
+// Tokenize the whole source. A lexical error becomes one token of
+// kind "error" with the message in text; callers stop there.
 fn lex_tokens(src: str) -> [Token] {
     let data = bytes(src)
     let n = len(data)

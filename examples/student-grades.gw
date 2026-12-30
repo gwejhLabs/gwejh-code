@@ -1,14 +1,14 @@
-// Nilai satu kelas kecil: nama dan nilai sejajar urutannya.
-// nama[0] pasangannya nilai[0], nama[1] pasangannya nilai[1], dst.
-fn kategori(nilai: int) = nilai >= 90 ? "A" : nilai >= 75 ? "B" : nilai >= 60 ? "C" : "D"
+// Grades for one small class: names and scores in parallel order.
+// names[0] pairs with scores[0], names[1] with scores[1], and so on.
+fn category(score: int) = score >= 90 ? "A" : score >= 75 ? "B" : score >= 60 ? "C" : "D"
 
-let nama = ["Lia", "Adi", "Rina", "Bima"]
-let nilai = [92, 75, 88, 58]
+let names = ["Lia", "Adi", "Rina", "Bima"]
+let scores = [92, 75, 88, 58]
 
-for i in range(len(nama)) {
-    print(nama[i] + ": " + str(nilai[i]) + " (" + kategori(nilai[i]) + ")")
+for i in range(len(names)) {
+    print(names[i] + ": " + str(scores[i]) + " (" + category(scores[i]) + ")")
 }
-print("Rata-rata: " + str(sum(nilai) / len(nilai)))
-print("Tertinggi: " + str(max(nilai)))
-print("Terendah: " + str(min(nilai)))
-print("Lulus (>=75): " + str(sum(1 for n in nilai if n >= 75)) + " dari " + str(len(nilai)))
+print("Average: " + str(sum(scores) / len(scores)))
+print("Highest: " + str(max(scores)))
+print("Lowest: " + str(min(scores)))
+print("Passed (>=75): " + str(sum(1 for n in scores if n >= 75)) + " of " + str(len(scores)))

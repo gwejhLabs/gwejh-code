@@ -1,33 +1,33 @@
-// Self-hosting, tahap 4: emitter C subset, ditulis dalam Gwejh Code
-// di atas AST parselib.gw. Subset: fungsi int/bool/str/str?/float
-// dan array [int]/[str]/[bool]/[float] (literal termasuk kosong
-// berkonteks, index, slice, len, append, gabung +, kesamaan,
-// for-in, print, parameter dan hasil fungsi), let (termasuk
-// anotasi), assign (termasuk gabungan int/float/str), if/while/
-// for-range (1-2 argumen, batas dievaluasi sekali), return, print
-// (str? tercetak some(halo)/none, bool true/false, float dan array
-// persis native), operator biner/unary, ?? dan is_none untuk str?,
-// index/slice/len str per codepoint UTF-8, dan builtin len, append,
-// sort, reverse, join, split, sum, min, max, abs, str, int, float,
-// contains, starts_with, ends_with. Di luar subset (array bersarang,
-// map, record, enum, const, tipe tak dikenal, panggilan tak dikenal)
-// ditolak dengan pesan jelas, bukan diam-diam salah.
-// Bukti: sh selfhost/check.sh dan selfhost/emit-cases/check-emit.sh
-// mengompilasi hasil emit dengan cc dan membandingkan keluaran
-// dengan gw run.
+// Self-hosting, stage 4: C emitter subset, written in Gwejh Code on
+// top of the parselib.gw AST. Subset: int/bool/str/str?/float functions
+// and [int]/[str]/[bool]/[float] arrays (literals including empty ones
+// with context, index, slice, len, append, + concat, equality, for-in,
+// print, function parameters and results), let (including annotations),
+// assign (including compound int/float/str), if/while/for-range (1-2
+// arguments, bounds evaluated once), return, print (str? prints
+// some(hello)/none, bool true/false, float and arrays exactly like
+// native), binary/unary operators, ?? and is_none for str?,
+// index/slice/len on str per UTF-8 codepoint, and the builtins len,
+// append, sort, reverse, join, split, sum, min, max, abs, str, int,
+// float, contains, starts_with, ends_with. Outside the subset (nested
+// arrays, maps, records, enums, consts, unknown types, unknown calls)
+// is rejected with a clear message, not silently wrong.
+// Proof: sh selfhost/check.sh and selfhost/emit-cases/check-emit.sh
+// compile the emitted C with cc and compare output with gw run.
 //
-// Representasi C: str? adalah const char * dengan none = NULL dan
-// some(x) = x. Array adalah struct {data, len} per tipe elemen;
-// append/slice/sort/reverse/gabung selalu menyalin, jadi semantik
-// immutable native terjaga walau assign berbagi penunjuk. Float
-// dicetak %.15g lalu ".0" ditambah bila tak ada titik/eksponen,
-// sama dengan keluaran native (3.0, 0.333333333333333, 1e+20).
+// C representation: str? is const char * with none = NULL and
+// some(x) = x. An array is a struct {data, len} per element type;
+// append/slice/sort/reverse/concat always copy, so native immutable
+// semantics hold even though assignment shares pointers. Floats print
+// with %.15g, then ".0" is added when there is no dot/exponent, same as
+// native output (3.0, 0.333333333333333, 1e+20).
 
 import "parselib.gw"
 
-// Keadaan emitter per fungsi: tipe variabel yang dikenal, signature
-// semua fungsi, tipe hasil fungsi yang sedang diemit, dan penghitung
-// nama sementara unik (map supaya mutasinya terlihat pemanggil).
+// Emitter state per function: known variable types, all function
+// signatures, the result type of the function being emitted, and a
+// unique temporary-name counter (a map so mutation is visible to
+// callers).
 record EmitCtx {
     var_types: {str: str},
     fn_rets: {str: str},
@@ -74,7 +74,7 @@ fn supported_type(ty: str) -> bool {
     return false
 }
 
-// Akhiran helper C per tipe array: [int]=i, [str]=s, [bool]=b,
+// C helper suffix per array type: [int]=i, [str]=s, [bool]=b,
 // [float]=f.
 fn arr_suffix(ty: str) -> str {
     let elem = elem_type(ty)
@@ -97,16 +97,16 @@ fn c_type(gw_type: str) -> str {
         if sfx == "b" { return "GwArrB" }
         return "GwArrF"
     }
-    return emit_fail("tipe " + gw_type)
+    return emit_fail("type " + gw_type)
 }
 
 fn is_none_node(node: Node) -> bool {
     return node.kind == "var" && node_rest(node) == "none"
 }
 
-// Tipe nilai simpul: int/bool/str/str?/float/[elem]/none/[] (array
-// kosong belum bertipe), atau "" bila tak dikenal/tak didukung.
-// Tidak gagal sendiri; pemeriksaan subset ada di emit_expr.
+// Node value type: int/bool/str/str?/float/[elem]/none/[] (empty
+// array not yet typed), or "" when unknown/unsupported. It does not
+// fail itself; subset checking is in emit_expr.
 fn node_type(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "int" { return "int" }
     if node.kind == "float" { return "float" }
@@ -210,7 +210,7 @@ fn is_bool_node(node: Node, ctx: EmitCtx) -> bool {
     return node_type(node, ctx) == "bool"
 }
 
-// Bolehkah nilai `value` masuk ke tempat bertipe `want`?
+// May value `value` go into a place typed `want`?
 fn kind_fits(want: str, value: Node, ctx: EmitCtx) -> bool {
     let got = node_type(value, ctx)
     if want == "str?" { return got == "str?" || got == "str" || got == "none" }
@@ -227,11 +227,11 @@ fn strip_us(text: str) -> str {
     return out
 }
 
-// Emit ekspresi; `want` adalah tipe konteks (anotasi, parameter,
-// hasil, cabang) supaya array kosong tahu tipe elemennya.
-// Ada panggilan di simpul ini? Urutan evaluasi C untuk argumen dan
-// operand tidak ditentukan, native kiri-ke-kanan, jadi ekspresi
-// berpanggilan diurutkan lewat sementara.
+// Emit an expression; `want` is the context type (annotation,
+// parameter, result, branch) so empty arrays know their element type.
+// Is there a call in this node? C evaluation order for arguments and
+// operands is unspecified, native is left-to-right, so expressions
+// with calls are ordered through temporaries.
 fn contains_call(node: Node) -> bool {
     if node.kind == "call" { return true }
     for kid in node.kids {
@@ -246,7 +246,7 @@ fn decl_of(ty: str, name: str) -> str {
     return decl + sep + name
 }
 
-// Panggilan helper dua argumen dengan urutan kiri-ke-kanan terjaga.
+// Two-argument helper call with left-to-right order preserved.
 fn emit_call2(helper: str, left: Node, lty: str, right: Node,
     rty: str, ctx: EmitCtx) -> str {
     let l = emit_expr_want(left, ctx, lty)
@@ -275,7 +275,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         if is_none_node(node) { return "NULL" }
         let name = node_rest(node)
         if !map_has(ctx.var_types, name) {
-            return emit_fail("variabel tak dikenal " + name)
+            return emit_fail("unknown variable " + name)
         }
         return name
     }
@@ -283,9 +283,9 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         let ty = is_array_type(want) ? want : node_type(node, ctx)
         if !supported_type(ty) || !is_array_type(ty) {
             if len(node.kids) == 0 {
-                return emit_fail("array kosong butuh anotasi atau konteks tipe")
+                return emit_fail("empty array needs an annotation or type context")
             }
-            return emit_fail("tipe array " + ty)
+            return emit_fail("array type " + ty)
         }
         let elem = elem_type(ty)
         let tmp = fresh(ctx, "a")
@@ -296,8 +296,8 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
                 str(len(node.kids)) + ")") + "; "
         for i in range(len(node.kids)) {
             if !kind_fits(elem, node.kids[i], ctx) {
-                return emit_fail("elemen array " + str(i + 1) +
-                    " butuh " + elem)
+                return emit_fail("array element " + str(i + 1) +
+                    " needs " + elem)
             }
             out = out + tmp + ".data[" + str(i) + "] = " +
                 emit_expr_want(node.kids[i], ctx, elem) + "; "
@@ -308,7 +308,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         let base = node.kids[0]
         let bt = node_type(base, ctx)
         if node_type(node.kids[1], ctx) != "int" {
-            return emit_fail("index butuh int")
+            return emit_fail("index needs int")
         }
         if bt == "str" {
             return emit_call2("gw_str_at", base, "str", node.kids[1],
@@ -321,26 +321,26 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
                 ".data[gw_bounds(" + tmp + ".len, " +
                 emit_expr_want(node.kids[1], ctx, "int") + ")]; })"
         }
-        return emit_fail("index untuk tipe " + bt)
+        return emit_fail("index for type " + bt)
     }
     if node.kind == "slice" {
         let base = node.kids[0]
         let bt = node_type(base, ctx)
         if bt != "str" && !(is_array_type(bt) && supported_type(bt)) {
-            return emit_fail("slice untuk tipe " + bt)
+            return emit_fail("slice for type " + bt)
         }
         let tmp = fresh(ctx, "t")
         let lo = "0"
         let hi = bt == "str" ? "gw_str_len(" + tmp + ")" : tmp + ".len"
         if node.kids[1].kind != "missing" {
             if node_type(node.kids[1], ctx) != "int" {
-                return emit_fail("batas slice butuh int")
+                return emit_fail("slice bound needs int")
             }
             lo = emit_expr_want(node.kids[1], ctx, "int")
         }
         if node.kids[2].kind != "missing" {
             if node_type(node.kids[2], ctx) != "int" {
-                return emit_fail("batas slice butuh int")
+                return emit_fail("slice bound needs int")
             }
             hi = emit_expr_want(node.kids[2], ctx, "int")
         }
@@ -361,12 +361,12 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         let op = node_rest(node)
         let ty = node_type(node.kids[0], ctx)
         if op == "!" {
-            if ty != "bool" { return emit_fail("! butuh bool") }
+            if ty != "bool" { return emit_fail("! needs bool") }
             return "(!" + emit_expr_want(node.kids[0], ctx, "bool") + ")"
         }
         if op == "-" || op == "+" {
             if ty != "int" && ty != "float" {
-                return emit_fail(op + " unary butuh int/float")
+                return emit_fail(op + " unary needs int/float")
             }
             if op == "-" && ty == "int" {
                 if node.kids[0].kind == "int" &&
@@ -378,21 +378,21 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             }
             return "(" + op + emit_expr_want(node.kids[0], ctx, ty) + ")"
         }
-        return emit_fail("operator unary " + op)
+        return emit_fail("unary operator " + op)
     }
     if node.kind == "choose" {
         if node_type(node.kids[0], ctx) != "bool" {
-            return emit_fail("kondisi ? : butuh bool")
+            return emit_fail("?: condition needs bool")
         }
         let ty = node_type(node, ctx)
         if is_array_type(want) { ty = want }
         if want == "str?" { ty = "str?" }
         if !supported_type(ty) || ty == "" || ty == "[]" {
-            return emit_fail("tipe cabang ? : " + ty)
+            return emit_fail("?: branch type " + ty)
         }
         if !kind_fits(ty, node.kids[1], ctx) ||
             !kind_fits(ty, node.kids[2], ctx) {
-            return emit_fail("cabang ? : harus sama-sama " + ty)
+            return emit_fail("?: branches must both be " + ty)
         }
         return "(" + emit_expr_want(node.kids[0], ctx, "bool") + " ? " +
             emit_expr_want(node.kids[1], ctx, ty) + " : " +
@@ -401,7 +401,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
     if node.kind == "call" {
         return emit_call(node, ctx, want)
     }
-    return emit_fail("ekspresi " + node.kind)
+    return emit_fail("expression " + node.kind)
 }
 
 fn emit_expr(node: Node, ctx: EmitCtx) -> str {
@@ -430,8 +430,8 @@ fn emit_binary(node: Node, ctx: EmitCtx, want: str) -> str {
         emit_binary_inner(node, ctx, want, a, b) + "; })"
 }
 
-// l/r kosong berarti operand diemit langsung; terisi berarti nama
-// sementara yang sudah dievaluasi berurutan oleh emit_binary.
+// Empty l/r means operands are emitted directly; filled means a
+// temporary name already evaluated in order by emit_binary.
 fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
     r0: str) -> str {
     let op = node_rest(node)
@@ -441,18 +441,18 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
     let rt = node_type(right, ctx)
     if op == "??" {
         if lt != "str?" {
-            return emit_fail("?? hanya untuk str?")
+            return emit_fail("?? only for str?")
         }
         if rt != "str" && rt != "str?" && rt != "none" {
-            return emit_fail("cadangan ?? harus str atau str?")
+            return emit_fail("?? fallback must be str or str?")
         }
-        // Sekali evaluasi: panggilan di kiri tidak jalan dua kali.
+        // Evaluate once: a call on the left does not run twice.
         return "({ const char *_gw_v = " + (l0 == "" ? emit_expr(left, ctx) : l0) +
             "; _gw_v != NULL ? _gw_v : " + (r0 == "" ? emit_expr(right, ctx) : r0) + "; })"
     }
     if op == "&&" || op == "||" {
         if lt != "bool" || rt != "bool" {
-            return emit_fail(op + " butuh bool dua sisi")
+            return emit_fail(op + " needs bool on both sides")
         }
         return "(" + (l0 == "" ? emit_expr(left, ctx) : l0) + " " + op + " " +
             (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
@@ -460,7 +460,7 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
     if op == "==" || op == "!=" {
         if lt == "str?" || rt == "str?" || lt == "none" || rt == "none" {
             if !kind_fits("str?", left, ctx) || !kind_fits("str?", right, ctx) {
-                return emit_fail("perbandingan str? dengan bukan str/str?")
+                return emit_fail("comparison of str? with non-str/str?")
             }
             let same = "({ const char *_gw_a = " + (l0 == "" ? emit_expr(left, ctx) : l0) +
                 "; const char *_gw_b = " + (r0 == "" ? emit_expr(right, ctx) : r0) +
@@ -471,7 +471,7 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
         if lt == "[]" || rt == "[]" {
             let ty = lt == "[]" ? rt : lt
             if !is_array_type(ty) || !supported_type(ty) {
-                return emit_fail("perbandingan array kosong dengan " + ty)
+                return emit_fail("comparison of empty array with " + ty)
             }
             let eq = "gw_eq_" + arr_suffix(ty) + "(" +
                 (l0 == "" ? emit_expr_want(left, ctx, ty) : l0) + ", " +
@@ -479,7 +479,7 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
             return op == "==" ? eq : "(!" + eq + ")"
         }
         if lt != rt || lt == "" {
-            return emit_fail("perbandingan " + lt + " dengan " + rt)
+            return emit_fail("comparison " + lt + " with " + rt)
         }
         if lt == "str" {
             return "(strcmp(" + (l0 == "" ? emit_expr(left, ctx) : l0) + ", " +
@@ -487,7 +487,7 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
         }
         if is_array_type(lt) {
             if !supported_type(lt) {
-                return emit_fail("perbandingan tipe " + lt)
+                return emit_fail("comparison type " + lt)
             }
             let eq = "gw_eq_" + arr_suffix(lt) + "(" +
                 (l0 == "" ? emit_expr(left, ctx) : l0) + ", " + (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
@@ -497,12 +497,12 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
             return "(" + (l0 == "" ? emit_expr(left, ctx) : l0) + " " + op + " " +
                 (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
         }
-        return emit_fail("perbandingan tipe " + lt)
+        return emit_fail("comparison type " + lt)
     }
     if op == "<" || op == ">" || op == "<=" || op == ">=" {
         if lt != rt || (lt != "int" && lt != "float") {
-            return emit_fail(op + " butuh int/float sejenis, bukan " +
-                lt + " dan " + rt)
+            return emit_fail(op + " needs matching int/float, not " +
+                lt + " and " + rt)
         }
         return "(" + (l0 == "" ? emit_expr(left, ctx) : l0) + " " + op + " " +
             (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
@@ -517,8 +517,8 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
             is_array_type(lt) ? lt : rt
         if !is_array_type(ty) || !supported_type(ty) ||
             !kind_fits(ty, left, ctx) || !kind_fits(ty, right, ctx) {
-            return emit_fail("gabung array harus sejenis, bukan " +
-                lt + " dan " + rt)
+            return emit_fail("array concat must match, not " +
+                lt + " and " + rt)
         }
         return "gw_arr_concat_" + arr_suffix(ty) + "(" +
             (l0 == "" ? emit_expr_want(left, ctx, ty) : l0) + ", " +
@@ -526,8 +526,8 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
     }
     if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
         if lt != rt || (lt != "int" && lt != "float") {
-            return emit_fail("operator " + op + " untuk " + lt +
-                " dan " + rt)
+            return emit_fail("operator " + op + " for " + lt +
+                " and " + rt)
         }
         let l = l0 == "" ? emit_expr(left, ctx) : l0
         let r = r0 == "" ? emit_expr(right, ctx) : r0
@@ -556,7 +556,7 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
 
 fn need_args(name: str, node: Node, count: int) -> bool {
     if len(node.kids) != count {
-        emit_fail(name + " butuh " + str(count) + " argumen")
+        emit_fail(name + " needs " + str(count) + " arguments")
         return false
     }
     return true
@@ -564,12 +564,12 @@ fn need_args(name: str, node: Node, count: int) -> bool {
 
 fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     let name = node_rest(node)
-    if name == "print" { return emit_fail("print hanya sebagai pernyataan") }
+    if name == "print" { return emit_fail("print only as a statement") }
     if name == "is_none" {
         need_args(name, node, 1)
         if node_type(node.kids[0], ctx) != "str?" &&
             !is_none_node(node.kids[0]) {
-            return emit_fail("is_none hanya untuk str?")
+            return emit_fail("is_none only for str?")
         }
         return "(" + emit_expr(node.kids[0], ctx) + " == NULL)"
     }
@@ -584,20 +584,20 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return "({ " + c_type(ty) + " " + tmp + " = " +
                 emit_expr(node.kids[0], ctx) + "; " + tmp + ".len; })"
         }
-        return emit_fail("len untuk tipe " + ty)
+        return emit_fail("len for type " + ty)
     }
     if name == "append" {
         need_args(name, node, 2)
         let ty = node_type(node, ctx)
         if is_array_type(want) { ty = want }
         if !is_array_type(ty) || !supported_type(ty) {
-            return emit_fail("append untuk tipe " + ty)
+            return emit_fail("append for type " + ty)
         }
         if !kind_fits(ty, node.kids[0], ctx) {
-            return emit_fail("append butuh array " + ty)
+            return emit_fail("append needs array " + ty)
         }
         if !kind_fits(elem_type(ty), node.kids[1], ctx) {
-            return emit_fail("append elemen butuh " + elem_type(ty))
+            return emit_fail("append element needs " + elem_type(ty))
         }
         return emit_call2("gw_append_" + arr_suffix(ty), node.kids[0],
             ty, node.kids[1], elem_type(ty), ctx)
@@ -608,7 +608,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if is_array_type(want) && ty == "[]" { ty = want }
         if !is_array_type(ty) || !supported_type(ty) ||
             !kind_fits(ty, node.kids[0], ctx) {
-            return emit_fail(name + " butuh array, bukan " + ty)
+            return emit_fail(name + " needs an array, not " + ty)
         }
         return "gw_" + name + "_" + arr_suffix(ty) + "(" +
             emit_expr_want(node.kids[0], ctx, ty) + ")"
@@ -617,7 +617,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         need_args(name, node, 2)
         if !kind_fits("[str]", node.kids[0], ctx) ||
             node_type(node.kids[1], ctx) != "str" {
-            return emit_fail("join butuh [str] dan str")
+            return emit_fail("join needs [str] and str")
         }
         return emit_call2("gw_join", node.kids[0], "[str]",
             node.kids[1], "str", ctx)
@@ -626,7 +626,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         need_args(name, node, 2)
         if node_type(node.kids[0], ctx) != "str" ||
             node_type(node.kids[1], ctx) != "str" {
-            return emit_fail("split butuh str dan str")
+            return emit_fail("split needs str and str")
         }
         return emit_call2("gw_split", node.kids[0], "str",
             node.kids[1], "str", ctx)
@@ -635,7 +635,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         need_args(name, node, 1)
         let ty = node_type(node.kids[0], ctx)
         if ty != "[int]" && ty != "[float]" {
-            return emit_fail("sum butuh [int] atau [float], bukan " + ty)
+            return emit_fail("sum needs [int] or [float], not " + ty)
         }
         return "gw_sum_" + arr_suffix(ty) + "(" +
             emit_expr(node.kids[0], ctx) + ")"
@@ -649,13 +649,13 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if ty == "float" {
             return "fabs(" + emit_expr(node.kids[0], ctx) + ")"
         }
-        return emit_fail("abs butuh int/float, bukan " + ty)
+        return emit_fail("abs needs int/float, not " + ty)
     }
     if name == "min" || name == "max" {
         if len(node.kids) == 1 {
             let ty = node_type(node.kids[0], ctx)
             if ty != "[int]" && ty != "[float]" {
-                return emit_fail(name + " array butuh [int]/[float]")
+                return emit_fail(name + " array needs [int]/[float]")
             }
             return "gw_" + name + "_" + arr_suffix(ty) + "(" +
                 emit_expr(node.kids[0], ctx) + ")"
@@ -664,7 +664,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         let lt = node_type(node.kids[0], ctx)
         let rt = node_type(node.kids[1], ctx)
         if lt != rt || (lt != "int" && lt != "float") {
-            return emit_fail(name + " butuh dua nilai sejenis")
+            return emit_fail(name + " needs two matching values")
         }
         let tmpa = fresh(ctx, "a")
         let tmpb = fresh(ctx, "b")
@@ -688,7 +688,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return "((" + emit_expr(node.kids[0], ctx) +
                 ") ? \"true\" : \"false\")"
         }
-        return emit_fail("str() untuk tipe " + ty)
+        return emit_fail("str() for type " + ty)
     }
     if name == "int" {
         need_args(name, node, 1)
@@ -700,7 +700,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if ty == "str" {
             return "gw_parse_int(" + emit_expr(node.kids[0], ctx) + ")"
         }
-        return emit_fail("int() untuk tipe " + ty)
+        return emit_fail("int() for type " + ty)
     }
     if name == "float" {
         need_args(name, node, 1)
@@ -712,31 +712,31 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if ty == "str" {
             return "gw_parse_float(" + emit_expr(node.kids[0], ctx) + ")"
         }
-        return emit_fail("float() untuk tipe " + ty)
+        return emit_fail("float() for type " + ty)
     }
     if name == "contains" || name == "starts_with" ||
         name == "ends_with" {
         need_args(name, node, 2)
         if node_type(node.kids[0], ctx) != "str" ||
             node_type(node.kids[1], ctx) != "str" {
-            return emit_fail(name + " butuh str dan str")
+            return emit_fail(name + " needs str and str")
         }
         let helper = name == "contains" ? "gw_contains" :
             name == "starts_with" ? "gw_starts" : "gw_ends"
         return emit_call2(helper, node.kids[0], "str", node.kids[1],
             "str", ctx)
     }
-    // Fungsi pengguna: harus dikenal, jumlah dan tipe argumen dicek
-    // supaya nilai di luar subset tidak diam-diam masuk.
+    // User functions: must be known; argument count and types are
+    // checked so values outside the subset do not slip in silently.
     if !map_has(ctx.fn_rets, name) {
-        return emit_fail("panggilan tak dikenal " + name)
+        return emit_fail("unknown call " + name)
     }
     let wants: [str] = []
     if ctx.fn_params[name] != "" {
         wants = split(ctx.fn_params[name], ",")
     }
     if len(wants) != len(node.kids) {
-        return emit_fail(name + " butuh " + str(len(wants)) + " argumen")
+        return emit_fail(name + " needs " + str(len(wants)) + " arguments")
     }
     let parts: [str] = []
     let any_call = false
@@ -746,8 +746,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     let prefix = ""
     for i in range(len(wants)) {
         if !kind_fits(wants[i], node.kids[i], ctx) {
-            return emit_fail("argumen " + str(i + 1) + " " + name +
-                ": butuh " + wants[i])
+            return emit_fail("argument " + str(i + 1) + " " + name +
+                ": needs " + wants[i])
         }
         let emitted = emit_expr_want(node.kids[i], ctx, wants[i])
         if any_call && len(wants) > 1 {
@@ -768,11 +768,11 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
 
 fn emit_print(node: Node, ctx: EmitCtx) -> str {
     if len(node.kids) == 0 {
-        return emit_fail("print butuh minimal 1 argumen")
+        return emit_fail("print needs at least 1 argument")
     }
-    // Semua argumen dievaluasi dulu ke sementara, baru dicetak:
-    // native begitu, jadi print sampingan dari panggilan argumen
-    // tidak menyela di tengah baris.
+    // All arguments are evaluated to temporaries first, then printed:
+    // native does it that way, so side-effect prints from argument
+    // calls do not interrupt the middle of the line.
     let out = "{ "
     let tmps: [str] = []
     let tys: [str] = []
@@ -780,7 +780,7 @@ fn emit_print(node: Node, ctx: EmitCtx) -> str {
         let ty = node_type(kid, ctx)
         if ty == "none" { ty = "str?" }
         if !supported_type(ty) || ty == "" || ty == "void" {
-            return emit_fail("print tipe " + ty)
+            return emit_fail("print type " + ty)
         }
         let tmp = fresh(ctx, "p")
         tmps = append(tmps, tmp)
@@ -814,8 +814,8 @@ fn emit_print(node: Node, ctx: EmitCtx) -> str {
     return out + "printf(\"\\n\"); }\n"
 }
 
-// Catat tipe variabel let/parameter; tipe lama ditimpa supaya
-// shadowing tidak menyisakan tanda basi.
+// Record a let/parameter variable type; the old type is overwritten
+// so shadowing leaves no stale mark.
 fn mark_var(ctx: EmitCtx, name: str, kind: str) {
     ctx.var_types[name] = kind
 }
@@ -833,25 +833,25 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
         let parts = split(node_rest(node), " ")
         let name = parts[0]
         let value = node.kids[0]
-        // Anotasi eksplisit menang; tanpa anotasi tipe nilai
-        // menentukan (let c = a dengan a str? ikut str?).
+        // An explicit annotation wins; without one the value type
+        // decides (let c = a with a str? follows str?).
         let kind = len(parts) > 1 ? parts[1] : node_type(value, ctx)
         if kind == "none" {
-            return emit_fail("none butuh anotasi, mis. let " + name + ": str? = none")
+            return emit_fail("none needs an annotation, e.g. let " + name + ": str? = none")
         }
         if kind == "[]" {
-            return emit_fail("array kosong butuh anotasi, mis. let " +
+            return emit_fail("empty array needs an annotation, e.g. let " +
                 name + ": [int] = []")
         }
         if !supported_type(kind) || kind == "" || kind == "void" {
-            return emit_fail("tipe let " + kind)
+            return emit_fail("let type " + kind)
         }
         if !kind_fits(kind, value, ctx) {
             return emit_fail("let " + name + ": " + kind +
-                " tidak cocok dengan nilai " + node_type(value, ctx))
+                " does not match value " + node_type(value, ctx))
         }
-        // Nilai diemit sebelum nama dicatat, supaya let x = x
-        // membaca x luar, bukan dirinya sendiri.
+        // The value is emitted before the name is recorded, so
+        // let x = x reads the outer x, not itself.
         let emitted = emit_expr_want(value, ctx, kind)
         mark_var(ctx, name, kind)
         let decl = c_type(kind)
@@ -863,7 +863,7 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
         let value = node.kids[1]
         if node.kids[0].kind != "var" ||
             !map_has(ctx.var_types, target) {
-            return emit_fail("assign ke target tak dikenal " + target)
+            return emit_fail("assign to unknown target " + target)
         }
         let kind = ctx.var_types[target]
         if node_rest(node) != "" {
@@ -874,11 +874,11 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
                     emit_expr(value, ctx) + ");\n"
             }
             if kind != "int" && kind != "float" {
-                return emit_fail("assign gabungan " + op + "= untuk " + kind)
+                return emit_fail("compound assign " + op + "= for " + kind)
             }
             if vt != kind {
-                return emit_fail("assign gabungan " + op + "= " + kind +
-                    " dengan " + vt)
+                return emit_fail("compound assign " + op + "= " + kind +
+                    " with " + vt)
             }
             let emitted = emit_expr(value, ctx)
             if op == "/" && kind == "int" {
@@ -902,26 +902,26 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
             if op == "+" || op == "-" || op == "*" || op == "/" {
                 return target + " " + op + "= " + emitted + ";\n"
             }
-            return emit_fail("assign gabungan " + op + "=")
+            return emit_fail("compound assign " + op + "=")
         }
         if !kind_fits(kind, value, ctx) {
-            return emit_fail("assign ke " + target + ": " + kind +
-                " butuh nilai " + kind)
+            return emit_fail("assign to " + target + ": " + kind +
+                " needs value " + kind)
         }
         return target + " = " + emit_expr_want(value, ctx, kind) + ";\n"
     }
     if node.kind == "return" {
         if len(node.kids) == 0 {
             if ctx.ret_type != "void" && ctx.ret_type != "" {
-                return emit_fail("return kosong di fungsi " + ctx.ret_type)
+                return emit_fail("empty return in function " + ctx.ret_type)
             }
             return "return;\n"
         }
         if ctx.ret_type == "void" || ctx.ret_type == "" {
-            return emit_fail("return bernilai di fungsi void")
+            return emit_fail("valued return in void function")
         }
         if !kind_fits(ctx.ret_type, node.kids[0], ctx) {
-            return emit_fail("return butuh " + ctx.ret_type)
+            return emit_fail("return needs " + ctx.ret_type)
         }
         return "return " +
             emit_expr_want(node.kids[0], ctx, ctx.ret_type) + ";\n"
@@ -935,7 +935,7 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
     }
     if node.kind == "if" {
         if node_type(node.kids[0], ctx) != "bool" {
-            return emit_fail("kondisi if butuh bool")
+            return emit_fail("if condition needs bool")
         }
         let out = "if (" + emit_expr(node.kids[0], ctx) + ") {\n" +
             emit_block(node.kids[1], ctx) + "}"
@@ -946,7 +946,7 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
     }
     if node.kind == "while" {
         if node_type(node.kids[0], ctx) != "bool" {
-            return emit_fail("kondisi while butuh bool")
+            return emit_fail("while condition needs bool")
         }
         return "while (" + emit_expr(node.kids[0], ctx) + ") {\n" +
             emit_block(node.kids[1], ctx) + "}\n"
@@ -956,7 +956,7 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
     }
     if node.kind == "break" { return "break;\n" }
     if node.kind == "continue" { return "continue;\n" }
-    return emit_fail("pernyataan " + node.kind)
+    return emit_fail("statement " + node.kind)
 }
 
 fn emit_default_return(ty: str) -> str {
@@ -974,14 +974,14 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
     let var_name = node_rest(node)
     if source.kind == "call" && node_rest(source) == "range" {
         if len(source.kids) < 1 || len(source.kids) > 2 {
-            return emit_fail("range butuh 1-2 argumen")
+            return emit_fail("range needs 1-2 arguments")
         }
         for kid in source.kids {
             if node_type(kid, ctx) != "int" {
-                return emit_fail("range butuh int")
+                return emit_fail("range needs int")
             }
         }
-        // Batas dievaluasi sekali, seperti native.
+        // Bounds are evaluated once, like native.
         let start = len(source.kids) >= 2 ?
             emit_expr(source.kids[0], ctx) : "0"
         let end_expr = emit_expr(
@@ -997,7 +997,7 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
     }
     let ty = node_type(source, ctx)
     if !is_array_type(ty) || !supported_type(ty) {
-        return emit_fail("for hanya range(...) atau array, bukan " + ty)
+        return emit_fail("for only range(...) or array, not " + ty)
     }
     let arr_tmp = fresh(ctx, "arr")
     let idx_tmp = fresh(ctx, "i")
@@ -1023,7 +1023,7 @@ fn emit_fn(node: Node, fn_rets: {str: str}, fn_params: {str: str}) -> str {
             let parts = split(kid.text, " ")
             let ty = len(parts) > 2 ? parts[2] : "int"
             if !supported_type(ty) || ty == "void" || ty == "" {
-                return emit_fail("tipe parameter " + ty)
+                return emit_fail("parameter type " + ty)
             }
             mark_var(ctx, parts[1], ty)
             let decl = c_type(ty)
@@ -1033,13 +1033,13 @@ fn emit_fn(node: Node, fn_rets: {str: str}, fn_params: {str: str}) -> str {
         } else if kid.kind == "returns" {
             ctx.ret_type = node_rest(kid)
             if !supported_type(ctx.ret_type) {
-                return emit_fail("tipe hasil " + ctx.ret_type)
+                return emit_fail("result type " + ctx.ret_type)
             }
             ret = c_type(ctx.ret_type)
         } else if kid.kind == "body" {
             body = kid.kids
         } else {
-            return emit_fail("bagian fungsi " + kid.kind)
+            return emit_fail("function part " + kid.kind)
         }
     }
     let out = ret + " " + node_rest(node) + "(" + join(params, ", ") +
@@ -1053,9 +1053,9 @@ fn emit_fn(node: Node, fn_rets: {str: str}, fn_params: {str: str}) -> str {
     return out + "}\n"
 }
 
-// Helper C per tipe array, dibuat dari satu templat: append, gabung,
-// slice, kesamaan, reverse, sort, print, min, max. Semua menyalin
-// data, tidak pernah mengubah array asal.
+// C helpers per array type, made from one template: append, concat,
+// slice, equality, reverse, sort, print, min, max. All copy data and
+// never change the original array.
 fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
     let out = ""
     out = out + "static __attribute__((unused)) " + arr + " gw_append_" + sfx + "(" + arr +
@@ -1217,8 +1217,8 @@ fn c_header() -> str {
         "    if (i < 0 || i >= len) {\n" +
         "        fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n" +
         "    return i;\n}\n"
-    // Str dihitung per codepoint UTF-8, seperti native: byte
-    // lanjutan (10xxxxxx) bukan awal codepoint baru.
+    // Str is counted per UTF-8 codepoint, like native: continuation
+    // bytes (10xxxxxx) do not start a new codepoint.
     out = out + "static __attribute__((unused)) long long gw_str_len(const char *s) {\n" +
         "    long long n = 0;\n" +
         "    for (const unsigned char *p = (const unsigned char *)s; *p; p++)\n" +
@@ -1295,7 +1295,7 @@ fn c_header() -> str {
 fn main() {
     let argv = args()
     if len(argv) == 0 {
-        print("pakai: gw run selfhost/emit.gw -- berkas.gw")
+        print("usage: gw run selfhost/emit.gw -- file.gw")
         return
     }
     let module = parse_module_text(read_file(argv[0]))
@@ -1303,8 +1303,8 @@ fn main() {
         print(module.text)
         exit(1)
     }
-    // Signature semua fungsi dulu, supaya print/panggilan tahu tipe
-    // hasil dan parameter tiap fungsi.
+    // All function signatures first, so print/calls know each
+    // function's result and parameter types.
     let fn_rets: {str: str} = {}
     let fn_params: {str: str} = {}
     for kid in module.kids {
@@ -1330,7 +1330,7 @@ fn main() {
         } else if kid.kind == "toplevel" {
             toplevel = kid.kids
         } else {
-            emit_fail("deklarasi " + kid.kind)
+            emit_fail("declaration " + kid.kind)
         }
     }
     out = out + "int main(void) {\n"

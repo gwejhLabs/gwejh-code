@@ -1,2 +1,2 @@
-let nama = "dunia"
-print("halo ${nama}")
+let name = "world"
+print("hello ${name}")

@@ -1,14 +1,14 @@
-// Self-hosting, tahap 1: CLI lexer. Membaca berkas .gw dan mencetak
-// satu token per baris: jenis:nilai. Tokenisasi ada di lexlib.gw,
-// dipakai juga oleh parser.gw. Keluaran dibandingkan dengan fixture
-// di selfhost/fixture-*.txt oleh selfhost/check.sh.
+// Self-hosting, stage 1: lexer CLI. Reads a .gw file and prints one
+// token per line: kind:value. Tokenization is in lexlib.gw, also used
+// by parser.gw. Output is compared with the fixtures in
+// selfhost/fixture-*.txt by selfhost/check.sh.
 
 import "lexlib.gw"
 
 fn main() {
     let argv = args()
     if len(argv) == 0 {
-        print("pakai: gw run selfhost/lexer.gw -- berkas.gw")
+        print("usage: gw run selfhost/lexer.gw -- file.gw")
         return
     }
     let toks = lex_tokens(read_file(argv[0]))

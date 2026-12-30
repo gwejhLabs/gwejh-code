@@ -1,4 +1,4 @@
-"""Uji satu fungsi yang sudah ditinjau. Batas proses ini bukan sandbox."""
+"""Test one reviewed function. These process limits are not a sandbox."""
 
 import json
 import math
@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 
 def _python(name, returns):
-    # Hanya di proses anak. Jangan campur stdout kandidat dengan nilai hasil.
+    # Child process only. Do not mix candidate stdout with result values.
     import ast
     import runpy
     from contextlib import redirect_stdout
@@ -30,7 +30,7 @@ def _python(name, returns):
             function = runpy.run_path("answer.py")[name]
             for case, values in enumerate(args, 1):
                 result = function(*values)
-                if type(result) is not required:  # bool bukan int dalam kontrak ini
+                if type(result) is not required:  # bool is not int in this contract
                     return f"wrong: case {case} expected {returns}, got {type(result).__name__}"
                 if returns == "str":
                     print(len(result), file=sys.__stdout__)
@@ -38,7 +38,7 @@ def _python(name, returns):
     except SyntaxError as exc:
         return f"compile: {type(exc).__name__} at line {exc.lineno}"
     except BaseException as exc:
-        # Pesan exception dan baris sumber bisa memuat path atau data tes.
+        # Exception messages and source lines can contain paths or test data.
         tb, where = exc.__traceback__, ""
         while tb:
             if tb.tb_frame.f_code.co_filename == "answer.py":
@@ -48,8 +48,8 @@ def _python(name, returns):
 
 
 def _worker(lang, *args):
-    # Pasang batas sebelum exec gw atau memuat jawaban Python. gw run juga
-    # mewariskannya ke executable hasil kompilasi.
+    # Set limits before exec of gw or loading the Python answer. gw run also
+    # inherits them into the compiled executable.
     for kind, size in ((resource.RLIMIT_AS, 256 << 20), (resource.RLIMIT_FSIZE, 1 << 20),
                        (resource.RLIMIT_CORE, 0)):
         _, hard = resource.getrlimit(kind)
@@ -75,7 +75,7 @@ def _literal(value):
 
 
 def _diagnostic(lang, error, lines):
-    # Jangan teruskan stderr mentah, traceback, nama file, atau isi harness.
+    # Do not forward raw stderr, tracebacks, file names, or harness contents.
     if lang == "gw":
         m = re.fullmatch(r"(?:answer\.gw:(\d+):(\d+) )?(E\d+|E_LEX|E_PARSE|E_MAIN|R\d+) (.+)\n", error)
         if m:
@@ -100,13 +100,13 @@ def _check(task, lang, source, gw, timeout, tmp):
     lines = source.count("\n") + 1
     if lang == "gw":
         if not gw.is_file() or not os.access(gw, os.X_OK):
-            raise ValueError(f"kompiler tidak bisa dijalankan: {gw}")
-        # Abaikan kata fn dalam string dan komentar. main eksplisit menolak
-        # pernyataan tingkat atas; parameter result memaksa tipe hasil.
+            raise ValueError(f"compiler cannot be run: {gw}")
+        # Ignore the word fn in strings and comments. An explicit main rejects
+        # top-level statements; the result parameter forces the result type.
         tokens = re.findall(r'//[^\n]*|"(?:[^"\\]|\\.)*"|\bfn\b', source)
         if tokens.count("fn") != 1:
             return "compile", f"Provide only fn {name}, without main."
-        # Panjang dalam skalar Unicode membatasi hasil walau teks berisi baris baru.
+        # Length in Unicode scalars bounds the result even if text contains newlines.
         length = "print(len(result)) " if returns == "str" else ""
         source += f"\nfn {name}_out(result: {returns}) {{ {length}print(result) }}\nfn main() {{\n"
         for values, _ in cases:
@@ -124,7 +124,7 @@ def _check(task, lang, source, gw, timeout, tmp):
             try:
                 proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)  # termasuk anak gw run
+                os.killpg(proc.pid, signal.SIGKILL)  # including gw run children
                 return "timeout", "Time limit exceeded."
         out.seek(0)
         err.seek(0)
@@ -146,9 +146,9 @@ def _check(task, lang, source, gw, timeout, tmp):
 
 
 def judge(task: dict, lang: str, source: str, *, gw: Path, timeout: float = 3.0) -> dict:
-    """Uji seluruh kasus dalam satu proses, untuk kode tepercaya saja (Linux)."""
+    """Test all cases in one process, for trusted code only (Linux)."""
     if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("timeout harus positif dan terbatas")
+        raise ValueError("timeout must be positive and finite")
     start = time.monotonic()
     with TemporaryDirectory() as tmp:
         status, feedback = _check(task, lang, source, gw, timeout, Path(tmp))

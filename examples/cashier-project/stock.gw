@@ -1,7 +1,7 @@
 import "std:db"
-fn stok_ambil(db: str, nama: str) -> int = int(db_get(db, nama, "0"))
-fn stok_tambah(db: str, nama: str, jumlah: int) -> int {
-    let baru = stok_ambil(db, nama) + jumlah
-    db_set(db, nama, str(baru))
-    return baru
+fn stock_get(db: str, name: str) -> int = int(db_get(db, name, "0"))
+fn stock_add(db: str, name: str, quantity: int) -> int {
+    let updated = stock_get(db, name) + quantity
+    db_set(db, name, str(updated))
+    return updated
 }

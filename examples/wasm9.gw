@@ -8,22 +8,22 @@
 // prints 0.3, large/small values switch to e notation at the
 // same points), and a map prints in insertion order as
 // {a: 1, b: 2}.
-record Produk {
-    nama: str,
-    harga: float,
-    stok: {str: int},
-    skor: [float] = [1.5, 2.0],
-    cadangan: float? = none,
-    fn label() -> str = self.nama + " " + str(self.harga)
+record Product {
+    name: str,
+    price: float,
+    stock: {str: int},
+    score: [float] = [1.5, 2.0],
+    backup: float? = none,
+    fn label() -> str = self.name + " " + str(self.price)
 }
 
-record Gudang {
-    harga: float = 2.0,
-    stok: {str: int} = {"awal": 1},
-    skor: [float] = [0.5],
+record Warehouse {
+    price: float = 2.0,
+    stock: {str: int} = {"initial": 1},
+    score: [float] = [0.5],
 }
 
-fn buat_map() -> {str: int} {
+fn make_map() -> {str: int} {
     return {"x": 1, "y": 2}
 }
 
@@ -57,22 +57,22 @@ print(0.0 / 0.0)
 print(str(1.5) + "!")
 print(label_float(2.0))
 
-let stok = {"a": 1, "b": 2}
-print(stok)
-print(str(stok) + "!")
-stok["a"] = 9
-stok["c"] = 3
-print(stok)
-print(str(map_del(stok, "a")))
-print(stok)
-stok["a"] = 7
-print(stok)
-let kosong: {str: int} = {}
-print(kosong)
-print(buat_map())
+let stock = {"a": 1, "b": 2}
+print(stock)
+print(str(stock) + "!")
+stock["a"] = 9
+stock["c"] = 3
+print(stock)
+print(str(map_del(stock, "a")))
+print(stock)
+stock["a"] = 7
+print(stock)
+let empty: {str: int} = {}
+print(empty)
+print(make_map())
 print(map_merge({"a": 1, "b": 2}, {"b": 9, "c": 3}))
-for kunci in stok {
-    print(kunci + "=" + str(stok[kunci]))
+for key in stock {
+    print(key + "=" + str(stock[key]))
 }
 
 print([1.5, 2.0, 0.1 + 0.2])
@@ -80,42 +80,42 @@ print(str([1.5, 2.0]))
 print([[1.5], [2.0, 3.5], []])
 print(append([1.5], 2.0))
 print(str([1.5, 2.0] == [1.5, 2.0]))
-print([stok, kosong])
-print(append([kosong], stok))
+print([stock, empty])
+print(append([empty], stock))
 print([{"a": 1}, {"b": 2}])
 
-let mungkin_float: float? = 1.5
-print(mungkin_float)
-let kosong_float: float? = none
-print(kosong_float)
-print([mungkin_float, kosong_float])
-let mungkin_map: {str: int}? = stok
-print(mungkin_map)
-let kosong_map: {str: int}? = none
-print(kosong_map)
-let daftar_mungkin_map: [{str: int}?] = [stok, none]
-print(daftar_mungkin_map)
-let daftar_mungkin_float: [float?] = [1.5, none, 2.0]
-print(daftar_mungkin_float)
+let maybe_float: float? = 1.5
+print(maybe_float)
+let empty_float: float? = none
+print(empty_float)
+print([maybe_float, empty_float])
+let maybe_map: {str: int}? = stock
+print(maybe_map)
+let empty_map: {str: int}? = none
+print(empty_map)
+let maybe_map_list: [{str: int}?] = [stock, none]
+print(maybe_map_list)
+let maybe_float_list: [float?] = [1.5, none, 2.0]
+print(maybe_float_list)
 
-let hasil_float: float! = ok(2.0)
-print(hasil_float)
-let gagal_float: float! = err("gagal")
-print(gagal_float)
-print([hasil_float, gagal_float])
-let hasil_map: {str: int}! = ok(stok)
-print(hasil_map)
-let gagal_map: {str: int}! = err("kosong")
-print(gagal_map)
+let float_result: float! = ok(2.0)
+print(float_result)
+let float_failed: float! = err("failed")
+print(float_failed)
+print([float_result, float_failed])
+let map_result: {str: int}! = ok(stock)
+print(map_result)
+let map_failed: {str: int}! = err("empty")
+print(map_failed)
 
-let p = Produk{nama: "kopi", harga: 2.0, stok: stok, cadangan: 0.5}
+let p = Product{name: "coffee", price: 2.0, stock: stock, backup: 0.5}
 print(p)
 print(p.label())
 print([p])
-let g = Gudang{}
+let g = Warehouse{}
 print(g)
-print(g.stok)
-print(g.skor)
-g.harga = 0.1 + 0.2
-g.stok["baru"] = 4
+print(g.stock)
+print(g.score)
+g.price = 0.1 + 0.2
+g.stock["new"] = 4
 print(g)

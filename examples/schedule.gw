@@ -1,18 +1,18 @@
-// Jadwal belajar seminggu: hari dan durasi menit sejajar urutannya.
-let hari = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"]
-let menit = [45, 30, 60, 30, 90]
+// A week of study schedule: days and minute durations in parallel order.
+let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
+let minutes = [45, 30, 60, 30, 90]
 
-let total = sum(menit)
-print("Total: " + str(total) + " menit")
-print("Rata-rata: " + str(total / len(menit)) + " menit/hari")
-print(cumsum(menit))
+let total = sum(minutes)
+print("Total: " + str(total) + " minutes")
+print("Average: " + str(total / len(minutes)) + " minutes/day")
+print(cumsum(minutes))
 
-// Cari indeks hari terlama: ingat juara sementara, tantang satu-satu.
-let tersibuk = 0
-for i in range(len(menit)) {
-    if menit[i] > menit[tersibuk] {
-        tersibuk = i
+// Find the longest day's index: remember the current champion, challenge one by one.
+let busiest = 0
+for i in range(len(minutes)) {
+    if minutes[i] > minutes[busiest] {
+        busiest = i
     }
 }
-print("Terlama: " + hari[tersibuk] + " (" + str(menit[tersibuk]) + " menit)")
-print("Hari >= 60 menit: " + str(sum(1 for m in menit if m >= 60)))
+print("Longest: " + days[busiest] + " (" + str(minutes[busiest]) + " minutes)")
+print("Days >= 60 minutes: " + str(sum(1 for m in minutes if m >= 60)))

@@ -1,5 +1,5 @@
-// FFI penuh: ptr, struct record by value, varargs, callback.
-// Program extern menautkan libc sistem lewat cc.
+// Full FFI: ptr, struct records by value, varargs, callbacks.
+// An extern program links the system libc through cc.
 record Point { x: int, y: int }
 extern fn printf(fmt: str, ...args: ptr) -> int
 extern fn qsort(base: ptr, count: int, size: int, cmp: fn(ptr, ptr) -> int)
@@ -14,7 +14,7 @@ let raw = malloc(16)
 ptr_write_byte(raw, 0, 65)
 print(ptr_read_byte(raw, 0))
 free(raw)
-printf("printf varargs: %s %d %.1f\n", "halo", 42, 1.5)
+printf("printf varargs: %s %d %.1f\n", "hello", 42, 1.5)
 let xs = ptr_alloc(8 * 5)
 for i in range(5) { ptr_write_int(xs, i * 8, 5 - i) }
 qsort(xs, 5, 8, fn(a: ptr, b: ptr) -> int {

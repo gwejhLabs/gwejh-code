@@ -2503,12 +2503,12 @@ mod tests {
     #[test]
     fn dump_is_stable_indented_text() {
         let module = parse_module(
-            "fn total(xs: [int]) -> int = sum(xs)\nlet harga = 12_500\nif harga >= 100 { print(total([1, 2])) }",
+            "fn total(xs: [int]) -> int = sum(xs)\nlet price = 12_500\nif price >= 100 { print(total([1, 2])) }",
         )
         .unwrap();
         assert_eq!(
             dump_module(&module),
-            "module\n  fn total\n    param xs [int]\n    returns int\n    body\n      return\n        call sum\n          var xs\n  toplevel\n    let harga\n      int 12500\n    if\n      binary >=\n        var harga\n        int 100\n      then\n        expr\n          call print\n            call total\n              array\n                int 1\n                int 2\n      else\n"
+            "module\n  fn total\n    param xs [int]\n    returns int\n    body\n      return\n        call sum\n          var xs\n  toplevel\n    let price\n      int 12500\n    if\n      binary >=\n        var price\n        int 100\n      then\n        expr\n          call print\n            call total\n              array\n                int 1\n                int 2\n      else\n"
         );
         // A written main is a function; an empty file is empty toplevel.
         assert!(dump_module(&parse_module("fn main() {}").unwrap()).contains("  fn main\n"));

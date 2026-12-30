@@ -29,7 +29,7 @@ default **compact** profile uses the same contract and cases. Gwejh
 Code uses result-type inference, ternaries, filtered `sum`, and
 `cumsum`. Python also uses ternaries and `itertools.accumulate`; Go
 uses `max` to sum positive mutations. Already-compact solutions are
-reused. In `puncak`, `cumsum` allocates an array, while `accumulate`
+reused. In `peak`, `cumsum` allocates an array, while `accumulate`
 yields values through an iterator. Code size is not a measure of time
 or memory.
 
@@ -70,9 +70,9 @@ it is **not a sandbox** — run only trusted code.
 
 ```sh
 python3 benchmark/trial.py plan > plan.tsv          # balanced task-language order
-python3 benchmark/trial.py prompt puncak gw --guide mini > soal.txt
-# ... send soal.txt to the model, save the answer as jawaban.gw, then review ...
-python3 benchmark/trial.py submit puncak jawaban.gw --reviewed \
+python3 benchmark/trial.py prompt peak gw --guide mini > question.txt
+# ... send question.txt to the model, save the answer as answer.gw, then review ...
+python3 benchmark/trial.py submit peak answer.gw --reviewed \
   --log runs.jsonl --attempt 1 --model NAME --tokens 230 24 --model-seconds 1.4
 python3 benchmark/usage.py --plan plan.tsv runs.jsonl
 ```
@@ -113,9 +113,9 @@ usage from text length. One line per attempt, in time order. Example
 **illustrative data, not experiment results**:
 
 ```jsonl
-{"lang":"gw","task":"sisa","trial":"1","input_tokens":230,"output_tokens":24,"seconds":1.4,"passed":false}
-{"lang":"gw","task":"sisa","trial":"1","input_tokens":275,"output_tokens":25,"seconds":1.6,"passed":true}
-{"lang":"py","task":"sisa","trial":"1","input_tokens":235,"output_tokens":30,"seconds":2.8,"passed":true}
+{"lang":"gw","task":"remaining","trial":"1","input_tokens":230,"output_tokens":24,"seconds":1.4,"passed":false}
+{"lang":"gw","task":"remaining","trial":"1","input_tokens":275,"output_tokens":25,"seconds":1.6,"passed":true}
+{"lang":"py","task":"remaining","trial":"1","input_tokens":235,"output_tokens":30,"seconds":2.8,"passed":true}
 ```
 
 `seconds` is that attempt's duration alone, including time until the

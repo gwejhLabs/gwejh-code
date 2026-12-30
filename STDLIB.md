@@ -180,7 +180,7 @@ seconds or milliseconds.
 | `wall_ms() -> int` | Current epoch time in **milliseconds**. |
 | `now_ms() -> int` | Monotonic milliseconds for deadlines/timers; not wall time. |
 | `sleep_ms(n: int) -> void` | Sleep `n` milliseconds. |
-| `format_wib(ms: int) -> str` | Epoch milliseconds as `"1970-01-01 07:00:00 WIB"`. |
+| `format_wib(ms: int) -> str` | Epoch milliseconds as `"1970-01-01 07:00:00 WIB"`. `format_utc7(ms)` is an English alias with identical output. |
 | `date_parts(ms: int) -> [int]` | Epoch milliseconds in WIB as `[year, month, day, hour, minute, second, weekday]`, weekday `0` = Sunday. |
 | `parse_date(text: str) -> int?` | Parse `"2026-12-29 23:00:00"` as WIB, giving epoch **milliseconds**, or `none` when invalid. |
 | `epoch_from_parts(year, month, day, hour, minute, second, offset_min: int) -> [int]` | `[epoch seconds]` for a real calendar date at a fixed UTC offset in minutes (WIB = `420`), or `[]` when invalid. |
@@ -338,7 +338,7 @@ nonzero, success prints `ok file.gw`.
 ```gw
 import "std:queue"
 let q = queue_new()
-q.push("satu")
+q.push("one")
 print(q.pop() ?? "-", q.size(), q.empty())
 ```
 
@@ -490,7 +490,7 @@ Gwejh Code and versioned with the compiler.
 | `std:math` | `math_mean`, `math_mean_int`, `math_median`, `math_variance`, `math_stddev`, `math_lerp`, `math_is_prime`, `math_factorial`. |
 | `std:path` | POSIX path text: `path_join`, `path_dir`, `path_base`, `path_ext`, `path_stem`. |
 | `std:text` | `text_slug`, `text_title`, `text_truncate`, `text_word_count`, `text_initials`. |
-| `std:time` | Epoch-ms calendar helpers: `time_add_days`, `time_days_between`, `time_is_weekend`, `time_ago` (Indonesian relative text). |
+| `std:time` | Epoch-ms calendar helpers: `time_add_days`, `time_days_between`, `time_is_weekend`, `time_ago` (English relative text). |
 | `std:csv` / `std:config` / `std:log` / `std:xml` | CSV parse/format, INI config, leveled logging, minimal XML build/extract. |
 | `std:ws` / `std:sql` / `std:ui` / `std:ai` | WebSocket client (ws://), SQLite via libsqlite3, terminal UI helpers, OpenAI-compatible chat (key from env). |
 | `std:image` / `std:audio` | PPM image write, WAV tone synthesis. |

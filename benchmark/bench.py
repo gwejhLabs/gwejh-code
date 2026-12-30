@@ -1,4 +1,4 @@
-"""Bandingkan fungsi referensi, atau uji satu solusi AI dengan kasus yang sama."""
+"""Compare reference functions, or test one AI solution on the same cases."""
 
 import argparse
 import os
@@ -16,76 +16,76 @@ if not GW.is_file() and (HERE.parent / "gw").is_file():
 
 
 def task(tests, gw, typed, go):
-    # Hanya hapus anotasi pada tanda tangan; kedua versi Python berbagi badan.
+    # Only strip annotations from the signature; both Python versions share the body.
     head = next(line for line in typed.splitlines() if line.startswith("def "))
     plain = re.sub(r"(?: -> |: )(?:list\[int\]|int|str)", "", head)
     return tests, {"gw": gw, "py": typed.replace(head, plain, 1), "py_typed": typed, "go": go}
 
 
-# Setiap kasus adalah (tuple argumen, hasil yang diharapkan).
+# Each case is (argument tuple, expected result).
 BASELINE = {
-    "belanja": task(
+    "shopping": task(
         [((12000, 3, 2000), 34000), ((100, 0, 0), 0), ((75, 2, 150), 0)],
-        """fn belanja(harga, jumlah, diskon: int) -> int = harga * jumlah - diskon
+        """fn shopping(price, quantity, discount: int) -> int = price * quantity - discount
 """,
-        """def belanja(harga: int, jumlah: int, diskon: int) -> int:
-    return harga * jumlah - diskon
+        """def shopping(price: int, quantity: int, discount: int) -> int:
+    return price * quantity - discount
 """,
-        """func belanja(harga, jumlah, diskon int) int {
-\treturn harga*jumlah - diskon
+        """func shopping(price, quantity, discount int) int {
+\treturn price*quantity - discount
 }
 """,
     ),
-    "sisa": task(
+    "remaining": task(
         [((100, [30, 20]), 50), ((90, [90]), 0), ((80, [40, 50]), -10)],
-        """fn sisa(tagihan: int, angsuran: [int]) -> int = tagihan - sum(angsuran)
+        """fn remaining(bill: int, installments: [int]) -> int = bill - sum(installments)
 """,
-        """def sisa(tagihan: int, angsuran: list[int]) -> int:
-    return tagihan - sum(angsuran)
+        """def remaining(bill: int, installments: list[int]) -> int:
+    return bill - sum(installments)
 """,
-        """func sisa(tagihan int, angsuran []int) int {
-\tfor _, x := range angsuran {
-\t\ttagihan -= x
+        """func remaining(bill int, installments []int) int {
+\tfor _, x := range installments {
+\t\tbill -= x
 \t}
-\treturn tagihan
+\treturn bill
 }
 """,
     ),
     "status": task(
-        [((0,), "habis"), ((1,), "menipis"), ((4,), "menipis"), ((5,), "aman"), ((12,), "aman")],
-        """fn status(stok: int) -> str {
-    if stok == 0 {
-        return "habis"
+        [((0,), "out"), ((1,), "low"), ((4,), "low"), ((5,), "ok"), ((12,), "ok")],
+        """fn status(stock: int) -> str {
+    if stock == 0 {
+        return "out"
     }
-    if stok < 5 {
-        return "menipis"
+    if stock < 5 {
+        return "low"
     }
-    return "aman"
+    return "ok"
 }
 """,
-        """def status(stok: int) -> str:
-    if stok == 0:
-        return "habis"
-    if stok < 5:
-        return "menipis"
-    return "aman"
+        """def status(stock: int) -> str:
+    if stock == 0:
+        return "out"
+    if stock < 5:
+        return "low"
+    return "ok"
 """,
-        """func status(stok int) string {
-\tif stok == 0 {
-\t\treturn "habis"
+        """func status(stock int) string {
+\tif stock == 0 {
+\t\treturn "out"
 \t}
-\tif stok < 5 {
-\t\treturn "menipis"
+\tif stock < 5 {
+\t\treturn "low"
 \t}
-\treturn "aman"
+\treturn "ok"
 }
 """,
     ),
-    "pemasukan": task(
+    "income": task(
         [(([20, -3, 0, 7],), 27), (([-4, -2],), 0), (([5],), 5)],
-        """fn pemasukan(mutasi: [int]) -> int {
+        """fn income(changes: [int]) -> int {
     let s = 0
-    for x in mutasi {
+    for x in changes {
         if x > 0 {
             s = s + x
         }
@@ -93,12 +93,12 @@ BASELINE = {
     return s
 }
 """,
-        """def pemasukan(mutasi: list[int]) -> int:
-    return sum(x for x in mutasi if x > 0)
+        """def income(changes: list[int]) -> int:
+    return sum(x for x in changes if x > 0)
 """,
-        """func pemasukan(mutasi []int) int {
+        """func income(changes []int) int {
 \ts := 0
-\tfor _, x := range mutasi {
+\tfor _, x := range changes {
 \t\tif x > 0 {
 \t\t\ts += x
 \t\t}
@@ -107,35 +107,35 @@ BASELINE = {
 }
 """,
     ),
-    "puncak": task(
+    "peak": task(
         [(([20, -15, 8],), 20), (([-5, 10, 3, -1],), 8), (([-1, -9],), 0), (([7],), 7)],
-        """fn puncak(mutasi: [int]) -> int {
-    let saldo = 0
-    let tinggi = 0
-    for x in mutasi {
-        saldo = saldo + x
-        if saldo > tinggi {
-            tinggi = saldo
+        """fn peak(changes: [int]) -> int {
+    let balance = 0
+    let highest = 0
+    for x in changes {
+        balance = balance + x
+        if balance > highest {
+            highest = balance
         }
     }
-    return tinggi
+    return highest
 }
 """,
-        """def puncak(mutasi: list[int]) -> int:
-    saldo = 0
-    tinggi = 0
-    for x in mutasi:
-        saldo += x
-        tinggi = max(tinggi, saldo)
-    return tinggi
+        """def peak(changes: list[int]) -> int:
+    balance = 0
+    highest = 0
+    for x in changes:
+        balance += x
+        highest = max(highest, balance)
+    return highest
 """,
-        """func puncak(mutasi []int) int {
-\tsaldo, tinggi := 0, 0
-\tfor _, x := range mutasi {
-\t\tsaldo += x
-\t\ttinggi = max(tinggi, saldo)
+        """func peak(changes []int) int {
+\tbalance, highest := 0, 0
+\tfor _, x := range changes {
+\t\tbalance += x
+\t\thighest = max(highest, balance)
 \t}
-\treturn tinggi
+\treturn highest
 }
 """,
     ),
@@ -143,45 +143,45 @@ BASELINE = {
 
 
 def compact(name, gw, typed=None, go=None):
-    # Pertahankan kasus dan solusi lama yang sudah ringkas.
+    # Keep the cases and the already-compact old solutions.
     tests, old = BASELINE[name]
     return task(tests, gw, typed or old["py_typed"], go or old["go"])
 
 
 TASKS = {
-    "belanja": compact(
-        "belanja", "fn belanja(harga, jumlah, diskon: int) = harga * jumlah - diskon\n",
+    "shopping": compact(
+        "shopping", "fn shopping(price, quantity, discount: int) = price * quantity - discount\n",
     ),
-    "sisa": compact(
-        "sisa", "fn sisa(tagihan: int, angsuran: [int]) = tagihan - sum(angsuran)\n",
+    "remaining": compact(
+        "remaining", "fn remaining(bill: int, installments: [int]) = bill - sum(installments)\n",
     ),
     "status": compact(
         "status",
-        'fn status(stok: int) = stok == 0 ? "habis" : stok < 5 ? "menipis" : "aman"\n',
-        typed='''def status(stok: int) -> str:
-    return "habis" if stok == 0 else "menipis" if stok < 5 else "aman"
+        'fn status(stock: int) = stock == 0 ? "out" : stock < 5 ? "low" : "ok"\n',
+        typed='''def status(stock: int) -> str:
+    return "out" if stock == 0 else "low" if stock < 5 else "ok"
 ''',
     ),
-    "pemasukan": compact(
-        "pemasukan",
-        "fn pemasukan(mutasi: [int]) = sum(x for x in mutasi if x > 0)\n",
-        go="""func pemasukan(mutasi []int) int {
+    "income": compact(
+        "income",
+        "fn income(changes: [int]) = sum(x for x in changes if x > 0)\n",
+        go="""func income(changes []int) int {
 \ts := 0
-\tfor _, x := range mutasi {
+\tfor _, x := range changes {
 \t\ts += max(x, 0)
 \t}
 \treturn s
 }
 """,
     ),
-    "puncak": compact(
-        "puncak",
-        "fn puncak(mutasi: [int]) = max(0, max(cumsum(mutasi)))\n",
+    "peak": compact(
+        "peak",
+        "fn peak(changes: [int]) = max(0, max(cumsum(changes)))\n",
         typed="""from itertools import accumulate
 
 
-def puncak(mutasi: list[int]) -> int:
-    return max(accumulate(mutasi, initial=0))
+def peak(changes: list[int]) -> int:
+    return max(accumulate(changes, initial=0))
 """,
     ),
 }
@@ -190,7 +190,7 @@ def puncak(mutasi: list[int]) -> int:
 def report(tasks, label, count):
     totals = dict.fromkeys(("gw", "py", "py_typed", "go"), 0)
     print(f"\n{label}")
-    print(f"{'fungsi':12}" + "".join(f"{lang:>10}" for lang in totals))
+    print(f"{'function':12}" + "".join(f"{lang:>10}" for lang in totals))
     for name, (_, sources) in tasks.items():
         row = {lang: count(src) for lang, src in sources.items()}
         for lang, value in row.items():
@@ -218,7 +218,7 @@ def check(name, lang, source):
         cmd = ["go", "run"]
     else:
         if ext == "gw" and not GW.is_file():
-            sys.exit("Kompiler tidak ditemukan: perlu ./target/release/gw atau ./gw")
+            sys.exit("Compiler not found: need ./target/release/gw or ./gw")
         program = source + "\n" + "".join(f"print({call})\n" for call in calls)
         cmd = [str(GW), "run"] if ext == "gw" else [sys.executable, "-I"]
     with TemporaryDirectory(dir=HERE) as tmp:
@@ -229,48 +229,48 @@ def check(name, lang, source):
             capture_output=True, text=True, timeout=30,
         )
     if result.returncode != 0 or result.stdout != expected:
-        print(f"GAGAL {lang}/{name}: exit {result.returncode}, perlu {expected!r}, dapat {result.stdout!r}")
+        print(f"FAIL {lang}/{name}: exit {result.returncode}, expected {expected!r}, got {result.stdout!r}")
         print(result.stderr, file=sys.stderr)
         return False
-    print(f"OK {lang}/{name} ({len(tests)} kasus)")
+    print(f"OK {lang}/{name} ({len(tests)} cases)")
     return True
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--test", nargs=2, metavar=("TUGAS", "FILE"), help="uji fungsi di .gw, .py atau .go")
+    mode.add_argument("--test", nargs=2, metavar=("TASK", "FILE"), help="test a function in .gw, .py or .go")
     mode.add_argument("--check", nargs="?", const="core", choices=("core", "all", "gw", "py", "go"),
-                      help="uji referensi; core = Gwejh Code + Python; all = core + Go")
-    parser.add_argument("--baseline", action="store_true", help="pakai fungsi acuan awal, bukan versi ringkas")
+                      help="test references; core = Gwejh Code + Python; all = core + Go")
+    parser.add_argument("--baseline", action="store_true", help="use the first reference functions, not the compact versions")
     parser.add_argument("--tiktoken", action="store_true",
-                        help="pakai tiktoken; izinkan unduhan data resmi jika belum di cache")
+                        help="use tiktoken; allow downloading official data if not cached")
     args = parser.parse_args()
     if args.test:
         if args.tiktoken or args.baseline:
-            parser.error("--tiktoken dan --baseline hanya untuk fungsi referensi, bukan --test")
+            parser.error("--tiktoken and --baseline are only for reference functions, not --test")
         name, filename = args.test
         path = Path(filename)
         if name not in TASKS or path.suffix not in (".gw", ".py", ".go"):
-            parser.error(f"tugas: {', '.join(TASKS)}; ekstensi: .gw, .py, .go")
+            parser.error(f"tasks: {', '.join(TASKS)}; extensions: .gw, .py, .go")
         return not check(name, path.suffix[1:], path.read_text(encoding="utf-8"))
 
     tasks = BASELINE if args.baseline else TASKS
-    print("Profil: baseline" if args.baseline else "Profil: ringkas (termasuk impor yang diperlukan)")
-    report(tasks, "Byte UTF-8", lambda s: len(s.encode()))
+    print("Profile: baseline" if args.baseline else "Profile: compact (including required imports)")
+    report(tasks, "UTF-8 bytes", lambda s: len(s.encode()))
     if args.tiktoken:
         from importlib.metadata import version
 
         try:
             import tiktoken
         except ImportError:
-            parser.error("--tiktoken memerlukan paket tiktoken yang sudah terpasang")
+            parser.error("--tiktoken needs the tiktoken package installed")
         print(f"\ntiktoken {version('tiktoken')}")
         for name in ("o200k_base", "cl100k_base"):
             enc = tiktoken.get_encoding(name)
             report(tasks, f"Token {name}", lambda s: len(enc.encode_ordinary(s)))
     else:
-        report(tasks, "Estimasi kasar (byte/4, dibulatkan ke atas), BUKAN jumlah token model",
+        report(tasks, "Rough estimate (bytes/4, rounded up), NOT a model token count",
                lambda s: (len(s.encode()) + 3) // 4)
     if args.check:
         failed = False
@@ -286,4 +286,4 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (OSError, subprocess.TimeoutExpired) as exc:
-        sys.exit(f"Tidak bisa menjalankan uji: {exc}")
+        sys.exit(f"Cannot run test: {exc}")

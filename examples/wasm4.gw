@@ -6,59 +6,59 @@
 // `try` forwards an error to the caller.
 enum Status { Pending, Done }
 
-record Tugas {
-    judul: str,
-    hasil: int!,
+record Task {
+    title: str,
+    result: int!,
 }
 
-fn bagi(a: int, b: int) -> int! {
-    if b == 0 { return err("bagi nol") }
+fn divide(a: int, b: int) -> int! {
+    if b == 0 { return err("divide zero") }
     return ok(a / b)
 }
 
-fn tambah_satu(r: int!) -> int! {
+fn add_one(r: int!) -> int! {
     let n = try r
     return ok(n + 1)
 }
 
 fn label(s: Status) -> (str, int)! {
-    if s == Status.Done { return ok("selesai") }
+    if s == Status.Done { return ok("done") }
     return err(404)
 }
 
-fn ambil(r: int!) -> int {
+fn get(r: int!) -> int {
     return unwrap_or(r, -1)
 }
 
-let baik = bagi(20, 4)
-let buruk = bagi(1, 0)
-print(baik)
-print(buruk)
-print(str(baik) + "!")
-if ok n = baik { print(n * 2) } else { print("gagal") }
-if ok n = buruk { print(n) } else { print("gagal sesuai rencana") }
-print(str(is_none(baik)))
-print(str(is_none(buruk)))
-print(unwrap_or(baik, -1))
-print(unwrap_or(buruk, -1))
-print(str(baik == bagi(20, 4)))
-print(str(baik == buruk))
-print(str(buruk == bagi(2, 0)))
-print(str(buruk != bagi(20, 4)))
-print(tambah_satu(baik))
-print(tambah_satu(buruk))
+let good = divide(20, 4)
+let bad = divide(1, 0)
+print(good)
+print(bad)
+print(str(good) + "!")
+if ok n = good { print(n * 2) } else { print("failed") }
+if ok n = bad { print(n) } else { print("failed as planned") }
+print(str(is_none(good)))
+print(str(is_none(bad)))
+print(unwrap_or(good, -1))
+print(unwrap_or(bad, -1))
+print(str(good == divide(20, 4)))
+print(str(good == bad))
+print(str(bad == divide(2, 0)))
+print(str(bad != divide(20, 4)))
+print(add_one(good))
+print(add_one(bad))
 print(label(Status.Done))
 print(label(Status.Pending))
-print(ambil(ok(7)))
-print(ambil(err("kosong")))
-let pilih = true ? baik : buruk
-print(pilih)
-let lain: int! = err("langsung")
-print(lain)
-lain = ok(3)
-print(lain)
-let t = Tugas{judul: "laporan", hasil: err("belum")}
-print(t.hasil)
-t.hasil = bagi(9, 3)
-print(t.hasil)
-if ok n = t.hasil { print(n + 100) }
+print(get(ok(7)))
+print(get(err("empty")))
+let choice = true ? good : bad
+print(choice)
+let other: int! = err("direct")
+print(other)
+other = ok(3)
+print(other)
+let t = Task{title: "report", result: err("not yet")}
+print(t.result)
+t.result = divide(9, 3)
+print(t.result)
+if ok n = t.result { print(n + 100) }

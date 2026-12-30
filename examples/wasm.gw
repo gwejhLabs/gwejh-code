@@ -11,17 +11,17 @@ fn total(n: int) -> int {
 }
 print(fib(20))
 print(total(100))
-fn sapa(nama: str) -> str { return "halo " + nama }
-let pesan = sapa("dunia")
-print(pesan)
-print(len(pesan))
-print(pesan == "halo dunia")
-let angka = [10, 20, 30, 40]
-print(len(angka))
-print(angka[2])
-print(sum(angka))
+fn greet(name: str) -> str { return "hello " + name }
+let message = greet("world")
+print(message)
+print(len(message))
+print(message == "hello world")
+let number = [10, 20, 30, 40]
+print(len(number))
+print(number[2])
+print(sum(number))
 let total2 = 0
-for x in angka {
+for x in number {
     total2 += x
 }
 print(total2)

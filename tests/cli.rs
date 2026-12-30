@@ -6,7 +6,7 @@ use std::process::{self, Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const GW: &str = env!("CARGO_BIN_EXE_gw");
-const SOURCE: &str = "contoh.gw";
+const SOURCE: &str = "example.gw";
 
 struct Project(PathBuf);
 
@@ -68,7 +68,7 @@ fn version_identifies_gwejh_code() {
 fn eval_and_check_stdin() {
     let out = execute(Command::new(GW).args(["eval", "print(1)"]), true);
     assert_eq!(out.stdout, b"1\n");
-    for (source, valid) in [("print(1)", true), ("print(hilang)", false)] {
+    for (source, valid) in [("print(1)", true), ("print(missing)", false)] {
         let project = Project::new(source);
         let input = fs::File::open(project.0.join(SOURCE)).unwrap();
         execute(Command::new(GW).args(["check", "-"]).stdin(input), valid);
@@ -76,11 +76,11 @@ fn eval_and_check_stdin() {
 }
 
 #[test]
-fn kasir_uses_implicit_main() {
+fn cashier_uses_implicit_main() {
     let project = Project::new(include_str!("../examples/cashier.gw"));
     execute(&mut project.gw("check"), true);
     let out = execute(&mut project.gw("run"), true);
-    assert_eq!(out.stdout, b"Total: Rp31000\nGratis ongkir\n");
+    assert_eq!(out.stdout, b"Total: Rp31000\nFree shipping\n");
 }
 
 #[test]
@@ -95,27 +95,27 @@ fn built_rekap_runs_after_moving_without_source_or_gw_on_path() {
 
     let mut cmd = Command::new(app);
     let out = execute(cmd.current_dir(&destination.0).env("PATH", ""), true);
-    assert_eq!(out.stdout, b"Terjual: 9\nPenjualan bersih: 6\n");
+    assert_eq!(out.stdout, b"Sold: 9\nNet sales: 6\n");
 }
 
 #[test]
 fn strings_booleans_and_indexing() {
     let source = r#"
-        fn sapa(nama: str) = "Halo, " + nama
-        let nama = ["Lia", "Adi"];
-        let hadir = [true, false]
+        fn greet(name: str) = "Hello, " + name
+        let name = ["Lia", "Adi"];
+        let present = [true, false]
         let i = 0
-        while i < len(nama) {
-            if hadir[i] { print(sapa(nama[i])) } else { print("Absen: " + nama[i]) }
+        while i < len(name) {
+            if present[i] { print(greet(name[i])) } else { print("Absent: " + name[i]) }
             i = i + 1;
         }
         print(len("é🌱"))
-        print("\"teh\"\t\\kopi\n")
-        print(str(nama[0] == "Lia") + "/" + str(hadir[1] != false))
+        print("\"tea\"\t\\coffee\n")
+        print(str(name[0] == "Lia") + "/" + str(present[1] != false))
     "#;
     assert_eq!(
         run(source),
-        "Halo, Lia\nAbsen: Adi\n2\n\"teh\"\t\\kopi\n\ntrue/false\n"
+        "Hello, Lia\nAbsent: Adi\n2\n\"tea\"\t\\coffee\n\ntrue/false\n"
     );
 }
 
@@ -170,9 +170,9 @@ fn unicode_strings_preserve_embedded_nul() {
 #[test]
 fn ternary_is_right_associative_and_runs_only_the_selected_branch() {
     let source = r#"
-        fn catat(n: int) -> int { print(n); return n }
-        print(true ? catat(1) : false ? catat(2) : catat(3))
-        print(false ? catat(4) : true ? catat(5) : catat(6))
+        fn trace(n: int) -> int { print(n); return n }
+        print(true ? trace(1) : false ? trace(2) : trace(3))
+        print(false ? trace(4) : true ? trace(5) : trace(6))
     "#;
     assert_eq!(run(source), "1\n1\n5\n5\n");
 }
@@ -195,30 +195,30 @@ fn compound_assignments_use_the_whole_rhs() {
 fn stock_example_reports_reorder_quantity() {
     assert_eq!(
         run(include_str!("../examples/stock.gw")),
-        "Terjual: 20\nSisa stok: 6\nPesan lagi: 14\n"
+        "Sold: 20\nRemaining stock: 6\nReorder: 14\n"
     );
 }
 
 #[test]
 fn reductions_filter_before_evaluating_the_body() {
     let source = r#"
-        fn catat(n: int) -> int { print(n); return n }
-        let angka = [3, -1, 0, 4]
-        print(sum(catat(x) * 2 for x in angka if x > 0))
-        print(min(12 / x for x in angka if x > 0))
-        print(max(len(s) for s in ["teh", "kopi"]))
-        print(sum(x for x in angka if x > 4))
+        fn trace(n: int) -> int { print(n); return n }
+        let number = [3, -1, 0, 4]
+        print(sum(trace(x) * 2 for x in number if x > 0))
+        print(min(12 / x for x in number if x > 0))
+        print(max(len(s) for s in ["tea", "coffee"]))
+        print(sum(x for x in number if x > 4))
     "#;
-    assert_eq!(run(source), "3\n4\n14\n3\n4\n0\n");
+    assert_eq!(run(source), "3\n4\n14\n3\n6\n0\n");
 }
 
 #[test]
 fn inclusive_cumsum_and_extrema() {
     let source = r#"
-        let saldo = cumsum([5, -8, 4])
-        for n in saldo { print(n) }
-        print(min(saldo))
-        print(max(saldo))
+        let balance = cumsum([5, -8, 4])
+        for n in balance { print(n) }
+        print(min(balance))
+        print(max(balance))
         print(min(8, 2))
         print(max(8, 2))
     "#;
@@ -228,14 +228,14 @@ fn inclusive_cumsum_and_extrema() {
 #[test]
 fn arguments_run_left_to_right_and_logic_short_circuits() {
     let source = r#"
-        fn catat(n: int) -> int {
+        fn trace(n: int) -> int {
             print(n)
             return n
         }
-        fn beda(a, b: int) -> int = a - b
-        print(beda(catat(8), catat(3)))
-        print(false && catat(1) == 1)
-        print(true || catat(2) == 2)
+        fn different(a, b: int) -> int = a - b
+        print(different(trace(8), trace(3)))
+        print(false && trace(1) == 1)
+        print(true || trace(2) == 2)
     "#;
     assert_eq!(run(source), "8\n3\n5\nfalse\ntrue\n");
 }
@@ -243,12 +243,12 @@ fn arguments_run_left_to_right_and_logic_short_circuits() {
 #[test]
 fn check_rejects_invalid_programs_with_diagnostics() {
     for source in [
-        "print(hilang)",
-        "let kosong = []",
+        "print(missing)",
+        "let empty = []",
         "let campur = [1, false]",
-        "let tabel = {}",
+        "let table = {}",
         "let a = [1, 2]\na[0] = 3",
-        "fn ulang(n: int) = ulang(n)\nprint(ulang(1))",
+        "fn repeat(n: int) = repeat(n)\nprint(repeat(1))",
     ] {
         let project = Project::new(source);
         let out = execute(&mut project.gw("check"), false);
@@ -258,7 +258,7 @@ fn check_rejects_invalid_programs_with_diagnostics() {
 
 #[test]
 fn json_diagnostic_has_location_and_explanation() {
-    let project = Project::new("let harga = 42\nprint(harga + false)");
+    let project = Project::new("let price = 42\nprint(price + false)");
     let out = execute(project.gw("check").arg("--json"), false);
     let data = if out.stdout.is_empty() {
         out.stderr
@@ -278,7 +278,7 @@ fn division_by_zero_points_to_the_operator() {
     let project = Project::new("print(1 / 0)");
     let out = execute(&mut project.gw("run"), false);
     let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.contains("contoh.gw:1:9 R002 division by zero"), "{err}");
+    assert!(err.contains("example.gw:1:9 R002 division by zero"), "{err}");
 }
 
 #[test]
@@ -298,8 +298,8 @@ fn deep_recursion_works_and_runaway_recursion_fails_cleanly() {
 #[test]
 fn arithmetic_bounds_and_empty_extrema_fail_at_runtime() {
     for source in [
-        "fn naik(n: int) -> int = n + 1\nprint(naik(9223372036854775807))",
-        "fn bagi(n: int) -> int = 10 / n\nprint(bagi(0))",
+        "fn increment(n: int) -> int = n + 1\nprint(increment(9223372036854775807))",
+        "fn divide(n: int) -> int = 10 / n\nprint(divide(0))",
         "fn baca(a: [int], i: int) -> int = a[i]\nprint(baca([1, 2], 2))",
         "fn baca(a: [int], i: int) -> int = a[i]\nprint(baca([1, 2], -1))",
         "let n = 9223372036854775807\nn += 1\nprint(n)",
@@ -348,50 +348,55 @@ fn foundation_bytes_bitwise_and_crypto_vectors() {
 fn imports_files_args_and_input() {
     let project = Project::empty();
     fs::write(
-        project.0.join("dalam.gw"),
+        project.0.join("inside.gw"),
         "fn bonus() = 7\n",
     )
     .unwrap();
     fs::write(
         project.0.join("lib.gw"),
-        "import \"dalam.gw\"\nfn kali(a, b: int) = a * b + bonus()\n",
+        "import \"inside.gw\"\nfn multiply(a, b: int) = a * b + bonus()\n",
     )
     .unwrap();
     fs::write(
         project.0.join(SOURCE),
         "import \"lib.gw\"\n\
-         print(kali(6, 7))\n\
+         print(multiply(6, 7))\n\
          print(args())\n\
          print(input())\n\
-         print(write_file(\"data.txt\", \"halo file\"))\n\
+         print(write_file(\"data.txt\", \"hello file\"))\n\
          print(read_file(\"data.txt\"))\n",
     )
     .unwrap();
     let mut cmd = project.gw("run");
-    cmd.args(["--", "satu", "dua"]);
+    cmd.args(["--", "one", "two"]);
     cmd.stdin(std::process::Stdio::piped());
     cmd.stdout(std::process::Stdio::piped());
     let mut child = cmd.spawn().unwrap();
     use std::io::Write;
-    child.stdin.take().unwrap().write_all(b"masukan\n").unwrap();
+    child.stdin.take().unwrap().write_all(b"input\n").unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        "49\n[satu, dua]\nmasukan\ntrue\nhalo file\n"
+        "49\n[one, two]\ninput\ntrue\nhello file\n"
     );
 }
 
 #[test]
 fn whatsmeow_jid_binary_and_noise_modules() {
-    let project = Project::empty();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // whatsmeow/ is gitignored local-only material; a fresh clone has
+    // nothing to import, so only run where those modules exist.
+    if !root.join("whatsmeow/binary.gw").exists() {
+        return;
+    }
+    let project = Project::empty();
     let source = format!(
         "import \"{}/whatsmeow/binary.gw\"\n\
          import \"{}/whatsmeow/noise.gw\"\n\
          print(wm_jid_user(\"628123:4@s.whatsapp.net\"))\n\
          print(wm_is_group(\"120363@g.us\"))\n\
-         let node = wm_node_text(\"message\", [\"id\"], [\"ABC123\"], \"halo\")\n\
+         let node = wm_node_text(\"message\", [\"id\"], [\"ABC123\"], \"hello\")\n\
          print(wm_node_tag(node))\n\
          print(wm_node_attr(node, \"id\"))\n\
          print(wm_node_content_string(node))\n\
@@ -399,7 +404,7 @@ fn whatsmeow_jid_binary_and_noise_modules() {
          let b_secret = x25519_secret()\n\
          let a = wm_noise_mix_shared(wm_noise_start(bytes(\"WA\")), a_secret, x25519_public(b_secret))\n\
          let b = wm_noise_mix_shared(wm_noise_start(bytes(\"WA\")), b_secret, x25519_public(a_secret))\n\
-         let enc = wm_noise_encrypt(a, 0, bytes(\"rahasia\"))\n\
+         let enc = wm_noise_encrypt(a, 0, bytes(\"secret\"))\n\
          print(str(wm_noise_decrypt(b, 0, enc[3])[3]))\n",
         root.display(),
         root.display()
@@ -408,7 +413,7 @@ fn whatsmeow_jid_binary_and_noise_modules() {
     let out = execute(&mut project.gw("run"), true);
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        "628123\ntrue\nmessage\nABC123\nhalo\nrahasia\n"
+        "628123\ntrue\nmessage\nABC123\nhello\nsecret\n"
     );
 }
 
@@ -641,30 +646,30 @@ fn decrypt_try_recovers_from_bad_auth_and_padding() {
     let source = r#"
         let k = unhex("00000000000000000000000000000000")
         let n = unhex("000000000000000000000000")
-        let enc = aes_gcm_encrypt(k, n, bytes("halo"), bytes("aad"))
+        let enc = aes_gcm_encrypt(k, n, bytes("hello"), bytes("aad"))
         let ok = aes_gcm_decrypt_try(k, n, enc, bytes("aad"))
         print(len(ok))
         print(str(ok[0]))
-        print(len(aes_gcm_decrypt_try(k, n, enc, bytes("salah"))))
+        print(len(aes_gcm_decrypt_try(k, n, enc, bytes("wrong"))))
         print(len(aes_gcm_decrypt_try(bytes("x"), n, enc, bytes("aad"))))
         print(len(aes_gcm_decrypt_try(k, bytes("x"), enc, bytes("aad"))))
-        print(len(aes_gcm_decrypt_try(k, n, bytes("pendek"), bytes(""))))
+        print(len(aes_gcm_decrypt_try(k, n, bytes("short"), bytes(""))))
         let empty = aes_gcm_decrypt_try(k, n, aes_gcm_encrypt(k, n, bytes(""), bytes("")), bytes(""))
         print(len(empty))
         print(len(empty[0]))
         let iv = unhex("00000000000000000000000000000000")
-        let cbc = aes_cbc_encrypt(k, iv, bytes("rahasia123"))
+        let cbc = aes_cbc_encrypt(k, iv, bytes("secret123"))
         print(str(aes_cbc_decrypt_try(k, iv, cbc)[0]))
         print(len(aes_cbc_decrypt_try(k, iv, slice(cbc, 0, 15))))
         print(len(aes_cbc_decrypt_try(bytes("x"), iv, cbc)))
         // Corrupt the last block: padding check must fail, not abort.
-        let rusak = slice(cbc, 0, len(cbc) - 1) + append(bytes(""), cbc[len(cbc) - 1] ^ 0xff)
-        print(len(aes_cbc_decrypt_try(k, iv, rusak)) <= 1)
-        print("masih hidup")
+        let broken = slice(cbc, 0, len(cbc) - 1) + append(bytes(""), cbc[len(cbc) - 1] ^ 0xff)
+        print(len(aes_cbc_decrypt_try(k, iv, broken)) <= 1)
+        print("still alive")
     "#;
     assert_eq!(
         run(source),
-        "1\nhalo\n0\n0\n0\n0\n1\n0\nrahasia123\n0\n0\ntrue\nmasih hidup\n"
+        "1\nhello\n0\n0\n0\n0\n1\n0\nsecret123\n0\n0\ntrue\nstill alive\n"
     );
     // The plain variants still abort on bad auth (programmer error path).
     let project = Project::new(
@@ -681,10 +686,10 @@ fn atomic_file_save_chmod_rename_delete() {
     let project = Project::new(
         "print(make_dir(\"data/sub\"))\n\
          print(make_dir(\"data/sub\"))\n\
-         print(write_bytes_atomic(\"data/sub/store.bin\", bytes(\"isi-v1\"), 0o600))\n\
+         print(write_bytes_atomic(\"data/sub/store.bin\", bytes(\"contents-v1\"), 0o600))\n\
          print(file_mode(\"data/sub/store.bin\"))\n\
          print(read_file(\"data/sub/store.bin\"))\n\
-         print(write_bytes_atomic(\"data/sub/store.bin\", bytes(\"isi-v2-panjang\"), 0o640))\n\
+         print(write_bytes_atomic(\"data/sub/store.bin\", bytes(\"contents-v2-long\"), 0o640))\n\
          print(file_mode(\"data/sub/store.bin\"))\n\
          print(read_file(\"data/sub/store.bin\"))\n\
          print(chmod_file(\"data/sub/store.bin\", 0o600))\n\
@@ -694,17 +699,17 @@ fn atomic_file_save_chmod_rename_delete() {
          print(delete_file(\"data/sub/store2.bin\"))\n\
          print(delete_file(\"data/sub/store2.bin\"))\n\
          print(file_mode(\"data/sub/store2.bin\"))\n\
-         print(write_file_atomic(\"data/catatan.txt\", \"halo\", 0o644))\n\
-         print(read_file(\"data/catatan.txt\"))\n\
-         print(write_bytes_atomic(\"tidak-ada/x.bin\", bytes(\"x\"), 0o600))\n\
-         print(chmod_file(\"data/catatan.txt\", 99999))\n\
-         print(rename_file(\"tidak-ada\", \"data/x\"))\n",
+         print(write_file_atomic(\"data/notes.txt\", \"hello\", 0o644))\n\
+         print(read_file(\"data/notes.txt\"))\n\
+         print(write_bytes_atomic(\"not-found/x.bin\", bytes(\"x\"), 0o600))\n\
+         print(chmod_file(\"data/notes.txt\", 99999))\n\
+         print(rename_file(\"not-found\", \"data/x\"))\n",
     );
     let out = execute(&mut project.gw("run"), true);
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        "true\ntrue\ntrue\n384\nisi-v1\ntrue\n416\nisi-v2-panjang\ntrue\n384\n\
-         true\nfalse\ntrue\nfalse\n-1\ntrue\nhalo\nfalse\nfalse\nfalse\n"
+        "true\ntrue\ntrue\n384\ncontents-v1\ntrue\n416\ncontents-v2-long\ntrue\n384\n\
+         true\nfalse\ntrue\nfalse\n-1\ntrue\nhello\nfalse\nfalse\nfalse\n"
     );
     // No temp files left behind, even after the failed atomic write.
     for dir in ["data", "data/sub"] {
@@ -734,11 +739,11 @@ fn tcp_event_loop_poll_timeout_and_nonblocking() {
         print(tcp_poll(sa, 150))
         print(now_ms() - t0 >= 100)
         print(len(tcp_recv_timeout(sa, 64, 50)))
-        print(tcp_send(a, bytes("halo-a")))
+        print(tcp_send(a, bytes("hello-a")))
         print(fd_poll([sa, sb], 1000))
         print(str(tcp_recv_timeout(sa, 64, 0)))
         print(fd_poll_write([b], 1000))
-        print(tcp_send_nb(b, bytes("halo-b")))
+        print(tcp_send_nb(b, bytes("hello-b")))
         print(str(tcp_recv(sb, 64)))
         tcp_close(a)
         print(tcp_poll(sa, 1000))
@@ -750,16 +755,16 @@ fn tcp_event_loop_poll_timeout_and_nonblocking() {
         print(len(tcp_recv_timeout(b, 64, 0)))
         print(tcp_set_nonblocking(b, false))
         print(fd_poll([], 10))
-        let mati = tcp_listen(0)
-        let port_mati = tcp_port(mati)
-        tcp_close(mati)
-        print(tcp_connect_timeout("127.0.0.1", port_mati, 500))
-        print("selesai")
+        let dead = tcp_listen(0)
+        let dead_port = tcp_port(dead)
+        tcp_close(dead)
+        print(tcp_connect_timeout("127.0.0.1", dead_port, 500))
+        print("done")
     "#;
     assert_eq!(
         run(source),
-        "true\ntrue\n1\ntrue\n0\ntrue\n0\n6\n[1, 0]\nhalo-a\n[1]\n6\nhalo-b\n\
-         1\n0\ntrue\ntrue\ntrue\n0\ntrue\n[]\n-1\nselesai\n"
+        "true\ntrue\n1\ntrue\n0\ntrue\n0\n7\n[1, 0]\nhello-a\n[1]\n7\nhello-b\n\
+         1\n0\ntrue\ntrue\ntrue\n0\ntrue\n[]\n-1\ndone\n"
     );
 }
 
@@ -770,17 +775,17 @@ fn zlib_gzip_python_vectors_roundtrip_and_recovery() {
     let source = r#"
         fn flip(b: bytes, i: int) -> bytes =
             slice(b, 0, i) + append(bytes(""), b[i] ^ 0xff) + slice(b, i + 1, len(b))
-        let halo = bytes("halo dunia")
-        print(hex(zlib_compress(halo)[0]))
-        print(hex(zlib_compress(halo, 0)[0]))
-        print(hex(zlib_compress(halo, 9)[0]))
-        print(hex(gzip_compress(halo)[0]))
+        let hello = bytes("hello world")
+        print(hex(zlib_compress(hello)[0]))
+        print(hex(zlib_compress(hello, 0)[0]))
+        print(hex(zlib_compress(hello, 9)[0]))
+        print(hex(gzip_compress(hello)[0]))
         print(hex(zlib_compress(bytes(""))[0]))
         print(hex(gzip_compress(bytes(""))[0]))
-        print(str(zlib_decompress(unhex("789ccb48ccc9574829cdcb4c040014f103d6"), 100)[0]))
-        print(str(zlib_decompress(unhex("7801010a00f5ff68616c6f2064756e696114f103d6"))[0]))
-        print(str(gzip_decompress(unhex("1f8b0808d202964902ff61707073746174652e62696e00cb48ccc9574829cdcb4c0400f2d3246b0a000000"), 100)[0]))
-        print(str(gzip_decompress(unhex("1f8b0800000000000203cb48ccc9570000133e3c74050000001f8b08000000000002034b29cdcb4c04003411b23a05000000"), 100)[0]))
+        print(str(zlib_decompress(unhex("789ccb48cdc9c95728cf2fca4901001a0b045d"), 100)[0]))
+        print(str(zlib_decompress(unhex("7801010b00f4ff68656c6c6f20776f726c641a0b045d"))[0]))
+        print(str(gzip_decompress(unhex("1f8b08080000000002ff61707073746174652e62696e00cb48cdc9c95728cf2fca49010085114a0d0b000000"), 100)[0]))
+        print(str(gzip_decompress(unhex("1f8b08000000000002ffcb48cdc9c9570000f6f981ed060000001f8b08000000000002ff2bcf2fca4901004311773a05000000"), 100)[0]))
         let empty = zlib_decompress(unhex("789c030000000001"), 0)
         print(len(empty))
         print(len(empty[0]))
@@ -803,14 +808,14 @@ fn zlib_gzip_python_vectors_roundtrip_and_recovery() {
         print(len(zlib_decompress(packed, -1)))
         print(len(zlib_decompress(packed, 2000000000)))
         // Corrupt/truncated/trailing input recovers as [], never aborts.
-        let z = zlib_compress(halo)[0]
+        let z = zlib_compress(hello)[0]
         print(len(zlib_decompress(flip(z, 5), 100)))
         print(len(zlib_decompress(flip(z, len(z) - 1), 100)))
         print(len(zlib_decompress(slice(z, 0, len(z) - 1), 100)))
         print(len(zlib_decompress(z + bytes("x"), 100)))
         print(len(zlib_decompress(bytes(""), 100)))
         print(len(zlib_decompress(unhex("78bb") + slice(z, 2, len(z)), 100)))
-        let g = gzip_compress(halo)[0]
+        let g = gzip_compress(hello)[0]
         print(len(gzip_decompress(flip(g, len(g) - 8), 100)))
         print(len(gzip_decompress(flip(g, len(g) - 1), 100)))
         print(len(gzip_decompress(flip(g, 0), 100)))
@@ -818,23 +823,23 @@ fn zlib_gzip_python_vectors_roundtrip_and_recovery() {
         print(len(gzip_decompress(g + bytes("x"), 100)))
         print(len(gzip_decompress(z, 100)))
         print(len(zlib_decompress(g, 100)))
-        print(len(zlib_compress(halo, -1)))
-        print(len(zlib_compress(halo, 10)))
-        print(len(gzip_compress(halo, 99)))
-        print("masih hidup")
+        print(len(zlib_compress(hello, -1)))
+        print(len(zlib_compress(hello, 10)))
+        print(len(gzip_compress(hello, 99)))
+        print("still alive")
     "#;
     assert_eq!(
         run(source),
-        "789ccb48ccc9574829cdcb4c040014f103d6\n\
-         7801010a00f5ff68616c6f2064756e696114f103d6\n\
-         78dacb48ccc9574829cdcb4c040014f103d6\n\
-         1f8b08000000000000ffcb48ccc9574829cdcb4c0400f2d3246b0a000000\n\
+        "789ccb48cdc9c95728cf2fca4901001a0b045d\n\
+         7801010b00f4ff68656c6c6f20776f726c641a0b045d\n\
+         78dacb48cdc9c95728cf2fca4901001a0b045d\n\
+         1f8b08000000000000ffcb48cdc9c95728cf2fca49010085114a0d0b000000\n\
          789c030000000001\n\
          1f8b08000000000000ff03000000000000000000\n\
-         halo dunia\nhalo dunia\nhalo dunia\nhalo dunia\n1\n0\n\
+         hello world\nhello world\nhello world\nhello world\n1\n0\n\
          true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n\
          0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n\
-         masih hidup\n"
+         still alive\n"
     );
     for source in [
         "print(zlib_compress(\"x\"))",
@@ -870,7 +875,7 @@ fn arena_mark_reset_reclaims_loop_temporaries() {
             let packed = zlib_compress(bytes(str(node)))[0]
             let back = zlib_decompress(packed, 10000)
             state.total += len(back[0]) + len(node.kids)
-            if !arena_reset(mark) { print("reset gagal") }
+            if !arena_reset(mark) { print("reset failed") }
             i += 1
         }
         print(arena_used() == base)
@@ -901,7 +906,7 @@ fn arena_mark_reset_reclaims_loop_temporaries() {
         let listener = tcp_listen(0)
         let client = tcp_connect("127.0.0.1", tcp_port(listener))
         let server = tcp_accept(listener)
-        print(tcp_send(client, bytes("halo")))
+        print(tcp_send(client, bytes("hello")))
         let before_recv = arena_used()
         let got = tcp_recv(server, 65536)
         print(str(got))
@@ -913,7 +918,7 @@ fn arena_mark_reset_reclaims_loop_temporaries() {
     assert_eq!(
         run(source),
         "true\nclient\ntrue\n{id: abc}\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\n\
-         true\nfalse\nfalse\nfalse\nState{name: client, total: 2128890}\n4\nhalo\ntrue\n[0]\ntrue\n"
+         true\nfalse\nfalse\nfalse\nState{name: client, total: 2128890}\n5\nhello\ntrue\n[0]\ntrue\n"
     );
 }
 
@@ -1006,12 +1011,12 @@ fn fondasi_08_methods_rest_pipe_optional_regex() {
         record User {
             name: str,
             age: int = 0,
-            fn greet(prefix: str = "halo") -> str = prefix + " " + self.name
+            fn greet(prefix: str = "hello") -> str = prefix + " " + self.name
         }
         fn total(...nums: int) -> int = sum(nums)
         fn parse_age(text: str) -> int! {
             let n = parse_int_try(text)
-            if len(n) == 0 { return err("bukan angka") }
+            if len(n) == 0 { return err("not a number") }
             return ok(n[0])
         }
         let u = User{name: "Rina", age: 20}
@@ -1021,22 +1026,22 @@ fn fondasi_08_methods_rest_pipe_optional_regex() {
         let maybe: int? = none
         print(maybe ?? 42)
         print(Status.Done)
-        match Status.Done { case Status.Done { print("selesai") } else { print("belum") } }
-        let (num, word) = (1, "satu")
+        match Status.Done { case Status.Done { print("done") } else { print("not yet") } }
+        let (num, word) = (1, "one")
         print(num, word)
         print([x * 2 for x in [1, 2, 3] if x > 1])
-        print(regex_find("^\\.([a-z]+) (.+)$", ".menu halo"))
+        print(regex_find("^\\.([a-z]+) (.+)$", ".menu hello"))
         print(regex_match("(a+)+$", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"))
         print(split("a,b", ","), sort([3, 1, 2]))
         if ok age = parse_age("33") { print(age) }
         let q = queue_new()
-        q.push("satu")
+        q.push("one")
         print(q.pop() ?? "-")
         assert_eq(total(2, 3), 5)
     "#;
     assert_eq!(
         run(source),
-        "halo Rina\n6 9\nX\n42\nStatus.Done\nselesai\n1 satu\n[4, 6]\n[.menu halo, menu, halo]\nfalse\n[a, b] [1, 2, 3]\n33\nsatu\n"
+        "hello Rina\n6 9\nX\n42\nStatus.Done\ndone\n1 one\n[4, 6]\n[.menu hello, menu, hello]\nfalse\n[a, b] [1, 2, 3]\n33\none\n"
     );
 }
 
@@ -1068,11 +1073,11 @@ fn generics_monomorphize() {
          fn first[T](xs: [T]) -> T = xs[0]\n\
          record Box[T] { value: T, fn get() -> T = self.value\n\
              fn map[U](f: fn(T) -> U) -> Box[U] = Box[U]{value: f(self.value)} }\n\
-         print(identity(42), identity(\"halo\"), first([10, 20]))\n\
+         print(identity(42), identity(\"hello\"), first([10, 20]))\n\
          let b: Box[int] = Box[int]{value: 5}\n\
          print(b.get(), b.map(fn(x: int) -> str = \"n=\" + str(x)).get())",
     );
-    assert_eq!(out, "42 halo 10\n5 n=5\n");
+    assert_eq!(out, "42 hello 10\n5 n=5\n");
 }
 
 #[test]
@@ -1080,32 +1085,32 @@ fn inheritance_interface_trait_dispatch() {
     let out = run(
         "interface Speaker { fn speak() -> str }\n\
          trait Greeter { fn name() -> str\n\
-             fn greet() -> str = \"halo, \" + self.name() }\n\
+             fn greet() -> str = \"hello, \" + self.name() }\n\
          record Animal implements Speaker, Greeter { label: str,\n\
              fn name() -> str = self.label\n\
              fn speak() -> str = \"...\" }\n\
          record Dog extends Animal { breed: str,\n\
-             fn speak() -> str = \"guk\" }\n\
+             fn speak() -> str = \"woof\" }\n\
          fn announce(s: Speaker) -> str = s.speak()\n\
-         let d = Dog{label: \"Bimo\", breed: \"kampung\"}\n\
+         let d = Dog{label: \"Bimo\", breed: \"mixed\"}\n\
          let animals: [Animal] = [d]\n\
          print(d.greet(), announce(d), animals[0].speak())",
     );
-    assert_eq!(out, "halo, Bimo guk guk\n");
+    assert_eq!(out, "hello, Bimo woof woof\n");
 }
 
 #[test]
 fn exceptions_throw_catch_finally() {
     let out = run(
         "fn risky(n: int) -> int {\n\
-             if n < 0 { throw \"negatif\" }\n\
+             if n < 0 { throw \"negative\" }\n\
              if n == 0 { throw 404 }\n\
              return n * 2 }\n\
          try { print(risky(-1)) } catch (e) { print(\"catch\", e) }\n\
          finally { print(\"finally\") }\n\
-         try { risky(0) } catch (code: int) { print(\"kode\", code) }",
+         try { risky(0) } catch (code: int) { print(\"code\", code) }",
     );
-    assert_eq!(out, "catch negatif\nfinally\nkode 404\n");
+    assert_eq!(out, "catch negative\nfinally\ncode 404\n");
 }
 
 #[test]
@@ -1290,14 +1295,14 @@ fn stdlib_math_path_text_time_http() {
         "import \"std:math\"\nimport \"std:path\"\nimport \"std:text\"\nimport \"std:http\"\n\
          print(math_mean([1.0, 2.0, 3.0, 4.0]), math_is_prime(97), math_factorial(5))\n\
          print(path_join(\"/srv\", \"a.gw\"), path_stem(\"/srv/a.gw\"), path_ext(\"/srv/a.gw\"))\n\
-         print(text_slug(\"Halo Dunia!\"), text_title(\"gwejh code\"))\n\
+         print(text_slug(\"Hello World!\"), text_title(\"gwejh code\"))\n\
          let server = spawn(fn() -> int { return http_serve(18924, fn(m: str, p: str) -> str { return m + \" \" + p }, 1) })\n\
          sleep_ms(200)\n\
-         let r = http_get(\"http://127.0.0.1:18924/halo\", 5000)\n\
-         if ok text = r { print(http_status(text), http_body(text)) } else { print(\"gagal\") }\n\
+         let r = http_get(\"http://127.0.0.1:18924/hello\", 5000)\n\
+         if ok text = r { print(http_status(text), http_body(text)) } else { print(\"failed\") }\n\
          print(await server)",
     );
-    assert_eq!(out, "2.5 true 120\n/srv/a.gw a gw\nhalo-dunia Gwejh Code\n200 GET /halo\n1\n");
+    assert_eq!(out, "2.5 true 120\n/srv/a.gw a gw\nhello-world Gwejh Code\n200 GET /hello\n1\n");
 }
 
 #[test]
@@ -1305,24 +1310,24 @@ fn stdlib_http_router_query_headers() {
     let out = run(
         "import \"std:http\"\n\
          let router = http_router_new()\n\
-         print(router.add(\"GET\", \"/halo/:nama\", fn(p: {str: str}, q: {str: str}, b: str, h: str) -> HttpReply { return http_reply(200, p[\"nama\"] + \"/\" + map_get(q, \"kota\", \"?\")) }))\n\
-         print(router.add(\"GET\", \"/berkas/*\", fn(p: {str: str}, q: {str: str}, b: str, h: str) -> HttpReply { return http_reply(200, p[\"wildcard\"]) }))\n\
-         print(router.add(\"GET\", \"tanpa-slash\", fn(p: {str: str}, q: {str: str}, b: str, h: str) -> HttpReply { return http_reply(200, \"x\") }))\n\
-         let a = router.dispatch(\"GET\", \"/halo/rina%20a?kota=bandung+raya&kosong\", \"\", \"\")\n\
+         print(router.add(\"GET\", \"/hello/:name\", fn(p: {str: str}, q: {str: str}, b: str, h: str) -> HttpReply { return http_reply(200, p[\"name\"] + \"/\" + map_get(q, \"city\", \"?\")) }))\n\
+         print(router.add(\"GET\", \"/file/*\", fn(p: {str: str}, q: {str: str}, b: str, h: str) -> HttpReply { return http_reply(200, p[\"wildcard\"]) }))\n\
+         print(router.add(\"GET\", \"without-slash\", fn(p: {str: str}, q: {str: str}, b: str, h: str) -> HttpReply { return http_reply(200, \"x\") }))\n\
+         let a = router.dispatch(\"GET\", \"/hello/rina%20a?city=bandung+raya&empty\", \"\", \"\")\n\
          print(a.status, a.body)\n\
-         let b = router.dispatch(\"POST\", \"/halo/rina\", \"\", \"\")\n\
+         let b = router.dispatch(\"POST\", \"/hello/rina\", \"\", \"\")\n\
          print(b.status, b.body)\n\
-         let c = router.dispatch(\"GET\", \"/berkas/a/b.txt\", \"\", \"\")\n\
+         let c = router.dispatch(\"GET\", \"/file/a/b.txt\", \"\", \"\")\n\
          print(c.status, c.body)\n\
-         let d = router.dispatch(\"GET\", \"/tidak-ada\", \"\", \"\")\n\
+         let d = router.dispatch(\"GET\", \"/not-found\", \"\", \"\")\n\
          print(d.status)\n\
          print(http_header(\"Host: x\\r\\nX-Trace: abc\\r\\n\\r\\nX-Trace: body\", \"x-trace\"))\n\
          print(len(http_route_match(\"/a/:id\", \"/a/\")))\n\
          let server = spawn(fn() -> int { return router.serve(18926, 2) })\n\
          sleep_ms(200)\n\
-         let r = http_get(\"http://127.0.0.1:18926/halo/dewi?kota=surabaya\", 5000)\n\
-         if ok text = r { print(http_status(text), http_body(text)) } else { print(\"gagal\") }\n\
-         let big = http_post(\"http://127.0.0.1:18926/halo/dewi\", repeat(\"x\", 1048577), \"text/plain\", 5000)\n\
+         let r = http_get(\"http://127.0.0.1:18926/hello/dewi?city=surabaya\", 5000)\n\
+         if ok text = r { print(http_status(text), http_body(text)) } else { print(\"failed\") }\n\
+         let big = http_post(\"http://127.0.0.1:18926/hello/dewi\", repeat(\"x\", 1048577), \"text/plain\", 5000)\n\
          if ok text = big { print(http_status(text)) } else { print(big) }\n\
          print(await server)",
     );
@@ -1338,24 +1343,24 @@ fn stdlib_sql_params_and_transaction() {
         "import \"std:sql\"\n\
          let opened = sql_open(\"uji.db\")\n\
          if ok db = opened {\n\
-             print(db.exec(\"CREATE TABLE barang (id INTEGER PRIMARY KEY, nama TEXT, stok INTEGER)\"))\n\
+             print(db.exec(\"CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT, stock INTEGER)\"))\n\
              print(db.tx(fn(tx: SqlDb) -> bool {\n\
-                 if !tx.exec_params(\"INSERT INTO barang (nama, stok) VALUES (?, ?)\", [\"kopi'; DROP TABLE barang; --\", \"12\"]) { return false }\n\
-                 return tx.exec_params(\"INSERT INTO barang (nama, stok) VALUES (?, ?)\", [\"teh\", \"3\"])\n\
+                 if !tx.exec_params(\"INSERT INTO item (name, stock) VALUES (?, ?)\", [\"coffee'; DROP TABLE item; --\", \"12\"]) { return false }\n\
+                 return tx.exec_params(\"INSERT INTO item (name, stock) VALUES (?, ?)\", [\"tea\", \"3\"])\n\
              }), db.last_insert_id())\n\
              print(db.tx(fn(tx: SqlDb) -> bool {\n\
-                 tx.exec_params(\"INSERT INTO barang (nama, stok) VALUES (?, ?)\", [\"batal\", \"1\"])\n\
+                 tx.exec_params(\"INSERT INTO item (name, stock) VALUES (?, ?)\", [\"cancelled\", \"1\"])\n\
                  return false\n\
              }))\n\
-             print(db.query_params(\"SELECT nama, stok FROM barang WHERE stok > ? ORDER BY id\", [\"2\"]))\n\
-             print(db.exec_params(\"INSERT INTO barang (nama) VALUES (?, ?)\", [\"salah\"]))\n\
-             print(db.query_params(\"SELECT nama FROM barang WHERE nama = ?\", [\"tidak-ada\"]))\n\
+             print(db.query_params(\"SELECT name, stock FROM item WHERE stock > ? ORDER BY id\", [\"2\"]))\n\
+             print(db.exec_params(\"INSERT INTO item (name) VALUES (?, ?)\", [\"wrong\"]))\n\
+             print(db.query_params(\"SELECT name FROM item WHERE name = ?\", [\"not-found\"]))\n\
              db.close()\n\
-         } else { print(\"gagal\") }",
+         } else { print(\"failed\") }",
     );
     assert_eq!(
         out,
-        "true\ntrue 2\nfalse\n[[kopi'; DROP TABLE barang; --, 12], [teh, 3]]\nfalse\n[]\n"
+        "true\ntrue 2\nfalse\n[[coffee'; DROP TABLE item; --, 12], [tea, 3]]\nfalse\n[]\n"
     );
 }
 
@@ -1363,29 +1368,29 @@ fn stdlib_sql_params_and_transaction() {
 fn stdlib_ui_uuid_base32_jsonpath() {
     let out = run(
         "import \"std:ui\"\nimport \"std:uuid\"\nimport \"std:base32\"\nimport \"std:jsonpath\"\n\
-         print(ui_table([\"Nama\", \"Stok\"], [[\"kopi\", \"12\"], [\"teh melati\"]]))\n\
-         print(ui_select_render(\"Menu\", [\"Kasir\", \"Stok\"], 1))\n\
+         print(ui_table([\"Name\", \"Stock\"], [[\"coffee\", \"12\"], [\"jasmine tea\"]]))\n\
+         print(ui_select_render(\"Menu\", [\"Cashier\", \"Stock\"], 1))\n\
          print(ui_progress(15, 10, 10), ui_progress(-1, 10, 5), ui_spinner(5))\n\
          let id = uuid_new()\n\
-         print(uuid_valid(id), substr(id, 14, 15), uuid_valid(uuid_nil()), uuid_valid(\"bukan-uuid\"))\n\
+         print(uuid_valid(id), substr(id, 14, 15), uuid_valid(uuid_nil()), uuid_valid(\"not-uuid\"))\n\
          print(base32_encode(bytes(\"f\")), base32_encode(bytes(\"fo\")), base32_encode(bytes(\"foo\")), base32_encode(bytes(\"foob\")), base32_encode(bytes(\"fooba\")), base32_encode(bytes(\"foobar\")))\n\
          let decoded = base32_decode(\"MZXW6YTBOI======\")\n\
-         print(len(decoded) == 1 ? str(decoded[0]) : \"gagal\", len(base32_decode(\"mzxw6===\")), len(base32_decode(\"MY=====\")), len(base32_decode(\"MY======MY======\")))\n\
-         let doc = \"{\\\"toko\\\":{\\\"nama\\\":\\\"Gwejh\\\",\\\"stok\\\":[3,7],\\\"harga rata\\\":12.5,\\\"buka\\\":true}}\"\n\
-         print(jsonpath_str(doc, \"$.toko.nama\", \"?\"), jsonpath_int(doc, \"$.toko.stok[1]\", -1), jsonpath_float(doc, \"$.toko[\\\"harga rata\\\"]\", 0.0), jsonpath_bool(doc, \"$.toko.buka\", false))\n\
-         print(jsonpath_exists(doc, \"$.toko.alamat\"), jsonpath_str(doc, \"$.toko..nama\", \"cadangan\"), jsonpath_int(doc, \"bukan-path\", -9))",
+         print(len(decoded) == 1 ? str(decoded[0]) : \"failed\", len(base32_decode(\"mzxw6===\")), len(base32_decode(\"MY=====\")), len(base32_decode(\"MY======MY======\")))\n\
+         let doc = \"{\\\"shop\\\":{\\\"name\\\":\\\"Gwejh\\\",\\\"stock\\\":[3,7],\\\"average price\\\":12.5,\\\"open\\\":true}}\"\n\
+         print(jsonpath_str(doc, \"$.shop.name\", \"?\"), jsonpath_int(doc, \"$.shop.stock[1]\", -1), jsonpath_float(doc, \"$.shop[\\\"average price\\\"]\", 0.0), jsonpath_bool(doc, \"$.shop.open\", false))\n\
+         print(jsonpath_exists(doc, \"$.shop.address\"), jsonpath_str(doc, \"$.shop..name\", \"backup\"), jsonpath_int(doc, \"not-a-path\", -9))",
     );
     assert_eq!(
         out,
-        "| Nama       | Stok |\n|------------|------|\n| kopi       | 12   |\n| teh melati |      |\n\
-         Menu\n  1. Kasir\n> 2. Stok\n[##########] 100% [-----] 0% /\n\
+        "| Name        | Stock |\n|-------------|-------|\n| coffee      | 12    |\n| jasmine tea |       |\n\
+         Menu\n  1. Cashier\n> 2. Stock\n[##########] 100% [-----] 0% /\n\
          true 4 true false\nMY====== MZXQ==== MZXW6=== MZXW6YQ= MZXW6YTB MZXW6YTBOI======\n\
-         foobar 0 0 0\nGwejh 7 12.5 true\nfalse cadangan -9\n"
+         foobar 0 0 0\nGwejh 7 12.5 true\nfalse backup -9\n"
     );
     // ui_choose / ui_confirm read stdin.
     use std::io::Write;
     let project = Project::new(
-        "import \"std:ui\"\nprint(ui_choose(\"Menu\", [\"Kasir\", \"Stok\"]))\nprint(ui_confirm(\"Lanjut?\"))\nprint(ui_choose(\"Menu\", [\"Kasir\"]))",
+        "import \"std:ui\"\nprint(ui_choose(\"Menu\", [\"Cashier\", \"Stock\"]))\nprint(ui_confirm(\"Continue?\"))\nprint(ui_choose(\"Menu\", [\"Cashier\"]))",
     );
     let mut child = project
         .gw("run")
@@ -1393,13 +1398,13 @@ fn stdlib_ui_uuid_base32_jsonpath() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(b"2\nya\n9\n").unwrap();
+    child.stdin.take().unwrap().write_all(b"2\nyes\n9\n").unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("Pilih 1-2: 1\n"), "{text}");
+    assert!(text.contains("Choose 1-2: 1\n"), "{text}");
     assert!(text.contains("[y/n] true\n"), "{text}");
-    assert!(text.ends_with("Pilih 1-1: -1\n"), "{text}");
+    assert!(text.ends_with("Choose 1-1: -1\n"), "{text}");
 }
 
 #[test]
@@ -1439,7 +1444,7 @@ fn stdlib_semver_units() {
          if ok v = semver_parse(\"v1.5.8+build.42\") { print(semver_format(v)) }\n\
          print(semver_compare(\"2.0.0\", \"2.0.0-rc.1\"))\n\
          print(semver_compare(\"1.0.0-beta.2\", \"1.0.0-beta.11\"))\n\
-         print(semver_parse(\"bukan versi\"))\n\
+         print(semver_parse(\"not a version\"))\n\
          print(format_bytes(1536), format_bytes(1048575))\n\
          print(parse_bytes(\"1.5 KB\"), parse_bytes(\"xyz\"))\n\
          print(format_duration_ms(3661001))\n\
@@ -1452,7 +1457,7 @@ fn stdlib_semver_units() {
         "1.5.8",
         "ok(1)",
         "ok(-1)",
-        "err(not a semantic version: bukan versi)",
+        "err(not a semantic version: not a version)",
         "1.5 KB 1 MB",
         "ok(1536) err(not a byte size: xyz)",
         "1h 1m 1s 1ms",
@@ -1470,8 +1475,8 @@ fn stdlib_semver_units() {
 #[test]
 fn wasm_strings_concat_len_eq() {
     let project = Project::new(
-        "fn sapa(nama: str) -> str { return \"halo \" + nama }\n\
-         let pesan = sapa(\"dunia\")\nprint(pesan)\nprint(len(pesan))\nprint(pesan == \"halo dunia\")",
+        "fn greet(name: str) -> str { return \"hello \" + name }\n\
+         let message = greet(\"world\")\nprint(message)\nprint(len(message))\nprint(message == \"hello world\")",
     );
     let out = execute(&mut project.gw("wasm"), true);
     let wat = String::from_utf8(out.stdout).unwrap();
@@ -1484,8 +1489,8 @@ fn wasm_strings_concat_len_eq() {
 #[test]
 fn wasm_int_arrays() {
     let project = Project::new(
-        "let angka = [10, 20, 30]\nprint(len(angka))\nprint(angka[1])\nprint(sum(angka))\n\
-         let total = 0\nfor x in angka { total += x }\nprint(total)",
+        "let number = [10, 20, 30]\nprint(len(number))\nprint(number[1])\nprint(sum(number))\n\
+         let total = 0\nfor x in number { total += x }\nprint(total)",
     );
     let out = execute(&mut project.gw("wasm"), true);
     let wat = String::from_utf8(out.stdout).unwrap();
@@ -1496,13 +1501,13 @@ fn wasm_int_arrays() {
 #[test]
 fn wasm_str_arrays() {
     let project = Project::new(
-        "fn buat() -> [str] { return [\"kopi\", \"teh\"] }\n\
-         fn gabung(xs: [str], pemisah: str) -> str { let out = \"\"\n\
-         for x in xs { if len(out) > 0 { out += pemisah }\nout += x }\nreturn out }\n\
-         let minuman = buat()\nprint(len(minuman))\nprint(minuman[1])\n\
-         for i, nama in minuman { print(i)\nprint(nama) }\n\
-         print(gabung(minuman, \"-\"))\nprint(gabung([], \"+\"))\n\
-         let hampa: [str] = []\nprint(len(hampa))",
+        "fn make() -> [str] { return [\"coffee\", \"tea\"] }\n\
+         fn join(xs: [str], separator: str) -> str { let out = \"\"\n\
+         for x in xs { if len(out) > 0 { out += separator }\nout += x }\nreturn out }\n\
+         let drinks = make()\nprint(len(drinks))\nprint(drinks[1])\n\
+         for i, name in drinks { print(i)\nprint(name) }\n\
+         print(join(drinks, \"-\"))\nprint(join([], \"+\"))\n\
+         let empty: [str] = []\nprint(len(empty))",
     );
     let out = execute(&mut project.gw("wasm"), true);
     let wat = String::from_utf8(out.stdout).unwrap();
@@ -1526,13 +1531,13 @@ fn wasm_str_arrays() {
 #[test]
 fn wasm_float_record_map() {
     let project = Project::new(
-        "record Produk { nama: str, harga: float, stok: int = 0, aktif: bool, \
-         fn nilai() -> float = self.harga * float(self.stok) }\n\
-         fn buat(nama: str) -> Produk { return Produk{nama: nama, harga: 12.5, stok: 4, aktif: true} }\n\
-         let p = buat(\"kopi\")\nprint(p.nilai())\nprint(-1.5 * 2.0 + 0.25)\n\
+        "record Product { name: str, price: float, stock: int = 0, active: bool, \
+         fn value() -> float = self.price * float(self.stock) }\n\
+         fn make(name: str) -> Product { return Product{name: name, price: 12.5, stock: 4, active: true} }\n\
+         let p = make(\"coffee\")\nprint(p.value())\nprint(-1.5 * 2.0 + 0.25)\n\
          print(7.5 % 2.0)\nprint(int(9.75))\nprint(float(3) / 2.0)\n\
-         let stok = {\"apel\": 10}\nstok[\"apel\"] += 5\nstok[\"mangga\"] = 7\n\
-         print(len(stok))\nprint(stok[\"mangga\"])\nprint(map_has(stok, \"apel\"))",
+         let stock = {\"apple\": 10}\nstock[\"apple\"] += 5\nstock[\"mango\"] = 7\n\
+         print(len(stock))\nprint(stock[\"mango\"])\nprint(map_has(stock, \"apple\"))",
     );
     let out = execute(&mut project.gw("wasm"), true);
     let wat = String::from_utf8(out.stdout).unwrap();
@@ -1541,7 +1546,7 @@ fn wasm_float_record_map() {
         "f64.mul",
         "f64.convert_i64_s",
         "i64.trunc_f64_s",
-        "call $Produk.nilai",
+        "call $Product.value",
         "call $map_set",
         "call $map_get",
         "call $map_len",
@@ -1553,13 +1558,13 @@ fn wasm_float_record_map() {
 #[test]
 fn wasm_results() {
     let project = Project::new(
-        "fn bagi(a: int, b: int) -> int! { if b == 0 { return err(\"bagi nol\") } return ok(a / b) }\n\
-         fn tambah(r: int!) -> int! { let n = try r\nreturn ok(n + 1) }\n\
-         let baik = bagi(20, 4)\nprint(baik)\nprint(bagi(1, 0))\n\
-         if ok n = baik { print(n) } else { print(\"gagal\") }\n\
-         print(is_none(bagi(1, 0)))\nprint(unwrap_or(bagi(1, 0), -1))\n\
-         print(tambah(baik))\nprint(tambah(bagi(1, 0)))\n\
-         print(str(baik == bagi(20, 4)))",
+        "fn divide(a: int, b: int) -> int! { if b == 0 { return err(\"divide zero\") } return ok(a / b) }\n\
+         fn add(r: int!) -> int! { let n = try r\nreturn ok(n + 1) }\n\
+         let good = divide(20, 4)\nprint(good)\nprint(divide(1, 0))\n\
+         if ok n = good { print(n) } else { print(\"failed\") }\n\
+         print(is_none(divide(1, 0)))\nprint(unwrap_or(divide(1, 0), -1))\n\
+         print(add(good))\nprint(add(divide(1, 0)))\n\
+         print(str(good == divide(20, 4)))",
     );
     let out = execute(&mut project.gw("wasm"), true);
     let wat = String::from_utf8(out.stdout).unwrap();
@@ -1579,18 +1584,18 @@ fn stdlib_cache_ratelimit_diff() {
         "import \"std:cache\"\nimport \"std:ratelimit\"\n\
          import \"std:diff\"\n\
          let c = cache_new(2, 1000)\n\
-         c.set(\"a\", \"satu\", 0)\nc.set(\"b\", \"dua\", 0)\n\
-         print(c.get(\"a\", 10))\nc.set(\"c\", \"tiga\", 20)\n\
+         c.set(\"a\", \"one\", 0)\nc.set(\"b\", \"two\", 0)\n\
+         print(c.get(\"a\", 10))\nc.set(\"c\", \"three\", 20)\n\
          print(is_none(c.get(\"b\", 30)))\n\
          print(is_none(c.get(\"a\", 2000)))\n\
          let limit = ratelimit_new(2.0, 1.0)\n\
          print(limit.allow(\"rina\", 0), limit.allow(\"rina\", 0), \
          limit.allow(\"rina\", 0), limit.allow(\"rina\", 1000))\n\
-         for line in diff_lines(\"satu\\ndua\", \"satu\\nDUA\") \
+         for line in diff_lines(\"one\\ntwo\", \"one\\nTWO\") \
          { print(line) }",
     );
-    for needle in ["some(satu)", "true\ntrue", "true true false true",
-                   "  satu", "- dua", "+ DUA"] {
+    for needle in ["some(one)", "true\ntrue", "true true false true",
+                   "  one", "- two", "+ TWO"] {
         assert!(out.contains(needle), "missing {needle}: {out}");
     }
 }
@@ -1607,9 +1612,9 @@ fn stdlib_heap_bloom_trie() {
          while !h.empty() { print(h.pop()) }\n\
          print(h.empty(), is_none(h.pop()))\n\
          let b = bloom_new(1024, 7)\n\
-         b.add(\"kopi\")\nb.add(\"teh\")\n\
-         print(b.has(\"kopi\"), b.has(\"susu\"), b.count())\n\
-         b.clear()\nprint(b.has(\"kopi\"), b.count())\n\
+         b.add(\"coffee\")\nb.add(\"tea\")\n\
+         print(b.has(\"coffee\"), b.has(\"milk\"), b.count())\n\
+         b.clear()\nprint(b.has(\"coffee\"), b.count())\n\
          let t = trie_new()\n\
          print(t.add(\"menu\"), t.add(\"mention\"), \
          t.add(\"message\"), t.add(\"menu\"))\n\
@@ -1634,9 +1639,9 @@ fn stdlib_heap_bloom_trie() {
 #[test]
 fn wasm_float_bool_arrays() {
     let project = Project::new(
-        "let skor = [0.5, 1.25, 2.5]\nprint(sum(skor))\n\
-         print(skor[1])\nlet tanda = [true, false]\n\
-         print(str(tanda[0]))\nfor x in skor { print(x) }",
+        "let score = [0.5, 1.25, 2.5]\nprint(sum(score))\n\
+         print(score[1])\nlet flags = [true, false]\n\
+         print(str(flags[0]))\nfor x in score { print(x) }",
     );
     let out = execute(&mut project.gw("wasm"), true);
     let wat = String::from_utf8(out.stdout).unwrap();
@@ -1675,26 +1680,26 @@ fn wasm_float_map_print_str() {
     // the byte-identical native/Wasm run. Floats format
     // in-module (no env.print_f64 import), exactly as the
     // native %.15g runtime formatting.
-    let source = "record Produk { nama: str, harga: float, \
-         stok: {str: int}, skor: [float] = [1.5, 2.0], \
-         cadangan: float? = none }\n\
+    let source = "record Product { name: str, price: float, \
+         stock: {str: int}, score: [float] = [1.5, 2.0], \
+         backup: float? = none }\n\
          print(1.5)\nprint(2.0)\nprint(0.1 + 0.2)\n\
          print(1.0e15)\nprint(0.00001)\nprint(1.0 / 0.0)\n\
          print(0.0 / 0.0)\nprint(str(1.5) + \"!\")\n\
-         let stok = {\"a\": 1, \"b\": 2}\nprint(stok)\n\
-         stok[\"a\"] = 9\nstok[\"c\"] = 3\nprint(stok)\n\
-         print(str(map_del(stok, \"a\")))\nstok[\"a\"] = 7\n\
-         print(str(stok))\nlet kosong: {str: int} = {}\n\
-         print(kosong)\nprint([1.5, 2.0, 0.1 + 0.2])\n\
-         print([[1.5], []])\nprint([stok, kosong])\n\
-         let mungkin: float? = 1.5\nprint(mungkin)\n\
-         let daftar: [float?] = [1.5, none]\nprint(daftar)\n\
-         let mungkin_map: {str: int}? = stok\nprint(mungkin_map)\n\
-         let hasil: float! = ok(2.0)\nprint(hasil)\n\
-         print([hasil, err(\"gagal\")])\n\
-         let hasil_map: {str: int}! = ok(stok)\nprint(hasil_map)\n\
-         let p = Produk{nama: \"kopi\", harga: 2.0, stok: stok, \
-         cadangan: 0.5}\nprint(p)\nprint([p])";
+         let stock = {\"a\": 1, \"b\": 2}\nprint(stock)\n\
+         stock[\"a\"] = 9\nstock[\"c\"] = 3\nprint(stock)\n\
+         print(str(map_del(stock, \"a\")))\nstock[\"a\"] = 7\n\
+         print(str(stock))\nlet empty: {str: int} = {}\n\
+         print(empty)\nprint([1.5, 2.0, 0.1 + 0.2])\n\
+         print([[1.5], []])\nprint([stock, empty])\n\
+         let maybe: float? = 1.5\nprint(maybe)\n\
+         let list: [float?] = [1.5, none]\nprint(list)\n\
+         let maybe_map: {str: int}? = stock\nprint(maybe_map)\n\
+         let result: float! = ok(2.0)\nprint(result)\n\
+         print([result, err(\"failed\")])\n\
+         let map_result: {str: int}! = ok(stock)\nprint(map_result)\n\
+         let p = Product{name: \"coffee\", price: 2.0, stock: stock, \
+         backup: 0.5}\nprint(p)\nprint([p])";
     let project = Project::new(source);
     let out = execute(&mut project.gw("wasm"), true);
     let wat = String::from_utf8(out.stdout).unwrap();
@@ -1715,14 +1720,14 @@ fn wasm_float_map_print_str() {
          {b: 2, c: 3, a: 7}\n{}\n[1.5, 2.0, 0.3]\n\
          [[1.5], []]\n[{b: 2, c: 3, a: 7}, {}]\n\
          some(1.5)\n[[1.5], []]\nsome({b: 2, c: 3, a: 7})\n\
-         ok(2.0)\n[[2.0], [gagal, gagal]]\n\
+         ok(2.0)\n[[2.0], [failed, failed]]\n\
          ok({b: 2, c: 3, a: 7})\n\
-         Produk{nama: kopi, harga: 2.0, \
-         stok: {b: 2, c: 3, a: 7}, skor: [1.5, 2.0], \
-         cadangan: [0.5]}\n\
-         [Produk{nama: kopi, harga: 2.0, \
-         stok: {b: 2, c: 3, a: 7}, skor: [1.5, 2.0], \
-         cadangan: [0.5]}]\n"
+         Product{name: coffee, price: 2.0, \
+         stock: {b: 2, c: 3, a: 7}, score: [1.5, 2.0], \
+         backup: [0.5]}\n\
+         [Product{name: coffee, price: 2.0, \
+         stock: {b: 2, c: 3, a: 7}, score: [1.5, 2.0], \
+         backup: [0.5]}]\n"
     );
 }
 
@@ -1733,41 +1738,41 @@ fn wasm_nested_optional_result_arrays() {
     // examples/wasm8.gw is the byte-identical native/Wasm run.
     let project = Project::new(
         "enum Status { Pending, Done }\n\
-         record Produk { nama: str, stok: int = 0 }\n\
-         record Gudang { utama: Produk?, cadangan: Produk!, \
-         rak: [[int]] = [[1, 2], []], skor: [int?] = [none, 4], \
-         hasil: [int!] }\n\
+         record Product { name: str, stock: int = 0 }\n\
+         record Warehouse { primary: Product?, backup: Product!, \
+         shelf: [[int]] = [[1, 2], []], score: [int?] = [none, 4], \
+         result: [int!] }\n\
          fn total(xs: [[int]] = [[10], [20, 30]]) -> int { let t = 0\n\
          for row in xs { t += sum(row) }\nreturn t }\n\
-         let matriks = [[1, 2], [3], []]\nprint(matriks)\n\
-         print(total())\nprint(total(matriks))\n\
-         print(append(matriks, [4])[3][0])\n\
-         let mungkin: [int?] = [1, none, 3]\nprint(mungkin)\n\
-         print(mungkin[1] ?? -1)\nprint(append(mungkin, none)[3] ?? -1)\n\
-         print(append(mungkin, 7)[3] ?? -1)\n\
-         let hasil: [int!] = [ok(10), err(\"gagal\")]\nprint(hasil)\n\
-         print(append(hasil, err(\"lagi\"))[2])\n\
-         let langsung = [ok(1), err(\"x\")]\nprint(langsung[1])\n\
+         let matrix = [[1, 2], [3], []]\nprint(matrix)\n\
+         print(total())\nprint(total(matrix))\n\
+         print(append(matrix, [4])[3][0])\n\
+         let maybe: [int?] = [1, none, 3]\nprint(maybe)\n\
+         print(maybe[1] ?? -1)\nprint(append(maybe, none)[3] ?? -1)\n\
+         print(append(maybe, 7)[3] ?? -1)\n\
+         let result: [int!] = [ok(10), err(\"failed\")]\nprint(result)\n\
+         print(append(result, err(\"again\"))[2])\n\
+         let direct = [ok(1), err(\"x\")]\nprint(direct[1])\n\
          let status: [Status?] = [Status.Done, none]\nprint(status)\n\
-         let g = Gudang{utama: Produk{nama: \"kopi\", stok: 4}, \
-         cadangan: ok(Produk{nama: \"teh\"}), hasil: [ok(5)]}\n\
-         print(g.utama?.nama ?? \"-\")\nprint(g.rak[0][1])\n\
-         print(g.skor[1] ?? -1)\nprint(g.hasil[0])\n\
-         let rak: [[int]]? = [[5, 6], [7]]\nprint(rak)\n\
-         if let rows = rak { print(rows[1][0]) }\n\
-         let skor: [int?]? = [1, none]\nprint(skor)\n\
-         let rak_hasil: [[int]]! = ok([[8]])\nprint(rak_hasil)\n\
-         let skor_hasil: [int!]! = ok([ok(3), err(\"e\")])\n\
-         print(skor_hasil)\n\
-         let produk: Produk? = Produk{nama: \"susu\", stok: 3}\n\
-         print(produk)\n\
-         let produk_hasil: Produk! = ok(Produk{nama: \"gula\"})\n\
-         print(produk_hasil)\n\
-         let daftar: [Produk?] = [Produk{nama: \"kopi\"}, none]\n\
-         print(daftar)\n\
-         let sama: [int?] = [1, none, 3]\n\
-         print(str(mungkin == sama))\n\
-         print(str(matriks == [[1, 2], [3], []]))",
+         let g = Warehouse{primary: Product{name: \"coffee\", stock: 4}, \
+         backup: ok(Product{name: \"tea\"}), result: [ok(5)]}\n\
+         print(g.primary?.name ?? \"-\")\nprint(g.shelf[0][1])\n\
+         print(g.score[1] ?? -1)\nprint(g.result[0])\n\
+         let shelf: [[int]]? = [[5, 6], [7]]\nprint(shelf)\n\
+         if let rows = shelf { print(rows[1][0]) }\n\
+         let score: [int?]? = [1, none]\nprint(score)\n\
+         let shelf_result: [[int]]! = ok([[8]])\nprint(shelf_result)\n\
+         let score_result: [int!]! = ok([ok(3), err(\"e\")])\n\
+         print(score_result)\n\
+         let product: Product? = Product{name: \"milk\", stock: 3}\n\
+         print(product)\n\
+         let product_result: Product! = ok(Product{name: \"sugar\"})\n\
+         print(product_result)\n\
+         let list: [Product?] = [Product{name: \"coffee\"}, none]\n\
+         print(list)\n\
+         let same: [int?] = [1, none, 3]\n\
+         print(str(maybe == same))\n\
+         print(str(matrix == [[1, 2], [3], []]))",
     );
     let out = execute(&mut project.gw("wasm"), true);
     let wat = String::from_utf8(out.stdout).unwrap();
@@ -1781,15 +1786,15 @@ fn wasm_nested_optional_result_arrays() {
     for needle in [
         "[[1, 2], [3], []]",
         "[[1], [], [3]]",
-        "[[10], [gagal, gagal]]",
+        "[[10], [failed, failed]]",
         "[[1], []]",
         "some([[5, 6], [7]])",
         "some([[1], []])",
         "ok([[8]])",
         "ok([[3], [e, e]])",
-        "some(Produk{nama: susu, stok: 3})",
-        "ok(Produk{nama: gula, stok: 0})",
-        "[[Produk{nama: kopi, stok: 0}], []]",
+        "some(Product{name: milk, stock: 3})",
+        "ok(Product{name: sugar, stock: 0})",
+        "[[Product{name: coffee, stock: 0}], []]",
     ] {
         assert!(text.contains(needle), "missing {needle}: {text}");
     }
@@ -1829,8 +1834,8 @@ fn stdlib_hash_and_color() {
         "import \"std:hash\"\nimport \"std:color\"\n\
          print(hash_fnv1a(\"\"), hash_hex(\"\"))\n\
          print(hash_fnv1a(\"a\"), hash_hex(\"a\"), hash_djb2(\"a\"))\n\
-         print(hash_hex(\"halo\"), hash_bucket(\"halo\", 16), \
-         hash_bucket(\"halo\", 0))\n\
+         print(hash_hex(\"hello\"), hash_bucket(\"hello\", 16), \
+         hash_bucket(\"hello\", 0))\n\
          print(color_hex(255, 128, 0), color_hex(300, -1, 16))\n\
          print(color_parse(\"#ff8000\"), color_parse(\"f80\"), \
          color_parse(\"#xyz\"))\n\
@@ -1844,7 +1849,7 @@ fn stdlib_hash_and_color() {
     for needle in [
         "2166136261 811c9dc5",
         "3826002220 e40c292c 177670",
-        "cfbebd9f 15 0",
+        "4f9f2cab 11 0",
         "#ff8000 #ff0010",
         "[255, 128, 0] [255, 136, 0] []",
         "#808080 true",
@@ -1860,21 +1865,21 @@ fn stdlib_fuzzy_and_glob() {
     let out = run(
         "import \"std:fuzzy\"\nimport \"std:glob\"\n\
          print(fuzzy_distance(\"kitten\", \"sitting\"), \
-         fuzzy_distance(\"kopi\", \"kopi\"), fuzzy_distance(\"\", \"teh\"))\n\
-         print(fuzzy_similarity(\"kopi\", \"kopi\"), \
+         fuzzy_distance(\"coffee\", \"coffee\"), fuzzy_distance(\"\", \"tea\"))\n\
+         print(fuzzy_similarity(\"coffee\", \"coffee\"), \
          fuzzy_similarity(\"\", \"\"), fuzzy_similarity(\"abc\", \"xyz\"))\n\
-         let menu = [\"kopi\", \"teh\", \"susu\", \"gula\", \"kopiah\"]\n\
-         print(fuzzy_closest(\"kopu\", menu), fuzzy_closest(\"kopu\", []))\n\
-         print(fuzzy_matches(\"kopu\", menu, 2))\n\
-         print(fuzzy_matches(\"kopu\", menu, 0), \
-         fuzzy_matches(\"kopu\", menu, -1))\n\
+         let menu = [\"coffee\", \"tea\", \"milk\", \"sugar\", \"coffer\"]\n\
+         print(fuzzy_closest(\"coffx\", menu), fuzzy_closest(\"coffx\", []))\n\
+         print(fuzzy_matches(\"coffx\", menu, 2))\n\
+         print(fuzzy_matches(\"coffx\", menu, 0), \
+         fuzzy_matches(\"coffx\", menu, -1))\n\
          print(glob_match(\"*.gw\", \"main.gw\"), glob_match(\"*.gw\", \"main.rs\"))\n\
-         print(glob_match(\"kop?\", \"kopi\"), glob_match(\"kop?\", \"kop\"))\n\
-         print(glob_match(\"[a-z]*.txt\", \"catatan.txt\"), \
+         print(glob_match(\"coff?e\", \"coffee\"), glob_match(\"coff?e\", \"coff\"))\n\
+         print(glob_match(\"[a-z]*.txt\", \"notes.txt\"), \
          glob_match(\"[!a-z]*\", \"9lives\"), glob_match(\"[0-9][0-9]\", \"42\"))\n\
          print(glob_match(\"a\\\\*b\", \"a*b\"), glob_match(\"a\\\\*b\", \"axb\"))\n\
          print(glob_match(\"*\", \"\"), glob_match(\"\", \"\"), glob_match(\"[\", \"[\"))\n\
-         print(glob_filter(\"*.gw\", [\"main.gw\", \"lib.rs\", \"cek.gw\"]))\n\
+         print(glob_filter(\"*.gw\", [\"main.gw\", \"lib.rs\", \"check.gw\"]))\n\
          print(glob_any([\"*.md\", \"*.txt\"], \"README.md\"), \
          glob_any([\"*.md\", \"*.txt\"], \"main.gw\"))\n\
          print(glob_escape(\"a*b?[x]\"), \
@@ -1883,12 +1888,12 @@ fn stdlib_fuzzy_and_glob() {
     for needle in [
         "3 0 3",
         "1.0 1.0 0.0",
-        "some(kopi) none",
-        "[kopi]",
+        "some(coffee) none",
+        "[coffee, coffer]",
         "[] []",
         "true false",
         "true true true",
-        "[main.gw, cek.gw]",
+        "[main.gw, check.gw]",
         "a\\*b\\?\\[x\\] true",
     ] {
         assert!(out.contains(needle), "missing {needle}: {out}");
@@ -1908,41 +1913,41 @@ fn wasm_float_value_map() {
     // arrays, optionals, results, and records;
     // examples/wasm10.gw is the byte-identical native/Wasm run.
     // A float value crosses the i64 map slot as its bit pattern.
-    let source = "record Skor { nama: str, nilai: {str: float}, \
-         cadangan: {str: float} = {\"awal\": 0.5}, \
-         fn ambil(kunci: str) -> float = \
-         map_get(self.nilai, kunci, -1.0) }\n\
-         fn buat() -> {str: float} { return {\"x\": 1.5, \"y\": 2.0} }\n\
-         fn total(nilai: {str: float}) -> float { let acc = 0.0\n\
-         for kunci in nilai { acc += nilai[kunci] }\nreturn acc }\n\
-         let nilai = {\"a\": 1.5, \"b\": 2.0}\nprint(nilai)\n\
-         print(str(nilai) + \"!\")\nprint(nilai[\"a\"] + nilai[\"b\"])\n\
-         nilai[\"a\"] = 9.25\nnilai[\"c\"] = 0.1 + 0.2\nprint(nilai)\n\
-         nilai[\"a\"] += 0.75\nprint(nilai[\"a\"])\n\
-         print(map_get(nilai, \"b\", 99.0))\n\
-         print(map_get(nilai, \"z\", 99.0))\n\
-         print(str(map_has(nilai, \"c\")) + \" \" + \
-         str(\"c\" in nilai) + \" \" + str(\"z\" in nilai))\n\
-         print(str(map_del(nilai, \"a\")))\nprint(nilai)\n\
-         nilai[\"a\"] = 7.5\nprint(nilai)\nprint(len(nilai))\n\
-         print(map_values(nilai))\nprint(sum(map_values(nilai)))\n\
+    let source = "record Score { name: str, value: {str: float}, \
+         backup: {str: float} = {\"initial\": 0.5}, \
+         fn get(key: str) -> float = \
+         map_get(self.value, key, -1.0) }\n\
+         fn make() -> {str: float} { return {\"x\": 1.5, \"y\": 2.0} }\n\
+         fn total(value: {str: float}) -> float { let acc = 0.0\n\
+         for key in value { acc += value[key] }\nreturn acc }\n\
+         let value = {\"a\": 1.5, \"b\": 2.0}\nprint(value)\n\
+         print(str(value) + \"!\")\nprint(value[\"a\"] + value[\"b\"])\n\
+         value[\"a\"] = 9.25\nvalue[\"c\"] = 0.1 + 0.2\nprint(value)\n\
+         value[\"a\"] += 0.75\nprint(value[\"a\"])\n\
+         print(map_get(value, \"b\", 99.0))\n\
+         print(map_get(value, \"z\", 99.0))\n\
+         print(str(map_has(value, \"c\")) + \" \" + \
+         str(\"c\" in value) + \" \" + str(\"z\" in value))\n\
+         print(str(map_del(value, \"a\")))\nprint(value)\n\
+         value[\"a\"] = 7.5\nprint(value)\nprint(len(value))\n\
+         print(map_values(value))\nprint(sum(map_values(value)))\n\
          print(map_merge({\"a\": 1.5, \"b\": 2.0}, \
-         {\"b\": 9.5, \"c\": 3.5}))\nprint(total(nilai))\n\
-         for kunci in nilai { print(kunci + \"=\" + \
-         str(nilai[kunci])) }\n\
-         let kosong: {str: float} = {}\nprint(kosong)\n\
-         print(len(kosong))\nprint(buat())\nprint(total(kosong))\n\
-         print([nilai, kosong])\nprint(append([kosong], nilai))\n\
-         let mungkin: {str: float}? = nilai\nprint(mungkin)\n\
-         let kosong_mungkin: {str: float}? = none\n\
-         print(kosong_mungkin)\n\
-         let daftar: [{str: float}?] = [nilai, none]\nprint(daftar)\n\
-         let hasil: {str: float}! = ok(nilai)\nprint(hasil)\n\
-         let gagal: {str: float}! = err(\"kosong\")\nprint(gagal)\n\
-         let s = Skor{nama: \"kopi\", nilai: nilai}\nprint(s)\n\
-         print(s.ambil(\"b\"))\nprint(s.ambil(\"z\"))\nprint([s])\n\
-         s.nilai[\"baru\"] = 4.5\nprint(s.nilai)\nprint(s.cadangan)\n\
-         map_clear(s.cadangan)\nprint(s.cadangan)";
+         {\"b\": 9.5, \"c\": 3.5}))\nprint(total(value))\n\
+         for key in value { print(key + \"=\" + \
+         str(value[key])) }\n\
+         let empty: {str: float} = {}\nprint(empty)\n\
+         print(len(empty))\nprint(make())\nprint(total(empty))\n\
+         print([value, empty])\nprint(append([empty], value))\n\
+         let maybe: {str: float}? = value\nprint(maybe)\n\
+         let empty_maybe: {str: float}? = none\n\
+         print(empty_maybe)\n\
+         let list: [{str: float}?] = [value, none]\nprint(list)\n\
+         let result: {str: float}! = ok(value)\nprint(result)\n\
+         let failed: {str: float}! = err(\"empty\")\nprint(failed)\n\
+         let s = Score{name: \"coffee\", value: value}\nprint(s)\n\
+         print(s.get(\"b\"))\nprint(s.get(\"z\"))\nprint([s])\n\
+         s.value[\"new\"] = 4.5\nprint(s.value)\nprint(s.backup)\n\
+         map_clear(s.backup)\nprint(s.backup)";
     let project = Project::new(source);
     let out = execute(&mut project.gw("wasm"), true);
     let wat = String::from_utf8(out.stdout).unwrap();
@@ -1971,12 +1976,12 @@ fn wasm_float_value_map() {
          [{}, {b: 2.0, c: 0.3, a: 7.5}]\n\
          some({b: 2.0, c: 0.3, a: 7.5})\nnone\n\
          [[{b: 2.0, c: 0.3, a: 7.5}], []]\n\
-         ok({b: 2.0, c: 0.3, a: 7.5})\nerr(kosong)\n\
-         Skor{nama: kopi, nilai: {b: 2.0, c: 0.3, a: 7.5}, \
-         cadangan: {awal: 0.5}}\n2.0\n-1.0\n\
-         [Skor{nama: kopi, nilai: {b: 2.0, c: 0.3, a: 7.5}, \
-         cadangan: {awal: 0.5}}]\n\
-         {b: 2.0, c: 0.3, a: 7.5, baru: 4.5}\n{awal: 0.5}\n{}\n"
+         ok({b: 2.0, c: 0.3, a: 7.5})\nerr(empty)\n\
+         Score{name: coffee, value: {b: 2.0, c: 0.3, a: 7.5}, \
+         backup: {initial: 0.5}}\n2.0\n-1.0\n\
+         [Score{name: coffee, value: {b: 2.0, c: 0.3, a: 7.5}, \
+         backup: {initial: 0.5}}]\n\
+         {b: 2.0, c: 0.3, a: 7.5, new: 4.5}\n{initial: 0.5}\n{}\n"
     );
     // Mixed and unsupported map values still error by name.
     for (source, needle) in [

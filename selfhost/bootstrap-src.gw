@@ -1,16 +1,16 @@
-// Program subset contoh untuk selfhost/bootstrap.sh: kecil tapi
-// nyata, dan hanya memakai yang emit.gw sanggup emit hari ini
-// (fungsi int/str, let, assign, if/while/for-range, return,
-// print, operator biner, gabung str, panggilan fungsi).
-// bootstrap.sh mengemit berkas ini jadi C, membangunnya dengan
-// cc, dan menuntut keluarannya sama persis dengan `gw run`.
+// Subset example program for selfhost/bootstrap.sh: small but
+// real, and only uses what emit.gw can emit today
+// (int/str functions, let, assign, if/while/for-range, return,
+// print, binary operators, str join, function calls).
+// bootstrap.sh emits this file to C, builds it with
+// cc, and requires its output to match `gw run` exactly.
 
 fn label(n: int) -> str {
-    if n % 2 == 0 { return "genap" }
-    return "ganjil"
+    if n % 2 == 0 { return "even" }
+    return "odd"
 }
 
-fn jumlah(n: int) -> int {
+fn quantity(n: int) -> int {
     let total = 0
     let i = 1
     while i <= n {
@@ -20,15 +20,15 @@ fn jumlah(n: int) -> int {
     return total
 }
 
-fn sapa(nama: str) -> str {
-    return "halo, " + nama + "!"
+fn greet(name: str) -> str {
+    return "hello, " + name + "!"
 }
 
-let bintang = ""
+let stars = ""
 for i in range(5) {
-    bintang = bintang + "*"
-    print(i, label(i), jumlah(i))
+    stars = stars + "*"
+    print(i, label(i), quantity(i))
 }
-print(sapa("bootstrap"))
-print(bintang)
-print(jumlah(10))
+print(greet("bootstrap"))
+print(stars)
+print(quantity(10))

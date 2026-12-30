@@ -1,4 +1,4 @@
-"""Uji laporan pemakaian API dengan data ilustrasi, tanpa jaringan."""
+"""Test the API usage report with illustrative data, without network."""
 
 import json
 import subprocess
@@ -13,7 +13,7 @@ else:
 
 def line(**fields):
     return json.dumps({
-        "lang": "gw", "task": "sisa", "trial": "1", "input_tokens": 10,
+        "lang": "gw", "task": "remaining", "trial": "1", "input_tokens": 10,
         "output_tokens": 2, "seconds": 1.5, "passed": True, **fields,
     })
 
@@ -34,7 +34,7 @@ class UsageTests(unittest.TestCase):
         self.assertTrue(result["coverage"]["equal"])
         self.assertEqual(result["coverage"]["shared_passes"], 2)
         self.assertEqual(result["sessions"][0], {
-            "lang": "gw", "task": "sisa", "trial": "1", "attempts": 2,
+            "lang": "gw", "task": "remaining", "trial": "1", "attempts": 2,
             "first_pass": False, "passed": True, "input_tokens": 26,
             "output_tokens": 4, "total_tokens": 30, "seconds": 4,
         })
@@ -49,10 +49,10 @@ class UsageTests(unittest.TestCase):
         self.assertEqual((py["paired_median_tokens"], py["paired_median_seconds"]), (57, 5.75))
 
     def test_cli_mismatched_trials_and_unpaired_failure(self):
-        # Jumlah sesi sama, tetapi pasangan tugas-ulangan berbeda.
+        # Same session count, but different task-repetition pairs.
         lines = [line(), line(lang="py", trial="2"),
                  line(task="status", passed=False), line(task="status", passed=False),
-                 line(lang="py", task="belanja")]
+                 line(lang="py", task="shopping")]
         proc = cli(lines, "--json")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         result = json.loads(proc.stdout)
@@ -60,7 +60,7 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(result["coverage"]["observed_pairs"], 4)
         self.assertEqual(result["coverage"]["shared_passes"], 0)
         self.assertEqual(result["coverage"]["missing"]["py"], [
-            {"task": "sisa", "trial": "1"}, {"task": "status", "trial": "1"},
+            {"task": "remaining", "trial": "1"}, {"task": "status", "trial": "1"},
         ])
         self.assertEqual(len(result["sessions"]), 4)
         gw = result["summary"]["gw"]
@@ -71,34 +71,34 @@ class UsageTests(unittest.TestCase):
             self.assertIsNone(stats["paired_median_seconds"])
         text = cli(lines)
         self.assertEqual(text.returncode, 0, text.stderr)
-        self.assertIn("Peringatan: cakupan berbeda", text.stdout)
-        self.assertIn("lulus akhir: 1/2 (50.0%)", text.stdout)
+        self.assertIn("Warning: coverage differs", text.stdout)
+        self.assertIn("final pass: 1/2 (50.0%)", text.stdout)
 
     def test_cli_rejects_attempt_after_pass(self):
         proc = cli([line(), line(lang="py"), "", line(passed=False)], "--json")
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout, "")
-        self.assertIn("baris 4: sesi sudah lulus", proc.stderr)
+        self.assertIn("line 4: session already passed", proc.stderr)
 
     def test_partial_then_interrupted_is_not_a_failed_solution(self):
         partial = line(passed=False, limit=3, attempt=1)
         data = usage.summarize(usage.sessions([partial]))
         self.assertEqual(data["summary"]["gw"]["interrupted"]["pending"], 1)
         self.assertIsNone(data["summary"]["gw"]["pass_rate"])
-        stop = {"lang": "gw", "task": "sisa", "trial": "1", "status": "api_error",
+        stop = {"lang": "gw", "task": "remaining", "trial": "1", "status": "api_error",
                 "limit": 3, "attempt": 2}
         data = usage.summarize(usage.sessions([partial, stop]))
         self.assertIsNone(data["sessions"][0]["passed"])
         gw = data["summary"]["gw"]
         self.assertEqual(gw["interrupted"], {"pending": 0, "api_error": 1, "usage_missing": 0})
         self.assertEqual((gw["sessions"], gw["failed_tokens"], gw["unfinished_tokens"]), (0, 0, 12))
-        with self.assertRaisesRegex(ValueError, "terputus"):
+        with self.assertRaisesRegex(ValueError, "interrupted"):
             usage.sessions([partial, stop, line(attempt=2, limit=3)])
 
     def test_raw_log_separates_transport_and_missing_usage(self):
         raw = {"attempts": [json.loads(line()),
-                            {"lang": "py", "task": "sisa", "trial": "1", "error": "HTTP 429: internal"},
-                            {"lang": "py", "task": "sisa", "trial": "2", "input_tokens": None},
+                            {"lang": "py", "task": "remaining", "trial": "1", "error": "HTTP 429: internal"},
+                            {"lang": "py", "task": "remaining", "trial": "2", "input_tokens": None},
                             json.loads(line(trial="2", usage_missing=True, input_tokens=0, output_tokens=0))]}
         out = cli([json.dumps(raw)], "--json", "--raw")
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -115,7 +115,7 @@ class UsageTests(unittest.TestCase):
         solo = usage.summarize(runs)
         self.assertEqual(solo["coverage"]["shared_passes"], 0)
         self.assertIsNone(solo["summary"]["gw"]["paired_median_tokens"])
-        plan = [f"1\t{task}\t{lang}" for task in ("sisa", "status") for lang in ("gw", "py")]
+        plan = [f"1\t{task}\t{lang}" for task in ("remaining", "status") for lang in ("gw", "py")]
         data = usage.summarize(runs, plan)
         self.assertEqual(data["coverage"]["expected_pairs"], 2)
         self.assertEqual(data["coverage"]["observed_pairs"], 1)
@@ -142,18 +142,18 @@ class UsageTests(unittest.TestCase):
             for other in ("b", None):
                 with self.subTest(field=field, other=other):
                     labels = {field: other} if other else {}
-                    with self.assertRaisesRegex(ValueError, f"baris 2: {field}"):
+                    with self.assertRaisesRegex(ValueError, f"line 2: {field}"):
                         usage.sessions([line(**{field: "a"}), line(lang="py", **labels)])
 
     def test_invalid_records(self):
-        with self.assertRaisesRegex(ValueError, "tidak ada sesi"):
+        with self.assertRaisesRegex(ValueError, "no sessions"):
             usage.sessions(["", "  "])
         for bad in ("{", "[]", "{}", line(lang=""), line(task="  "), line(trial=1),
                     line(input_tokens=True), line(input_tokens=None), line(output_tokens=-1),
                     line(output_tokens=0.5), line(seconds=True), line(seconds=-1),
                     line(seconds=float("nan")), line(seconds=float("inf")), line(passed=1),
                     line(model=""), line(config=None)):
-            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "baris 2:"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "line 2:"):
                 usage.sessions(["", bad])
 
 

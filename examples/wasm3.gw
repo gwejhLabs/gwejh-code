@@ -9,13 +9,13 @@ enum Status { Pending, Done, Failed }
 record User {
     name: str,
     age: int = 0,
-    fn greet() -> str = "halo " + self.name
+    fn greet() -> str = "hello " + self.name
 }
 
-record Tugas {
-    judul: str,
+record Task {
+    title: str,
     status: Status = Status.Pending,
-    skor: int? = none,
+    score: int? = none,
 }
 
 fn label(s: Status) -> str {
@@ -26,12 +26,12 @@ fn label(s: Status) -> str {
     }
 }
 
-fn cari(n: int) -> int? {
+fn search(n: int) -> int? {
     if n > 0 { return n }
     return none
 }
 
-fn sapa(x: int? = none, s: Status = Status.Pending) -> int {
+fn greet(x: int? = none, s: Status = Status.Pending) -> int {
     return (x ?? 0) + int(s)
 }
 
@@ -41,46 +41,46 @@ print(label(s))
 print(label(Status.Failed))
 print(str(Status.Pending) + "!")
 print(int(Status.Failed))
-if s == Status.Done { print("sama") } else { print("beda") }
+if s == Status.Done { print("same") } else { print("different") }
 match s {
-    case Status.Done { print("selesai") }
-    else { print("belum") }
+    case Status.Done { print("done") }
+    else { print("not yet") }
 }
 
-let kosong: int? = none
-let isi: int? = 41
-print(kosong)
-print(isi)
-print(kosong ?? 42)
-print(isi ?? 42)
-print(kosong ?? isi ?? 99)
-print(cari(7) ?? -1)
-print(cari(0) ?? -1)
-print(len(kosong))
-print(len(isi))
-if isi == cari(41) { print("isi sama") } else { print("isi beda") }
-if kosong == cari(0) { print("kosong sama") } else { print("kosong beda") }
-if let x = isi { print(x + 1) } else { print("none") }
-if let y = kosong { print(y) } else { print("kosong") }
-let pilih = true ? isi : kosong
-print(pilih ?? -3)
-let negatif: int? = -7
-print(negatif)
-print(sapa())
-print(sapa(5, Status.Done))
+let empty: int? = none
+let contents: int? = 41
+print(empty)
+print(contents)
+print(empty ?? 42)
+print(contents ?? 42)
+print(empty ?? contents ?? 99)
+print(search(7) ?? -1)
+print(search(0) ?? -1)
+print(len(empty))
+print(len(contents))
+if contents == search(41) { print("same contents") } else { print("different contents") }
+if empty == search(0) { print("empty same") } else { print("empty different") }
+if let x = contents { print(x + 1) } else { print("none") }
+if let y = empty { print(y) } else { print("empty") }
+let choice = true ? contents : empty
+print(choice ?? -3)
+let negative: int? = -7
+print(negative)
+print(greet())
+print(greet(5, Status.Done))
 
-let nama: str? = "rina"
-let tanpa: str? = none
-print(nama)
-print(tanpa ?? "-")
-print(len(nama ?? ""))
-let aktif: bool? = true
-print(aktif)
-let suhu: float? = 36.5
-print(suhu ?? 0.0)
-let berikut: Status? = Status.Failed
-print(berikut)
-print(berikut ?? Status.Pending)
+let name: str? = "rina"
+let without: str? = none
+print(name)
+print(without ?? "-")
+print(len(name ?? ""))
+let active: bool? = true
+print(active)
+let temperature: float? = 36.5
+print(temperature ?? 0.0)
+let next: Status? = Status.Failed
+print(next)
+print(next ?? Status.Pending)
 
 let u: User? = User{name: "Rina", age: 20}
 let v: User? = none
@@ -90,12 +90,12 @@ print(u?.age ?? -1)
 print(u?.greet() ?? "-")
 print(v?.greet() ?? "-")
 
-let t = Tugas{judul: "laporan"}
+let t = Task{title: "report"}
 print(t.status)
-print(t.skor ?? -1)
+print(t.score ?? -1)
 t.status = Status.Done
-t.skor = 90
+t.score = 90
 print(t.status)
-print(t.skor)
-t.skor = none
-print(t.skor ?? -1)
+print(t.score)
+t.score = none
+print(t.score ?? -1)

@@ -5,22 +5,22 @@ import "std:fuzzy"
 import "std:glob"
 
 print(fuzzy_distance("kitten", "sitting"),
-    fuzzy_distance("kopi", "kopi"), fuzzy_distance("", "teh"))
-print(fuzzy_similarity("kopi", "kopi"),
+    fuzzy_distance("coffee", "coffee"), fuzzy_distance("", "tea"))
+print(fuzzy_similarity("coffee", "coffee"),
     fuzzy_similarity("", ""), fuzzy_similarity("abc", "xyz"))
-let menu = ["kopi", "teh", "susu", "gula", "kopiah"]
-print(fuzzy_closest("kopu", menu), fuzzy_closest("kopu", []))
-print(fuzzy_matches("kopu", menu, 2))
-print(fuzzy_matches("kopu", menu, 0),
-    fuzzy_matches("kopu", menu, -1))
+let menu = ["coffee", "tea", "milk", "sugar", "coffer"]
+print(fuzzy_closest("coffx", menu), fuzzy_closest("coffx", []))
+print(fuzzy_matches("coffx", menu, 2))
+print(fuzzy_matches("coffx", menu, 0),
+    fuzzy_matches("coffx", menu, -1))
 
 print(glob_match("*.gw", "main.gw"), glob_match("*.gw", "main.rs"))
-print(glob_match("kop?", "kopi"), glob_match("kop?", "kop"))
-print(glob_match("[a-z]*.txt", "catatan.txt"),
+print(glob_match("coff?e", "coffee"), glob_match("coff?e", "coff"))
+print(glob_match("[a-z]*.txt", "notes.txt"),
     glob_match("[!a-z]*", "9lives"), glob_match("[0-9][0-9]", "42"))
 print(glob_match("a\\*b", "a*b"), glob_match("a\\*b", "axb"))
 print(glob_match("*", ""), glob_match("", ""), glob_match("[", "["))
-print(glob_filter("*.gw", ["main.gw", "lib.rs", "cek.gw"]))
+print(glob_filter("*.gw", ["main.gw", "lib.rs", "check.gw"]))
 print(glob_any(["*.md", "*.txt"], "README.md"),
     glob_any(["*.md", "*.txt"], "main.gw"))
 print(glob_escape("a*b?[x]"),

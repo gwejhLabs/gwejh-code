@@ -64,7 +64,7 @@ fn guide_matches_the_compiler_and_runs_offline() {
         .output()
         .unwrap();
     assert!(run.status.success(), "{run:?}");
-    assert_eq!(run.stdout, b"sum=8\nNode{tag: iq, attrs: {id: abc, from: 628}, kids: [Node{tag: pair, attrs: {}, kids: []}]}\ntrue\ntrue\n-\n[id, from]\nid=abc\nfrom=628\ntrue\n1\n00ff6869425515\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n3.75\n0\n4\ntrue\n[]\n6\nhalo Rina 6 X\n42 Status08.Done\n[.menu, menu]\n[a, b] [1, 2, 3] -\n");
+    assert_eq!(run.stdout, b"sum=8\nNode{tag: iq, attrs: {id: abc, from: 628}, kids: [Node{tag: pair, attrs: {}, kids: []}]}\ntrue\ntrue\n-\n[id, from]\nid=abc\nfrom=628\ntrue\n1\n00ff6869425515\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n3.75\n0\n4\ntrue\n[]\n6\nhello Rina 6 X\n42 Status08.Done\n[.menu, menu]\n[a, b] [1, 2, 3] -\n");
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
 }
 
@@ -195,7 +195,7 @@ fn backend_failure_does_not_leak_generated_c() {
 fn release_and_default_agree_on_abi_and_branching() {
     let dir = Dir::new();
     let program = r#"
-        fn words() = ["satu", "dua"]
+        fn words() = ["one", "two"]
         fn pick(xs: [str], yes: bool) = yes ? xs[0] : xs[1]
         fn fact(n: int) -> int = n <= 1 ? 1 : n * fact(n - 1)
         print(pick(words(), false) + str(fact(5)))
@@ -212,6 +212,6 @@ fn release_and_default_agree_on_abi_and_branching() {
         assert!(build.status.success(), "{build:?}");
         let app = Command::new(dir.0.join("my app")).output().unwrap();
         assert!(app.status.success(), "{app:?}");
-        assert_eq!(app.stdout, b"dua120\n31\n5\n");
+        assert_eq!(app.stdout, b"two120\n31\n5\n");
     }
 }

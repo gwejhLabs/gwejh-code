@@ -122,7 +122,7 @@ fn builtin(name: &str) -> bool {
             | "get_or" | "map_clear" | "map_merge" | "floor" | "ceil" | "round" | "trunc"
             | "sqrt" | "pow" | "abs" | "sign" | "clamp" | "log" | "exp" | "sin" | "cos" | "tan"
             | "asin" | "acos" | "atan" | "atan2" | "pi" | "e" | "rand_int" | "rand_float"
-            | "choice" | "shuffle" | "wall_ms" | "format_wib" | "date_parts" | "parse_date"
+            | "choice" | "shuffle" | "wall_ms" | "format_wib" | "format_utc7" | "date_parts" | "parse_date"
             | "json_valid" | "json_get_str" | "json_get_int" | "json_get_float" | "json_get_bool"
             | "json_keys" | "json_len" | "json_stringify" | "json_escape" | "base64_encode"
             | "base64_decode" | "url_encode" | "url_decode" | "crc32" | "sha1" | "md5"
@@ -4555,7 +4555,7 @@ impl<'a> Body<'a, '_> {
             "cwd" | "home_dir" | "temp_dir" => Some((&[], Str)),
             "env_set" => Some((&[Str, Str], Bool)),
             "wall_ms" => Some((&[], Int)),
-            "format_wib" => Some((&[Int], Str)),
+            "format_wib" | "format_utc7" => Some((&[Int], Str)),
             "date_parts" => Some((&[Int], Array(Box::new(Int)))),
             "json_keys" => Some((&[Str], Array(Box::new(Str)))),
             "json_len" => Some((&[Str], Int)),

@@ -419,33 +419,32 @@ print("ok")
 The second example project lives in `examples/notes-project/`
 (the first is `examples/cashier-project/`). It has three `.gw` files:
 
-- `notes.gw` — the module: a `Catatan` record with a `label()`
+- `notes.gw` — the module: a `Note` record with a `label()`
   method, atomic JSON load/save at mode `0600`,
-  add/search/finish/delete.
+  add/search/done/delete.
 - `main.gw` — the entry point: reads `args()`, dispatches commands.
 - `notes_test.gw` — tests for the module.
 
-Run it (commands are Indonesian: `tambah` add, `list`, `cari`
-search, `selesai` finish, `hapus` delete):
+Run it:
 
 ```sh
-./gw run examples/notes-project/main.gw -- tambah beli kopi
-./gw run examples/notes-project/main.gw -- tambah belajar Gwejh Code
+./gw run examples/notes-project/main.gw -- add buy coffee
+./gw run examples/notes-project/main.gw -- add learn Gwejh Code
 ./gw run examples/notes-project/main.gw -- list
-# [ ] 1. beli kopi
-# [ ] 2. belajar Gwejh Code
-./gw run examples/notes-project/main.gw -- cari kopi
-./gw run examples/notes-project/main.gw -- selesai 1
-./gw run examples/notes-project/main.gw -- hapus 2
+# [ ] 1. buy coffee
+# [ ] 2. learn Gwejh Code
+./gw run examples/notes-project/main.gw -- search coffee
+./gw run examples/notes-project/main.gw -- done 1
+./gw run examples/notes-project/main.gw -- delete 2
 ./gw run examples/notes-project/main.gw -- list
-# [x] 1. beli kopi
+# [x] 1. buy coffee
 ./gw test examples/notes-project/notes_test.gw
 ./gw build examples/notes-project/main.gw -o notes
 ./notes list
 ```
 
-Data is stored in `catatan.json` in the current folder; override
-with `CATATAN_DB=/tmp/catatan.json`. Read `notes.gw` slowly: the
+Data is stored in `notes.json` in the current folder; override
+with `NOTES_DB=/tmp/notes.json`. Read `notes.gw` slowly: the
 pattern `json_parse` → check `len == 0` → `json_at`/`json_get` →
 `json_as_*_or`, and in reverse `json_array`/`json_object` →
 `json_set`/`json_push` → `json_stringify` → `write_file_atomic`,
@@ -453,9 +452,9 @@ is the standard way to persist structured data in Gwejh Code.
 
 Follow-up exercises for this project:
 
-1. Add a `list selesai` command showing only finished notes (use a
+1. Add a `list done` command showing only finished notes (use a
    comprehension with a filter).
-2. Add a `dibuat: int` field holding `wall_ms()` and display it
+2. Add a `created: int` field holding `wall_ms()` and display it
    with `format_wib`.
 3. Replace the manual JSON storage with `std:db` and compare which
    is more compact for this case.

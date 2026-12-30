@@ -1,7 +1,7 @@
-// FFI: panggil fungsi C dari library sistem.
-// Butuh cc + library-nya di mesin build; hasil build dinamis (bukan
-// statis standalone seperti program tanpa extern).
-// Tes headless: SDL_VIDEODRIVER=dummy ./gw run examples/ffi-sdl.gw
+// FFI: call C functions from a system library.
+// Needs cc + the library on the build machine; the build is dynamic
+// (not static standalone like a program without extern).
+// Headless test: SDL_VIDEODRIVER=dummy ./gw run examples/ffi-sdl.gw
 extern "m" fn sqrt(x: float) -> float
 extern "SDL2" fn SDL_Init(flags: int) -> int
 extern "SDL2" fn SDL_Quit()
@@ -12,4 +12,4 @@ let rc = SDL_Init(0x20) // SDL_INIT_VIDEO
 print(rc)
 if rc != 0 { print(SDL_GetError()) }
 SDL_Quit()
-print("selesai")
+print("done")

@@ -3878,14 +3878,15 @@ gc_arr gc_gzip_compress(gc_str data, gc_int level) {
 }
 
 /* ===== v0.8 stdlib ===== */
-/* gw_stdlib.c -- badan usulan stdlib 0.7.0, terisolasi dari gw.c.
- * Hanya memakai API publik gw.h. Helper static di gw.c (width, make_str,
- * arena_copy, scratch_alloc) diduplikasi seperlunya dengan awalan std_;
- * saat digabung ke gw.c, ganti dengan yang asli dan hapus duplikatnya.
- * Scratch malloc di sini CHECKED (NULL -> error recoverable), berbeda
- * dari scratch_alloc gw.c yang abort R004: input luar tidak boleh
- * menjatuhkan bot hanya karena alokasi sementara gagal. Nilai yang
- * keluar ke program tetap arena (gc_sb_finish/gc_array/gc_record). */
+/* gw_stdlib.c -- proposed stdlib 0.7.0 body, isolated from gw.c.
+ * Uses only the public gw.h API. Static gw.c helpers (width, make_str,
+ * arena_copy, scratch_alloc) are duplicated as needed with an std_
+ * prefix; when merged into gw.c, replace them with the originals and
+ * delete the duplicates. Scratch malloc here is CHECKED (NULL gives a
+ * recoverable error), unlike gw.c scratch_alloc which aborts R004:
+ * external input must not crash a bot just because a temporary
+ * allocation failed. Values returned to programs stay in the arena
+ * (gc_sb_finish/gc_array/gc_record). */
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -3899,7 +3900,7 @@ gc_arr gc_gzip_compress(gc_str data, gc_int level) {
 #include <sys/random.h>
 #endif
 
-/* ---------- helper dasar ---------- */
+/* ---------- basic helpers ---------- */
 static size_t std_width(int tag) {
     switch (tag) {
     case GC_BOOL: return sizeof(gc_bool);
@@ -3909,11 +3910,11 @@ static size_t std_width(int tag) {
     case GC_ARR: return sizeof(gc_arr);
     case GC_REC:
     case GC_MAP: return sizeof(void *);
-    default: return sizeof(gc_int); /* INT dan RANGE */
+    default: return sizeof(gc_int); /* INT and RANGES */
     }
 }
 static gc_str std_view(const char *data, gc_int len) {
-    return gc_string(data, len); /* cap 0, cp dihitung ulang: benar */
+    return gc_string(data, len); /* cap 0, cp computed again: correct */
 }
 static gc_str std_copy(const char *data, gc_int len) {
     gc_sb sb;
@@ -3926,7 +3927,7 @@ static gc_arr std_empty_arr(int tag, void *aux) {
     a.aux = aux;
     return a;
 }
-/* Bungkus satu nilai jadi [T] (pola decrypt_try). */
+/* Wrap one value as [T] (the decrypt_try pattern). */
 static gc_arr std_wrap_slot(gc_slot v, int tag, void *aux) {
     gc_arr a = gc_array(1, tag);
     a.aux = aux;
@@ -3958,7 +3959,7 @@ static int std_is_space(unsigned char c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
 }
 
-/* ---------- teks ---------- */
+/* ---------- text ---------- */
 gc_str gc_trim_left(gc_str s) {
     gc_int i = 0;
     while (i < s.len && std_is_space((unsigned char)s.data[i])) ++i;
@@ -3985,7 +3986,7 @@ gc_str gc_trim_chars(gc_str s, gc_str cutset) {
 static gc_str std_case(gc_str s, int upper) {
     gc_sb sb;
     gc_sb_init(&sb);
-    /* Salin per run yang tidak berubah supaya string besar tetap cepat. */
+    /* Copy unchanged runs so large strings stay fast. */
     gc_int run = 0;
     for (gc_int i = 0; i < s.len; ++i) {
         unsigned char c = (unsigned char)s.data[i];
@@ -4008,16 +4009,16 @@ gc_arr gc_split_limit(gc_str s, gc_str sep, gc_int max_parts) {
     if (!sep.len || s.len > GC_STD_MAX_TEXT) return std_empty_arr(GC_STR, NULL);
     gc_int limit = max_parts > 0 ? max_parts : GC_STD_MAX_PARTS;
     if (limit > GC_STD_MAX_PARTS) limit = GC_STD_MAX_PARTS;
-    /* Hitung dulu di scratch supaya array hasil tepat ukuran. */
+    /* Count first in scratch so the result array is exact-sized. */
     gc_int cap = 16, n = 0;
     gc_str *parts = std_malloc(sizeof(gc_str) * (size_t)cap);
     if (!parts) return std_empty_arr(GC_STR, NULL);
     gc_int start = 0;
     for (;;) {
         gc_int at = -1;
-        /* Batas eksplisit: sisa masuk bagian terakhir. Tanpa batas
-         * eksplisit, melebihi GC_STD_MAX_PARTS adalah error (di bawah),
-         * bukan penggabungan diam-diam. */
+        /* Explicit limit: the rest goes in the last part. Without an
+         * explicit limit, exceeding GC_STD_MAX_PARTS is an error
+         * (below), not silently joined. */
         if (max_parts <= 0 || n + 1 < limit) {
             for (gc_int i = start; i + sep.len <= s.len; ++i) {
                 if (memcmp(s.data + i, sep.data, (size_t)sep.len) == 0) { at = i; break; }
@@ -4153,7 +4154,7 @@ gc_arr gc_parse_int_try(gc_str s) {
     int neg = 0;
     if (s.data[0] == '+' || s.data[0] == '-') { neg = s.data[0] == '-'; i = 1; }
     if (i >= s.len) return std_empty_arr(GC_INT, NULL);
-    gc_int value = 0; /* akumulasi negatif, seperti gc_parse_int */
+    gc_int value = 0; /* accumulate negatively, like gc_parse_int */
     for (; i < s.len; ++i) {
         unsigned char c = (unsigned char)s.data[i];
         if (c < '0' || c > '9') return std_empty_arr(GC_INT, NULL);
@@ -4187,14 +4188,14 @@ gc_arr gc_parse_float_try(gc_str s) {
 }
 
 /* ---------- format ---------- */
-/* Satu placeholder: {} / {<10} / {>10} / {^10} / {0>5} / {nama}.
- * Mengembalikan panjang spesifikasi (termasuk kurung) atau -1. */
+/* One placeholder: {} / {<10} / {>10} / {^10} / {0>5} / {name}.
+ * Returns the specification length (including braces) or -1. */
 static gc_int std_fmt_spec(gc_str fmt, gc_int at, char *align, gc_int *width,
                            char *fill, gc_str *name) {
     *align = 0; *width = 0; *fill = ' '; name->data = NULL; name->len = 0;
     gc_int i = at + 1;
     if (i < fmt.len && fmt.data[i] == '}') return 2;
-    /* nama: [A-Za-z_][A-Za-z0-9_]* */
+    /* name: [A-Za-z_][A-Za-z0-9_]* */
     unsigned char c0 = i < fmt.len ? (unsigned char)fmt.data[i] : 0;
     if ((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
         gc_int start = i;
@@ -4320,7 +4321,7 @@ fail:
     return std_empty_arr(GC_STR, NULL);
 }
 
-/* ---------- array generik ---------- */
+/* ---------- generic arrays ---------- */
 static gc_slot std_elem(gc_arr a, gc_int i) {
     gc_slot v;
     memset(&v, 0, sizeof v);
@@ -4330,7 +4331,7 @@ static gc_slot std_elem(gc_arr a, gc_int i) {
 }
 static int std_elem_tag(gc_arr a) { return a.tag == GC_RANGE ? GC_INT : a.tag; }
 
-/* Salin array (range dimaterialisasi) ke array arena baru. */
+/* Copy an array (ranges materialized) to a new arena array. */
 static int std_materialize(gc_arr a, gc_int cap, gc_arr *out) {
     if (a.len < 0 || a.len > cap) return 0;
     gc_arr r = gc_array(a.len, std_elem_tag(a));
@@ -4348,7 +4349,7 @@ static int std_cmp_slot(gc_slot x, gc_slot y, int tag) {
     case GC_BOOL: return (x.b > y.b) - (x.b < y.b);
     case GC_FLOAT: {
         int xn = isnan(x.f), yn = isnan(y.f);
-        if (xn || yn) return xn == yn ? 0 : xn ? 1 : -1; /* NaN terakhir */
+        if (xn || yn) return xn == yn ? 0 : xn ? 1 : -1; /* NaN last */
         return (x.f > y.f) - (x.f < y.f);
     }
     case GC_STR:
@@ -4362,8 +4363,8 @@ static int std_cmp_slot(gc_slot x, gc_slot y, int tag) {
     }
 }
 
-/* Mergesort stabil di scratch checked; qsort tidak stabil dan
- * comparator-nya butuh global untuk tag. */
+/* Stable mergesort in checked scratch; qsort is not stable and its
+ * comparator would need a global for the tag. */
 static int std_mergesort(char *base, char *tmp, gc_int n, size_t w, int tag) {
     if (n < 2) return 1;
     gc_int mid = n / 2;
@@ -4409,7 +4410,7 @@ gc_arr gc_reverse_try(gc_arr a) {
     if (!std_materialize(a, GC_STD_MAX_SORT, &out))
         return std_empty_arr(GC_ARR, NULL);
     size_t w = std_width(out.tag);
-    char swap[sizeof(gc_arr)]; /* elemen terlebar: gc_arr/gc_str */
+    char swap[sizeof(gc_arr)]; /* widest element: gc_arr/gc_str */
     for (gc_int i = 0, j = out.len - 1; i < j; ++i, --j) {
         memcpy(swap, (char *)out.data + i * (gc_int)w, w);
         memcpy((char *)out.data + i * (gc_int)w, (char *)out.data + j * (gc_int)w, w);
@@ -4445,7 +4446,7 @@ gc_arr gc_unique_try(gc_arr a) {
 gc_int gc_arr_find(gc_arr a, gc_slot elem, int elem_tag) {
     if (elem_tag != std_elem_tag(a)) return -1;
     if (a.tag == GC_RANGE) {
-        /* O(1): range bisa sepanjang i64, jangan di-loop. */
+        /* O(1): ranges can be i64-long; do not loop. */
         if (elem.i >= a.first &&
             (uint64_t)elem.i - (uint64_t)a.first < (uint64_t)a.len)
             return (gc_int)((uint64_t)elem.i - (uint64_t)a.first);
@@ -4542,7 +4543,7 @@ gc_arr gc_json_keys(gc_rec j) {
     return gc_map_keys(j[6].m);
 }
 
-/* UTF-8 ketat: tolak overlong, surrogate, > U+10FFFF, terpotong. */
+/* UTF-8 strict: reject overlong, surrogates, > U+10FFFF, truncated. */
 static int std_utf8_valid(const char *data, gc_int len) {
     gc_int i = 0;
     while (i < len) {
@@ -4613,11 +4614,11 @@ static int std_hex4(JsonParser *p, uint32_t *out) {
     *out = v;
     return 1;
 }
-/* String JSON di posisi kutip pembuka; hasil arena, failed bila jelek. */
+/* JSON string at the opening quote; arena result, failure when bad. */
 static gc_str std_json_parse_string(JsonParser *p) {
     gc_sb sb;
     gc_sb_init(&sb);
-    ++p->pos; /* kutip pembuka */
+    ++p->pos; /* opening quote */
     gc_int run = p->pos;
     for (;;) {
         if (p->pos >= p->len) goto fail;
@@ -4627,7 +4628,7 @@ static gc_str std_json_parse_string(JsonParser *p) {
             ++p->pos;
             break;
         }
-        if (c < 0x20) goto fail; /* kontrol wajib ter-escape */
+        if (c < 0x20) goto fail; /* controls must be escaped */
         if (c != '\\') { ++p->pos; continue; }
         gc_sb_append(&sb, p->data + run, p->pos - run);
         ++p->pos;
@@ -4703,7 +4704,7 @@ static gc_rec std_json_parse_number(JsonParser *p) {
     if (!is_float) {
         gc_arr v = gc_parse_int_try(text);
         if (v.len) return gc_json_int(((gc_int *)v.data)[0]);
-        /* Terlalu besar untuk i64: turun ke float di bawah. */
+        /* Too large for i64: fall back to float below. */
     }
     {
         gc_arr v = gc_parse_float_try(text);
@@ -4854,7 +4855,7 @@ static int std_json_stringify_into(gc_sb *sb, gc_rec j, gc_int depth, gc_int *no
         break;
     case GC_JSON_FLOAT: {
         if (!isfinite(j[3].f)) return 0;
-        /* %.17g round-trip persis; gc_from_float %.15g bisa menggeser nilai. */
+        /* %.17g round-trips exactly; gc_from_float %.15g can shift values. */
         snprintf(buf, sizeof buf, "%.17g", j[3].f);
         gc_sb_append(sb, buf, (gc_int)strlen(buf));
         if (!strpbrk(buf, ".eE")) gc_sb_append(sb, ".0", 2);
@@ -4903,9 +4904,9 @@ gc_arr gc_json_stringify_try(gc_rec j) {
     return std_wrap_str(gc_sb_finish(&sb));
 }
 
-/* ---------- tanggal/waktu ---------- */
-/* Civil-from-days (algoritma Howard Hinnant), Gregorian proleptik,
- * hari 0 = 1970-01-01. Pembagian lantai untuk nilai negatif. */
+/* ---------- date/time ---------- */
+/* Civil-from-days (Howard Hinnant's algorithm), proleptic Gregorian,
+ * day 0 = 1970-01-01. Floor division for negative values. */
 static gc_int std_floor_div(gc_int a, gc_int b) {
     gc_int q = a / b;
     if ((a % b != 0) && ((a < 0) != (b < 0))) --q;
@@ -4919,7 +4920,7 @@ static gc_int std_days_in_month(gc_int y, gc_int m) {
     if (m == 2 && std_is_leap(y)) return 29;
     return days[m - 1];
 }
-/* Pecah epoch+offset; 0 bila offset di luar jangkauan/overflow. */
+/* Split epoch+offset; 0 when the offset is out of range/overflows. */
 static int std_date_split(gc_int epoch, gc_int offset_min,
                           gc_int *year, gc_int *month, gc_int *day,
                           gc_int *hour, gc_int *minute, gc_int *second,
@@ -4933,7 +4934,7 @@ static int std_date_split(gc_int epoch, gc_int offset_min,
     *hour = secs / 3600;
     *minute = (secs % 3600) / 60;
     *second = secs % 60;
-    *weekday = ((days % 7) + 11) % 7; /* 1970-01-01 Kamis (4) */
+    *weekday = ((days % 7) + 11) % 7; /* 1970-01-01 Thursday (4) */
     gc_int z = days + 719468;
     gc_int era = std_floor_div(z, 146097);
     gc_int doe = z - era * 146097;                        /* [0, 146096] */
@@ -4944,7 +4945,7 @@ static int std_date_split(gc_int epoch, gc_int offset_min,
     *day = doy - (153 * mp + 2) / 5 + 1;
     *month = mp + (mp < 10 ? 3 : -9);
     *year = y + (*month <= 2);
-    /* yearday: selisih hari dari 1 Jan tahun yang sama. */
+    /* yearday: days since Jan 1 of the same year. */
     gc_int before = 0;
     for (gc_int m = 1; m < *month; ++m) before += std_days_in_month(*year, m);
     *yearday = before + *day;
@@ -5037,7 +5038,7 @@ fail:
 
 gc_str gc_duration_str(gc_int seconds) {
     int neg = seconds < 0;
-    /* LLONG_MIN: ambil magnitudo sebagai unsigned. */
+    /* LLONG_MIN: take magnitude as unsigned. */
     uint64_t t = neg ? (uint64_t)(-(seconds + 1)) + 1 : (uint64_t)seconds;
     uint64_t days = t / 86400;
     uint64_t h = (t % 86400) / 3600, mi = (t % 3600) / 60, s = t % 60;
@@ -5078,7 +5079,7 @@ gc_bool gc_is_inf(gc_float x) { return isinf(x); }
 gc_bool gc_is_finite(gc_float x) { return isfinite(x); }
 gc_float gc_clamp_float(gc_float x, gc_float lo, gc_float hi) {
     if (lo > hi) { gc_float t = lo; lo = hi; hi = t; }
-    return x < lo ? lo : x > hi ? hi : x; /* NaN lolos apa adanya */
+    return x < lo ? lo : x > hi ? hi : x; /* NaN passes through as-is */
 }
 gc_int gc_clamp_int(gc_int x, gc_int lo, gc_int hi) {
     if (lo > hi) { gc_int t = lo; lo = hi; hi = t; }
@@ -5089,7 +5090,7 @@ gc_int gc_gcd(gc_int a, gc_int b) {
     uint64_t x = a < 0 ? (uint64_t)(-(a + 1)) + 1 : (uint64_t)a;
     uint64_t y = b < 0 ? (uint64_t)(-(b + 1)) + 1 : (uint64_t)b;
     while (y) { uint64_t r = x % y; x = y; y = r; }
-    /* gcd(LLONG_MIN,0) = 2^63 tidak muat: jenuhkan ke LLONG_MAX. */
+    /* gcd(LLONG_MIN,0) = 2^63 does not fit: saturate to LLONG_MAX. */
     return x > (uint64_t)LLONG_MAX ? LLONG_MAX : (gc_int)x;
 }
 gc_arr gc_lcm_try(gc_int a, gc_int b) {
@@ -5114,8 +5115,8 @@ gc_arr gc_pow_int_try(gc_int base, gc_int exp) {
         if (e) {
             b *= b;
             if (b > (__int128)LLONG_MAX || b < (__int128)LLONG_MIN) {
-                /* Basis meledak tapi bit berikutnya bisa saja nol:
-                 * hanya gagal bila masih ada bit 1 tersisa. */
+                /* The base overflows but remaining bits may be zero:
+                 * only fail when a 1 bit is still left. */
                 if (e) return std_empty_arr(GC_INT, NULL);
             }
         }
@@ -5131,7 +5132,7 @@ static int std_rand_u64(uint64_t *out) {
     while (got < sizeof *out) {
         ssize_t n = getrandom(p + got, sizeof *out - got, 0);
         if (n > 0) { got += (size_t)n; continue; }
-        break; /* fallback ke /dev/urandom */
+        break; /* fallback to /dev/urandom */
     }
     if (got == sizeof *out) return 1;
 #endif
@@ -5146,7 +5147,7 @@ static int std_rand_u64(uint64_t *out) {
     close(fd);
     return 1;
 }
-/* Nilai seragam [0, span), span>0, rejection sampling tanpa bias. */
+/* Uniform values in [0, span), span>0, unbiased rejection sampling. */
 static int std_rand_below(uint64_t span, uint64_t *out) {
     if (span == 1) { *out = 0; return 1; }
     uint64_t limit = (uint64_t)(-(int64_t)span) % span; /* 2^64 mod span */
@@ -5155,11 +5156,11 @@ static int std_rand_below(uint64_t span, uint64_t *out) {
         if (!std_rand_u64(&v)) return 0;
         if (v >= limit) { *out = v % span; return 1; }
     }
-    return 0; /* praktis mustahil; jangan loop selamanya */
+    return 0; /* practically impossible; do not loop forever */
 }
 gc_arr gc_rand_int_try(gc_int lo, gc_int hi) {
     if (lo > hi) return std_empty_arr(GC_INT, NULL);
-    uint64_t span = (uint64_t)hi - (uint64_t)lo + 1; /* 0 = seluruh i64 */
+    uint64_t span = (uint64_t)hi - (uint64_t)lo + 1; /* 0 = whole i64 */
     uint64_t draw;
     if (span == 0) {
         if (!std_rand_u64(&draw)) return std_empty_arr(GC_INT, NULL);
@@ -5200,7 +5201,7 @@ gc_arr gc_choice_try(gc_arr a) {
     return std_wrap_slot(std_elem(a, (gc_int)i), std_elem_tag(a), a.aux);
 }
 
-/* splitmix64: cepat, deterministik, bukan kriptografis. */
+/* splitmix64: fast, deterministic, not cryptographic. */
 static uint64_t std_splitmix64(uint64_t *state) {
     uint64_t z = (*state += 0x9e3779b97f4a7c15ULL);
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -5238,7 +5239,7 @@ gc_float gc_rng_float(gc_rec rng) {
     return (gc_float)(v >> 11) * (1.0 / 9007199254740992.0);
 }
 
-/* ---------- path ---------- */
+/* ---------- paths ---------- */
 gc_bool gc_path_valid(gc_str p) {
     for (gc_int i = 0; i < p.len; ++i) if (!p.data[i]) return 0;
     return 1;
@@ -5258,11 +5259,11 @@ gc_str gc_path_join(gc_str a, gc_str b) {
 
 gc_str gc_path_basename(gc_str p) {
     gc_int end = p.len;
-    while (end > 1 && p.data[end - 1] == '/') --end; /* slash ekor */
+    while (end > 1 && p.data[end - 1] == '/') --end; /* trailing slashes */
     if (!end) return std_view(".", 1);
     gc_int slash = -1;
     for (gc_int i = end - 1; i >= 0; --i) if (p.data[i] == '/') { slash = i; break; }
-    if (slash == end - 1) return std_view("/", 1); /* p hanya slash */
+    if (slash == end - 1) return std_view("/", 1); /* p is only slashes */
     return std_view(p.data + slash + 1, end - slash - 1);
 }
 gc_str gc_path_dirname(gc_str p) {
@@ -5291,8 +5292,8 @@ gc_str gc_path_stem(gc_str p) {
 gc_str gc_path_clean(gc_str p) {
     if (!p.len) return std_view(".", 1);
     int absolute = gc_path_is_absolute(p);
-    /* Tumpukan komponen sebagai (offset,len) ke p; scratch checked,
-     * gagal alokasi -> kembalikan p apa adanya (jangan abort). */
+    /* Component stack as (offset,len) into p; checked scratch,
+     * allocation failure returns p as-is (do not abort). */
     gc_int cap = 16, n = 0;
     gc_int *offs = std_malloc(sizeof(gc_int) * (size_t)cap * 2);
     if (!offs) return p;
@@ -5307,11 +5308,11 @@ gc_str gc_path_clean(gc_str p) {
         if (len == 2 && p.data[start] == '.' && p.data[start + 1] == '.') {
             if (n > 0 && !(offs[(n - 1) * 2 + 1] == 2 &&
                            p.data[offs[(n - 1) * 2]] == '.')) {
-                --n; /* batalkan komponen sebelumnya */
+                --n; /* undo the previous component */
                 continue;
             }
-            if (absolute) continue; /* .. di root dibuang */
-            /* relatif: pertahankan .. */
+            if (absolute) continue; /* .. at the root is dropped */
+            /* relative: keep .. */
         }
         if (n == cap) {
             gc_int *next = realloc(offs, sizeof(gc_int) * (size_t)cap * 4);
@@ -5351,7 +5352,7 @@ gc_bool gc_path_is_within(gc_str base, gc_str p) {
     return q.len == b.len || q.data[b.len] == '/';
 }
 
-/* ---------- assert / tes ---------- */
+/* ---------- assert / tests ---------- */
 static void std_fail_at(gc_int loc, const char *what, gc_str msg) {
     if (loc) fprintf(stderr, "%s:%lld:%lld ", gc_file, loc >> 32,
                      loc & 0xffffffffLL);

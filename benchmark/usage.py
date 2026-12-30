@@ -1,4 +1,4 @@
-"""Ringkas pemakaian API dari JSONL per percobaan, tanpa memanggil model."""
+"""Summarize API usage from per-attempt JSONL, without calling a model."""
 
 import argparse
 import json
@@ -13,7 +13,7 @@ def duration(value):
 
 
 def sessions(lines, *, required=None):
-    """Validasi sebelum merangkum ataupun menambahkan percobaan ke log."""
+    """Validate before summarizing or appending an attempt to the log."""
     runs = {}
     metadata = {}
     for line_no, line in enumerate(lines, 1):
@@ -22,24 +22,24 @@ def sessions(lines, *, required=None):
         try:
             row = json.loads(line) if isinstance(line, str) else line
             if not isinstance(row, dict):
-                raise ValueError("setiap baris harus berupa objek JSON")
+                raise ValueError("each line must be a JSON object")
             if required and any(row.get(k) != v for k, v in required.items()):
-                raise ValueError("model, konfigurasi, panduan atau batas berbeda; pisahkan log")
+                raise ValueError("model, configuration, guide or limit differs; separate the logs")
             key = tuple(row[field] for field in ("lang", "task", "trial"))
             if not all(isinstance(v, str) and v.strip() for v in key):
-                raise ValueError("lang, task, trial harus teks nonkosong")
+                raise ValueError("lang, task, trial must be non-empty text")
 
-            # Tiap penanda boleh tidak ada, tetapi harus konsisten di seluruh log.
+            # Each marker may be absent, but must be consistent across the whole log.
             for field in ("model", "config", "guide", "limit"):
                 value = row.get(field)
                 is_label = isinstance(value, str) and value.strip()
                 is_config = field == "config" and isinstance(value, dict)
                 valid = type(value) is int and value > 0 if field == "limit" else is_label or is_config
                 if field in row and not valid:
-                    raise ValueError(f"{field} tidak valid")
+                    raise ValueError(f"{field} is invalid")
                 marker = json.dumps(value, sort_keys=True, allow_nan=False)
                 if metadata.setdefault(field, marker) != marker:
-                    raise ValueError(f"{field} tidak konsisten; gunakan log terpisah")
+                    raise ValueError(f"{field} is inconsistent; use a separate log")
 
             run = runs.setdefault(key, {
                 "lang": key[0], "task": key[1], "trial": key[2],
@@ -47,17 +47,17 @@ def sessions(lines, *, required=None):
                 "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "seconds": 0,
             })
             if run["passed"]:
-                raise ValueError("sesi sudah lulus; gunakan trial baru")
+                raise ValueError("session already passed; use a new trial")
             if "interrupted" in run:
-                raise ValueError("sesi sudah terputus; gunakan trial baru")
+                raise ValueError("session already interrupted; use a new trial")
             expected = run["attempts"] + 1
             if "attempt" in row or "limit" in row:
                 if type(row.get("attempt")) is not int or row["attempt"] != expected:
-                    raise ValueError(f"attempt berikutnya harus {expected}")
+                    raise ValueError(f"next attempt must be {expected}")
             if "limit" in row and expected > row["limit"]:
-                raise ValueError("batas percobaan tercapai")
+                raise ValueError("attempt limit reached")
 
-            # Jangan mengubah kegagalan penyedia atau data hilang menjadi kode salah.
+            # Do not turn provider failures or missing data into wrong code.
             status = row.get("status")
             if row.get("error"):
                 status = "api_error"
@@ -67,8 +67,8 @@ def sessions(lines, *, required=None):
                 run["interrupted"] = status
                 run["passed"] = None
                 run["attempts"] += 1
-                # Rekam usage/waktu parsial yang diberikan provider, tanpa
-                # menganggap kolom hilang sebagai nol atau hasil kode gagal.
+                # Record partial usage/time given by the provider, without
+                # treating missing fields as zero or as a failed code result.
                 partial = tuple(row.get(field) for field in ("input_tokens", "output_tokens"))
                 for field, count in zip(("input_tokens", "output_tokens"), partial):
                     if type(count) is int and count >= 0:
@@ -80,16 +80,16 @@ def sessions(lines, *, required=None):
                 continue
             counts = (row["input_tokens"], row["output_tokens"])
             if not all(type(n) is int and n >= 0 for n in counts) or not sum(counts):
-                raise ValueError("token perlu bilangan bulat nonnegatif dengan total positif")
+                raise ValueError("tokens need non-negative integers with a positive total")
             elapsed, passed = row["seconds"], row["passed"]
             if not duration(elapsed):
-                raise ValueError("seconds tidak valid")
+                raise ValueError("seconds is invalid")
             if "model_seconds" in row or "test_seconds" in row:
                 parts = row["model_seconds"], row["test_seconds"]
                 if not all(map(duration, parts)) or not math.isclose(sum(parts), elapsed):
-                    raise ValueError("seconds tidak sesuai dengan waktu model dan tes")
+                    raise ValueError("seconds does not match model and test time")
             if type(passed) is not bool:
-                raise ValueError("passed harus true/false")
+                raise ValueError("passed must be true/false")
             if expected == 1:
                 run["first_pass"] = passed
             run["attempts"] += 1
@@ -99,15 +99,15 @@ def sessions(lines, *, required=None):
             run["total_tokens"] += sum(counts)
             run["seconds"] += elapsed
             if not math.isfinite(run["seconds"]):
-                raise ValueError("total seconds terlalu besar")
+                raise ValueError("total seconds too large")
         except KeyError as exc:
-            raise ValueError(f"baris {line_no}: kolom {exc} tidak ada") from exc
+            raise ValueError(f"line {line_no}: field {exc} is missing") from exc
         except json.JSONDecodeError as exc:
-            raise ValueError(f"baris {line_no}: JSON tidak valid di posisi {exc.colno}") from exc
+            raise ValueError(f"line {line_no}: invalid JSON at position {exc.colno}") from exc
         except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError(f"baris {line_no}: {exc}") from exc
+            raise ValueError(f"line {line_no}: {exc}") from exc
     if not runs:
-        raise ValueError("tidak ada sesi")
+        raise ValueError("no sessions")
     limit = json.loads(metadata["limit"])
     for run in runs.values():
         if limit and run["passed"] is False and run["attempts"] < limit:
@@ -122,7 +122,7 @@ def summarize(runs, schedule=None):
     for row in rows:
         by_lang[row["lang"]][row["task"], row["trial"]] = row
 
-    # Rencana opsional mendeteksi pasangan yang seluruh bahasanya belum tercatat.
+    # The optional plan detects pairs whose languages are not all recorded yet.
     observed = set().union(*by_lang.values())
     expected = observed.copy()
     if schedule is not None:
@@ -130,15 +130,15 @@ def summarize(runs, schedule=None):
         for i, line in enumerate(schedule, 1):
             fields = line.split()
             if len(fields) != 3:
-                raise ValueError(f"jadwal baris {i}: perlu trial, task, lang")
+                raise ValueError(f"schedule line {i}: need trial, task, lang")
             trial, task, lang = fields
             if (lang, task, trial) in planned:
-                raise ValueError(f"jadwal baris {i}: sesi duplikat")
+                raise ValueError(f"schedule line {i}: duplicate session")
             planned.add((lang, task, trial))
             expected.add((task, trial))
             by_lang.setdefault(lang, {})
         if not runs.keys() <= planned or len(planned) != len(expected) * len(by_lang):
-            raise ValueError("jadwal tidak lengkap atau sesi berada di luar jadwal")
+            raise ValueError("schedule is incomplete or a session is outside the schedule")
     shared = set.intersection(*[
         {key for key, row in data.items() if row["passed"]} for data in by_lang.values()
     ]) if len(by_lang) > 1 else set()
@@ -157,7 +157,7 @@ def summarize(runs, schedule=None):
         attempts = sum(row["attempts"] for row in data.values())
         seconds = sum(row["seconds"] for row in data.values())
         if not math.isfinite(seconds):
-            raise ValueError("total seconds terlalu besar")
+            raise ValueError("total seconds too large")
         summary[lang] = {
             "sessions": n, "attempts": attempts,
             "mean_attempts": (attempts - sum(r["attempts"] for r in unfinished)) / n if n else None,
@@ -194,47 +194,47 @@ def report(runs, as_json=False, schedule=None):
         return
 
     coverage = result["coverage"]
-    print(f"Pasangan tugas-ulangan lulus di semua bahasa: {coverage['shared_passes']}"
-          f" dari {coverage['expected_pairs']} pasangan; {coverage['observed_pairs']} teramati.")
+    print(f"Task-repetition pairs passing in all languages: {coverage['shared_passes']}"
+          f" of {coverage['expected_pairs']} pairs; {coverage['observed_pairs']} observed.")
     if len(result["summary"]) == 1:
-        print("Hanya satu bahasa; median perbandingan tidak tersedia.")
+        print("Only one language; comparison median unavailable.")
     elif not coverage["equal"]:
-        print("Peringatan: cakupan berbeda. Persentase hanya memakai sesi tercatat; "
-              "sesi yang hilang tidak dihitung sebagai lulus atau gagal.")
+        print("Warning: coverage differs. Percentages only use recorded sessions; "
+              "missing sessions are not counted as passed or failed.")
     for lang, stats in result["summary"].items():
         n = stats["sessions"]
         missing = len(coverage["missing"][lang])
         extra = stats["interrupted"]
-        print(f"{lang}: {n} sesi selesai, {missing} hilang, {stats['attempts']} percobaan terukur")
+        print(f"{lang}: {n} completed sessions, {missing} missing, {stats['attempts']} measured attempts")
         if any(extra.values()):
-            print(f"  Di luar tingkat kelulusan: {extra['api_error']} galat API, "
-                  f"{extra['usage_missing']} tanpa usage, {extra['pending']} belum selesai. "
-                  f"Biaya sebelumnya: {stats['unfinished_tokens']} token terukur.")
+            print(f"  Outside the pass rate: {extra['api_error']} API errors, "
+                  f"{extra['usage_missing']} without usage, {extra['pending']} unfinished. "
+                  f"Prior cost: {stats['unfinished_tokens']} measured tokens.")
         if n:
-            print(f"  Lulus pertama: {stats['first_pass']}/{n} ({stats['first_pass_rate']:.1%}); "
-                  f"lulus akhir: {stats['passed']}/{n} ({stats['pass_rate']:.1%}); "
-                  f"rata-rata {stats['mean_attempts']:.2f} percobaan/sesi selesai")
-        print(f"  Terukur: {stats['total_tokens']} token, {stats['total_seconds']:g} detik; "
-              f"sesi gagal: {stats['failed_tokens']} token, {stats['failed_seconds']:g} detik")
-        median = (f"{stats['paired_median_tokens']} token, {stats['paired_median_seconds']:g} detik"
+            print(f"  First pass: {stats['first_pass']}/{n} ({stats['first_pass_rate']:.1%}); "
+                  f"final pass: {stats['passed']}/{n} ({stats['pass_rate']:.1%}); "
+                  f"mean {stats['mean_attempts']:.2f} attempts/completed session")
+        print(f"  Measured: {stats['total_tokens']} tokens, {stats['total_seconds']:g} seconds; "
+              f"failed sessions: {stats['failed_tokens']} tokens, {stats['failed_seconds']:g} seconds")
+        median = (f"{stats['paired_median_tokens']} tokens, {stats['paired_median_seconds']:g} seconds"
                   if coverage["shared_passes"] else "-")
-        print(f"  Median pasangan lulus bersama (termasuk revisi): {median}")
+        print(f"  Median of shared passing pairs (including revisions): {median}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--json", action="store_true", help="tampilkan ringkasan dan rincian sesi dalam JSON")
-    parser.add_argument("--raw", action="store_true", help="baca attempts dari raw.json eksperimen lama")
-    parser.add_argument("--plan", type=argparse.FileType("r", encoding="utf-8"), help="jadwal TSV dari trial.py plan")
+    parser.add_argument("--json", action="store_true", help="show summary and session details as JSON")
+    parser.add_argument("--raw", action="store_true", help="read attempts from an old experiment raw.json")
+    parser.add_argument("--plan", type=argparse.FileType("r", encoding="utf-8"), help="TSV schedule from trial.py plan")
     parser.add_argument("log", type=argparse.FileType("r", encoding="utf-8"), nargs="?", default=sys.stdin,
-                        help="berkas JSONL (bawaan: stdin)")
+                        help="JSONL file (default: stdin)")
     args = parser.parse_args()
     try:
         lines = args.log
         if args.raw:
             doc = json.load(lines)
             if not isinstance(doc, dict) or not isinstance(doc.get("attempts"), list):
-                raise ValueError("perlu objek dengan daftar attempts")
+                raise ValueError("need an object with an attempts list")
             lines = doc["attempts"]
             for row in lines:
                 if isinstance(row, dict) and (row.get("input_tokens") is None or row.get("output_tokens") is None):

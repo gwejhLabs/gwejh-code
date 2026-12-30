@@ -1,14 +1,14 @@
-fn cari(kode: int) -> str? {
-    if kode == 1 { return "satu" }
-    if kode == 2 { return "dua" }
+fn search(code: int) -> str? {
+    if code == 1 { return "one" }
+    if code == 2 { return "two" }
     return none
 }
-let a: str? = cari(1)
-let b: str? = cari(9)
+let a: str? = search(1)
+let b: str? = search(9)
 print(a, b)
-print(a ?? "cadangan", b ?? "cadangan", b ?? ("cad" + "angan"))
-print(is_none(a), is_none(b), a == cari(1), a != b, cari(9) == b)
+print(a ?? "backup", b ?? "backup", b ?? ("cad" + "angan"))
+print(is_none(a), is_none(b), a == search(1), a != b, search(9) == b)
 b = "diisi"
-print(b, b ?? "cadangan")
+print(b, b ?? "backup")
 let c = a
 print(c, c == a)

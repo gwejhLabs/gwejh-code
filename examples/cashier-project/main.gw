@@ -1,7 +1,7 @@
 import "stock.gw"
 fn main() {
-    let db = "/tmp/kasir-stok.json"
-    print("kopi:", stok_tambah(db, "kopi", 3))
-    print("gula:", stok_tambah(db, "gula", 5))
-    print("kopi sekarang:", stok_ambil(db, "kopi"))
+    let db = "/tmp/cashier-stock.json"
+    print("coffee:", stock_add(db, "coffee", 3))
+    print("sugar:", stock_add(db, "sugar", 5))
+    print("coffee now:", stock_get(db, "coffee"))
 }

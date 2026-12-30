@@ -3,10 +3,10 @@ import "std:ratelimit"
 import "std:diff"
 
 let cache = cache_new(2, 1000)
-cache.set("a", "satu", 0)
-cache.set("b", "dua", 0)
+cache.set("a", "one", 0)
+cache.set("b", "two", 0)
 print(cache.get("a", 10))
-cache.set("c", "tiga", 20)
+cache.set("c", "three", 20)
 print(is_none(cache.get("b", 30)))
 print(cache.get("c", 30))
 print(cache.size())
@@ -25,7 +25,7 @@ print(limit.allow("budi", 1000))
 print(limit.reset("rina"))
 print(limit.allow("rina", 1000))
 
-for line in diff_lines("satu\ndua\ntiga", "satu\nDUA\ntiga\nempat") {
+for line in diff_lines("one\ntwo\nthree", "one\nTWO\nthree\nfour") {
     print(line)
 }
 print(diff_changed("a", "a"), diff_count("a\nb", "a\nc"))

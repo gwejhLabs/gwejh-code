@@ -27,7 +27,7 @@ print(len(attrs))
 // Also: len(xs), xs[0], min/max/cumsum/range, && || !, return, print/str/== on records/maps/arrays.
 // import "lib.gw" (functions+records+consts only), bitwise, append/slice, file/args/TCP/crypto:
 let raw = unhex("00ff") + bytes("hi")
-print(hex(raw) + str(len(raw)) + str(raw[1]) + str(0xff & 0x0f))
+print(hex(raw) + str(len(raw)) + str(raw[1]) + str(0xff & 0x0F))
 print(hex(sha256(bytes("abc"))))
 print(1.5 + 2.25) // float: + - * / %, comparisons, float(int|str), int(float) truncates; no int/float mixing
 print(len(aes_gcm_decrypt_try(raw, raw, raw, raw))) // decrypt_try -> [bytes]: [] on any failure, [plain] on success
@@ -52,7 +52,7 @@ print(len("héllo🌏")) // len(str) O(1): codepoint count cached in the string 
 // optional T?/none/??/?. , result T!/ok/err/try, enum+match, tuple+
 // destructuring, fn values/lambdas with by-reference closure capture, comprehensions, for i,x,
 // break/continue, interpolation "${x}", format, print(a,b), in, slice xs[1:].
-record User08 { name: str, age: int = 0, fn greet() -> str = "halo " + self.name }
+record User08 { name: str, age: int = 0, fn greet() -> str = "hello " + self.name }
 enum Status08 { Pending, Done }
 fn total08(...nums: int) -> int = sum(nums)
 let u08 = User08{name: "Rina", age: 20}
@@ -62,6 +62,6 @@ print(maybe08 ?? 42, Status08.Done)
 print(regex_find("^\\.([a-z]+)", ".menu"))
 print(split("a,b", ","), sort([3, 1, 2]), json_get_str("{\"a\":1}", "a", "-"))
 // Stdlib: trim/lower/upper/replace/join/reverse/unique, math, rand_int,
-// base64/url/crc32/sha1/md5, path_*, list_dir, env_get, wall_ms/format_wib,
+// base64/url/crc32/sha1/md5, path_*, list_dir, env_get, wall_ms/format_wib/format_utc7,
 // run_cmd(argv,timeout,max)->(int,str,str) without a shell, assert/assert_eq,
 // gw test FILE, import "std:queue"|"std:set"|"std:http".

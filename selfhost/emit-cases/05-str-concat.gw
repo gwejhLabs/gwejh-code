@@ -1,9 +1,9 @@
-fn sapa(nama: str) -> str {
-    return "halo, " + nama + "!"
+fn greet(name: str) -> str {
+    return "hello, " + name + "!"
 }
 let a = "gwejh"
 let b = a + "-" + "code"
-print(sapa("dunia"), b, b == "gwejh-code", b != "lain", a + "")
+print(greet("world"), b, b == "gwejh-code", b != "other", a + "")
 b = b + " v2"
-print(b, sapa(a + " " + b))
-print("kutip \"di dalam\" dan garis \\ miring")
+print(b, greet(a + " " + b))
+print("quote \"inside\" and a \\ slash")

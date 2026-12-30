@@ -139,18 +139,18 @@ ahead of Go on the lab machine.
 ## Version 1.5.2 — routing, safe SQL, terminal UI, new modules
 
 `std:http` can route now: `http_router_new()`, `add("GET",
-"/halo/:nama", handler)`, then `serve(port, max_requests)` in a
+"/hello/:name", handler)`, then `serve(port, max_requests)` in a
 `spawn`. The handler gets `(params, query, body, headers)` and
 returns `http_reply(200, ...)` or `http_json_reply(...)`; unknown
 paths answer 404 and wrong methods 405, with caps on target,
 headers, and body. `std:sql` binds values safely:
-`db.exec_params("INSERT INTO barang (nama) VALUES (?)", [nama])`
+`db.exec_params("INSERT INTO item (name) VALUES (?)", [name])`
 never turns data into SQL text, and `db.tx(fn(tx: SqlDb) -> bool
 { ... })` rolls back when the handler returns false. `std:ui`
 renders `ui_table`, menus (`ui_select_render`, `ui_choose`), and
 `ui_confirm` in the terminal — still no GUI toolkit. Three modules
 are new: `std:uuid`, `std:base32`, and `std:jsonpath`
-(`jsonpath_str(doc, "$.toko.nama", "?")`). Run
+(`jsonpath_str(doc, "$.shop.name", "?")`). Run
 `./gw run examples/stdlib3.gw` and `./gw run examples/sqlite.gw`.
 
 ## Version 1.5.1 — self-hosting checker follows imports

@@ -1,30 +1,30 @@
-// Inheritance, interface, trait: Dog/Cat mewarisi Animal dan
-// meng-override speak(); dispatch dinamis lewat vtable, jadi
-// nilai Animal/Speaker memanggil override konkretnya. Greeter
-// adalah trait dengan method default greet().
+// Inheritance, interfaces, traits: Dog/Cat inherit Animal and
+// override speak(); dispatch is dynamic through a vtable, so an
+// Animal/Speaker value calls its concrete override. Greeter
+// is a trait with a default greet() method.
 interface Speaker {
     fn speak() -> str
 }
 trait Greeter {
     fn name() -> str
-    fn greet() -> str = "halo, " + self.name()
+    fn greet() -> str = "hello, " + self.name()
 }
 record Animal implements Speaker, Greeter {
     label: str,
     fn name() -> str = self.label
     fn speak() -> str = "..."
-    fn describe() -> str = self.label + " bilang " + self.speak()
+    fn describe() -> str = self.label + " says " + self.speak()
 }
 record Dog extends Animal {
     breed: str,
-    fn speak() -> str = "guk"
+    fn speak() -> str = "woof"
 }
 record Cat extends Animal {
-    fn speak() -> str = "meong"
+    fn speak() -> str = "meow"
 }
 fn announce(s: Speaker) -> str = s.speak()
 fn label_of(a: Animal) -> str = a.describe()
-let d = Dog{label: "Bimo", breed: "kampung"}
+let d = Dog{label: "Bimo", breed: "mixed"}
 let c = Cat{label: "Mimi"}
 print(d.greet(), d.breed)
 print(announce(d), announce(c))

@@ -9,6 +9,6 @@ for i in range(2, 6) {
     }
 }
 for i in range(0) {
-    print("tak pernah")
+    print("never")
 }
-print("akhir")
+print("end")

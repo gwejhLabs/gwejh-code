@@ -14,25 +14,25 @@ ident:sum
 op:(
 ident:xs
 op:)
-comment:// komentar
+comment:// comment
 keyword:let
-ident:harga
+ident:price
 op:=
 int:12_500
 keyword:let
-ident:rasio
+ident:ratio
 op:=
 float:1.5
 keyword:let
-ident:nama
+ident:name
 op:=
-string:"stok \"aman\""
+string:"stock \"safe\""
 keyword:if
-ident:harga
+ident:price
 op:>=
 int:100
 op:&&
-ident:nama
+ident:name
 op:!=
 string:""
 op:{
@@ -47,6 +47,6 @@ int:2
 op:]
 op:)
 op:+
-ident:harga
+ident:price
 op:)
 op:}

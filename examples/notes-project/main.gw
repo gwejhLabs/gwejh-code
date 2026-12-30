@@ -1,31 +1,31 @@
-// Aplikasi catatan baris perintah.
-//   ./gw run examples/notes-project/main.gw -- tambah beli kopi
+// Command-line notes app.
+//   ./gw run examples/notes-project/main.gw -- add buy coffee
 //   ./gw run examples/notes-project/main.gw -- list
-//   ./gw run examples/notes-project/main.gw -- cari kopi
-//   ./gw run examples/notes-project/main.gw -- selesai 1
-//   ./gw run examples/notes-project/main.gw -- hapus 1
-// Berkas data bawaan catatan.json di folder saat ini;
-// ganti lewat variabel lingkungan CATATAN_DB.
+//   ./gw run examples/notes-project/main.gw -- search coffee
+//   ./gw run examples/notes-project/main.gw -- done 1
+//   ./gw run examples/notes-project/main.gw -- delete 1
+// Default data file notes.json in the current folder;
+// override it with the NOTES_DB environment variable.
 import "notes.gw"
 
-fn bantuan() {
-    print("pemakaian: main.gw -- <perintah> [isi]")
-    print("  tambah <judul>   tambah catatan")
-    print("  list             tampilkan semua catatan")
-    print("  cari <kata>      cari catatan dari judulnya")
-    print("  selesai <id>     tandai catatan selesai")
-    print("  hapus <id>       hapus catatan")
+fn help() {
+    print("usage: main.gw -- <command> [text]")
+    print("  add <title>      add a note")
+    print("  list             show all notes")
+    print("  search <word>    search notes by title")
+    print("  done <id>        mark a note done")
+    print("  delete <id>      delete a note")
 }
 
-fn tampil(daftar: [Catatan]) {
-    if len(daftar) == 0 {
-        print("(belum ada catatan)")
+fn show(list: [Note]) {
+    if len(list) == 0 {
+        print("(no notes yet)")
         return
     }
-    for c in daftar { print(c.label()) }
+    for c in list { print(c.label()) }
 }
 
-fn id_dari(a: [str]) -> int {
+fn id_from(a: [str]) -> int {
     if len(a) < 2 { return -1 }
     let id = parse_int_try(a[1])
     return len(id) == 0 ? -1 : id[0]
@@ -33,36 +33,36 @@ fn id_dari(a: [str]) -> int {
 
 fn main() {
     let a = args()
-    let db = env_get("CATATAN_DB", "catatan.json")
+    let db = env_get("NOTES_DB", "notes.json")
     if len(a) == 0 {
-        bantuan()
+        help()
         return
     }
-    let perintah = a[0]
-    if perintah == "tambah" {
+    let command = a[0]
+    if command == "add" {
         if len(a) < 2 {
-            print("judulnya mana? contoh: tambah beli kopi")
+            print("which title? example: add buy coffee")
             return
         }
-        let judul = join(slice(a, 1, len(a)), " ")
-        print("ditambah:", tambah(db, judul).label())
-    } else if perintah == "list" {
-        tampil(muat(db))
-    } else if perintah == "cari" {
+        let title = join(slice(a, 1, len(a)), " ")
+        print("added:", add(db, title).label())
+    } else if command == "list" {
+        show(load(db))
+    } else if command == "search" {
         if len(a) < 2 {
-            print("kata kuncinya mana? contoh: cari kopi")
+            print("which keyword? example: search coffee")
             return
         }
-        tampil(cari(muat(db), join(slice(a, 1, len(a)), " ")))
-    } else if perintah == "selesai" {
-        let id = id_dari(a)
-        print(tandai_selesai(db, id) ? "selesai: " + str(id) : "id tidak ditemukan: " + str(id))
-    } else if perintah == "hapus" {
-        let id = id_dari(a)
-        print(hapus(db, id) ? "dihapus: " + str(id) : "id tidak ditemukan: " + str(id))
+        show(search(load(db), join(slice(a, 1, len(a)), " ")))
+    } else if command == "done" {
+        let id = id_from(a)
+        print(mark_done(db, id) ? "done: " + str(id) : "id not found: " + str(id))
+    } else if command == "delete" {
+        let id = id_from(a)
+        print(delete(db, id) ? "deleted: " + str(id) : "id not found: " + str(id))
     } else {
-        print("perintah tidak dikenal:", perintah)
-        bantuan()
+        print("command unknown:", command)
+        help()
         exit(1)
     }
 }

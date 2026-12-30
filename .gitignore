@@ -6,7 +6,7 @@ __pycache__/
 
 # benchmark trash and local-only folders
 benchmark/batch2/
-benchmark/hasil-*/
+benchmark/results-*/
 game/
 whatsmeow/
 *.bak-*

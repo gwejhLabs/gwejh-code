@@ -1,6 +1,6 @@
-// Closure capture: lambda menangkap variabel sekitarnya by reference.
-// Counter berbagi sel yang sama antar panggilan; tiap iterasi loop
-// menangkap selnya sendiri.
+// Closure capture: a lambda captures surrounding variables by reference.
+// A counter shares the same cell across calls; each loop iteration
+// captures its own cell.
 fn make_counter(start: int) -> fn() -> int {
     let n = start
     return fn() -> int {

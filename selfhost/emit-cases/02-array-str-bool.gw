@@ -6,6 +6,6 @@ for s in ss { print(s) }
 let bs = [true, false, true]
 print(bs, bs[0], sort(bs), reverse(bs), bs == [true, false, true])
 for b in bs { print(b) }
-let kosong: [str] = []
-print(kosong, append(kosong, "x"))
-print(join(ss, "-"), join(kosong, "-"), split("a,b,c", ","), split("a,", ","), split(",a", ","), split("", ","), split("abc", ""))
+let empty: [str] = []
+print(empty, append(empty, "x"))
+print(join(ss, "-"), join(empty, "-"), split("a,b,c", ","), split("a,", ","), split(",a", ","), split("", ","), split("abc", ""))

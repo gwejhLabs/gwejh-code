@@ -1,14 +1,14 @@
-// Voucher WiFi: harga per kode dan penjualan per hari.
-fn pendapatan(harga, terjual: int) = harga * terjual
+// WiFi vouchers: price per code and sales per day.
+fn revenue(price, sold: int) = price * sold
 
-let harga = 5000
-let stokKode = 55
-let terjualPerHari = [8, 12, 6, 15, 9]
-let totalTerjual = sum(terjualPerHari)
-let sisa = stokKode - totalTerjual
+let price = 5000
+let codeStock = 55
+let soldPerDay = [8, 12, 6, 15, 9]
+let totalSold = sum(soldPerDay)
+let remaining = codeStock - totalSold
 
-print("Terjual: " + str(totalTerjual) + " kode")
-print("Pendapatan: Rp" + str(pendapatan(harga, totalTerjual)))
-print("Sisa kode: " + str(sisa))
-print("Hari terlaris: " + str(max(terjualPerHari)) + " kode")
-print(sisa < 10 ? "Cetak kode lagi!" : "Stok kode aman")
+print("Sold: " + str(totalSold) + " codes")
+print("Revenue: Rp" + str(revenue(price, totalSold)))
+print("Remaining codes: " + str(remaining))
+print("Best day: " + str(max(soldPerDay)) + " codes")
+print(remaining < 10 ? "Print more codes!" : "Code stock is safe")

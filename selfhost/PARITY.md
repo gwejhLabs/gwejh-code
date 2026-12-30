@@ -71,21 +71,22 @@ through. The subset itself covers none of the examples yet.
 
 The emitter stops at the first construct outside its subset, so this table
 shows the first blocker only; later blockers in the same file are masked.
-Reasons are quoted verbatim from `emit.gw` (Indonesian), with a gloss in
-the count table.
+Reasons below are English equivalents of the historical
+measurement, with a gloss in the count table; current `emit.gw`
+wording may differ in detail.
 
 | First rejection reason | Gloss | Files |
 | --- | --- | --- |
-| `deklarasi import` | import declaration | 14 |
-| `deklarasi record` | record declaration | 12 |
-| `ekspresi array` | array expression | 5 |
-| `pernyataan throw` | throw statement | 2 |
-| `tipe [int]` | `[int]` type | 2 |
-| `tipe fn() -> int` | function type | 1 |
-| `return butuh str` | return needs `str` | 1 |
-| `deklarasi extern` | extern declaration | 1 |
-| `deklarasi interface` | interface declaration | 1 |
-| `gabung str hanya dengan str (str? pakai ?? dulu)` | string concat needs `str` on both sides | 1 |
+| `declaration import` | import declaration | 14 |
+| `declaration record` | record declaration | 12 |
+| `expression array` | array expression | 5 |
+| `statement throw` | throw statement | 2 |
+| `type [int]` | `[int]` type | 2 |
+| `type fn() -> int` | function type | 1 |
+| `return needs str` | return needs `str` | 1 |
+| `declaration extern` | extern declaration | 1 |
+| `declaration interface` | interface declaration | 1 |
+| `string concat only with str (str? use ?? first)` | string concat needs `str` on both sides | 1 |
 
 Per file, with the checker verdict from the next section folded in
 (`agree` = checker and `gw check` both accept; all 42 files are accepted
@@ -93,48 +94,48 @@ by `gw check`):
 
 | File | Emitter | Checker |
 | --- | --- | --- |
-| `examples/async.gw` | rejected: `pernyataan throw` | agree |
-| `examples/closure.gw` | rejected: `tipe fn() -> int` | agree |
-| `examples/effects.gw` | rejected: `return butuh str` | agree |
-| `examples/exceptions.gw` | rejected: `pernyataan throw` | agree |
-| `examples/ffi-sdl.gw` | rejected: `deklarasi extern` | agree |
-| `examples/ffi.gw` | rejected: `deklarasi record` | agree |
-| `examples/foundations.gw` | rejected: `deklarasi import` | agree |
-| `examples/gc.gw` | rejected: `deklarasi record` | agree |
-| `examples/generics.gw` | rejected: `deklarasi record` | agree |
-| `examples/https.gw` | rejected: `deklarasi import` | agree |
-| `examples/inheritance.gw` | rejected: `deklarasi interface` | agree |
-| `examples/schedule.gw` | rejected: `ekspresi array` | agree |
-| `examples/cashier.gw` | rejected: `gabung str hanya dengan str (str? pakai ?? dulu)` | agree |
-| `examples/student-grades.gw` | rejected: `ekspresi array` | agree |
-| `examples/ownership.gw` | rejected: `tipe [int]` | agree |
-| `examples/recap.gw` | rejected: `tipe [int]` | agree |
-| `examples/sqlite.gw` | rejected: `deklarasi import` | agree |
-| `examples/stdlib.gw` | rejected: `deklarasi import` | agree |
-| `examples/stdlib2.gw` | rejected: `deklarasi import` | agree |
-| `examples/stdlib3.gw` | rejected: `deklarasi import` | agree |
-| `examples/stdlib4.gw` | rejected: `deklarasi import` | agree |
-| `examples/stdlib5.gw` | rejected: `deklarasi import` | agree |
-| `examples/stdlib6.gw` | rejected: `deklarasi import` | agree |
-| `examples/stdlib7.gw` | rejected: `deklarasi import` | agree |
-| `examples/stdlib8.gw` | rejected: `deklarasi import` | agree |
-| `examples/stdlib9.gw` | rejected: `deklarasi import` | agree |
-| `examples/stdlib10.gw` | rejected: `deklarasi import` | agree |
-| `examples/stdlib11.gw` | rejected: `deklarasi import` | agree |
-| `examples/stock.gw` | rejected: `ekspresi array` | agree |
-| `examples/voucher.gw` | rejected: `ekspresi array` | agree |
-| `examples/wasm.gw` | rejected: `ekspresi array` | agree |
-| `examples/wasm2.gw` | rejected: `deklarasi record` | agree |
-| `examples/wasm3.gw` | rejected: `deklarasi record` | agree |
-| `examples/wasm4.gw` | rejected: `deklarasi record` | agree |
-| `examples/wasm5.gw` | rejected: `deklarasi record` | agree |
-| `examples/wasm6.gw` | rejected: `deklarasi record` | agree |
-| `examples/wasm7.gw` | rejected: `deklarasi record` | agree |
-| `examples/wasm8.gw` | rejected: `deklarasi record` | **disagree** (below) |
-| `examples/wasm9.gw` | rejected: `deklarasi record` | **disagree** (below) |
-| `examples/wasm10.gw` | rejected: `deklarasi record` | **disagree** (below) |
-| `guide.gw` | rejected: `deklarasi record` | agree |
-| `guide-mini.gw` | rejected: `deklarasi record` | agree |
+| `examples/async.gw` | rejected: `statement throw` | agree |
+| `examples/closure.gw` | rejected: `type fn() -> int` | agree |
+| `examples/effects.gw` | rejected: `return needs str` | agree |
+| `examples/exceptions.gw` | rejected: `statement throw` | agree |
+| `examples/ffi-sdl.gw` | rejected: `declaration extern` | agree |
+| `examples/ffi.gw` | rejected: `declaration record` | agree |
+| `examples/foundations.gw` | rejected: `declaration import` | agree |
+| `examples/gc.gw` | rejected: `declaration record` | agree |
+| `examples/generics.gw` | rejected: `declaration record` | agree |
+| `examples/https.gw` | rejected: `declaration import` | agree |
+| `examples/inheritance.gw` | rejected: `declaration interface` | agree |
+| `examples/schedule.gw` | rejected: `expression array` | agree |
+| `examples/cashier.gw` | rejected: `string concat only with str (str? use ?? first)` | agree |
+| `examples/student-grades.gw` | rejected: `expression array` | agree |
+| `examples/ownership.gw` | rejected: `type [int]` | agree |
+| `examples/recap.gw` | rejected: `type [int]` | agree |
+| `examples/sqlite.gw` | rejected: `declaration import` | agree |
+| `examples/stdlib.gw` | rejected: `declaration import` | agree |
+| `examples/stdlib2.gw` | rejected: `declaration import` | agree |
+| `examples/stdlib3.gw` | rejected: `declaration import` | agree |
+| `examples/stdlib4.gw` | rejected: `declaration import` | agree |
+| `examples/stdlib5.gw` | rejected: `declaration import` | agree |
+| `examples/stdlib6.gw` | rejected: `declaration import` | agree |
+| `examples/stdlib7.gw` | rejected: `declaration import` | agree |
+| `examples/stdlib8.gw` | rejected: `declaration import` | agree |
+| `examples/stdlib9.gw` | rejected: `declaration import` | agree |
+| `examples/stdlib10.gw` | rejected: `declaration import` | agree |
+| `examples/stdlib11.gw` | rejected: `declaration import` | agree |
+| `examples/stock.gw` | rejected: `expression array` | agree |
+| `examples/voucher.gw` | rejected: `expression array` | agree |
+| `examples/wasm.gw` | rejected: `expression array` | agree |
+| `examples/wasm2.gw` | rejected: `declaration record` | agree |
+| `examples/wasm3.gw` | rejected: `declaration record` | agree |
+| `examples/wasm4.gw` | rejected: `declaration record` | agree |
+| `examples/wasm5.gw` | rejected: `declaration record` | agree |
+| `examples/wasm6.gw` | rejected: `declaration record` | agree |
+| `examples/wasm7.gw` | rejected: `declaration record` | agree |
+| `examples/wasm8.gw` | rejected: `declaration record` | **disagree** (below) |
+| `examples/wasm9.gw` | rejected: `declaration record` | **disagree** (below) |
+| `examples/wasm10.gw` | rejected: `declaration record` | **disagree** (below) |
+| `guide.gw` | rejected: `declaration record` | agree |
+| `guide-mini.gw` | rejected: `declaration record` | agree |
 
 Two first-rejection reasons deserve a note because they are not missing
 features but type-tracking limits inside the current subset:
@@ -155,8 +156,8 @@ These are the cases where the emitter neither passes nor rejects cleanly:
 | --- | --- | --- |
 | `let x = 1.5` then `print(x)` | `1.5` | prints `1` (declared `long long`, value truncated) |
 | `print(1.5)` | `1.5` | prints `1` (`%lld` format for a double argument) |
-| `print(len("halo"))` | `4` | `cc` link failure: call to undefined `len` |
-| `print(substr("halo", 1, 3))` | `al` | `cc` link failure: undefined `substr` |
+| `print(len("hello"))` | `4` | `cc` link failure: call to undefined `len` |
+| `print(substr("hello", 1, 3))` | `al` | `cc` link failure: undefined `substr` |
 | `print(len(args()))`, `read_file(...)` | runs | `cc` link failure, same cause |
 | Mutual recursion returning `str` (`a` calls `b` defined later) | runs | `cc` failure: no prototypes are emitted, so the forward call has no declaration |
 | `let f = fn(x: int) -> int = x + 1` then `print(f(1))` | `2` | `cc` failure: lifted `__lambda_*` function assigned to a `long long` variable |
@@ -190,8 +191,8 @@ Minimal reproductions, all accepted by `gw check` and rejected by
 
 ```gw
 let xs: [int?] = [1, none, 3]
-record G { skor: [int?] }
-let g = G{skor: [none, 4]}
+record G { score: [int?] }
+let g = G{score: [none, 4]}
 let ys: [int?] = [1]
 print(append(ys, none))
 ```
@@ -209,10 +210,10 @@ Probe programs where the checker accepts what `gw check` rejects
 | Probe | `gw check` | `checker.gw` |
 | --- | --- | --- |
 | `print(len(1))` | reject: `len` expects array/map/str/bytes/optional/tuple | accept |
-| `print(substr("halo", "x", 2))` | reject: expected `int`, got `str` | accept |
+| `print(substr("hello", "x", 2))` | reject: expected `int`, got `str` | accept |
 | `let xs = [1]` then `print(append(xs, "a"))` | reject: append expected `int` | accept |
 | `let xs = [1, 2]` then `print(xs.nosuchmethod())` | reject: cannot call method on `[int]` | accept |
-| `const BATAS: int = 10` then `let BATAS = 3` | reject: name already in use | accept |
+| `const LIMIT: int = 10` then `let LIMIT = 3` | reject: name already in use | accept |
 | Statement after `return` in a function body | reject: unreachable statement | accept |
 | Library file with no `main` and no top-level code | reject: `E200 missing main function` | accept (matches `gw check --lib`) |
 
@@ -233,9 +234,9 @@ One parser finding that the checker and emitter both inherit
 from `parselib.gw`: a malformed `match` without `case` keywords,
 
 ```gw
-enum Warna { Merah, Biru }
-let w = Warna.Merah
-match w { Warna.Merah => print("m") }
+enum Color { Red, Blue }
+let w = Color.Red
+match w { Color.Red => print("m") }
 ```
 
 makes `parser.gw` (and therefore `checker.gw`) run past a 30 s timeout
@@ -263,7 +264,7 @@ six files; call counts likewise.
 | Slice expression | 17 | rejected |
 | `for` over array/field/call result | 89 of 90 `for` loops | rejected; only `for ... in range(...)` works, and the compiler uses that once |
 | `in` operator | 13 | not handled |
-| Record-typed parameters | 83 of 162 parameters (`Parser` 28, `Node` 27, `Checker` 17, `EmitCtx` 9, `Loader` 2) | rejected (`tipe Parser` etc.) |
+| Record-typed parameters | 83 of 162 parameters (`Parser` 28, `Node` 27, `Checker` 17, `EmitCtx` 9, `Loader` 2) | rejected (`type Parser` etc.) |
 | Array/map `let` annotations (`[str]`, `[Node]`, `{str:str}`, `[Token]`, `[bool]`) | 58 | rejected |
 | Functions returning a record or array | 22 of 93 `returns` (`Node` 15, `Token` 3, `[str]` 2, `[Token]` 1, `[Node]` 1) | rejected |
 | Builtin calls | 492 calls, 32 distinct names | copied verbatim into C; only `print`, `is_none`, and accidentally `exit` work |

@@ -3,7 +3,7 @@ import json, re, subprocess, sys, time, urllib.request, urllib.error, os, random
 from pathlib import Path
 
 ROOT = Path('/root/lab/gwejh-code')
-OUT = ROOT / 'benchmark' / 'hasil-20261226'
+OUT = ROOT / 'benchmark' / 'results-20261226'
 OUT.mkdir(exist_ok=True)
 
 def parse_jsonc(text):
@@ -31,7 +31,7 @@ def parse_jsonc(text):
 
 cfg=parse_jsonc(Path('/root/.config/opencode/opencode.jsonc').read_text())
 providers=cfg.get('provider') or cfg.get('providers') or {}
-# struktur bisa di bawah kunci lain; cari rekursif provider explabs
+# structure may be under another key; search recursively for the explabs provider
 def find_provider(o, name):
     if isinstance(o,dict):
         if name in o and isinstance(o[name],dict) and 'settings' in o[name]:
@@ -56,25 +56,25 @@ for pname,mid in CANDIDATES:
     if mid and mid in models:
         chosen=(pname,p,mid); break
 if not chosen:
-    print('provider tidak ketemu'); sys.exit(1)
+    print('provider not found'); sys.exit(1)
 pname,prov,model_id=chosen
 base=prov['settings']['baseURL'].rstrip('/')
 key=prov['settings'].get('apiKey') or prov['settings'].get('api_key') or ''
-print(f'provider={pname} model={model_id} base={base} key_ada={bool(key)}')
+print(f'provider={pname} model={model_id} base={base} has_key={bool(key)}')
 
 guide=subprocess.run(['./gw','guide'],cwd=ROOT,capture_output=True,text=True).stdout.strip()
 
 TASKS={
- 'belanja':'belanja(harga, jumlah, diskon): Harga satuan kali jumlah, dikurangi diskon tetap sekali.',
- 'sisa':'sisa(tagihan, angsuran): Kurangi tagihan dengan semua pembayaran di larik angsuran; boleh negatif.',
- 'status':'status(stok): Untuk stok nonnegatif, kembalikan teks `habis` jika 0, `menipis` jika 1-4, selain itu `aman`.',
- 'pemasukan':'pemasukan(mutasi): Jumlahkan hanya nilai positif dalam larik mutasi.',
- 'puncak':'puncak(mutasi): Saldo awal 0; kembalikan saldo tertinggi termasuk saldo awal setelah memproses larik mutasi secara berurutan.',
+ 'shopping':'shopping(price, quantity, discount): Unit price times quantity, minus a fixed discount once.',
+ 'remaining':'remaining(bill, installments): Subtract all payments in the installments array from the bill; may be negative.',
+ 'status':'status(stock): For non-negative stock, return the text `out` if 0, `low` if 1-4, otherwise `ok`.',
+ 'income':'income(changes): Sum only the positive values in the changes array.',
+ 'peak':'peak(changes): Starting balance 0; return the highest balance including the starting balance after processing the changes array in order.',
 }
 LANGS={
  'gw':('Gwejh Code','gw',''),
- 'py':('Python tanpa anotasi tipe','py','Jangan pakai anotasi tipe.'),
- 'py_typed':('Python dengan anotasi tipe','py','Pakai anotasi tipe lengkap pada parameter dan hasil.'),
+ 'py':('Python without type annotations','py','Do not use type annotations.'),
+ 'py_typed':('Python with type annotations','py','Use complete type annotations on parameters and the result.'),
  'go':('Go','go',''),
 }
 
@@ -95,11 +95,11 @@ def extract(text):
     m=re.search(r'```[a-zA-Z]*\n(.*?)```',text,re.S)
     return (m.group(1) if m else text).strip()+'\n'
 
-# uji koneksi dulu
-data,dt,err=call([{'role':'user','content':'Balas hanya: ok'}])
-print('tes koneksi:', 'ok' if data else err, 'usage=', (data or {}).get('usage'))
+# test the connection first
+data,dt,err=call([{'role':'user','content':'Reply only: ok'}])
+print('connection test:', 'ok' if data else err, 'usage=', (data or {}).get('usage'))
 if not data:
-    # coba kandidat berikutnya sekali
+    # try the next candidate once
     sys.exit(2)
 
 sessions=[]
@@ -108,8 +108,8 @@ random.Random(20261226).shuffle(order)
 raw=[]
 for task,lang in order:
     lname,ext,extra=LANGS[lang]
-    prompt=(f'Tulis satu fungsi {lname} sesuai kontrak berikut. Kembalikan hanya kode fungsi dan impor pustaka standar yang diperlukan, tanpa pemanggil atau deklarasi paket. {extra}\n'
-            f'Semua angka bilangan bulat; larik tidak kosong.\nKontrak: {TASKS[task]}')
+    prompt=(f'Write one {lname} function for the following contract. Return only the function code and required standard library imports, without a caller or package declaration. {extra}\n'
+            f'All numbers are integers; arrays are non-empty.\nContract: {TASKS[task]}')
     if lang=='gw':
         prompt=guide+'\n\n'+prompt
     messages=[{'role':'user','content':prompt}]
@@ -128,7 +128,7 @@ for task,lang in order:
         else: total_in+=pin; total_out+=pout
         text=data['choices'][0]['message'].get('content') or ''
         code=extract(text)
-        f=OUT/f'{task}-{lang}-percobaan{attempt}.{ext}'
+        f=OUT/f'{task}-{lang}-attempt{attempt}.{ext}'
         f.write_text(code)
         t0=time.time()
         r=subprocess.run(['python3','benchmark/bench.py','--test',task,str(f)],cwd=ROOT,capture_output=True,text=True,timeout=120)
@@ -136,12 +136,12 @@ for task,lang in order:
         ok=(r.returncode==0)
         diag=(r.stdout+r.stderr).strip()[-1500:]
         raw.append({'lang':lang,'task':task,'trial':'1','attempt':attempt,'input_tokens':pin,'output_tokens':pout,'seconds':round(dt+test_dt,3),'passed':ok,'diagnostic':diag,'code_file':f.name})
-        print(task,lang,'percobaan',attempt,'lulus' if ok else 'gagal','in',pin,'out',pout,flush=True)
+        print(task,lang,'attempt',attempt,'passed' if ok else 'failed','in',pin,'out',pout,flush=True)
         if attempt==1: first_fail=not ok
         if ok:
             passed=True; break
         messages.append({'role':'assistant','content':text})
-        messages.append({'role':'user','content':f'Kode itu gagal tes. Diagnostik:\n{diag}\nPerbaiki. Kembalikan hanya kode fungsi lengkap dan impor yang diperlukan.'})
+        messages.append({'role':'user','content':f'That code failed the tests. Diagnostics:\n{diag}\nFix it. Return only the complete function code and required imports.'})
     sessions.append({'task':task,'lang':lang,'total_input':total_in,'total_output':total_out,'total':total_in+total_out,'attempts':attempts,'passed':passed,'first_fail':first_fail,'seconds':round(time.time()-t_start,2),'usage_missing':usage_missing})
 
 (OUT/'raw.json').write_text(json.dumps({'provider':pname,'model':model_id,'guide_chars':len(guide),'sessions':sessions,'attempts':raw},indent=2,ensure_ascii=False))
@@ -149,9 +149,9 @@ with open(OUT/'usage.jsonl','w') as fh:
     for a in raw:
         if a.get('input_tokens') is not None:
             fh.write(json.dumps({k:a[k] for k in ('lang','task','trial','input_tokens','output_tokens','seconds','passed')})+'\n')
-print('\n=== RINGKASAN ===')
+print('\n=== SUMMARY ===')
 for lang in LANGS:
     ss=[s for s in sessions if s['lang']==lang]
     ok=[s for s in ss if s['passed']]
-    print(lang,'lulus',len(ok),'/',len(ss),'gagal_pertama',sum(1 for s in ss if s['first_fail']),'total_token_semua',sum(s['total'] for s in ss),'median_lulus',statistics.median([s['total'] for s in ok]) if ok else None,'percobaan_total',sum(s['attempts'] for s in ss))
+    print(lang,'passed',len(ok),'/',len(ss),'first_fail',sum(1 for s in ss if s['first_fail']),'total_tokens_all',sum(s['total'] for s in ss),'median_passed',statistics.median([s['total'] for s in ok]) if ok else None,'total_attempts',sum(s['attempts'] for s in ss))
 print(json.dumps(sessions,indent=1))

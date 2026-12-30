@@ -8,32 +8,32 @@
 // [int!] as [[1], [x, x]], exactly as natively.
 enum Status { Pending, Done, Failed }
 
-record Produk {
-    nama: str,
-    stok: int = 0,
-    fn label() -> str = self.nama + "!"
+record Product {
+    name: str,
+    stock: int = 0,
+    fn label() -> str = self.name + "!"
 }
 
-record Gudang {
-    utama: Produk?,
-    cadangan: Produk!,
-    rak: [[int]] = [[1, 2], []],
-    skor: [int?] = [none, 4],
-    hasil: [int!],
-    fn total_rak() -> int {
+record Warehouse {
+    primary: Product?,
+    backup: Product!,
+    shelf: [[int]] = [[1, 2], []],
+    score: [int?] = [none, 4],
+    result: [int!],
+    fn total_shelf() -> int {
         let total = 0
-        for row in self.rak {
+        for row in self.shelf {
             total += sum(row)
         }
         return total
     }
 }
 
-fn buat_matriks() -> [[int]] {
+fn make_matrix() -> [[int]] {
     return [[1, 2], [3], []]
 }
 
-fn total_matriks(xs: [[int]] = [[10], [20, 30]]) -> int {
+fn total_matrix(xs: [[int]] = [[10], [20, 30]]) -> int {
     let total = 0
     for row in xs {
         total += sum(row)
@@ -41,135 +41,135 @@ fn total_matriks(xs: [[int]] = [[10], [20, 30]]) -> int {
     return total
 }
 
-fn saring(xs: [int?]) -> [int!] {
+fn filter(xs: [int?]) -> [int!] {
     let out: [int!] = []
     for x in xs {
         if let n = x {
             out = append(out, ok(n * 2))
         } else {
-            out = append(out, err("kosong"))
+            out = append(out, err("empty"))
         }
     }
     return out
 }
 
-fn ambil_baris(xs: [[int]]!) -> [int] {
+fn get_row(xs: [[int]]!) -> [int] {
     if ok rows = xs {
         return rows[0]
     }
     return [-1]
 }
 
-let matriks = buat_matriks()
-print(len(matriks))
-print(matriks[0][1])
-print(len(matriks[2]))
-print(matriks)
-for row in matriks {
+let matrix = make_matrix()
+print(len(matrix))
+print(matrix[0][1])
+print(len(matrix[2]))
+print(matrix)
+for row in matrix {
     print(sum(row))
 }
-print(total_matriks())
-print(total_matriks(matriks))
-let ditambah = append(matriks, [4, 5])
-print(len(matriks))
-print(ditambah[3][1])
-print(str(matriks == [[1, 2], [3], []]))
-print(str(matriks != ditambah))
+print(total_matrix())
+print(total_matrix(matrix))
+let extended = append(matrix, [4, 5])
+print(len(matrix))
+print(extended[3][1])
+print(str(matrix == [[1, 2], [3], []]))
+print(str(matrix != extended))
 
-let kata = [["kopi", "teh"], ["susu"]]
-print(kata[0][1])
-print(kata)
-let dalam = [[[1], [2, 3]], [[4]]]
-print(dalam[0][1][1])
-print(dalam)
+let word = [["coffee", "tea"], ["milk"]]
+print(word[0][1])
+print(word)
+let inside = [[[1], [2, 3]], [[4]]]
+print(inside[0][1][1])
+print(inside)
 
-let mungkin: [int?] = [1, none, 3]
-print(len(mungkin))
-print(mungkin[0])
-print(mungkin[1])
-print(mungkin[2] ?? -1)
-print(mungkin)
-for x in mungkin {
+let maybe: [int?] = [1, none, 3]
+print(len(maybe))
+print(maybe[0])
+print(maybe[1])
+print(maybe[2] ?? -1)
+print(maybe)
+for x in maybe {
     print(x ?? 0)
 }
-for i, x in mungkin {
+for i, x in maybe {
     print(i)
     print(x ?? -9)
 }
-let mungkin2 = append(mungkin, none)
-print(len(mungkin2))
-print(mungkin2[3] ?? -1)
-print(append(mungkin, 7)[3] ?? -1)
-let mungkin_sama: [int?] = [1, none, 3]
-print(str(mungkin == mungkin_sama))
-let pilih: [int?] = false ? [9] : [none, 2]
-print(pilih[1] ?? -1)
-print(saring(mungkin))
-print(saring(mungkin)[1])
+let maybe2 = append(maybe, none)
+print(len(maybe2))
+print(maybe2[3] ?? -1)
+print(append(maybe, 7)[3] ?? -1)
+let same_maybe: [int?] = [1, none, 3]
+print(str(maybe == same_maybe))
+let choice: [int?] = false ? [9] : [none, 2]
+print(choice[1] ?? -1)
+print(filter(maybe))
+print(filter(maybe)[1])
 
-let hasil: [int!] = [ok(10), err("gagal"), ok(30)]
-print(hasil[0])
-print(hasil[1])
-print(hasil)
-if ok n = hasil[2] { print(n) } else { print("gagal") }
-print(unwrap_or(hasil[1], -1))
-print(append(hasil, err("lagi"))[3])
-let hasil_sama: [int!] = [ok(10), err("gagal"), ok(30)]
-print(str(hasil == hasil_sama))
-let langsung = [ok(1), err("x")]
-print(langsung[1])
+let result: [int!] = [ok(10), err("failed"), ok(30)]
+print(result[0])
+print(result[1])
+print(result)
+if ok n = result[2] { print(n) } else { print("failed") }
+print(unwrap_or(result[1], -1))
+print(append(result, err("again"))[3])
+let same_result: [int!] = [ok(10), err("failed"), ok(30)]
+print(str(result == same_result))
+let direct = [ok(1), err("x")]
+print(direct[1])
 
 let status: [Status?] = [Status.Done, none, Status.Failed]
 print(status[0])
 print(status[2] ?? Status.Pending)
 print(status)
 
-let g = Gudang{utama: Produk{nama: "kopi", stok: 4}, cadangan: ok(Produk{nama: "teh", stok: 2}), hasil: [ok(5)]}
-print(g.utama?.label() ?? "-")
-if ok p = g.cadangan { print(p.label()) } else { print("gagal") }
-print(g.rak[0][1])
-print(len(g.rak[1]))
-print(g.skor[1] ?? -1)
-print(g.hasil[0])
-print(g.total_rak())
-g.rak = append(g.rak, [7])
-g.skor = [8, none]
-g.hasil = append(g.hasil, err("habis"))
-print(g.total_rak())
-print(g.skor[0] ?? -1)
-print(g.hasil[1])
-g.utama = none
-print(g.utama?.nama ?? "-")
-g.cadangan = err("kosong")
-print(g.cadangan)
+let g = Warehouse{primary: Product{name: "coffee", stock: 4}, backup: ok(Product{name: "tea", stock: 2}), result: [ok(5)]}
+print(g.primary?.label() ?? "-")
+if ok p = g.backup { print(p.label()) } else { print("failed") }
+print(g.shelf[0][1])
+print(len(g.shelf[1]))
+print(g.score[1] ?? -1)
+print(g.result[0])
+print(g.total_shelf())
+g.shelf = append(g.shelf, [7])
+g.score = [8, none]
+g.result = append(g.result, err("spent"))
+print(g.total_shelf())
+print(g.score[0] ?? -1)
+print(g.result[1])
+g.primary = none
+print(g.primary?.name ?? "-")
+g.backup = err("empty")
+print(g.backup)
 
-let rak_mungkin: [[int]]? = [[5, 6], [7]]
-print(rak_mungkin)
-if let rows = rak_mungkin { print(rows[1][0]) } else { print("none") }
-let rak_kosong: [[int]]? = none
-print(rak_kosong)
-print(unwrap_or(rak_kosong, [[9]])[0][0])
-let skor_mungkin: [int?]? = [1, none]
-print(skor_mungkin)
-if let ys = skor_mungkin { print(ys[1] ?? -1) } else { print("none") }
+let maybe_shelf: [[int]]? = [[5, 6], [7]]
+print(maybe_shelf)
+if let rows = maybe_shelf { print(rows[1][0]) } else { print("none") }
+let empty_shelf: [[int]]? = none
+print(empty_shelf)
+print(unwrap_or(empty_shelf, [[9]])[0][0])
+let maybe_score: [int?]? = [1, none]
+print(maybe_score)
+if let ys = maybe_score { print(ys[1] ?? -1) } else { print("none") }
 
-let rak_hasil: [[int]]! = ok([[8], [9, 10]])
-print(rak_hasil)
-print(ambil_baris(rak_hasil)[0])
-print(ambil_baris(err("tidak ada"))[0])
-let skor_hasil: [int!]! = ok([ok(3), err("e")])
-print(skor_hasil)
-if ok ys = skor_hasil { print(ys[1]) } else { print("gagal") }
+let shelf_result: [[int]]! = ok([[8], [9, 10]])
+print(shelf_result)
+print(get_row(shelf_result)[0])
+print(get_row(err("not found"))[0])
+let score_result: [int!]! = ok([ok(3), err("e")])
+print(score_result)
+if ok ys = score_result { print(ys[1]) } else { print("failed") }
 
-let produk_mungkin: Produk? = Produk{nama: "susu", stok: 3}
-print(produk_mungkin)
-print(produk_mungkin?.stok ?? -1)
-let produk_hasil: Produk! = ok(Produk{nama: "gula", stok: 1})
-print(produk_hasil)
-if ok p = produk_hasil { print(p.label()) } else { print("gagal") }
-let daftar_mungkin: [Produk?] = [Produk{nama: "kopi", stok: 4}, none]
-print(daftar_mungkin[0]?.label() ?? "-")
-print(daftar_mungkin)
-let daftar_hasil: [Produk!] = [ok(Produk{nama: "teh", stok: 2}), err("habis")]
-if ok p = daftar_hasil[0] { print(p.nama) } else { print("gagal") }
-print(daftar_hasil)
+let maybe_product: Product? = Product{name: "milk", stock: 3}
+print(maybe_product)
+print(maybe_product?.stock ?? -1)
+let product_result: Product! = ok(Product{name: "sugar", stock: 1})
+print(product_result)
+if ok p = product_result { print(p.label()) } else { print("failed") }
+let maybe_list: [Product?] = [Product{name: "coffee", stock: 4}, none]
+print(maybe_list[0]?.label() ?? "-")
+print(maybe_list)
+let result_list: [Product!] = [ok(Product{name: "tea", stock: 2}), err("spent")]
+if ok p = result_list[0] { print(p.name) } else { print("failed") }
+print(result_list)

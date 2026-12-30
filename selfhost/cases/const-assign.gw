@@ -1,3 +1,3 @@
-const BATAS: int = 10
-BATAS = 11
-print(BATAS)
+const LIMIT: int = 10
+LIMIT = 11
+print(LIMIT)

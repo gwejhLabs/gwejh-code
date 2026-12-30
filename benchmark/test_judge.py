@@ -1,4 +1,4 @@
-"""Tes offline dengan kontrak sintetis, tanpa membaca kumpulan tugas."""
+"""Offline tests with synthetic contracts, without reading the task set."""
 
 import unittest
 from pathlib import Path

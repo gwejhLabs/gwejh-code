@@ -1,13 +1,13 @@
 for i in range(3) { print(i) }
 for i in range(2, 5) { print(i) }
-let batas = 3
-for i in range(batas) {
-    batas = 99
+let limit = 3
+for i in range(limit) {
+    limit = 99
     print(i)
 }
-let a: str? = "halo"
+let a: str? = "hello"
 let b: str? = none
-print(a, b, a ?? "cadangan", b ?? "cadangan", is_none(a), is_none(b))
+print(a, b, a ?? "backup", b ?? "backup", is_none(a), is_none(b))
 fn fib(n: int) -> int {
     if n < 2 { return n }
     return fib(n - 1) + fib(n - 2)

@@ -1,19 +1,19 @@
-// async fn jalan di thread pekerja; memanggilnya memberi Future[T],
-// await menunggu hasilnya. spawn menjalankan closure, channel[T]
-// mengirim nilai antar thread. Exception di thread muncul lagi di await.
+// An async fn runs on a worker thread; calling it gives a Future[T],
+// and await waits for its result. spawn runs a closure, channel[T]
+// sends values between threads. A thread exception reappears at await.
 async fn work(n: int) -> int {
     sleep_ms(50)
     return n * n
 }
 async fn failer() -> int {
-    throw "gagal di thread"
+    throw "failed in thread"
 }
 let a = work(6)
 let b = work(7)
 print(await a + await b)
 let c = spawn(fn() -> str {
     sleep_ms(10)
-    return "dari spawn"
+    return "from spawn"
 })
 print(await c)
 let ch = channel[int]()
@@ -27,5 +27,5 @@ print(await producer)
 try {
     print(await failer())
 } catch (e) {
-    print("tertangkap:", e)
+    print("caught:", e)
 }

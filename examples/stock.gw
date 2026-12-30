@@ -1,10 +1,10 @@
-// Stok awal dan perubahannya: barang masuk (+) atau terjual (-).
-let mutasi = [18, -5, -4, 8, -11]
-let sisa = sum(mutasi)
-let terjual = sum(-x for x in mutasi if x < 0)
+// Opening stock and its changes: items in (+) or sold (-).
+let changes = [18, -5, -4, 8, -11]
+let remaining = sum(changes)
+let sold = sum(-x for x in changes if x < 0)
 
-// Kalau stok di bawah 10, pesan lagi hingga stok mencapai 20.
-let pesan = sisa < 10 ? 20 - sisa : 0
-print("Terjual: " + str(terjual))
-print("Sisa stok: " + str(sisa))
-print("Pesan lagi: " + str(pesan))
+// If stock drops below 10, reorder until stock reaches 20.
+let reorder = remaining < 10 ? 20 - remaining : 0
+print("Sold: " + str(sold))
+print("Remaining stock: " + str(remaining))
+print("Reorder: " + str(reorder))

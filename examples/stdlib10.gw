@@ -5,9 +5,9 @@ import "std:color"
 
 print(hash_fnv1a(""), hash_hex(""))
 print(hash_fnv1a("a"), hash_hex("a"), hash_djb2("a"))
-print(hash_hex("halo"), hash_bucket("halo", 16),
-    hash_bucket("halo", 0))
-print(hash_bucket("kopi", 16) == hash_bucket("kopi", 16))
+print(hash_hex("hello"), hash_bucket("hello", 16),
+    hash_bucket("hello", 0))
+print(hash_bucket("coffee", 16) == hash_bucket("coffee", 16))
 
 print(color_hex(255, 128, 0), color_hex(300, -1, 16))
 print(color_parse("#ff8000"), color_parse("f80"),

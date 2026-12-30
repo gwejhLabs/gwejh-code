@@ -12,4 +12,4 @@ while x > 0 {
     print(x)
     x -= 3
 }
-print("selesai")
+print("done")

@@ -463,9 +463,9 @@ mod tests {
 
     #[test]
     fn lsp_occurrences_skip_strings_and_comments() {
-        let src = "fn hitung(x: int) -> int = x + 1\nfn main() { print(hitung(2)) } // hitung\nlet s = \"hitung\"\n";
-        assert_eq!(occurrences(src, "hitung").len(), 2);
-        assert!(document_symbols(src).contains("\"hitung\""));
+        let src = "fn count_it(x: int) -> int = x + 1\nfn main() { print(count_it(2)) } // count_it\nlet s = \"count_it\"\n";
+        assert_eq!(occurrences(src, "count_it").len(), 2);
+        assert!(document_symbols(src).contains("\"count_it\""));
         assert!(semantic_tokens(src).starts_with("{\"data\":["));
     }
 }

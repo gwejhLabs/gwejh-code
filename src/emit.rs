@@ -2961,7 +2961,7 @@ impl<'a> Emitter<'a> {
             "rand_int" => format!("gc_rand_int({}, {}, {pos})", values[0], values[1]),
             "rand_float" => "gc_rand_float()".into(),
             "wall_ms" => "gc_wall_ms()".into(),
-            "format_wib" => format!("gc_format_wib({})", values[0]),
+            "format_wib" | "format_utc7" => format!("gc_format_wib({})", values[0]),
             "date_parts" => format!("gc_date_parts_wib({})", values[0]),
             "parse_date" => format!("gc_parse_date({})", values[0]),
             "json_valid" => format!("gc_json_valid({})", values[0]),

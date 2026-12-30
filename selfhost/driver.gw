@@ -1,55 +1,56 @@
-// Self-hosting, tahap 5: penggerak (driver) build dalam Gwejh Code.
-// Satu pintu masuk ke komponen selfhost yang sudah ada:
+// Self-hosting, stage 5: build driver in Gwejh Code.
+// One entry point to the existing selfhost components:
 //
-//   ./gw run selfhost/driver.gw -- check berkas.gw
-//   ./gw run selfhost/driver.gw -- emit berkas.gw
-//   ./gw run selfhost/driver.gw -- ast berkas.gw
-//   ./gw run selfhost/driver.gw -- lex berkas.gw
+//   ./gw run selfhost/driver.gw -- check file.gw
+//   ./gw run selfhost/driver.gw -- emit file.gw
+//   ./gw run selfhost/driver.gw -- ast file.gw
+//   ./gw run selfhost/driver.gw -- lex file.gw
 //
-// check menjalankan checker.gw, emit menjalankan emit.gw (C subset
-// ke stdout), ast menjalankan parser.gw, lex menjalankan lexer.gw.
-// Komponen dijalankan sebagai subprocess lewat run_cmd (tanpa shell,
-// argv apa adanya) persis seperti jalur langsung
-// `./gw run selfhost/<komponen>.gw -- berkas.gw`: stdout diteruskan
-// apa adanya ke stdout, stderr ke stderr, dan exit code komponen
-// jadi exit code driver.
+// check runs checker.gw, emit runs emit.gw (C subset
+// to stdout), ast runs parser.gw, lex runs lexer.gw.
+// Components run as subprocesses through run_cmd (no shell,
+// argv as-is) exactly like the direct path
+// `./gw run selfhost/<component>.gw -- file.gw`: stdout is forwarded
+// as-is to stdout, stderr to stderr, and the component exit code
+// becomes the driver exit code.
 //
-// Jujur soal batasnya: driver ini ditulis .gw, tetapi komponennya
-// masih dieksekusi oleh binary gw (compiler Rust) lewat subprocess.
-// Ini orkestrasi tahap awal, bukan bootstrap mandiri dan bukan
-// pengganti `gw check`/`gw emit-c`/`gw ast` bawaan. Keluaran baru
-// diteruskan setelah komponen selesai (run_cmd menangkap dulu,
-// tidak streaming), stdout diteruskan sebelum stderr sehingga
-// selang-seling persis kedua aliran tidak dijaga, dan stdin tidak
-// diteruskan (berkas "-" tidak didukung, sama seperti komponen
-// langsung). Keluaran ditangkap run_cmd dengan batas bawaan
-// 64 MiB dan timeout 120 detik; melewati batas, run_cmd memotong
-// keluaran diam-diam. Keduanya bisa diubah lewat lingkungan
-// GW_DRIVER_MAX_OUTPUT (byte) dan GW_DRIVER_TIMEOUT_MS.
+// Honest about its limits: this driver is written in .gw, but its
+// components are still executed by the gw binary (Rust compiler)
+// through a subprocess. This is early orchestration, not a standalone
+// bootstrap and not a replacement for the built-in
+// `gw check`/`gw emit-c`/`gw ast`. Output is only forwarded after the
+// component finishes (run_cmd captures first, no streaming), stdout is
+// forwarded before stderr so exact interleaving of the two streams is
+// not preserved, and stdin is not forwarded (file "-" is unsupported,
+// same as the components directly). Output is captured by run_cmd with
+// a default limit of 64 MiB and a 120 second timeout; past the limit,
+// run_cmd truncates output silently. Both can be changed through the
+// environment variables GW_DRIVER_MAX_OUTPUT (bytes) and
+// GW_DRIVER_TIMEOUT_MS.
 //
-// Lokasi binary gw dan folder selfhost dicari dari cwd ke atas
-// (folder pertama yang punya gw dan selfhost/<komponen>), jadi
-// driver jalan dari root repo maupun subfoldernya. Dari luar repo
-// set GW_BIN (path binary gw) dan/atau GW_SELFHOST (folder berisi
-// checker.gw dkk); yang tidak diset tetap dicari ke atas.
+// The gw binary and selfhost folder locations are searched upward from
+// the cwd (the first folder that has gw and selfhost/<component>), so
+// the driver works from the repo root or a subfolder. From outside the
+// repo set GW_BIN (gw binary path) and/or GW_SELFHOST (folder containing
+// checker.gw etc.); anything unset is still searched upward.
 //
-// Exit code dari driver sendiri, di luar exit code komponen:
-// 2 argumen salah/perintah tidak dikenal, 127 gw+selfhost tidak
-// ketemu atau binary gw tidak bisa dijalankan, 124 komponen
-// melewati timeout (run_cmd memberi -1, tidak diteruskan mentah
-// karena exit(-1) terbungkus jadi 255 di shell).
+// Exit codes from the driver itself, apart from component exit codes:
+// 2 wrong arguments/unknown command, 127 gw+selfhost not found or the
+// gw binary cannot be run, 124 component exceeded the timeout
+// (run_cmd gives -1, not forwarded raw because exit(-1) wraps to 255
+// in the shell).
 
 fn usage() -> str {
-    return "pakai: gw run selfhost/driver.gw -- <check|emit|ast|lex> berkas.gw\n"
-    + "  check  checker.gw: cek tipe subset, cetak ok atau error\n"
-    + "  emit   emit.gw: cetak C subset ke stdout\n"
-    + "  ast    parser.gw: cetak AST teks\n"
-    + "  lex    lexer.gw: cetak token per baris\n"
+    return "usage: gw run selfhost/driver.gw -- <check|emit|ast|lex> file.gw\n"
+    + "  check  checker.gw: check subset types, print ok or error\n"
+    + "  emit   emit.gw: print C subset to stdout\n"
+    + "  ast    parser.gw: print AST text\n"
+    + "  lex    lexer.gw: print tokens per line\n"
 }
 
-// Tidak ada builtin tulis-stderr; di Linux append ke /dev/stderr
-// menulis persis ke fd 2 tanpa tambahan newline. Bila gagal
-// (stderr tertutup), jatuh ke stdout supaya pesan tidak hilang.
+// There is no write-stderr builtin; on Linux appending to /dev/stderr
+// writes exactly to fd 2 without an extra newline. On failure
+// (stderr closed), fall back to stdout so the message is not lost.
 fn write_err(text: str) -> void {
     if text == "" { return }
     if !append_file("/dev/stderr", text) {
@@ -65,8 +66,8 @@ fn component_for(cmd: str) -> str {
     return ""
 }
 
-// Folder repo terdekat dari cwd ke atas: punya binary gw dan
-// komponen selfhost yang diminta. "" bila tidak ketemu.
+// Nearest repo folder upward from the cwd: has the gw binary and
+// the requested selfhost component. "" when not found.
 fn find_root(component: str) -> str {
     let dir = cwd()
     let depth = 0
@@ -83,8 +84,8 @@ fn find_root(component: str) -> str {
     return ""
 }
 
-// Bilangan positif dari lingkungan, atau fallback bila tidak
-// diset/tidak valid/tidak positif.
+// Positive number from the environment, or fallback when unset,
+// invalid, or not positive.
 fn env_positive_int(name: str, fallback: int) -> int {
     let parsed = parse_int_try(env(name))
     if len(parsed) == 1 && parsed[0] > 0 { return parsed[0] }
@@ -104,7 +105,7 @@ fn main() {
     }
     let component = component_for(argv[0])
     if component == "" {
-        write_err("error: driver: perintah tidak dikenal '"
+        write_err("error: driver: unknown command '"
         + argv[0] + "'\n" + usage())
         exit(2)
     }
@@ -120,9 +121,9 @@ fn main() {
         }
     }
     if gw_bin == "" || selfhost_dir == "" {
-        write_err("error: driver: tidak menemukan gw + selfhost/"
-        + component + " dari cwd ke atas; jalankan dari dalam "
-        + "repo atau set GW_BIN dan GW_SELFHOST\n")
+        write_err("error: driver: cannot find gw + selfhost/"
+        + component + " upward from cwd; run from inside the "
+        + "repo or set GW_BIN and GW_SELFHOST\n")
         exit(127)
     }
     let timeout_ms = env_positive_int("GW_DRIVER_TIMEOUT_MS", 120000)
@@ -133,14 +134,14 @@ fn main() {
     write_str(result[1])
     write_err(result[2])
     if result[0] == -1 {
-        // Timeout run_cmd; stderr-nya ("timeout") sudah diteruskan.
+        // run_cmd timeout; its stderr ("timeout") was already forwarded.
         exit(124)
     }
     if result[0] < 0 { exit(1) }
     if result[0] == 127 && result[1] == "" && result[2] == "" {
-        // run_cmd memberi 127 tanpa pesan bila program tidak ada;
-        // komponen selfhost sendiri tidak pernah exit 127 diam.
-        write_err("error: driver: tidak bisa menjalankan '"
+        // run_cmd gives 127 without a message when the program is not found;
+        // selfhost components themselves never exit 127 silently.
+        write_err("error: driver: cannot run '"
         + gw_bin + "'\n")
     }
     exit(result[0])

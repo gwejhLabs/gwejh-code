@@ -6,26 +6,26 @@ import "std:jsonpath"
 
 // Routing: :id captures one segment, query is parsed for you.
 let router = http_router_new()
-router.add("GET", "/halo/:nama", fn(params: {str: str}, query: {str: str}, body: str, headers: str) -> HttpReply {
-    return http_reply(200, "halo " + params["nama"] + " dari " + map_get(query, "kota", "?"))
+router.add("GET", "/hello/:name", fn(params: {str: str}, query: {str: str}, body: str, headers: str) -> HttpReply {
+    return http_reply(200, "hello " + params["name"] + " from " + map_get(query, "city", "?"))
 })
 router.add("POST", "/echo", fn(params: {str: str}, query: {str: str}, body: str, headers: str) -> HttpReply {
     return http_json_reply(201, "{\"echo\":" + json_escape(body) + "}")
 })
 let server = spawn(fn() -> int { return router.serve(18925, 3) })
 sleep_ms(200)
-let first = http_get("http://127.0.0.1:18925/halo/rina?kota=bandung+raya", 5000)
+let first = http_get("http://127.0.0.1:18925/hello/rina?city=bandung+raya", 5000)
 if ok text = first { print(http_status(text), http_body(text)) }
-let second = http_post("http://127.0.0.1:18925/echo", "isi pesan", "text/plain", 5000)
+let second = http_post("http://127.0.0.1:18925/echo", "message body", "text/plain", 5000)
 if ok text = second { print(http_status(text), http_body(text)) }
-let missing = http_get("http://127.0.0.1:18925/tidak-ada", 5000)
+let missing = http_get("http://127.0.0.1:18925/not-found", 5000)
 if ok text = missing { print(http_status(text), http_body(text)) }
 print(await server)
 print(http_header("Host: x\r\nX-Trace: abc\r\n\r\nbody", "x-trace"))
 
 // Terminal UI: table, menu render, clamped progress.
-print(ui_table(["Nama", "Stok"], [["kopi", "12"], ["teh melati", "3"]]))
-print(ui_select_render("Menu", ["Kasir", "Stok"], 0))
+print(ui_table(["Name", "Stock"], [["coffee", "12"], ["jasmine tea", "3"]]))
+print(ui_select_render("Menu", ["Cashier", "Stock"], 0))
 print(ui_progress(15, 10, 10), ui_spinner(1))
 
 // UUID v4, base32 (RFC 4648), JSONPath subset.
@@ -33,7 +33,7 @@ let id = uuid_new()
 print(uuid_valid(id), substr(id, 14, 15), uuid_valid(uuid_nil()))
 print(base32_encode(bytes("foobar")))
 let decoded = base32_decode("MZXW6YTBOI======")
-print(len(decoded) == 1 ? str(decoded[0]) : "gagal")
-let doc = "{\"toko\":{\"nama\":\"Gwejh\",\"stok\":[3,7]}}"
-print(jsonpath_str(doc, "$.toko.nama", "?"), jsonpath_int(doc, "$.toko.stok[1]", -1),
-      jsonpath_exists(doc, "$.toko.alamat"))
+print(len(decoded) == 1 ? str(decoded[0]) : "failed")
+let doc = "{\"shop\":{\"name\":\"Gwejh\",\"stock\":[3,7]}}"
+print(jsonpath_str(doc, "$.shop.name", "?"), jsonpath_int(doc, "$.shop.stock[1]", -1),
+      jsonpath_exists(doc, "$.shop.address"))

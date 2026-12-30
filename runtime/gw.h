@@ -775,123 +775,126 @@ void gc_cstr_free(char *);
 gc_str gc_from_cstr(const char *);
 
 /* v0.8 stdlib (child-stdlib, integrated) */
-/* gw_stdlib.h -- usulan stdlib 0.7.0 (potongan terisolasi, belum digabung).
+/* gw_stdlib.h -- proposed stdlib 0.7.0 (isolated piece, not yet merged).
  *
- * Konvensi mengikuti runtime yang ada:
- *  - Nilai immutable (str/array) tidak diubah di tempat; hasil selalu baru.
- *    Record/map adalah referensi bersama (Json, Rng, TestCtx bisa berubah).
- *  - Error dari INPUT LUAR tidak abort. Pola recoverable sama seperti
- *    gc_aes_gcm_decrypt_try / gc_zlib_*: hasil dibungkus array [T] dengan
- *    1 elemen = sukses, 0 elemen = gagal (input jelek / batas terlampaui).
- *    Di .gw itu terbaca sebagai [str], [int], [Json], [[int]] dsb.
- *  - Fungsi "total" (trim/lower/path/find/math) tidak punya wrapper karena
- *    terdefinisi untuk semua input dan keluarannya tidak lebih besar dari
- *    masukan yang sudah ada di memori; kegagalan alokasi arena tetap R004
- *    fatal seperti seluruh runtime.
- *  - Semua batas di bawah adalah kebijakan anti-DoS untuk data luar
- *    (pesan WA, JSON API, file konfigurasi), bukan batas bahasa.
+ * Conventions follow the existing runtime:
+ *  - Immutable values (str/array) are not changed in place; results are
+ *    always new. Records/maps are shared references (Json, Rng, and
+ *    TestCtx may be mutated).
+ *  - Errors from EXTERNAL INPUT do not abort. The recoverable pattern is
+ *    the same as gc_aes_gcm_decrypt_try / gc_zlib_*: results are wrapped
+ *    in an array [T] with 1 element = success, 0 elements = failure
+ *    (bad input / limit exceeded). In .gw that reads as [str], [int],
+ *    [Json], [[int]], etc.
+ *  - "Total" functions (trim/lower/path/find/math) have no wrapper
+ *    because they are defined for all input and their output is not much
+ *    larger than input already in memory; arena allocation failure stays
+ *    R004 fatal like the whole runtime.
+ *  - All limits below are anti-DoS policy for external data (chat
+ *    messages, JSON APIs, config files), not language limits.
  *
- * Integrasi: salin deklarasi ini ke gw.h dan badan gw_stdlib.c ke gw.c.
- * Di gw.c, helper lokal std_width()/std_view() bisa diganti width()/
- * make_str()/arena_copy() yang sudah ada di sana (di sini diduplikasi
- * karena static, tidak diekspor).
+ * Integration: copy these declarations into gw.h and the gw_stdlib.c
+ * body into gw.c. In gw.c, the local helpers std_width()/std_view() can
+ * be replaced with the existing width()/make_str()/arena_copy()
+ * (duplicated here because they are static, not exported).
  */
 
 
 
 
-/* ---- batas (byte kecuali disebut lain) ---- */
+/* ---- limits (bytes unless stated otherwise) ---- */
 #define GC_STD_MAX_TEXT      (16LL * 1024 * 1024) /* split/join/replace/format */
-#define GC_STD_MAX_PARTS     100000LL             /* hasil split */
-#define GC_STD_MAX_REPLACE   1000000LL            /* jumlah penggantian */
-#define GC_STD_MAX_SORT      4000000LL            /* elemen sort/shuffle/unique */
+#define GC_STD_MAX_PARTS     100000LL             /* split result parts */
+#define GC_STD_MAX_REPLACE   1000000LL            /* replacement count */
+#define GC_STD_MAX_SORT      4000000LL            /* sort/shuffle/unique elements */
 #define GC_STD_MAX_UNIQUE    100000LL             /* unique O(n^2) */
-#define GC_STD_MAX_JSON_IN   (4LL * 1024 * 1024)  /* byte dokumen JSON */
-#define GC_STD_MAX_JSON_OUT  (8LL * 1024 * 1024)  /* byte hasil stringify */
-#define GC_STD_MAX_JSON_DEPTH 64LL                /* sarang []/{} */
-#define GC_STD_MAX_JSON_NODES 200000LL            /* total nilai dalam dokumen */
-#define GC_STD_MAX_JSON_STR  (1024LL * 1024)      /* satu string/kunci JSON */
-#define GC_STD_MAX_FMT_WIDTH 10000LL              /* lebar padding format */
-#define GC_STD_MAX_REPEAT    (4LL * 1024 * 1024)  /* hasil str_repeat */
+#define GC_STD_MAX_JSON_IN   (4LL * 1024 * 1024)  /* JSON document bytes */
+#define GC_STD_MAX_JSON_OUT  (8LL * 1024 * 1024)  /* stringify result bytes */
+#define GC_STD_MAX_JSON_DEPTH 64LL                /* nesting []/{} */
+#define GC_STD_MAX_JSON_NODES 200000LL            /* total values in document */
+#define GC_STD_MAX_JSON_STR  (1024LL * 1024)      /* one JSON string/key */
+#define GC_STD_MAX_FMT_WIDTH 10000LL              /* format padding width */
+#define GC_STD_MAX_REPEAT    (4LL * 1024 * 1024)  /* str_repeat result */
 
-/* ================= teks ================= */
-/* ASCII saja: byte >= 0x80 (UTF-8) tidak diubah. Trim = " \t\r\n\v\f". */
+/* ================= text ================= */
+/* ASCII only: bytes >= 0x80 (UTF-8) are unchanged. Trim = " \t\r\n\v\f". */
 gc_str gc_trim(gc_str s);
 gc_str gc_trim_left(gc_str s);
 gc_str gc_trim_right(gc_str s);
-gc_str gc_trim_chars(gc_str s, gc_str cutset); /* buang byte di cutset, dua sisi */
+gc_str gc_trim_chars(gc_str s, gc_str cutset); /* drop cutset bytes at both ends */
 gc_str gc_lower(gc_str s);
 gc_str gc_upper(gc_str s);
 
-/* split: sukses selalu >= 1 bagian, jadi [] berarti error (sep kosong,
- * input > GC_STD_MAX_TEXT, atau bagian > GC_STD_MAX_PARTS).
+/* split: success always has >= 1 part, so [] means error (empty
+ * separator, input > GC_STD_MAX_TEXT, or parts > GC_STD_MAX_PARTS).
  * split("a,,b", ",") = ["a","","b"]; split("", ",") = [""].
- * max_parts <= 0 = tanpa batas khusus (tetap kena GC_STD_MAX_PARTS);
- * sisa teks masuk bagian terakhir. */
+ * max_parts <= 0 = no explicit limit (GC_STD_MAX_PARTS still applies);
+ * the remaining text goes in the last part. */
 gc_arr gc_split(gc_str s, gc_str sep);
 gc_arr gc_split_limit(gc_str s, gc_str sep, gc_int max_parts);
-/* Pisah pada run whitespace ASCII, bagian kosong dibuang (parsing perintah).
- * [] bisa berarti input kosong/whitespace saja ATAU batas terlampaui. */
+/* Split on runs of ASCII whitespace, empty parts dropped (command
+ * parsing). [] can mean empty/whitespace-only input OR limit exceeded. */
 gc_arr gc_split_ws(gc_str s);
 
-/* [str]: 0 elemen bila hasil > GC_STD_MAX_TEXT. parts harus [str]. */
+/* [str]: 0 elements when the result > GC_STD_MAX_TEXT. parts must be [str]. */
 gc_arr gc_join_try(gc_arr parts, gc_str sep);
-/* [str]: from kosong / hasil terlalu besar / penggantian > batas = [].
- * max_count < 0 = semua. Tidak tumpang tindih, kiri ke kanan. */
+/* [str]: empty from / oversized result / replacements > limit = [].
+ * max_count < 0 = all. Non-overlapping, left to right. */
 gc_arr gc_replace_try(gc_str s, gc_str from, gc_str to, gc_int max_count);
-gc_int gc_count_substr(gc_str s, gc_str part); /* part kosong -> 0 */
-/* [str]: n < 0 atau hasil > GC_STD_MAX_REPEAT = []. */
+gc_int gc_count_substr(gc_str s, gc_str part); /* empty part -> 0 */
+/* [str]: n < 0 or result > GC_STD_MAX_REPEAT gives []. */
 gc_arr gc_str_repeat_try(gc_str s, gc_int n);
 
-/* Parse recoverable (versi gc_parse_int/gc_parse_float yang ada abort).
- * parse_int_try: [int], terima tanda +/-, tanpa spasi, seluruh teks angka.
- * parse_float_try: [float], menolak spasi, inf/nan tertulis, overflow. */
+/* Recoverable parsing (gc_parse_int/gc_parse_float abort instead).
+ * parse_int_try: [int], accepts a +/- sign, no spaces, whole text numeric.
+ * parse_float_try: [float], rejects spaces, written inf/nan, overflow. */
 gc_arr gc_parse_int_try(gc_str s);
 gc_arr gc_parse_float_try(gc_str s);
 
-/* Format aman, BUKAN printf: tidak ada %n/%s liar.
- *   {}        argumen berikutnya (args: [str], stringify dulu pakai str(x))
- *   {<10} {>10} {^10}   rata kiri/kanan/tengah, lebar dalam codepoint
- *   {0>5}     padding nol di kiri (fill satu byte ASCII selain {} digit)
- *   {{  }}    kurung kurawal literal
- * Jumlah {} harus sama persis dengan len(args); lebar > batas, kurung
- * tak berpasangan, atau hasil > GC_STD_MAX_TEXT -> [].
- * Varian map: {nama} dari {str:str}; nama tak dikenal -> []. */
+/* Safe formatting, NOT printf: no wild %n/%s.
+ *   {}        next argument (args: [str]; stringify first with str(x))
+ *   {<10} {>10} {^10}   left/right/center aligned, width in codepoints
+ *   {0>5}     zero padding on the left (fill is one ASCII byte, else digits)
+ *   {{  }}    literal curly braces
+ * The {} count must exactly equal len(args); width > limit, unpaired
+ * braces, or result > GC_STD_MAX_TEXT gives [].
+ * Map variant: {name} from {str:str}; unknown name gives []. */
 gc_arr gc_format_try(gc_str fmt, gc_arr args);
 gc_arr gc_format_map_try(gc_str fmt, gc_map *args);
 
-/* ================= array generik ================= */
-/* Bekerja untuk tag INT/FLOAT/BOOL/STR/BYTES/RANGE; range dimaterialisasi
- * (karena itu ada batas elemen). REC/MAP/ARR tidak punya urutan total:
- * sort_try mengembalikan [] untuk tag itu. Sort stabil, naik; str/bytes
- * urutan byte leksikografis; float: NaN ditaruh paling akhir.
- * Hasil [[T]]: 1 elemen = array hasil, 0 = error. */
+/* ================= generic arrays ================= */
+/* Works for tags INT/FLOAT/BOOL/STR/BYTES/RANGE; ranges are materialized
+ * (so the element limit applies). REC/MAP/ARR have no total order:
+ * sort_try returns [] for those tags. Sort is stable and ascending;
+ * str/bytes order is byte-lexicographic; floats put NaN at the very end.
+ * Result [[T]]: 1 element = result array, 0 = error. */
 gc_arr gc_sort_try(gc_arr a);
 gc_arr gc_reverse_try(gc_arr a);
-gc_arr gc_unique_try(gc_arr a); /* buang duplikat, urutan pertama dipertahankan */
-/* find/contains total: -1/false bila tidak ada ATAU tag elem tidak cocok.
- * elem dibaca sesuai tag array (slot yang sama seperti isi array).
- * Kesamaan memakai gc_slot_eq (rekursif untuk arr/rec/map; nilai siklik
- * sangat dalam tetap kena guard R010 runtime). */
+gc_arr gc_unique_try(gc_arr a); /* drop duplicates, first order kept */
+/* find/contains are total: -1/false when not found OR the element tag
+ * does not match. The element is read per the array tag (the same slot
+ * as array fill). Equality uses gc_slot_eq (recursive for arr/rec/map;
+ * deeply cyclic values still hit the runtime R010 guard). */
 gc_int gc_arr_find(gc_arr a, gc_slot elem, int elem_tag);
 gc_bool gc_arr_contains(gc_arr a, gc_slot elem, int elem_tag);
 gc_int gc_arr_count(gc_arr a, gc_slot elem, int elem_tag);
 
 /* ================= JSON =================
- * Representasi yang cocok tipe statis Gwejh: satu record rekursif,
- * pola yang sama seperti record Node { kids: [Node], attrs: {str:str} }:
+ * Representation fitting Gwejh static types: one recursive record, the
+ * same pattern as record Node { kids: [Node], attrs: {str:str} }:
  *
  *   record Json { kind: int, b: bool, i: int, f: float, s: str,
  *                 arr: [Json], obj: {str: Json} }
  *   // kind: 0 null, 1 bool, 2 int, 3 float, 4 str, 5 array, 6 object
  *
- * Hanya field sesuai kind yang bermakna. Di C, Json = gc_rec 7 slot
- * dengan urutan persis di atas; arr bertag GC_REC, obj map bertag GC_REC.
- * Karena record/map referensi bersama, Json bisa siklik bila program
- * menyisipkan Json ke dalam dirinya; stringify menjaga kedalaman.
- * Alternatif json_get_str(doc,"x") tanpa nilai dinamis ditolak: kunci
- * bersarang/array campuran tetap butuh nilai dinamis, dan Json di atas
- * memberi itu tanpa tipe baru di bahasa. Akses aman lewat *_or/get/at.
+ * Only the field matching kind is meaningful. In C, Json is a gc_rec of
+ * 7 slots in exactly the order above; arr is tagged GC_REC and obj is a
+ * map tagged GC_REC. Because records/maps are shared references, Json
+ * can be cyclic if a program inserts a Json into itself; stringify
+ * guards depth. The alternative json_get_str(doc,"x") without dynamic
+ * values was rejected: nested keys/mixed arrays still need dynamic
+ * values, and Json above gives that without new language types. Safe
+ * access is through *_or/get/at.
  */
 enum { GC_JSON_NULL = 0, GC_JSON_BOOL = 1, GC_JSON_INT = 2,
        GC_JSON_FLOAT = 3, GC_JSON_STR = 4, GC_JSON_ARR = 5, GC_JSON_OBJ = 6 };
@@ -902,59 +905,59 @@ gc_rec gc_json_bool(gc_bool v);
 gc_rec gc_json_int(gc_int v);
 gc_rec gc_json_float(gc_float v);
 gc_rec gc_json_str(gc_str v);
-gc_rec gc_json_array(void);  /* kosong; isi dengan gc_json_push */
-gc_rec gc_json_object(void); /* kosong; isi dengan gc_json_set */
-/* false bila bukan array/object atau batas node terlampaui. */
+gc_rec gc_json_array(void);  /* empty; fill with gc_json_push */
+gc_rec gc_json_object(void); /* empty; fill with gc_json_set */
+/* false when not an array/object or the node limit is exceeded. */
 gc_bool gc_json_push(gc_rec arr, gc_rec value);
 gc_bool gc_json_set(gc_rec obj, gc_str key, gc_rec value);
 
-gc_int gc_json_kind(gc_rec j); /* -1 bila NULL */
+gc_int gc_json_kind(gc_rec j); /* -1 when NULL */
 gc_bool gc_json_is_null(gc_rec j);
 gc_str gc_json_as_str_or(gc_rec j, gc_str fallback);
-gc_int gc_json_as_int_or(gc_rec j, gc_int fallback);   /* float dibulatkan ke nol bila muat */
-gc_float gc_json_as_float_or(gc_rec j, gc_float fallback); /* int naik ke float */
+gc_int gc_json_as_int_or(gc_rec j, gc_int fallback);   /* float truncated toward zero when it fits */
+gc_float gc_json_as_float_or(gc_rec j, gc_float fallback); /* int widens to float */
 gc_bool gc_json_as_bool_or(gc_rec j, gc_bool fallback);
-gc_arr gc_json_get(gc_rec obj, gc_str key); /* [Json], [] = bukan object/kunci tak ada */
-gc_arr gc_json_at(gc_rec arr, gc_int index); /* [Json], [] = bukan array/di luar jangkau */
-gc_int gc_json_len(gc_rec j);  /* elemen array/object, -1 untuk tipe lain */
-gc_arr gc_json_keys(gc_rec j); /* [str] urutan sisipan; [] bila bukan object */
+gc_arr gc_json_get(gc_rec obj, gc_str key); /* [Json], [] = not an object / unknown key */
+gc_arr gc_json_at(gc_rec arr, gc_int index); /* [Json], [] = not an array / out of range */
+gc_int gc_json_len(gc_rec j);  /* array/object elements, -1 for other types */
+gc_arr gc_json_keys(gc_rec j); /* [str] in insertion order; [] when not an object */
 
-/* Parse ketat RFC 8259 berbatas: input/depth/node/string di atas,
- * tolak angka leading-zero, NaN/Inf, kontrol tak ter-escape dalam string,
- * surrogate \u yatim, UTF-8 tidak valid, sampah sesudah dokumen.
- * Angka bulat yang muat i64 -> kind int, selain itu float (overflow
- * float -> error). Kunci duplikat: yang terakhir menang.
- * Hasil [Json]: [] = dokumen tidak valid/terlalu besar. */
+/* Strict bounded RFC 8259 parsing: input/depth/node/string limits
+ * above; rejects leading-zero numbers, NaN/Inf, unescaped controls in
+ * strings, orphan \u surrogates, invalid UTF-8, and garbage after the
+ * document. Integers fitting i64 become kind int, otherwise float
+ * (float overflow is an error). Duplicate keys: the last wins.
+ * Result [Json]: [] = invalid/oversized document. */
 gc_arr gc_json_parse(gc_str text);
-/* [str]: [] bila NaN/Inf di dalam, UTF-8 string tidak valid, kedalaman
- * > batas (termasuk siklik), node/output melebihi batas. */
+/* [str]: [] when NaN/Inf is inside, a string is invalid UTF-8, depth
+ * exceeds the limit (including cycles), or nodes/output exceed limits. */
 gc_arr gc_json_stringify_try(gc_rec j);
-/* [str] string JSON ter-quote+escape saja, untuk merakit manual. */
+/* [str] JSON quoted+escaped string only, for manual assembly. */
 gc_arr gc_json_quote_try(gc_str s);
 
-/* ================= tanggal/waktu =================
- * Record usulan:
+/* ================= date/time =================
+ * Proposed record:
  *   record DateTime { year: int, month: int, day: int, hour: int,
  *                     minute: int, second: int, weekday: int, yearday: int }
- * weekday 0=Minggu..6=Sabtu, yearday 1..366. Kalender Gregorian proleptik,
- * tanpa timezone database: offset tetap menit dari UTC (-720..840,
- * mis. WIB = 420). Epoch detik boleh negatif.
+ * weekday 0=Sunday..6=Saturday, yearday 1..366. Proleptic Gregorian
+ * calendar, no timezone database: the offset is always minutes from UTC
+ * (-720..840, e.g. WIB = 420). Epoch seconds must not be negative.
  */
 enum { GC_DATETIME_SLOTS = 8 };
 gc_arr gc_date_parts_try(gc_int epoch_sec, gc_int offset_min); /* [DateTime] */
-/* [int] epoch; validasi tanggal nyata (termasuk kabisat) dan jam. */
+/* [int] epoch; validates a real date (including leap years) and time. */
 gc_arr gc_epoch_from_parts(gc_int year, gc_int month, gc_int day,
                            gc_int hour, gc_int minute, gc_int second,
                            gc_int offset_min);
-/* [str] "2026-12-29T23:34:59+07:00"; tahun di luar 1..9999 -> []. */
+/* [str] "2026-12-29T23:34:59+07:00"; year outside 1..9999 gives []. */
 gc_arr gc_iso8601_try(gc_int epoch_sec, gc_int offset_min);
-/* [str] format terbatas: %Y %m %d %H %M %S %z %% saja, lain -> []. */
+/* [str] limited format: %Y %m %d %H %M %S %z %% only, others give []. */
 gc_arr gc_date_format_try(gc_int epoch_sec, gc_int offset_min, gc_str fmt);
 gc_str gc_duration_str(gc_int seconds); /* "2d 03:04:05", "-00:01:30" */
 
 /* ================= math ================= */
-/* Domain error float = NaN (IEEE), tidak abort. Perlu -lm saat link
- * (runtime sudah memakai fmod dari math.h). */
+/* Float domain errors are NaN (IEEE), not aborts. Needs -lm when
+ * linking (the runtime already uses fmod from math.h). */
 gc_float gc_sqrt(gc_float x);
 gc_float gc_pow(gc_float x, gc_float y);
 gc_float gc_exp(gc_float x);
@@ -969,7 +972,7 @@ gc_float gc_atan(gc_float x);
 gc_float gc_atan2(gc_float y, gc_float x);
 gc_float gc_floor(gc_float x);
 gc_float gc_ceil(gc_float x);
-gc_float gc_round(gc_float x); /* setengah menjauhi nol */
+gc_float gc_round(gc_float x); /* half away from zero */
 gc_float gc_trunc(gc_float x);
 gc_float gc_fabs(gc_float x);
 gc_float gc_hypot(gc_float x, gc_float y);
@@ -978,52 +981,53 @@ gc_bool gc_is_inf(gc_float x);
 gc_bool gc_is_finite(gc_float x);
 gc_float gc_clamp_float(gc_float x, gc_float lo, gc_float hi);
 gc_int gc_clamp_int(gc_int x, gc_int lo, gc_int hi);
-gc_int gc_abs_int(gc_int x); /* LLONG_MIN tetap LLONG_MIN (tidak muat) */
+gc_int gc_abs_int(gc_int x); /* LLONG_MIN stays LLONG_MIN (does not fit) */
 gc_int gc_gcd(gc_int a, gc_int b);        /* >= 0; gcd(0,0)=0 */
-gc_arr gc_lcm_try(gc_int a, gc_int b);    /* [int], [] bila overflow */
-gc_arr gc_pow_int_try(gc_int base, gc_int exp); /* [int], exp<0/overflow -> [] */
+gc_arr gc_lcm_try(gc_int a, gc_int b);    /* [int], [] on overflow */
+gc_arr gc_pow_int_try(gc_int base, gc_int exp); /* [int], exp<0/overflow gives [] */
 
 /* ================= random ================= */
-/* Kriptografis (getrandom//dev/urandom), tanpa bias modulo (rejection
- * sampling). rand_int inklusif dua ujung: rand_int(1,6) dadu.
- * [int]/[float]: [] bila lo>hi atau sumber entropi gagal. */
+/* Cryptographic (getrandom//dev/urandom), no modulo bias (rejection
+ * sampling). rand_int is inclusive at both ends: rand_int(1,6) is a die.
+ * [int]/[float]: [] when lo>hi or the entropy source fails. */
 gc_arr gc_rand_int_try(gc_int lo, gc_int hi);
-gc_arr gc_rand_float_try(void); /* [0,1), 53 bit */
-/* [[T]] salinan teracak Fisher-Yates; batas GC_STD_MAX_SORT. */
+gc_arr gc_rand_float_try(void); /* [0,1), 53 bits */
+/* [[T]] Fisher-Yates shuffled copy; GC_STD_MAX_SORT limit. */
 gc_arr gc_shuffle_try(gc_arr a);
-/* [T] satu elemen acak; [] bila array kosong. Tag hasil = tag elemen. */
+/* [T] one random element; [] when the array is empty. Result tag = element tag. */
 gc_arr gc_choice_try(gc_arr a);
 
-/* PRNG deterministik untuk game/tes (splitmix64), BUKAN kriptografis.
- * Record usulan: record Rng { state: int } -- state berubah tiap tarik. */
+/* Deterministic PRNG for games/tests (splitmix64), NOT cryptographic.
+ * Proposed record: record Rng { state: int } -- state changes each draw. */
 gc_rec gc_rng_new(gc_int seed);
-gc_arr gc_rng_int(gc_rec rng, gc_int lo, gc_int hi); /* [int] inklusif */
+gc_arr gc_rng_int(gc_rec rng, gc_int lo, gc_int hi); /* [int] inclusive */
 gc_float gc_rng_float(gc_rec rng);                   /* [0,1) */
 
-/* ================= path (leksikal, tanpa akses FS) ================= */
-gc_bool gc_path_valid(gc_str p); /* false bila ada byte NUL */
-gc_str gc_path_join(gc_str a, gc_str b); /* b absolut menggantikan a */
+/* ================= paths (lexical, no FS access) ================= */
+gc_bool gc_path_valid(gc_str p); /* false when a NUL byte is present */
+gc_str gc_path_join(gc_str a, gc_str b); /* b absolute replaces a */
 gc_str gc_path_basename(gc_str p);       /* "a/b.txt"->"b.txt", "/"->"/" */
 gc_str gc_path_dirname(gc_str p);        /* "a/b"->"a", "b"->".", "/b"->"/" */
 gc_str gc_path_ext(gc_str p);            /* "a.tar.gz"->".gz", ".git"->"" */
 gc_str gc_path_stem(gc_str p);           /* "a/b.txt"->"b" */
-/* Normalisasi "." dan ".." secara leksikal; ".." relatif di awal
- * dipertahankan, di root absolut dibuang. BUKAN sandbox: symlink tidak
- * diperiksa. Untuk menyajikan file pakai gc_path_is_within sesudahnya. */
+/* Normalize "." and ".." lexically; a leading relative ".." is kept,
+ * at an absolute root it is dropped. NOT a sandbox: symlinks are not
+ * checked. For serving files use gc_path_is_within afterwards. */
 gc_str gc_path_clean(gc_str p);
 gc_bool gc_path_is_absolute(gc_str p);
-gc_bool gc_path_is_within(gc_str base, gc_str p); /* leksikal, sesudah clean */
+gc_bool gc_path_is_within(gc_str base, gc_str p); /* lexical, after clean */
 
-/* ================= assert / tes ================= */
-/* assert yang gagal mencetak lokasi (format sama fail() runtime) + pesan,
- * lalu exit(1). Untuk invariant program, bukan validasi input luar. */
+/* ================= assert / tests ================= */
+/* A failing assert prints the location (same format as runtime fail())
+ * plus the message, then exit(1). For program invariants, not for
+ * validating external input. */
 void gc_assert(gc_bool cond, gc_str msg, gc_int loc);
 void gc_assert_eq_slot(gc_slot a, gc_slot b, int tag, void *aux,
                        gc_str msg, gc_int loc);
-/* Harness tes lunak di dalam .gw:
+/* Soft test harness in .gw:
  *   record TestCtx { passed: int, failed: int }
- * check mencetak "ok - nama" / "FAIL - nama"; done mencetak ringkasan
- * dan mengembalikan jumlah gagal (cocok jadi kode exit). */
+ * check prints "ok - name" / "FAIL - name"; done prints a summary and
+ * returns the failure count (suitable as an exit code). */
 gc_rec gc_test_new(void);
 void gc_test_check(gc_rec ctx, gc_bool cond, gc_str name);
 gc_int gc_test_done(gc_rec ctx);

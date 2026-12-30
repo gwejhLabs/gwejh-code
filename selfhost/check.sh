@@ -100,27 +100,27 @@ for f in selfhost/cases/*.gw; do
     count=$((count + 1))
 done
 
-# Relative imports: transitive, relative to the importer (lib/tengah
+# Relative imports: transitive, relative to the importer (lib/middle
 # imports base from its own folder), function/const/record/enum
 # declarations merged, a file reached two ways loads once.
 rm -rf /tmp/gw-check-import
 mkdir -p /tmp/gw-check-import/lib
 cat > /tmp/gw-check-import/lib/base.gw <<'EOF'
-const BATAS: int = 10
-record Titik { x: int, y: int }
-enum Warna { Merah, Biru }
-fn jumlah(t: Titik) -> int = t.x + t.y
+const LIMIT: int = 10
+record Point { x: int, y: int }
+enum Color { Red, Blue }
+fn quantity(t: Point) -> int = t.x + t.y
 EOF
-cat > /tmp/gw-check-import/lib/tengah.gw <<'EOF'
+cat > /tmp/gw-check-import/lib/middle.gw <<'EOF'
 import "base.gw"
-fn total(t: Titik) -> int = jumlah(t) + BATAS
-fn warna() -> Warna = Warna.Merah
+fn total(t: Point) -> int = quantity(t) + LIMIT
+fn color() -> Color = Color.Red
 EOF
 cat > /tmp/gw-check-import/main.gw <<'EOF'
-import "lib/tengah.gw"
+import "lib/middle.gw"
 import "lib/base.gw"
-let t = Titik{x: 1, y: 2}
-print(total(t), warna())
+let t = Point{x: 1, y: 2}
+print(total(t), color())
 EOF
 ./gw check /tmp/gw-check-import/main.gw
 ./gw run selfhost/checker.gw -- /tmp/gw-check-import/main.gw > /tmp/gw-check-out.txt
@@ -138,41 +138,41 @@ grep -qF 'import cycle detected: a.gw -> b.gw -> a.gw' /tmp/gw-check-gw.txt
 count=$((count + 1))
 
 # Missing imports are rejected by both with the same core message.
-printf 'import "hilang.gw"\nprint(1)\n' > /tmp/gw-check-import/hilang-main.gw
-if ./gw check /tmp/gw-check-import/hilang-main.gw > /tmp/gw-check-rust.txt 2>&1; then
+printf 'import "missing.gw"\nprint(1)\n' > /tmp/gw-check-import/missing-main.gw
+if ./gw check /tmp/gw-check-import/missing-main.gw > /tmp/gw-check-rust.txt 2>&1; then
     echo "gw check must reject missing import" >&2; exit 1
 fi
-grep -qF "cannot import 'hilang.gw'" /tmp/gw-check-rust.txt
-if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/hilang-main.gw > /tmp/gw-check-gw.txt 2>&1; then
+grep -qF "cannot import 'missing.gw'" /tmp/gw-check-rust.txt
+if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/missing-main.gw > /tmp/gw-check-gw.txt 2>&1; then
     echo "checker.gw must reject missing import" >&2; exit 1
 fi
-grep -qF "cannot import 'hilang.gw'" /tmp/gw-check-gw.txt
+grep -qF "cannot import 'missing.gw'" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
 # Type errors in imported files are rejected by both, same core message.
-printf 'fn rusak(a: int) -> int = a + "x"\n' > /tmp/gw-check-import/lib/rusak.gw
-printf 'import "lib/rusak.gw"\nprint(rusak(1))\n' > /tmp/gw-check-import/rusak-main.gw
-if ./gw check /tmp/gw-check-import/rusak-main.gw > /tmp/gw-check-rust.txt 2>&1; then
+printf 'fn broken(a: int) -> int = a + "x"\n' > /tmp/gw-check-import/lib/broken.gw
+printf 'import "lib/broken.gw"\nprint(broken(1))\n' > /tmp/gw-check-import/broken-main.gw
+if ./gw check /tmp/gw-check-import/broken-main.gw > /tmp/gw-check-rust.txt 2>&1; then
     echo "gw check must reject type error in imported file" >&2; exit 1
 fi
 grep -qF "cannot apply '+' to int and str" /tmp/gw-check-rust.txt
-if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/rusak-main.gw > /tmp/gw-check-gw.txt 2>&1; then
+if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/broken-main.gw > /tmp/gw-check-gw.txt 2>&1; then
     echo "checker.gw must reject type error in imported file" >&2; exit 1
 fi
 grep -qF "cannot apply '+' to int and str" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
 # Assignment to an imported const is rejected by both, same core
-# message (BATAS from lib/base.gw above).
-printf 'import "lib/base.gw"\nBATAS = 11\nprint(BATAS)\n' > /tmp/gw-check-import/const-main.gw
+# message (LIMIT from lib/base.gw above).
+printf 'import "lib/base.gw"\nLIMIT = 11\nprint(LIMIT)\n' > /tmp/gw-check-import/const-main.gw
 if ./gw check /tmp/gw-check-import/const-main.gw > /tmp/gw-check-rust.txt 2>&1; then
     echo "gw check must reject assignment to imported const" >&2; exit 1
 fi
-grep -qF "cannot assign to const 'BATAS'" /tmp/gw-check-rust.txt
+grep -qF "cannot assign to const 'LIMIT'" /tmp/gw-check-rust.txt
 if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/const-main.gw > /tmp/gw-check-gw.txt 2>&1; then
     echo "checker.gw must reject assignment to imported const" >&2; exit 1
 fi
-grep -qF "cannot assign to const 'BATAS'" /tmp/gw-check-gw.txt
+grep -qF "cannot assign to const 'LIMIT'" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
 # Known std: imports are accepted (std functions registered from
@@ -202,15 +202,15 @@ printf 'import "pkg:demo/lib.gw"\nprint(demo_val())\n' > /tmp/gw-check-import/pk
 ./gw run selfhost/checker.gw -- /tmp/gw-check-import/pkg-main.gw > /tmp/gw-check-out.txt
 grep -qx 'ok' /tmp/gw-check-out.txt
 count=$((count + 1))
-printf 'import "pkg:hilang/lib.gw"\nprint(1)\n' > /tmp/gw-check-import/pkg-bad.gw
+printf 'import "pkg:missing/lib.gw"\nprint(1)\n' > /tmp/gw-check-import/pkg-bad.gw
 if ./gw check /tmp/gw-check-import/pkg-bad.gw > /tmp/gw-check-rust.txt 2>&1; then
     echo "gw check must reject missing pkg" >&2; exit 1
 fi
-grep -qF "package 'pkg:hilang/lib.gw' not found" /tmp/gw-check-rust.txt
+grep -qF "package 'pkg:missing/lib.gw' not found" /tmp/gw-check-rust.txt
 if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/pkg-bad.gw > /tmp/gw-check-gw.txt 2>&1; then
     echo "checker.gw must reject missing pkg" >&2; exit 1
 fi
-grep -qF "package 'pkg:hilang/lib.gw' not found" /tmp/gw-check-gw.txt
+grep -qF "package 'pkg:missing/lib.gw' not found" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
 # Std arguments are checked from the signature table: wrong type,
@@ -218,7 +218,7 @@ count=$((count + 1))
 printf 'import "std:math"\nprint(math_mean(1))\n' > /tmp/gw-check-import/std-arg.gw
 printf 'import "std:math"\nprint(math_mean())\n' > /tmp/gw-check-import/std-count.gw
 printf 'import "std:queue"\nlet q = queue_new()\nq.push(1)\n' > /tmp/gw-check-import/std-method.gw
-printf 'import "std:math"\nimport "std:text"\nprint(math_mean([1.0, 2.0]), text_slug("Halo Dunia"))\n' > /tmp/gw-check-import/std-ok.gw
+printf 'import "std:math"\nimport "std:text"\nprint(math_mean([1.0, 2.0]), text_slug("Hello World"))\n' > /tmp/gw-check-import/std-ok.gw
 ./gw check /tmp/gw-check-import/std-ok.gw
 ./gw run selfhost/checker.gw -- /tmp/gw-check-import/std-ok.gw > /tmp/gw-check-out.txt
 grep -qx 'ok' /tmp/gw-check-out.txt
@@ -265,13 +265,13 @@ done
 
 # std hash/color modules: correct use accepted by both;
 # wrong arguments on each module rejected by both, same core.
-printf 'import "std:hash"\nimport "std:color"\nprint(hash_hex("halo"), hash_bucket("halo", 16), color_mix("#000000", "#ffffff", 0.5), color_text_on("#111111"))\n' > /tmp/gw-check-import/std10-ok.gw
+printf 'import "std:hash"\nimport "std:color"\nprint(hash_hex("hello"), hash_bucket("hello", 16), color_mix("#000000", "#ffffff", 0.5), color_text_on("#111111"))\n' > /tmp/gw-check-import/std10-ok.gw
 ./gw check /tmp/gw-check-import/std10-ok.gw
 ./gw run selfhost/checker.gw -- /tmp/gw-check-import/std10-ok.gw > /tmp/gw-check-out.txt
 grep -qx 'ok' /tmp/gw-check-out.txt
 count=$((count + 1))
-printf 'import "std:hash"\nprint(hash_bucket("halo", "banyak"))\n' > /tmp/gw-check-import/std10-hash.gw
-printf 'import "std:color"\nprint(color_mix("#000000", "#ffffff", "setengah"))\n' > /tmp/gw-check-import/std10-color.gw
+printf 'import "std:hash"\nprint(hash_bucket("hello", "many"))\n' > /tmp/gw-check-import/std10-hash.gw
+printf 'import "std:color"\nprint(color_mix("#000000", "#ffffff", "half"))\n' > /tmp/gw-check-import/std10-color.gw
 for spec in "std10-hash.gw|argument 'buckets': expected int, got str" \
     "std10-color.gw|argument 't': expected float, got str"; do
     file=${spec%%|*}; want=${spec#*|}
@@ -288,12 +288,12 @@ done
 
 # std fuzzy/glob modules: correct use accepted by both;
 # wrong arguments on each module rejected by both, same core.
-printf 'import "std:fuzzy"\nimport "std:glob"\nprint(fuzzy_distance("kopi", "kopu"), fuzzy_closest("kopu", ["kopi"]), glob_match("*.gw", "main.gw"), glob_filter("*.gw", ["main.gw"]))\n' > /tmp/gw-check-import/std11-ok.gw
+printf 'import "std:fuzzy"\nimport "std:glob"\nprint(fuzzy_distance("coffee", "coffx"), fuzzy_closest("coffx", ["coffee"]), glob_match("*.gw", "main.gw"), glob_filter("*.gw", ["main.gw"]))\n' > /tmp/gw-check-import/std11-ok.gw
 ./gw check /tmp/gw-check-import/std11-ok.gw
 ./gw run selfhost/checker.gw -- /tmp/gw-check-import/std11-ok.gw > /tmp/gw-check-out.txt
 grep -qx 'ok' /tmp/gw-check-out.txt
 count=$((count + 1))
-printf 'import "std:fuzzy"\nprint(fuzzy_matches("kopu", ["kopi"], "dekat"))\n' > /tmp/gw-check-import/std11-fuzzy.gw
+printf 'import "std:fuzzy"\nprint(fuzzy_matches("coffx", ["coffee"], "near"))\n' > /tmp/gw-check-import/std11-fuzzy.gw
 printf 'import "std:glob"\nprint(glob_match("*.gw", 42))\n' > /tmp/gw-check-import/std11-glob.gw
 for spec in "std11-fuzzy.gw|argument 'max_distance': expected int, got str" \
     "std11-glob.gw|argument 'text': expected str, got int"; do
@@ -313,10 +313,10 @@ done
 # reversed subtype, unknown variable in a lambda, typed catch
 # used wrongly.
 printf 'record Animal { label: str }\nrecord Dog extends Animal { breed: str }\nlet d: Dog = Animal{label: "x"}\nprint(d)\n' > /tmp/gw-check-import/subtype-bad.gw
-printf 'let f = fn(x: int) = x + tidakada\nprint(f(1))\n' > /tmp/gw-check-import/lambda-bad.gw
+printf 'let f = fn(x: int) = x + missing\nprint(f(1))\n' > /tmp/gw-check-import/lambda-bad.gw
 printf 'try { throw 1 } catch (code: int) { print(code + "x") }\n' > /tmp/gw-check-import/catch-bad.gw
 for spec in "subtype-bad.gw|expected Dog, got Animal" \
-    "lambda-bad.gw|unknown variable 'tidakada'" \
+    "lambda-bad.gw|unknown variable 'missing'" \
     "catch-bad.gw|cannot apply '+' to int and str"; do
     file=${spec%%|*}; want=${spec#*|}
     if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
@@ -344,7 +344,7 @@ while x < 3 {
     x += 1
 }
 for i in range(3) {
-    print(i, fib(10), "halo")
+    print(i, fib(10), "hello")
 }
 EOF
 ./gw run selfhost/emit.gw -- /tmp/gw-emit-src.gw > /tmp/gw-emit.c
@@ -358,24 +358,24 @@ echo "selfhost emit ok (C from emit.gw matches gw run output)"
 # print some(...)/none, ??, is_none, and content equality must match
 # gw run exactly.
 cat > /tmp/gw-emit-opt.gw <<'EOF'
-fn sapa(x: str?) -> str? {
+fn greet(x: str?) -> str? {
     if is_none(x) { return none }
     return x
 }
-fn ambil(ok: bool) -> str? {
-    if ok { return "isi" }
+fn get(ok: bool) -> str? {
+    if ok { return "contents" }
     return none
 }
-let a: str? = "halo"
+let a: str? = "hello"
 let b: str? = none
 print(a)
 print(b)
-print(a, b, sapa("hai"), sapa(b), ambil(true), ambil(false))
+print(a, b, greet("hi"), greet(b), get(true), get(false))
 let c = a
 print(c, c == a, c != b, is_none(a), is_none(b))
-b = "baru"
-print(b, a ?? "cadangan", ambil(false) ?? "cadangan")
-let d: str? = sapa(a)
+b = "new"
+print(b, a ?? "backup", get(false) ?? "backup")
+let d: str? = greet(a)
 print(d)
 EOF
 ./gw run selfhost/emit.gw -- /tmp/gw-emit-opt.gw > /tmp/gw-emit-opt.c

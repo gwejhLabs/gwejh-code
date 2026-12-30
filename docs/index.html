@@ -230,8 +230,8 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 </div>
 </header>
 
-<a id="isi"></a><main id="content">
-<a id="beranda"></a><div class="hero" id="home">
+<a id="contents"></a><main id="content">
+<a id="home-anchor"></a><div class="hero" id="home">
 <div class="wrap hero-grid">
 <div>
 <p class="kicker" data-id="Bahasa pemrograman · berkas .gw · compiler gw"
@@ -313,7 +313,7 @@ data-en="Size of a --release executable for a small program. Programs that use m
 </div>
 </section>
 
-<a id="bahasa"></a><section id="language" aria-labelledby="language-h">
+<a id="language-anchor"></a><section id="language" aria-labelledby="language-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§2</span>
 <h2 id="language-h" data-id="Bahasa ini isinya apa"
@@ -350,7 +350,7 @@ data-en="reads without moving. The checking is definite-move only, with no lifet
 </div>
 <div class="def">
 <h3 data-id="Error satu baris" data-en="One-line errors">One-line errors</h3>
-<p><code>main.gw:2:11 E205 unknown variable 'belum_ada'</code>.
+<p><code>main.gw:2:11 E205 unknown variable 'missing_var'</code>.
 <span data-id="Dengan"
 data-en="With">With</span> <code>gw check --json</code>
 <span data-id="diagnostik yang sama keluar sebagai JSON terstruktur, jadi alat lain dan AI bisa membacanya tanpa menebak."
@@ -495,7 +495,7 @@ data-en="There is no prebuilt download yet. You need Linux x86-64, Rust/Cargo 1.
 data-id="Salin perintah" data-en="Copy commands">Copy commands</button>
 <pre id="installcode"><code>git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       <span class="c"># 123 tes</span>
+make test       <span class="c"># 123 tests</span>
 make build      <span class="c"># target/release/gw</span>
 ./target/release/gw --version   <span class="c"># Gwejh Code 1.6.8</span>
 ./target/release/gw run examples/stock.gw</code></pre>

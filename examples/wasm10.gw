@@ -6,76 +6,76 @@
 // value travels in the map slot as its bit pattern, prints
 // with the native %.15g formatting, and the map prints in
 // insertion order as {a: 1.5, b: 2.0}.
-record Skor {
-    nama: str,
-    nilai: {str: float},
-    cadangan: {str: float} = {"awal": 0.5},
-    fn ambil(kunci: str) -> float = map_get(self.nilai, kunci, -1.0)
+record Score {
+    name: str,
+    value: {str: float},
+    backup: {str: float} = {"initial": 0.5},
+    fn get(key: str) -> float = map_get(self.value, key, -1.0)
 }
 
-fn buat_skor() -> {str: float} {
+fn make_score() -> {str: float} {
     return {"x": 1.5, "y": 2.0}
 }
 
-fn total(nilai: {str: float}) -> float {
+fn total(value: {str: float}) -> float {
     let acc = 0.0
-    for kunci in nilai {
-        acc += nilai[kunci]
+    for key in value {
+        acc += value[key]
     }
     return acc
 }
 
-let nilai = {"a": 1.5, "b": 2.0}
-print(nilai)
-print(str(nilai) + "!")
-print(nilai["a"] + nilai["b"])
-nilai["a"] = 9.25
-nilai["c"] = 0.1 + 0.2
-print(nilai)
-nilai["a"] += 0.75
-print(nilai["a"])
-print(map_get(nilai, "b", 99.0))
-print(map_get(nilai, "z", 99.0))
-print(str(map_has(nilai, "c")) + " " + str("c" in nilai) +
-    " " + str("z" in nilai))
-print(str(map_del(nilai, "a")))
-print(nilai)
-nilai["a"] = 7.5
-print(nilai)
-print(len(nilai))
-print(map_values(nilai))
-print(sum(map_values(nilai)))
+let value = {"a": 1.5, "b": 2.0}
+print(value)
+print(str(value) + "!")
+print(value["a"] + value["b"])
+value["a"] = 9.25
+value["c"] = 0.1 + 0.2
+print(value)
+value["a"] += 0.75
+print(value["a"])
+print(map_get(value, "b", 99.0))
+print(map_get(value, "z", 99.0))
+print(str(map_has(value, "c")) + " " + str("c" in value) +
+    " " + str("z" in value))
+print(str(map_del(value, "a")))
+print(value)
+value["a"] = 7.5
+print(value)
+print(len(value))
+print(map_values(value))
+print(sum(map_values(value)))
 print(map_merge({"a": 1.5, "b": 2.0}, {"b": 9.5, "c": 3.5}))
-print(total(nilai))
-for kunci in nilai {
-    print(kunci + "=" + str(nilai[kunci]))
+print(total(value))
+for key in value {
+    print(key + "=" + str(value[key]))
 }
-let kosong: {str: float} = {}
-print(kosong)
-print(len(kosong))
-print(buat_skor())
-print(total(kosong))
+let empty: {str: float} = {}
+print(empty)
+print(len(empty))
+print(make_score())
+print(total(empty))
 
-print([nilai, kosong])
-print(append([kosong], nilai))
-let mungkin: {str: float}? = nilai
-print(mungkin)
-let kosong_mungkin: {str: float}? = none
-print(kosong_mungkin)
-let daftar_mungkin: [{str: float}?] = [nilai, none]
-print(daftar_mungkin)
-let hasil: {str: float}! = ok(nilai)
-print(hasil)
-let gagal: {str: float}! = err("kosong")
-print(gagal)
+print([value, empty])
+print(append([empty], value))
+let maybe: {str: float}? = value
+print(maybe)
+let empty_maybe: {str: float}? = none
+print(empty_maybe)
+let maybe_list: [{str: float}?] = [value, none]
+print(maybe_list)
+let result: {str: float}! = ok(value)
+print(result)
+let failed: {str: float}! = err("empty")
+print(failed)
 
-let s = Skor{nama: "kopi", nilai: nilai}
+let s = Score{name: "coffee", value: value}
 print(s)
-print(s.ambil("b"))
-print(s.ambil("z"))
+print(s.get("b"))
+print(s.get("z"))
 print([s])
-s.nilai["baru"] = 4.5
-print(s.nilai)
-print(s.cadangan)
-map_clear(s.cadangan)
-print(s.cadangan)
+s.value["new"] = 4.5
+print(s.value)
+print(s.backup)
+map_clear(s.backup)
+print(s.backup)

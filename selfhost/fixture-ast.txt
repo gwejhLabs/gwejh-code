@@ -7,19 +7,19 @@ module
         call sum
           var xs
   toplevel
-    let harga
+    let price
       int 12500
-    let rasio
+    let ratio
       float 1.5
-    let nama
-      str "stok \"aman\""
+    let name
+      str "stock \"safe\""
     if
       binary &&
         binary >=
-          var harga
+          var price
           int 100
         binary !=
-          var nama
+          var name
           str ""
       then
         expr
@@ -29,5 +29,5 @@ module
                 array
                   int 1
                   int 2
-              var harga
+              var price
       else

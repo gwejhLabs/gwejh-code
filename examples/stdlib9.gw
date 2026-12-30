@@ -17,12 +17,12 @@ while !jobs.empty() {
 print(jobs.empty(), is_none(jobs.pop()))
 
 let seen = bloom_new(1024, 7)
-seen.add("kopi")
-seen.add("teh")
-print(seen.has("kopi"), seen.has("susu"), seen.count(),
+seen.add("coffee")
+seen.add("tea")
+print(seen.has("coffee"), seen.has("milk"), seen.count(),
     seen.capacity(), seen.load() < 0.02)
 seen.clear()
-print(seen.has("kopi"), seen.count())
+print(seen.has("coffee"), seen.count())
 
 let commands = trie_new()
 print(commands.add("menu"), commands.add("mention"),

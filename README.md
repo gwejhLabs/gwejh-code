@@ -70,7 +70,7 @@ make portable   # builds and installs ./gw
 
 A program is either top-level statements or a `fn main()`. Semicolons are
 optional. `gw check` never runs your code; on failure it prints one
-diagnostic such as `main.gw:2:11 E205 unknown variable 'belum_ada'`, or
+diagnostic such as `main.gw:2:11 E205 unknown variable 'missing_var'`, or
 structured JSON with `gw check --json`. Note that `gw run` and `gw eval`
 execute the code you give them — they are not a sandbox.
 
@@ -150,7 +150,7 @@ execute the code you give them — they are not a sandbox.
   `ffi-sdl.gw`, plus two
   multi-file projects
 - Bahasa Indonesia: [README.id.md](README.id.md),
-  [panduan belajar](LEARN.id.md), [tutorial](TUTORIAL.id.md)
+  [learning guide](LEARN.id.md), [tutorial](TUTORIAL.id.md)
 - Website: <https://gwejhlabs.github.io/gwejh-code/>
 
 ## Status and limitations

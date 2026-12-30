@@ -32,12 +32,12 @@ def measure(label, cmd, expected=b""):
 print(f"{gw}: {gw.stat().st_size} B; median of {args.repeat}, 1 warm-up")
 with tempfile.TemporaryDirectory() as tmp:
     source = Path(tmp) / "hello.gw"
-    source.write_text('print("Halo Dunia!")\n', encoding="utf-8")
+    source.write_text('print("Hello World!")\n', encoding="utf-8")
     app = Path(tmp) / "hello"
     measure("check", [gw, "check", source])
-    measure("run (build + execute)", [gw, "run", source], b"Halo Dunia!\n")
+    measure("run (build + execute)", [gw, "run", source], b"Hello World!\n")
     for mode in ([[], ["--release"]] if args.release else [[]]):
         backend = "cc -O2" if mode else "TinyCC"
         measure(f"build ({backend})", [gw, "build", source, "-o", app, *mode])
-        measure(f"app ({backend})", [app], b"Halo Dunia!\n")
+        measure(f"app ({backend})", [app], b"Hello World!\n")
         print(f"{backend} ELF: {app.stat().st_size} B")

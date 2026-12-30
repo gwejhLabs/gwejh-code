@@ -1,1 +1,1 @@
-print(tidak_ada(1))
+print(not_ada(1))

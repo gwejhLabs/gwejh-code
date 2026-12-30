@@ -298,9 +298,11 @@ fn cli() -> Result<u8, String> {
         Some(PathBuf::from(&input))
     };
     // Repeat run/build of unchanged sources (entry + imports) reuses
-    // the cached executable and skips every compiler phase.
+    // the cached executable and skips every compiler phase. The entry
+    // file name is part of the material: it is embedded in runtime
+    // diagnostics, so the same source under another name must not hit.
     let cache_material = if matches!(action.as_str(), "run" | "build" | "test") && !is_stdin && target.is_none() {
-        import_material(&base_dir, &source)
+        import_material(&base_dir, &source).map(|material| format!("{file}\0{material}"))
     } else { None };
     if let Some(material) = &cache_material {
         if let Some(cached) = backend::cli_cache_lookup(material, release) {
@@ -1208,7 +1210,7 @@ fn ui_select_render(title: str, options: [str], selected: int) -> str {
 fn ui_choose(title: str, options: [str]) -> int {
     if len(options) == 0 || len(options) > 100 { return -1 }
     print(ui_select_render(title, options, -1))
-    write_str("Pilih 1-" + str(len(options)) + ": ")
+    write_str("Choose 1-" + str(len(options)) + ": ")
     let parsed = parse_int_try(trim(input()))
     if len(parsed) == 0 { return -1 }
     let choice = parsed[0]
@@ -1217,7 +1219,7 @@ fn ui_choose(title: str, options: [str]) -> int {
 fn ui_confirm(prompt: str) -> bool {
     write_str(prompt + " [y/n] ")
     let answer = lower(trim(input()))
-    return answer == "y" || answer == "yes" || answer == "ya"
+    return answer == "y" || answer == "yes"
 }
 "##;
 
@@ -1434,10 +1436,10 @@ fn time_is_weekend(ms: int) -> bool {
 }
 fn time_ago(ms: int) -> str {
     let seconds = (wall_ms() - ms) / 1000
-    if seconds < 60 { return "baru saja" }
-    if seconds < 3600 { return str(seconds / 60) + " menit lalu" }
-    if seconds < 86400 { return str(seconds / 3600) + " jam lalu" }
-    return str(seconds / 86400) + " hari lalu"
+    if seconds < 60 { return "just now" }
+    if seconds < 3600 { return str(seconds / 60) + " minutes ago" }
+    if seconds < 86400 { return str(seconds / 3600) + " hours ago" }
+    return str(seconds / 86400) + " days ago"
 }
 "##;
 
@@ -3437,7 +3439,7 @@ mod tests {
     fn import_material_includes_std_source_not_just_name() {
         let material = import_material(
             Path::new("."),
-            "import \"std:hash\"\nprint(hash_hex(\"halo\"))\n",
+            "import \"std:hash\"\nprint(hash_hex(\"hello\"))\n",
         )
         .unwrap();
         assert!(material.contains(std_module("std:hash").unwrap()));

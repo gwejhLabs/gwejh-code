@@ -23,7 +23,7 @@ gw wasm FILE.gw         # WAT for the Wasm subset (see below)
 
 ```gw
 record User { name: str, age: int = 0,
-    fn greet() -> str = "halo " + self.name }
+    fn greet() -> str = "hello " + self.name }
 fn load(path: str) needs fs -> str { return read_file(path) }
 fn total(xs: [int]) needs pure -> int = sum(xs)
 let user = User{name: "Rina"}
