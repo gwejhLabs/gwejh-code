@@ -1199,6 +1199,68 @@ fn async_bool_void_and_optional_record() {
 }
 
 #[test]
+fn future_await_is_idempotent_and_concurrent() {
+    // Awaiting twice used to pthread_join twice and decrement the
+    // worker count for another future, letting gc_collect run (and
+    // free arena blocks) while that worker was still running.
+    let out = run(
+        "let a = spawn(fn() -> int { return 1 })\n\
+         let b = spawn(fn() -> int { sleep_ms(300); return 2 })\n\
+         print(await a, await a, gc_collect(), await b, await b)\n\
+         let shared = spawn(fn() -> int { sleep_ms(50); return 10 })\n\
+         let w1 = spawn(fn() -> int { return await shared + 1 })\n\
+         let w2 = spawn(fn() -> int { return await shared + 2 })\n\
+         print(await w1 + await w2 + await shared)\n\
+         async fn failer() -> int { throw \"boom\" }\n\
+         let f = failer()\n\
+         try { print(await f) } catch (e) { print(\"first\", e) }\n\
+         try { print(await f) } catch (e) { print(\"second\", e) }",
+    );
+    assert_eq!(out, "1 1 -1 2 2\n33\nfirst boom\nsecond boom\n");
+}
+
+#[test]
+fn channel_and_future_values_are_gc_roots() {
+    // A queued channel value and a finished-but-unawaited future
+    // result used to be invisible to the collector, so gc_collect
+    // freed their (dedicated, >8 KiB) arena blocks and recv/await
+    // read freed memory. A finished future also no longer blocks
+    // collection until it is awaited.
+    let out = run(
+        "let ch = channel[str]()\n\
+         let p = spawn(fn() -> int { ch.send(repeat(\"x\", 20000)); return 0 })\n\
+         print(await p)\n\
+         print(gc_collect() >= 0)\n\
+         let s = ch.recv()\n\
+         print(len(s), s == repeat(\"x\", 20000))\n\
+         let f = spawn(fn() -> str { return repeat(\"y\", 20000) })\n\
+         let collected = false\n\
+         for i in range(100) {\n\
+             if gc_collect() >= 0 { collected = true; break }\n\
+             sleep_ms(10) }\n\
+         print(collected)\n\
+         let t = await f\n\
+         print(len(t), t == repeat(\"y\", 20000))",
+    );
+    assert_eq!(out, "0\ntrue\n20000 true\ntrue\n20000 true\n");
+}
+
+#[test]
+fn arena_reset_refuses_while_worker_runs() {
+    // Resetting under a running worker freed the blocks it was
+    // allocating from and returning into. It now refuses (false,
+    // mark stays valid) until no worker thunk is running.
+    let out = run(
+        "let mark = arena_mark()\n\
+         let b = spawn(fn() -> str { sleep_ms(200); return repeat(\"z\", 20000) })\n\
+         print(arena_reset(mark))\n\
+         let s = await b\n\
+         print(len(s), s == repeat(\"z\", 20000))",
+    );
+    assert_eq!(out, "false\n20000 true\n");
+}
+
+#[test]
 fn gc_collect_frees_garbage_keeps_live() {
     let out = run(
         "record Node { value: int, next: Node? }\n\

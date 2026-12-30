@@ -201,8 +201,14 @@ stated plainly so you can decide whether the language fits your program.
 - Failures are usually values (`T!` results, `ok` / `err` / `try`);
   exceptions exist for crossing many call layers.
 - `await` blocks the current thread until the future completes; it is
-  not cooperative suspension. Shared mutable values need a channel or
-  other synchronization.
+  not cooperative suspension, and there is no select or timeout.
+  Awaiting a future more than once, or from several threads at once,
+  is safe: one awaiter joins the worker and the rest read the cached
+  result (a failed future rethrows on every await). Queued channel
+  values and future results are GC roots, and a finished future does
+  not block `gc_collect` until awaited. `arena_reset` refuses
+  (returns false) while a worker runs. Shared mutable values need a
+  channel or other synchronization.
 - Memory is a hybrid: arena allocation plus a tracing collector that
   frees whole arena blocks containing no live object. A block with one
   live object is retained whole, so fragmentation is bounded by block

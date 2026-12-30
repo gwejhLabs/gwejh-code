@@ -201,9 +201,10 @@ static void *allocate_locked(size_t bytes) {
 }
 static void *allocate(size_t bytes) {
     /* No worker threads: this is the only thread that can allocate
-     * (workers are counted before pthread_create and uncounted after
-     * pthread_join), so skip the mutex. The collect threshold still
-     * takes the locked path below. */
+     * (workers are counted before pthread_create and uncounted when
+     * their thunk finishes; a finished future's result stays rooted
+     * in the future registry below), so skip the mutex. The collect
+     * threshold still takes the locked path below. */
     if (atomic_load_explicit(&gc_workers_active, memory_order_acquire) == 0 &&
         !(gc_threshold > 0 && gc_bytes_since_collect > gc_threshold))
         return allocate_locked(bytes);
@@ -313,6 +314,54 @@ static void map_register(struct gc_map *map) {
     pthread_mutex_unlock(&gc_arena_mutex);
 }
 
+/* Futures and channels are GC roots: a queued channel value or a
+ * finished-but-unawaited future result may be the only reference to
+ * an arena block, so the collector scans both registries. The
+ * objects themselves are malloc'd and never freed (like map nodes),
+ * so registry entries stay valid for the process lifetime. A future
+ * is counted as an active worker only while its thunk runs; done is
+ * published under its mutex before the count drops, which is what
+ * lets collection proceed without waiting for await. Exactly one
+ * awaiter joins the thread; later or concurrent awaits read the
+ * cached result/error, so awaiting twice cannot join twice or
+ * corrupt the worker count. */
+typedef struct GcFuture {
+    pthread_t thread;
+    gc_rec closure;
+    gc_slot (*thunk)(gc_rec);
+    gc_slot result;
+    int tag;
+    void *aux;
+    int failed;
+    gc_str error;
+    pthread_mutex_t mutex;
+    pthread_cond_t ready;
+    int done;
+    int joining;
+    gc_rec rec; /* the Future record handed to the program */
+    struct GcFuture *next;
+} GcFuture;
+typedef struct GcChannel {
+    pthread_mutex_t mutex;
+    pthread_cond_t ready;
+    gc_slot *queue;
+    gc_int head, len, cap;
+    int closed;
+    gc_rec rec; /* the Channel record handed to the program */
+    struct GcChannel *next;
+} GcChannel;
+static GcFuture *gc_futures;
+static GcChannel *gc_channels;
+/* Mirror of gc_workers_active for the inline allocation fast path in
+ * generated code. Written with a release store under the arena mutex
+ * and read with an acquire load there, so observing 0 synchronizes
+ * with the last worker's arena writes; a plain int read raced with
+ * a nested spawn/await updating it from a worker thread. */
+static void gc_workers_publish(void) {
+    __atomic_store_n(&gc_workers_active_flag, gc_workers_active,
+                     __ATOMIC_RELEASE);
+}
+
 /* Arena marks form a stack; ids are never reused, so a spent or
  * invalidated mark is reported (0) instead of freeing twice. */
 typedef struct {
@@ -325,6 +374,7 @@ static ArenaMark *marks;
 static gc_int marks_len, marks_cap, next_mark_id = 1;
 
 gc_int gc_arena_mark(void) {
+    pthread_mutex_lock(&gc_arena_mutex);
     gc_arena_sync();
     if (marks_len == marks_cap) {
         if (marks_cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
@@ -333,26 +383,41 @@ gc_int gc_arena_mark(void) {
     }
     gc_int id = next_mark_id++;
     marks[marks_len++] = (ArenaMark){id, pool, current, current ? current->left : 0};
+    pthread_mutex_unlock(&gc_arena_mutex);
     return id;
 }
 
 gc_int gc_arena_used(void) {
+    pthread_mutex_lock(&gc_arena_mutex);
     gc_arena_sync();
     gc_int total = 0;
     for (Block *block = pool; block; block = block->prev) {
         gc_int used = (gc_int)(block->capacity - block->left);
-        if (used > LLONG_MAX - total) return LLONG_MAX;
+        if (used > LLONG_MAX - total) { total = LLONG_MAX; break; }
         total += used;
     }
+    pthread_mutex_unlock(&gc_arena_mutex);
     return total;
 }
 
 gc_bool gc_arena_reset(gc_int id) {
+    pthread_mutex_lock(&gc_arena_mutex);
+    /* Workers allocate from the same arena and may hold the only
+     * references to blocks after the mark; freeing under them is a
+     * use-after-free, so refuse (like gc_collect) while any run.
+     * The mark stays valid and can be reset after they finish. */
+    if (gc_workers_active > 0) {
+        pthread_mutex_unlock(&gc_arena_mutex);
+        return 0;
+    }
     gc_arena_sync();
     gc_int at = -1;
     for (gc_int i = marks_len - 1; i >= 0; --i)
         if (marks[i].id == id) { at = i; break; }
-    if (at < 0) return 0;
+    if (at < 0) {
+        pthread_mutex_unlock(&gc_arena_mutex);
+        return 0;
+    }
     ArenaMark mark = marks[at];
     /* Collect the address ranges being freed so map internals owned by
      * maps in those ranges can be released before the blocks go. */
@@ -414,6 +479,7 @@ gc_bool gc_arena_reset(gc_int id) {
     if (current) current->left = mark.left;
     gc_arena_publish();
     marks_len = at; /* this mark and every newer mark are spent */
+    pthread_mutex_unlock(&gc_arena_mutex);
     return 1;
 }
 
@@ -629,6 +695,29 @@ static gc_int gc_collect_locked(void) {
             gc_mark_word((uintptr_t)map->vals[i].p,
                          &work, &work_len, &work_cap);
         }
+    }
+    /* Future/channel roots. Collection only runs with no active
+     * worker (checked under this same mutex), and a future publishes
+     * result/error before dropping the worker count, so those fields
+     * are stable here without the future mutex. Channel queues can
+     * still be mutated by send/recv/close from a thread that is not
+     * a counted worker only via FFI, and locking the channel here is
+     * safe: channel operations never take the arena mutex while
+     * holding the channel mutex. Only the first word of each slot
+     * can reference the arena (str/arr/rec/map pointer). */
+    for (GcFuture *future = gc_futures; future; future = future->next) {
+        gc_mark_word((uintptr_t)future->rec, &work, &work_len, &work_cap);
+        gc_mark_word((uintptr_t)future->closure, &work, &work_len, &work_cap);
+        gc_mark_word((uintptr_t)future->result.p, &work, &work_len, &work_cap);
+        gc_mark_word((uintptr_t)future->error.data, &work, &work_len, &work_cap);
+    }
+    for (GcChannel *channel = gc_channels; channel; channel = channel->next) {
+        gc_mark_word((uintptr_t)channel->rec, &work, &work_len, &work_cap);
+        pthread_mutex_lock(&channel->mutex);
+        for (gc_int i = 0; i < channel->len; i++)
+            gc_mark_word((uintptr_t)channel->queue[channel->head + i].p,
+                         &work, &work_len, &work_cap);
+        pthread_mutex_unlock(&channel->mutex);
     }
     while (work_len) {
         GcObject *object = &gc_objects[work[--work_len]];
@@ -1139,17 +1228,6 @@ gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
 #endif
 
 /* ---- threads, futures, channels ---- */
-#include <pthread.h>
-typedef struct {
-    pthread_t thread;
-    gc_rec closure;
-    gc_slot (*thunk)(gc_rec);
-    gc_slot result;
-    int tag;
-    void *aux;
-    int failed;
-    gc_str error;
-} GcFuture;
 static void *gc_future_main(void *arg) {
     GcFuture *future = arg;
     gc_exc_frame frame;
@@ -1162,6 +1240,19 @@ static void *gc_future_main(void *arg) {
         future->failed = 1;
         future->error = gc_slot_str(frame.value, frame.tag, frame.aux);
     }
+    /* Publish before dropping the worker count: from here the
+     * collector may run and roots result/error through the registry,
+     * and await may return the cached outcome. The closure env is
+     * no longer needed and is unrooted so it can be collected. */
+    pthread_mutex_lock(&future->mutex);
+    future->closure = NULL;
+    future->done = 1;
+    pthread_cond_broadcast(&future->ready);
+    pthread_mutex_unlock(&future->mutex);
+    pthread_mutex_lock(&gc_arena_mutex);
+    if (gc_workers_active > 0) gc_workers_active--;
+    gc_workers_publish();
+    pthread_mutex_unlock(&gc_arena_mutex);
     return NULL;
 }
 gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
@@ -1171,44 +1262,65 @@ gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
     future->thunk = thunk;
     future->tag = tag;
     future->aux = aux;
+    pthread_mutex_init(&future->mutex, NULL);
+    pthread_cond_init(&future->ready, NULL);
     pthread_mutex_lock(&gc_arena_mutex);
+    future->next = gc_futures;
+    gc_futures = future;
     gc_workers_active++;
-    gc_workers_active_flag = gc_workers_active;
+    gc_workers_publish();
     pthread_mutex_unlock(&gc_arena_mutex);
     if (pthread_create(&future->thread, NULL, gc_future_main, future) != 0)
         fail(0, "R007 cannot start thread");
     gc_rec rec = gc_record(1);
     rec[0].p = future;
+    future->rec = rec;
     return rec;
 }
 gc_slot gc_await(gc_rec rec, gc_int loc) {
     GcFuture *future = rec[0].p;
-    pthread_join(future->thread, NULL);
-    pthread_mutex_lock(&gc_arena_mutex);
-    if (gc_workers_active > 0) gc_workers_active--;
-    gc_workers_active_flag = gc_workers_active;
-    pthread_mutex_unlock(&gc_arena_mutex);
-    if (future->failed) {
+    pthread_mutex_lock(&future->mutex);
+    if (!future->done && pthread_equal(pthread_self(), future->thread)) {
+        pthread_mutex_unlock(&future->mutex);
         gc_slot slot;
-        slot.s = future->error;
+        slot.s = gc_string("future cannot await itself", 26);
         gc_throw(slot, GC_STR, NULL, loc);
     }
-    return future->result;
+    if (!future->joining) {
+        /* The one joiner: join outside the mutex so concurrent
+         * awaiters can observe done and return the cached result
+         * without waiting for the join itself. */
+        future->joining = 1;
+        pthread_t thread = future->thread;
+        pthread_mutex_unlock(&future->mutex);
+        pthread_join(thread, NULL);
+        pthread_mutex_lock(&future->mutex);
+    }
+    while (!future->done)
+        pthread_cond_wait(&future->ready, &future->mutex);
+    int failed = future->failed;
+    gc_slot result = future->result;
+    gc_str error = future->error;
+    pthread_mutex_unlock(&future->mutex);
+    if (failed) {
+        gc_slot slot;
+        slot.s = error;
+        gc_throw(slot, GC_STR, NULL, loc);
+    }
+    return result;
 }
-typedef struct {
-    pthread_mutex_t mutex;
-    pthread_cond_t ready;
-    gc_slot *queue;
-    gc_int head, len, cap;
-    int closed;
-} GcChannel;
 gc_rec gc_channel_new(void) {
     GcChannel *channel = calloc(1, sizeof(GcChannel));
     if (!channel) fail(0, "R004 allocation too large");
     pthread_mutex_init(&channel->mutex, NULL);
     pthread_cond_init(&channel->ready, NULL);
+    pthread_mutex_lock(&gc_arena_mutex);
+    channel->next = gc_channels;
+    gc_channels = channel;
+    pthread_mutex_unlock(&gc_arena_mutex);
     gc_rec rec = gc_record(1);
     rec[0].p = channel;
+    channel->rec = rec;
     return rec;
 }
 void gc_channel_send(gc_rec rec, gc_slot value) {
@@ -1271,7 +1383,7 @@ void gc_init(int argc, char **argv) {
         gc_map_set_slow(NULL, gc_string("", 0), (gc_slot){0}, 0);
         (void)gc_map_get_fail(NULL, gc_string("", 0), 0);
     }
-    gc_workers_active_flag = gc_workers_active;
+    gc_workers_publish();
     gc_main_tid = pthread_self();
     gc_main_ready = 1;
     /* Real stack top from pthread: scanning past the mapped stack
@@ -1317,6 +1429,8 @@ void gc_cleanup(void) {
      * (measurable on append/map workloads). Just reset the state
      * so a stray later allocation starts from a clean pool. */
     map_nodes = NULL;
+    gc_futures = NULL;
+    gc_channels = NULL;
     marks = NULL;
     marks_len = marks_cap = 0;
     pool = NULL;
@@ -2145,7 +2259,7 @@ gc_str gc_hkdf_sha256(gc_str ikm, gc_str salt, gc_str info, gc_int n, gc_int loc
 
 /* AES (encrypt direction for GCM, both for CBC). S-box generated. */
 static unsigned char aes_sbox[256], aes_inv_sbox[256];
-static int aes_ready;
+static pthread_once_t aes_once = PTHREAD_ONCE_INIT;
 static unsigned char gf_mul(unsigned char a, unsigned char b) {
     unsigned char r = 0;
     while (b) {
@@ -2155,9 +2269,7 @@ static unsigned char gf_mul(unsigned char a, unsigned char b) {
     }
     return r;
 }
-static void aes_init(void) {
-    if (aes_ready) return;
-    aes_ready = 1;
+static void aes_init_tables(void) {
     for (int i = 0; i < 256; ++i) {
         unsigned char inv = 0;
         if (i) {
@@ -2174,6 +2286,10 @@ static void aes_init(void) {
         aes_inv_sbox[s] = i;
     }
 }
+/* pthread_once, not a ready flag: the flag was set before the
+ * tables were filled, so a second worker encrypting for the first
+ * time could read a half-built S-box and produce wrong ciphertext. */
+static void aes_init(void) { pthread_once(&aes_once, aes_init_tables); }
 typedef struct { unsigned char rk[240]; int rounds; } AesKey;
 static void aes_expand(const unsigned char *key, size_t klen, AesKey *ak) {
     aes_init();
@@ -3218,17 +3334,20 @@ static gc_arr bytes_result(const unsigned char *buf, size_t len) {
 }
 static gc_arr bytes_failure(void) { return gc_array(0, GC_BYTES); }
 
-static unsigned int crc32_of(const unsigned char *data, size_t len) {
-    static unsigned int table[256];
-    static int ready;
-    if (!ready) {
-        ready = 1;
-        for (unsigned int i = 0; i < 256; ++i) {
-            unsigned int c = i;
-            for (int k = 0; k < 8; ++k) c = c & 1 ? 0xedb88320U ^ (c >> 1) : c >> 1;
-            table[i] = c;
-        }
+static unsigned int crc32_table[256];
+static void crc32_init_tables(void) {
+    for (unsigned int i = 0; i < 256; ++i) {
+        unsigned int c = i;
+        for (int k = 0; k < 8; ++k) c = c & 1 ? 0xedb88320U ^ (c >> 1) : c >> 1;
+        crc32_table[i] = c;
     }
+}
+static unsigned int crc32_of(const unsigned char *data, size_t len) {
+    /* pthread_once for the same reason as aes_init: a ready flag set
+     * before the table is filled races with a second worker. */
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, crc32_init_tables);
+    unsigned int *table = crc32_table;
     unsigned int crc = 0xffffffffU;
     for (size_t i = 0; i < len; ++i) crc = table[(crc ^ data[i]) & 0xff] ^ (crc >> 8);
     return crc ^ 0xffffffffU;

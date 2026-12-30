@@ -96,10 +96,15 @@ void gc_exc_pop(void);
 void gc_throw(gc_slot, int, void *, gc_int);
 /* Threads: spawn a closure on a worker thread, await its Future.
  * Channels pass values between threads with a mutex/cond queue.
- * The arena, call depth, and exception stack are thread-local;
- * values crossing a channel/future are shared by reference, so
- * mutating a shared record from two threads needs a channel or
- * other synchronization by the program. */
+ * Call depth and the exception stack are thread-local; the arena is
+ * shared and mutex-guarded while workers run. Awaiting a future is
+ * idempotent and safe from several threads at once: exactly one
+ * awaiter joins the worker, the rest read the cached result, and a
+ * failed future rethrows on every await. Values crossing a
+ * channel/future are shared by reference, so mutating a shared
+ * record from two threads needs a channel or other synchronization
+ * by the program. await and channel recv block the calling thread;
+ * there is no cooperative scheduler, select, or timeout. */
 gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux);
 gc_slot gc_await(gc_rec future, gc_int loc);
 gc_rec gc_channel_new(void);
@@ -202,7 +207,14 @@ extern int gc_workers_active_flag;
 void *gc_alloc_slow(unsigned long);
 static inline void *gc_arena_alloc_fast(unsigned long bytes) {
     unsigned long size = (bytes + 7) & ~7UL;
-    if (!bytes || size > 8192 || gc_workers_active_flag ||
+    if (!bytes || size > 8192 ||
+#if defined(__TINYC__)
+        /* TinyCC has no atomic builtins; the flag is one word and
+         * only gates the locked slow path. */
+        gc_workers_active_flag ||
+#else
+        __atomic_load_n(&gc_workers_active_flag, __ATOMIC_ACQUIRE) ||
+#endif
         (gc_threshold > 0 && gc_bytes_since_collect > gc_threshold) ||
         gc_objects_len >= gc_objects_cap ||
         (unsigned long)(gc_arena_top - gc_arena_limit) < size)
@@ -758,18 +770,23 @@ gc_arr gc_gzip_decompress(gc_str, gc_int);
  * str/bytes/array/record/map, including one stored into an older
  * record/map -- dangles after reset. Only reset when nothing
  * allocated after the mark is still reachable, e.g. at the end of an
- * event-loop iteration whose long-lived state predates the mark. */
+ * event-loop iteration whose long-lived state predates the mark.
+ * While a worker thread runs, arena_reset refuses and returns 0
+ * (the mark stays valid); workers allocate from the same arena. */
 gc_int gc_arena_mark(void);
 gc_bool gc_arena_reset(gc_int);
 gc_int gc_arena_used(void);
 /* Hybrid GC: arena allocation stays the fast path; gc_collect()
- * traces reachable objects conservatively (stack, registers, maps)
+ * traces reachable objects conservatively (stack, registers, maps,
+ * queued channel values, and future closures/results)
  * and frees whole arena blocks that contain no live object. A block
  * with one live object is retained whole, so this bounds growth for
  * loop-style garbage without moving pointers. Collection runs only
- * when no worker thread is active; gc_collect returns bytes freed,
- * or -1 while workers run. Auto-collection triggers in allocate
- * past a threshold (default 32 MiB, gc_set_threshold(0) disables). */
+ * when no worker thunk is running (a finished future awaiting
+ * collection of its result does not block it); gc_collect returns
+ * bytes freed, or -1 while workers run. Auto-collection triggers
+ * in allocate past a threshold (default 32 MiB,
+ * gc_set_threshold(0) disables). */
 gc_int gc_collect(void);
 gc_arr gc_stats(void);
 void gc_set_threshold(gc_int);
