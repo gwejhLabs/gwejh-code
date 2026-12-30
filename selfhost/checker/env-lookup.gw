@@ -50,6 +50,9 @@ fn name_in_use(c: Checker, name: str) -> bool {
 }
 
 fn bind_local(c: Checker, name: str, ty: str) -> void {
+    // `_` is a true discard: it binds nothing and may be reused
+    // in any binding position; reading it stays unknown.
+    if name == "_" { return }
     if name_in_use(c, name) {
         check_fail("name '" + name + "' already in use")
     }

@@ -315,7 +315,7 @@ fn collect_and_check(loader: Loader) -> void {
                 let param_name = word_at(kid.text, 1)
                 let variadic = starts_with(param_name, "...")
                 if !(variadic && param_index + 1 == param_total) {
-                    if param_name in seen_params {
+                    if param_name != "_" && param_name in seen_params {
                         check_fail("extern '" + name
                             + "' repeats parameter '" + param_name
                             + "'")

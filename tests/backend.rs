@@ -219,3 +219,32 @@ fn release_and_default_agree_on_abi_and_branching() {
         assert_eq!(app.stdout, b"two120\n31\n5\n");
     }
 }
+
+#[test]
+fn discard_underscore_runs_and_emits() {
+    let dir = Dir::new();
+    let program = r#"
+        fn f(_, _: int) -> int { return 7 }
+        fn main() {
+            let _ = 1
+            let _ = "x"
+            let total = 0
+            for _ in [1, 2] { total += 1 }
+            for _, _ in [3, 4] { total += 10 }
+            for _ in range(3) { for _ in range(2) { total += 100 } }
+            let maybe: int? = 5
+            if let _ = maybe { total += 1000 }
+            let _ = f(1, 2)
+            print(total)
+        }
+    "#;
+    fs::write(dir.0.join("discard.gw"), program).unwrap();
+    let run = dir.gw(&["run", "discard.gw"]);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, b"1622\n");
+    let wasm = dir.gw(&["wasm", "discard.gw"]);
+    assert!(wasm.status.success(), "{wasm:?}");
+    let wat = String::from_utf8_lossy(&wasm.stdout);
+    assert!(!wat.contains("$_"), "{wat}");
+    assert!(wat.contains("discard-param-0"), "{wat}");
+}
