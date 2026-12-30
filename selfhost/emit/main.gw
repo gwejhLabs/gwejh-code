@@ -15,6 +15,15 @@ fn emit_main() {
         print("usage: gw run selfhost/emit.gw -- file.gw")
         return
     }
+    write_str(emit_program(argv[0]))
+}
+
+// Emit one program (entry file plus its imports) to C source
+// text. Refusals print "error: emit subset: ..." and exit 1,
+// exactly as emit_main always did; returning the text instead
+// of writing it lets gwc.gw chain check + emit + cc in one
+// process without capturing its own stdout.
+fn emit_program(entry_path: str) -> str {
     let empty_seen: [str] = []
     let empty_fns: [Node] = []
     let empty_records: [Node] = []
@@ -30,7 +39,7 @@ fn emit_main() {
         enums: empty_enums, ifaces: empty_ifaces,
         externs: empty_externs, std_imports: empty_std,
         others: empty_others, toplevel: empty_top}
-    load_emit_module(loader, argv[0], true)
+    load_emit_module(loader, entry_path, true)
     if len(loader.others) > 0 {
         emit_fail("declarations " + loader.others[0].kind)
     }
@@ -746,8 +755,8 @@ fn emit_main() {
         "gw_argc = _gw_argc; gw_argv = _gw_argv;\n" + main_body +
         "return 0;\n}\n"
     collect_declared_types(ctx, record_names, loader.records)
-    write_str(c_header(ctx, record_names, loader.fns) + typedefs +
+    return c_header(ctx, record_names, loader.fns) + typedefs +
         record_c(ctx, record_names) +
         emit_object_declarations(ctx) + nested_map_helpers(ctx) +
-        const_out + out)
+        const_out + out
 }

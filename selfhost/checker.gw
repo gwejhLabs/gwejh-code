@@ -69,17 +69,6 @@ fn main() {
         print("pakai: gw run selfhost/checker.gw -- berkas.gw")
         return
     }
-    if !is_file(argv[0]) {
-        check_fail("cannot read '" + argv[0]
-            + "': No such file or directory (os error 2)")
-    }
-    let empty_stack: [str] = []
-    let empty_done: [str] = []
-    let empty_modules: [Node] = []
-    let empty_flags: [bool] = []
-    let loader = Loader{stack: empty_stack, done: empty_done,
-        modules: empty_modules, entry_flags: empty_flags, std_imports: empty_done}
-    load_module(loader, argv[0], true)
-    collect_and_check(loader)
+    check_program(argv[0])
     print("ok")
 }

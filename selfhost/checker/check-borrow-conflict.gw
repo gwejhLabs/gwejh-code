@@ -94,7 +94,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
             } else if is_array_ty(ty) {
                 bound = elem_ty(ty)
             } else if starts_with(ty, "(") {
-                let items = split_top(substr(ty, 1, len(ty) - 1))
+                let items = check_split_top(substr(ty, 1, len(ty) - 1))
                 if i < len(items) { bound = items[i] }
             }
             bind_local(c, names[i], bound)

@@ -89,7 +89,7 @@ fn collect_and_check(loader: Loader) -> void {
         } else if node.kind == "extern" {
             extern_nodes = append(extern_nodes, node)
         } else if node.kind == "fn" {
-            if !is_entry && fn_name_of(node) == "main" {
+            if !is_entry && check_fn_name_of(node) == "main" {
                 check_fail("imported file may only declare functions, "
                     + "records, consts and externs, not top-level "
                     + "statements or main")
@@ -343,7 +343,7 @@ fn collect_and_check(loader: Loader) -> void {
     // parameter void, urutan default, dan generic tanpa return
     // juga dicek di sini seperti compiler.
     for node in functions {
-        let raw_name = fn_name_of(node)
+        let raw_name = check_fn_name_of(node)
         let name = strip_generic(raw_name)
         let is_lambda = starts_with(name, "__lambda_")
         if !is_lambda && (is_core_builtin(name) || name == "record"
@@ -469,7 +469,7 @@ fn collect_and_check(loader: Loader) -> void {
     // terangkat ditunda: return-nya bisa memakai variabel
     // tangkapan yang baru dikenal sesudah snapshot di bawah.
     for function in functions {
-        let name = strip_generic(fn_name_of(function))
+        let name = strip_generic(check_fn_name_of(function))
         if starts_with(name, "__lambda_") { continue }
         let sig = c.fns[name]
         if starts_with(sig, ";") || sig == "" {
@@ -500,7 +500,7 @@ fn collect_and_check(loader: Loader) -> void {
         for stmt in toplevel.kids { check_stmt(c, stmt) }
     }
     for function in functions {
-        if starts_with(fn_name_of(function), "__lambda_") { continue }
+        if starts_with(check_fn_name_of(function), "__lambda_") { continue }
         check_function(c, function)
     }
     // Lambda dicek sesudah snapshot-nya ada; lambda bersarang
@@ -508,7 +508,7 @@ fn collect_and_check(loader: Loader) -> void {
     // kemajuan, sisanya (tak pernah dirujuk) dicek apa adanya.
     let pending: [Node] = []
     for function in functions {
-        if starts_with(fn_name_of(function), "__lambda_") {
+        if starts_with(check_fn_name_of(function), "__lambda_") {
             pending = append(pending, function)
         }
     }
@@ -516,7 +516,7 @@ fn collect_and_check(loader: Loader) -> void {
         let rest: [Node] = []
         let progressed = false
         for function in pending {
-            if map_has(c.captures, fn_name_of(function)) {
+            if map_has(c.captures, check_fn_name_of(function)) {
                 check_lambda(c, function)
                 progressed = true
             } else {
@@ -530,4 +530,25 @@ fn collect_and_check(loader: Loader) -> void {
         }
     }
     c.ret_type = ""
+}
+
+
+// Check one program (entry file plus its imports). Returns
+// normally when accepted; a rejection prints "error: ..." and
+// exits 1 through check_fail, exactly as checker.gw main did.
+// gwc.gw calls this in-process before emitting.
+fn check_program(path: str) -> void {
+    if !is_file(path) {
+        check_fail("cannot read '" + path
+            + "': No such file or directory (os error 2)")
+    }
+    let empty_stack: [str] = []
+    let empty_done: [str] = []
+    let empty_modules: [Node] = []
+    let empty_flags: [bool] = []
+    let loader = Loader{stack: empty_stack, done: empty_done,
+        modules: empty_modules, entry_flags: empty_flags,
+        std_imports: empty_done}
+    load_module(loader, path, true)
+    collect_and_check(loader)
 }

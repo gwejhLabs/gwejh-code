@@ -55,7 +55,7 @@ fn check_fail(msg: str) -> void {
 }
 
 // Nama fungsi dari node fn: "fn nama" atau "async fn nama".
-fn fn_name_of(node: Node) -> str {
+fn check_fn_name_of(node: Node) -> str {
     if starts_with(node.text, "async fn ") {
         return substr(node.text, 9, len(node.text))
     }
@@ -108,7 +108,7 @@ fn is_result_ty(ty: str) -> bool = ends_with(ty, "!")
 // Result types spell T! (error str) or (T, E)! (error E).
 fn result_ok_ty(ty: str) -> str {
     if starts_with(ty, "(") && ends_with(ty, ")!") {
-        let parts = split_top(substr(ty, 1, len(ty) - 2))
+        let parts = check_split_top(substr(ty, 1, len(ty) - 2))
         if len(parts) == 2 { return parts[0] }
     }
     return substr(ty, 0, len(ty) - 1)
@@ -116,7 +116,7 @@ fn result_ok_ty(ty: str) -> str {
 
 fn result_err_ty(ty: str) -> str {
     if starts_with(ty, "(") && ends_with(ty, ")!") {
-        let parts = split_top(substr(ty, 1, len(ty) - 2))
+        let parts = check_split_top(substr(ty, 1, len(ty) - 2))
         if len(parts) == 2 { return parts[1] }
     }
     return "str"
@@ -154,7 +154,7 @@ fn strip_generic(name: str) -> str {
 }
 
 // Split on commas that are not nested in [] {} () <>.
-fn split_top(text: str) -> [str] {
+fn check_split_top(text: str) -> [str] {
     let out: [str] = []
     let depth = 0
     let start = 0
@@ -182,7 +182,7 @@ fn type_params_of(name: str) -> [str] {
         let empty: [str] = []
         return empty
     }
-    return split_top(substr(name, bracket + 1, len(name) - 1))
+    return check_split_top(substr(name, bracket + 1, len(name) - 1))
 }
 
 // Substitute whole-word type parameters in a type spelling.
@@ -296,8 +296,8 @@ fn unify_ty(c: Checker, pattern: str, got: str,
     }
     if starts_with(pattern, "(") && ends_with(pattern, ")")
         && starts_with(got, "(") && ends_with(got, ")") {
-        let want_items = split_top(substr(pattern, 1, len(pattern) - 1))
-        let got_items = split_top(substr(got, 1, len(got) - 1))
+        let want_items = check_split_top(substr(pattern, 1, len(pattern) - 1))
+        let got_items = check_split_top(substr(got, 1, len(got) - 1))
         let i = 0
         while i < len(want_items) && i < len(got_items) {
             unify_ty(c, want_items[i], got_items[i], params, subst, strict)
@@ -309,9 +309,9 @@ fn unify_ty(c: Checker, pattern: str, got: str,
         let want_arrow = index_of(pattern, " -> ")
         let got_arrow = index_of(got, " -> ")
         if want_arrow > 0 && got_arrow > 0 {
-            let want_params = split_top(substr(pattern, 3,
+            let want_params = check_split_top(substr(pattern, 3,
                 want_arrow - 1))
-            let got_params = split_top(substr(got, 3, got_arrow - 1))
+            let got_params = check_split_top(substr(got, 3, got_arrow - 1))
             let i = 0
             while i < len(want_params) && i < len(got_params) {
                 unify_ty(c, want_params[i], got_params[i],
@@ -348,7 +348,7 @@ fn infer_expect(c: Checker, node: Node, want: str) -> str {
         }
         let inner = substr(want, 0, len(want) - 1)
         let got = infer_expect(c, node, inner)
-        if got == want || got == inner || is_subtype(c, got, inner) {
+        if got == want || got == inner || check_is_subtype(c, got, inner) {
             return want
         }
         return got
@@ -379,7 +379,7 @@ fn super_closure(c: Checker, record: str) -> [str] {
     return out
 }
 
-fn is_subtype(c: Checker, got: str, want: str) -> bool {
+fn check_is_subtype(c: Checker, got: str, want: str) -> bool {
     if got == want { return true }
     return want in super_closure(c, strip_generic(got))
 }
@@ -394,8 +394,8 @@ fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
         let want_arrow = index_of(want, " -> ")
         let got_arrow = index_of(got, " -> ")
         if want_arrow > 0 && got_arrow > 0 {
-            let want_params = split_top(substr(want, 3, want_arrow - 1))
-            let got_params = split_top(substr(got, 3, got_arrow - 1))
+            let want_params = check_split_top(substr(want, 3, want_arrow - 1))
+            let got_params = check_split_top(substr(got, 3, got_arrow - 1))
             let same = len(want_params) == len(got_params)
             let i = 0
             while same && i < len(want_params) {
@@ -414,9 +414,9 @@ fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
             if same { return }
         }
     }
-    if is_subtype(c, got, want) { return }
+    if check_is_subtype(c, got, want) { return }
     if is_array_ty(want) && is_array_ty(got)
-        && is_subtype(c, elem_ty(got), elem_ty(want)) { return }
+        && check_is_subtype(c, elem_ty(got), elem_ty(want)) { return }
     // Tabel std menulis {str: str}, inferensi menulis {str:str}.
     if replace(want, " ", "") == replace(got, " ", "") { return }
     if got == "none" && is_optional_ty(want) { return }

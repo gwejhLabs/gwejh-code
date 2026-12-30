@@ -1,4 +1,4 @@
-// Part of the self-hosting checker: import_path_of ..
+// Part of the self-hosting checker: check_import_path_of ..
 // load_module. Split along declaration boundaries so
 // each file stays short to read and edit; selfhost/checker.gw
 // imports every module in the original declaration order,
@@ -7,7 +7,7 @@
 import "../parselib.gw"
 
 // Node import berteks: import "path" (path ter-escape).
-fn import_path_of(node: Node) -> str {
+fn check_import_path_of(node: Node) -> str {
     let raw = substr(node.text, 8, len(node.text) - 1)
     let out = ""
     let data = bytes(raw)
@@ -26,13 +26,13 @@ fn import_path_of(node: Node) -> str {
     return out
 }
 
-fn canon_path(path: str) -> str {
+fn check_canon_path(path: str) -> str {
     if path_is_absolute(path) { return path_clean(path) }
     return path_clean(path_join(cwd(), path))
 }
 
 fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
-    let canon = canon_path(path)
+    let canon = check_canon_path(path)
     let cycle_at = array_index(loader.stack, canon)
     if cycle_at >= 0 {
         let names: [str] = []
@@ -53,7 +53,7 @@ fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
     loader.stack = append(loader.stack, canon)
     for node in module.kids {
         if node.kind == "import" {
-            let imp = import_path_of(node)
+            let imp = check_import_path_of(node)
             if starts_with(imp, "std:") {
                 // Modul std dikenal: deklarasinya milik compiler,
                 // fungsi std diinferensi unknown seperti builtin di
@@ -87,7 +87,7 @@ fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
                 // dicari ke atas dari berkas pengimpor (maks 8
                 // tingkat), sama seperti compiler Rust.
                 let rest = substr(imp, 4, len(imp))
-                let dir = canon_path(path_dirname(path))
+                let dir = check_canon_path(path_dirname(path))
                 let found = ""
                 let hops = 0
                 while hops < 8 && found == "" {
