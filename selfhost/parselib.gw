@@ -2,7 +2,7 @@
 // Gwejh Code, di atas token lexlib.gw. Hasilnya pohon Node; teks
 // header tiap node persis baris yang dicetak `gw ast`, jadi
 // dump_ast di sini harus sama byte-per-byte dengan compiler Rust
-// untuk berkas yang sama. selfhost/cek.sh membuktikannya pada
+// untuk berkas yang sama. selfhost/check.sh membuktikannya pada
 // fixture, semua examples/*.gw, guide, dan berkas selfhost sendiri.
 //
 // Cakupan: seluruh tata bahasa permukaan satu berkas — import,

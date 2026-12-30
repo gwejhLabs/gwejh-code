@@ -1,0 +1,91 @@
+#!/bin/sh
+# Self-hosting C emitter corpus (separate from check.sh): each program
+# in selfhost/emit-cases/*.gw uses only the subset already
+# supported by emit.gw (functions/recursion, while/for-range, if/else/choose,
+# str concat, str? some/none/??/is_none, bool/logic, comparisons).
+# emit.gw output is compiled with cc and its output compared byte
+# for byte with `gw run` on the same program; any difference at all
+# fails the harness. Valid programs outside the subset live in
+# emit-cases/reject/: gw run must accept them, emit.gw must
+# reject them with an "error: emit subset: ..." message, not silently
+# wrong C (string interpolation is among those rejected for now).
+set -eu
+cd "$(dirname "$0")/.."
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+count=0
+for f in selfhost/emit-cases/*.gw; do
+    if [ ! -e "$f" ]; then
+        echo "FAIL: no positive cases in selfhost/emit-cases/" >&2
+        exit 1
+    fi
+    name=$(basename "$f" .gw)
+    if ! ./gw run "$f" > "$tmp/$name.want" 2> "$tmp/$name.want.err"; then
+        echo "FAIL: gw run rejects positive case $f" >&2
+        cat "$tmp/$name.want.err" >&2
+        exit 1
+    fi
+    if ! ./gw run selfhost/emit.gw -- "$f" > "$tmp/$name.c" 2> "$tmp/$name.emit.err"; then
+        echo "FAIL: emit.gw rejects positive case $f" >&2
+        cat "$tmp/$name.c" "$tmp/$name.emit.err" >&2
+        exit 1
+    fi
+    if ! cc -o "$tmp/$name.bin" "$tmp/$name.c" 2> "$tmp/$name.cc.err"; then
+        echo "FAIL: cc rejects emitted C for $f" >&2
+        cat "$tmp/$name.cc.err" >&2
+        exit 1
+    fi
+    if ! "$tmp/$name.bin" > "$tmp/$name.got" 2> "$tmp/$name.got.err"; then
+        echo "FAIL: C binary exited non-zero for $f" >&2
+        cat "$tmp/$name.got.err" >&2
+        exit 1
+    fi
+    if ! cmp -s "$tmp/$name.want" "$tmp/$name.got"; then
+        echo "FAIL: C output differs from gw run for $f" >&2
+        diff -u "$tmp/$name.want" "$tmp/$name.got" >&2 || true
+        exit 1
+    fi
+    count=$((count + 1))
+    echo "ok $f"
+done
+if [ "$count" -lt 8 ]; then
+    echo "FAIL: only $count positive cases, minimum 8" >&2
+    exit 1
+fi
+
+neg=0
+for f in selfhost/emit-cases/reject/*.gw; do
+    if [ ! -e "$f" ]; then
+        echo "FAIL: no negative cases in selfhost/emit-cases/reject/" >&2
+        exit 1
+    fi
+    name=$(basename "$f" .gw)
+    if ! ./gw run "$f" > "$tmp/reject-$name.want" 2> "$tmp/reject-$name.want.err"; then
+        echo "FAIL: negative case $f must be a valid program for gw run" >&2
+        cat "$tmp/reject-$name.want.err" >&2
+        exit 1
+    fi
+    if ./gw run selfhost/emit.gw -- "$f" > "$tmp/reject-$name.c" 2> "$tmp/reject-$name.emit.err"; then
+        echo "FAIL: emit.gw must reject out-of-subset program $f" >&2
+        exit 1
+    fi
+    if ! grep -qF 'error: emit subset:' "$tmp/reject-$name.c" "$tmp/reject-$name.emit.err"; then
+        echo "FAIL: emit.gw rejection for $f is unclear" >&2
+        cat "$tmp/reject-$name.c" "$tmp/reject-$name.emit.err" >&2
+        exit 1
+    fi
+    neg=$((neg + 1))
+    echo "ok reject $f ($(grep -hF 'error: emit subset:' "$tmp/reject-$name.c" "$tmp/reject-$name.emit.err" | head -1))"
+done
+
+for f in selfhost/emit-cases/reject-invalid/*.gw; do
+    if ./gw run selfhost/emit.gw -- "$f" > "$tmp/ti.c" 2> "$tmp/ti.err"; then
+        echo "FAIL: emit.gw must reject $f" >&2; exit 1
+    fi
+    grep -qF "error: emit subset:" "$tmp/ti.c" "$tmp/ti.err" || { echo "FAIL: unclear rejection $f" >&2; exit 1; }
+    neg=$((neg + 1)); echo "ok reject-invalid $f"
+done
+
+echo "selfhost emit corpus ok ($count positive cases match gw run exactly, $neg negative cases rejected clearly)"

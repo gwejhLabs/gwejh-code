@@ -77,7 +77,7 @@ fn eval_and_check_stdin() {
 
 #[test]
 fn kasir_uses_implicit_main() {
-    let project = Project::new(include_str!("../examples/kasir.gw"));
+    let project = Project::new(include_str!("../examples/cashier.gw"));
     execute(&mut project.gw("check"), true);
     let out = execute(&mut project.gw("run"), true);
     assert_eq!(out.stdout, b"Total: Rp31000\nGratis ongkir\n");
@@ -85,7 +85,7 @@ fn kasir_uses_implicit_main() {
 
 #[test]
 fn built_rekap_runs_after_moving_without_source_or_gw_on_path() {
-    let project = Project::new(include_str!("../examples/rekap.gw"));
+    let project = Project::new(include_str!("../examples/recap.gw"));
     let name = format!("rekap{EXE_SUFFIX}");
     execute(project.gw("build").args(["-o", &name]), true);
     let destination = Project::empty();
@@ -194,7 +194,7 @@ fn compound_assignments_use_the_whole_rhs() {
 #[test]
 fn stock_example_reports_reorder_quantity() {
     assert_eq!(
-        run(include_str!("../examples/stok.gw")),
+        run(include_str!("../examples/stock.gw")),
         "Terjual: 20\nSisa stok: 6\nPesan lagi: 14\n"
     );
 }

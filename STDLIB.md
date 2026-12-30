@@ -4,7 +4,7 @@ Reference for Gwejh Code 0.12, verified against the `gw` 0.10.0 binary
 and the compiler/runtime sources (`src/check.rs`, `runtime/gw.h`,
 `src/main.rs` for the `std:` modules). Every core builtin is listed
 below with its exact signature. Run `gw guide` for a runnable syntax
-summary, and see `TUTORIAL.md` / `TUTORIAL.en.md` to learn the
+summary, and see `TUTORIAL.md` (English) / `TUTORIAL.id.md` (Indonesian) to learn the
 language step by step.
 
 ## Conventions

@@ -62,10 +62,10 @@ make portable   # builds and installs ./gw
 
 ```sh
 ./gw eval 'sum(x * x for x in range(1, 5))'   # 30
-./gw check examples/stok.gw                   # silent, exit 0
-./gw run examples/stok.gw
-./gw build examples/stok.gw -o stok           # one static executable
-./stok
+./gw check examples/stock.gw                   # silent, exit 0
+./gw run examples/stock.gw
+./gw build examples/stock.gw -o stock           # one static executable
+./stock
 ```
 
 A program is either top-level statements or a `fn main()`. Semicolons are
@@ -117,7 +117,7 @@ execute the code you give them — they are not a sandbox.
   subset written in Gwejh Code itself. `gw ast file.gw` prints a file's
   syntax tree as indented text; `selfhost/parser.gw` prints byte-identical
   output on 24 test files, and `selfhost/checker.gw` agrees with
-  `gw check` on the programs and error cases in `sh selfhost/cek.sh`.
+  `gw check` on the programs and error cases in `sh selfhost/check.sh`.
   The Rust compiler remains the bootstrap.
 
 ## Tooling
@@ -140,16 +140,17 @@ execute the code you give them — they are not a sandbox.
 
 ## Documentation
 
-- [Tutorial](TUTORIAL.en.md) — step by step, in English
+- [Tutorial](TUTORIAL.md) — step by step, in English
 - [Language guide](LEARN.md) — compact English reference
 - [Standard library](STDLIB.md) — every builtin, per function
+- [Design decisions](DESIGN.md) — why the language stays narrow
 - [Examples](examples/) — small programs you can run and change:
-  `kasir.gw`, `stok.gw`, `voucher.gw`, `jadwal.gw`, `nilai-siswa.gw`,
-  `rekap.gw`, `fondasi.gw` (feature tour), `ownership.gw`,
+  `cashier.gw`, `stock.gw`, `voucher.gw`, `schedule.gw`, `student-grades.gw`,
+  `recap.gw`, `foundations.gw` (feature tour), `ownership.gw`,
   `ffi-sdl.gw`, plus two
   multi-file projects
 - Bahasa Indonesia: [README.id.md](README.id.md),
-  [panduan belajar](BELAJAR.md), [tutorial](TUTORIAL.md)
+  [panduan belajar](LEARN.id.md), [tutorial](TUTORIAL.id.md)
 - Website: <https://gwejhlabs.github.io/gwejh-code/>
 
 ## Status and limitations
@@ -228,7 +229,7 @@ stated plainly so you can decide whether the language fits your program.
   character classes, escapes) join the stdlib and checker table
   (`examples/stdlib11.gw`); Wasm maps accept float values
   (`examples/wasm10.gw`, byte-identical native vs Wasm);
-  `selfhost/cek.sh` covers 57 parser files and 83 checker cases.
+  `selfhost/check.sh` covers 57 parser files and 83 checker cases.
   Median of 15 full processes on the lab VPS under load
   (`--release`): fib 11.4 ms (Rust 14.1, Blood 24.0), append
   8.9 ms (Rust 8.3, Blood 7.7), concat 3.5 ms (Rust 3.6,
@@ -249,7 +250,7 @@ stated plainly so you can decide whether the language fits your program.
   self-hosting emitter learns `str?` (`some(x)`/`none` printing,
   `??`, `is_none`), and `std:hash` plus `std:color` join the
   stdlib and checker table (`examples/stdlib10.gw`);
-  `selfhost/cek.sh` covers 55 parser files and 79 checker cases.
+  `selfhost/check.sh` covers 55 parser files and 79 checker cases.
   Median of 7 full processes on the lab VPS under load
   (`--release`): fib 14.5 ms (Rust 23.5, Blood 20.7), append
   14.9 ms (Rust 12.4, Blood 9.1), concat 4.2 ms (Rust 4.1,
@@ -270,7 +271,7 @@ stated plainly so you can decide whether the language fits your program.
   those; `examples/wasm9.gw`, byte-identical native vs Wasm).
   New `std:heap` (stable priority queue), `std:bloom` (Bloom
   filter), and `std:trie` (prefix tree) join the checker table;
-  `selfhost/cek.sh` covers 53 parser files and 75 checker cases.
+  `selfhost/check.sh` covers 53 parser files and 75 checker cases.
   See `examples/stdlib9.gw`.
 
 - **1.6.4** — faster runtime, wider Wasm and checker. String,
@@ -288,7 +289,7 @@ stated plainly so you can decide whether the language fits your program.
   (`examples/wasm7.gw`, byte-identical native vs Wasm). The
   self-hosting checker learns closures/captures, typed
   catch/finally, FFI and GC/arena builtins, generic names, and
-  inheritance/interface/trait subtype checks; `selfhost/cek.sh`
+  inheritance/interface/trait subtype checks; `selfhost/check.sh`
   now covers 51 parser files and 70 checker cases.
   `examples/stdlib8.gw` exercises queue, set, math, text, money.
 
@@ -319,7 +320,7 @@ stated plainly so you can decide whether the language fits your program.
   capture them (a counter, a router, a channel) check instead
   of failing on the captured name. `examples/async.gw` and
   `examples/stdlib2.gw` through `stdlib6.gw` join the checker
-  subset in `selfhost/cek.sh`. `--release` now compiles with
+  subset in `selfhost/check.sh`. `--release` now compiles with
   `-O3`.
 
 - **1.6.0** — parallel batch. The Wasm target gains `[str]`
@@ -373,7 +374,7 @@ stated plainly so you can decide whether the language fits your program.
   count, or a wrong record-method argument is rejected with the
   same core message as `gw check`. The generic `retry` keeps its
   concrete parameters checked and its work/result unknown.
-  `selfhost/cek.sh` covers 27 checker cases.
+  `selfhost/check.sh` covers 27 checker cases.
 
 - **1.5.6** — results in WebAssembly. `gw wasm` now covers
   `T!` and `(T, E)!` values: `ok(x)` / `err(x)` in return,
@@ -463,7 +464,7 @@ stated plainly so you can decide whether the language fits your program.
   subset is stricter there. `std:` and `pkg:` imports are rejected
   as unsupported, and an imported file with top-level statements or
   `main` is rejected with the compiler's own message.
-  `sh selfhost/cek.sh` covers a multi-file program that agrees with
+  `sh selfhost/check.sh` covers a multi-file program that agrees with
   `gw check`, a cycle, a missing import, a type error inside an
   imported file rejected by both, and the `std:`/`pkg:` rejections.
 
@@ -501,7 +502,7 @@ stated plainly so you can decide whether the language fits your program.
 
 - **1.4.7** — self-hosting stage 4: `selfhost/emit.gw` is a C
   emitter written in Gwejh Code (int/bool/str functions, let,
-  assign, if/while/for-range, return, print). `sh selfhost/cek.sh`
+  assign, if/while/for-range, return, print). `sh selfhost/check.sh`
   compiles its output with `cc` and diffs the result against
   `gw run`. Lexer, parser, checker, and emitter subsets now exist
   in the language itself; the Rust compiler remains the bootstrap
@@ -617,7 +618,7 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Contributing
 
-Run `make test` and `sh selfhost/cek.sh` before sending a change; both
+Run `make test` and `sh selfhost/check.sh` before sending a change; both
 must pass. Keep the language small: a feature earns its place by making
 real programs shorter or clearer, not by matching other languages.
 

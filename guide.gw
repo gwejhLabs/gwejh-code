@@ -1,8 +1,8 @@
 // Gwejh Code: top level OR fn main(). Types: int (i64), float (f64), bool, str, bytes, [T], {str:T}, records.
 record Jid { user: str, device: int }
 record Node { tag: str, attrs: {str: str}, kids: [Node] }
-const limit = 10 // const global: literal int/float/bool/str, inline saat compile, tidak bisa diubah
-const server: str = "s.whatsapp.net" // boleh anotasi tipe; const lain boleh dirujuk: const alias = limit
+const limit = 10 // global const: int/float/bool/str literal, inlined at compile time, immutable
+const server: str = "s.whatsapp.net" // type annotation allowed; other consts may be referenced: const alias = limit
 fn total(price, qty: int) = price * qty
 fn fact(n: int) -> int = n < 2 ? 1 : n * fact(n - 1) // recursion needs -> type
 let xs = [3, -1, 5] // arrays immutable, nonempty literals (or let xs: [int] = [])
@@ -40,18 +40,18 @@ print(len(zlib_decompress(zlib_compress(raw)[0], 1048576)[0])) // zlib/gzip_comp
 // zlib/gzip_decompress(data[,max_output]) -> [bytes]: [result] ok, [] corrupt/cap/level (never abort; cap=anti zip-bomb, default 64MiB)
 let mark = arena_mark() // arena_reset(mark)->bool frees allocations after mark; arena_used()->int. NOT a GC:
 print(arena_reset(mark)) // values allocated after the mark dangle after reset; reset only at loop-iteration end
-// Terminal/game: term_raw(bool)->bool raw keyboard, read_key(ms)->str tombol/timeout "",
-// write_str(s) tanpa newline. Library game: game/gamegw.gw (kanvas ANSI, tabrakan, loop).
+// Terminal/game: term_raw(bool)->bool raw keyboard, read_key(ms)->str key/timeout "",
+// write_str(s) without newline. Game library: game/gamegw.gw (ANSI canvas, collision, loop).
 print(args())
 // FFI (0.7): extern "m" fn sqrt(x: float) -> float / extern "SDL2" fn SDL_Init(flags: int) -> int
-// extern fn strcmp(a, b: str) -> int (tanpa nama lib = libc). Tipe: int/float/bool/str, return +void.
-// int return = C int; str = salinan NUL-terminated, return disalin (NULL->""). Tanpa pointer/struct/varargs/callback.
-// Program yang MEMANGGIL extern dibangun pakai cc sistem + library-nya (dinamis, bukan statis standalone).
-print(len("héllo🌏")) // len(str) O(1): jumlah codepoint di-cache di struct string
-// 0.8 fondasi: method record + default field/arg, rest/spread/pipe,
+// extern fn strcmp(a, b: str) -> int (no lib name = libc). Types: int/float/bool/str, return +void.
+// int return = C int; str = NUL-terminated copy, return copied (NULL->""). No pointer/struct/varargs/callback.
+// Programs that CALL extern functions are built with the system cc + its library (dynamic, not static standalone).
+print(len("héllo🌏")) // len(str) O(1): codepoint count cached in the string struct
+// 0.8 foundations: method record + default field/arg, rest/spread/pipe,
 // optional T?/none/??/?. , result T!/ok/err/try, enum+match, tuple+
-// destructuring, fn value/lambda dengan closure capture by-reference, comprehension, for i,x,
-// break/continue, interpolasi "${x}", format, print(a,b), in, slice xs[1:].
+// destructuring, fn values/lambdas with by-reference closure capture, comprehensions, for i,x,
+// break/continue, interpolation "${x}", format, print(a,b), in, slice xs[1:].
 record User08 { name: str, age: int = 0, fn greet() -> str = "halo " + self.name }
 enum Status08 { Pending, Done }
 fn total08(...nums: int) -> int = sum(nums)
@@ -63,5 +63,5 @@ print(regex_find("^\\.([a-z]+)", ".menu"))
 print(split("a,b", ","), sort([3, 1, 2]), json_get_str("{\"a\":1}", "a", "-"))
 // Stdlib: trim/lower/upper/replace/join/reverse/unique, math, rand_int,
 // base64/url/crc32/sha1/md5, path_*, list_dir, env_get, wall_ms/format_wib,
-// run_cmd(argv,timeout,max)->(int,str,str) tanpa shell, assert/assert_eq,
+// run_cmd(argv,timeout,max)->(int,str,str) without a shell, assert/assert_eq,
 // gw test FILE, import "std:queue"|"std:set"|"std:http".

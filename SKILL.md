@@ -75,7 +75,7 @@ print(user.greet(), total([1, 2, 3]))
 - Self-hosting checker (`selfhost/checker.gw`, 1.5.1): follows
   relative `.gw` imports transitively, merging declarations;
   cycles and missing files are errors, `std:`/`pkg:` imports are
-  rejected as unsupported. Verify with `sh selfhost/cek.sh`.
+  rejected as unsupported. Verify with `sh selfhost/check.sh`.
 
 ## Rules for agents
 

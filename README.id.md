@@ -62,9 +62,9 @@ make portable   # membangun lalu memasang ./gw
 
 ```sh
 ./gw eval 'sum(x * x for x in range(1, 5))'   # 30
-./gw check examples/stok.gw                   # diam, kode keluar 0
-./gw run examples/stok.gw
-./gw build examples/stok.gw -o stok           # satu executable statis
+./gw check examples/stock.gw                   # diam, kode keluar 0
+./gw run examples/stock.gw
+./gw build examples/stock.gw -o stok           # satu executable statis
 ./stok
 ```
 
@@ -121,7 +121,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
   mencetak pohon sintaks sebagai teks berindentasi;
   `selfhost/parser.gw` mencetak teks yang sama byte-per-byte pada 24
   berkas uji, dan `selfhost/checker.gw` setuju dengan `gw check` pada
-  program dan kasus galat di `sh selfhost/cek.sh`. Compiler Rust tetap
+  program dan kasus galat di `sh selfhost/check.sh`. Compiler Rust tetap
   bootstrap-nya.
 
 ## Peralatan
@@ -143,15 +143,16 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Dokumentasi
 
-- [Panduan belajar](BELAJAR.md) — lengkap, langkah demi langkah
-- [Tutorial](TUTORIAL.md) — dari dasar, berbahasa Indonesia
+- [Panduan belajar](LEARN.id.md) — lengkap, langkah demi langkah
+- [Tutorial](TUTORIAL.id.md) — dari dasar, berbahasa Indonesia
 - [Pustaka standar](STDLIB.md) — semua builtin, per fungsi
+- [Keputusan desain](DESIGN.id.md) — kenapa bahasanya tetap sempit
 - [Contoh](examples/) — program kecil yang bisa dijalankan dan diubah:
-  `kasir.gw`, `stok.gw`, `voucher.gw`, `jadwal.gw`, `nilai-siswa.gw`,
-  `rekap.gw`, `fondasi.gw` (tur fitur), `ownership.gw`,
+  `cashier.gw`, `stock.gw`, `voucher.gw`, `schedule.gw`, `student-grades.gw`,
+  `recap.gw`, `foundations.gw` (tur fitur), `ownership.gw`,
   `ffi-sdl.gw`, plus dua proyek
   banyak berkas
-- English: [README.md](README.md), [tutorial](TUTORIAL.en.md),
+- English: [README.md](README.md), [tutorial](TUTORIAL.md),
   [language guide](LEARN.md)
 - Website: <https://gwejhlabs.github.io/gwejh-code/>
 
@@ -225,7 +226,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   daftar cocok) dan `std:glob` (`*`, `?`, kelas karakter, escape)
   masuk stdlib dan tabel checker (`examples/stdlib11.gw`); map
   Wasm menerima nilai float (`examples/wasm10.gw`, identik
-  byte-per-byte native vs Wasm); `selfhost/cek.sh` mencakup 57
+  byte-per-byte native vs Wasm); `selfhost/check.sh` mencakup 57
   berkas parser dan 83 kasus checker. Median 15 proses penuh di
   VPS lab di bawah beban (`--release`): fib 11,4 ms (Rust 14,1,
   Blood 24,0), append 8,9 ms (Rust 8,3, Blood 7,7), concat
@@ -245,7 +246,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   diimpor, jadi perubahan stdlib di versi compiler yang sama
   tidak lagi menyajikan biner basi. Emitter self-hosting belajar
   `str?`, dan `std:hash` plus `std:color` masuk stdlib dan tabel
-  checker (`examples/stdlib10.gw`); `selfhost/cek.sh` mencakup
+  checker (`examples/stdlib10.gw`); `selfhost/check.sh` mencakup
   55 berkas parser dan 79 kasus checker. Median 7 proses penuh
   di VPS lab saat berbeban (`--release`): fib 14,5 ms (Rust
   23,5, Blood 20,7), append 14,9 ms (Rust 12,4, Blood 9,1),
@@ -268,7 +269,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   berisi itu; `examples/wasm9.gw`, identik byte-per-byte native
   vs Wasm). `std:heap` (antrean prioritas stabil), `std:bloom`
   (Bloom filter), dan `std:trie` (prefix tree) baru masuk tabel
-  checker; `selfhost/cek.sh` mencakup 53 berkas parser dan 75
+  checker; `selfhost/check.sh` mencakup 53 berkas parser dan 75
   kasus checker. Lihat `examples/stdlib9.gw`.
 
 - **1.6.4** — runtime lebih cepat, Wasm dan checker lebih luas.
@@ -287,7 +288,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   (`examples/wasm7.gw`, identik byte-per-byte native vs Wasm).
   Checker self-hosting belajar closure/capture, catch bertipe
   dan finally, builtin FFI dan GC/arena, nama generik, serta cek
-  subtype inheritance/interface/trait; `selfhost/cek.sh` kini
+  subtype inheritance/interface/trait; `selfhost/check.sh` kini
   mencakup 51 berkas parser dan 70 kasus checker.
   `examples/stdlib8.gw` melatih queue, set, math, text, money.
 
@@ -319,7 +320,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   terangkat yang menangkapnya (penghitung, router, channel)
   lulus cek, bukan gagal di nama tangkapan.
   `examples/async.gw` dan `examples/stdlib2.gw` sampai
-  `stdlib6.gw` masuk subset checker di `selfhost/cek.sh`.
+  `stdlib6.gw` masuk subset checker di `selfhost/check.sh`.
   `--release` kini mengompilasi dengan `-O3`.
 
 - **1.6.0** — batch paralel. Target Wasm dapat array `[str]`
@@ -370,7 +371,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   jadi argumen std yang salah tipe, salah jumlah, atau salah di
   method record ditolak dengan pesan inti yang sama seperti
   `gw check`. `retry` generik tetap dicek parameter konkretnya,
-  work dan hasilnya unknown. `selfhost/cek.sh` mencakup 27
+  work dan hasilnya unknown. `selfhost/check.sh` mencakup 27
   kasus checker.
 
 - **1.5.6** — result di WebAssembly. `gw wasm` kini mencakup
@@ -454,7 +455,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   siklus, jadi checker subset lebih ketat di titik itu. Import
   `std:` dan `pkg:` ditolak sebagai unsupported, dan berkas impor
   berisi statement top-level atau `main` ditolak dengan pesan
-  compiler sendiri. `sh selfhost/cek.sh` mencakup program
+  compiler sendiri. `sh selfhost/check.sh` mencakup program
   multi-berkas yang setuju dengan `gw check`, siklus, import
   hilang, galat tipe di berkas impor yang ditolak dua-duanya, dan
   penolakan `std:`/`pkg:`.
@@ -577,7 +578,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Berkontribusi
 
-Jalankan `make test` dan `sh selfhost/cek.sh` sebelum mengirim
+Jalankan `make test` dan `sh selfhost/check.sh` sebelum mengirim
 perubahan; dua-duanya harus lulus. Jaga bahasanya tetap kecil: fitur
 layak masuk kalau membuat program nyata lebih pendek atau lebih jelas,
 bukan karena meniru bahasa lain.

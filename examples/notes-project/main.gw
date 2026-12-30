@@ -1,12 +1,12 @@
 // Aplikasi catatan baris perintah.
-//   ./gw run examples/proyek-catatan/main.gw -- tambah beli kopi
-//   ./gw run examples/proyek-catatan/main.gw -- list
-//   ./gw run examples/proyek-catatan/main.gw -- cari kopi
-//   ./gw run examples/proyek-catatan/main.gw -- selesai 1
-//   ./gw run examples/proyek-catatan/main.gw -- hapus 1
+//   ./gw run examples/notes-project/main.gw -- tambah beli kopi
+//   ./gw run examples/notes-project/main.gw -- list
+//   ./gw run examples/notes-project/main.gw -- cari kopi
+//   ./gw run examples/notes-project/main.gw -- selesai 1
+//   ./gw run examples/notes-project/main.gw -- hapus 1
 // Berkas data bawaan catatan.json di folder saat ini;
 // ganti lewat variabel lingkungan CATATAN_DB.
-import "catatan.gw"
+import "notes.gw"
 
 fn bantuan() {
     print("pemakaian: main.gw -- <perintah> [isi]")

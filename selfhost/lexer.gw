@@ -1,7 +1,7 @@
 // Self-hosting, tahap 1: CLI lexer. Membaca berkas .gw dan mencetak
 // satu token per baris: jenis:nilai. Tokenisasi ada di lexlib.gw,
 // dipakai juga oleh parser.gw. Keluaran dibandingkan dengan fixture
-// di selfhost/fixture-*.txt oleh selfhost/cek.sh.
+// di selfhost/fixture-*.txt oleh selfhost/check.sh.
 
 import "lexlib.gw"
 

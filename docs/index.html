@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="id">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
-<title>Gwejh Code — bahasa kecil yang sedang menulis compiler-nya sendiri</title>
-<meta name="description" content="Gwejh Code 1.6.8: bahasa bertipe statis untuk program CLI Linux x86-64. Build menjadi satu executable statis. Parser dan checker-nya sudah ditulis dalam Gwejh Code sendiri.">
+<title>Gwejh Code — a small language writing its own compiler</title>
+<meta name="description" content="Gwejh Code 1.6.8: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser and checker are written in Gwejh Code itself.">
 <style>
 :root{
 --blueprint:#0E2A5E;--blueprint-deep:#0A2150;--panel:#071A3D;
@@ -209,55 +209,55 @@ html{scroll-behavior:auto}
 </style>
 </head>
 <body>
-<a class="skip" href="#isi"
-data-id="Lewati ke isi" data-en="Skip to content">Lewati ke isi</a>
+<a class="skip" href="#content"
+data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 
 <header class="masthead">
 <div class="wrap mast-in">
-<a class="wordmark" href="#beranda">gwejh<b>Code</b></a>
+<a class="wordmark" href="#home">gwejh<b>Code</b></a>
 <span class="mast-meta">v1.6.8 · Linux x86-64 · Apache-2.0</span>
-<nav class="main" aria-label="Utama">
-<a href="#bahasa" data-id="Bahasa" data-en="Language">Bahasa</a>
+<nav class="main" aria-label="Main">
+<a href="#language" data-id="Bahasa" data-en="Language">Language</a>
 <a href="#selfhost" data-id="Self-hosting" data-en="Self-hosting">Self-hosting</a>
-<a href="#benchmark" data-id="Benchmark" data-en="Benchmarks">Benchmark</a>
-<a href="#instalasi" data-id="Instalasi" data-en="Install">Instalasi</a>
-<a href="belajar.html" data-id="Belajar" data-en="Learn">Belajar</a>
+<a href="#benchmark" data-id="Benchmark" data-en="Benchmarks">Benchmarks</a>
+<a href="#installation" data-id="Instalasi" data-en="Install">Install</a>
+<a href="learn.html" data-id="Belajar" data-en="Learn">Learn</a>
 <a href="https://github.com/gwejhLabs/gwejh-code">GitHub</a>
 </nav>
 <span class="lang" role="group" aria-label="Language / Bahasa">
-<button id="btn-id" type="button" onclick="setLang('id')">ID</button><button id="btn-en" type="button" onclick="setLang('en')">EN</button>
+<button id="btn-en" type="button" onclick="setLang('en')">EN</button><button id="btn-id" type="button" onclick="setLang('id')">ID</button>
 </span>
 </div>
 </header>
 
-<main id="isi">
-<div class="hero" id="beranda">
+<a id="isi"></a><main id="content">
+<a id="beranda"></a><div class="hero" id="home">
 <div class="wrap hero-grid">
 <div>
 <p class="kicker" data-id="Bahasa pemrograman · berkas .gw · compiler gw"
-data-en="A programming language · .gw files · the gw compiler">Bahasa pemrograman · berkas .gw · compiler gw</p>
+data-en="A programming language · .gw files · the gw compiler">A programming language · .gw files · the gw compiler</p>
 <h1><span data-id="Bahasa kecil yang sedang menulis"
-data-en="A small language that is writing">Bahasa kecil yang sedang menulis</span>
+data-en="A small language that is writing">A small language that is writing</span>
 <em data-id="compiler-nya sendiri."
-data-en="its own compiler.">compiler-nya sendiri.</em></h1>
+data-en="its own compiler.">its own compiler.</em></h1>
 <p class="lead"
 data-id="Gwejh Code adalah bahasa bertipe statis untuk program baris perintah di Linux x86-64. Satu build menghasilkan satu executable statis yang bisa disalin ke mesin lain dan langsung jalan."
-data-en="Gwejh Code is a statically typed language for command-line programs on Linux x86-64. One build produces one static executable you can copy to another machine and run as-is.">Gwejh Code adalah bahasa bertipe statis untuk program baris perintah di Linux x86-64. Satu build menghasilkan satu executable statis yang bisa disalin ke mesin lain dan langsung jalan.</p>
+data-en="Gwejh Code is a statically typed language for command-line programs on Linux x86-64. One build produces one static executable you can copy to another machine and run as-is.">Gwejh Code is a statically typed language for command-line programs on Linux x86-64. One build produces one static executable you can copy to another machine and run as-is.</p>
 <p class="lead"
 data-id="Sintaksnya sengaja sempit: satu cara jelas untuk tiap tugas, tipe diperiksa sebelum program jalan, error satu baris berisi berkas, baris, dan kolom yang tepat. Kode mudah ditulis manusia, mudah diperiksa AI."
-data-en="The syntax stays deliberately narrow: one clear way per task, types checked before anything runs, errors in one line with exact file, line, and column. Easy for people to write, easy for AI to check.">Sintaksnya sengaja sempit: satu cara jelas untuk tiap tugas, tipe diperiksa sebelum program jalan, error satu baris berisi berkas, baris, dan kolom yang tepat. Kode mudah ditulis manusia, mudah diperiksa AI.</p>
+data-en="The syntax stays deliberately narrow: one clear way per task, types checked before anything runs, errors in one line with exact file, line, and column. Easy for people to write, easy for AI to check.">The syntax stays deliberately narrow: one clear way per task, types checked before anything runs, errors in one line with exact file, line, and column. Easy for people to write, easy for AI to check.</p>
 <div class="actions">
-<a class="btn btn-main" href="#instalasi"
-data-id="Build dari sumber" data-en="Build from source">Build dari sumber</a>
-<a class="btn btn-ghost" href="belajar.html"
-data-id="Baca panduan belajar" data-en="Read the learning guide">Baca panduan belajar</a>
+<a class="btn btn-main" href="#installation"
+data-id="Build dari sumber" data-en="Build from source">Build from source</a>
+<a class="btn btn-ghost" href="learn.html"
+data-id="Baca panduan belajar" data-en="Read the learning guide">Read the learning guide</a>
 </div>
 </div>
 <div>
 <figure class="specimen">
-<figcaption class="spec-head"><b>contoh.gw</b>
+<figcaption class="spec-head"><b>example.gw</b>
 <span data-id="program dari README repositori"
-data-en="the program from the repository README">program dari README repositori</span></figcaption>
+data-en="the program from the repository README">the program from the repository README</span></figcaption>
 <pre><code><span class="k">record</span> User {
     name: str,
     age: int = <span class="n">0</span>,
@@ -270,14 +270,14 @@ data-en="the program from the repository README">program dari README repositori<
 print(user.greet())
 print(total(<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>))
 print([x * <span class="n">2</span> <span class="k">for</span> x <span class="k">in</span> [<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>] <span class="k">if</span> x &gt; <span class="n">1</span>])</code></pre>
-<div class="spec-out"><span class="cmd">$ gw run contoh.gw</span>
+<div class="spec-out"><span class="cmd">$ gw run example.gw</span>
 hello Rina
 6
 [4, 6]</div>
 </figure>
 <p class="spec-note"
 data-id="Record dengan method dan nilai bawaan field, parameter rest, dan comprehension dalam tiga belas baris. Contoh lain yang bisa langsung dijalankan ada di folder examples/ repositori."
-data-en="A record with a method and a field default, a rest parameter, and a comprehension in thirteen lines. More runnable examples live in the repository's examples/ folder.">Record dengan method dan nilai bawaan field, parameter rest, dan comprehension dalam tiga belas baris. Contoh lain yang bisa langsung dijalankan ada di folder examples/ repositori.</p>
+data-en="A record with a method and a field default, a rest parameter, and a comprehension in thirteen lines. More runnable examples live in the repository's examples/ folder.">A record with a method and a field default, a rest parameter, and a comprehension in thirteen lines. More runnable examples live in the repository's examples/ folder.</p>
 </div>
 </div>
 </div>
@@ -286,102 +286,102 @@ data-en="A record with a method and a field default, a rest parameter, and a com
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§1</span>
 <h2 id="ledger-h" data-id="Keadaan saat ini, dalam angka"
-data-en="Where it stands, in numbers">Keadaan saat ini, dalam angka</h2></div>
+data-en="Where it stands, in numbers">Where it stands, in numbers</h2></div>
 <div class="table-scroll">
 <table class="ledger">
 <caption data-id="Angka dari rilis 1.6.8 dan skrip pemeriksa di repositori."
-data-en="Figures from the 1.6.8 release and the checker scripts in the repository.">Angka dari rilis 1.6.8 dan skrip pemeriksa di repositori.</caption>
+data-en="Figures from the 1.6.8 release and the checker scripts in the repository.">Figures from the 1.6.8 release and the checker scripts in the repository.</caption>
 <tbody>
 <tr><td>1.6.8</td>
 <td data-id="Versi saat ini. Rilis awal untuk program CLI kecil, bukan bahasa serbaguna yang sudah matang."
-data-en="Current version. An early release for small CLI programs, not a finished general-purpose language.">Versi saat ini. Rilis awal untuk program CLI kecil, bukan bahasa serbaguna yang sudah matang.</td></tr>
+data-en="Current version. An early release for small CLI programs, not a finished general-purpose language.">Current version. An early release for small CLI programs, not a finished general-purpose language.</td></tr>
 <tr><td>123</td>
 <td data-id="Tes yang lulus pada rilis ini (make test di repositori)."
-data-en="Tests passing in this release (make test in the repository).">Tes yang lulus pada rilis ini (make test di repositori).</td></tr>
+data-en="Tests passing in this release (make test in the repository).">Tests passing in this release (make test in the repository).</td></tr>
 <tr><td>59</td>
 <td data-id="Berkas yang AST-nya dicetak parser.gw identik byte-per-byte dengan gw ast."
-data-en="Files whose AST parser.gw prints byte-identical to gw ast.">Berkas yang AST-nya dicetak parser.gw identik byte-per-byte dengan gw ast.</td></tr>
+data-en="Files whose AST parser.gw prints byte-identical to gw ast.">Files whose AST parser.gw prints byte-identical to gw ast.</td></tr>
 <tr><td>140</td>
 <td data-id="Kasus paritas checker.gw melawan gw check: program yang diterima, kasus error, dan kasus import/std/pkg."
-data-en="Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.">Kasus paritas checker.gw melawan gw check: program yang diterima, kasus error, dan kasus import/std/pkg.</td></tr>
+data-en="Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.">Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.</td></tr>
 <tr><td>~46.904 B</td>
 <td data-id="Ukuran executable --release untuk program kecil. Program yang memakai lebih banyak pustaka standar akan lebih besar."
-data-en="Size of a --release executable for a small program. Programs that use more of the standard library will be larger.">Ukuran executable --release untuk program kecil. Program yang memakai lebih banyak pustaka standar akan lebih besar.</td></tr>
+data-en="Size of a --release executable for a small program. Programs that use more of the standard library will be larger.">Size of a --release executable for a small program. Programs that use more of the standard library will be larger.</td></tr>
 </tbody>
 </table>
 </div>
 </div>
 </section>
 
-<section id="bahasa" aria-labelledby="bahasa-h">
+<a id="bahasa"></a><section id="language" aria-labelledby="language-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§2</span>
-<h2 id="bahasa-h" data-id="Bahasa ini isinya apa"
-data-en="What is in the language">Bahasa ini isinya apa</h2></div>
+<h2 id="language-h" data-id="Bahasa ini isinya apa"
+data-en="What is in the language">What is in the language</h2></div>
 <p class="sec-intro"
 data-id="Daftar ini mengikuti README repositori. Yang tidak ada di daftar ini memang belum ada, dan batasnya ditulis di bagian status."
-data-en="This list follows the repository README. What is not on it does not exist yet, and the limits are written down in the status section.">Daftar ini mengikuti README repositori. Yang tidak ada di daftar ini memang belum ada, dan batasnya ditulis di bagian status.</p>
+data-en="This list follows the repository README. What is not on it does not exist yet, and the limits are written down in the status section.">This list follows the repository README. What is not on it does not exist yet, and the limits are written down in the status section.</p>
 <div class="defs">
 <div class="def">
-<h3 data-id="Tipe" data-en="Types">Tipe</h3>
-<p><code>int</code> 64-bit dengan overflow diperiksa, <code>float</code>,
-<code>bool</code>, <code>str</code> UTF-8, <code>bytes</code>, array
-<code>[T]</code>, map <code>{str: T}</code>, record bermethod, enum dengan
-<code>match</code>, tuple, optional <code>T?</code>, dan result
+<h3 data-id="Tipe" data-en="Types">Types</h3>
+<p><code>int</code> <span data-id="64-bit dengan overflow diperiksa," data-en="64-bit with checked overflow,">64-bit with checked overflow,</span> <code>float</code>,
+<code>bool</code>, <code>str</code> UTF-8, <code>bytes</code>, <span data-id="array" data-en="arrays">arrays</span>
+<code>[T]</code>, <span data-id="map" data-en="maps">maps</span> <code>{str: T}</code>, <span data-id="record bermethod, enum dengan" data-en="records with methods, enums with">records with methods, enums with</span>
+<code>match</code>, <span data-id="tuple, optional" data-en="tuples, optionals">tuples, optionals</span> <code>T?</code>, <span data-id="dan result" data-en="and results">and results</span>
 <code>T!</code>. <span data-id="Integer dan float tidak pernah tercampur diam-diam."
-data-en="Integer and float never mix silently.">Integer dan float tidak pernah tercampur diam-diam.</span></p>
+data-en="Integer and float never mix silently.">Integer and float never mix silently.</span></p>
 </div>
 <div class="def">
-<h3 data-id="Fungsi" data-en="Functions">Fungsi</h3>
+<h3 data-id="Fungsi" data-en="Functions">Functions</h3>
 <p><span data-id="Badan ekspresi satu baris, parameter berkelompok, nilai bawaan, rest dan spread, pipe"
-data-en="One-line expression bodies, grouped parameters, defaults, rest and spread, pipes">Badan ekspresi satu baris, parameter berkelompok, nilai bawaan, rest dan spread, pipe</span>
+data-en="One-line expression bodies, grouped parameters, defaults, rest and spread, pipes">One-line expression bodies, grouped parameters, defaults, rest and spread, pipes</span>
 <code>x |&gt; trim()</code>,
 <span data-id="fungsi sebagai nilai, dan lambda yang menangkap variabel dengan referensi."
-data-en="functions as values, and lambdas that capture variables by reference.">fungsi sebagai nilai, dan lambda yang menangkap variabel dengan referensi.</span></p>
+data-en="functions as values, and lambdas that capture variables by reference.">functions as values, and lambdas that capture variables by reference.</span></p>
 </div>
 <div class="def">
 <h3>Ownership</h3>
 <p><code>move xs</code>
 <span data-id="memindahkan nilai; pemakaian sesudahnya error kompilasi"
-data-en="transfers a value; using it afterwards is a compile error">memindahkan nilai; pemakaian sesudahnya error kompilasi</span>
+data-en="transfers a value; using it afterwards is a compile error">transfers a value; using it afterwards is a compile error</span>
 <code>E231</code>. <code>borrow xs</code>
 <span data-id="membaca tanpa memindahkan. Pemeriksaannya definite-move saja, tanpa lifetime, dan batas itu diakui apa adanya."
-data-en="reads without moving. The checking is definite-move only, with no lifetimes, and that limit is stated plainly.">membaca tanpa memindahkan. Pemeriksaannya definite-move saja, tanpa lifetime, dan batas itu diakui apa adanya.</span></p>
+data-en="reads without moving. The checking is definite-move only, with no lifetimes, and that limit is stated plainly.">reads without moving. The checking is definite-move only, with no lifetimes, and that limit is stated plainly.</span></p>
 </div>
 <div class="def">
-<h3 data-id="Error satu baris" data-en="One-line errors">Error satu baris</h3>
+<h3 data-id="Error satu baris" data-en="One-line errors">One-line errors</h3>
 <p><code>main.gw:2:11 E205 unknown variable 'belum_ada'</code>.
 <span data-id="Dengan"
-data-en="With">Dengan</span> <code>gw check --json</code>
+data-en="With">With</span> <code>gw check --json</code>
 <span data-id="diagnostik yang sama keluar sebagai JSON terstruktur, jadi alat lain dan AI bisa membacanya tanpa menebak."
-data-en="the same diagnostic comes out as structured JSON, so other tools and AI can read it without guessing.">diagnostik yang sama keluar sebagai JSON terstruktur, jadi alat lain dan AI bisa membacanya tanpa menebak.</span></p>
+data-en="the same diagnostic comes out as structured JSON, so other tools and AI can read it without guessing.">the same diagnostic comes out as structured JSON, so other tools and AI can read it without guessing.</span></p>
 </div>
 <div class="def">
-<h3 data-id="Regex tanpa backtracking" data-en="Regex without backtracking">Regex tanpa backtracking</h3>
+<h3 data-id="Regex tanpa backtracking" data-en="Regex without backtracking">Regex without backtracking</h3>
 <p><span data-id="Mesin regex memakai Thompson NFA dan Pike VM, jadi pola berbahaya seperti"
-data-en="The regex engine uses a Thompson NFA and a Pike VM, so a hostile pattern such as">Mesin regex memakai Thompson NFA dan Pike VM, jadi pola berbahaya seperti</span>
+data-en="The regex engine uses a Thompson NFA and a Pike VM, so a hostile pattern such as">The regex engine uses a Thompson NFA and a Pike VM, so a hostile pattern such as</span>
 <code>(a+)+$</code>
 <span data-id="tidak bisa membuat program berhenti merespons."
-data-en="cannot make a program stop responding.">tidak bisa membuat program berhenti merespons.</span></p>
+data-en="cannot make a program stop responding.">cannot make a program stop responding.</span></p>
 </div>
 <div class="def">
-<h3 data-id="Pustaka standar" data-en="Standard library">Pustaka standar</h3>
+<h3 data-id="Pustaka standar" data-en="Standard library">Standard library</h3>
 <p><span data-id="Teks dan array, JSON berbatas ukuran dan kedalaman, tanggal, base64, SHA-1/256/512, HMAC, AES-GCM/CBC, X25519, zlib/gzip berbatas keluaran, berkas dengan tulis atomik, TCP, dan"
-data-en="Text and arrays, size- and depth-bounded JSON, dates, base64, SHA-1/256/512, HMAC, AES-GCM/CBC, X25519, output-capped zlib/gzip, files with atomic writes, TCP, and">Teks dan array, JSON berbatas ukuran dan kedalaman, tanggal, base64, SHA-1/256/512, HMAC, AES-GCM/CBC, X25519, zlib/gzip berbatas keluaran, berkas dengan tulis atomik, TCP, dan</span>
+data-en="Text and arrays, size- and depth-bounded JSON, dates, base64, SHA-1/256/512, HMAC, AES-GCM/CBC, X25519, output-capped zlib/gzip, files with atomic writes, TCP, and">Text and arrays, size- and depth-bounded JSON, dates, base64, SHA-1/256/512, HMAC, AES-GCM/CBC, X25519, output-capped zlib/gzip, files with atomic writes, TCP, and</span>
 <code>run_cmd</code>
 <span data-id="untuk subprocess tanpa shell, lengkap dengan batas waktu dan keluaran. Modulnya antara lain"
-data-en="for subprocesses without a shell, with timeout and output limits. Modules include">untuk subprocess tanpa shell, lengkap dengan batas waktu dan keluaran. Modulnya antara lain</span>
+data-en="for subprocesses without a shell, with timeout and output limits. Modules include">for subprocesses without a shell, with timeout and output limits. Modules include</span>
 <code>std:http</code>, <code>std:https</code>, <code>std:db</code>,
 <code>std:csv</code>, <code>std:sql</code>, <code>std:ui</code>.</p>
 </div>
 <div class="def">
-<h3>FFI &amp; <span data-id="paket" data-en="packages">paket</span></h3>
+<h3>FFI &amp; <span data-id="paket" data-en="packages">packages</span></h3>
 <p><code>extern "m" fn sqrt(x: float) -&gt; float</code>
 <span data-id="memanggil fungsi C; program seperti itu menjadi binary dinamis biasa. Paket memakai manifes"
-data-en="calls a C function; such programs become ordinary dynamic binaries. Packages use a">memanggil fungsi C; program seperti itu menjadi binary dinamis biasa. Paket memakai manifes</span>
+data-en="calls a C function; such programs become ordinary dynamic binaries. Packages use a">calls a C function; such programs become ordinary dynamic binaries. Packages use a</span>
 <code>gwejh.json</code>
 <span data-id="dan lockfile SHA-256, dan kode paket tidak pernah dijalankan saat instalasi."
-data-en="manifest and a SHA-256 lockfile, and package code never runs at install time.">dan lockfile SHA-256, dan kode paket tidak pernah dijalankan saat instalasi.</span></p>
+data-en="manifest and a SHA-256 lockfile, and package code never runs at install time.">manifest and a SHA-256 lockfile, and package code never runs at install time.</span></p>
 </div>
 </div>
 </div>
@@ -391,44 +391,44 @@ data-en="manifest and a SHA-256 lockfile, and package code never runs at install
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§3</span>
 <h2 id="selfhost-h" data-id="Menulis compiler-nya sendiri, sejauh ini"
-data-en="Writing its own compiler, so far">Menulis compiler-nya sendiri, sejauh ini</h2></div>
+data-en="Writing its own compiler, so far">Writing its own compiler, so far</h2></div>
 <p class="sec-intro"
 data-id="Folder selfhost/ berisi lexer, parser, checker, dan emitter C yang ditulis dalam Gwejh Code. Compiler Rust masih menjadi bootstrap, dan compiler ini belum bisa mengompilasi dirinya sendiri. Tabel ini keadaan sebenarnya, bukan target."
-data-en="The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code. The Rust compiler is still the bootstrap, and this compiler cannot compile itself yet. This table is the actual state, not a target.">Folder selfhost/ berisi lexer, parser, checker, dan emitter C yang ditulis dalam Gwejh Code. Compiler Rust masih menjadi bootstrap, dan compiler ini belum bisa mengompilasi dirinya sendiri. Tabel ini keadaan sebenarnya, bukan target.</p>
+data-en="The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code. The Rust compiler is still the bootstrap, and this compiler cannot compile itself yet. This table is the actual state, not a target.">The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code. The Rust compiler is still the bootstrap, and this compiler cannot compile itself yet. This table is the actual state, not a target.</p>
 <div class="table-scroll">
 <table>
 <thead><tr>
-<th data-id="Tahap" data-en="Stage">Tahap</th>
-<th data-id="Keadaan" data-en="State">Keadaan</th>
-<th data-id="Bukti" data-en="Evidence">Bukti</th>
+<th data-id="Tahap" data-en="Stage">Stage</th>
+<th data-id="Keadaan" data-en="State">State</th>
+<th data-id="Bukti" data-en="Evidence">Evidence</th>
 </tr></thead>
 <tbody>
 <tr><td>Lexer</td>
-<td><span class="status done" data-id="subset selesai" data-en="subset done">subset selesai</span></td>
+<td><span class="status done" data-id="subset selesai" data-en="subset done">subset done</span></td>
 <td data-id="Token fixture cocok persis; men-tokenize sumbernya sendiri dan semua contoh."
-data-en="Fixture tokens match exactly; tokenizes its own source and every example.">Token fixture cocok persis; men-tokenize sumbernya sendiri dan semua contoh.</td></tr>
+data-en="Fixture tokens match exactly; tokenizes its own source and every example.">Fixture tokens match exactly; tokenizes its own source and every example.</td></tr>
 <tr><td>Parser</td>
-<td><span class="status done" data-id="selesai untuk satu berkas" data-en="done for one file">selesai untuk satu berkas</span></td>
+<td><span class="status done" data-id="selesai untuk satu berkas" data-en="done for one file">done for one file</span></td>
 <td data-id="AST identik byte-per-byte dengan gw ast pada 59 berkas, termasuk sumbernya sendiri."
-data-en="AST byte-identical to gw ast on 59 files, including its own source.">AST identik byte-per-byte dengan gw ast pada 59 berkas, termasuk sumbernya sendiri.</td></tr>
+data-en="AST byte-identical to gw ast on 59 files, including its own source.">AST byte-identical to gw ast on 59 files, including its own source.</td></tr>
 <tr><td>Checker</td>
 <td><span class="status part" data-id="subset" data-en="subset">subset</span></td>
 <td data-id="Memeriksa sumbernya sendiri dan sepakat dengan gw check pada 140 kasus paritas. Builtin di luar tabelnya bertipe unknown."
-data-en="Checks its own source and agrees with gw check on 140 parity cases. Builtins outside its table type as unknown.">Memeriksa sumbernya sendiri dan sepakat dengan gw check pada 140 kasus paritas. Builtin di luar tabelnya bertipe unknown.</td></tr>
+data-en="Checks its own source and agrees with gw check on 140 parity cases. Builtins outside its table type as unknown.">Checks its own source and agrees with gw check on 140 parity cases. Builtins outside its table type as unknown.</td></tr>
 <tr><td>Emitter C</td>
-<td><span class="status part" data-id="subset sempit" data-en="narrow subset">subset sempit</span></td>
+<td><span class="status part" data-id="subset sempit" data-en="narrow subset">narrow subset</span></td>
 <td data-id="Di 1.6.8 mencakup array, float, dan builtin inti. Berhenti di import dan record."
-data-en="In 1.6.8 it covers arrays, floats, and core builtins. It stops at imports and records.">Di 1.6.8 mencakup array, float, dan builtin inti. Berhenti di import dan record.</td></tr>
-<tr><td data-id="Kompilasi diri" data-en="Self-compilation">Kompilasi diri</td>
-<td><span class="status no" data-id="belum" data-en="not yet">belum</span></td>
+data-en="In 1.6.8 it covers arrays, floats, and core builtins. It stops at imports and records.">In 1.6.8 it covers arrays, floats, and core builtins. It stops at imports and records.</td></tr>
+<tr><td data-id="Kompilasi diri" data-en="Self-compilation">Self-compilation</td>
+<td><span class="status no" data-id="belum" data-en="not yet">not yet</span></td>
 <td data-id="Emitter belum bisa mengeluarkan checker.gw atau dirinya sendiri. Titik tetap belum tercapai."
-data-en="The emitter cannot yet emit checker.gw or itself. No fixed point yet.">Emitter belum bisa mengeluarkan checker.gw atau dirinya sendiri. Titik tetap belum tercapai.</td></tr>
+data-en="The emitter cannot yet emit checker.gw or itself. No fixed point yet.">The emitter cannot yet emit checker.gw or itself. No fixed point yet.</td></tr>
 </tbody>
 </table>
 </div>
 <div class="note">
 <p data-id="Memeriksa dan mem-parsing sumber sendiri belum sama dengan mengompilasi diri sendiri. Keduanya masih berjalan di dalam code generation dan runtime compiler Rust."
-data-en="Checking and parsing its own source is not self-compilation. Both still run inside the Rust compiler's code generation and runtime.">Memeriksa dan mem-parsing sumber sendiri belum sama dengan mengompilasi diri sendiri. Keduanya masih berjalan di dalam code generation dan runtime compiler Rust.</p>
+data-en="Checking and parsing its own source is not self-compilation. Both still run inside the Rust compiler's code generation and runtime.">Checking and parsing its own source is not self-compilation. Both still run inside the Rust compiler's code generation and runtime.</p>
 </div>
 </div>
 </section>
@@ -437,21 +437,21 @@ data-en="Checking and parsing its own source is not self-compilation. Both still
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§4</span>
 <h2 id="bench-h" data-id="Benchmark, termasuk yang kalah"
-data-en="Benchmarks, including the losses">Benchmark, termasuk yang kalah</h2></div>
+data-en="Benchmarks, including the losses">Benchmarks, including the losses</h2></div>
 <p class="sec-intro"
 data-id="Lima beban yang sama di beberapa bahasa, checksum keluaran diverifikasi sama. Angka di bawah dari pengukuran 1.6.7, build --release."
-data-en="The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.6.7 measurement, --release build.">Lima beban yang sama di beberapa bahasa, checksum keluaran diverifikasi sama. Angka di bawah dari pengukuran 1.6.7, build --release.</p>
+data-en="The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.6.7 measurement, --release build.">The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.6.7 measurement, --release build.</p>
 <div class="table-scroll">
 <table>
 <caption data-id="Median 15 kali jalan proses utuh termasuk startup, milidetik, di VPS lab yang sedang berbeban. Lebih kecil lebih baik. Tanda — berarti tidak diukur pada beban itu."
-data-en="Median of 15 whole-process runs including startup, milliseconds, on a lab VPS under load. Lower is better. A dash means not measured on that workload.">Median 15 kali jalan proses utuh termasuk startup, milidetik, di VPS lab yang sedang berbeban. Lebih kecil lebih baik. Tanda — berarti tidak diukur pada beban itu.</caption>
+data-en="Median of 15 whole-process runs including startup, milliseconds, on a lab VPS under load. Lower is better. A dash means not measured on that workload.">Median of 15 whole-process runs including startup, milliseconds, on a lab VPS under load. Lower is better. A dash means not measured on that workload.</caption>
 <thead><tr>
-<th data-id="Beban" data-en="Workload">Beban</th>
+<th data-id="Beban" data-en="Workload">Workload</th>
 <th class="num">gw --release</th><th class="num">Go</th>
 <th class="num">Rust</th><th class="num">PHP</th><th class="num">Blood</th>
 </tr></thead>
 <tbody>
-<tr><td>fib(32) <span data-id="rekursif" data-en="recursive">rekursif</span></td>
+<tr><td>fib(32) <span data-id="rekursif" data-en="recursive">recursive</span></td>
 <td class="num"><span class="win">11,4</span></td><td class="num">20,3</td>
 <td class="num">14,1</td><td class="num lose">—</td><td class="num">24,0</td></tr>
 <tr><td>append 500rb int + sum</td>
@@ -474,35 +474,35 @@ data-en="Median of 15 whole-process runs including startup, milliseconds, on a l
 </div>
 <div class="note">
 <p data-id="Bacaan jujurnya: pada pengukuran ini gw --release di depan Go, Python, dan Node di semua beban yang terukur. Blood masih menang di append, concat, dan map. Rust menang tipis di append. Itu saja klaimnya."
-data-en="The honest reading: in this measurement gw --release is ahead of Go, Python, and Node on every measured workload. Blood still wins append, concat, and map. Rust wins append narrowly. That is the whole claim.">Bacaan jujurnya: pada pengukuran ini gw --release di depan Go, Python, dan Node di semua beban yang terukur. Blood masih menang di append, concat, dan map. Rust menang tipis di append. Itu saja klaimnya.</p>
+data-en="The honest reading: in this measurement gw --release is ahead of Go, Python, and Node on every measured workload. Blood still wins append, concat, and map. Rust wins append narrowly. That is the whole claim.">The honest reading: in this measurement gw --release is ahead of Go, Python, and Node on every measured workload. Blood still wins append, concat, and map. Rust wins append narrowly. That is the whole claim.</p>
 <p><span data-id="Mesin lab dipakai bersama, jadi angka absolut bergeser antarjalan. Ulangi di mesinmu:"
-data-en="The lab machine is shared, so absolute numbers shift between runs. Repeat it on your machine:">Mesin lab dipakai bersama, jadi angka absolut bergeser antarjalan. Ulangi di mesinmu:</span>
+data-en="The lab machine is shared, so absolute numbers shift between runs. Repeat it on your machine:">The lab machine is shared, so absolute numbers shift between runs. Repeat it on your machine:</span>
 <code>python3 benchmark/perf.py --runs 15</code></p>
 </div>
 </div>
 </section>
 
-<section id="instalasi" aria-labelledby="instalasi-h">
+<a id="instalasi"></a><section id="installation" aria-labelledby="installation-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§5</span>
-<h2 id="instalasi-h" data-id="Instalasi: build dari sumber"
-data-en="Install: build from source">Instalasi: build dari sumber</h2></div>
+<h2 id="installation-h" data-id="Instalasi: build dari sumber"
+data-en="Install: build from source">Install: build from source</h2></div>
 <p class="sec-intro"
 data-id="Belum ada unduhan siap pakai. Perlu Linux x86-64, Rust/Cargo 1.77 atau lebih baru, GCC, binutils, dan GNU Make. TinyCC dan sumber musl sudah terbundel di vendor/, dan compiler tidak punya dependensi crate eksternal."
-data-en="There is no prebuilt download yet. You need Linux x86-64, Rust/Cargo 1.77 or newer, GCC, binutils, and GNU Make. TinyCC and the musl sources are vendored under vendor/, and the compiler has no external crate dependencies.">Belum ada unduhan siap pakai. Perlu Linux x86-64, Rust/Cargo 1.77 atau lebih baru, GCC, binutils, dan GNU Make. TinyCC dan sumber musl sudah terbundel di vendor/, dan compiler tidak punya dependensi crate eksternal.</p>
+data-en="There is no prebuilt download yet. You need Linux x86-64, Rust/Cargo 1.77 or newer, GCC, binutils, and GNU Make. TinyCC and the musl sources are vendored under vendor/, and the compiler has no external crate dependencies.">There is no prebuilt download yet. You need Linux x86-64, Rust/Cargo 1.77 or newer, GCC, binutils, and GNU Make. TinyCC and the musl sources are vendored under vendor/, and the compiler has no external crate dependencies.</p>
 <div class="term">
 <button class="copy" id="copybtn" type="button" onclick="copyInstall()"
-data-id="Salin perintah" data-en="Copy commands">Salin perintah</button>
+data-id="Salin perintah" data-en="Copy commands">Copy commands</button>
 <pre id="installcode"><code>git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
 make test       <span class="c"># 123 tes</span>
 make build      <span class="c"># target/release/gw</span>
 ./target/release/gw --version   <span class="c"># Gwejh Code 1.6.8</span>
-./target/release/gw run examples/stok.gw</code></pre>
+./target/release/gw run examples/stock.gw</code></pre>
 </div>
 <p class="spec-note"
 data-id="Untuk binary ./gw statis yang portabel, tambahkan target musl lalu jalankan make portable. Perintah gw check tidak pernah menjalankan kode; gw run dan gw eval menjalankan kode yang diberikan, keduanya bukan sandbox."
-data-en="For the static, portable ./gw binary, add the musl target and run make portable. gw check never runs your code; gw run and gw eval execute the code you give them, and neither is a sandbox.">Untuk binary ./gw statis yang portabel, tambahkan target musl lalu jalankan make portable. Perintah gw check tidak pernah menjalankan kode; gw run dan gw eval menjalankan kode yang diberikan, keduanya bukan sandbox.</p>
+data-en="For the static, portable ./gw binary, add the musl target and run make portable. gw check never runs your code; gw run and gw eval execute the code you give them, and neither is a sandbox.">For the static, portable ./gw binary, add the musl target and run make portable. gw check never runs your code; gw run and gw eval execute the code you give them, and neither is a sandbox.</p>
 </div>
 </section>
 
@@ -510,56 +510,56 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§6</span>
 <h2 id="status-h" data-id="Batas yang masih berlaku"
-data-en="Limits that still apply">Batas yang masih berlaku</h2></div>
+data-en="Limits that still apply">Limits that still apply</h2></div>
 <ul class="plain-list">
-<li><strong data-id="Rilis awal." data-en="Early release.">Rilis awal.</strong>
+<li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
 <span data-id="1.6.8 ditujukan untuk program CLI kecil di Linux x86-64. Platform lain belum didukung."
-data-en="1.6.8 targets small CLI programs on Linux x86-64. Other platforms are not supported yet.">1.6.8 ditujukan untuk program CLI kecil di Linux x86-64. Platform lain belum didukung.</span></li>
+data-en="1.6.8 targets small CLI programs on Linux x86-64. Other platforms are not supported yet.">1.6.8 targets small CLI programs on Linux x86-64. Other platforms are not supported yet.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
-data-en="blocks the current thread until the future completes; it is not cooperative suspension.">memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif.</span></li>
+data-en="blocks the current thread until the future completes; it is not cooperative suspension.">blocks the current thread until the future completes; it is not cooperative suspension.</span></li>
 <li><strong>Ownership</strong>
 <span data-id="hanya definite-move, tanpa lifetime. Borrow berlaku satu statement."
-data-en="is definite-move only, with no lifetimes. A borrow lasts one statement.">hanya definite-move, tanpa lifetime. Borrow berlaku satu statement.</span></li>
+data-en="is definite-move only, with no lifetimes. A borrow lasts one statement.">is definite-move only, with no lifetimes. A borrow lasts one statement.</span></li>
 <li><strong>Wasm</strong>
 <span data-id="adalah subset: tipe dan bentuk di luar subset ditolak dengan menyebut namanya, bukan diam-diam salah."
-data-en="is a subset: types and shapes outside it are rejected by name, not silently wrong.">adalah subset: tipe dan bentuk di luar subset ditolak dengan menyebut namanya, bukan diam-diam salah.</span></li>
+data-en="is a subset: types and shapes outside it are rejected by name, not silently wrong.">is a subset: types and shapes outside it are rejected by name, not silently wrong.</span></li>
 <li><strong>std:https</strong>
 <span data-id="memakai OpenSSL native dan menautkan libssl.so.3; program lain tetap statis. Program FFI juga dinamis."
-data-en="uses native OpenSSL and links libssl.so.3; other programs stay static. FFI programs are dynamic too.">memakai OpenSSL native dan menautkan libssl.so.3; program lain tetap statis. Program FFI juga dinamis.</span></li>
-<li><strong data-id="Checker self-hosting" data-en="The self-hosting checker">Checker self-hosting</strong>
+data-en="uses native OpenSSL and links libssl.so.3; other programs stay static. FFI programs are dynamic too.">uses native OpenSSL and links libssl.so.3; other programs stay static. FFI programs are dynamic too.</span></li>
+<li><strong data-id="Checker self-hosting" data-en="The self-hosting checker">The self-hosting checker</strong>
 <span data-id="adalah subset. Compiler Rust tetap otoritasnya."
-data-en="is a subset. The Rust compiler remains the authority.">adalah subset. Compiler Rust tetap otoritasnya.</span></li>
+data-en="is a subset. The Rust compiler remains the authority.">is a subset. The Rust compiler remains the authority.</span></li>
 </ul>
 </div>
 </section>
 
-<section id="dokumentasi" aria-labelledby="dok-h">
+<a id="dokumentasi"></a><section id="documentation" aria-labelledby="documentation-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§7</span>
-<h2 id="dok-h" data-id="Dokumentasi" data-en="Documentation">Dokumentasi</h2></div>
+<h2 id="documentation-h" data-id="Dokumentasi" data-en="Documentation">Documentation</h2></div>
 <ul class="doc-list">
-<li><a href="belajar.html"><span class="t"
-data-id="Panduan belajar di web ini" data-en="Learning guide on this site">Panduan belajar di web ini</span>
+<li><a href="learn.html"><span class="t"
+data-id="Panduan belajar di web ini" data-en="Learning guide on this site">Learning guide on this site</span>
 <span class="d" data-id="Tutorial bertahap dan referensi fungsi yang bisa dicari."
-data-en="A step-by-step tutorial and a searchable function reference.">Tutorial bertahap dan referensi fungsi yang bisa dicari.</span>
-<span class="go">belajar.html →</span></a></li>
+data-en="A step-by-step tutorial and a searchable function reference.">A step-by-step tutorial and a searchable function reference.</span>
+<span class="go">learn.html →</span></a></li>
 <li><a href="https://github.com/gwejhLabs/gwejh-code/blob/main/LEARN.md"><span class="t">LEARN.md</span>
 <span class="d" data-id="Referensi bahasa ringkas, bahasa Inggris."
-data-en="Compact language reference, in English.">Referensi bahasa ringkas, bahasa Inggris.</span>
+data-en="Compact language reference, in English.">Compact language reference, in English.</span>
 <span class="go">GitHub →</span></a></li>
-<li><a href="https://github.com/gwejhLabs/gwejh-code/blob/main/BELAJAR.md"><span class="t">BELAJAR.md</span>
+<li><a href="https://github.com/gwejhLabs/gwejh-code/blob/main/LEARN.id.md"><span class="t">LEARN.id.md</span>
 <span class="d" data-id="Panduan belajar bahasa Indonesia di repositori."
-data-en="Indonesian learning guide in the repository.">Panduan belajar bahasa Indonesia di repositori.</span>
+data-en="Indonesian learning guide in the repository.">Indonesian learning guide in the repository.</span>
 <span class="go">GitHub →</span></a></li>
 <li><a href="https://github.com/gwejhLabs/gwejh-code/tree/main/examples"><span class="t">examples/</span>
 <span class="d" data-id="Program .gw kecil yang bisa dijalankan dan diubah, termasuk kasir, stok, dan voucher."
-data-en="Small .gw programs you can run and change, including a cashier, stock, and voucher example.">Program .gw kecil yang bisa dijalankan dan diubah, termasuk kasir, stok, dan voucher.</span>
+data-en="Small .gw programs you can run and change, including a cashier, stock, and voucher example.">Small .gw programs you can run and change, including a cashier, stock, and voucher example.</span>
 <span class="go">GitHub →</span></a></li>
 <li><a href="https://github.com/gwejhLabs/gwejh-code/blob/main/LICENSE"><span class="t"
-data-id="Lisensi Apache-2.0" data-en="Apache-2.0 license">Lisensi Apache-2.0</span>
+data-id="Lisensi Apache-2.0" data-en="Apache-2.0 license">Apache-2.0 license</span>
 <span class="d" data-id="Boleh dipakai, diubah, dan disebarkan, termasuk untuk komersial, dengan menyertakan pemberitahuan lisensi."
-data-en="Use, modify, and distribute, including commercially, with the license notice included.">Boleh dipakai, diubah, dan disebarkan, termasuk untuk komersial, dengan menyertakan pemberitahuan lisensi.</span>
+data-en="Use, modify, and distribute, including commercially, with the license notice included.">Use, modify, and distribute, including commercially, with the license notice included.</span>
 <span class="go">LICENSE →</span></a></li>
 </ul>
 </div>
@@ -568,31 +568,31 @@ data-en="Use, modify, and distribute, including commercially, with the license n
 <section id="faq" aria-labelledby="faq-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§8</span>
-<h2 id="faq-h" data-id="Pertanyaan yang wajar" data-en="Fair questions">Pertanyaan yang wajar</h2></div>
+<h2 id="faq-h" data-id="Pertanyaan yang wajar" data-en="Fair questions">Fair questions</h2></div>
 <details>
 <summary data-id="Kenapa sintaksnya dibuat sempit?"
-data-en="Why keep the syntax narrow?">Kenapa sintaksnya dibuat sempit?</summary>
+data-en="Why keep the syntax narrow?">Why keep the syntax narrow?</summary>
 <p data-id="Supaya satu tugas punya satu cara yang jelas. Kode lebih mudah dihafal manusia dan diperiksa AI karena pilihan bentuknya sedikit. Harganya: pola bahasa lain harus ditulis dengan cara bahasa ini."
-data-en="So one task has one clear way to do it. Code is easier to memorize and to check because there are fewer shapes to choose from. The cost: patterns from other languages must be written this way.">Supaya satu tugas punya satu cara yang jelas. Kode lebih mudah dihafal manusia dan diperiksa AI karena pilihan bentuknya sedikit. Harganya: pola bahasa lain harus ditulis dengan cara bahasa ini.</p>
+data-en="So one task has one clear way to do it. Code is easier to memorize and to check because there are fewer shapes to choose from. The cost: patterns from other languages must be written this way.">So one task has one clear way to do it. Code is easier to memorize and to check because there are fewer shapes to choose from. The cost: patterns from other languages must be written this way.</p>
 </details>
 <details>
 <summary data-id="Apakah gw run aman untuk kode asing?"
-data-en="Is gw run safe for untrusted code?">Apakah gw run aman untuk kode asing?</summary>
+data-en="Is gw run safe for untrusted code?">Is gw run safe for untrusted code?</summary>
 <p data-id="Tidak. gw run dan gw eval menjalankan kode yang diberikan dan bukan sandbox. Untuk memeriksa tanpa menjalankan, pakai gw check."
-data-en="No. gw run and gw eval execute the code you give them and are not a sandbox. To check without running, use gw check.">Tidak. gw run dan gw eval menjalankan kode yang diberikan dan bukan sandbox. Untuk memeriksa tanpa menjalankan, pakai gw check.</p>
+data-en="No. gw run and gw eval execute the code you give them and are not a sandbox. To check without running, use gw check.">No. gw run and gw eval execute the code you give them and are not a sandbox. To check without running, use gw check.</p>
 </details>
 <details>
 <summary data-id="Sudah bisa dipakai untuk program sungguhan?"
-data-en="Can it be used for real programs yet?">Sudah bisa dipakai untuk program sungguhan?</summary>
+data-en="Can it be used for real programs yet?">Can it be used for real programs yet?</summary>
 <p data-id="Untuk program CLI kecil di Linux x86-64, ya, dengan batas yang ditulis di bagian status. Ini rilis awal: belum ada unduhan siap pakai, platform lain belum didukung, dan compiler belum mengompilasi dirinya sendiri."
-data-en="For small CLI programs on Linux x86-64, yes, within the limits written in the status section. This is an early release: no prebuilt download, no other platforms yet, and the compiler does not compile itself yet.">Untuk program CLI kecil di Linux x86-64, ya, dengan batas yang ditulis di bagian status. Ini rilis awal: belum ada unduhan siap pakai, platform lain belum didukung, dan compiler belum mengompilasi dirinya sendiri.</p>
+data-en="For small CLI programs on Linux x86-64, yes, within the limits written in the status section. This is an early release: no prebuilt download, no other platforms yet, and the compiler does not compile itself yet.">For small CLI programs on Linux x86-64, yes, within the limits written in the status section. This is an early release: no prebuilt download, no other platforms yet, and the compiler does not compile itself yet.</p>
 </details>
 <details>
 <summary data-id="Bagaimana AI memakai bahasa ini?"
-data-en="How does AI use this language?">Bagaimana AI memakai bahasa ini?</summary>
+data-en="How does AI use this language?">How does AI use this language?</summary>
 <p><code>gw guide --mini</code>
 <span data-id="mencetak ringkasan sintaks yang bisa dijalankan, cocok sebagai konteks. Error satu baris dan diagnostik JSON membuat putaran perbaiki-dan-periksa-lagi pendek."
-data-en="prints a runnable syntax summary that works as context. One-line errors and JSON diagnostics keep the fix-and-recheck loop short.">mencetak ringkasan sintaks yang bisa dijalankan, cocok sebagai konteks. Error satu baris dan diagnostik JSON membuat putaran perbaiki-dan-periksa-lagi pendek.</span></p>
+data-en="prints a runnable syntax summary that works as context. One-line errors and JSON diagnostics keep the fix-and-recheck loop short.">prints a runnable syntax summary that works as context. One-line errors and JSON diagnostics keep the fix-and-recheck loop short.</span></p>
 </details>
 </div>
 </section>
@@ -602,21 +602,21 @@ data-en="prints a runnable syntax summary that works as context. One-line errors
 <div class="wrap">
 <div class="foot-grid">
 <div>
-<a class="wordmark" href="#beranda">gwejh<b>Code</b></a>
+<a class="wordmark" href="#home">gwejh<b>Code</b></a>
 <p data-id="Bahasa bertipe statis untuk program CLI Linux x86-64, sedang menulis compiler-nya sendiri."
-data-en="A statically typed language for Linux x86-64 CLI programs, writing its own compiler.">Bahasa bertipe statis untuk program CLI Linux x86-64, sedang menulis compiler-nya sendiri.</p>
+data-en="A statically typed language for Linux x86-64 CLI programs, writing its own compiler.">A statically typed language for Linux x86-64 CLI programs, writing its own compiler.</p>
 </div>
 <div>
-<h3 data-id="Halaman" data-en="Pages">Halaman</h3>
+<h3 data-id="Halaman" data-en="Pages">Pages</h3>
 <ul>
-<li><a href="#bahasa" data-id="Bahasa" data-en="Language">Bahasa</a></li>
+<li><a href="#language" data-id="Bahasa" data-en="Language">Language</a></li>
 <li><a href="#selfhost">Self-hosting</a></li>
 <li><a href="#benchmark">Benchmark</a></li>
-<li><a href="belajar.html" data-id="Belajar" data-en="Learn">Belajar</a></li>
+<li><a href="learn.html" data-id="Belajar" data-en="Learn">Learn</a></li>
 </ul>
 </div>
 <div>
-<h3 data-id="Repositori" data-en="Repository">Repositori</h3>
+<h3 data-id="Repositori" data-en="Repository">Repository</h3>
 <ul>
 <li><a href="https://github.com/gwejhLabs/gwejh-code">gwejhLabs/gwejh-code</a></li>
 <li><a href="https://github.com/gwejhLabs/gwejh-code/tree/main/examples">examples/</a></li>
@@ -624,11 +624,11 @@ data-en="A statically typed language for Linux x86-64 CLI programs, writing its 
 </ul>
 </div>
 <div>
-<h3 data-id="Keadaan" data-en="State">Keadaan</h3>
+<h3 data-id="Keadaan" data-en="State">State</h3>
 <ul>
 <li>v1.6.8</li>
 <li>Linux x86-64</li>
-<li data-id="Build dari sumber" data-en="Build from source">Build dari sumber</li>
+<li data-id="Build dari sumber" data-en="Build from source">Build from source</li>
 </ul>
 </div>
 </div>
@@ -661,8 +661,8 @@ else{var ta=document.createElement('textarea');ta.value=t;
 document.body.appendChild(ta);ta.select();
 document.execCommand('copy');ta.remove();done()}
 }
-setLang((function(){try{return localStorage.getItem('gwejh-lang')||'id'}
-catch(e){return 'id'}})());
+setLang((function(){try{return localStorage.getItem('gwejh-lang')||'en'}
+catch(e){return 'en'}})());
 </script>
 </body>
 </html>

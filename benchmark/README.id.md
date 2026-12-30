@@ -1,0 +1,166 @@
+# Benchmark kecil Gwejh Code
+
+[English](README.md) · Bahasa Indonesia
+
+Jalankan dari akar proyek dengan Python 3.9+. Tanpa `--tiktoken`, skrip hanya
+memakai pustaka standar Python dan tidak mengunduh data.
+
+```sh
+python3 benchmark/bench.py                         # ukuran fungsi ringkas
+python3 benchmark/bench.py --check                 # Gwejh Code + kedua varian Python
+python3 benchmark/bench.py --check all             # juga Go 1.21+
+python3 benchmark/bench.py --baseline --check all  # uji fungsi versi awal
+python3 benchmark/bench.py --tiktoken              # opsional, izinkan unduhan kosakata
+python3 benchmark/bench.py --baseline --tiktoken   # hitung kembali versi awal
+python3 -B -m unittest discover -s benchmark -v    # tes offline harness benchmark
+```
+
+`--check` memakai `./target/release/gw run` atau `./gw run` jika hanya ada
+paket siap pakai. Pilih `--check gw`, `--check py`, atau `--check go` untuk
+satu bahasa. Setiap fungsi dijalankan dengan argumen dan hasil acuan di
+`bench.py` (18 kasus per varian). Kode keluar harus nol dan stdout harus
+sama persis. Ini bukan pemeriksaan statis anotasi Python.
+
+## 1. Panjang kode referensi
+
+`--baseline` memilih sumber awal **untuk semua bahasa**. Profil bawaan
+**ringkas** memakai kontrak dan kasus yang sama. Gwejh Code memakai inferensi
+tipe hasil, ternari, `sum` berfilter dan `cumsum`. Python juga memakai
+ternari dan `itertools.accumulate`; Go memakai `max` untuk menjumlahkan
+mutasi positif. Solusi yang sudah ringkas dipakai kembali. Pada `puncak`,
+`cumsum` mengalokasikan larik, sedangkan `accumulate` menghasilkan nilai
+lewat iterator. Ukuran kode bukan ukuran waktu atau memori.
+
+Setiap fungsi dihitung terpisah, termasuk tanda tangan, indentasi, satu LF
+akhir dan **impor yang diperlukan fungsi**. Pembungkus tes, `package`, impor
+`fmt` untuk mencetak hasil tes, serta pemanggil tidak dihitung. `py` menghapus
+hanya anotasi dari `py_typed`. Go memakai tab sesuai `gofmt`; lainnya empat spasi.
+
+Tanpa `--tiktoken`, tabel menunjukkan byte UTF-8 dan **perkiraan kasar**
+⌈byte/4⌉ per fungsi. Rumus ini bahkan membalik urutan Gwejh Code dan `py`
+pada profil ringkas. Jangan pakai untuk menyimpulkan penghematan token.
+`--tiktoken` perlu paket `tiktoken` terpasang dan dapat mengunduh kosakata
+resmi jika belum ada di cache. Berikut total lima fungsi (`encode_ordinary`,
+`tiktoken` 0.14.0):
+
+| Profil | Encoding | Gwejh Code | `py` | `py_typed` | Go |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Awal | `o200k_base` | 206 | 143 | 177 | 200 |
+| Ringkas | `o200k_base` | 121 | 116 | 150 | 194 |
+| Awal | `cl100k_base` | 213 | 149 | 183 | 205 |
+| Ringkas | `cl100k_base` | 125 | 119 | 153 | 199 |
+
+Pada contoh ringkas ini, Gwejh Code lebih pendek dari Python beranotasi dan
+Go, tetapi lebih panjang dari Python tanpa anotasi. Jika `accumulate` sudah
+diimpor, menghilangkan `from itertools import accumulate` beserta baris
+kosong mengurangi kedua kolom Python ringkas sebesar 5 token di tiap encoding.
+Hasil ini tidak mewakili seluruh bahasa atau biaya tugas AI.
+
+## 2. Tugas AI sampai lulus
+
+`trial.py` menjalankan protokol ini secara offline. Ia **tidak** menghubungi
+API: prompt dikirim ke model secara manual, jawabannya ditempel,
+ditinjau, lalu diserahkan ke runner. Runner mengeksekusi kode, jadi
+**bukan sandbox** — jalankan hanya kode tepercaya.
+
+```sh
+python3 benchmark/trial.py plan > plan.tsv          # urutan tugas-bahasa berimbang
+python3 benchmark/trial.py prompt puncak gw --guide mini > soal.txt
+# ... kirim soal.txt ke model, simpan jawaban sebagai jawaban.gw, lalu tinjau ...
+python3 benchmark/trial.py submit puncak jawaban.gw --reviewed \
+  --log runs.jsonl --attempt 1 --model NAMA --tokens 230 24 --model-seconds 1.4
+python3 benchmark/usage.py --plan plan.tsv runs.jsonl
+```
+
+- Delapan tugas di `tasks.json` masing-masing punya sepuluh kasus tersembunyi
+  yang tidak ikut ke prompt. Semua angka bulat dan larik tidak kosong; kedua
+  bahasa memakai kontrak yang sama. `plan` menyusun urutan acak yang
+  menyeimbangkan bahasa mana yang lebih dulu, dan menukarnya tiap ulangan.
+- `--guide mini` (bawaan) hanya menambahkan petunjuk sintaks Gwejh Code versi
+  pendek. `full` memakai petunjuk lengkap, `none` tidak menambahkan apa pun.
+  Petunjuk yang sama juga tercatat di log agar konfigurasi tidak tercampur.
+- Samakan model, setelan, akses dokumentasi, mesin dan batas percobaan
+  (bawaan tiga). Jika gagal, runner mencetak diagnostik ringkas satu baris;
+  kirim ulang itu saja bersama kode sampai lulus atau batas tercapai.
+- Catat **total = Σ(input_tokens + output_tokens)** dari `usage` API semua
+  panggilan, termasuk konteks, dokumentasi, pesan galat dan revisi yang
+  dikirim ulang. `--tokens` dan `--model-seconds` wajib; runner menolak angka
+  nol, negatif, atau tanpa `usage`. Periksa definisi penyedia agar token cache
+  atau penalaran tidak dihitung ganda.
+- Bila provider gagal atau `usage` tidak ada, tandai sesi itu alih-alih
+  mengarang angka: `trial.py interrupt TUGAS gw api_error --log runs.jsonl`.
+  Sesi terputus **tidak** dihitung sebagai kode gagal maupun lulus, dan
+  biayanya dilaporkan terpisah.
+- Laporkan persentase gagal pertama dan lulus akhir terhadap sesi yang
+  selesai. Bandingkan median token dan waktu sampai lulus hanya untuk pasangan
+  yang lulus; tampilkan juga konsumsi sesi gagal, jangan anggap nol atau lulus.
+
+### Merangkum pemakaian API
+
+`python3 benchmark/usage.py runs.jsonl` membaca log yang ditulis `trial.py`.
+Skrip ini tidak menghubungi API, meminta kunci, atau menaksir penggunaan dari
+panjang teks. Satu baris per percobaan, urut sesuai waktu. Contoh **data
+ilustrasi, bukan hasil eksperimen**:
+
+```jsonl
+{"lang":"gw","task":"sisa","trial":"1","input_tokens":230,"output_tokens":24,"seconds":1.4,"passed":false}
+{"lang":"gw","task":"sisa","trial":"1","input_tokens":275,"output_tokens":25,"seconds":1.6,"passed":true}
+{"lang":"py","task":"sisa","trial":"1","input_tokens":235,"output_tokens":30,"seconds":2.8,"passed":true}
+```
+
+`seconds` adalah durasi percobaan itu saja, termasuk waktu sampai tes selesai,
+bukan waktu kumulatif. Jika satu percobaan melibatkan beberapa panggilan model,
+jumlahkan pemakaiannya sebelum mencatat baris. Biaya awal termasuk petunjuk
+bahasa: `./gw guide` berukuran 182 token `o200k_base`, `./gw guide --mini`
+88 token. Jika petunjuk dikirim lagi di setiap revisi, gunakan jumlah input
+aktual dari API. Jangan mencatat isi prompt atau kunci API. Sesi diidentifikasi
+oleh `lang,task,trial`. Gunakan log terpisah untuk tiap model dan konfigurasi;
+runner menolak mencampurnya.
+
+Untuk hasil eksperimen lama, `usage.py --raw raw.json` membaca daftar
+`attempts` dan memisahkan galat API serta `usage` yang hilang dari tingkat
+kelulusan kode.
+
+## 3. Kecepatan runtime lawan bahasa lain
+
+`perf.py` menjalankan lima beban kerja yang sama di Gwejh Code, Go,
+Python, Node, dan Rust. Setiap versi ditulis idiomatik di bahasanya
+(Go memakai `strings.Builder` untuk concat, Python memakai `join`,
+pola regex dikompilasi sekali di bahasa yang punya objek regex) dan
+mencetak checksum yang sama; harness menolak membandingkan bila
+checksum berbeda. Waktu adalah median jalan proses utuh, termasuk
+startup, sesudah satu kali pemanasan. Gwejh Code diukur dua kali:
+build bawaan TinyCC (`gw`) dan `--release` dengan cc sistem.
+
+```sh
+python3 benchmark/perf.py            # median 7 kali jalan
+python3 benchmark/perf.py --runs 9 --only fib,map
+```
+
+Hasil 1.5.3 di mesin lab (Xeon E5-2687W v4, Go 1.22, Python 3.12,
+Node 18, rustc 1.97 `-O`, median 9 kali jalan, milidetik):
+
+| Beban | gw | gw --release | Go | Python | Node | Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib(32) rekursif | 197 | 131 | 34 | 865 | 380 | 21 |
+| append 500rb int + sum | 74 | 31 | 78 | 146 | 308 | 7 |
+| concat 100rb x 10 char | 22 | 7 | 16 | 42 | 281 | 5 |
+| regex find-all 63 KB x 30 | 244 | 182 | 338 | 215 | 388 | - |
+| map 100rb insert + lookup | 195 | 154 | 192 | 288 | 527 | 121 |
+
+Baca apa adanya:
+
+- Build `--release` mengalahkan Go di append, concat, dan regex,
+  kurang lebih seri di map, dan kalah jauh di fib rekursif
+  (sekitar 4x Go, 6x Rust). Panggilan fungsi masih membayar cek
+  kedalaman rekursi dan codegen tanpa optimasi agresif.
+- Build bawaan TinyCC mengalahkan Python di semua beban dan Go di
+  regex; sisanya di belakang Go.
+- Angka Node di mesin ini didominasi startup sekitar 0,4 detik,
+  jadi kolom Node lebih menunjukkan biaya start daripada kecepatan
+  bebannya.
+- Rust tidak punya regex di std, jadi kolom regex-nya kosong
+  daripada mengarang matcher tangan. PHP dan Blood tidak terpasang
+  di mesin lab, jadi belum diukur.
+- Mesin lab dipakai bersama; angka absolut bergeser antarjalan.
+  Jalankan ulang di mesinmu sebelum mengutipnya.

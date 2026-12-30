@@ -1,5 +1,5 @@
-// Tes modul catatan: ./gw test examples/proyek-catatan/catatan_test.gw
-import "catatan.gw"
+// Tes modul catatan: ./gw test examples/notes-project/notes_test.gw
+import "notes.gw"
 
 let db = "/tmp/catatan-test.json"
 delete_file(db)

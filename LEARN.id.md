@@ -700,9 +700,9 @@ Semua dijalankan dari folder proyek ini (yang ada file `gw`-nya).
 ```sh
 ./gw --version
 ./gw eval 'sum(x * x for x in range(1, 5))'   # 30
-./gw check examples/stok.gw
-./gw run examples/stok.gw
-./gw build examples/stok.gw -o stok
+./gw check examples/stock.gw
+./gw run examples/stock.gw
+./gw build examples/stock.gw -o stok
 ./stok
 ```
 
@@ -734,19 +734,19 @@ angkanya dan tebak outputnya sebelum menjalankan lagi.
 
 | File | Isinya | Yang dilatih |
 |---|---|---|
-| [kasir.gw](examples/kasir.gw) | total belanja + gratis ongkir | `fn`, `if`/`else`, `str` |
-| [rekap.gw](examples/rekap.gw) | terjual vs penjualan bersih | `fn main`, blok + `return`, `for` |
-| [stok.gw](examples/stok.gw) | sisa stok dan pesan lagi | reduksi filter, ternari, `cumsum`-an |
-| [nilai-siswa.gw](examples/nilai-siswa.gw) | nilai kelas, kategori A–D, lulus | array sejajar, ternari berantai, hitung lolos filter |
+| [cashier.gw](examples/cashier.gw) | total belanja + gratis ongkir | `fn`, `if`/`else`, `str` |
+| [recap.gw](examples/recap.gw) | terjual vs penjualan bersih | `fn main`, blok + `return`, `for` |
+| [stock.gw](examples/stock.gw) | sisa stok dan pesan lagi | reduksi filter, ternari, `cumsum`-an |
+| [student-grades.gw](examples/student-grades.gw) | nilai kelas, kategori A–D, lulus | array sejajar, ternari berantai, hitung lolos filter |
 | [voucher.gw](examples/voucher.gw) | penjualan voucher WiFi per hari | `fn` pendapatan, `sum`/`max`, peringatan stok |
-| [jadwal.gw](examples/jadwal.gw) | jadwal belajar seminggu | `cumsum`, cari indeks terlama pakai loop |
+| [schedule.gw](examples/schedule.gw) | jadwal belajar seminggu | `cumsum`, cari indeks terlama pakai loop |
 
 Contoh outputnya:
 
 ```sh
-./gw run examples/nilai-siswa.gw
+./gw run examples/student-grades.gw
 ./gw run examples/voucher.gw
-./gw run examples/jadwal.gw
+./gw run examples/schedule.gw
 ```
 
 ```text
@@ -1284,7 +1284,7 @@ print(sqrt(144.0)) // 12.0
 
 Versi ini menjawab kritik "basic function-nya mana": array, OOP,
 rest, ternari, pipe, regex — plus fondasi lain yang ketinggalan.
-Contoh lengkap yang bisa dijalankan: `examples/fondasi.gw`.
+Contoh lengkap yang bisa dijalankan: `examples/foundations.gw`.
 
 ### Method pada record (OOP-lite)
 
@@ -1427,7 +1427,7 @@ package manager (import file + `std:` cukup untuk satu executable).
 - `std:https`: `https_get` lewat curl sistem tanpa shell, verifikasi
   sertifikat selalu aktif.
 - `std:task`: antrean tugas kooperatif tanpa thread.
-- Referensi lengkap: `STDLIB.md`. Contoh proyek: `examples/proyek-kasir/`.
+- Referensi lengkap: `STDLIB.md`. Contoh proyek: `examples/cashier-project/`.
 
 ## 25. Versi 0.12.0 — registry, LSP lanjutan, tutorial
 
@@ -1441,9 +1441,9 @@ package manager (import file + `std:` cukup untuk satu executable).
   publik terpusat — sumber selalu eksplisit di manifest.
 - `gw lsp` sekarang juga: definition, references, rename, document
   symbols, semantic tokens.
-- Tutorial bertahap: `TUTORIAL.md` (Indonesia) dan
-  `TUTORIAL.en.md` (English). Contoh proyek kedua:
-  `examples/proyek-catatan/`.
+- Tutorial bertahap: `TUTORIAL.id.md` (Indonesia) dan
+  `TUTORIAL.md` (English). Contoh proyek kedua:
+  `examples/notes-project/`.
 - Keputusan generics/async didokumentasikan di `DESIGN.md`: belum
   ditambahkan karena merusak kesederhanaan; `std:task` kooperatif
   adalah jawabannya untuk konkurensi.
@@ -1493,7 +1493,7 @@ package manager (import file + `std:` cukup untuk satu executable).
 - `selfhost/lexer.gw`: lexer bahasa ini, ditulis dalam bahasa ini
   sendiri. Keluarannya satu token per baris (`keyword:fn`,
   `int:12_500`, ...), dibandingkan dengan fixture oleh
-  `selfhost/cek.sh`.
+  `selfhost/check.sh`.
 - `append` dan concat string punya jalur cepat inline.
 
 ## 30. Versi 1.3.2 — parser dan checker subset, `gw ast`
@@ -1502,7 +1502,7 @@ package manager (import file + `std:` cukup untuk satu executable).
   berindentasi. Import dicatat, tidak diikuti; checker tidak jalan.
 - `selfhost/parser.gw` menghasilkan teks yang sama persis, ditulis
   dalam Gwejh Code di atas token `selfhost/lexlib.gw` (lexer yang
-  sama dengan `lexer.gw`). `sh selfhost/cek.sh` membandingkan
+  sama dengan `lexer.gw`). `sh selfhost/check.sh` membandingkan
   keduanya byte-per-byte pada 24 berkas: fixture, semua
   `examples/*.gw`, guide, gameGw, dan berkas selfhost sendiri.
   Lima masukan rusak ditolak dua-duanya.
@@ -1510,11 +1510,11 @@ package manager (import file + `std:` cukup untuk satu executable).
   itu: variabel/fungsi tak dikenal, operator dengan tipe salah,
   anotasi `let`, kondisi `if`, jumlah dan tipe argumen, elemen
   array. Pesan galatnya meniru compiler, misalnya
-  `error: unknown variable 'y'`. Di `cek.sh` ia setuju dengan
+  `error: unknown variable 'y'`. Di `check.sh` ia setuju dengan
   `gw check` pada 7 program kecil dan 8 kasus galat.
 - Batas checker disebut apa adanya: import tidak diikuti (ditolak
   sebagai unsupported), builtin di luar tabelnya bertipe unknown,
-  `examples/fondasi.gw` dan `examples/ffi-sdl.gw` di luar subset.
+  `examples/foundations.gw` dan `examples/ffi-sdl.gw` di luar subset.
   Compiler Rust tetap bootstrap dan penentu akhir.
 - Angka boleh memakai garis bawah pemisah digit: `12_500`,
   `0xFF_FF`, `1_000.5`. Fixture selfhost sudah memakainya sejak
@@ -1740,8 +1740,8 @@ Rust yang memuat tiap berkas sekali dan menerima siklus. Import
 menyebut namanya. Coba:
 
 ```sh
-./gw run selfhost/checker.gw -- examples/proyek-catatan/main.gw
-sh selfhost/cek.sh
+./gw run selfhost/checker.gw -- examples/notes-project/main.gw
+sh selfhost/check.sh
 ```
 
 ## 45. Versi 1.5.2 — routing, SQL aman, UI terminal, modul baru

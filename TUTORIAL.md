@@ -1,19 +1,20 @@
-# Tutorial Gwejh Code 0.11 — dari nol sampai proyek
+# Gwejh Code 0.11 tutorial — from zero to a project
 
-Tutorial bertahap buat yang baru pertama kali memakai Gwejh Code.
-Ikuti urut dari bab 1; tiap bab ada kode yang bisa langsung
-dijalankan dan hasil yang seharusnya keluar. Buat hafalan cepat ada
-`BELAJAR.md`, buat daftar lengkap fungsi bawaan ada `STDLIB.md`,
-dan versi bahasa Inggris tutorial ini ada di `TUTORIAL.en.md`.
+A step-by-step tutorial for first-time Gwejh Code users. Work
+through the chapters in order; each one has code you can run right
+away and the output you should see. For a quick memorization guide
+see `LEARN.id.md` (Indonesian), for the full list of built-in
+functions see `STDLIB.md`, and for the Indonesian version of this
+tutorial see `TUTORIAL.id.md`.
 
-Gwejh Code itu bahasa bertipe statis ekstensi `.gw` untuk
-**Linux x86-64**. Satu berkas `gw` saja cukup: tidak perlu Rust,
-GCC, Python, atau VM untuk perintah dasar.
+Gwejh Code is a statically typed language with the `.gw` extension
+for **Linux x86-64**. A single `gw` binary is all you need: no
+Rust, GCC, Python, or VM for the basic commands.
 
-## 1. Program pertama
+## 1. Your first program
 
-Di folder Gwejh Code ada `./gw` siap pakai. Cek dulu, lalu coba
-tanpa membuat berkas:
+The Gwejh Code folder ships a ready-to-use `./gw`. Check it, then
+try snippets without creating a file:
 
 ```sh
 ./gw --version
@@ -21,98 +22,97 @@ tanpa membuat berkas:
 ./gw eval 'sum(x * x for x in range(1, 5))'   # 30
 ```
 
-Buat berkas `halo.gw`:
+Create `hello.gw`:
 
 ```gw
-print("halo dunia")
+print("hello world")
 print(2 + 3)
 ```
 
-Jalankan, periksa tanpa menjalankan, dan bangun jadi executable:
+Run it, check it without running, and build an executable:
 
 ```sh
-./gw run halo.gw         # halo dunia / 5
-./gw check halo.gw       # diam + kode keluar 0 kalau benar
-./gw build halo.gw -o halo
-./halo
+./gw run hello.gw        # hello world / 5
+./gw check hello.gw      # silent + exit code 0 when correct
+./gw build hello.gw -o hello
+./hello
 ```
 
-Hasil `gw build` satu executable statis: salin berkas itu saja ke
-Linux x86-64 lain dan langsung jalan. Perintah lain yang akan
-dipakai di tutorial ini: `gw test` (tes), `gw fmt` (format),
-`gw guide` (ringkasan sintaks yang bisa dijalankan), dan
-`gw run file.gw -- argumen` (argumen program).
+`gw build` produces one static executable: copy just that file to
+another Linux x86-64 machine and it runs. Other commands used in
+this tutorial: `gw test` (tests), `gw fmt` (formatting),
+`gw guide` (a runnable syntax summary), and
+`gw run file.gw -- arguments` (program arguments).
 
-Catatan: `gw run` dan `gw eval` mengompilasi lalu menjalankan kode
-asli di mesinmu. Ini **bukan sandbox** — jalankan hanya kode yang
-dipercaya.
+Note: `gw run` and `gw eval` compile and execute real code on your
+machine. This is **not a sandbox** — only run code you trust.
 
-## 2. Variabel dan tipe
+## 2. Variables and types
 
-`let` membuat variabel, `=` mengubahnya. Tipe ditebak dari nilai
-pertama dan tidak bisa berubah di tengah jalan.
+`let` creates a variable, `=` changes it. The type is inferred
+from the first value and cannot change later.
 
 ```gw
-let nama = "Rina"      // str
-let umur = 20            // int (64-bit)
-let suhu = 36.5          // float (64-bit)
-let lulus = true         // bool
-umur += 1
-print(nama, umur, suhu, lulus)   // Rina 21 36.5 true
-print("halo ${nama}, umur ${umur}")   // interpolasi string
+let name = "Rina"      // str
+let age = 20             // int (64-bit)
+let temp = 36.5          // float (64-bit)
+let passed = true        // bool
+age += 1
+print(name, age, temp, passed)   // Rina 21 36.5 true
+print("hello ${name}, age ${age}")   // string interpolation
 ```
 
-Aturan yang sering bikin kaget:
+Rules that often surprise people:
 
-- `int` dan `float` tidak dicampur otomatis: `1 + 2.5` ditolak saat
-  `check`. Ubah dulu: `float(1) + 2.5` atau `int(2.5)`.
-- Pembagian `int` membulat ke arah nol: `7 / 2` hasilnya `3`,
-  `-7 / 2` hasilnya `-3`. Sisa bagi pakai `%`.
-- `+` juga menyambung dua string: `"Rp" + str(5000)`.
-- `const` untuk nilai tetap global: `const batas = 10`. Isinya
-  literal `int`/`float`/`bool`/`str` (atau const lain), disisipkan
-  compiler langsung, dan tidak bisa diubah.
-- Titik koma opsional. Komentar pakai `//`.
+- `int` and `float` never mix automatically: `1 + 2.5` is rejected
+  at `check` time. Convert first: `float(1) + 2.5` or `int(2.5)`.
+- Integer division truncates toward zero: `7 / 2` is `3`,
+  `-7 / 2` is `-3`. The remainder operator is `%`.
+- `+` also concatenates two strings: `"Rp" + str(5000)`.
+- `const` declares a fixed global: `const limit = 10`. The value
+  is an `int`/`float`/`bool`/`str` literal (or another const),
+  inlined by the compiler, and cannot be reassigned.
+- Semicolons are optional. Comments use `//`.
 
-Operator lengkap: `+ - * / %`, perbandingan `== != < <= > >=`,
-logika `&& || !`, dan bitwise `& | ^ ~ << >>` untuk `int`
-(literal heksa `0xff`, oktal `0o600` juga bisa).
+Full operator set: `+ - * / %`, comparisons `== != < <= > >=`,
+logic `&& || !`, and bitwise `& | ^ ~ << >>` for `int`
+(hex literals `0xff` and octal `0o600` work too).
 
-## 3. Pilihan: `if`, ternari, `match`
+## 3. Choices: `if`, ternary, `match`
 
 ```gw
-fn kategori(nilai: int) = nilai >= 90 ? "A" : nilai >= 75 ? "B" : "C"
+fn grade(score: int) = score >= 90 ? "A" : score >= 75 ? "B" : "C"
 
-let stok = 3
-if stok == 0 {
-    print("habis")
-} else if stok < 5 {
-    print("tipis")
+let stock = 3
+if stock == 0 {
+    print("empty")
+} else if stock < 5 {
+    print("low")
 } else {
-    print("aman")
+    print("ok")
 }
-print(kategori(80))      // B
+print(grade(80))         // B
 ```
 
-Ternari `syarat ? nilai_benar : nilai_salah` itu `if` versi
-ekspresi. Cabang yang tidak dipilih tidak dijalankan, sama seperti
-`&&` dan `||` yang berhenti lebih awal.
+The ternary `condition ? value_if_true : value_if_false` is `if`
+as an expression. The unchosen branch never runs, just like `&&`
+and `||` short-circuit.
 
-Buat pilihan tetap yang namanya jelas, pakai `enum` + `match`
-(tidak ada fallthrough, tidak perlu `break`):
+For a fixed set of named choices, use `enum` + `match` (no
+fallthrough, no `break` needed):
 
 ```gw
 enum Status { Pending, Done, Failed }
 
 let s = Status.Done
 match s {
-    case Status.Done { print("selesai") }
-    else { print("belum selesai") }
+    case Status.Done { print("finished") }
+    else { print("not finished") }
 }
 print(s)                 // Status.Done
 ```
 
-## 4. Pengulangan
+## 4. Loops
 
 ```gw
 let xs = [3, -1, 5]
@@ -122,8 +122,8 @@ for x in xs {
 }
 print(total)             // 8
 
-for i in range(3) { print(i) }        // 0, 1, 2 (akhir tidak ikut)
-for i, x in ["a", "b"] { print(i, x) } // indeks + nilai
+for i in range(3) { print(i) }        // 0, 1, 2 (end excluded)
+for i, x in ["a", "b"] { print(i, x) } // index + value
 
 let n = 0
 while true {
@@ -134,114 +134,114 @@ while true {
 }
 ```
 
-Reduksi ringkas buat array angka:
+Compact reductions over numeric arrays:
 
 ```gw
-let transaksi = [50, -20, 10]
-print(sum(transaksi))                    // 40
-print(sum(x for x in transaksi if x > 0)) // 60
-print(min(transaksi), max(transaksi))    // -20 50
-print(cumsum(transaksi))                 // [50, 30, 40]
+let txns = [50, -20, 10]
+print(sum(txns))                         // 40
+print(sum(x for x in txns if x > 0))     // 60
+print(min(txns), max(txns))              // -20 50
+print(cumsum(txns))                      // [50, 30, 40]
 ```
 
-## 5. Fungsi
+## 5. Functions
 
-Parameter wajib bertipe; tipe hasil ditebak kecuali fungsi rekursif.
+Parameters must be typed; the return type is inferred except for
+recursive functions.
 
 ```gw
-fn bayar(harga, jumlah, diskon: int) = harga * jumlah - diskon
-fn faktorial(n: int) -> int = n < 2 ? 1 : n * faktorial(n - 1)
+fn pay(price, qty, discount: int) = price * qty - discount
+fn factorial(n: int) -> int = n < 2 ? 1 : n * factorial(n - 1)
 
-fn sapa(nama: str, salam: str = "halo") = salam + " " + nama
+fn greet(name: str, hello: str = "hi") = hello + " " + name
 fn total(...nums: int) -> int = sum(nums)
 
-print(bayar(12000, 3, 5000))   // 31000
-print(faktorial(5))            // 120
-print(sapa("Rina"))          // halo Rina
+print(pay(12000, 3, 5000))     // 31000
+print(factorial(5))            // 120
+print(greet("Rina"))         // hi Rina
 print(total(1, 2, 3))          // 6
-print(total(...[4, 5]))        // 9, spread array ke rest
-print("  rina " |> trim() |> upper())   // RINA, pipe ke argumen pertama
+print(total(...[4, 5]))        // 9, spread an array into rest
+print("  rina " |> trim() |> upper())   // RINA, pipe into first argument
 ```
 
-Bentuk blok memakai `return` eksplisit. Program boleh ditulis
-langsung di level atas, atau dibungkus `fn main() { ... }` — pilih
-satu. Fungsi juga bisa jadi nilai, dan lambda tidak menangkap
-variabel luar (state lewat record, bab 7):
+The block form uses an explicit `return`. A program is either
+top-level statements or a `fn main() { ... }` — pick one.
+Functions are values too, and lambdas do not capture outer
+variables (state travels in a record, chapter 7):
 
 ```gw
-fn ganda(x: int) -> int = x * 2
-let cb: fn(int) -> int = ganda
+fn double(x: int) -> int = x * 2
+let cb: fn(int) -> int = double
 let inc = fn(x: int) -> int = x + 1
 print(cb(21), inc(41))   // 42 42
 ```
 
-## 6. Array dan map
+## 6. Arrays and maps
 
-Array homogen `[T]`, indeks mulai 0, isinya tidak bisa diubah di
-tempat (`xs[0] = 1` ditolak). `append` mengembalikan array baru.
+Arrays are homogeneous `[T]`, zero-indexed, and immutable in place
+(`xs[0] = 1` is rejected). `append` returns a new array.
 
 ```gw
 let xs = [3, 1, 2]
 print(xs[0], len(xs))            // 3 3
-print(append(xs, 9))             // [3, 1, 2, 9], xs tetap [3, 1, 2]
+print(append(xs, 9))             // [3, 1, 2, 9], xs stays [3, 1, 2]
 print(sort(xs), reverse(xs))     // [1, 2, 3] [2, 1, 3]
 print([x * 2 for x in xs if x > 1])  // [6, 4] comprehension
 print(2 in xs, xs[1:])           // true [1, 2]
-let kosong: [int] = []           // array kosong perlu anotasi tipe
+let empty: [int] = []            // an empty array needs a type annotation
 ```
 
-Map itu kamus kunci `str` ke nilai sejenis, urutan sisipan dijaga,
-dan map adalah referensi bersama (alias melihat perubahan yang
-sama):
+A map is a dictionary from `str` keys to values of one type,
+insertion order is preserved, and maps are shared references
+(aliases see each other's changes):
 
 ```gw
 let attrs = {"id": "abc"}
 attrs["from"] = "628@s.whatsapp.net"
-print(map_get(attrs, "x", "-"))  // - (bawaan kalau kunci tidak ada)
+print(map_get(attrs, "x", "-"))  // - (fallback when the key is absent)
 print(map_has(attrs, "id"))      // true
 for k in attrs { print(k + "=" + attrs[k]) }
 print(map_keys(attrs), len(attrs))
 ```
 
-Membaca kunci yang tidak ada (`attrs["x"]`) menghentikan program
-dengan error `R009` berlokasi; pakai `map_get`/`map_has` kalau
-kuncinya belum tentu ada. Map kosong perlu anotasi:
-`let m: {str: int} = {}`.
+Reading a missing key (`attrs["x"]`) aborts the program with a
+located `R009` error; use `map_get`/`map_has` when the key might
+not exist. An empty map needs an annotation: `let m: {str: int} = {}`.
 
-Tuple dan destructuring buat nilai berpasangan:
+Tuples and destructuring for paired values:
 
 ```gw
-let pair = (1, "satu")
+let pair = (1, "one")
 let (num, word) = pair
 let [a, b] = [10, 20]
-print(num, word, a + b)  // 1 satu 30
+print(num, word, a + b)  // 1 one 30
 ```
 
-## 7. Record dan method
+## 7. Records and methods
 
-Record itu cetakan data bernama. Field tanpa default wajib diisi,
-field berdefault boleh dilewati. Method memakai `self`; tidak ada
-`class` dan tidak ada inheritance — gabungkan record di dalam
-record (komposisi).
+A record is a named data shape. Fields without a default are
+required; fields with a default may be omitted. Methods use
+`self`; there is no `class` and no inheritance — nest records
+inside records instead (composition).
 
 ```gw
 record User {
     name: str,
     age: int = 0,
-    fn greet(prefix: str = "halo") -> str = prefix + " " + self.name
+    fn greet(prefix: str = "hi") -> str = prefix + " " + self.name
     fn adult() -> bool = self.age >= 18
 }
 
 let u = User{name: "Rina", age: 20}
-print(u.greet())         // halo Rina
+print(u.greet())         // hi Rina
 print(u.adult())         // true
 u.age += 1
 let {name, age} = u
 print(name, age)         // Rina 21
 ```
 
-Record juga referensi bersama seperti map. Record boleh rekursif
-lewat array/map, pola buat data bersarang:
+Records are shared references like maps. They may be recursive
+through arrays/maps, the pattern for nested data:
 
 ```gw
 record Node { tag: str, attrs: {str: str}, kids: [Node] }
@@ -250,12 +250,12 @@ node.kids = append(node.kids, Node{tag: "pair", attrs: {}, kids: []})
 print(node.kids[0].tag)  // pair
 ```
 
-## 8. Nilai yang mungkin tidak ada / mungkin gagal
+## 8. Values that may be absent / may fail
 
-Dua pola resmi, tidak ada exception:
+Two official patterns; there are no exceptions:
 
-- `T?` optional: nilainya `T` atau `none`.
-- `T!` result: `ok(nilai)` atau `err("pesan")`.
+- `T?` optional: either a `T` or `none`.
+- `T!` result: either `ok(value)` or `err("message")`.
 
 ```gw
 let maybe: int? = none
@@ -263,219 +263,223 @@ print(maybe ?? 42)               // 42
 
 record User { name: str }
 let user: User? = User{name: "Rina"}
-print(user?.name ?? "-")         // Rina, ?. aman kalau none
+print(user?.name ?? "-")         // Rina, ?. is safe on none
 if let name = user?.name { print(name) }
 
 fn parse_age(text: str) -> int! {
     let n = parse_int_try(text)
-    if len(n) == 0 { return err("bukan angka: " + text) }
+    if len(n) == 0 { return err("not a number: " + text) }
     return ok(n[0])
 }
-if ok age = parse_age("33") { print(age) } else { print("gagal") }
-print(parse_age("x"))            // err(bukan angka: x)
+if ok age = parse_age("33") { print(age) } else { print("failed") }
+print(parse_age("x"))            // err(not a number: x)
 ```
 
-Di dalam fungsi `-> T!`, `try expr` meneruskan error otomatis.
-Pola ketiga yang sering muncul di stdlib: `[T]` berisi satu elemen
-kalau sukses, kosong kalau gagal — contohnya `parse_int_try` di
-atas, `json_parse`, `base64_decode`, dekripsi `_try`, dan
-kompresi. Selalu cek `len(...) == 0` dulu sebelum mengambil `[0]`.
+Inside a `-> T!` function, `try expr` propagates errors
+automatically. A third pattern shows up across the stdlib: `[T]`
+with one element on success and empty on failure — `parse_int_try`
+above, `json_parse`, `base64_decode`, the `_try` decrypt
+functions, and compression. Always check `len(...) == 0` before
+taking `[0]`.
 
-## 9. Teks, regex, JSON
+## 9. Text, regex, JSON
 
 ```gw
 print(split("a,b,c", ","))       // [a, b, c]
 print(join(["a", "b"], "-"))     // a-b
-print(trim("  halo  "), upper("halo"), replace("aaa", "a", "b"))
-print(contains("halo", "al"), substr("halo dunia", 5, 10))  // true dunia
-print("halo"[0], "halo"[1:3])    // h al
-print(len("héllo"))              // 5, len str menghitung code point
+print(trim("  hello  "), upper("hello"), replace("aaa", "a", "b"))
+print(contains("hello", "ell"), substr("hello world", 6, 11))  // true world
+print("hello"[0], "hello"[1:3])  // h el
+print(len("héllo"))              // 5, len on str counts code points
 ```
 
-Regex-nya anti-ReDoS (tidak ada backtracking), pola jahat tidak
-bisa membuat program macet. Pola invalid tidak menjatuhkan
-program:
+Regex is anti-ReDoS (no backtracking), so hostile patterns cannot
+hang the program. An invalid pattern never aborts it either:
 
 ```gw
-print(regex_find("^\\.([a-z]+) (.+)$", ".menu halo"))  // [.menu halo, menu, halo]
-print(regex_match("^[0-9]+$", "12345"))               // true
-print(regex_replace("[0-9]+", "a1b22", "#"))          // a#b#
-print(regex_valid("(a+)+$"))                          // [] = valid
+print(regex_find("^\\.([a-z]+) (.+)$", ".menu hello"))  // [.menu hello, menu, hello]
+print(regex_match("^[0-9]+$", "12345"))                // true
+print(regex_replace("[0-9]+", "a1b22", "#"))           // a#b#
+print(regex_valid("(a+)+$"))                           // [] = valid
 ```
 
-JSON dua tingkat: getter cepat dari teks, atau dokumen `Json`
-buat dibangun dan ditelusuri:
+JSON comes in two levels: quick getters over JSON text, or a
+`Json` document to build and walk:
 
 ```gw
-print(json_get_str("{\"nama\":\"Rina\"}", "nama", "-"))  // Rina
+print(json_get_str("{\"name\":\"Rina\"}", "name", "-"))  // Rina
 let doc = json_parse("[1,2,3]")
 if len(doc) > 0 { print(json_stringify(doc[0])) }          // [1,2,3]
 print(json_stringify({"a": 1}))                            // {"a":1}
 ```
 
-Daftar lengkap fungsi teks/array/JSON/tanggal/math/encoding ada
-di `STDLIB.md`.
+The full list of text/array/JSON/date/math/encoding functions is
+in `STDLIB.md`.
 
-## 10. Berkas, argumen, lingkungan
+## 10. Files, arguments, environment
 
 ```gw
-print(args())                    // argumen sesudah --
-print(env_get("HOME", "-"))      // variabel lingkungan + bawaan
-print(write_file("catatan.txt", "halo"))
-print(read_file("catatan.txt"))  // halo
-print(exists("catatan.txt"))     // true
+print(args())                    // arguments after --
+print(env_get("HOME", "-"))      // environment variable + fallback
+print(write_file("notes.txt", "hello"))
+print(read_file("notes.txt"))    // hello
+print(exists("notes.txt"))       // true
 ```
 
-`read_file` berkas yang tidak ada menghentikan program; cek
-`exists` dulu buat berkas opsional. Buat data penting pakai tulis
-atomik — pembaca tidak pernah melihat isi setengah jadi, dan mode
-izinnya persis:
+`read_file` on a missing file aborts the program; check `exists`
+first for optional files. For important data use an atomic write —
+readers never see a half-written file, and the permission mode is
+exact:
 
 ```gw
 print(write_file_atomic("data.json", "{}", 0o600))
 print(file_mode("data.json"))    // 384
 ```
 
-`input()` membaca satu baris stdin. Menjalankan program lain
-tanpa shell (aman dari injeksi perintah):
+`input()` reads one line from stdin. Run other programs without a
+shell (no command injection):
 
 ```gw
-let r = run_cmd(["echo", "halo"], 5000, 4096)
-print(r[0], trim(r[1]))          // 0 halo
+let r = run_cmd(["echo", "hello"], 5000, 4096)
+print(r[0], trim(r[1]))          // 0 hello
 ```
 
-## 11. Modul dan paket
+## 11. Modules and packages
 
-Berkas besar dipecah: berkas yang diimpor hanya berisi fungsi,
-record, enum, dan const — tanpa pernyataan lepas dan tanpa `main`.
+Split larger programs across files: an imported file contains only
+functions, records, enums, and consts — no top-level statements
+and no `main`.
 
 ```gw
-// stok.gw
-fn stok_ambil(db: str, nama: str) -> int = int(db_get(db, nama, "0"))
+// stock.gw
+fn stock_get(db: str, name: str) -> int = int(db_get(db, name, "0"))
 ```
 
 ```gw
 // main.gw
-import "stok.gw"
+import "stock.gw"
 import "std:db"
-fn main() { print(stok_ambil("/tmp/stok.json", "kopi")) }
+fn main() { print(stock_get("/tmp/stock.json", "coffee")) }
 ```
 
-Modul bawaan `std:` yang tersedia antara lain: `std:queue`
-(antrean), `std:set` (himpunan string), `std:http` (klien dan
-server dengan routing) / `std:https`, `std:db` (database
-key-value JSON persisten), `std:task`, `std:sql` (SQLite dengan
-parameter terikat), `std:ui` (tabel/menu terminal), `std:uuid`,
-`std:base32`, `std:jsonpath`. Daftar lengkapnya di `STDLIB.md`;
-contohnya di `examples/stdlib3.gw` dan `examples/sqlite.gw`.
+Available built-in `std:` modules include: `std:queue` (FIFO
+queue), `std:set` (string set), `std:http` (client and routed
+server) / `std:https`, `std:db` (persistent JSON key-value
+database), `std:task`, `std:sql` (SQLite with bound parameters),
+`std:ui` (terminal tables/menus), `std:uuid`, `std:base32`,
+`std:jsonpath`. The full list is in `STDLIB.md`; see
+`examples/stdlib3.gw` and `examples/sqlite.gw`.
 
-Paket lokal: `gw pkg init`, lalu `gw pkg add NAME PATH` menyalin
-folder `.gw` ke `.gw-packages/NAME`, diimpor dengan
-`import "pkg:NAME/file.gw"`. Belum ada registry publik; paket
-adalah folder lokal yang kamu kendalikan sendiri.
+Local packages: `gw pkg init`, then `gw pkg add NAME PATH` copies
+a folder of `.gw` files into `.gw-packages/NAME`, imported with
+`import "pkg:NAME/file.gw"`. There is no public registry yet;
+packages are local folders you control.
 
-Cek modul tanpa titik masuk pakai `gw check --lib stok.gw`.
+Check a module without an entry point with `gw check --lib stock.gw`.
 
-## 12. Error: cara membacanya
+## 12. Reading errors
 
-`gw check` berhenti di error pertama, satu baris, dengan lokasi:
+`gw check` stops at the first error, one line, with a location:
 
 ```text
-halo.gw:1:9 E213 cannot apply '+' to int and bool
+hello.gw:1:9 E213 cannot apply '+' to int and bool
 ```
 
-Formatnya `berkas:baris:kolom KODE pesan`. Kode `E...` error saat
-check (program belum jalan), `R...` error saat runtime (overflow,
-indeks di luar batas, kunci map hilang, bagi nol `int`, rekursi
-terlalu dalam). Buat alat/AI ada mode JSON:
-`gw check halo.gw --json` memberi `file`, `line`, `column`,
-`code`, `message`.
+The format is `file:line:column CODE message`. `E...` codes are
+check-time errors (the program never ran), `R...` codes are
+runtime errors (overflow, index out of bounds, missing map key,
+integer division by zero, recursion too deep). For tools/AI there
+is a JSON mode: `gw check hello.gw --json` yields `file`, `line`,
+`column`, `code`, `message`.
 
-Kebiasaan yang menyelamatkan: jalankan `gw check` dulu sebelum
-`gw run`, dan buat input dari luar (jaringan, berkas, pengguna)
-pakai varian yang tidak abort — `parse_int_try`, `json_parse`,
-`*_decrypt_try`, `zlib_decompress(data, cap)` dengan cap eksplisit,
-regex yang invalid pun aman.
+A habit that saves you: run `gw check` before `gw run`, and for
+outside input (network, files, users) use the non-aborting
+variants — `parse_int_try`, `json_parse`, `*_decrypt_try`,
+`zlib_decompress(data, cap)` with an explicit cap; even invalid
+regex is safe.
 
-## 13. Tes dan format
+## 13. Tests and formatting
 
 ```gw
-// hitung_test.gw
-fn total(harga, jumlah: int) = harga * jumlah
+// calc_test.gw
+fn total(price, qty: int) = price * qty
 assert_eq(total(12000, 3), 36000)
-assert(total(0, 5) == 0, "gratis tetap nol")
+assert(total(0, 5) == 0, "free stays zero")
 print("ok")
 ```
 
 ```sh
-./gw test hitung_test.gw   # ok hitung_test.gw, gagal = kode keluar bukan 0
-./gw fmt hitung_test.gw    # format di tempat
-./gw fmt hitung_test.gw --check   # periksa saja, tidak mengubah
+./gw test calc_test.gw     # ok calc_test.gw, failure = nonzero exit
+./gw fmt calc_test.gw      # format in place
+./gw fmt calc_test.gw --check   # check only, changes nothing
 ```
 
-## 14. Proyek utuh: aplikasi catatan
+## 14. A whole project: the notes app
 
-Contoh proyek kedua ada di `examples/proyek-catatan/` (yang
-pertama `examples/proyek-kasir/`). Isinya tiga berkas `.gw`:
+The second example project lives in `examples/notes-project/`
+(the first is `examples/cashier-project/`). It has three `.gw` files:
 
-- `catatan.gw` — modul: record `Catatan` dengan method `label()`,
-  muat/simpan JSON atomik mode `0600`, tambah/cari/selesai/hapus.
-- `main.gw` — titik masuk: membaca `args()`, memilih perintah.
-- `catatan_test.gw` — tes modulnya.
+- `notes.gw` — the module: a `Catatan` record with a `label()`
+  method, atomic JSON load/save at mode `0600`,
+  add/search/finish/delete.
+- `main.gw` — the entry point: reads `args()`, dispatches commands.
+- `notes_test.gw` — tests for the module.
 
-Jalankan:
+Run it (commands are Indonesian: `tambah` add, `list`, `cari`
+search, `selesai` finish, `hapus` delete):
 
 ```sh
-./gw run examples/proyek-catatan/main.gw -- tambah beli kopi
-./gw run examples/proyek-catatan/main.gw -- tambah belajar Gwejh Code
-./gw run examples/proyek-catatan/main.gw -- list
+./gw run examples/notes-project/main.gw -- tambah beli kopi
+./gw run examples/notes-project/main.gw -- tambah belajar Gwejh Code
+./gw run examples/notes-project/main.gw -- list
 # [ ] 1. beli kopi
 # [ ] 2. belajar Gwejh Code
-./gw run examples/proyek-catatan/main.gw -- cari kopi
-./gw run examples/proyek-catatan/main.gw -- selesai 1
-./gw run examples/proyek-catatan/main.gw -- hapus 2
-./gw run examples/proyek-catatan/main.gw -- list
+./gw run examples/notes-project/main.gw -- cari kopi
+./gw run examples/notes-project/main.gw -- selesai 1
+./gw run examples/notes-project/main.gw -- hapus 2
+./gw run examples/notes-project/main.gw -- list
 # [x] 1. beli kopi
-./gw test examples/proyek-catatan/catatan_test.gw
-./gw build examples/proyek-catatan/main.gw -o catatan
-./catatan list
+./gw test examples/notes-project/notes_test.gw
+./gw build examples/notes-project/main.gw -o notes
+./notes list
 ```
 
-Data tersimpan di `catatan.json` folder saat ini; ganti lewat
-`CATATAN_DB=/tmp/catatan.json`. Baca `catatan.gw` pelan-pelan:
-pola `json_parse` → cek `len == 0` → `json_at`/`json_get` →
-`json_as_*_or`, dan sebaliknya `json_array`/`json_object` →
+Data is stored in `catatan.json` in the current folder; override
+with `CATATAN_DB=/tmp/catatan.json`. Read `notes.gw` slowly: the
+pattern `json_parse` → check `len == 0` → `json_at`/`json_get` →
+`json_as_*_or`, and in reverse `json_array`/`json_object` →
 `json_set`/`json_push` → `json_stringify` → `write_file_atomic`,
-itu pola standar menyimpan data terstruktur di Gwejh Code.
+is the standard way to persist structured data in Gwejh Code.
 
-Latihan lanjutan buat proyek ini:
+Follow-up exercises for this project:
 
-1. Tambah perintah `list selesai` yang hanya menampilkan yang
-   sudah selesai (pakai comprehension + filter).
-2. Tambah field `dibuat: int` berisi `wall_ms()` dan tampilkan
-   dengan `format_wib`.
-3. Ganti penyimpanan JSON manual dengan `std:db` dan bandingkan
-   mana yang lebih ringkas buat kasus ini.
+1. Add a `list selesai` command showing only finished notes (use a
+   comprehension with a filter).
+2. Add a `dibuat: int` field holding `wall_ms()` and display it
+   with `format_wib`.
+3. Replace the manual JSON storage with `std:db` and compare which
+   is more compact for this case.
 
-## 15. Langkah berikutnya
+## 15. Where to go next
 
-- `BELAJAR.md` — panduan hafalan lengkap termasuk FFI `extern`,
-  event loop TCP, kripto, zlib/gzip, dan arena.
-- `STDLIB.md` — referensi per fungsi semua builtin dan modul
-  `std:`.
-- `examples/` — `fondasi.gw` (tur fitur 0.8), `kasir.gw`,
-  `stok.gw`, `nilai-siswa.gw`, `voucher.gw`, `jadwal.gw`,
-  `rekap.gw`, `ffi-sdl.gw`, `proyek-kasir/`, `proyek-catatan/`.
-- `./gw guide` — ringkasan sintaks yang bisa dijalankan, cocok
-  dikirim ke AI yang belum kenal bahasanya (`--mini` versi pendek).
-- `selfhost/` — lexer, parser, dan checker subset yang ditulis
-  dalam Gwejh Code sendiri; `sh selfhost/cek.sh` membandingkannya
-  dengan compiler. Checker-nya mengikuti import relatif `.gw`
-  (siklus dan berkas hilang error; `std:`/`pkg:` belum didukung di
-  sana). `./gw ast berkas.gw` mencetak pohon sintaksnya.
+- `LEARN.id.md` — the full memorization guide, including FFI
+  `extern`, the TCP event loop, crypto, zlib/gzip, and the arena.
+- `STDLIB.md` — per-function reference for every builtin and
+  `std:` module.
+- `examples/` — `foundations.gw` (0.8 feature tour), `cashier.gw`,
+  `stock.gw`, `student-grades.gw`, `voucher.gw`, `schedule.gw`,
+  `recap.gw`, `ffi-sdl.gw`, `cashier-project/`, `notes-project/`.
+- `./gw guide` — a runnable syntax summary, handy to send to an AI
+  that does not know the language yet (`--mini` for the short one).
+- `selfhost/` — a lexer, parser, and checker subset written in
+  Gwejh Code itself; `sh selfhost/check.sh` diffs them against the
+  compiler. The checker follows relative `.gw` imports (cycles and
+  missing files are errors; `std:`/`pkg:` are unsupported there).
+  `./gw ast file.gw` prints the syntax tree.
 
-Yang sengaja tidak ada, biar bahasanya gampang dihafal manusia dan
-AI: inheritance/class (komposisi record cukup), closure capture
-(state lewat record), generics/interface/trait, async/thread
-(event loop satu thread + `fd_poll`), exception (pakai `T!`/`try`),
-reflection/macro/operator overload.
+Deliberately absent, so the language stays easy for humans and AI
+to memorize: inheritance/classes (record composition is enough),
+closure capture (state travels in records),
+generics/interfaces/traits, async/threads (single-threaded event
+loop + `fd_poll`), exceptions (use `T!`/`try`),
+reflection/macros/operator overloading.

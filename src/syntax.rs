@@ -1683,7 +1683,7 @@ impl<'a> Parser<'a> {
 
 // ---- AST dump (`gw ast`) ----
 // Stable indented text form of one parsed file. The self-hosting parser
-// in selfhost/parser.gw prints exactly this format, and selfhost/cek.sh
+// in selfhost/parser.gw prints exactly this format, and selfhost/check.sh
 // diffs the two on the fixture and every example. Imports are listed,
 // not followed; the checker does not run.
 

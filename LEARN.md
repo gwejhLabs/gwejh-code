@@ -168,8 +168,8 @@ cycles). `std:` and `pkg:` imports stay unsupported in the checker
 subset and are rejected by name. Try it:
 
 ```sh
-./gw run selfhost/checker.gw -- examples/proyek-catatan/main.gw
-sh selfhost/cek.sh
+./gw run selfhost/checker.gw -- examples/notes-project/main.gw
+sh selfhost/check.sh
 ```
 
 ## Version 1.5.0 — WebAssembly float, records, and maps
@@ -288,22 +288,22 @@ recursion.
   Imports are listed, not followed; the checker does not run.
 - `selfhost/parser.gw` prints byte-identical output, written in
   Gwejh Code on the shared lexer in `selfhost/lexlib.gw`.
-  `sh selfhost/cek.sh` diffs the two on 24 files: the fixture,
+  `sh selfhost/check.sh` diffs the two on 24 files: the fixture,
   every example, the guides, gameGw, and the selfhost sources.
   Both reject the same 5 broken inputs.
 - `selfhost/checker.gw` checks names and basic types over that
   tree, with error messages copied from the compiler. It agrees
   with `gw check` on 7 small programs and 8 error cases in
-  `cek.sh`. Its limits are stated, not hidden: imports are refused
+  `check.sh`. Its limits are stated, not hidden: imports are refused
   as unsupported, builtins outside its table type as unknown, and
-  the fondasi/FFI examples sit outside the subset.
+  the foundations/FFI examples sit outside the subset.
 - Digit separators in numeric literals: `12_500`, `0xFF_FF`,
   `1_000.5`.
 
 ## Version 1.3.1 — lexer written in Gwejh Code
 
 - `selfhost/lexer.gw` tokenizes `.gw` files, checked against a
-  fixture by `selfhost/cek.sh`.
+  fixture by `selfhost/check.sh`.
 - Inline fast paths for `append` and string concat.
 
 ## Version 1.3.0 — much faster regex, append, and concat

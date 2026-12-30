@@ -12,7 +12,7 @@
 // contains, starts_with, ends_with. Di luar subset (array bersarang,
 // map, record, enum, const, tipe tak dikenal, panggilan tak dikenal)
 // ditolak dengan pesan jelas, bukan diam-diam salah.
-// Bukti: sh selfhost/cek.sh dan selfhost/emit-cases/cek-emit.sh
+// Bukti: sh selfhost/check.sh dan selfhost/emit-cases/check-emit.sh
 // mengompilasi hasil emit dengan cc dan membandingkan keluaran
 // dengan gw run.
 //

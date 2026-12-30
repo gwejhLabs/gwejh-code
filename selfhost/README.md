@@ -23,7 +23,7 @@ with the Rust front end on a named, repeatable set of inputs.
 | `parser.gw` | 19 | Command-line front end for `parselib.gw`. Prints the AST text for one file. | `gw ast`, byte for byte |
 | `checker.gw` | 1,428 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; prints the error and exits nonzero otherwise. | `gw check`, accept/reject plus core message |
 | `emit.gw` | 459 | C emitter over the `parselib.gw` tree. Writes C to standard output. | `cc` output versus `gw run` output |
-| `cek.sh` | 390 | The parity script. Runs all four stages against the Rust compiler and stops at the first mismatch. | — |
+| `check.sh` | 390 | The parity script. Runs all four stages against the Rust compiler and stops at the first mismatch. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
 | `cases/` | — | Ten programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
 
@@ -49,7 +49,7 @@ cc -o file file.c
 No command chains load, check, emit, and compile into one step, and
 `emit.gw` does not run `checker.gw` first; it does its own limited
 type tracking for the types it supports and refuses the rest. The
-only orchestration that exists is `cek.sh`, a shell script, and the
+only orchestration that exists is `check.sh`, a shell script, and the
 Rust `gw` binary underneath all of it. The native backend, the Wasm
 backend, the runtime, the standard library, the package commands,
 the formatter, and the language server have no counterpart in this
@@ -64,11 +64,11 @@ root:
 ```sh
 make build                 # produces target/release/gw
 cp target/release/gw ./gw  # or: make portable, which installs ./gw
-sh selfhost/cek.sh
+sh selfhost/check.sh
 ```
 
-`cek.sh` changes to the repository root itself, so it can also be
-started from another directory as `sh path/to/selfhost/cek.sh`. It
+`check.sh` changes to the repository root itself, so it can also be
+started from another directory as `sh path/to/selfhost/check.sh`. It
 writes scratch files under `/tmp` (`gw-lexer-out.txt`,
 `gw-ast-rust.txt`, `gw-check-import/`, and similar) and leaves them
 there. It runs under `set -eu`: the first mismatch prints a diff or
@@ -77,11 +77,11 @@ run. A passing run in the current tree prints:
 
 ```text
 selfhost lexer ok
-selfhost parser ok (59 berkas sama dengan gw ast)
-selfhost parser menolak 5 berkas rusak, sama dengan gw ast
-selfhost checker ok (140 kasus; subset setuju dengan gw check)
-selfhost emit ok (C dari emit.gw sama keluaran dengan gw run)
-selfhost emit str? ok (some/none sama dengan gw run, di luar subset ditolak)
+selfhost parser ok (59 files match gw ast)
+selfhost parser rejects 5 broken files, same as gw ast
+selfhost checker ok (140 cases; subset agrees with gw check)
+selfhost emit ok (C from emit.gw matches gw run output)
+selfhost emit str? ok (some/none matches gw run, outside subset rejected)
 ```
 
 The script's own messages are in Indonesian; the summary above is
@@ -89,7 +89,7 @@ the literal output. The whole run takes a few seconds.
 
 ## What the numbers mean
 
-The counts are counts of inputs in `cek.sh`, not a percentage of
+The counts are counts of inputs in `check.sh`, not a percentage of
 the language and not a proof about programs the script never
 touches.
 
@@ -116,7 +116,7 @@ parser count on its own, because the script globs that directory.
 **Checker: 140 cases.** The 140 break down as 49 accepted files + 65 error cases in `cases/` + 26 generated import/std/pkg cases:
 
 - 47 programs both checkers must accept, with `checker.gw`
-  printing exactly `ok`. The list is written out in `cek.sh` — it
+  printing exactly `ok`. The list is written out in `check.sh` — it
   is not a glob. It covers the fixture, most of `examples/`, both
   guides, the entry points of the two example projects, and
   `lexer.gw`, `parser.gw`, `emit.gw`, and `checker.gw` itself, so
@@ -153,7 +153,7 @@ from both checkers, and for rejected programs the same core message
 as a substring — not the same full text, and not the same position
 information.
 
-**Emitter: two programs and one refusal.** `cek.sh` emits C for a
+**Emitter: two programs and one refusal.** `check.sh` emits C for a
 program using recursion, `while`, `for` over `range`, and `print`,
 compiles it with `cc`, and diffs its output against `gw run` on the
 same source. It then does the same for a `str?` program covering
@@ -234,7 +234,7 @@ Not checked, stated plainly:
   file look like two files and load twice.
 - The `std:` signature table is maintained by hand in
   `checker.gw`. A new standard library module is unchecked here
-  until its signatures are added, and `cek.sh` only catches that
+  until its signatures are added, and `check.sh` only catches that
   for the modules it exercises.
 
 ### Emitter
@@ -268,7 +268,7 @@ to a function the emitter does not know — a builtin such as
 undefined function, so the C does not compile. A lambda is lifted
 to a C function but the variable holding it is declared as an
 integer, which also does not compile. Programs for the emitter
-must stay inside the subset by construction; `cek.sh` proves the
+must stay inside the subset by construction; `check.sh` proves the
 two programs it emits and the one refusal it tests, nothing more.
 
 ## Bootstrap map and the fixed point
@@ -281,7 +281,7 @@ This directory is not there. The stages reached so far:
 |---|---|
 | 0. Rust compiler (`src/`) | Builds `gw`; compiles and runs every `.gw` program, including all of this directory. The bootstrap. |
 | 1. Lexer in Gwejh Code | Done as a subset. Tokenizes its own source and every example; exact match on the fixture. |
-| 2. Parser in Gwejh Code | Done for the surface grammar of one file. Byte-identical AST text against `gw ast` on the files `cek.sh` lists, including its own source. |
+| 2. Parser in Gwejh Code | Done for the surface grammar of one file. Byte-identical AST text against `gw ast` on the files `check.sh` lists, including its own source. |
 | 3. Checker in Gwejh Code | Done as a subset. Checks its own source and agrees with `gw check` on the 140 cases above, with the holes listed under Checker. |
 | 4. C emitter in Gwejh Code | Done as a narrow subset: four types, no records, arrays, maps, or imports. Output matches `gw run` on two programs. |
 | 5. Self-compilation | Not started in any usable form. `emit.gw` cannot emit `lexlib.gw`, `parselib.gw`, `checker.gw`, or itself: those files use records, arrays, maps, string operations, file reading, `args()`, and `exit()`, all outside the emitter subset. |

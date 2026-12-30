@@ -1,4 +1,4 @@
-import "stok.gw"
+import "stock.gw"
 fn main() {
     let db = "/tmp/kasir-stok.json"
     print("kopi:", stok_tambah(db, "kopi", 3))

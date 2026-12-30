@@ -38,12 +38,12 @@ The other 36 examples all exit 0 under `gw run` (36/36).
 `examples/stdlib.gw` takes about 12 s, almost all of it compile time for
 its eight `std:` imports, so a 15 s timeout is tight for that one file.
 
-`sh selfhost/cek.sh` also passes on this tree: lexer fixture diff clean,
+`sh selfhost/check.sh` also passes on this tree: lexer fixture diff clean,
 parser AST byte-identical on 57 files, 5 malformed files rejected by both
 parsers, checker agreement on its curated 83 cases, and the two synthetic
 emitter programs (fib/while/for-range, and the `str?` program) compile
 with `cc` and match `gw run` output. Note the curated checker list in
-`cek.sh` covers 37 of the 40 examples; `wasm8.gw`, `wasm9.gw`, and
+`check.sh` covers 37 of the 40 examples; `wasm8.gw`, `wasm9.gw`, and
 `wasm10.gw` are not in it, which is exactly where the disagreements below
 sit.
 
@@ -54,14 +54,14 @@ sit.
 | Emitter on `examples/*.gw`: pass (emit + `cc` + same output) | 0/40 |
 | Emitter on `examples/*.gw`: rejected with `error: emit subset:` | 40/40 |
 | Emitter on `examples/*.gw`: wrong (bad C, `cc` failure, output differs) | 0/40 |
-| Emitter on the two synthetic programs in `cek.sh` | 2/2 pass |
+| Emitter on the two synthetic programs in `check.sh` | 2/2 pass |
 | Emitter on `selfhost/*.gw` (7 files incl. `fixture.gw`) | 0/7 pass, 7/7 rejected (subset) |
 | Checker vs `gw check` on examples + guide (42 files) | 39/42 agree |
 | Checker vs `gw check` on `examples/*.gw` alone | 37/40 agree |
 | Checker vs `gw check` on `selfhost/cases/*.gw` (both reject, same core message) | 10/10 |
 | Checker on selfhost entry files (`lexer`, `parser`, `checker`, `emit`, `fixture`) | 5/5 accept, same as `gw check` |
 | Checker on selfhost libraries (`lexlib.gw`, `parselib.gw`) | accepts both; `gw check` rejects both (`E200 missing main function`), `gw check --lib` accepts both |
-| Parser (`parser.gw`) vs `gw ast`, per `cek.sh` | 57/57 byte-identical |
+| Parser (`parser.gw`) vs `gw ast`, per `check.sh` | 57/57 byte-identical |
 
 Reading of the emitter row: the subset boundary is honest on the example
 corpus — nothing is silently miscompiled there, because nothing gets
@@ -99,16 +99,16 @@ by `gw check`):
 | `examples/exceptions.gw` | rejected: `pernyataan throw` | agree |
 | `examples/ffi-sdl.gw` | rejected: `deklarasi extern` | agree |
 | `examples/ffi.gw` | rejected: `deklarasi record` | agree |
-| `examples/fondasi.gw` | rejected: `deklarasi import` | agree |
+| `examples/foundations.gw` | rejected: `deklarasi import` | agree |
 | `examples/gc.gw` | rejected: `deklarasi record` | agree |
 | `examples/generics.gw` | rejected: `deklarasi record` | agree |
 | `examples/https.gw` | rejected: `deklarasi import` | agree |
 | `examples/inheritance.gw` | rejected: `deklarasi interface` | agree |
-| `examples/jadwal.gw` | rejected: `ekspresi array` | agree |
-| `examples/kasir.gw` | rejected: `gabung str hanya dengan str (str? pakai ?? dulu)` | agree |
-| `examples/nilai-siswa.gw` | rejected: `ekspresi array` | agree |
+| `examples/schedule.gw` | rejected: `ekspresi array` | agree |
+| `examples/cashier.gw` | rejected: `gabung str hanya dengan str (str? pakai ?? dulu)` | agree |
+| `examples/student-grades.gw` | rejected: `ekspresi array` | agree |
 | `examples/ownership.gw` | rejected: `tipe [int]` | agree |
-| `examples/rekap.gw` | rejected: `tipe [int]` | agree |
+| `examples/recap.gw` | rejected: `tipe [int]` | agree |
 | `examples/sqlite.gw` | rejected: `deklarasi import` | agree |
 | `examples/stdlib.gw` | rejected: `deklarasi import` | agree |
 | `examples/stdlib2.gw` | rejected: `deklarasi import` | agree |
@@ -121,7 +121,7 @@ by `gw check`):
 | `examples/stdlib9.gw` | rejected: `deklarasi import` | agree |
 | `examples/stdlib10.gw` | rejected: `deklarasi import` | agree |
 | `examples/stdlib11.gw` | rejected: `deklarasi import` | agree |
-| `examples/stok.gw` | rejected: `ekspresi array` | agree |
+| `examples/stock.gw` | rejected: `ekspresi array` | agree |
 | `examples/voucher.gw` | rejected: `ekspresi array` | agree |
 | `examples/wasm.gw` | rejected: `ekspresi array` | agree |
 | `examples/wasm2.gw` | rejected: `deklarasi record` | agree |
@@ -142,7 +142,7 @@ features but type-tracking limits inside the current subset:
 - `examples/effects.gw`: `fn load(path: str) needs fs -> str` returns
   `read_file(path)`. The emitter does not know `read_file` returns `str`,
   so its return check fires. The `needs` clause is never reached.
-- `examples/kasir.gw`: `"Total: " + str(total)` — `str(...)` is a builtin
+- `examples/cashier.gw`: `"Total: " + str(total)` — `str(...)` is a builtin
   call, and builtin calls carry no known return type in the emitter, so
   the concat check treats the right side as non-`str`.
 
@@ -219,10 +219,10 @@ Probe programs where the checker accepts what `gw check` rejects
 The first four share a cause stated in the `checker.gw` header: core
 builtins are known by name but typed `unknown`, and methods on `unknown`
 are not checked. `std:` imports are in better shape — their argument types
-come from the signature table and are checked, as the `cek.sh` cases for
+come from the signature table and are checked, as the `check.sh` cases for
 `std:math`, `std:queue`, `std:heap`, and others show.
 
-Other known checker divergences, already documented in `cek.sh` or the
+Other known checker divergences, already documented in `check.sh` or the
 `checker.gw` header and re-confirmed here: an import cycle is rejected by
 `checker.gw` but accepted by `gw check` (each file loaded once); a generic
 function's type variable appears in error text as `T` where `gw check`
@@ -320,7 +320,7 @@ long as it is written down as such.
 6. **Builtin runtime.** Lower the 32 builtins above to a small C runtime
    shipped with the emitted code, with byte-oriented string semantics
    matching the Rust compiler (`substr`, `index_of`, `bytes`, `slice`).
-   String builtins also fix the `kasir.gw`/`effects.gw` class of false
+   String builtins also fix the `cashier.gw`/`effects.gw` class of false
    rejections, because `str(...)` and `read_file(...)` gain known return
    types. `args`, `read_file`, `write_str`, `is_file`, `cwd`, and the
    `path_*` group are the OS surface; the rest is pure string/container
@@ -335,7 +335,7 @@ long as it is written down as such.
    inheritance (`inheritance.gw`), effects `needs`/`provide`
    (`effects.gw`), ownership `move`/`borrow` (`ownership.gw`), generics
    (`generics.gw`), `std:` imports (the 11 `stdlib*.gw` files plus
-   `fondasi`, `sqlite`, `https` — these need the std library itself
+   `foundations`, `sqlite`, `https` — these need the std library itself
    emitted or linked, a separate decision from relative imports), and
    printing of arrays/records/floats/optionals in native format.
 
@@ -344,7 +344,7 @@ long as it is written down as such.
 1. **Propagate expected types into array literals** so `[int?]` literals
    containing `none` check, including record fields and `append`. This is
    the only disagreement on the 42-file corpus (wasm8/9/10) and the only
-   reason the curated `cek.sh` list and the full corpus differ.
+   reason the curated `check.sh` list and the full corpus differ.
 2. **Type the core builtins** the compiler itself calls — at minimum
    `len`, `append`, `substr`, `str`, `split`, `join`, `index_of`,
    `starts_with`, `ends_with`, `map_has`, `map_del` — with argument and
@@ -370,7 +370,7 @@ not when the code is written.
 
 1. **Harden the subset** (emitter gap 1). Check: the nine probe programs
    in the holes table each either match `gw run` output or exit with
-   `error: emit subset:`; the two `cek.sh` synthetic programs still pass.
+   `error: emit subset:`; the two `check.sh` synthetic programs still pass.
 2. **Imports + prototypes** (emitter gap 2). Check: a two-file program
    where the entry file calls a function from an imported file, and the
    imported file calls back, emits, compiles, and matches `gw run`.
@@ -386,14 +386,14 @@ not when the code is written.
    error.
 5. **Emit the parser entry point** (`parser.gw` + `parselib.gw` +
    `lexlib.gw`). Check: its AST output is byte-identical to `gw ast` on
-   the same 57 files `cek.sh` uses.
+   the same 57 files `check.sh` uses.
 6. **Emit the checker entry point** (`checker.gw` + `parselib.gw` +
    `lexlib.gw`), after checker gaps 1–2 so the gate means something.
    Check: agreement with `gw check` on the 42-file corpus is 42/42, and
    `selfhost/cases/` stays 10/10, run through the compiled checker.
 7. **Emit the emitter entry point** (`emit.gw` + `parselib.gw` +
    `lexlib.gw`) using the Rust-hosted emitter. Check: the resulting
-   binary emits C for the `cek.sh` synthetic programs that compiles and
+   binary emits C for the `check.sh` synthetic programs that compiles and
    matches `gw run`.
 8. **Fixed point.** Use the step-7 binary to emit `emit.gw` again.
    Check: second-generation C is byte-identical to first-generation C,

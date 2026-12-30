@@ -1,14 +1,14 @@
 #!/bin/sh
-# Kesetaraan self-hosting lawan compiler Rust:
-# 1. lexer.gw pada fixture harus sama persis dengan fixture-tokens.txt,
-#    dan sanggup men-tokenisasi dirinya sendiri serta contoh repo.
-# 2. parser.gw (AST teks) harus sama byte-per-byte dengan `gw ast`
-#    pada fixture, semua examples, guide, game, dan berkas selfhost.
-# 3. checker.gw harus setuju dengan `gw check`: berkas subset lulus,
-#    kasus galat di selfhost/cases/ ditolak dua-duanya dengan pesan
-#    inti yang sama (baris pertama cases/<nama>.txt), dan import
-#    relatif multi-berkas diikuti transitif; std: dikenal dan
-#    pkg: dari .gw-packages diterima, siklus/hilang ditolak.
+# Self-hosting parity against the Rust compiler:
+# 1. lexer.gw on the fixture must match fixture-tokens.txt exactly,
+#    and must tokenise itself and the repo examples.
+# 2. parser.gw (AST text) must match `gw ast` byte for byte
+#    on the fixture, all examples, the guide, game, and selfhost files.
+# 3. checker.gw must agree with `gw check`: subset files pass,
+#    error cases in selfhost/cases/ are rejected by both with the
+#    same core message (first line of cases/<name>.txt), and relative
+#    multi-file imports are followed transitively; known std: and
+#    pkg: from .gw-packages are accepted, cycles/missing rejected.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -19,13 +19,13 @@ grep -q '^keyword:fn$' /tmp/gw-lexer-self.txt
 for f in examples/*.gw; do ./gw run selfhost/lexer.gw -- "$f" > /dev/null; done
 echo "selfhost lexer ok"
 
-ast_files="selfhost/fixture.gw examples/*.gw examples/proyek-kasir/*.gw
-examples/proyek-catatan/*.gw guide.gw guide-mini.gw
+ast_files="selfhost/fixture.gw examples/*.gw examples/cashier-project/*.gw
+examples/notes-project/*.gw guide.gw guide-mini.gw
 selfhost/lexer.gw selfhost/lexlib.gw selfhost/parser.gw
 selfhost/parselib.gw selfhost/checker.gw selfhost/emit.gw
 selfhost/driver.gw selfhost/bootstrap-src.gw"
-# game/ lokal dan gitignored: di clone bersih tidak ada, jadi hanya
-# dimasukkan bila berkasnya memang ada.
+# game/ is local and gitignored: absent in a clean clone, so it is
+# only included when the files actually exist.
 for f in game/*.gw; do
     if [ -e "$f" ]; then ast_files="$ast_files $f"; fi
 done
@@ -34,7 +34,7 @@ for f in $ast_files; do
     ./gw ast "$f" > /tmp/gw-ast-rust.txt
     ./gw run selfhost/parser.gw -- "$f" > /tmp/gw-ast-gw.txt
     if ! cmp -s /tmp/gw-ast-rust.txt /tmp/gw-ast-gw.txt; then
-        echo "AST beda: $f" >&2
+        echo "AST differs: $f" >&2
         diff -u /tmp/gw-ast-rust.txt /tmp/gw-ast-gw.txt | head -40 >&2
         exit 1
     fi
@@ -42,42 +42,42 @@ for f in $ast_files; do
 done
 ./gw ast selfhost/fixture.gw > /tmp/gw-ast-fixture.txt
 diff -u selfhost/fixture-ast.txt /tmp/gw-ast-fixture.txt
-echo "selfhost parser ok ($count berkas sama dengan gw ast)"
+echo "selfhost parser ok ($count files match gw ast)"
 
-# Berkas rusak: dua-duanya harus menolak (pesan boleh beda kata).
+# Broken files: both must reject (messages may differ in wording).
 for bad in 'let x = ' 'fn f(x) {}' 'if true {' 'let s = "abc' 'print(1 +)'; do
     printf '%s\n' "$bad" > /tmp/gw-bad.gw
     if ./gw ast /tmp/gw-bad.gw > /dev/null 2>&1; then
-        echo "gw ast harus menolak: $bad" >&2; exit 1
+        echo "gw ast must reject: $bad" >&2; exit 1
     fi
     if ./gw run selfhost/parser.gw -- /tmp/gw-bad.gw > /dev/null 2>&1; then
-        echo "parser.gw harus menolak: $bad" >&2; exit 1
+        echo "parser.gw must reject: $bad" >&2; exit 1
     fi
 done
-echo "selfhost parser menolak 5 berkas rusak, sama dengan gw ast"
+echo "selfhost parser rejects 5 broken files, same as gw ast"
 
-# Subset checker: semua examples, guide, proyek contoh, dan berkas
-# selfhost tingkat masuk (termasuk checker.gw mengecek dirinya
-# sendiri) harus lulus dua-duanya; import relatif diikuti (kasus
-# multi-berkas di bawah). Berkas pustaka impor (proyek-*/stok.gw,
-# catatan.gw, lexlib/parselib.gw) tidak berdiri sendiri di
-# `gw check`, jadi tidak masuk daftar ini.
+# Checker subset: all examples, the guide, example projects, and
+# entry-level selfhost files (including checker.gw checking itself)
+# must pass both; relative imports are followed (multi-file cases
+# below). Imported library files (examples/*-project/stock.gw,
+# notes.gw, lexlib/parselib.gw) do not stand alone under
+# `gw check`, so they are not in this list.
 check_files="selfhost/fixture.gw examples/async.gw examples/closure.gw
 examples/effects.gw examples/exceptions.gw examples/ffi-sdl.gw
-examples/ffi.gw examples/fondasi.gw examples/gc.gw
+examples/ffi.gw examples/foundations.gw examples/gc.gw
 examples/generics.gw examples/https.gw examples/inheritance.gw
-examples/jadwal.gw examples/kasir.gw examples/nilai-siswa.gw
-examples/ownership.gw examples/rekap.gw examples/sqlite.gw
+examples/schedule.gw examples/cashier.gw examples/student-grades.gw
+examples/ownership.gw examples/recap.gw examples/sqlite.gw
 examples/stdlib.gw examples/stdlib2.gw examples/stdlib3.gw
 examples/stdlib4.gw examples/stdlib5.gw examples/stdlib6.gw
 examples/stdlib7.gw examples/stdlib8.gw examples/stdlib9.gw examples/stdlib10.gw
 examples/stdlib11.gw
-examples/stok.gw
+examples/stock.gw
 examples/voucher.gw examples/wasm.gw examples/wasm2.gw
 examples/wasm3.gw examples/wasm4.gw examples/wasm5.gw
 examples/wasm6.gw examples/wasm7.gw guide.gw guide-mini.gw
-examples/proyek-kasir/main.gw examples/proyek-catatan/main.gw
-examples/proyek-catatan/catatan_test.gw selfhost/lexer.gw
+examples/cashier-project/main.gw examples/notes-project/main.gw
+examples/notes-project/notes_test.gw selfhost/lexer.gw
 selfhost/parser.gw selfhost/emit.gw selfhost/checker.gw
 selfhost/driver.gw selfhost/bootstrap-src.gw"
 count=0
@@ -90,19 +90,19 @@ done
 for f in selfhost/cases/*.gw; do
     want=$(cat "${f%.gw}.txt")
     if ./gw check "$f" > /tmp/gw-check-rust.txt 2>&1; then
-        echo "gw check harus menolak $f" >&2; exit 1
+        echo "gw check must reject $f" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-rust.txt
     if ./gw run selfhost/checker.gw -- "$f" > /tmp/gw-check-gw.txt 2>&1; then
-        echo "checker.gw harus menolak $f" >&2; exit 1
+        echo "checker.gw must reject $f" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-gw.txt
     count=$((count + 1))
 done
 
-# Import relatif: transitif, relatif terhadap pengimpor (lib/tengah
-# mengimpor base di foldernya sendiri), deklarasi fungsi/const/
-# record/enum digabung, berkas sama lewat dua jalur dimuat sekali.
+# Relative imports: transitive, relative to the importer (lib/tengah
+# imports base from its own folder), function/const/record/enum
+# declarations merged, a file reached two ways loads once.
 rm -rf /tmp/gw-check-import
 mkdir -p /tmp/gw-check-import/lib
 cat > /tmp/gw-check-import/lib/base.gw <<'EOF'
@@ -127,56 +127,56 @@ EOF
 grep -qx 'ok' /tmp/gw-check-out.txt
 count=$((count + 1))
 
-# Siklus import ditolak checker.gw (compiler Rust memuat tiap berkas
-# sekali sehingga menerima siklus; checker subset lebih ketat).
+# Import cycles are rejected by checker.gw (the Rust compiler loads
+# each file once so it accepts cycles; the subset checker is stricter).
 printf 'import "b.gw"\nfn fa() -> int = fb()\nprint(fa())\n' > /tmp/gw-check-import/a.gw
 printf 'import "a.gw"\nfn fb() -> int = 1\n' > /tmp/gw-check-import/b.gw
 if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/a.gw > /tmp/gw-check-gw.txt 2>&1; then
-    echo "checker.gw harus menolak siklus import" >&2; exit 1
+    echo "checker.gw must reject import cycle" >&2; exit 1
 fi
 grep -qF 'import cycle detected: a.gw -> b.gw -> a.gw' /tmp/gw-check-gw.txt
 count=$((count + 1))
 
-# Import hilang ditolak dua-duanya dengan pesan inti yang sama.
+# Missing imports are rejected by both with the same core message.
 printf 'import "hilang.gw"\nprint(1)\n' > /tmp/gw-check-import/hilang-main.gw
 if ./gw check /tmp/gw-check-import/hilang-main.gw > /tmp/gw-check-rust.txt 2>&1; then
-    echo "gw check harus menolak import hilang" >&2; exit 1
+    echo "gw check must reject missing import" >&2; exit 1
 fi
 grep -qF "cannot import 'hilang.gw'" /tmp/gw-check-rust.txt
 if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/hilang-main.gw > /tmp/gw-check-gw.txt 2>&1; then
-    echo "checker.gw harus menolak import hilang" >&2; exit 1
+    echo "checker.gw must reject missing import" >&2; exit 1
 fi
 grep -qF "cannot import 'hilang.gw'" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
-# Galat tipe di berkas impor ditolak dua-duanya, pesan inti sama.
+# Type errors in imported files are rejected by both, same core message.
 printf 'fn rusak(a: int) -> int = a + "x"\n' > /tmp/gw-check-import/lib/rusak.gw
 printf 'import "lib/rusak.gw"\nprint(rusak(1))\n' > /tmp/gw-check-import/rusak-main.gw
 if ./gw check /tmp/gw-check-import/rusak-main.gw > /tmp/gw-check-rust.txt 2>&1; then
-    echo "gw check harus menolak galat tipe di berkas impor" >&2; exit 1
+    echo "gw check must reject type error in imported file" >&2; exit 1
 fi
 grep -qF "cannot apply '+' to int and str" /tmp/gw-check-rust.txt
 if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/rusak-main.gw > /tmp/gw-check-gw.txt 2>&1; then
-    echo "checker.gw harus menolak galat tipe di berkas impor" >&2; exit 1
+    echo "checker.gw must reject type error in imported file" >&2; exit 1
 fi
 grep -qF "cannot apply '+' to int and str" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
-# Assignment ke const impor ditolak dua-duanya, pesan inti sama
-# (BATAS dari lib/base.gw di atas).
+# Assignment to an imported const is rejected by both, same core
+# message (BATAS from lib/base.gw above).
 printf 'import "lib/base.gw"\nBATAS = 11\nprint(BATAS)\n' > /tmp/gw-check-import/const-main.gw
 if ./gw check /tmp/gw-check-import/const-main.gw > /tmp/gw-check-rust.txt 2>&1; then
-    echo "gw check harus menolak assignment ke const impor" >&2; exit 1
+    echo "gw check must reject assignment to imported const" >&2; exit 1
 fi
 grep -qF "cannot assign to const 'BATAS'" /tmp/gw-check-rust.txt
 if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/const-main.gw > /tmp/gw-check-gw.txt 2>&1; then
-    echo "checker.gw harus menolak assignment ke const impor" >&2; exit 1
+    echo "checker.gw must reject assignment to imported const" >&2; exit 1
 fi
 grep -qF "cannot assign to const 'BATAS'" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
-# Import std: yang dikenal diterima (fungsi std terdaftar dari
-# tabel compiler), modul tak dikenal ditolak dua-duanya.
+# Known std: imports are accepted (std functions registered from
+# the compiler table), unknown modules rejected by both.
 printf 'import "std:queue"\nlet q = queue_new()\nprint(q.size())\n' > /tmp/gw-check-import/std-main.gw
 ./gw check /tmp/gw-check-import/std-main.gw
 ./gw run selfhost/checker.gw -- /tmp/gw-check-import/std-main.gw > /tmp/gw-check-out.txt
@@ -184,17 +184,17 @@ grep -qx 'ok' /tmp/gw-check-out.txt
 count=$((count + 1))
 printf 'import "std:nope"\nprint(1)\n' > /tmp/gw-check-import/std-bad.gw
 if ./gw check /tmp/gw-check-import/std-bad.gw > /tmp/gw-check-rust.txt 2>&1; then
-    echo "gw check harus menolak std:nope" >&2; exit 1
+    echo "gw check must reject std:nope" >&2; exit 1
 fi
 grep -qF "unknown std module 'std:nope'" /tmp/gw-check-rust.txt
 if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/std-bad.gw > /tmp/gw-check-gw.txt 2>&1; then
-    echo "checker.gw harus menolak std:nope" >&2; exit 1
+    echo "checker.gw must reject std:nope" >&2; exit 1
 fi
 grep -qF "unknown std module 'std:nope'" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
-# Import pkg: diikuti dari .gw-packages ke atas seperti compiler;
-# paket hilang ditolak dua-duanya.
+# pkg: imports are followed from .gw-packages upward like the
+# compiler; missing packages are rejected by both.
 mkdir -p /tmp/gw-check-import/.gw-packages/demo
 printf 'fn demo_val() -> int = 42\n' > /tmp/gw-check-import/.gw-packages/demo/lib.gw
 printf 'import "pkg:demo/lib.gw"\nprint(demo_val())\n' > /tmp/gw-check-import/pkg-main.gw
@@ -204,17 +204,17 @@ grep -qx 'ok' /tmp/gw-check-out.txt
 count=$((count + 1))
 printf 'import "pkg:hilang/lib.gw"\nprint(1)\n' > /tmp/gw-check-import/pkg-bad.gw
 if ./gw check /tmp/gw-check-import/pkg-bad.gw > /tmp/gw-check-rust.txt 2>&1; then
-    echo "gw check harus menolak pkg hilang" >&2; exit 1
+    echo "gw check must reject missing pkg" >&2; exit 1
 fi
 grep -qF "package 'pkg:hilang/lib.gw' not found" /tmp/gw-check-rust.txt
 if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/pkg-bad.gw > /tmp/gw-check-gw.txt 2>&1; then
-    echo "checker.gw harus menolak pkg hilang" >&2; exit 1
+    echo "checker.gw must reject missing pkg" >&2; exit 1
 fi
 grep -qF "package 'pkg:hilang/lib.gw' not found" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
-# Argumen std dicek dari tabel signature: tipe salah, jumlah
-# salah, dan method record std ditolak dua-duanya, pesan inti sama.
+# Std arguments are checked from the signature table: wrong type,
+# wrong count, and std record methods rejected by both, same core.
 printf 'import "std:math"\nprint(math_mean(1))\n' > /tmp/gw-check-import/std-arg.gw
 printf 'import "std:math"\nprint(math_mean())\n' > /tmp/gw-check-import/std-count.gw
 printf 'import "std:queue"\nlet q = queue_new()\nq.push(1)\n' > /tmp/gw-check-import/std-method.gw
@@ -228,18 +228,18 @@ for spec in "std-arg.gw|argument 'xs': expected [float], got int" \
     "std-method.gw|argument 'text': expected str, got int"; do
     file=${spec%%|*}; want=${spec#*|}
     if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
-        echo "gw check harus menolak $file" >&2; exit 1
+        echo "gw check must reject $file" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-rust.txt
     if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
-        echo "checker.gw harus menolak $file" >&2; exit 1
+        echo "checker.gw must reject $file" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-gw.txt
     count=$((count + 1))
 done
 
-# Modul std heap/bloom/trie: pemakaian benar diterima dua-duanya;
-# argumen salah pada tiap modul ditolak dua-duanya, pesan inti sama.
+# std heap/bloom/trie modules: correct use accepted by both;
+# wrong arguments on each module rejected by both, same core.
 printf 'import "std:heap"\nimport "std:bloom"\nimport "std:trie"\nlet h = heap_new()\nh.push("x", 1)\nlet b = bloom_new(128, 3)\nb.add("x")\nlet t = trie_new()\nprint(h.peek(), b.has("x"), t.complete("x", 0))\n' > /tmp/gw-check-import/std9-ok.gw
 ./gw check /tmp/gw-check-import/std9-ok.gw
 ./gw run selfhost/checker.gw -- /tmp/gw-check-import/std9-ok.gw > /tmp/gw-check-out.txt
@@ -253,18 +253,18 @@ for spec in "std9-heap.gw|argument 'priority': expected int, got str" \
     "std9-trie.gw|argument 'limit': expected int, got str"; do
     file=${spec%%|*}; want=${spec#*|}
     if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
-        echo "gw check harus menolak $file" >&2; exit 1
+        echo "gw check must reject $file" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-rust.txt
     if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
-        echo "checker.gw harus menolak $file" >&2; exit 1
+        echo "checker.gw must reject $file" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-gw.txt
     count=$((count + 1))
 done
 
-# Modul std hash/color: pemakaian benar diterima dua-duanya;
-# argumen salah pada tiap modul ditolak dua-duanya, pesan inti sama.
+# std hash/color modules: correct use accepted by both;
+# wrong arguments on each module rejected by both, same core.
 printf 'import "std:hash"\nimport "std:color"\nprint(hash_hex("halo"), hash_bucket("halo", 16), color_mix("#000000", "#ffffff", 0.5), color_text_on("#111111"))\n' > /tmp/gw-check-import/std10-ok.gw
 ./gw check /tmp/gw-check-import/std10-ok.gw
 ./gw run selfhost/checker.gw -- /tmp/gw-check-import/std10-ok.gw > /tmp/gw-check-out.txt
@@ -276,18 +276,18 @@ for spec in "std10-hash.gw|argument 'buckets': expected int, got str" \
     "std10-color.gw|argument 't': expected float, got str"; do
     file=${spec%%|*}; want=${spec#*|}
     if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
-        echo "gw check harus menolak $file" >&2; exit 1
+        echo "gw check must reject $file" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-rust.txt
     if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
-        echo "checker.gw harus menolak $file" >&2; exit 1
+        echo "checker.gw must reject $file" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-gw.txt
     count=$((count + 1))
 done
 
-# Modul std fuzzy/glob: pemakaian benar diterima dua-duanya;
-# argumen salah pada tiap modul ditolak dua-duanya, pesan inti sama.
+# std fuzzy/glob modules: correct use accepted by both;
+# wrong arguments on each module rejected by both, same core.
 printf 'import "std:fuzzy"\nimport "std:glob"\nprint(fuzzy_distance("kopi", "kopu"), fuzzy_closest("kopu", ["kopi"]), glob_match("*.gw", "main.gw"), glob_filter("*.gw", ["main.gw"]))\n' > /tmp/gw-check-import/std11-ok.gw
 ./gw check /tmp/gw-check-import/std11-ok.gw
 ./gw run selfhost/checker.gw -- /tmp/gw-check-import/std11-ok.gw > /tmp/gw-check-out.txt
@@ -299,19 +299,19 @@ for spec in "std11-fuzzy.gw|argument 'max_distance': expected int, got str" \
     "std11-glob.gw|argument 'text': expected str, got int"; do
     file=${spec%%|*}; want=${spec#*|}
     if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
-        echo "gw check harus menolak $file" >&2; exit 1
+        echo "gw check must reject $file" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-rust.txt
     if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
-        echo "checker.gw harus menolak $file" >&2; exit 1
+        echo "checker.gw must reject $file" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-gw.txt
     count=$((count + 1))
 done
 
-# Galat pada fitur subset baru ditolak dua-duanya, pesan inti sama:
-# subtype terbalik, variabel tak dikenal di lambda, catch bertipe
-# dipakai salah.
+# Errors on new subset features rejected by both, same core message:
+# reversed subtype, unknown variable in a lambda, typed catch
+# used wrongly.
 printf 'record Animal { label: str }\nrecord Dog extends Animal { breed: str }\nlet d: Dog = Animal{label: "x"}\nprint(d)\n' > /tmp/gw-check-import/subtype-bad.gw
 printf 'let f = fn(x: int) = x + tidakada\nprint(f(1))\n' > /tmp/gw-check-import/lambda-bad.gw
 printf 'try { throw 1 } catch (code: int) { print(code + "x") }\n' > /tmp/gw-check-import/catch-bad.gw
@@ -320,20 +320,20 @@ for spec in "subtype-bad.gw|expected Dog, got Animal" \
     "catch-bad.gw|cannot apply '+' to int and str"; do
     file=${spec%%|*}; want=${spec#*|}
     if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
-        echo "gw check harus menolak $file" >&2; exit 1
+        echo "gw check must reject $file" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-rust.txt
     if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
-        echo "checker.gw harus menolak $file" >&2; exit 1
+        echo "checker.gw must reject $file" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-gw.txt
     count=$((count + 1))
 done
 
-echo "selfhost checker ok ($count kasus; subset setuju dengan gw check)"
+echo "selfhost checker ok ($count cases; subset agrees with gw check)"
 
-# Emitter C subset: hasil emit.gw dikompilasi cc, keluarannya harus
-# sama dengan gw run pada program yang sama.
+# C emitter subset: emit.gw output is compiled with cc, its output
+# must match gw run on the same program.
 cat > /tmp/gw-emit-src.gw <<'EOF'
 fn fib(n: int) -> int {
     if n < 2 { return n }
@@ -352,11 +352,11 @@ cc -o /tmp/gw-emit-bin /tmp/gw-emit.c
 /tmp/gw-emit-bin > /tmp/gw-emit-out.txt
 ./gw run /tmp/gw-emit-src.gw > /tmp/gw-emit-want.txt
 diff -u /tmp/gw-emit-want.txt /tmp/gw-emit-out.txt
-echo "selfhost emit ok (C dari emit.gw sama keluaran dengan gw run)"
+echo "selfhost emit ok (C from emit.gw matches gw run output)"
 
-# Emitter str?: let anotasi some/none, parameter dan hasil str?,
-# print some(...)/none, ??, is_none, dan kesamaan isi harus sama
-# persis dengan gw run.
+# str? emitter: annotated let some/none, str? parameters and results,
+# print some(...)/none, ??, is_none, and content equality must match
+# gw run exactly.
 cat > /tmp/gw-emit-opt.gw <<'EOF'
 fn sapa(x: str?) -> str? {
     if is_none(x) { return none }
@@ -383,13 +383,13 @@ cc -o /tmp/gw-emit-opt-bin /tmp/gw-emit-opt.c
 /tmp/gw-emit-opt-bin > /tmp/gw-emit-opt-out.txt
 ./gw run /tmp/gw-emit-opt.gw > /tmp/gw-emit-opt-want.txt
 diff -u /tmp/gw-emit-opt-want.txt /tmp/gw-emit-opt-out.txt
-# Di luar subset str? ditolak jelas, bukan C yang salah diam-diam.
+# Outside the str? subset is rejected clearly, not silently wrong C.
 printf 'let a: str? = "x"\nprint(a + "y")\n' > /tmp/gw-emit-bad.gw
 if ./gw run selfhost/emit.gw -- /tmp/gw-emit-bad.gw > /tmp/gw-emit-bad.c 2>&1; then
-    echo "emit.gw harus menolak str? + str" >&2; exit 1
+    echo "emit.gw must reject str? + str" >&2; exit 1
 fi
 grep -qF 'error: emit subset:' /tmp/gw-emit-bad.c
-echo "selfhost emit str? ok (some/none sama dengan gw run, di luar subset ditolak)"
+echo "selfhost emit str? ok (some/none matches gw run, outside subset rejected)"
 
-sh selfhost/cek-emit.sh
+sh selfhost/check-emit.sh
 sh selfhost/bootstrap.sh

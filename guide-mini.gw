@@ -13,10 +13,10 @@ print(1.5*2.0) // float f64; float(int|str), int(float); no int/float mixing
 // event loop: fd_poll/tcp_poll/tcp_recv_timeout/tcp_send_nb/now_ms (no threads)
 // zlib/gzip_compress(b[,level])/zlib/gzip_decompress(b[,cap])->[bytes] ([]=corrupt/cap, never abort)
 // arena_mark()->int, arena_reset(mark)->bool, arena_used()->int (explicit reset, NOT GC: post-mark values dangle)
-// FFI: extern "m" fn sqrt(x: float) -> float; extern "SDL2" fn SDL_Init(flags: int) -> int (int/float/bool/str, cc+lib, dinamis)
+// FFI: extern "m" fn sqrt(x: float) -> float; extern "SDL2" fn SDL_Init(flags: int) -> int (int/float/bool/str, cc+lib, dynamic)
 // 0.8: record method self + default, fn f(...xs: int), spread [...xs],
 // x |> f(), T?/none/??/?. , T!/ok/err/try, enum+match, tuple/destructure,
 // fn value + lambda closure capture, [x*2 for x in xs if x>1], for i,x,
 // break/continue, "${x}", regex_match/find/replace/split/valid (anti ReDoS),
-// split/join/trim/lower/upper/sort/reverse, json_*, run_cmd tanpa shell,
+// split/join/trim/lower/upper/sort/reverse, json_*, run_cmd without a shell,
 // assert, gw test, import "std:queue".

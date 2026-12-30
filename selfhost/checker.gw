@@ -5,7 +5,7 @@
 // berkas yang sama, elemen array/map, field record, varian enum,
 // return, dan assignment ke const (termasuk compound dan const
 // impor) ditolak. Pesan galat meniru compiler Rust kata-per-kata untuk
-// kasus-kasus itu; selfhost/cek.sh membandingkannya dengan
+// kasus-kasus itu; selfhost/check.sh membandingkannya dengan
 // `gw check` pada subset examples dan selfhost/cases/.
 //
 // Import relatif berkas .gw diikuti transitif: path relatif terhadap

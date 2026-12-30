@@ -259,7 +259,7 @@ fn cli() -> Result<u8, String> {
     if action == "ast" {
         // One file, parse only: imports are listed, not followed, and
         // the checker does not run. selfhost/parser.gw prints the same
-        // text; selfhost/cek.sh diffs the two.
+        // text; selfhost/check.sh diffs the two.
         let module = syntax::parse_module(&source)
             .map_err(|e| diagnostic::render(&file, &source, e, false))?;
         print!("{}", syntax::dump_module(&module));
