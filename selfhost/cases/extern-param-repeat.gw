@@ -1,0 +1,2 @@
+extern fn foo(a: int, a: int) -> int
+print(foo(1, 2))

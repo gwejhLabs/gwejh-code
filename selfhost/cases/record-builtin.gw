@@ -1,0 +1,2 @@
+record upper { x: int }
+print(1)

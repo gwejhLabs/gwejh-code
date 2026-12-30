@@ -1,0 +1,2 @@
+const BATAS: int = 10
+print(BATAS)

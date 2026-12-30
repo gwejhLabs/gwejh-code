@@ -1,0 +1,3 @@
+enum A { B }
+enum A { C }
+print(A.B)

@@ -22,7 +22,8 @@ echo "selfhost lexer ok"
 ast_files="selfhost/fixture.gw examples/*.gw examples/proyek-kasir/*.gw
 examples/proyek-catatan/*.gw guide.gw guide-mini.gw
 selfhost/lexer.gw selfhost/lexlib.gw selfhost/parser.gw
-selfhost/parselib.gw selfhost/checker.gw selfhost/emit.gw"
+selfhost/parselib.gw selfhost/checker.gw selfhost/emit.gw
+selfhost/driver.gw selfhost/bootstrap-src.gw"
 # game/ lokal dan gitignored: di clone bersih tidak ada, jadi hanya
 # dimasukkan bila berkasnya memang ada.
 for f in game/*.gw; do
@@ -77,7 +78,8 @@ examples/wasm3.gw examples/wasm4.gw examples/wasm5.gw
 examples/wasm6.gw examples/wasm7.gw guide.gw guide-mini.gw
 examples/proyek-kasir/main.gw examples/proyek-catatan/main.gw
 examples/proyek-catatan/catatan_test.gw selfhost/lexer.gw
-selfhost/parser.gw selfhost/emit.gw selfhost/checker.gw"
+selfhost/parser.gw selfhost/emit.gw selfhost/checker.gw
+selfhost/driver.gw selfhost/bootstrap-src.gw"
 count=0
 for f in $check_files; do
     ./gw check "$f"
@@ -388,3 +390,6 @@ if ./gw run selfhost/emit.gw -- /tmp/gw-emit-bad.gw > /tmp/gw-emit-bad.c 2>&1; t
 fi
 grep -qF 'error: emit subset:' /tmp/gw-emit-bad.c
 echo "selfhost emit str? ok (some/none sama dengan gw run, di luar subset ditolak)"
+
+sh selfhost/cek-emit.sh
+sh selfhost/bootstrap.sh

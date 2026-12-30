@@ -1,0 +1,3 @@
+const X: int = Y
+const Y: int = X
+print(X)

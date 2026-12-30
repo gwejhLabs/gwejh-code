@@ -1,0 +1,2 @@
+extern fn gw_foo(x: int) -> int
+print(gw_foo(1))

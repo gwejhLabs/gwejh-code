@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.6.7-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.6.8-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.6.7
+./gw --version  # Gwejh Code 1.6.8
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.6.7 is an early release aimed at small CLI programs on
+Version 1.6.8 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -202,6 +202,13 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.6.8** — self-hosting phase A: the `.gw` C emitter now covers
+  arrays, floats, and core builtins with native evaluation order and
+  overflow errors; the `.gw` checker rejects declaration collisions,
+  reserved names, and shadowing like the Rust checker (140 parity
+  cases); `selfhost/driver.gw`, an emit corpus harness, a bootstrap
+  script, and measured parity/feature inventories landed. Emitting
+  the compiler itself still stops at imports and records.
 - **1.6.7** — GC pacing and grouped marking, map load factor,
   `std:fuzzy`, `std:glob`, Wasm `{str: float}` maps. The collector
   no longer rescans a growing live heap every 32 MiB: after a

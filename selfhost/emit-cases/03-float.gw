@@ -1,0 +1,23 @@
+let x = 1.5
+print(x, x + 1.0, x - 0.5, x * 2.0, x / 0.5, 7.0 % 3.0, -5.5 % 2.0)
+print(3.0, 0.1 + 0.2, 1.0 / 3.0, 2.0 / 3.0, 10.0 / 3.0, 1.0 / 7.0)
+print(100000000000000000000.0, 0.00001, 0.0000001, 123456789.123, -0.0, 100.0, 1e3, 1.5e-3)
+print(1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0, 5.0 % 0.0)
+print(1.0 < 1.5, 2.0 == 2.0, 2.0 != 2.5, -x, abs(-1.5), abs(x))
+fn skala(a: float, k: float) -> float { return a * k }
+print(skala(1.25, 2.0))
+let y: float = 2.0
+y += 0.5
+y *= 2.0
+y /= 4.0
+y -= 0.25
+print(y)
+print(float(3), float(true), int(2.9), int(-2.9), int("42"), float("1.5"), str(1.5), str(3.0))
+let fs = [2.5, 1.5, 2.0]
+print(fs, fs[0], sort(fs), reverse(fs), sum(fs), min(fs), max(fs))
+for v in fs { print(v) }
+print(min(3.5, 1.5), max(3, 9))
+print(100000000000000000000.0 % 3.0, 123456789.123 % 7.0, 0.3 % 0.1, -4.0 % 2.0)
+let m = 7.5
+m %= 2.0
+print(m)

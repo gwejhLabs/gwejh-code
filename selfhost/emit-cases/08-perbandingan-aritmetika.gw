@@ -1,0 +1,12 @@
+let a = 17
+let b = 5
+print(a + b, a - b, a * b, a / b, a % b, -a, -(a - b))
+print(a < b, a > b, a <= 17, a >= 18, a == 17, a != b)
+let x = 20
+x -= 5
+x *= 3
+x /= 2
+x %= 7
+print(x)
+let sejuta = 1000000
+print(sejuta * sejuta, 2 + 3 * 4, (2 + 3) * 4)

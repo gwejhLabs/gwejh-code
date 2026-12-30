@@ -1,0 +1,9 @@
+fn sapa(nama: str) -> str {
+    return "halo, " + nama + "!"
+}
+let a = "gwejh"
+let b = a + "-" + "code"
+print(sapa("dunia"), b, b == "gwejh-code", b != "lain", a + "")
+b = b + " v2"
+print(b, sapa(a + " " + b))
+print("kutip \"di dalam\" dan garis \\ miring")

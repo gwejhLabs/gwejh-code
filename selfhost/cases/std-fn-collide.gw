@@ -1,0 +1,3 @@
+import "std:queue"
+fn queue_new() -> int = 1
+print(queue_new())

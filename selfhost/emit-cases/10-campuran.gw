@@ -1,0 +1,15 @@
+fn status(nilai: int) -> str? {
+    if nilai >= 90 { return "lulus" }
+    if nilai >= 60 { return "remedial" }
+    return none
+}
+let total = 0
+for i in range(6) {
+    let nilai = 50 + i * 10
+    total += nilai
+    print(nilai, status(nilai), status(nilai) ?? "ulang")
+}
+while total > 200 {
+    total -= 50
+}
+print("total akhir", total, total > 0 ? "positif" : "habis")

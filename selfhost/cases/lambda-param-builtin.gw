@@ -1,0 +1,2 @@
+let f = fn(len: int) = len
+print(f(1))

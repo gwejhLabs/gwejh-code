@@ -1,4 +1,4 @@
-## Version 1.6.7 — GC pacing, grouped marking, fuzzy/glob, Wasm float maps
+## Version 1.6.8 — GC pacing, grouped marking, fuzzy/glob, Wasm float maps
 
 The collector paces itself against the live heap instead of
 rescanning every 32 MiB, and marking groups objects by arena

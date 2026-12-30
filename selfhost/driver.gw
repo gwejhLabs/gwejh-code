@@ -1,0 +1,147 @@
+// Self-hosting, tahap 5: penggerak (driver) build dalam Gwejh Code.
+// Satu pintu masuk ke komponen selfhost yang sudah ada:
+//
+//   ./gw run selfhost/driver.gw -- check berkas.gw
+//   ./gw run selfhost/driver.gw -- emit berkas.gw
+//   ./gw run selfhost/driver.gw -- ast berkas.gw
+//   ./gw run selfhost/driver.gw -- lex berkas.gw
+//
+// check menjalankan checker.gw, emit menjalankan emit.gw (C subset
+// ke stdout), ast menjalankan parser.gw, lex menjalankan lexer.gw.
+// Komponen dijalankan sebagai subprocess lewat run_cmd (tanpa shell,
+// argv apa adanya) persis seperti jalur langsung
+// `./gw run selfhost/<komponen>.gw -- berkas.gw`: stdout diteruskan
+// apa adanya ke stdout, stderr ke stderr, dan exit code komponen
+// jadi exit code driver.
+//
+// Jujur soal batasnya: driver ini ditulis .gw, tetapi komponennya
+// masih dieksekusi oleh binary gw (compiler Rust) lewat subprocess.
+// Ini orkestrasi tahap awal, bukan bootstrap mandiri dan bukan
+// pengganti `gw check`/`gw emit-c`/`gw ast` bawaan. Keluaran baru
+// diteruskan setelah komponen selesai (run_cmd menangkap dulu,
+// tidak streaming), stdout diteruskan sebelum stderr sehingga
+// selang-seling persis kedua aliran tidak dijaga, dan stdin tidak
+// diteruskan (berkas "-" tidak didukung, sama seperti komponen
+// langsung). Keluaran ditangkap run_cmd dengan batas bawaan
+// 64 MiB dan timeout 120 detik; melewati batas, run_cmd memotong
+// keluaran diam-diam. Keduanya bisa diubah lewat lingkungan
+// GW_DRIVER_MAX_OUTPUT (byte) dan GW_DRIVER_TIMEOUT_MS.
+//
+// Lokasi binary gw dan folder selfhost dicari dari cwd ke atas
+// (folder pertama yang punya gw dan selfhost/<komponen>), jadi
+// driver jalan dari root repo maupun subfoldernya. Dari luar repo
+// set GW_BIN (path binary gw) dan/atau GW_SELFHOST (folder berisi
+// checker.gw dkk); yang tidak diset tetap dicari ke atas.
+//
+// Exit code dari driver sendiri, di luar exit code komponen:
+// 2 argumen salah/perintah tidak dikenal, 127 gw+selfhost tidak
+// ketemu atau binary gw tidak bisa dijalankan, 124 komponen
+// melewati timeout (run_cmd memberi -1, tidak diteruskan mentah
+// karena exit(-1) terbungkus jadi 255 di shell).
+
+fn usage() -> str {
+    return "pakai: gw run selfhost/driver.gw -- <check|emit|ast|lex> berkas.gw\n"
+    + "  check  checker.gw: cek tipe subset, cetak ok atau error\n"
+    + "  emit   emit.gw: cetak C subset ke stdout\n"
+    + "  ast    parser.gw: cetak AST teks\n"
+    + "  lex    lexer.gw: cetak token per baris\n"
+}
+
+// Tidak ada builtin tulis-stderr; di Linux append ke /dev/stderr
+// menulis persis ke fd 2 tanpa tambahan newline. Bila gagal
+// (stderr tertutup), jatuh ke stdout supaya pesan tidak hilang.
+fn write_err(text: str) -> void {
+    if text == "" { return }
+    if !append_file("/dev/stderr", text) {
+        write_str(text)
+    }
+}
+
+fn component_for(cmd: str) -> str {
+    if cmd == "check" { return "checker.gw" }
+    if cmd == "emit" { return "emit.gw" }
+    if cmd == "ast" { return "parser.gw" }
+    if cmd == "lex" { return "lexer.gw" }
+    return ""
+}
+
+// Folder repo terdekat dari cwd ke atas: punya binary gw dan
+// komponen selfhost yang diminta. "" bila tidak ketemu.
+fn find_root(component: str) -> str {
+    let dir = cwd()
+    let depth = 0
+    while depth < 16 {
+        if is_file(path_join(dir, "gw"))
+        && is_file(path_join(dir, "selfhost/" + component)) {
+            return dir
+        }
+        let parent = path_dirname(dir)
+        if parent == dir { return "" }
+        dir = parent
+        depth += 1
+    }
+    return ""
+}
+
+// Bilangan positif dari lingkungan, atau fallback bila tidak
+// diset/tidak valid/tidak positif.
+fn env_positive_int(name: str, fallback: int) -> int {
+    let parsed = parse_int_try(env(name))
+    if len(parsed) == 1 && parsed[0] > 0 { return parsed[0] }
+    return fallback
+}
+
+fn main() {
+    let argv = args()
+    if len(argv) == 1
+    && (argv[0] == "help" || argv[0] == "--help" || argv[0] == "-h") {
+        write_str(usage())
+        return
+    }
+    if len(argv) != 2 {
+        write_err(usage())
+        exit(2)
+    }
+    let component = component_for(argv[0])
+    if component == "" {
+        write_err("error: driver: perintah tidak dikenal '"
+        + argv[0] + "'\n" + usage())
+        exit(2)
+    }
+    let gw_bin = env("GW_BIN")
+    let selfhost_dir = env("GW_SELFHOST")
+    if gw_bin == "" || selfhost_dir == "" {
+        let root = find_root(component)
+        if root != "" {
+            if gw_bin == "" { gw_bin = path_join(root, "gw") }
+            if selfhost_dir == "" {
+                selfhost_dir = path_join(root, "selfhost")
+            }
+        }
+    }
+    if gw_bin == "" || selfhost_dir == "" {
+        write_err("error: driver: tidak menemukan gw + selfhost/"
+        + component + " dari cwd ke atas; jalankan dari dalam "
+        + "repo atau set GW_BIN dan GW_SELFHOST\n")
+        exit(127)
+    }
+    let timeout_ms = env_positive_int("GW_DRIVER_TIMEOUT_MS", 120000)
+    let max_output = env_positive_int("GW_DRIVER_MAX_OUTPUT", 67108864)
+    let result = run_cmd(
+    [gw_bin, "run", path_join(selfhost_dir, component), "--", argv[1]],
+    timeout_ms, max_output)
+    write_str(result[1])
+    write_err(result[2])
+    if result[0] == -1 {
+        // Timeout run_cmd; stderr-nya ("timeout") sudah diteruskan.
+        exit(124)
+    }
+    if result[0] < 0 { exit(1) }
+    if result[0] == 127 && result[1] == "" && result[2] == "" {
+        // run_cmd memberi 127 tanpa pesan bila program tidak ada;
+        // komponen selfhost sendiri tidak pernah exit 127 diam.
+        write_err("error: driver: tidak bisa menjalankan '"
+        + gw_bin + "'\n")
+    }
+    exit(result[0])
+}

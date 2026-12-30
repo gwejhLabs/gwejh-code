@@ -1,0 +1,2 @@
+const len: int = 1
+print(len)

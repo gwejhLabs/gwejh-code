@@ -1,0 +1,13 @@
+fn tampil(judul: str, nilai: int, aktif: bool) {
+    if !aktif {
+        print(judul, "nonaktif")
+        return
+    }
+    print(judul, nilai)
+}
+fn jumlah3(a: int, b: int, c: int) -> int {
+    return a + b + c
+}
+tampil("skor", 90, true)
+tampil("skor", 0, false)
+print(jumlah3(1, 2, 3), jumlah3(jumlah3(1, 1, 1), 2, 3))

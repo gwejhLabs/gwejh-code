@@ -1,0 +1,1 @@
+extern 'gw_foo' already exists or is reserved

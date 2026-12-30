@@ -1,0 +1,9 @@
+fn jejak(n: int) -> int {
+    print("jejak", n)
+    return n
+}
+let xs = [jejak(1), jejak(2)]
+print(xs, append(xs, jejak(3)), xs[jejak(0)])
+print(jejak(4) + jejak(5), -9223372036854775808, 9223372036854775807)
+let besar = 4000000000
+print(besar * 2, besar + besar)

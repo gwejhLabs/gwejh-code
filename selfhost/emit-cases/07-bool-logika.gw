@@ -1,0 +1,11 @@
+fn genap(n: int) -> bool {
+    return n % 2 == 0
+}
+let p = true
+let q = false
+print(p, q, !p, !q)
+print(p && q, p || q, !p || q, p && !q)
+print(genap(4), genap(7), genap(4) == true, genap(7) != false)
+let r = genap(10) && 3 < 5
+print(r, r == p)
+print(true == true, true != false)

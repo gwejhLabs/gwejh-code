@@ -1,0 +1,3 @@
+enum A { B }
+record A { x: int }
+print(1)

@@ -1,0 +1,2 @@
+fn len(x: int) -> int = x
+print(len(1))

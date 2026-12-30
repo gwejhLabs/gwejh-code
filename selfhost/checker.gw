@@ -21,9 +21,19 @@
 // builtin di luar tabel di bawah dikenal namanya tapi tipenya
 // unknown, metode pada tipe unknown tidak dicek, optional/result
 // hanya dasar, tidak ada cek exhaustiveness match (compiler Rust
-// pun menerima match enum yang kurang varian) atau kode mati;
-// mutabilitas lain di luar assignment ke const, mis. deklarasi
-// yang menaungi nama const, belum dicek. Closure dicek dengan
+// pun menerima match enum yang kurang varian) atau kode mati.
+// Integritas deklarasi dicek penuh seperti compiler: tabrakan
+// nama antar record/enum/const/extern/fungsi (termasuk nama std
+// yang diimpor dan nama builtin/reserved), field/varian/parameter
+// extern berulang, field warisan berulang, const harus literal
+// atau rujukan const lain tanpa siklus, tanda tangan main,
+// parameter void dan urutan default, generic tanpa return, dan
+// tidak ada shadowing: let/parameter/for/pattern/catch/if-let/
+// comprehension yang memakai nama yang sudah dipakai (lokal
+// sekitar, fungsi, record, enum, const, extern, builtin inti)
+// ditolak; tangkapan closure bukan lokal sehingga parameter dan
+// let lambda boleh menaunginya, sama seperti compiler. Closure
+// dicek dengan
 // snapshot lingkungan di titik rujukan lambda terangkatnya;
 // generics diterima dengan parameter tipe (satu huruf kapital)
 // sebagai unknown, bukan dimonomorfisasi; inheritance/interface/
@@ -48,6 +58,11 @@ record Checker {
     captures: {str: str},
     env_names: [str],
     env_types: [str],
+    // Sejajar env_names: true bila ikatan itu lokal yang melarang
+    // shadowing, false untuk tangkapan closure dan ikatan internal.
+    env_flags: [bool],
+    // Nama extern yang dideklarasikan (sig-nya juga di fns).
+    externs: {str: str},
     ret_type: str
 }
 
@@ -187,6 +202,44 @@ fn env_lookup(c: Checker, name: str) -> str {
 fn env_bind(c: Checker, name: str, ty: str) -> void {
     c.env_names = append(c.env_names, name)
     c.env_types = append(c.env_types, ty)
+    c.env_flags = append(c.env_flags, false)
+}
+
+fn is_core_builtin(name: str) -> bool {
+    return name in ["print", "len", "sum", "min", "max", "cumsum",
+        "range", "str", "int", "float", "bool", "bytes", "append",
+        "slice"]
+}
+
+// Nama builtin penuh compiler: terlarang untuk deklarasi
+// record/enum/const/extern (fungsi dan lokal hanya builtin inti).
+fn is_decl_builtin(name: str) -> bool {
+    return is_builtin(name) || name in ["https_request", "udp_bind",
+        "udp_send", "udp_recv", "str_ptr", "chr", "ord", "spawn",
+        "channel"]
+}
+
+// Satu namespace untuk semua nama: lokal sekitar yang terikat,
+// fungsi (termasuk std yang diimpor), record, enum, const,
+// extern, dan builtin inti tidak boleh dipakai ulang.
+fn name_in_use(c: Checker, name: str) -> bool {
+    let i = 0
+    while i < len(c.env_names) {
+        if c.env_flags[i] && c.env_names[i] == name { return true }
+        i += 1
+    }
+    return map_has(c.fns, name) || map_has(c.records, name)
+        || map_has(c.enums, name) || map_has(c.consts, name)
+        || map_has(c.externs, name) || is_core_builtin(name)
+}
+
+fn bind_local(c: Checker, name: str, ty: str) -> void {
+    if name_in_use(c, name) {
+        check_fail("name '" + name + "' already in use")
+    }
+    c.env_names = append(c.env_names, name)
+    c.env_types = append(c.env_types, ty)
+    c.env_flags = append(c.env_flags, true)
 }
 
 fn env_mark(c: Checker) -> int = len(c.env_names)
@@ -194,6 +247,7 @@ fn env_mark(c: Checker) -> int = len(c.env_names)
 fn env_restore(c: Checker, mark: int) -> void {
     c.env_names = slice(c.env_names, 0, mark)
     c.env_types = slice(c.env_types, 0, mark)
+    c.env_flags = slice(c.env_flags, 0, mark)
 }
 
 fn record_field_ty(c: Checker, record: str, field: str) -> str {
@@ -528,7 +582,7 @@ fn infer(c: Checker, node: Node) -> str {
             : word_at(node.text, 2)
         let source = infer(c, node.kids[1])
         let mark = env_mark(c)
-        env_bind(c, variable, is_array_ty(source) ? elem_ty(source) : "unknown")
+        bind_local(c, variable, is_array_ty(source) ? elem_ty(source) : "unknown")
         let proj = infer(c, node.kids[0])
         if node.kids[2].kind != "missing" {
             expect_ty(c, kind == "comprehension" ? "comprehension filter"
@@ -794,9 +848,9 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let ty = infer(c, node.kids[0])
         if annotation != "" {
             expect_ty(c, "let annotation", annotation, ty)
-            env_bind(c, name, annotation)
+            bind_local(c, name, annotation)
         } else {
-            env_bind(c, name, ty)
+            bind_local(c, name, ty)
         }
         return
     }
@@ -816,7 +870,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
                 let items = split(substr(ty, 1, len(ty) - 1), ", ")
                 if i < len(items) { bound = items[i] }
             }
-            env_bind(c, names[i], bound)
+            bind_local(c, names[i], bound)
             i += 1
         }
         return
@@ -868,7 +922,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
             bound = substr(source, 0, len(source) - 1)
         }
         let mark = env_mark(c)
-        env_bind(c, header_rest(node), bound)
+        bind_local(c, header_rest(node), bound)
         for stmt in node.kids[1].kids { check_stmt(c, stmt) }
         env_restore(c, mark)
         check_block(c, node.kids[2])
@@ -886,7 +940,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if is_map_ty(source) { bound = "str" }
         if source == "str" { bound = "str" }
         let mark = env_mark(c)
-        env_bind(c, header_rest(node), bound)
+        bind_local(c, header_rest(node), bound)
         for stmt in node.kids[1].kids { check_stmt(c, stmt) }
         env_restore(c, mark)
         return
@@ -904,8 +958,8 @@ fn check_stmt(c: Checker, node: Node) -> void {
             second = map_value_ty(source)
         }
         let mark = env_mark(c)
-        env_bind(c, word_at(node.text, 1), first)
-        env_bind(c, word_at(node.text, 2), second)
+        bind_local(c, word_at(node.text, 1), first)
+        bind_local(c, word_at(node.text, 2), second)
         for stmt in node.kids[1].kids { check_stmt(c, stmt) }
         env_restore(c, mark)
         return
@@ -953,7 +1007,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
                 let bound = word_at(kid.text, 1)
                 let bound_ty = after_words(kid.text, 1)
                 if bound != "" {
-                    env_bind(c, bound, bound_ty == "" ? "str" : bound_ty)
+                    bind_local(c, bound, bound_ty == "" ? "str" : bound_ty)
                 }
                 for stmt in kid.kids { check_stmt(c, stmt) }
                 env_restore(c, mark)
@@ -1118,10 +1172,13 @@ fn collect_and_check(loader: Loader) -> void {
     let empty_globals: {str: str} = {}
     let empty_supers: {str: str} = {}
     let empty_captures: {str: str} = {}
+    let empty_flags: [bool] = []
+    let empty_externs: {str: str} = {}
     let c = Checker{fns: empty_fns, records: empty_records,
         enums: empty_enums, consts: empty_consts, globals: empty_globals,
         supers: empty_supers, captures: empty_captures,
-        env_names: empty_names, env_types: empty_types, ret_type: ""}
+        env_names: empty_names, env_types: empty_types,
+        env_flags: empty_flags, externs: empty_externs, ret_type: ""}
     // Fungsi modul std yang diimpor: signature penuh (nama
     // parameter, tipe argumen, tipe hasil) dari deklarasi std di
     // compiler, jadi argumen std dicek sama seperti fungsi
@@ -1149,7 +1206,15 @@ fn collect_and_check(loader: Loader) -> void {
             }
         }
     }
+    // Deklarasi dikumpulkan dulu, lalu didaftarkan per fase
+    // dengan urutan yang sama seperti compiler (record, enum,
+    // field, const, extern, fungsi) supaya tabrakan nama
+    // dilaporkan dengan pesan yang sama apa pun urutan sumbernya.
     let functions: [Node] = []
+    let record_nodes: [Node] = []
+    let enum_nodes: [Node] = []
+    let const_nodes: [Node] = []
+    let extern_nodes: [Node] = []
     let toplevel = nd("toplevel", "toplevel")
     let has_toplevel = false
     let module_index = 0
@@ -1162,60 +1227,13 @@ fn collect_and_check(loader: Loader) -> void {
             // Sudah diikuti loader; deklarasinya ada di modules.
         } else if node.kind == "record" || node.kind == "interface"
             || node.kind == "trait" {
-            let fields: [str] = []
-            for kid in node.kids {
-                if kid.kind == "field" {
-                    fields = append(fields, word_at(kid.text, 1) + "="
-                        + after_words(kid.text, 1))
-                }
-            }
-            let record_name = strip_generic(word_at(node.text, 1))
-            c.records[record_name] = join(fields, ";")
-            // "record Dog extends Animal" / "record Animal
-            // implements Speaker,Greeter": supertype langsung.
-            let words = split(node.text, " ")
-            let sups: [str] = []
-            let wi = 2
-            while wi < len(words) {
-                if words[wi] == "extends" && wi + 1 < len(words) {
-                    sups = append(sups, strip_generic(words[wi + 1]))
-                    wi += 1
-                } else if words[wi] == "implements" && wi + 1 < len(words) {
-                    for sup in split(words[wi + 1], ",") {
-                        sups = append(sups, strip_generic(sup))
-                    }
-                    wi += 1
-                }
-                wi += 1
-            }
-            if len(sups) > 0 {
-                c.supers[record_name] = join(sups, " ")
-            }
+            record_nodes = append(record_nodes, node)
         } else if node.kind == "enum" {
-            c.enums[word_at(node.text, 1)] = after_words(node.text, 1)
+            enum_nodes = append(enum_nodes, node)
         } else if node.kind == "const" {
-            let annotation = after_words(node.text, 1)
-            c.consts[word_at(node.text, 1)] = annotation == ""
-                ? infer(c, node.kids[0]) : annotation
+            const_nodes = append(const_nodes, node)
         } else if node.kind == "extern" {
-            let name = word_at(node.text, len(split(node.text, " ")) - 1)
-            let sig = "void"
-            for kid in node.kids {
-                if kid.kind == "param" {
-                    // Varargs extern (...args: ptr) menerima tipe
-                    // apa pun di titik panggil, seperti compiler.
-                    let param_ty = after_words(kid.text, 1)
-                    if starts_with(word_at(kid.text, 1), "...") {
-                        param_ty = "...[unknown]"
-                    }
-                    sig += ";" + replace(word_at(kid.text, 1), "...", "")
-                        + "\t" + param_ty
-                }
-                if kid.kind == "returns" {
-                    sig = header_rest(kid) + substr(sig, 4, len(sig))
-                }
-            }
-            c.fns[name] = sig
+            extern_nodes = append(extern_nodes, node)
         } else if node.kind == "fn" {
             if !is_entry && fn_name_of(node) == "main" {
                 check_fail("imported file may only declare functions, "
@@ -1223,25 +1241,6 @@ fn collect_and_check(loader: Loader) -> void {
                     + "statements or main")
             }
             functions = append(functions, node)
-            let sig = ""
-            for kid in node.kids {
-                if kid.kind == "returns" { sig = header_rest(kid) }
-            }
-            if starts_with(node.text, "async fn ") && sig != "" {
-                sig = "Future<" + sig + ">"
-            }
-            for kid in node.kids {
-                if kid.kind == "param" {
-                    let ty = after_words(kid.text, 1)
-                    if starts_with(word_at(kid.text, 1), "...") {
-                        ty = "..." + ty
-                    }
-                    if len(kid.kids) > 0 { ty += "=" }
-                    sig += ";" + replace(word_at(kid.text, 1), "...", "")
-                        + "\t" + ty
-                }
-            }
-            c.fns[strip_generic(fn_name_of(node))] = sig
         } else if node.kind == "toplevel" {
             if !is_entry {
                 check_fail("imported file may only declare functions, "
@@ -1252,6 +1251,290 @@ fn collect_and_check(loader: Loader) -> void {
             has_toplevel = true
         }
     }
+    }
+    // Fase record/interface/trait.
+    for node in record_nodes {
+        let record_name = strip_generic(word_at(node.text, 1))
+        if is_decl_builtin(record_name) || record_name in ["int",
+            "float", "bool", "str", "bytes", "void", "main", "record"]
+            || map_has(c.records, record_name) {
+            check_fail("record '" + record_name
+                + "' already exists or is reserved")
+        }
+        let fields: [str] = []
+        for kid in node.kids {
+            if kid.kind == "field" {
+                fields = append(fields, word_at(kid.text, 1) + "="
+                    + after_words(kid.text, 1))
+            }
+        }
+        c.records[record_name] = join(fields, ";")
+        // "record Dog extends Animal" / "record Animal
+        // implements Speaker,Greeter": supertype langsung.
+        let words = split(node.text, " ")
+        let sups: [str] = []
+        let wi = 2
+        while wi < len(words) {
+            if words[wi] == "extends" && wi + 1 < len(words) {
+                sups = append(sups, strip_generic(words[wi + 1]))
+                wi += 1
+            } else if words[wi] == "implements" && wi + 1 < len(words) {
+                for sup in split(words[wi + 1], ",") {
+                    sups = append(sups, strip_generic(sup))
+                }
+                wi += 1
+            }
+            wi += 1
+        }
+        if len(sups) > 0 {
+            c.supers[record_name] = join(sups, " ")
+        }
+    }
+    // Fase enum, termasuk varian berulang.
+    for node in enum_nodes {
+        let enum_name = word_at(node.text, 1)
+        if is_decl_builtin(enum_name) || enum_name in ["int",
+            "float", "bool", "str", "bytes", "void", "main",
+            "record", "enum"] || map_has(c.records, enum_name)
+            || map_has(c.enums, enum_name) {
+            check_fail("enum '" + enum_name
+                + "' already exists or is reserved")
+        }
+        let seen_variants: [str] = []
+        for variant in split(after_words(node.text, 1), " ") {
+            if variant != "" {
+                if variant in seen_variants {
+                    check_fail("enum '" + enum_name
+                        + "' repeats variant '" + variant + "'")
+                }
+                seen_variants = append(seen_variants, variant)
+            }
+        }
+        c.enums[enum_name] = after_words(node.text, 1)
+    }
+    // Field berulang, field void, dan field warisan berulang.
+    for node in record_nodes {
+        let record_name = strip_generic(word_at(node.text, 1))
+        let seen_fields: [str] = []
+        for kid in node.kids {
+            if kid.kind == "field" {
+                let field_name = word_at(kid.text, 1)
+                if field_name in seen_fields {
+                    check_fail("record '" + record_name
+                        + "' repeats field '" + field_name + "'")
+                }
+                seen_fields = append(seen_fields, field_name)
+                if after_words(kid.text, 1) == "void" {
+                    check_fail("field '" + field_name
+                        + "' cannot be void")
+                }
+            }
+        }
+        for sup in super_closure(c, record_name) {
+            if map_has(c.records, sup) {
+                for part in split(c.records[sup], ";") {
+                    let eq = index_of(part, "=")
+                    if eq > 0 && substr(part, 0, eq) in seen_fields {
+                        check_fail("record '" + record_name
+                            + "' repeats inherited field '"
+                            + substr(part, 0, eq) + "'")
+                    }
+                }
+            }
+        }
+    }
+    // Fase const: nama didaftarkan semua dulu, lalu nilai harus
+    // literal int/float/bool/str (boleh dinegasi) atau rujukan
+    // const lain tanpa siklus, dan cocok dengan anotasinya.
+    for node in const_nodes {
+        let const_name = word_at(node.text, 1)
+        if is_decl_builtin(const_name) || const_name in ["int",
+            "float", "bool", "str", "bytes", "void", "main",
+            "record", "const"] || map_has(c.records, const_name)
+            || map_has(c.enums, const_name)
+            || map_has(c.consts, const_name) {
+            check_fail("const '" + const_name
+                + "' already exists or is reserved")
+        }
+        let annotation = after_words(node.text, 1)
+        c.consts[const_name] = annotation == "" ? "unknown"
+            : annotation
+    }
+    for node in const_nodes {
+        let const_name = word_at(node.text, 1)
+        let current = node
+        let seen_consts: [str] = []
+        let value_ty = ""
+        while value_ty == "" {
+            let cur_name = word_at(current.text, 1)
+            if cur_name in seen_consts {
+                check_fail("const '" + cur_name + "' refers to itself")
+            }
+            seen_consts = append(seen_consts, cur_name)
+            let init = current.kids[0]
+            if init.kind == "var" {
+                let target = header_rest(init)
+                let found: [Node] = []
+                for cand in const_nodes {
+                    if word_at(cand.text, 1) == target {
+                        found = append(found, cand)
+                    }
+                }
+                if len(found) == 0 {
+                    check_fail("const '" + cur_name
+                        + "' refers to unknown const '" + target + "'")
+                }
+                current = found[0]
+            } else if init.kind == "int" {
+                value_ty = "int"
+            } else if init.kind == "float" {
+                value_ty = "float"
+            } else if init.kind == "bool" {
+                value_ty = "bool"
+            } else if init.kind == "str" || init.kind == "template" {
+                value_ty = "str"
+            } else if init.kind == "unary"
+                && header_rest(init) == "-" {
+                let operand = init.kids[0]
+                if operand.kind == "int" {
+                    value_ty = "int"
+                } else if operand.kind == "float" {
+                    value_ty = "float"
+                } else {
+                    check_fail("const '" + cur_name
+                        + "' must be a literal")
+                }
+            } else {
+                check_fail("const '" + cur_name + "' must be an int, "
+                    + "float, bool or str literal")
+            }
+        }
+        let annotation = after_words(node.text, 1)
+        if annotation != "" && annotation != value_ty {
+            check_fail("const '" + const_name + "': expected "
+                + annotation + ", got " + value_ty)
+        }
+        if annotation == "" {
+            c.consts[const_name] = value_ty
+        }
+    }
+    // Fase extern: nama builtin hanya boleh untuk fungsi math C,
+    // awalan gc_/gw_ terlarang, parameter tidak boleh berulang.
+    for node in extern_nodes {
+        let name = word_at(node.text, len(split(node.text, " ")) - 1)
+        let math_extern = name in ["sqrt", "pow", "floor", "ceil",
+            "round", "trunc", "log", "exp", "sin", "cos", "tan",
+            "asin", "acos", "atan", "atan2", "abs"]
+        if (is_decl_builtin(name) && !math_extern) || name in ["int",
+            "float", "bool", "str", "bytes", "void", "main",
+            "record", "const", "extern"]
+            || starts_with(name, "gc_") || starts_with(name, "gw_")
+            || map_has(c.records, name) || map_has(c.enums, name)
+            || map_has(c.consts, name) || map_has(c.externs, name) {
+            check_fail("extern '" + name
+                + "' already exists or is reserved")
+        }
+        let seen_params: [str] = []
+        let param_total = 0
+        for kid in node.kids {
+            if kid.kind == "param" { param_total += 1 }
+        }
+        let param_index = 0
+        let sig = "void"
+        for kid in node.kids {
+            if kid.kind == "param" {
+                let param_name = word_at(kid.text, 1)
+                let variadic = starts_with(param_name, "...")
+                if !(variadic && param_index + 1 == param_total) {
+                    if param_name in seen_params {
+                        check_fail("extern '" + name
+                            + "' repeats parameter '" + param_name
+                            + "'")
+                    }
+                    seen_params = append(seen_params, param_name)
+                }
+                param_index += 1
+                // Varargs extern (...args: ptr) menerima tipe
+                // apa pun di titik panggil, seperti compiler.
+                let param_ty = after_words(kid.text, 1)
+                if variadic { param_ty = "...[unknown]" }
+                sig += ";" + replace(param_name, "...", "")
+                    + "\t" + param_ty
+            }
+            if kid.kind == "returns" {
+                sig = header_rest(kid) + substr(sig, 4, len(sig))
+            }
+        }
+        c.externs[name] = sig
+        c.fns[name] = sig
+    }
+    // Fase fungsi (termasuk method Record.nama dan lambda
+    // terangkat): tabrakan dengan builtin inti, record, enum,
+    // const, extern, fungsi/std lain ditolak; tanda tangan main,
+    // parameter void, urutan default, dan generic tanpa return
+    // juga dicek di sini seperti compiler.
+    for node in functions {
+        let raw_name = fn_name_of(node)
+        let name = strip_generic(raw_name)
+        let is_lambda = starts_with(name, "__lambda_")
+        if !is_lambda && (is_core_builtin(name) || name == "record"
+            || map_has(c.records, name) || map_has(c.enums, name)
+            || map_has(c.consts, name) || map_has(c.externs, name)
+            || map_has(c.fns, name)) {
+            check_fail("function '" + name + "' already exists")
+        }
+        let sig = ""
+        let param_total = 0
+        for kid in node.kids {
+            if kid.kind == "returns" { sig = header_rest(kid) }
+            if kid.kind == "param" { param_total += 1 }
+        }
+        if name == "main" && (param_total > 0
+            || (sig != "" && sig != "void")) {
+            check_fail("main must take no arguments and return void")
+        }
+        let seen_default = false
+        let param_index = 0
+        for kid in node.kids {
+            if kid.kind == "param" {
+                let param_name = replace(word_at(kid.text, 1),
+                    "...", "")
+                let ty = after_words(kid.text, 1)
+                if ty == "void" {
+                    check_fail("parameter '" + param_name
+                        + "' cannot be void")
+                }
+                let has_default = len(kid.kids) > 0
+                if has_default { seen_default = true }
+                let variadic = starts_with(word_at(kid.text, 1), "...")
+                if seen_default && !has_default
+                    && !(variadic && param_index + 1 == param_total) {
+                    check_fail("parameter '" + param_name
+                        + "' without a default cannot follow a "
+                        + "default parameter")
+                }
+                param_index += 1
+            }
+        }
+        if index_of(raw_name, "[") > 0 && sig == "" {
+            check_fail("generic function '" + name
+                + "' needs an explicit return type")
+        }
+        if starts_with(node.text, "async fn ") && sig != "" {
+            sig = "Future<" + sig + ">"
+        }
+        for kid in node.kids {
+            if kid.kind == "param" {
+                let ty = after_words(kid.text, 1)
+                if starts_with(word_at(kid.text, 1), "...") {
+                    ty = "..." + ty
+                }
+                if len(kid.kids) > 0 { ty += "=" }
+                sig += ";" + replace(word_at(kid.text, 1), "...", "")
+                    + "\t" + ty
+            }
+        }
+        c.fns[name] = sig
     }
     // Ikat let tingkat atas dulu: badan lambda terangkat
     // menangkapnya, dan lambda dicek sebagai fungsi biasa.
@@ -1357,10 +1640,20 @@ fn collect_and_check(loader: Loader) -> void {
 
 // Cek satu fungsi biasa: parameter terikat, ret_type dari sig.
 fn check_function(c: Checker, function: Node) -> void {
-    let mark = env_mark(c)
+    // Lingkungan bersih per fungsi: let tingkat atas milik main,
+    // jadi lokal fungsi boleh memakai nama yang sama dengannya.
+    let saved_names = c.env_names
+    let saved_types = c.env_types
+    let saved_flags = c.env_flags
+    let empty_names: [str] = []
+    let empty_types: [str] = []
+    let empty_flags: [bool] = []
+    c.env_names = empty_names
+    c.env_types = empty_types
+    c.env_flags = empty_flags
     for kid in function.kids {
         if kid.kind == "param" {
-            env_bind(c, replace(word_at(kid.text, 1), "...", ""),
+            bind_local(c, replace(word_at(kid.text, 1), "...", ""),
                 after_words(kid.text, 1))
         }
     }
@@ -1371,14 +1664,24 @@ fn check_function(c: Checker, function: Node) -> void {
     }
     let body = function.kids[len(function.kids) - 1]
     for stmt in body.kids { check_stmt(c, stmt) }
-    env_restore(c, mark)
+    c.env_names = saved_names
+    c.env_types = saved_types
+    c.env_flags = saved_flags
 }
 
 // Cek lambda terangkat dengan snapshot tangkapannya; return
 // tanpa anotasi ditebak dulu dari badan dengan tangkapan itu.
 fn check_lambda(c: Checker, function: Node) -> void {
     let name = fn_name_of(function)
-    let mark = env_mark(c)
+    let saved_names = c.env_names
+    let saved_types = c.env_types
+    let saved_flags = c.env_flags
+    let empty_names: [str] = []
+    let empty_types: [str] = []
+    let empty_flags: [bool] = []
+    c.env_names = empty_names
+    c.env_types = empty_types
+    c.env_flags = empty_flags
     if map_has(c.captures, name) && c.captures[name] != "" {
         for entry in split(c.captures[name], ";") {
             let tab = index_of(entry, "\t")
@@ -1390,7 +1693,7 @@ fn check_lambda(c: Checker, function: Node) -> void {
     }
     for kid in function.kids {
         if kid.kind == "param" {
-            env_bind(c, replace(word_at(kid.text, 1), "...", ""),
+            bind_local(c, replace(word_at(kid.text, 1), "...", ""),
                 after_words(kid.text, 1))
         }
     }
@@ -1403,7 +1706,9 @@ fn check_lambda(c: Checker, function: Node) -> void {
     c.ret_type = split(sig, ";")[0]
     let body = function.kids[len(function.kids) - 1]
     for stmt in body.kids { check_stmt(c, stmt) }
-    env_restore(c, mark)
+    c.env_names = saved_names
+    c.env_types = saved_types
+    c.env_flags = saved_flags
 }
 
 fn main() {

@@ -1,0 +1,3 @@
+record A { x: int, fn m(self: int) -> int = self }
+let a = A{x: 1}
+print(a.m(2))

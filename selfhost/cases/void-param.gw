@@ -1,0 +1,2 @@
+fn f(a: void) -> int = 1
+print(f(1))

@@ -1,0 +1,9 @@
+let s = "halo"
+print(len(s), s[0], s[3], s[1:3], s[:2], s[2:], s[:])
+let u = "éx"
+print(len(u), u[0], u[1], u[0:1], u[1:])
+print(contains(s, "al"), contains(s, "z"), starts_with(s, "ha"), ends_with(s, "lo"), ends_with(s, "x"))
+let t = "a"
+t += "b"
+print(t, t + "c", str(42), str(true), str(false))
+print(-7 / 2, -7 % 2, 7 % -2, abs(-5))

@@ -1,0 +1,16 @@
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fn faktorial(n: int) -> int {
+    if n <= 1 { return 1 }
+    return n * faktorial(n - 1)
+}
+fn gcd(a: int, b: int) -> int {
+    if b == 0 { return a }
+    return gcd(b, a % b)
+}
+print(fib(15), faktorial(10), gcd(1071, 462))
+for i in range(8) {
+    print(i, fib(i))
+}

@@ -1,0 +1,1 @@
+record 'B' repeats inherited field 'x'

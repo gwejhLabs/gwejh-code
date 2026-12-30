@@ -1,0 +1,3 @@
+extern fn foo(x: int) -> int
+let foo = 2
+print(foo)

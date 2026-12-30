@@ -1,0 +1,3 @@
+record A { x: int }
+fn f(A: int) -> int = A
+print(f(2))

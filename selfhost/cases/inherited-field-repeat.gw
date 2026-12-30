@@ -1,0 +1,4 @@
+record A { x: int }
+record B extends A { x: int }
+let b = B{x: 1}
+print(b)

@@ -1,29 +1,39 @@
 // Self-hosting, tahap 4: emitter C subset, ditulis dalam Gwejh Code
-// di atas AST parselib.gw. Subset: fungsi int/bool/str/str?, let
-// (termasuk anotasi str? = "halo"/none), assign, if/while/for-range,
-// return, print (str? tercetak some(halo)/none persis native, bool
-// tercetak true/false), operator biner/unary, ?? dan is_none untuk
-// str?, panggilan fungsi (parameter dan hasil str? didukung). Di
-// luar subset ditolak dengan pesan jelas, bukan diam-diam salah.
-// Bukti: sh selfhost/cek.sh mengompilasi hasil emit dengan cc dan
-// membandingkan keluaran dengan gw run.
+// di atas AST parselib.gw. Subset: fungsi int/bool/str/str?/float
+// dan array [int]/[str]/[bool]/[float] (literal termasuk kosong
+// berkonteks, index, slice, len, append, gabung +, kesamaan,
+// for-in, print, parameter dan hasil fungsi), let (termasuk
+// anotasi), assign (termasuk gabungan int/float/str), if/while/
+// for-range (1-2 argumen, batas dievaluasi sekali), return, print
+// (str? tercetak some(halo)/none, bool true/false, float dan array
+// persis native), operator biner/unary, ?? dan is_none untuk str?,
+// index/slice/len str per codepoint UTF-8, dan builtin len, append,
+// sort, reverse, join, split, sum, min, max, abs, str, int, float,
+// contains, starts_with, ends_with. Di luar subset (array bersarang,
+// map, record, enum, const, tipe tak dikenal, panggilan tak dikenal)
+// ditolak dengan pesan jelas, bukan diam-diam salah.
+// Bukti: sh selfhost/cek.sh dan selfhost/emit-cases/cek-emit.sh
+// mengompilasi hasil emit dengan cc dan membandingkan keluaran
+// dengan gw run.
 //
 // Representasi C: str? adalah const char * dengan none = NULL dan
-// some(x) = x, jadi str masuk ke str? tanpa konversi. Kesamaan str?
-// membandingkan isi (some("halo") == some("halo")), bukan alamat.
+// some(x) = x. Array adalah struct {data, len} per tipe elemen;
+// append/slice/sort/reverse/gabung selalu menyalin, jadi semantik
+// immutable native terjaga walau assign berbagi penunjuk. Float
+// dicetak %.15g lalu ".0" ditambah bila tak ada titik/eksponen,
+// sama dengan keluaran native (3.0, 0.333333333333333, 1e+20).
 
 import "parselib.gw"
 
-// Keadaan emitter per fungsi: variabel str/str?/bool yang dikenal,
-// signature semua fungsi (untuk print/panggilan), dan tipe hasil
-// fungsi yang sedang diemit (untuk memeriksa return).
+// Keadaan emitter per fungsi: tipe variabel yang dikenal, signature
+// semua fungsi, tipe hasil fungsi yang sedang diemit, dan penghitung
+// nama sementara unik (map supaya mutasinya terlihat pemanggil).
 record EmitCtx {
-    str_vars: {str: bool},
-    opt_vars: {str: bool},
-    bool_vars: {str: bool},
+    var_types: {str: str},
     fn_rets: {str: str},
     fn_params: {str: str},
-    ret_type: str
+    ret_type: str,
+    counter: {str: int}
 }
 
 fn emit_fail(msg: str) -> str {
@@ -37,11 +47,56 @@ fn node_rest(node: Node) -> str {
     return space < 0 ? "" : substr(node.text, space + 1, len(node.text))
 }
 
+fn fresh(ctx: EmitCtx, prefix: str) -> str {
+    ctx.counter["n"] = ctx.counter["n"] + 1
+    return "_gw_" + prefix + str(ctx.counter["n"])
+}
+
+fn is_array_type(ty: str) -> bool {
+    return len(ty) > 2 && substr(ty, 0, 1) == "[" &&
+        substr(ty, len(ty) - 1, len(ty)) == "]"
+}
+
+fn elem_type(ty: str) -> str {
+    return substr(ty, 1, len(ty) - 1)
+}
+
+fn supported_type(ty: str) -> bool {
+    if ty == "int" || ty == "bool" || ty == "str" || ty == "str?" ||
+        ty == "float" || ty == "void" || ty == "" {
+        return true
+    }
+    if is_array_type(ty) {
+        let elem = elem_type(ty)
+        return elem == "int" || elem == "str" || elem == "bool" ||
+            elem == "float"
+    }
+    return false
+}
+
+// Akhiran helper C per tipe array: [int]=i, [str]=s, [bool]=b,
+// [float]=f.
+fn arr_suffix(ty: str) -> str {
+    let elem = elem_type(ty)
+    if elem == "int" { return "i" }
+    if elem == "str" { return "s" }
+    if elem == "bool" { return "b" }
+    return "f"
+}
+
 fn c_type(gw_type: str) -> str {
     if gw_type == "int" { return "long long" }
     if gw_type == "bool" { return "int" }
+    if gw_type == "float" { return "double" }
     if gw_type == "str" || gw_type == "str?" { return "const char *" }
     if gw_type == "void" || gw_type == "" { return "void" }
+    if is_array_type(gw_type) && supported_type(gw_type) {
+        let sfx = arr_suffix(gw_type)
+        if sfx == "i" { return "GwArrI" }
+        if sfx == "s" { return "GwArrS" }
+        if sfx == "b" { return "GwArrB" }
+        return "GwArrF"
+    }
     return emit_fail("tipe " + gw_type)
 }
 
@@ -49,223 +104,728 @@ fn is_none_node(node: Node) -> bool {
     return node.kind == "var" && node_rest(node) == "none"
 }
 
-fn is_opt_node(node: Node, ctx: EmitCtx) -> bool {
-    if node.kind == "var" { return map_has(ctx.opt_vars, node_rest(node)) }
-    if node.kind == "call" {
+// Tipe nilai simpul: int/bool/str/str?/float/[elem]/none/[] (array
+// kosong belum bertipe), atau "" bila tak dikenal/tak didukung.
+// Tidak gagal sendiri; pemeriksaan subset ada di emit_expr.
+fn node_type(node: Node, ctx: EmitCtx) -> str {
+    if node.kind == "int" { return "int" }
+    if node.kind == "float" { return "float" }
+    if node.kind == "bool" { return "bool" }
+    if node.kind == "str" { return "str" }
+    if node.kind == "var" {
+        if is_none_node(node) { return "none" }
         let name = node_rest(node)
-        return map_has(ctx.fn_rets, name) && ctx.fn_rets[name] == "str?"
+        return map_has(ctx.var_types, name) ? ctx.var_types[name] : ""
+    }
+    if node.kind == "array" {
+        if len(node.kids) == 0 { return "[]" }
+        return "[" + node_type(node.kids[0], ctx) + "]"
+    }
+    if node.kind == "index" {
+        let base = node_type(node.kids[0], ctx)
+        if base == "str" { return "str" }
+        if is_array_type(base) { return elem_type(base) }
+        return ""
+    }
+    if node.kind == "slice" {
+        return node_type(node.kids[0], ctx)
+    }
+    if node.kind == "unary" {
+        if node_rest(node) == "!" { return "bool" }
+        return node_type(node.kids[0], ctx)
     }
     if node.kind == "choose" {
-        return is_opt_node(node.kids[1], ctx) || is_opt_node(node.kids[2], ctx)
-    }
-    if node.kind == "binary" && node_rest(node) == "??" {
-        return is_opt_node(node.kids[1], ctx)
-    }
-    return false
-}
-
-fn is_str_node(node: Node, ctx: EmitCtx) -> bool {
-    if node.kind == "str" { return true }
-    if node.kind == "var" { return map_has(ctx.str_vars, node_rest(node)) }
-    if node.kind == "call" {
-        let name = node_rest(node)
-        return map_has(ctx.fn_rets, name) && ctx.fn_rets[name] == "str"
-    }
-    if node.kind == "choose" {
-        return is_str_node(node.kids[1], ctx) && is_str_node(node.kids[2], ctx)
-    }
-    if node.kind == "binary" && node_rest(node) == "??" {
-        return is_str_node(node.kids[1], ctx)
-    }
-    if node.kind == "binary" && node_rest(node) == "+" {
-        return is_str_node(node.kids[0], ctx) && is_str_node(node.kids[1], ctx)
-    }
-    return false
-}
-
-fn is_bool_node(node: Node, ctx: EmitCtx) -> bool {
-    if node.kind == "bool" { return true }
-    if node.kind == "var" { return map_has(ctx.bool_vars, node_rest(node)) }
-    if node.kind == "call" {
-        let name = node_rest(node)
-        if name == "is_none" { return true }
-        return map_has(ctx.fn_rets, name) && ctx.fn_rets[name] == "bool"
-    }
-    if node.kind == "unary" { return node_rest(node) == "!" }
-    if node.kind == "choose" {
-        return is_bool_node(node.kids[1], ctx) && is_bool_node(node.kids[2], ctx)
+        let a = node_type(node.kids[1], ctx)
+        let b = node_type(node.kids[2], ctx)
+        if a == "[]" { return b }
+        if b == "[]" { return a }
+        if a == "none" && b == "str" { return "str?" }
+        if b == "none" && a == "str" { return "str?" }
+        return a
     }
     if node.kind == "binary" {
         let op = node_rest(node)
-        return op == "==" || op == "!=" || op == "<" || op == ">" ||
-            op == "<=" || op == ">=" || op == "&&" || op == "||"
+        let lt = node_type(node.kids[0], ctx)
+        let rt = node_type(node.kids[1], ctx)
+        if op == "??" { return rt == "str?" || rt == "none" ? "str?" : "str" }
+        if op == "==" || op == "!=" || op == "<" || op == ">" ||
+            op == "<=" || op == ">=" || op == "&&" || op == "||" {
+            return "bool"
+        }
+        if op == "+" && lt == "str" && rt == "str" { return "str" }
+        if op == "+" && is_array_type(lt) { return lt }
+        if op == "+" && lt == "[]" { return rt }
+        return lt
     }
-    return false
+    if node.kind == "call" {
+        let name = node_rest(node)
+        if name == "is_none" || name == "contains" ||
+            name == "starts_with" || name == "ends_with" {
+            return "bool"
+        }
+        if name == "len" || name == "int" { return "int" }
+        if name == "float" { return "float" }
+        if name == "str" || name == "join" { return "str" }
+        if name == "split" { return "[str]" }
+        if name == "append" {
+            if len(node.kids) == 2 {
+                let base = node_type(node.kids[0], ctx)
+                if base != "[]" { return base }
+                return "[" + node_type(node.kids[1], ctx) + "]"
+            }
+            return ""
+        }
+        if name == "sort" || name == "reverse" {
+            return len(node.kids) == 1 ? node_type(node.kids[0], ctx) : ""
+        }
+        if name == "sum" {
+            if len(node.kids) == 1 {
+                let base = node_type(node.kids[0], ctx)
+                return is_array_type(base) ? elem_type(base) : ""
+            }
+            return ""
+        }
+        if name == "abs" || name == "min" || name == "max" {
+            if len(node.kids) == 0 { return "" }
+            let first = node_type(node.kids[0], ctx)
+            if len(node.kids) == 1 && is_array_type(first) {
+                return elem_type(first)
+            }
+            return first
+        }
+        return map_has(ctx.fn_rets, name) ? ctx.fn_rets[name] : ""
+    }
+    return ""
 }
 
-// Jenis nilai simpul untuk pemeriksaan subset: "str?", "str",
-// "bool", "none", atau "" (int / tidak dikenal).
-fn node_kind_of(node: Node, ctx: EmitCtx) -> str {
-    if is_none_node(node) { return "none" }
-    if is_opt_node(node, ctx) { return "str?" }
-    if is_str_node(node, ctx) { return "str" }
-    if is_bool_node(node, ctx) { return "bool" }
-    return ""
+fn is_opt_node(node: Node, ctx: EmitCtx) -> bool {
+    return node_type(node, ctx) == "str?"
+}
+
+fn is_str_node(node: Node, ctx: EmitCtx) -> bool {
+    return node_type(node, ctx) == "str"
+}
+
+fn is_bool_node(node: Node, ctx: EmitCtx) -> bool {
+    return node_type(node, ctx) == "bool"
 }
 
 // Bolehkah nilai `value` masuk ke tempat bertipe `want`?
 fn kind_fits(want: str, value: Node, ctx: EmitCtx) -> bool {
-    let got = node_kind_of(value, ctx)
+    let got = node_type(value, ctx)
     if want == "str?" { return got == "str?" || got == "str" || got == "none" }
-    if want == "str" { return got == "str" }
-    if want == "bool" { return got == "bool" }
-    if want == "int" { return got == "" }
+    if is_array_type(want) && got == "[]" { return true }
+    return got == want
+}
+
+fn strip_us(text: str) -> str {
+    let out = ""
+    for i in range(len(text)) {
+        let ch = substr(text, i, i + 1)
+        if ch != "_" { out = out + ch }
+    }
+    return out
+}
+
+// Emit ekspresi; `want` adalah tipe konteks (anotasi, parameter,
+// hasil, cabang) supaya array kosong tahu tipe elemennya.
+// Ada panggilan di simpul ini? Urutan evaluasi C untuk argumen dan
+// operand tidak ditentukan, native kiri-ke-kanan, jadi ekspresi
+// berpanggilan diurutkan lewat sementara.
+fn contains_call(node: Node) -> bool {
+    if node.kind == "call" { return true }
+    for kid in node.kids {
+        if contains_call(kid) { return true }
+    }
     return false
 }
 
-fn emit_expr(node: Node, ctx: EmitCtx) -> str {
-    if node.kind == "int" { return node_rest(node) }
-    if node.kind == "float" { return node_rest(node) }
+fn decl_of(ty: str, name: str) -> str {
+    let decl = c_type(ty)
+    let sep = substr(decl, len(decl) - 1, len(decl)) == "*" ? "" : " "
+    return decl + sep + name
+}
+
+// Panggilan helper dua argumen dengan urutan kiri-ke-kanan terjaga.
+fn emit_call2(helper: str, left: Node, lty: str, right: Node,
+    rty: str, ctx: EmitCtx) -> str {
+    let l = emit_expr_want(left, ctx, lty)
+    let r = emit_expr_want(right, ctx, rty)
+    if !contains_call(left) && !contains_call(right) {
+        return helper + "(" + l + ", " + r + ")"
+    }
+    let a = fresh(ctx, "a")
+    let b = fresh(ctx, "b")
+    return "({ " + decl_of(lty, a) + " = " + l + "; " +
+        decl_of(rty, b) + " = " + r + "; " + helper + "(" + a +
+        ", " + b + "); })"
+}
+
+fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
+    if node.kind == "int" {
+        if strip_us(node_rest(node)) == "-9223372036854775808" {
+            return "(-9223372036854775807LL - 1LL)"
+        }
+        return strip_us(node_rest(node)) + "LL"
+    }
+    if node.kind == "float" { return strip_us(node_rest(node)) }
     if node.kind == "bool" { return node_rest(node) == "true" ? "1" : "0" }
     if node.kind == "str" { return node_rest(node) }
     if node.kind == "var" {
         if is_none_node(node) { return "NULL" }
-        return node_rest(node)
+        let name = node_rest(node)
+        if !map_has(ctx.var_types, name) {
+            return emit_fail("variabel tak dikenal " + name)
+        }
+        return name
+    }
+    if node.kind == "array" {
+        let ty = is_array_type(want) ? want : node_type(node, ctx)
+        if !supported_type(ty) || !is_array_type(ty) {
+            if len(node.kids) == 0 {
+                return emit_fail("array kosong butuh anotasi atau konteks tipe")
+            }
+            return emit_fail("tipe array " + ty)
+        }
+        let elem = elem_type(ty)
+        let tmp = fresh(ctx, "a")
+        let out = "({ " + c_type(ty) + " " + tmp + "; " + tmp + ".len = " +
+            str(len(node.kids)) + "; " + tmp + ".data = " +
+            (len(node.kids) == 0 ? "NULL" :
+                "malloc(sizeof(" + c_type(elem) + ") * " +
+                str(len(node.kids)) + ")") + "; "
+        for i in range(len(node.kids)) {
+            if !kind_fits(elem, node.kids[i], ctx) {
+                return emit_fail("elemen array " + str(i + 1) +
+                    " butuh " + elem)
+            }
+            out = out + tmp + ".data[" + str(i) + "] = " +
+                emit_expr_want(node.kids[i], ctx, elem) + "; "
+        }
+        return out + tmp + "; })"
+    }
+    if node.kind == "index" {
+        let base = node.kids[0]
+        let bt = node_type(base, ctx)
+        if node_type(node.kids[1], ctx) != "int" {
+            return emit_fail("index butuh int")
+        }
+        if bt == "str" {
+            return emit_call2("gw_str_at", base, "str", node.kids[1],
+                "int", ctx)
+        }
+        if is_array_type(bt) && supported_type(bt) {
+            let tmp = fresh(ctx, "t")
+            return "({ " + c_type(bt) + " " + tmp + " = " +
+                emit_expr_want(base, ctx, bt) + "; " + tmp +
+                ".data[gw_bounds(" + tmp + ".len, " +
+                emit_expr_want(node.kids[1], ctx, "int") + ")]; })"
+        }
+        return emit_fail("index untuk tipe " + bt)
+    }
+    if node.kind == "slice" {
+        let base = node.kids[0]
+        let bt = node_type(base, ctx)
+        if bt != "str" && !(is_array_type(bt) && supported_type(bt)) {
+            return emit_fail("slice untuk tipe " + bt)
+        }
+        let tmp = fresh(ctx, "t")
+        let lo = "0"
+        let hi = bt == "str" ? "gw_str_len(" + tmp + ")" : tmp + ".len"
+        if node.kids[1].kind != "missing" {
+            if node_type(node.kids[1], ctx) != "int" {
+                return emit_fail("batas slice butuh int")
+            }
+            lo = emit_expr_want(node.kids[1], ctx, "int")
+        }
+        if node.kids[2].kind != "missing" {
+            if node_type(node.kids[2], ctx) != "int" {
+                return emit_fail("batas slice butuh int")
+            }
+            hi = emit_expr_want(node.kids[2], ctx, "int")
+        }
+        let helper = bt == "str" ? "gw_str_slice" :
+            "gw_slice_" + arr_suffix(bt)
+        let lo_tmp = fresh(ctx, "lo")
+        let hi_tmp = fresh(ctx, "hi")
+        return "({ " + decl_of(bt, tmp) + " = " +
+            emit_expr_want(base, ctx, bt) + "; long long " + lo_tmp +
+            " = " + lo + "; long long " + hi_tmp + " = " + hi + "; " +
+            helper + "(" + tmp + ", " + lo_tmp + ", " + hi_tmp +
+            "); })"
     }
     if node.kind == "binary" {
-        let op = node_rest(node)
-        let left = node.kids[0]
-        let right = node.kids[1]
-        if op == "??" {
-            if !is_opt_node(left, ctx) {
-                return emit_fail("?? hanya untuk str?")
-            }
-            if !is_str_node(right, ctx) && !is_opt_node(right, ctx) &&
-                !is_none_node(right) {
-                return emit_fail("cadangan ?? harus str atau str?")
-            }
-            // Sekali evaluasi: panggilan di kiri tidak jalan dua kali.
-            return "({ const char *_gw_v = " + emit_expr(left, ctx) +
-                "; _gw_v != NULL ? _gw_v : " + emit_expr(right, ctx) + "; })"
-        }
-        if op == "==" || op == "!=" {
-            let opt_cmp = is_opt_node(left, ctx) || is_opt_node(right, ctx) ||
-                is_none_node(left) || is_none_node(right)
-            if opt_cmp {
-                if !kind_fits("str?", left, ctx) || !kind_fits("str?", right, ctx) {
-                    return emit_fail("perbandingan str? dengan bukan str/str?")
-                }
-                let same = "({ const char *_gw_a = " + emit_expr(left, ctx) +
-                    "; const char *_gw_b = " + emit_expr(right, ctx) +
-                    "; _gw_a == _gw_b || (_gw_a != NULL && _gw_b != NULL &&" +
-                    " strcmp(_gw_a, _gw_b) == 0); })"
-                return op == "==" ? same : "(!" + same + ")"
-            }
-            if is_str_node(left, ctx) || is_str_node(right, ctx) {
-                if !is_str_node(left, ctx) || !is_str_node(right, ctx) {
-                    return emit_fail("perbandingan str dengan bukan str")
-                }
-                return "(strcmp(" + emit_expr(left, ctx) + ", " +
-                    emit_expr(right, ctx) + ") " + op + " 0)"
-            }
-        }
-        if op == "+" && (is_str_node(left, ctx) || is_str_node(right, ctx)) {
-            if !is_str_node(left, ctx) || !is_str_node(right, ctx) {
-                return emit_fail("gabung str hanya dengan str (str? pakai ?? dulu)")
-            }
-            return "gw_concat(" + emit_expr(left, ctx) + ", " +
-                emit_expr(right, ctx) + ")"
-        }
-        if node_kind_of(left, ctx) != "" || node_kind_of(right, ctx) != "" {
-            // Sisa operator hanya int/bool: &&/|| butuh bool dua
-            // sisi, ==/!= int atau bool dua sisi (str/str? sudah
-            // ditangani di atas), selain itu ditolak jelas.
-            let both_bool = is_bool_node(left, ctx) && is_bool_node(right, ctx)
-            let logic_ok = ((op == "&&" || op == "||") && both_bool) ||
-                ((op == "==" || op == "!=") && both_bool)
-            if !logic_ok {
-                return emit_fail("operator " + op + " untuk " +
-                    node_kind_of(left, ctx) + " dan " + node_kind_of(right, ctx))
-            }
-        }
-        return "(" + emit_expr(left, ctx) + " " + op + " " + emit_expr(right, ctx) + ")"
+        return emit_binary(node, ctx, want)
     }
     if node.kind == "unary" {
-        if node_kind_of(node.kids[0], ctx) == "str" ||
-            node_kind_of(node.kids[0], ctx) == "str?" ||
-            is_none_node(node.kids[0]) {
-            return emit_fail("operator unary untuk str/str?")
+        let op = node_rest(node)
+        let ty = node_type(node.kids[0], ctx)
+        if op == "!" {
+            if ty != "bool" { return emit_fail("! butuh bool") }
+            return "(!" + emit_expr_want(node.kids[0], ctx, "bool") + ")"
         }
-        return "(" + node_rest(node) + emit_expr(node.kids[0], ctx) + ")"
+        if op == "-" || op == "+" {
+            if ty != "int" && ty != "float" {
+                return emit_fail(op + " unary butuh int/float")
+            }
+            if op == "-" && ty == "int" {
+                if node.kids[0].kind == "int" &&
+                    strip_us(node_rest(node.kids[0])) ==
+                        "9223372036854775808" {
+                    return "(-9223372036854775807LL - 1LL)"
+                }
+                return "gw_ineg(" + emit_expr_want(node.kids[0], ctx, ty) + ")"
+            }
+            return "(" + op + emit_expr_want(node.kids[0], ctx, ty) + ")"
+        }
+        return emit_fail("operator unary " + op)
     }
     if node.kind == "choose" {
-        return "(" + emit_expr(node.kids[0], ctx) + " ? " + emit_expr(node.kids[1], ctx) + " : " + emit_expr(node.kids[2], ctx) + ")"
+        if node_type(node.kids[0], ctx) != "bool" {
+            return emit_fail("kondisi ? : butuh bool")
+        }
+        let ty = node_type(node, ctx)
+        if is_array_type(want) { ty = want }
+        if want == "str?" { ty = "str?" }
+        if !supported_type(ty) || ty == "" || ty == "[]" {
+            return emit_fail("tipe cabang ? : " + ty)
+        }
+        if !kind_fits(ty, node.kids[1], ctx) ||
+            !kind_fits(ty, node.kids[2], ctx) {
+            return emit_fail("cabang ? : harus sama-sama " + ty)
+        }
+        return "(" + emit_expr_want(node.kids[0], ctx, "bool") + " ? " +
+            emit_expr_want(node.kids[1], ctx, ty) + " : " +
+            emit_expr_want(node.kids[2], ctx, ty) + ")"
     }
     if node.kind == "call" {
-        let name = node_rest(node)
-        if name == "print" { return emit_fail("print hanya sebagai pernyataan") }
-        if name == "is_none" {
-            if len(node.kids) != 1 ||
-                (!is_opt_node(node.kids[0], ctx) && !is_none_node(node.kids[0])) {
-                return emit_fail("is_none hanya untuk str?")
-            }
-            return "(" + emit_expr(node.kids[0], ctx) + " == NULL)"
-        }
-        // Argumen dicek terhadap tipe parameter bila fungsi dikenal,
-        // supaya str?/none tidak diam-diam masuk ke str/int.
-        if map_has(ctx.fn_params, name) && ctx.fn_params[name] != "" {
-            let wants = split(ctx.fn_params[name], ",")
-            if len(wants) == len(node.kids) {
-                for i in range(len(wants)) {
-                    if !kind_fits(wants[i], node.kids[i], ctx) {
-                        return emit_fail("argumen " + str(i + 1) + " " + name +
-                            ": butuh " + wants[i])
-                    }
-                }
-            }
-        }
-        let parts: [str] = []
-        for kid in node.kids {
-            parts = append(parts, emit_expr(kid, ctx))
-        }
-        return name + "(" + join(parts, ", ") + ")"
+        return emit_call(node, ctx, want)
     }
     return emit_fail("ekspresi " + node.kind)
 }
 
-fn emit_print(node: Node, ctx: EmitCtx) -> str {
-    let out = ""
-    let first = true
-    for kid in node.kids {
-        if !first { out = out + "printf(\" \");\n" }
-        first = false
-        if is_opt_node(kid, ctx) || is_none_node(kid) {
-            // Sekali evaluasi dalam blok sendiri: some(x)/none
-            // persis keluaran native.
-            out = out + "{ const char *_gw_opt = " + emit_expr(kid, ctx) +
-                "; if (_gw_opt != NULL) { printf(\"some(%s)\", _gw_opt); }" +
-                " else { printf(\"none\"); } }\n"
-        } else if is_str_node(kid, ctx) {
-            out = out + "printf(\"%s\", " + emit_expr(kid, ctx) + ");\n"
-        } else if is_bool_node(kid, ctx) {
-            out = out + "printf(\"%s\", (" + emit_expr(kid, ctx) +
-                ") ? \"true\" : \"false\");\n"
-        } else {
-            out = out + "printf(\"%lld\", (long long)(" + emit_expr(kid, ctx) + "));\n"
-        }
-    }
-    return out + "printf(\"\\n\");\n"
+fn emit_expr(node: Node, ctx: EmitCtx) -> str {
+    return emit_expr_want(node, ctx, "")
 }
 
-// Catat jenis variabel let/parameter; jenis lama dibuang supaya
+fn emit_binary(node: Node, ctx: EmitCtx, want: str) -> str {
+    let left = node.kids[0]
+    let right = node.kids[1]
+    if node_rest(node) == "??" ||
+        (!contains_call(left) && !contains_call(right)) {
+        return emit_binary_inner(node, ctx, want, "", "")
+    }
+    let lt = node_type(left, ctx)
+    let rt = node_type(right, ctx)
+    let lty = lt == "[]" ? (is_array_type(rt) ? rt : want) :
+        lt == "none" ? "str?" : lt
+    let rty = rt == "[]" ? (is_array_type(lt) ? lt : want) :
+        rt == "none" ? "str?" : rt
+    let a = fresh(ctx, "a")
+    let b = fresh(ctx, "b")
+    let l = emit_expr_want(left, ctx, lty)
+    let r = emit_expr_want(right, ctx, rty)
+    return "({ " + decl_of(lty, a) + " = " + l + "; " +
+        decl_of(rty, b) + " = " + r + "; " +
+        emit_binary_inner(node, ctx, want, a, b) + "; })"
+}
+
+// l/r kosong berarti operand diemit langsung; terisi berarti nama
+// sementara yang sudah dievaluasi berurutan oleh emit_binary.
+fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
+    r0: str) -> str {
+    let op = node_rest(node)
+    let left = node.kids[0]
+    let right = node.kids[1]
+    let lt = node_type(left, ctx)
+    let rt = node_type(right, ctx)
+    if op == "??" {
+        if lt != "str?" {
+            return emit_fail("?? hanya untuk str?")
+        }
+        if rt != "str" && rt != "str?" && rt != "none" {
+            return emit_fail("cadangan ?? harus str atau str?")
+        }
+        // Sekali evaluasi: panggilan di kiri tidak jalan dua kali.
+        return "({ const char *_gw_v = " + (l0 == "" ? emit_expr(left, ctx) : l0) +
+            "; _gw_v != NULL ? _gw_v : " + (r0 == "" ? emit_expr(right, ctx) : r0) + "; })"
+    }
+    if op == "&&" || op == "||" {
+        if lt != "bool" || rt != "bool" {
+            return emit_fail(op + " butuh bool dua sisi")
+        }
+        return "(" + (l0 == "" ? emit_expr(left, ctx) : l0) + " " + op + " " +
+            (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
+    }
+    if op == "==" || op == "!=" {
+        if lt == "str?" || rt == "str?" || lt == "none" || rt == "none" {
+            if !kind_fits("str?", left, ctx) || !kind_fits("str?", right, ctx) {
+                return emit_fail("perbandingan str? dengan bukan str/str?")
+            }
+            let same = "({ const char *_gw_a = " + (l0 == "" ? emit_expr(left, ctx) : l0) +
+                "; const char *_gw_b = " + (r0 == "" ? emit_expr(right, ctx) : r0) +
+                "; _gw_a == _gw_b || (_gw_a != NULL && _gw_b != NULL &&" +
+                " strcmp(_gw_a, _gw_b) == 0); })"
+            return op == "==" ? same : "(!" + same + ")"
+        }
+        if lt == "[]" || rt == "[]" {
+            let ty = lt == "[]" ? rt : lt
+            if !is_array_type(ty) || !supported_type(ty) {
+                return emit_fail("perbandingan array kosong dengan " + ty)
+            }
+            let eq = "gw_eq_" + arr_suffix(ty) + "(" +
+                (l0 == "" ? emit_expr_want(left, ctx, ty) : l0) + ", " +
+                (r0 == "" ? emit_expr_want(right, ctx, ty) : r0) + ")"
+            return op == "==" ? eq : "(!" + eq + ")"
+        }
+        if lt != rt || lt == "" {
+            return emit_fail("perbandingan " + lt + " dengan " + rt)
+        }
+        if lt == "str" {
+            return "(strcmp(" + (l0 == "" ? emit_expr(left, ctx) : l0) + ", " +
+                (r0 == "" ? emit_expr(right, ctx) : r0) + ") " + op + " 0)"
+        }
+        if is_array_type(lt) {
+            if !supported_type(lt) {
+                return emit_fail("perbandingan tipe " + lt)
+            }
+            let eq = "gw_eq_" + arr_suffix(lt) + "(" +
+                (l0 == "" ? emit_expr(left, ctx) : l0) + ", " + (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
+            return op == "==" ? eq : "(!" + eq + ")"
+        }
+        if lt == "int" || lt == "bool" || lt == "float" {
+            return "(" + (l0 == "" ? emit_expr(left, ctx) : l0) + " " + op + " " +
+                (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
+        }
+        return emit_fail("perbandingan tipe " + lt)
+    }
+    if op == "<" || op == ">" || op == "<=" || op == ">=" {
+        if lt != rt || (lt != "int" && lt != "float") {
+            return emit_fail(op + " butuh int/float sejenis, bukan " +
+                lt + " dan " + rt)
+        }
+        return "(" + (l0 == "" ? emit_expr(left, ctx) : l0) + " " + op + " " +
+            (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
+    }
+    if op == "+" && lt == "str" && rt == "str" {
+        return "gw_concat(" + (l0 == "" ? emit_expr(left, ctx) : l0) + ", " +
+            (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
+    }
+    if op == "+" && (is_array_type(lt) || lt == "[]" ||
+        is_array_type(rt) || rt == "[]") {
+        let ty = is_array_type(want) ? want :
+            is_array_type(lt) ? lt : rt
+        if !is_array_type(ty) || !supported_type(ty) ||
+            !kind_fits(ty, left, ctx) || !kind_fits(ty, right, ctx) {
+            return emit_fail("gabung array harus sejenis, bukan " +
+                lt + " dan " + rt)
+        }
+        return "gw_arr_concat_" + arr_suffix(ty) + "(" +
+            (l0 == "" ? emit_expr_want(left, ctx, ty) : l0) + ", " +
+            (r0 == "" ? emit_expr_want(right, ctx, ty) : r0) + ")"
+    }
+    if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
+        if lt != rt || (lt != "int" && lt != "float") {
+            return emit_fail("operator " + op + " untuk " + lt +
+                " dan " + rt)
+        }
+        let l = l0 == "" ? emit_expr(left, ctx) : l0
+        let r = r0 == "" ? emit_expr(right, ctx) : r0
+        if lt == "int" && op == "+" {
+            return "gw_iadd(" + l + ", " + r + ")"
+        }
+        if lt == "int" && op == "-" {
+            return "gw_isub(" + l + ", " + r + ")"
+        }
+        if lt == "int" && op == "*" {
+            return "gw_imul(" + l + ", " + r + ")"
+        }
+        if lt == "int" && op == "/" {
+            return "gw_idiv(" + l + ", " + r + ")"
+        }
+        if lt == "int" && op == "%" {
+            return "gw_imod(" + l + ", " + r + ")"
+        }
+        if lt == "float" && op == "%" {
+            return "gw_fmod(" + l + ", " + r + ")"
+        }
+        return "(" + l + " " + op + " " + r + ")"
+    }
+    return emit_fail("operator " + op)
+}
+
+fn need_args(name: str, node: Node, count: int) -> bool {
+    if len(node.kids) != count {
+        emit_fail(name + " butuh " + str(count) + " argumen")
+        return false
+    }
+    return true
+}
+
+fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
+    let name = node_rest(node)
+    if name == "print" { return emit_fail("print hanya sebagai pernyataan") }
+    if name == "is_none" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str?" &&
+            !is_none_node(node.kids[0]) {
+            return emit_fail("is_none hanya untuk str?")
+        }
+        return "(" + emit_expr(node.kids[0], ctx) + " == NULL)"
+    }
+    if name == "len" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "str" {
+            return "gw_str_len(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        if is_array_type(ty) && supported_type(ty) {
+            let tmp = fresh(ctx, "t")
+            return "({ " + c_type(ty) + " " + tmp + " = " +
+                emit_expr(node.kids[0], ctx) + "; " + tmp + ".len; })"
+        }
+        return emit_fail("len untuk tipe " + ty)
+    }
+    if name == "append" {
+        need_args(name, node, 2)
+        let ty = node_type(node, ctx)
+        if is_array_type(want) { ty = want }
+        if !is_array_type(ty) || !supported_type(ty) {
+            return emit_fail("append untuk tipe " + ty)
+        }
+        if !kind_fits(ty, node.kids[0], ctx) {
+            return emit_fail("append butuh array " + ty)
+        }
+        if !kind_fits(elem_type(ty), node.kids[1], ctx) {
+            return emit_fail("append elemen butuh " + elem_type(ty))
+        }
+        return emit_call2("gw_append_" + arr_suffix(ty), node.kids[0],
+            ty, node.kids[1], elem_type(ty), ctx)
+    }
+    if name == "sort" || name == "reverse" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if is_array_type(want) && ty == "[]" { ty = want }
+        if !is_array_type(ty) || !supported_type(ty) ||
+            !kind_fits(ty, node.kids[0], ctx) {
+            return emit_fail(name + " butuh array, bukan " + ty)
+        }
+        return "gw_" + name + "_" + arr_suffix(ty) + "(" +
+            emit_expr_want(node.kids[0], ctx, ty) + ")"
+    }
+    if name == "join" {
+        need_args(name, node, 2)
+        if !kind_fits("[str]", node.kids[0], ctx) ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("join butuh [str] dan str")
+        }
+        return emit_call2("gw_join", node.kids[0], "[str]",
+            node.kids[1], "str", ctx)
+    }
+    if name == "split" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("split butuh str dan str")
+        }
+        return emit_call2("gw_split", node.kids[0], "str",
+            node.kids[1], "str", ctx)
+    }
+    if name == "sum" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty != "[int]" && ty != "[float]" {
+            return emit_fail("sum butuh [int] atau [float], bukan " + ty)
+        }
+        return "gw_sum_" + arr_suffix(ty) + "(" +
+            emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "abs" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "int" {
+            return "gw_iabs(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        if ty == "float" {
+            return "fabs(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        return emit_fail("abs butuh int/float, bukan " + ty)
+    }
+    if name == "min" || name == "max" {
+        if len(node.kids) == 1 {
+            let ty = node_type(node.kids[0], ctx)
+            if ty != "[int]" && ty != "[float]" {
+                return emit_fail(name + " array butuh [int]/[float]")
+            }
+            return "gw_" + name + "_" + arr_suffix(ty) + "(" +
+                emit_expr(node.kids[0], ctx) + ")"
+        }
+        need_args(name, node, 2)
+        let lt = node_type(node.kids[0], ctx)
+        let rt = node_type(node.kids[1], ctx)
+        if lt != rt || (lt != "int" && lt != "float") {
+            return emit_fail(name + " butuh dua nilai sejenis")
+        }
+        let tmpa = fresh(ctx, "a")
+        let tmpb = fresh(ctx, "b")
+        let cmp = tmpa + (name == "min" ? " <= " : " >= ") + tmpb
+        return "({ " + c_type(lt) + " " + tmpa + " = " +
+            emit_expr(node.kids[0], ctx) + "; " + c_type(lt) + " " +
+            tmpb + " = " + emit_expr(node.kids[1], ctx) + "; " + cmp +
+            " ? " + tmpa + " : " + tmpb + "; })"
+    }
+    if name == "str" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "str" { return emit_expr(node.kids[0], ctx) }
+        if ty == "int" {
+            return "gw_str_int(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        if ty == "float" {
+            return "gw_str_float(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        if ty == "bool" {
+            return "((" + emit_expr(node.kids[0], ctx) +
+                ") ? \"true\" : \"false\")"
+        }
+        return emit_fail("str() untuk tipe " + ty)
+    }
+    if name == "int" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "int" { return emit_expr(node.kids[0], ctx) }
+        if ty == "float" || ty == "bool" {
+            return "((long long)(" + emit_expr(node.kids[0], ctx) + "))"
+        }
+        if ty == "str" {
+            return "gw_parse_int(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        return emit_fail("int() untuk tipe " + ty)
+    }
+    if name == "float" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "float" { return emit_expr(node.kids[0], ctx) }
+        if ty == "int" || ty == "bool" {
+            return "((double)(" + emit_expr(node.kids[0], ctx) + "))"
+        }
+        if ty == "str" {
+            return "gw_parse_float(" + emit_expr(node.kids[0], ctx) + ")"
+        }
+        return emit_fail("float() untuk tipe " + ty)
+    }
+    if name == "contains" || name == "starts_with" ||
+        name == "ends_with" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail(name + " butuh str dan str")
+        }
+        let helper = name == "contains" ? "gw_contains" :
+            name == "starts_with" ? "gw_starts" : "gw_ends"
+        return emit_call2(helper, node.kids[0], "str", node.kids[1],
+            "str", ctx)
+    }
+    // Fungsi pengguna: harus dikenal, jumlah dan tipe argumen dicek
+    // supaya nilai di luar subset tidak diam-diam masuk.
+    if !map_has(ctx.fn_rets, name) {
+        return emit_fail("panggilan tak dikenal " + name)
+    }
+    let wants: [str] = []
+    if ctx.fn_params[name] != "" {
+        wants = split(ctx.fn_params[name], ",")
+    }
+    if len(wants) != len(node.kids) {
+        return emit_fail(name + " butuh " + str(len(wants)) + " argumen")
+    }
+    let parts: [str] = []
+    let any_call = false
+    for kid in node.kids {
+        if contains_call(kid) { any_call = true }
+    }
+    let prefix = ""
+    for i in range(len(wants)) {
+        if !kind_fits(wants[i], node.kids[i], ctx) {
+            return emit_fail("argumen " + str(i + 1) + " " + name +
+                ": butuh " + wants[i])
+        }
+        let emitted = emit_expr_want(node.kids[i], ctx, wants[i])
+        if any_call && len(wants) > 1 {
+            let tmp = fresh(ctx, "a")
+            prefix = prefix + decl_of(wants[i], tmp) + " = " +
+                emitted + "; "
+            parts = append(parts, tmp)
+        } else {
+            parts = append(parts, emitted)
+        }
+    }
+    if prefix != "" {
+        return "({ " + prefix + name + "(" + join(parts, ", ") +
+            "); })"
+    }
+    return name + "(" + join(parts, ", ") + ")"
+}
+
+fn emit_print(node: Node, ctx: EmitCtx) -> str {
+    if len(node.kids) == 0 {
+        return emit_fail("print butuh minimal 1 argumen")
+    }
+    // Semua argumen dievaluasi dulu ke sementara, baru dicetak:
+    // native begitu, jadi print sampingan dari panggilan argumen
+    // tidak menyela di tengah baris.
+    let out = "{ "
+    let tmps: [str] = []
+    let tys: [str] = []
+    for kid in node.kids {
+        let ty = node_type(kid, ctx)
+        if ty == "none" { ty = "str?" }
+        if !supported_type(ty) || ty == "" || ty == "void" {
+            return emit_fail("print tipe " + ty)
+        }
+        let tmp = fresh(ctx, "p")
+        tmps = append(tmps, tmp)
+        tys = append(tys, ty)
+        let decl = c_type(ty)
+        let sep = substr(decl, len(decl) - 1, len(decl)) == "*" ? "" : " "
+        out = out + decl + sep + tmp + " = " +
+            emit_expr_want(kid, ctx, ty) + "; "
+    }
+    for i in range(len(tmps)) {
+        if i > 0 { out = out + "printf(\" \"); " }
+        let ty = tys[i]
+        let tmp = tmps[i]
+        if ty == "str?" {
+            out = out + "if (" + tmp + " != NULL) { printf(\"some(%s)\", " +
+                tmp + "); } else { printf(\"none\"); } "
+        } else if ty == "str" {
+            out = out + "printf(\"%s\", " + tmp + "); "
+        } else if ty == "bool" {
+            out = out + "printf(\"%s\", " + tmp +
+                " ? \"true\" : \"false\"); "
+        } else if ty == "float" {
+            out = out + "{ char _gw_buf[64]; printf(\"%s\", " +
+                "gw_fmt_float(" + tmp + ", _gw_buf)); } "
+        } else if ty == "int" {
+            out = out + "printf(\"%lld\", " + tmp + "); "
+        } else {
+            out = out + "gw_print_" + arr_suffix(ty) + "(" + tmp + "); "
+        }
+    }
+    return out + "printf(\"\\n\"); }\n"
+}
+
+// Catat tipe variabel let/parameter; tipe lama ditimpa supaya
 // shadowing tidak menyisakan tanda basi.
 fn mark_var(ctx: EmitCtx, name: str, kind: str) {
-    map_del(ctx.str_vars, name)
-    map_del(ctx.opt_vars, name)
-    map_del(ctx.bool_vars, name)
-    if kind == "str" { ctx.str_vars[name] = true }
-    if kind == "str?" { ctx.opt_vars[name] = true }
-    if kind == "bool" { ctx.bool_vars[name] = true }
+    ctx.var_types[name] = kind
+}
+
+fn emit_block(node: Node, ctx: EmitCtx) -> str {
+    let out = ""
+    for kid in node.kids {
+        out = out + emit_stmt(kid, ctx)
+    }
+    return out
 }
 
 fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
@@ -273,50 +833,98 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
         let parts = split(node_rest(node), " ")
         let name = parts[0]
         let value = node.kids[0]
-        // Anotasi eksplisit menang; tanpa anotasi jenis nilai
+        // Anotasi eksplisit menang; tanpa anotasi tipe nilai
         // menentukan (let c = a dengan a str? ikut str?).
-        let kind = len(parts) > 1 ? parts[1] : node_kind_of(value, ctx)
+        let kind = len(parts) > 1 ? parts[1] : node_type(value, ctx)
         if kind == "none" {
             return emit_fail("none butuh anotasi, mis. let " + name + ": str? = none")
         }
-        if kind != "int" && kind != "bool" && kind != "str" && kind != "str?" && kind != "" {
+        if kind == "[]" {
+            return emit_fail("array kosong butuh anotasi, mis. let " +
+                name + ": [int] = []")
+        }
+        if !supported_type(kind) || kind == "" || kind == "void" {
             return emit_fail("tipe let " + kind)
         }
-        if len(parts) > 1 && !kind_fits(kind, value, ctx) {
-            return emit_fail("let " + name + ": " + kind + " tidak cocok dengan nilai")
+        if !kind_fits(kind, value, ctx) {
+            return emit_fail("let " + name + ": " + kind +
+                " tidak cocok dengan nilai " + node_type(value, ctx))
         }
+        // Nilai diemit sebelum nama dicatat, supaya let x = x
+        // membaca x luar, bukan dirinya sendiri.
+        let emitted = emit_expr_want(value, ctx, kind)
         mark_var(ctx, name, kind)
-        let decl = kind == "str" || kind == "str?" ? "const char *" :
-            kind == "bool" ? "int " : "long long "
-        return decl + name + " = " + emit_expr(value, ctx) + ";\n"
+        let decl = c_type(kind)
+        let sep = substr(decl, len(decl) - 1, len(decl)) == "*" ? "" : " "
+        return decl + sep + name + " = " + emitted + ";\n"
     }
     if node.kind == "assign" {
         let target = node_rest(node.kids[0])
         let value = node.kids[1]
+        if node.kids[0].kind != "var" ||
+            !map_has(ctx.var_types, target) {
+            return emit_fail("assign ke target tak dikenal " + target)
+        }
+        let kind = ctx.var_types[target]
         if node_rest(node) != "" {
-            if map_has(ctx.str_vars, target) || map_has(ctx.opt_vars, target) {
-                return emit_fail("assign gabungan untuk str/str?")
+            let op = node_rest(node)
+            let vt = node_type(value, ctx)
+            if op == "+" && kind == "str" && vt == "str" {
+                return target + " = gw_concat(" + target + ", " +
+                    emit_expr(value, ctx) + ");\n"
             }
-            return target + " " + node_rest(node) + "= " + emit_expr(value, ctx) + ";\n"
+            if kind != "int" && kind != "float" {
+                return emit_fail("assign gabungan " + op + "= untuk " + kind)
+            }
+            if vt != kind {
+                return emit_fail("assign gabungan " + op + "= " + kind +
+                    " dengan " + vt)
+            }
+            let emitted = emit_expr(value, ctx)
+            if op == "/" && kind == "int" {
+                return target + " = gw_idiv(" + target + ", " +
+                    emitted + ");\n"
+            }
+            if op == "%" && kind == "int" {
+                return target + " = gw_imod(" + target + ", " +
+                    emitted + ");\n"
+            }
+            if op == "%" && kind == "float" {
+                return target + " = gw_fmod(" + target + ", " +
+                    emitted + ");\n"
+            }
+            if kind == "int" && (op == "+" || op == "-" || op == "*") {
+                let helper = op == "+" ? "gw_iadd" :
+                    op == "-" ? "gw_isub" : "gw_imul"
+                return target + " = " + helper + "(" + target + ", " +
+                    emitted + ");\n"
+            }
+            if op == "+" || op == "-" || op == "*" || op == "/" {
+                return target + " " + op + "= " + emitted + ";\n"
+            }
+            return emit_fail("assign gabungan " + op + "=")
         }
-        if map_has(ctx.opt_vars, target) && !kind_fits("str?", value, ctx) {
-            return emit_fail("assign ke " + target + ": str? butuh str/str?/none")
+        if !kind_fits(kind, value, ctx) {
+            return emit_fail("assign ke " + target + ": " + kind +
+                " butuh nilai " + kind)
         }
-        if map_has(ctx.str_vars, target) && !kind_fits("str", value, ctx) {
-            return emit_fail("assign ke " + target + ": str butuh str")
-        }
-        if map_has(ctx.bool_vars, target) && !kind_fits("bool", value, ctx) {
-            return emit_fail("assign ke " + target + ": bool butuh bool")
-        }
-        return target + " = " + emit_expr(value, ctx) + ";\n"
+        return target + " = " + emit_expr_want(value, ctx, kind) + ";\n"
     }
     if node.kind == "return" {
-        if len(node.kids) == 0 { return "return;\n" }
-        if ctx.ret_type != "" && ctx.ret_type != "void" &&
-            !kind_fits(ctx.ret_type, node.kids[0], ctx) {
+        if len(node.kids) == 0 {
+            if ctx.ret_type != "void" && ctx.ret_type != "" {
+                return emit_fail("return kosong di fungsi " + ctx.ret_type)
+            }
+            return "return;\n"
+        }
+        if ctx.ret_type == "void" || ctx.ret_type == "" {
+            return emit_fail("return bernilai di fungsi void")
+        }
+        if !kind_fits(ctx.ret_type, node.kids[0], ctx) {
             return emit_fail("return butuh " + ctx.ret_type)
         }
-        return "return " + emit_expr(node.kids[0], ctx) + ";\n"
+        return "return " +
+            emit_expr_want(node.kids[0], ctx, ctx.ret_type) + ";\n"
     }
     if node.kind == "expr" {
         let inner = node.kids[0]
@@ -326,48 +934,87 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
         return emit_expr(inner, ctx) + ";\n"
     }
     if node.kind == "if" {
-        let out = "if (" + emit_expr(node.kids[0], ctx) + ") {\n"
-        for kid in node.kids[1].kids {
-            out = out + emit_stmt(kid, ctx)
+        if node_type(node.kids[0], ctx) != "bool" {
+            return emit_fail("kondisi if butuh bool")
         }
-        out = out + "}"
+        let out = "if (" + emit_expr(node.kids[0], ctx) + ") {\n" +
+            emit_block(node.kids[1], ctx) + "}"
         if len(node.kids) > 2 && len(node.kids[2].kids) > 0 {
-            out = out + " else {\n"
-            for kid in node.kids[2].kids {
-                out = out + emit_stmt(kid, ctx)
-            }
-            out = out + "}"
+            out = out + " else {\n" + emit_block(node.kids[2], ctx) + "}"
         }
         return out + "\n"
     }
     if node.kind == "while" {
-        let out = "while (" + emit_expr(node.kids[0], ctx) + ") {\n"
-        for kid in node.kids[1].kids {
-            out = out + emit_stmt(kid, ctx)
+        if node_type(node.kids[0], ctx) != "bool" {
+            return emit_fail("kondisi while butuh bool")
         }
-        return out + "}\n"
+        return "while (" + emit_expr(node.kids[0], ctx) + ") {\n" +
+            emit_block(node.kids[1], ctx) + "}\n"
     }
     if node.kind == "for" {
-        let source = node.kids[0]
-        if source.kind != "call" || node_rest(source) != "range" {
-            return emit_fail("for hanya range(...)")
-        }
-        let start = len(source.kids) == 2 ? emit_expr(source.kids[0], ctx) : "0"
-        let end = emit_expr(source.kids[len(source.kids) - 1], ctx)
-        let out = "for (long long " + node_rest(node) + " = " + start + "; " + node_rest(node) + " < " + end + "; " + node_rest(node) + "++) {\n"
-        for kid in node.kids[1].kids {
-            out = out + emit_stmt(kid, ctx)
-        }
-        return out + "}\n"
+        return emit_for(node, ctx)
     }
     if node.kind == "break" { return "break;\n" }
     if node.kind == "continue" { return "continue;\n" }
     return emit_fail("pernyataan " + node.kind)
 }
 
+fn emit_default_return(ty: str) -> str {
+    if ty == "str?" { return "return NULL;\n" }
+    if ty == "str" { return "return \"\";\n" }
+    if ty == "float" { return "return 0.0;\n" }
+    if is_array_type(ty) {
+        return "return (" + c_type(ty) + "){NULL, 0};\n"
+    }
+    return "return 0;\n"
+}
+
+fn emit_for(node: Node, ctx: EmitCtx) -> str {
+    let source = node.kids[0]
+    let var_name = node_rest(node)
+    if source.kind == "call" && node_rest(source) == "range" {
+        if len(source.kids) < 1 || len(source.kids) > 2 {
+            return emit_fail("range butuh 1-2 argumen")
+        }
+        for kid in source.kids {
+            if node_type(kid, ctx) != "int" {
+                return emit_fail("range butuh int")
+            }
+        }
+        // Batas dievaluasi sekali, seperti native.
+        let start = len(source.kids) >= 2 ?
+            emit_expr(source.kids[0], ctx) : "0"
+        let end_expr = emit_expr(
+            source.kids[len(source.kids) >= 2 ? 1 : 0], ctx)
+        let start_tmp = fresh(ctx, "start")
+        let end_tmp = fresh(ctx, "end")
+        mark_var(ctx, var_name, "int")
+        return "{ long long " + start_tmp + " = " + start +
+            "; long long " + end_tmp + " = " + end_expr +
+            "; for (long long " + var_name + " = " + start_tmp + "; " +
+            var_name + " < " + end_tmp + "; " + var_name +
+            "++) {\n" + emit_block(node.kids[1], ctx) + "} }\n"
+    }
+    let ty = node_type(source, ctx)
+    if !is_array_type(ty) || !supported_type(ty) {
+        return emit_fail("for hanya range(...) atau array, bukan " + ty)
+    }
+    let arr_tmp = fresh(ctx, "arr")
+    let idx_tmp = fresh(ctx, "i")
+    let emitted = emit_expr_want(source, ctx, ty)
+    mark_var(ctx, var_name, elem_type(ty))
+    let decl = c_type(elem_type(ty))
+    let sep = substr(decl, len(decl) - 1, len(decl)) == "*" ? "" : " "
+    return "{ " + c_type(ty) + " " + arr_tmp + " = " + emitted +
+        "; for (long long " + idx_tmp + " = 0; " + idx_tmp + " < " +
+        arr_tmp + ".len; " + idx_tmp + "++) { " + decl + sep +
+        var_name + " = " + arr_tmp + ".data[" + idx_tmp + "];\n" +
+        emit_block(node.kids[1], ctx) + "} }\n"
+}
+
 fn emit_fn(node: Node, fn_rets: {str: str}, fn_params: {str: str}) -> str {
-    let ctx = EmitCtx{str_vars: {}, opt_vars: {}, bool_vars: {},
-        fn_rets: fn_rets, fn_params: fn_params, ret_type: "void"}
+    let ctx = EmitCtx{var_types: {}, fn_rets: fn_rets,
+        fn_params: fn_params, ret_type: "void", counter: {"n": 0}}
     let params: [str] = []
     let ret = "void"
     let body: [Node] = []
@@ -375,27 +1022,274 @@ fn emit_fn(node: Node, fn_rets: {str: str}, fn_params: {str: str}) -> str {
         if kid.kind == "param" {
             let parts = split(kid.text, " ")
             let ty = len(parts) > 2 ? parts[2] : "int"
+            if !supported_type(ty) || ty == "void" || ty == "" {
+                return emit_fail("tipe parameter " + ty)
+            }
             mark_var(ctx, parts[1], ty)
-            params = append(params, c_type(ty) + " " + parts[1])
+            let decl = c_type(ty)
+            let sep = substr(decl, len(decl) - 1, len(decl)) == "*" ?
+                "" : " "
+            params = append(params, decl + sep + parts[1])
         } else if kid.kind == "returns" {
             ctx.ret_type = node_rest(kid)
+            if !supported_type(ctx.ret_type) {
+                return emit_fail("tipe hasil " + ctx.ret_type)
+            }
             ret = c_type(ctx.ret_type)
         } else if kid.kind == "body" {
             body = kid.kids
+        } else {
+            return emit_fail("bagian fungsi " + kid.kind)
         }
     }
-    let out = ret + " " + node_rest(node) + "(" + join(params, ", ") + ") {\n"
+    let out = ret + " " + node_rest(node) + "(" + join(params, ", ") +
+        ") {\n"
     for stmt in body {
         out = out + emit_stmt(stmt, ctx)
     }
-    if ctx.ret_type == "str?" {
-        out = out + "return NULL;\n"
-    } else if ctx.ret_type == "str" {
-        out = out + "return \"\";\n"
-    } else if ret != "void" {
-        out = out + "return 0;\n"
+    if ctx.ret_type != "void" && ctx.ret_type != "" {
+        out = out + emit_default_return(ctx.ret_type)
     }
     return out + "}\n"
+}
+
+// Helper C per tipe array, dibuat dari satu templat: append, gabung,
+// slice, kesamaan, reverse, sort, print, min, max. Semua menyalin
+// data, tidak pernah mengubah array asal.
+fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
+    let out = ""
+    out = out + "static __attribute__((unused)) " + arr + " gw_append_" + sfx + "(" + arr +
+        " a, " + elem + " v) { " + arr + " r; r.len = a.len + 1; " +
+        "r.data = malloc(sizeof(" + elem + ") * (size_t)r.len); " +
+        "for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i]; " +
+        "r.data[a.len] = v; return r; }\n"
+    out = out + "static __attribute__((unused)) " + arr + " gw_arr_concat_" + sfx + "(" + arr +
+        " a, " + arr + " b) { " + arr + " r; r.len = a.len + b.len; " +
+        "r.data = r.len ? malloc(sizeof(" + elem + ") * (size_t)r.len) " +
+        ": NULL; for (long long i = 0; i < a.len; i++) " +
+        "r.data[i] = a.data[i]; for (long long i = 0; i < b.len; i++) " +
+        "r.data[a.len + i] = b.data[i]; return r; }\n"
+    out = out + "static __attribute__((unused)) " + arr + " gw_slice_" + sfx + "(" + arr +
+        " a, long long lo, long long hi) { if (lo < 0 || hi < lo || " +
+        "hi > a.len) { fprintf(stderr, \"slice out of bounds\\n\"); " +
+        "exit(1); } " + arr + " r; r.len = hi - lo; r.data = r.len ? " +
+        "malloc(sizeof(" + elem + ") * (size_t)r.len) : NULL; " +
+        "for (long long i = 0; i < r.len; i++) " +
+        "r.data[i] = a.data[lo + i]; return r; }\n"
+    let eq_elem = sfx == "s" ? "strcmp(a.data[i], b.data[i]) != 0" :
+        "a.data[i] != b.data[i]"
+    out = out + "static __attribute__((unused)) int gw_eq_" + sfx + "(" + arr + " a, " + arr +
+        " b) { if (a.len != b.len) return 0; " +
+        "for (long long i = 0; i < a.len; i++) if (" + eq_elem +
+        ") return 0; return 1; }\n"
+    out = out + "static __attribute__((unused)) " + arr + " gw_reverse_" + sfx + "(" + arr +
+        " a) { " + arr + " r; r.len = a.len; r.data = r.len ? " +
+        "malloc(sizeof(" + elem + ") * (size_t)r.len) : NULL; " +
+        "for (long long i = 0; i < a.len; i++) " +
+        "r.data[i] = a.data[a.len - 1 - i]; return r; }\n"
+    let cmp = ""
+    if sfx == "s" {
+        cmp = "return strcmp(*(const char * const *)x, " +
+            "*(const char * const *)y);"
+    } else if sfx == "f" {
+        cmp = "double d = *(const double *)x - *(const double *)y; " +
+            "return d < 0 ? -1 : d > 0 ? 1 : 0;"
+    } else {
+        cmp = elem + " d = *(" + elem + " const *)x; " + elem +
+            " e = *(" + elem + " const *)y; return (d > e) - (d < e);"
+    }
+    out = out + "static __attribute__((unused)) int gw_cmp_" + sfx + "(const void *x, " +
+        "const void *y) { " + cmp + " }\n"
+    out = out + "static __attribute__((unused)) " + arr + " gw_sort_" + sfx + "(" + arr +
+        " a) { " + arr + " r = gw_reverse_" + sfx + "(a); " +
+        "if (r.len > 1) qsort(r.data, (size_t)r.len, sizeof(" + elem +
+        "), gw_cmp_" + sfx + "); return r; }\n"
+    let print_elem = ""
+    if sfx == "i" {
+        print_elem = "printf(\"%lld\", a.data[i]);"
+    } else if sfx == "s" {
+        print_elem = "printf(\"%s\", a.data[i]);"
+    } else if sfx == "b" {
+        print_elem = "printf(\"%s\", a.data[i] ? \"true\" : \"false\");"
+    } else {
+        print_elem = "{ char buf[64]; printf(\"%s\", " +
+            "gw_fmt_float(a.data[i], buf)); }"
+    }
+    out = out + "static __attribute__((unused)) void gw_print_" + sfx + "(" + arr + " a) { " +
+        "printf(\"[\"); for (long long i = 0; i < a.len; i++) { " +
+        "if (i) printf(\", \"); " + print_elem + " } printf(\"]\"); }\n"
+    if sfx == "i" || sfx == "f" {
+        let lt = "a.data[i] < best"
+        let gt = "a.data[i] > best"
+        out = out + "static __attribute__((unused)) " + elem + " gw_min_" + sfx + "(" + arr +
+            " a) { if (!a.len) { fprintf(stderr, \"min of empty\\n\"); " +
+            "exit(1); } " + elem + " best = a.data[0]; " +
+            "for (long long i = 1; i < a.len; i++) if (" + lt +
+            ") best = a.data[i]; return best; }\n"
+        out = out + "static __attribute__((unused)) " + elem + " gw_max_" + sfx + "(" + arr +
+            " a) { if (!a.len) { fprintf(stderr, \"max of empty\\n\"); " +
+            "exit(1); } " + elem + " best = a.data[0]; " +
+            "for (long long i = 1; i < a.len; i++) if (" + gt +
+            ") best = a.data[i]; return best; }\n"
+    }
+    return out
+}
+
+fn c_header() -> str {
+    let out = "#include <stdio.h>\n#include <stdlib.h>\n" +
+        "#include <string.h>\n#include <math.h>\n"
+    out = out + "typedef struct { long long *data; long long len; } GwArrI;\n"
+    out = out + "typedef struct { const char **data; long long len; } GwArrS;\n"
+    out = out + "typedef struct { int *data; long long len; } GwArrB;\n"
+    out = out + "typedef struct { double *data; long long len; } GwArrF;\n"
+    out = out + "static __attribute__((unused)) const char *gw_concat(const char *a, const char *b) {\n" +
+        "    size_t n = strlen(a) + strlen(b) + 1;\n" +
+        "    char *out = (char *)malloc(n);\n" +
+        "    strcpy(out, a); strcat(out, b); return out;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_fmt_float(double v, char *buf) {\n" +
+        "    if (isnan(v)) { strcpy(buf, \"nan\"); return buf; }\n" +
+        "    snprintf(buf, 64, \"%.15g\", v);\n" +
+        "    if (!strchr(buf, '.') && !strchr(buf, 'e') &&\n" +
+        "        !strchr(buf, 'n') && !strchr(buf, 'i')) strcat(buf, \".0\");\n" +
+        "    return buf;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_str_float(double v) {\n" +
+        "    char *buf = (char *)malloc(64);\n" +
+        "    gw_fmt_float(v, buf); return buf;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_str_int(long long v) {\n" +
+        "    char *buf = (char *)malloc(32);\n" +
+        "    snprintf(buf, 32, \"%lld\", v); return buf;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_parse_int(const char *s) {\n" +
+        "    char *end; long long v = strtoll(s, &end, 10);\n" +
+        "    while (*end == ' ' || *end == '\\t') end++;\n" +
+        "    if (end == s || *end) { fprintf(stderr, \"bad int\\n\"); exit(1); }\n" +
+        "    return v;\n}\n"
+    out = out + "static __attribute__((unused)) double gw_parse_float(const char *s) {\n" +
+        "    char *end; double v = strtod(s, &end);\n" +
+        "    while (*end == ' ' || *end == '\\t') end++;\n" +
+        "    if (end == s || *end) { fprintf(stderr, \"bad float\\n\"); exit(1); }\n" +
+        "    return v;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_iadd(long long a, long long b) {\n" +
+        "    long long r;\n" +
+        "    if (__builtin_add_overflow(a, b, &r)) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return r;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_isub(long long a, long long b) {\n" +
+        "    long long r;\n" +
+        "    if (__builtin_sub_overflow(a, b, &r)) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return r;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_imul(long long a, long long b) {\n" +
+        "    long long r;\n" +
+        "    if (__builtin_mul_overflow(a, b, &r)) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return r;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_ineg(long long a) {\n" +
+        "    if (a == (-9223372036854775807LL - 1LL)) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return -a;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_iabs(long long a) {\n" +
+        "    if (a == (-9223372036854775807LL - 1LL)) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return a < 0 ? -a : a;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_idiv(long long a, long long b) {\n" +
+        "    if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n" +
+        "    if (a == (-9223372036854775807LL - 1LL) && b == -1) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return a / b;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_imod(long long a, long long b) {\n" +
+        "    if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n" +
+        "    if (a == (-9223372036854775807LL - 1LL) && b == -1) {\n" +
+        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "    return a % b;\n}\n"
+    out = out + "static __attribute__((unused)) double gw_fmod(double a, double b) {\n" +
+        "    if (isnan(a) || isnan(b) || isinf(a) || b == 0) return NAN;\n" +
+        "    if (isinf(b)) return a;\n" +
+        "    double r = fabs(a), d = fabs(b);\n" +
+        "    if (r < d) return a;\n" +
+        "    double scaled = d;\n" +
+        "    while (scaled <= r / 2) scaled *= 2;\n" +
+        "    while (scaled >= d) {\n" +
+        "        if (r >= scaled) r -= scaled;\n" +
+        "        scaled /= 2;\n" +
+        "    }\n" +
+        "    return a < 0 ? -r : r;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_bounds(long long len, long long i) {\n" +
+        "    if (i < 0 || i >= len) {\n" +
+        "        fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n" +
+        "    return i;\n}\n"
+    // Str dihitung per codepoint UTF-8, seperti native: byte
+    // lanjutan (10xxxxxx) bukan awal codepoint baru.
+    out = out + "static __attribute__((unused)) long long gw_str_len(const char *s) {\n" +
+        "    long long n = 0;\n" +
+        "    for (const unsigned char *p = (const unsigned char *)s; *p; p++)\n" +
+        "        if ((*p & 0xC0) != 0x80) n++;\n" +
+        "    return n;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_str_at(const char *s, long long idx) {\n" +
+        "    const unsigned char *p = (const unsigned char *)s;\n" +
+        "    long long i = 0;\n" +
+        "    while (*p && i < idx) { p++; while ((*p & 0xC0) == 0x80) p++; i++; }\n" +
+        "    if (idx < 0 || !*p) {\n" +
+        "        fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n" +
+        "    const unsigned char *q = p + 1;\n" +
+        "    while ((*q & 0xC0) == 0x80) q++;\n" +
+        "    char *out = (char *)malloc((size_t)(q - p) + 1);\n" +
+        "    memcpy(out, p, (size_t)(q - p)); out[q - p] = 0; return out;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_str_slice(const char *s, long long lo, long long hi) {\n" +
+        "    long long n = gw_str_len(s);\n" +
+        "    if (lo < 0 || hi < lo || hi > n) {\n" +
+        "        fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n" +
+        "    const unsigned char *p = (const unsigned char *)s;\n" +
+        "    long long i = 0;\n" +
+        "    while (*p && i < lo) { p++; while ((*p & 0xC0) == 0x80) p++; i++; }\n" +
+        "    const unsigned char *q = p;\n" +
+        "    while (*q && i < hi) { q++; while ((*q & 0xC0) == 0x80) q++; i++; }\n" +
+        "    char *out = (char *)malloc((size_t)(q - p) + 1);\n" +
+        "    memcpy(out, p, (size_t)(q - p)); out[q - p] = 0; return out;\n}\n"
+    out = out + "static __attribute__((unused)) int gw_contains(const char *s, const char *sub) {\n" +
+        "    return strstr(s, sub) != NULL;\n}\n"
+    out = out + "static __attribute__((unused)) int gw_starts(const char *s, const char *pre) {\n" +
+        "    return strncmp(s, pre, strlen(pre)) == 0;\n}\n"
+    out = out + "static __attribute__((unused)) int gw_ends(const char *s, const char *suf) {\n" +
+        "    size_t n = strlen(s), m = strlen(suf);\n" +
+        "    return m <= n && strcmp(s + n - m, suf) == 0;\n}\n"
+    out = out + arr_helpers("i", "GwArrI", "long long")
+    out = out + arr_helpers("s", "GwArrS", "const char *")
+    out = out + arr_helpers("b", "GwArrB", "int")
+    out = out + arr_helpers("f", "GwArrF", "double")
+    out = out + "static __attribute__((unused)) long long gw_sum_i(GwArrI a) {\n" +
+        "    long long t = 0;\n" +
+        "    for (long long i = 0; i < a.len; i++) t = gw_iadd(t, a.data[i]);\n" +
+        "    return t;\n}\n"
+    out = out + "static __attribute__((unused)) double gw_sum_f(GwArrF a) {\n" +
+        "    double t = 0;\n" +
+        "    for (long long i = 0; i < a.len; i++) t += a.data[i];\n" +
+        "    return t;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_join(GwArrS a, const char *sep) {\n" +
+        "    size_t n = 1;\n" +
+        "    for (long long i = 0; i < a.len; i++)\n" +
+        "        n += strlen(a.data[i]) + (i ? strlen(sep) : 0);\n" +
+        "    char *out = (char *)malloc(n); out[0] = 0;\n" +
+        "    for (long long i = 0; i < a.len; i++) {\n" +
+        "        if (i) strcat(out, sep);\n" +
+        "        strcat(out, a.data[i]);\n" +
+        "    }\n    return out;\n}\n"
+    out = out + "static __attribute__((unused)) GwArrS gw_split(const char *s, const char *sep) {\n" +
+        "    GwArrS r; r.data = NULL; r.len = 0;\n" +
+        "    if (!*s || !*sep) return r;\n" +
+        "    size_t m = strlen(sep); long long count = 1;\n" +
+        "    for (const char *p = s; (p = strstr(p, sep)) != NULL; p += m) count++;\n" +
+        "    r.data = malloc(sizeof(const char *) * (size_t)count);\n" +
+        "    const char *start = s;\n" +
+        "    for (;;) {\n" +
+        "        const char *hit = strstr(start, sep);\n" +
+        "        size_t n = hit ? (size_t)(hit - start) : strlen(start);\n" +
+        "        char *part = (char *)malloc(n + 1);\n" +
+        "        memcpy(part, start, n); part[n] = 0;\n" +
+        "        r.data[r.len++] = part;\n" +
+        "        if (!hit) break;\n" +
+        "        start = hit + m;\n" +
+        "    }\n    return r;\n}\n"
+    return out
 }
 
 fn main() {
@@ -409,8 +1303,8 @@ fn main() {
         print(module.text)
         exit(1)
     }
-    // Signature semua fungsi dulu, supaya print/panggilan tahu
-    // fungsi mana yang mengembalikan str/str?/bool.
+    // Signature semua fungsi dulu, supaya print/panggilan tahu tipe
+    // hasil dan parameter tiap fungsi.
     let fn_rets: {str: str} = {}
     let fn_params: {str: str} = {}
     for kid in module.kids {
@@ -440,20 +1334,11 @@ fn main() {
         }
     }
     out = out + "int main(void) {\n"
-    let ctx = EmitCtx{str_vars: {}, opt_vars: {}, bool_vars: {},
-        fn_rets: fn_rets, fn_params: fn_params, ret_type: "void"}
+    let ctx = EmitCtx{var_types: {}, fn_rets: fn_rets,
+        fn_params: fn_params, ret_type: "void", counter: {"n": 0}}
     for stmt in toplevel {
         out = out + emit_stmt(stmt, ctx)
     }
     out = out + "return 0;\n}\n"
-    // Helper gabung str hanya bila memang dipakai badan program.
-    let header = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
-    if index_of(out, "gw_concat(") >= 0 {
-        header = header +
-            "static const char *gw_concat(const char *a, const char *b) {\n" +
-            "    size_t n = strlen(a) + strlen(b) + 1;\n" +
-            "    char *out = (char *)malloc(n);\n" +
-            "    strcpy(out, a); strcat(out, b); return out;\n}\n"
-    }
-    write_str(header + out)
+    write_str(c_header() + out)
 }

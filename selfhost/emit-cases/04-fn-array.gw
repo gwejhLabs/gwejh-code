@@ -1,0 +1,17 @@
+fn total(xs: [int]) -> int {
+    let t = 0
+    for x in xs { t += x }
+    return t
+}
+fn buat() -> [str] { return ["a", "b"] }
+fn kosong() -> [int] { return [] }
+fn tambah(xs: [int], v: int) -> [int] { return append(xs, v) }
+fn rata(xs: [float]) -> float { return sum(xs) / float(len(xs)) }
+print(total([1, 2, 3]), buat(), buat()[1], kosong(), len(kosong()))
+let ys = buat()
+ys = append(ys, "c")
+print(ys, tambah([1], 2), tambah([], 5))
+print(rata([1.0, 2.0, 3.0]))
+print(total(true ? [1, 2] : []), false ? [9] : [4, 5])
+let pilih = len(ys) > 2 ? ys : ["z"]
+print(pilih)

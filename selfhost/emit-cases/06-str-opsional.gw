@@ -1,0 +1,14 @@
+fn cari(kode: int) -> str? {
+    if kode == 1 { return "satu" }
+    if kode == 2 { return "dua" }
+    return none
+}
+let a: str? = cari(1)
+let b: str? = cari(9)
+print(a, b)
+print(a ?? "cadangan", b ?? "cadangan", b ?? ("cad" + "angan"))
+print(is_none(a), is_none(b), a == cari(1), a != b, cari(9) == b)
+b = "diisi"
+print(b, b ?? "cadangan")
+let c = a
+print(c, c == a)
