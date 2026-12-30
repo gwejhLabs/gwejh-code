@@ -1,0 +1,9 @@
+// Record destructuring binds fields by name.
+record User { name: str, age: int }
+record Box[T] { value: T }
+let u = User{name: "Rina", age: 20}
+let {name, age} = u
+print(name, age)
+let b = Box[int]{value: 42}
+let {value} = b
+print(value)

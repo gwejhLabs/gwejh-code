@@ -45,7 +45,12 @@ fn kind_fits(want: str, value: Node, ctx: EmitCtx) -> bool {
     }
     if is_array_type(want) && value.kind == "array" {
         for kid in value.kids {
-            if !kind_fits(elem_type(want), kid, ctx) {
+            if kid.kind == "spread" {
+                if len(kid.kids) != 1 ||
+                    !kind_fits(want, kid.kids[0], ctx) {
+                    return false
+                }
+            } else if !kind_fits(elem_type(want), kid, ctx) {
                 return false
             }
         }

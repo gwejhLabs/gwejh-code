@@ -189,13 +189,23 @@ fn infer_generic(base: str, explicit: [str], arg_nodes: [Node],
     if substr(sig, 0, 1) == "!" {
         return Infer{subst: subst, error: substr(sig, 1, len(sig))}
     }
+    for arg in arg_nodes {
+        if arg.kind == "spread" {
+            return Infer{subst: subst, error: "spread is not " +
+                "supported in a generic call to " + base}
+        }
+    }
     let params = sig_type_params(sig)
     let wants = sig_param_types(sig)
-    if len(arg_nodes) > len(wants) {
+    let var_key = "variadic:" + base
+    let var_idx = map_has(ctx.extra, var_key) ?
+        int(ctx.extra[var_key]) : -1
+    let fixed = var_idx >= 0 ? var_idx : len(wants)
+    if var_idx < 0 && len(arg_nodes) > len(wants) {
         return Infer{subst: subst, error: base + " needs " +
             str(len(wants)) + " argument"}
     }
-    for i in range(len(arg_nodes), len(wants)) {
+    for i in range(len(arg_nodes), fixed) {
         if !map_has(ctx.fn_defaults, base + "#" + str(i)) {
             return Infer{subst: subst, error: base + " needs " +
                 str(len(wants)) + " argument"}
@@ -224,7 +234,10 @@ fn infer_generic(base: str, explicit: [str], arg_nodes: [Node],
             return Infer{subst: subst, error: "cannot infer the type " +
                 "of argument " + str(i + 1) + " of " + base}
         }
-        let err = unify_pattern(wants[i], concrete, params, subst, base)
+        let pattern = i < fixed ? wants[i] :
+            arg_nodes[i].kind == "spread" ? wants[var_idx] :
+            elem_type(wants[var_idx])
+        let err = unify_pattern(pattern, concrete, params, subst, base)
         if err != "" { return Infer{subst: subst, error: err} }
     }
     for param in params {
@@ -246,13 +259,24 @@ fn infer_method(display: str, rt: str, arg_nodes: [Node],
     if substr(sig, 0, 1) == "!" {
         return Infer{subst: subst, error: substr(sig, 1, len(sig))}
     }
+    for arg in arg_nodes {
+        if arg.kind == "spread" {
+            return Infer{subst: subst, error: "spread is not " +
+                "supported in a generic call to " + display}
+        }
+    }
     let params = sig_type_params(sig)
     let wants = sig_param_types(sig)
-    if len(arg_nodes) > len(wants) {
+    // The marker index counts the receiver; wants here does not.
+    let var_key = "variadic:" + display
+    let var_idx = map_has(ctx.extra, var_key) ?
+        int(ctx.extra[var_key]) - 1 : -1
+    let fixed = var_idx >= 0 ? var_idx : len(wants)
+    if var_idx < 0 && len(arg_nodes) > len(wants) {
         return Infer{subst: subst, error: display + " needs " +
             str(len(wants)) + " argument"}
     }
-    for i in range(len(arg_nodes), len(wants)) {
+    for i in range(len(arg_nodes), fixed) {
         if !map_has(ctx.fn_defaults, display + "#" + str(i + 1)) {
             return Infer{subst: subst, error: display + " needs " +
                 str(len(wants)) + " argument"}
@@ -264,7 +288,10 @@ fn infer_method(display: str, rt: str, arg_nodes: [Node],
             return Infer{subst: subst, error: "cannot infer the " +
                 "type of argument " + str(i + 1) + " of " + display}
         }
-        let err = unify_pattern(wants[i], concrete, params, subst,
+        let pattern = i < fixed ? wants[i] :
+            arg_nodes[i].kind == "spread" ? wants[var_idx] :
+            elem_type(wants[var_idx])
+        let err = unify_pattern(pattern, concrete, params, subst,
             display)
         if err != "" { return Infer{subst: subst, error: err} }
     }
@@ -329,7 +356,10 @@ fn print_field_code(expr: str, ty: str, ctx: EmitCtx) -> str {
     if ty == "ptr" {
         return "printf(\"%lld\", (long long)(" + expr + ")); "
     }
-    if ty == "str" { return "printf(\"%s\", " + expr + "); " }
+    if ty == "str" { return "gw_print_str(" + expr + "); " }
+    if ty == "Json" {
+        return "printf(\"%s\", gw_json_repr(" + expr + ")); "
+    }
     if ty == "bool" {
         return "printf(\"%s\", " + expr + " ? \"true\" : \"false\"); "
     }
@@ -366,7 +396,7 @@ fn print_field_code(expr: str, ty: str, ctx: EmitCtx) -> str {
 
 fn eq_field_code(left: str, right: str, ty: str, ctx: EmitCtx) -> str {
     if ty == "str" {
-        return "strcmp(" + left + ", " + right + ") == 0"
+        return "gw_str_eq(" + left + ", " + right + ")"
     }
     if ty == "str?" {
         return "(" + left + " == " + right + " || (" + left +

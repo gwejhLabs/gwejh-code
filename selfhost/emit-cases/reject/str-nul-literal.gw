@@ -1,3 +1,0 @@
-// Emitted str values are NUL-terminated C strings, so a literal
-// NUL byte is rejected instead of being silently truncated.
-print(len("a\0b"))

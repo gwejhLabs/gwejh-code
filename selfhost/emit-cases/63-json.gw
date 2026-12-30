@@ -1,0 +1,13 @@
+// JSON parse, build, and stringify.
+print(json_get_str("{\"name\":\"Rina\",\"age\":20}", "name", "-"))
+print(json_get_int("{\"age\":20}", "age", -1))
+print(json_keys("{\"b\":1,\"a\":2}"))
+print(json_len("[1,2,3]"), json_valid("{}"), json_valid("{"))
+let doc = json_parse("[1,2,3]")[0]
+print(json_stringify(doc))
+print(json_stringify({"a": 1}))
+let arr = json_array()
+print(json_push(arr, json_int(1)), json_stringify(arr))
+let obj = json_object()
+print(json_set(obj, "a", json_int(1)), json_stringify(obj))
+print(json_kind(json_str("x")), json_as_str_or(json_str("x"), "-"))

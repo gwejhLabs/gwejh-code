@@ -318,7 +318,8 @@ fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
                 "int" : arg_types[i]
             prefix = prefix + decl_of(tmp_type, tmp, ctx) + " = " +
                 emitted + "; "
-            if fixed_ffi && is_record_type(arg_types[i], ctx) {
+            if fixed_ffi && (is_record_type(arg_types[i], ctx) ||
+                is_object_record_type(arg_types[i], ctx)) {
                 parts = append(parts,
                     "gw_to_ffi_" + arg_types[i] + "(" + tmp + ")")
             } else if fixed_ffi && is_fn_type(arg_types[i]) {
@@ -328,7 +329,8 @@ fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
             } else {
                 parts = append(parts, tmp)
             }
-        } else if fixed_ffi && is_record_type(arg_types[i], ctx) {
+        } else if fixed_ffi && (is_record_type(arg_types[i], ctx) ||
+                is_object_record_type(arg_types[i], ctx)) {
             parts = append(parts,
                 "gw_to_ffi_" + arg_types[i] + "(" + emitted + ")")
         } else if fixed_ffi && is_fn_type(arg_types[i]) {
@@ -351,7 +353,8 @@ fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
         return "({ const char *" + tmp + " = " + call + "; " + tmp +
             " == NULL ? \"\" : gw_concat(" + tmp + ", \"\"); })"
     }
-    if variadic && is_record_type(ctx.fn_rets[name], ctx) {
+    if variadic && (is_record_type(ctx.fn_rets[name], ctx) ||
+        is_object_record_type(ctx.fn_rets[name], ctx)) {
         // A variadic extern has no wrapper, so the struct result
         // is converted at the call site, like bool/str above.
         return "gw_from_ffi_" + ctx.fn_rets[name] + "(" + call + ")"
@@ -407,9 +410,25 @@ fn is_ffi_scalar(ty: str) -> bool {
 // caller, as a callback parameter only.
 fn ffi_type_error(ty: str, ctx: EmitCtx, seen: [str]) -> str {
     if is_ffi_scalar(ty) { return "" }
-    if is_object_type(ty, ctx) {
-        return "object record " + ty +
+    if is_iface_type(ty, ctx) {
+        return "interface " + ty +
             " cannot cross FFI by value in the emit subset"
+    }
+    if is_object_record_type(ty, ctx) {
+        if ty in seen {
+            return "recursive record " + ty +
+                " cannot cross FFI by value"
+        }
+        let fields = all_field_entries(ty, ctx)
+        if len(fields) == 0 {
+            return "record " + ty + " has no fields to cross FFI"
+        }
+        for entry in fields {
+            let err = ffi_type_error(entry_type(entry), ctx,
+                append(seen, ty))
+            if err != "" { return err }
+        }
+        return ""
     }
     if is_generic_record_type(ty) {
         return "generic record " + ty +

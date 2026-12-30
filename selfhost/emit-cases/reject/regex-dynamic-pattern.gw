@@ -1,0 +1,4 @@
+// The emit subset transforms a literal regex pattern at emit
+// time; a pattern built at runtime is rejected clearly.
+let pattern = "a" + "+"
+print(regex_match(pattern, "aaa"))

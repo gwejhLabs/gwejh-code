@@ -123,25 +123,71 @@ fn c_fn_name(name: str) -> str {
     return name
 }
 
+// Pack array-literal elements or variadic call arguments into
+// one array value: a plain element appends, a spread element
+// concatenates its array. Elements evaluate left to right into
+// the growing temporary, like native.
+fn emit_packed_array(kids: [Node], ty: str, ctx: EmitCtx) -> str {
+    let elem = elem_type(ty)
+    collect_signature(ctx, ty)
+    let tmp = fresh(ctx, "a")
+    let out = "({ " + c_type(ty, ctx) + " " + tmp + "; " + tmp +
+        ".len = 0; " + tmp + ".data = NULL; "
+    for i in range(len(kids)) {
+        let kid = kids[i]
+        if kid.kind == "spread" {
+            if len(kid.kids) != 1 ||
+                !kind_fits(ty, kid.kids[0], ctx) {
+                return emit_fail("spread element " + str(i + 1) +
+                    " needs " + ty)
+            }
+            out = out + tmp + " = gw_arr_concat_" +
+                arr_suffix(ty, ctx) + "(" + tmp + ", " +
+                emit_expr_want(kid.kids[0], ctx, ty) + "); "
+        } else {
+            if !kind_fits(elem, kid, ctx) {
+                return emit_fail("element array " + str(i + 1) +
+                    " needs " + elem)
+            }
+            out = out + tmp + " = gw_append_" +
+                arr_helper_suffix(ty, ctx) + "(" + tmp + ", " +
+                emit_expr_want(kid, ctx, elem) + "); "
+        }
+    }
+    return out + tmp + "; })"
+}
+
 // Call function user or method: argument dicek terhadap
 // signature, that missing filled with default parameter when exists, and
 // order evaluation left-to-right kept through temporary when exists
 // call in argument/default. `nodes` for method already
-// including the receiver as argument first (self).
+// including the receiver as argument first (self). A variadic
+// callee (ctx.extra "variadic:<label>" holds the index of its
+// rest parameter in wants, whose type is the packed array type)
+// takes any number of trailing arguments, each a single element
+// or a spread array, packed by emit_packed_array.
 fn emit_call_args(cname: str, label: str, wants: [str],
     nodes: [Node], ctx: EmitCtx) -> str {
-    if len(nodes) > len(wants) {
+    let var_key = "variadic:" + label
+    let var_idx = map_has(ctx.extra, var_key) ?
+        int(ctx.extra[var_key]) : -1
+    if var_idx >= 0 && var_idx != len(wants) - 1 {
+        return emit_fail("rest parameter of " + label +
+            " is not last")
+    }
+    if var_idx < 0 && len(nodes) > len(wants) {
         return emit_fail(label + " needs " + str(len(wants)) +
             " argument")
     }
+    let fixed = var_idx >= 0 ? var_idx : len(wants)
     let full: [Node] = []
-    for i in range(len(wants)) {
+    for i in range(fixed) {
         if i < len(nodes) {
             full = append(full, nodes[i])
         } else if map_has(ctx.fn_defaults, label + "#" + str(i)) {
             full = append(full, ctx.fn_defaults[label + "#" + str(i)])
         } else {
-            return emit_fail(label + " needs " + str(len(wants)) +
+            return emit_fail(label + " needs " + str(fixed) +
                 " argument")
         }
     }
@@ -151,7 +197,7 @@ fn emit_call_args(cname: str, label: str, wants: [str],
     }
     let parts: [str] = []
     let prefix = ""
-    for i in range(len(wants)) {
+    for i in range(fixed) {
         if !kind_fits(wants[i], full[i], ctx) {
             return emit_fail("argument " + str(i + 1) + " " + label +
                 ": needs " + wants[i])
@@ -165,6 +211,14 @@ fn emit_call_args(cname: str, label: str, wants: [str],
         } else {
             parts = append(parts, emitted)
         }
+    }
+    if var_idx >= 0 {
+        let trailing: [Node] = []
+        for i in range(fixed, len(nodes)) {
+            trailing = append(trailing, nodes[i])
+        }
+        parts = append(parts, emit_packed_array(trailing,
+            wants[var_idx], ctx))
     }
     if prefix != "" {
         return "({ " + prefix + cname + "(" + join(parts, ", ") +

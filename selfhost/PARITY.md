@@ -1,26 +1,43 @@
 # Self-hosting parity inventory
 
-Measured 2026-12-30 on the merged 1.7.4 self-hosting batch
-(lanes gw174-n std inlining, gw174-o Wasm widening, gw174-p
-full LSP, and gw174-q GC/generics, base 1.7.3 `5f3c44f`) with
-`sh selfhost/measure-parity.sh`: emitter pass=42 reject=1
+Measured 2026-12-31 on lane gw175-r (base 1.7.4 `c88fb58`)
+with `sh selfhost/measure-parity.sh`: emitter pass=43 reject=0
 wrong=0 skip=5 of 43 measured examples (48 in total); checker
-agree=48 disagree=0 of 48 examples. The one remaining example
-reject is the variadic parameters in `foundations.gw` (first
-refusal: `type parameter [int]`). The 5 skips are the HTTPS
-client, the two localhost HTTP servers, the SDL example, and
-`stdlib.gw`, which emits, compiles, and runs but whose
-`std:log` line carries a millisecond timestamp, so stdout can
-never match byte for byte between two runs; the measured diff
-is the timestamp alone. The `gc.gw` pass normalizes digits on
-its first five lines, because arena byte counts and gc_stats
+agree=48 disagree=0 of 48 examples. `foundations.gw`, the last
+example reject on 1.7.4, now emits, compiles, and matches
+`gw run` byte for byte. The 5 skips are the HTTPS client, the
+two localhost HTTP servers, the SDL example, and `stdlib.gw`,
+which emits, compiles, and runs but whose `std:log` line
+carries a millisecond timestamp, so stdout can never match
+byte for byte between two runs; the measured diff is the
+timestamp alone. The `gc.gw` pass normalizes digits on its
+first five lines, because arena byte counts and gc_stats
 numbers are implementation-defined; its labels and final
-saved-chain total match exactly. Emit corpus: 97 positive
-cases match `gw run` byte for byte, 31 negative cases rejected
-clearly (3 in emit-cases/reject/: an FFI record object, the
-unsupported `std:http` import, and a NUL byte in a `str`
-literal; 28 in emit-cases/reject-invalid/); `check-emit.sh`
-passes. Lane gw174-n inlines the remaining pure `std:` source
+saved-chain total match exactly. Emit corpus: 106 positive
+cases match `gw run` byte for byte, 30 negative cases rejected
+clearly (2 in emit-cases/reject/: a lazy regex quantifier and
+a dynamic regex pattern; 28 in emit-cases/reject-invalid/);
+`check-emit.sh` passes. Lane gw175-r added variadic parameters
+and spread (plain, generic, method, async, and lambda rest
+parameters; spread in calls and array literals), record
+destructuring, `format()`, `unique`/`array_contains`/
+`first_opt`/`last_opt`/`get_or`, str-in-str, the regex family
+(`regex_find`/`find_all`/`split`/`replace`/`valid` plus a
+wider `regex_match`) over a literal pattern transformed to
+POSIX ERE with UTF-8 codepoint groups for dot and negated
+classes, JSON values (`Json` type, parse/build/stringify and
+the `json_get_*` family), base64/url/crc32/sha1/md5 and WIB
+date helpers, `assert`/`assert_eq`, `std:http` inline
+(`emit/std-http.gw`, copied exactly from `STD_HTTP`) over new
+`tcp_*` builtins, FFI object records by value (fields in
+ancestor-first order, no vtable; the returned object carries
+its vtable), and length-prefixed NUL `str` literals: the byte
+length is recorded in a registry beside the allocation and
+concat/len/slice/contains/index/equality/print/bytes consult
+it, so a NUL literal survives assignment and those operations;
+a runtime-built NUL (for example from `chr(0)` joined into a
+str, or a `const` NUL literal) is still outside the subset.
+Lane gw174-n inlines the remaining pure `std:` source
 modules into the emitter (`emit/std-sources.gw`, copied exactly
 from the `STD_*` constants in `src/main.rs`: set, csv, hash,
 fuzzy, stack, deque, dotenv, retry, validate, semver, cache,

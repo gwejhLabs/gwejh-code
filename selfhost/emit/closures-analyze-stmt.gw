@@ -114,7 +114,6 @@ fn analyze_stmt(node: Node, env: ScopeEnv, scope: str,
     if node.kind == "let-pattern" {
         analyze_expr(node.kids[0], env, scope, base, fn_nodes)
         let parts = split(node_rest(node), " ")
-        if parts[0] != "seq" { return env }
         let ctx = ctx_from_env(env, base)
         let ty = node_type(node.kids[0], ctx)
         let current = env
@@ -125,7 +124,22 @@ fn analyze_stmt(node: Node, env: ScopeEnv, scope: str,
                 return env
             }
             let elem = ""
-            if is_tuple_type(ty) && i - 1 < len(tuple_elems(ty)) {
+            if parts[0] == "record" {
+                if is_record_type(ty, ctx) {
+                    elem = field_type(ty, name, ctx)
+                } else if is_object_record_type(ty, ctx) {
+                    elem = field_type_of(ty, name, ctx)
+                } else if is_generic_record_type(ty) {
+                    let pattern = field_pattern(
+                        ctx.mono.record_sigs[bracket_base(ty)],
+                        name)
+                    if pattern != "" {
+                        elem = subst_type(pattern,
+                            receiver_subst(ty, ctx.mono))
+                    }
+                }
+            } else if is_tuple_type(ty) &&
+                i - 1 < len(tuple_elems(ty)) {
                 elem = tuple_elems(ty)[i - 1]
             } else if is_array_type(ty) {
                 elem = elem_type(ty)

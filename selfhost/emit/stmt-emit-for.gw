@@ -148,6 +148,7 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
                 name + " *)_gw_env_v;\n"
         }
     }
+    let seen_rest = false
     for kid in node.kids {
         if kid.kind == "param" {
             let pname = header_name(kid.text)
@@ -157,8 +158,21 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
             if pname == "self" && self_type != "" {
                 ty = self_type
             }
-            if starts_with(pname, "...") ||
-                (!supported_type(ty, ctx) &&
+            // A rest parameter (...xs: T) arrives typed [T] and
+            // binds xs to the packed array the call site built.
+            if seen_rest {
+                return emit_fail("rest parameter of " + name +
+                    " is not last")
+            }
+            if starts_with(pname, "...") {
+                seen_rest = true
+                pname = substr(pname, 3, len(pname))
+                if pname == "" || !is_array_type(ty) {
+                    return emit_fail("rest parameter type " +
+                        display_type(ty))
+                }
+            }
+            if (!supported_type(ty, ctx) &&
                     !concrete_ok(ty, mono)) || ty == "void" {
                 return emit_fail("type parameter " + display_type(ty))
             }
@@ -348,6 +362,9 @@ fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
         sfx == "s" ? "strcmp(a.data[i], v) == 0" :
         starts_with(sfx, "maparr_") ?
             "gw_map_eq_" + substr(sfx, 7, len(sfx)) + "(a.data[i], v)" :
+        starts_with(sfx, "arr_") ?
+            "gw_eq_rec_" + substr(sfx, 4, len(sfx)) +
+                "(a.data[i], v)" :
             "a.data[i] == v"
     out = out + "static __attribute__((unused)) long long gw_index_" + sfx + "(" + arr +
         " a, " + elem + " v) { for (long long i = 0; i < a.len; i++) " +

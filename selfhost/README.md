@@ -276,7 +276,7 @@ selfhost emit str? ok (some/none matches gw run, outside subset rejected)
 
 The script's own messages are in Indonesian; the summary above is
 the literal output. `check.sh` then runs the emit corpus
-(`check-emit.sh`: 97 positive cases, 31 negative) and
+(`check-emit.sh`: 106 positive cases, 30 negative) and
 `bootstrap.sh` (stage 1, the stage-2 fixed point, and stage-3
 probes).
 `sh selfhost/measure-parity.sh` instead measures every `examples/*.gw` file
@@ -350,9 +350,9 @@ same position information.
 for two programs (recursion/`while`/`for`/`print`, and a `str?`
 program) plus one refusal, but the real evidence is
 `check-emit.sh`: every program in `selfhost/emit-cases/*.gw`
-(97 at the time of writing) is emitted, compiled with `cc`, and
+(106 at the time of writing) is emitted, compiled with `cc`, and
 diffed byte for byte against `gw run`, and every program in
-`emit-cases/reject/` and `emit-cases/reject-invalid/` (31) must
+`emit-cases/reject/` and `emit-cases/reject-invalid/` (30) must
 be refused with a clear `error: emit subset:` message.
 
 ## Subset limits
@@ -459,16 +459,21 @@ exception is `std:sql`: its sqlite3 externs resolve through
 `dlopen` on the runtime soname (`libsqlite3.so.0`, falling back
 to `libsqlite3.so`), because the `-lsqlite3` linker symlink
 needs the `-dev` package while the soname is present wherever
-SQLite runs. `regex_match` is supported only for a literal
-pattern in the POSIX-ERE-compatible subset (no `\d`-style
-classes, lazy quantifiers, bare `.`, or negated classes) with
-literal `i`/`m` flags; anything else rejects clearly. It also
-covers the GC/arena builtins over the emitted mark-sweep heap,
-generic tuple/fn-type/method-type/default/optional-record
-patterns, float/bool throw/catch payloads, bool/float channels,
-float `match`, spawn closures assigning captured variables, and
-maps of optional records; the one measured example it still
-refuses is the variadic parameters in `foundations.gw`. The exact
+SQLite runs. The regex family (`regex_match`, `regex_find`,
+`regex_find_all`, `regex_split`, `regex_replace`,
+`regex_valid`) is supported for a literal pattern transformed
+to POSIX ERE at emit time, with literal `i`/`m`/`s` flags;
+lazy quantifiers, inline flags, and dynamic patterns reject
+clearly. It also covers variadic parameters and spread,
+record destructuring, `format()`, JSON values and builtins,
+encoding and WIB date helpers, `std:http` inline over `tcp_*`
+builtins, FFI object records by value, the GC/arena builtins
+over the emitted mark-sweep heap, generic
+tuple/fn-type/method-type/default/optional-record patterns,
+float/bool throw/catch payloads, bool/float channels, float
+`match`, spawn closures assigning captured variables, and maps
+of optional records; every measured example now passes. The
+exact
 boundary is the corpus: `emit-cases/` for what works,
 `emit-cases/reject/` and `emit-cases/reject-invalid/` for what
 is refused with a clear `error: emit subset:` message.
@@ -477,13 +482,16 @@ The generated C carries its own runtime: a conservative
 mark-sweep garbage collector (stack, data segment, and register
 roots; collection disabled once a thread has spawned), because
 string building otherwise leaks every intermediate concat and a
-compiler-sized program exhausts memory. Strings are still
-NUL-terminated `const char *`: a `str` literal containing a NUL
-byte is rejected clearly instead of being silently truncated,
-and `bytes(...)` keeps NUL data with an explicit length. A NUL
-byte built into a `str` at runtime (for example through
-`chr(0)`) still truncates at that representation boundary; that
-is a stated limit, not full length-prefixed `str` parity.
+compiler-sized program exhausts memory. Strings are
+`const char *`, and a `str` literal containing a NUL byte is
+length-prefixed: its byte length is recorded in a registry
+beside the allocation, and concat, `len`, slice, contains,
+index, equality, print, and `bytes(...)` consult it, so the
+literal survives assignment and those operations. A NUL byte
+built into a `str` at runtime (for example through `chr(0)`
+joined into a str, or a `const` NUL literal) still truncates
+at that representation boundary; that is a stated limit, not
+full length-prefixed `str` parity.
 
 ## Bootstrap map and the fixed point
 
@@ -505,11 +513,10 @@ far:
 
 `lexlib.gw` builds its NUL character with `chr(0)` rather than
 a `"\0"` literal, so the compiler sources contain no NUL `str`
-literal for the emitter to reject and stage1.c matches
-stage2.c as well. That does not give emitted programs
-length-prefixed `str` semantics: a runtime-built NUL in a `str`
-still truncates in the C representation, while `bytes` values
-keep their length.
+literal and stage1.c matches stage2.c as well. Emitted
+programs get length-prefixed semantics for NUL literals only:
+a runtime-built NUL in a `str` still truncates in the C
+representation, while `bytes` values keep their length.
 
 What is not self-hosted: the Rust compiler remains the stage-1
 bootstrap that produces the first compiler A (after that, `gwc`

@@ -1,0 +1,5 @@
+// A lazy quantifier is valid native regex, but the emit
+// subset transforms literal patterns to POSIX ERE, which has
+// no lazy form; the emitter rejects it clearly instead of
+// emitting a greedy match.
+print(regex_find("a+?", "aaa", ""))

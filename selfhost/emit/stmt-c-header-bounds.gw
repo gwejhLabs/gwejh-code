@@ -15,38 +15,49 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     // Str dihitung per codepoint UTF-8, like native: byte
     // lanjutan (10xxxxxx) not initial codepoint new.
     out = out + "static __attribute__((unused)) long long gw_str_len(const char *s) {\n" +
-        "    long long n = 0;\n" +
-        "    for (const unsigned char *p = (const unsigned char *)s; *p; p++)\n" +
-        "        if ((*p & 0xC0) != 0x80) n++;\n" +
+        "    long long n = 0, bytes = gw_str_byte_len(s);\n" +
+        "    for (long long i = 0; i < bytes; i++)\n" +
+        "        if (((unsigned char)s[i] & 0xC0) != 0x80) n++;\n" +
         "    return n;\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_str_at(const char *s, long long idx) {\n" +
-        "    const unsigned char *p = (const unsigned char *)s;\n" +
-        "    long long i = 0;\n" +
-        "    while (*p && i < idx) { p++; while ((*p & 0xC0) == 0x80) p++; i++; }\n" +
-        "    if (idx < 0 || !*p) {\n" +
+        "    long long bytes = gw_str_byte_len(s);\n" +
+        "    long long at = 0, i = 0;\n" +
+        "    while (at < bytes && i < idx) { at++; while (at < bytes && ((unsigned char)s[at] & 0xC0) == 0x80) at++; i++; }\n" +
+        "    if (idx < 0 || at >= bytes) {\n" +
         "        fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n" +
-        "    const unsigned char *q = p + 1;\n" +
-        "    while ((*q & 0xC0) == 0x80) q++;\n" +
-        "    char *out = (char *)malloc((size_t)(q - p) + 1);\n" +
-        "    memcpy(out, p, (size_t)(q - p)); out[q - p] = 0; return out;\n}\n"
+        "    long long end = at + 1;\n" +
+        "    while (end < bytes && ((unsigned char)s[end] & 0xC0) == 0x80) end++;\n" +
+        "    char *out = (char *)malloc((size_t)(end - at) + 1);\n" +
+        "    memcpy(out, s + at, (size_t)(end - at)); out[end - at] = 0;\n" +
+        "    if (gw_str_registered_len(s) >= 0) return gw_str_register(out, end - at);\n" +
+        "    return out;\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_str_slice(const char *s, long long lo, long long hi) {\n" +
         "    long long n = gw_str_len(s);\n" +
         "    if (lo < 0 || hi < lo || hi > n) {\n" +
         "        fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n" +
-        "    const unsigned char *p = (const unsigned char *)s;\n" +
-        "    long long i = 0;\n" +
-        "    while (*p && i < lo) { p++; while ((*p & 0xC0) == 0x80) p++; i++; }\n" +
-        "    const unsigned char *q = p;\n" +
-        "    while (*q && i < hi) { q++; while ((*q & 0xC0) == 0x80) q++; i++; }\n" +
-        "    char *out = (char *)malloc((size_t)(q - p) + 1);\n" +
-        "    memcpy(out, p, (size_t)(q - p)); out[q - p] = 0; return out;\n}\n"
+        "    long long bytes = gw_str_byte_len(s);\n" +
+        "    long long at = 0, i = 0;\n" +
+        "    while (at < bytes && i < lo) { at++; while (at < bytes && ((unsigned char)s[at] & 0xC0) == 0x80) at++; i++; }\n" +
+        "    long long end = at;\n" +
+        "    while (end < bytes && i < hi) { end++; while (end < bytes && ((unsigned char)s[end] & 0xC0) == 0x80) end++; i++; }\n" +
+        "    char *out = (char *)malloc((size_t)(end - at) + 1);\n" +
+        "    memcpy(out, s + at, (size_t)(end - at)); out[end - at] = 0;\n" +
+        "    if (gw_str_registered_len(s) >= 0) return gw_str_register(out, end - at);\n" +
+        "    return out;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_str_find(const char *s, const char *sub) {\n" +
+        "    long long n = gw_str_byte_len(s), m = gw_str_byte_len(sub);\n" +
+        "    if (m == 0) return 0;\n" +
+        "    for (long long i = 0; i + m <= n; i++)\n" +
+        "        if (memcmp(s + i, sub, (size_t)m) == 0) return i;\n" +
+        "    return -1;\n}\n"
     out = out + "static __attribute__((unused)) int gw_contains(const char *s, const char *sub) {\n" +
-        "    return strstr(s, sub) != NULL;\n}\n"
+        "    return gw_str_find(s, sub) >= 0;\n}\n"
     out = out + "static __attribute__((unused)) int gw_starts(const char *s, const char *pre) {\n" +
-        "    return strncmp(s, pre, strlen(pre)) == 0;\n}\n"
+        "    long long m = gw_str_byte_len(pre);\n" +
+        "    return gw_str_byte_len(s) >= m && memcmp(s, pre, (size_t)m) == 0;\n}\n"
     out = out + "static __attribute__((unused)) int gw_ends(const char *s, const char *suf) {\n" +
-        "    size_t n = strlen(s), m = strlen(suf);\n" +
-        "    return m <= n && strcmp(s + n - m, suf) == 0;\n}\n"
+        "    long long n = gw_str_byte_len(s), m = gw_str_byte_len(suf);\n" +
+        "    return m <= n && memcmp(s + n - m, suf, (size_t)m) == 0;\n}\n"
     out = out + async_helpers()
     out = out + type_header(ctx, fn_nodes)
     out = out + run_cmd_helpers()
@@ -288,6 +299,158 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    int ok = regexec(&re, text, 0, NULL, 0) == 0;\n" +
         "    regfree(&re);\n" +
         "    return ok;\n}\n"
+    // Regex family over POSIX ERE: the emitter transforms the
+    // literal pattern (dot and negated classes become UTF-8
+    // codepoint groups) and passes a group map "0,2,3" naming
+    // the transformed group index of each original group.
+    // flags: 1 = i, 2 = m, 4 = s (dot transform already done).
+    // An invalid pattern behaves like native: find/find_all
+    // empty, split [text], replace the original text.
+    out = out + "static __attribute__((unused)) int gw_regex_compile(const char *pat, long long flags, regex_t *re) {\n" +
+        "    int cflags = REG_EXTENDED;\n" +
+        "    if (flags & 1) cflags |= REG_ICASE;\n" +
+        "    if (flags & 2) cflags |= REG_NEWLINE;\n" +
+        "    return regcomp(re, pat, cflags) == 0;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_regex_utf8_len(const char *s) {\n" +
+        "    unsigned char c = (unsigned char)s[0];\n" +
+        "    if (c < 0x80) return 1;\n" +
+        "    if ((c & 0xE0) == 0xC0) return 2;\n" +
+        "    if ((c & 0xF0) == 0xE0) return 3;\n" +
+        "    if ((c & 0xF8) == 0xF0) return 4;\n" +
+        "    return 1;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_regex_span(const char *text, regmatch_t m) {\n" +
+        "    if (m.rm_so < 0) return \"\";\n" +
+        "    return gw_dup_range(text + m.rm_so, (size_t)(m.rm_eo - m.rm_so));\n}\n"
+    out = out + "static __attribute__((unused)) int gw_regex_search(regex_t *re, const char *text, long long len, long long pos, long long flags, regmatch_t *pm, long long npm) {\n" +
+        "    pm[0].rm_so = (regoff_t)pos;\n" +
+        "    pm[0].rm_eo = (regoff_t)len;\n" +
+        "    int eflags = REG_STARTEND;\n" +
+        "    if (pos > 0 && !((flags & 2) && text[pos - 1] == '\\n')) eflags |= REG_NOTBOL;\n" +
+        "    return regexec(re, text, (size_t)npm, pm, eflags) == 0;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_regex_map_at(const char *map, long long idx) {\n" +
+        "    long long cur = 0;\n" +
+        "    const char *p = map;\n" +
+        "    while (1) {\n" +
+        "        long long v = strtoll(p, (char **)&p, 10);\n" +
+        "        if (cur == idx) return v;\n" +
+        "        if (*p != ',') return -1;\n" +
+        "        p++; cur++;\n" +
+        "    }\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_regex_groups(const char *map) {\n" +
+        "    long long n = 1;\n" +
+        "    for (const char *p = map; *p; p++) if (*p == ',') n++;\n" +
+        "    return n;\n}\n"
+    out = out + "static __attribute__((unused)) GwArrS gw_regex_row(const char *text, const char *map, regmatch_t *pm) {\n" +
+        "    GwArrS row; row.data = NULL; row.len = 0;\n" +
+        "    long long groups = gw_regex_groups(map);\n" +
+        "    for (long long i = 0; i < groups; i++) {\n" +
+        "        long long at = gw_regex_map_at(map, i);\n" +
+        "        row = gw_append_s(row, at < 0 ? \"\" : gw_regex_span(text, pm[at]));\n" +
+        "    }\n" +
+        "    return row;\n}\n"
+    out = out + "static __attribute__((unused)) GwArrS gw_regex_find(const char *pat, const char *text, long long flags, const char *map) {\n" +
+        "    GwArrS empty; empty.data = NULL; empty.len = 0;\n" +
+        "    regex_t re;\n" +
+        "    if (!gw_regex_compile(pat, flags, &re)) return empty;\n" +
+        "    long long npm = (long long)re.re_nsub + 1;\n" +
+        "    regmatch_t *pm = (regmatch_t *)malloc(sizeof(regmatch_t) * (size_t)npm);\n" +
+        "    GwArrS row = empty;\n" +
+        "    if (gw_regex_search(&re, text, (long long)strlen(text), 0, flags, pm, npm)) row = gw_regex_row(text, map, pm);\n" +
+        "    free(pm); regfree(&re);\n" +
+        "    return row;\n}\n"
+    out = out + "static __attribute__((unused)) GwArr__91_91str_93_93 gw_regex_find_all(const char *pat, const char *text, long long flags, const char *map) {\n" +
+        "    GwArr__91_91str_93_93 rows; rows.data = NULL; rows.len = 0;\n" +
+        "    regex_t re;\n" +
+        "    if (!gw_regex_compile(pat, flags, &re)) return rows;\n" +
+        "    long long len = (long long)strlen(text);\n" +
+        "    long long npm = (long long)re.re_nsub + 1;\n" +
+        "    regmatch_t *pm = (regmatch_t *)malloc(sizeof(regmatch_t) * (size_t)npm);\n" +
+        "    long long pos = 0;\n" +
+        "    while (pos <= len) {\n" +
+        "        if (!gw_regex_search(&re, text, len, pos, flags, pm, npm)) break;\n" +
+        "        rows = gw_append__91_91str_93_93(rows, gw_regex_row(text, map, pm));\n" +
+        "        if (pm[0].rm_eo > pm[0].rm_so) pos = pm[0].rm_eo;\n" +
+        "        else if (pm[0].rm_eo >= len) break;\n" +
+        "        else pos = pm[0].rm_eo + gw_regex_utf8_len(text + pm[0].rm_eo);\n" +
+        "    }\n" +
+        "    free(pm); regfree(&re);\n" +
+        "    return rows;\n}\n"
+    out = out + "static __attribute__((unused)) GwArrS gw_regex_split(const char *pat, const char *text, long long flags, const char *map) {\n" +
+        "    GwArrS parts; parts.data = NULL; parts.len = 0;\n" +
+        "    regex_t re;\n" +
+        "    if (!gw_regex_compile(pat, flags, &re)) return gw_append_s(parts, text);\n" +
+        "    long long len = (long long)strlen(text);\n" +
+        "    long long npm = (long long)re.re_nsub + 1;\n" +
+        "    regmatch_t *pm = (regmatch_t *)malloc(sizeof(regmatch_t) * (size_t)npm);\n" +
+        "    long long pos = 0; long long last = 0;\n" +
+        "    while (pos <= len) {\n" +
+        "        if (!gw_regex_search(&re, text, len, pos, flags, pm, npm)) break;\n" +
+        "        parts = gw_append_s(parts, gw_dup_range(text + last, (size_t)(pm[0].rm_so - last)));\n" +
+        "        long long groups = gw_regex_groups(map);\n" +
+        "        for (long long i = 1; i < groups; i++) {\n" +
+        "            long long at = gw_regex_map_at(map, i);\n" +
+        "            parts = gw_append_s(parts, at < 0 ? \"\" : gw_regex_span(text, pm[at]));\n" +
+        "        }\n" +
+        "        last = pm[0].rm_eo;\n" +
+        "        if (pm[0].rm_eo > pm[0].rm_so) pos = pm[0].rm_eo;\n" +
+        "        else if (pm[0].rm_eo >= len) { pos = len + 1; break; }\n" +
+        "        else pos = pm[0].rm_eo + gw_regex_utf8_len(text + pm[0].rm_eo);\n" +
+        "    }\n" +
+        "    parts = gw_append_s(parts, gw_dup_range(text + last, (size_t)(len - last)));\n" +
+        "    free(pm); regfree(&re);\n" +
+        "    return parts;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_regex_expand(const char *repl, const char *text, const char *map, regmatch_t *pm, int *bad) {\n" +
+        "    const char *out = \"\";\n" +
+        "    long long groups = gw_regex_groups(map);\n" +
+        "    for (long long i = 0; repl[i]; i++) {\n" +
+        "        if (repl[i] != '$') { out = gw_concat(out, gw_dup_range(repl + i, 1)); continue; }\n" +
+        "        char next = repl[i + 1];\n" +
+        "        if (next == '$') { out = gw_concat(out, \"$\"); i++; continue; }\n" +
+        "        if (next >= '0' && next <= '9') {\n" +
+        "            long long g = next - '0';\n" +
+        "            if (g >= groups) { *bad = 1; return text; }\n" +
+        "            long long at = gw_regex_map_at(map, g);\n" +
+        "            out = gw_concat(out, at < 0 ? \"\" : gw_regex_span(text, pm[at]));\n" +
+        "            i++; continue;\n" +
+        "        }\n" +
+        "        if (next == '{') {\n" +
+        "            long long j = i + 2; long long g = 0; int digits = 0;\n" +
+        "            while (repl[j] >= '0' && repl[j] <= '9') { g = g * 10 + (repl[j] - '0'); j++; digits++; }\n" +
+        "            if (!digits || repl[j] != '}' || g >= groups) { *bad = 1; return text; }\n" +
+        "            long long at = gw_regex_map_at(map, g);\n" +
+        "            out = gw_concat(out, at < 0 ? \"\" : gw_regex_span(text, pm[at]));\n" +
+        "            i = j; continue;\n" +
+        "        }\n" +
+        "        out = gw_concat(out, \"$\");\n" +
+        "    }\n" +
+        "    return out;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_regex_replace(const char *pat, const char *text, const char *repl, long long flags, const char *map) {\n" +
+        "    regex_t re;\n" +
+        "    if (!gw_regex_compile(pat, flags, &re)) return text;\n" +
+        "    long long len = (long long)strlen(text);\n" +
+        "    long long npm = (long long)re.re_nsub + 1;\n" +
+        "    regmatch_t *pm = (regmatch_t *)malloc(sizeof(regmatch_t) * (size_t)npm);\n" +
+        "    const char *out = \"\";\n" +
+        "    long long pos = 0; long long last = 0;\n" +
+        "    while (pos <= len) {\n" +
+        "        if (!gw_regex_search(&re, text, len, pos, flags, pm, npm)) break;\n" +
+        "        int bad = 0;\n" +
+        "        const char *expanded = gw_regex_expand(repl, text, map, pm, &bad);\n" +
+        "        if (bad) { free(pm); regfree(&re); return text; }\n" +
+        "        out = gw_concat(out, gw_dup_range(text + last, (size_t)(pm[0].rm_so - last)));\n" +
+        "        out = gw_concat(out, expanded);\n" +
+        "        last = pm[0].rm_eo;\n" +
+        "        if (pm[0].rm_eo > pm[0].rm_so) pos = pm[0].rm_eo;\n" +
+        "        else if (pm[0].rm_eo >= len) { pos = len + 1; break; }\n" +
+        "        else {\n" +
+        "            long long step = gw_regex_utf8_len(text + pm[0].rm_eo);\n" +
+        "            out = gw_concat(out, gw_dup_range(text + last, (size_t)step));\n" +
+        "            last += step; pos = last;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    out = gw_concat(out, gw_dup_range(text + last, (size_t)(len - last)));\n" +
+        "    free(pm); regfree(&re);\n" +
+        "    return out;\n}\n"
     // SHA-256 (FIPS 180-4) and hex decoding.
     out = out + "static __attribute__((unused)) unsigned int gw_sha_rotr(unsigned int x, int n) {\n" +
         "    return (x >> n) | (x << (32 - n));\n" +
@@ -399,12 +562,11 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "    struct stat st; return stat(path, &st) == 0;\n"
     out = out + "}\n"
     out = out + "static __attribute__((unused)) long long gw_index_of(const char *s, const char *sub) {\n"
-    out = out + "    const char *hit = strstr(s, sub);\n"
-    out = out + "    if (!hit) return -1;\n"
+    out = out + "    long long hit = gw_str_find(s, sub);\n"
+    out = out + "    if (hit < 0) return -1;\n"
     out = out + "    long long n = 0;\n"
-    out = out + "    for (const unsigned char *p = (const unsigned char *)s;\n"
-    out = out + "         p < (const unsigned char *)hit; p++)\n"
-    out = out + "        if ((*p & 0xC0) != 0x80) n++;\n"
+    out = out + "    for (long long i = 0; i < hit; i++)\n"
+    out = out + "        if (((unsigned char)s[i] & 0xC0) != 0x80) n++;\n"
     out = out + "    return n;\n"
     out = out + "}\n"
     out = out + "static __attribute__((unused)) const char *gw_replace(const char *s, const char *old, const char *rep) {\n"
@@ -493,5 +655,8 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    else if (n < 0x10000) r.len = 3;\n" +
         "    else r.len = 4;\n" +
         "    return r;\n}\n"
+    out = out + c_header_tcp()
+    out = out + c_header_enc()
+    out = out + c_header_json()
     return out
 }

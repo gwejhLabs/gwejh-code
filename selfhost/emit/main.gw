@@ -465,6 +465,11 @@ fn emit_program(entry_path: str) -> str {
                                 dskip = false
                                 continue
                             }
+                            if starts_with(split(part.text, " ")[1],
+                                "...") {
+                                ctx.extra["variadic:" + key_name] =
+                                    str(didx)
+                            }
                             if len(part.kids) > 0 {
                                 ctx.fn_defaults[key_name + "#" +
                                     str(didx)] = part.kids[0].kids[0]
@@ -516,6 +521,10 @@ fn emit_program(entry_path: str) -> str {
             let didx = 0
             for part in kid.kids {
                 if part.kind == "param" {
+                    if starts_with(split(part.text, " ")[1],
+                        "...") {
+                        ctx.extra["variadic:" + base] = str(didx)
+                    }
                     if len(part.kids) > 0 {
                         ctx.fn_defaults[base + "#" + str(didx)] =
                             part.kids[0].kids[0]
@@ -541,6 +550,10 @@ fn emit_program(entry_path: str) -> str {
                 types = append(types, normalize_type(
                     len(pieces) > 2 ? join_from(pieces, 2) : "int",
                     ctx.enums))
+                if starts_with(pieces[1], "...") &&
+                    !is_lambda_name(name) {
+                    ctx.extra["variadic:" + name] = str(idx)
+                }
                 if len(part.kids) > 0 {
                     ctx.fn_defaults[name + "#" + str(idx)] =
                         part.kids[0].kids[0]
@@ -609,7 +622,7 @@ fn emit_program(entry_path: str) -> str {
                     register_default(ctx,
                         "method:" + name + ":" + str(arg_index),
                         part.kids[0].kids[0])
-                } else {
+                } else if !starts_with(pieces[1], "...") {
                     required += 1
                 }
                 arg_index += 1
