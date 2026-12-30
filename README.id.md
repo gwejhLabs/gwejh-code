@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.7.1-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.7.2-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -78,7 +78,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.7.1
+./gw --version  # Gwejh Code 1.7.2
 ```
 
 ## Langsung coba
@@ -192,7 +192,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.7.1 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.7.2 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -236,6 +236,53 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.7.2** — compiler self-hosted terpadu (`gwc`), paritas lebih
+  luas, concurrency aman-GC, host portabel. `selfhost/gwc.gw`
+  adalah satu program `.gw` yang memeriksa, meng-emit, mengompilasi
+  dengan `cc`, dan menjalankan program `.gw` lain; sesudah
+  bootstrap Rust pertama ia membangun dirinya tanpa Rust di jalur
+  dan mencapai titik tetap (`sh selfhost/check-gwc.sh`: stage2.c ==
+  stage3.c identik byte-per-byte, 1.813.879 byte). Ia compiler
+  subset, bukan pengganti penuh `gw`: program di luar subset
+  checker/emitter ditolak jelas, dan bootstrap pertama tetap dari
+  compiler Rust. Emitter `.gw` dapat comprehension dan reduction,
+  move/borrow, `cumsum`/`range`/`clock`, dan return terinferensi
+  (korpus emit 77 kasus positif cocok `gw run` byte-per-byte, 45
+  ditolak jelas; AST parser identik byte-per-byte pada 105 berkas;
+  checker sepakat dengan `gw check` pada 199 kasus paritas,
+  termasuk aturan E209 baru: fungsi non-void yang bisa jatuh
+  tembus tanpa return ditolak, cabang `match` dihitung jalur
+  return). `_` sekarang discard sejati yang bisa dipakai ulang:
+  bisa di-assign dan di-bind berulang, membacanya error, tanpa
+  E204. Map Wasm menerima `{str: T}` untuk semua tipe nilai yang
+  didukung (`examples/wasm12.gw`). Modul standar baru
+  `std:dotenv` dan `std:roman` (`examples/stdlib14.gw`). Future
+  dan channel aman-GC: nilai channel antre dan hasil future adalah
+  root GC, `await` idempotent dan aman dari beberapa thread, dan
+  future selesai tidak menghalangi `gc_collect` sampai di-await;
+  scheduler masih blocking — `await` memblokir thread saat ini,
+  belum ada suspensi kooperatif, select, atau timeout. Runtime
+  tidak lagi memperingatkan `-Wstringop-overflow` pada build
+  `--release` (sweep lima program: 0 peringatan stringop).
+  Portabilitas macOS dan Windows masuk bersama workflow rilis
+  berbasis tag (`.github/workflows/release.yml`) yang membangun
+  dan smoke-test arsip linux-x86_64-musl, macos-arm64, dan
+  windows-x86_64-msvc; macOS/Windows belum terverifikasi di runner
+  CI nyata, dan Windows hanya frontend (`run`/`build` melaporkan
+  E_BUILD). Terukur: 138 tes lulus (`cargo test`);
+  `selfhost/check.sh` lulus ujung-ke-ujung (titik tetap emitter
+  1.467.128 byte, bootstrap tahap 3: 4/4);
+  `tools/smoke.py --mode native` lulus. Benchmark (median 15 kali
+  jalan proses utuh, VPS lab berbeban, `--release`): fib 13,4 ms
+  (Go 34,9, Python 750,7, Node 354,3, Rust 13,4 — seri), append
+  8,9 ms (Go 36,1, Python 134,9, Node 337,7, Rust 10,1), concat
+  4,8 ms (Go 20,9, Python 54,5, Node 281,3, Rust 6,0), regex
+  53,4 ms (Go 358,2, Python 209,2, Node 334,5; Rust tidak punya
+  regex std), map 56,4 ms (Go 125,1, Python 219,0, Node 411,1,
+  Rust 147,9). PHP dan Blood tidak terpasang di mesin lab dan
+  dilewati, bukan diperkirakan. Di depan Go/Python/Node di semua
+  beban terukur pada jalan ini; itu saja klaimnya.
 
 - **1.7.1** — driver ikut titik tetap. Emitter `.gw` sekarang
   mendukung `run_cmd` / `run_cmd_input`, jadi keempat komponen

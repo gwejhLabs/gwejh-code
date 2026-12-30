@@ -1,5 +1,11 @@
 # Gwejh Code — agent skill
 
+Version 1.7.2. `selfhost/gwc.gw` is the unified self-hosted subset
+compiler (check + emit + cc + run, fixed point after the Rust
+bootstrap); `gw` remains the authority. `_` is a reusable discard,
+non-void fall-through is E209, Wasm maps accept `{str: T}`, and
+`std:dotenv` / `std:roman` are available.
+
 Gwejh Code is a statically typed language that compiles `.gw` files
 to native Linux x86-64 binaries. This file is the short contract an
 agent needs to write, check, and ship a program without guessing.

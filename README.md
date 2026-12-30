@@ -4,7 +4,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.7.1-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.7.2-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -75,7 +75,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.7.1
+./gw --version  # Gwejh Code 1.7.2
 ```
 
 ## Quick start
@@ -189,7 +189,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.7.1 is an early release aimed at small CLI programs, with
+Version 1.7.2 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -244,6 +244,53 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.7.2** — unified self-hosted compiler (`gwc`), wider parity,
+  GC-safe concurrency, portable hosts. `selfhost/gwc.gw` is one
+  `.gw` program that checks, emits, compiles with `cc`, and runs
+  other `.gw` programs; after the first Rust bootstrap it builds
+  itself with no Rust in the path and reaches a fixed point
+  (`sh selfhost/check-gwc.sh`: stage2.c == stage3.c byte for byte,
+  1,813,879 bytes). It is a subset compiler, not a full replacement
+  for `gw`: programs outside the checker/emitter subset are
+  rejected clearly, and the first bootstrap still comes from the
+  Rust compiler. The `.gw` emitter gains comprehensions and
+  reductions, move/borrow, `cumsum`/`range`/`clock`, and inferred
+  returns (emit corpus 77 positive cases match `gw run` byte for
+  byte, 45 rejected clearly; parser AST byte-identical on 105
+  files; checker agrees with `gw check` on 199 parity cases,
+  including the new E209 rule: a non-void function that can fall
+  through without returning is rejected, with `match` arms counted
+  as return paths). `_` is now a true reusable discard: it can be
+  assigned and bound repeatedly and reading it is an error, with no
+  E204. Wasm maps accept `{str: T}` for any supported value type
+  (`examples/wasm12.gw`). New standard modules `std:dotenv` and
+  `std:roman` (`examples/stdlib14.gw`). Futures and channels are
+  GC-safe: queued channel values and future results are GC roots,
+  `await` is idempotent and safe from several threads, and a
+  finished future does not block `gc_collect` until awaited; the
+  scheduler is still blocking — `await` blocks the current thread,
+  there is no cooperative suspension, select, or timeout. The
+  runtime no longer warns about `-Wstringop-overflow` in
+  `--release` builds (sweep of five programs: 0 stringop warnings).
+  macOS and Windows portability landed with a tag-driven release
+  workflow (`.github/workflows/release.yml`) that builds and
+  smoke-tests linux-x86_64-musl, macos-arm64, and
+  windows-x86_64-msvc archives; macOS/Windows have not yet been
+  verified on real CI runners, and Windows is frontend-only
+  (`run`/`build` report E_BUILD). Measured: 138 tests pass
+  (`cargo test`); `selfhost/check.sh` passes end to end (emitter
+  fixed point 1,467,128 bytes, bootstrap stage 3: 4/4);
+  `tools/smoke.py --mode native` passes. Benchmark (median of 15
+  whole-process runs, lab VPS under load, `--release`): fib
+  13.4 ms (Go 34.9, Python 750.7, Node 354.3, Rust 13.4 — a tie),
+  append 8.9 ms (Go 36.1, Python 134.9, Node 337.7, Rust 10.1),
+  concat 4.8 ms (Go 20.9, Python 54.5, Node 281.3, Rust 6.0),
+  regex 53.4 ms (Go 358.2, Python 209.2, Node 334.5; Rust has no
+  std regex), map 56.4 ms (Go 125.1, Python 219.0, Node 411.1,
+  Rust 147.9). PHP and Blood were not installed on the lab machine
+  and were skipped, not estimated. Ahead of Go/Python/Node on
+  every measured workload in this run; that is the whole claim.
 
 - **1.7.1** — the driver joins the fixed point. The `.gw` emitter
   now supports `run_cmd` / `run_cmd_input`, so all four self-hosting

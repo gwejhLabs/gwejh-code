@@ -1908,6 +1908,16 @@ import std:, FFI, bytes, dan inheritance. Jalankan
 cocok persis dengan `gw run` dan 44 kasus negatif ditolak
 jelas. Fixed point belum tercapai: bootstrap tahap 2 adalah 2/5.
 
+## 62. Versi 1.7.2 — compiler gwc terpadu, E209, discard _, Wasm {str: T}, dotenv/roman, future aman-GC
+
+`selfhost/gwc.gw` memeriksa, meng-emit, mengompilasi dengan `cc`, dan menjalankan
+program `.gw`; sesudah bootstrap Rust pertama ia membangun dirinya sampai titik
+tetap (`sh selfhost/check-gwc.sh`, 1.813.879 byte identik). Ia compiler subset,
+bukan pengganti penuh `gw`. Checker menolak fungsi non-void yang bisa jatuh
+tembus (E209); `_` discard sejati yang bisa dipakai ulang; map Wasm menerima
+`{str: T}`; `std:dotenv` dan `std:roman` masuk stdlib; future/channel aman-GC
+dengan `await` idempotent (masih blocking, tanpa select/timeout).
+
 ## 61. Versi 1.7.1 — titik tetap driver, run_cmd, deque/bitset, map bool/str Wasm
 
 Emitter C `.gw` mengompilasi dirinya sendiri dua kali dengan

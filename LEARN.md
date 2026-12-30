@@ -1,3 +1,13 @@
+## Version 1.7.2 — unified gwc compiler, E209, discard _, Wasm {str: T}, dotenv/roman, GC-safe futures
+
+`selfhost/gwc.gw` checks, emits, compiles with `cc`, and runs `.gw` programs;
+after the first Rust bootstrap it builds itself to a fixed point
+(`sh selfhost/check-gwc.sh`, 1,813,879 bytes byte-identical). It is a subset
+compiler, not a full `gw` replacement. The checker rejects non-void functions
+that can fall through (E209); `_` is a reusable true discard; Wasm maps accept
+`{str: T}`; `std:dotenv` and `std:roman` join the stdlib; futures/channels are
+GC-safe with idempotent `await` (still blocking, no select/timeout).
+
 ## Version 1.7.1 — driver fixed point, run_cmd, deque/bitset, Wasm bool/str maps
 
 The `.gw` C emitter compiles itself twice with byte-identical C
