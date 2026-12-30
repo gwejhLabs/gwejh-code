@@ -70,6 +70,7 @@ examples/ownership.gw examples/rekap.gw examples/sqlite.gw
 examples/stdlib.gw examples/stdlib2.gw examples/stdlib3.gw
 examples/stdlib4.gw examples/stdlib5.gw examples/stdlib6.gw
 examples/stdlib7.gw examples/stdlib8.gw examples/stdlib9.gw examples/stdlib10.gw
+examples/stdlib11.gw
 examples/stok.gw
 examples/voucher.gw examples/wasm.gw examples/wasm2.gw
 examples/wasm3.gw examples/wasm4.gw examples/wasm5.gw
@@ -271,6 +272,29 @@ printf 'import "std:hash"\nprint(hash_bucket("halo", "banyak"))\n' > /tmp/gw-che
 printf 'import "std:color"\nprint(color_mix("#000000", "#ffffff", "setengah"))\n' > /tmp/gw-check-import/std10-color.gw
 for spec in "std10-hash.gw|argument 'buckets': expected int, got str" \
     "std10-color.gw|argument 't': expected float, got str"; do
+    file=${spec%%|*}; want=${spec#*|}
+    if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
+        echo "gw check harus menolak $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-rust.txt
+    if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
+        echo "checker.gw harus menolak $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-gw.txt
+    count=$((count + 1))
+done
+
+# Modul std fuzzy/glob: pemakaian benar diterima dua-duanya;
+# argumen salah pada tiap modul ditolak dua-duanya, pesan inti sama.
+printf 'import "std:fuzzy"\nimport "std:glob"\nprint(fuzzy_distance("kopi", "kopu"), fuzzy_closest("kopu", ["kopi"]), glob_match("*.gw", "main.gw"), glob_filter("*.gw", ["main.gw"]))\n' > /tmp/gw-check-import/std11-ok.gw
+./gw check /tmp/gw-check-import/std11-ok.gw
+./gw run selfhost/checker.gw -- /tmp/gw-check-import/std11-ok.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+count=$((count + 1))
+printf 'import "std:fuzzy"\nprint(fuzzy_matches("kopu", ["kopi"], "dekat"))\n' > /tmp/gw-check-import/std11-fuzzy.gw
+printf 'import "std:glob"\nprint(glob_match("*.gw", 42))\n' > /tmp/gw-check-import/std11-glob.gw
+for spec in "std11-fuzzy.gw|argument 'max_distance': expected int, got str" \
+    "std11-glob.gw|argument 'text': expected str, got int"; do
     file=${spec%%|*}; want=${spec#*|}
     if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
         echo "gw check harus menolak $file" >&2; exit 1

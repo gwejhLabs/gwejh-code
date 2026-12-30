@@ -1,0 +1,27 @@
+// Approximate matching and glob patterns: Levenshtein
+// distance for "did you mean" suggestions, plus shell-style
+// * ? [a-z] [!a-z] matching with backslash escapes.
+import "std:fuzzy"
+import "std:glob"
+
+print(fuzzy_distance("kitten", "sitting"),
+    fuzzy_distance("kopi", "kopi"), fuzzy_distance("", "teh"))
+print(fuzzy_similarity("kopi", "kopi"),
+    fuzzy_similarity("", ""), fuzzy_similarity("abc", "xyz"))
+let menu = ["kopi", "teh", "susu", "gula", "kopiah"]
+print(fuzzy_closest("kopu", menu), fuzzy_closest("kopu", []))
+print(fuzzy_matches("kopu", menu, 2))
+print(fuzzy_matches("kopu", menu, 0),
+    fuzzy_matches("kopu", menu, -1))
+
+print(glob_match("*.gw", "main.gw"), glob_match("*.gw", "main.rs"))
+print(glob_match("kop?", "kopi"), glob_match("kop?", "kop"))
+print(glob_match("[a-z]*.txt", "catatan.txt"),
+    glob_match("[!a-z]*", "9lives"), glob_match("[0-9][0-9]", "42"))
+print(glob_match("a\\*b", "a*b"), glob_match("a\\*b", "axb"))
+print(glob_match("*", ""), glob_match("", ""), glob_match("[", "["))
+print(glob_filter("*.gw", ["main.gw", "lib.rs", "cek.gw"]))
+print(glob_any(["*.md", "*.txt"], "README.md"),
+    glob_any(["*.md", "*.txt"], "main.gw"))
+print(glob_escape("a*b?[x]"),
+    glob_match(glob_escape("a*b?[x]"), "a*b?[x]"))

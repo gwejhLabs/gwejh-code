@@ -1139,6 +1139,35 @@ fn gc_collect_frees_garbage_keeps_live() {
 }
 
 #[test]
+fn index_return_coerced_to_optional() {
+    // return xs[0] in a str? context: the element cast must use
+    // the container element type, not the optional wrapper type.
+    let out = run(
+        "fn first(xs: [str]) -> str? {\n\
+             if len(xs) == 0 { return none }\n\
+             return xs[0] }\n\
+         fn pick(m: {str: int}) -> int? { return m[\"a\"] }\n\
+         print(first([\"a\", \"b\"]), first([]), pick({\"a\": 7}))",
+    );
+    assert_eq!(out, "some(a) none some(7)\n");
+}
+
+#[test]
+fn gc_collect_keeps_large_map_keys() {
+    // Grouped marking must keep every map key/value reachable and
+    // still free unrelated garbage blocks.
+    let out = run(
+        "let m: {str: int} = {}\n\
+         for i in range(50000) { m[\"k\" + str(i)] = i }\n\
+         let freed = gc_collect()\n\
+         let total = 0\n\
+         for i in range(50000) { total += map_get(m, \"k\" + str(i), -1) }\n\
+         print(total, len(m))",
+    );
+    assert_eq!(out, "1249975000 50000\n");
+}
+
+#[test]
 fn ffi_pointer_varargs_callback_struct() {
     let out = run(
         "record Div { quot: int, rem: int }\n\
@@ -1630,7 +1659,6 @@ fn wasm_unsupported_constructs_error_by_name() {
             "structural equality",
         ),
         ("let m = {\"a\": \"b\"}\nprint(len(m))", "{str:str}"),
-        ("let m: {str: float} = {\"a\": 1.5}\nprint(len(m))", "{str:float}"),
         ("import \"std:http\"\nprint(1)", "import"),
     ] {
         let project = Project::new(source);
@@ -1824,5 +1852,141 @@ fn stdlib_hash_and_color() {
         "#000000 #ffffff true",
     ] {
         assert!(out.contains(needle), "missing {needle}: {out}");
+    }
+}
+
+#[test]
+fn stdlib_fuzzy_and_glob() {
+    let out = run(
+        "import \"std:fuzzy\"\nimport \"std:glob\"\n\
+         print(fuzzy_distance(\"kitten\", \"sitting\"), \
+         fuzzy_distance(\"kopi\", \"kopi\"), fuzzy_distance(\"\", \"teh\"))\n\
+         print(fuzzy_similarity(\"kopi\", \"kopi\"), \
+         fuzzy_similarity(\"\", \"\"), fuzzy_similarity(\"abc\", \"xyz\"))\n\
+         let menu = [\"kopi\", \"teh\", \"susu\", \"gula\", \"kopiah\"]\n\
+         print(fuzzy_closest(\"kopu\", menu), fuzzy_closest(\"kopu\", []))\n\
+         print(fuzzy_matches(\"kopu\", menu, 2))\n\
+         print(fuzzy_matches(\"kopu\", menu, 0), \
+         fuzzy_matches(\"kopu\", menu, -1))\n\
+         print(glob_match(\"*.gw\", \"main.gw\"), glob_match(\"*.gw\", \"main.rs\"))\n\
+         print(glob_match(\"kop?\", \"kopi\"), glob_match(\"kop?\", \"kop\"))\n\
+         print(glob_match(\"[a-z]*.txt\", \"catatan.txt\"), \
+         glob_match(\"[!a-z]*\", \"9lives\"), glob_match(\"[0-9][0-9]\", \"42\"))\n\
+         print(glob_match(\"a\\\\*b\", \"a*b\"), glob_match(\"a\\\\*b\", \"axb\"))\n\
+         print(glob_match(\"*\", \"\"), glob_match(\"\", \"\"), glob_match(\"[\", \"[\"))\n\
+         print(glob_filter(\"*.gw\", [\"main.gw\", \"lib.rs\", \"cek.gw\"]))\n\
+         print(glob_any([\"*.md\", \"*.txt\"], \"README.md\"), \
+         glob_any([\"*.md\", \"*.txt\"], \"main.gw\"))\n\
+         print(glob_escape(\"a*b?[x]\"), \
+         glob_match(glob_escape(\"a*b?[x]\"), \"a*b?[x]\"))",
+    );
+    for needle in [
+        "3 0 3",
+        "1.0 1.0 0.0",
+        "some(kopi) none",
+        "[kopi]",
+        "[] []",
+        "true false",
+        "true true true",
+        "[main.gw, cek.gw]",
+        "a\\*b\\?\\[x\\] true",
+    ] {
+        assert!(out.contains(needle), "missing {needle}: {out}");
+    }
+    // Unknown std module names list the new modules too.
+    let bad = Project::new("import \"std:nope\"\nprint(1)");
+    let out = execute(&mut bad.gw("check"), false);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("std:fuzzy") && err.contains("std:glob"), "{err}");
+}
+
+#[test]
+fn wasm_float_value_map() {
+    // {str: float} maps: literal, index, assignment (plain and
+    // compound), map_get/map_has/map_del/map_clear, map_values,
+    // map_merge, `in`, for over keys, and print/str also inside
+    // arrays, optionals, results, and records;
+    // examples/wasm10.gw is the byte-identical native/Wasm run.
+    // A float value crosses the i64 map slot as its bit pattern.
+    let source = "record Skor { nama: str, nilai: {str: float}, \
+         cadangan: {str: float} = {\"awal\": 0.5}, \
+         fn ambil(kunci: str) -> float = \
+         map_get(self.nilai, kunci, -1.0) }\n\
+         fn buat() -> {str: float} { return {\"x\": 1.5, \"y\": 2.0} }\n\
+         fn total(nilai: {str: float}) -> float { let acc = 0.0\n\
+         for kunci in nilai { acc += nilai[kunci] }\nreturn acc }\n\
+         let nilai = {\"a\": 1.5, \"b\": 2.0}\nprint(nilai)\n\
+         print(str(nilai) + \"!\")\nprint(nilai[\"a\"] + nilai[\"b\"])\n\
+         nilai[\"a\"] = 9.25\nnilai[\"c\"] = 0.1 + 0.2\nprint(nilai)\n\
+         nilai[\"a\"] += 0.75\nprint(nilai[\"a\"])\n\
+         print(map_get(nilai, \"b\", 99.0))\n\
+         print(map_get(nilai, \"z\", 99.0))\n\
+         print(str(map_has(nilai, \"c\")) + \" \" + \
+         str(\"c\" in nilai) + \" \" + str(\"z\" in nilai))\n\
+         print(str(map_del(nilai, \"a\")))\nprint(nilai)\n\
+         nilai[\"a\"] = 7.5\nprint(nilai)\nprint(len(nilai))\n\
+         print(map_values(nilai))\nprint(sum(map_values(nilai)))\n\
+         print(map_merge({\"a\": 1.5, \"b\": 2.0}, \
+         {\"b\": 9.5, \"c\": 3.5}))\nprint(total(nilai))\n\
+         for kunci in nilai { print(kunci + \"=\" + \
+         str(nilai[kunci])) }\n\
+         let kosong: {str: float} = {}\nprint(kosong)\n\
+         print(len(kosong))\nprint(buat())\nprint(total(kosong))\n\
+         print([nilai, kosong])\nprint(append([kosong], nilai))\n\
+         let mungkin: {str: float}? = nilai\nprint(mungkin)\n\
+         let kosong_mungkin: {str: float}? = none\n\
+         print(kosong_mungkin)\n\
+         let daftar: [{str: float}?] = [nilai, none]\nprint(daftar)\n\
+         let hasil: {str: float}! = ok(nilai)\nprint(hasil)\n\
+         let gagal: {str: float}! = err(\"kosong\")\nprint(gagal)\n\
+         let s = Skor{nama: \"kopi\", nilai: nilai}\nprint(s)\n\
+         print(s.ambil(\"b\"))\nprint(s.ambil(\"z\"))\nprint([s])\n\
+         s.nilai[\"baru\"] = 4.5\nprint(s.nilai)\nprint(s.cadangan)\n\
+         map_clear(s.cadangan)\nprint(s.cadangan)";
+    let project = Project::new(source);
+    let out = execute(&mut project.gw("wasm"), true);
+    let wat = String::from_utf8(out.stdout).unwrap();
+    for needle in [
+        "call $map_set",
+        "call $map_get",
+        "call $map_get_or",
+        "call $map_values",
+        "call $map_merge",
+        "i64.reinterpret_f64",
+        "f64.reinterpret_i64",
+        "call $f64_to_str",
+    ] {
+        assert!(wat.contains(needle), "missing {needle}: {wat}");
+    }
+    // The native output the Wasm code reproduces.
+    assert_eq!(
+        run(source),
+        "{a: 1.5, b: 2.0}\n{a: 1.5, b: 2.0}!\n3.5\n\
+         {a: 9.25, b: 2.0, c: 0.3}\n10.0\n2.0\n99.0\n\
+         true true false\ntrue\n{b: 2.0, c: 0.3}\n\
+         {b: 2.0, c: 0.3, a: 7.5}\n3\n[2.0, 0.3, 7.5]\n9.8\n\
+         {a: 1.5, b: 9.5, c: 3.5}\n9.8\nb=2.0\nc=0.3\na=7.5\n\
+         {}\n0\n{x: 1.5, y: 2.0}\n0.0\n\
+         [{b: 2.0, c: 0.3, a: 7.5}, {}]\n\
+         [{}, {b: 2.0, c: 0.3, a: 7.5}]\n\
+         some({b: 2.0, c: 0.3, a: 7.5})\nnone\n\
+         [[{b: 2.0, c: 0.3, a: 7.5}], []]\n\
+         ok({b: 2.0, c: 0.3, a: 7.5})\nerr(kosong)\n\
+         Skor{nama: kopi, nilai: {b: 2.0, c: 0.3, a: 7.5}, \
+         cadangan: {awal: 0.5}}\n2.0\n-1.0\n\
+         [Skor{nama: kopi, nilai: {b: 2.0, c: 0.3, a: 7.5}, \
+         cadangan: {awal: 0.5}}]\n\
+         {b: 2.0, c: 0.3, a: 7.5, baru: 4.5}\n{awal: 0.5}\n{}\n"
+    );
+    // Mixed and unsupported map values still error by name.
+    for (source, needle) in [
+        ("let m = {\"a\": 1.5, \"b\": 2}\nprint(m)", "mixes float and int"),
+        ("let m = {\"a\": \"b\"}\nprint(len(m))", "{str:str}"),
+        ("let m: {str: bool} = {\"a\": true}\nprint(len(m))", "{str:bool}"),
+    ] {
+        let bad = Project::new(source);
+        let out = execute(&mut bad.gw("wasm"), false);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(needle), "{source:?}: {err}");
     }
 }

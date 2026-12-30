@@ -2821,6 +2821,318 @@ fn color_text_on(background: str) -> str {
 }
 "##;
 
+
+const STD_FUZZY: &str = r##"
+// Approximate string matching by Levenshtein edit distance,
+// counted per code point, for typo-tolerant lookup, "did you
+// mean" suggestions, and deduplication. Matching is exact about
+// case; lower() both sides first for case-insensitive use.
+fn fuzzy_min3(a: int, b: int, c: int) -> int {
+    let m = a
+    if b < m { m = b }
+    if c < m { m = c }
+    return m
+}
+// Insertions, deletions, and substitutions needed to turn a
+// into b; 0 when equal, len of the other when one is empty.
+// Quadratic in the two lengths.
+fn fuzzy_distance(a: str, b: str) -> int {
+    let prev: [int] = []
+    for j in range(len(b) + 1) {
+        prev = append(prev, j)
+    }
+    for i in range(len(a)) {
+        let cur: [int] = [i + 1]
+        for j in range(len(b)) {
+            let cost = 1
+            if a[i] == b[j] { cost = 0 }
+            cur = append(cur, fuzzy_min3(prev[j + 1] + 1,
+                cur[j] + 1, prev[j] + cost))
+        }
+        prev = cur
+    }
+    return prev[len(b)]
+}
+// 1.0 for equal strings, 0.0 when nothing is shared; two empty
+// strings are a perfect match.
+fn fuzzy_similarity(a: str, b: str) -> float {
+    let longest = len(a)
+    if len(b) > longest { longest = len(b) }
+    if longest == 0 { return 1.0 }
+    return 1.0 - float(fuzzy_distance(a, b)) / float(longest)
+}
+// The candidate with the smallest distance to word, the first
+// one on a tie, or none when there are no candidates.
+fn fuzzy_closest(word: str, candidates: [str]) -> str? {
+    if len(candidates) == 0 { return none }
+    let best = 0
+    let best_distance = fuzzy_distance(word, candidates[0])
+    for i in range(1, len(candidates)) {
+        let d = fuzzy_distance(word, candidates[i])
+        if d < best_distance {
+            best = i
+            best_distance = d
+        }
+    }
+    let value = candidates[best]
+    return value
+}
+fn fuzzy_put_str(xs: [str], at: int, value: str) -> [str] {
+    let out: [str] = []
+    for i in range(len(xs)) {
+        if i == at {
+            out = append(out, value)
+        } else {
+            out = append(out, xs[i])
+        }
+    }
+    return out
+}
+fn fuzzy_put_int(xs: [int], at: int, value: int) -> [int] {
+    let out: [int] = []
+    for i in range(len(xs)) {
+        if i == at {
+            out = append(out, value)
+        } else {
+            out = append(out, xs[i])
+        }
+    }
+    return out
+}
+// Every candidate within max_distance edits of word, closest
+// first; equal distances keep candidate order. A negative
+// max_distance matches nothing.
+fn fuzzy_matches(word: str, candidates: [str],
+        max_distance: int) -> [str] {
+    let names: [str] = []
+    let dists: [int] = []
+    if max_distance < 0 { return names }
+    for i in range(len(candidates)) {
+        let d = fuzzy_distance(word, candidates[i])
+        if d <= max_distance {
+            names = append(names, candidates[i])
+            dists = append(dists, d)
+        }
+    }
+    for i in range(len(names)) {
+        for j in range(len(names) - 1 - i) {
+            if dists[j] > dists[j + 1] {
+                let name = names[j]
+                names = fuzzy_put_str(names, j, names[j + 1])
+                names = fuzzy_put_str(names, j + 1, name)
+                let d = dists[j]
+                dists = fuzzy_put_int(dists, j, dists[j + 1])
+                dists = fuzzy_put_int(dists, j + 1, d)
+            }
+        }
+    }
+    return names
+}
+"##;
+
+const STD_GLOB: &str = r##"
+// Shell-style glob matching over code points: * matches any
+// run (including empty), ? matches exactly one code point,
+// [abc] and [a-z] match one code point from a set or range,
+// [!abc] and [^abc] negate the set, and a backslash makes the
+// next character literal. An unterminated [ is a literal [.
+// Matching is case-sensitive and has no path separator rule:
+// * crosses / like any other character.
+record GlobPat {
+    kinds: [int],
+    lits: [str],
+    classes: [str],
+    negs: [bool],
+}
+fn glob_parse(pattern: str) -> GlobPat {
+    let kinds: [int] = []
+    let lits: [str] = []
+    let classes: [str] = []
+    let negs: [bool] = []
+    let i = 0
+    while i < len(pattern) {
+        let ch = pattern[i]
+        if ch == "\\" && i + 1 < len(pattern) {
+            kinds = append(kinds, 0)
+            lits = append(lits, pattern[i + 1])
+            classes = append(classes, "")
+            negs = append(negs, false)
+            i += 2
+        } else if ch == "*" {
+            kinds = append(kinds, 2)
+            lits = append(lits, "")
+            classes = append(classes, "")
+            negs = append(negs, false)
+            i += 1
+        } else if ch == "?" {
+            kinds = append(kinds, 1)
+            lits = append(lits, "")
+            classes = append(classes, "")
+            negs = append(negs, false)
+            i += 1
+        } else if ch == "[" {
+            let j = i + 1
+            let neg = false
+            if j < len(pattern) &&
+                    (pattern[j] == "!" || pattern[j] == "^") {
+                neg = true
+                j += 1
+            }
+            let start = j
+            if j < len(pattern) && pattern[j] == "]" { j += 1 }
+            while j < len(pattern) && pattern[j] != "]" {
+                if pattern[j] == "\\" && j + 1 < len(pattern) {
+                    j += 1
+                }
+                j += 1
+            }
+            if j >= len(pattern) {
+                kinds = append(kinds, 0)
+                lits = append(lits, "[")
+                classes = append(classes, "")
+                negs = append(negs, false)
+                i += 1
+            } else {
+                let body = ""
+                for k in range(start, j) {
+                    body += pattern[k]
+                }
+                kinds = append(kinds, 3)
+                lits = append(lits, "")
+                classes = append(classes, body)
+                negs = append(negs, neg)
+                i = j + 1
+            }
+        } else {
+            kinds = append(kinds, 0)
+            lits = append(lits, ch)
+            classes = append(classes, "")
+            negs = append(negs, false)
+            i += 1
+        }
+    }
+    return GlobPat{kinds: kinds, lits: lits, classes: classes,
+        negs: negs}
+}
+// UTF-8 byte order is code point order, so a bytewise
+// comparison orders single code points for [a-z] ranges.
+fn glob_str_le(a: str, b: str) -> bool {
+    let raw_a = bytes(a)
+    let raw_b = bytes(b)
+    let n = len(raw_a)
+    if len(raw_b) < n { n = len(raw_b) }
+    for i in range(n) {
+        if raw_a[i] != raw_b[i] { return raw_a[i] < raw_b[i] }
+    }
+    return len(raw_a) <= len(raw_b)
+}
+fn glob_class_has(body: str, ch: str) -> bool {
+    let i = 0
+    while i < len(body) {
+        let lo = body[i]
+        if lo == "\\" && i + 1 < len(body) {
+            i += 1
+            lo = body[i]
+        }
+        if i + 2 < len(body) && body[i + 1] == "-" {
+            let hi = body[i + 2]
+            let step = 3
+            if hi == "\\" && i + 3 < len(body) {
+                hi = body[i + 3]
+                step = 4
+            }
+            if glob_str_le(lo, ch) && glob_str_le(ch, hi) { return true }
+            i += step
+        } else {
+            if lo == ch { return true }
+            i += 1
+        }
+    }
+    return false
+}
+fn glob_token_match(pat: GlobPat, at: int, ch: str) -> bool {
+    if pat.kinds[at] == 1 { return true }
+    if pat.kinds[at] == 3 {
+        let inside = glob_class_has(pat.classes[at], ch)
+        if pat.negs[at] { return !inside }
+        return inside
+    }
+    return pat.lits[at] == ch
+}
+fn glob_put_bool(xs: [bool], at: int, value: bool) -> [bool] {
+    let out: [bool] = []
+    for i in range(len(xs)) {
+        if i == at {
+            out = append(out, value)
+        } else {
+            out = append(out, xs[i])
+        }
+    }
+    return out
+}
+// Whole-string match, dynamic programming over pattern tokens
+// and text, so many * tokens stay polynomial.
+fn glob_match(pattern: str, text: str) -> bool {
+    let pat = glob_parse(pattern)
+    let prev: [bool] = [true]
+    for j in range(len(text)) {
+        prev = append(prev, false)
+    }
+    for t in range(len(pat.kinds)) {
+        let cur: [bool] = []
+        for j in range(len(text) + 1) {
+            cur = append(cur, false)
+        }
+        if pat.kinds[t] == 2 {
+            for j in range(len(text) + 1) {
+                if prev[j] || (j > 0 && cur[j - 1]) {
+                    cur = glob_put_bool(cur, j, true)
+                }
+            }
+        } else {
+            for j in range(1, len(text) + 1) {
+                if prev[j - 1] &&
+                        glob_token_match(pat, t, text[j - 1]) {
+                    cur = glob_put_bool(cur, j, true)
+                }
+            }
+        }
+        prev = cur
+    }
+    return prev[len(text)]
+}
+// The texts that match, in input order.
+fn glob_filter(pattern: str, texts: [str]) -> [str] {
+    let out: [str] = []
+    for i in range(len(texts)) {
+        if glob_match(pattern, texts[i]) {
+            out = append(out, texts[i])
+        }
+    }
+    return out
+}
+// True when any pattern matches the text.
+fn glob_any(patterns: [str], text: str) -> bool {
+    for i in range(len(patterns)) {
+        if glob_match(patterns[i], text) { return true }
+    }
+    return false
+}
+// Escape text so it matches only itself as a pattern.
+fn glob_escape(text: str) -> str {
+    let out = ""
+    for i in range(len(text)) {
+        let ch = text[i]
+        if ch == "*" || ch == "?" || ch == "[" || ch == "]" ||
+                ch == "\\" {
+            out += "\\"
+        }
+        out += ch
+    }
+    return out
+}
+"##;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -2860,6 +3172,8 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:trie" => Some(STD_TRIE),
         "std:hash" => Some(STD_HASH),
         "std:color" => Some(STD_COLOR),
+        "std:fuzzy" => Some(STD_FUZZY),
+        "std:glob" => Some(STD_GLOB),
         _ => None,
     }
 }
@@ -2967,7 +3281,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie, std:hash, std:color", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie, std:hash, std:color, std:fuzzy, std:glob", import.path),
                     ),
                 ));
             }
@@ -3148,6 +3462,8 @@ mod tests {
     fn hash_and_color_std_modules_registered() {
         assert!(std_module("std:hash").is_some());
         assert!(std_module("std:color").is_some());
+        assert!(std_module("std:fuzzy").is_some());
+        assert!(std_module("std:glob").is_some());
     }
 }
 

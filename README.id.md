@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.6.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.6.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.6.6
+./gw --version  # Gwejh Code 1.6.7
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.6.6 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.6.7 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -191,7 +191,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   `is_none`, `unwrap_or`). Bool tercetak 1/0 lewat import host,
   dan pembagian nol atau kunci map yang tidak ada membuat modul
   trap. Sisanya error menyebut konstruksinya; lihat
-  `examples/wasm.gw` sampai `examples/wasm9.gw`.
+  `examples/wasm.gw` sampai `examples/wasm10.gw`.
 - Pemeriksaan ownership hanya definite-move, tanpa lifetime:
   `borrow xs` berlaku satu statement dan nilai pinjamannya nilai
   biasa. Variabel yang di-move di satu cabang saja dianggap hidup
@@ -199,6 +199,33 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.6.7** — pacing GC dan marking per blok, load factor map,
+  `std:fuzzy`, `std:glob`, map `{str: float}` di Wasm. Kolektor
+  tidak lagi memindai ulang heap hidup yang membesar tiap 32 MiB:
+  sesudah koleksi, koleksi berikutnya menunggu alokasi sebesar
+  heap hidup (`gc_set_threshold` tetap mematok ambang tetap).
+  Marking mengelompokkan indeks registry per blok arena dengan
+  counting sort, memindai kunci/nilai map per stride, dan memakai
+  ulang buffer scratch; satu koleksi atas 1.000.000 kunci map
+  turun dari sekitar 950 ms ke sekitar 130 ms, dan beban
+  insert-plus-lookup 1.000.000 kunci dari sekitar 2.090 ms ke
+  sekitar 880 ms (median, VPS lab di bawah beban). Tabel map
+  tumbuh pada beban 75%, bukan 50%. Keluar proses tidak lagi
+  membebaskan tiap blok arena dan buffer map; OS yang mengambil
+  alih. `return xs[0]` dalam konteks `str?` bisa dikompilasi
+  lagi. `std:fuzzy` (jarak Levenshtein, kemiripan, terdekat,
+  daftar cocok) dan `std:glob` (`*`, `?`, kelas karakter, escape)
+  masuk stdlib dan tabel checker (`examples/stdlib11.gw`); map
+  Wasm menerima nilai float (`examples/wasm10.gw`, identik
+  byte-per-byte native vs Wasm); `selfhost/cek.sh` mencakup 57
+  berkas parser dan 83 kasus checker. Median 15 proses penuh di
+  VPS lab di bawah beban (`--release`): fib 11,4 ms (Rust 14,1,
+  Blood 24,0), append 8,9 ms (Rust 8,3, Blood 7,7), concat
+  3,5 ms (Rust 3,6, Blood 2,2), regex 44,3 ms (PHP PCRE 72,1),
+  map 76,3 ms (Rust 118,7, PHP 68,5, Blood 48,9). Di depan
+  Go/Python/Node di semua beban; Blood masih menang append,
+  concat, dan map.
 
 - **1.6.6** — substr codepoint, print float/map di Wasm, cache basi
   diperbaiki. `substr` dan `index_of` kini memakai indeks code

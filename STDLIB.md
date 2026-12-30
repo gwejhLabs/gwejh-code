@@ -752,3 +752,43 @@ brightness 0.0..1.0, and `color_text_on(background) -> str`
 returns `"#000000"` or `"#ffffff"`, whichever reads better on
 that background (`""` when it does not parse). See
 `examples/stdlib10.gw`.
+
+## Built-in modules (fuzzy, glob)
+
+### `std:fuzzy`
+
+Approximate string matching by Levenshtein edit distance,
+counted per code point, for typo-tolerant lookup, "did you
+mean" suggestions, and deduplication. Matching is exact about
+case; `lower()` both sides first for case-insensitive use.
+`fuzzy_distance(a, b) -> int` counts the insertions,
+deletions, and substitutions that turn `a` into `b` (0 when
+equal, quadratic in the two lengths),
+`fuzzy_similarity(a, b) -> float` is 1.0 for equal strings
+and 0.0 when nothing is shared (two empty strings score 1.0),
+`fuzzy_closest(word, candidates) -> str?` returns the
+candidate with the smallest distance, the first on a tie, or
+`none` for no candidates, and
+`fuzzy_matches(word, candidates, max_distance) -> [str]`
+returns every candidate within `max_distance` edits, closest
+first, with equal distances in candidate order (a negative
+`max_distance` matches nothing). See `examples/stdlib11.gw`.
+
+### `std:glob`
+
+Shell-style glob matching over code points: `*` matches any
+run (including empty), `?` matches exactly one code point,
+`[abc]` and `[a-z]` match one code point from a set or range,
+`[!abc]` and `[^abc]` negate the set, and a backslash makes
+the next character literal. An unterminated `[` is a literal
+`[`, and a `]` right after `[` or `[!` is a literal member of
+the set. Matching is case-sensitive and has no path separator
+rule: `*` crosses `/` like any other character.
+`glob_match(pattern, text) -> bool` matches the whole string
+(dynamic programming over pattern tokens, so many `*` tokens
+stay polynomial), `glob_filter(pattern, texts) -> [str]`
+keeps the matching texts in input order,
+`glob_any(patterns, text) -> bool` is true when any pattern
+matches, and `glob_escape(text) -> str` escapes text so it
+matches only itself as a pattern. See
+`examples/stdlib11.gw`.

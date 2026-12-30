@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Gwejh Code — bahasa ringkas untuk AI dan manusia</title>
-<meta name="description" content="Gwejh Code 1.6.6: bahasa bertipe statis yang ringkas, cepat, error jelas satu baris, hasil build satu executable statis Linux x86-64.">
+<meta name="description" content="Gwejh Code 1.6.7: bahasa bertipe statis yang ringkas, cepat, error jelas satu baris, hasil build satu executable statis Linux x86-64.">
 <style>
 :root{
 --bg:#0d0b1e;--bg2:#120e2e;--surface:#17133a;--glass:rgba(255,255,255,.06);
@@ -128,7 +128,7 @@ html{scroll-behavior:auto}
 <div class="scrim" id="scrim" onclick="toggleMenu()"></div>
 <aside class="drawer" id="drawer" aria-label="Menu">
 <div class="dhead"><div class="logo">gwejh<b>Code</b></div><button class="close" aria-label="Tutup" onclick="toggleMenu()">✕</button></div>
-<a href="#beranda" onclick="toggleMenu()"><span data-id="Beranda" data-en="Home">Beranda</span><small>1.6.6</small></a>
+<a href="#beranda" onclick="toggleMenu()"><span data-id="Beranda" data-en="Home">Beranda</span><small>1.6.7</small></a>
 <a href="#fitur" onclick="toggleMenu()"><span data-id="Fitur" data-en="Features">Fitur</span><small>regex · pipe</small></a>
 <a href="#contoh" onclick="toggleMenu()"><span data-id="Contoh" data-en="Example">Contoh</span><small>.gw</small></a>
 <a href="#instalasi" onclick="toggleMenu()"><span data-id="Instalasi" data-en="Installation">Instalasi</span><small>make</small></a>
@@ -142,7 +142,7 @@ html{scroll-behavior:auto}
 <main class="wrap">
 <div class="hero" id="beranda">
 <div>
-<span class="badge"><i></i><span data-id="Versi 1.6.6 · Linux x86-64 · Apache-2.0" data-en="Version 1.6.6 · Linux x86-64 · Apache-2.0">Versi 1.6.6 · Linux x86-64 · Apache-2.0</span></span>
+<span class="badge"><i></i><span data-id="Versi 1.6.7 · Linux x86-64 · Apache-2.0" data-en="Version 1.6.7 · Linux x86-64 · Apache-2.0">Versi 1.6.7 · Linux x86-64 · Apache-2.0</span></span>
 <h1><span data-id="Bahasa yang mudah digunakan" data-en="A language that is easy for">Bahasa yang mudah digunakan</span> <span class="grad">AI</span>,<br><span data-id="mudah dipelajari" data-en="and easy for">mudah dipelajari</span> <span class="grad" data-id="manusia" data-en="humans to learn">manusia</span></h1>
 <p class="lead" data-id="Gwejh Code adalah bahasa bertipe statis yang ringkas dan cepat. Pesan kesalahannya jelas dalam satu baris, hasil build-nya satu executable statis, dan satu cara jelas dipakai untuk tiap tugas supaya kode mudah ditulis, diperiksa, dan dihafal." data-en="Gwejh Code is a compact, statically typed language that is fast. Its errors are clear in a single line, it builds to one static executable, and one clear way is used for each task so code is easy to write, check, and memorize.">Gwejh Code adalah bahasa bertipe statis yang ringkas dan cepat. Pesan kesalahannya jelas dalam satu baris, hasil build-nya satu executable statis, dan satu cara jelas dipakai untuk tiap tugas supaya kode mudah ditulis, diperiksa, dan dihafal.</p>
 <div class="actions">
@@ -151,7 +151,7 @@ html{scroll-behavior:auto}
 <a class="btn btn-ghost" href="https://github.com/gwejhLabs/gwejh-code">GitHub</a>
 </div>
 <div class="stats">
-<div class="stat"><b>1.6.6</b><span data-id="versi saat ini" data-en="current version">versi saat ini</span></div>
+<div class="stat"><b>1.6.7</b><span data-id="versi saat ini" data-en="current version">versi saat ini</span></div>
 <div class="stat"><b>1</b><span data-id="executable statis hasil build" data-en="static executable per build">executable statis hasil build</span></div>
 <div class="stat"><b>121</b><span data-id="token, lima fungsi acuan" data-en="tokens, five reference functions">token, lima fungsi acuan</span></div>
 <div class="stat"><b>8</b><span data-id="program contoh di repositori" data-en="example programs in the repo">program contoh di repositori</span></div>
@@ -254,7 +254,7 @@ make portable
 <p class="eyebrow">Status</p>
 <h2 data-id="Status dan batasan" data-en="Status and limitations">Status dan batasan</h2>
 <div class="why reveal">
-<p data-id="Gwejh Code 1.6.6 adalah versi pengembangan awal untuk program CLI kecil di Linux x86-64. Batasan yang masih berlaku pada versi ini:" data-en="Gwejh Code 1.6.6 is an early development version for small CLI programs on Linux x86-64. Limitations that still apply in this version:">Gwejh Code 1.6.6 adalah versi pengembangan awal untuk program CLI kecil di Linux x86-64. Batasan yang masih berlaku pada versi ini:</p>
+<p data-id="Gwejh Code 1.6.7 adalah versi pengembangan awal untuk program CLI kecil di Linux x86-64. Batasan yang masih berlaku pada versi ini:" data-en="Gwejh Code 1.6.7 is an early development version for small CLI programs on Linux x86-64. Limitations that still apply in this version:">Gwejh Code 1.6.7 adalah versi pengembangan awal untuk program CLI kecil di Linux x86-64. Batasan yang masih berlaku pada versi ini:</p>
 <ul>
 <li data-id="await memblokir thread saat ini sampai future selesai; bukan suspensi kooperatif. Nilai bersama yang diubah perlu channel atau sinkronisasi lain." data-en="await blocks the current thread until the future completes; it is not cooperative suspension. Shared mutable values need a channel or other synchronization.">await memblokir thread saat ini sampai future selesai; bukan suspensi kooperatif. Nilai bersama yang diubah perlu channel atau sinkronisasi lain.</li>
 <li data-id="Memori hybrid: arena plus collector penelusur yang membebaskan blok arena utuh tanpa objek hidup; blok berisi satu objek hidup dipertahankan utuh." data-en="Memory is a hybrid: arena allocation plus a tracing collector that frees whole arena blocks with no live object; a block with one live object is retained whole.">Memori hybrid: arena plus collector penelusur yang membebaskan blok arena utuh tanpa objek hidup; blok berisi satu objek hidup dipertahankan utuh.</li>
@@ -280,13 +280,13 @@ make portable
 <p class="eyebrow">FAQ</p>
 <h2 data-id="Pertanyaan umum" data-en="Frequently asked questions">Pertanyaan umum</h2>
 <details class="reveal"><summary data-id="Untuk apa Gwejh Code dibuat?" data-en="What is Gwejh Code for?">Untuk apa Gwejh Code dibuat?</summary><p data-id="Program CLI kecil yang mudah ditulis dan diperiksa, oleh manusia maupun AI, lalu dibangun jadi satu executable statis." data-en="Small CLI programs that are easy to write and check, by humans and AI alike, built into a single static executable.">Program CLI kecil yang mudah ditulis dan diperiksa, oleh manusia maupun AI, lalu dibangun jadi satu executable statis.</p></details>
-<details class="reveal"><summary data-id="Platform apa yang didukung?" data-en="Which platforms are supported?">Platform apa yang didukung?</summary><p data-id="Saat ini Linux x86-64. Target lain belum didukung pada versi 1.6.6." data-en="Linux x86-64 for now. Other targets are not yet supported in version 1.6.6.">Saat ini Linux x86-64. Target lain belum didukung pada versi 1.6.6.</p></details>
+<details class="reveal"><summary data-id="Platform apa yang didukung?" data-en="Which platforms are supported?">Platform apa yang didukung?</summary><p data-id="Saat ini Linux x86-64. Target lain belum didukung pada versi 1.6.7." data-en="Linux x86-64 for now. Other targets are not yet supported in version 1.6.7.">Saat ini Linux x86-64. Target lain belum didukung pada versi 1.6.7.</p></details>
 <details class="reveal"><summary data-id="Apakah gw run aman untuk kode asing?" data-en="Is gw run safe for untrusted code?">Apakah gw run aman untuk kode asing?</summary><p data-id="Tidak. gw run dan gw eval menjalankan kode yang diberikan dan bukan sandbox. Jalankan hanya kode yang dipercaya." data-en="No. gw run and gw eval execute the given code and are not a sandbox. Only run code you trust.">Tidak. gw run dan gw eval menjalankan kode yang diberikan dan bukan sandbox. Jalankan hanya kode yang dipercaya.</p></details>
 <details class="reveal"><summary data-id="Bagaimana AI memakai bahasa ini?" data-en="How does AI use this language?">Bagaimana AI memakai bahasa ini?</summary><p><code>gw guide --mini</code> <span data-id="mencetak ringkasan sintaks ringkas sebagai konteks model, dan" data-en="prints a compact syntax summary as model context, and">mencetak ringkasan sintaks ringkas sebagai konteks model, dan</span> <code>gw check --json</code> <span data-id="memberi diagnostik terstruktur untuk diperbaiki." data-en="gives structured diagnostics to fix.">memberi diagnostik terstruktur untuk diperbaiki.</span></p></details>
 </section>
 </main>
 <footer><div class="wrap"><div class="fgrid">
-<div><div class="logo">gwejh<b>Code</b></div><p style="margin-top:10px" data-id="Bahasa bertipe statis yang ringkas untuk AI dan manusia. Versi 1.6.6, Linux x86-64, Apache-2.0." data-en="A compact statically typed language for AI and humans. Version 1.6.6, Linux x86-64, Apache-2.0.">Bahasa bertipe statis yang ringkas untuk AI dan manusia. Versi 1.6.6, Linux x86-64, Apache-2.0.</p></div>
+<div><div class="logo">gwejh<b>Code</b></div><p style="margin-top:10px" data-id="Bahasa bertipe statis yang ringkas untuk AI dan manusia. Versi 1.6.7, Linux x86-64, Apache-2.0." data-en="A compact statically typed language for AI and humans. Version 1.6.7, Linux x86-64, Apache-2.0.">Bahasa bertipe statis yang ringkas untuk AI dan manusia. Versi 1.6.7, Linux x86-64, Apache-2.0.</p></div>
 <div><h4 data-id="Jelajahi" data-en="Explore">Jelajahi</h4><a href="#fitur" data-id="Fitur" data-en="Features">Fitur</a><a href="#contoh" data-id="Contoh" data-en="Example">Contoh</a><a href="#instalasi" data-id="Instalasi" data-en="Installation">Instalasi</a></div>
 <div><h4 data-id="Dokumentasi" data-en="Documentation">Dokumentasi</h4><a href="https://github.com/gwejhLabs/gwejh-code/blob/main/BELAJAR.md">BELAJAR.md</a><a href="https://github.com/gwejhLabs/gwejh-code/blob/main/LEARN.md">LEARN.md</a><a href="https://github.com/gwejhLabs/gwejh-code/tree/main/examples">examples/</a></div>
 <div><h4 data-id="Proyek" data-en="Project">Proyek</h4><a href="https://github.com/gwejhLabs/gwejh-code">GitHub</a><a href="#status">Status</a><a href="#lisensi" data-id="Lisensi" data-en="License">Lisensi</a></div>

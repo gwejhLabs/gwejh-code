@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.6.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.6.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.6.6
+./gw --version  # Gwejh Code 1.6.7
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.6.6 is an early release aimed at small CLI programs on
+Version 1.6.7 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -186,13 +186,14 @@ stated plainly so you can decide whether the language fits your program.
   is the authority.
 - The Wasm target is a subset: int, float, bool, str, arrays of
   any supported type (nested arrays, `[int?]`, `[int!]` included),
-  records with methods, `{str: int}` maps, enums, `match`,
+  records with methods, `{str: int}` and `{str: float}` maps,
+  enums, `match`,
   optionals `T?` (`??`, `?.`, `if let`), and results `T!` /
   `(T, E)!` (`ok`/`err`, `if ok`, `try`, `is_none`, `unwrap_or`)
   over those types. Bool prints as 1/0 through the host imports,
   and division by zero or a missing map key traps. Everything
   else errors by name; see `examples/wasm.gw` through
-  `examples/wasm9.gw`.
+  `examples/wasm10.gw`.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -200,6 +201,33 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.6.7** — GC pacing and grouped marking, map load factor,
+  `std:fuzzy`, `std:glob`, Wasm `{str: float}` maps. The collector
+  no longer rescans a growing live heap every 32 MiB: after a
+  collection the next one waits until the program allocates as
+  much again as the live heap holds (`gc_set_threshold` still pins
+  a fixed threshold). Marking groups registry indices by arena
+  block with a counting sort instead of sorting every object
+  address, scans map keys/values by stride, and reuses scratch
+  buffers; one collection over 1,000,000 map keys drops from
+  about 950 ms to about 130 ms, and the insert-plus-lookup
+  1,000,000-key workload from about 2,090 ms to about 880 ms
+  (median, lab VPS under load). Map tables now grow at 75% load
+  instead of 50%. Process exit no longer frees every arena block
+  and map buffer; the OS reclaims them. `return xs[0]` in a `str?`
+  context compiles again. New `std:fuzzy` (Levenshtein distance,
+  similarity, closest, matches) and `std:glob` (`*`, `?`,
+  character classes, escapes) join the stdlib and checker table
+  (`examples/stdlib11.gw`); Wasm maps accept float values
+  (`examples/wasm10.gw`, byte-identical native vs Wasm);
+  `selfhost/cek.sh` covers 57 parser files and 83 checker cases.
+  Median of 15 full processes on the lab VPS under load
+  (`--release`): fib 11.4 ms (Rust 14.1, Blood 24.0), append
+  8.9 ms (Rust 8.3, Blood 7.7), concat 3.5 ms (Rust 3.6,
+  Blood 2.2), regex 44.3 ms (PHP PCRE 72.1), map 76.3 ms
+  (Rust 118.7, PHP 68.5, Blood 48.9). Ahead of Go/Python/Node on
+  every workload; Blood still wins append, concat, and map.
 
 - **1.6.6** — codepoint substr, Wasm float/map printing, stale-cache
   fix. `substr` and `index_of` now use code-point indices, matching

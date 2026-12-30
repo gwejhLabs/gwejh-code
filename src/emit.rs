@@ -1907,17 +1907,31 @@ impl<'a> Emitter<'a> {
                 let tuple_index = match &index.kind { ExprKind::Int(n) => *n, _ => 0 };
                 let container = self.stage(container);
                 let index = self.stage(index);
+                // Element type comes from the container, not ty(e):
+                // in a coercion context (return xs[0] as str?) the
+                // expression type is the wrapper, and casting the
+                // element pointer to the wrapper type broke the C.
                 match container_ty {
-                    Type::Tuple(_) => {
+                    Type::Tuple(items) => {
                         let _ = index;
-                        format!("{container}[{tuple_index}].{}", slot_member(self.ty(e)))
+                        let item = items.get(tuple_index as usize)
+                            .cloned().unwrap_or(Type::Int);
+                        format!("{container}[{tuple_index}].{}", slot_member(&item))
                     }
                     Type::Str => format!("gc_char_at({container}, {index}, {pos})"),
                     Type::Bytes => format!("gc_byte_at({container}, {index}, {pos})"),
-                    Type::Map(_) => format!(
+                    Type::Map(value) => format!(
                         "gc_map_get({container}, {index}, {pos}).{}",
-                        slot_member(self.ty(e))
+                        slot_member(&value)
                     ),
+                    Type::Array(item) => {
+                        if *item == Type::Int {
+                            format!("gc_index_int({container}, {index}, {pos})")
+                        } else {
+                            let ty = c_type(&item);
+                            format!("*({ty} *)gc_index({container}, {index}, {pos})")
+                        }
+                    }
                     _ => {
                         let ty = c_type(self.ty(e));
                         if self.ty(e) == &Type::Int {

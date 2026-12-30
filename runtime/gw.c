@@ -69,6 +69,11 @@ gc_arena_obj *gc_objects;
 unsigned long gc_objects_len, gc_objects_cap;
 gc_int gc_bytes_since_collect;
 gc_int gc_threshold = 32 * 1024 * 1024;
+/* Auto pacing: after a collection the next one waits until the
+ * program allocates as much again as the live heap holds (floor
+ * 32 MiB), so a growing live set is not rescanned every 32 MiB.
+ * gc_set_threshold() pins a fixed threshold and turns pacing off. */
+static int gc_threshold_explicit;
 static _Atomic int gc_workers_active;
 int gc_workers_active_flag;
 char *gc_arena_top;
@@ -375,25 +380,161 @@ gc_bool gc_arena_reset(gc_int id) {
 
 
 /* ---- hybrid tracing collector over arena blocks ---- */
-static int gc_object_cmp(const void *a, const void *b) {
-    uintptr_t x = (uintptr_t)gc_objects[*(const size_t *)a].ptr;
-    uintptr_t y = (uintptr_t)gc_objects[*(const size_t *)b].ptr;
-    return x < y ? -1 : x > y;
+/* Marking lookup groups registry indices by arena block with a
+ * counting sort (linear, sequential): sorting every object address
+ * cost more than marking, because the scatter writes and the fresh
+ * scratch pages faulted on every collection. Within a bump block,
+ * registry order is allocation order and the bump pointer only
+ * moves down (arena_reset rewinds above every survivor), so a
+ * block segment is already sorted by address, descending; a
+ * dedicated large block holds one object registered in ascending
+ * chunks. Each segment is verified monotonic and sorted ascending
+ * if that ever stops holding. A mark binary-searches the block
+ * ranges (few, cache-hot), then the block segment. Scratch buffers
+ * are kept between collections, grow-only. */
+typedef struct {
+    uintptr_t start, end;
+    size_t seg, count;
+    int ascending;
+} GcBlockRange;
+typedef struct { uintptr_t ptr; size_t idx; } GcGroupedPair;
+static GcGroupedPair *gc_grouped;
+static size_t gc_grouped_cap;
+static GcBlockRange *gc_ranges;
+static size_t gc_ranges_cap, gc_ranges_len;
+static uintptr_t gc_obj_min, gc_obj_max;
+/* Last mark position: root scans walk allocation order (map keys
+ * especially), so the next candidate usually sits at or after the
+ * previous one in the same block segment. */
+static GcBlockRange *gc_hint_range;
+static size_t gc_hint_pos;
+static uintptr_t gc_hint_word;
+static int gc_range_cmp(const void *x, const void *y) {
+    uintptr_t a = ((const GcBlockRange *)x)->start;
+    uintptr_t b = ((const GcBlockRange *)y)->start;
+    return a < b ? -1 : a > b;
 }
-static size_t *gc_sorted;
-static void gc_mark_word(uintptr_t word, size_t **work, size_t *work_len,
-                         size_t *work_cap) {
-    if (word < 4096 || (word & 7)) return;
-    size_t lo = 0, hi = gc_objects_len;
+static int gc_grouped_cmp(const void *x, const void *y) {
+    uintptr_t a = ((const GcGroupedPair *)x)->ptr;
+    uintptr_t b = ((const GcGroupedPair *)y)->ptr;
+    return a < b ? -1 : a > b;
+}
+static void gc_group_objects(void) {
+    size_t n = gc_objects_len;
+    if (n > gc_grouped_cap) {
+        size_t cap = gc_grouped_cap ? gc_grouped_cap : 1024;
+        while (cap < n) cap *= 2;
+        gc_grouped = realloc(gc_grouped, cap * sizeof(GcGroupedPair));
+        if (!gc_grouped) fail(0, "R004 out of memory");
+        gc_grouped_cap = cap;
+    }
+    size_t blocks = 0;
+    for (Block *block = pool; block; block = block->prev) blocks++;
+    if (blocks > gc_ranges_cap) {
+        size_t cap = gc_ranges_cap ? gc_ranges_cap : 64;
+        while (cap < blocks) cap *= 2;
+        gc_ranges = realloc(gc_ranges, cap * sizeof(GcBlockRange));
+        if (!gc_ranges) fail(0, "R004 out of memory");
+        gc_ranges_cap = cap;
+    }
+    gc_ranges_len = blocks;
+    size_t id = 0;
+    for (Block *block = pool; block; block = block->prev) {
+        block->pad = (int)id;
+        block->live = 0;
+        gc_ranges[id].start = (uintptr_t)block->bytes;
+        gc_ranges[id].end = (uintptr_t)block->bytes + block->capacity;
+        gc_ranges[id].seg = 0;
+        gc_ranges[id].count = 0;
+        gc_ranges[id].ascending = 1;
+        id++;
+    }
+    gc_obj_min = UINTPTR_MAX;
+    gc_obj_max = 0;
+    for (size_t i = 0; i < n; i++) {
+        gc_objects[i].meta &= ~(1ULL << 24);
+        gc_ranges[gc_object_block(&gc_objects[i])->pad].count++;
+        uintptr_t ptr = (uintptr_t)gc_objects[i].ptr;
+        if (ptr < gc_obj_min) gc_obj_min = ptr;
+        /* max is the highest object end, so interior pointers
+         * into the last object still pass the range check. */
+        uintptr_t end = ptr + gc_object_size(&gc_objects[i]);
+        if (end > gc_obj_max) gc_obj_max = end;
+    }
+    size_t at = 0;
+    for (size_t b = 0; b < blocks; b++) {
+        gc_ranges[b].seg = at;
+        at += gc_ranges[b].count;
+        gc_ranges[b].count = 0; /* recount as scatter cursor */
+    }
+    for (size_t i = 0; i < n; i++) {
+        GcBlockRange *range = &gc_ranges[gc_object_block(&gc_objects[i])->pad];
+        gc_grouped[range->seg + range->count].ptr =
+            (uintptr_t)gc_objects[i].ptr;
+        gc_grouped[range->seg + range->count].idx = i;
+        range->count++;
+    }
+    for (size_t b = 0; b < blocks; b++) {
+        GcBlockRange *range = &gc_ranges[b];
+        int ascending = 1, descending = 1;
+        for (size_t i = 1; i < range->count; i++) {
+            uintptr_t prev = gc_grouped[range->seg + i - 1].ptr;
+            uintptr_t cur = gc_grouped[range->seg + i].ptr;
+            if (cur < prev) ascending = 0;
+            if (cur > prev) descending = 0;
+        }
+        if (!ascending && !descending) {
+            qsort(gc_grouped + range->seg, range->count,
+                  sizeof(GcGroupedPair), gc_grouped_cmp);
+            ascending = 1;
+        }
+        range->ascending = ascending;
+    }
+    qsort(gc_ranges, blocks, sizeof(GcBlockRange), gc_range_cmp);
+}
+static inline void gc_mark_word(uintptr_t word, size_t **work, size_t *work_len,
+                                size_t *work_cap) {
+    if ((word & 7) || word < gc_obj_min || word > gc_obj_max) return;
+    size_t lo = 0, hi = gc_ranges_len;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
-        if ((uintptr_t)gc_objects[gc_sorted[mid]].ptr <= word)
+        if (gc_ranges[mid].start <= word)
             lo = mid + 1;
         else
             hi = mid;
     }
     if (lo == 0) return;
-    GcObject *object = &gc_objects[gc_sorted[lo - 1]];
+    GcBlockRange *range = &gc_ranges[lo - 1];
+    if (word >= range->end || !range->count) return;
+    size_t slo = 0, shi = range->count;
+    if (range == gc_hint_range &&
+        (range->ascending ? word >= gc_hint_word : word <= gc_hint_word))
+        slo = gc_hint_pos;
+    if (range->ascending) {
+        while (slo < shi) {
+            size_t mid = (slo + shi) / 2;
+            if (gc_grouped[range->seg + mid].ptr <= word)
+                slo = mid + 1;
+            else
+                shi = mid;
+        }
+        if (slo == 0) return;
+        slo--;
+    } else {
+        while (slo < shi) {
+            size_t mid = (slo + shi) / 2;
+            if (gc_grouped[range->seg + mid].ptr > word)
+                slo = mid + 1;
+            else
+                shi = mid;
+        }
+        if (slo >= range->count) return;
+    }
+    gc_hint_range = range;
+    gc_hint_pos = slo;
+    gc_hint_word = word;
+    size_t found = gc_grouped[range->seg + slo].idx;
+    GcObject *object = &gc_objects[found];
     if (word >= (uintptr_t)object->ptr + gc_object_size(object) ||
         (object->meta & (1ULL << 24)))
         return;
@@ -404,7 +545,7 @@ static void gc_mark_word(uintptr_t word, size_t **work, size_t *work_len,
         *work = realloc(*work, *work_cap * sizeof(size_t));
         if (!*work) fail(0, "R004 out of memory");
     }
-    (*work)[(*work_len)++] = gc_sorted[lo - 1];
+    (*work)[(*work_len)++] = found;
 }
 static void gc_scan_range(uintptr_t from, uintptr_t to, size_t **work,
                           size_t *work_len, size_t *work_cap) {
@@ -420,15 +561,8 @@ static gc_int gc_collect_locked(void) {
     gc_arena_sync();
     gc_bytes_since_collect = 0;
     if (gc_objects_len == 0) return 0;
-    gc_sorted = malloc(gc_objects_len * sizeof(size_t));
-    if (!gc_sorted) fail(0, "R004 out of memory");
-    for (size_t i = 0; i < gc_objects_len; i++) {
-        gc_objects[i].meta &= ~(1ULL << 24);
-        gc_sorted[i] = i;
-    }
-    for (Block *block = pool; block; block = block->prev)
-        block->live = 0;
-    qsort(gc_sorted, gc_objects_len, sizeof(size_t), gc_object_cmp);
+    gc_hint_range = NULL;
+    gc_group_objects();
     size_t *work = NULL, work_len = 0, work_cap = 0;
     /* Roots: registers (setjmp buffer), stack, map internals. */
     gc_jmp_buf regs;
@@ -440,46 +574,38 @@ static gc_int gc_collect_locked(void) {
     uintptr_t base = gc_stack_base ? gc_stack_base : sp + 8 * 1024 * 1024;
     if (base > sp && base - sp < 512u * 1024 * 1024)
         gc_scan_range(sp, base, &work, &work_len, &work_cap);
+    /* Every registered map is a root. Its keys/values live in malloc
+     * buffers; only the first word of each key (data) and value slot
+     * (data/record/map pointer) can reference the arena, so scan by
+     * stride instead of every word of both buffers. Nested maps are
+     * registered roots themselves, so their internals are scanned
+     * here too; arrays/records reached from a value are scanned as
+     * objects below. */
     for (MapNode *node = map_nodes; node; node = node->next) {
         gc_mark_word((uintptr_t)node->map, &work, &work_len, &work_cap);
-        /* keys/vals buffers are malloc; scan a generous window via
-         * the map struct words is not enough, so scan internals by
-         * treating the struct's pointer fields as ranges is unsafe.
-         * The map object scan below covers keys/vals pointers only;
-         * values are retained because their slots live in vals, which
-         * we scan through a helper range when marked. */
+        struct gc_map *map = node->map;
+        for (gc_int i = 0; i < map->len; i++) {
+            gc_mark_word((uintptr_t)map->keys[i].data,
+                         &work, &work_len, &work_cap);
+            gc_mark_word((uintptr_t)map->vals[i].p,
+                         &work, &work_len, &work_cap);
+        }
     }
     while (work_len) {
         GcObject *object = &gc_objects[work[--work_len]];
-        gc_scan_range((uintptr_t)object->ptr,
-                      (uintptr_t)object->ptr + gc_object_size(object),
-                      &work, &work_len, &work_cap);
-        /* Map keys/values live in malloc buffers, not the arena
-         * struct. Layout must match struct gc_map exactly:
-         * keys, hashes, vals, len, ... */
-        for (MapNode *node = map_nodes; node; node = node->next) {
-            if ((void *)node->map != object->ptr) continue;
-            struct { gc_str *keys; void *hashes; gc_slot *vals;
-                     gc_int len; } *head = (void *)node->map;
-            if (head->len > 0) {
-                gc_scan_range((uintptr_t)head->keys,
-                              (uintptr_t)head->keys +
-                                  (uintptr_t)head->len * sizeof(gc_str),
-                              &work, &work_len, &work_cap);
-                gc_scan_range((uintptr_t)head->vals,
-                              (uintptr_t)head->vals +
-                                  (uintptr_t)head->len * sizeof(gc_slot),
-                              &work, &work_len, &work_cap);
-            }
+        uintptr_t at = (uintptr_t)object->ptr;
+        uintptr_t to = at + gc_object_size(object);
+        for (; at + 8 <= to; at += 8) {
+            uintptr_t word;
+            memcpy(&word, (void *)at, 8);
+            gc_mark_word(word, &work, &work_len, &work_cap);
         }
     }
     free(work);
-    free(gc_sorted);
-    gc_sorted = NULL;
     /* Sweep: free blocks with no marked object. The live flag set
-     * during marking makes this O(blocks + objects); the old sweep
-     * rescanned every object per block and every block per object. */
+     * during marking makes this O(blocks + objects). */
     gc_int freed = 0;
+    gc_int live_bytes = 0;
     {
         size_t kept = 0;
         for (size_t i = 0; i < gc_objects_len; i++)
@@ -491,6 +617,7 @@ static gc_int gc_collect_locked(void) {
     while (*link) {
         Block *block = *link;
         if (block->live) {
+            live_bytes += (gc_int)block->capacity;
             link = &block->prev;
         } else {
             *link = block->prev;
@@ -514,6 +641,10 @@ static gc_int gc_collect_locked(void) {
         }
     }
     gc_arena_publish();
+    if (!gc_threshold_explicit)
+        gc_threshold = live_bytes > 32 * 1024 * 1024
+                           ? live_bytes
+                           : 32 * 1024 * 1024;
     return freed;
 }
 gc_int gc_collect(void) {
@@ -545,6 +676,7 @@ gc_arr gc_stats(void) {
 void gc_set_threshold(gc_int bytes) {
     pthread_mutex_lock(&gc_arena_mutex);
     gc_threshold = bytes;
+    gc_threshold_explicit = 1;
     pthread_mutex_unlock(&gc_arena_mutex);
 }
 
@@ -1131,21 +1263,17 @@ void gc_init(int argc, char **argv) {
 }
 
 void gc_cleanup(void) {
-    while (map_nodes) {
-        MapNode *next = map_nodes->next;
-        map_free_internals(map_nodes->map);
-        free(map_nodes);
-        map_nodes = next;
-    }
-    free(marks);
+    /* Called once from main right before exit: the OS reclaims the
+     * arena and map buffers wholesale, so walking every block and
+     * map to free() them only adds munmap work to process exit
+     * (measurable on append/map workloads). Just reset the state
+     * so a stray later allocation starts from a clean pool. */
+    map_nodes = NULL;
     marks = NULL;
     marks_len = marks_cap = 0;
-    while (pool) {
-        Block *prev = pool->prev;
-        free(pool);
-        pool = prev;
-    }
+    pool = NULL;
     current = NULL;
+    gc_objects_len = 0;
     gc_arena_publish();
 }
 
@@ -2509,7 +2637,7 @@ GW_HOT void gc_map_set_slow(gc_map *map, gc_str key, gc_slot value,
     map->hashes[map->len] = hash;
     map->vals[map->len] = value;
     map->len++;
-    if (map->len > map->tcap / 2)
+    if (map->len > map->tcap * 3 / 4)
         map_reindex(map, map->tcap ? map->tcap * 2 : 16);
     else {
         gc_int mask = map->tcap - 1;

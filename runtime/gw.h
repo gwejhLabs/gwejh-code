@@ -588,7 +588,7 @@ static inline void gc_map_set(gc_map *map, gc_str key, gc_slot value) {
         gc_int empty_at = -1;
         gc_int found = gc_map_probe(map, key, hash, &empty_at);
         if (found >= 0) { map->vals[found] = value; return; }
-        if (map->len < map->cap && map->len + 1 <= map->tcap / 2 &&
+        if (map->len < map->cap && map->len + 1 <= map->tcap * 3 / 4 &&
             map->len < 4294967294LL) {
             map->keys[map->len] = key;
             map->hashes[map->len] = hash;

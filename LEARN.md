@@ -1,3 +1,12 @@
+## Version 1.6.7 — GC pacing, grouped marking, fuzzy/glob, Wasm float maps
+
+The collector paces itself against the live heap instead of
+rescanning every 32 MiB, and marking groups objects by arena
+block: a 1,000,000-key map workload drops from about 2,090 ms to
+about 880 ms. Map tables grow at 75% load. New `std:fuzzy` and
+`std:glob` (`examples/stdlib11.gw`); Wasm maps accept float
+values (`examples/wasm10.gw`).
+
 ## Version 1.6.6 — codepoint substr, Wasm float/map print, hash/color
 
 `substr`/`index_of` use code-point indices like `len(str)`.

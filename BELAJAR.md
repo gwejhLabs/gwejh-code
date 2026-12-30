@@ -1894,3 +1894,7 @@ parser, 75 kasus.
 ## 59. Versi 1.6.6 — substr codepoint, print float/map Wasm, hash/color
 
 `substr`/`index_of` memakai indeks code point seperti `len(str)`. Wasm mencetak float dan map `{str: int}` persis native (`examples/wasm9.gw`). Modul baru `std:hash` dan `std:color` (`examples/stdlib10.gw`). Kunci cache build memasukkan isi modul `std:` yang diimpor, dan emitter self-hosting menangani `str?`.
+
+## 60. Versi 1.6.7 — pacing GC, marking per blok, fuzzy/glob, map float Wasm
+
+Kolektor mengatur ritmenya mengikuti heap hidup, bukan memindai ulang tiap 32 MiB, dan marking mengelompokkan objek per blok arena: beban map 1.000.000 kunci turun dari sekitar 2.090 ms ke sekitar 880 ms. Tabel map tumbuh pada beban 75%. Modul baru `std:fuzzy` dan `std:glob` (`examples/stdlib11.gw`); map Wasm menerima nilai float (`examples/wasm10.gw`).

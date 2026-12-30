@@ -16,7 +16,9 @@
 //! a [int?], [int!], or [[int]] is expected), records
 //! with int/float/bool/str/array/record/{str: int}/enum/optional/
 //! result fields (one 8-byte slot per field, passed and returned as a
-//! pointer), record methods, {str: int} maps (a handle cell
+//! pointer), record methods, {str: int} and {str: float} maps (a
+//! float value travels in the same 8-byte slot as its bit pattern;
+//! a handle cell
 //! pointing at a growable entry table, so growth is visible
 //! through every alias), enums (an i32 variant index; print and
 //! str give "Status.Done", int gives 0 for the first variant and
@@ -36,20 +38,22 @@
 //! formatted in-module exactly as the native runtime does
 //! (C `%.15g`, with `.0` appended to a bare integer result, so
 //! 1.5, 2.0, and 0.1 + 0.2 print as `1.5`, `2.0`, and `0.3`,
-//! and inf/nan as `inf`/`nan`), and a {str: int} map prints in
+//! and inf/nan as `inf`/`nan`), and a {str: int} or {str: float}
+//! map prints in
 //! insertion order as `{a: 1, b: 2}` (updating a key keeps its
 //! place, deleting and re-adding moves it to the end, exactly
 //! as natively). That holds inside arrays (`[1.5, 2.0]`,
 //! `[{a: 1}]`), optionals and results (`some(1.5)`,
 //! `ok({a: 1})`, and the container forms `[[1.5], []]`), and
-//! record fields (`Name{harga: 2.0, stok: {a: 1}}`), alongside
+//! record fields (`Name{harga: 2.0, stok: {a: 1}}`,
+//! `Name{skor: {a: 1.5}}`), alongside
 //! the existing container formatting: `[1, 2]`, `[[1], []]`
 //! for a [int?] (an optional inside a container prints as a
 //! 0/1-element array, a result as `[x]` or `[err, err]`, and
 //! an enum as its index, exactly as natively), and
 //! `Name{field: value}` for a record. A record type that
 //! contains itself keeps erroring by name there, as do slices,
-//! spread, comprehensions, and map values other than int.
+//! spread, comprehensions, and map values other than int/float.
 //! Functions, locals,
 //! if/while/for-range/for-array/for-map, match, if-let, if-ok, `??`,
 //! `?.` field and method access, recursion, and print through
@@ -81,7 +85,7 @@ fn supported(ty: &Type, ctx: &Ctx) -> bool {
     match ty {
         Type::Int | Type::Float | Type::Bool | Type::Str | Type::Void => true,
         Type::Array(inner) => is_array_elem(inner, ctx),
-        Type::Map(value) => **value == Type::Int,
+        Type::Map(value) => matches!(**value, Type::Int | Type::Float),
         // The parser spells every named type Record(name); an enum
         // name only becomes Type::Enum after checking, which the
         // wasm path does not run, so both spellings count here.
@@ -619,8 +623,36 @@ impl Ctx<'_> {
                         }
                     }
                 }
-                "map_values" => Type::Array(Box::new(Type::Int)),
-                "map_merge" => Type::Map(Box::new(Type::Int)),
+                "map_values" => match args.first() {
+                    Some(arg) => match self.infer(arg, locals, depth) {
+                        Ok(Type::Map(value)) => Type::Array(value),
+                        // An empty literal cannot infer; keep
+                        // the old [int] reading for it.
+                        Err(_) => Type::Array(Box::new(Type::Int)),
+                        Ok(other) => {
+                            return Err(format!(
+                                "wasm subset: map_values on {other} is not supported yet"
+                            ));
+                        }
+                    },
+                    None => {
+                        return Err("wasm subset: map_values needs arguments".into())
+                    }
+                },
+                "map_merge" => {
+                    // An empty literal argument cannot infer, so
+                    // take the map type from whichever side can.
+                    let mut found = None;
+                    for arg in args {
+                        if let Ok(Type::Map(value)) =
+                            self.infer(arg, locals, depth)
+                        {
+                            found = Some(Type::Map(value));
+                            break;
+                        }
+                    }
+                    found.unwrap_or(Type::Map(Box::new(Type::Int)))
+                }
                 "map_get" => match args.first() {
                     Some(arg) => match self.infer(arg, locals, depth)? {
                         Type::Map(value) => *value,
@@ -1035,8 +1067,9 @@ impl Emitter<'_> {
 
     /// Whether print/str can format this type exactly as
     /// natively. Only a record type that contains itself (and
-    /// map values other than int, which the subset rejects
-    /// anyway) cannot; floats and {str: int} maps format
+    /// map values other than int/float, which the subset
+    /// rejects anyway) cannot; floats and {str: int} /
+    /// {str: float} maps format
     /// exactly, and everything else recurses through arrays,
     /// optionals, results, and record fields.
     fn str_formattable(&self, ty: &Type, visiting: &mut Vec<String>) -> bool {
@@ -1047,7 +1080,7 @@ impl Emitter<'_> {
             Type::Int | Type::Float | Type::Bool | Type::Str | Type::Enum(_) => {
                 true
             }
-            Type::Map(value) => **value == Type::Int,
+            Type::Map(value) => matches!(**value, Type::Int | Type::Float),
             Type::Optional(inner) => self.str_formattable(inner, visiting),
             Type::Result(ok, err) => {
                 self.str_formattable(ok, visiting)
@@ -1239,11 +1272,12 @@ impl Emitter<'_> {
                 Ok(())
             }
             Type::Map(value) => {
-                if **value != Type::Int {
+                if !matches!(**value, Type::Int | Type::Float) {
                     return Err(format!(
                         "wasm subset: str({{str:{value}}}) formatting is not supported yet"
                     ));
                 }
+                let value_is_float = **value == Type::Float;
                 // Entries sit in insertion order in the entry
                 // table (update in place, delete shifts, as
                 // natively), so a plain walk prints the native
@@ -1307,7 +1341,12 @@ impl Emitter<'_> {
                 self.line("i32.mul");
                 self.line("i32.add");
                 self.line("i64.load offset=8");
-                self.line("call $i64_to_str");
+                if value_is_float {
+                    self.line("f64.reinterpret_i64");
+                    self.line("call $f64_to_str");
+                } else {
+                    self.line("call $i64_to_str");
+                }
                 self.line("call $str_concat");
                 self.line(&format!("local.set ${out}"));
                 self.line(&format!("local.get ${idx}"));
@@ -1740,9 +1779,13 @@ impl Emitter<'_> {
                 }
                 if op == "in" {
                     let right_ty = self.infer(right)?;
-                    if right_ty != Type::Map(Box::new(Type::Int)) {
+                    if !matches!(
+                        &right_ty,
+                        Type::Map(value)
+                            if matches!(**value, Type::Int | Type::Float)
+                    ) {
                         return Err(format!(
-                            "wasm subset: 'in' on {right_ty} is not supported yet (only key in {{str: int}})"
+                            "wasm subset: 'in' on {right_ty} is not supported yet (only key in {{str: int}} or {{str: float}})"
                         ));
                     }
                     self.expr(right)?;
@@ -1878,6 +1921,10 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::Map(entries) => {
+                // Values share the i64 slot: an int as itself, a
+                // float as its bit pattern. One value type per
+                // literal, int or float.
+                let mut literal_ty: Option<Type> = None;
                 for (key, value) in entries {
                     if self.infer(key)? != Type::Str {
                         return Err(
@@ -1885,10 +1932,19 @@ impl Emitter<'_> {
                         );
                     }
                     let value_ty = self.infer(value)?;
-                    if value_ty != Type::Int {
+                    if !matches!(value_ty, Type::Int | Type::Float) {
                         return Err(format!(
-                            "wasm subset: map of {value_ty} is not supported yet (only {{str: int}})"
+                            "wasm subset: map of {value_ty} is not supported yet (only {{str: int}} and {{str: float}})"
                         ));
+                    }
+                    match &literal_ty {
+                        None => literal_ty = Some(value_ty),
+                        Some(first) if *first != value_ty => {
+                            return Err(format!(
+                                "wasm subset: map mixes {first} and {value_ty} values"
+                            ));
+                        }
+                        _ => {}
                     }
                 }
                 let tmp = self.fresh("i32");
@@ -1899,6 +1955,9 @@ impl Emitter<'_> {
                     self.line(&format!("local.get ${tmp}"));
                     self.expr(key)?;
                     self.expr(value)?;
+                    if literal_ty == Some(Type::Float) {
+                        self.line("i64.reinterpret_f64");
+                    }
                     self.line("call $map_set");
                     self.line("drop");
                 }
@@ -2058,7 +2117,10 @@ impl Emitter<'_> {
                         self.line("i32.add");
                         self.line(load_instr(&inner));
                     }
-                    Type::Map(value) if **value == Type::Int => {
+                    Type::Map(value)
+                        if matches!(**value, Type::Int | Type::Float) =>
+                    {
+                        let value_is_float = **value == Type::Float;
                         if self.infer(index)? != Type::Str {
                             return Err(
                                 "wasm subset: map index must be str in the wasm subset"
@@ -2068,6 +2130,9 @@ impl Emitter<'_> {
                         self.expr(base)?;
                         self.expr(index)?;
                         self.line("call $map_get");
+                        if value_is_float {
+                            self.line("f64.reinterpret_i64");
+                        }
                     }
                     other => {
                         return Err(format!(
@@ -2531,10 +2596,28 @@ impl Emitter<'_> {
                 self.line("call $map_has");
             }
             "map_get" if args.len() == 3 => {
+                // The fallback and the result share the map's
+                // value type; a float crosses the i64 slot as
+                // its bit pattern on both sides.
+                let value_ty = match self.infer(&args[0]) {
+                    Ok(Type::Map(value)) => *value,
+                    _ => self.infer(&args[2]).unwrap_or(Type::Int),
+                };
+                if !matches!(value_ty, Type::Int | Type::Float) {
+                    return Err(format!(
+                        "wasm subset: map_get of {value_ty} is not supported yet (only {{str: int}} and {{str: float}})"
+                    ));
+                }
                 self.expr(&args[0])?;
                 self.expr(&args[1])?;
-                self.expr(&args[2])?;
+                self.expr_expected(&args[2], &value_ty)?;
+                if value_ty == Type::Float {
+                    self.line("i64.reinterpret_f64");
+                }
                 self.line("call $map_get_or");
+                if value_ty == Type::Float {
+                    self.line("f64.reinterpret_i64");
+                }
             }
             "map_del" if args.len() == 2 => {
                 self.expr(&args[0])?;
@@ -2646,11 +2729,17 @@ impl Emitter<'_> {
                 }
                 ExprKind::Index(base, key) => {
                     let base_ty = self.infer(base)?;
-                    if base_ty != Type::Map(Box::new(Type::Int)) {
+                    let Type::Map(value_ty) = &base_ty else {
                         return Err(format!(
-                            "wasm subset: assignment into {base_ty} is not supported yet (only {{str: int}} entries)"
+                            "wasm subset: assignment into {base_ty} is not supported yet (only {{str: int}} and {{str: float}} entries)"
+                        ));
+                    };
+                    if !matches!(**value_ty, Type::Int | Type::Float) {
+                        return Err(format!(
+                            "wasm subset: assignment into {base_ty} is not supported yet (only {{str: int}} and {{str: float}} entries)"
                         ));
                     }
+                    let value_ty = (**value_ty).clone();
                     let tmp_map = self.fresh("i32");
                     self.expr(base)?;
                     self.line(&format!("local.set ${tmp_map}"));
@@ -2662,9 +2751,15 @@ impl Emitter<'_> {
                         self.line(&format!("local.get ${tmp_map}"));
                         self.line(&format!("local.get ${tmp_key}"));
                         self.line("call $map_get");
-                        self.compound(&Type::Int, op, value)?;
+                        if value_ty == Type::Float {
+                            self.line("f64.reinterpret_i64");
+                        }
+                        self.compound(&value_ty, op, value)?;
                     } else {
-                        self.expr(value)?;
+                        self.expr_expected(value, &value_ty)?;
+                    }
+                    if value_ty == Type::Float {
+                        self.line("i64.reinterpret_f64");
                     }
                     self.line(&format!("local.set ${value_tmp}"));
                     self.line(&format!("local.get ${tmp_map}"));
@@ -2940,7 +3035,10 @@ impl Emitter<'_> {
             }
         }
         let source_ty = self.infer(source)?;
-        let is_map = source_ty == Type::Map(Box::new(Type::Int));
+        let is_map = matches!(
+            &source_ty,
+            Type::Map(value) if matches!(**value, Type::Int | Type::Float)
+        );
         // The element type of an array source; a map iterates its
         // str keys from a snapshot instead (4-byte slots there,
         // 8-byte slots in a real array).
@@ -2952,7 +3050,7 @@ impl Emitter<'_> {
         };
         if !is_map && array_elem.is_none() {
             return Err(format!(
-                "wasm subset: for over {source_ty} is not supported yet (only range, an array, and {{str: int}})"
+                "wasm subset: for over {source_ty} is not supported yet (only range, an array, and {{str: int}} / {{str: float}})"
             ));
         }
         let tmp = self.fresh("i32");
