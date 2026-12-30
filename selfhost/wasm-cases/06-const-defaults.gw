@@ -1,0 +1,21 @@
+const LIMIT: int = 5
+const GREETING = "hi"
+const DOUBLE_LIMIT: int = 10
+fn scale(n: int, factor: int = 3) -> int {
+    return n * factor
+}
+fn inferred(n: int) {
+    return n + LIMIT
+}
+fn noop() {
+    print("noop")
+}
+print(LIMIT)
+print(DOUBLE_LIMIT)
+print(GREETING)
+print(scale(4))
+print(scale(4, 10))
+print(inferred(1))
+noop()
+let xs = [LIMIT, DOUBLE_LIMIT]
+print(xs)

@@ -1,0 +1,337 @@
+// Entry point of the self-hosting Wasm backend: load one file,
+// collect its functions and consts, resolve inferred return
+// types, emit the user functions, then the runtime helpers they
+// needed, and assemble the module. Refusals print
+// "error: wasm subset: ..." and exit 1; returning the text
+// instead of writing it lets gwc.gw offer emit-wasm in-process,
+// exactly as emit_program does for C. Kept in its own file so
+// selfhost/wasm.gw stays a short import list with a thin main()
+// calling wasm_main(); imported last, where main() would stand
+// (an imported file may not declare main itself).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "runtime.gw"
+import "runtime-float.gw"
+import "runtime-arr.gw"
+import "expr.gw"
+import "stmt.gw"
+
+// The first return-with-value node in a statement tree, or an
+// empty node. Used only to infer a missing return annotation.
+fn wasm_first_return(node: Node) -> Node {
+    if node.kind == "return" && len(node.kids) > 0 {
+        return node
+    }
+    for kid in node.kids {
+        let found = wasm_first_return(kid)
+        if found.kind == "return" {
+            return found
+        }
+    }
+    return nd("", "")
+}
+
+// Whether every user call in the tree already has a known
+// return type, so inferring this return cannot fail on a
+// not-yet-resolved callee.
+fn wasm_return_ready(ctx: WasmCtx, node: Node) -> bool {
+    if node.kind == "call" {
+        let idx_at = wasm_find_fn(ctx, wasm_rest(node))
+        if idx_at >= 0 && ctx.fns[idx_at].ret == "" {
+            return false
+        }
+    }
+    for kid in node.kids {
+        if !wasm_return_ready(ctx, kid) {
+            return false
+        }
+    }
+    return true
+}
+
+fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
+    if starts_with(node.text, "async ") {
+        wasm_fail("async function")
+        return
+    }
+    let name = wasm_rest(node)
+    if index_of(name, "[") >= 0 {
+        wasm_fail("generic function " + name)
+        return
+    }
+    if wasm_find_fn(ctx, name) >= 0 {
+        wasm_fail("duplicate function " + name)
+        return
+    }
+    let builtins = ["print", "len", "sum", "append", "str",
+        "int", "float", "abs", "sqrt", "floor", "ceil",
+        "trunc", "range"]
+    if wasm_list_has(builtins, name) {
+        wasm_fail("function named after the builtin " + name)
+        return
+    }
+    let param_names: [str] = []
+    let param_types: [str] = []
+    let defaults: [Node] = []
+    let has_default: [bool] = []
+    let ret = ""
+    let body = nd("body", "body")
+    for kid in node.kids {
+        if kid.kind == "param" {
+            let rest = wasm_rest(kid)
+            let space = index_of(rest, " ")
+            let pname = substr(rest, 0, space)
+            let pty = substr(rest, space + 1, len(rest))
+            if starts_with(pname, "...") {
+                wasm_fail("rest parameter " + pname)
+                return
+            }
+            if !wasm_supported_type(pty) || pty == "void" {
+                wasm_fail("parameter " + pname + " of type " + pty)
+                return
+            }
+            if wasm_list_has(param_names, pname) {
+                wasm_fail("duplicate parameter " + pname)
+                return
+            }
+            param_names = append(param_names, pname)
+            param_types = append(param_types, pty)
+            if len(kid.kids) > 0 && kid.kids[0].kind == "default" {
+                defaults = append(defaults, kid.kids[0].kids[0])
+                has_default = append(has_default, true)
+            } else {
+                defaults = append(defaults, nd("none", "none"))
+                has_default = append(has_default, false)
+            }
+        } else if kid.kind == "returns" {
+            ret = wasm_rest(kid)
+            if !wasm_supported_type(ret) {
+                wasm_fail("return type " + ret)
+                return
+            }
+        } else if kid.kind == "body" {
+            body = kid
+        } else {
+            wasm_fail("function " + name + " with " + kid.kind)
+            return
+        }
+    }
+    if name == "main" {
+        if len(param_names) > 0 {
+            wasm_fail("main with parameters")
+            return
+        }
+        if ret != "" && ret != "void" {
+            wasm_fail("main returning " + ret)
+            return
+        }
+        ret = "void"
+    }
+    ctx.fns = append(ctx.fns, WasmFn{name: name,
+        param_names: param_names, param_types: param_types,
+        ret: ret, defaults: defaults, has_default: has_default,
+        body: body})
+}
+
+fn wasm_collect_const(ctx: WasmCtx, node: Node) -> void {
+    let rest = wasm_rest(node)
+    let space = index_of(rest, " ")
+    let name = space < 0 ? rest : substr(rest, 0, space)
+    let ty = space < 0 ? "" : substr(rest, space + 1, len(rest))
+    if wasm_find_const(ctx, name) >= 0 {
+        wasm_fail("duplicate const " + name)
+        return
+    }
+    if len(node.kids) != 1 {
+        wasm_fail("const " + name + " without a value")
+        return
+    }
+    let kind = node.kids[0].kind
+    if kind != "int" && kind != "float" && kind != "bool" &&
+        kind != "str" && kind != "binary" && kind != "unary" &&
+        kind != "var" && kind != "array" {
+        wasm_fail("const " + name + " from " + kind)
+        return
+    }
+    ctx.consts = append(ctx.consts,
+        WasmConst{name: name, ty: ty, node: node.kids[0]})
+}
+
+// Resolve const types and inferred return types. A const is
+// inlined idx_at each use, so its type must be known before any
+// function body is inferred.
+fn wasm_resolve(ctx: WasmCtx) -> void {
+    ctx.scope_names = []
+    ctx.scope_types = []
+    ctx.scope_wat = []
+    let i = 0
+    while i < len(ctx.consts) {
+        let decl = ctx.consts[i]
+        let got = wasm_infer(ctx, decl.node, decl.ty)
+        if decl.ty == "" {
+            decl.ty = got
+        } else if got != decl.ty {
+            wasm_fail("const " + decl.name + ": expected " +
+                decl.ty + ", got " + got)
+            return
+        }
+        if !wasm_supported_type(decl.ty) || decl.ty == "void" {
+            wasm_fail("const " + decl.name + " of type " + decl.ty)
+            return
+        }
+        i += 1
+    }
+    i = 0
+    while i < len(ctx.fns) {
+        let func = ctx.fns[i]
+        let j = 0
+        while j < len(func.param_types) {
+            if func.has_default[j] {
+                let got = wasm_infer(ctx, func.defaults[j],
+                    func.param_types[j])
+                if got != func.param_types[j] {
+                    wasm_fail("default for parameter " +
+                        func.param_names[j] + " of '" + func.name +
+                        "': expected " + func.param_types[j] +
+                        ", got " + got)
+                    return
+                }
+            }
+            j += 1
+        }
+        i += 1
+    }
+    let progress = true
+    while progress {
+        progress = false
+        i = 0
+        while i < len(ctx.fns) {
+            let func = ctx.fns[i]
+            if func.ret == "" {
+                let found = wasm_first_return(func.body)
+                if found.kind != "return" {
+                    func.ret = "void"
+                    progress = true
+                } else if wasm_return_ready(ctx, found.kids[0]) {
+                    ctx.scope_names = []
+                    ctx.scope_types = []
+                    ctx.scope_wat = []
+                    let j = 0
+                    while j < len(func.param_names) {
+                        wasm_scope_push(ctx, func.param_names[j],
+                            func.param_types[j],
+                            "$p_" + func.param_names[j])
+                        j += 1
+                    }
+                    func.ret = wasm_infer(ctx, found.kids[0], "")
+                    progress = true
+                }
+            }
+            i += 1
+        }
+    }
+    ctx.scope_names = []
+    ctx.scope_types = []
+    ctx.scope_wat = []
+}
+
+fn wasm_program(entry_path: str) -> str {
+    if !is_file(entry_path) {
+        print("error: cannot read '" + entry_path + "'")
+        exit(1)
+    }
+    let module = parse_module_text(read_file(entry_path))
+    if module.kind == "error" {
+        print(module.text)
+        exit(1)
+    }
+    let empty_fns: [WasmFn] = []
+    let empty_consts: [WasmConst] = []
+    let empty_strs: [str] = []
+    let empty_ints: [int] = []
+    let ctx = WasmCtx{fns: empty_fns, consts: empty_consts,
+        scope_names: empty_strs, scope_types: empty_strs,
+        scope_wat: empty_strs, local_decls: empty_strs,
+        counter: 0, ret_type: "void", loop_break: empty_strs,
+        loop_cont: empty_strs, data_texts: empty_strs,
+        data_addrs: empty_ints, data_next: 1024,
+        helpers: empty_strs, arr_str_types: empty_strs,
+        arr_eq_types: empty_strs}
+    let toplevel: [Node] = []
+    let has_toplevel = false
+    for kid in module.kids {
+        if kid.kind == "fn" {
+            wasm_collect_fn(ctx, kid)
+        } else if kid.kind == "const" {
+            wasm_collect_const(ctx, kid)
+        } else if kid.kind == "toplevel" {
+            has_toplevel = true
+            for stmt in kid.kids {
+                toplevel = append(toplevel, stmt)
+            }
+        } else if kid.kind == "import" {
+            return wasm_fail("import " + wasm_rest(kid) +
+                " (one file only)")
+        } else {
+            return wasm_fail("declaration " + kid.kind + " " +
+                wasm_rest(kid))
+        }
+    }
+    if has_toplevel && wasm_find_fn(ctx, "main") >= 0 {
+        return wasm_fail("use either top-level statements or " +
+            "fn main, not both")
+    }
+    wasm_resolve(ctx)
+    let functions = ""
+    for func in ctx.fns {
+        functions += wasm_function(ctx, func)
+    }
+    if has_toplevel || wasm_find_fn(ctx, "main") < 0 {
+        let body = nd("body", "body")
+        for stmt in toplevel {
+            add(body, stmt)
+        }
+        let empty_names: [str] = []
+        let empty_types: [str] = []
+        let empty_defaults: [Node] = []
+        let empty_flags: [bool] = []
+        let main_fn = WasmFn{name: "main",
+            param_names: empty_names, param_types: empty_types,
+            ret: "void", defaults: empty_defaults,
+            has_default: empty_flags, body: body}
+        functions += wasm_function(ctx, main_fn)
+    }
+    let runtime = wasm_runtime(ctx)
+    let heap = ctx.data_next
+    if heap < 65536 {
+        heap = 65536
+    }
+    heap = (heap + 7) / 8 * 8
+    let pages = heap / 65536 + 15
+    let out = "(module\n" +
+        "  (import \"env\" \"print_i64\" " +
+        "(func $print_i64 (param i64)))\n" +
+        "  (import \"env\" \"print_str\" " +
+        "(func $print_str (param i32 i32)))\n" +
+        "  (memory (export \"memory\") " + str(pages) + ")\n" +
+        "  (global $gw_heap (mut i32) (i32.const " +
+        str(heap) + "))\n" +
+        runtime + functions
+    let i = 0
+    while i < len(ctx.data_texts) {
+        out += wasm_data_segment(ctx.data_texts[i],
+            ctx.data_addrs[i])
+        i += 1
+    }
+    return out + ")\n"
+}
+
+fn wasm_main() {
+    let argv = args()
+    if len(argv) == 0 {
+        print("usage: gw run selfhost/wasm.gw -- file.gw")
+        return
+    }
+    write_str(wasm_program(argv[0]))
+}

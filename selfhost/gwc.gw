@@ -2,7 +2,8 @@
 //
 // This file merges every selfhost stage into a single program:
 // lexlib/parselib (lexer + parser), checker/*.gw (type checker),
-// emit/*.gw (C emitter), and the driver logic below. Nothing is
+// emit/*.gw (C emitter), wasm/*.gw (Wasm emitter), and the
+// driver logic below. Nothing is
 // dispatched to a subprocess `gw`: check and emit run in this
 // process, and the only external program build/run invoke is cc
 // (plus the built program itself for run). Compiled once through
@@ -14,6 +15,7 @@
 //
 //   gwc check file.gw                 print ok, or the check error
 //   gwc emit file.gw                  print C (no check first)
+//   gwc emit-wasm file.gw             print WAT (no check first)
 //   gwc ast file.gw                   print AST text
 //   gwc lex file.gw                   print one token per line
 //   gwc build [--no-check] file.gw output
@@ -24,12 +26,14 @@
 // refused by that stage with its usual message and exit 1;
 // --no-check skips the checker for programs the emitter accepts
 // but the checker subset does not. The subsets and their limits
-// are the ones README.md lists for checker.gw and emit.gw; gwc
-// adds no language coverage of its own. What stays outside:
-// the native and Wasm backends, the package commands, the
+// are the ones README.md lists for checker.gw, emit.gw, and
+// wasm.gw; gwc adds no language coverage of its own. What
+// stays outside: the native backend, the package commands, the
 // formatter, and the language server have no .gw counterpart,
-// and producing the first gwc binary still needs the Rust
-// bootstrap (or a gwc binary built earlier).
+// the Wasm backend is the wasm.gw subset (records, enums, maps,
+// optionals, and results are refused by name), and producing
+// the first gwc binary still needs the Rust bootstrap (or a
+// gwc binary built earlier).
 //
 // build writes C to OUTPUT.gw-build.c and the binary to
 // OUTPUT.gw-build-bin, renaming to OUTPUT only after cc
@@ -80,13 +84,22 @@ import "emit/objects-emit-queue-literal.gw"
 import "emit/objects-field-entry-type.gw"
 import "emit/objects-validate-declarations.gw"
 import "emit/main.gw"
+import "wasm/ctx.gw"
+import "wasm/runtime.gw"
+import "wasm/runtime-float.gw"
+import "wasm/runtime-arr.gw"
+import "wasm/expr-infer.gw"
+import "wasm/expr.gw"
+import "wasm/stmt.gw"
+import "wasm/main.gw"
 
 fn gwc_usage() -> str {
-    return "usage: gwc <check|emit|ast|lex> file.gw\n"
+    return "usage: gwc <check|emit|emit-wasm|ast|lex> file.gw\n"
     + "       gwc build [--no-check] file.gw output\n"
     + "       gwc run [--no-check] file.gw [-- program-args...]\n"
     + "  check  type-check the subset, print ok or the error\n"
     + "  emit   print the subset C to stdout (no check first)\n"
+    + "  emit-wasm  print the subset WAT to stdout (no check first)\n"
     + "  ast    print the AST text\n"
     + "  lex    print one token per line\n"
     + "  build  check, emit, then cc: build the output binary\n"
@@ -276,6 +289,8 @@ fn main() {
         print("ok")
     } else if cmd == "emit" {
         write_str(emit_program(file))
+    } else if cmd == "emit-wasm" {
+        write_str(wasm_program(file))
     } else if cmd == "ast" {
         if !is_file(file) {
             print("error: cannot read '" + file + "'")

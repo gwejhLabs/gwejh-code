@@ -1,0 +1,48 @@
+// Self-hosting Wasm backend: a WebAssembly text (WAT) emitter
+// for a core subset, written in Gwejh Code over the
+// parselib.gw AST. This is the .gw counterpart of `gw wasm`
+// for the subset wasm/ctx.gw lists: int, float, bool, str, and
+// arrays of those at any depth, with functions, recursion,
+// defaults, consts, control flow, templates, and the print /
+// len / sum / append / str / int / float / abs / sqrt / floor /
+// ceil / trunc builtins. Records, enums, maps, optionals,
+// results, closures, and imports are refused by name with
+// "error: wasm subset: ..." and exit 1.
+//
+// The module shape and host interface match the Rust backend:
+// imports env.print_i64 and env.print_str (bool prints as 1/0
+// through the host, each print argument is one host call), an
+// exported memory, exported functions, and an exported main,
+// with the same string/array linear-memory layout. Float
+// printing is the native %.15g form, computed exactly.
+//
+// Proof: sh selfhost/check-wasm.sh emits every program in
+// selfhost/wasm-cases/ with both this emitter and `gw wasm`,
+// assembles both WAT modules (selfhost/wat-run.py, since the
+// lab box has Node but no wat2wasm), runs them under the same
+// host, and compares the output byte for byte; reject/ cases
+// must be refused clearly here while `gw run` accepts them.
+// The same modules are imported by gwc.gw as its emit-wasm
+// command, so the fixed-point compiler carries the backend.
+//
+// The emitter body lives in selfhost/wasm/*.gw, split into
+// short modules (ctx, runtime, runtime-float, runtime-arr,
+// expr, stmt, then main.gw) so each file is cheap to read and
+// edit. This entry file imports them in declaration order with
+// wasm/main.gw last and a thin main() below. Cross-module
+// calls resolve through the flat import merge, as with
+// parselib.gw/lexlib.gw.
+
+import "parselib.gw"
+import "wasm/ctx.gw"
+import "wasm/runtime.gw"
+import "wasm/runtime-float.gw"
+import "wasm/runtime-arr.gw"
+import "wasm/expr-infer.gw"
+import "wasm/expr.gw"
+import "wasm/stmt.gw"
+import "wasm/main.gw"
+
+fn main() {
+    wasm_main()
+}

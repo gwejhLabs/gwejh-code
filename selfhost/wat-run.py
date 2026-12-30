@@ -1,0 +1,714 @@
+#!/usr/bin/env python3
+"""Assemble a WAT subset to a .wasm binary and run it under Node.
+
+The lab box has Node but no wat2wasm, so check-wasm.sh needs a way
+to execute the WAT that both the Rust backend (`gw wasm`) and the
+self-hosted backend (`gwc emit-wasm`) produce, under one identical
+host: env.print_i64(i64) prints the decimal value plus a newline,
+env.print_str(ptr, len) prints the memory bytes plus a newline,
+and the exported `main` is called. That is the host interface the
+Rust WAT documents, so running both modules here compares their
+behaviour, not their text.
+
+This is a deliberately small assembler, not a WAT implementation:
+it covers the module fields and instruction vocabulary the two
+backends emit (imports, one memory, globals, functions, data,
+exports; plain and folded instructions; named locals, globals,
+functions, and labels) and fails loudly on anything else. Node's
+WebAssembly.Module validates the assembled binary, so an encoding
+mistake here is a loud failure, never a silent pass.
+
+Usage: wat-run.py FILE.wat   (program output on stdout)
+"""
+
+import struct
+import subprocess
+import sys
+import tempfile
+
+VALTYPES = {"i32": 0x7F, "i64": 0x7E, "f32": 0x7D, "f64": 0x7C}
+
+# Mnemonic -> opcode for instructions with no immediate operand.
+PLAIN = {}
+for _base, _names in [
+    (0x45, "i32.eqz i32.eq i32.ne i32.lt_s i32.lt_u i32.gt_s i32.gt_u "
+           "i32.le_s i32.le_u i32.ge_s i32.ge_u"),
+    (0x50, "i64.eqz i64.eq i64.ne i64.lt_s i64.lt_u i64.gt_s i64.gt_u "
+           "i64.le_s i64.le_u i64.ge_s i64.ge_u"),
+    (0x5B, "f32.eq f32.ne f32.lt f32.gt f32.le f32.ge"),
+    (0x61, "f64.eq f64.ne f64.lt f64.gt f64.le f64.ge"),
+    (0x67, "i32.clz i32.ctz i32.popcnt i32.add i32.sub i32.mul "
+           "i32.div_s i32.div_u i32.rem_s i32.rem_u i32.and i32.or "
+           "i32.xor i32.shl i32.shr_s i32.shr_u i32.rotl i32.rotr"),
+    (0x79, "i64.clz i64.ctz i64.popcnt i64.add i64.sub i64.mul "
+           "i64.div_s i64.div_u i64.rem_s i64.rem_u i64.and i64.or "
+           "i64.xor i64.shl i64.shr_s i64.shr_u i64.rotl i64.rotr"),
+    (0x8B, "f32.abs f32.neg f32.ceil f32.floor f32.trunc f32.nearest "
+           "f32.sqrt f32.add f32.sub f32.mul f32.div f32.min f32.max "
+           "f32.copysign"),
+    (0x99, "f64.abs f64.neg f64.ceil f64.floor f64.trunc f64.nearest "
+           "f64.sqrt f64.add f64.sub f64.mul f64.div f64.min f64.max "
+           "f64.copysign"),
+    (0xA7, "i32.wrap_i64 i32.trunc_f32_s i32.trunc_f32_u "
+           "i32.trunc_f64_s i32.trunc_f64_u i64.extend_i32_s "
+           "i64.extend_i32_u i64.trunc_f32_s i64.trunc_f32_u "
+           "i64.trunc_f64_s i64.trunc_f64_u f32.convert_i32_s "
+           "f32.convert_i32_u f32.convert_i64_s f32.convert_i64_u "
+           "f32.demote_f64 f64.convert_i32_s f64.convert_i32_u "
+           "f64.convert_i64_s f64.convert_i64_u f64.promote_f32 "
+           "i32.reinterpret_f32 i64.reinterpret_f64 "
+           "f32.reinterpret_i32 f64.reinterpret_i64 i32.extend8_s "
+           "i32.extend16_s i64.extend8_s i64.extend16_s "
+           "i64.extend32_s"),
+]:
+    for _i, _name in enumerate(_names.split()):
+        PLAIN[_name] = _base + _i
+PLAIN.update({"unreachable": 0x00, "nop": 0x01, "return": 0x0F,
+              "drop": 0x1A, "select": 0x1B})
+
+# Loads/stores: mnemonic -> (opcode, natural alignment log2).
+MEM = {}
+for _base, _names in [
+    (0x28, [("i32.load", 2), ("i64.load", 3), ("f32.load", 2),
+            ("f64.load", 3), ("i32.load8_s", 0), ("i32.load8_u", 0),
+            ("i32.load16_s", 1), ("i32.load16_u", 1),
+            ("i64.load8_s", 0), ("i64.load8_u", 0),
+            ("i64.load16_s", 1), ("i64.load16_u", 1),
+            ("i64.load32_s", 2), ("i64.load32_u", 2)]),
+    (0x36, [("i32.store", 2), ("i64.store", 3), ("f32.store", 2),
+            ("f64.store", 3), ("i32.store8", 0), ("i32.store16", 1),
+            ("i64.store8", 0), ("i64.store16", 1),
+            ("i64.store32", 2)]),
+]:
+    for _i, (_name, _align) in enumerate(_names):
+        MEM[_name] = (_base + _i, _align)
+
+REFS = {"call": 0x10, "local.get": 0x20, "local.set": 0x21,
+        "local.tee": 0x22, "global.get": 0x23, "global.set": 0x24}
+
+
+class WatError(Exception):
+    pass
+
+
+def tokenize(text):
+    toks, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\r\n":
+            i += 1
+        elif text.startswith(";;", i):
+            while i < n and text[i] != "\n":
+                i += 1
+        elif text.startswith("(;", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text.startswith("(;", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith(";)", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            if depth:
+                raise WatError("unterminated block comment")
+        elif c in "()":
+            toks.append(c)
+            i += 1
+        elif c == '"':
+            j, out = i + 1, bytearray()
+            while j < n and text[j] != '"':
+                if text[j] == "\\":
+                    esc = text[j + 1:j + 3]
+                    simple = {"n": 10, "t": 9, "r": 13, '"': 34,
+                              "'": 39, "\\": 92}
+                    if esc[:1] in simple and not (
+                            len(esc) == 2 and all(
+                                ch in "0123456789abcdefABCDEF"
+                                for ch in esc)):
+                        out.append(simple[esc[0]])
+                        j += 2
+                    elif len(esc) == 2 and all(
+                            ch in "0123456789abcdefABCDEF" for ch in esc):
+                        out.append(int(esc, 16))
+                        j += 3
+                    else:
+                        raise WatError("bad string escape \\%s" % esc)
+                else:
+                    out.extend(text[j].encode("utf-8"))
+                    j += 1
+            if j >= n:
+                raise WatError("unterminated string")
+            toks.append(("str", bytes(out)))
+            i = j + 1
+        else:
+            j = i
+            while j < n and text[j] not in " \t\r\n()":
+                j += 1
+            toks.append(text[i:j])
+            i = j
+    return toks
+
+
+def parse(text):
+    toks, pos = tokenize(text), [0]
+
+    def one():
+        if pos[0] >= len(toks):
+            raise WatError("unexpected end of input")
+        tok = toks[pos[0]]
+        pos[0] += 1
+        if tok == "(":
+            items = []
+            while True:
+                if pos[0] >= len(toks):
+                    raise WatError("unbalanced (")
+                if toks[pos[0]] == ")":
+                    pos[0] += 1
+                    return items
+                items.append(one())
+        if tok == ")":
+            raise WatError("unbalanced )")
+        return tok
+
+    tree = one()
+    if pos[0] != len(toks):
+        raise WatError("trailing tokens after module")
+    return tree
+
+
+def uleb(value):
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def sleb(value):
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if (value == 0 and not byte & 0x40) or \
+                (value == -1 and byte & 0x40):
+            out.append(byte)
+            return bytes(out)
+        out.append(byte | 0x80)
+
+
+def section(number, payload):
+    return bytes([number]) + uleb(len(payload)) + payload
+
+
+def vec(items):
+    return uleb(len(items)) + b"".join(items)
+
+
+def parse_int(tok):
+    sign = 1
+    if tok.startswith(("+", "-")):
+        sign = -1 if tok[0] == "-" else 1
+        tok = tok[1:]
+    tok = tok.replace("_", "")
+    if tok.startswith(("0x", "0X")):
+        return sign * int(tok, 16)
+    return sign * int(tok, 10)
+
+
+def parse_float(tok):
+    low = tok.lower().replace("_", "")
+    if low in ("inf", "+inf"):
+        return float("inf")
+    if low == "-inf":
+        return float("-inf")
+    if low.startswith(("nan", "+nan", "-nan")):
+        return float("nan")
+    cleaned = tok.replace("_", "")
+    if cleaned.lower().lstrip("+-").startswith("0x"):
+        return float.fromhex(cleaned)
+    return float(cleaned)
+
+
+class Func:
+    def __init__(self):
+        self.name = None
+        self.export = None
+        self.params = []       # [(name or None, type)]
+        self.results = []
+        self.locals = []       # [(name or None, type)]
+        self.body = []         # raw items after declarations
+        self.imported = None   # (module, field)
+
+
+def read_signature(func, items):
+    """Consume (export ..)/(param ..)/(result ..) from items."""
+    rest = []
+    for item in items:
+        if rest:
+            # Declarations only lead a function; a folded
+            # (result ...) inside the body is an instruction
+            # type use, never part of the signature.
+            rest.append(item)
+            continue
+        if isinstance(item, list) and item and item[0] == "export":
+            func.export = item[1][1].decode("utf-8")
+        elif isinstance(item, list) and item and item[0] == "param":
+            args = item[1:]
+            if args and isinstance(args[0], str) and \
+                    args[0].startswith("$"):
+                if len(args) != 2:
+                    raise WatError("named param needs one type")
+                func.params.append((args[0], args[1]))
+            else:
+                for ty in args:
+                    func.params.append((None, ty))
+        elif isinstance(item, list) and item and item[0] == "result":
+            func.results.extend(item[1:])
+        elif isinstance(item, list) and item and item[0] == "local":
+            args = item[1:]
+            if args and isinstance(args[0], str) and \
+                    args[0].startswith("$"):
+                if len(args) != 2:
+                    raise WatError("named local needs one type")
+                func.locals.append((args[0], args[1]))
+            else:
+                for ty in args:
+                    func.locals.append((None, ty))
+        else:
+            rest.append(item)
+    return rest
+
+
+def assemble(text):
+    module = parse(text)
+    if not module or module[0] != "module":
+        raise WatError("expected (module ...)")
+    funcs, globals_, memory, datas, exports = [], [], None, [], []
+    for field in module[1:]:
+        if not isinstance(field, list) or not field:
+            raise WatError("bad module field %r" % (field,))
+        head = field[0]
+        if head == "import":
+            mod = field[1][1].decode("utf-8")
+            name = field[2][1].decode("utf-8")
+            desc = field[3]
+            if desc[0] != "func":
+                raise WatError("only func imports are supported")
+            func = Func()
+            func.imported = (mod, name)
+            items = desc[1:]
+            if items and isinstance(items[0], str) and \
+                    items[0].startswith("$"):
+                func.name, items = items[0], items[1:]
+            read_signature(func, items)
+            funcs.append(func)
+        elif head == "func":
+            func = Func()
+            items = field[1:]
+            if items and isinstance(items[0], str) and \
+                    items[0].startswith("$"):
+                func.name, items = items[0], items[1:]
+            func.body = read_signature(func, items)
+            funcs.append(func)
+        elif head == "memory":
+            items = field[1:]
+            export = None
+            if items and isinstance(items[0], str) and \
+                    items[0].startswith("$"):
+                items = items[1:]
+            if items and isinstance(items[0], list) and \
+                    items[0][0] == "export":
+                export = items[0][1][1].decode("utf-8")
+                items = items[1:]
+            if not 1 <= len(items) <= 2:
+                raise WatError("memory needs min [max] pages")
+            memory = (export, parse_int(items[0]),
+                      parse_int(items[1]) if len(items) == 2 else None)
+        elif head == "global":
+            items = field[1:]
+            name = None
+            if items and isinstance(items[0], str) and \
+                    items[0].startswith("$"):
+                name, items = items[0], items[1:]
+            if items and isinstance(items[0], list) and \
+                    items[0][0] == "export":
+                items = items[1:]
+            ty, mutable = items[0], False
+            if isinstance(ty, list) and ty[0] == "mut":
+                ty, mutable = ty[1], True
+            init = items[1]
+            if not (isinstance(init, list) and
+                    init[0] in ("i32.const", "i64.const",
+                                "f32.const", "f64.const")):
+                raise WatError("global init must be a const")
+            globals_.append((name, ty, mutable, init))
+        elif head == "data":
+            items = field[1:]
+            if items and isinstance(items[0], str) and \
+                    items[0].startswith("$"):
+                items = items[1:]
+            offset = items[0]
+            if not (isinstance(offset, list) and
+                    offset[0] == "i32.const"):
+                raise WatError("data offset must be (i32.const N)")
+            blob = b"".join(part[1] for part in items[1:])
+            datas.append((parse_int(offset[1]), blob))
+        elif head == "export":
+            name = field[1][1].decode("utf-8")
+            desc = field[2]
+            exports.append((name, desc[0], desc[1]))
+        else:
+            raise WatError("unsupported module field %r" % (head,))
+
+    func_index = {f.name: i for i, f in enumerate(funcs) if f.name}
+    global_index = {g[0]: i for i, g in enumerate(globals_) if g[0]}
+
+    types, type_index = [], {}
+    for func in funcs:
+        sig = (tuple(ty for _, ty in func.params), tuple(func.results))
+        if sig not in type_index:
+            type_index[sig] = len(types)
+            types.append(sig)
+
+    def encode_body(func):
+        local_index = {}
+        for i, (name, _) in enumerate(func.params + func.locals):
+            if name:
+                local_index[name] = i
+        out = bytearray()
+        labels = []  # innermost last; entries are name or None
+
+        def ref_index(tok, table, what):
+            if isinstance(tok, str) and tok.startswith("$"):
+                if tok not in table:
+                    raise WatError("unknown %s %s" % (what, tok))
+                return table[tok]
+            return parse_int(tok)
+
+        def label_depth(tok):
+            if isinstance(tok, str) and tok.startswith("$"):
+                for depth in range(len(labels)):
+                    if labels[len(labels) - 1 - depth] == tok:
+                        return depth
+                raise WatError("unknown label %s" % tok)
+            return parse_int(tok)
+
+        def block_type(items):
+            """items after block/loop/if head; returns (label, bytes,
+            remaining items)."""
+            label, results, params = None, [], []
+            rest = list(items)
+            if rest and isinstance(rest[0], str) and \
+                    rest[0].startswith("$"):
+                label, rest = rest[0], rest[1:]
+            while rest and isinstance(rest[0], list) and rest[0] and \
+                    rest[0][0] in ("result", "param"):
+                if rest[0][0] == "result":
+                    results.extend(rest[0][1:])
+                else:
+                    params.extend(rest[0][1:])
+                rest = rest[1:]
+            if not params and not results:
+                return label, b"\x40", rest
+            if not params and len(results) == 1:
+                return label, bytes([VALTYPES[results[0]]]), rest
+            sig = (tuple(params), tuple(results))
+            if sig not in type_index:
+                raise WatError("block type %r not a func type" % (sig,))
+            return label, sleb(type_index[sig]), rest
+
+        def emit_seq(items):
+            i = 0
+            while i < len(items):
+                i = emit_one(items, i)
+
+        def emit_structured(items, i):
+            """Plain block/loop/if ... [else ...] end in a sequence."""
+            op = items[i]
+            j = i + 1
+            head = []
+            if j < len(items) and isinstance(items[j], str) and \
+                    items[j].startswith("$"):
+                head.append(items[j])
+                j += 1
+            while j < len(items) and isinstance(items[j], list) and \
+                    items[j] and items[j][0] in ("result", "param"):
+                head.append(items[j])
+                j += 1
+            label, btype, _ = block_type(head)
+            depth, k, else_at = 1, j, None
+            while k < len(items):
+                item = items[k]
+                if item in ("block", "loop", "if"):
+                    depth += 1
+                elif item == "else" and depth == 1:
+                    else_at = k
+                elif item == "end":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                k += 1
+            if depth != 0:
+                raise WatError("unclosed plain %s" % op)
+            out.append({"block": 0x02, "loop": 0x03, "if": 0x04}[op])
+            out.extend(btype)
+            labels.append(label)
+            if else_at is None:
+                emit_seq(items[j:k])
+            else:
+                emit_seq(items[j:else_at])
+                out.append(0x05)
+                emit_seq(items[else_at + 1:k])
+            labels.pop()
+            out.append(0x0B)
+            return k + 1
+
+        def emit_one(items, i):
+            item = items[i]
+            if isinstance(item, list):
+                emit_folded(item)
+                return i + 1
+            op = item
+            if op in ("block", "loop", "if"):
+                return emit_structured(items, i)
+            if op in PLAIN:
+                out.append(PLAIN[op])
+                return i + 1
+            if op in REFS:
+                out.append(REFS[op])
+                table = func_index if op == "call" else \
+                    local_index if op.startswith("local") else \
+                    global_index
+                out.extend(uleb(ref_index(items[i + 1], table, op)))
+                return i + 2
+            if op in ("br", "br_if"):
+                out.append(0x0C if op == "br" else 0x0D)
+                out.extend(uleb(label_depth(items[i + 1])))
+                return i + 2
+            if op in ("i32.const", "i64.const"):
+                out.append(0x41 if op == "i32.const" else 0x42)
+                out.extend(sleb(parse_int(items[i + 1])))
+                return i + 2
+            if op in ("f32.const", "f64.const"):
+                out.append(0x43 if op == "f32.const" else 0x44)
+                fmt = "<f" if op == "f32.const" else "<d"
+                out.extend(struct.pack(fmt, parse_float(items[i + 1])))
+                return i + 2
+            if op in MEM:
+                opcode, align = MEM[op]
+                offset, j = 0, i + 1
+                while j < len(items) and isinstance(items[j], str) and \
+                        ("=" in items[j]):
+                    key, _, value = items[j].partition("=")
+                    if key == "offset":
+                        offset = parse_int(value)
+                    elif key == "align":
+                        align = parse_int(value).bit_length() - 1
+                    else:
+                        raise WatError("bad memarg %s" % items[j])
+                    j += 1
+                out.append(opcode)
+                out.extend(uleb(align))
+                out.extend(uleb(offset))
+                return j
+            if op in ("memory.size", "memory.grow"):
+                out.append(0x3F if op == "memory.size" else 0x40)
+                out.append(0)
+                return i + 1
+            raise WatError("unsupported instruction %r" % (op,))
+
+        def emit_folded(item):
+            if not item:
+                raise WatError("empty folded instruction")
+            op = item[0]
+            if op in ("block", "loop"):
+                label, btype, rest = block_type(item[1:])
+                out.append(0x02 if op == "block" else 0x03)
+                out.extend(btype)
+                labels.append(label)
+                emit_seq(rest)
+                labels.pop()
+                out.append(0x0B)
+                return
+            if op == "if":
+                label, btype, rest = block_type(item[1:])
+                cond, then, otherwise = [], [], []
+                for part in rest:
+                    if isinstance(part, list) and part and \
+                            part[0] == "then":
+                        then = part[1:]
+                    elif isinstance(part, list) and part and \
+                            part[0] == "else":
+                        otherwise = part[1:]
+                    else:
+                        cond.append(part)
+                emit_seq(cond)
+                out.append(0x04)
+                out.extend(btype)
+                labels.append(label)
+                emit_seq(then)
+                if otherwise:
+                    out.append(0x05)
+                    emit_seq(otherwise)
+                labels.pop()
+                out.append(0x0B)
+                return
+            # Folded plain instruction: operands first, then the op.
+            # Split immediates from operand expressions.
+            args = item[1:]
+            if op in PLAIN or op in ("memory.size", "memory.grow"):
+                emit_seq(args)
+                emit_one([op], 0)
+            elif op in REFS or op in ("br", "br_if") or \
+                    op in ("i32.const", "i64.const", "f32.const",
+                           "f64.const"):
+                emit_seq(args[1:])
+                emit_one([op, args[0]], 0)
+            elif op in MEM:
+                memargs = [a for a in args
+                           if isinstance(a, str) and "=" in a]
+                operands = [a for a in args if a not in memargs]
+                emit_seq(operands)
+                emit_one([op] + memargs, 0)
+            else:
+                raise WatError("unsupported folded instruction %r"
+                               % (op,))
+
+        emit_seq(func.body)
+        out.append(0x0B)
+        # Local declarations grouped by type runs.
+        groups = []
+        for _, ty in func.locals:
+            if groups and groups[-1][1] == ty:
+                groups[-1][0] += 1
+            else:
+                groups.append([1, ty])
+        decl = vec([uleb(count) + bytes([VALTYPES[ty]])
+                    for count, ty in groups])
+        return decl + bytes(out)
+
+    out = bytearray(b"\x00asm\x01\x00\x00\x00")
+    out.extend(section(1, vec([
+        b"\x60" + vec([bytes([VALTYPES[ty]]) for ty in params]) +
+        vec([bytes([VALTYPES[ty]]) for ty in results])
+        for params, results in types])))
+    imports = [f for f in funcs if f.imported]
+    if imports:
+        entries = []
+        for func in imports:
+            mod, name = func.imported
+            sig = (tuple(ty for _, ty in func.params),
+                   tuple(func.results))
+            entries.append(
+                uleb(len(mod)) + mod.encode() +
+                uleb(len(name)) + name.encode() +
+                b"\x00" + uleb(type_index[sig]))
+        out.extend(section(2, vec(entries)))
+    defined = [f for f in funcs if not f.imported]
+    if defined:
+        out.extend(section(3, vec([
+            uleb(type_index[(tuple(ty for _, ty in f.params),
+                             tuple(f.results))]) for f in defined])))
+    if memory is not None:
+        _, minimum, maximum = memory
+        if maximum is None:
+            limits = b"\x00" + uleb(minimum)
+        else:
+            limits = b"\x01" + uleb(minimum) + uleb(maximum)
+        out.extend(section(5, vec([limits])))
+    if globals_:
+        entries = []
+        for _, ty, mutable, init in globals_:
+            opcode = {"i32.const": 0x41, "i64.const": 0x42,
+                      "f32.const": 0x43, "f64.const": 0x44}[init[0]]
+            if init[0] in ("i32.const", "i64.const"):
+                value = sleb(parse_int(init[1]))
+            else:
+                fmt = "<f" if init[0] == "f32.const" else "<d"
+                value = struct.pack(fmt, parse_float(init[1]))
+            entries.append(bytes([VALTYPES[ty], 1 if mutable else 0,
+                                  opcode]) + value + b"\x0B")
+        out.extend(section(6, vec(entries)))
+    export_entries = []
+    for i, func in enumerate(funcs):
+        if func.export:
+            export_entries.append(
+                uleb(len(func.export)) + func.export.encode() +
+                b"\x00" + uleb(i))
+    if memory is not None and memory[0]:
+        export_entries.append(
+            uleb(len(memory[0])) + memory[0].encode() + b"\x02\x00")
+    for name, kind, ref in exports:
+        kinds = {"func": 0, "table": 1, "memory": 2, "global": 3}
+        index = func_index[ref] if kind == "func" else \
+            global_index[ref] if kind == "global" else parse_int(ref)
+        export_entries.append(
+            uleb(len(name)) + name.encode() +
+            bytes([kinds[kind]]) + uleb(index))
+    if export_entries:
+        out.extend(section(7, vec(export_entries)))
+    if defined:
+        bodies = []
+        for func in defined:
+            body = encode_body(func)
+            bodies.append(uleb(len(body)) + body)
+        out.extend(section(10, vec(bodies)))
+    if datas:
+        entries = []
+        for offset, blob in datas:
+            entries.append(b"\x00\x41" + sleb(offset) + b"\x0B" +
+                           uleb(len(blob)) + blob)
+        out.extend(section(11, vec(entries)))
+    return bytes(out)
+
+
+HOST_JS = r"""
+const fs = require("fs");
+const bytes = fs.readFileSync(process.argv[1]);
+let instance = null;
+const env = {
+  print_i64: (v) => process.stdout.write(v.toString() + "\n"),
+  print_str: (ptr, len) => {
+    const mem = new Uint8Array(instance.exports.memory.buffer);
+    process.stdout.write(
+      Buffer.from(mem.subarray(ptr, ptr + len)).toString("utf8") + "\n");
+  },
+};
+WebAssembly.instantiate(bytes, { env }).then(({ instance: inst }) => {
+  instance = inst;
+  if (typeof inst.exports.main === "function") inst.exports.main();
+}).catch((err) => {
+  process.stderr.write("wat-run: " + err.message + "\n");
+  process.exit(3);
+});
+"""
+
+
+def main(argv):
+    if len(argv) != 2:
+        sys.stderr.write("usage: wat-run.py FILE.wat\n")
+        return 2
+    with open(argv[1], "r", encoding="utf-8") as handle:
+        text = handle.read()
+    try:
+        binary = assemble(text)
+    except WatError as err:
+        sys.stderr.write("wat-run: %s\n" % err)
+        return 2
+    with tempfile.NamedTemporaryFile(suffix=".wasm") as tmp:
+        tmp.write(binary)
+        tmp.flush()
+        proc = subprocess.run(
+            ["node", "-e", HOST_JS, tmp.name],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    sys.stdout.buffer.write(proc.stdout)
+    sys.stderr.buffer.write(proc.stderr)
+    return proc.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
