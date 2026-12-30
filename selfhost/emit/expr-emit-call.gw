@@ -9,16 +9,43 @@ import "../parselib.gw"
 
 
 // regex_match: pattern, text, and flags are ordinary str
-// expressions (dynamic engine below); the rest of the regex
-// family (find/find_all/split/replace/valid) takes a literal
-// pattern transformed at emit time. regex_match details:
-// expressions. The emitted gw_regex_match (C header)
+// expressions; the emitted gw_regex_match (C header)
 // translates the native pattern syntax to POSIX ERE at
 // runtime -- \d-style classes, non-capturing and named
 // groups, lazy quantifiers, inline (?ims) flags, \b/\B,
 // \A/\z, codepoint dot -- and an invalid pattern or flag
 // is false, like native. See the header for the exact
-// supported set and its remaining limits.
+// supported set and its remaining limits. The rest of the
+// regex family (find/find_all/split/replace/valid) takes a
+// literal pattern transformed at emit time instead.
+
+// Decode a quoted str literal node text to its value for the
+// subset check; "" plus ok=false on an escape outside the
+// subset. Returns [value, "1"] or ["", ""].
+fn regex_literal_value(text: str) -> [str] {
+    let inner = substr(text, 1, len(text) - 1)
+    let data = bytes(inner)
+    let out = ""
+    let i = 0
+    while i < len(data) {
+        if data[i] == 92 {
+            if i + 1 >= len(data) { return ["", ""] }
+            let next = substr(inner, i + 1, i + 2)
+            if next == "n" { out += "\n" }
+            else if next == "t" { out += "\t" }
+            else if next == "r" { out += "\r" }
+            else if next == "\\" { out += "\\" }
+            else if next == "\"" { out += "\"" }
+            else { return ["", ""] }
+            i += 2
+        } else {
+            out += substr(inner, i, i + 1)
+            i += 1
+        }
+    }
+    return [out, "1"]
+}
+
 
 fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     let name = node_rest(node)

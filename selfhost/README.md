@@ -236,7 +236,7 @@ the `copy_file` / `make_dir` / `chmod_file` builtins, which
 the emitter now lowers like the native runtime (binary copy
 capped at 1 GiB, `make_dir` creates parents, mode
 0..07777; `home_dir` is `$HOME` or `""` --
-`emit-cases/59-file-builtins.gw` pins the behaviour against
+`emit-cases/69-file-builtins.gw` pins the behaviour against
 `gw run`).
 
 The runtime a built program carries is not `runtime/gw.c`:
