@@ -13,11 +13,57 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write as _};
+#[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+#[cfg(not(unix))]
+use std::ffi::OsStr;
+
+/// Non-Unix shim for the two `os::unix::ffi` helpers the CLI uses.
+/// Windows paths are not arbitrary bytes, so lossy UTF-8 is the
+/// honest conversion; it only feeds flag checks (`-`, `--`) and the
+/// file name embedded in runtime diagnostics.
+#[cfg(not(unix))]
+trait OsStrExt {
+    fn as_bytes(&self) -> &[u8];
+}
+#[cfg(not(unix))]
+impl OsStrExt for OsStr {
+    fn as_bytes(&self) -> &[u8] {
+        // Callers only compare against ASCII flags or copy the
+        // bytes for diagnostics; a non-UTF-8 name yields no bytes
+        // here instead of panicking (the path itself is untouched).
+        match self.to_str() {
+            Some(text) => text.as_bytes(),
+            None => b"",
+        }
+    }
+}
+#[cfg(not(unix))]
+trait OsStringExt {
+    fn from_vec(bytes: Vec<u8>) -> OsString;
+}
+#[cfg(not(unix))]
+impl OsStringExt for OsString {
+    fn from_vec(bytes: Vec<u8>) -> OsString {
+        OsString::from(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const HELP: &str = "Gwejh Code — Linux x86-64
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const PLATFORM_NOTE: &str =
+    "Default builds use embedded TinyCC; --release needs cc.";
+#[cfg(all(unix, not(all(target_os = "linux", target_arch = "x86_64"))))]
+const PLATFORM_NOTE: &str =
+    "run/build compile with the system cc (set CC to override); \
+     the result is a normal dynamic executable, not a static one.";
+#[cfg(not(unix))]
+const PLATFORM_NOTE: &str =
+    "On Windows, check/fmt/lsp/wasm/emit-c/ast/signatures/guide/pkg \
+     work; run/build/test/eval need Linux or macOS (E_BUILD).";
+
+const HELP: &str = "Gwejh Code
   gw check FILE [--json] [--lib]        check a program or functions only
   gw run FILE [-- ARGS...]              compile and run with program args
   gw test FILE                          run a test file (assert failures exit nonzero)
@@ -34,7 +80,11 @@ const HELP: &str = "Gwejh Code — Linux x86-64
   gw guide [--mini]                     runnable syntax guide for AI
   gw --licenses                         TinyCC and musl notices
 
-Use - for stdin. Default builds use embedded TinyCC; --release needs cc.";
+Use - for stdin. ";
+
+fn help_text() -> String {
+    format!("{HELP}{PLATFORM_NOTE}\n")
+}
 
 /// Write CLI output to stdout. Returns `false` when the reader has
 /// already closed the pipe (`gw ast FILE | head`): the caller then
@@ -81,14 +131,14 @@ fn cli() -> Result<u8, String> {
     // Paths may contain bytes that are not valid UTF-8; env::args would panic.
     let mut args = env::args_os().skip(1);
     let Some(action_os) = args.next() else {
-        write_stdout(&format!("{HELP}\n"))?;
+        write_stdout(&help_text())?;
         return Ok(0);
     };
     let action = action_os.to_str().unwrap_or_default().to_owned();
     match action.as_str() {
         "--help" | "-h" => {
             no_extra(&mut args)?;
-            write_stdout(&format!("{HELP}\n"))?;
+            write_stdout(&help_text())?;
             return Ok(0);
         }
         "--version" | "-V" => {

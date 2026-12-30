@@ -1,10 +1,11 @@
 use std::{
     env, fs,
-    os::unix::ffi::OsStringExt,
     path::PathBuf,
     process::{self, Command, Output},
     sync::atomic::{AtomicUsize, Ordering},
 };
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
 
 const GW: &str = env!("CARGO_BIN_EXE_gw");
 struct Dir(PathBuf);
@@ -107,6 +108,9 @@ fn builds_preserve_sources_and_last_good_output() {
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
 }
 
+// Non-UTF-8 file names are a Unix byte-path concern; Windows paths
+// cannot carry arbitrary bytes.
+#[cfg(unix)]
 #[test]
 fn bom_and_non_utf8_paths_do_not_panic() {
     let dir = Dir::new();

@@ -6,14 +6,16 @@
 
 [![Version](https://img.shields.io/badge/version-1.7.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
 English · [Bahasa Indonesia](README.id.md)
 
-Gwejh Code is a small language for command-line programs on Linux x86-64.
-Source files end in `.gw`, the compiler is called `gw`, and a build produces
+Gwejh Code is a small language for command-line programs. Source files end
+in `.gw` and the compiler is called `gw`. On Linux x86-64 a build produces
 a single static executable you can copy to another Linux x86-64 machine and
-run as-is. The syntax stays deliberately narrow: one clear way to do each
+run as-is; macOS arm64 builds and runs programs through the system `cc`,
+and Windows currently supports the frontend commands only (see the
+platform table under Installation). The syntax stays deliberately narrow: one clear way to do each
 task, types checked before anything runs, and errors reported in one line
 with the exact file, line, and column.
 
@@ -40,10 +42,26 @@ hello Rina
 
 ## Installation
 
-There is no prebuilt download yet; build the compiler from source.
-You need Linux x86-64, Rust/Cargo 1.77 or newer, GCC, binutils, and
-GNU Make. TinyCC and musl sources are vendored under `vendor/`, and the
-compiler has no external crate dependencies.
+Prebuilt `gw` binaries for each platform below are published on the
+[Releases page](https://github.com/gwejhLabs/gwejh-code/releases) from
+version tags, built and smoke-tested in CI (`tools/smoke.py`). Support
+is not equal on every platform yet — this table is the honest state:
+
+| Platform | `gw` binary | `check`/`fmt`/`lsp`/`wasm`/`emit-c` | `run`/`build`/`test`/`eval` | Built programs |
+|---|---|---|---|---|
+| Linux x86-64 | static musl | yes | yes, embedded TinyCC (`--release` needs `cc`) | one static executable |
+| macOS arm64 | dynamic | yes | yes, via the system `cc` (Xcode Command Line Tools, `xcode-select --install`) | normal dynamic executable |
+| Windows x86-64 | dynamic | yes | not yet — clear `E_BUILD` error | — |
+
+On macOS, HTTPS programs additionally need OpenSSL (`brew install
+openssl@3`); on Linux they link the system `libssl.so.3`. The macOS and
+Windows builds are new: CI builds and smoke-tests them on every change,
+but Linux x86-64 remains the reference platform.
+
+To build the compiler from source you need Rust/Cargo 1.77 or newer.
+Linux also needs GCC, binutils, and GNU Make (TinyCC and musl sources
+are vendored under `vendor/`); macOS and Windows build the frontend
+with Cargo alone. The compiler has no external crate dependencies.
 
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
@@ -171,8 +189,10 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.7.1 is an early release aimed at small CLI programs on
-Linux x86-64. The limits below are current and deliberate; each one is
+Version 1.7.1 is an early release aimed at small CLI programs, with
+Linux x86-64 as the reference platform and macOS/Windows support as
+described under Installation. The limits below are current and
+deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
 - Inheritance is single, with method override; interfaces and

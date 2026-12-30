@@ -6,14 +6,17 @@
 
 [![Versi](https://img.shields.io/badge/version-1.7.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
 [English](README.md) · Bahasa Indonesia
 
-Gwejh Code adalah bahasa kecil untuk program command-line di Linux x86-64.
-Berkas sumbernya berakhiran `.gw`, compiler-nya bernama `gw`, dan hasil
-build-nya satu executable statis yang bisa disalin ke mesin Linux x86-64
-lain lalu langsung dijalankan. Sintaksnya sengaja sempit: satu cara jelas
+Gwejh Code adalah bahasa kecil untuk program command-line. Berkas
+sumbernya berakhiran `.gw` dan compiler-nya bernama `gw`. Di Linux
+x86-64 hasil build-nya satu executable statis yang bisa disalin ke
+mesin Linux x86-64 lain lalu langsung dijalankan; macOS arm64
+membangun dan menjalankan program lewat `cc` sistem, dan Windows saat
+ini baru mendukung perintah frontend (lihat tabel platform di bagian
+Instalasi). Sintaksnya sengaja sempit: satu cara jelas
 untuk tiap tugas, tipe diperiksa sebelum program jalan, dan pesan galat
 satu baris dengan berkas, baris, dan kolom yang tepat.
 
@@ -40,10 +43,28 @@ halo Rina
 
 ## Instalasi
 
-Belum ada unduhan binary jadi; bangun compiler-nya dari sumber.
-Butuh Linux x86-64, Rust/Cargo 1.77 atau lebih baru, GCC, binutils, dan
-GNU Make. Sumber TinyCC dan musl sudah disertakan di `vendor/`, dan
-compiler-nya tidak punya dependensi crate eksternal.
+Binary `gw` jadi untuk tiap platform di bawah diterbitkan di
+[halaman Releases](https://github.com/gwejhLabs/gwejh-code/releases)
+dari tag versi, dibangun dan di-smoke-test di CI (`tools/smoke.py`).
+Dukungannya belum setara di semua platform — tabel ini keadaan
+sebenarnya:
+
+| Platform | Binary `gw` | `check`/`fmt`/`lsp`/`wasm`/`emit-c` | `run`/`build`/`test`/`eval` | Program hasil build |
+|---|---|---|---|---|
+| Linux x86-64 | musl statis | ya | ya, TinyCC tertanam (`--release` butuh `cc`) | satu executable statis |
+| macOS arm64 | dinamis | ya | ya, lewat `cc` sistem (Xcode Command Line Tools, `xcode-select --install`) | executable dinamis biasa |
+| Windows x86-64 | dinamis | ya | belum — galat `E_BUILD` yang jelas | — |
+
+Di macOS, program HTTPS juga butuh OpenSSL (`brew install openssl@3`);
+di Linux program itu menautkan `libssl.so.3` sistem. Build macOS dan
+Windows masih baru: CI membangun dan men-smoke-test-nya di tiap
+perubahan, tetapi Linux x86-64 tetap platform acuannya.
+
+Untuk membangun compiler-nya dari sumber butuh Rust/Cargo 1.77 atau
+lebih baru. Linux juga butuh GCC, binutils, dan GNU Make (sumber
+TinyCC dan musl sudah disertakan di `vendor/`); macOS dan Windows
+membangun frontend-nya hanya dengan Cargo. Compiler-nya tidak punya
+dependensi crate eksternal.
 
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
@@ -171,7 +192,9 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.7.1 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.7.1 adalah rilis awal untuk program CLI kecil, dengan Linux
+x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
+dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 

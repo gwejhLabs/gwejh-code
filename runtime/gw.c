@@ -1,6 +1,10 @@
 #define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
+#if defined(__APPLE__)
+/* Expose pthread_get_stackaddr_np / SO_NOSIGPIPE on macOS. */
+#define _DARWIN_C_SOURCE 1
+#endif
 #define GW_RUNTIME_IMPL 1
 #include "gw.h"
 #include <limits.h>
@@ -27,11 +31,46 @@
 /* The runtime object is built -Os for size (tools/native.sh), which
  * leaves the append/concat/map/sum slow paths unoptimized. Mark just
  * those hot functions O3; --gc-sections still prunes the rest. */
-#if defined(__GNUC__) && !defined(__TINYC__)
+/* clang (the macOS system cc) has no optimize attribute. */
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__TINYC__)
 #define GW_HOT __attribute__((optimize("O3"), hot))
 #else
 #define GW_HOT
 #endif
+
+/* Socket send flags: Linux spells them MSG_NOSIGNAL/MSG_DONTWAIT.
+ * macOS has neither: SO_NOSIGPIPE per socket covers the signal,
+ * and a nonblocking send toggles O_NONBLOCK around the call. */
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+#ifndef MSG_DONTWAIT
+#define MSG_DONTWAIT 0
+#define GW_MSG_DONTWAIT_MISSING 1
+#endif
+static void gw_socket_no_sigpipe(int fd) {
+#ifdef SO_NOSIGPIPE
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
+#else
+    (void)fd;
+#endif
+}
+static ssize_t gw_send_dontwait(int fd, const void *data, size_t len) {
+#ifdef GW_MSG_DONTWAIT_MISSING
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0 && !(flags & O_NONBLOCK))
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    ssize_t sent = send(fd, data, len, MSG_NOSIGNAL);
+    int saved = errno;
+    if (flags >= 0 && !(flags & O_NONBLOCK))
+        fcntl(fd, F_SETFL, flags);
+    errno = saved;
+    return sent;
+#else
+    return send(fd, data, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+#endif
+}
 
 /* A location is a 1-based line:column pair, not the source text. */
 static void fail(gc_int loc, const char *error) {
@@ -757,11 +796,16 @@ void gc_throw(gc_slot value, int tag, void *aux, gc_int loc) {
 }
 
 /* Own setjmp/longjmp: the static runtime links no libc setjmp.
- * Saves callee-saved registers, stack pointer, and return address. */
+ * Saves callee-saved registers, stack pointer, and return address.
+ * Mach-O (macOS) prefixes C symbols with an underscore in asm. */
+#if defined(__APPLE__)
+#define GW_ASM_LABEL(name) ".globl _" name "\n_" name ":\n"
+#else
+#define GW_ASM_LABEL(name) ".globl " name "\n" name ":\n"
+#endif
 #if defined(__x86_64__)
 __asm__(
-    ".globl gc_setjmp\n"
-    "gc_setjmp:\n"
+    GW_ASM_LABEL("gc_setjmp")
     " mov %rbx, 0(%rdi)\n"
     " mov %rbp, 8(%rdi)\n"
     " mov %r12, 16(%rdi)\n"
@@ -774,8 +818,7 @@ __asm__(
     " mov %rax, 56(%rdi)\n"
     " xor %eax, %eax\n"
     " ret\n"
-    ".globl gc_longjmp\n"
-    "gc_longjmp:\n"
+    GW_ASM_LABEL("gc_longjmp")
     " mov %esi, %eax\n"
     " test %eax, %eax\n"
     " jne 1f\n"
@@ -791,8 +834,7 @@ __asm__(
     " jmp *56(%rdi)\n");
 #elif defined(__aarch64__)
 __asm__(
-    ".globl gc_setjmp\n"
-    "gc_setjmp:\n"
+    GW_ASM_LABEL("gc_setjmp")
     " stp x19, x20, [x0]\n"
     " stp x21, x22, [x0, #16]\n"
     " stp x23, x24, [x0, #32]\n"
@@ -803,8 +845,7 @@ __asm__(
     " str x1, [x0, #96]\n"
     " mov w0, #0\n"
     " ret\n"
-    ".globl gc_longjmp\n"
-    "gc_longjmp:\n"
+    GW_ASM_LABEL("gc_longjmp")
     " ldp x19, x20, [x0]\n"
     " ldp x21, x22, [x0, #16]\n"
     " ldp x23, x24, [x0, #32]\n"
@@ -975,6 +1016,7 @@ gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
         for (struct addrinfo *ai = addrs; ai; ai = ai->ai_next) {
             fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
             if (fd < 0) continue;
+            gw_socket_no_sigpipe(fd);
             struct timeval tv;
             tv.tv_sec = timeout_ms / 1000;
             tv.tv_usec = (timeout_ms % 1000) * 1000;
@@ -1236,6 +1278,11 @@ void gc_init(int argc, char **argv) {
      * (a guessed base above argc) segfaults depending on ASLR and
      * environment size. */
     gc_stack_base = (uintptr_t)&argc;
+#if defined(__APPLE__)
+    /* Returns the top (highest address) of this thread's stack. */
+    void *stack_top = pthread_get_stackaddr_np(pthread_self());
+    if (stack_top) gc_stack_base = (uintptr_t)stack_top;
+#else
     pthread_attr_t attr;
     if (pthread_getattr_np(pthread_self(), &attr) == 0) {
         void *addr = NULL;
@@ -1244,6 +1291,7 @@ void gc_init(int argc, char **argv) {
             gc_stack_base = (uintptr_t)addr + size;
         pthread_attr_destroy(&attr);
     }
+#endif
     gc_argc = argc;
     gc_argv = argv;
     struct rlimit rl;
@@ -1875,6 +1923,7 @@ gc_int gc_tcp_connect(gc_str host, gc_int port) {
     for (struct addrinfo *ai = result; ai; ai = ai->ai_next) {
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) continue;
+        gw_socket_no_sigpipe((int)fd);
         if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
         close(fd);
         fd = -1;
@@ -1887,6 +1936,7 @@ gc_int gc_tcp_listen(gc_int port) {
     if (!valid_port(port, 1)) return -1;
     gc_int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
+    gw_socket_no_sigpipe((int)fd);
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
     struct sockaddr_in addr = {0};
@@ -1901,7 +1951,10 @@ gc_int gc_tcp_listen(gc_int port) {
 }
 
 gc_int gc_tcp_accept(gc_int fd) {
-    return valid_fd(fd) ? accept((int)fd, NULL, NULL) : -1;
+    if (!valid_fd(fd)) return -1;
+    gc_int client = accept((int)fd, NULL, NULL);
+    if (client >= 0) gw_socket_no_sigpipe((int)client);
+    return client;
 }
 
 gc_int gc_tcp_send(gc_int fd, gc_str data) {
@@ -3081,7 +3134,7 @@ gc_int gc_tcp_send_nb(gc_int fd, gc_str data) {
     if (!valid_fd(fd)) return -1;
     if (!data.len) return 0;
     for (;;) {
-        ssize_t sent = send((int)fd, data.data, data.len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        ssize_t sent = gw_send_dontwait((int)fd, data.data, data.len);
         if (sent < 0 && errno == EINTR) continue;
         if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
         return sent < 0 ? -1 : sent;
@@ -3114,6 +3167,7 @@ gc_int gc_tcp_connect_timeout(gc_str host, gc_int port, gc_int timeout_ms) {
     for (struct addrinfo *ai = result; ai && fd < 0; ai = ai->ai_next) {
         gc_int candidate = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (candidate < 0) continue;
+        gw_socket_no_sigpipe((int)candidate);
         gc_tcp_set_nonblocking(candidate, 1);
         int connected = connect(candidate, ai->ai_addr, ai->ai_addrlen) == 0;
         if (!connected && errno == EINPROGRESS) {
