@@ -1712,7 +1712,7 @@ fn check_once(
             if decl.variadic && index + 1 == decl.args.len() {
                 continue;
             }
-            if seen.contains(&name.as_str()) {
+            if name != "_" && seen.contains(&name.as_str()) {
                 return Err(Error::new(
                     decl.pos,
                     "E220",
@@ -2479,6 +2479,13 @@ impl<'a> Body<'a, '_> {
     }
 
     fn bind(&mut self, name: &'a str, ty: Type, pos: usize) -> Result<(), Error> {
+        // `_` is a true discard: it binds nothing, so it may be
+        // reused in any binding position (let, parameter, for,
+        // pattern, catch, comprehension) and reading it afterwards
+        // is an unknown-variable error, not a use of the value.
+        if name == "_" {
+            return Ok(());
+        }
         if self.locals.contains_key(name)
             || self.ids.contains_key(name)
             || self.records.contains_key(name)
@@ -4973,6 +4980,36 @@ mod tests {
         ] {
             rejects(src, code);
         }
+    }
+
+    #[test]
+    fn discard_underscore_binds_nothing_and_repeats() {
+        // `_` may repeat in every binding position and binds
+        // nothing, so reading or assigning it is unknown (E205),
+        // while ordinary duplicate names still fail with E204.
+        checked(
+            "fn f(_, _: int, _: str) -> int { return 7 } \
+             fn main() { let _ = 1; let _ = \"x\"; \
+               for _ in [1] { let _ = 2 } \
+               for _, _ in [3] {} \
+               for _ in range(2) { for _ in range(2) {} } \
+               let (_, _) = (1, \"y\"); \
+               let xs = [1 for _ in [1, 2]]; \
+               try { throw 1 } catch (_: int) {} \
+               let _ = f(1, 2, \"z\"); print(xs) }",
+        )
+        .unwrap();
+        for src in [
+            "fn main() { let _ = 1; print(_) }",
+            "fn f(_: int) -> int { return _ } fn main() { print(f(1)) }",
+            "fn main() { _ = 1 }",
+            "fn main() { let _ = 1; _ += 1 }",
+            "fn main() { let _ = 1; let g = fn() -> int { return _ }; print(g()) }",
+        ] {
+            rejects(src, "E205");
+        }
+        rejects("fn main() { let x = 1; let x = 2 }", "E204");
+        rejects("fn f(x, x: int) {} fn main() {}", "E204");
     }
 
     #[test]

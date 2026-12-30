@@ -93,7 +93,7 @@ pub fn emit(
         c.loop_try_depth.clear();
         c.open(signature(f, types, single_thread));
         for ((name, _), ty) in f.args.iter().zip(&types.signatures[&f.name]) {
-            if c.current_boxed.contains(name) {
+            if name != "_" && c.current_boxed.contains(name) {
                 let cell = symbol("gw_c_", name);
                 c.line(format!("gc_rec {cell} = gc_record(1);"));
                 c.line(format!(
@@ -344,12 +344,17 @@ fn signature(f: &Function, types: &Types, single_thread: bool) -> String {
     if single_thread {
         parts.push(String::from("gc_int gw_depth"));
     }
-    parts.extend(
-        f.args
-            .iter()
-            .zip(&types.signatures[&f.name])
-            .map(|((n, _), ty)| format!("{} {}", c_type(ty), symbol("gw_v_", n))),
-    );
+    parts.extend(f.args.iter().zip(&types.signatures[&f.name]).enumerate().map(
+        |(index, ((n, _), ty))| {
+            // Repeated `_` parameters each need their own C name.
+            let name = if n == "_" {
+                format!("gw_v__discard{index}")
+            } else {
+                symbol("gw_v_", n)
+            };
+            format!("{} {}", c_type(ty), name)
+        },
+    ));
     let args = parts.join(", ");
     // Inline hint: small helpers fold into callers under the
     // release compiler; TinyCC ignores it and emits the function.
@@ -1028,7 +1033,15 @@ impl<'a> Emitter<'a> {
         let wrapper_args = decl
             .args
             .iter()
-            .map(|(name, ty)| format!("{} {}", c_type(ty), symbol("gw_v_", name)))
+            .enumerate()
+            .map(|(index, (name, ty))| {
+                let name = if name == "_" {
+                    format!("gw_v__discard{index}")
+                } else {
+                    symbol("gw_v_", name)
+                };
+                format!("{} {}", c_type(ty), name)
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let wrapper_args = if wrapper_args.is_empty() {
@@ -1045,7 +1058,11 @@ impl<'a> Emitter<'a> {
         let mut call_args = Vec::new();
         let mut frees = Vec::new();
         for (i, (name, ty)) in decl.args.iter().enumerate() {
-            let var = symbol("gw_v_", name);
+            let var = if name == "_" {
+                format!("gw_v__discard{i}")
+            } else {
+                symbol("gw_v_", name)
+            };
             match ty {
                 Type::Str => {
                     let tmp = self.fresh();
@@ -1123,16 +1140,22 @@ impl<'a> Emitter<'a> {
                     "gc_int {len} = {end} > {first} ? gc_sub_fast({end}, {first}, {pos}) : 0;"
                 ));
                 let _ = len;
-                let var = symbol("gw_v_", name);
+                let var = if name == "_" {
+                    self.fresh()
+                } else {
+                    symbol("gw_v_", name)
+                };
                 self.open(format!(
                     "for (gc_int {var} = {first}; {var} < {end}; ++{var})"
                 ));
                 if let Some(index_name) = index_name {
-                    self.line(format!(
-                        "gc_int {} = {var} - {first};",
-                        symbol("gw_v_", index_name)
-                    ));
-                    self.box_declared(index_name, &Type::Int);
+                    if index_name != "_" {
+                        self.line(format!(
+                            "gc_int {} = {var} - {first};",
+                            symbol("gw_v_", index_name)
+                        ));
+                        self.box_declared(index_name, &Type::Int);
+                    }
                 }
                 self.box_declared(name, &Type::Int);
                 return;
@@ -1149,7 +1172,11 @@ impl<'a> Emitter<'a> {
             self.stage(source)
         };
         let i = self.fresh();
-        let var = symbol("gw_v_", name);
+        let var = if name == "_" {
+            self.fresh()
+        } else {
+            symbol("gw_v_", name)
+        };
         let element = match self.ty(source) {
             Type::Map(_) => Type::Str,
             ty => element_type(ty).clone(),
@@ -1157,8 +1184,10 @@ impl<'a> Emitter<'a> {
         let element = &element;
         self.open(format!("for (gc_int {i} = 0; {i} < {array}.len; ++{i})"));
         if let Some(index_name) = index_name {
-            self.line(format!("gc_int {} = {i};", symbol("gw_v_", index_name)));
-            self.box_declared(index_name, &Type::Int);
+            if index_name != "_" {
+                self.line(format!("gc_int {} = {i};", symbol("gw_v_", index_name)));
+                self.box_declared(index_name, &Type::Int);
+            }
         }
         if element == &Type::Int {
             // Integer arrays can also be lazy ranges with no backing data.
@@ -1194,7 +1223,10 @@ impl<'a> Emitter<'a> {
 
     // Declare a local with an already-staged value expression.
     fn declare(&mut self, name: &str, ty: &Type, value: &str) {
-        if self.is_boxed(name) {
+        if name == "_" {
+            // Discard: evaluate the value, bind nothing.
+            self.line(format!("(void)({value});"));
+        } else if self.is_boxed(name) {
             let cell = symbol("gw_c_", name);
             self.line(format!("gc_rec {cell} = gc_record(1);"));
             self.line(format!("{cell}[0].{} = {value};", slot_member(ty)));
@@ -1205,7 +1237,7 @@ impl<'a> Emitter<'a> {
 
     // Box an already-declared plain C variable (loop variables).
     fn box_declared(&mut self, name: &str, ty: &Type) {
-        if self.is_boxed(name) {
+        if name != "_" && self.is_boxed(name) {
             let cell = symbol("gw_c_", name);
             self.line(format!("gc_rec {cell} = gc_record(1);"));
             self.line(format!(

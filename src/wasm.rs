@@ -2696,8 +2696,12 @@ impl Emitter<'_> {
                 };
                 wat_type(&ty, self.ctx)?;
                 self.expr_expected(value, &ty)?;
-                self.locals.insert(name.clone(), ty);
-                self.line(&format!("local.set ${name}"));
+                if name == "_" {
+                    self.line("drop");
+                } else {
+                    self.locals.insert(name.clone(), ty);
+                    self.line(&format!("local.set ${name}"));
+                }
             }
             StmtKind::Assign(target, op, value) => match &target.kind {
                 ExprKind::Var(name) => {
@@ -2832,10 +2836,10 @@ impl Emitter<'_> {
                 self.line("end");
             }
             StmtKind::For(name, source, body) => {
-                self.for_loop(name, None, source, body)?;
+                self.for_loop(name, None, source, body, stmt.pos)?;
             }
             StmtKind::ForPair(first, second, source, body) => {
-                self.for_loop(first, Some(second), source, body)?;
+                self.for_loop(first, Some(second), source, body, stmt.pos)?;
             }
             StmtKind::Break => match self.loops.last() {
                 Some((end, _)) => {
@@ -2934,8 +2938,12 @@ impl Emitter<'_> {
                     self.line("i32.add");
                 }
                 self.line(load_instr(&inner));
-                self.locals.insert(name.clone(), inner);
-                self.line(&format!("local.set ${name}"));
+                if name == "_" {
+                    self.line("drop");
+                } else {
+                    self.locals.insert(name.clone(), inner);
+                    self.line(&format!("local.set ${name}"));
+                }
                 self.block(yes)?;
                 self.depth -= 1;
                 if !no.is_empty() {
@@ -3011,7 +3019,25 @@ impl Emitter<'_> {
         second: Option<&String>,
         source: &Expr,
         body: &[Stmt],
+        pos: usize,
     ) -> Result<(), String> {
+        // `_` binds nothing; give each discard loop its own local
+        // (by source position) so nested discards cannot clash.
+        let name_owned;
+        let name = if name == "_" {
+            name_owned = format!("discard-{pos}");
+            &name_owned
+        } else {
+            name
+        };
+        let second_owned = second.map(|s| {
+            if s == "_" {
+                format!("discard2-{pos}")
+            } else {
+                s.clone()
+            }
+        });
+        let second = second_owned.as_ref();
         // for i in range(end) / range(start, end)
         if let ExprKind::Call(callee, args) = &source.kind {
             if callee == "range" {
@@ -3183,13 +3209,16 @@ fn collect_locals(
         locals.insert(name.to_string(), ty);
     }
     for stmt in body {
+        let pos = stmt.pos;
         match &stmt.kind {
             StmtKind::Let(name, annotation, value) => {
-                let ty = match annotation {
-                    Some(ty) => ctx.norm(ty),
-                    None => ctx.infer(value, locals, 0).unwrap_or(Type::Int),
-                };
-                declare(name, ty, locals, out);
+                if name != "_" {
+                    let ty = match annotation {
+                        Some(ty) => ctx.norm(ty),
+                        None => ctx.infer(value, locals, 0).unwrap_or(Type::Int),
+                    };
+                    declare(name, ty, locals, out);
+                }
             }
             StmtKind::If(_, yes, no) => {
                 collect_locals(ctx, yes, locals, out);
@@ -3205,14 +3234,16 @@ fn collect_locals(
                 collect_locals(ctx, otherwise, locals, out);
             }
             StmtKind::IfLet(name, source, yes, no, is_ok) => {
-                if *is_ok {
-                    if let Ok(Type::Result(ok, _)) = ctx.infer(source, locals, 0) {
-                        declare(name, *ok, locals, out);
+                if name != "_" {
+                    if *is_ok {
+                        if let Ok(Type::Result(ok, _)) = ctx.infer(source, locals, 0) {
+                            declare(name, *ok, locals, out);
+                        }
+                    } else if let Ok(Type::Optional(inner)) =
+                        ctx.infer(source, locals, 0)
+                    {
+                        declare(name, *inner, locals, out);
                     }
-                } else if let Ok(Type::Optional(inner)) =
-                    ctx.infer(source, locals, 0)
-                {
-                    declare(name, *inner, locals, out);
                 }
                 collect_locals(ctx, yes, locals, out);
                 collect_locals(ctx, no, locals, out);
@@ -3224,7 +3255,12 @@ fn collect_locals(
                     Type::Array(inner) => (**inner).clone(),
                     _ => Type::Int,
                 };
-                declare(name, var_ty, locals, out);
+                let name = if name == "_" {
+                    format!("discard-{pos}")
+                } else {
+                    name.clone()
+                };
+                declare(&name, var_ty, locals, out);
                 let idx = format!("idx_{name}");
                 declare(&idx, Type::Int, locals, out);
                 collect_locals(ctx, body, locals, out);
@@ -3236,8 +3272,18 @@ fn collect_locals(
                     Type::Array(inner) => (**inner).clone(),
                     _ => Type::Int,
                 };
-                declare(first, Type::Int, locals, out);
-                declare(second, second_ty, locals, out);
+                let first = if first == "_" {
+                    format!("discard-{pos}")
+                } else {
+                    first.clone()
+                };
+                let second = if second == "_" {
+                    format!("discard2-{pos}")
+                } else {
+                    second.clone()
+                };
+                declare(&first, Type::Int, locals, out);
+                declare(&second, second_ty, locals, out);
                 let idx = format!("idx_{first}");
                 declare(&idx, Type::Int, locals, out);
                 collect_locals(ctx, body, locals, out);
@@ -4974,13 +5020,20 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
         let params: Vec<String> = function
             .args
             .iter()
-            .map(|(name, ty)| {
+            .enumerate()
+            .map(|(index, (name, ty))| {
+                let name = if name == "_" {
+                    format!("discard-param-{index}")
+                } else {
+                    name.clone()
+                };
                 Ok(format!("(param ${name} {})", wat_type(ty, &ctx)?))
             })
             .collect::<Result<_, String>>()?;
         let mut locals_map: HashMap<String, Type> = function
             .args
             .iter()
+            .filter(|(name, _)| name != "_")
             .map(|(name, ty)| (name.clone(), ctx.norm(ty)))
             .collect();
         let mut local_decls: Vec<(String, Type)> = Vec::new();
@@ -4990,6 +5043,7 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
             locals: function
                 .args
                 .iter()
+                .filter(|(name, _)| name != "_")
                 .map(|(name, ty)| (name.clone(), ctx.norm(ty)))
                 .collect(),
             out: String::new(),

@@ -382,6 +382,14 @@ for spec in "subtype-bad.gw|expected Dog, got Animal" \
     count=$((count + 1))
 done
 
+# Discard `_` binds nothing and may repeat in every binding
+# position; both checkers accept it (reading it is a case above).
+printf 'fn f(_, _: int) -> int { return 7 }\nfn main() { let _ = 1; let _ = "x"; for _ in [1] { let _ = 2 }; for _, _ in [3] {}; let (_, _) = (1, "y"); let _ = f(1, 2) }\n' > /tmp/gw-check-import/discard-ok.gw
+./gw check /tmp/gw-check-import/discard-ok.gw
+./gw run selfhost/checker.gw -- /tmp/gw-check-import/discard-ok.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+count=$((count + 1))
+
 echo "selfhost checker ok ($count cases; subset agrees with gw check)"
 
 # C emitter subset: emit.gw output is compiled with cc, its output
