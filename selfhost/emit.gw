@@ -18,7 +18,13 @@
 // searched upward), std: imports (math, path, text, color, xml,
 // queue, plus the inline source modules in emit/std-sources.gw),
 // subprocess run_cmd/run_cmd_input (no shell, captured
-// output), FFI with ptr, fn callbacks, and plain records by value,
+// output), variadic parameters and spread, record destructuring,
+// format(), the regex family over a literal pattern (transformed
+// to POSIX ERE; lazy quantifiers, inline flags, and dynamic
+// patterns reject clearly), JSON values and builtins, encoding
+// and WIB date helpers, std:http inline over tcp_* builtins,
+// FFI with ptr, fn callbacks, and plain or object records by
+// value (object fields in ancestor-first order, no vtable),
 // bytes, effects (needs/provide), and inheritance/interface/trait
 // records. Interactions between these are covered by
 // selfhost/emit-cases, including maps of scalar or optional-scalar
@@ -35,9 +41,8 @@
 // nested arrays of records/objects, generic records inside tuple,
 // fn, or array types (their typedefs would have to live in the C
 // header, before the generic record typedefs), nested optionals
-// through ?. on an already-optional field or result, a str literal
-// containing a NUL byte (emitted str is NUL-terminated; bytes(...)
-// keeps NUL data), FFI object/generic/recursive records, and a fn
+// through ?. on an already-optional field or result, FFI
+// generic/recursive records and interfaces, and a fn
 // returned from C. After a thread has been spawned, gc_collect
 // returns -1 and arena_reset refuses, because the emitted heap
 // cannot scan other threads' stacks. See the reject/ and
@@ -66,6 +71,7 @@ import "emit/expr-kind-fits.gw"
 import "emit/expr-emit-expr-want.gw"
 import "emit/expr-emit-expr.gw"
 import "emit/expr-check-no-capture-assign.gw"
+import "emit/expr-regex-transform.gw"
 import "emit/expr-emit-call.gw"
 import "emit/expr-emit-print.gw"
 import "emit/stmt-mark-var.gw"
@@ -73,6 +79,10 @@ import "emit/stmt-emit-for.gw"
 import "emit/stmt-async-helpers.gw"
 import "emit/stmt-c-header.gw"
 import "emit/stmt-c-header-bounds.gw"
+import "emit/stmt-c-header-json.gw"
+import "emit/stmt-c-header-enc.gw"
+import "emit/stmt-c-header-tcp.gw"
+import "emit/std-http.gw"
 import "emit/stmt-c-header-ord.gw"
 import "emit/stmt-run-cmd.gw"
 import "emit/values-Lval.gw"

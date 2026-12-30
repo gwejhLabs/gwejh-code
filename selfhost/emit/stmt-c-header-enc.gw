@@ -1,0 +1,276 @@
+// Encoding, hash, and date (WIB) helpers for the emitted
+// C runtime.
+fn c_header_enc() -> str {
+    let out = ""
+    out = out +
+        "static __attribute__((unused)) const char *gw_base64_encode(GwBytes data) {\n" +
+        "    static const char tab[] =\n" +
+        "        \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\";\n" +
+        "    char *out = malloc((size_t)((data.len + 2) / 3 * 4 + 1));\n" +
+        "    long long n = 0;\n" +
+        "    for (long long i = 0; i < data.len; i += 3) {\n" +
+        "        long long rem = data.len - i;\n" +
+        "        unsigned v = (unsigned)data.data[i] << 16;\n" +
+        "        if (rem > 1) v |= (unsigned)data.data[i + 1] << 8;\n" +
+        "        if (rem > 2) v |= (unsigned)data.data[i + 2];\n" +
+        "        out[n++] = tab[(v >> 18) & 63];\n" +
+        "        out[n++] = tab[(v >> 12) & 63];\n" +
+        "        out[n++] = rem > 1 ? tab[(v >> 6) & 63] : '=';\n" +
+        "        out[n++] = rem > 2 ? tab[v & 63] : '=';\n" +
+        "    }\n" +
+        "    out[n] = 0;\n" +
+        "    return out;\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_base64_val(char c) {\n" +
+        "    if (c >= 'A' && c <= 'Z') return c - 'A';\n" +
+        "    if (c >= 'a' && c <= 'z') return c - 'a' + 26;\n" +
+        "    if (c >= '0' && c <= '9') return c - '0' + 52;\n" +
+        "    if (c == '+') return 62;\n" +
+        "    if (c == '/') return 63;\n" +
+        "    return -1;\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwArrBytes gw_base64_decode(const char *text) {\n" +
+        "    GwArrBytes r; r.data = NULL; r.len = 0;\n" +
+        "    size_t len = strlen(text);\n" +
+        "    if (len % 4 == 1) return r;\n" +
+        "    size_t pad = 0;\n" +
+        "    if (len >= 1 && text[len - 1] == '=') pad++;\n" +
+        "    if (len >= 2 && text[len - 2] == '=') pad++;\n" +
+        "    if (pad == 0 && len % 4 != 0) pad = 4 - len % 4;\n" +
+        "    size_t data_len = len;\n" +
+        "    while (data_len > 0 && text[data_len - 1] == '=') data_len--;\n" +
+        "    for (size_t i = 0; i < data_len; i++) {\n" +
+        "        if (gw_base64_val(text[i]) < 0) return r;\n" +
+        "    }\n" +
+        "    GwBytes out;\n"
+    out = out +
+        "    out.len = (long long)((len + pad) / 4 * 3 - pad);\n" +
+        "    out.data = malloc((size_t)(out.len > 0 ? out.len : 1));\n" +
+        "    long long n = 0;\n" +
+        "    for (size_t i = 0; i < len; i += 4) {\n" +
+        "        unsigned v = 0;\n" +
+        "        for (int k = 0; k < 4; k++) {\n" +
+        "            int d = i + k >= data_len ? 0 :\n" +
+        "                gw_base64_val(text[i + k]);\n" +
+        "            v = (v << 6) | (unsigned)d;\n" +
+        "        }\n" +
+        "        if (n < out.len) out.data[n++] = (unsigned char)(v >> 16);\n" +
+        "        if (n < out.len) out.data[n++] = (unsigned char)(v >> 8);\n" +
+        "        if (n < out.len) out.data[n++] = (unsigned char)v;\n" +
+        "    }\n" +
+        "    return gw_append_bytes(r, out);\n" +
+        "}\n" +
+        "static __attribute__((unused)) const char *gw_url_encode(const char *s) {\n" +
+        "    char *out = malloc(strlen(s) * 3 + 1);\n" +
+        "    size_t n = 0;\n" +
+        "    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {\n" +
+        "        unsigned char c = *p;\n" +
+        "        int keep = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||\n" +
+        "            (c >= '0' && c <= '9') || c == '-' || c == '_' ||\n" +
+        "            c == '.' || c == '~';\n" +
+        "        if (keep) out[n++] = (char)c;\n" +
+        "        else n += (size_t)sprintf(out + n, \"%%%02X\", c);\n" +
+        "    }\n" +
+        "    out[n] = 0;\n" +
+        "    return out;\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_hex_val(char c) {\n" +
+        "    if (c >= '0' && c <= '9') return c - '0';\n" +
+        "    if (c >= 'a' && c <= 'f') return c - 'a' + 10;\n" +
+        "    if (c >= 'A' && c <= 'F') return c - 'A' + 10;\n" +
+        "    return -1;\n" +
+        "}\n" +
+        "static __attribute__((unused)) const char *gw_url_decode(const char *s) {\n" +
+        "    char *out = malloc(strlen(s) + 1);\n" +
+        "    size_t n = 0;\n" +
+        "    for (size_t i = 0; s[i]; i++) {\n"
+    out = out +
+        "        if (s[i] == '%' && gw_hex_val(s[i + 1]) >= 0 &&\n" +
+        "            gw_hex_val(s[i + 2]) >= 0) {\n" +
+        "            out[n++] = (char)(gw_hex_val(s[i + 1]) * 16 +\n" +
+        "                gw_hex_val(s[i + 2]));\n" +
+        "            i += 2;\n" +
+        "        } else if (s[i] == '+') out[n++] = ' ';\n" +
+        "        else out[n++] = s[i];\n" +
+        "    }\n" +
+        "    out[n] = 0;\n" +
+        "    return out;\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_crc32(GwBytes data) {\n" +
+        "    unsigned crc = 0xFFFFFFFFu;\n" +
+        "    for (long long i = 0; i < data.len; i++) {\n" +
+        "        crc ^= data.data[i];\n" +
+        "        for (int k = 0; k < 8; k++) {\n" +
+        "            crc = (crc >> 1) ^ (0xEDB88320u & (unsigned)-(int)(crc & 1));\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return (long long)(crc ^ 0xFFFFFFFFu);\n" +
+        "}\n" +
+        "typedef struct { unsigned h[5]; unsigned long long len; unsigned char buf[64]; size_t n; } GwSha1;\n" +
+        "static __attribute__((unused)) void gw_sha1_block(unsigned h[5], const unsigned char *p) {\n" +
+        "    unsigned w[80];\n" +
+        "    for (int i = 0; i < 16; i++) {\n" +
+        "        w[i] = ((unsigned)p[i * 4] << 24) | ((unsigned)p[i * 4 + 1] << 16) |\n" +
+        "            ((unsigned)p[i * 4 + 2] << 8) | (unsigned)p[i * 4 + 3];\n" +
+        "    }\n" +
+        "    for (int i = 16; i < 80; i++) {\n" +
+        "        unsigned v = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];\n" +
+        "        w[i] = (v << 1) | (v >> 31);\n" +
+        "    }\n" +
+        "    unsigned a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];\n" +
+        "    for (int i = 0; i < 80; i++) {\n" +
+        "        unsigned f, k;\n" +
+        "        if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999u; }\n" +
+        "        else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }\n" +
+        "        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }\n" +
+        "        else { f = b ^ c ^ d; k = 0xCA62C1D6u; }\n" +
+        "        unsigned tmp = ((a << 5) | (a >> 27)) + f + e + k + w[i];\n"
+    out = out +
+        "        e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = tmp;\n" +
+        "    }\n" +
+        "    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;\n" +
+        "}\n" +
+        "static __attribute__((unused)) const char *gw_sha1(GwBytes data) {\n" +
+        "    unsigned h[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu,\n" +
+        "        0x10325476u, 0xC3D2E1F0u};\n" +
+        "    long long i = 0;\n" +
+        "    while (i + 64 <= data.len) { gw_sha1_block(h, data.data + i); i += 64; }\n" +
+        "    unsigned char tail[128];\n" +
+        "    long long rem = data.len - i;\n" +
+        "    memcpy(tail, data.data + i, (size_t)rem);\n" +
+        "    tail[rem++] = 0x80;\n" +
+        "    long long total = rem <= 56 ? 64 : 128;\n" +
+        "    while (rem < total - 8) tail[rem++] = 0;\n" +
+        "    unsigned long long bits = (unsigned long long)data.len * 8;\n" +
+        "    for (int k = 7; k >= 0; k--) tail[rem++] = (unsigned char)(bits >> (k * 8));\n" +
+        "    gw_sha1_block(h, tail);\n" +
+        "    if (total == 128) gw_sha1_block(h, tail + 64);\n" +
+        "    char *out = malloc(41);\n" +
+        "    for (int k = 0; k < 5; k++) sprintf(out + k * 8, \"%08x\", h[k]);\n" +
+        "    return out;\n" +
+        "}\n" +
+        "static __attribute__((unused)) const char *gw_md5(GwBytes data) {\n" +
+        "    static const unsigned K[64] = {\n" +
+        "        0xd76aa478u,0xe8c7b756u,0x242070dbu,0xc1bdceeeu,0xf57c0fafu,0x4787c62au,0xa8304613u,0xfd469501u,\n" +
+        "        0x698098d8u,0x8b44f7afu,0xffff5bb1u,0x895cd7beu,0x6b901122u,0xfd987193u,0xa679438eu,0x49b40821u,\n" +
+        "        0xf61e2562u,0xc040b340u,0x265e5a51u,0xe9b6c7aau,0xd62f105du,0x02441453u,0xd8a1e681u,0xe7d3fbc8u,\n" +
+        "        0x21e1cde6u,0xc33707d6u,0xf4d50d87u,0x455a14edu,0xa9e3e905u,0xfcefa3f8u,0x676f02d9u,0x8d2a4c8au,\n" +
+        "        0xfffa3942u,0x8771f681u,0x6d9d6122u,0xfde5380cu,0xa4beea44u,0x4bdecfa9u,0xf6bb4b60u,0xbebfbc70u,\n" +
+        "        0x289b7ec6u,0xeaa127fau,0xd4ef3085u,0x04881d05u,0xd9d4d039u,0xe6db99e5u,0x1fa27cf8u,0xc4ac5665u,\n" +
+        "        0xf4292244u,0x432aff97u,0xab9423a7u,0xfc93a039u,0x655b59c3u,0x8f0ccc92u,0xffeff47du,0x85845dd1u,\n" +
+        "        0x6fa87e4fu,0xfe2ce6e0u,0xa3014314u,0x4e0811a1u,0xf7537e82u,0xbd3af235u,0x2ad7d2bbu,0xeb86d391u};\n" +
+        "    static const int S[64] = {\n" +
+        "        7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,\n" +
+        "        5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,\n" +
+        "        4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,\n" +
+        "        6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21};\n" +
+        "    unsigned a0 = 0x67452301u, b0 = 0xefcdab89u,\n" +
+        "        c0 = 0x98badcfeu, d0 = 0x10325476u;\n"
+    out = out +
+        "    long long total = ((data.len + 9 + 63) / 64) * 64;\n" +
+        "    unsigned char *msg = calloc((size_t)total, 1);\n" +
+        "    memcpy(msg, data.data, (size_t)data.len);\n" +
+        "    msg[data.len] = 0x80;\n" +
+        "    unsigned long long bits = (unsigned long long)data.len * 8;\n" +
+        "    for (int k = 0; k < 8; k++) msg[total - 8 + k] = (unsigned char)(bits >> (k * 8));\n" +
+        "    for (long long off = 0; off < total; off += 64) {\n" +
+        "        unsigned m[16];\n" +
+        "        for (int i = 0; i < 16; i++) {\n" +
+        "            m[i] = (unsigned)msg[off + i * 4] |\n" +
+        "                ((unsigned)msg[off + i * 4 + 1] << 8) |\n" +
+        "                ((unsigned)msg[off + i * 4 + 2] << 16) |\n" +
+        "                ((unsigned)msg[off + i * 4 + 3] << 24);\n" +
+        "        }\n" +
+        "        unsigned a = a0, b = b0, c = c0, d = d0;\n" +
+        "        for (int i = 0; i < 64; i++) {\n" +
+        "            unsigned f; int g;\n" +
+        "            if (i < 16) { f = (b & c) | (~b & d); g = i; }\n" +
+        "            else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }\n" +
+        "            else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }\n" +
+        "            else { f = c ^ (b | ~d); g = (7 * i) % 16; }\n" +
+        "            unsigned tmp = d;\n" +
+        "            d = c; c = b;\n" +
+        "            unsigned sum = a + f + K[i] + m[g];\n" +
+        "            b = b + ((sum << S[i]) | (sum >> (32 - S[i])));\n" +
+        "            a = tmp;\n" +
+        "        }\n" +
+        "        a0 += a; b0 += b; c0 += c; d0 += d;\n" +
+        "    }\n" +
+        "    free(msg);\n" +
+        "    unsigned words[4] = {a0, b0, c0, d0};\n" +
+        "    char *out = malloc(33);\n" +
+        "    for (int i = 0; i < 4; i++) {\n" +
+        "        for (int k = 0; k < 4; k++) {\n" +
+        "            sprintf(out + i * 8 + k * 2, \"%02x\",\n" +
+        "                (words[i] >> (k * 8)) & 0xff);\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return out;\n" +
+        "}\n"
+    out = out +
+        "static __attribute__((unused)) void gw_date_parts_ms(long long ms, long long out[7]) {\n" +
+        "    long long secs = ms / 1000 + 7 * 3600;\n" +
+        "    if (ms < 0 && ms % 1000 != 0) secs--;\n" +
+        "    long long days = secs / 86400;\n" +
+        "    long long rem = secs % 86400;\n" +
+        "    if (rem < 0) { rem += 86400; days--; }\n" +
+        "    long long z = days + 719468;\n" +
+        "    long long era = (z >= 0 ? z : z - 146096) / 146097;\n" +
+        "    unsigned doe = (unsigned)(z - era * 146097);\n" +
+        "    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;\n" +
+        "    long long y = (long long)yoe + era * 400;\n" +
+        "    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);\n" +
+        "    unsigned mp = (5 * doy + 2) / 153;\n" +
+        "    unsigned d = doy - (153 * mp + 2) / 5 + 1;\n" +
+        "    unsigned m = mp + (mp < 10 ? 3 : -9);\n" +
+        "    y += m <= 2;\n" +
+        "    long long wday = ((days % 7) + 11) % 7;\n" +
+        "    out[0] = y; out[1] = m; out[2] = d;\n" +
+        "    out[3] = rem / 3600; out[4] = (rem % 3600) / 60; out[5] = rem % 60;\n" +
+        "    out[6] = wday;\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwArrI gw_date_parts(long long ms) {\n" +
+        "    long long parts[7];\n" +
+        "    gw_date_parts_ms(ms, parts);\n" +
+        "    GwArrI r; r.data = malloc(sizeof(long long) * 7); r.len = 7;\n" +
+        "    for (int i = 0; i < 7; i++) r.data[i] = parts[i];\n" +
+        "    return r;\n" +
+        "}\n" +
+        "static __attribute__((unused)) const char *gw_format_wib(long long ms) {\n" +
+        "    long long p[7];\n" +
+        "    gw_date_parts_ms(ms, p);\n" +
+        "    char *out = malloc(64);\n" +
+        "    sprintf(out, \"%04lld-%02lld-%02lld %02lld:%02lld:%02lld WIB\",\n" +
+        "        p[0], p[1], p[2], p[3], p[4], p[5]);\n" +
+        "    return out;\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwOptI gw_parse_date(const char *s) {\n" +
+        "    GwOptI r; r.has = 0; r.val = 0;\n" +
+        "    int y, mo, d, h, mi, sec;\n" +
+        "    char extra;\n"
+    out = out +
+        "    if (sscanf(s, \"%4d-%2d-%2d %2d:%2d:%2d%c\",\n" +
+        "        &y, &mo, &d, &h, &mi, &sec, &extra) != 6) return r;\n" +
+        "    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 ||\n" +
+        "        mi > 59 || sec > 60) return r;\n" +
+        "    long long yy = y - (mo <= 2);\n" +
+        "    long long era = (yy >= 0 ? yy : yy - 399) / 400;\n" +
+        "    unsigned yoe = (unsigned)(yy - era * 400);\n" +
+        "    unsigned mp = (unsigned)(mo + (mo > 2 ? -3 : 9));\n" +
+        "    unsigned doy = (153 * mp + 2) / 5 + (unsigned)d - 1;\n" +
+        "    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;\n" +
+        "    long long days = era * 146097 + (long long)doe - 719468;\n" +
+        "    r.has = 1;\n" +
+        "    r.val = ((days * 86400 + h * 3600 + mi * 60 + sec) -\n" +
+        "        7 * 3600) * 1000;\n" +
+        "    return r;\n" +
+        "}\n" +
+        "static __attribute__((unused)) const char *gw_path_extname(const char *p) {\n" +
+        "    const char *slash = strrchr(p, '/');\n" +
+        "    const char *base = slash ? slash + 1 : p;\n" +
+        "    const char *dot = strrchr(base, '.');\n" +
+        "    if (!dot || dot == base) return \"\";\n" +
+        "    return dot;\n" +
+        "}\n"
+    return out
+}

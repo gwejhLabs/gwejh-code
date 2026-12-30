@@ -133,9 +133,11 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
     if node.kind == "bool" { return node_rest(node) == "true" ? "1" : "0" }
     if node.kind == "str" {
         if str_literal_has_nul(node_rest(node)) {
-            return emit_fail("str literal with a NUL byte is " +
-                "outside the emit subset (C strings are " +
-                "NUL-terminated); use bytes(...) for NUL data")
+            // Length-prefixed literal: the byte length is
+            // registered beside the allocation, and the string
+            // helpers consult it (see gw_str_lit).
+            return "gw_str_lit(" + node_rest(node) + ", " +
+                str(literal_byte_len(node_rest(node))) + "LL)"
         }
         return node_rest(node)
     }
@@ -261,6 +263,18 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
     if node.kind == "field" &&
         node_type(node.kids[0], ctx) == "Queue" {
         return emit_field(node, ctx)
+    }
+    if node.kind == "field" &&
+        node_type(node.kids[0], ctx) == "Json" {
+        let field = node_rest(node)
+        if field != "kind" && field != "b" && field != "i" &&
+            field != "f" && field != "s" && field != "arr" {
+            return emit_fail("Json field " + field)
+        }
+        let tmp = fresh(ctx, "j")
+        return "({ GwJson *" + tmp + " = " +
+            emit_expr_want(node.kids[0], ctx, "Json") + "; " +
+            tmp + "->" + field + "; })"
     }
     if node.kind == "record-lit" &&
         is_record_type(node_rest(node), ctx) {
@@ -430,12 +444,16 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             join(mangled, "_"))
         // Arguments evaluate only in the some branch, like
         // native; defaults fill missing ones.
-        if len(node.kids) > len(wants) {
+        let var_key = "variadic:" + display
+        let var_idx = map_has(ctx.extra, var_key) ?
+            int(ctx.extra[var_key]) : -1
+        let fixed = var_idx >= 0 ? var_idx : len(wants)
+        if var_idx < 0 && len(node.kids) > len(wants) {
             return emit_fail(display + " needs " +
                 str(len(wants) - 1) + " argument")
         }
         let full: [Node] = []
-        for i in range(len(wants)) {
+        for i in range(fixed) {
             if i < len(node.kids) {
                 full = append(full, node.kids[i])
             } else if map_has(ctx.fn_defaults,
@@ -450,7 +468,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         let tmp = fresh(ctx, "t")
         let parts = [tmp + ".val"]
         let prefix = ""
-        for i in range(1, len(wants)) {
+        for i in range(1, fixed) {
             if !kind_fits(wants[i], full[i], ctx) {
                 return emit_fail("argument " + str(i) + " " +
                     display + ": needs " + wants[i])
@@ -459,6 +477,17 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             prefix = prefix + decl_of(wants[i], arg_tmp, ctx) +
                 " = " + emit_expr_want(full[i], ctx, wants[i]) +
                 "; "
+            parts = append(parts, arg_tmp)
+        }
+        if var_idx >= 0 {
+            let trailing: [Node] = []
+            for i in range(fixed, len(node.kids)) {
+                trailing = append(trailing, node.kids[i])
+            }
+            let arg_tmp = fresh(ctx, "a")
+            prefix = prefix + decl_of(wants[var_idx], arg_tmp,
+                ctx) + " = " + emit_packed_array(trailing,
+                wants[var_idx], ctx) + "; "
             parts = append(parts, arg_tmp)
         }
         let call = inst_name + "(" + join(parts, ", ") + ")"
@@ -500,12 +529,16 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         // like native): emit_call_args over a receiver variable
         // bound in the some branch would evaluate arguments
         // eagerly, so build the call here with defaults filled.
-        if len(node.kids) > len(wants) {
+        let var_key = "variadic:" + key
+        let var_idx = map_has(ctx.extra, var_key) ?
+            int(ctx.extra[var_key]) : -1
+        let fixed = var_idx >= 0 ? var_idx : len(wants)
+        if var_idx < 0 && len(node.kids) > len(wants) {
             return emit_fail(key + " needs " + str(len(wants)) +
                 " argument")
         }
         let full: [Node] = []
-        for i in range(len(wants)) {
+        for i in range(fixed) {
             if i < len(node.kids) {
                 full = append(full, node.kids[i])
             } else if map_has(ctx.fn_defaults,
@@ -520,7 +553,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         let tmp = fresh(ctx, "t")
         let parts = [tmp]
         let prefix = ""
-        for i in range(1, len(wants)) {
+        for i in range(1, fixed) {
             if !kind_fits(wants[i], full[i], ctx) {
                 return emit_fail("argument " + str(i + 1) + " " +
                     key + ": needs " + wants[i])
@@ -529,6 +562,17 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             prefix = prefix + decl_of(wants[i], arg_tmp, ctx) +
                 " = " + emit_expr_want(full[i], ctx, wants[i]) +
                 "; "
+            parts = append(parts, arg_tmp)
+        }
+        if var_idx >= 0 {
+            let trailing: [Node] = []
+            for i in range(fixed, len(node.kids)) {
+                trailing = append(trailing, node.kids[i])
+            }
+            let arg_tmp = fresh(ctx, "a")
+            prefix = prefix + decl_of(wants[var_idx], arg_tmp,
+                ctx) + " = " + emit_packed_array(trailing,
+                wants[var_idx], ctx) + "; "
             parts = append(parts, arg_tmp)
         }
         let call = c_fn_name(key) + "(" + join(parts, ", ") + ")"
@@ -580,6 +624,11 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail("type array " + ty)
         }
         let elem = elem_type(ty)
+        for kid in node.kids {
+            if kid.kind == "spread" {
+                return emit_packed_array(node.kids, ty, ctx)
+            }
+        }
         collect_signature(ctx, ty)
         let tmp = fresh(ctx, "a")
         let out = "({ " + c_type(ty, ctx) + " " + tmp + "; " + tmp + ".len = " +

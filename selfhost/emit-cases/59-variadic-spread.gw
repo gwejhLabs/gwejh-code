@@ -1,0 +1,16 @@
+// Variadic parameters pack trailing arguments into an array;
+// spread unpacks an array into a call or an array literal.
+fn total(...nums: int) -> int = sum(nums)
+fn scaled(factor: int, ...nums: int) -> int = factor * sum(nums)
+fn join_words(sep: str, ...words: str) -> str = join(words, sep)
+record Counter { base: int, fn add(...xs: int) -> int = self.base + sum(xs) }
+fn count_of[T](...xs: T) -> int = len(xs)
+
+print(total(1, 2, 3), total(), scaled(10, 1, 2))
+let xs = [3, 1, 2]
+print(total(...xs), scaled(2, 1, ...xs))
+print(join_words("-", "a", "b", "c"))
+let counter = Counter{base: 100}
+print(counter.add(1, 2, 3))
+print(count_of(1, 2), count_of("a", "b", "c"))
+print([0, ...xs, 9])

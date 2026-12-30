@@ -1,0 +1,8 @@
+// An object record crosses FFI by value as its fields in
+// ancestor-first order, without the vtable pointer.
+record Base { x: int }
+record Pair extends Base { y: int }
+record Div { quot: int, rem: int }
+extern fn ldiv(p: Pair) -> Div
+let d = ldiv(Pair{x: 17, y: 5})
+print(d.quot, d.rem)

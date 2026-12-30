@@ -762,50 +762,335 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return "gw_read_bytes(" +
             emit_expr(node.kids[0], ctx) + ")"
     }
-    if name == "regex_match" && !map_has(ctx.fn_rets, name) {
-        if len(node.kids) < 2 || len(node.kids) > 3 {
-            return emit_fail("regex_match needs 2 or 3 argument")
+    if starts_with(name, "tcp_") &&
+        !map_has(ctx.fn_rets, name) {
+        if name == "tcp_connect_timeout" {
+            need_args(name, node, 3)
+            return "gw_tcp_connect_timeout(" +
+                emit_expr_want(node.kids[0], ctx, "str") + ", " +
+                emit_expr_want(node.kids[1], ctx, "int") + ", " +
+                emit_expr_want(node.kids[2], ctx, "int") + ")"
+        }
+        if name == "tcp_connect" {
+            need_args(name, node, 2)
+            return "gw_tcp_connect(" +
+                emit_expr_want(node.kids[0], ctx, "str") + ", " +
+                emit_expr_want(node.kids[1], ctx, "int") + ")"
+        }
+        if name == "tcp_send" {
+            need_args(name, node, 2)
+            return "gw_tcp_send(" +
+                emit_expr_want(node.kids[0], ctx, "int") + ", " +
+                emit_expr_want(node.kids[1], ctx, "bytes") + ")"
+        }
+        if name == "tcp_recv_timeout" {
+            need_args(name, node, 3)
+            return "gw_tcp_recv_timeout(" +
+                emit_expr_want(node.kids[0], ctx, "int") + ", " +
+                emit_expr_want(node.kids[1], ctx, "int") + ", " +
+                emit_expr_want(node.kids[2], ctx, "int") + ")"
+        }
+        if name == "tcp_recv" || name == "tcp_poll" {
+            need_args(name, node, 2)
+            return "gw_" + name + "(" +
+                emit_expr_want(node.kids[0], ctx, "int") + ", " +
+                emit_expr_want(node.kids[1], ctx, "int") + ")"
+        }
+        if name == "tcp_listen" || name == "tcp_accept" ||
+            name == "tcp_close" || name == "tcp_port" {
+            need_args(name, node, 1)
+            return "gw_" + name + "(" +
+                emit_expr_want(node.kids[0], ctx, "int") + ")"
+        }
+        return emit_fail("builtin " + name + " not supported")
+    }
+    if (name == "base64_encode" || name == "crc32" ||
+        name == "sha1" || name == "md5") &&
+        !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "bytes" {
+            return emit_fail(name + " needs bytes")
+        }
+        return "gw_" + name + "(" +
+            emit_expr_want(node.kids[0], ctx, "bytes") + ")"
+    }
+    if (name == "base64_decode" || name == "url_encode" ||
+        name == "url_decode" || name == "parse_date" ||
+        name == "path_basename" || name == "path_extname") &&
+        !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail(name + " needs str")
+        }
+        return "gw_" + name + "(" +
+            emit_expr_want(node.kids[0], ctx, "str") + ")"
+    }
+    if (name == "format_wib" || name == "format_utc7" ||
+        name == "date_parts") && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "int" {
+            return emit_fail(name + " needs int")
+        }
+        let helper = name == "format_utc7" ? "gw_format_wib" :
+            "gw_" + name
+        return helper + "(" +
+            emit_expr_want(node.kids[0], ctx, "int") + ")"
+    }
+    if name == "path_join" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("path_join needs str, str")
+        }
+        return "gw_path_join(" +
+            emit_expr_want(node.kids[0], ctx, "str") + ", " +
+            emit_expr_want(node.kids[1], ctx, "str") + ")"
+    }
+    if name == "assert" && !map_has(ctx.fn_rets, name) {
+        if len(node.kids) < 1 || len(node.kids) > 2 {
+            return emit_fail("assert needs 1 or 2 argument")
+        }
+        if node_type(node.kids[0], ctx) != "bool" {
+            return emit_fail("assert needs bool")
+        }
+        let msg = len(node.kids) == 2 ?
+            emit_expr_want(node.kids[1], ctx, "str") :
+            "\"assertion failed\""
+        let tmp = fresh(ctx, "a")
+        return "({ int " + tmp + " = " +
+            emit_expr_want(node.kids[0], ctx, "bool") +
+            "; const char *_gw_msg_" + tmp + " = " + msg +
+            "; if (!" + tmp + ") { fprintf(stderr, " +
+            "\"assertion failed: %s\\n\", _gw_msg_" + tmp +
+            "); exit(1); } })"
+    }
+    if name == "assert_eq" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 2)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "" || node_type(node.kids[1], ctx) != ty {
+            return emit_fail("assert_eq needs two values of " +
+                "one type")
+        }
+        collect_signature(ctx, ty)
+        let left = fresh(ctx, "al")
+        let right = fresh(ctx, "ar")
+        return "({ " + decl_of(ty, left, ctx) + " = " +
+            emit_expr_want(node.kids[0], ctx, ty) + "; " +
+            decl_of(ty, right, ctx) + " = " +
+            emit_expr_want(node.kids[1], ctx, ty) +
+            "; if (!(" + eq_code(ty, left, right, ctx) +
+            ")) { fprintf(stderr, \"assertion failed: " +
+            "%s != %s\\n\", " +
+            str_expr_code(ty, left, ctx) + ", " +
+            str_expr_code(ty, right, ctx) +
+            "); exit(1); } })"
+    }
+    if starts_with(name, "json_") &&
+        !map_has(ctx.fn_rets, name) {
+        if name == "json_stringify" {
+            need_args(name, node, 1)
+            let ty = node_type(node.kids[0], ctx)
+            if ty == "" {
+                return emit_fail("json_stringify value type " +
+                    "outside the emit subset")
+            }
+            collect_signature(ctx, ty)
+            let tmp = fresh(ctx, "j")
+            return "({ " + decl_of(ty, tmp, ctx) + " = " +
+                emit_expr_want(node.kids[0], ctx, ty) + "; " +
+                json_stringify_code(tmp, ty, ctx) + "; })"
+        }
+        if name == "json_null" || name == "json_array" ||
+            name == "json_object" {
+            need_args(name, node, 0)
+            return "gw_" + name + "()"
+        }
+        if name == "json_bool" || name == "json_int" ||
+            name == "json_float" || name == "json_str" {
+            need_args(name, node, 1)
+            let jwant = substr(name, 5, len(name))
+            if node_type(node.kids[0], ctx) != jwant {
+                return emit_fail(name + " needs " + jwant)
+            }
+            return "gw_" + name + "(" +
+                emit_expr_want(node.kids[0], ctx, jwant) + ")"
+        }
+        if name == "json_parse" || name == "json_valid" ||
+            name == "json_keys" || name == "json_len" ||
+            name == "json_escape" {
+            need_args(name, node, 1)
+            if node_type(node.kids[0], ctx) != "str" {
+                return emit_fail(name + " needs str")
+            }
+            return "gw_" + name + "(" +
+                emit_expr_want(node.kids[0], ctx, "str") + ")"
+        }
+        if name == "json_get_str" || name == "json_get_int" ||
+            name == "json_get_float" || name == "json_get_bool" {
+            need_args(name, node, 3)
+            let jwant = substr(name, 9, len(name))
+            if node_type(node.kids[0], ctx) != "str" ||
+                node_type(node.kids[1], ctx) != "str" ||
+                node_type(node.kids[2], ctx) != jwant {
+                return emit_fail(name + " needs str, str, " + jwant)
+            }
+            return "gw_" + name + "(" +
+                emit_expr_want(node.kids[0], ctx, "str") + ", " +
+                emit_expr_want(node.kids[1], ctx, "str") + ", " +
+                emit_expr_want(node.kids[2], ctx, jwant) + ")"
+        }
+        if name == "json_kind" {
+            need_args(name, node, 1)
+            if node_type(node.kids[0], ctx) != "Json" {
+                return emit_fail("json_kind needs Json")
+            }
+            let tmp = fresh(ctx, "j")
+            return "({ GwJson *" + tmp + " = " +
+                emit_expr_want(node.kids[0], ctx, "Json") +
+                "; " + tmp + "->kind; })"
+        }
+        if name == "json_push" || name == "json_set" ||
+            name == "json_get" || name == "json_at" {
+            let nargs = name == "json_set" ? 3 : 2
+            need_args(name, node, nargs)
+            if node_type(node.kids[0], ctx) != "Json" {
+                return emit_fail(name + " needs Json first")
+            }
+            let second = name == "json_push" ? "Json" :
+                name == "json_at" ? "int" : "str"
+            if node_type(node.kids[1], ctx) != second {
+                return emit_fail(name + " needs " + second)
+            }
+            let out = "gw_" + name + "(" +
+                emit_expr_want(node.kids[0], ctx, "Json") + ", " +
+                emit_expr_want(node.kids[1], ctx, second)
+            if name == "json_set" {
+                if node_type(node.kids[2], ctx) != "Json" {
+                    return emit_fail("json_set needs Json value")
+                }
+                out = out + ", " +
+                    emit_expr_want(node.kids[2], ctx, "Json")
+            }
+            return out + ")"
+        }
+        if starts_with(name, "json_as_") &&
+            ends_with(name, "_or") {
+            need_args(name, node, 2)
+            let jwant = substr(name, 8, len(name) - 3)
+            if node_type(node.kids[0], ctx) != "Json" ||
+                node_type(node.kids[1], ctx) != jwant {
+                return emit_fail(name + " needs Json, " + jwant)
+            }
+            let kind = jwant == "str" ? 4 : jwant == "int" ? 2 :
+                jwant == "float" ? 3 : 1
+            let field = jwant == "str" ? "s" : jwant == "int" ?
+                "i" : jwant == "float" ? "f" : "b"
+            let tmp = fresh(ctx, "j")
+            let fb = fresh(ctx, "jf")
+            return "({ GwJson *" + tmp + " = " +
+                emit_expr_want(node.kids[0], ctx, "Json") +
+                "; " + decl_of(jwant, fb, ctx) + " = " +
+                emit_expr_want(node.kids[1], ctx, jwant) +
+                "; " + tmp + "->kind == " + str(kind) + " ? " +
+                tmp + "->" + field + " : " + fb + "; })"
+        }
+        return emit_fail("builtin " + name + " not supported")
+    }
+    if (name == "regex_match" || name == "regex_find" ||
+        name == "regex_find_all" || name == "regex_split" ||
+        name == "regex_replace" || name == "regex_valid") &&
+        !map_has(ctx.fn_rets, name) {
+        let is_replace = name == "regex_replace"
+        let is_valid = name == "regex_valid"
+        let min_args = is_valid ? 1 : is_replace ? 3 : 2
+        let max_args = is_valid ? 2 : is_replace ? 4 : 3
+        if len(node.kids) < min_args ||
+            len(node.kids) > max_args {
+            return emit_fail(name + " needs " + str(min_args) +
+                " or " + str(max_args) + " argument")
         }
         if node.kids[0].kind != "str" {
-            return emit_fail("regex_match pattern must be a " +
+            return emit_fail(name + " pattern must be a " +
                 "str literal in the emit subset")
         }
         let decoded = regex_literal_value(
             node_rest(node.kids[0]))
-        if decoded[1] == "" || !regex_subset_ok(decoded[0]) {
-            return emit_fail("regex_match pattern outside " +
+        if decoded[1] == "" {
+            return emit_fail(name + " pattern outside " +
                 "the emit subset: " + node_rest(node.kids[0]))
         }
-        if node_type(node.kids[1], ctx) != "str" {
-            return emit_fail("regex_match needs str text")
-        }
         let flags = 0
-        if len(node.kids) == 3 {
-            if node.kids[2].kind != "str" {
-                return emit_fail("regex_match flags must be " +
+        let bad_flag = ""
+        let flag_idx = is_valid ? 1 : is_replace ? 3 : 2
+        if len(node.kids) > flag_idx {
+            if node.kids[flag_idx].kind != "str" {
+                return emit_fail(name + " flags must be " +
                     "a str literal in the emit subset")
             }
             let flag_text = regex_literal_value(
-                node_rest(node.kids[2]))
+                node_rest(node.kids[flag_idx]))
             if flag_text[1] == "" {
-                return emit_fail("regex_match flags outside " +
+                return emit_fail(name + " flags outside " +
                     "the emit subset")
             }
             for i in range(len(flag_text[0])) {
                 let flag = substr(flag_text[0], i, i + 1)
                 if flag == "i" { flags += 1 }
                 else if flag == "m" { flags += 2 }
-                else {
-                    return emit_fail("regex_match flag " + flag +
-                        " outside the emit subset")
-                }
+                else if flag == "s" { flags += 4 }
+                else if bad_flag == "" { bad_flag = flag }
             }
         }
+        if is_valid {
+            let message = bad_flag != "" ?
+                "regex error: unknown flag '" + bad_flag +
+                    "' (use i, m, s)" :
+                regex_valid_message(decoded[0])
+            if message == "" {
+                return "({ GwArrS _gw_empty; _gw_empty.data = " +
+                    "NULL; _gw_empty.len = 0; _gw_empty; })"
+            }
+            let esc = replace(replace(message, "\\", "\\\\"),
+                "\"", "\\\"")
+            return "gw_append_s(({ GwArrS _gw_empty; " +
+                "_gw_empty.data = NULL; _gw_empty.len = 0; " +
+                "_gw_empty; }), \"" + esc + "\")"
+        }
+        if node_type(node.kids[1], ctx) != "str" {
+            return emit_fail(name + " needs str text")
+        }
+        if is_replace && node_type(node.kids[2], ctx) != "str" {
+            return emit_fail(name + " needs str replacement")
+        }
+        let transformed = regex_transform(decoded[0], flags)
+        if transformed[2] == "" {
+            return emit_fail(name + " pattern outside " +
+                "the emit subset: " + node_rest(node.kids[0]))
+        }
+        let pat_text = bad_flag != "" ? "[" : transformed[0]
+        let map_text = transformed[1]
         let text_tmp = fresh(ctx, "t")
-        return "({ const char *" + text_tmp + " = " +
-            emit_expr(node.kids[1], ctx) + "; gw_regex_match(" +
-            node_rest(node.kids[0]) + ", " + text_tmp + ", " +
-            str(flags) + "); })"
+        let out = "({ const char *" + text_tmp + " = " +
+            emit_expr(node.kids[1], ctx) + "; "
+        if is_replace {
+            let repl_tmp = fresh(ctx, "r")
+            out = out + "const char *" + repl_tmp + " = " +
+                emit_expr(node.kids[2], ctx) + "; " +
+                "gw_regex_replace(\"" + pat_text + "\", " +
+                text_tmp + ", " + repl_tmp + ", " + str(flags) +
+                ", \"" + map_text + "\"); })"
+            return out
+        }
+        if name == "regex_match" {
+            return out + "gw_regex_match(\"" + pat_text +
+                "\", " + text_tmp + ", " + str(flags) + "); })"
+        }
+        if name == "regex_find_all" {
+            collect_signature(ctx, "[[str]]")
+        }
+        return out + "gw_" + name + "(\"" + pat_text + "\", " +
+            text_tmp + ", " + str(flags) + ", \"" + map_text +
+            "\"); })"
     }
     if name == "sqrt" && !map_has(ctx.fn_rets, name) {
         need_args(name, node, 1)
@@ -1135,13 +1420,187 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         name == "count_substr" {
         return emit_process_builtin(node, ctx, name)
     }
+    if name == "format" {
+        if len(node.kids) == 0 {
+            return emit_fail("format needs a template")
+        }
+        if node.kids[0].kind != "str" {
+            return emit_fail("format template must be a string " +
+                "literal")
+        }
+        if str_literal_has_nul(node_rest(node.kids[0])) {
+            return emit_fail("format template with a NUL byte " +
+                "is outside the emit subset")
+        }
+        // Every argument evaluates once, left to right, even
+        // one no placeholder uses; placeholders {} (auto) and
+        // {0}/{1} (indexed) then pick from the temporaries,
+        // and {{ is a literal {. Literal segments keep their
+        // raw escapes, which are already C-compatible.
+        let out = "({ "
+        let arg_texts: [str] = []
+        for i in range(1, len(node.kids)) {
+            let ty = node_type(node.kids[i], ctx)
+            if ty == "ok" { ty = inferred_result_type(node.kids[i], ctx) }
+            if !supported_type(ty, ctx) || ty == "" ||
+                ty == "void" || ty == "none" || ty == "err" {
+                return emit_fail("format argument type " + ty)
+            }
+            let tmp = fresh(ctx, "p")
+            out = out + decl_of(ty, tmp, ctx) + " = " +
+                emit_expr_want(node.kids[i], ctx, ty) + "; "
+            arg_texts = append(arg_texts,
+                str_expr_code(ty, tmp, ctx))
+        }
+        let raw = substr(node_rest(node.kids[0]), 1,
+            len(node_rest(node.kids[0])) - 1)
+        let parts: [str] = []
+        let seg = ""
+        let auto = 0
+        let i = 0
+        while i < len(raw) {
+            let ch = substr(raw, i, i + 1)
+            if ch == "\\" {
+                seg = seg + substr(raw, i, i + 2)
+                i += 2
+            } else if ch == "{" &&
+                substr(raw, i + 1, i + 2) == "{" {
+                seg = seg + "{"
+                i += 2
+            } else if ch == "{" {
+                let close = index_of(substr(raw, i, len(raw)), "}")
+                if close < 0 {
+                    return emit_fail("format template has an " +
+                        "unclosed {")
+                }
+                let inside = substr(raw, i + 1, i + close)
+                let idx = 0
+                if inside == "" {
+                    idx = auto
+                    auto += 1
+                } else {
+                    for j in range(len(inside)) {
+                        let code = ord(substr(inside, j, j + 1))
+                        if code < 48 || code > 57 {
+                            return emit_fail("format placeholder {" +
+                                inside + "} must be {} or {0}, {1}")
+                        }
+                    }
+                    idx = int(inside)
+                }
+                if idx >= len(arg_texts) {
+                    return emit_fail("format placeholder " +
+                        str(idx) + " has no argument")
+                }
+                if seg != "" {
+                    parts = append(parts, "\"" + seg + "\"")
+                    seg = ""
+                }
+                parts = append(parts, arg_texts[idx])
+                i += close + 1
+            } else {
+                seg = seg + ch
+                i += 1
+            }
+        }
+        if seg != "" || len(parts) == 0 {
+            parts = append(parts, "\"" + seg + "\"")
+        }
+        let joined = parts[0]
+        for k in range(1, len(parts)) {
+            joined = "gw_concat(" + joined + ", " + parts[k] + ")"
+        }
+        return out + joined + "; })"
+    }
+    if name == "unique" || name == "array_contains" ||
+        name == "first_opt" || name == "last_opt" ||
+        name == "get_or" {
+        let want_args = name == "unique" || name == "first_opt" ||
+            name == "last_opt" ? 1 : name == "array_contains" ? 2 : 3
+        need_args(name, node, want_args)
+        let ty = node_type(node.kids[0], ctx)
+        if is_array_type(want) && name == "unique" { ty = want }
+        if !is_array_type(ty) || !supported_type(ty, ctx) ||
+            !kind_fits(ty, node.kids[0], ctx) {
+            return emit_fail(name + " needs an array, not " + ty)
+        }
+        let elem = elem_type(ty)
+        collect_signature(ctx, ty)
+        let arr_tmp = fresh(ctx, "t")
+        let out = "({ " + c_type(ty, ctx) + " " + arr_tmp + " = " +
+            emit_expr_want(node.kids[0], ctx, ty) + "; "
+        if name == "unique" {
+            let res_tmp = fresh(ctx, "u")
+            let idx_tmp = fresh(ctx, "i")
+            let seen_tmp = fresh(ctx, "s")
+            let j_tmp = fresh(ctx, "j")
+            out = out + c_type(ty, ctx) + " " + res_tmp + "; " +
+                res_tmp + ".len = 0; " + res_tmp + ".data = NULL; " +
+                "for (long long " + idx_tmp + " = 0; " + idx_tmp +
+                " < " + arr_tmp + ".len; " + idx_tmp + "++) { " +
+                "int " + seen_tmp + " = 0; for (long long " +
+                j_tmp + " = 0; " + j_tmp + " < " + res_tmp +
+                ".len; " + j_tmp + "++) if (" +
+                eq_code(elem, res_tmp + ".data[" + j_tmp + "]",
+                    arr_tmp + ".data[" + idx_tmp + "]", ctx) +
+                ") { " + seen_tmp + " = 1; break; } if (!" +
+                seen_tmp + ") " + res_tmp + " = gw_append_" +
+                arr_helper_suffix(ty, ctx) + "(" + res_tmp + ", " +
+                arr_tmp + ".data[" + idx_tmp + "]); } " +
+                res_tmp + "; })"
+            return out
+        }
+        if name == "array_contains" {
+            if !kind_fits(elem, node.kids[1], ctx) {
+                return emit_fail("array_contains element needs " +
+                    elem)
+            }
+            let val_tmp = fresh(ctx, "v")
+            let idx_tmp = fresh(ctx, "i")
+            let found_tmp = fresh(ctx, "f")
+            return out + decl_of(elem, val_tmp, ctx) + " = " +
+                emit_expr_want(node.kids[1], ctx, elem) +
+                "; int " + found_tmp + " = 0; for (long long " +
+                idx_tmp + " = 0; " + idx_tmp + " < " + arr_tmp +
+                ".len; " + idx_tmp + "++) if (" +
+                eq_code(elem, arr_tmp + ".data[" + idx_tmp + "]",
+                    val_tmp, ctx) + ") { " + found_tmp +
+                " = 1; break; } " + found_tmp + "; })"
+        }
+        if name == "first_opt" || name == "last_opt" {
+            let res_ty = elem + "?"
+            if !supported_type(res_ty, ctx) {
+                return emit_fail(name + " result type " + res_ty)
+            }
+            collect_signature(ctx, res_ty)
+            let at_idx = name == "first_opt" ? "0" :
+                arr_tmp + ".len - 1"
+            return out + arr_tmp + ".len > 0 ? " +
+                wrap_optional_code(res_ty,
+                    arr_tmp + ".data[" + at_idx + "]", ctx) + " : " +
+                none_code(res_ty, ctx) + "; })"
+        }
+        // get_or: index and fallback evaluate eagerly, in order.
+        if node_type(node.kids[1], ctx) != "int" ||
+            !kind_fits(elem, node.kids[2], ctx) {
+            return emit_fail("get_or needs array, int, " + elem)
+        }
+        let idx_tmp = fresh(ctx, "i")
+        let fb_tmp = fresh(ctx, "f")
+        return out + "long long " + idx_tmp + " = " +
+            emit_expr_want(node.kids[1], ctx, "int") + "; " +
+            decl_of(elem, fb_tmp, ctx) + " = " +
+            emit_expr_want(node.kids[2], ctx, elem) + "; " +
+            idx_tmp + " >= 0 && " + idx_tmp + " < " + arr_tmp +
+            ".len ? " + arr_tmp + ".data[" + idx_tmp + "] : " +
+            fb_tmp + "; })"
+    }
     if name in ["bytes",
         "list_dir", "file_size",
         "make_dir", "copy_file",
         "home_dir", "temp_dir", "env_set", "env_has", "assert",
-        "assert_eq", "type_name", "format",
-        "split_ws", "unique", "array_contains", "first_opt",
-        "last_opt", "get_or", "bool"] {
+        "assert_eq", "type_name",
+        "split_ws", "bool"] {
         return emit_fail("builtin " + name +
             " not supported yet in subset emit")
     }
@@ -1158,4 +1617,60 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         wants = split(ctx.fn_params[name], ";")
     }
     return emit_call_args(c_fn_name(name), name, wants, node.kids, ctx)
+}
+
+// C code stringifying a typed value the way json_stringify
+// does: scalars and containers structurally, anything else as
+// a quoted str(value).
+fn json_stringify_code(expr: str, ty: str, ctx: EmitCtx) -> str {
+    if ty == "Json" { return "gw_json_stringify(" + expr + ")" }
+    if ty == "int" || is_enum_type(ty) {
+        return "gw_str_int(" + expr + ")"
+    }
+    if ty == "bool" {
+        return "((" + expr + ") ? \"true\" : \"false\")"
+    }
+    if ty == "float" {
+        let tmp = fresh(ctx, "jf")
+        return "({ double " + tmp + " = " + expr +
+            "; char _gw_buf[64]; snprintf(_gw_buf, " +
+            "sizeof(_gw_buf), \"%.17g\", " + tmp +
+            "); gw_concat(_gw_buf, \"\"); })"
+    }
+    if ty == "str" { return "gw_json_escape(" + expr + ")" }
+    if is_array_type(ty) {
+        let elem = elem_type(ty)
+        let tmp = fresh(ctx, "ja")
+        let idx = fresh(ctx, "ji")
+        let out = fresh(ctx, "jo")
+        return "({ " + c_type(ty, ctx) + " " + tmp + " = " +
+            expr + "; const char *" + out + " = \"[\"; " +
+            "for (long long " + idx + " = 0; " + idx + " < " +
+            tmp + ".len; " + idx + "++) { if (" + idx +
+            ") " + out + " = gw_concat(" + out + ", \",\"); " +
+            out + " = gw_concat(" + out + ", " +
+            json_stringify_code(tmp + ".data[" + idx + "]",
+                elem, ctx) + "); } gw_concat(" + out +
+            ", \"]\"); })"
+    }
+    if is_map_type(ty) {
+        collect_signature(ctx, ty)
+        let value = map_value_type(ty)
+        let tmp = fresh(ctx, "jm")
+        let idx = fresh(ctx, "ji")
+        let out = fresh(ctx, "jo")
+        return "({ " + c_type(ty, ctx) + " " + tmp + " = " +
+            expr + "; const char *" + out + " = \"{\"; " +
+            "for (long long " + idx + " = 0; " + idx + " < " +
+            tmp + "->len; " + idx + "++) { if (" + idx +
+            ") " + out + " = gw_concat(" + out + ", \",\"); " +
+            out + " = gw_concat(" + out +
+            ", gw_json_escape(" + tmp + "->keys[" + idx +
+            "])); " + out + " = gw_concat(" + out +
+            ", \":\"); " + out + " = gw_concat(" + out + ", " +
+            json_stringify_code(tmp + "->vals[" + idx + "]",
+                value, ctx) + "); } gw_concat(" + out +
+            ", \"}\"); })"
+    }
+    return "gw_json_escape(" + str_expr_code(ty, expr, ctx) + ")"
 }

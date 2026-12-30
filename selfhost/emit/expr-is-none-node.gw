@@ -36,6 +36,11 @@ fn literal_elem_type(kids: [Node], ctx: EmitCtx) -> str {
     let saw_none = false
     for kid in kids {
         let ty = node_type(kid, ctx)
+        if kid.kind == "spread" && len(kid.kids) == 1 {
+            let spread_ty = node_type(kid.kids[0], ctx)
+            ty = is_array_type(spread_ty) ?
+                elem_type(spread_ty) : ""
+        }
         if ty == "ok" { ty = inferred_result_type(kid, ctx) }
         if ty == "none" {
             saw_none = true
@@ -51,6 +56,9 @@ fn literal_elem_type(kids: [Node], ctx: EmitCtx) -> str {
 }
 
 fn node_type(node: Node, ctx: EmitCtx) -> str {
+    if node.kind == "spread" && len(node.kids) == 1 {
+        return node_type(node.kids[0], ctx)
+    }
     if node.kind == "int" { return "int" }
     if node.kind == "float" { return "float" }
     if node.kind == "bool" { return "bool" }
@@ -148,6 +156,15 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
         let base = node_type(node.kids[0], ctx)
         if is_object_record_type(base, ctx) {
             return field_type_of(base, node_rest(node), ctx)
+        }
+        if base == "Json" {
+            let field = node_rest(node)
+            if field == "kind" || field == "i" { return "int" }
+            if field == "b" { return "bool" }
+            if field == "f" { return "float" }
+            if field == "s" { return "str" }
+            if field == "arr" { return "[Json]" }
+            return ""
         }
         if base == "Queue" && ctx.queue_ok {
             if node_rest(node) == "items" { return "[str]" }
@@ -475,10 +492,56 @@ if map_has(ctx.externs, name) {
             name == "path_join" || name == "path_dirname" ||
             name == "path_basename" || name == "path_clean" ||
             name == "pad_start" || name == "pad_end" ||
-            name == "input" {
+            name == "input" || name == "format" {
             return "str"
         }
-        if name == "split" || name == "args" { return "[str]" }
+        if name == "split" || name == "args" ||
+            name == "regex_find" || name == "regex_split" ||
+            name == "regex_valid" { return "[str]" }
+        if name == "regex_find_all" { return "[[str]]" }
+        if name == "json_parse" || name == "json_get" ||
+            name == "json_at" { return "[Json]" }
+        if name == "json_null" || name == "json_bool" ||
+            name == "json_int" || name == "json_float" ||
+            name == "json_str" || name == "json_array" ||
+            name == "json_object" { return "Json" }
+        if name == "json_stringify" || name == "json_escape" ||
+            name == "json_get_str" || name == "json_as_str_or" {
+            return "str"
+        }
+        if name == "json_keys" { return "[str]" }
+        if name == "json_len" || name == "json_kind" ||
+            name == "json_get_int" || name == "json_as_int_or" {
+            return "int"
+        }
+        if name == "json_get_float" ||
+            name == "json_as_float_or" { return "float" }
+        if name == "base64_encode" || name == "url_encode" ||
+            name == "url_decode" || name == "sha1" ||
+            name == "md5" || name == "format_wib" ||
+            name == "format_utc7" || name == "path_join" ||
+            name == "path_basename" || name == "path_extname" {
+            return "str"
+        }
+        if name == "base64_decode" { return "[bytes]" }
+        if name == "crc32" { return "int" }
+        if name == "date_parts" { return "[int]" }
+        if name == "parse_date" { return "int?" }
+        if name == "tcp_connect" || name == "tcp_connect_timeout" ||
+            name == "tcp_listen" || name == "tcp_accept" ||
+            name == "tcp_send" || name == "tcp_poll" ||
+            name == "tcp_port" { return "int" }
+        if name == "tcp_recv" || name == "tcp_recv_timeout" {
+            return "bytes"
+        }
+        if name == "tcp_close" { return "void" }
+        if name == "assert" || name == "assert_eq" {
+            return "void"
+        }
+        if name == "json_valid" || name == "json_get_bool" ||
+            name == "json_as_bool_or" || name == "json_push" ||
+            name == "json_set" { return "bool" }
+        if name == "regex_replace" { return "str" }
         if name == "parse_int_try" { return "[int]" }
         if name == "parse_float_try" { return "[float]" }
         if name == "concat" {
@@ -501,8 +564,25 @@ if map_has(ctx.externs, name) {
             }
             return ""
         }
-        if name == "sort" || name == "reverse" {
+        if name == "sort" || name == "reverse" ||
+            name == "unique" {
             return len(node.kids) == 1 ? node_type(node.kids[0], ctx) : ""
+        }
+        if name == "array_contains" { return "bool" }
+        if name == "first_opt" || name == "last_opt" {
+            if len(node.kids) == 1 {
+                let base = node_type(node.kids[0], ctx)
+                return is_array_type(base) ?
+                    elem_type(base) + "?" : ""
+            }
+            return ""
+        }
+        if name == "get_or" {
+            if len(node.kids) == 3 {
+                let base = node_type(node.kids[0], ctx)
+                return is_array_type(base) ? elem_type(base) : ""
+            }
+            return ""
         }
         if name == "sum" {
             if len(node.kids) == 1 {

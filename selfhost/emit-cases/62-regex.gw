@@ -1,0 +1,11 @@
+// Regex family over a literal pattern.
+print(regex_find("^\\.([a-z]+) (.+)$", ".menu hello", ""))
+print(regex_match("^[0-9]+$", "12345"))
+print(regex_match("a.c", "axc"), regex_match("a.c", "a\nc"))
+print(regex_find_all("[0-9]+", "a1b22c333", ""))
+print(regex_split("([0-9]+)", "a1b22c", ""))
+print(regex_replace("[0-9]+", "a1b22", "#"))
+print(regex_replace("([a-z]+)([0-9]+)", "abc123", "$2$1"))
+print(regex_valid("(a+)+$"), regex_valid("["))
+print(regex_find("\\d+", "abc123def", ""))
+print(regex_match("^HELLO$", "hello", "i"))

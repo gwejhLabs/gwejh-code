@@ -1,0 +1,325 @@
+// Inline std:http source, copied exactly from the STD_HTTP
+// constant in src/main.rs. std_source_for dispatches here;
+// the merge parses this text like any std: module.
+fn std_source_http() -> str {
+    let out = ""
+    out = out +
+        "// Plain HTTP/1.1 client (no TLS). For HTTPS use the whatGw TLS stack\n" +
+        "// or a reverse proxy; this helper refuses https:// URLs clearly.\n" +
+        "fn http_get(url: str, timeout_ms: int) -> str! {\n" +
+        "    if starts_with(url, \"https://\") { return err(\"https not supported by std:http; use TLS stack\") }\n" +
+        "    if !starts_with(url, \"http://\") { return err(\"url must start with http://\") }\n" +
+        "    let rest = substr(url, 7, len(url))\n" +
+        "    let slash = index_of(rest, \"/\")\n" +
+        "    let hostport = slash < 0 ? rest : substr(rest, 0, slash)\n" +
+        "    let path = slash < 0 ? \"/\" : substr(rest, slash, len(rest))\n" +
+        "    let colon = index_of(hostport, \":\")\n" +
+        "    let host = colon < 0 ? hostport : substr(hostport, 0, colon)\n" +
+        "    let port = colon < 0 ? 80 : int(substr(hostport, colon + 1, len(hostport)))\n" +
+        "    if host == \"\" || port < 1 || port > 65535 { return err(\"bad host or port\") }\n" +
+        "    let fd = tcp_connect_timeout(host, port, timeout_ms)\n" +
+        "    if fd < 0 { return err(\"connect failed\") }\n" +
+        "    let request = \"GET \" + path + \" HTTP/1.1\\r\\nHost: \" + hostport + \"\\r\\nConnection: close\\r\\nUser-Agent: GwejhCode/0.8\\r\\n\\r\\n\"\n" +
+        "    if tcp_send(fd, bytes(request)) < 0 { tcp_close(fd) return err(\"send failed\") }\n" +
+        "    let data = bytes(\"\")\n" +
+        "    let deadline = now_ms() + timeout_ms\n" +
+        "    while now_ms() < deadline {\n" +
+        "        let chunk = tcp_recv_timeout(fd, 65536, 1000)\n" +
+        "        if len(chunk) == 0 { break }\n" +
+        "        data = data + chunk\n" +
+        "        if len(data) > 16777216 { tcp_close(fd) return err(\"response too large\") }\n" +
+        "    }\n" +
+        "    tcp_close(fd)\n" +
+        "    return ok(str(data))\n" +
+        "}\n" +
+        "\n" +
+        "fn http_post(url: str, body: str, content_type: str, timeout_ms: int) -> str! {\n" +
+        "    if starts_with(url, \"https://\") { return err(\"https not supported by std:http; use std:https\") }\n" +
+        "    if !starts_with(url, \"http://\") { return err(\"url must start with http://\") }\n" +
+        "    let rest = substr(url, 7, len(url))\n" +
+        "    let slash = index_of(rest, \"/\")\n" +
+        "    let hostport = slash < 0 ? rest : substr(rest, 0, slash)\n" +
+        "    let path = slash < 0 ? \"/\" : substr(rest, slash, len(rest))\n" +
+        "    let colon = index_of(hostport, \":\")\n" +
+        "    let host = colon < 0 ? hostport : substr(hostport, 0, colon)\n" +
+        "    let port = colon < 0 ? 80 : int(substr(hostport, colon + 1, len(hostport)))\n" +
+        "    if host == \"\" || port < 1 || port > 65535 { return err(\"bad host or port\") }\n"
+    out = out +
+        "    let fd = tcp_connect_timeout(host, port, timeout_ms)\n" +
+        "    if fd < 0 { return err(\"connect failed\") }\n" +
+        "    let request = \"POST \" + path + \" HTTP/1.1\\r\\nHost: \" + hostport\n" +
+        "        + \"\\r\\nContent-Type: \" + content_type\n" +
+        "        + \"\\r\\nContent-Length: \" + str(len(bytes(body)))\n" +
+        "        + \"\\r\\nConnection: close\\r\\n\\r\\n\" + body\n" +
+        "    if tcp_send(fd, bytes(request)) < 0 { tcp_close(fd) return err(\"send failed\") }\n" +
+        "    let data = bytes(\"\")\n" +
+        "    let deadline = now_ms() + timeout_ms\n" +
+        "    while now_ms() < deadline {\n" +
+        "        let chunk = tcp_recv_timeout(fd, 65536, 1000)\n" +
+        "        if len(chunk) == 0 { break }\n" +
+        "        data = data + chunk\n" +
+        "        if len(data) > 16777216 { tcp_close(fd) return err(\"response too large\") }\n" +
+        "    }\n" +
+        "    tcp_close(fd)\n" +
+        "    return ok(str(data))\n" +
+        "}\n" +
+        "fn http_body(response: str) -> str {\n" +
+        "    let split_at = index_of(response, \"\\r\\n\\r\\n\")\n" +
+        "    if split_at < 0 { return response }\n" +
+        "    return substr(response, split_at + 4, len(response))\n" +
+        "}\n" +
+        "fn http_status(response: str) -> int {\n" +
+        "    let parts = split_ws(response)\n" +
+        "    if len(parts) < 2 { return 0 }\n" +
+        "    let parsed = parse_int_try(parts[1])\n" +
+        "    return len(parsed) == 0 ? 0 : parsed[0]\n" +
+        "}\n" +
+        "// Serve up to max_requests plain-HTTP requests on port. The handler\n" +
+        "// receives (method, path) and returns the response body; status is\n" +
+        "// always 200 text/plain. Returns requests served, or -1 on bind error.\n" +
+        "// Run it in spawn(...) to serve while the main thread does other work.\n" +
+        "fn http_serve(port: int, handler: fn(str, str) -> str, max_requests: int) -> int {\n" +
+        "    let listener = tcp_listen(port)\n" +
+        "    if listener < 0 { return -1 }\n" +
+        "    let served = 0\n" +
+        "    while served < max_requests {\n" +
+        "        let conn = tcp_accept(listener)\n" +
+        "        if conn < 0 { break }\n"
+    out = out +
+        "        let request = str(tcp_recv_timeout(conn, 65536, 5000))\n" +
+        "        let parts = split_ws(request)\n" +
+        "        let method = len(parts) > 0 ? parts[0] : \"GET\"\n" +
+        "        let path = len(parts) > 1 ? parts[1] : \"/\"\n" +
+        "        let body = handler(method, path)\n" +
+        "        let response = \"HTTP/1.1 200 OK\\r\\nContent-Type: text/plain; charset=utf-8\"\n" +
+        "            + \"\\r\\nContent-Length: \" + str(len(bytes(body)))\n" +
+        "            + \"\\r\\nConnection: close\\r\\n\\r\\n\" + body\n" +
+        "        tcp_send(conn, bytes(response))\n" +
+        "        tcp_close(conn)\n" +
+        "        served += 1\n" +
+        "    }\n" +
+        "    tcp_close(listener)\n" +
+        "    return served\n" +
+        "}\n" +
+        "// --- Routing, query, and header helpers (1.5.2) ---\n" +
+        "// Handler signature: fn(params, query, body, headers) -> HttpReply.\n" +
+        "// Patterns are path segments; \":name\" captures one segment and a\n" +
+        "// trailing \"*\" captures the rest as params[\"wildcard\"]. Header and\n" +
+        "// query parsing are bounded: oversized input is refused, never\n" +
+        "// truncated into a different request.\n" +
+        "record HttpReply {\n" +
+        "    status: int,\n" +
+        "    body: str,\n" +
+        "    content_type: str = \"text/plain; charset=utf-8\",\n" +
+        "}\n" +
+        "fn http_reply(status: int, body: str) -> HttpReply {\n" +
+        "    let code = status >= 100 && status <= 599 ? status : 500\n" +
+        "    return HttpReply{status: code, body: body}\n" +
+        "}\n" +
+        "fn http_json_reply(status: int, body: str) -> HttpReply {\n" +
+        "    let code = status >= 100 && status <= 599 ? status : 500\n" +
+        "    return HttpReply{status: code, body: body, content_type: \"application/json\"}\n" +
+        "}\n" +
+        "fn http_path_only(target: str) -> str {\n" +
+        "    let q = index_of(target, \"?\")\n" +
+        "    return q < 0 ? target : substr(target, 0, q)\n" +
+        "}\n" +
+        "fn http_query_parse(target: str) -> {str: str} {\n" +
+        "    let out: {str: str} = {}\n"
+    out = out +
+        "    if len(target) > 8192 { return out }\n" +
+        "    let q = index_of(target, \"?\")\n" +
+        "    if q < 0 || q + 1 >= len(target) { return out }\n" +
+        "    let pairs = split(substr(target, q + 1, len(target)), \"&\")\n" +
+        "    if len(pairs) > 128 { return out }\n" +
+        "    for pair in pairs {\n" +
+        "        if pair == \"\" { continue }\n" +
+        "        let eq = index_of(pair, \"=\")\n" +
+        "        let raw_key = eq < 0 ? pair : substr(pair, 0, eq)\n" +
+        "        let raw_value = eq < 0 ? \"\" : substr(pair, eq + 1, len(pair))\n" +
+        "        let key = url_decode(replace(raw_key, \"+\", \" \"))\n" +
+        "        if key != \"\" && len(key) <= 256 {\n" +
+        "            out[key] = url_decode(replace(raw_value, \"+\", \" \"))\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn http_header(raw: str, name: str) -> str {\n" +
+        "    let want = lower(trim(name))\n" +
+        "    if want == \"\" || len(raw) > 65536 { return \"\" }\n" +
+        "    let lines = split(raw, \"\\n\")\n" +
+        "    let checked = 0\n" +
+        "    for line in lines {\n" +
+        "        checked += 1\n" +
+        "        if checked > 200 { break }\n" +
+        "        let clean = trim(line)\n" +
+        "        if clean == \"\" { break }\n" +
+        "        let colon = index_of(clean, \":\")\n" +
+        "        if colon <= 0 { continue }\n" +
+        "        if lower(trim(substr(clean, 0, colon))) == want {\n" +
+        "            let value = trim(substr(clean, colon + 1, len(clean)))\n" +
+        "            return len(value) > 8192 ? substr(value, 0, 8192) : value\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return \"\"\n" +
+        "}\n" +
+        "fn http_route_match(pattern: str, path: str) -> [{str: str}] {\n" +
+        "    let params: {str: str} = {}\n" +
+        "    if len(pattern) > 512 || len(path) > 8192 { return [] }\n" +
+        "    if pattern == \"*\" { params[\"wildcard\"] = path return [params] }\n"
+    out = out +
+        "    if !starts_with(pattern, \"/\") || !starts_with(path, \"/\") { return [] }\n" +
+        "    let want = pattern == \"/\" ? [] : split(substr(pattern, 1, len(pattern)), \"/\")\n" +
+        "    let got = path == \"/\" ? [] : split(substr(path, 1, len(path)), \"/\")\n" +
+        "    let i = 0\n" +
+        "    while i < len(want) {\n" +
+        "        let segment = want[i]\n" +
+        "        if segment == \"*\" {\n" +
+        "            if i != len(want) - 1 { return [] }\n" +
+        "            let rest: [str] = []\n" +
+        "            for j in range(i, len(got)) { rest = append(rest, url_decode(got[j])) }\n" +
+        "            params[\"wildcard\"] = join(rest, \"/\")\n" +
+        "            return [params]\n" +
+        "        }\n" +
+        "        if i >= len(got) || got[i] == \"\" { return [] }\n" +
+        "        if starts_with(segment, \":\") {\n" +
+        "            let name = substr(segment, 1, len(segment))\n" +
+        "            if name == \"\" || len(name) > 64 { return [] }\n" +
+        "            for k in range(len(name)) {\n" +
+        "                let code = ord(substr(name, k, k + 1))\n" +
+        "                let ok_char = (code >= 97 && code <= 122) || (code >= 65 && code <= 90)\n" +
+        "                    || (code >= 48 && code <= 57) || code == 95\n" +
+        "                if !ok_char { return [] }\n" +
+        "            }\n" +
+        "            params[name] = url_decode(got[i])\n" +
+        "        } else if url_decode(got[i]) != segment {\n" +
+        "            return []\n" +
+        "        }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    if len(got) != len(want) { return [] }\n" +
+        "    return [params]\n" +
+        "}\n" +
+        "record HttpRouter {\n" +
+        "    methods: [str],\n" +
+        "    patterns: [str],\n" +
+        "    handlers: [fn({str: str}, {str: str}, str, str) -> HttpReply],\n" +
+        "    fn add(method: str, pattern: str,\n" +
+        "           handler: fn({str: str}, {str: str}, str, str) -> HttpReply) -> bool {\n" +
+        "        if len(self.methods) >= 256 { return false }\n" +
+        "        if method == \"\" || len(method) > 16 { return false }\n"
+    out = out +
+        "        if pattern != \"*\" && !starts_with(pattern, \"/\") { return false }\n" +
+        "        if len(pattern) > 512 { return false }\n" +
+        "        self.methods = append(self.methods, upper(method))\n" +
+        "        self.patterns = append(self.patterns, pattern)\n" +
+        "        self.handlers = append(self.handlers, handler)\n" +
+        "        return true\n" +
+        "    }\n" +
+        "    fn dispatch(method: str, target: str, body: str, headers: str) -> HttpReply {\n" +
+        "        if len(target) > 8192 { return http_reply(414, \"uri too long\") }\n" +
+        "        let path = http_path_only(target)\n" +
+        "        let query = http_query_parse(target)\n" +
+        "        let path_matched = false\n" +
+        "        for i in range(len(self.methods)) {\n" +
+        "            let matched = http_route_match(self.patterns[i], path)\n" +
+        "            if len(matched) == 0 { continue }\n" +
+        "            if self.methods[i] == \"*\" || self.methods[i] == upper(method) {\n" +
+        "                return self.handlers[i](matched[0], query, body, headers)\n" +
+        "            }\n" +
+        "            path_matched = true\n" +
+        "        }\n" +
+        "        if path_matched { return http_reply(405, \"method not allowed\") }\n" +
+        "        return http_reply(404, \"not found\")\n" +
+        "    }\n" +
+        "    fn serve(port: int, max_requests: int) -> int {\n" +
+        "        let listener = tcp_listen(port)\n" +
+        "        if listener < 0 { return -1 }\n" +
+        "        let served = 0\n" +
+        "        while served < max_requests {\n" +
+        "            let conn = tcp_accept(listener)\n" +
+        "            if conn < 0 { break }\n" +
+        "            let raw = \"\"\n" +
+        "            while index_of(raw, \"\\r\\n\\r\\n\") < 0 && len(bytes(raw)) <= 65536 {\n" +
+        "                let chunk = tcp_recv_timeout(conn, 16384, 5000)\n" +
+        "                if len(chunk) == 0 { break }\n" +
+        "                raw = raw + str(chunk)\n" +
+        "            }\n" +
+        "            let reply = http_reply(400, \"bad request\")\n" +
+        "            let head_end = index_of(raw, \"\\r\\n\\r\\n\")\n" +
+        "            if len(bytes(raw)) > 65536 && head_end < 0 {\n" +
+        "                reply = http_reply(431, \"headers too large\")\n"
+    out = out +
+        "            } else if head_end >= 0 {\n" +
+        "                let head = substr(raw, 0, head_end)\n" +
+        "                let body = substr(raw, head_end + 4, len(raw))\n" +
+        "                let parts = split_ws(head)\n" +
+        "                let method = len(parts) > 0 ? parts[0] : \"\"\n" +
+        "                let target = len(parts) > 1 ? parts[1] : \"\"\n" +
+        "                let length_text = http_header(head, \"content-length\")\n" +
+        "                let parsed = length_text == \"\" ? [0] : parse_int_try(length_text)\n" +
+        "                if method == \"\" || target == \"\" || len(parsed) == 0 || parsed[0] < 0 {\n" +
+        "                    reply = http_reply(400, \"bad request\")\n" +
+        "                } else if parsed[0] > 1048576 {\n" +
+        "                    // Discard the declared body (bounded) before\n" +
+        "                    // replying, so the close cannot reset the reply.\n" +
+        "                    let remaining = parsed[0] - len(bytes(body))\n" +
+        "                    let discard_cap = remaining > 16777216 ? 16777216 : remaining\n" +
+        "                    let discarded = 0\n" +
+        "                    while discarded < discard_cap {\n" +
+        "                        let chunk = tcp_recv_timeout(conn, 65536, 5000)\n" +
+        "                        if len(chunk) == 0 { break }\n" +
+        "                        discarded += len(chunk)\n" +
+        "                    }\n" +
+        "                    reply = http_reply(413, \"body too large\")\n" +
+        "                } else {\n" +
+        "                    while len(bytes(body)) < parsed[0] {\n" +
+        "                        let chunk = tcp_recv_timeout(conn, 16384, 5000)\n" +
+        "                        if len(chunk) == 0 { break }\n" +
+        "                        body = body + str(chunk)\n" +
+        "                    }\n" +
+        "                    if len(bytes(body)) < parsed[0] {\n" +
+        "                        reply = http_reply(400, \"incomplete body\")\n" +
+        "                    } else {\n" +
+        "                        reply = self.dispatch(method, target, body, head)\n" +
+        "                    }\n" +
+        "                }\n" +
+        "            }\n" +
+        "            let reason = reply.status == 200 ? \"OK\"\n" +
+        "                : reply.status == 201 ? \"Created\"\n" +
+        "                : reply.status == 400 ? \"Bad Request\"\n" +
+        "                : reply.status == 404 ? \"Not Found\"\n" +
+        "                : reply.status == 405 ? \"Method Not Allowed\"\n"
+    out = out +
+        "                : reply.status == 413 ? \"Payload Too Large\"\n" +
+        "                : reply.status == 414 ? \"URI Too Long\"\n" +
+        "                : reply.status == 431 ? \"Request Header Fields Too Large\"\n" +
+        "                : reply.status >= 500 ? \"Internal Server Error\" : \"Status\"\n" +
+        "            let ctype = replace(replace(reply.content_type, \"\\r\", \"\"), \"\\n\", \"\")\n" +
+        "            let response = \"HTTP/1.1 \" + str(reply.status) + \" \" + reason\n" +
+        "                + \"\\r\\nContent-Type: \" + ctype\n" +
+        "                + \"\\r\\nContent-Length: \" + str(len(bytes(reply.body)))\n" +
+        "                + \"\\r\\nConnection: close\\r\\n\\r\\n\" + reply.body\n" +
+        "            tcp_send(conn, bytes(response))\n" +
+        "            if reply.status == 413 || reply.status == 431 {\n" +
+        "                // Drain unread input before closing, or the close\n" +
+        "                // resets the connection and the reply is lost.\n" +
+        "                let drained = 0\n" +
+        "                while drained <= 8388608 {\n" +
+        "                    let chunk = tcp_recv_timeout(conn, 65536, 1000)\n" +
+        "                    if len(chunk) == 0 { break }\n" +
+        "                    drained += len(chunk)\n" +
+        "                }\n" +
+        "            }\n" +
+        "            tcp_close(conn)\n" +
+        "            served += 1\n" +
+        "        }\n" +
+        "        tcp_close(listener)\n" +
+        "        return served\n" +
+        "    }\n" +
+        "}\n" +
+        "fn http_router_new() -> HttpRouter {\n" +
+        "    return HttpRouter{methods: [], patterns: [], handlers: []}\n" +
+        "}\n"
+    return out
+}

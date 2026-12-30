@@ -275,15 +275,21 @@ fn emit_method_call(node: Node, ctx: EmitCtx) -> str {
     let params = sig_params(sig)
     let required = ctx.method_required[owner + "." + name]
     let given = len(node.kids) - 1
-    if given < required || given > len(params) {
+    // The marker index counts the receiver; params does not.
+    let var_key = "variadic:" + owner + "." + name
+    let var_idx = map_has(ctx.extra, var_key) ?
+        int(ctx.extra[var_key]) - 1 : -1
+    if given < required ||
+        (var_idx < 0 && given > len(params)) {
         return emit_fail(name + " needs " + str(required) + "-" +
             str(len(params)) + " arguments")
     }
+    let fixed = var_idx >= 0 ? var_idx : len(params)
     let recv = fresh(ctx, "recv")
     let out = "({ " + decl_of(base_type, recv, ctx) + " = " +
         emit_expr(base, ctx) + "; "
     let parts: [str] = [recv]
-    for i in range(len(params)) {
+    for i in range(fixed) {
         let tmp = fresh(ctx, "arg")
         let value = ""
         if i < given {
@@ -302,6 +308,17 @@ fn emit_method_call(node: Node, ctx: EmitCtx) -> str {
             value = emit_expr_want(fallback, ctx, params[i])
         }
         out = out + decl_of(params[i], tmp, ctx) + " = " + value +
+            "; "
+        parts = append(parts, tmp)
+    }
+    if var_idx >= 0 {
+        let trailing: [Node] = []
+        for i in range(fixed, given) {
+            trailing = append(trailing, node.kids[i + 1])
+        }
+        let tmp = fresh(ctx, "arg")
+        out = out + decl_of(params[var_idx], tmp, ctx) + " = " +
+            emit_packed_array(trailing, params[var_idx], ctx) +
             "; "
         parts = append(parts, tmp)
     }

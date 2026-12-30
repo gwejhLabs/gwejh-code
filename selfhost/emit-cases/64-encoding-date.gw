@@ -1,0 +1,11 @@
+// Encoding, hash, and WIB date helpers.
+print(base64_encode(bytes("hello")), str(base64_decode("aGVsbG8=")[0]))
+print(url_encode("a b&c"), url_decode("a%20b%26c"))
+print(crc32(bytes("abc")))
+print(sha1(bytes("abc")), md5(bytes("abc")))
+print(format_wib(0))
+print(date_parts(0))
+print(parse_date("1970-01-01 07:00:00") ?? -1)
+assert(1 + 1 == 2, "math")
+assert_eq(sort([2, 1]), [1, 2])
+print("ok")

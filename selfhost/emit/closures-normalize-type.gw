@@ -160,6 +160,7 @@ fn str_expr_code_in(ty: str, expr: str, in_container: bool,
             "gw_enum_name_" + enum_name_of(ty) + "(" + expr + ")"
     }
     if ty == "bytes" { return "gw_bytes_hex(" + expr + ")" }
+    if ty == "Json" { return "gw_json_repr(" + expr + ")" }
     if ty == "ptr" { return "gw_str_ptr(" + expr + ")" }
     if ty == "str" { return expr }
     if ty == "int" { return "gw_str_int(" + expr + ")" }
@@ -254,7 +255,7 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
         return "printf(\"%s\", gw_enum_name_" + enum_name_of(ty) +
             "(" + expr + ")); "
     }
-    if ty == "str" { return "printf(\"%s\", " + expr + "); " }
+    if ty == "str" { return "gw_print_str(" + expr + "); " }
     if ty == "ptr" {
         return "printf(\"%s\", gw_str_ptr(" + expr + ")); "
     }
@@ -315,6 +316,19 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
     if ty == "Queue" {
         return "gw_print_queue(" + expr + "); "
     }
+    if ty == "Json" {
+        return "printf(\"%s\", gw_json_repr(" + expr + ")); "
+    }
+    if ty == "[Json]" {
+        let tmp = fresh(ctx, "pj")
+        let idx = fresh(ctx, "pi")
+        return "{ GwArrJson " + tmp + " = " + expr +
+            "; printf(\"[\"); for (long long " + idx +
+            " = 0; " + idx + " < " + tmp + ".len; " + idx +
+            "++) { if (" + idx + ") printf(\", \"); " +
+            "printf(\"%s\", gw_json_repr(" + tmp + ".data[" +
+            idx + "])); } printf(\"]\"); } "
+    }
     if ty == "bytes" {
         return "printf(\"%s\", gw_bytes_hex(" + expr + ")); "
     }
@@ -355,7 +369,10 @@ fn eq_code(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
             ".env == " + b + ".env)"
     }
     if is_enum_type(ty) { return "(" + a + " == " + b + ")" }
-    if ty == "str" { return "(strcmp(" + a + ", " + b + ") == 0)" }
+    if ty == "str" { return "gw_str_eq(" + a + ", " + b + ")" }
+    if ty == "Json" {
+        return "gw_json_eq(" + a + ", " + b + ")"
+    }
     if ty == "Queue" {
         return "gw_queue_eq(" + a + ", " + b + ")"
     }
@@ -488,7 +505,11 @@ fn fn_param_names(node: Node) -> [str] {
     let names: [str] = []
     for kid in node.kids {
         if kid.kind == "param" {
-            names = append(names, header_name(kid.text))
+            let pname = header_name(kid.text)
+            if starts_with(pname, "...") {
+                pname = substr(pname, 3, len(pname))
+            }
+            names = append(names, pname)
         }
     }
     return names

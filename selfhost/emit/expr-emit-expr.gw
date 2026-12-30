@@ -132,6 +132,16 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
         return "(" + (l0 == "" ? emit_expr(left, ctx) : l0) + " " + op + " " +
             (r0 == "" ? emit_expr(right, ctx) : r0) + ")"
     }
+    if op == "in" && lt == "str" && rt == "str" {
+        let needle_tmp = fresh(ctx, "k")
+        let hay_tmp = fresh(ctx, "m")
+        return "({ const char *" + needle_tmp + " = " +
+            (l0 == "" ? emit_expr(left, ctx) : l0) + "; " +
+            "const char *" + hay_tmp + " = " +
+            (r0 == "" ? emit_expr(right, ctx) : r0) +
+            "; gw_contains(" + hay_tmp + ", " + needle_tmp +
+            "); })"
+    }
     if op == "in" {
         if !is_array_type(rt) || !supported_type(rt, ctx) ||
             lt != elem_type(rt) {

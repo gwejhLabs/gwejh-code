@@ -37,12 +37,44 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
     }
     if node.kind == "let-pattern" {
         let parts = split(node_rest(node), " ")
-        if parts[0] != "seq" {
-            return emit_fail("destructure record")
-        }
         let names = parts[1:]
         let value = node.kids[0]
         let ty = node_type(value, ctx)
+        if parts[0] == "record" {
+            let tmp = fresh(ctx, "t")
+            let out = decl_of(ty, tmp, ctx) + " = " +
+                emit_expr_want(value, ctx, ty) + ";\n"
+            for name in names {
+                let fty = ""
+                let access = ""
+                if is_record_type(ty, ctx) {
+                    fty = field_type(ty, name, ctx)
+                    access = tmp + "->f_" + name
+                } else if is_object_record_type(ty, ctx) {
+                    fty = field_type_of(ty, name, ctx)
+                    access = tmp + "->" + name
+                } else if is_generic_record_type(ty) {
+                    let pattern = field_pattern(
+                        ctx.mono.record_sigs[bracket_base(ty)],
+                        name)
+                    if pattern != "" {
+                        fty = subst_type(pattern,
+                            receiver_subst(ty, ctx.mono))
+                    }
+                    access = tmp + "." + name
+                    register_record_type(ctx.mono, ty)
+                }
+                if fty == "" || !supported_type(fty, ctx) {
+                    return emit_fail("destructure field " + name +
+                        " of " + ty)
+                }
+                out = out + declare_binding(ctx, name, fty, access)
+            }
+            return out
+        }
+        if parts[0] != "seq" {
+            return emit_fail("destructure " + parts[0])
+        }
         if is_tuple_type(ty) && supported_type(ty, ctx) {
             let elems = tuple_elems(ty)
             if len(names) != len(elems) {

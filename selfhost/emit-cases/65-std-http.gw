@@ -1,0 +1,18 @@
+// std:http inline: pure helpers, router dispatch, and the
+// clear error results for unsupported or unreachable URLs.
+import "std:http"
+print(http_status("HTTP/1.1 200 OK\r\n\r\nhi"))
+print(http_body("HTTP/1.1 200 OK\r\n\r\nhi"))
+print(http_reply(201, "made"))
+print(http_path_only("/x/y?a=1"))
+print(http_query_parse("/x?a=1&b=hello%20world"))
+print(http_route_match("/users/:id", "/users/42"))
+let router = http_router_new()
+print(router.add("GET", "/hello/:name",
+    fn(params: {str: str}, query: {str: str}, body: str,
+        headers: str) -> HttpReply =
+        http_reply(200, "hi " + params["name"])))
+print(router.dispatch("GET", "/hello/bob", "", ""))
+print(router.dispatch("POST", "/hello/bob", "", ""))
+print(http_get("https://example.com/", 100))
+print(http_get("http://127.0.0.1:1/", 500))

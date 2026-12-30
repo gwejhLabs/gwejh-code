@@ -1,0 +1,153 @@
+// TCP socket helpers for the emitted C runtime, matching
+// the native tcp_* builtin semantics (error -1, empty
+// bytes on timeout or close).
+fn c_header_tcp() -> str {
+    let out = ""
+    out = out +
+        "static __attribute__((unused)) int gw_tcp_valid_fd(long long fd) {\n" +
+        "    return fd >= 0 && fd <= 2147483647LL;\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_tcp_listen(long long port) {\n" +
+        "    if (port < 1 || port > 65535) return -1;\n" +
+        "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n" +
+        "    if (fd < 0) return -1;\n" +
+        "    int yes = 1;\n" +
+        "    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));\n" +
+        "    struct sockaddr_in addr;\n" +
+        "    memset(&addr, 0, sizeof(addr));\n" +
+        "    addr.sin_family = AF_INET;\n" +
+        "    addr.sin_addr.s_addr = htonl(INADDR_ANY);\n" +
+        "    addr.sin_port = htons((unsigned short)port);\n" +
+        "    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||\n" +
+        "        listen(fd, 16) != 0) {\n" +
+        "        close(fd);\n" +
+        "        return -1;\n" +
+        "    }\n" +
+        "    return fd;\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_tcp_accept(long long fd) {\n" +
+        "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
+        "    int client;\n" +
+        "    do {\n" +
+        "        client = accept((int)fd, NULL, NULL);\n" +
+        "    } while (client < 0 && errno == EINTR);\n" +
+        "    return client;\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_tcp_send(long long fd, GwBytes data) {\n" +
+        "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
+        "    long long done = 0;\n" +
+        "    while (done < data.len) {\n" +
+        "        ssize_t sent = send((int)fd, data.data + done,\n" +
+        "            (size_t)(data.len - done), MSG_NOSIGNAL);\n" +
+        "        if (sent < 0 && errno == EINTR) continue;\n" +
+        "        if (sent <= 0) return -1;\n" +
+        "        done += sent;\n" +
+        "    }\n" +
+        "    return done;\n"
+    out = out +
+        "}\n" +
+        "static __attribute__((unused)) GwBytes gw_tcp_recv_exact(long long fd, long long max) {\n" +
+        "    GwBytes out; out.data = (unsigned char *)\"\"; out.len = 0;\n" +
+        "    if (!gw_tcp_valid_fd(fd) || max <= 0) return out;\n" +
+        "    if (max > 67108864) max = 67108864;\n" +
+        "    unsigned char *buf = malloc((size_t)max);\n" +
+        "    ssize_t got;\n" +
+        "    do {\n" +
+        "        got = recv((int)fd, buf, (size_t)max, 0);\n" +
+        "    } while (got < 0 && errno == EINTR);\n" +
+        "    if (got <= 0) { free(buf); return out; }\n" +
+        "    out.data = buf;\n" +
+        "    out.len = got;\n" +
+        "    return out;\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwBytes gw_tcp_recv(long long fd, long long max) {\n" +
+        "    return gw_tcp_recv_exact(fd, max);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_tcp_poll(long long fd, long long timeout_ms) {\n" +
+        "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
+        "    struct pollfd pfd;\n" +
+        "    pfd.fd = (int)fd;\n" +
+        "    pfd.events = POLLIN;\n" +
+        "    pfd.revents = 0;\n" +
+        "    int rc;\n" +
+        "    do {\n" +
+        "        rc = poll(&pfd, 1, timeout_ms < 0 ? -1 : (int)timeout_ms);\n" +
+        "    } while (rc < 0 && errno == EINTR);\n" +
+        "    if (rc < 0) return -1;\n" +
+        "    if (rc == 0) return 0;\n" +
+        "    return (pfd.revents & (POLLIN | POLLHUP | POLLERR)) ? 1 : 0;\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwBytes gw_tcp_recv_timeout(long long fd, long long max, long long timeout_ms) {\n" +
+        "    GwBytes empty; empty.data = (unsigned char *)\"\"; empty.len = 0;\n" +
+        "    if (max <= 0) return empty;\n" +
+        "    if (gw_tcp_poll(fd, timeout_ms) != 1) return empty;\n" +
+        "    return gw_tcp_recv_exact(fd, max);\n" +
+        "}\n" +
+        "static __attribute__((unused)) void gw_tcp_close(long long fd) {\n" +
+        "    if (gw_tcp_valid_fd(fd)) close((int)fd);\n"
+    out = out +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_tcp_connect_timeout(const char *host, long long port, long long timeout_ms) {\n" +
+        "    if (port < 0 || port > 65535) return -1;\n" +
+        "    char port_text[16];\n" +
+        "    snprintf(port_text, sizeof(port_text), \"%lld\", port);\n" +
+        "    struct addrinfo hints;\n" +
+        "    memset(&hints, 0, sizeof(hints));\n" +
+        "    hints.ai_socktype = SOCK_STREAM;\n" +
+        "    hints.ai_family = AF_UNSPEC;\n" +
+        "    struct addrinfo *result = NULL;\n" +
+        "    if (getaddrinfo(host, port_text, &hints, &result) != 0) return -1;\n" +
+        "    struct timespec ts;\n" +
+        "    clock_gettime(CLOCK_MONOTONIC, &ts);\n" +
+        "    long long deadline = ts.tv_sec * 1000 + ts.tv_nsec / 1000000 +\n" +
+        "        timeout_ms;\n" +
+        "    long long fd = -1;\n" +
+        "    for (struct addrinfo *ai = result; ai && fd < 0; ai = ai->ai_next) {\n" +
+        "        int candidate = socket(ai->ai_family, ai->ai_socktype,\n" +
+        "            ai->ai_protocol);\n" +
+        "        if (candidate < 0) continue;\n" +
+        "        int flags = fcntl(candidate, F_GETFL, 0);\n" +
+        "        fcntl(candidate, F_SETFL, flags | O_NONBLOCK);\n" +
+        "        int connected = connect(candidate, ai->ai_addr,\n" +
+        "            ai->ai_addrlen) == 0;\n" +
+        "        if (!connected && errno == EINPROGRESS) {\n" +
+        "            clock_gettime(CLOCK_MONOTONIC, &ts);\n" +
+        "            long long wait = deadline -\n" +
+        "                (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);\n" +
+        "            struct pollfd pfd;\n" +
+        "            pfd.fd = candidate;\n" +
+        "            pfd.events = POLLOUT;\n" +
+        "            pfd.revents = 0;\n" +
+        "            if (wait >= 0 && poll(&pfd, 1, (int)wait) > 0 &&\n" +
+        "                !(pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {\n" +
+        "                int error = 0;\n" +
+        "                socklen_t size = sizeof(error);\n" +
+        "                connected = getsockopt(candidate, SOL_SOCKET,\n" +
+        "                    SO_ERROR, &error, &size) == 0 && error == 0;\n" +
+        "            }\n" +
+        "        }\n"
+    out = out +
+        "        if (connected) {\n" +
+        "            fcntl(candidate, F_SETFL, flags);\n" +
+        "            fd = candidate;\n" +
+        "        } else {\n" +
+        "            close(candidate);\n" +
+        "        }\n" +
+        "    }\n" +
+        "    freeaddrinfo(result);\n" +
+        "    return fd;\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_tcp_connect(const char *host, long long port) {\n" +
+        "    return gw_tcp_connect_timeout(host, port, 30000);\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_tcp_port(long long fd) {\n" +
+        "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
+        "    struct sockaddr_in addr;\n" +
+        "    socklen_t size = sizeof(addr);\n" +
+        "    if (getsockname((int)fd, (struct sockaddr *)&addr, &size) != 0) {\n" +
+        "        return -1;\n" +
+        "    }\n" +
+        "    return ntohs(addr.sin_port);\n" +
+        "}\n"
+    return out
+}
