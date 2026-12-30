@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.5.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.5.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.5.6
+./gw --version  # Gwejh Code 1.5.7
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.5.6 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.5.7 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -197,6 +197,15 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.5.7** — argumen std di checker self-hosting.
+  `selfhost/checker.gw` kini membawa tabel signature penuh semua
+  modul `std:` (127 entri: fungsi, field record, dan method),
+  jadi argumen std yang salah tipe, salah jumlah, atau salah di
+  method record ditolak dengan pesan inti yang sama seperti
+  `gw check`. `retry` generik tetap dicek parameter konkretnya,
+  work dan hasilnya unknown. `selfhost/cek.sh` mencakup 27
+  kasus checker.
 
 - **1.5.6** — result di WebAssembly. `gw wasm` kini mencakup
   nilai `T!` dan `(T, E)!`: `ok(x)` / `err(x)` di posisi return,

@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.5.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.5.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.5.6
+./gw --version  # Gwejh Code 1.5.7
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.5.6 is an early release aimed at small CLI programs on
+Version 1.5.7 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -178,9 +178,11 @@ stated plainly so you can decide whether the language fits your program.
   the same extern.
 - The self-hosting checker is a subset: it follows relative `.gw` imports,
   `pkg:` imports resolve through `.gw-packages` searched upward
-  like the compiler, known `std:` modules register their function
-  names and result types (arguments are not checked), and
-  builtins outside its table type as unknown. The Rust compiler
+  like the compiler, known `std:` modules register full
+  signatures (parameter names, argument types, result types,
+  record fields, and methods) so std arguments are checked like
+  user functions, and builtins outside its table type as
+  unknown. The Rust compiler
   is the authority.
 - The Wasm target is a subset: int, float, bool, str, `[int]`,
   records with methods, `{str: int}` maps, enums, `match`,
@@ -197,6 +199,15 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.5.7** — std arguments in the self-hosting checker.
+  `selfhost/checker.gw` now carries the full signature table for
+  every `std:` module (127 entries: functions, record fields,
+  and methods), so a wrong std argument, a wrong argument
+  count, or a wrong record-method argument is rejected with the
+  same core message as `gw check`. The generic `retry` keeps its
+  concrete parameters checked and its work/result unknown.
+  `selfhost/cek.sh` covers 27 checker cases.
 
 - **1.5.6** — results in WebAssembly. `gw wasm` now covers
   `T!` and `(T, E)!` values: `ok(x)` / `err(x)` in return,

@@ -177,6 +177,31 @@ fi
 grep -qF "package 'pkg:hilang/lib.gw' not found" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
+# Argumen std dicek dari tabel signature: tipe salah, jumlah
+# salah, dan method record std ditolak dua-duanya, pesan inti sama.
+printf 'import "std:math"\nprint(math_mean(1))\n' > /tmp/gw-check-import/std-arg.gw
+printf 'import "std:math"\nprint(math_mean())\n' > /tmp/gw-check-import/std-count.gw
+printf 'import "std:queue"\nlet q = queue_new()\nq.push(1)\n' > /tmp/gw-check-import/std-method.gw
+printf 'import "std:math"\nimport "std:text"\nprint(math_mean([1.0, 2.0]), text_slug("Halo Dunia"))\n' > /tmp/gw-check-import/std-ok.gw
+./gw check /tmp/gw-check-import/std-ok.gw
+./gw run selfhost/checker.gw -- /tmp/gw-check-import/std-ok.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+count=$((count + 1))
+for spec in "std-arg.gw|argument 'xs': expected [float], got int" \
+    "std-count.gw|'math_mean' expects 1 arguments, got 0" \
+    "std-method.gw|argument 'text': expected str, got int"; do
+    file=${spec%%|*}; want=${spec#*|}
+    if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
+        echo "gw check harus menolak $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-rust.txt
+    if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
+        echo "checker.gw harus menolak $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-gw.txt
+    count=$((count + 1))
+done
+
 echo "selfhost checker ok ($count kasus; subset setuju dengan gw check)"
 
 # Emitter C subset: hasil emit.gw dikompilasi cc, keluarannya harus

@@ -1807,3 +1807,11 @@ ternary; `if ok n = hasil { ... }` mengikat nilai ok-nya;
 `unwrap_or`, kesetaraan, dan cetak `ok(x)`/`err(x)` sama seperti
 native. Contoh `examples/wasm4.gw` mencetak identik native dan
 Wasm.
+
+## 50. Versi 1.5.7 — argumen std di checker self-hosting
+
+Checker `selfhost/checker.gw` kini memeriksa argumen fungsi
+`std:` seperti fungsi pengguna: `math_mean(1)` ditolak dengan
+pesan yang sama seperti `gw check`, jumlah argumen salah juga,
+dan method record std seperti `q.push(1)` ikut dicek. Tabelnya
+127 entri signature dari deklarasi std di compiler.

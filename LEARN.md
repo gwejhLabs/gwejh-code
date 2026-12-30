@@ -1,3 +1,11 @@
+## Version 1.5.7 — std arguments in the self-hosting checker
+
+`selfhost/checker.gw` checks `std:` function arguments like user
+functions: `math_mean(1)`, a wrong argument count, and a wrong
+record-method argument such as `q.push(1)` are rejected with the
+same core message as `gw check`. The table holds 127 signature
+entries from the compiler's std declarations.
+
 ## Version 1.5.6 — results in WebAssembly
 
 `gw wasm` accepts results `T!` and `(T, E)!`: `ok(x)` / `err(x)`
