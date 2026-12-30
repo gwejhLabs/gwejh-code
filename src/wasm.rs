@@ -1,26 +1,44 @@
 //! WebAssembly text (WAT) backend.
 //!
 //! Supported subset: int (i64), float (f64), bool (i32, prints as
-//! 1/0), str, [int], [str], [float], [bool], [Record], and [Enum]
-//! (length-prefixed in linear memory;
+//! 1/0), str, and arrays of any supported element type: [int],
+//! [str], [float], [bool], [Record], [Enum], nested arrays such as
+//! [[int]], [int?] and [int!] (and deeper combinations such as
+//! [[int?]] or [int?]?, since every element fits one slot),
+//! length-prefixed in linear memory;
 //! array elements sit in 8-byte slots after the length, so a str,
-//! record, or enum element is its pointer or variant index in the
+//! record, enum, nested-array, optional, or result element is its
+//! pointer or variant index in the
 //! low half of its slot; `append(xs, v)` copies the slots into a
-//! fresh array, leaving the original unchanged, as natively), records
-//! with int/float/bool/str/array/record/{str: int}/enum/optional
-//! fields (one 8-byte slot per field, passed and returned as a
+//! fresh array, leaving the original unchanged, as natively, and
+//! array literals take their element type from the context, so
+//! `[1, none]`, `[ok(1), err("x")]`, and `[[], [1]]` work wherever
+//! a [int?], [int!], or [[int]] is expected), records
+//! with int/float/bool/str/array/record/{str: int}/enum/optional/
+//! result fields (one 8-byte slot per field, passed and returned as a
 //! pointer), record methods, {str: int} maps (a handle cell
 //! pointing at a growable entry table, so growth is visible
 //! through every alias), enums (an i32 variant index; print and
 //! str give "Status.Done", int gives 0 for the first variant and
 //! 1 for any other, exactly as natively), and optionals
-//! `T?` for any supported T (a pointer to an 8-byte cell holding
-//! the value, or 0 for none; print and str give "none"/"some(x)"
-//! for int/bool/str/enum inners), and results `T!` / `(T, E)!`
-//! for supported T and E (a pointer to a 16-byte cell: an i32 tag,
+//! `T?` for any supported T, including arrays and records (a
+//! pointer to an 8-byte cell holding
+//! the value, or 0 for none; print and str give "none"/"some(x)"),
+//! and results `T!` / `(T, E)!`
+//! for supported T and E, likewise including arrays and records (a
+//! pointer to a 16-byte cell: an i32 tag,
 //! 0 for ok and 1 for err, then the value in an 8-byte slot at
 //! offset 8; `ok(x)`/`err(x)`, `if ok`, `try`, `is_none`,
-//! `unwrap_or`, equality, and print/str as "ok(x)"/"err(x)").
+//! `unwrap_or`, structural equality (also through nested arrays,
+//! optionals, and results), and print/str as "ok(x)"/"err(x)").
+//! Print/str of an array or record matches the native container
+//! formatting byte for byte: `[1, 2]`, `[[1], []]` for a [int?]
+//! (an optional inside a container prints as a 0/1-element array,
+//! a result as `[x]` or `[err, err]`, and an enum as its index,
+//! exactly as natively), and `Name{field: value}` for a record.
+//! Containers holding a float or a map, and a record type that
+//! contains itself, keep erroring by name there, as do slices,
+//! spread, comprehensions, and map values other than int.
 //! Functions, locals,
 //! if/while/for-range/for-array/for-map, match, if-let, if-ok, `??`,
 //! `?.` field and method access, recursion, and print of numbers
@@ -36,20 +54,16 @@ use crate::syntax::{
 };
 use std::collections::HashMap;
 
-/// An element type an array literal/index/for can carry: the
-/// scalars plus records (an i32 pointer) and enums (an i32
-/// variant index), all in the low half of an 8-byte slot. The
-/// parser spells an enum element Record(name) until normalized,
-/// so both spellings count, as in `supported`.
+/// An element type an array literal/index/for can carry: every
+/// supported non-void type, because each one fits an 8-byte slot
+/// (an i64, an f64, or an i32 pointer/index in the low half).
+/// That is what makes nested arrays ([[int]]), arrays of
+/// optionals/results ([int?], [int!]), and deeper combinations
+/// work with the one array layout. The parser spells an enum
+/// element Record(name) until normalized, so both spellings
+/// count, as in `supported`.
 fn is_array_elem(ty: &Type, ctx: &Ctx) -> bool {
-    match ty {
-        Type::Int | Type::Float | Type::Bool | Type::Str => true,
-        Type::Record(name) => {
-            ctx.records.contains_key(name.as_str()) || ctx.enums.contains_key(name.as_str())
-        }
-        Type::Enum(name) => ctx.enums.contains_key(name.as_str()),
-        _ => false,
-    }
+    *ty != Type::Void && supported(ty, ctx)
 }
 
 fn supported(ty: &Type, ctx: &Ctx) -> bool {
@@ -232,6 +246,69 @@ impl Ctx<'_> {
         Type::Void
     }
 
+    /// The element type of an array literal, from its items.
+    /// Items that need a type context of their own (`none`,
+    /// `ok(x)`/`err(x)`, an empty inner array) do not fix the
+    /// element type; a concrete sibling does, and an all-ok/err
+    /// literal fixes a result element from its two sides, as
+    /// natively (`[ok(1), err("x")]` is a [int!]).
+    fn array_elem_type(
+        &self,
+        items: &[Expr],
+        locals: &HashMap<String, Type>,
+        depth: usize,
+    ) -> Result<Type, String> {
+        let mut elem: Option<Type> = None;
+        let mut ok_ty: Option<Type> = None;
+        let mut err_ty: Option<Type> = None;
+        let mut first_err: Option<String> = None;
+        for item in items {
+            match self.infer(item, locals, depth) {
+                Ok(ty) => {
+                    if elem.is_none() {
+                        elem = Some(ty);
+                    }
+                }
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                    if let ExprKind::Call(name, args) = &item.kind {
+                        if (name == "ok" || name == "err") && args.len() == 1 {
+                            if let Ok(inner) = self.infer(&args[0], locals, depth) {
+                                if name == "ok" {
+                                    ok_ty.get_or_insert(inner);
+                                } else {
+                                    err_ty.get_or_insert(inner);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(elem) = elem {
+            return Ok(elem);
+        }
+        match (ok_ty, err_ty) {
+            (Some(ok), Some(err)) => Ok(Type::Result(Box::new(ok), Box::new(err))),
+            // One-sided, as in the checker: the missing side
+            // takes the known side's type.
+            (Some(ok), None) => Ok(Type::Result(
+                Box::new(ok.clone()),
+                Box::new(ok),
+            )),
+            (None, Some(err)) => Ok(Type::Result(
+                Box::new(err.clone()),
+                Box::new(err),
+            )),
+            (None, None) => Err(first_err.unwrap_or_else(|| {
+                "wasm subset: cannot infer the type of an empty array; annotate it, as in let xs: [int] = [] or let xs: [float] = []"
+                    .into()
+            })),
+        }
+    }
+
     fn infer(
         &self,
         e: &Expr,
@@ -262,10 +339,13 @@ impl Ctx<'_> {
                 self.infer(inner, locals, depth)?
             }
             ExprKind::Array(items) => {
-                let first = items.first().ok_or(
-                    "wasm subset: cannot infer the type of an empty array; annotate it, as in let xs: [int] = [] or let xs: [float] = []",
-                )?;
-                Type::Array(Box::new(self.infer(first, locals, depth)?))
+                if items.is_empty() {
+                    return Err(
+                        "wasm subset: cannot infer the type of an empty array; annotate it, as in let xs: [int] = [] or let xs: [float] = []"
+                            .into(),
+                    );
+                }
+                Type::Array(Box::new(self.array_elem_type(items, locals, depth)?))
             }
             ExprKind::Map(entries) => {
                 let first = entries.first().ok_or(
@@ -375,7 +455,12 @@ impl Ctx<'_> {
                     ) {
                         return Ok(left_ty);
                     }
-                    let right_ty = self.infer(right, locals, depth)?;
+                    let right_ty = match self.infer(right, locals, depth) {
+                        Ok(ty) => ty,
+                        // A fallback that needs the inner type as
+                        // its context, as in `xs ?? [[]]`.
+                        Err(_) => return Ok((**inner).clone()),
+                    };
                     if right_ty == **inner {
                         (**inner).clone()
                     } else if right_ty == left_ty {
@@ -494,7 +579,16 @@ impl Ctx<'_> {
                     match self.infer(&args[0], locals, depth) {
                         Ok(Type::Array(inner)) => {
                             if let Ok(value_ty) = self.infer(&args[1], locals, depth) {
-                                if value_ty != *inner {
+                                // A plain T appends into a [T?], as
+                                // natively; none/ok/err and empty
+                                // literals take the element type as
+                                // their context and infer as errors
+                                // here, which is fine.
+                                let coerces = matches!(
+                                    &*inner,
+                                    Type::Optional(opt) if **opt == value_ty
+                                );
+                                if value_ty != *inner && !coerces {
                                     return Err(format!(
                                         "wasm subset: append of {value_ty} into [{inner}] is not supported yet"
                                     ));
@@ -594,6 +688,7 @@ struct Emitter<'a> {
     temps: Vec<&'static str>,
     loops: Vec<(String, String)>,
     loop_seq: usize,
+    label_seq: usize,
     ret: Type,
 }
 
@@ -610,6 +705,11 @@ impl Emitter<'_> {
         let name = format!("t{}", self.temps.len());
         self.temps.push(ty);
         name
+    }
+
+    fn fresh_label(&mut self, base: &str) -> String {
+        self.label_seq += 1;
+        format!("{base}_{}", self.label_seq)
     }
 
     fn infer(&self, e: &Expr) -> Result<Type, String> {
@@ -724,6 +824,39 @@ impl Emitter<'_> {
     /// an error here, because `gw wasm` does not run the checker.
     fn expr_expected(&mut self, e: &Expr, expected: &Type) -> Result<(), String> {
         let expected = &self.ctx.norm(expected);
+        // An array literal takes the expected element type as the
+        // context for every item, which is what lets `[1, none]`,
+        // `[ok(1), err("x")]`, and `[[], [1]]` emit against a
+        // [int?], [int!], or [[int]].
+        if let Type::Array(elem) = expected {
+            if let ExprKind::Array(items) = &e.kind {
+                let elem = (**elem).clone();
+                return self.array_literal(items, Some(&elem));
+            }
+        }
+        // A ternary against a known type: each branch takes that
+        // type as its context, as in `let ys: [int?] = c ? [1] :
+        // [none, 2]`, where neither branch infers [int?] alone.
+        if let ExprKind::Choose(cond, yes, no) = &e.kind {
+            if self.infer(e).ok().as_ref() != Some(expected) {
+                let result = wat_type(expected, self.ctx)?;
+                if result.is_empty() {
+                    return Err("wasm subset: ternary with a void branch".into());
+                }
+                let expected = expected.clone();
+                self.expr(cond)?;
+                self.line(&format!("if (result {result})"));
+                self.depth += 1;
+                self.expr_expected(yes, &expected)?;
+                self.depth -= 1;
+                self.line("else");
+                self.depth += 1;
+                self.expr_expected(no, &expected)?;
+                self.depth -= 1;
+                self.line("end");
+                return Ok(());
+            }
+        }
         if let Type::Result(ok, err) = expected {
             if let ExprKind::Call(name, args) = &e.kind {
                 if (name == "ok" || name == "err") && args.len() == 1 {
@@ -755,6 +888,13 @@ impl Emitter<'_> {
                 self.line("i32.const 0");
                 return Ok(());
             }
+            if let ExprKind::Array(items) = &e.kind {
+                if let Type::Array(elem) = &**inner {
+                    let elem = (**elem).clone();
+                    self.array_literal(items, Some(&elem))?;
+                    return self.box_value(inner);
+                }
+            }
             match self.infer(e) {
                 Ok(ty) if ty == *expected => return self.expr(e),
                 Ok(ty) if ty == **inner => {
@@ -774,8 +914,17 @@ impl Emitter<'_> {
                     ));
                 }
                 Err(_) => {
-                    // An empty array/map literal has no inferable
-                    // type of its own; box it when that is the inner.
+                    // An array literal whose items need a context
+                    // (`[1, none]` against a [int?]?), and an
+                    // empty array/map literal, box against the
+                    // inner type.
+                    if let ExprKind::Array(items) = &e.kind {
+                        if let Type::Array(elem) = &**inner {
+                            let elem = (**elem).clone();
+                            self.array_literal(items, Some(&elem))?;
+                            return self.box_value(inner);
+                        }
+                    }
                     let empty_literal = match &e.kind {
                         ExprKind::Array(items) => items.is_empty(),
                         ExprKind::Map(entries) => entries.is_empty(),
@@ -801,10 +950,138 @@ impl Emitter<'_> {
         self.expr(e)
     }
 
+    /// Emit an array literal. Every supported array shares the
+    /// layout: a length prefix then one 8-byte slot per element
+    /// (an i64, an f64, or an i32 pointer/index in the low half
+    /// of the slot), so nested arrays and optional/result
+    /// elements are just pointers in their slots. `expected` is
+    /// the element type from the surrounding context, when there
+    /// is one; each item is emitted against it, so `none`,
+    /// `ok(x)`/`err(x)`, and empty inner arrays get their type.
+    fn array_literal(
+        &mut self,
+        items: &[Expr],
+        expected: Option<&Type>,
+    ) -> Result<(), String> {
+        let elem_ty = match expected {
+            Some(elem) => self.ctx.norm(elem),
+            None => self
+                .ctx
+                .array_elem_type(items, &self.locals, 0)?,
+        };
+        if !is_array_elem(&elem_ty, self.ctx) {
+            return Err(format!(
+                "wasm subset: array of {elem_ty} is not supported yet"
+            ));
+        }
+        // A concrete item of another type is a mix, named as
+        // before; items that need the element type as context
+        // (none, ok/err, an empty array) and a plain T among
+        // T? items are not.
+        for item in items {
+            // A nested literal, a ternary, and none/ok/err take
+            // the element type as their context; expr_expected
+            // below validates their insides against it.
+            if matches!(
+                &item.kind,
+                ExprKind::Array(_)
+                    | ExprKind::Map(_)
+                    | ExprKind::Choose(..)
+                    | ExprKind::NoneLit
+            ) || matches!(
+                &item.kind,
+                ExprKind::Call(name, _) if name == "ok" || name == "err"
+            ) {
+                continue;
+            }
+            if let Ok(ty) = self.infer(item) {
+                let coerces = matches!(
+                    &elem_ty,
+                    Type::Optional(inner) if **inner == ty
+                );
+                if ty != elem_ty && !coerces {
+                    return Err(format!(
+                        "wasm subset: array mixes {elem_ty} and {ty} elements"
+                    ));
+                }
+            }
+        }
+        let store = store_instr(&elem_ty);
+        let tmp = self.fresh("i32");
+        self.line(&format!("i32.const {}", items.len()));
+        self.line("call $arr_alloc");
+        self.line(&format!("local.set ${tmp}"));
+        for (i, item) in items.iter().enumerate() {
+            self.line(&format!("local.get ${tmp}"));
+            self.line(&format!("i32.const {}", 4 + i * 8));
+            self.line("i32.add");
+            self.expr_expected(item, &elem_ty)?;
+            self.line(store);
+        }
+        self.line(&format!("local.get ${tmp}"));
+        Ok(())
+    }
+
+    /// Whether print/str can format this type exactly as
+    /// natively. Floats (no exact formatting here yet), maps,
+    /// and a record type that contains itself cannot; everything
+    /// else recurses through arrays, optionals, results, and
+    /// record fields.
+    fn str_formattable(&self, ty: &Type, visiting: &mut Vec<String>) -> bool {
+        // Record fields keep the parser's Record(name) spelling
+        // of an enum type; normalize before matching.
+        let ty = &self.ctx.norm(ty);
+        match ty {
+            Type::Int | Type::Bool | Type::Str | Type::Enum(_) => true,
+            Type::Optional(inner) => self.str_formattable(inner, visiting),
+            Type::Result(ok, err) => {
+                self.str_formattable(ok, visiting)
+                    && self.str_formattable(err, visiting)
+            }
+            Type::Array(elem) => self.str_formattable(elem, visiting),
+            Type::Record(name) => {
+                if visiting.iter().any(|seen| seen == name) {
+                    return false;
+                }
+                let Some(decl) = self.ctx.records.get(name.as_str()) else {
+                    return false;
+                };
+                visiting.push(name.clone());
+                let ok = decl
+                    .fields
+                    .iter()
+                    .all(|(_, field_ty)| self.str_formattable(field_ty, visiting));
+                visiting.pop();
+                ok
+            }
+            _ => false,
+        }
+    }
+
     /// Convert the value already on the stack to a str pointer,
     /// matching native print/str formatting: "Status.Done",
-    /// "true"/"false", "none"/"some(x)".
+    /// "true"/"false", "none"/"some(x)", "ok(x)"/"err(x)", and
+    /// the native container formatting "[1, 2]" /
+    /// "Name{field: value}". Inside a container the native
+    /// formatting is representation-based, and this matches it
+    /// byte for byte: an enum is its index, an optional is a
+    /// 0/1-element array ("[1]" or "[]"), and a result is "[x]"
+    /// for ok or "[err, err]" for err.
     fn str_of_value(&mut self, ty: &Type) -> Result<(), String> {
+        if !self.str_formattable(ty, &mut Vec::new()) {
+            return Err(format!(
+                "wasm subset: str({ty}) formatting is not supported yet"
+            ));
+        }
+        self.str_of_value_mode(ty, false, &mut Vec::new())
+    }
+
+    fn str_of_value_mode(
+        &mut self,
+        ty: &Type,
+        nested: bool,
+        visiting: &mut Vec<String>,
+    ) -> Result<(), String> {
         match ty {
             Type::Str => Ok(()),
             Type::Int => {
@@ -821,6 +1098,12 @@ impl Emitter<'_> {
                 self.str_literal("false");
                 self.depth -= 1;
                 self.line("end");
+                Ok(())
+            }
+            Type::Enum(name) if nested => {
+                let _ = name;
+                self.line("i64.extend_i32_u");
+                self.line("call $i64_to_str");
                 Ok(())
             }
             Type::Enum(name) => {
@@ -851,42 +1134,35 @@ impl Emitter<'_> {
                 }
                 Ok(())
             }
-            Type::Optional(inner)
-                if matches!(
-                    &**inner,
-                    Type::Int | Type::Bool | Type::Str | Type::Enum(_)
-                ) =>
-            {
+            Type::Optional(inner) => {
+                let inner = (**inner).clone();
+                let (missing, prefix, suffix) = if nested {
+                    ("[]", "[", "]")
+                } else {
+                    ("none", "some(", ")")
+                };
                 let tmp = self.fresh("i32");
                 self.line(&format!("local.set ${tmp}"));
                 self.line(&format!("local.get ${tmp}"));
                 self.line("i32.eqz");
                 self.line("if (result i32)");
                 self.depth += 1;
-                self.str_literal("none");
+                self.str_literal(missing);
                 self.depth -= 1;
                 self.line("else");
                 self.depth += 1;
-                self.str_literal("some(");
+                self.str_literal(prefix);
                 self.line(&format!("local.get ${tmp}"));
-                self.line(load_instr(inner));
-                self.str_of_value(inner)?;
+                self.line(load_instr(&inner));
+                self.str_of_value_mode(&inner, nested, visiting)?;
                 self.line("call $str_concat");
-                self.str_literal(")");
+                self.str_literal(suffix);
                 self.line("call $str_concat");
                 self.depth -= 1;
                 self.line("end");
                 Ok(())
             }
-            Type::Result(ok, err)
-                if matches!(
-                    &**ok,
-                    Type::Int | Type::Bool | Type::Str | Type::Enum(_) | Type::Optional(_) | Type::Result(..)
-                ) && matches!(
-                    &**err,
-                    Type::Int | Type::Bool | Type::Str | Type::Enum(_) | Type::Optional(_) | Type::Result(..)
-                ) =>
-            {
+            Type::Result(ok, err) => {
                 let (ok, err) = ((**ok).clone(), (**err).clone());
                 let tmp = self.fresh("i32");
                 self.line(&format!("local.set ${tmp}"));
@@ -894,33 +1170,350 @@ impl Emitter<'_> {
                 self.line("i32.load");
                 self.line("if (result i32)");
                 self.depth += 1;
-                self.str_literal("err(");
-                self.line(&format!("local.get ${tmp}"));
-                self.line("i32.const 8");
-                self.line("i32.add");
-                self.line(load_instr(&err));
-                self.str_of_value(&err)?;
-                self.line("call $str_concat");
-                self.str_literal(")");
-                self.line("call $str_concat");
+                if nested {
+                    self.str_literal("[");
+                    self.line(&format!("local.get ${tmp}"));
+                    self.line("i32.const 8");
+                    self.line("i32.add");
+                    self.line(load_instr(&err));
+                    self.str_of_value_mode(&err, true, visiting)?;
+                    self.line("call $str_concat");
+                    self.str_literal(", ");
+                    self.line("call $str_concat");
+                    self.line(&format!("local.get ${tmp}"));
+                    self.line("i32.const 8");
+                    self.line("i32.add");
+                    self.line(load_instr(&err));
+                    self.str_of_value_mode(&err, true, visiting)?;
+                    self.line("call $str_concat");
+                    self.str_literal("]");
+                    self.line("call $str_concat");
+                } else {
+                    self.str_literal("err(");
+                    self.line(&format!("local.get ${tmp}"));
+                    self.line("i32.const 8");
+                    self.line("i32.add");
+                    self.line(load_instr(&err));
+                    self.str_of_value_mode(&err, false, visiting)?;
+                    self.line("call $str_concat");
+                    self.str_literal(")");
+                    self.line("call $str_concat");
+                }
                 self.depth -= 1;
                 self.line("else");
                 self.depth += 1;
-                self.str_literal("ok(");
+                self.str_literal(if nested { "[" } else { "ok(" });
                 self.line(&format!("local.get ${tmp}"));
                 self.line("i32.const 8");
                 self.line("i32.add");
                 self.line(load_instr(&ok));
-                self.str_of_value(&ok)?;
+                self.str_of_value_mode(&ok, nested, visiting)?;
                 self.line("call $str_concat");
-                self.str_literal(")");
+                self.str_literal(if nested { "]" } else { ")" });
                 self.line("call $str_concat");
                 self.depth -= 1;
                 self.line("end");
                 Ok(())
             }
+            Type::Array(elem) => {
+                let elem = (**elem).clone();
+                let arr = self.fresh("i32");
+                self.line(&format!("local.set ${arr}"));
+                let out = self.fresh("i32");
+                self.str_literal("[");
+                self.line(&format!("local.set ${out}"));
+                let idx = self.fresh("i32");
+                self.line("i32.const 0");
+                self.line(&format!("local.set ${idx}"));
+                let done = self.fresh_label("str_done");
+                let each = self.fresh_label("str_each");
+                self.line(&format!("block ${done}"));
+                self.depth += 1;
+                self.line(&format!("loop ${each}"));
+                self.depth += 1;
+                self.line(&format!("local.get ${idx}"));
+                self.line(&format!("local.get ${arr}"));
+                self.line("call $str_len");
+                self.line("i32.ge_u");
+                self.line(&format!("br_if ${done}"));
+                self.line(&format!("local.get ${idx}"));
+                self.line("if");
+                self.depth += 1;
+                self.line(&format!("local.get ${out}"));
+                self.str_literal(", ");
+                self.line("call $str_concat");
+                self.line(&format!("local.set ${out}"));
+                self.depth -= 1;
+                self.line("end");
+                self.line(&format!("local.get ${out}"));
+                self.line(&format!("local.get ${arr}"));
+                self.line(&format!("local.get ${idx}"));
+                self.line("i32.const 8");
+                self.line("i32.mul");
+                self.line("i32.add");
+                self.line("i32.const 4");
+                self.line("i32.add");
+                self.line(load_instr(&elem));
+                self.str_of_value_mode(&elem, true, visiting)?;
+                self.line("call $str_concat");
+                self.line(&format!("local.set ${out}"));
+                self.line(&format!("local.get ${idx}"));
+                self.line("i32.const 1");
+                self.line("i32.add");
+                self.line(&format!("local.set ${idx}"));
+                self.line(&format!("br ${each}"));
+                self.depth -= 1;
+                self.line("end");
+                self.depth -= 1;
+                self.line("end");
+                self.line(&format!("local.get ${out}"));
+                self.str_literal("]");
+                self.line("call $str_concat");
+                Ok(())
+            }
+            Type::Record(name) => {
+                let decl = *self.ctx.records.get(name.as_str()).ok_or_else(|| {
+                    format!("wasm subset: unknown record '{name}'")
+                })?;
+                let fields: Vec<(String, Type)> = decl
+                    .fields
+                    .iter()
+                    .map(|(field, field_ty)| {
+                        (field.clone(), self.ctx.norm(field_ty))
+                    })
+                    .collect();
+                let tmp = self.fresh("i32");
+                self.line(&format!("local.set ${tmp}"));
+                let out = self.fresh("i32");
+                self.str_literal(&format!("{name}{{"));
+                self.line(&format!("local.set ${out}"));
+                visiting.push(name.clone());
+                for (i, (field, field_ty)) in fields.iter().enumerate() {
+                    self.line(&format!("local.get ${out}"));
+                    self.str_literal(&format!(
+                        "{}{field}: ",
+                        if i == 0 { "" } else { ", " }
+                    ));
+                    self.line("call $str_concat");
+                    self.line(&format!("local.get ${tmp}"));
+                    self.line(&format!("i32.const {}", i * 8));
+                    self.line("i32.add");
+                    self.line(load_instr(field_ty));
+                    let result =
+                        self.str_of_value_mode(field_ty, true, visiting);
+                    if let Err(err) = result {
+                        visiting.pop();
+                        return Err(err);
+                    }
+                    self.line("call $str_concat");
+                    self.line(&format!("local.set ${out}"));
+                }
+                visiting.pop();
+                self.line(&format!("local.get ${out}"));
+                self.str_literal("}");
+                self.line("call $str_concat");
+                Ok(())
+            }
             other => Err(format!(
                 "wasm subset: str({other}) formatting is not supported yet"
+            )),
+        }
+    }
+
+    /// Whether `==` can compare this type structurally, exactly
+    /// as natively: scalars, and arrays, optionals, and results
+    /// of comparable types, however deeply nested. Records and
+    /// maps keep erroring by name.
+    fn eq_supported(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Int | Type::Float | Type::Bool | Type::Str | Type::Enum(_) => {
+                true
+            }
+            Type::Array(elem) => self.eq_supported(elem),
+            Type::Optional(inner) => self.eq_supported(inner),
+            Type::Result(ok, err) => {
+                self.eq_supported(ok) && self.eq_supported(err)
+            }
+            _ => false,
+        }
+    }
+
+    /// Compare the two values of type `ty` already on the stack
+    /// (left, then right) and leave an i32 0/1.
+    fn eq_value(&mut self, ty: &Type) -> Result<(), String> {
+        match ty {
+            Type::Str => {
+                self.line("call $str_eq");
+                Ok(())
+            }
+            Type::Int => {
+                self.line("i64.eq");
+                Ok(())
+            }
+            Type::Float => {
+                self.line("f64.eq");
+                Ok(())
+            }
+            Type::Bool | Type::Enum(_) => {
+                self.line("i32.eq");
+                Ok(())
+            }
+            Type::Array(elem) => {
+                let elem = (**elem).clone();
+                let b = self.fresh("i32");
+                self.line(&format!("local.set ${b}"));
+                let a = self.fresh("i32");
+                self.line(&format!("local.set ${a}"));
+                let res = self.fresh("i32");
+                self.line("i32.const 1");
+                self.line(&format!("local.set ${res}"));
+                let idx = self.fresh("i32");
+                self.line("i32.const 0");
+                self.line(&format!("local.set ${idx}"));
+                self.line(&format!("local.get ${a}"));
+                self.line("call $str_len");
+                self.line(&format!("local.get ${b}"));
+                self.line("call $str_len");
+                self.line("i32.ne");
+                self.line("if");
+                self.depth += 1;
+                self.line("i32.const 0");
+                self.line(&format!("local.set ${res}"));
+                self.depth -= 1;
+                self.line("else");
+                self.depth += 1;
+                let done = self.fresh_label("eq_done");
+                let each = self.fresh_label("eq_each");
+                self.line(&format!("block ${done}"));
+                self.depth += 1;
+                self.line(&format!("loop ${each}"));
+                self.depth += 1;
+                self.line(&format!("local.get ${idx}"));
+                self.line(&format!("local.get ${a}"));
+                self.line("call $str_len");
+                self.line("i32.ge_u");
+                self.line(&format!("br_if ${done}"));
+                for arr in [&a, &b] {
+                    self.line(&format!("local.get ${arr}"));
+                    self.line(&format!("local.get ${idx}"));
+                    self.line("i32.const 8");
+                    self.line("i32.mul");
+                    self.line("i32.add");
+                    self.line("i32.const 4");
+                    self.line("i32.add");
+                    self.line(load_instr(&elem));
+                }
+                self.eq_value(&elem)?;
+                self.line("i32.eqz");
+                self.line("if");
+                self.depth += 1;
+                self.line("i32.const 0");
+                self.line(&format!("local.set ${res}"));
+                self.line(&format!("br ${done}"));
+                self.depth -= 1;
+                self.line("end");
+                self.line(&format!("local.get ${idx}"));
+                self.line("i32.const 1");
+                self.line("i32.add");
+                self.line(&format!("local.set ${idx}"));
+                self.line(&format!("br ${each}"));
+                self.depth -= 1;
+                self.line("end");
+                self.depth -= 1;
+                self.line("end");
+                self.depth -= 1;
+                self.line("end");
+                self.line(&format!("local.get ${res}"));
+                Ok(())
+            }
+            Type::Optional(inner) => {
+                let inner = (**inner).clone();
+                let b = self.fresh("i32");
+                self.line(&format!("local.set ${b}"));
+                let a = self.fresh("i32");
+                self.line(&format!("local.set ${a}"));
+                // Both none, or both some with equal inners.
+                self.line(&format!("local.get ${a}"));
+                self.line("i32.eqz");
+                self.line(&format!("local.get ${b}"));
+                self.line("i32.eqz");
+                self.line("i32.and");
+                self.line("if (result i32)");
+                self.depth += 1;
+                self.line("i32.const 1");
+                self.depth -= 1;
+                self.line("else");
+                self.depth += 1;
+                self.line(&format!("local.get ${a}"));
+                self.line("i32.eqz");
+                self.line(&format!("local.get ${b}"));
+                self.line("i32.eqz");
+                self.line("i32.or");
+                self.line("if (result i32)");
+                self.depth += 1;
+                self.line("i32.const 0");
+                self.depth -= 1;
+                self.line("else");
+                self.depth += 1;
+                self.line(&format!("local.get ${a}"));
+                self.line(load_instr(&inner));
+                self.line(&format!("local.get ${b}"));
+                self.line(load_instr(&inner));
+                self.eq_value(&inner)?;
+                self.depth -= 1;
+                self.line("end");
+                self.depth -= 1;
+                self.line("end");
+                Ok(())
+            }
+            Type::Result(ok, err) => {
+                let (ok, err) = ((**ok).clone(), (**err).clone());
+                let b = self.fresh("i32");
+                self.line(&format!("local.set ${b}"));
+                let a = self.fresh("i32");
+                self.line(&format!("local.set ${a}"));
+                self.line(&format!("local.get ${a}"));
+                self.line("i32.load");
+                self.line(&format!("local.get ${b}"));
+                self.line("i32.load");
+                self.line("i32.ne");
+                self.line("if (result i32)");
+                self.depth += 1;
+                self.line("i32.const 0");
+                self.depth -= 1;
+                self.line("else");
+                self.depth += 1;
+                // Same tag: compare the value slot with the ok
+                // or err type as appropriate.
+                self.line(&format!("local.get ${a}"));
+                self.line("i32.load");
+                self.line("if (result i32)");
+                self.depth += 1;
+                for tmp in [&a, &b] {
+                    self.line(&format!("local.get ${tmp}"));
+                    self.line("i32.const 8");
+                    self.line("i32.add");
+                    self.line(load_instr(&err));
+                }
+                self.eq_value(&err)?;
+                self.depth -= 1;
+                self.line("else");
+                self.depth += 1;
+                for tmp in [&a, &b] {
+                    self.line(&format!("local.get ${tmp}"));
+                    self.line("i32.const 8");
+                    self.line("i32.add");
+                    self.line(load_instr(&ok));
+                }
+                self.eq_value(&ok)?;
+                self.depth -= 1;
+                self.line("end");
+                self.depth -= 1;
+                self.line("end");
+                Ok(())
+            }
+            other => Err(format!(
+                "wasm subset: structural equality on {other} is not supported yet"
             )),
         }
     }
@@ -1090,158 +1683,14 @@ impl Emitter<'_> {
                     ));
                 }
                 if op == "==" || op == "!=" {
-                    match &left_ty {
-                        Type::Str => {
-                            self.expr(left)?;
-                            self.expr(right)?;
-                            self.line("call $str_eq");
-                        }
-                        Type::Int | Type::Float | Type::Bool | Type::Enum(_) => {
-                            self.expr(left)?;
-                            self.expr(right)?;
-                            let prefix = match left_ty {
-                                Type::Int => "i64",
-                                Type::Float => "f64",
-                                _ => "i32",
-                            };
-                            self.line(&format!(
-                                "{prefix}.{}",
-                                if op == "==" { "eq" } else { "ne" }
-                            ));
-                            return Ok(());
-                        }
-                        Type::Result(ok, err) => {
-                            let (ok, err) = ((**ok).clone(), (**err).clone());
-                            if !matches!(
-                                ok,
-                                Type::Int | Type::Float | Type::Bool | Type::Str | Type::Enum(_)
-                            ) || !matches!(
-                                err,
-                                Type::Int | Type::Float | Type::Bool | Type::Str | Type::Enum(_)
-                            ) {
-                                return Err(format!(
-                                    "wasm subset: structural equality on {left_ty} is not supported yet"
-                                ));
-                            }
-                            let a = self.fresh("i32");
-                            self.expr(left)?;
-                            self.line(&format!("local.set ${a}"));
-                            let b = self.fresh("i32");
-                            self.expr(right)?;
-                            self.line(&format!("local.set ${b}"));
-                            self.line(&format!("local.get ${a}"));
-                            self.line("i32.load");
-                            self.line(&format!("local.get ${b}"));
-                            self.line("i32.load");
-                            self.line("i32.ne");
-                            self.line("if (result i32)");
-                            self.depth += 1;
-                            self.line("i32.const 0");
-                            self.depth -= 1;
-                            self.line("else");
-                            self.depth += 1;
-                            // Same tag: compare the value slot with
-                            // the ok or err type as appropriate.
-                            self.line(&format!("local.get ${a}"));
-                            self.line("i32.load");
-                            self.line("if (result i32)");
-                            self.depth += 1;
-                            for (tmp, ty) in [(&a, &err), (&b, &err)] {
-                                self.line(&format!("local.get ${tmp}"));
-                                self.line("i32.const 8");
-                                self.line("i32.add");
-                                self.line(load_instr(ty));
-                            }
-                            match err {
-                                Type::Str => self.line("call $str_eq"),
-                                Type::Int => self.line("i64.eq"),
-                                Type::Float => self.line("f64.eq"),
-                                _ => self.line("i32.eq"),
-                            }
-                            self.depth -= 1;
-                            self.line("else");
-                            self.depth += 1;
-                            for (tmp, ty) in [(&a, &ok), (&b, &ok)] {
-                                self.line(&format!("local.get ${tmp}"));
-                                self.line("i32.const 8");
-                                self.line("i32.add");
-                                self.line(load_instr(ty));
-                            }
-                            match ok {
-                                Type::Str => self.line("call $str_eq"),
-                                Type::Int => self.line("i64.eq"),
-                                Type::Float => self.line("f64.eq"),
-                                _ => self.line("i32.eq"),
-                            }
-                            self.depth -= 1;
-                            self.line("end");
-                            self.depth -= 1;
-                            self.line("end");
-                        }
-                        Type::Optional(inner) => {
-                            let inner = (**inner).clone();
-                            if !matches!(
-                                inner,
-                                Type::Int
-                                    | Type::Float
-                                    | Type::Bool
-                                    | Type::Str
-                                    | Type::Enum(_)
-                            ) {
-                                return Err(format!(
-                                    "wasm subset: structural equality on {left_ty} is not supported yet"
-                                ));
-                            }
-                            let a = self.fresh("i32");
-                            self.expr(left)?;
-                            self.line(&format!("local.set ${a}"));
-                            let b = self.fresh("i32");
-                            self.expr(right)?;
-                            self.line(&format!("local.set ${b}"));
-                            // Both none, or both some with equal inners.
-                            self.line(&format!("local.get ${a}"));
-                            self.line("i32.eqz");
-                            self.line(&format!("local.get ${b}"));
-                            self.line("i32.eqz");
-                            self.line("i32.and");
-                            self.line("if (result i32)");
-                            self.depth += 1;
-                            self.line("i32.const 1");
-                            self.depth -= 1;
-                            self.line("else");
-                            self.depth += 1;
-                            self.line(&format!("local.get ${a}"));
-                            self.line("i32.eqz");
-                            self.line(&format!("local.get ${b}"));
-                            self.line("i32.eqz");
-                            self.line("i32.or");
-                            self.line("if (result i32)");
-                            self.depth += 1;
-                            self.line("i32.const 0");
-                            self.depth -= 1;
-                            self.line("else");
-                            self.depth += 1;
-                            self.line(&format!("local.get ${a}"));
-                            self.line(load_instr(&inner));
-                            self.line(&format!("local.get ${b}"));
-                            self.line(load_instr(&inner));
-                            match inner {
-                                Type::Str => self.line("call $str_eq"),
-                                Type::Int => self.line("i64.eq"),
-                                Type::Float => self.line("f64.eq"),
-                                _ => self.line("i32.eq"),
-                            }
-                            self.depth -= 1;
-                            self.line("end");
-                            self.depth -= 1;
-                            self.line("end");
-                        }
-                        other => {
-                            return Err(format!(
-                                "wasm subset: structural equality on {other} is not supported yet"
-                            ));
-                        }
+                    if !self.eq_supported(&left_ty) {
+                        return Err(format!(
+                            "wasm subset: structural equality on {left_ty} is not supported yet"
+                        ));
                     }
+                    self.expr(left)?;
+                    self.expr(right)?;
+                    self.eq_value(&left_ty)?;
                     if op == "!=" {
                         self.line("i32.eqz");
                     }
@@ -1304,44 +1753,20 @@ impl Emitter<'_> {
                 self.line("end");
             }
             ExprKind::Array(items) => {
-                // Every supported array shares the layout: a length
-                // prefix then one 8-byte slot per element (an i64,
-                // an f64, or an i32 pointer/index in the low half
-                // of the slot). An empty
-                // literal reaches here only with an expected type
-                // (annotated let, parameter, return, record field),
-                // which expr_expected has already checked.
-                let mut elem_ty: Option<Type> = None;
-                for item in items {
-                    let ty = self.infer(item)?;
-                    if !is_array_elem(&ty, self.ctx) {
-                        return Err(format!(
-                            "wasm subset: array of {ty} is not supported yet (only [int], [str], [float], and [bool] scalar arrays, plus [Record] and [Enum])"
-                        ));
-                    }
-                    match &elem_ty {
-                        None => elem_ty = Some(ty),
-                        Some(first) if *first != ty => {
-                            return Err(format!(
-                                "wasm subset: array mixes {first} and {ty} elements"
-                            ));
-                        }
-                        _ => {}
-                    }
-                }
-                let store = store_instr(elem_ty.as_ref().unwrap_or(&Type::Int));
-                let tmp = self.fresh("i32");
-                self.line(&format!("i32.const {}", items.len()));
-                self.line("call $arr_alloc");
-                self.line(&format!("local.set ${tmp}"));
-                for (i, item) in items.iter().enumerate() {
+                if items.is_empty() {
+                    // An empty literal reaches here only with an
+                    // expected type (annotated let, parameter,
+                    // return, record field), which expr_expected
+                    // has already checked; the layout is the
+                    // same whatever the element type.
+                    let tmp = self.fresh("i32");
+                    self.line("i32.const 0");
+                    self.line("call $arr_alloc");
+                    self.line(&format!("local.set ${tmp}"));
                     self.line(&format!("local.get ${tmp}"));
-                    self.line(&format!("i32.const {}", 4 + i * 8));
-                    self.line("i32.add");
-                    self.expr(item)?;
-                    self.line(store);
+                } else {
+                    self.array_literal(items, None)?;
                 }
-                self.line(&format!("local.get ${tmp}"));
             }
             ExprKind::Map(entries) => {
                 for (key, value) in entries {
@@ -1695,7 +2120,11 @@ impl Emitter<'_> {
                             self.line("i64.extend_i32_u");
                             self.line("call $print_i64");
                         }
-                        ty @ (Type::Enum(_) | Type::Optional(_) | Type::Result(..)) => {
+                        ty @ (Type::Enum(_)
+                            | Type::Optional(_)
+                            | Type::Result(..)
+                            | Type::Array(_)
+                            | Type::Record(_)) => {
                             self.expr(arg)?;
                             self.str_of_value(&ty).map_err(|_| {
                                 format!(
@@ -1976,7 +2405,7 @@ impl Emitter<'_> {
                 };
                 if !is_array_elem(inner, self.ctx) {
                     return Err(format!(
-                        "wasm subset: append into {ty} is not supported yet (only [int], [str], [float], and [bool] scalar arrays, plus [Record] and [Enum])"
+                        "wasm subset: append into {ty} is not supported yet"
                     ));
                 }
                 let inner = (**inner).clone();
@@ -2416,7 +2845,7 @@ impl Emitter<'_> {
         };
         if !is_map && array_elem.is_none() {
             return Err(format!(
-                "wasm subset: for over {source_ty} is not supported yet (only range, [int], [str], [float], [bool], [Record], [Enum], and {{str: int}})"
+                "wasm subset: for over {source_ty} is not supported yet (only range, an array, and {{str: int}})"
             ));
         }
         let tmp = self.fresh("i32");
@@ -3498,6 +3927,7 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
             temps: Vec::new(),
             loops: Vec::new(),
             loop_seq: 0,
+            label_seq: 0,
             ret: ret.clone(),
         };
         emitter.block(&function.body)?;

@@ -13,9 +13,11 @@ pub fn emit(
     map: &SourceMap,
     eval: bool,
 ) -> (String, Vec<String>, bool) {
-    // Single-threaded proof for the inline depth fast path: no
+    // Single-threaded proof for the register depth budget: no
     // async functions, no spawn sites, no extern callbacks that
-    // could re-enter from a C thread.
+    // could re-enter from a C thread. Such programs pass the
+    // remaining call-depth budget as a hidden argument; threaded
+    // programs keep the runtime counter (gc_enter/gc_leave).
     let single_thread = program.iter().all(|f| !f.is_async)
         && types.spawn_sites.is_empty()
         && types.externs.is_empty();
@@ -76,7 +78,7 @@ pub fn emit(
 
     // Declare everything first, including mutually recursive functions.
     for f in &program {
-        c.line(format!("{};", signature(f, types)));
+        c.line(format!("{};", signature(f, types, single_thread)));
     }
     c.vtables(&reachable);
     c.thunks(&program);
@@ -89,7 +91,7 @@ pub fn emit(
         c.current_boxed = types.boxed.get(&f.name).cloned().unwrap_or_default();
         c.try_finally.clear();
         c.loop_try_depth.clear();
-        c.open(signature(f, types));
+        c.open(signature(f, types, single_thread));
         for ((name, _), ty) in f.args.iter().zip(&types.signatures[&f.name]) {
             if c.current_boxed.contains(name) {
                 let cell = symbol("gw_c_", name);
@@ -123,7 +125,11 @@ pub fn emit(
     c.out.push('\n');
     c.open("int main(int argc, char **argv)");
     c.line("gc_init(argc, argv);");
-    c.line("gw_f_main(0);");
+    if single_thread {
+        c.line("gw_f_main(0, gc_depth_limit);");
+    } else {
+        c.line("gw_f_main(0);");
+    }
     c.line("gc_cleanup();");
     c.line("return 0;");
     c.close();
@@ -323,10 +329,13 @@ fn symbol(prefix: &str, name: &str) -> String {
     result
 }
 
-fn signature(f: &Function, types: &Types) -> String {
+fn signature(f: &Function, types: &Types, single_thread: bool) -> String {
     let ret = c_type(&types.ret[&f.name]);
     let name = symbol("gw_f_", &f.name);
     let mut parts = vec![String::from("void *gw_env")];
+    if single_thread {
+        parts.push(String::from("gc_int gw_depth"));
+    }
     parts.extend(
         f.args
             .iter()
@@ -409,18 +418,62 @@ struct Emitter<'a> {
 impl<'a> Emitter<'a> {
     fn enter(&mut self, pos: u64) {
         if self.single_thread {
-            self.line(format!("gc_enter_fast({pos});"));
+            // Budget check only; the callee receives gw_depth - 1
+            // (see the call sites), so no counter is written.
+            self.line(format!("if (gw_depth <= 0) gc_too_deep({pos});"));
         } else {
             self.line(format!("gc_enter({pos});"));
         }
     }
 
     fn leave(&mut self) {
-        if self.single_thread {
-            self.line("gc_leave_fast();");
-        } else {
+        if !self.single_thread {
             self.line("gc_leave();");
         }
+    }
+
+    // Hidden depth argument for a user-function call, if this
+    // program carries the budget in a register.
+    fn depth_arg(&self) -> Option<String> {
+        self.single_thread.then(|| "gw_depth - 1".to_string())
+    }
+
+    // The int argument of a builtin str(int) call, for fusing
+    // `s + str(n)` into one allocation. A user function or local
+    // closure named str shadows the builtin and is not fused.
+    // No calls, no assignment: safe to stage before reading the
+    // assignment target in the append-in-place pattern.
+    fn is_pure(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::Var(_) => true,
+            ExprKind::Unary(_, inner) => Self::is_pure(inner),
+            ExprKind::Binary(_, left, right) => {
+                Self::is_pure(left) && Self::is_pure(right)
+            }
+            ExprKind::Field(object, _) => Self::is_pure(object),
+            _ => false,
+        }
+    }
+
+    fn str_int_arg<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        if let ExprKind::Call(name, args) = &e.kind {
+            if name == "str"
+                && args.len() == 1
+                && self.ty(&args[0]) == &Type::Int
+                && !self.program.contains_key("str")
+                && !self
+                    .types
+                    .local_calls
+                    .contains_key(&(self.current_fn.clone(), e.pos))
+            {
+                return Some(&args[0]);
+            }
+        }
+        None
     }
 
     fn line(&mut self, text: impl AsRef<str>) {
@@ -552,9 +605,15 @@ impl<'a> Emitter<'a> {
         for arg in args {
             values.push(self.stage(arg));
         }
-        let mut param_types = vec!["void *".to_string(), "gc_rec".to_string()];
+        let mut param_types = vec!["void *".to_string()];
+        let mut call_values = vec!["0".to_string()];
+        if let Some(depth) = self.depth_arg() {
+            param_types.push("gc_int".to_string());
+            call_values.push(depth);
+        }
+        param_types.push("gc_rec".to_string());
         param_types.extend(params.iter().map(|t| c_type(t).to_string()));
-        let mut call_values = vec!["0".to_string(), receiver];
+        call_values.push(receiver);
         call_values.extend(values);
         self.enter(pos);
         let call = format!(
@@ -1022,6 +1081,47 @@ impl<'a> Emitter<'a> {
     }
 
     fn open_for_pair(&mut self, index_name: Option<&str>, name: &str, source: &Expr) {
+        // `for i in range(a, b)` counts directly instead of building
+        // a lazy-range array and tag-checking every element. Bounds
+        // are staged once; the length subtraction keeps gc_range's
+        // overflow trap for spans wider than an int.
+        if let ExprKind::Call(callee, args) = &source.kind {
+            if callee == "range"
+                && (args.len() == 1 || args.len() == 2)
+                && !self.program.contains_key("range")
+                && !self
+                    .types
+                    .local_calls
+                    .contains_key(&(self.current_fn.clone(), source.pos))
+            {
+                let (first, end) = if args.len() == 1 {
+                    ("0".to_string(), self.stage(&args[0]))
+                } else {
+                    let first = self.stage(&args[0]);
+                    let end = self.stage(&args[1]);
+                    (first, end)
+                };
+                let pos = self.locations.packed(source.pos);
+                let len = self.fresh();
+                self.line(format!(
+                    "gc_int {len} = {end} > {first} ? gc_sub_fast({end}, {first}, {pos}) : 0;"
+                ));
+                let _ = len;
+                let var = symbol("gw_v_", name);
+                self.open(format!(
+                    "for (gc_int {var} = {first}; {var} < {end}; ++{var})"
+                ));
+                if let Some(index_name) = index_name {
+                    self.line(format!(
+                        "gc_int {} = {var} - {first};",
+                        symbol("gw_v_", index_name)
+                    ));
+                    self.box_declared(index_name, &Type::Int);
+                }
+                self.box_declared(name, &Type::Int);
+                return;
+            }
+        }
         // Snapshot the iterable once, even if the body reassigns it.
         // Iterating a map snapshots its keys in insertion order.
         let array = if matches!(self.ty(source), Type::Map(_)) {
@@ -1317,13 +1417,86 @@ impl<'a> Emitter<'a> {
         match &target.kind {
             ExprKind::Var(name) => {
                 let place = self.var_place(name, &ty);
+                // xs = append(xs, pure) appends in place instead of
+                // copying the array header out and back. The element
+                // must be pure: it is staged before the append reads
+                // xs, where the general path snapshots xs first.
+                if op.is_none() {
+                    if let ExprKind::Call(callee, args) = &e.kind {
+                        if callee == "append"
+                            && args.len() == 2
+                            && matches!(&args[0].kind, ExprKind::Var(inner) if inner == name)
+                            && matches!(ty, Type::Array(_))
+                            && !self.program.contains_key("append")
+                            && !self.types.local_calls.contains_key(&(
+                                self.current_fn.clone(),
+                                e.pos,
+                            ))
+                            && Self::is_pure(&args[1])
+                        {
+                            let element = element_type(&ty).clone();
+                            let elem = self.stage(&args[1]);
+                            self.line(format!(
+                                "gc_append_inplace(&{place}, &{elem}, {});",
+                                tag_of(&element)
+                            ));
+                            return;
+                        }
+                    }
+                }
+                // s = s + pure / s += pure / s += str(n) in place.
+                // The right side is staged before s is read, so it
+                // must be pure (no call that could reassign s).
+                if ty == Type::Str {
+                    let rhs = match (op, &e.kind) {
+                        (Some("+"), _) => Some(e),
+                        (None, ExprKind::Binary(op2, left, right))
+                            if op2 == "+"
+                                && matches!(&left.kind, ExprKind::Var(inner) if inner == name) =>
+                        {
+                            Some(&**right)
+                        }
+                        _ => None,
+                    };
+                    if let Some(rhs) = rhs {
+                        if let Some(arg) =
+                            self.str_int_arg(rhs).map(|a| a.clone())
+                        {
+                            if Self::is_pure(&arg) {
+                                let n = self.stage(&arg);
+                                self.line(format!(
+                                    "gc_concat_int_inplace(&{place}, {n});"
+                                ));
+                                return;
+                            }
+                        } else if Self::is_pure(rhs) {
+                            let piece = self.stage(rhs);
+                            self.line(format!(
+                                "gc_concat_inplace(&{place}, {piece});"
+                            ));
+                            return;
+                        }
+                    }
+                }
                 let value = match op {
                     None => self.expr(e),
                     Some(op) => {
                         let current = self.fresh();
                         self.line(format!("{} {current} = {place};", c_type(&ty)));
-                        let rhs = self.stage(e);
-                        self.apply_op(op, &current, &rhs, &ty, pos)
+                        if op == "+" && ty == Type::Str {
+                            if let Some(arg) =
+                                self.str_int_arg(e).map(|a| a.clone())
+                            {
+                                let n = self.stage(&arg);
+                                format!("gc_concat_int_fast({current}, {n})")
+                            } else {
+                                let rhs = self.stage(e);
+                                self.apply_op(op, &current, &rhs, &ty, pos)
+                            }
+                        } else {
+                            let rhs = self.stage(e);
+                            self.apply_op(op, &current, &rhs, &ty, pos)
+                        }
                     }
                 };
                 self.line(format!("{place} = {value};"));
@@ -1341,8 +1514,20 @@ impl<'a> Emitter<'a> {
                     Some(op) => {
                         let current = self.fresh();
                         self.line(format!("{} {current} = {place};", c_type(&ty)));
-                        let rhs = self.stage(e);
-                        self.apply_op(op, &current, &rhs, &ty, pos)
+                        if op == "+" && ty == Type::Str {
+                            if let Some(arg) =
+                                self.str_int_arg(e).map(|a| a.clone())
+                            {
+                                let n = self.stage(&arg);
+                                format!("gc_concat_int_fast({current}, {n})")
+                            } else {
+                                let rhs = self.stage(e);
+                                self.apply_op(op, &current, &rhs, &ty, pos)
+                            }
+                        } else {
+                            let rhs = self.stage(e);
+                            self.apply_op(op, &current, &rhs, &ty, pos)
+                        }
                     }
                 };
                 self.line(format!("{place} = {value};"));
@@ -1360,8 +1545,20 @@ impl<'a> Emitter<'a> {
                             c_type(&ty),
                             slot_member(&ty)
                         ));
-                        let rhs = self.stage(e);
-                        let combined = self.apply_op(op, &current, &rhs, &ty, pos);
+                        let combined = if op == "+" && ty == Type::Str {
+                            if let Some(arg) =
+                                self.str_int_arg(e).map(|a| a.clone())
+                            {
+                                let n = self.stage(&arg);
+                                format!("gc_concat_int_fast({current}, {n})")
+                            } else {
+                                let rhs = self.stage(e);
+                                self.apply_op(op, &current, &rhs, &ty, pos)
+                            }
+                        } else {
+                            let rhs = self.stage(e);
+                            self.apply_op(op, &current, &rhs, &ty, pos)
+                        };
                         let staged = self.fresh();
                         self.line(format!("{} {staged} = {combined};", c_type(&ty)));
                         staged
@@ -1578,8 +1775,12 @@ impl<'a> Emitter<'a> {
                 for part in parts {
                     let ty = self.ty(part).clone();
                     let value = self.stage(part);
-                    let text = self.value_to_str(&ty, value);
-                    out = format!("gc_concat({out}, {text})");
+                    out = if ty == Type::Int {
+                        format!("gc_concat_int_fast({out}, {value})")
+                    } else {
+                        let text = self.value_to_str(&ty, value);
+                        format!("gc_concat_fast({out}, {text})")
+                    };
                 }
                 out
             }
@@ -1763,9 +1964,13 @@ impl<'a> Emitter<'a> {
                 let mut values = Vec::new();
                 for arg in args { values.push(self.stage(arg)); }
                 let mut param_types = vec!["void *".to_string()];
+                let mut call_values = vec![fn_value.clone()];
+                if let Some(depth) = self.depth_arg() {
+                    param_types.push("gc_int".to_string());
+                    call_values.push(depth);
+                }
                 param_types.extend(params.iter().map(|t| c_type(t).to_string()));
                 let param_types = param_types.join(", ");
-                let mut call_values = vec![fn_value.clone()];
                 call_values.extend(values);
                 self.enter(pos);
                 let call = format!("(({} (*)({})) {fn_value}[0].p)({})", c_type(ret), param_types, call_values.join(", "));
@@ -2062,6 +2267,20 @@ impl<'a> Emitter<'a> {
                 _ => unreachable!("checked in"),
             };
         }
+        if op == "+" && self.ty(left) == &Type::Str {
+            if let Some(arg) = self.str_int_arg(right).map(|a| a.clone()) {
+                let a = self.stage(left);
+                let n = self.stage(&arg);
+                return format!("gc_concat_int_fast({a}, {n})");
+            }
+        }
+        if op == "+" && self.ty(right) == &Type::Str {
+            if let Some(arg) = self.str_int_arg(left).map(|a| a.clone()) {
+                let n = self.stage(&arg);
+                let b = self.stage(right);
+                return format!("gc_int_concat_fast({n}, {b})");
+            }
+        }
         let a = self.stage(left);
         if matches!(op, "&&" | "||") {
             let invert = if op == "||" { "!" } else { "" };
@@ -2161,6 +2380,7 @@ impl<'a> Emitter<'a> {
             param_index += 1;
         }
         let mut call_args: Vec<String> = vec!["0".to_string()];
+        if let Some(depth) = self.depth_arg() { call_args.push(depth); }
         if let Some(receiver) = receiver { call_args.push(receiver); }
         for index in 0..fixed {
             match values[index].take() {
@@ -2243,9 +2463,13 @@ impl<'a> Emitter<'a> {
             let mut values = Vec::new();
             for arg in args { values.push(self.stage(arg)); }
             let mut param_types = vec!["void *".to_string()];
+            let mut call_values = vec![fn_value.clone()];
+            if let Some(depth) = self.depth_arg() {
+                param_types.push("gc_int".to_string());
+                call_values.push(depth);
+            }
             param_types.extend(params.iter().map(|t| c_type(t).to_string()));
             let param_types = param_types.join(", ");
-            let mut call_values = vec![fn_value.clone()];
             call_values.extend(values);
             self.enter(pos);
             let call = format!("(({} (*)({})) {fn_value}[0].p)({})", c_type(&ret), param_types, call_values.join(", "));
@@ -2317,18 +2541,41 @@ impl<'a> Emitter<'a> {
             }
             _ if name.starts_with("channel[") => "gc_channel_new()".to_string(),
             "print" => {
+                // One scalar argument prints directly, without
+                // building a throwaway string first.
+                if args.len() == 1 {
+                    match self.ty(&args[0]) {
+                        Type::Int => return format!("gc_print_int({})", values[0]),
+                        Type::Str => return format!("gc_print_str({})", values[0]),
+                        Type::Bool => return format!("gc_print_bool({})", values[0]),
+                        Type::Float => {
+                            return format!("gc_print_float({})", values[0])
+                        }
+                        Type::Bytes => {
+                            return format!("gc_print_bytes({})", values[0])
+                        }
+                        _ => {}
+                    }
+                }
                 let mut out = format!("gc_string({}, 0)", quoted(""));
                 for (i, (arg, value)) in args.iter().zip(&values).enumerate() {
                     if i > 0 {
-                        out = format!("gc_concat({out}, gc_string({}, 1))", quoted(" "));
+                        out = format!(
+                            "gc_concat_fast({out}, gc_string({}, 1))",
+                            quoted(" ")
+                        );
                     }
                     let ty = self.ty(arg).clone();
-                    let text = if ty == Type::Bytes {
-                        format!("gc_hex({value})")
+                    out = if ty == Type::Int {
+                        format!("gc_concat_int_fast({out}, {value})")
                     } else {
-                        self.value_to_str(&ty, value.clone())
+                        let text = if ty == Type::Bytes {
+                            format!("gc_hex({value})")
+                        } else {
+                            self.value_to_str(&ty, value.clone())
+                        };
+                        format!("gc_concat_fast({out}, {text})")
                     };
-                    out = format!("gc_concat({out}, {text})");
                 }
                 format!("gc_print_str({out})")
             }
@@ -2736,10 +2983,10 @@ impl<'a> Emitter<'a> {
                 let mut auto = 0usize;
                 while let Some(open) = rest.find('{') {
                     if open > 0 {
-                        out = format!("gc_concat({out}, gc_string({}, {}))", quoted(&rest[..open]), open);
+                        out = format!("gc_concat_fast({out}, gc_string({}, {}))", quoted(&rest[..open]), open);
                     }
                     if rest[open..].starts_with("{{") {
-                        out = format!("gc_concat({out}, gc_string({}, 1))", quoted("{"));
+                        out = format!("gc_concat_fast({out}, gc_string({}, 1))", quoted("{"));
                         rest = &rest[open + 2..];
                         continue;
                     }
@@ -2748,12 +2995,20 @@ impl<'a> Emitter<'a> {
                     let index = if inside.is_empty() { let i = auto; auto += 1; i } else { inside.parse::<usize>().expect("checked format index") };
                     let arg = &args[1 + index];
                     let ty = self.ty(arg).clone();
-                    let text = self.value_to_str(&ty, values[1 + index].clone());
-                    out = format!("gc_concat({out}, {text})");
+                    out = if ty == Type::Int {
+                        format!(
+                            "gc_concat_int_fast({out}, {})",
+                            values[1 + index]
+                        )
+                    } else {
+                        let text =
+                            self.value_to_str(&ty, values[1 + index].clone());
+                        format!("gc_concat_fast({out}, {text})")
+                    };
                     rest = &rest[close + 1..];
                 }
                 if !rest.is_empty() {
-                    out = format!("gc_concat({out}, gc_string({}, {}))", quoted(rest), rest.len());
+                    out = format!("gc_concat_fast({out}, gc_string({}, {}))", quoted(rest), rest.len());
                 }
                 out
             }

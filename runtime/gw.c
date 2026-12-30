@@ -4,6 +4,7 @@
 #define GW_RUNTIME_IMPL 1
 #include "gw.h"
 #include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +44,8 @@ typedef struct Block {
     struct Block *prev;
     size_t left;
     size_t capacity;
+    int live; /* collector: a marked object lives in this block */
+    int pad;
     unsigned char bytes[];
 } Block;
 static Block *pool;    /* every block, most recent first */
@@ -61,7 +64,6 @@ static _Atomic int gc_workers_active;
 int gc_workers_active_flag;
 char *gc_arena_top;
 char *gc_arena_limit;
-void *gc_arena_block;
 static void gc_arena_sync(void) {
     if (current) {
         current->left = (size_t)(gc_arena_top - gc_arena_limit);
@@ -71,22 +73,41 @@ static void gc_arena_publish(void) {
     if (current) {
         gc_arena_limit = (char *)current->bytes;
         gc_arena_top = gc_arena_limit + current->left;
-        gc_arena_block = current;
     } else {
         gc_arena_top = gc_arena_limit = NULL;
-        gc_arena_block = NULL;
     }
 }
 static uintptr_t gc_stack_base;
 static gc_int gc_collect_locked(void);
+/* Registry meta packing (see gw.h): size in 24 bits, so an object
+ * larger than that registers as consecutive chunks; every chunk
+ * records its offset inside the block, which is how the collector
+ * finds the block header again. */
 static void gc_register_object(void *ptr, size_t size, Block *block) {
-    if (gc_objects_len == gc_objects_cap) {
-        gc_objects_cap = gc_objects_cap ? gc_objects_cap * 2 : 1024;
-        gc_objects = realloc(gc_objects, gc_objects_cap * sizeof(GcObject));
-        if (!gc_objects) fail(0, "R004 out of memory");
-    }
-    gc_objects[gc_objects_len++] = (GcObject){ptr, size, block, 0, 0};
     gc_bytes_since_collect += (gc_int)size;
+    while (size) {
+        size_t chunk = size > 0xffffff ? 0xffffff : size;
+        if (gc_objects_len == gc_objects_cap) {
+            gc_objects_cap = gc_objects_cap ? gc_objects_cap * 2 : 1024;
+            gc_objects = realloc(gc_objects,
+                                 gc_objects_cap * sizeof(GcObject));
+            if (!gc_objects) fail(0, "R004 out of memory");
+        }
+        unsigned long long offset =
+            (unsigned long long)((char *)ptr - (char *)block->bytes);
+        gc_objects[gc_objects_len++] = (GcObject){
+            ptr, (unsigned long long)chunk | (offset << 25)};
+        ptr = (char *)ptr + chunk;
+        size -= chunk;
+    }
+}
+static size_t gc_object_size(const GcObject *object) {
+    return (size_t)(object->meta & 0xffffff);
+}
+static Block *gc_object_block(const GcObject *object) {
+    size_t offset = (size_t)(object->meta >> 25);
+    return (Block *)((char *)object->ptr - offset -
+                     offsetof(Block, bytes));
 }
 static void *allocate_locked(size_t bytes) {
     if (!bytes) return arena_dummy;
@@ -100,6 +121,7 @@ static void *allocate_locked(size_t bytes) {
         block->prev = pool;
         block->left = 0;
         block->capacity = size;
+        block->live = 0;
         pool = block;
         gc_register_object(block->bytes, size, block);
         return block->bytes;
@@ -113,6 +135,7 @@ static void *allocate_locked(size_t bytes) {
         block->prev = pool;
         block->left = capacity;
         block->capacity = capacity;
+        block->live = 0;
         pool = block;
         gc_arena_sync(); /* freeze old block left before switching */
         current = block;
@@ -362,9 +385,11 @@ static void gc_mark_word(uintptr_t word, size_t **work, size_t *work_len,
     }
     if (lo == 0) return;
     GcObject *object = &gc_objects[gc_sorted[lo - 1]];
-    if (word >= (uintptr_t)object->ptr + object->size || object->marked)
+    if (word >= (uintptr_t)object->ptr + gc_object_size(object) ||
+        (object->meta & (1ULL << 24)))
         return;
-    object->marked = 1;
+    object->meta |= 1ULL << 24;
+    gc_object_block(object)->live = 1;
     if (*work_len == *work_cap) {
         *work_cap = *work_cap ? *work_cap * 2 : 1024;
         *work = realloc(*work, *work_cap * sizeof(size_t));
@@ -389,9 +414,11 @@ static gc_int gc_collect_locked(void) {
     gc_sorted = malloc(gc_objects_len * sizeof(size_t));
     if (!gc_sorted) fail(0, "R004 out of memory");
     for (size_t i = 0; i < gc_objects_len; i++) {
-        gc_objects[i].marked = 0;
+        gc_objects[i].meta &= ~(1ULL << 24);
         gc_sorted[i] = i;
     }
+    for (Block *block = pool; block; block = block->prev)
+        block->live = 0;
     qsort(gc_sorted, gc_objects_len, sizeof(size_t), gc_object_cmp);
     size_t *work = NULL, work_len = 0, work_cap = 0;
     /* Roots: registers (setjmp buffer), stack, map internals. */
@@ -416,7 +443,7 @@ static gc_int gc_collect_locked(void) {
     while (work_len) {
         GcObject *object = &gc_objects[work[--work_len]];
         gc_scan_range((uintptr_t)object->ptr,
-                      (uintptr_t)object->ptr + object->size,
+                      (uintptr_t)object->ptr + gc_object_size(object),
                       &work, &work_len, &work_cap);
         /* Map keys/values live in malloc buffers, not the arena
          * struct. Layout must match struct gc_map exactly:
@@ -440,18 +467,21 @@ static gc_int gc_collect_locked(void) {
     free(work);
     free(gc_sorted);
     gc_sorted = NULL;
-    /* Sweep: free blocks with no marked object. */
+    /* Sweep: free blocks with no marked object. The live flag set
+     * during marking makes this O(blocks + objects); the old sweep
+     * rescanned every object per block and every block per object. */
     gc_int freed = 0;
+    {
+        size_t kept = 0;
+        for (size_t i = 0; i < gc_objects_len; i++)
+            if (gc_object_block(&gc_objects[i])->live)
+                gc_objects[kept++] = gc_objects[i];
+        gc_objects_len = kept;
+    }
     Block **link = &pool;
     while (*link) {
         Block *block = *link;
-        int live = 0;
-        for (size_t i = 0; i < gc_objects_len; i++)
-            if (gc_objects[i].block == block && gc_objects[i].marked) {
-                live = 1;
-                break;
-            }
-        if (live) {
+        if (block->live) {
             link = &block->prev;
         } else {
             *link = block->prev;
@@ -474,18 +504,6 @@ static gc_int gc_collect_locked(void) {
             free(block);
         }
     }
-    /* Drop registry entries whose block was freed: an entry is dead
-     * when its block is no longer in the pool. Mark survivors by
-     * checking membership through the marked flag of a kept block:
-     * rebuild with a block-membership scan (blocks are few). */
-    size_t kept = 0;
-    for (size_t i = 0; i < gc_objects_len; i++) {
-        int member = 0;
-        for (Block *block = pool; block; block = block->prev)
-            if (block == gc_objects[i].block) { member = 1; break; }
-        if (member) gc_objects[kept++] = gc_objects[i];
-    }
-    gc_objects_len = kept;
     gc_arena_publish();
     return freed;
 }
@@ -499,8 +517,10 @@ gc_arr gc_stats(void) {
     pthread_mutex_lock(&gc_arena_mutex);
     gc_int live = 0, garbage = 0, blocks = 0;
     for (size_t i = 0; i < gc_objects_len; i++) {
-        if (gc_objects[i].marked) live += (gc_int)gc_objects[i].size;
-        else garbage += (gc_int)gc_objects[i].size;
+        if (gc_objects[i].meta & (1ULL << 24))
+            live += (gc_int)gc_object_size(&gc_objects[i]);
+        else
+            garbage += (gc_int)gc_object_size(&gc_objects[i]);
     }
     for (Block *block = pool; block; block = block->prev) blocks++;
     gc_int objects = (gc_int)gc_objects_len;
@@ -1248,11 +1268,7 @@ gc_str gc_from_int(gc_int n) {
     /* Manual digits: str(int) is hot in key-building loops and
      * snprintf costs far more than the conversion itself. */
     char tmp[20];
-    int len = 0;
-    unsigned long long v = n < 0 ? 0ULL - (unsigned long long)n
-                                 : (unsigned long long)n;
-    do { tmp[len++] = (char)('0' + v % 10); v /= 10; } while (v);
-    if (n < 0) tmp[len++] = '-';
+    int len = gc_int_digits(n, tmp);
     char *buf = allocate((size_t)len);
     for (int i = 0; i < len; i++) buf[i] = tmp[len - 1 - i];
     return make_str(buf, len, 0, len); /* ASCII: cp == len */
@@ -1509,7 +1525,16 @@ gc_arr gc_append(gc_arr a, const void *elem, int tag) {
         a.len = n;
         return a;
     }
-    gc_int cap = grow_cap(a.len, n);
+    /* Arrays grow x4, strings x2 (grow_cap): an append loop pays
+     * a fresh buffer, a copy, and page faults at every growth, and
+     * immutable buffers cannot be realloc-moved under aliases.
+     * Fewer, larger buffers cut that cost; the spare capacity is
+     * the trade. */
+    gc_int cap = a.len > 8 ? a.len : 8;
+    while (cap < n) {
+        if (cap > LLONG_MAX / 4) fail(0, "R004 allocation too large");
+        cap *= 4;
+    }
     gc_arr out = {grow_alloc(cap, w, n), n, 0, tag, a.aux, cap};
     if (a.tag == GC_RANGE) {
         for (gc_int i = 0; i < a.len; ++i) ((gc_int *)out.data)[i] = a.first + i;
@@ -5436,6 +5461,7 @@ typedef struct {
     int nranges;
     int negate;
     unsigned char ascii[128]; /* raw membership for cp < 128 */
+    unsigned char ascii_eff[128]; /* membership with negate applied */
 } GwreClass;
 
 typedef struct {
@@ -5663,6 +5689,8 @@ static int gwre_add_class(GwreParser *p, GwreRangeVec *rv, int negate) {
         for (long c2 = cls->ranges[r2].lo < 0 ? 0 : cls->ranges[r2].lo;
              c2 <= cls->ranges[r2].hi && c2 < 128; c2++)
             cls->ascii[c2] = 1;
+    for (int c2 = 0; c2 < 128; c2++)
+        cls->ascii_eff[c2] = (unsigned char)(cls->ascii[c2] != negate);
     rv->v = NULL;
     rv->n = rv->cap = 0;
     return p->nclasses++;
@@ -6343,6 +6371,20 @@ typedef struct {
     int charge; /* step-budget charge for one addthread call */
 } GwreClosure;
 
+/* Deterministic sequence fast path: a concat of quantified ASCII
+ * char/class atoms (min >= 1, no groups/alternation/asserts) whose
+ * neighbouring byte sets are disjoint. Then every atom boundary in a
+ * match is forced to a run end, so leftmost-first Pike semantics
+ * reduce to run scanning: O(text x atoms), no backtracking, and the
+ * greedy/lazy choice only matters for the last atom (greedy takes
+ * the longest allowed run prefix, lazy the minimum). Anything else
+ * keeps the Pike VM below. */
+typedef struct {
+    unsigned char set[256]; /* bytes >= 128 are never in the set */
+    int min, max;           /* max -1 = unbounded */
+    int greedy;
+} GwreSeqAtom;
+
 struct gwre_prog {
     GwreInst *inst;
     int ninst;
@@ -6355,10 +6397,13 @@ struct gwre_prog {
     GwreClosure *closures;
     GwreClosureEntry *entries_pool;
     unsigned char first_ascii[128];
+    unsigned char first_table[256]; /* first_ascii + stop on >= 128 */
     int first_any;
     int all_static; /* no dynamic closure: fast addthread everywhere */
     int start_pcs[16];
     int nstart; /* -1 = dynamic/too many: never skip injection */
+    GwreSeqAtom *seq; /* non-NULL: deterministic sequence fast path */
+    int nseq;
 };
 
 typedef struct {
@@ -6647,7 +6692,7 @@ static int gwre_prog_build_tables(gwre_prog *prog) {
     for (i = 0; i < ninst; i++) {
         GwreInst *in = &prog->inst[i];
         if (in->op == GWRE_OP_CLASS) {
-            in->ascii = prog->classes[in->x].ascii;
+            in->ascii = prog->classes[in->x].ascii_eff;
             in->negate = prog->classes[in->x].negate;
         }
     }
@@ -6759,7 +6804,85 @@ static int gwre_prog_build_tables(gwre_prog *prog) {
         for (i = 0; i < prog->nstart; i++)
             prog->start_pcs[i] = prog->closures[0].entries[i].pc;
     }
+    for (i = 0; i < 128; i++) prog->first_table[i] = prog->first_ascii[i];
+    for (i = 128; i < 256; i++) prog->first_table[i] = 1;
     return 1;
+}
+
+/* Build the deterministic-sequence descriptor from the AST, or leave
+ * prog->seq NULL when the pattern is not eligible (see GwreSeqAtom).
+ * Classes must be positive ASCII-only (node->cp == 1, set by the
+ * parser); a negated or non-ASCII class could match a codepoint the
+ * byte scanner would skip, so it stays on the Pike VM. */
+static int gwre_seq_atom(GwreNode *node, const GwreClass *classes,
+                         GwreSeqAtom *atom) {
+    GwreNode *inner = node;
+    atom->min = 1;
+    atom->max = 1;
+    atom->greedy = 1;
+    if (node->type == GWRE_NODE_REPEAT) {
+        if (node->min < 1) return 0;
+        atom->min = node->min;
+        atom->max = node->max;
+        atom->greedy = node->greedy;
+        inner = node->child;
+    }
+    memset(atom->set, 0, sizeof atom->set);
+    if (inner->type == GWRE_NODE_CHAR) {
+        if (inner->cp < 0 || inner->cp >= 128) return 0;
+        atom->set[inner->cp] = 1;
+        if (inner->fold) {
+            atom->set[gwre_fold(inner->cp)] = 1;
+            atom->set[gwre_unfold(inner->cp)] = 1;
+        }
+        return 1;
+    }
+    if (inner->type == GWRE_NODE_CLASS) {
+        const GwreClass *cls = &classes[inner->cls];
+        int any = 0;
+        if (!inner->cp) return 0; /* negated or non-ASCII class */
+        for (int c = 0; c < 128; c++)
+            if (gwre_class_match(cls, c, inner->fold)) {
+                atom->set[c] = 1;
+                any = 1;
+            }
+        return any;
+    }
+    return 0;
+}
+
+static int gwre_seq_collect(GwreNode *node, const GwreClass *classes,
+                            GwreSeqAtom *atoms, int *n, int cap) {
+    if (node->type == GWRE_NODE_EMPTY ||
+        node->type == GWRE_NODE_DIRECTIVE)
+        return 1;
+    if (node->type == GWRE_NODE_CONCAT) {
+        for (int i = 0; i < node->nkids; i++)
+            if (!gwre_seq_collect(node->kids[i], classes, atoms, n, cap))
+                return 0;
+        return 1;
+    }
+    if (node->type == GWRE_NODE_GROUP && node->group < 0)
+        return gwre_seq_collect(node->child, classes, atoms, n, cap);
+    if (*n >= cap) return 0;
+    if (!gwre_seq_atom(node, classes, &atoms[*n])) return 0;
+    (*n)++;
+    return 1;
+}
+
+static void gwre_prog_build_seq(gwre_prog *prog, GwreNode *ast) {
+    GwreSeqAtom atoms[32];
+    int n = 0;
+    if (prog->ngroups != 0 || !ast) return;
+    if (!gwre_seq_collect(ast, prog->classes, atoms, &n, 32) || n == 0)
+        return;
+    for (int i = 1; i < n; i++)
+        for (int c = 0; c < 128; c++)
+            if (atoms[i - 1].set[c] && atoms[i].set[c]) return;
+    prog->seq = malloc((size_t)n * sizeof *prog->seq);
+    if (!prog->seq) return; /* OOM here only loses the fast path */
+    memcpy(prog->seq, atoms, (size_t)n * sizeof *prog->seq);
+    prog->nseq = n;
 }
 
 int gwre_compile_ex(const char *pattern, long pattern_len,
@@ -6836,8 +6959,8 @@ int gwre_compile_ex(const char *pattern, long pattern_len,
         /* stash in compiler-adjacent globals via prog below */
         c.req_byte = rb; c.req_off = ro;
     }
-    gwre_node_free(ast);
     if (c.err_code) {
+        gwre_node_free(ast);
         free(c.inst);
         for (i = 0; i < p.nclasses; i++) free(p.classes[i].ranges);
         free(p.classes);
@@ -6845,6 +6968,7 @@ int gwre_compile_ex(const char *pattern, long pattern_len,
     }
     prog = calloc(1, sizeof *prog);
     if (!prog) {
+        gwre_node_free(ast);
         free(c.inst);
         for (i = 0; i < p.nclasses; i++) free(p.classes[i].ranges);
         free(p.classes);
@@ -6860,10 +6984,13 @@ int gwre_compile_ex(const char *pattern, long pattern_len,
     prog->req_byte = c.req_byte;
     prog->req_off = c.req_off;
     if (!gwre_prog_build_tables(prog)) {
+        gwre_node_free(ast);
         gwre_free(prog);
         gwre_set_err(err, err_cap, "regex: out of memory");
         return GWRE_ERR_NOMEM;
     }
+    gwre_prog_build_seq(prog, ast);
+    gwre_node_free(ast);
     *out = prog;
     return GWRE_OK;
 }
@@ -6881,6 +7008,7 @@ void gwre_free(gwre_prog *prog) {
     if (prog->closures && !prog->entries_pool)
         for (i = 0; i < prog->ninst; i++) free(prog->closures[i].entries);
     free(prog->entries_pool);
+    free(prog->seq);
     free(prog->closures);
     free(prog->inst);
     for (i = 0; i < prog->nclasses; i++) free(prog->classes[i].ranges);
@@ -6934,7 +7062,8 @@ typedef struct {
     long err_cap;
 } GwreVM;
 
-static void gwre_tlist_clear(GwreVM *vm, GwreTList *list) {
+static __attribute__((always_inline)) inline void gwre_tlist_clear(
+        GwreVM *vm, GwreTList *list) {
     list->n = 0;
     if (++list->gen == INT_MAX) {
         memset(list->visited, 0, (size_t)vm->prog->ninst * sizeof(int));
@@ -7092,13 +7221,10 @@ static __attribute__((always_inline)) inline void gwre_addthread(
         return;
     }
     const GwreClosure *cl = &vm->prog->closures[pc];
+    /* The step-limit check is hoisted to gwre_vm_search (once per
+     * position): one position adds at most ninst+1 threads, so the
+     * budget still bounds total work and the error is the same. */
     *steps += cl->charge;
-    if (*steps > vm->prog->limits.max_steps) {
-        vm->err_code = GWRE_ERR_LIMIT;
-        gwre_set_err(vm->err, vm->err_cap,
-                     "regex: step limit exceeded (pattern/text too costly)");
-        return;
-    }
     long *dst = list->caps_base + (size_t)list->n * vm->ncaps;
     int gen = list->gen;
     for (int i = 0; i < cl->n; i++) {
@@ -7123,8 +7249,94 @@ static inline int gwre_inst_matches(GwreVM *vm, const GwreInst *in, long cp) {
         return in->dotall || cp != 10;
     case GWRE_OP_CLASS:
         if (cp >= 0 && cp < 128 && !in->fold)
-            return in->ascii[cp] != in->negate;
+            return in->ascii[cp];
         return gwre_class_match(&vm->prog->classes[in->x], cp, in->fold);
+    }
+    return 0;
+}
+
+/* Deterministic-sequence search (see GwreSeqAtom). The first atom's
+ * run fixes the only candidate start in that run: with a following
+ * atom, the first atom must end exactly at its run end (a shorter
+ * take would put a first-set byte where the disjoint second set must
+ * match), so the leftmost feasible start is run_start, or
+ * run_end - max when the run is longer than max. Later atoms are
+ * forced the same way; only the last atom chooses greedy-longest vs
+ * lazy-minimum. A failed attempt resumes after the first run, so
+ * total work is O(text x atoms) even on adversarial text like a
+ * megabyte of letters with no digits. Steps are charged per byte
+ * examined (x2, roughly Pike's per-position thread charge) so the
+ * shared step budget still bounds the operation. */
+static int gwre_seq_search(GwreVM *vm, long start_pos, gwre_span *spans) {
+    const gwre_prog *prog = vm->prog;
+    const GwreSeqAtom *atoms = prog->seq;
+    const unsigned char *text = vm->text;
+    long len = vm->len;
+    long pos = start_pos;
+    long examined = 0;
+    while (pos < len) {
+        long run_start = pos, run_end, s, cur;
+        int i, ok = 1;
+        while (run_start < len && !atoms[0].set[text[run_start]])
+            run_start++;
+        if (run_start >= len) { examined += len - pos; break; }
+        run_end = run_start + 1;
+        while (run_end < len && atoms[0].set[text[run_end]]) run_end++;
+        examined += run_end - pos;
+        s = run_start;
+        if (prog->nseq > 1 && atoms[0].max >= 0 &&
+            run_end - s > atoms[0].max)
+            s = run_end - atoms[0].max;
+        if (run_end - s < atoms[0].min) { pos = run_end; continue; }
+        cur = run_end;
+        for (i = 1; i < prog->nseq; i++) {
+            long e = cur, cnt, take;
+            while (e < len && atoms[i].set[text[e]]) e++;
+            examined += e - cur;
+            cnt = e - cur;
+            if (cnt < atoms[i].min) { ok = 0; break; }
+            if (i + 1 < prog->nseq) {
+                if (atoms[i].max >= 0 && cnt > atoms[i].max) {
+                    ok = 0;
+                    break;
+                }
+                cur = e;
+            } else {
+                take = atoms[i].greedy
+                    ? (atoms[i].max >= 0 && cnt > atoms[i].max
+                           ? atoms[i].max : cnt)
+                    : atoms[i].min;
+                cur += take;
+            }
+        }
+        if (ok) {
+            long end = cur;
+            if (prog->nseq == 1) {
+                long cnt = run_end - s;
+                end = s + (atoms[0].greedy
+                    ? (atoms[0].max >= 0 && cnt > atoms[0].max
+                           ? atoms[0].max : cnt)
+                    : atoms[0].min);
+            }
+            vm->steps += examined * 2 + prog->nseq;
+            if (vm->steps > prog->limits.max_steps) {
+                vm->err_code = GWRE_ERR_LIMIT;
+                gwre_set_err(vm->err, vm->err_cap,
+                    "regex: step limit exceeded (pattern/text too costly)");
+                return GWRE_ERR_LIMIT;
+            }
+            if (spans) { spans[0].start = s; spans[0].end = end; }
+            return 1;
+        }
+        pos = run_end;
+        if (examined > prog->limits.max_steps) break;
+    }
+    vm->steps += examined * 2;
+    if (vm->steps > prog->limits.max_steps) {
+        vm->err_code = GWRE_ERR_LIMIT;
+        gwre_set_err(vm->err, vm->err_cap,
+            "regex: step limit exceeded (pattern/text too costly)");
+        return GWRE_ERR_LIMIT;
     }
     return 0;
 }
@@ -7143,6 +7355,7 @@ static int gwre_vm_search(GwreVM *vm, long start_pos, gwre_span *spans) {
     long len = vm->len;
     long steps = vm->steps;
     GwreTList *clist = &vm->clist, *nlist = &vm->nlist;
+    if (prog->seq) return gwre_seq_search(vm, start_pos, spans);
     if (vm->ncaps > 66) {
         caps0 = malloc((size_t)vm->ncaps * sizeof(long));
         match_caps = malloc((size_t)vm->ncaps * sizeof(long));
@@ -7159,6 +7372,17 @@ static int gwre_vm_search(GwreVM *vm, long start_pos, gwre_span *spans) {
     for (;;) {
         long cp = -1;
         int cplen = 0;
+        if (!matched && clist->n == 0 && !prog->first_any && sp < len &&
+            !prog->first_table[text[sp]]) {
+            /* No live thread and this byte cannot start a match:
+             * skip straight to the next candidate byte. first_any is
+             * set whenever an empty match, an assert, ANY, or a
+             * non-ASCII first atom is reachable from the start, so
+             * this cannot skip a match start (bytes >= 128 stop the
+             * scan via first_table). */
+            do { sp++; } while (sp < len && !prog->first_table[text[sp]]);
+            if (sp >= len) break;
+        }
         if (sp < len) {
             unsigned char b0 = text[sp];
             if (b0 < 128) { cp = b0; cplen = 1; }
@@ -7190,12 +7414,36 @@ static int gwre_vm_search(GwreVM *vm, long start_pos, gwre_span *spans) {
             if (!covered) {
                 gwre_addthread(vm, clist, 0, sp, caps0, &steps);
                 if (vm->err_code) break;
+                if (steps > prog->limits.max_steps) {
+                    vm->err_code = GWRE_ERR_LIMIT;
+                    gwre_set_err(vm->err, vm->err_cap,
+                        "regex: step limit exceeded (pattern/text too costly)");
+                    break;
+                }
             }
         }
         gwre_tlist_clear(vm, nlist);
         for (i = 0; i < clist->n; i++) {
             GwreThread *th = &clist->t[i];
             const GwreInst *in = &inst[th->pc];
+            if (in->op == GWRE_OP_CLASS) {
+                /* Most live threads sit on a class; test it inline
+                 * instead of through the generic matcher. */
+                int hit = 0;
+                if (sp < len) {
+                    if (cp >= 0 && cp < 128 && !in->fold)
+                        hit = in->ascii[cp];
+                    else
+                        hit = gwre_class_match(&prog->classes[in->x], cp,
+                                               in->fold);
+                }
+                if (hit) {
+                    gwre_addthread(vm, nlist, th->pc + 1, sp + cplen,
+                                   th->caps, &steps);
+                    if (vm->err_code) break;
+                }
+                continue;
+            }
             if (in->op == GWRE_OP_MATCH) {
                 if (vm->ncaps == 2) {
                     match_caps[0] = th->caps[0];
@@ -7212,6 +7460,12 @@ static int gwre_vm_search(GwreVM *vm, long start_pos, gwre_span *spans) {
             }
         }
         if (vm->err_code) break;
+        if (steps > prog->limits.max_steps) {
+            vm->err_code = GWRE_ERR_LIMIT;
+            gwre_set_err(vm->err, vm->err_cap,
+                "regex: step limit exceeded (pattern/text too costly)");
+            break;
+        }
         {
             GwreTList *tmp = clist;
             clist = nlist;
@@ -7291,7 +7545,8 @@ int gwre_find_all(const gwre_prog *prog, const char *text, long text_len,
         return GWRE_ERR_NOMEM;
     }
     while (pos <= text_len) {
-        rc = gwre_vm_search(&vm, pos, tmp);
+        rc = prog->seq ? gwre_seq_search(&vm, pos, tmp)
+                       : gwre_vm_search(&vm, pos, tmp);
         if (rc <= 0) break;
         if (count >= prog->limits.max_matches) {
             rc = GWRE_ERR_LIMIT;
@@ -7299,7 +7554,13 @@ int gwre_find_all(const gwre_prog *prog, const char *text, long text_len,
             break;
         }
         if (count == cap) {
-            long ncap = cap ? cap * 2 : 16;
+            /* Presize from the text length so dense find_all does not
+             * pay repeated realloc copies; bounded, and the buffer is
+             * freed with the result either way. */
+            long ncap = cap ? cap * 2
+                            : (text_len / 32 < 16 ? 16
+                               : text_len / 32 > 4096 ? 4096
+                                                      : text_len / 32);
             gwre_span *v = realloc(spans,
                                    (size_t)(ncap * stride) * sizeof *v);
             if (!v) {
@@ -7310,7 +7571,9 @@ int gwre_find_all(const gwre_prog *prog, const char *text, long text_len,
             spans = v;
             cap = ncap;
         }
-        memcpy(spans + count * stride, tmp, (size_t)stride * sizeof *tmp);
+        if (stride == 1) spans[count] = tmp[0];
+        else memcpy(spans + count * stride, tmp,
+                    (size_t)stride * sizeof *tmp);
         count++;
         if (tmp[0].end > tmp[0].start) {
             pos = tmp[0].end;
@@ -7698,7 +7961,8 @@ static void gc_regex_release(GcRegexEntry *entry) {
  * are immutable and growable-buffer extension never rewrites bytes
  * below an existing length. Anything from malloc/stack must go
  * through gc_sb_finish, which copies into the arena. */
-static gc_str gc_regex_span_str(gc_str text, gwre_span span) {
+static __attribute__((always_inline)) inline gc_str gc_regex_span_str(
+        gc_str text, gwre_span span) {
     if (span.start < 0) return gc_string("", 0);
     gc_int len = span.end - span.start;
     const char *data = text.data + span.start;

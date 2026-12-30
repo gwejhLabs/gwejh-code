@@ -68,7 +68,8 @@ print(user.greet(), total([1, 2, 3]))
   `exec_params`/`query_params`, `tx(handler)` transactions),
   `std:ui` (terminal table/menu/choose/confirm/progress; no GUI),
   `std:ai`, `std:image`, `std:audio`, `std:math`, `std:path`,
-  `std:text`, `std:time`, `std:uuid`, `std:base32`, `std:jsonpath`.
+  `std:text`, `std:time`, `std:uuid`, `std:base32`, `std:jsonpath`,
+  `std:heap`, `std:bloom`, `std:trie`.
   Full list in STDLIB.md; examples in `examples/stdlib3.gw` and
   `examples/sqlite.gw`.
 - Self-hosting checker (`selfhost/checker.gw`, 1.5.1): follows

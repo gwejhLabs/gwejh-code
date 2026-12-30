@@ -69,7 +69,8 @@ examples/jadwal.gw examples/kasir.gw examples/nilai-siswa.gw
 examples/ownership.gw examples/rekap.gw examples/sqlite.gw
 examples/stdlib.gw examples/stdlib2.gw examples/stdlib3.gw
 examples/stdlib4.gw examples/stdlib5.gw examples/stdlib6.gw
-examples/stdlib7.gw examples/stdlib8.gw examples/stok.gw
+examples/stdlib7.gw examples/stdlib8.gw examples/stdlib9.gw
+examples/stok.gw
 examples/voucher.gw examples/wasm.gw examples/wasm2.gw
 examples/wasm3.gw examples/wasm4.gw examples/wasm5.gw
 examples/wasm6.gw examples/wasm7.gw guide.gw guide-mini.gw
@@ -222,6 +223,31 @@ count=$((count + 1))
 for spec in "std-arg.gw|argument 'xs': expected [float], got int" \
     "std-count.gw|'math_mean' expects 1 arguments, got 0" \
     "std-method.gw|argument 'text': expected str, got int"; do
+    file=${spec%%|*}; want=${spec#*|}
+    if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
+        echo "gw check harus menolak $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-rust.txt
+    if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
+        echo "checker.gw harus menolak $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-gw.txt
+    count=$((count + 1))
+done
+
+# Modul std heap/bloom/trie: pemakaian benar diterima dua-duanya;
+# argumen salah pada tiap modul ditolak dua-duanya, pesan inti sama.
+printf 'import "std:heap"\nimport "std:bloom"\nimport "std:trie"\nlet h = heap_new()\nh.push("x", 1)\nlet b = bloom_new(128, 3)\nb.add("x")\nlet t = trie_new()\nprint(h.peek(), b.has("x"), t.complete("x", 0))\n' > /tmp/gw-check-import/std9-ok.gw
+./gw check /tmp/gw-check-import/std9-ok.gw
+./gw run selfhost/checker.gw -- /tmp/gw-check-import/std9-ok.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+count=$((count + 1))
+printf 'import "std:heap"\nlet h = heap_new()\nh.push("x", "high")\n' > /tmp/gw-check-import/std9-heap.gw
+printf 'import "std:bloom"\nprint(bloom_new("big", 7))\n' > /tmp/gw-check-import/std9-bloom.gw
+printf 'import "std:trie"\nlet t = trie_new()\nprint(t.complete("me", "two"))\n' > /tmp/gw-check-import/std9-trie.gw
+for spec in "std9-heap.gw|argument 'priority': expected int, got str" \
+    "std9-bloom.gw|argument 'size_bits': expected int, got str" \
+    "std9-trie.gw|argument 'limit': expected int, got str"; do
     file=${spec%%|*}; want=${spec#*|}
     if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
         echo "gw check harus menolak $file" >&2; exit 1

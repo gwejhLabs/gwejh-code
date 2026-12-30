@@ -1484,7 +1484,7 @@ fn wasm_str_arrays() {
     // are named errors, never invalid WAT.
     for (source, needle) in [
         ("let xs = [\"a\", 1]\nprint(xs[0])", "mixes str and int"),
-        ("print(len([[1]]))", "only [int], [str], [float], and [bool]"),
+        ("let xs = [(1, 2)]\nprint(len(xs))", "tuple"),
         ("let xs = [\"a\"]\nprint(xs[\"a\"])", "array index must be int"),
     ] {
         let bad = Project::new(source);
@@ -1567,6 +1567,42 @@ fn stdlib_cache_ratelimit_diff() {
 }
 
 #[test]
+fn stdlib_heap_bloom_trie() {
+    let out = run(
+        "import \"std:heap\"\nimport \"std:bloom\"\n\
+         import \"std:trie\"\n\
+         let h = heap_new()\n\
+         h.push(\"deploy\", 2)\nh.push(\"backup\", 1)\n\
+         h.push(\"report\", 2)\nh.push(\"alert\", 0)\n\
+         print(h.peek(), h.peek_priority(), h.size())\n\
+         while !h.empty() { print(h.pop()) }\n\
+         print(h.empty(), is_none(h.pop()))\n\
+         let b = bloom_new(1024, 7)\n\
+         b.add(\"kopi\")\nb.add(\"teh\")\n\
+         print(b.has(\"kopi\"), b.has(\"susu\"), b.count())\n\
+         b.clear()\nprint(b.has(\"kopi\"), b.count())\n\
+         let t = trie_new()\n\
+         print(t.add(\"menu\"), t.add(\"mention\"), \
+         t.add(\"message\"), t.add(\"menu\"))\n\
+         print(t.size(), t.has(\"message\"), t.has(\"mess\"), \
+         t.has_prefix(\"men\"))\n\
+         print(t.complete(\"me\", 0))\n\
+         print(t.del(\"menu\"), t.has(\"menu\"), t.size())",
+    );
+    for needle in ["some(alert) some(0) 4", "some(alert)",
+                   "some(backup)", "some(deploy)", "some(report)",
+                   "true true", "true false 2", "false 0",
+                   "true true true false", "3 true false true",
+                   "[mention, menu, message]", "true false 2"] {
+        assert!(out.contains(needle), "missing {needle}: {out}");
+    }
+    // Order matters: equal priorities pop in insertion order.
+    let deploy = out.find("some(deploy)").unwrap();
+    let report = out.find("some(report)").unwrap();
+    assert!(deploy < report, "stable tie order: {out}");
+}
+
+#[test]
 fn wasm_float_bool_arrays() {
     let project = Project::new(
         "let skor = [0.5, 1.25, 2.5]\nprint(sum(skor))\n\
@@ -1599,6 +1635,104 @@ fn wasm_unsupported_constructs_error_by_name() {
     ] {
         let project = Project::new(source);
         let out = execute(&mut project.gw("wasm"), false);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(needle), "{source:?}: {err}");
+    }
+}
+
+#[test]
+fn wasm_nested_optional_result_arrays() {
+    // Nested arrays, [int?]/[int!], a record holding them, and
+    // optionals/results holding arrays or a record all emit WAT;
+    // examples/wasm8.gw is the byte-identical native/Wasm run.
+    let project = Project::new(
+        "enum Status { Pending, Done }\n\
+         record Produk { nama: str, stok: int = 0 }\n\
+         record Gudang { utama: Produk?, cadangan: Produk!, \
+         rak: [[int]] = [[1, 2], []], skor: [int?] = [none, 4], \
+         hasil: [int!] }\n\
+         fn total(xs: [[int]] = [[10], [20, 30]]) -> int { let t = 0\n\
+         for row in xs { t += sum(row) }\nreturn t }\n\
+         let matriks = [[1, 2], [3], []]\nprint(matriks)\n\
+         print(total())\nprint(total(matriks))\n\
+         print(append(matriks, [4])[3][0])\n\
+         let mungkin: [int?] = [1, none, 3]\nprint(mungkin)\n\
+         print(mungkin[1] ?? -1)\nprint(append(mungkin, none)[3] ?? -1)\n\
+         print(append(mungkin, 7)[3] ?? -1)\n\
+         let hasil: [int!] = [ok(10), err(\"gagal\")]\nprint(hasil)\n\
+         print(append(hasil, err(\"lagi\"))[2])\n\
+         let langsung = [ok(1), err(\"x\")]\nprint(langsung[1])\n\
+         let status: [Status?] = [Status.Done, none]\nprint(status)\n\
+         let g = Gudang{utama: Produk{nama: \"kopi\", stok: 4}, \
+         cadangan: ok(Produk{nama: \"teh\"}), hasil: [ok(5)]}\n\
+         print(g.utama?.nama ?? \"-\")\nprint(g.rak[0][1])\n\
+         print(g.skor[1] ?? -1)\nprint(g.hasil[0])\n\
+         let rak: [[int]]? = [[5, 6], [7]]\nprint(rak)\n\
+         if let rows = rak { print(rows[1][0]) }\n\
+         let skor: [int?]? = [1, none]\nprint(skor)\n\
+         let rak_hasil: [[int]]! = ok([[8]])\nprint(rak_hasil)\n\
+         let skor_hasil: [int!]! = ok([ok(3), err(\"e\")])\n\
+         print(skor_hasil)\n\
+         let produk: Produk? = Produk{nama: \"susu\", stok: 3}\n\
+         print(produk)\n\
+         let produk_hasil: Produk! = ok(Produk{nama: \"gula\"})\n\
+         print(produk_hasil)\n\
+         let daftar: [Produk?] = [Produk{nama: \"kopi\"}, none]\n\
+         print(daftar)\n\
+         let sama: [int?] = [1, none, 3]\n\
+         print(str(mungkin == sama))\n\
+         print(str(matriks == [[1, 2], [3], []]))",
+    );
+    let out = execute(&mut project.gw("wasm"), true);
+    let wat = String::from_utf8(out.stdout).unwrap();
+    for needle in ["$arr_alloc", "$arr_append", "$str_concat", "(param $xs i32)"] {
+        assert!(wat.contains(needle), "missing {needle}: {wat}");
+    }
+    // The same program natively, for the container formatting
+    // the Wasm print/str code reproduces.
+    let out = execute(&mut project.gw("run"), true);
+    let text = String::from_utf8(out.stdout).unwrap();
+    for needle in [
+        "[[1, 2], [3], []]",
+        "[[1], [], [3]]",
+        "[[10], [gagal, gagal]]",
+        "[[1], []]",
+        "some([[5, 6], [7]])",
+        "some([[1], []])",
+        "ok([[8]])",
+        "ok([[3], [e, e]])",
+        "some(Produk{nama: susu, stok: 3})",
+        "ok(Produk{nama: gula, stok: 0})",
+        "[[Produk{nama: kopi, stok: 0}], []]",
+    ] {
+        assert!(text.contains(needle), "missing {needle}: {text}");
+    }
+    // Containers holding a float or a map, a self-containing
+    // record print, slices, spread, comprehensions, and map
+    // values other than int still error by name.
+    for (source, needle) in [
+        ("print([1.5])", "print of [float]"),
+        ("print([{\"a\": 1}])", "print of [{str:int}]"),
+        (
+            "record Node { v: int, kids: [Node] = [] }\n\
+             print(Node{v: 1})",
+            "print of Node",
+        ),
+        ("let xs = [[1], [2]]\nprint(len(xs[1:]))", "slice"),
+        ("let xs = [[1]]\nprint(len([...xs, [2]]))", "spread"),
+        ("print(len([ [x] for x in [1, 2] ]))", "comprehension"),
+        (
+            "let m: {str: [int]} = {\"a\": [1]}\nprint(m[\"a\"][0])",
+            "{str:[int]}",
+        ),
+        ("let xs = [\"a\", 1]\nprint(xs[0])", "mixes str and int"),
+        (
+            "let xs: [[int]] = [[1], [\"a\"]]\nprint(xs[0][0])",
+            "mixes int and str",
+        ),
+    ] {
+        let bad = Project::new(source);
+        let out = execute(&mut bad.gw("wasm"), false);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(needle), "{source:?}: {err}");
     }

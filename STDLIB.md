@@ -687,3 +687,41 @@ elapsed time (capped) and spends one token;
 `diff_lines(before, after) -> [str]` with `  `/`- `/`+ `
 prefixes (LCS, quadratic in line count), `diff_changed` and
 `diff_count`. See `examples/stdlib7.gw`.
+
+## Built-in modules (heap, bloom, trie)
+
+### `std:heap`
+
+`heap_new() -> Heap` is a min-heap priority queue of strings:
+`push(value, priority)`, `pop() -> str?` and `peek() -> str?`
+take the smallest priority first, `peek_priority() -> int?`
+reads that priority without removing it, and `size()`,
+`empty()`, `clear()` report or reset the queue. Equal
+priorities pop in insertion order, so scheduling is stable.
+Push and pop are logarithmic. See `examples/stdlib9.gw`.
+
+### `std:bloom`
+
+`bloom_new(size_bits, hashes) -> Bloom` is a Bloom filter for
+strings: `add(text)`, `has(text) -> bool`, `count() -> int`
+(add calls, duplicates included), `capacity() -> int` (bits),
+`load() -> float` (fraction of bits set), and `clear()`.
+`has` never returns a false negative for added text, but may
+return a false positive, so use it as a cheap "probably seen"
+gate before an exact lookup. Positions come from double
+hashing over one SHA-256 digest. Roughly 10 bits per expected
+item with 7 hashes gives about 1% false positives.
+`size_bits` is clamped to 64..1048576 and `hashes` to 1..16
+(`hashes <= 0` means 3). See `examples/stdlib9.gw`.
+
+### `std:trie`
+
+`trie_new() -> Trie` is a prefix tree of strings for
+autocomplete and command completion: `add(word) -> bool`
+(true only for a new word; the empty word is ignored),
+`has(word) -> bool`, `has_prefix(prefix) -> bool`,
+`complete(prefix, limit) -> [str]` (sorted matches;
+`limit <= 0` means all of them), `del(word) -> bool` (unmarks
+the word, shared prefix nodes stay), `size() -> int`, and
+`clear()`. Matching is exact and case-sensitive, per code
+point. See `examples/stdlib9.gw`.

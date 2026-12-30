@@ -453,8 +453,17 @@ const char gc_file").nth(1).unwrap_or(source);
     // Inline fast paths in gw.h call these only on the slow branch;
     // generated C names the wrapper, not the runtime symbol.
     let mut idents = idents;
-    if idents.contains("gc_append_int") { idents.insert("gc_append"); }
-    if idents.contains("gc_concat_fast") { idents.insert("gc_concat"); }
+    if idents.contains("gc_append_int") || idents.contains("gc_append_inplace") {
+        idents.insert("gc_append");
+    }
+    if idents.contains("gc_concat_fast")
+        || idents.contains("gc_concat_int_fast")
+        || idents.contains("gc_int_concat_fast")
+        || idents.contains("gc_concat_inplace")
+        || idents.contains("gc_concat_int_inplace")
+    {
+        idents.insert("gc_concat");
+    }
     if idents.contains("gc_mul_fast") { idents.insert("gc_mul"); }
     if idents.contains("gc_div_fast") || idents.contains("gc_mod_fast") {
         idents.insert("gc_div_zero");

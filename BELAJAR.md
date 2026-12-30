@@ -1878,3 +1878,15 @@ Wasm dapat `[Record]`, `[Enum]`, dan `append`
 (`examples/wasm7.gw`). Checker self-hosting mencakup closure,
 catch bertipe/finally, FFI, generik, dan cek subtype — 51 berkas
 parser, 70 kasus checker. Contoh `examples/stdlib8.gw`.
+
+## 58. Versi 1.6.5 — regex/runtime cepat, Wasm bersarang, heap/bloom/trie
+
+Jalur cepat regex sekuens deterministik: find-all 56,9 ms lawan
+PHP PCRE 71,4 ms (median 15 kali, run yang sama). Budget
+kedalaman panggilan di register, append/concat di tempat,
+`s + str(n)` menyatu, registry GC separuh: fib 21,2, append
+16,8, concat 5,4, map 65,7 ms (`--release`). Array Wasm
+bersarang dan menampung optional/result
+(`examples/wasm8.gw`). Modul baru `std:heap`, `std:bloom`,
+`std:trie` (`examples/stdlib9.gw`); checker mencakup 53 berkas
+parser, 75 kasus.

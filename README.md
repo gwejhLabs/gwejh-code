@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.6.4-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.6.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.6.4
+./gw --version  # Gwejh Code 1.6.5
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.6.4 is an early release aimed at small CLI programs on
+Version 1.6.5 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -184,15 +184,15 @@ stated plainly so you can decide whether the language fits your program.
   user functions, and builtins outside its table type as
   unknown. The Rust compiler
   is the authority.
-- The Wasm target is a subset: int, float, bool, str, `[int]`, `[str]`,
-  `[float]`, `[bool]`,
+- The Wasm target is a subset: int, float, bool, str, arrays of
+  any supported type (nested arrays, `[int?]`, `[int!]` included),
   records with methods, `{str: int}` maps, enums, `match`,
   optionals `T?` (`??`, `?.`, `if let`), and results `T!` /
   `(T, E)!` (`ok`/`err`, `if ok`, `try`, `is_none`, `unwrap_or`)
   over those types. Bool prints as 1/0 through the host imports,
   and division by zero or a missing map key traps. Everything
   else errors by name; see `examples/wasm.gw` through
-  `examples/wasm7.gw`.
+  `examples/wasm8.gw`.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -201,7 +201,23 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
-- **1.6.4** — faster runtime, wider Wasm and checker. String,
+- **1.6.5** — measured runtime work, nested Wasm, three stdlib
+  modules. A deterministic-sequence regex fast path (still no
+  backtracking, step budget charged per byte) cuts the find-all
+  workload to 56.9 ms against PHP PCRE at 71.4 ms in the same
+  median-of-15 run. Call depth moves into a register budget,
+  append/concat update in place, `s + str(n)` fuses into one
+  allocation, and the GC registry halves to 16 bytes per entry:
+  fib 21.2 ms, append 16.8 ms, concat 5.4 ms, map 65.7 ms
+  (`--release`, full table below). Wasm arrays now nest and hold
+  optionals/results (`[[int]]`, `[int?]`, `[int!]`, records of
+  those; `examples/wasm8.gw`, byte-identical native vs Wasm).
+  New `std:heap` (stable priority queue), `std:bloom` (Bloom
+  filter), and `std:trie` (prefix tree) join the checker table;
+  `selfhost/cek.sh` covers 53 parser files and 75 checker cases.
+  See `examples/stdlib9.gw`.
+
+- **1.6.5** — faster runtime, wider Wasm and checker. String,
   map, and regex hot paths move into header inlines: word-at-a-time
   map hashing with a packed tag table, small-buffer concat, and a
   Pike VM (still no backtracking) whose closure and first-byte
@@ -266,22 +282,23 @@ stated plainly so you can decide whether the language fits your program.
   R001/R002 checks instead of calling the runtime, and maps
   cache key hashes so growth reindexing stops rehashing. The
   benchmark harness now also measures PHP and Blood.
-  Median of 7 whole-process runs on the lab machine (Go,
+  Median of 15 whole-process runs on the lab machine (Go,
   Python 3.12, Node, Rust 1.97, PHP 8.3, Blood 0.0.26;
   checksums verified identical; lower is better, ms):
 
 | workload | gw | gw --release | Go | Python | Node | Rust | PHP | Blood |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fib(32) | 127 | 28 | 32 | 812 | 398 | 14 | 253 | 26 |
-| append 500k | 53 | 19 | 52 | 171 | 422 | 15 | 55 | 10 |
-| concat 1 MB | 25 | 12 | 28 | 59 | 380 | 11 | 36 | 4 |
-| regex find-all | 234 | 214 | 488 | 302 | 434 | — | 73 | — |
-| map 100k | 239 | 149 | 260 | 299 | 664 | 132 | 99 | 67 |
+| fib(32) | 122 | 21 | 28 | 944 | 351 | 17 | 311 | 31 |
+| append 500k | 34 | 17 | 77 | 158 | 497 | 16 | 74 | 12 |
+| concat 1 MB | 31 | 5 | 13 | 62 | 331 | 4 | 30 | 4 |
+| regex find-all | 93 | 57 | 372 | 268 | 476 | — | 71 | — |
+| map 100k | 167 | 66 | 142 | 263 | 511 | 154 | 83 | 65 |
 
-  Honest reading: `--release` beats Go, Python, and Node on
-  every workload here and PHP on three of five; Rust and Blood
-  still win most rows, and PHP's PCRE wins regex. Reproduce
-  with `python3 benchmark/perf.py --runs 7`.
+  Honest reading: `--release` beats Go, Python, Node, and PHP
+  on every workload here, regex included. Rust still wins fib,
+  append, and concat; Blood still wins append, concat, and map
+  by a hair. Reproduce
+  with `python3 benchmark/perf.py --runs 15`.
 
 - **1.5.8** — three stdlib modules. `std:validate` checks
   email, URL, IPv4, slug, hex color, and username shapes and

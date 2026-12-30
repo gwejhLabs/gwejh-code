@@ -1,0 +1,36 @@
+// Priority queue, bloom filter, and prefix trie working
+// together: schedule jobs, remember seen names cheaply, and
+// complete command prefixes.
+import "std:heap"
+import "std:bloom"
+import "std:trie"
+
+let jobs = heap_new()
+jobs.push("deploy", 2)
+jobs.push("backup", 1)
+jobs.push("report", 2)
+jobs.push("alert", 0)
+print(jobs.peek(), jobs.peek_priority(), jobs.size())
+while !jobs.empty() {
+    print(jobs.pop())
+}
+print(jobs.empty(), is_none(jobs.pop()))
+
+let seen = bloom_new(1024, 7)
+seen.add("kopi")
+seen.add("teh")
+print(seen.has("kopi"), seen.has("susu"), seen.count(),
+    seen.capacity(), seen.load() < 0.02)
+seen.clear()
+print(seen.has("kopi"), seen.count())
+
+let commands = trie_new()
+print(commands.add("menu"), commands.add("mention"),
+    commands.add("message"), commands.add("mute"),
+    commands.add("menu"))
+print(commands.size(), commands.has("message"),
+    commands.has("mess"), commands.has_prefix("men"))
+print(commands.complete("me", 0))
+print(commands.complete("me", 2))
+print(commands.del("mute"), commands.has("mute"),
+    commands.size())

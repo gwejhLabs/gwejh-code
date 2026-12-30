@@ -65,17 +65,17 @@ void gc_init(int, char **);
 void gc_enter(gc_int);
 void gc_too_deep(gc_int);
 void gc_leave(void);
-/* Fast path for programs the compiler proved single-threaded (no
- * async/spawn/extern): depth lives in one plain global, so a user
- * call pays an increment and a compare instead of two runtime
- * calls. gc_exc_push/gc_throw read and restore this same counter
- * on the main thread, so exceptions stay exact. */
+/* Programs the compiler proved single-threaded (no async/spawn/
+ * extern) carry the remaining call-depth budget in a hidden
+ * register argument instead of a global counter: a call checks
+ * budget > 0 and passes budget - 1, so recursion pays a test
+ * instead of two read-modify-writes of one cache line (the old
+ * counter cost ~40% of recursive fib). The R006 threshold is
+ * unchanged: main starts at gc_depth_limit and a call made with
+ * an empty budget fails at its call site. Threaded programs keep
+ * the gc_enter/gc_leave counter in the runtime. */
 extern gc_int gc_main_depth;
 extern gc_int gc_depth_limit;
-static inline void gc_enter_fast(gc_int loc) {
-    if (++gc_main_depth > gc_depth_limit) gc_too_deep(loc);
-}
-static inline void gc_leave_fast(void) { --gc_main_depth; }
 void gc_overflow(gc_int);
 /* Exceptions: throw/catch over setjmp. A frame lives on the C stack
  * of the try block; throw stores the value and longjmps to the
@@ -169,10 +169,15 @@ gc_int gc_neg(gc_int, gc_int);
  * or while worker threads are active. The globals are maintained by
  * the runtime (gw.c); generated code only decrements gc_arena_top
  * and appends registry entries on the fast path. */
-typedef struct { void *ptr; unsigned long size; void *block; int marked; int pad; } gc_arena_obj;
+/* One registry entry per arena object, packed to 16 bytes: the
+ * object pointer plus meta = size (24 bits, larger objects are
+ * registered in chunks) | marked (1 bit) | offset of the object
+ * inside its arena block (39 bits), from which the collector
+ * recovers the block header. Halving the entry halves the
+ * registry traffic and page faults of allocation-heavy loops. */
+typedef struct { void *ptr; unsigned long long meta; } gc_arena_obj;
 extern char *gc_arena_top;
 extern char *gc_arena_limit;
-extern void *gc_arena_block;
 extern gc_arena_obj *gc_objects;
 extern unsigned long gc_objects_len;
 extern unsigned long gc_objects_cap;
@@ -189,9 +194,9 @@ static inline void *gc_arena_alloc_fast(unsigned long bytes) {
         return gc_alloc_slow(bytes);
     gc_arena_top -= size;
     gc_objects[gc_objects_len].ptr = gc_arena_top;
-    gc_objects[gc_objects_len].size = size;
-    gc_objects[gc_objects_len].block = gc_arena_block;
-    gc_objects[gc_objects_len].marked = 0;
+    gc_objects[gc_objects_len].meta =
+        (unsigned long long)size |
+        ((unsigned long long)(gc_arena_top - gc_arena_limit) << 25);
     gc_objects_len++;
     gc_bytes_since_collect += (gc_int)size;
     return gc_arena_top;
@@ -212,6 +217,35 @@ static inline gc_str gc_string(const char *data, gc_int len) {
 }
 #endif
 gc_str gc_concat(gc_str, gc_str);
+/* Decimal digits of n in reverse order (sign last), two at a time:
+ * str(int) and key building ("k" + str(i)) run per loop iteration,
+ * and the dependent divide-by-10 chain was half their cost. */
+static inline int gc_int_digits(gc_int n, char *tmp) {
+    static const char pairs[] =
+        "0001020304050607080910111213141516171819"
+        "2021222324252627282930313233343536373839"
+        "4041424344454647484950515253545556575859"
+        "6061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
+    int len = 0;
+    unsigned long long v = n < 0 ? 0ULL - (unsigned long long)n
+                                 : (unsigned long long)n;
+    while (v >= 100) {
+        unsigned long long q = v / 100;
+        int r = (int)(v - q * 100);
+        tmp[len++] = pairs[r * 2 + 1];
+        tmp[len++] = pairs[r * 2];
+        v = q;
+    }
+    if (v >= 10) {
+        tmp[len++] = pairs[v * 2 + 1];
+        tmp[len++] = pairs[v * 2];
+    } else {
+        tmp[len++] = (char)(48 + v);
+    }
+    if (n < 0) tmp[len++] = 45;
+    return len;
+}
 /* Fast paths for the two loop idioms that dominate small programs:
  * s += piece and xs = append(xs, n). When the growable buffer has
  * spare capacity and this value is still its tip, extend in place
@@ -243,13 +277,97 @@ static inline gc_str gc_concat_fast(gc_str a, gc_str b) {
     return out;
 }
 #ifdef GW_RUNTIME_IMPL
+gc_str gc_from_int(gc_int);
+#else
+static inline gc_str gc_from_int(gc_int);
+#endif
+/* Fused a + str(n) / str(n) + b: one allocation instead of two
+ * (the str(i) temporary plus the concat buffer), with the same
+ * growable layout, capacity rule, and tip check as gc_concat_fast,
+ * so immutable aliasing semantics are unchanged. */
+static inline gc_str gc_concat_int_fast(gc_str a, gc_int n) {
+    char tmp[20];
+    int digits = gc_int_digits(n, tmp);
+    gc_int total = a.len + digits;
+    if (a.cap >= total && ((const gc_int *)a.data)[-2] == a.len) {
+        char *buf = (char *)a.data;
+        for (int i = 0; i < digits; i++) buf[a.len + i] = tmp[digits - 1 - i];
+        ((gc_int *)buf)[-2] = total;
+        a.len = total; a.cp += digits;
+        return a;
+    }
+    if (total > 8000) return gc_concat(a, gc_from_int(n));
+    gc_int cap = a.len > 8 ? a.len : 8;
+    while (cap < total) cap *= 2;
+    char *base = (char *)gc_arena_alloc_fast((unsigned long)(16 + cap));
+    char *buf = base + 16;
+    ((gc_int *)base)[0] = total;
+    __builtin_memcpy(buf, a.data, a.len);
+    for (int i = 0; i < digits; i++) buf[a.len + i] = tmp[digits - 1 - i];
+    gc_str out;
+    out.data = buf; out.len = total; out.cap = cap; out.cp = a.cp + digits;
+    return out;
+}
+static inline gc_str gc_int_concat_fast(gc_int n, gc_str b) {
+    char tmp[20];
+    int digits = gc_int_digits(n, tmp);
+    gc_int total = digits + b.len;
+    if (total > 8000) return gc_concat(gc_from_int(n), b);
+    gc_int cap = digits > 8 ? digits : 8;
+    while (cap < total) cap *= 2;
+    char *base = (char *)gc_arena_alloc_fast((unsigned long)(16 + cap));
+    char *buf = base + 16;
+    ((gc_int *)base)[0] = total;
+    for (int i = 0; i < digits; i++) buf[i] = tmp[digits - 1 - i];
+    __builtin_memcpy(buf + digits, b.data, b.len);
+    gc_str out;
+    out.data = buf; out.len = total; out.cap = cap; out.cp = digits + b.cp;
+    return out;
+}
+/* s = s + piece / s += piece in place, avoiding the gc_str
+ * header copy out and back per iteration (same tip check). */
+static inline void gc_concat_inplace(gc_str *a, gc_str b) {
+    *a = gc_concat_fast(*a, b);
+}
+static inline void gc_concat_int_inplace(gc_str *a, gc_int n) {
+    *a = gc_concat_int_fast(*a, n);
+}
+#ifdef GW_RUNTIME_IMPL
 gc_bool gc_eq(gc_str, gc_str);
 #else
 static inline gc_bool gc_eq(gc_str a, gc_str b) {
     if (a.len != b.len) return 0;
     if (a.data == b.data) return 1;
-    for (gc_int i = 0; i < a.len; i++)
-        if (a.data[i] != b.data[i]) return 0;
+    if (a.len <= 8) {
+        /* Growable buffers carry cap >= 8, so one masked word load
+         * compares a short key; other strings take the byte loop. */
+        if (a.cap >= 8 && b.cap >= 8) {
+            unsigned long long x, y;
+            __builtin_memcpy(&x, a.data, 8);
+            __builtin_memcpy(&y, b.data, 8);
+            unsigned long long mask =
+                a.len == 8 ? ~0ULL : ((1ULL << (a.len * 8)) - 1);
+            return (x & mask) == (y & mask);
+        }
+        for (gc_int i = 0; i < a.len; i++)
+            if (a.data[i] != b.data[i]) return 0;
+        return 1;
+    }
+    /* Word loads stay inside [0, len): whole words plus one
+     * overlapping tail word, so no capacity is needed. */
+    gc_int i = 0;
+    for (; i + 8 <= a.len; i += 8) {
+        unsigned long long x, y;
+        __builtin_memcpy(&x, a.data + i, 8);
+        __builtin_memcpy(&y, b.data + i, 8);
+        if (x != y) return 0;
+    }
+    if (i < a.len) {
+        unsigned long long x, y;
+        __builtin_memcpy(&x, a.data + a.len - 8, 8);
+        __builtin_memcpy(&y, b.data + a.len - 8, 8);
+        if (x != y) return 0;
+    }
     return 1;
 }
 #endif
@@ -259,11 +377,7 @@ gc_int gc_strlen(gc_str);
 #else
 static inline gc_str gc_from_int(gc_int n) {
     char tmp[20];
-    int len = 0;
-    unsigned long long v = n < 0 ? 0ULL - (unsigned long long)n
-                                 : (unsigned long long)n;
-    do { tmp[len++] = (char)(48 + v % 10); v /= 10; } while (v);
-    if (n < 0) tmp[len++] = 45;
+    int len = gc_int_digits(n, tmp);
     char *buf = (char *)gc_arena_alloc_fast((unsigned long)len);
     for (int i = 0; i < len; i++) buf[i] = tmp[len - 1 - i];
     gc_str out;
@@ -372,6 +486,16 @@ static inline unsigned long long gc_map_hash(gc_str key) {
         __builtin_memcpy(&w, p + i, 8);
         hash = (hash ^ w) * 1099511628211ULL;
         i += 8;
+    }
+    if (len > 0 && len < 8 && key.cap >= 8) {
+        /* Growable key buffer: one masked word instead of the
+         * per-byte assembly below. Same hash value as the switch
+         * path, so stored hashes stay consistent either way. */
+        unsigned long long w;
+        __builtin_memcpy(&w, p, 8);
+        w &= (1ULL << (len * 8)) - 1;
+        hash = (hash ^ w) * 1099511628211ULL;
+        i = len;
     }
     if (i < len) {
         unsigned long long w = 0;
@@ -496,6 +620,26 @@ static inline gc_int gc_index_int(gc_arr a, gc_int i, gc_int loc) {
     return a.tag == GC_RANGE ? a.first + i : ((gc_int *)a.data)[i];
 }
 #endif
+/* xs = append(xs, v) in place: passing the 48-byte gc_arr by value
+ * and copying it back every iteration cost more than the append
+ * itself. Same tip check, so aliasing semantics are unchanged. */
+static inline void gc_append_inplace(gc_arr *a, const void *elem, int tag) {
+    if (a->cap > a->len && ((const gc_int *)a->data)[-2] == a->len) {
+        unsigned long w;
+        switch (tag) {
+        case GC_BOOL: w = sizeof(gc_bool); break;
+        case GC_STR:
+        case GC_BYTES: w = sizeof(gc_str); break;
+        case GC_ARR: w = sizeof(gc_arr); break;
+        default: w = sizeof(gc_int); break;
+        }
+        __builtin_memcpy((char *)a->data + a->len * (gc_int)w, elem, w);
+        a->len += 1;
+        ((gc_int *)a->data)[-2] = a->len;
+        return;
+    }
+    *a = gc_append(*a, elem, tag);
+}
 gc_str gc_from_float(gc_float);
 void gc_print_float(gc_float);
 gc_float gc_float_from_int(gc_int);

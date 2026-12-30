@@ -1,0 +1,175 @@
+// WebAssembly subset: nested arrays, arrays of optionals and
+// results, records holding them, and optionals/results holding
+// arrays or records.
+// Run natively with gw run examples/wasm8.gw, or emit WAT with
+// gw wasm examples/wasm8.gw and assemble it with wat2wasm.
+// Every line matches between the native and Wasm runs, including
+// container printing: a [int?] prints as [[1], [], [3]] and a
+// [int!] as [[1], [x, x]], exactly as natively.
+enum Status { Pending, Done, Failed }
+
+record Produk {
+    nama: str,
+    stok: int = 0,
+    fn label() -> str = self.nama + "!"
+}
+
+record Gudang {
+    utama: Produk?,
+    cadangan: Produk!,
+    rak: [[int]] = [[1, 2], []],
+    skor: [int?] = [none, 4],
+    hasil: [int!],
+    fn total_rak() -> int {
+        let total = 0
+        for row in self.rak {
+            total += sum(row)
+        }
+        return total
+    }
+}
+
+fn buat_matriks() -> [[int]] {
+    return [[1, 2], [3], []]
+}
+
+fn total_matriks(xs: [[int]] = [[10], [20, 30]]) -> int {
+    let total = 0
+    for row in xs {
+        total += sum(row)
+    }
+    return total
+}
+
+fn saring(xs: [int?]) -> [int!] {
+    let out: [int!] = []
+    for x in xs {
+        if let n = x {
+            out = append(out, ok(n * 2))
+        } else {
+            out = append(out, err("kosong"))
+        }
+    }
+    return out
+}
+
+fn ambil_baris(xs: [[int]]!) -> [int] {
+    if ok rows = xs {
+        return rows[0]
+    }
+    return [-1]
+}
+
+let matriks = buat_matriks()
+print(len(matriks))
+print(matriks[0][1])
+print(len(matriks[2]))
+print(matriks)
+for row in matriks {
+    print(sum(row))
+}
+print(total_matriks())
+print(total_matriks(matriks))
+let ditambah = append(matriks, [4, 5])
+print(len(matriks))
+print(ditambah[3][1])
+print(str(matriks == [[1, 2], [3], []]))
+print(str(matriks != ditambah))
+
+let kata = [["kopi", "teh"], ["susu"]]
+print(kata[0][1])
+print(kata)
+let dalam = [[[1], [2, 3]], [[4]]]
+print(dalam[0][1][1])
+print(dalam)
+
+let mungkin: [int?] = [1, none, 3]
+print(len(mungkin))
+print(mungkin[0])
+print(mungkin[1])
+print(mungkin[2] ?? -1)
+print(mungkin)
+for x in mungkin {
+    print(x ?? 0)
+}
+for i, x in mungkin {
+    print(i)
+    print(x ?? -9)
+}
+let mungkin2 = append(mungkin, none)
+print(len(mungkin2))
+print(mungkin2[3] ?? -1)
+print(append(mungkin, 7)[3] ?? -1)
+let mungkin_sama: [int?] = [1, none, 3]
+print(str(mungkin == mungkin_sama))
+let pilih: [int?] = false ? [9] : [none, 2]
+print(pilih[1] ?? -1)
+print(saring(mungkin))
+print(saring(mungkin)[1])
+
+let hasil: [int!] = [ok(10), err("gagal"), ok(30)]
+print(hasil[0])
+print(hasil[1])
+print(hasil)
+if ok n = hasil[2] { print(n) } else { print("gagal") }
+print(unwrap_or(hasil[1], -1))
+print(append(hasil, err("lagi"))[3])
+let hasil_sama: [int!] = [ok(10), err("gagal"), ok(30)]
+print(str(hasil == hasil_sama))
+let langsung = [ok(1), err("x")]
+print(langsung[1])
+
+let status: [Status?] = [Status.Done, none, Status.Failed]
+print(status[0])
+print(status[2] ?? Status.Pending)
+print(status)
+
+let g = Gudang{utama: Produk{nama: "kopi", stok: 4}, cadangan: ok(Produk{nama: "teh", stok: 2}), hasil: [ok(5)]}
+print(g.utama?.label() ?? "-")
+if ok p = g.cadangan { print(p.label()) } else { print("gagal") }
+print(g.rak[0][1])
+print(len(g.rak[1]))
+print(g.skor[1] ?? -1)
+print(g.hasil[0])
+print(g.total_rak())
+g.rak = append(g.rak, [7])
+g.skor = [8, none]
+g.hasil = append(g.hasil, err("habis"))
+print(g.total_rak())
+print(g.skor[0] ?? -1)
+print(g.hasil[1])
+g.utama = none
+print(g.utama?.nama ?? "-")
+g.cadangan = err("kosong")
+print(g.cadangan)
+
+let rak_mungkin: [[int]]? = [[5, 6], [7]]
+print(rak_mungkin)
+if let rows = rak_mungkin { print(rows[1][0]) } else { print("none") }
+let rak_kosong: [[int]]? = none
+print(rak_kosong)
+print(unwrap_or(rak_kosong, [[9]])[0][0])
+let skor_mungkin: [int?]? = [1, none]
+print(skor_mungkin)
+if let ys = skor_mungkin { print(ys[1] ?? -1) } else { print("none") }
+
+let rak_hasil: [[int]]! = ok([[8], [9, 10]])
+print(rak_hasil)
+print(ambil_baris(rak_hasil)[0])
+print(ambil_baris(err("tidak ada"))[0])
+let skor_hasil: [int!]! = ok([ok(3), err("e")])
+print(skor_hasil)
+if ok ys = skor_hasil { print(ys[1]) } else { print("gagal") }
+
+let produk_mungkin: Produk? = Produk{nama: "susu", stok: 3}
+print(produk_mungkin)
+print(produk_mungkin?.stok ?? -1)
+let produk_hasil: Produk! = ok(Produk{nama: "gula", stok: 1})
+print(produk_hasil)
+if ok p = produk_hasil { print(p.label()) } else { print("gagal") }
+let daftar_mungkin: [Produk?] = [Produk{nama: "kopi", stok: 4}, none]
+print(daftar_mungkin[0]?.label() ?? "-")
+print(daftar_mungkin)
+let daftar_hasil: [Produk!] = [ok(Produk{nama: "teh", stok: 2}), err("habis")]
+if ok p = daftar_hasil[0] { print(p.nama) } else { print("gagal") }
+print(daftar_hasil)

@@ -1,3 +1,14 @@
+## Version 1.6.5 — faster regex/runtime, nested Wasm, heap/bloom/trie
+
+Deterministic-sequence regex fast path: find-all 56.9 ms vs PHP
+PCRE 71.4 ms (median of 15, same run). Register call-depth
+budget, in-place append/concat, fused `s + str(n)`, halved GC
+registry: fib 21.2, append 16.8, concat 5.4, map 65.7 ms
+(`--release`). Wasm arrays nest and hold optionals/results
+(`examples/wasm8.gw`). New `std:heap`, `std:bloom`, `std:trie`
+(`examples/stdlib9.gw`); checker covers 53 parser files, 75
+cases.
+
 ## Version 1.6.4 — faster runtime, Wasm arrays, wider checker
 
 Header inlines for string/map/regex hot paths (concat 5.0 ms,

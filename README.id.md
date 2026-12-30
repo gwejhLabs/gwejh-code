@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.6.4-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.6.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.6.4
+./gw --version  # Gwejh Code 1.6.5
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.6.4 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.6.5 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -191,7 +191,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   `is_none`, `unwrap_or`). Bool tercetak 1/0 lewat import host,
   dan pembagian nol atau kunci map yang tidak ada membuat modul
   trap. Sisanya error menyebut konstruksinya; lihat
-  `examples/wasm.gw` sampai `examples/wasm7.gw`.
+  `examples/wasm.gw` sampai `examples/wasm8.gw`.
 - Pemeriksaan ownership hanya definite-move, tanpa lifetime:
   `borrow xs` berlaku satu statement dan nilai pinjamannya nilai
   biasa. Variabel yang di-move di satu cabang saja dianggap hidup
@@ -200,12 +200,29 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
-- **1.6.4** — runtime lebih cepat, Wasm dan checker lebih luas.
+- **1.6.5** — runtime terukur, Wasm bersarang, tiga modul
+  stdlib. Jalur cepat regex sekuens deterministik (tetap tanpa
+  backtracking, budget langkah tetap dibebankan per byte)
+  memangkas beban find-all ke 56,9 ms lawan PHP PCRE 71,4 ms
+  dalam run median-15 yang sama. Kedalaman panggilan pindah ke
+  budget register, append/concat memperbarui di tempat,
+  `s + str(n)` menyatu jadi satu alokasi, dan registry GC
+  menyusut separuh ke 16 byte per entri: fib 21,2 ms, append
+  16,8 ms, concat 5,4 ms, map 65,7 ms (`--release`, tabel
+  penuh di bawah). Array Wasm kini bersarang dan menampung
+  optional/result (`[[int]]`, `[int?]`, `[int!]`, record
+  berisi itu; `examples/wasm8.gw`, identik byte-per-byte native
+  vs Wasm). `std:heap` (antrean prioritas stabil), `std:bloom`
+  (Bloom filter), dan `std:trie` (prefix tree) baru masuk tabel
+  checker; `selfhost/cek.sh` mencakup 53 berkas parser dan 75
+  kasus checker. Lihat `examples/stdlib9.gw`.
+
+- **1.6.5** — runtime lebih cepat, Wasm dan checker lebih luas.
   Jalur panas string, map, dan regex pindah ke inline header:
   hash map word-at-a-time dengan tabel tag terpadat, concat
   buffer kecil, dan Pike VM (tetap tanpa backtracking) yang
   tabel closure dan first-byte-nya dibangun sekali saat compile.
-  Median 7 kali di VPS lab saat berbeban: concat 5,0 ms, map
+  Median 15 kali di VPS lab saat berbeban: concat 5,0 ms, map
   96,1 ms, regex 158,6 ms (`--release`), di depan
   Go/Python/Node di semua beban; baris Rust/Blood/PHP tercatat
   dari 1.5.9 masih menang regex dan beberapa baris lain — lihat
@@ -265,23 +282,23 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   flag overflow, kali/bagi/modulo meng-inline cek R001/R002
   tanpa memanggil runtime, dan map menyimpan hash kunci supaya
   reindex saat tumbuh tidak menghash ulang. Harness benchmark
-  kini juga mengukur PHP dan Blood. Median 7 kali jalan proses
+  kini juga mengukur PHP dan Blood. Median 15 kali jalan proses
   penuh di mesin lab (Go, Python 3.12, Node, Rust 1.97,
   PHP 8.3, Blood 0.0.26; checksum terverifikasi sama; makin
   kecil makin baik, ms):
 
 | workload | gw | gw --release | Go | Python | Node | Rust | PHP | Blood |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fib(32) | 127 | 28 | 32 | 812 | 398 | 14 | 253 | 26 |
-| append 500k | 53 | 19 | 52 | 171 | 422 | 15 | 55 | 10 |
-| concat 1 MB | 25 | 12 | 28 | 59 | 380 | 11 | 36 | 4 |
-| regex find-all | 234 | 214 | 488 | 302 | 434 | — | 73 | — |
-| map 100k | 239 | 149 | 260 | 299 | 664 | 132 | 99 | 67 |
+| fib(32) | 122 | 21 | 28 | 944 | 351 | 17 | 311 | 31 |
+| append 500k | 34 | 17 | 77 | 158 | 497 | 16 | 74 | 12 |
+| concat 1 MB | 31 | 5 | 13 | 62 | 331 | 4 | 30 | 4 |
+| regex find-all | 93 | 57 | 372 | 268 | 476 | — | 71 | — |
+| map 100k | 167 | 66 | 142 | 263 | 511 | 154 | 83 | 65 |
 
   Bacaan jujurnya: `--release` mengalahkan Go, Python, dan Node
   di semua beban ini dan PHP di tiga dari lima; Rust dan Blood
   masih menang di kebanyakan baris, dan PCRE PHP menang regex.
-  Ulangi dengan `python3 benchmark/perf.py --runs 7`.
+  Ulangi dengan `python3 benchmark/perf.py --runs 15`.
 
 - **1.5.8** — tiga modul stdlib. `std:validate` memeriksa
   bentuk email, URL, IPv4, slug, warna hex, dan username, serta

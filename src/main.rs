@@ -2380,6 +2380,327 @@ fn diff_count(before: str, after: str) -> int {
 }
 "##;
 
+const STD_HEAP: &str = r##"
+// Min-heap priority queue of strings. The smallest priority
+// pops first (deadlines, distances); equal priorities pop in
+// insertion order, so scheduling stays stable. push/pop are
+// logarithmic; peek/size/empty are constant time.
+fn heap_put_str(xs: [str], at: int, value: str) -> [str] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+fn heap_put_int(xs: [int], at: int, value: int) -> [int] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+record Heap {
+    values: [str],
+    priorities: [int],
+    seqs: [int],
+    next_seq: int,
+    fn before(a: int, b: int) -> bool {
+        if self.priorities[a] != self.priorities[b] {
+            return self.priorities[a] < self.priorities[b]
+        }
+        return self.seqs[a] < self.seqs[b]
+    }
+    fn swap(a: int, b: int) {
+        let value = self.values[a]
+        let priority = self.priorities[a]
+        let seq = self.seqs[a]
+        self.values = heap_put_str(self.values, a, self.values[b])
+        self.priorities = heap_put_int(self.priorities, a,
+            self.priorities[b])
+        self.seqs = heap_put_int(self.seqs, a, self.seqs[b])
+        self.values = heap_put_str(self.values, b, value)
+        self.priorities = heap_put_int(self.priorities, b, priority)
+        self.seqs = heap_put_int(self.seqs, b, seq)
+    }
+    fn push(value: str, priority: int) {
+        self.values = append(self.values, value)
+        self.priorities = append(self.priorities, priority)
+        self.seqs = append(self.seqs, self.next_seq)
+        self.next_seq += 1
+        let at = len(self.values) - 1
+        while at > 0 {
+            let parent = (at - 1) / 2
+            if !self.before(at, parent) { break }
+            self.swap(at, parent)
+            at = parent
+        }
+    }
+    fn pop() -> str? {
+        if len(self.values) == 0 { return none }
+        let value = self.values[0]
+        let last = len(self.values) - 1
+        if last == 0 {
+            self.values = []
+            self.priorities = []
+            self.seqs = []
+            return value
+        }
+        self.values = heap_put_str(self.values, 0, self.values[last])
+        self.priorities = heap_put_int(self.priorities, 0,
+            self.priorities[last])
+        self.seqs = heap_put_int(self.seqs, 0, self.seqs[last])
+        self.values = slice(self.values, 0, last)
+        self.priorities = slice(self.priorities, 0, last)
+        self.seqs = slice(self.seqs, 0, last)
+        let at = 0
+        while true {
+            let left = at * 2 + 1
+            let right = left + 1
+            let best = at
+            if left < len(self.values) && self.before(left, best) {
+                best = left
+            }
+            if right < len(self.values) && self.before(right, best) {
+                best = right
+            }
+            if best == at { break }
+            self.swap(at, best)
+            at = best
+        }
+        return value
+    }
+    fn peek() -> str? {
+        if len(self.values) == 0 { return none }
+        let value = self.values[0]
+        return value
+    }
+    fn peek_priority() -> int? {
+        if len(self.priorities) == 0 { return none }
+        let priority = self.priorities[0]
+        return priority
+    }
+    fn size() -> int = len(self.values)
+    fn empty() -> bool = len(self.values) == 0
+    fn clear() {
+        self.values = []
+        self.priorities = []
+        self.seqs = []
+    }
+}
+fn heap_new() -> Heap {
+    return Heap{values: [], priorities: [], seqs: [], next_seq: 0}
+}
+"##;
+
+const STD_BLOOM: &str = r##"
+// Bloom filter for strings: has() may return a false positive
+// but never a false negative for added text, which suits dedup
+// and "probably seen" checks before an exact lookup. Positions
+// come from double hashing over one SHA-256 digest. Roughly 10
+// bits per expected item with 7 hashes gives about 1% false
+// positives. bloom_new clamps size_bits to 64..1048576 and
+// hashes to 1..16 (hashes <= 0 means 3), so a bad size cannot
+// allocate without bound.
+fn bloom_put_bool(xs: [bool], at: int, value: bool) -> [bool] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+fn bloom_blank(size_bits: int) -> [bool] {
+    let bits: [bool] = []
+    let i = 0
+    while i < size_bits {
+        bits = append(bits, false)
+        i += 1
+    }
+    return bits
+}
+record Bloom {
+    bits: [bool],
+    hashes: int,
+    added: int,
+    fn positions(text: str) -> [int] {
+        let size = len(self.bits)
+        if size == 0 { return [] }
+        let digest = sha256(bytes(text))
+        let h1 = 0
+        let i = 0
+        while i < 8 {
+            h1 = (h1 * 257 + digest[i]) % size
+            i += 1
+        }
+        let h2 = 0
+        while i < 16 {
+            h2 = (h2 * 257 + digest[i]) % size
+            i += 1
+        }
+        if size > 1 { h2 = h2 % (size - 1) + 1 } else { h2 = 1 }
+        let rounds = self.hashes
+        if rounds < 1 { rounds = 1 }
+        if rounds > 16 { rounds = 16 }
+        let out: [int] = []
+        let k = 0
+        while k < rounds {
+            out = append(out, (h1 + k * h2) % size)
+            k += 1
+        }
+        return out
+    }
+    fn add(text: str) {
+        for at in self.positions(text) {
+            self.bits = bloom_put_bool(self.bits, at, true)
+        }
+        self.added += 1
+    }
+    fn has(text: str) -> bool {
+        if len(self.bits) == 0 { return false }
+        for at in self.positions(text) {
+            if !self.bits[at] { return false }
+        }
+        return true
+    }
+    fn count() -> int = self.added
+    fn capacity() -> int = len(self.bits)
+    fn load() -> float {
+        if len(self.bits) == 0 { return 0.0 }
+        let set = 0
+        for bit in self.bits {
+            if bit { set += 1 }
+        }
+        return float(set) / float(len(self.bits))
+    }
+    fn clear() {
+        self.bits = bloom_blank(len(self.bits))
+        self.added = 0
+    }
+}
+fn bloom_new(size_bits: int, hashes: int) -> Bloom {
+    let size = size_bits
+    if size < 64 { size = 64 }
+    if size > 1048576 { size = 1048576 }
+    let rounds = hashes
+    if rounds <= 0 { rounds = 3 }
+    if rounds > 16 { rounds = 16 }
+    return Bloom{bits: bloom_blank(size), hashes: rounds, added: 0}
+}
+"##;
+
+const STD_TRIE: &str = r##"
+// Trie (prefix tree) of strings for autocomplete and command
+// completion. Matching is exact and case-sensitive, per code
+// point. add() returns true only for a new word and ignores
+// the empty word; del() unmarks a word but keeps its nodes, so
+// shared prefixes survive. complete() returns matches sorted,
+// with limit <= 0 meaning all of them.
+fn trie_put_bool(xs: [bool], at: int, value: bool) -> [bool] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+fn trie_put_strs(xs: [[str]], at: int, value: [str]) -> [[str]] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+fn trie_put_ints(xs: [[int]], at: int, value: [int]) -> [[int]] {
+    return concat(concat(slice(xs, 0, at), [value]),
+        slice(xs, at + 1, len(xs)))
+}
+record Trie {
+    chars: [[str]],
+    nodes: [[int]],
+    ends: [bool],
+    total: int,
+    fn child(node: int, ch: str) -> int {
+        let i = 0
+        while i < len(self.chars[node]) {
+            if self.chars[node][i] == ch {
+                return self.nodes[node][i]
+            }
+            i += 1
+        }
+        return -1
+    }
+    fn walk(text: str) -> int {
+        let node = 0
+        let i = 0
+        while i < len(text) {
+            node = self.child(node, text[i])
+            if node < 0 { return -1 }
+            i += 1
+        }
+        return node
+    }
+    fn add(word: str) -> bool {
+        if word == "" { return false }
+        let node = 0
+        let i = 0
+        while i < len(word) {
+            let ch = word[i]
+            let next = self.child(node, ch)
+            if next < 0 {
+                next = len(self.ends)
+                let no_chars: [str] = []
+                let no_nodes: [int] = []
+                self.chars = append(self.chars, no_chars)
+                self.nodes = append(self.nodes, no_nodes)
+                self.ends = append(self.ends, false)
+                self.chars = trie_put_strs(self.chars, node,
+                    append(self.chars[node], ch))
+                self.nodes = trie_put_ints(self.nodes, node,
+                    append(self.nodes[node], next))
+            }
+            node = next
+            i += 1
+        }
+        if self.ends[node] { return false }
+        self.ends = trie_put_bool(self.ends, node, true)
+        self.total += 1
+        return true
+    }
+    fn has(word: str) -> bool {
+        if word == "" { return false }
+        let node = self.walk(word)
+        return node >= 0 && self.ends[node]
+    }
+    fn has_prefix(prefix: str) -> bool = self.walk(prefix) >= 0
+    fn collect(node: int, prefix: str, out: [str]) -> [str] {
+        if self.ends[node] { out = append(out, prefix) }
+        let i = 0
+        while i < len(self.chars[node]) {
+            out = self.collect(self.nodes[node][i],
+                prefix + self.chars[node][i], out)
+            i += 1
+        }
+        return out
+    }
+    fn complete(prefix: str, limit: int) -> [str] {
+        let node = self.walk(prefix)
+        if node < 0 { return [] }
+        let empty: [str] = []
+        let found = sort(self.collect(node, prefix, empty))
+        if limit > 0 && len(found) > limit {
+            return slice(found, 0, limit)
+        }
+        return found
+    }
+    fn del(word: str) -> bool {
+        if word == "" { return false }
+        let node = self.walk(word)
+        if node < 0 || !self.ends[node] { return false }
+        self.ends = trie_put_bool(self.ends, node, false)
+        self.total -= 1
+        return true
+    }
+    fn size() -> int = self.total
+    fn clear() {
+        let no_chars: [str] = []
+        let no_nodes: [int] = []
+        self.chars = [no_chars]
+        self.nodes = [no_nodes]
+        self.ends = [false]
+        self.total = 0
+    }
+}
+fn trie_new() -> Trie {
+    let no_chars: [str] = []
+    let no_nodes: [int] = []
+    return Trie{chars: [no_chars], nodes: [no_nodes],
+        ends: [false], total: 0}
+}
+"##;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -2414,6 +2735,9 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:cache" => Some(STD_CACHE),
         "std:ratelimit" => Some(STD_RATELIMIT),
         "std:diff" => Some(STD_DIFF),
+        "std:heap" => Some(STD_HEAP),
+        "std:bloom" => Some(STD_BLOOM),
+        "std:trie" => Some(STD_TRIE),
         _ => None,
     }
 }
@@ -2521,7 +2845,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie", import.path),
                     ),
                 ));
             }
