@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
+#define GW_RUNTIME_IMPL 1
 #include "gw.h"
 #include <limits.h>
 #include <stdint.h>
@@ -51,17 +52,31 @@ static unsigned char arena_dummy[8];
 #include <pthread.h>
 #include <stdatomic.h>
 static pthread_mutex_t gc_arena_mutex = PTHREAD_MUTEX_INITIALIZER;
-typedef struct {
-    void *ptr;
-    size_t size;
-    Block *block;
-    int marked;
-} GcObject;
-static GcObject *gc_objects;
-static size_t gc_objects_len, gc_objects_cap;
-static gc_int gc_bytes_since_collect;
-static gc_int gc_threshold = 32 * 1024 * 1024;
+typedef gc_arena_obj GcObject;
+gc_arena_obj *gc_objects;
+unsigned long gc_objects_len, gc_objects_cap;
+gc_int gc_bytes_since_collect;
+gc_int gc_threshold = 32 * 1024 * 1024;
 static _Atomic int gc_workers_active;
+int gc_workers_active_flag;
+char *gc_arena_top;
+char *gc_arena_limit;
+void *gc_arena_block;
+static void gc_arena_sync(void) {
+    if (current) {
+        current->left = (size_t)(gc_arena_top - gc_arena_limit);
+    }
+}
+static void gc_arena_publish(void) {
+    if (current) {
+        gc_arena_limit = (char *)current->bytes;
+        gc_arena_top = gc_arena_limit + current->left;
+        gc_arena_block = current;
+    } else {
+        gc_arena_top = gc_arena_limit = NULL;
+        gc_arena_block = NULL;
+    }
+}
 static uintptr_t gc_stack_base;
 static gc_int gc_collect_locked(void);
 static void gc_register_object(void *ptr, size_t size, Block *block) {
@@ -70,7 +85,7 @@ static void gc_register_object(void *ptr, size_t size, Block *block) {
         gc_objects = realloc(gc_objects, gc_objects_cap * sizeof(GcObject));
         if (!gc_objects) fail(0, "R004 out of memory");
     }
-    gc_objects[gc_objects_len++] = (GcObject){ptr, size, block, 0};
+    gc_objects[gc_objects_len++] = (GcObject){ptr, size, block, 0, 0};
     gc_bytes_since_collect += (gc_int)size;
 }
 static void *allocate_locked(size_t bytes) {
@@ -89,7 +104,7 @@ static void *allocate_locked(size_t bytes) {
         gc_register_object(block->bytes, size, block);
         return block->bytes;
     }
-    if (!current || current->left < size) {
+    if (!current || (size_t)(gc_arena_top - gc_arena_limit) < size) {
         size_t capacity = current ? current->capacity * 2 : 16384;
         if (capacity < 16384) capacity = 16384;
         if (capacity > 262144) capacity = 262144;
@@ -99,10 +114,12 @@ static void *allocate_locked(size_t bytes) {
         block->left = capacity;
         block->capacity = capacity;
         pool = block;
+        gc_arena_sync(); /* freeze old block left before switching */
         current = block;
+        gc_arena_publish();
     }
-    current->left -= size;
-    void *ptr = current->bytes + current->left;
+    gc_arena_top -= size;
+    void *ptr = gc_arena_top;
     gc_register_object(ptr, size, current);
     return ptr;
 }
@@ -121,6 +138,10 @@ static void *allocate(size_t bytes) {
     void *ptr = allocate_locked(bytes);
     pthread_mutex_unlock(&gc_arena_mutex);
     return ptr;
+}
+
+void *gc_alloc_slow(unsigned long bytes) {
+    return allocate((size_t)bytes);
 }
 
 /* Scratch memory that never escapes to the program. OOM here is the
@@ -155,6 +176,19 @@ static gc_int count_cp(const char *data, gc_int len) {
     const unsigned char *p = (const unsigned char *)data;
     gc_int count = 0;
     gc_int i = 0;
+    if (len < 8) {
+        /* Padded word: zero bytes are not continuation bytes, so
+         * subtract the padding from the SWAR count. */
+        unsigned long long w = 0;
+        if (len > 0) memcpy(&w, p, (size_t)len);
+        unsigned long long x = w & 0xc0c0c0c0c0c0c0c0ULL;
+        unsigned long long cont = x ^ 0x8080808080808080ULL;
+        unsigned long long zero = (cont - 0x0101010101010101ULL) & ~cont &
+                                  0x8080808080808080ULL;
+        zero = (zero >> 7) & 0x0101010101010101ULL;
+        return 8 - (gc_int)((zero * 0x0101010101010101ULL) >> 56) -
+               (8 - len);
+    }
     for (; i + 8 <= len; i += 8) {
         unsigned long long w;
         memcpy(&w, p + i, 8);
@@ -215,6 +249,7 @@ static ArenaMark *marks;
 static gc_int marks_len, marks_cap, next_mark_id = 1;
 
 gc_int gc_arena_mark(void) {
+    gc_arena_sync();
     if (marks_len == marks_cap) {
         if (marks_cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
         marks_cap = marks_cap ? marks_cap * 2 : 16;
@@ -226,6 +261,7 @@ gc_int gc_arena_mark(void) {
 }
 
 gc_int gc_arena_used(void) {
+    gc_arena_sync();
     gc_int total = 0;
     for (Block *block = pool; block; block = block->prev) {
         gc_int used = (gc_int)(block->capacity - block->left);
@@ -236,6 +272,7 @@ gc_int gc_arena_used(void) {
 }
 
 gc_bool gc_arena_reset(gc_int id) {
+    gc_arena_sync();
     gc_int at = -1;
     for (gc_int i = marks_len - 1; i >= 0; --i)
         if (marks[i].id == id) { at = i; break; }
@@ -299,6 +336,7 @@ gc_bool gc_arena_reset(gc_int id) {
     }
     current = mark.current;
     if (current) current->left = mark.left;
+    gc_arena_publish();
     marks_len = at; /* this mark and every newer mark are spent */
     return 1;
 }
@@ -345,6 +383,7 @@ static void gc_scan_range(uintptr_t from, uintptr_t to, size_t **work,
     }
 }
 static gc_int gc_collect_locked(void) {
+    gc_arena_sync();
     gc_bytes_since_collect = 0;
     if (gc_objects_len == 0) return 0;
     gc_sorted = malloc(gc_objects_len * sizeof(size_t));
@@ -379,11 +418,13 @@ static gc_int gc_collect_locked(void) {
         gc_scan_range((uintptr_t)object->ptr,
                       (uintptr_t)object->ptr + object->size,
                       &work, &work_len, &work_cap);
-        /* Map values live in malloc buffers, not the arena struct. */
+        /* Map keys/values live in malloc buffers, not the arena
+         * struct. Layout must match struct gc_map exactly:
+         * keys, hashes, vals, len, ... */
         for (MapNode *node = map_nodes; node; node = node->next) {
             if ((void *)node->map != object->ptr) continue;
-            struct { gc_str *keys; gc_slot *vals; gc_int len; } *head =
-                (void *)node->map;
+            struct { gc_str *keys; void *hashes; gc_slot *vals;
+                     gc_int len; } *head = (void *)node->map;
             if (head->len > 0) {
                 gc_scan_range((uintptr_t)head->keys,
                               (uintptr_t)head->keys +
@@ -445,6 +486,7 @@ static gc_int gc_collect_locked(void) {
         if (member) gc_objects[kept++] = gc_objects[i];
     }
     gc_objects_len = kept;
+    gc_arena_publish();
     return freed;
 }
 gc_int gc_collect(void) {
@@ -928,6 +970,7 @@ gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
     future->aux = aux;
     pthread_mutex_lock(&gc_arena_mutex);
     gc_workers_active++;
+    gc_workers_active_flag = gc_workers_active;
     pthread_mutex_unlock(&gc_arena_mutex);
     if (pthread_create(&future->thread, NULL, gc_future_main, future) != 0)
         fail(0, "R007 cannot start thread");
@@ -940,6 +983,7 @@ gc_slot gc_await(gc_rec rec, gc_int loc) {
     pthread_join(future->thread, NULL);
     pthread_mutex_lock(&gc_arena_mutex);
     if (gc_workers_active > 0) gc_workers_active--;
+    gc_workers_active_flag = gc_workers_active;
     pthread_mutex_unlock(&gc_arena_mutex);
     if (future->failed) {
         gc_slot slot;
@@ -1015,6 +1059,16 @@ void gc_channel_close(gc_rec rec) {
 static int gc_argc;
 static char **gc_argv;
 void gc_init(int argc, char **argv) {
+    /* Root the generated-code fast-path helpers: they are only
+     * referenced from inline code in generated programs, so a
+     * section-garbage-collected link would otherwise drop them. */
+    if (argc == -12345) {
+        (void)gc_alloc_slow(0);
+        gc_index_fail(0);
+        gc_map_set_slow(NULL, gc_string("", 0), (gc_slot){0}, 0);
+        (void)gc_map_get_fail(NULL, gc_string("", 0), 0);
+    }
+    gc_workers_active_flag = gc_workers_active;
     gc_main_tid = pthread_self();
     gc_main_ready = 1;
     /* Real stack top from pthread: scanning past the mapped stack
@@ -1063,6 +1117,7 @@ void gc_cleanup(void) {
         pool = prev;
     }
     current = NULL;
+    gc_arena_publish();
 }
 
 void gc_overflow(gc_int loc) { fail(loc, "R001 integer overflow"); }
@@ -1231,8 +1286,9 @@ gc_arr gc_range(gc_int first, gc_int end, gc_int loc) {
     return (gc_arr){NULL, len, first, GC_RANGE, 0, 0};
 }
 
+void gc_index_fail(gc_int loc) { fail(loc, "R003 index out of bounds"); }
 static void bounds(gc_arr a, gc_int i, gc_int loc) {
-    if (i < 0 || i >= a.len) fail(loc, "R003 index out of bounds");
+    if (i < 0 || i >= a.len) gc_index_fail(loc);
 }
 
 void *gc_index(gc_arr a, gc_int i, gc_int loc) {
@@ -2303,22 +2359,6 @@ gc_rec gc_record(gc_int fields) {
     return rec;
 }
 
-struct gc_map {
-    gc_str *keys;
-    /* Cached key hashes, parallel to keys: reindexing after growth
-     * and collision probes reuse them instead of rehashing every
-     * key on every doubling. */
-    unsigned long long *hashes;
-    gc_slot *vals;
-    gc_int len;
-    gc_int cap;
-    int tag;
-    void *aux;
-    /* Open-addressing index of entry positions (+1; 0 = empty), so
-     * lookups stay fast while keys/vals keep insertion order. */
-    gc_int *table;
-    gc_int tcap;
-};
 
 /* Internals are malloc memory, not arena: growth and delete free the
  * old buffers instead of leaking them for the life of the process. */
@@ -2334,46 +2374,42 @@ static void map_free_internals(struct gc_map *map) {
     map->len = map->cap = map->tcap = 0;
 }
 
-static unsigned long long hash_key(gc_str key) {
-    unsigned long long hash = 1469598103934665603ULL;
-    for (gc_int i = 0; i < key.len; ++i) {
-        hash ^= (unsigned char)key.data[i];
-        hash *= 1099511628211ULL;
-    }
-    return hash;
-}
-
 static gc_int map_find_hash(gc_map *map, gc_str key,
     unsigned long long hash) {
     if (!map->tcap) return -1;
     gc_int mask = map->tcap - 1;
     gc_int at = (gc_int)hash & mask;
-    while (map->table[at]) {
-        gc_int index = map->table[at] - 1;
-        if (map->hashes[index] == hash && gc_eq(map->keys[index], key))
-            return index;
+    unsigned int tag = (unsigned int)(hash >> 32);
+    unsigned long long entry;
+    while ((entry = map->table[at]) != 0) {
+        if ((unsigned int)(entry >> 32) == tag) {
+            gc_int index = (gc_int)(unsigned int)entry - 1;
+            if (gc_eq(map->keys[index], key)) return index;
+        }
         at = (at + 1) & mask;
     }
     return -1;
 }
 
 static gc_int map_find(gc_map *map, gc_str key) {
-    return map_find_hash(map, key, hash_key(key));
+    return map_find_hash(map, key, gc_map_hash(key));
 }
 
 static void map_reindex(gc_map *map, gc_int tcap) {
     if (tcap != map->tcap || !map->table) {
-        gc_int *table = scratch_alloc_array(tcap, sizeof(gc_int));
+        unsigned long long *table =
+            scratch_alloc_array(tcap, sizeof(unsigned long long));
         free(map->table);
         map->table = table;
         map->tcap = tcap;
     }
-    memset(map->table, 0, sizeof(gc_int) * (size_t)tcap);
+    memset(map->table, 0, sizeof(unsigned long long) * (size_t)tcap);
     gc_int mask = tcap - 1;
     for (gc_int i = 0; i < map->len; ++i) {
         gc_int at = (gc_int)map->hashes[i] & mask;
         while (map->table[at]) at = (at + 1) & mask;
-        map->table[at] = i + 1;
+        map->table[at] = (map->hashes[i] & 0xffffffff00000000ULL) |
+                         (unsigned long long)(i + 1);
     }
 }
 
@@ -2386,13 +2422,14 @@ gc_map *gc_map_new(int tag, void *aux) {
     return map;
 }
 
-void gc_map_set(gc_map *map, gc_str key, gc_slot value) {
-    unsigned long long hash = hash_key(key);
+void gc_map_set_slow(gc_map *map, gc_str key, gc_slot value,
+                     unsigned long long hash) {
     gc_int found = map_find_hash(map, key, hash);
     if (found >= 0) {
         map->vals[found] = value;
         return;
     }
+    if (map->len >= 4294967294LL) fail(0, "R004 map too large");
     if (map->len == map->cap) {
         if (map->cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
         gc_int cap = map->cap ? map->cap * 2 : 8;
@@ -2412,19 +2449,29 @@ void gc_map_set(gc_map *map, gc_str key, gc_slot value) {
         gc_int mask = map->tcap - 1;
         gc_int at = (gc_int)hash & mask;
         while (map->table[at]) at = (at + 1) & mask;
-        map->table[at] = map->len;
+        map->table[at] = (hash & 0xffffffff00000000ULL) |
+                         (unsigned long long)map->len;
     }
 }
 
-gc_slot gc_map_get(gc_map *map, gc_str key, gc_int loc) {
-    gc_int found = map_find(map, key);
-    if (found < 0) {
+void gc_map_set(gc_map *map, gc_str key, gc_slot value) {
+    gc_map_set_slow(map, key, value, gc_map_hash(key));
+}
+
+gc_slot gc_map_get_fail(gc_map *map, gc_str key, gc_int loc) {
+    (void)map;
+    {
         if (loc) fprintf(stderr, "%s:%lld:%lld ", gc_file, loc >> 32, loc & 0xffffffffLL);
         fprintf(stderr, "R009 map has no key '");
         fwrite(key.data, 1, key.len, stderr);
         fprintf(stderr, "'\n");
         exit(1);
     }
+}
+
+gc_slot gc_map_get(gc_map *map, gc_str key, gc_int loc) {
+    gc_int found = map_find(map, key);
+    if (found < 0) return gc_map_get_fail(map, key, loc);
     return map->vals[found];
 }
 
@@ -6275,7 +6322,26 @@ typedef struct {
     int fold;    /* CHAR/CLASS */
     int dotall;  /* ANY */
     int multi;   /* ASSERT BOL/EOL */
+    const unsigned char *ascii; /* CLASS: raw membership table */
+    int negate;                 /* CLASS */
 } GwreInst;
+
+/* Epsilon closure of one pc: consuming/match pcs reachable without
+ * input, in priority order, with the SAVE slots to stamp. Built once
+ * at compile time (depends only on the program) and shared read-only
+ * by every VM run; closures through ASSERT (position-dependent) or
+ * with >8 saves are dynamic and use the recursive path. */
+typedef struct {
+    int pc;
+    int nsaves;
+    int saves[8];
+} GwreClosureEntry;
+typedef struct {
+    GwreClosureEntry *entries;
+    int n;
+    int dynamic;
+    int charge; /* step-budget charge for one addthread call */
+} GwreClosure;
 
 struct gwre_prog {
     GwreInst *inst;
@@ -6286,6 +6352,13 @@ struct gwre_prog {
     gwre_limits limits;
     int req_byte; /* mandatory ASCII byte at fixed offset, or -1 */
     long req_off;
+    GwreClosure *closures;
+    GwreClosureEntry *entries_pool;
+    unsigned char first_ascii[128];
+    int first_any;
+    int all_static; /* no dynamic closure: fast addthread everywhere */
+    int start_pcs[16];
+    int nstart; /* -1 = dynamic/too many: never skip injection */
 };
 
 typedef struct {
@@ -6556,6 +6629,139 @@ static void gwre_find_req(GwreNode *n, long off, int *best_byte,
     }
 }
 
+/* Compile-time tables: first-byte prefilter, epsilon closures, and
+ * per-instruction class tables. They depend only on the program, so
+ * building them once here (instead of per VM run) keeps repeated
+ * searches cheap and lets every thread share them read-only.
+ * First-byte set: ASCII codepoints a new start thread could consume;
+ * ANY/MATCH/ASSERT or a class that can match >=128 disables it
+ * (first_any). Negated classes contribute their complement: the raw
+ * ranges alone would skip starts the class actually matches. This
+ * only skips injecting a start thread that would die on this
+ * codepoint anyway; Pike VM order and captures are unchanged. */
+static int gwre_prog_build_tables(gwre_prog *prog) {
+    int ninst = prog->ninst;
+    int ncaps = 2 * (prog->ngroups + 1);
+    int step_cost = 1 + ncaps / 8;
+    int i;
+    for (i = 0; i < ninst; i++) {
+        GwreInst *in = &prog->inst[i];
+        if (in->op == GWRE_OP_CLASS) {
+            in->ascii = prog->classes[in->x].ascii;
+            in->negate = prog->classes[in->x].negate;
+        }
+    }
+    {
+        int *seen = calloc((size_t)ninst, sizeof(int));
+        int *stack = malloc((size_t)ninst * sizeof(int));
+        if (!seen || !stack) { free(seen); free(stack); return 0; }
+        int sp2 = 0; stack[sp2++] = 0;
+        while (sp2) {
+            int pc = stack[--sp2];
+            if (pc < 0 || pc >= ninst || seen[pc]) continue;
+            seen[pc] = 1;
+            const GwreInst *in = &prog->inst[pc];
+            if (in->op == GWRE_OP_JMP) stack[sp2++] = in->x;
+            else if (in->op == GWRE_OP_SPLIT) { stack[sp2++] = in->x; stack[sp2++] = in->y; }
+            else if (in->op == GWRE_OP_SAVE) stack[sp2++] = pc + 1;
+            else if (in->op == GWRE_OP_CHAR) {
+                if (in->cp < 128) {
+                    prog->first_ascii[in->cp] = 1;
+                    if (in->fold) {
+                        if (in->cp >= 97 && in->cp <= 122) prog->first_ascii[in->cp - 32] = 1;
+                        if (in->cp >= 65 && in->cp <= 90) prog->first_ascii[in->cp + 32] = 1;
+                    }
+                } else prog->first_any = 1;
+            } else if (in->op == GWRE_OP_CLASS) {
+                const GwreClass *cls = &prog->classes[in->x];
+                for (int c = 0; c < 128; c++)
+                    if (gwre_class_match(cls, c, in->fold))
+                        prog->first_ascii[c] = 1;
+                if (cls->negate) prog->first_any = 1;
+                for (int r = 0; r < cls->nranges; r++)
+                    if (cls->ranges[r].hi >= 128) prog->first_any = 1;
+            } else prog->first_any = 1;
+        }
+        free(seen); free(stack);
+    }
+    prog->closures = calloc((size_t)ninst, sizeof(GwreClosure));
+    if (!prog->closures) return 0;
+    prog->all_static = 1;
+    for (int start = 0; start < ninst; start++) {
+        GwreClosure *cl = &prog->closures[start];
+        int *seen = calloc((size_t)ninst, sizeof(int));
+        typedef struct { int pc; int nsaves; int saves[8]; } Item;
+        Item *stack = malloc((size_t)(ninst * 2 + 16) * sizeof(Item));
+        if (!seen || !stack) { free(seen); free(stack); return 0; }
+        int sp2 = 0;
+        stack[sp2].pc = start; stack[sp2].nsaves = 0; sp2++;
+        while (sp2) {
+            Item it = stack[--sp2];
+            int pc = it.pc;
+            if (pc < 0 || pc >= ninst) { cl->dynamic = 1; continue; }
+            if (seen[pc]) continue;
+            seen[pc] = 1;
+            const GwreInst *in = &prog->inst[pc];
+            if (in->op == GWRE_OP_JMP) {
+                stack[sp2] = it; stack[sp2].pc = in->x; sp2++;
+            } else if (in->op == GWRE_OP_SPLIT) {
+                stack[sp2] = it; stack[sp2].pc = in->y; sp2++;
+                stack[sp2] = it; stack[sp2].pc = in->x; sp2++;
+            } else if (in->op == GWRE_OP_SAVE) {
+                if (it.nsaves >= 8) { cl->dynamic = 1; continue; }
+                stack[sp2] = it; stack[sp2].pc = pc + 1;
+                stack[sp2].saves[it.nsaves] = in->x;
+                stack[sp2].nsaves = it.nsaves + 1; sp2++;
+            } else if (in->op == GWRE_OP_ASSERT) {
+                cl->dynamic = 1;
+            } else {
+                GwreClosureEntry *e = realloc(cl->entries,
+                    (size_t)(cl->n + 1) * sizeof *e);
+                if (!e) { free(seen); free(stack); return 0; }
+                cl->entries = e;
+                e = &cl->entries[cl->n++];
+                e->pc = pc; e->nsaves = it.nsaves;
+                for (int k = 0; k < it.nsaves; k++) e->saves[k] = it.saves[k];
+            }
+            if (sp2 > ninst * 2 + 8) { cl->dynamic = 1; break; }
+        }
+        free(seen); free(stack);
+        if (cl->dynamic) {
+            free(cl->entries); cl->entries = NULL; cl->n = 0;
+            prog->all_static = 0;
+        }
+        cl->charge = step_cost * (cl->n + 1);
+    }
+    /* Flatten every closure entries array into one pool so the VM
+     * hot loop touches one allocation instead of one per pc. */
+    {
+        long total = 0, at = 0;
+        for (i = 0; i < ninst; i++) total += prog->closures[i].n;
+        if (total > 0) {
+            prog->entries_pool = malloc((size_t)total * sizeof(GwreClosureEntry));
+            if (!prog->entries_pool) return 0;
+            for (i = 0; i < ninst; i++) {
+                GwreClosure *cl = &prog->closures[i];
+                if (cl->n > 0) {
+                    memcpy(prog->entries_pool + at, cl->entries,
+                           (size_t)cl->n * sizeof(GwreClosureEntry));
+                    free(cl->entries);
+                    cl->entries = prog->entries_pool + at;
+                    at += cl->n;
+                } else cl->entries = NULL;
+            }
+        }
+    }
+    if (prog->closures[0].dynamic || prog->closures[0].n > 16)
+        prog->nstart = -1;
+    else {
+        prog->nstart = prog->closures[0].n;
+        for (i = 0; i < prog->nstart; i++)
+            prog->start_pcs[i] = prog->closures[0].entries[i].pc;
+    }
+    return 1;
+}
+
 int gwre_compile_ex(const char *pattern, long pattern_len,
                     const char *flags, long flags_len,
                     const gwre_limits *limits,
@@ -6653,6 +6859,11 @@ int gwre_compile_ex(const char *pattern, long pattern_len,
     prog->limits = p.limits;
     prog->req_byte = c.req_byte;
     prog->req_off = c.req_off;
+    if (!gwre_prog_build_tables(prog)) {
+        gwre_free(prog);
+        gwre_set_err(err, err_cap, "regex: out of memory");
+        return GWRE_ERR_NOMEM;
+    }
     *out = prog;
     return GWRE_OK;
 }
@@ -6667,6 +6878,10 @@ int gwre_compile(const char *pattern, long pattern_len,
 void gwre_free(gwre_prog *prog) {
     int i;
     if (!prog) return;
+    if (prog->closures && !prog->entries_pool)
+        for (i = 0; i < prog->ninst; i++) free(prog->closures[i].entries);
+    free(prog->entries_pool);
+    free(prog->closures);
     free(prog->inst);
     for (i = 0; i < prog->nclasses; i++) free(prog->classes[i].ranges);
     free(prog->classes);
@@ -6702,32 +6917,19 @@ typedef struct {
     int n;
     int *visited; /* visited[pc] == gen means pc already in this list */
     int gen;
+    long *caps_base; /* capture-copy slots, one per list position */
 } GwreTList;
-
-typedef struct {
-    int pc;
-    int nsaves;
-    int saves[8];
-} GwreClosureEntry;
-typedef struct {
-    GwreClosureEntry *entries;
-    int n;
-    int dynamic; /* assert or too many saves: use recursive path */
-} GwreClosure;
 
 typedef struct {
     const gwre_prog *prog;
     const unsigned char *text;
     long len;
     GwreTList clist, nlist;
-    int ncaps;
-    long *caps_block;
-    unsigned char first_ascii[128];
-    int first_any;
-    int step_cost;
-    GwreClosure *closures;
     long steps;
+    int ncaps;
+    int step_cost;
     int err_code;
+    void *workspace;
     char *err;
     long err_cap;
 } GwreVM;
@@ -6742,7 +6944,7 @@ static void gwre_tlist_clear(GwreVM *vm, GwreTList *list) {
 
 static int gwre_vm_init(GwreVM *vm, const gwre_prog *prog,
                         const char *text, long len, char *err, long err_cap) {
-    int i, ninst = prog->ninst;
+    int ninst = prog->ninst;
     memset(vm, 0, sizeof *vm);
     vm->prog = prog;
     vm->text = (const unsigned char *)text;
@@ -6751,130 +6953,32 @@ static int gwre_vm_init(GwreVM *vm, const gwre_prog *prog,
     vm->step_cost = 1 + vm->ncaps / 8;
     vm->err = err;
     vm->err_cap = err_cap;
-    vm->clist.t = calloc((size_t)ninst, sizeof(GwreThread));
-    vm->nlist.t = calloc((size_t)ninst, sizeof(GwreThread));
-    vm->clist.visited = calloc((size_t)ninst, sizeof(int));
-    vm->nlist.visited = calloc((size_t)ninst, sizeof(int));
-    if (!vm->clist.t || !vm->nlist.t || !vm->clist.visited ||
-        !vm->nlist.visited)
-        goto oom;
-    vm->caps_block = malloc((size_t)ninst * 2 * (size_t)vm->ncaps * sizeof(long));
-    if (!vm->caps_block) goto oom;
-    for (i = 0; i < ninst; i++) {
-        vm->clist.t[i].caps = vm->caps_block + (size_t)i * vm->ncaps;
-        vm->nlist.t[i].caps = vm->caps_block + (size_t)(ninst + i) * vm->ncaps;
+    /* One workspace block: both thread lists, both visited sets, and
+     * the capture-copy slots, so the hot loop touches one allocation
+     * and init is a single calloc. */
+    size_t t_bytes = (size_t)ninst * sizeof(GwreThread);
+    size_t caps_bytes = (size_t)ninst * 2 * (size_t)vm->ncaps * sizeof(long);
+    size_t vis_bytes = (size_t)ninst * sizeof(int);
+    char *ws = calloc(1, t_bytes * 2 + caps_bytes + vis_bytes * 2);
+    if (!ws) {
+        gwre_set_err(err, err_cap, "regex: out of memory");
+        return 0;
     }
+    vm->workspace = ws;
+    vm->clist.t = (GwreThread *)ws;
+    vm->nlist.t = (GwreThread *)(ws + t_bytes);
+    vm->clist.caps_base = (long *)(ws + t_bytes * 2);
+    vm->nlist.caps_base = vm->clist.caps_base + (size_t)ninst * vm->ncaps;
+    vm->clist.visited = (int *)(ws + t_bytes * 2 + caps_bytes);
+    vm->nlist.visited = (int *)(ws + t_bytes * 2 + caps_bytes + vis_bytes);
     vm->clist.gen = 1;
     vm->nlist.gen = 1;
-    /* First-byte prefilter: epsilon closure from pc 0, collecting the
-     * ASCII codepoints a new start thread could consume. ANY/MATCH/
-     * ASSERT in the closure disables it (empty/assert matches). This
-     * only skips injecting a start thread that would die on this
-     * codepoint anyway; Pike VM order and captures are unchanged. */
-    {
-        int *seen = calloc((size_t)ninst, sizeof(int));
-        int *stack = malloc((size_t)ninst * sizeof(int));
-        if (!seen || !stack) { free(seen); free(stack); goto oom; }
-        int sp2 = 0; stack[sp2++] = 0;
-        while (sp2) {
-            int pc = stack[--sp2];
-            if (pc < 0 || pc >= ninst || seen[pc]) continue;
-            seen[pc] = 1;
-            const GwreInst *in = &prog->inst[pc];
-            if (in->op == GWRE_OP_JMP) stack[sp2++] = in->x;
-            else if (in->op == GWRE_OP_SPLIT) { stack[sp2++] = in->x; stack[sp2++] = in->y; }
-            else if (in->op == GWRE_OP_SAVE) stack[sp2++] = pc + 1;
-            else if (in->op == GWRE_OP_CHAR) {
-                if (in->cp < 128) {
-                    vm->first_ascii[in->cp] = 1;
-                    if (in->fold) {
-                        if (in->cp >= 'a' && in->cp <= 'z') vm->first_ascii[in->cp - 32] = 1;
-                        if (in->cp >= 'A' && in->cp <= 'Z') vm->first_ascii[in->cp + 32] = 1;
-                    }
-                } else vm->first_any = 1;
-            } else if (in->op == GWRE_OP_CLASS) {
-                const GwreClass *cls = &prog->classes[in->x];
-                for (int r = 0; r < cls->nranges; r++) {
-                    long lo = cls->ranges[r].lo, hi = cls->ranges[r].hi;
-                    if (hi >= 128) vm->first_any = 1;
-                    for (long c = lo < 0 ? 0 : lo; c <= hi && c < 128; c++) {
-                        vm->first_ascii[c] = 1;
-                        if (in->fold) {
-                            if (c >= 'a' && c <= 'z') vm->first_ascii[c - 32] = 1;
-                            if (c >= 'A' && c <= 'Z') vm->first_ascii[c + 32] = 1;
-                        }
-                    }
-                }
-            } else vm->first_any = 1;
-        }
-        free(seen); free(stack);
-    }
-    /* Epsilon-closure table: for each pc, the consuming/match pcs
-     * reachable without input, in priority order, with the SAVE
-     * slots to stamp. Closures through ASSERT (position-dependent)
-     * or with >8 saves stay dynamic and use the recursive path.
-     * Semantics identical to gwre_addthread recursion. */
-    vm->closures = calloc((size_t)ninst, sizeof(GwreClosure));
-    if (!vm->closures) goto oom;
-    for (int start = 0; start < ninst; start++) {
-        GwreClosure *cl = &vm->closures[start];
-        int *seen = calloc((size_t)ninst, sizeof(int));
-        /* stack entries: pc, save count, saves packed in arrays */
-        typedef struct { int pc; int nsaves; int saves[8]; } Item;
-        Item *stack = malloc((size_t)(ninst * 2 + 16) * sizeof(Item));
-        if (!seen || !stack) { free(seen); free(stack); goto oom; }
-        int sp2 = 0;
-        stack[sp2].pc = start; stack[sp2].nsaves = 0; sp2++;
-        /* iterative DFS preserving priority: push split y then x */
-        while (sp2) {
-            Item it = stack[--sp2];
-            int pc = it.pc;
-            if (pc < 0 || pc >= ninst) { cl->dynamic = 1; continue; }
-            if (seen[pc]) continue;
-            seen[pc] = 1;
-            const GwreInst *in = &prog->inst[pc];
-            if (in->op == GWRE_OP_JMP) {
-                stack[sp2] = it; stack[sp2].pc = in->x; sp2++;
-            } else if (in->op == GWRE_OP_SPLIT) {
-                stack[sp2] = it; stack[sp2].pc = in->y; sp2++;
-                stack[sp2] = it; stack[sp2].pc = in->x; sp2++;
-            } else if (in->op == GWRE_OP_SAVE) {
-                if (it.nsaves >= 8) { cl->dynamic = 1; continue; }
-                stack[sp2] = it; stack[sp2].pc = pc + 1;
-                stack[sp2].saves[it.nsaves] = in->x;
-                stack[sp2].nsaves = it.nsaves + 1; sp2++;
-            } else if (in->op == GWRE_OP_ASSERT) {
-                cl->dynamic = 1;
-            } else {
-                GwreClosureEntry *e = realloc(cl->entries,
-                    (size_t)(cl->n + 1) * sizeof *e);
-                if (!e) { free(seen); free(stack); goto oom; }
-                cl->entries = e;
-                e = &cl->entries[cl->n++];
-                e->pc = pc; e->nsaves = it.nsaves;
-                for (int k = 0; k < it.nsaves; k++) e->saves[k] = it.saves[k];
-            }
-            if (sp2 > ninst * 2 + 8) { cl->dynamic = 1; break; }
-        }
-        free(seen); free(stack);
-        if (cl->dynamic) { free(cl->entries); cl->entries = NULL; cl->n = 0; }
-    }
     return 1;
-oom:
-    gwre_set_err(err, err_cap, "regex: out of memory");
-    return 0;
 }
 
 static void gwre_vm_free(GwreVM *vm) {
-    if (vm->closures) {
-        for (int i = 0; i < vm->prog->ninst; i++) free(vm->closures[i].entries);
-        free(vm->closures);
-    }
-    free(vm->caps_block);
-    free(vm->clist.t);
-    free(vm->nlist.t);
-    free(vm->clist.visited);
-    free(vm->nlist.visited);
+    free(vm->workspace);
+    vm->workspace = NULL;
 }
 
 static long gwre_prev_cp(GwreVM *vm, long sp) {
@@ -6965,50 +7069,61 @@ static void gwre_addthread_rec(GwreVM *vm, GwreTList *list, int pc, long sp,
         if (gwre_assert_ok(vm, in, sp))
             gwre_addthread_rec(vm, list, pc + 1, sp, caps, depth + 1);
         break;
-    default: /* CHAR / ANY / CLASS / MATCH: a real thread */
+    default: { /* CHAR / ANY / CLASS / MATCH: a real thread */
+        long *dst = list->caps_base + (size_t)list->n * vm->ncaps;
         list->t[list->n].pc = pc;
-        memcpy(list->t[list->n].caps, caps,
-               (size_t)vm->ncaps * sizeof(long));
+        memcpy(dst, caps, (size_t)vm->ncaps * sizeof(long));
+        list->t[list->n].caps = dst;
         list->n++;
         break;
     }
+    }
 }
 
-static void gwre_addthread(GwreVM *vm, GwreTList *list, int pc, long sp,
-                           const long *caps, int depth) {
+static __attribute__((always_inline)) inline void gwre_addthread(
+        GwreVM *vm, GwreTList *list, int pc, long sp,
+        const long *caps, long *steps) {
     if (vm->err_code) return;
-    if (pc < 0 || pc >= vm->prog->ninst || !vm->closures ||
-        vm->closures[pc].dynamic) {
-        gwre_addthread_rec(vm, list, pc, sp, caps, depth);
+    if (pc < 0 || pc >= vm->prog->ninst ||
+        vm->prog->closures[pc].dynamic) {
+        vm->steps = *steps;
+        gwre_addthread_rec(vm, list, pc, sp, caps, 0);
+        *steps = vm->steps;
         return;
     }
-    GwreClosure *cl = &vm->closures[pc];
-    vm->steps += vm->step_cost * (cl->n + 1);
-    if (vm->steps > vm->prog->limits.max_steps) {
+    const GwreClosure *cl = &vm->prog->closures[pc];
+    *steps += cl->charge;
+    if (*steps > vm->prog->limits.max_steps) {
         vm->err_code = GWRE_ERR_LIMIT;
         gwre_set_err(vm->err, vm->err_cap,
                      "regex: step limit exceeded (pattern/text too costly)");
         return;
     }
+    long *dst = list->caps_base + (size_t)list->n * vm->ncaps;
+    int gen = list->gen;
     for (int i = 0; i < cl->n; i++) {
-        GwreClosureEntry *e = &cl->entries[i];
-        if (list->visited[e->pc] == list->gen) continue;
-        list->visited[e->pc] = list->gen;
-        long *dst = list->t[list->n].caps;
-        for (int k = 0; k < vm->ncaps; k++) dst[k] = caps[k];
+        const GwreClosureEntry *e = &cl->entries[i];
+        if (list->visited[e->pc] == gen) continue;
+        list->visited[e->pc] = gen;
+        if (vm->ncaps == 2) { dst[0] = caps[0]; dst[1] = caps[1]; }
+        else for (int k = 0; k < vm->ncaps; k++) dst[k] = caps[k];
         for (int k = 0; k < e->nsaves; k++) dst[e->saves[k]] = sp;
+        list->t[list->n].caps = dst;
+        dst += vm->ncaps;
         list->t[list->n].pc = e->pc;
         list->n++;
     }
 }
 
-static int gwre_inst_matches(GwreVM *vm, const GwreInst *in, long cp) {
+static inline int gwre_inst_matches(GwreVM *vm, const GwreInst *in, long cp) {
     switch (in->op) {
     case GWRE_OP_CHAR:
         return in->fold ? gwre_fold(cp) == gwre_fold(in->cp) : cp == in->cp;
     case GWRE_OP_ANY:
-        return in->dotall || cp != '\n';
+        return in->dotall || cp != 10;
     case GWRE_OP_CLASS:
+        if (cp >= 0 && cp < 128 && !in->fold)
+            return in->ascii[cp] != in->negate;
         return gwre_class_match(&vm->prog->classes[in->x], cp, in->fold);
     }
     return 0;
@@ -7022,6 +7137,12 @@ static int gwre_vm_search(GwreVM *vm, long start_pos, gwre_span *spans) {
     long *caps0 = caps0_stack, *match_caps = match_stack;
     long sp = start_pos;
     int matched = 0, i;
+    const gwre_prog *prog = vm->prog;
+    const GwreInst *inst = prog->inst;
+    const unsigned char *text = vm->text;
+    long len = vm->len;
+    long steps = vm->steps;
+    GwreTList *clist = &vm->clist, *nlist = &vm->nlist;
     if (vm->ncaps > 66) {
         caps0 = malloc((size_t)vm->ncaps * sizeof(long));
         match_caps = malloc((size_t)vm->ncaps * sizeof(long));
@@ -7033,70 +7154,81 @@ static int gwre_vm_search(GwreVM *vm, long start_pos, gwre_span *spans) {
         }
     }
     for (i = 0; i < vm->ncaps; i++) caps0[i] = -1;
-    gwre_tlist_clear(vm, &vm->clist);
-    gwre_tlist_clear(vm, &vm->nlist);
+    gwre_tlist_clear(vm, clist);
+    gwre_tlist_clear(vm, nlist);
     for (;;) {
         long cp = -1;
         int cplen = 0;
-        if (sp < vm->len) {
-            unsigned char b0 = vm->text[sp];
+        if (sp < len) {
+            unsigned char b0 = text[sp];
             if (b0 < 128) { cp = b0; cplen = 1; }
-            else cplen = gwre_decode(vm->text + sp, vm->len - sp, &cp, NULL);
+            else cplen = gwre_decode(text + sp, len - sp, &cp, NULL);
         }
-        if (!matched && vm->clist.n == 0 && vm->prog->req_byte >= 0 &&
-            sp + vm->prog->req_off < vm->len &&
-            vm->text[sp + vm->prog->req_off] != vm->prog->req_byte) {
+        if (!matched && clist->n == 0 && prog->req_byte >= 0 &&
+            sp + prog->req_off < len &&
+            text[sp + prog->req_off] != prog->req_byte) {
             const unsigned char *hit = memchr(
-                vm->text + sp + vm->prog->req_off, vm->prog->req_byte,
-                (size_t)(vm->len - sp - vm->prog->req_off));
+                text + sp + prog->req_off, prog->req_byte,
+                (size_t)(len - sp - prog->req_off));
             if (!hit) break;
-            sp = (hit - vm->text) - vm->prog->req_off;
+            sp = (hit - text) - prog->req_off;
             continue;
         }
-        if (!matched && (vm->prog->req_byte < 0 ||
-                         (sp + vm->prog->req_off < vm->len &&
-                          vm->text[sp + vm->prog->req_off] ==
-                              vm->prog->req_byte)) &&
-            (vm->first_any || sp >= vm->len || cp >= 128 ||
-             vm->first_ascii[cp])) {
+        if (!matched && (prog->req_byte < 0 ||
+                         (sp + prog->req_off < len &&
+                          text[sp + prog->req_off] == prog->req_byte)) &&
+            (prog->first_any || sp >= len || cp >= 128 ||
+             prog->first_ascii[cp])) {
             /* Inject a new start thread at lowest priority: threads
-             * already in clist started earlier and win (leftmost). */
-            gwre_addthread(vm, &vm->clist, 0, sp, caps0, 0);
-            if (vm->err_code) break;
+             * already in clist started earlier and win (leftmost).
+             * Skip when every start-closure pc is already in clist:
+             * injection would only hit the visited dedup. */
+            int covered = prog->nstart >= 0;
+            for (i = 0; covered && i < prog->nstart; i++)
+                if (clist->visited[prog->start_pcs[i]] != clist->gen)
+                    covered = 0;
+            if (!covered) {
+                gwre_addthread(vm, clist, 0, sp, caps0, &steps);
+                if (vm->err_code) break;
+            }
         }
-        gwre_tlist_clear(vm, &vm->nlist);
-        for (i = 0; i < vm->clist.n; i++) {
-            GwreThread *th = &vm->clist.t[i];
-            const GwreInst *in = &vm->prog->inst[th->pc];
+        gwre_tlist_clear(vm, nlist);
+        for (i = 0; i < clist->n; i++) {
+            GwreThread *th = &clist->t[i];
+            const GwreInst *in = &inst[th->pc];
             if (in->op == GWRE_OP_MATCH) {
-                memcpy(match_caps, th->caps,
-                       (size_t)vm->ncaps * sizeof(long));
+                if (vm->ncaps == 2) {
+                    match_caps[0] = th->caps[0];
+                    match_caps[1] = th->caps[1];
+                } else memcpy(match_caps, th->caps,
+                              (size_t)vm->ncaps * sizeof(long));
                 matched = 1;
                 break; /* cut lower-priority threads */
             }
-            if (sp < vm->len && gwre_inst_matches(vm, in, cp)) {
-                gwre_addthread(vm, &vm->nlist, th->pc + 1, sp + cplen,
-                               th->caps, 0);
+            if (sp < len && gwre_inst_matches(vm, in, cp)) {
+                gwre_addthread(vm, nlist, th->pc + 1, sp + cplen,
+                               th->caps, &steps);
                 if (vm->err_code) break;
             }
         }
         if (vm->err_code) break;
         {
-            GwreTList tmp = vm->clist;
-            vm->clist = vm->nlist;
-            vm->nlist = tmp;
+            GwreTList *tmp = clist;
+            clist = nlist;
+            nlist = tmp;
         }
-        if (sp >= vm->len) break;
+        if (sp >= len) break;
         sp += cplen;
-        if (matched && vm->clist.n == 0) break;
+        if (matched && clist->n == 0) break;
     }
+    vm->steps = steps;
     if (caps0 != caps0_stack) free(caps0);
     if (vm->err_code) {
         if (match_caps != match_stack) free(match_caps);
         return vm->err_code;
     }
     if (matched && spans) {
-        for (i = 0; i <= vm->prog->ngroups; i++) {
+        for (i = 0; i <= prog->ngroups; i++) {
             spans[i].start = match_caps[2 * i];
             spans[i].end = match_caps[2 * i + 1];
         }
@@ -7568,7 +7700,18 @@ static void gc_regex_release(GcRegexEntry *entry) {
  * through gc_sb_finish, which copies into the arena. */
 static gc_str gc_regex_span_str(gc_str text, gwre_span span) {
     if (span.start < 0) return gc_string("", 0);
-    return gc_string(text.data + span.start, span.end - span.start);
+    gc_int len = span.end - span.start;
+    const char *data = text.data + span.start;
+    /* ASCII spans (the common case) have cp == len; one word load
+     * inside the text buffer proves it without a scan. */
+    if (len <= 8 && span.start + 8 <= text.len) {
+        unsigned long long w;
+        memcpy(&w, data, 8);
+        if (len < 8) w &= (1ULL << (len * 8)) - 1;
+        if (!(w & 0x8080808080808080ULL))
+            return make_str(data, len, 0, len);
+    }
+    return gc_string(data, len);
 }
 
 static gc_str gc_regex_copy_str(const char *data, long len) {

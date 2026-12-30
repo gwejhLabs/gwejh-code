@@ -1,0 +1,33 @@
+// Stdlib gabungan: antrean pesanan (std:queue) disaring duplikat
+// (std:set), labelnya dirapikan std:text, harganya dihitung
+// std:math dan diformat std:money.
+import "std:queue"
+import "std:set"
+import "std:math"
+import "std:text"
+import "std:money"
+
+let antrean = queue_new()
+let terlihat = set_new()
+let pesanan = ["Kopi Susu", "Roti Bakar", "Kopi Susu", "Es Teh Manis"]
+for nama in pesanan {
+    if !terlihat.has(nama) {
+        terlihat.add(nama)
+        antrean.push(nama)
+    }
+}
+print("unik:", terlihat.size(), "antre:", antrean.size())
+
+let harga: [int] = []
+while !antrean.empty() {
+    if let nama = antrean.pop() {
+        print(text_slug(nama), "-", text_title(lower(nama)),
+            "kata:", text_word_count(nama))
+        harga = append(harga, len(nama) * 1000)
+    }
+}
+print("rata-rata:", math_mean_int(harga))
+print("total:", format_idr(sum(harga)))
+print("patungan bertiga:", money_split(sum(harga), 3))
+print("prima:", math_is_prime(17), math_is_prime(18))
+print("grup:", money_group(1234567, "."))

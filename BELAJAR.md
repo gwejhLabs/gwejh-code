@@ -1867,3 +1867,14 @@ optional/result diperbaiki.
 `std:cache` (LRU + TTL), `std:ratelimit` (token bucket per
 kunci), dan `std:diff` (diff baris LCS). Waktu jadi parameter
 milidetik. Contoh `examples/stdlib7.gw`.
+
+## 57. Versi 1.6.4 — runtime cepat, array Wasm, checker luas
+
+Inline header untuk jalur panas string/map/regex (concat 5,0 ms,
+map 96,1 ms, regex 158,6 ms median 7 kali saat berbeban, di
+depan Go/Python/Node; baris Rust/Blood/PHP tercatat masih menang
+sebagian). Bug GC atas map hidup dan class regex negasi beres.
+Wasm dapat `[Record]`, `[Enum]`, dan `append`
+(`examples/wasm7.gw`). Checker self-hosting mencakup closure,
+catch bertipe/finally, FFI, generik, dan cek subtype — 51 berkas
+parser, 70 kasus checker. Contoh `examples/stdlib8.gw`.

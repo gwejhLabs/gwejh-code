@@ -1,0 +1,119 @@
+// WebAssembly subset: [Record] and [Enum] arrays, plus append.
+// Run natively with gw run examples/wasm7.gw, or emit WAT with
+// gw wasm examples/wasm7.gw and assemble it with wat2wasm.
+// Every line matches between the native and Wasm runs. Arrays
+// are immutable: append(xs, v) returns a fresh array and leaves
+// xs unchanged, while the records inside stay shared pointers.
+enum Status { Pending, Done, Failed }
+
+record Produk {
+    nama: str,
+    harga: float,
+    stok: int = 0,
+    fn nilai() -> float = self.harga * float(self.stok)
+    fn label() -> str = self.nama + "!"
+}
+
+record Gudang {
+    items: [Produk] = [Produk{nama: "awal", harga: 1.5, stok: 2}],
+    riwayat: [Status] = [Status.Pending],
+}
+
+fn buat() -> [Produk] {
+    return [
+        Produk{nama: "kopi", harga: 12.5, stok: 4},
+        Produk{nama: "teh", harga: 7.5, stok: 2},
+    ]
+}
+
+fn total_stok(xs: [Produk] = [Produk{nama: "contoh", harga: 1.0, stok: 7}]) -> int {
+    let total = 0
+    for p in xs {
+        total += p.stok
+    }
+    return total
+}
+
+fn hitung_selesai(xs: [Status]) -> int {
+    let n = 0
+    for s in xs {
+        if s == Status.Done { n += 1 }
+    }
+    return n
+}
+
+let items = buat()
+print(len(items))
+print(items[0].label())
+print(items[1].nilai())
+items[0].stok += 2
+let sama = items[0]
+sama.stok += 1
+print(items[0].stok)
+print(total_stok())
+print(total_stok(items))
+for p in items {
+    print(p.nama)
+    print(p.nilai())
+}
+for i, p in items {
+    print(i)
+    print(p.label())
+}
+
+let ditambah = append(items, Produk{nama: "susu", harga: 5.0, stok: 3})
+print(len(items))
+print(len(ditambah))
+print(ditambah[2].nama)
+print(ditambah[len(ditambah) - 1].nilai())
+print(total_stok(ditambah))
+
+let kosong: [Produk] = []
+print(len(kosong))
+print(len(append(kosong, items[0])))
+let dari_kosong = append([], Produk{nama: "nol", harga: 0.5})
+print(dari_kosong[0].nama)
+
+let g = Gudang{}
+print(g.items[0].nama)
+print(g.items[0].nilai())
+print(g.riwayat[0])
+g.items = append(g.items, Produk{nama: "baru", harga: 2.5, stok: 4})
+g.riwayat = append(g.riwayat, Status.Done)
+print(len(g.items))
+print(g.items[1].nama)
+print(g.riwayat[1])
+
+let riwayat = [Status.Done, Status.Pending]
+print(len(riwayat))
+print(riwayat[0])
+print(str(riwayat[1]) + "!")
+print(int(riwayat[0]))
+match riwayat[0] {
+    case Status.Done { print("selesai") }
+    else { print("belum") }
+}
+let riwayat2 = append(riwayat, Status.Done)
+print(len(riwayat))
+print(hitung_selesai(riwayat2))
+for s in riwayat2 {
+    print(s)
+}
+let kosong_status: [Status] = []
+print(hitung_selesai(kosong_status))
+let pilih = true ? riwayat2 : kosong_status
+print(len(pilih))
+
+let mungkin: [Produk]? = ditambah
+if let ys = mungkin { print(ys[2].nama) } else { print("none") }
+let hasil: [Status]! = ok(riwayat2)
+if ok zs = hasil { print(zs[2]) } else { print("gagal") }
+
+let angka = append([1, 2], 3)
+print(sum(angka))
+let kata = append(["apel"], "jeruk")
+print(kata[1])
+let desimal = append([1.5], 2.5)
+print(sum(desimal))
+let tanda = append([true], false)
+print(str(tanda[1]))

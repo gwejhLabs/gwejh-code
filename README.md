@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.6.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.6.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.6.3
+./gw --version  # Gwejh Code 1.6.4
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.6.3 is an early release aimed at small CLI programs on
+Version 1.6.4 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -192,7 +192,7 @@ stated plainly so you can decide whether the language fits your program.
   over those types. Bool prints as 1/0 through the host imports,
   and division by zero or a missing map key traps. Everything
   else errors by name; see `examples/wasm.gw` through
-  `examples/wasm5.gw`.
+  `examples/wasm7.gw`.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -200,6 +200,25 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.6.4** — faster runtime, wider Wasm and checker. String,
+  map, and regex hot paths move into header inlines: word-at-a-time
+  map hashing with a packed tag table, small-buffer concat, and a
+  Pike VM (still no backtracking) whose closure and first-byte
+  tables are built once at compile time. Median of 7 on the lab
+  VPS under load: concat 5.0 ms, map 96.1 ms, regex 158.6 ms
+  (`--release`), ahead of Go/Python/Node on every workload;
+  recorded Rust/Blood/PHP rows from 1.5.9 still win regex and
+  some others — see the benchmark table. Two old bugs fixed: a
+  GC scan of live maps past the 32 MiB arena threshold, and
+  negated regex classes (`[^0-9]+`) matching empty. Wasm gains
+  `[Record]`, `[Enum]`, and `append` on supported arrays
+  (`examples/wasm7.gw`, byte-identical native vs Wasm). The
+  self-hosting checker learns closures/captures, typed
+  catch/finally, FFI and GC/arena builtins, generic names, and
+  inheritance/interface/trait subtype checks; `selfhost/cek.sh`
+  now covers 51 parser files and 70 checker cases.
+  `examples/stdlib8.gw` exercises queue, set, math, text, money.
 
 - **1.6.3** — three stdlib modules. `std:cache` is a
   least-recently-used string cache with optional TTL;
