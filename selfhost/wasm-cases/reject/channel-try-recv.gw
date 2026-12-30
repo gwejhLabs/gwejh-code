@@ -1,0 +1,4 @@
+let ch = channel[int]()
+print(ch.try_recv())
+ch.send(1)
+print(ch.try_recv(), ch.len())

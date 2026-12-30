@@ -2691,6 +2691,61 @@ impl<'a> Emitter<'a> {
                 )
             }
             _ if name.starts_with("channel[") => "gc_channel_new()".to_string(),
+            "select_recv" => {
+                // (index, value?): -1/none on timeout, throws
+                // when every channel is closed and drained.
+                let item = match self
+                    .types
+                    .expr
+                    .get(&(self.current_fn.clone(), src_pos))
+                    .cloned()
+                {
+                    Some(Type::Tuple(items)) => match &items[1] {
+                        Type::Optional(inner) => (**inner).clone(),
+                        _ => unreachable!("checked select_recv"),
+                    },
+                    _ => unreachable!("checked select_recv"),
+                };
+                let chans = self.fresh();
+                let inits: Vec<String> = values[..values.len() - 1]
+                    .iter()
+                    .map(|value| value.clone())
+                    .collect();
+                self.line(format!(
+                    "gc_rec {chans}[{}] = {{{}}};",
+                    inits.len(),
+                    inits.join(", ")
+                ));
+                let slot = self.fresh();
+                let index = self.fresh();
+                self.line(format!("gc_slot {slot};"));
+                self.line(format!(
+                    "gc_int {index} = gc_channel_select({chans}, {}LL, {}, &{slot});",
+                    inits.len(),
+                    values[values.len() - 1]
+                ));
+                let loc = pos;
+                self.line(format!(
+                    "if ({index} == -2) {{ gc_slot gw_err; gw_err.s = gc_string(\"recv on closed channel\", 22); gc_throw(gw_err, GC_STR, 0, {loc}); }}"
+                ));
+                let value = self.fresh();
+                self.line(format!(
+                    "{} {value} = {slot}.{};",
+                    c_type(&item),
+                    slot_member(&item)
+                ));
+                let tuple = self.fresh();
+                self.line(format!("gc_rec {tuple} = gc_record(2);"));
+                self.line(format!("{tuple}[0].i = {index};"));
+                self.line(format!(
+                    "{tuple}[1].a = ({index} >= 0 ? gc_opt_some(&{value}, {}, {}) : gc_opt_none({}, {}));",
+                    tag_of(&item),
+                    aux_of(&item),
+                    tag_of(&item),
+                    aux_of(&item)
+                ));
+                tuple
+            }
             "print" => {
                 // One scalar argument prints directly, without
                 // building a throwaway string first.

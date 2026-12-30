@@ -33,6 +33,30 @@ producing the first `gwc` binary still needs the Rust
 bootstrap; the current limits are the ones in the 1.7.7
 README entry. The lane records below fed earlier merges.
 
+Lane gw178-z (base 1.7.7 `de2f897`, not pushed): the C
+emitter gains the scheduler methods (`future.ready()`/
+`wait(ms)`, `channel.try_recv()`/`recv_timeout(ms)`/`len()`,
+`yield_now()`; emit-cases/75, `examples/scheduler.gw` now
+emits and matches), multi-channel
+`select_recv(ch1, ch2, ..., timeout_ms) -> (int, T?)` lands
+native (Rust checker/emit/runtime, global select cond, no
+polling) plus self-hosted checker and emitter (emit-cases/76,
+checker cases select-*), and the Wasm backend gains the
+tcp/clock/fs builtins as `env.<name>` host imports with
+native signatures and failure values, `http_serve` in-module
+over the tcp host, and a real wat-run host (fs/clock sync,
+tcp through a Python socket daemon; wasm-cases 33-35).
+Measured on the lane: `sh selfhost/check-wasm.sh` passes
+(14 match `gw wasm`, 22 superset match `gw run`, 5 rejected:
+rest-fn value, ptr, run_cmd, select_recv, channel try_recv),
+`sh selfhost/check-emit.sh` passes (115 positive match
+`gw run`, 30 rejected), and the select/scheduler CLI tests
+pass. Still open: Wasm `select_recv` and channel scheduler
+methods (eager channels), a serve+client pair in one Wasm
+program (needs a second thread), host `read_file` throwing
+uncatchably instead of a gw exception, and the full
+check.sh/check-gwc fixed-point rerun on the merged tree.
+
 Measured 2026-12-31 on the merged 1.7.6 tree (lanes gw176-v
 `c6f4a60` and gw176-w `b1c98af` on the 1.7.5 base `5a37566`;
 merge resolution keeps the chunk builders and hash map index

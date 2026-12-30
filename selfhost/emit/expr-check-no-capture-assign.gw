@@ -157,13 +157,15 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             unpack + "free(task); " +
             (ret == "void" ? "" : "future->value = ") +
             "gw_impl_" + inst +
-            "(" + join(call_args, ", ") + "); return NULL; }\n" +
+            "(" + join(call_args, ", ") + "); " +
+            "gw_future_finish(future); return NULL; }\n" +
             "static " + decl_of(future_ty, "gw_spawn_" + inst, ctx) + "(" +
             (len(params) == 0 ? "void" : join(params, ", ")) + ") { " +
             decl_of(future_ty, "future", ctx) + " = malloc(sizeof(" +
             substr(c_type(future_ty, ctx), 0, len(c_type(future_ty, ctx)) - 2) +
-            ")); future->joined = 0; " + task_ty + " *task = malloc(" +
-            "sizeof(" + task_ty + ")); task->future = future; "
+            ")); gw_future_init(future); " + task_ty +
+            " *task = malloc(sizeof(" + task_ty +
+            ")); task->future = future; "
         for name in captures {
             if map_has(assigned, name) {
                 code = code + "task->" + name + "_cell = " + name +
@@ -172,7 +174,8 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
                 code = code + "task->" + name + " = " + name + "; "
             }
         }
-        code = code + "if (pthread_create(&future->thread, NULL, " +
+        code = code + "gw_gc_threads = 1; " +
+            "if (pthread_create(&future->thread, NULL, " +
             "gw_thread_" + inst + ", task) != 0) { " +
             "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
             "return future; }\n"
@@ -218,12 +221,13 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             decl_of(future_ty, "future", ctx) + " = task->future; " +
             "free(task); " +
             (ret == "void" ? "" : "future->value = ") + target +
-            "(); return NULL; }\n" +
+            "(); gw_future_finish(future); return NULL; }\n" +
             "static " + decl_of(future_ty, helper, ctx) + "(void) { " +
             decl_of(future_ty, "future", ctx) + " = malloc(sizeof(" +
             substr(c_type(future_ty, ctx), 0, len(c_type(future_ty, ctx)) - 2) +
-            ")); future->joined = 0; " + task_ty + " *task = malloc(" +
-            "sizeof(" + task_ty + ")); task->future = future; " +
+            ")); gw_future_init(future); " + task_ty +
+            " *task = malloc(sizeof(" + task_ty +
+            ")); task->future = future; gw_gc_threads = 1; " +
             "if (pthread_create(&future->thread, NULL, " +
             "gw_thread_fn_" + target + ", task) != 0) { " +
             "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +

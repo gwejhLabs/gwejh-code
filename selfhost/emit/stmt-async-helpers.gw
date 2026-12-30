@@ -8,20 +8,83 @@
 import "../parselib.gw"
 
 // Futures (int/str/bool/void) and channels for subset async:
-// thread and result; await join once saja. Channel queue tak
-// bounded mutex+cond; send always go into queue (also after
-// close, like native), recv waits until exists value or
-// channel closed and empty (error runtime).
+// thread and result; await join once saja. Every future also
+// carries a mutex/cond/done head (same layout in all four
+// structs, so the head helpers take GwFutureHead *) so
+// ready() polls and wait(ms) bounded-waits without joining,
+// exactly like native. Channel queue tak bounded mutex+cond;
+// send always go into queue (also after close, like native),
+// recv waits until exists value or channel closed and empty
+// (throws, like native), try_recv/recv_timeout yield none on
+// empty/timeout, len() counts queued values. A global select
+// cond is broadcast by every send/close so select_recv over
+// several channels wakes without polling: the waiter holds
+// the select mutex while scanning (send enqueues under the
+// channel mutex, releases it, then broadcasts under the
+// select mutex), so no wakeup is missed.
 fn async_helpers() -> str {
     let out = ""
     out = out + "typedef struct { pthread_t thread; int joined; " +
+        "pthread_mutex_t mutex; pthread_cond_t cond; int done; } " +
+        "GwFutureHead;\n"
+    out = out + "typedef struct { pthread_t thread; int joined; " +
+        "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
         "long long value; } GwFutureI;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
+        "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
         "const char *value; } GwFutureS;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
+        "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
         "int value; } GwFutureB;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
+        "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
         "int value; } GwFutureV;\n"
+    out = out + "static __attribute__((unused)) void " +
+        "gw_future_init(void *p) { GwFutureHead *f = " +
+        "(GwFutureHead *)p; f->joined = 0; f->done = 0; " +
+        "pthread_mutex_init(&f->mutex, NULL); " +
+        "pthread_cond_init(&f->cond, NULL); }\n"
+    out = out + "static __attribute__((unused)) void " +
+        "gw_future_finish(void *p) { GwFutureHead *f = " +
+        "(GwFutureHead *)p; pthread_mutex_lock(&f->mutex); " +
+        "f->done = 1; pthread_cond_broadcast(&f->cond); " +
+        "pthread_mutex_unlock(&f->mutex); }\n"
+    out = out + "static __attribute__((unused)) struct timespec " +
+        "gw_cond_deadline(long long timeout_ms) {\n" +
+        "    struct timespec ts;\n" +
+        "    clock_gettime(CLOCK_REALTIME, &ts);\n" +
+        "    if (timeout_ms > 1000000000000LL) " +
+        "timeout_ms = 1000000000000LL;\n" +
+        "    ts.tv_sec += (time_t)(timeout_ms / 1000);\n" +
+        "    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;\n" +
+        "    if (ts.tv_nsec >= 1000000000L) {\n" +
+        "        ts.tv_nsec -= 1000000000L;\n" +
+        "        ts.tv_sec += 1;\n" +
+        "    }\n" +
+        "    return ts;\n}\n"
+    out = out + "static __attribute__((unused)) int " +
+        "gw_future_ready(void *p) { GwFutureHead *f = " +
+        "(GwFutureHead *)p; pthread_mutex_lock(&f->mutex); " +
+        "int done = f->done; pthread_mutex_unlock(&f->mutex); " +
+        "return done; }\n"
+    out = out + "static __attribute__((unused)) int " +
+        "gw_future_wait(void *p, long long timeout_ms) {\n" +
+        "    GwFutureHead *f = (GwFutureHead *)p;\n" +
+        "    pthread_mutex_lock(&f->mutex);\n" +
+        "    if (timeout_ms < 0) {\n" +
+        "        while (!f->done)\n" +
+        "            pthread_cond_wait(&f->cond, &f->mutex);\n" +
+        "    } else if (timeout_ms > 0) {\n" +
+        "        struct timespec deadline = " +
+        "gw_cond_deadline(timeout_ms);\n" +
+        "        while (!f->done &&\n" +
+        "               pthread_cond_timedwait(&f->cond, " +
+        "&f->mutex, &deadline) != ETIMEDOUT) {\n" +
+        "        }\n" +
+        "    }\n" +
+        "    int done = f->done;\n" +
+        "    pthread_mutex_unlock(&f->mutex);\n" +
+        "    return done;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_await_i(GwFutureI *f) {\n" +
         "    if (!f || f->joined) { fflush(stdout); fprintf(stderr, " +
         "\"await of completed future\\n\"); exit(1); }\n" +
@@ -46,14 +109,38 @@ fn async_helpers() -> str {
         "    struct timespec ts; ts.tv_sec = ms / 1000;\n" +
         "    ts.tv_nsec = (ms % 1000) * 1000000L;\n" +
         "    nanosleep(&ts, NULL);\n}\n"
-    out = out + chan_helpers("i", "GwChanI", "long long")
-    out = out + chan_helpers("s", "GwChanS", "const char *")
-    out = out + chan_helpers("b", "GwChanB", "int")
-    out = out + chan_helpers("f", "GwChanF", "double")
+    out = out + "static __attribute__((unused)) void " +
+        "gw_yield_now(void) { sched_yield(); }\n"
+    out = out + "static pthread_mutex_t gw_select_mutex = " +
+        "PTHREAD_MUTEX_INITIALIZER;\n" +
+        "static pthread_cond_t gw_select_cond = " +
+        "PTHREAD_COND_INITIALIZER;\n" +
+        "static __attribute__((unused)) void " +
+        "gw_select_broadcast(void) { " +
+        "pthread_mutex_lock(&gw_select_mutex); " +
+        "pthread_cond_broadcast(&gw_select_cond); " +
+        "pthread_mutex_unlock(&gw_select_mutex); }\n"
+    out = out + chan_helpers("i", "GwChanI", "long long",
+        "GwOptI", "0")
+    out = out + chan_helpers("s", "GwChanS", "const char *",
+        "const char *", "NULL")
+    out = out + chan_helpers("b", "GwChanB", "int",
+        "GwOptB", "0")
+    out = out + chan_helpers("f", "GwChanF", "double",
+        "GwOptF", "0")
     return out
 }
 
-fn chan_helpers(sfx: str, chan: str, elem: str) -> str {
+fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
+    zero: str) -> str {
+    // The optional result: GwOptI/B/F {has, val}, or a bare
+    // pointer for str? (NULL is none), matching c_type.
+    let wrap = sfx == "s" ?
+        "return v;" :
+        opt + " r; r.has = 1; r.val = v; return r;"
+    let none = sfx == "s" ?
+        "return NULL;" :
+        opt + " r; r.has = 0; r.val = " + zero + "; return r;"
     let out = "typedef struct { pthread_mutex_t mutex; " +
         "pthread_cond_t cond; " + elem + " *buf; long long head; " +
         "long long len; long long cap; int closed; } " + chan + ";\n"
@@ -74,21 +161,108 @@ fn chan_helpers(sfx: str, chan: str, elem: str) -> str {
         ") * (size_t)c->cap); } } " +
         "c->buf[c->head + c->len] = v; c->len++; " +
         "pthread_cond_signal(&c->cond); " +
-        "pthread_mutex_unlock(&c->mutex); }\n"
+        "pthread_mutex_unlock(&c->mutex); " +
+        "gw_select_broadcast(); }\n"
+    out = out + "static __attribute__((unused)) " + elem +
+        " gw_chan_pop_locked_" + sfx + "(" + chan + " *c) { " +
+        elem + " v = c->buf[c->head]; c->head++; " +
+        "c->len--; if (c->len == 0) c->head = 0; return v; }\n"
     out = out + "static __attribute__((unused)) " + elem + " gw_chan_recv_" + sfx +
         "(" + chan + " *c) { pthread_mutex_lock(&c->mutex); " +
         "while (c->len == 0 && !c->closed) " +
         "pthread_cond_wait(&c->cond, &c->mutex); " +
         "if (c->len == 0) { pthread_mutex_unlock(&c->mutex); " +
-        "fflush(stdout); " +
-        "fprintf(stderr, \"recv on closed channel\\n\"); " +
-        "exit(1); } " + elem + " v = c->buf[c->head]; c->head++; " +
-        "c->len--; if (c->len == 0) c->head = 0; " +
+        "gw_throw_str(\"recv on closed channel\"); } " +
+        elem + " v = gw_chan_pop_locked_" + sfx + "(c); " +
         "pthread_mutex_unlock(&c->mutex); return v; }\n"
+    out = out + "static __attribute__((unused)) int " +
+        "gw_chan_try_" + sfx + "(" + chan + " *c, " + elem +
+        " *out) { pthread_mutex_lock(&c->mutex); " +
+        "int got = c->len > 0; " +
+        "if (got) *out = gw_chan_pop_locked_" + sfx + "(c); " +
+        "pthread_mutex_unlock(&c->mutex); return got; }\n"
+    out = out + "static __attribute__((unused)) int " +
+        "gw_chan_closed_empty_" + sfx + "(" + chan + " *c) { " +
+        "pthread_mutex_lock(&c->mutex); " +
+        "int closed = c->closed && c->len == 0; " +
+        "pthread_mutex_unlock(&c->mutex); return closed; }\n"
+    out = out + "static __attribute__((unused)) " + opt +
+        " gw_chan_try_recv_" + sfx + "(" + chan + " *c) { " +
+        elem + " v = " + zero + "; " +
+        "if (gw_chan_try_" + sfx + "(c, &v)) { " + wrap + " } " +
+        none + " }\n"
+    out = out + "static __attribute__((unused)) " + opt +
+        " gw_chan_recv_timeout_" + sfx + "(" + chan +
+        " *c, long long timeout_ms) {\n" +
+        "    pthread_mutex_lock(&c->mutex);\n" +
+        "    if (timeout_ms < 0) {\n" +
+        "        while (c->len == 0 && !c->closed)\n" +
+        "            pthread_cond_wait(&c->cond, &c->mutex);\n" +
+        "    } else if (timeout_ms > 0) {\n" +
+        "        struct timespec deadline = " +
+        "gw_cond_deadline(timeout_ms);\n" +
+        "        while (c->len == 0 && !c->closed &&\n" +
+        "               pthread_cond_timedwait(&c->cond, " +
+        "&c->mutex, &deadline) != ETIMEDOUT) {\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if (c->len > 0) { " + elem + " v = " +
+        "gw_chan_pop_locked_" + sfx + "(c); " +
+        "pthread_mutex_unlock(&c->mutex); " + wrap + " }\n" +
+        "    int closed = c->closed;\n" +
+        "    pthread_mutex_unlock(&c->mutex);\n" +
+        "    if (closed) gw_throw_str(\"recv on closed channel\");\n" +
+        "    " + none + "\n}\n"
+    out = out + "static __attribute__((unused)) long long " +
+        "gw_chan_len_" + sfx + "(" + chan + " *c) { " +
+        "pthread_mutex_lock(&c->mutex); long long len = c->len; " +
+        "pthread_mutex_unlock(&c->mutex); return len; }\n"
     out = out + "static __attribute__((unused)) void gw_chan_close_" + sfx + "(" +
         chan + " *c) { pthread_mutex_lock(&c->mutex); " +
         "c->closed = 1; pthread_cond_broadcast(&c->cond); " +
-        "pthread_mutex_unlock(&c->mutex); }\n"
+        "pthread_mutex_unlock(&c->mutex); " +
+        "gw_select_broadcast(); }\n"
+    // select_recv over n channels: index of the channel a
+    // value came from, -1 on timeout, -2 when every channel
+    // is closed and drained (the caller throws, like recv).
+    out = out + "static __attribute__((unused)) long long " +
+        "gw_chan_select_" + sfx + "(" + chan +
+        " **chans, long long n, long long timeout_ms, " +
+        elem + " *out) {\n" +
+        "    struct timespec deadline;\n" +
+        "    if (timeout_ms > 0) deadline = " +
+        "gw_cond_deadline(timeout_ms);\n" +
+        "    pthread_mutex_lock(&gw_select_mutex);\n" +
+        "    for (;;) {\n" +
+        "        int all_closed = 1;\n" +
+        "        for (long long i = 0; i < n; i++) {\n" +
+        "            if (gw_chan_try_" + sfx +
+        "(chans[i], out)) {\n" +
+        "                pthread_mutex_unlock" +
+        "(&gw_select_mutex);\n" +
+        "                return i;\n" +
+        "            }\n" +
+        "            if (!gw_chan_closed_empty_" + sfx +
+        "(chans[i])) all_closed = 0;\n" +
+        "        }\n" +
+        "        if (all_closed) {\n" +
+        "            pthread_mutex_unlock(&gw_select_mutex);\n" +
+        "            return -2;\n" +
+        "        }\n" +
+        "        if (timeout_ms == 0) {\n" +
+        "            pthread_mutex_unlock(&gw_select_mutex);\n" +
+        "            return -1;\n" +
+        "        }\n" +
+        "        if (timeout_ms < 0) {\n" +
+        "            pthread_cond_wait(&gw_select_cond, " +
+        "&gw_select_mutex);\n" +
+        "        } else if (pthread_cond_timedwait" +
+        "(&gw_select_cond, &gw_select_mutex, &deadline) " +
+        "== ETIMEDOUT) {\n" +
+        "            pthread_mutex_unlock(&gw_select_mutex);\n" +
+        "            return -1;\n" +
+        "        }\n" +
+        "    }\n}\n"
     return out
 }
 

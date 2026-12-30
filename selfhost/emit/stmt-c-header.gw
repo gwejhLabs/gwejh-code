@@ -13,7 +13,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "#include <pthread.h>\n#include <time.h>\n" +
         "#include <unistd.h>\n#include <sys/stat.h>\n" +
         "#include <errno.h>\n#include <setjmp.h>\n" +
-        "#include <poll.h>\n#include <signal.h>\n" +
+        "#include <poll.h>\n#include <signal.h>\n#include <sched.h>\n" +
         "#include <fcntl.h>\n#include <sys/types.h>\n" +
         "#include <sys/wait.h>\n#include <dlfcn.h>\n#include <limits.h>\n" +
         "#include <sys/socket.h>\n#include <netinet/in.h>\n" +

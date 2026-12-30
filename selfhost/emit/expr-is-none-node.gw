@@ -248,7 +248,17 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
         if map_has(ctx.fn_rets, key) { return ctx.fn_rets[key] }
         if is_channel_type(base) {
             if mname == "recv" { return inner_type(base) }
+            if mname == "try_recv" || mname == "recv_timeout" {
+                return inner_type(base) + "?"
+            }
+            if mname == "len" { return "int" }
             if mname == "send" || mname == "close" { return "void" }
+            return ""
+        }
+        if is_future_type(base) {
+            if mname == "ready" || mname == "wait" {
+                return "bool"
+            }
             return ""
         }
         if !concrete_ok(base, ctx.mono) ||
@@ -403,11 +413,19 @@ if map_has(ctx.externs, name) {
             }
             return ""
         }
-        if name == "sleep_ms" { return "void" }
+        if name == "sleep_ms" || name == "yield_now" {
+            return "void"
+        }
         if name == "channel[int]" { return "Channel[int]" }
         if name == "channel[str]" { return "Channel[str]" }
         if name == "channel[bool]" { return "Channel[bool]" }
         if name == "channel[float]" { return "Channel[float]" }
+        if name == "select_recv" {
+            if len(node.kids) < 2 { return "" }
+            let base = node_type(node.kids[0], ctx)
+            if !is_channel_type(base) { return "" }
+            return "(int, " + inner_type(base) + "?)"
+        }
         if name == "spawn" {
             if len(node.kids) != 1 || node.kids[0].kind != "var" {
                 return ""

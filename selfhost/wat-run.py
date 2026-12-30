@@ -8,7 +8,12 @@ host: env.print_i64(i64) prints the decimal value plus a newline,
 env.print_str(ptr, len) prints the memory bytes plus a newline,
 and the exported `main` is called. That is the host interface the
 Rust WAT documents, so running both modules here compares their
-behaviour, not their text.
+behaviour, not their text. The self-hosted backend additionally
+imports the tcp/clock/fs host builtins (env.tcp_*, env.now_ms,
+env.read_file, ... with native signatures and failure values)
+and env.http_get/http_post; this host implements them for real
+(fs/clock synchronously, tcp through a Python socket daemon),
+so http_serve runs in-module over env.tcp_*.
 
 This is a deliberately small assembler, not a WAT implementation:
 it covers the module fields and instruction vocabulary the two
@@ -824,6 +829,192 @@ const MATH = {
   round: (x) => Math.sign(x) * Math.round(Math.abs(x)),
   hypot: Math.hypot, fmod: (a, b) => a % b,
 };
+
+function readBuf(ptr) {
+  const m = mem();
+  const len = new DataView(m.buffer).getInt32(ptr, true);
+  return Buffer.from(m.subarray(ptr + 4, ptr + 4 + len));
+}
+function allocStrArray(items) {
+  const ptrs = items.map((item) => allocStr(item));
+  const ptr = instance.exports.gw_alloc(4 + 8 * ptrs.length);
+  const view = new DataView(mem().buffer);
+  view.setInt32(ptr, ptrs.length, true);
+  ptrs.forEach((item, i) =>
+    view.setBigInt64(ptr + 4 + 8 * i, BigInt(item), true));
+  return ptr;
+}
+// Tcp host: Node sockets are async and the Wasm imports are
+// synchronous, so a small Python daemon owns the sockets and
+// answers one JSON request per line over two FIFOs (the fds
+// are handed to the child as stdin/stdout; this process
+// writes requests and reads replies synchronously). Failure
+// values mirror the native runtime: -1 fd, empty bytes on
+// timeout/EOF/error, poll 1/0/-1. The daemon starts lazily
+// on the first tcp import actually called.
+const TCP_DAEMON = [
+  "import sys, socket, select, json, base64",
+  "socks = {}",
+  "flags = {}",
+  "next_fd = [3]",
+  "def register(sock):",
+  "    fd = next_fd[0]; next_fd[0] += 1",
+  "    socks[fd] = sock; flags[fd] = False",
+  "    return fd",
+  "def handle(req):",
+  "    op = req[0]",
+  "    if op == 'connect':",
+  "        host, port, timeout = req[1], req[2], req[3]",
+  "        if port < 1 or port > 65535: return -1",
+  "        try:",
+  "            if timeout is None:",
+  "                sock = socket.create_connection((host, port))",
+  "            else:",
+  "                sock = socket.create_connection((host, port),",
+  "                    timeout=max(timeout, 0) / 1000.0)",
+  "                sock.settimeout(None)",
+  "        except OSError:",
+  "            return -1",
+  "        return register(sock)",
+  "    if op == 'listen':",
+  "        port = req[1]",
+  "        if port < 0 or port > 65535: return -1",
+  "        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)",
+  "        sock.setsockopt(socket.SOL_SOCKET,",
+  "            socket.SO_REUSEADDR, 1)",
+  "        try:",
+  "            sock.bind(('0.0.0.0', port)); sock.listen(16)",
+  "        except OSError:",
+  "            sock.close(); return -1",
+  "        return register(sock)",
+  "    fd = req[1]",
+  "    sock = socks.get(fd)",
+  "    if op == 'close':",
+  "        if sock is not None:",
+  "            del socks[fd]; flags.pop(fd, None)",
+  "            try: sock.close()",
+  "            except OSError: pass",
+  "        return 0",
+  "    if sock is None:",
+  "        return '' if op == 'recv' else -1",
+  "    if op == 'accept':",
+  "        if flags.get(fd):",
+  "            ready, _, _ = select.select([sock], [], [], 0)",
+  "            if not ready: return -1",
+  "        try:",
+  "            conn, _ = sock.accept()",
+  "        except OSError:",
+  "            return -1",
+  "        return register(conn)",
+  "    if op == 'send':",
+  "        data = base64.b64decode(req[2])",
+  "        try:",
+  "            sock.sendall(data)",
+  "        except OSError:",
+  "            return -1",
+  "        return len(data)",
+  "    if op == 'send_nb':",
+  "        data = base64.b64decode(req[2])",
+  "        if not data: return 0",
+  "        sock.setblocking(False)",
+  "        try:",
+  "            return sock.send(data)",
+  "        except BlockingIOError:",
+  "            return 0",
+  "        except OSError:",
+  "            return -1",
+  "        finally:",
+  "            sock.setblocking(True)",
+  "    if op == 'recv':",
+  "        count, timeout = req[2], req[3]",
+  "        if count <= 0: return ''",
+  "        if flags.get(fd) and timeout is None: timeout = 0",
+  "        if timeout is not None:",
+  "            wait = None if timeout < 0 else timeout / 1000.0",
+  "            ready, _, _ = select.select([sock], [], [], wait)",
+  "            if not ready: return ''",
+  "        try:",
+  "            data = sock.recv(min(count, 67108864))",
+  "        except OSError:",
+  "            return ''",
+  "        return base64.b64encode(data).decode()",
+  "    if op == 'poll':",
+  "        timeout = req[2]",
+  "        wait = None if timeout < 0 else timeout / 1000.0",
+  "        ready, _, _ = select.select([sock], [], [], wait)",
+  "        return 1 if ready else 0",
+  "    if op == 'nonblocking':",
+  "        flags[fd] = bool(req[2])",
+  "        return 1",
+  "    if op == 'port':",
+  "        try:",
+  "            return sock.getsockname()[1]",
+  "        except OSError:",
+  "            return -1",
+  "    return -1",
+  "while True:",
+  "    line = sys.stdin.readline()",
+  "    if not line: break",
+  "    try:",
+  "        result = handle(json.loads(line))",
+  "    except Exception:",
+  "        result = -1",
+  "    sys.stdout.write(json.dumps(result) + chr(10))",
+  "    sys.stdout.flush()",
+].join("\n");
+let tcpDaemon = null;
+function tcpCall(req) {
+  if (!tcpDaemon) {
+    const os = require("os");
+    const path = require("path");
+    const { spawn, execSync } = require("child_process");
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "gw-wasm-tcp-"));
+    const reqPath = path.join(dir, "req");
+    const respPath = path.join(dir, "resp");
+    execSync("mkfifo " + reqPath + " " + respPath);
+    const reqFd = fs.openSync(reqPath, "r+");
+    const respFd = fs.openSync(respPath, "r+");
+    const child = spawn("python3", ["-c", TCP_DAEMON],
+      { stdio: [reqFd, respFd, "inherit"] });
+    child.unref();
+    tcpDaemon = { reqFd, respFd, child, dir };
+  }
+  if (process.env.GW_WAT_DEBUG) {
+    process.stderr.write("tcpCall " + JSON.stringify(req) + "\n");
+  }
+  fs.writeSync(tcpDaemon.reqFd, JSON.stringify(req) + "\n");
+  const byte = Buffer.alloc(1);
+  let out = "";
+  for (;;) {
+    const got = fs.readSync(tcpDaemon.respFd, byte, 0, 1, null);
+    if (!got) throw new Error("tcp host daemon died");
+    if (byte[0] === 10) break;
+    out += byte.toString("utf8");
+  }
+  const result = JSON.parse(out);
+  if (process.env.GW_WAT_DEBUG) {
+    process.stderr.write("tcpCall -> " + out + "\n");
+  }
+  return result;
+}
+function tcpShutdown() {
+  if (!tcpDaemon) return;
+  try { tcpDaemon.child.kill(); } catch (err) {}
+  try { fs.closeSync(tcpDaemon.reqFd); } catch (err) {}
+  try { fs.closeSync(tcpDaemon.respFd); } catch (err) {}
+  try {
+    fs.rmSync(tcpDaemon.dir, { recursive: true, force: true });
+  } catch (err) {}
+  tcpDaemon = null;
+}
+function fsBool(fn) {
+  try { fn(); return 1; } catch (err) { return 0; }
+}
+function statOrNull(ptr) {
+  try { return fs.statSync(readStr(ptr)); }
+  catch (err) { return null; }
+}
 const env = {
   print_i64: (v) => process.stdout.write(v.toString() + "\n"),
   print_str: (ptr, len) => {
@@ -837,6 +1028,82 @@ const env = {
     httpRequest("GET", readStr(url), "", "", timeout),
   http_post: (url, body, ctype, timeout) => httpRequest(
     "POST", readStr(url), readStr(body), readStr(ctype), timeout),
+  // Clock host. now is epoch seconds, now_ms monotonic,
+  // wall_ms epoch milliseconds, like the native runtime.
+  now: () => BigInt(Math.floor(Date.now() / 1000)),
+  now_ms: () => BigInt(Math.floor(performance.now())),
+  wall_ms: () => BigInt(Date.now()),
+  sleep_ms: (ms) => {
+    const wait = Number(ms);
+    if (wait > 0) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
+        0, 0, wait);
+    }
+  },
+  yield_now: () => {},
+  // Fs host, native failure values: write/append/delete and
+  // friends answer false, file_size -1 (none), list_dir []
+  // on error; read_file/read_bytes throw like native R007
+  // (the host cannot raise a catchable gw exception).
+  read_file: (ptr) => allocBytes(fs.readFileSync(readStr(ptr))),
+  read_bytes: (ptr) => allocBytes(fs.readFileSync(readStr(ptr))),
+  write_file: (ptr, data) => fsBool(() =>
+    fs.writeFileSync(readStr(ptr), readBuf(data))),
+  append_file: (ptr, data) => fsBool(() =>
+    fs.appendFileSync(readStr(ptr), readBuf(data))),
+  write_bytes: (ptr, data) => fsBool(() =>
+    fs.writeFileSync(readStr(ptr), readBuf(data))),
+  exists: (ptr) => fs.existsSync(readStr(ptr)) ? 1 : 0,
+  is_dir: (ptr) => {
+    const st = statOrNull(ptr);
+    return st && st.isDirectory() ? 1 : 0;
+  },
+  is_file: (ptr) => {
+    const st = statOrNull(ptr);
+    return st && st.isFile() ? 1 : 0;
+  },
+  delete_file: (ptr) => fsBool(() => fs.unlinkSync(readStr(ptr))),
+  make_dir: (ptr) => fsBool(() => fs.mkdirSync(readStr(ptr))),
+  rename_file: (from, to) => fsBool(() =>
+    fs.renameSync(readStr(from), readStr(to))),
+  copy_file: (from, to) => fsBool(() =>
+    fs.copyFileSync(readStr(from), readStr(to))),
+  file_size: (ptr) => {
+    const st = statOrNull(ptr);
+    return st ? BigInt(st.size) : -1n;
+  },
+  list_dir: (ptr) => {
+    try {
+      return allocStrArray(fs.readdirSync(readStr(ptr)));
+    } catch (err) {
+      return allocStrArray([]);
+    }
+  },
+  cwd: () => allocStr(process.cwd()),
+  home_dir: () => allocStr(require("os").homedir()),
+  temp_dir: () => allocStr(require("os").tmpdir()),
+  // Tcp host through the daemon above.
+  tcp_connect: (host, port) => BigInt(tcpCall(
+    ["connect", readStr(host), Number(port), null])),
+  tcp_connect_timeout: (host, port, timeout) => BigInt(tcpCall(
+    ["connect", readStr(host), Number(port), Number(timeout)])),
+  tcp_listen: (port) => BigInt(tcpCall(["listen", Number(port)])),
+  tcp_accept: (fd) => BigInt(tcpCall(["accept", Number(fd)])),
+  tcp_send: (fd, data) => BigInt(tcpCall(
+    ["send", Number(fd), readBuf(data).toString("base64")])),
+  tcp_send_nb: (fd, data) => BigInt(tcpCall(
+    ["send_nb", Number(fd), readBuf(data).toString("base64")])),
+  tcp_recv: (fd, count) => allocBytes(Buffer.from(tcpCall(
+    ["recv", Number(fd), Number(count), null]), "base64")),
+  tcp_recv_timeout: (fd, count, timeout) => allocBytes(
+    Buffer.from(tcpCall(["recv", Number(fd), Number(count),
+      Number(timeout)]), "base64")),
+  tcp_close: (fd) => { tcpCall(["close", Number(fd)]); },
+  tcp_poll: (fd, timeout) => BigInt(tcpCall(
+    ["poll", Number(fd), Number(timeout)])),
+  tcp_set_nonblocking: (fd, on) => tcpCall(
+    ["nonblocking", Number(fd), on ? 1 : 0]) > 0 ? 1 : 0,
+  tcp_port: (fd) => BigInt(tcpCall(["port", Number(fd)])),
 };
 // Any other env import (a general extern) gets a stub of the
 // right shape: a known libm name computes, anything else
@@ -853,7 +1120,13 @@ for (const imp of imports) {
 }
 WebAssembly.instantiate(bytes, { env }).then(({ instance: inst }) => {
   instance = inst;
-  if (typeof inst.exports.main === "function") inst.exports.main();
+  try {
+    if (typeof inst.exports.main === "function") {
+      inst.exports.main();
+    }
+  } finally {
+    tcpShutdown();
+  }
 }).catch((err) => {
   process.stderr.write("wat-run: " + err.message + "\n");
   process.exit(3);

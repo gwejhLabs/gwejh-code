@@ -326,10 +326,6 @@ want: str) -> str {
                 base_ty)
         }
         let func = ctx.fns[wasm_find_fn(ctx, target)]
-        if wasm_node_network(func.body) {
-            return wasm_fail("network method '" + mname +
-                "' (no Wasm host service)")
-        }
         // The method's first parameter is self.
         let param_types: [str] = []
         let has_default: [bool] = []

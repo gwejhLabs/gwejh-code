@@ -1399,6 +1399,18 @@ gc_rec gc_channel_new(void) {
     channel->rec = rec;
     return rec;
 }
+/* Select waiters sleep on one global cond, broadcast by
+ * every send/close after the channel mutex is released. The
+ * waiter holds this mutex while scanning the channels, so a
+ * send that enqueues after the scan must broadcast after the
+ * wait begins: no wakeup is missed and no polling is needed. */
+static pthread_mutex_t gc_select_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gc_select_cond = PTHREAD_COND_INITIALIZER;
+static void gc_select_broadcast(void) {
+    pthread_mutex_lock(&gc_select_mutex);
+    pthread_cond_broadcast(&gc_select_cond);
+    pthread_mutex_unlock(&gc_select_mutex);
+}
 void gc_channel_send(gc_rec rec, gc_slot value) {
     GcChannel *channel = rec[0].p;
     pthread_mutex_lock(&channel->mutex);
@@ -1417,6 +1429,7 @@ void gc_channel_send(gc_rec rec, gc_slot value) {
     channel->queue[channel->head + channel->len++] = value;
     pthread_cond_signal(&channel->ready);
     pthread_mutex_unlock(&channel->mutex);
+    gc_select_broadcast();
 }
 gc_slot gc_channel_recv(gc_rec rec, gc_int loc) {
     GcChannel *channel = rec[0].p;
@@ -1441,6 +1454,7 @@ void gc_channel_close(gc_rec rec) {
     channel->closed = 1;
     pthread_cond_broadcast(&channel->ready);
     pthread_mutex_unlock(&channel->mutex);
+    gc_select_broadcast();
 }
 
 /* ---- non-blocking scheduler primitives ---- */
@@ -1524,6 +1538,45 @@ gc_int gc_channel_recv_timeout(gc_rec rec, gc_int timeout_ms, gc_slot *out) {
     return result;
 }
 void gc_yield_now(void) { sched_yield(); }
+static int gc_channel_closed_empty(gc_rec rec) {
+    GcChannel *channel = rec[0].p;
+    pthread_mutex_lock(&channel->mutex);
+    int closed = channel->closed && channel->len == 0;
+    pthread_mutex_unlock(&channel->mutex);
+    return closed;
+}
+gc_int gc_channel_select(gc_rec *channels, gc_int count,
+                         gc_int timeout_ms, gc_slot *out) {
+    struct timespec deadline;
+    if (timeout_ms > 0) deadline = gc_cond_deadline(timeout_ms);
+    pthread_mutex_lock(&gc_select_mutex);
+    for (;;) {
+        int all_closed = 1;
+        for (gc_int i = 0; i < count; i++) {
+            if (gc_channel_try_recv(channels[i], out)) {
+                pthread_mutex_unlock(&gc_select_mutex);
+                return i;
+            }
+            if (!gc_channel_closed_empty(channels[i]))
+                all_closed = 0;
+        }
+        if (all_closed) {
+            pthread_mutex_unlock(&gc_select_mutex);
+            return -2;
+        }
+        if (timeout_ms == 0) {
+            pthread_mutex_unlock(&gc_select_mutex);
+            return -1;
+        }
+        if (timeout_ms < 0) {
+            pthread_cond_wait(&gc_select_cond, &gc_select_mutex);
+        } else if (pthread_cond_timedwait(&gc_select_cond,
+                       &gc_select_mutex, &deadline) == ETIMEDOUT) {
+            pthread_mutex_unlock(&gc_select_mutex);
+            return -1;
+        }
+    }
+}
 
 /* Generated programs get a generous stack (capped by the hard limit) and a
  * matching activation limit, so deep recursion either works or fails with

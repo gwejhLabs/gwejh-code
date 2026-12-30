@@ -42,6 +42,10 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             node.kids, ctx)
     }
     if name == "print" { return emit_fail("print only as statement") }
+    if name == "yield_now" {
+        need_args(name, node, 0)
+        return "gw_yield_now()"
+    }
     if name == "sleep_ms" {
         need_args(name, node, 1)
         if node_type(node.kids[0], ctx) != "int" {
@@ -64,6 +68,9 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     }
     if name == "spawn" {
         return emit_spawn(node, ctx)
+    }
+    if name == "select_recv" {
+        return emit_select_recv(node, ctx)
     }
     if is_lambda_name(name) {
         return emit_fail("closure calls only supported via spawn")

@@ -274,8 +274,14 @@ fn wasm_program(entry_path: str) -> str {
                 func.name != "main" &&
                 !wasm_list_has(emitted, func.name) {
                 emitted = append(emitted, func.name)
+                // The std:http client bodies are served by
+                // the http_get/http_post host imports and are
+                // not emitted; every other function is,
+                // including http_serve over the tcp host.
                 if !func.is_extern &&
-                    !wasm_node_network(func.body) {
+                    !((func.name == "http_get" ||
+                       func.name == "http_post") &&
+                      wasm_node_network(func.body)) {
                     functions += wasm_function(ctx, func)
                 }
                 progress = true

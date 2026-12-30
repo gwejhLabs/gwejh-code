@@ -1,0 +1,12 @@
+import "std:http"
+// http_serve runs in-module over the tcp host imports; the
+// handler closure never crosses the host boundary. Serving
+// zero requests returns 0 and a bad port returns -1 (a
+// serve+client pair in one program needs a second thread,
+// which eager Wasm spawn does not provide).
+print(http_serve(0, fn(m: str, p: str) -> str {
+    return m + " " + p
+}, 0))
+print(http_serve(-1, fn(m: str, p: str) -> str {
+    return "ok"
+}, 1))

@@ -1,0 +1,3 @@
+let a = channel[int]()
+let b = channel[str]()
+print(select_recv(a, b, 0))

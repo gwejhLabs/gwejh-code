@@ -1,0 +1,34 @@
+// Scheduler methods in the emitter: future ready/wait,
+// channel try_recv/recv_timeout/len over int/str/bool/float,
+// yield_now, and a closed channel throwing from recv_timeout.
+async fn slow(n: int) -> str {
+    sleep_ms(60)
+    return "n=" + str(n)
+}
+let words = channel[str]()
+print(words.try_recv(), words.len())
+words.send("satu")
+print(words.len(), words.recv_timeout(0), words.try_recv())
+let flags = channel[bool]()
+flags.send(true)
+print(flags.try_recv(), flags.recv_timeout(5))
+let nums = channel[float]()
+let producer = spawn(fn() -> int {
+    sleep_ms(20)
+    nums.send(1.5)
+    nums.close()
+    return 7
+})
+print(nums.try_recv(), producer.ready())
+print(nums.recv_timeout(2000), producer.wait(2000),
+    producer.ready())
+print(nums.try_recv())
+try {
+    print(nums.recv_timeout(10))
+} catch (e) {
+    print("closed:", e)
+}
+let f = slow(3)
+print(f.ready(), f.wait(0))
+yield_now()
+print(f.wait(2000), f.ready(), await f, await producer)

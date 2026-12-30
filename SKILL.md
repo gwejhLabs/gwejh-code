@@ -8,9 +8,10 @@ authority. The `.gw` checker agrees with `gw check` on the
 measured corpus (234 `check.sh` cases, 145 parser files),
 including the non-blocking scheduler methods
 (`future.ready()`/`wait(ms)`, `channel.try_recv()`/
-`recv_timeout(ms)`/`len()`, `yield_now()`), the emitter
-passes every measured example except the scheduler example
-(channel methods outside the emit subset; dynamic regex
+`recv_timeout(ms)`/`len()`, `yield_now()`) and multi-channel
+`select_recv(ch1, ch2, ..., timeout_ms) -> (int, T?)`, the
+emitter passes the scheduler example too (scheduler methods
+and `select_recv` included; dynamic regex
 family over the embedded native NFA/Pike core, runtime/const
 NUL strings, `Json.obj`/`{str: Json}` aliasing, FFI concrete
 generic records with scalar fields, JSON, `std:http`, and
@@ -21,10 +22,13 @@ optionals, results, tuples, `match`, closures with
 by-reference capture, slicing, spread, comprehensions, rest
 parameters, eager async/spawn/await/channel, throw/catch/
 finally, `bytes` values, `type_name`, general externs as
-`env.<name>` host imports, `std:queue`, and `std:http`
-through host imports (`http_serve`, `now_ms`, `read_file`,
-rest/async/extern functions as values, and tcp builtins
-refused), and LSP diagnostics match the Rust server on
+`env.<name>` host imports, `std:queue`, `std:http`
+(`http_get`/`http_post` host imports, `http_serve` in-module
+over the tcp host), and the tcp/clock/fs builtins as
+`env.<name>` host imports with native signatures and failure
+values (rest/async/extern functions as values, `select_recv`,
+and channel scheduler methods refused), and LSP diagnostics
+match the Rust server on
 124/124 measured cases. Chunk-list string building and a
 hash map index cut emitting `gwc.gw` to about 41 s and
 checking it to about 18 s on the lab VPS. `_` is a reusable

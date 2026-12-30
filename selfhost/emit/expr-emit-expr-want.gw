@@ -934,7 +934,8 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_queue_method(node, ctx)
         }
         if len(node.kids) > 0 &&
-            is_channel_type(node_type(node.kids[0], ctx)) {
+            (is_channel_type(node_type(node.kids[0], ctx)) ||
+             is_future_type(node_type(node.kids[0], ctx))) {
             return emit_method(node, ctx)
         }
         let rt = node_type(node.kids[0], ctx)
