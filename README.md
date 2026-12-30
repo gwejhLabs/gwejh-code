@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.5.7-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.5.8-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.5.7
+./gw --version  # Gwejh Code 1.5.8
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.5.7 is an early release aimed at small CLI programs on
+Version 1.5.8 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -199,6 +199,16 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.5.8** — three stdlib modules. `std:validate` checks
+  email, URL, IPv4, slug, hex color, and username shapes and
+  normalizes Indonesian mobile numbers to `+62...`;
+  `std:money` formats and parses rupiah (`Rp1.234.567`), formats
+  minor-unit amounts, splits a total fairly so parts add back
+  up, and rounds percents; `std:geo` gives great-circle
+  distance, bearing, and midpoint on a spherical Earth. The
+  self-hosting checker table grows to 147 entries, so the new
+  arguments are checked there too. See `examples/stdlib5.gw`.
 
 - **1.5.7** — std arguments in the self-hosting checker.
   `selfhost/checker.gw` now carries the full signature table for

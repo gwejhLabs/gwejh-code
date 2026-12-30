@@ -1815,3 +1815,12 @@ Checker `selfhost/checker.gw` kini memeriksa argumen fungsi
 pesan yang sama seperti `gw check`, jumlah argumen salah juga,
 dan method record std seperti `q.push(1)` ikut dicek. Tabelnya
 127 entri signature dari deklarasi std di compiler.
+
+## 51. Versi 1.5.8 — std:validate, std:money, std:geo
+
+Tiga modul baru: `std:validate` (`valid_email`, `valid_url`,
+`valid_ipv4`, `valid_slug`, `valid_hex_color`, `valid_username`,
+`phone_id_normalize` ke `+62...`), `std:money` (`format_idr`,
+`parse_idr`, `money_format`, `money_split`, `money_percent`),
+dan `std:geo` (`geo_distance_km`, `geo_bearing_deg`,
+`geo_midpoint`). Contoh `examples/stdlib5.gw`.

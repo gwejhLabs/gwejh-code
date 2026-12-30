@@ -1374,6 +1374,35 @@ fn stdlib_ui_uuid_base32_jsonpath() {
 }
 
 #[test]
+fn stdlib_validate_money_geo() {
+    let project = Project::new(
+        "import \"std:validate\"\nimport \"std:money\"\nimport \"std:geo\"\n\
+         print(valid_email(\"rina@example.co.id\"), valid_email(\"rina@@x\"))\n\
+         print(valid_url(\"https://example.com/a\"), valid_ipv4(\"999.1.1.1\"))\n\
+         print(phone_id_normalize(\"0812-3456-7890\"))\n\
+         print(format_idr(1234567), parse_idr(\"Rp1.234.567\"))\n\
+         print(money_split(100000, 3), money_percent(150000, 11))\n\
+         print(int(geo_distance_km(-6.2, 106.816666, -6.916667, 107.6)))",
+    );
+    let out = execute(&mut project.gw("run"), true);
+    let text = String::from_utf8(out.stdout).unwrap();
+    for needle in [
+        "true false",
+        "ok(+6281234567890)",
+        "Rp1.234.567 ok(1234567)",
+        "[33334, 33333, 33333] 16500",
+        "117",
+    ] {
+        assert!(text.contains(needle), "missing {needle}: {text}");
+    }
+    // Unknown std module names list the new modules too.
+    let bad = Project::new("import \"std:nope\"\nprint(1)");
+    let out = execute(&mut bad.gw("check"), false);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("std:validate"), "{err}");
+}
+
+#[test]
 fn wasm_strings_concat_len_eq() {
     let project = Project::new(
         "fn sapa(nama: str) -> str { return \"halo \" + nama }\n\

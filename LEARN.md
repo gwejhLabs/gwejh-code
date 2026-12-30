@@ -1,3 +1,12 @@
+## Version 1.5.8 — std:validate, std:money, std:geo
+
+Three new modules: `std:validate` (`valid_email`, `valid_url`,
+`valid_ipv4`, `valid_slug`, `valid_hex_color`, `valid_username`,
+`phone_id_normalize` to `+62...`), `std:money` (`format_idr`,
+`parse_idr`, `money_format`, `money_split`, `money_percent`),
+and `std:geo` (`geo_distance_km`, `geo_bearing_deg`,
+`geo_midpoint`). See `examples/stdlib5.gw`.
+
 ## Version 1.5.7 — std arguments in the self-hosting checker
 
 `selfhost/checker.gw` checks `std:` function arguments like user

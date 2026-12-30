@@ -497,6 +497,9 @@ Gwejh Code and versioned with the compiler.
 | `std:queue` / `std:set` / `std:db` / `std:task` | String queue, string set, JSON key-value file, cooperative task queue. |
 | `std:https` | Native HTTPS client (OpenSSL, verification always on). |
 | `std:uuid` / `std:base32` / `std:jsonpath` | UUID v4, RFC 4648 base32, JSONPath subset (1.5.2). |
+| `std:validate` | Email/URL/IPv4/slug/hex-color/username shape checks, Indonesian mobile normalization (1.5.8). |
+| `std:money` | Rupiah format/parse, minor-unit format, fair split, percent rounding (1.5.8). |
+| `std:geo` | Great-circle distance, bearing, midpoint (1.5.8). |
 
 ## WebAssembly subset (1.5.6)
 
@@ -596,3 +599,40 @@ base_ms, cap_ms)` between attempts. Attempts clamp to 1..100 and
 delays to 0..60000 ms; when every attempt fails the last error is
 returned unchanged. `backoff_delay` doubles from `base_ms` and
 never exceeds `cap_ms`. See `examples/stdlib4.gw`.
+
+## Built-in modules (1.5.8 additions)
+
+### `std:validate`
+
+`valid_email(text) -> bool` (one `@`, dotted domain, letter TLD),
+`valid_url(text) -> bool` (http/https only, localhost and IPv4
+hosts allowed), `valid_ipv4(text) -> bool` (no leading zeros),
+`valid_slug(text) -> bool` (lowercase words joined by single
+hyphens), `valid_hex_color(text) -> bool` (`#rgb` or `#rrggbb`),
+`valid_username(text) -> bool` (3-30 chars, starts with a
+letter). `phone_id_normalize(text) -> str!` accepts `08...`,
+`62...`, or `+62...` with spaces, dashes, and parentheses, and
+returns `+62...`; anything else is an error naming the input.
+`valid_phone_id(text) -> bool` is the boolean form. These check
+shape only; they do not prove a mailbox, host, or number exists.
+
+### `std:money`
+
+Integer amounts only, so nothing rounds through float.
+`format_idr(amount) -> str` gives `Rp1.234.567` (`-Rp50.000`
+below zero); `parse_idr(text) -> int!` reads that form back and
+errors on anything else. `money_format(cents, symbol) -> str`
+formats minor units with two decimals: `$1,234.56`.
+`money_split(amount, people) -> [int]` splits fairly, remainder
+in the first shares, parts always summing to the total; zero or
+fewer people gives `[]`. `money_percent(amount, percent) -> int`
+rounds half away from zero.
+
+### `std:geo`
+
+Spherical Earth, radius 6371 km, coordinates in decimal degrees.
+`geo_valid(lat, lon) -> bool`, `geo_distance_km(...) -> float`,
+`geo_distance_m(...) -> float`, `geo_bearing_deg(...) -> float`
+(degrees clockwise from north, 0..360), and
+`geo_midpoint(...) -> (float, float)`. Jakarta to Bandung
+measures about 117 km. See `examples/stdlib5.gw`.

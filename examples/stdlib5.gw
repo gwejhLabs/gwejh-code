@@ -1,0 +1,27 @@
+import "std:validate"
+import "std:money"
+import "std:geo"
+
+print(valid_email("rina.sari@example.co.id"))
+print(valid_email("rina@@example"))
+print(valid_url("https://example.com/path?q=1"))
+print(valid_url("ftp://example.com"))
+print(valid_ipv4("192.168.0.1"), valid_ipv4("999.1.1.1"))
+print(valid_slug("belajar-tani-2"), valid_slug("Belajar Tani"))
+print(valid_hex_color("#8b5cf6"), valid_username("rina_sari"))
+print(phone_id_normalize("0812-3456-7890"))
+print(phone_id_normalize("+62 812 3456 7890"))
+print(valid_phone_id("0215551234"))
+print(format_idr(1234567))
+print(format_idr(-50000))
+print(parse_idr("Rp1.234.567"))
+print(parse_idr("bukan angka"))
+print(money_format(123456, "$"))
+print(money_split(100000, 3))
+print(money_percent(150000, 11))
+// Jakarta to Bandung, about 118 km.
+print(int(geo_distance_km(-6.2, 106.816666, -6.916667, 107.6)))
+print(int(geo_bearing_deg(-6.2, 106.816666, -6.916667, 107.6)))
+print(geo_valid(-6.2, 106.8), geo_valid(-91.0, 0.0))
+let mid = geo_midpoint(-6.2, 106.816666, -6.916667, 107.6)
+print(int(mid[0] * 10.0), int(mid[1] * 10.0))

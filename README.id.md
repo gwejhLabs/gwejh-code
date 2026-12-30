@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.5.7-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.5.8-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.5.7
+./gw --version  # Gwejh Code 1.5.8
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.5.7 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.5.8 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -197,6 +197,16 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.5.8** — tiga modul stdlib. `std:validate` memeriksa
+  bentuk email, URL, IPv4, slug, warna hex, dan username, serta
+  menormalkan nomor HP Indonesia ke `+62...`; `std:money`
+  memformat dan memparse rupiah (`Rp1.234.567`), memformat
+  jumlah satuan kecil, membagi total secara adil sampai jumlah
+  bagiannya kembali utuh, dan membulatkan persen; `std:geo`
+  memberi jarak lingkaran besar, bearing, dan titik tengah di
+  Bumi bola. Tabel checker self-hosting naik ke 147 entri, jadi
+  argumen baru ikut dicek di sana. Lihat `examples/stdlib5.gw`.
 
 - **1.5.7** — argumen std di checker self-hosting.
   `selfhost/checker.gw` kini membawa tabel signature penuh semua

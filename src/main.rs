@@ -1658,6 +1658,206 @@ fn retry[T](attempts: int, base_ms: int, cap_ms: int,
 }
 "##;
 
+
+const STD_VALIDATE: &str = r##"
+// Input validation helpers. Each check is strict about shape and
+// length, and never throws: bad input is false or an err result.
+fn valid_email(text: str) -> bool {
+    if len(text) < 5 || len(text) > 254 { return false }
+    if contains(text, " ") || contains(text, "..") { return false }
+    let parts = split(text, "@")
+    if len(parts) != 2 { return false }
+    let local = parts[0]
+    let domain = parts[1]
+    if len(local) == 0 || len(local) > 64 { return false }
+    if starts_with(local, ".") || ends_with(local, ".") { return false }
+    if !regex_match("^[A-Za-z0-9._%+-]+$", local) { return false }
+    let labels = split(domain, ".")
+    if len(labels) < 2 { return false }
+    for label in labels {
+        if len(label) == 0 || len(label) > 63 { return false }
+        if starts_with(label, "-") || ends_with(label, "-") {
+            return false
+        }
+        if !regex_match("^[A-Za-z0-9-]+$", label) { return false }
+    }
+    let tld = labels[len(labels) - 1]
+    return len(tld) >= 2 && regex_match("^[A-Za-z]+$", tld)
+}
+fn valid_url(text: str) -> bool {
+    let rest = ""
+    if starts_with(text, "https://") { rest = substr(text, 8, len(text)) }
+    else if starts_with(text, "http://") { rest = substr(text, 7, len(text)) }
+    else { return false }
+    if len(rest) == 0 || contains(text, " ") { return false }
+    let host = split(split(split(rest, "/")[0], "?")[0], "#")[0]
+    let host_only = split(host, ":")[0]
+    if host_only == "localhost" { return true }
+    if valid_ipv4(host_only) { return true }
+    let labels = split(host_only, ".")
+    if len(labels) < 2 { return false }
+    for label in labels {
+        if len(label) == 0 || len(label) > 63 { return false }
+        if starts_with(label, "-") || ends_with(label, "-") {
+            return false
+        }
+        if !regex_match("^[A-Za-z0-9-]+$", label) { return false }
+    }
+    return len(labels[len(labels) - 1]) >= 2
+}
+fn valid_ipv4(text: str) -> bool {
+    let parts = split(text, ".")
+    if len(parts) != 4 { return false }
+    for part in parts {
+        if len(part) == 0 || len(part) > 3 { return false }
+        if !regex_match("^[0-9]+$", part) { return false }
+        if len(part) > 1 && starts_with(part, "0") { return false }
+        if int(part) > 255 { return false }
+    }
+    return true
+}
+fn valid_slug(text: str) -> bool {
+    return len(text) > 0 && len(text) <= 80
+        && regex_match("^[a-z0-9]+(-[a-z0-9]+)*$", text)
+}
+fn valid_hex_color(text: str) -> bool {
+    return regex_match("^#[0-9A-Fa-f]{6}$", text)
+        || regex_match("^#[0-9A-Fa-f]{3}$", text)
+}
+fn valid_username(text: str) -> bool {
+    return len(text) >= 3 && len(text) <= 30
+        && regex_match("^[A-Za-z][A-Za-z0-9_.-]*$", text)
+        && !contains(text, "..")
+}
+fn phone_id_normalize(text: str) -> str! {
+    let digits = replace(replace(replace(replace(text,
+        " ", ""), "-", ""), "(", ""), ")", "")
+    if starts_with(digits, "+62") {
+        digits = "0" + substr(digits, 3, len(digits))
+    } else if starts_with(digits, "62") {
+        digits = "0" + substr(digits, 2, len(digits))
+    }
+    if !regex_match("^08[0-9]{8,11}$", digits) {
+        return err("not an Indonesian mobile number: " + text)
+    }
+    return ok("+62" + substr(digits, 1, len(digits)))
+}
+fn valid_phone_id(text: str) -> bool {
+    if ok number = phone_id_normalize(text) { return len(number) > 0 }
+    return false
+}
+"##;
+
+const STD_MONEY: &str = r##"
+// Money formatting with integer amounts only; no float rounding.
+// Amounts are whole rupiah for IDR, or minor units (cents) for
+// money_format. Splitting keeps the remainder in the first shares
+// so the parts always add back up to the total.
+fn money_group(amount: int, separator: str) -> str {
+    let negative = amount < 0
+    let digits = str(negative ? 0 - amount : amount)
+    let out = ""
+    let i = len(digits)
+    while i > 0 {
+        let start = i - 3
+        if start < 0 { start = 0 }
+        let chunk = substr(digits, start, i)
+        out = out == "" ? chunk : chunk + separator + out
+        i = start
+    }
+    return negative ? "-" + out : out
+}
+fn format_idr(amount: int) -> str {
+    if amount < 0 { return "-Rp" + money_group(0 - amount, ".") }
+    return "Rp" + money_group(amount, ".")
+}
+fn parse_idr(text: str) -> int! {
+    let cleaned = trim(replace(replace(replace(text,
+        "Rp", ""), ".", ""), " ", ""))
+    let negative = starts_with(cleaned, "-")
+    if negative { cleaned = substr(cleaned, 1, len(cleaned)) }
+    if len(cleaned) == 0 || !regex_match("^[0-9]+$", cleaned) {
+        return err("not a rupiah amount: " + text)
+    }
+    let value = int(cleaned)
+    return ok(negative ? 0 - value : value)
+}
+fn money_format(cents: int, symbol: str) -> str {
+    let negative = cents < 0
+    let total = negative ? 0 - cents : cents
+    let whole = total / 100
+    let rest = total % 100
+    let rest_text = rest < 10 ? "0" + str(rest) : str(rest)
+    let sign = negative ? "-" : ""
+    return sign + symbol + money_group(whole, ",") + "." + rest_text
+}
+fn money_split(amount: int, people: int) -> [int] {
+    if people <= 0 { return [] }
+    let base = amount / people
+    let remainder = amount - base * people
+    if remainder < 0 {
+        base -= 1
+        remainder = amount - base * people
+    }
+    let parts: [int] = []
+    let i = 0
+    while i < people {
+        parts = append(parts, i < remainder ? base + 1 : base)
+        i += 1
+    }
+    return parts
+}
+fn money_percent(amount: int, percent: int) -> int {
+    let scaled = amount * percent
+    if scaled >= 0 { return (scaled + 50) / 100 }
+    return 0 - ((0 - scaled + 50) / 100)
+}
+"##;
+
+const STD_GEO: &str = r##"
+// Great-circle geography on a spherical Earth (radius 6371 km).
+// Coordinates are decimal degrees; latitude -90..90, longitude
+// -180..180. Bearings are degrees clockwise from north, 0..360.
+fn geo_radians(degrees: float) -> float = degrees * pi() / 180.0
+fn geo_valid(lat: float, lon: float) -> bool {
+    return lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0
+}
+fn geo_distance_km(lat1: float, lon1: float,
+    lat2: float, lon2: float) -> float {
+    let dlat = geo_radians(lat2 - lat1)
+    let dlon = geo_radians(lon2 - lon1)
+    let a = sin(dlat / 2.0) * sin(dlat / 2.0)
+        + cos(geo_radians(lat1)) * cos(geo_radians(lat2))
+        * sin(dlon / 2.0) * sin(dlon / 2.0)
+    let clamped = a < 0.0 ? 0.0 : a > 1.0 ? 1.0 : a
+    return 6371.0 * 2.0 * atan2(sqrt(clamped), sqrt(1.0 - clamped))
+}
+fn geo_distance_m(lat1: float, lon1: float,
+    lat2: float, lon2: float) -> float {
+    return geo_distance_km(lat1, lon1, lat2, lon2) * 1000.0
+}
+fn geo_bearing_deg(lat1: float, lon1: float,
+    lat2: float, lon2: float) -> float {
+    let dlon = geo_radians(lon2 - lon1)
+    let y = sin(dlon) * cos(geo_radians(lat2))
+    let x = cos(geo_radians(lat1)) * sin(geo_radians(lat2))
+        - sin(geo_radians(lat1)) * cos(geo_radians(lat2)) * cos(dlon)
+    let deg = atan2(y, x) * 180.0 / pi()
+    return deg < 0.0 ? deg + 360.0 : deg
+}
+fn geo_midpoint(lat1: float, lon1: float,
+    lat2: float, lon2: float) -> (float, float) {
+    let dlon = geo_radians(lon2 - lon1)
+    let bx = cos(geo_radians(lat2)) * cos(dlon)
+    let by = cos(geo_radians(lat2)) * sin(dlon)
+    let lat = atan2(sin(geo_radians(lat1)) + sin(geo_radians(lat2)),
+        sqrt((cos(geo_radians(lat1)) + bx)
+            * (cos(geo_radians(lat1)) + bx) + by * by))
+    let lon = geo_radians(lon1) + atan2(by, cos(geo_radians(lat1)) + bx)
+    return (lat * 180.0 / pi(), lon * 180.0 / pi())
+}
+"##;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -1684,6 +1884,9 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:base32" => Some(STD_BASE32),
         "std:jsonpath" => Some(STD_JSONPATH),
         "std:retry" => Some(STD_RETRY),
+        "std:validate" => Some(STD_VALIDATE),
+        "std:money" => Some(STD_MONEY),
+        "std:geo" => Some(STD_GEO),
         _ => None,
     }
 }
@@ -1791,7 +1994,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo", import.path),
                     ),
                 ));
             }
