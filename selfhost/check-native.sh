@@ -1,0 +1,152 @@
+#!/bin/sh
+# Native backend + Rust-free bootstrap proof.
+#
+# Usage: sh selfhost/check-native.sh /path/to/old-gwc
+#        GWC_OLD=/path/to/old-gwc sh selfhost/check-native.sh
+#
+# The old gwc is any gwc binary built earlier (by the Rust
+# stage 0 in check-gwc.sh, or by a previous run of this
+# script). This script never invokes ./gw, cargo, or rustc:
+# shims for all three sit first on PATH and fail the run if
+# anything calls them. With only the old gwc and cc it proves:
+#   1. Bootstrap: old gwc builds a new gwc from
+#      selfhost/gwc.gw (check + emit + cc, no Rust), and the
+#      new gwc checks gwc.gw itself.
+#   2. Release parity: build --release -o (gw syntax) uses
+#      -O3 + section GC + strip; the binary runs and is
+#      stripped.
+#   3. Cache parity: a repeat build is served from
+#      GW_CACHE_DIR without invoking cc (counted through a
+#      CC wrapper), editing an imported file invalidates it,
+#      a corrupted entry is a miss, and GW_NO_CACHE=1
+#      bypasses it.
+#   4. Static/musl pathway: build --static links statically
+#      through the cc pathway (a probed musl-gcc when one is
+#      on PATH, else $CC/cc -static); the result runs and is
+#      statically linked. Needs a static libc for that cc;
+#      GW_NATIVE_SKIP_STATIC=1 skips only this step, loudly.
+#   5. Embedded runtime: the gw-runtime marker on the first
+#      line of the emitted C verifies against the SHA-256 of
+#      the header bytes that follow it.
+#
+# Bounds: GW_NATIVE_TIMEOUT_S (default 900) per command.
+set -eu
+cd "$(dirname "$0")/.."
+
+old=${1:-${GWC_OLD:-}}
+[ -n "$old" ] || { echo "usage: sh selfhost/check-native.sh /path/to/old-gwc" >&2; exit 2; }
+case $old in /*) ;; *) old=$(pwd)/$old ;; esac
+[ -x "$old" ] || { echo "check-native FAIL: old gwc '$old' not executable" >&2; exit 1; }
+command -v cc > /dev/null 2>&1 || { echo "check-native FAIL: cc not found" >&2; exit 1; }
+command -v python3 > /dev/null 2>&1 || { echo "check-native FAIL: python3 not found (marker check)" >&2; exit 1; }
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/gw-native.XXXXXX")
+trap 'rm -rf "$work"' EXIT INT TERM
+fail() { echo "check-native FAIL: $*" >&2; exit 1; }
+timeout_s=${GW_NATIVE_TIMEOUT_S:-900}
+run_bounded() { timeout -k 5 "$timeout_s" nice -n 10 "$@"; }
+
+# Rust-free proof: any gw/cargo/rustc call fails loudly.
+mkdir -p "$work/shim"
+for tool in gw cargo rustc; do
+    printf '#!/bin/sh\necho "check-native FAIL: %s invoked; bootstrap must not need Rust" >&2\nexit 99\n' "$tool" > "$work/shim/$tool"
+    chmod +x "$work/shim/$tool"
+done
+PATH="$work/shim:$PATH"
+export PATH
+
+echo "== bootstrap: old gwc builds new gwc from selfhost/gwc.gw (no Rust)"
+export GW_CACHE_DIR="$work/cache"
+run_bounded "$old" build selfhost/gwc.gw -o "$work/gwc-new" \
+    || fail "old gwc cannot build gwc.gw"
+[ -x "$work/gwc-new" ] || fail "new gwc missing after bootstrap build"
+run_bounded "$work/gwc-new" check selfhost/gwc.gw > "$work/check.out" 2>&1 \
+    || { cat "$work/check.out" >&2; fail "new gwc rejects gwc.gw"; }
+grep -qx ok "$work/check.out" || fail "new gwc check gwc.gw did not print ok"
+echo "bootstrap ok: new gwc built and checks its own source"
+
+# cc wrapper counts invocations for the cache proof.
+printf '#!/bin/sh\necho call >> "%s/cc-count"\nexec %s "$@"\n' \
+    "$work" "$(command -v cc)" > "$work/cc-wrap"
+chmod +x "$work/cc-wrap"
+: > "$work/cc-count"
+cc_calls() { wc -l < "$work/cc-count" | tr -d ' '; }
+export CC="$work/cc-wrap"
+export GW_CACHE_DIR="$work/cache-hello"
+
+mkdir -p "$work/proj"
+printf 'fn answer() -> int { return 42 }\n' > "$work/proj/lib.gw"
+printf 'import "lib.gw"\nfn main() { print(answer()) }\n' > "$work/proj/main.gw"
+
+echo "== release: build --release -o, stripped, runs"
+run_bounded "$work/gwc-new" build "$work/proj/main.gw" --release \
+    -o "$work/proj/prog" > "$work/build.out" 2>&1 \
+    || { cat "$work/build.out" >&2; fail "release build failed"; }
+[ "$("$work/proj/prog")" = "42" ] || fail "release binary output wrong"
+if command -v file > /dev/null 2>&1; then
+    file "$work/proj/prog" | grep -q stripped \
+        || fail "release binary is not stripped: $(file "$work/proj/prog")"
+fi
+[ "$(cc_calls)" -ge 1 ] || fail "cc wrapper was not used"
+echo "release ok ($(cc_calls) cc call(s))"
+
+echo "== cache: repeat build skips cc, import edit invalidates"
+before=$(cc_calls)
+run_bounded "$work/gwc-new" build "$work/proj/main.gw" --release \
+    -o "$work/proj/prog" > "$work/build.out" 2>&1 \
+    || fail "cached build failed"
+grep -q '(cached)' "$work/build.out" \
+    || fail "repeat build was not served from cache: $(cat "$work/build.out")"
+[ "$(cc_calls)" = "$before" ] || fail "cached build still invoked cc"
+printf 'fn answer() -> int { return 44 }\n' > "$work/proj/lib.gw"
+run_bounded "$work/gwc-new" build "$work/proj/main.gw" --release \
+    -o "$work/proj/prog" > "$work/build.out" 2>&1 \
+    || fail "rebuild after import edit failed"
+[ "$("$work/proj/prog")" = "44" ] || fail "import edit did not invalidate cache"
+[ "$(cc_calls)" -gt "$before" ] || fail "import edit did not re-invoke cc"
+for entry in "$GW_CACHE_DIR"/*; do printf 'corrupt' > "$entry"; done
+before=$(cc_calls)
+run_bounded "$work/gwc-new" build "$work/proj/main.gw" --release \
+    -o "$work/proj/prog" > "$work/build.out" 2>&1 \
+    || fail "build over corrupted cache failed"
+[ "$(cc_calls)" -gt "$before" ] || fail "corrupted cache entry was trusted"
+before=$(cc_calls)
+GW_NO_CACHE=1 run_bounded "$work/gwc-new" build "$work/proj/main.gw" \
+    --release -o "$work/proj/prog" > "$work/build.out" 2>&1 \
+    || fail "GW_NO_CACHE build failed"
+[ "$(cc_calls)" -gt "$before" ] || fail "GW_NO_CACHE=1 still used the cache"
+echo "cache ok: hit skips cc; import edit, corruption, GW_NO_CACHE all rebuild"
+
+echo "== runtime marker: emitted C header verifies by SHA-256"
+run_bounded "$work/gwc-new" emit "$work/proj/main.gw" > "$work/prog.c" \
+    || fail "new gwc cannot emit main.gw"
+python3 - "$work/prog.c" <<'PY' || fail "gw-runtime marker does not verify"
+import hashlib, re, sys
+data = open(sys.argv[1], "rb").read()
+m = re.match(rb"/\* gw-runtime: selfhost-gw/1 sha256:([0-9a-f]{64}) bytes:(\d+) \*/\n", data)
+assert m, "marker line missing"
+header = data[m.end():m.end() + int(m.group(2))]
+assert len(header) == int(m.group(2)), "header truncated"
+assert hashlib.sha256(header).hexdigest().encode() == m.group(1), "sha256 mismatch"
+print("runtime marker ok: %d header bytes, sha256 %s" % (len(header), m.group(1).decode()[:16]))
+PY
+
+if [ "${GW_NATIVE_SKIP_STATIC:-}" = "1" ]; then
+    echo "static SKIPPED (GW_NATIVE_SKIP_STATIC=1): no static libc proven on this host"
+else
+    echo "== static: build --release --static through the cc pathway"
+    export GW_CACHE_DIR="$work/cache-static"
+    run_bounded "$work/gwc-new" build --release --static \
+        "$work/proj/main.gw" -o "$work/proj/prog-static" \
+        > "$work/build.out" 2>&1 \
+        || { cat "$work/build.out" >&2; fail "static build failed (needs static libc or musl-gcc; GW_NATIVE_SKIP_STATIC=1 to skip)"; }
+    [ "$("$work/proj/prog-static")" = "44" ] || fail "static binary output wrong"
+    if command -v file > /dev/null 2>&1; then
+        file "$work/proj/prog-static" | grep -q 'statically linked' \
+            || fail "static binary is not statically linked: $(file "$work/proj/prog-static")"
+        file "$work/proj/prog-static"
+    fi
+    echo "static ok"
+fi
+
+echo "check-native ok: bootstrap without Rust, release, cache, runtime marker proven"

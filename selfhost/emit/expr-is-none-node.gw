@@ -437,7 +437,9 @@ if map_has(ctx.externs, name) {
             name == "write_file" || name == "append_file" ||
             name == "delete_file" || name == "rename_file" ||
             name == "path_is_absolute" ||
-            name == "write_bytes" || name == "regex_match" {
+            name == "write_bytes" || name == "regex_match" ||
+            name == "copy_file" || name == "make_dir" ||
+            name == "chmod_file" {
             return "bool"
         }
         if name == "map_keys" { return "[str]" }
@@ -488,7 +490,7 @@ if map_has(ctx.externs, name) {
             name == "trim_start" || name == "trim_end" ||
             name == "upper" || name == "lower" || name == "chr" ||
             name == "repeat" || name == "read_file" || name == "env" ||
-            name == "env_get" || name == "cwd" ||
+            name == "env_get" || name == "cwd" || name == "home_dir" ||
             name == "path_join" || name == "path_dirname" ||
             name == "path_basename" || name == "path_clean" ||
             name == "pad_start" || name == "pad_end" ||

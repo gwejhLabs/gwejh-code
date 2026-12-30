@@ -1,0 +1,11 @@
+fn main() {
+    let dir = "/tmp/gw-emit-case-59/nested"
+    print(make_dir(dir), is_dir(dir), make_dir(dir))
+    print(write_file(dir + "/a.txt", "hello"))
+    print(copy_file(dir + "/a.txt", dir + "/b.txt"))
+    print(read_file(dir + "/b.txt"))
+    print(copy_file(dir + "/missing.txt", dir + "/c.txt"))
+    print(chmod_file(dir + "/b.txt", 420), chmod_file(dir + "/b.txt", 99999))
+    print(home_dir() == env("HOME"))
+    print(delete_file(dir + "/a.txt"), delete_file(dir + "/b.txt"))
+}

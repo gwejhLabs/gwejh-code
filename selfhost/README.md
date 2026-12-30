@@ -14,8 +14,13 @@ below). Built once through the Rust bootstrap, the `gwc` binary
 checks, emits C and WAT, builds, and runs subset programs --
 including `gwc.gw` itself, to a fixed point -- with no Rust
 compiler in its path. It does not replace `gw`: the subsets below
-are still subsets, and the native backend has no `.gw`
-counterpart. The formatter, the local package commands, and a
+are still subsets. The native backend does have a `.gw`
+counterpart now -- the cc pathway in `gwc.gw` (default `-O2`,
+`--release` `-O3` + section GC + strip, `--static` through a
+probed musl-gcc or `cc -static`, and a build cache), over the
+emitted runtime whose header is verified by a SHA-256 marker
+(see "The native backend and runtime" below). The formatter,
+the local package commands, and a
 language server do, in `tools/*.gw`, and the Wasm backend
 has the `wasm.gw` subset counterpart (see "The unified
 compiler" and "The Wasm backend").
@@ -105,8 +110,9 @@ and stage 3, probes that emit `checker.gw`, `driver.gw`,
 counts as passing after its emitted binary also matches `gw run`
 on a safe fixture argument. Since 1.7.1 all four pass: the
 emitter supports `run_cmd` / `run_cmd_input`, so the driver
-itself is emitted and runs. The native backend, the runtime, and
-the standard library have no counterpart in this directory; the
+itself is emitted and runs. The native backend and runtime
+counterparts live in `gwc.gw` and the `emit/*.gw` templates
+(below); the standard library has no counterpart directory; the
 Wasm backend has the subset counterpart below, and the tools
 cover only part of their Rust commands.
 
@@ -180,6 +186,89 @@ corpus sample against `gw run` output (oracle only), argument/
 stderr/exit forwarding, and refusal cleanup. Self-check takes
 roughly 20 s and self-emit roughly 30 s on the lab VPS; the
 emitted compiler is still slow (quadratic string building).
+
+## The native backend and runtime
+
+`gwc build` is the native backend counterpart of `gw build`,
+through the system `cc` rather than an embedded compiler:
+
+```sh
+./gwc build file.gw output            # -std=c99 -O2, sections
+./gwc build file.gw --release -o out  # -O3, -Wl,--gc-sections, -s
+./gwc build --release --static file.gw -o out
+./gwc run [--static] file.gw -- args
+```
+
+Flags may come before or after the file, and `-o PATH` or a
+positional output both work, as in `gw build FILE [-o PATH]
+[--release]`. The optimization levels mirror the Rust cc
+pathway in `src/backend.rs` (`-O2` default, `-O3` release);
+release also garbage-collects unused sections and strips,
+like the `gw --release` link. `--static` adds `-static`
+through, in order, `$GW_MUSL_CC`, a probed `musl-gcc` /
+`x86_64-linux-musl-gcc` / `aarch64-linux-musl-gcc` (when
+`$CC` is unset), `$CC`, or plain `cc`. A static binary is
+therefore a musl binary only when a musl cc is actually
+present, and a static glibc binary otherwise -- larger, and
+still needing that cc's static archives. There is no
+embedded TinyCC/musl payload and no `-nostdlib` link: the
+emitted C needs the chosen cc's libc, where `gw --release`
+links its pruned embedded musl runtime object. FFI programs
+link their `/* gw-link: NAME */` libraries dynamically
+either way, so `--static` can fail at the cc stage for them;
+the failure names the static-libc requirement and leaves a
+previous output untouched.
+
+Builds and runs share a cache mirroring the `gw` CLI cache:
+the key is the SHA-256 of the entry source plus every
+transitively imported file (relative imports resolved
+against the importer, `pkg:` searched upward through
+`.gw-packages`, `std:` recorded by name because its source
+is embedded in the `gwc` binary), the check/release/static
+mode, and the cc name. A hit skips check, emit, and cc, and
+`build` says so: `build ok: OUT (cached)`. Entries live in
+`$GW_CACHE_DIR`, else `$XDG_CACHE_HOME/gwejh-code-gwc`, else
+`~/.cache/gwejh-code-gwc`; `GW_NO_CACHE=1` disables the
+cache. An entry is trusted only when it is over 4 KiB with
+an ELF or Mach-O magic; anything else is a miss and is
+rebuilt over. Storing is copy-to-temp plus rename, using
+the `copy_file` / `make_dir` / `chmod_file` builtins, which
+the emitter now lowers like the native runtime (binary copy
+capped at 1 GiB, `make_dir` creates parents, mode
+0..07777; `home_dir` is `$HOME` or `""` --
+`emit-cases/59-file-builtins.gw` pins the behaviour against
+`gw run`).
+
+The runtime a built program carries is not `runtime/gw.c`:
+it is the template text in `emit/*.gw` (GC, containers,
+subprocess and file helpers), generated into every emitted
+C file. That makes the runtime source `.gw` source, and it
+is verified, not assumed: `emit_program` stamps the first
+line of the C with `/* gw-runtime: selfhost-gw/1
+sha256:H bytes:N */`, where `H` is the SHA-256 of the exact
+`N` header bytes that follow, and `gwc build`/`run`
+recompute and refuse on a mismatch before cc runs.
+`check-native.sh` recomputes it again from outside.
+
+Bootstrap without Rust, from an older `gwc` binary:
+
+```sh
+sh selfhost/check-native.sh /path/to/old-gwc
+```
+
+The old binary is any `gwc` built earlier (the Rust stage 0
+in `check-gwc.sh` produces the first one; after that this
+script is the whole chain). It puts failing `gw`/`cargo`/
+`rustc` shims first on `PATH`, so any Rust invocation fails
+the run, then proves: the old `gwc` builds a new `gwc` from
+`selfhost/gwc.gw` and the new one checks its own source; a
+`--release` build runs and is stripped; a repeat build is
+served from cache without invoking cc (counted through a
+`CC` wrapper), while an imported-file edit, a corrupted
+cache entry, and `GW_NO_CACHE=1` each rebuild; the runtime
+marker verifies; and a `--release --static` build runs as a
+statically linked binary (`GW_NATIVE_SKIP_STATIC=1` skips
+only that step, loudly, on a host with no static libc).
 
 ## The Wasm backend
 
@@ -279,7 +368,7 @@ selfhost emit str? ok (some/none matches gw run, outside subset rejected)
 
 The script's own messages are in Indonesian; the summary above is
 the literal output. `check.sh` then runs the emit corpus
-(`check-emit.sh`: 106 positive cases, 30 negative) and
+(`check-emit.sh`: 108 positive cases, 30 negative) and
 `bootstrap.sh` (stage 1, the stage-2 fixed point, and stage-3
 probes).
 `sh selfhost/measure-parity.sh` instead measures every `examples/*.gw` file
@@ -353,7 +442,7 @@ same position information.
 for two programs (recursion/`while`/`for`/`print`, and a `str?`
 program) plus one refusal, but the real evidence is
 `check-emit.sh`: every program in `selfhost/emit-cases/*.gw`
-(106 at the time of writing) is emitted, compiled with `cc`, and
+(108 at the time of writing) is emitted, compiled with `cc`, and
 diffed byte for byte against `gw run`, and every program in
 `emit-cases/reject/` and `emit-cases/reject-invalid/` (30) must
 be refused with a clear `error: emit subset:` message.
@@ -534,9 +623,13 @@ representation, while `bytes` values keep their length.
 
 What is not self-hosted: the Rust compiler remains the stage-1
 bootstrap that produces the first compiler A (after that, `gwc`
-rebuilds itself), and the native backend, runtime, and standard
-library have no counterpart in this directory, and the tools
-cover only part of their Rust commands. The Wasm backend's
+rebuilds itself, `check-native.sh`), the native backend is
+the cc pathway above rather than the embedded TinyCC/musl
+payload (static means musl only with a musl cc present), the
+runtime is the verified `emit/*.gw` template text rather
+than `runtime/gw.c`, the standard library has no counterpart
+directory, and the tools cover only part of their Rust
+commands. The Wasm backend's
 counterpart is the subset above, not the full Rust backend. The
 emitted compiler is also
 slow — roughly a minute to emit itself, against a few seconds

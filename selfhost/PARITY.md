@@ -164,9 +164,42 @@ invalid pattern/flag is `false` like native, and the
 remaining limits are a negated class with a non-ASCII
 member and a class range expanding past 512 codepoints,
 both `false` instead of matching. Emit corpus gains
-`59-regex-match.gw`. Still a subset: variadic parameters,
-the Wasm refusals above, those two regex limits, and the
-native backend/runtime have no `.gw` counterpart.
+`68-regex-match.gw`. Still a subset: the Wasm refusals above and those two
+regex limits (variadic parameters and the native
+backend/runtime are covered by the sibling lanes).
+
+Lane gw175-u (native backend/runtime, base 1.7.4 `c88fb58`)
+measured on the lab VPS: `gwc build` gained `--release`
+(`-O3` + `-Wl,--gc-sections` + `-s`, flags after the file and
+`-o` as in `gw build`), `--static` through `$GW_MUSL_CC`, a
+probed musl-gcc, `$CC`, or `cc -static`, and a build/run
+cache keyed by SHA-256 over the entry plus transitive
+imports, mode, and cc (`GW_CACHE_DIR` / `GW_NO_CACHE=1` as
+in `gw`). `sh selfhost/check-native.sh <old-gwc>` passed
+with failing `gw`/`cargo`/`rustc` shims on `PATH`: the old
+`gwc` built a new `gwc` from `gwc.gw`, the new one checked
+its own source, a release build ran stripped, a repeat build
+was `(cached)` with zero cc calls (counted through a `CC`
+wrapper) while an imported-file edit, a corrupted entry, and
+`GW_NO_CACHE=1` each rebuilt, the `gw-runtime` SHA-256
+marker verified over the 184,609-byte emitted header, and
+`--release --static` produced a statically linked, stripped
+binary that ran. No musl toolchain is installed on the lab
+box, so that static binary is static glibc (833,520 bytes
+for a hello program against 42,808 for `gw --release` with
+its pruned embedded musl runtime); the musl pathway itself
+was exercised only with a fake `musl-gcc` shim delegating to
+cc. The runtime is the `emit/*.gw` template text, verified
+by the marker before cc runs, not `runtime/gw.c`;
+`copy_file`/`make_dir`/`chmod_file`/`home_dir` joined the
+emit subset (`emit-cases/69-file-builtins.gw`), and
+`check-emit.sh` passed on its lane with 98 positive / 31
+negative cases (108 / 30 after the merge).
+Still not 100%: no embedded TinyCC/musl payload, no
+`--target aarch64`, no default output name, FFI `--static`
+depends on static archives for the linked libraries, and
+producing the first `gwc` binary still needs the Rust stage
+0 (after that, `check-native.sh` is the whole chain).
 
 ## Method
 
