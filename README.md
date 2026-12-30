@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.5.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.5.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.5.2
+./gw --version  # Gwejh Code 1.5.3
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.5.2 is an early release aimed at small CLI programs on
+Version 1.5.3 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -192,6 +192,25 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.5.3** — measured runtime optimizations, no language changes.
+  Checked `+` / `-` / unary `-` now expand inline in generated C
+  instead of calling the runtime per operator (overflow still traps
+  `R001` with the same location). The main thread keeps its call
+  depth and exception state in a plain global instead of paying
+  `pthread_getspecific` on every user call; worker threads keep the
+  pthread-key path. `str(int)` converts digits directly instead of
+  going through `snprintf`. `regex_find_all` allocates one arena
+  block for all inner match arrays instead of one per match, and
+  the last compiled pattern is cached (refcounted, invalid patterns
+  never cached), so repeated `regex_*` calls with one pattern skip
+  recompiling the NFA. Single-threaded programs also skip the arena
+  mutex. New `benchmark/perf.py` times five workloads against Go,
+  Python, Node, and Rust with identical checksums; on the lab
+  machine (median of 9 process runs) `--release` builds beat Go on
+  append, concat, and regex, roughly tie Go on map insert/lookup,
+  and still lose recursive fib to Go and Rust by about 4x and 6x.
+  Full table and method: [benchmark/README.md](benchmark/README.md).
 
 - **1.5.2** — stdlib routing, safe SQL, terminal UI, and three new
   modules. `std:http` gains `http_router_new()` with

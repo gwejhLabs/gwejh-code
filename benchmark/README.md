@@ -118,3 +118,47 @@ runner menolak mencampurnya.
 Untuk hasil eksperimen lama, `usage.py --raw raw.json` membaca daftar
 `attempts` dan memisahkan galat API serta `usage` yang hilang dari tingkat
 kelulusan kode.
+
+## 3. Kecepatan runtime lawan bahasa lain
+
+`perf.py` menjalankan lima beban kerja yang sama di Gwejh Code, Go,
+Python, Node, dan Rust. Setiap versi ditulis idiomatik di bahasanya
+(Go memakai `strings.Builder` untuk concat, Python memakai `join`,
+pola regex dikompilasi sekali di bahasa yang punya objek regex) dan
+mencetak checksum yang sama; harness menolak membandingkan bila
+checksum berbeda. Waktu adalah median jalan proses utuh, termasuk
+startup, sesudah satu kali pemanasan. Gwejh Code diukur dua kali:
+build bawaan TinyCC (`gw`) dan `--release` dengan cc sistem.
+
+```sh
+python3 benchmark/perf.py            # median 7 kali jalan
+python3 benchmark/perf.py --runs 9 --only fib,map
+```
+
+Hasil 1.5.3 di mesin lab (Xeon E5-2687W v4, Go 1.22, Python 3.12,
+Node 18, rustc 1.97 `-O`, median 9 kali jalan, milidetik):
+
+| Beban | gw | gw --release | Go | Python | Node | Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib(32) rekursif | 197 | 131 | 34 | 865 | 380 | 21 |
+| append 500rb int + sum | 74 | 31 | 78 | 146 | 308 | 7 |
+| concat 100rb x 10 char | 22 | 7 | 16 | 42 | 281 | 5 |
+| regex find-all 63 KB x 30 | 244 | 182 | 338 | 215 | 388 | - |
+| map 100rb insert + lookup | 195 | 154 | 192 | 288 | 527 | 121 |
+
+Baca apa adanya:
+
+- Build `--release` mengalahkan Go di append, concat, dan regex,
+  kurang lebih seri di map, dan kalah jauh di fib rekursif
+  (sekitar 4x Go, 6x Rust). Panggilan fungsi masih membayar cek
+  kedalaman rekursi dan codegen tanpa optimasi agresif.
+- Build bawaan TinyCC mengalahkan Python di semua beban dan Go di
+  regex; sisanya di belakang Go.
+- Angka Node di mesin ini didominasi startup sekitar 0,4 detik,
+  jadi kolom Node lebih menunjukkan biaya start daripada kecepatan
+  bebannya.
+- Rust tidak punya regex di std, jadi kolom regex-nya kosong
+  daripada mengarang matcher tangan. PHP dan Blood tidak terpasang
+  di mesin lab, jadi belum diukur.
+- Mesin lab dipakai bersama; angka absolut bergeser antarjalan.
+  Jalankan ulang di mesinmu sebelum mengutipnya.

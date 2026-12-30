@@ -1762,3 +1762,17 @@ tetap belum ada toolkit GUI. Tiga modul baru: `std:uuid`,
 `std:base32`, dan `std:jsonpath`
 (`jsonpath_str(doc, "$.toko.nama", "?")`). Coba
 `./gw run examples/stdlib3.gw` dan `./gw run examples/sqlite.gw`.
+
+## 46. Versi 1.5.3 — runtime lebih cepat, bahasa sama
+
+Tidak ada yang perlu dipelajari ulang: semua program yang jalan di
+1.5.2 jalan sama persis. Yang berubah kecepatan di tempat program
+kecil menghabiskan waktunya. `+` dan `-` bilangan bulat memeriksa
+overflow secara inline, bukan memanggil runtime; panggilan fungsi
+tidak lagi membayar pencarian thread-local di thread utama;
+`str(int)` melewati `snprintf`; dan panggilan `regex_*` berulang
+dengan pola yang sama memakai ulang pola yang sudah dikompilasi.
+`benchmark/perf.py` yang baru membandingkan dengan Go, Python,
+Node, dan Rust; fib rekursif masih titik lemahnya (sekitar 4x lebih
+lambat dari Go pada build `--release`), sedangkan append, concat
+string, dan regex di depan Go di mesin lab.

@@ -49,6 +49,7 @@ static Block *current; /* small-allocation bump block, if any */
 static unsigned char arena_dummy[8];
 
 #include <pthread.h>
+#include <stdatomic.h>
 static pthread_mutex_t gc_arena_mutex = PTHREAD_MUTEX_INITIALIZER;
 typedef struct {
     void *ptr;
@@ -60,7 +61,7 @@ static GcObject *gc_objects;
 static size_t gc_objects_len, gc_objects_cap;
 static gc_int gc_bytes_since_collect;
 static gc_int gc_threshold = 32 * 1024 * 1024;
-static int gc_workers_active;
+static _Atomic int gc_workers_active;
 static uintptr_t gc_stack_base;
 static gc_int gc_collect_locked(void);
 static void gc_register_object(void *ptr, size_t size, Block *block) {
@@ -106,6 +107,13 @@ static void *allocate_locked(size_t bytes) {
     return ptr;
 }
 static void *allocate(size_t bytes) {
+    /* No worker threads: this is the only thread that can allocate
+     * (workers are counted before pthread_create and uncounted after
+     * pthread_join), so skip the mutex. The collect threshold still
+     * takes the locked path below. */
+    if (atomic_load_explicit(&gc_workers_active, memory_order_acquire) == 0 &&
+        !(gc_threshold > 0 && gc_bytes_since_collect > gc_threshold))
+        return allocate_locked(bytes);
     pthread_mutex_lock(&gc_arena_mutex);
     if (gc_threshold > 0 && gc_bytes_since_collect > gc_threshold &&
         gc_workers_active == 0)
@@ -476,10 +484,21 @@ typedef struct {
     int str_depth;
     int eq_depth;
 } GcThreadState;
+/* gc_enter/gc_leave run per user call, so the main thread (where
+ * almost every program lives) keeps its state in a plain global
+ * instead of paying pthread_once + pthread_getspecific per call.
+ * __thread would be simpler, but TLS relocations in the runtime
+ * object cannot be linked by the embedded TinyCC. Workers keep the
+ * pthread-key path; gc_init records the main thread id. */
+static GcThreadState gc_main_state;
+static pthread_t gc_main_tid;
+static int gc_main_ready;
 static pthread_key_t gc_state_key;
 static pthread_once_t gc_state_once = PTHREAD_ONCE_INIT;
 static void gc_state_key_init(void) { pthread_key_create(&gc_state_key, free); }
 static GcThreadState *gc_state(void) {
+    if (gc_main_ready && pthread_equal(pthread_self(), gc_main_tid))
+        return &gc_main_state;
     pthread_once(&gc_state_once, gc_state_key_init);
     GcThreadState *state = pthread_getspecific(gc_state_key);
     if (!state) {
@@ -980,6 +999,8 @@ void gc_channel_close(gc_rec rec) {
 static int gc_argc;
 static char **gc_argv;
 void gc_init(int argc, char **argv) {
+    gc_main_tid = pthread_self();
+    gc_main_ready = 1;
     /* Real stack top from pthread: scanning past the mapped stack
      * (a guessed base above argc) segfaults depending on ASLR and
      * environment size. */
@@ -1028,23 +1049,23 @@ void gc_cleanup(void) {
     current = NULL;
 }
 
-static void overflow(gc_int loc) { fail(loc, "R001 integer overflow"); }
+void gc_overflow(gc_int loc) { fail(loc, "R001 integer overflow"); }
 
 gc_int gc_add(gc_int a, gc_int b, gc_int loc) {
     gc_int n;
-    if (__builtin_add_overflow(a, b, &n)) overflow(loc);
+    if (__builtin_add_overflow(a, b, &n)) gc_overflow(loc);
     return n;
 }
 
 gc_int gc_sub(gc_int a, gc_int b, gc_int loc) {
     gc_int n;
-    if (__builtin_sub_overflow(a, b, &n)) overflow(loc);
+    if (__builtin_sub_overflow(a, b, &n)) gc_overflow(loc);
     return n;
 }
 
 gc_int gc_mul(gc_int a, gc_int b, gc_int loc) {
     gc_int n;
-    if (__builtin_mul_overflow(a, b, &n)) overflow(loc);
+    if (__builtin_mul_overflow(a, b, &n)) gc_overflow(loc);
     return n;
 }
 
@@ -1052,7 +1073,7 @@ gc_int gc_neg(gc_int n, gc_int loc) { return gc_sub(0, n, loc); }
 
 static void check_divisor(gc_int a, gc_int b, gc_int loc) {
     if (!b) fail(loc, "R002 division by zero");
-    if (a == LLONG_MIN && b == -1) overflow(loc);
+    if (a == LLONG_MIN && b == -1) gc_overflow(loc);
 }
 
 gc_int gc_div(gc_int a, gc_int b, gc_int loc) {
@@ -1152,8 +1173,17 @@ gc_bool gc_eq(gc_str a, gc_str b) {
 }
 
 gc_str gc_from_int(gc_int n) {
-    char *buf = allocate(21);
-    return gc_string(buf, snprintf(buf, 21, "%lld", n));
+    /* Manual digits: str(int) is hot in key-building loops and
+     * snprintf costs far more than the conversion itself. */
+    char tmp[20];
+    int len = 0;
+    unsigned long long v = n < 0 ? 0ULL - (unsigned long long)n
+                                 : (unsigned long long)n;
+    do { tmp[len++] = (char)('0' + v % 10); v /= 10; } while (v);
+    if (n < 0) tmp[len++] = '-';
+    char *buf = allocate((size_t)len);
+    for (int i = 0; i < len; i++) buf[i] = tmp[len - 1 - i];
+    return make_str(buf, len, 0, len); /* ASCII: cp == len */
 }
 
 gc_str gc_from_bool(gc_bool b) { return b ? gc_string("true", 4) : gc_string("false", 5); }
@@ -1202,11 +1232,11 @@ gc_int gc_sum(gc_arr a, gc_int loc) {
     gc_int total = 0;
     if (a.tag == GC_RANGE) {
         for (gc_int i = 0; i < a.len; ++i)
-            if (__builtin_add_overflow(total, a.first + i, &total)) overflow(loc);
+            if (__builtin_add_overflow(total, a.first + i, &total)) gc_overflow(loc);
     } else {
         const gc_int *v = (const gc_int *)a.data;
         for (gc_int i = 0; i < a.len; ++i)
-            if (__builtin_add_overflow(total, v[i], &total)) overflow(loc);
+            if (__builtin_add_overflow(total, v[i], &total)) gc_overflow(loc);
     }
     return total;
 }
@@ -7423,6 +7453,80 @@ static gwre_prog *gc_regex_compile(gc_str pattern, gc_str flags,
     return prog;
 }
 
+/* One-entry cache for the last compiled pattern: command dispatch
+ * and log scanning call regex_* with the same pattern in a loop, and
+ * recompiling the NFA each time can cost more than the search.
+ * gwre_search takes a const prog, so a cached prog is shareable;
+ * a per-entry refcount keeps it alive while another thread replaces
+ * the cache entry. Invalid patterns are never cached. */
+typedef struct {
+    gwre_prog *prog;
+    int refs;
+    int cached;
+} GcRegexEntry;
+static pthread_mutex_t gc_regex_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
+static GcRegexEntry *gc_regex_cached;
+static char *gc_regex_cached_pattern;
+static long gc_regex_cached_pattern_len;
+static char *gc_regex_cached_flags;
+static long gc_regex_cached_flags_len;
+
+static GcRegexEntry *gc_regex_acquire(gc_str pattern, gc_str flags) {
+    pthread_mutex_lock(&gc_regex_cache_mutex);
+    if (gc_regex_cached &&
+        gc_regex_cached_pattern_len == pattern.len &&
+        gc_regex_cached_flags_len == flags.len &&
+        memcmp(gc_regex_cached_pattern, pattern.data, (size_t)pattern.len) == 0 &&
+        memcmp(gc_regex_cached_flags, flags.data, (size_t)flags.len) == 0) {
+        gc_regex_cached->refs++;
+        GcRegexEntry *entry = gc_regex_cached;
+        pthread_mutex_unlock(&gc_regex_cache_mutex);
+        return entry;
+    }
+    pthread_mutex_unlock(&gc_regex_cache_mutex);
+    gwre_prog *prog = gc_regex_compile(pattern, flags, NULL, 0);
+    if (!prog) return NULL;
+    GcRegexEntry *entry = malloc(sizeof(GcRegexEntry));
+    char *pattern_copy = malloc((size_t)pattern.len + 1);
+    char *flags_copy = malloc((size_t)flags.len + 1);
+    if (!entry || !pattern_copy || !flags_copy) {
+        /* Out of memory for the cache itself: run uncached. */
+        free(pattern_copy); free(flags_copy);
+        if (!entry) { gwre_free(prog); return NULL; }
+        *entry = (GcRegexEntry){prog, 1, 0};
+        return entry;
+    }
+    memcpy(pattern_copy, pattern.data, (size_t)pattern.len);
+    memcpy(flags_copy, flags.data, (size_t)flags.len);
+    *entry = (GcRegexEntry){prog, 1, 1};
+    pthread_mutex_lock(&gc_regex_cache_mutex);
+    if (gc_regex_cached) {
+        gc_regex_cached->cached = 0;
+        if (gc_regex_cached->refs == 0) {
+            gwre_free(gc_regex_cached->prog);
+            free(gc_regex_cached);
+        }
+    }
+    free(gc_regex_cached_pattern);
+    free(gc_regex_cached_flags);
+    gc_regex_cached = entry;
+    gc_regex_cached_pattern = pattern_copy;
+    gc_regex_cached_pattern_len = pattern.len;
+    gc_regex_cached_flags = flags_copy;
+    gc_regex_cached_flags_len = flags.len;
+    pthread_mutex_unlock(&gc_regex_cache_mutex);
+    return entry;
+}
+
+static void gc_regex_release(GcRegexEntry *entry) {
+    if (!entry) return;
+    pthread_mutex_lock(&gc_regex_cache_mutex);
+    entry->refs--;
+    int dead = entry->refs == 0 && !entry->cached;
+    pthread_mutex_unlock(&gc_regex_cache_mutex);
+    if (dead) { gwre_free(entry->prog); free(entry); }
+}
+
 /* gc_string does NOT copy: it wraps the pointer (literals/arena).
  * Spans wrap the caller's text buffer, which is safe: Gwejh strings
  * are immutable and growable-buffer extension never rewrites bytes
@@ -7450,42 +7554,45 @@ static gc_arr gc_regex_match_arr(gc_str text, const gwre_span *spans,
 }
 
 gc_bool gc_regex_match(gc_str pattern, gc_str text, gc_str flags) {
-    gwre_prog *prog = gc_regex_compile(pattern, flags, NULL, 0);
+    GcRegexEntry *entry = gc_regex_acquire(pattern, flags);
+    gwre_prog *prog = entry ? entry->prog : NULL;
     gwre_span *spans;
     int rc;
     if (!prog) return 0;
     spans = malloc((size_t)(gwre_ngroups(prog) + 1) * sizeof *spans);
     if (!spans) {
-        gwre_free(prog);
+        gc_regex_release(entry);
         return 0;
     }
     rc = gwre_search(prog, text.data, text.len, 0, spans, NULL, 0);
     free(spans);
-    gwre_free(prog);
+    gc_regex_release(entry);
     return rc == 1;
 }
 
 gc_arr gc_regex_find(gc_str pattern, gc_str text, gc_str flags) {
-    gwre_prog *prog = gc_regex_compile(pattern, flags, NULL, 0);
+    GcRegexEntry *entry = gc_regex_acquire(pattern, flags);
+    gwre_prog *prog = entry ? entry->prog : NULL;
     gwre_span *spans;
     gc_arr out;
     int rc;
     if (!prog) return gc_array(0, GC_STR);
     spans = malloc((size_t)(gwre_ngroups(prog) + 1) * sizeof *spans);
     if (!spans) {
-        gwre_free(prog);
+        gc_regex_release(entry);
         return gc_array(0, GC_STR);
     }
     rc = gwre_search(prog, text.data, text.len, 0, spans, NULL, 0);
     out = rc == 1 ? gc_regex_match_arr(text, spans, gwre_ngroups(prog))
                   : gc_array(0, GC_STR);
     free(spans);
-    gwre_free(prog);
+    gc_regex_release(entry);
     return out;
 }
 
 gc_arr gc_regex_find_all(gc_str pattern, gc_str text, gc_str flags) {
-    gwre_prog *prog = gc_regex_compile(pattern, flags, NULL, 0);
+    GcRegexEntry *entry = gc_regex_acquire(pattern, flags);
+    gwre_prog *prog = entry ? entry->prog : NULL;
     gwre_matches matches;
     gc_arr out;
     long i;
@@ -7493,40 +7600,47 @@ gc_arr gc_regex_find_all(gc_str pattern, gc_str text, gc_str flags) {
     if (!prog) return gc_array(0, GC_ARR);
     if (gwre_find_all(prog, text.data, text.len, &matches, NULL, 0) !=
         GWRE_OK) {
-        gwre_free(prog);
+        gc_regex_release(entry);
         return gc_array(0, GC_ARR);
     }
     stride = matches.ngroups + 1;
     out = gc_array(matches.count, GC_ARR);
-    for (i = 0; i < matches.count; i++)
-        ((gc_arr *)out.data)[i] =
-            gc_regex_match_arr(text, matches.spans + i * stride,
-                               matches.ngroups);
+    /* One arena block for every inner [str] instead of one allocation
+     * per match; inner arrays keep cap 0, so append still copies. */
+    gc_arr storage = gc_array(matches.count * stride, GC_STR);
+    for (i = 0; i < matches.count; i++) {
+        gc_str *row = (gc_str *)storage.data + i * stride;
+        for (int g = 0; g < stride; g++)
+            row[g] = gc_regex_span_str(text, matches.spans[i * stride + g]);
+        ((gc_arr *)out.data)[i] = (gc_arr){row, stride, 0, GC_STR, 0, 0};
+    }
     gwre_matches_free(&matches);
-    gwre_free(prog);
+    gc_regex_release(entry);
     return out;
 }
 
 gc_str gc_regex_replace(gc_str pattern, gc_str text, gc_str replacement,
                         gc_str flags) {
-    gwre_prog *prog = gc_regex_compile(pattern, flags, NULL, 0);
+    GcRegexEntry *entry = gc_regex_acquire(pattern, flags);
+    gwre_prog *prog = entry ? entry->prog : NULL;
     char *buf = NULL;
     long len = 0;
     gc_str out;
     if (!prog) return text;
     if (gwre_replace(prog, text.data, text.len, replacement.data,
                      replacement.len, &buf, &len, NULL, 0) != GWRE_OK) {
-        gwre_free(prog);
+        gc_regex_release(entry);
         return text;
     }
     out = gc_regex_copy_str(buf, len);
     free(buf);
-    gwre_free(prog);
+    gc_regex_release(entry);
     return out;
 }
 
 gc_arr gc_regex_split(gc_str pattern, gc_str text, gc_str flags) {
-    gwre_prog *prog = gc_regex_compile(pattern, flags, NULL, 0);
+    GcRegexEntry *entry = gc_regex_acquire(pattern, flags);
+    gwre_prog *prog = entry ? entry->prog : NULL;
     gwre_spans parts;
     gc_arr out;
     long i;
@@ -7536,7 +7650,7 @@ gc_arr gc_regex_split(gc_str pattern, gc_str text, gc_str flags) {
         return out;
     }
     if (gwre_split(prog, text.data, text.len, &parts, NULL, 0) != GWRE_OK) {
-        gwre_free(prog);
+        gc_regex_release(entry);
         out = gc_array(1, GC_STR);
         ((gc_str *)out.data)[0] = text;
         return out;
@@ -7545,7 +7659,7 @@ gc_arr gc_regex_split(gc_str pattern, gc_str text, gc_str flags) {
     for (i = 0; i < parts.count; i++)
         ((gc_str *)out.data)[i] = gc_regex_span_str(text, parts.spans[i]);
     gwre_spans_free(&parts);
-    gwre_free(prog);
+    gc_regex_release(entry);
     return out;
 }
 

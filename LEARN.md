@@ -1,3 +1,16 @@
+## Version 1.5.3 — faster runtime, same language
+
+Nothing to relearn: every program that ran on 1.5.2 runs the same.
+What changed is speed where small programs spend their time.
+Integer `+` and `-` check overflow inline instead of calling the
+runtime, function calls no longer pay a thread-local lookup on the
+main thread, `str(int)` skips `snprintf`, and repeated `regex_*`
+calls with the same pattern reuse the compiled pattern. The new
+`benchmark/perf.py` compares against Go, Python, Node, and Rust;
+recursive fib is still the weak spot (about 4x slower than Go in a
+`--release` build), while append, string concat, and regex are
+ahead of Go on the lab machine.
+
 ## Version 1.5.2 — routing, safe SQL, terminal UI, new modules
 
 `std:http` can route now: `http_router_new()`, `add("GET",

@@ -48,6 +48,8 @@ void gc_cleanup(void);
 void gc_init(int, char **);
 void gc_enter(gc_int);
 void gc_leave(void);
+void gc_too_deep(gc_int);
+void gc_overflow(gc_int);
 /* Exceptions: throw/catch over setjmp. A frame lives on the C stack
  * of the try block; throw stores the value and longjmps to the
  * innermost frame, restoring the call depth recorded at push. */
@@ -79,6 +81,21 @@ gc_slot gc_channel_recv(gc_rec channel, gc_int loc);
 void gc_channel_close(gc_rec channel);
 gc_int gc_add(gc_int, gc_int, gc_int);
 gc_int gc_sub(gc_int, gc_int, gc_int);
+/* Checked add/sub/neg expanded inline: integer arithmetic is the
+ * hottest path in small programs, a runtime call per operator costs
+ * more than the check itself, and TinyCC does not inline functions.
+ * Macros, so operands must be side-effect-free: generated code only
+ * ever passes temporaries and literals. Overflow traps R001. */
+#define gc_add_fast(a, b, loc) \
+    (((b) > 0 && (a) > 9223372036854775807LL - (b)) || \
+     ((b) < 0 && (a) < (-9223372036854775807LL - 1) - (b)) \
+         ? (gc_overflow(loc), (gc_int)0) : (a) + (b))
+#define gc_sub_fast(a, b, loc) \
+    (((b) < 0 && (a) > 9223372036854775807LL + (b)) || \
+     ((b) > 0 && (a) < (-9223372036854775807LL - 1) + (b)) \
+         ? (gc_overflow(loc), (gc_int)0) : (a) - (b))
+#define gc_neg_fast(a, loc) \
+    ((a) == -9223372036854775807LL - 1 ? (gc_overflow(loc), (gc_int)0) : -(a))
 gc_int gc_mul(gc_int, gc_int, gc_int);
 gc_int gc_div(gc_int, gc_int, gc_int);
 gc_int gc_mod(gc_int, gc_int, gc_int);

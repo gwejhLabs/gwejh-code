@@ -1,0 +1,292 @@
+"""Runtime benchmark: Gwejh Code vs Go, Python, Node, Rust.
+
+Each workload is the idiomatic version in every language and prints the
+same checksum, which the harness verifies before timing. Timing is the
+median of N runs of the whole process (startup included), after one
+warmup run. Gwejh Code is measured twice: the default TinyCC build and
+`--release` (system cc -O2). Rust has no regex in std, so it is skipped
+for the regex workload instead of hand-rolling a matcher.
+
+Usage: python3 benchmark/perf.py [--runs 7] [--only fib,map]
+Needs: ./gw (or target/release/gw), go, python3, node, rustc on PATH.
+Missing tools are reported and skipped, never faked.
+"""
+
+import argparse
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+GW = ROOT / "target/release/gw"
+if not GW.is_file():
+    GW = ROOT / "gw"
+
+# workload -> {lang: source}. All print one identical checksum line.
+WORKLOADS = {
+    "fib": {  # recursive fib(32)
+        "gw": """fn fib(n: int) -> int = n < 2 ? n : fib(n - 1) + fib(n - 2)
+print(fib(32))
+""",
+        "go": """package main
+import "fmt"
+func fib(n int) int { if n < 2 { return n }; return fib(n-1) + fib(n-2) }
+func main() { fmt.Println(fib(32)) }
+""",
+        "py": """def fib(n):
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+print(fib(32))
+""",
+        "js": """function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+console.log(fib(32));
+""",
+        "rs": """fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn main() { println!("{}", fib(32)); }
+""",
+    },
+    "append": {  # append 500k ints, then sum
+        "gw": """let xs: [int] = []
+for i in range(500000) { xs = append(xs, i) }
+print(sum(xs))
+""",
+        "go": """package main
+import "fmt"
+func main() {
+	var xs []int
+	for i := 0; i < 500000; i++ { xs = append(xs, i) }
+	s := 0
+	for _, x := range xs { s += x }
+	fmt.Println(s)
+}
+""",
+        "py": """xs = []
+for i in range(500000):
+    xs.append(i)
+print(sum(xs))
+""",
+        "js": """const xs = [];
+for (let i = 0; i < 500000; i++) xs.push(i);
+let s = 0;
+for (const x of xs) s += x;
+console.log(s);
+""",
+        "rs": """fn main() {
+    let mut xs: Vec<i64> = Vec::new();
+    for i in 0..500000 { xs.push(i); }
+    println!("{}", xs.iter().sum::<i64>());
+}
+""",
+    },
+    "concat": {  # build a 1 MB string by repeated concatenation
+        "gw": """let s = ""
+for i in range(100000) { s = s + "abcdefghij" }
+print(len(s))
+""",
+        # Go: strings.Builder is the idiomatic growable buffer; naive
+        # s += ... copies the whole string every iteration (quadratic).
+        "go": """package main
+import ("fmt"; "strings")
+func main() {
+	var b strings.Builder
+	for i := 0; i < 100000; i++ { b.WriteString("abcdefghij") }
+	fmt.Println(len(b.String()))
+}
+""",
+        # Python: join is the idiomatic builder; module-level += copies.
+        "py": """s = "".join("abcdefghij" for _ in range(100000))
+print(len(s))
+""",
+        "js": """let s = "";
+for (let i = 0; i < 100000; i++) s += "abcdefghij";
+console.log(s.length);
+""",
+        "rs": """fn main() {
+    let mut s = String::new();
+    for _ in 0..100000 { s.push_str("abcdefghij"); }
+    println!("{}", s.len());
+}
+""",
+    },
+    "regex": {  # find-all over ~63 KB text, 30 passes; total match length
+        "gw": """let text = ""
+for i in range(3000) { text = text + "abc123 def456 ghi789 " }
+let total = 0
+for r in range(30) {
+    for hit in regex_find_all("[a-z]+[0-9]+", text) { total += len(hit[0]) }
+}
+print(total)
+""",
+        "go": """package main
+import ("fmt"; "regexp"; "strings")
+func main() {
+	text := strings.Repeat("abc123 def456 ghi789 ", 3000)
+	re := regexp.MustCompile(`[a-z]+[0-9]+`)
+	total := 0
+	for r := 0; r < 30; r++ {
+		for _, m := range re.FindAllString(text, -1) { total += len(m) }
+	}
+	fmt.Println(total)
+}
+""",
+        "py": """import re
+text = "abc123 def456 ghi789 " * 3000
+pat = re.compile(r"[a-z]+[0-9]+")
+total = 0
+for _ in range(30):
+    for m in pat.findall(text):
+        total += len(m)
+print(total)
+""",
+        "js": """const text = "abc123 def456 ghi789 ".repeat(3000);
+const re = /[a-z]+[0-9]+/g;
+let total = 0;
+for (let r = 0; r < 30; r++) {
+  for (const m of text.matchAll(re)) total += m[0].length;
+}
+console.log(total);
+""",
+        # rs: no regex in std; skipped on purpose.
+    },
+    "map": {  # insert 100k string keys, then look every key up
+        "gw": """let m: {str: int} = {}
+for i in range(100000) { m["k" + str(i)] = i }
+let total = 0
+for i in range(100000) { total += map_get(m, "k" + str(i), -1) }
+print(total)
+""",
+        "go": """package main
+import ("fmt"; "strconv")
+func main() {
+	m := map[string]int{}
+	for i := 0; i < 100000; i++ { m["k"+strconv.Itoa(i)] = i }
+	total := 0
+	for i := 0; i < 100000; i++ { total += m["k"+strconv.Itoa(i)] }
+	fmt.Println(total)
+}
+""",
+        "py": """m = {}
+for i in range(100000):
+    m["k" + str(i)] = i
+total = 0
+for i in range(100000):
+    total += m.get("k" + str(i), -1)
+print(total)
+""",
+        "js": """const m = new Map();
+for (let i = 0; i < 100000; i++) m.set("k" + i, i);
+let total = 0;
+for (let i = 0; i < 100000; i++) total += m.get("k" + i) ?? -1;
+console.log(total);
+""",
+        "rs": """use std::collections::HashMap;
+fn main() {
+    let mut m: HashMap<String, i64> = HashMap::new();
+    for i in 0..100000 { m.insert(format!("k{}", i), i); }
+    let mut total: i64 = 0;
+    for i in 0..100000 { total += m.get(&format!("k{}", i)).copied().unwrap_or(-1); }
+    println!("{}", total);
+}
+""",
+    },
+}
+
+LANGS = ["gw", "gw-release", "go", "py", "js", "rs"]
+
+
+def build_all(workload, sources, tmp):
+    """Return {lang: argv} for runnable programs, compiling where needed."""
+    cmds = {}
+    env = dict(os.environ, GOTOOLCHAIN="local", GOPROXY="off", GO111MODULE="off")
+    for lang, src in sources.items():
+        ext = {"gw": "gw", "go": "go", "py": "py", "js": "js", "rs": "rs"}[lang]
+        path = tmp / f"{workload}.{ext}"
+        path.write_text(src, encoding="utf-8")
+        if lang == "gw":
+            if not GW.is_file():
+                print("skip gw: compiler not found (./gw or target/release/gw)")
+                continue
+            for name, extra in (("gw", []), ("gw-release", ["--release"])):
+                exe = tmp / f"{workload}-{name}"
+                r = subprocess.run([str(GW), "build", str(path), "-o", str(exe), *extra],
+                                   capture_output=True, text=True)
+                if r.returncode == 0:
+                    cmds[name] = [str(exe)]
+                else:
+                    print(f"skip {name}/{workload}: build failed\n{r.stderr}")
+        elif lang == "go" and shutil.which("go"):
+            exe = tmp / f"{workload}-go"
+            r = subprocess.run(["go", "build", "-o", str(exe), str(path)],
+                               capture_output=True, text=True, env=env)
+            if r.returncode == 0:
+                cmds["go"] = [str(exe)]
+            else:
+                print(f"skip go/{workload}: build failed\n{r.stderr}")
+        elif lang == "rs" and shutil.which("rustc"):
+            exe = tmp / f"{workload}-rs"
+            r = subprocess.run(["rustc", "-O", "-o", str(exe), str(path)],
+                               capture_output=True, text=True)
+            if r.returncode == 0:
+                cmds["rs"] = [str(exe)]
+            else:
+                print(f"skip rs/{workload}: build failed\n{r.stderr}")
+        elif lang == "py":
+            cmds["py"] = [sys.executable, "-I", str(path)]
+        elif lang == "js" and shutil.which("node"):
+            cmds["js"] = ["node", str(path)]
+    return cmds
+
+
+def time_cmd(argv, runs):
+    """(median_ms, stdout) after one warmup; raises on nonzero exit."""
+    out = None
+    times = []
+    for i in range(runs + 1):
+        t0 = time.perf_counter()
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=300)
+        dt = (time.perf_counter() - t0) * 1000
+        if r.returncode != 0:
+            raise RuntimeError(f"{argv} exit {r.returncode}: {r.stderr[:300]}")
+        out = r.stdout.strip()
+        if i > 0:
+            times.append(dt)
+    return statistics.median(times), out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--runs", type=int, default=7)
+    ap.add_argument("--only", default="", help="comma list, e.g. fib,map")
+    args = ap.parse_args()
+    only = [w for w in args.only.split(",") if w] or list(WORKLOADS)
+    for tool in ("go", "node", "rustc", "php"):
+        print(f"{tool}: {shutil.which(tool) or 'not installed'}")
+    print(f"gw: {GW} | python: {sys.version.split()[0]} | median of {args.runs} runs, ms")
+    print(f"{'workload':9}" + "".join(f"{lang:>12}" for lang in LANGS) + "   checksum")
+    with tempfile.TemporaryDirectory(prefix="gw-perf-") as td:
+        tmp = Path(td)
+        for name in only:
+            cmds = build_all(name, WORKLOADS[name], tmp)
+            row, checks = {}, set()
+            for lang in LANGS:
+                if lang not in cmds:
+                    continue
+                ms, out = time_cmd(cmds[lang], args.runs)
+                row[lang] = ms
+                checks.add(out)
+            if len(checks) != 1:
+                print(f"{name}: CHECKSUM MISMATCH {checks}", file=sys.stderr)
+                return 1
+            print(f"{name:9}" + "".join(
+                f"{row[lang]:12.1f}" if lang in row else f"{'-':>12}"
+                for lang in LANGS) + f"   {checks.pop()}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

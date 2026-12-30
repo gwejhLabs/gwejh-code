@@ -1905,7 +1905,7 @@ impl<'a> Emitter<'a> {
                 let value = self.stage(operand);
                 match op.as_str() {
                     "-" if self.ty(e) == &Type::Float => format!("(-{value})"),
-                    "-" => format!("gc_neg({value}, {pos})"),
+                    "-" => format!("gc_neg_fast({value}, {pos})"),
                     "~" => format!("~{value}"),
                     "!" => format!("!{value}"),
                     _ => unreachable!("unknown unary operator"),
@@ -1978,7 +1978,7 @@ impl<'a> Emitter<'a> {
         } else if float {
             self.line(format!("{total} = {total} + {item};"));
         } else {
-            self.line(format!("{total} = gc_add({total}, {item}, {pos});"));
+            self.line(format!("{total} = gc_add_fast({total}, {item}, {pos});"));
         }
         self.close();
         if let Some(flag) = found {
@@ -2077,8 +2077,8 @@ impl<'a> Emitter<'a> {
             "<<" => format!("gc_shl({a}, {b})"),
             ">>" => format!("gc_shr({a}, {b})"),
             "&" | "|" | "^" => format!("({a} {op} {b})"),
-            "+" => format!("gc_add({a}, {b}, {pos})"),
-            "-" => format!("gc_sub({a}, {b}, {pos})"),
+            "+" => format!("gc_add_fast({a}, {b}, {pos})"),
+            "-" => format!("gc_sub_fast({a}, {b}, {pos})"),
             "*" => format!("gc_mul({a}, {b}, {pos})"),
             "/" => format!("gc_div({a}, {b}, {pos})"),
             "%" => format!("gc_mod({a}, {b}, {pos})"),

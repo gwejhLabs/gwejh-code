@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.5.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.5.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.5.2
+./gw --version  # Gwejh Code 1.5.3
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.5.2 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.5.3 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -197,6 +197,27 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.5.3** — optimasi runtime terukur, tanpa perubahan bahasa.
+  `+` / `-` / unary `-` yang terperiksa kini mengembang inline di C
+  hasil generate, bukan memanggil runtime per operator (overflow
+  tetap trap `R001` dengan lokasi yang sama). Thread utama menyimpan
+  kedalaman panggilan dan state exception di global biasa, bukan
+  membayar `pthread_getspecific` di setiap panggilan fungsi; thread
+  pekerja tetap memakai jalur pthread-key. `str(int)` mengonversi
+  digit langsung tanpa `snprintf`. `regex_find_all` mengalokasikan
+  satu blok arena untuk semua larik match di dalamnya, bukan satu
+  per match, dan pola terakhir yang dikompilasi di-cache (dengan
+  refcount, pola tidak valid tidak pernah di-cache), jadi panggilan
+  `regex_*` berulang dengan pola yang sama tidak mengompilasi ulang
+  NFA-nya. Program satu thread juga melewati mutex arena. Baru:
+  `benchmark/perf.py` mengukur lima beban kerja melawan Go, Python,
+  Node, dan Rust dengan checksum yang sama; di mesin lab (median 9
+  kali jalan proses) build `--release` mengalahkan Go di append,
+  concat, dan regex, kurang lebih seri dengan Go di insert/lookup
+  map, dan masih kalah fib rekursif dari Go dan Rust sekitar 4x dan
+  6x. Tabel lengkap dan metodenya:
+  [benchmark/README.md](benchmark/README.md).
 
 - **1.5.2** — routing stdlib, SQL aman, UI terminal, dan tiga
   modul baru. `std:http` mendapat `http_router_new()` dengan
