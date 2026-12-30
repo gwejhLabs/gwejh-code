@@ -1,24 +1,29 @@
 # Gwejh Code — agent skill
 
-Version 1.7.5. `selfhost/gwc.gw` is the unified self-hosted subset
+Version 1.7.6. `selfhost/gwc.gw` is the unified self-hosted subset
 compiler (check + emit + emit-wasm + fmt + pkg local/git/registry
 + full lsp + build/run via cc with --release/--static/cache,
 fixed point after the Rust bootstrap); `gw` remains the
 authority. The `.gw` checker agrees with `gw check` on the
-measured corpus (229 `check.sh` cases, 145 parser files), the
-emitter passes every measured example (variadic parameters and
-spread, the dynamic `regex_match` engine plus the literal-pattern
-regex family, JSON, `std:http`, FFI object records, and NUL
-literals included; emit corpus 108 positive / 30 rejected), the
-Wasm subset covers records, generics, inheritance/interfaces/
-traits, imports, enums, maps, optionals, results, tuples,
-`match`, closures with by-reference capture, slicing, spread, and
-comprehensions (async, externs, and rest parameters refused),
-and LSP diagnostics match the Rust server on 120/120 measured
-cases. The emitted compiler is slow: about 13 minutes for one
-self-build stage on the lab VPS. `_` is a reusable discard, non-void
-fall-through is E209, Wasm maps accept `{str: T}`, and
-`std:dotenv` / `std:roman` are available.
+measured corpus (229 `check.sh` cases, 144 parser files), the
+emitter passes every measured example (dynamic regex family
+over the embedded native NFA/Pike core, runtime/const NUL
+strings, `Json.obj`/`{str: Json}` aliasing, FFI concrete
+generic records with scalar fields, JSON, and `std:http`
+included; emit corpus 112 positive / 31 rejected), the Wasm
+subset covers records, generics, inheritance/interfaces/traits,
+imports, enums, maps, optionals, results, tuples, `match`,
+closures with by-reference capture, slicing, spread,
+comprehensions, rest parameters, eager async/spawn/await/
+channel, a libc extern whitelist, `std:queue`, and pure
+`std:http` helpers (network http, unknown externs, bytes
+values, rest/async/extern functions as values, and tcp
+builtins refused), and LSP diagnostics match the Rust server
+on 120/120 measured cases. Chunk-list string building and a
+hash map index cut emitting `gwc.gw` to about 41 s and
+checking it to about 18 s on the lab VPS. `_` is a reusable
+discard, non-void fall-through is E209, Wasm maps accept
+`{str: T}`, and `std:dotenv` / `std:roman` are available.
 
 Gwejh Code is a statically typed language that compiles `.gw` files
 to native Linux x86-64 binaries. This file is the short contract an

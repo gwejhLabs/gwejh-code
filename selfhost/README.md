@@ -289,14 +289,17 @@ the `print`, `len`, `sum`, `append`, `str`, `int`, `float`,
 `unwrap_or`, `is_none`, `map_get`, `map_has`, `map_del`,
 `map_values`, `map_merge`, and `map_clear` builtins. Every
 `examples/wasm*.gw` program (wasm through wasm12) emits and
-runs with output byte-identical to `gw wasm`. Captures are by
-value: assigning to a captured variable after the closure is
-created, or inside it, is refused by name rather than
-diverging from the native by-reference capture, as are
-generic or inherited records, interfaces/traits, lambdas
-without a return annotation, imports, and everything else
-outside the subset, with `error: wasm subset: ...` and
-exit 1.
+runs with output byte-identical to `gw wasm`. Generics,
+inheritance/interfaces/traits, local/`pkg:`/`std:` imports,
+by-reference capture, inferred lambda returns, string
+indexing/slicing, array slice/spread/comprehensions, rest
+parameters with spread, eager async/spawn/await/channel,
+`sleep_ms`, a libc extern whitelist, `std:queue`, and pure
+`std:http` helpers/router are also covered. Network http,
+unknown externs, bytes values, rest/async/extern functions
+as values, tcp builtins, and everything else outside the
+subset are refused by name, with `error: wasm subset: ...`
+and exit 1.
 The module shape and host interface match the Rust backend:
 imports `env.print_i64` / `env.print_str` (each `print`
 argument is one host call), an exported memory, exported
@@ -317,8 +320,11 @@ computed exactly from the binary value; a float literal
 itself still carries the `%.15g` text `parselib.gw`
 recorded, the same known truncation the C emitter has, with
 an overflowing literal clamped to the largest finite double.
-Three measured supersets are accepted here and refused by
-`gw wasm`: string interpolation, tuples, and closures.
+Fifteen measured supersets are accepted here and refused by
+`gw wasm` (string interpolation, tuples, closures, generics,
+inheritance, imports, capture, slicing/spread/comprehension,
+rest parameters, async/channel, externs, `std:queue`, and
+`std:http` helpers among them).
 
 ```sh
 ./gw run selfhost/wasm.gw -- file.gw > file.wat
@@ -331,8 +337,7 @@ sh selfhost/check-wasm.sh            # corpus proof, bounded
 modules with `wat-run.py` -- a small WAT assembler plus Node
 host, because the lab box has Node but no wat2wasm -- runs
 them under the identical host, and compares the output byte
-for byte; the WAT text is not compared. The template and
-tuple/closure superset cases are compared against `gw run`
+for byte; the WAT text is not compared. The superset cases are compared against `gw run`
 instead (and the script fails if `gw wasm` starts accepting
 them), and the `reject/` cases must be valid for `gw run`
 and refused clearly here.
@@ -359,7 +364,7 @@ run. A passing run in the current tree prints:
 
 ```text
 selfhost lexer ok
-selfhost parser ok (145 files match gw ast)
+selfhost parser ok (144 files match gw ast)
 selfhost parser rejects 5 broken files, same as gw ast
 selfhost checker ok (229 cases; subset agrees with gw check)
 selfhost emit ok (C from emit.gw matches gw run output)
@@ -368,7 +373,7 @@ selfhost emit str? ok (some/none matches gw run, outside subset rejected)
 
 The script's own messages are in Indonesian; the summary above is
 the literal output. `check.sh` then runs the emit corpus
-(`check-emit.sh`: 108 positive cases, 30 negative) and
+(`check-emit.sh`: 112 positive cases, 31 negative) and
 `bootstrap.sh` (stage 1, the stage-2 fixed point, and stage-3
 probes).
 `sh selfhost/measure-parity.sh` instead measures every `examples/*.gw` file
@@ -388,8 +393,8 @@ every `examples/*.gw` file without an error token; for the examples
 the output is discarded, so this stage proves the lexer survives
 those files, not that every token in them is right.
 
-**Parser: 145 files.** For each file, the output of `parser.gw` and
-the output of `gw ast` must be byte-identical (`cmp`). The 145 are
+**Parser: 144 files.** For each file, the output of `parser.gw` and
+the output of `gw ast` must be byte-identical (`cmp`). The 144 are
 the fixture, the 48 files in `examples/`, the 5 files in the two
 example projects, `guide.gw` and `guide-mini.gw`, and the entry
 `.gw` files in this directory plus the `checker/*.gw`,
@@ -441,9 +446,9 @@ same position information.
 for two programs (recursion/`while`/`for`/`print`, and a `str?`
 program) plus one refusal, but the real evidence is
 `check-emit.sh`: every program in `selfhost/emit-cases/*.gw`
-(108 at the time of writing) is emitted, compiled with `cc`, and
+(112 at the time of writing) is emitted, compiled with `cc`, and
 diffed byte for byte against `gw run`, and every program in
-`emit-cases/reject/` and `emit-cases/reject-invalid/` (30) must
+`emit-cases/reject/` and `emit-cases/reject-invalid/` (31) must
 be refused with a clear `error: emit subset:` message.
 
 ## Subset limits
@@ -550,22 +555,16 @@ exception is `std:sql`: its sqlite3 externs resolve through
 `dlopen` on the runtime soname (`libsqlite3.so.0`, falling back
 to `libsqlite3.so`), because the `-lsqlite3` linker symlink
 needs the `-dev` package while the soname is present wherever
-SQLite runs. `regex_match` takes dynamic pattern, text, and
-flags: the emitted runtime translates the native pattern
-syntax to POSIX ERE (`\d`-style classes in and out of
-classes, non-capturing and named groups, lazy quantifiers,
-inline `(?ims)` flag scoping, `\b`/`\B`, `\A`/`\z`,
-codepoint `.`, POSIX `[:alpha:]` classes, non-ASCII
-literals and positive classes, ASCII + Latin-1 case
-folding), and an invalid pattern or flag is `false`, like
-native; its remaining limits are a negated class with a
-non-ASCII member and a class range expanding past 512
-codepoints, both `false` instead of matching. The rest of
-the regex family (`regex_find`, `regex_find_all`,
-`regex_split`, `regex_replace`, `regex_valid`) is supported
-for a literal pattern transformed to POSIX ERE at emit
-time, with literal `i`/`m`/`s` flags; lazy quantifiers,
-inline flags, and dynamic patterns there reject clearly.
+SQLite runs. The full regex family (`regex_match`, `regex_find`,
+`regex_find_all`, `regex_split`, `regex_replace`,
+`regex_valid`) takes dynamic pattern, text, and flags over
+an embedded native NFA/Pike core: leftmost-first matching,
+lazy quantifiers, captures and `$n` replacement, inline
+`(?ims)` flag scoping, `\d`-style classes, non-capturing
+and named groups, `\b`/`\B`, `\A`/`\z`, and codepoint
+`.`. Lookahead and backreferences are invalid patterns, as
+native; an invalid pattern or flag behaves as native
+(`false`/empty/unchanged per function).
 It also covers variadic parameters and spread,
 record destructuring, `format()`, JSON values and builtins,
 encoding and WIB date helpers, `std:http` inline over `tcp_*`
@@ -585,15 +584,13 @@ mark-sweep garbage collector (stack, data segment, and register
 roots; collection disabled once a thread has spawned), because
 string building otherwise leaks every intermediate concat and a
 compiler-sized program exhausts memory. Strings are
-`const char *`, and a `str` literal containing a NUL byte is
-length-prefixed: its byte length is recorded in a registry
-beside the allocation, and concat, `len`, slice, contains,
-index, equality, print, and `bytes(...)` consult it, so the
-literal survives assignment and those operations. A NUL byte
-built into a `str` at runtime (for example through `chr(0)`
-joined into a str, or a `const` NUL literal) still truncates
-at that representation boundary; that is a stated limit, not
-full length-prefixed `str` parity.
+`const char *` with length-prefixed NUL semantics: a NUL
+byte in a literal, a `const`, a runtime-built string (for
+example `chr(0)` joined into a str), or a `format()` result
+records its byte length in a registry beside the allocation,
+and concat, `len`, slice, contains, index, equality, print,
+map keys, JSON, regex, and `bytes(...)` consult it, so NUL
+strings survive assignment and those operations end to end.
 
 ## Bootstrap map and the fixed point
 
@@ -616,9 +613,8 @@ far:
 `lexlib.gw` builds its NUL character with `chr(0)` rather than
 a `"\0"` literal, so the compiler sources contain no NUL `str`
 literal and stage1.c matches stage2.c as well. Emitted
-programs get length-prefixed semantics for NUL literals only:
-a runtime-built NUL in a `str` still truncates in the C
-representation, while `bytes` values keep their length.
+programs get length-prefixed NUL semantics for literal,
+`const`, runtime-built, and `format()` strings alike.
 
 What is not self-hosted: the Rust compiler remains the stage-1
 bootstrap that produces the first compiler A (after that, `gwc`
@@ -629,16 +625,13 @@ runtime is the verified `emit/*.gw` template text rather
 than `runtime/gw.c`, the standard library has no counterpart
 directory, and the tools cover only part of their Rust
 commands. The Wasm backend's
-counterpart is the subset above, not the full Rust backend. The
-emitted compiler is also
-slow — about 13 minutes for one self-build stage on the lab
-VPS after the 1.7.5 merge, against a few seconds under the
-Rust runtime — because its string building was quadratic.
-Chunk-list accumulation in the emitter, block-collected lexer
-tokens, a memcpy `gw_join`, and a hash slot index for map
-lookup cut that to roughly 41 s to emit `gwc.gw` and 18 s to
-check it on the same box (from 155 s and 111 s measured just
-before, same session); the conservative GC scan is now the
-dominant cost. The checker scripts' default per-stage bound
+counterpart is the subset above, not the full Rust backend. The emitted compiler is still slower than the Rust runtime,
+but chunk-list accumulation in the emitter, block-collected
+lexer tokens, a memcpy `gw_join`, and a hash slot index for
+map lookup cut it to roughly 41 s to emit `gwc.gw` and 18 s
+to check it on the lab VPS (from 155 s and 111 s measured
+just before, same session; one self-build stage took about
+13 minutes after the 1.7.5 merge); the conservative GC scan
+is now the dominant cost. The checker scripts' default per-stage bound
 stays 1800 s (`GW_GWC_TIMEOUT_S` / `GW_NATIVE_TIMEOUT_S`) so
 a loaded box does not flake the proof.

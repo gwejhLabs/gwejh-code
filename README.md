@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.7.5-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.7.6-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -75,7 +75,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.7.5
+./gw --version  # Gwejh Code 1.7.6
 ```
 
 ## Quick start
@@ -189,7 +189,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.7.5 is an early release aimed at small CLI programs, with
+Version 1.7.6 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -245,6 +245,44 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.7.6** — self-hosting batch: speed, dynamic regex,
+  runtime NUL strings, `Json.obj`, FFI generics, wider Wasm.
+  The emitter, lexer, and parser build output in chunk lists
+  joined once instead of quadratic string concatenation, map
+  lookup probes a hash slot index (insertion order kept for
+  keys/values/print/eq), and `gw_join` copies with `memcpy`;
+  measured on the lab VPS in one session, emitting `gwc.gw`
+  fell from 155 s to 41 s and checking it from 111 s to 18 s.
+  The full regex family (`regex_match`/`find`/`find_all`/
+  `split`/`replace`/`valid`) now takes dynamic patterns,
+  text, and flags over an embedded native NFA/Pike core
+  (leftmost-first, lazy quantifiers, captures, inline flags;
+  lookahead and backreferences are invalid, as native).
+  Runtime-built, `const`, and `format()` NUL `str` values are
+  length-prefixed end to end, `Json.obj` and `{str: Json}`
+  share one aliased map (bare record printing kept), and
+  concrete generic records cross FFI by value when every
+  substituted field is an FFI scalar; generic FFI returns,
+  non-scalar generic fields, and interface values reject
+  clearly. `gwc emit-wasm` gains rest parameters with spread,
+  eager async/spawn/await/channel, `sleep_ms`, a libc extern
+  whitelist, `std:queue`, and pure `std:http` helpers/router
+  (14 cases match `gw wasm` byte for byte, 15 superset cases
+  match `gw run`, 5 rejected clearly: network http, unknown
+  externs, bytes values, rest/async/extern functions as
+  values, tcp builtins). Measured on the merged tree:
+  `make test` 138 tests, `check.sh` passes (144 parser files
+  byte-identical to `gw ast`, 229 checker cases, emit corpus
+  112 positive cases matching `gw run` byte for byte and 31
+  rejected clearly, emitter fixed point 2,442,724 bytes),
+  `check-wasm.sh`, `check-tools.sh` (LSP diagnostics 120/120),
+  and parity (43 measured examples pass, 5 skipped, checker
+  agree 48/48) pass, and `check-gwc.sh` reaches the unified
+  fixed point at 4,026,853 bytes with stage1.c matching too.
+  Still a subset, not 100% self-hosting: producing the first
+  `gwc` binary still needs the Rust bootstrap, there is no
+  embedded TinyCC/musl payload, the Wasm rejects above stand,
+  and `type_name` is the one valid-program emit reject left.
 - **1.7.5** — self-hosting batch: the emitter now passes every
   measured example, the Wasm subset and the tools widen, and
   `gwc` gains a native cc pathway with cache. The C emitter

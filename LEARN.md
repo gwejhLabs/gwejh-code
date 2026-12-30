@@ -1,3 +1,23 @@
+## Version 1.7.6 — faster self-hosting, dynamic regex, runtime NUL, Json.obj, FFI generics, wider Wasm
+
+The self-hosted compiler got faster and wider. Chunk-list
+string building, a hash slot index for map lookup, and a
+memcpy `gw_join` cut emitting `gwc.gw` from 155 s to 41 s
+and checking it from 111 s to 18 s on the lab VPS (same
+session). The whole regex family takes dynamic patterns
+over an embedded native NFA/Pike core, runtime-built and
+`const` NUL strings are length-prefixed end to end,
+`Json.obj` aliases a shared `{str: Json}` map, and concrete
+generic records cross FFI by value when their substituted
+fields are scalars. The Wasm backend adds rest parameters,
+eager async/spawn/await/channel, a libc extern whitelist,
+`std:queue`, and pure `std:http` helpers (14 cases match
+`gw wasm`, 15 superset cases match `gw run`, 5 rejected
+clearly). Emit corpus: 112 positive cases, 31 rejected
+clearly; unified fixed point 4,026,853 bytes. Still a
+subset: the first `gwc` binary needs the Rust bootstrap and
+there is no embedded TinyCC/musl payload.
+
 ## Version 1.7.5 — every measured example emits, wide Wasm, pkg git/registry, native gwc
 
 The self-hosted compiler (`selfhost/gwc.gw`) grew on four sides.

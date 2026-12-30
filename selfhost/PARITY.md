@@ -1,5 +1,34 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the merged 1.7.6 tree (lanes gw176-v
+`c6f4a60` and gw176-w `b1c98af` on the 1.7.5 base `5a37566`;
+merge resolution keeps the chunk builders and hash map index
+with NUL-aware hashing/comparison, Json map slots beside the
+bare flag, a linear find fallback for maps populated outside
+put such as `Json.obj`, and index growth that fits
+pre-populated maps): `make test` passes 138 tests.
+`sh selfhost/check.sh` passes (lexer ok; parser 144 files
+byte-identical to `gw ast`, 5 broken files rejected the same;
+checker 229 cases agree with `gw check`; emit corpus 112
+positive cases match `gw run` byte for byte, 31 negative
+cases rejected clearly; emitter fixed point stage2.c ==
+stage3.c at 2,442,724 bytes, stage1.c matching as well,
+stage-3 probes 4/4). `sh selfhost/check-emit.sh` passes on
+its own (112/31), `sh selfhost/check-wasm.sh` passes (14
+cases match `gw wasm` byte for byte, 15 superset cases match
+`gw run`, 5 rejected clearly), `sh selfhost/check-tools.sh`
+passes (LSP diagnostics 120/120), and
+`GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh` measures
+emitter pass=43 reject=0 wrong=0 skip=5 of 43 measured
+examples and checker agree=48 disagree=0. `sh
+selfhost/check-gwc.sh` reaches the unified fixed point
+(stage2.c == stage3.c, 4,026,853 bytes, stage1.c matching as
+well) and B checks/builds/runs without Rust. Still a subset,
+not 100% self-hosting, and producing the first `gwc` binary
+still needs the Rust bootstrap; the current limits are the
+ones in the 1.7.6 README entry. The lane records below fed
+this merge.
+
 Lane gw176-w (base 1.7.5 `5a37566`, not pushed): the C emitter
 gains the full dynamic regex family over the embedded native
 NFA/Pike core (emit-cases/72), runtime/const/format NUL strings

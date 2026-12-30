@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
 <title>Gwejh Code — a statically typed language with one static executable</title>
-<meta name="description" content="Gwejh Code 1.7.5: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
+<meta name="description" content="Gwejh Code 1.7.6: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Gwejh Code">
@@ -255,7 +255,7 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <div class="wrap mast-in">
 <a class="wordmark" href="#home" aria-label="Gwejh Code home"><img src="logo.svg" alt="Gwejh Code" width="202" height="44"></a>
 <span class="winter-tag" data-id="edisi winter" data-en="winter edition">winter edition</span>
-<span class="mast-meta">v1.7.5 · Linux x86-64 · Apache-2.0</span>
+<span class="mast-meta">v1.7.6 · Linux x86-64 · Apache-2.0</span>
 <nav class="main" aria-label="Main">
 <a href="#language" data-id="Bahasa" data-en="Language">Language</a>
 <a href="#selfhost" data-id="Self-hosting" data-en="Self-hosting">Self-hosting</a>
@@ -325,20 +325,20 @@ data-en="A record with a method and a field default, a rest parameter, and a com
 <section aria-labelledby="ledger-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§1</span>
-<h2 id="ledger-h" data-id="Rilis 1.7.5"
-data-en="Release 1.7.5">Release 1.7.5</h2></div>
+<h2 id="ledger-h" data-id="Rilis 1.7.6"
+data-en="Release 1.7.6">Release 1.7.6</h2></div>
 <div class="table-scroll">
 <table class="ledger">
-<caption data-id="Angka dari rilis 1.7.5 dan skrip pemeriksa di repositori."
-data-en="Figures from the 1.7.5 release and the checker scripts in the repository.">Figures from the 1.7.5 release and the checker scripts in the repository.</caption>
+<caption data-id="Angka dari rilis 1.7.6 dan skrip pemeriksa di repositori."
+data-en="Figures from the 1.7.6 release and the checker scripts in the repository.">Figures from the 1.7.6 release and the checker scripts in the repository.</caption>
 <tbody>
-<tr><td>1.7.5</td>
+<tr><td>1.7.6</td>
 <td data-id="Versi saat ini. Rilis awal untuk program CLI kecil, bukan bahasa serbaguna yang sudah matang."
 data-en="Current version. An early release for small CLI programs, not a finished general-purpose language.">Current version. An early release for small CLI programs, not a finished general-purpose language.</td></tr>
 <tr><td>138</td>
 <td data-id="Tes yang lulus pada rilis ini (make test di repositori)."
 data-en="Tests passing in this release (make test in the repository).">Tests passing in this release (make test in the repository).</td></tr>
-<tr><td>145</td>
+<tr><td>144</td>
 <td data-id="Berkas yang AST-nya dicetak parser.gw identik byte-per-byte dengan gw ast."
 data-en="Files whose AST parser.gw prints byte-identical to gw ast.">Files whose AST parser.gw prints byte-identical to gw ast.</td></tr>
 <tr><td>229</td>
@@ -449,26 +449,26 @@ data-en="The selfhost/ folder holds a lexer, parser, checker, and C emitter writ
 data-en="Fixture tokens match exactly; tokenizes its own source and every example.">Fixture tokens match exactly; tokenizes its own source and every example.</td></tr>
 <tr><td>Parser</td>
 <td><span class="status done" data-id="selesai untuk satu berkas" data-en="done for one file">done for one file</span></td>
-<td data-id="AST identik byte-per-byte dengan gw ast pada 145 berkas, termasuk sumbernya sendiri."
-data-en="AST byte-identical to gw ast on 145 files, including its own source.">AST byte-identical to gw ast on 145 files, including its own source.</td></tr>
+<td data-id="AST identik byte-per-byte dengan gw ast pada 144 berkas, termasuk sumbernya sendiri."
+data-en="AST byte-identical to gw ast on 144 files, including its own source.">AST byte-identical to gw ast on 144 files, including its own source.</td></tr>
 <tr><td>Checker</td>
 <td><span class="status part" data-id="subset" data-en="subset">subset</span></td>
 <td data-id="Memeriksa sumbernya sendiri dan sepakat dengan gw check pada 229 kasus paritas. Builtin di luar tabelnya bertipe unknown."
 data-en="Checks its own source and agrees with gw check on 229 parity cases. Builtins outside its table type as unknown.">Checks its own source and agrees with gw check on 229 parity cases. Builtins outside its table type as unknown.</td></tr>
 <tr><td>Emitter C</td>
 <td><span class="status part" data-id="subset" data-en="subset">subset</span></td>
-<td data-id="Di 1.7.5 mencakup parameter variadic/spread, destrukturisasi record, format(), keluarga regex (regex_match dinamis, sisanya pola literal), JSON, std:http, record objek FFI, dan literal NUL. Korpus: 108 kasus positif cocok gw run byte-per-byte, 30 ditolak jelas; semua contoh terukur lulus."
-data-en="In 1.7.5 it covers variadic parameters/spread, record destructuring, format(), the regex family (dynamic regex_match, the rest literal-pattern), JSON, std:http, FFI object records, and NUL literals. Corpus: 108 positive cases match gw run byte for byte, 30 rejected clearly; every measured example passes.">In 1.7.5 it covers variadic parameters/spread, record destructuring, format(), the regex family (dynamic regex_match, the rest literal-pattern), JSON, std:http, FFI object records, and NUL literals. Corpus: 108 positive cases match gw run byte for byte, 30 rejected clearly; every measured example passes.</td></tr>
+<td data-id="Di 1.7.6 mencakup parameter variadic/spread, destrukturisasi record, format(), keluarga regex dinamis penuh di inti NFA/Pike native, JSON dan Json.obj, std:http, record objek dan generik konkret FFI, dan string NUL runtime/const. Korpus: 112 kasus positif cocok gw run byte-per-byte, 31 ditolak jelas; semua contoh terukur lulus."
+data-en="In 1.7.6 it covers variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 112 positive cases match gw run byte for byte, 31 rejected clearly; every measured example passes.">In 1.7.6 it covers variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 112 positive cases match gw run byte for byte, 31 rejected clearly; every measured example passes.</td></tr>
 <tr><td data-id="Kompilasi diri" data-en="Self-compilation">Self-compilation</td>
 <td><span class="status done" data-id="titik tetap emitter" data-en="emitter fixed point">emitter fixed point</span></td>
-<td data-id="Emitter mengompilasi dirinya dua kali, output C identik byte-per-byte (2.241.705 byte). Checker dan parser juga lulus emit + cc pada fixture; driver juga lulus (run_cmd)."
-data-en="The emitter compiles itself twice with byte-identical C output (2,241,705 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).">The emitter compiles itself twice with byte-identical C output (2,241,705 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).</td></tr>
+<td data-id="Emitter mengompilasi dirinya dua kali, output C identik byte-per-byte (2.442.724 byte). Checker dan parser juga lulus emit + cc pada fixture; driver juga lulus (run_cmd)."
+data-en="The emitter compiles itself twice with byte-identical C output (2,442,724 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).">The emitter compiles itself twice with byte-identical C output (2,442,724 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).</td></tr>
 </tbody>
 </table>
 </div>
 <div class="note">
-<p data-id="Sejak 1.7.2 ada gwc.gw: satu compiler .gw terpadu (check + emit + cc + run) yang membangun dirinya sampai titik tetap sesudah bootstrap Rust pertama. Ia subset, bukan pengganti penuh gw, dan binary pertamanya masih dihasilkan compiler Rust. Di 1.7.5 gwc membawa fmt, pkg lokal/git/registry, lsp penuh (diagnostik 120/120 persis), emit-wasm luas (generik, inheritance/interface/trait, import, capture by reference, slicing/spread/comprehension; async, extern, dan parameter rest ditolak), dan build native --release/--static dengan cache SHA-256 (musl hanya bila musl cc ada, tanpa payload TinyCC/musl tertanam); titik tetapnya 3.733.277 byte identik, satu tahap bangun-diri sekitar 13 menit di VPS lab, dan sisa penolakannya dicatat di selfhost/PARITY.md."
-data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point after the first Rust bootstrap. It is a subset, not a full gw replacement, and its first binary still comes from the Rust compiler. In 1.7.5 gwc carries fmt, local/git/registry pkg, a full lsp (diagnostics 120/120 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions; async, externs, and rest parameters refused), and native --release/--static builds with a SHA-256 cache (musl only when a musl cc is present, no embedded TinyCC/musl payload); its fixed point is 3,733,277 byte-identical bytes, one self-build stage takes about 13 minutes on the lab VPS, and the remaining rejects are recorded in selfhost/PARITY.md.">Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point after the first Rust bootstrap. It is a subset, not a full gw replacement, and its first binary still comes from the Rust compiler. In 1.7.5 gwc carries fmt, local/git/registry pkg, a full lsp (diagnostics 120/120 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions; async, externs, and rest parameters refused), and native --release/--static builds with a SHA-256 cache (musl only when a musl cc is present, no embedded TinyCC/musl payload); its fixed point is 3,733,277 byte-identical bytes, one self-build stage takes about 13 minutes on the lab VPS, and the remaining rejects are recorded in selfhost/PARITY.md.</p>
+<p data-id="Sejak 1.7.2 ada gwc.gw: satu compiler .gw terpadu (check + emit + cc + run) yang membangun dirinya sampai titik tetap sesudah bootstrap Rust pertama. Ia subset, bukan pengganti penuh gw, dan binary pertamanya masih dihasilkan compiler Rust. Di 1.7.6 gwc membawa fmt, pkg lokal/git/registry, lsp penuh (diagnostik 120/120 persis), emit-wasm luas (generik, inheritance/interface/trait, import, capture by reference, slicing/spread/comprehension, parameter rest, async/spawn/channel eager, whitelist extern libc, std:queue, helper std:http murni; http jaringan, extern tak dikenal, nilai bytes, fungsi rest/async/extern sebagai nilai, dan builtin tcp ditolak), dan build native --release/--static dengan cache SHA-256 (musl hanya bila musl cc ada, tanpa payload TinyCC/musl tertanam); titik tetapnya 4.026.853 byte identik, emit gwc.gw sekitar 41 detik dan check sekitar 18 detik di VPS lab sesudah kerja chunk/hash, dan sisa penolakannya dicatat di selfhost/PARITY.md."
+data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point after the first Rust bootstrap. It is a subset, not a full gw replacement, and its first binary still comes from the Rust compiler. In 1.7.6 gwc carries fmt, local/git/registry pkg, a full lsp (diagnostics 120/120 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, a libc extern whitelist, std:queue, pure std:http helpers; network http, unknown externs, bytes values, rest/async/extern functions as values, and tcp builtins refused), and native --release/--static builds with a SHA-256 cache (musl only when a musl cc is present, no embedded TinyCC/musl payload); its fixed point is 4,026,853 byte-identical bytes, emitting gwc.gw takes about 41 seconds and checking it about 18 seconds on the lab VPS after the chunk/hash work, and the remaining rejects are recorded in selfhost/PARITY.md.">Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point after the first Rust bootstrap. It is a subset, not a full gw replacement, and its first binary still comes from the Rust compiler. In 1.7.6 gwc carries fmt, local/git/registry pkg, a full lsp (diagnostics 120/120 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, a libc extern whitelist, std:queue, pure std:http helpers; network http, unknown externs, bytes values, rest/async/extern functions as values, and tcp builtins refused), and native --release/--static builds with a SHA-256 cache (musl only when a musl cc is present, no embedded TinyCC/musl payload); its fixed point is 4,026,853 byte-identical bytes, emitting gwc.gw takes about 41 seconds and checking it about 18 seconds on the lab VPS after the chunk/hash work, and the remaining rejects are recorded in selfhost/PARITY.md.</p>
 </div>
 </div>
 </section>
@@ -534,7 +534,7 @@ data-id="Salin perintah" data-en="Copy commands">Copy commands</button>
 cd gwejh-code
 make test       <span class="c"># 138 tests</span>
 make build      <span class="c"># target/release/gw</span>
-./target/release/gw --version   <span class="c"># Gwejh Code 1.7.5</span>
+./target/release/gw --version   <span class="c"># Gwejh Code 1.7.6</span>
 ./target/release/gw run examples/stock.gw</code></pre>
 </div>
 <p class="spec-note"
@@ -550,8 +550,8 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 data-en="Current limits">Current limits</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
-<span data-id="1.7.5 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows hanya frontend."
-data-en="1.7.5 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.">1.7.5 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.</span></li>
+<span data-id="1.7.6 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows hanya frontend."
+data-en="1.7.6 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.">1.7.6 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
 data-en="blocks the current thread until the future completes; it is not cooperative suspension.">blocks the current thread until the future completes; it is not cooperative suspension.</span></li>
@@ -704,13 +704,13 @@ data-en="A statically typed language for CLI programs. Linux x86-64 builds produ
 <div>
 <h3 data-id="Keadaan" data-en="State">State</h3>
 <ul>
-<li>v1.7.5</li>
+<li>v1.7.6</li>
 <li>Linux x86-64</li>
 <li data-id="Build dari sumber" data-en="Build from source">Build from source</li>
 </ul>
 </div>
 </div>
-<p class="colophon">gwejhLabs · Gwejh Code 1.7.5 · Apache-2.0</p>
+<p class="colophon">gwejhLabs · Gwejh Code 1.7.6 · Apache-2.0</p>
 </div>
 </footer>
 

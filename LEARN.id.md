@@ -1989,3 +1989,23 @@ Tetap subset, bukan self-hosting 100%: binary `gwc` pertama
 butuh bootstrap Rust, tidak ada payload TinyCC/musl tertanam,
 dan satu tahap bangun-diri memakan sekitar 13 menit di VPS
 lab. Titik tetap terpadunya 3.733.277 byte.
+
+## 66. Versi 1.7.6 — self-hosting lebih cepat, regex dinamis, NUL runtime, Json.obj, generik FFI, Wasm lebih luas
+
+Compiler self-hosted jadi lebih cepat dan lebih luas.
+Pembangunan string daftar-chunk, indeks slot hash untuk
+lookup map, dan `gw_join` memcpy memangkas emit `gwc.gw`
+dari 155 dtk ke 41 dtk dan check-nya dari 111 dtk ke 18 dtk
+di VPS lab (sesi yang sama). Seluruh keluarga regex menerima
+pola dinamis di atas inti NFA/Pike native tertanam, string
+NUL runtime dan `const` berprefix panjang ujung ke ujung,
+`Json.obj` beralias ke map `{str: Json}` bersama, dan
+record generik konkret menyeberangi FFI by value bila field
+hasil substitusinya skalar. Backend Wasm menambah parameter
+rest, async/spawn/await/channel eager, whitelist extern
+libc, `std:queue`, dan helper `std:http` murni (14 kasus
+cocok `gw wasm`, 15 kasus superset cocok `gw run`, 5 ditolak
+jelas). Korpus emit: 112 kasus positif, 31 ditolak jelas;
+titik tetap terpadu 4.026.853 byte. Tetap subset: binary
+`gwc` pertama butuh bootstrap Rust dan tidak ada payload
+TinyCC/musl tertanam.

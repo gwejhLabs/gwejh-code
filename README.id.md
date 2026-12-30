@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.7.5-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.7.6-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -78,7 +78,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.7.5
+./gw --version  # Gwejh Code 1.7.6
 ```
 
 ## Langsung coba
@@ -192,7 +192,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.7.5 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.7.6 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -237,6 +237,46 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.7.6** — batch self-hosting: kecepatan, regex dinamis,
+  string NUL runtime, `Json.obj`, generik FFI, Wasm lebih
+  luas. Emitter, lexer, dan parser membangun output dalam
+  daftar chunk yang digabung sekali, bukan konkatenasi string
+  kuadratik, lookup map menelusuri indeks slot hash (urutan
+  sisip tetap untuk keys/values/print/eq), dan `gw_join`
+  menyalin dengan `memcpy`; terukur di VPS lab dalam satu
+  sesi, emit `gwc.gw` turun dari 155 dtk ke 41 dtk dan
+  check-nya dari 111 dtk ke 18 dtk. Keluarga regex penuh
+  (`regex_match`/`find`/`find_all`/`split`/`replace`/`valid`)
+  kini menerima pola, teks, dan flag dinamis di atas inti
+  NFA/Pike native tertanam (leftmost-first, quantifier lazy,
+  capture, flag inline; lookahead dan backreference tidak
+  valid, sama seperti native). Nilai `str` NUL yang dibangun
+  saat runtime, `const`, dan `format()` berprefix panjang
+  ujung ke ujung, `Json.obj` dan `{str: Json}` berbagi satu
+  map beralias (cetak record bare tetap), dan record generik
+  konkret menyeberangi FFI by value bila semua field hasil
+  substitusi skalar FFI; return generik FFI, field generik
+  non-skalar, dan nilai interface ditolak jelas.
+  `gwc emit-wasm` dapat parameter rest dengan spread, async/
+  spawn/await/channel eager, `sleep_ms`, whitelist extern
+  libc, `std:queue`, dan helper/router `std:http` murni
+  (14 kasus cocok `gw wasm` byte-per-byte, 15 kasus superset
+  cocok `gw run`, 5 ditolak jelas: http jaringan, extern tak
+  dikenal, nilai bytes, fungsi rest/async/extern sebagai
+  nilai, builtin tcp). Terukur pada pohon hasil merge:
+  `make test` 138 tes, `check.sh` lulus (144 berkas parser
+  identik byte-per-byte dengan `gw ast`, 229 kasus checker,
+  korpus emit 112 kasus positif cocok `gw run` byte-per-byte
+  dan 31 ditolak jelas, titik tetap emitter 2.442.724 byte),
+  `check-wasm.sh`, `check-tools.sh` (diagnostik LSP 120/120),
+  dan paritas (43 contoh terukur lulus, 5 dilewati, checker
+  sepakat 48/48) lulus, dan `check-gwc.sh` mencapai titik
+  tetap terpadu 4.026.853 byte dengan stage1.c ikut cocok.
+  Tetap subset, bukan self-hosting 100%: binary `gwc` pertama
+  tetap butuh bootstrap Rust, tidak ada payload TinyCC/musl
+  tertanam, penolakan Wasm di atas tetap berlaku, dan
+  `type_name` satu-satunya penolakan emit program-valid yang
+  tersisa.
 - **1.7.5** — batch self-hosting: emitter kini lulus semua
   contoh terukur, subset Wasm dan tools melebar, dan `gwc`
   dapat jalur native cc dengan cache. Emitter C dapat
