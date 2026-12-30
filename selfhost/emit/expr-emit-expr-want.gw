@@ -268,7 +268,8 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         node_type(node.kids[0], ctx) == "Json" {
         let field = node_rest(node)
         if field != "kind" && field != "b" && field != "i" &&
-            field != "f" && field != "s" && field != "arr" {
+            field != "f" && field != "s" && field != "arr" &&
+            field != "obj" {
             return emit_fail("Json field " + field)
         }
         let tmp = fresh(ctx, "j")
@@ -631,7 +632,8 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         collect_signature(ctx, ty)
         let tmp = fresh(ctx, "a")
-        let out = "({ " + c_type(ty, ctx) + " " + tmp + "; " + tmp + ".len = " +
+        let out = "({ " + c_type(ty, ctx) + " " + tmp + "; " +
+            (ty == "[Json]" ? tmp + ".bare = 0; " : "") + tmp + ".len = " +
             str(len(node.kids)) + "; " + tmp + ".data = " +
             (len(node.kids) == 0 ? "NULL" :
                 "malloc(sizeof(" + c_type(elem, ctx) + ") * " +

@@ -318,10 +318,9 @@ fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
                 "int" : arg_types[i]
             prefix = prefix + decl_of(tmp_type, tmp, ctx) + " = " +
                 emitted + "; "
-            if fixed_ffi && (is_record_type(arg_types[i], ctx) ||
-                is_object_record_type(arg_types[i], ctx)) {
+            if fixed_ffi && is_ffi_record(arg_types[i], ctx) {
                 parts = append(parts,
-                    "gw_to_ffi_" + arg_types[i] + "(" + tmp + ")")
+                    "gw_to_ffi_" + ffi_name(arg_types[i]) + "(" + tmp + ")")
             } else if fixed_ffi && is_fn_type(arg_types[i]) {
                 prefix = prefix + "gw_cb_" + name + "_" + str(i) +
                     "_closure = " + tmp + "; "
@@ -329,10 +328,9 @@ fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
             } else {
                 parts = append(parts, tmp)
             }
-        } else if fixed_ffi && (is_record_type(arg_types[i], ctx) ||
-                is_object_record_type(arg_types[i], ctx)) {
+        } else if fixed_ffi && is_ffi_record(arg_types[i], ctx) {
             parts = append(parts,
-                "gw_to_ffi_" + arg_types[i] + "(" + emitted + ")")
+                "gw_to_ffi_" + ffi_name(arg_types[i]) + "(" + emitted + ")")
         } else if fixed_ffi && is_fn_type(arg_types[i]) {
             prefix = prefix + "gw_cb_" + name + "_" + str(i) +
                 "_closure = " + emitted + "; "
@@ -353,11 +351,10 @@ fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
         return "({ const char *" + tmp + " = " + call + "; " + tmp +
             " == NULL ? \"\" : gw_concat(" + tmp + ", \"\"); })"
     }
-    if variadic && (is_record_type(ctx.fn_rets[name], ctx) ||
-        is_object_record_type(ctx.fn_rets[name], ctx)) {
+    if variadic && is_ffi_record(ctx.fn_rets[name], ctx) {
         // A variadic extern has no wrapper, so the struct result
         // is converted at the call site, like bool/str above.
-        return "gw_from_ffi_" + ctx.fn_rets[name] + "(" + call + ")"
+        return "gw_from_ffi_" + ffi_name(ctx.fn_rets[name]) + "(" + call + ")"
     }
     return call
 }
@@ -401,6 +398,41 @@ fn is_ffi_scalar(ty: str) -> bool {
         ty == "str" || ty == "ptr"
 }
 
+fn is_ffi_record(ty: str, ctx: EmitCtx) -> bool {
+    return is_record_type(ty, ctx) ||
+        is_object_record_type(ty, ctx) ||
+        is_generic_record_type(ty)
+}
+
+fn ffi_name(ty: str) -> str {
+    return is_generic_record_type(ty) ? mangle_type(ty) : ty
+}
+
+// Field entries "name:type" for any FFI record form; a generic
+// instantiation substitutes its concrete arguments.
+fn ffi_fields(ty: str, ctx: EmitCtx) -> [str] {
+    if is_object_record_type(ty, ctx) {
+        return all_field_entries(ty, ctx)
+    }
+    if is_generic_record_type(ty) {
+        let empty: [str] = []
+        let base = bracket_base(ty)
+        if !map_has(ctx.mono.record_sigs, base) { return empty }
+        let sig = ctx.mono.record_sigs[base]
+        let subst = zip_subst(sig_type_params(sig), bracket_args(ty))
+        let parts = split(sig, "|")
+        if len(parts) < 2 || parts[1] == "" { return empty }
+        let out: [str] = []
+        for spec in split(parts[1], ";") {
+            let colon = index_of(spec, ":")
+            out = append(out, substr(spec, 0, colon) + ":" +
+                subst_type(substr(spec, colon + 1, len(spec)), subst))
+        }
+        return out
+    }
+    return record_fields(ty, ctx)
+}
+
 // Why a type cannot cross the FFI boundary by value, or "" when it
 // can: a scalar, or a plain record whose fields can all cross.
 // Object records carry a vtable pointer in this emitter and
@@ -431,8 +463,22 @@ fn ffi_type_error(ty: str, ctx: EmitCtx, seen: [str]) -> str {
         return ""
     }
     if is_generic_record_type(ty) {
-        return "generic record " + ty +
-            " cannot cross FFI by value in the emit subset"
+        // Native allows a concrete generic instantiation as a
+        // parameter (or nested in a plain record) only when
+        // every substituted field is an FFI scalar; a nested
+        // generic/record/interface field is rejected there too.
+        let fields = ffi_fields(ty, ctx)
+        if len(fields) == 0 {
+            return "generic record " + ty +
+                " cannot cross FFI by value in the emit subset"
+        }
+        for entry in fields {
+            if !is_ffi_scalar(entry_type(entry)) {
+                return "generic record " + ty +
+                    " cannot cross FFI by value in the emit subset"
+            }
+        }
+        return ""
     }
     if is_record_type(ty, ctx) {
         if ty in seen {

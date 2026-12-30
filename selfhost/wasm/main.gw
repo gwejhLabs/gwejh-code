@@ -233,6 +233,8 @@ fn wasm_program(entry_path: str) -> str {
             if index_of(wasm_rest(kid), "[") < 0 {
                 wasm_collect_fn(ctx, kid)
             }
+        } else if kid.kind == "extern" {
+            wasm_collect_extern(ctx, kid)
         } else if kid.kind == "const" {
             wasm_collect_const(ctx, kid)
         } else if kid.kind == "toplevel" {
@@ -267,7 +269,10 @@ fn wasm_program(entry_path: str) -> str {
                 func.name != "main" &&
                 !wasm_list_has(emitted, func.name) {
                 emitted = append(emitted, func.name)
-                functions += wasm_function(ctx, func)
+                if !func.is_extern &&
+                    !wasm_node_network(func.body) {
+                    functions += wasm_function(ctx, func)
+                }
                 progress = true
             }
             i += 1
@@ -285,7 +290,8 @@ fn wasm_program(entry_path: str) -> str {
         let main_fn = WasmFn{name: "main",
             param_names: empty_names, param_types: empty_types,
             ret: "void", defaults: empty_defaults,
-            has_default: empty_flags, body: body}
+            has_default: empty_flags, body: body, rest: false,
+            is_async: false, is_extern: false}
         functions += wasm_function(ctx, main_fn)
         emitted = append(emitted, "main")
     } else {

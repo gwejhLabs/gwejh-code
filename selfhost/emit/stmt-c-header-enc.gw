@@ -31,7 +31,7 @@ fn c_header_enc() -> str {
         "}\n" +
         "static __attribute__((unused)) GwArrBytes gw_base64_decode(const char *text) {\n" +
         "    GwArrBytes r; r.data = NULL; r.len = 0;\n" +
-        "    size_t len = strlen(text);\n" +
+        "    size_t len = (size_t)gw_str_byte_len(text);\n" +
         "    if (len % 4 == 1) return r;\n" +
         "    size_t pad = 0;\n" +
         "    if (len >= 1 && text[len - 1] == '=') pad++;\n" +
@@ -61,10 +61,11 @@ fn c_header_enc() -> str {
         "    return gw_append_bytes(r, out);\n" +
         "}\n" +
         "static __attribute__((unused)) const char *gw_url_encode(const char *s) {\n" +
-        "    char *out = malloc(strlen(s) * 3 + 1);\n" +
+        "    size_t sn = (size_t)gw_str_byte_len(s);\n" +
+        "    char *out = malloc(sn * 3 + 1);\n" +
         "    size_t n = 0;\n" +
-        "    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {\n" +
-        "        unsigned char c = *p;\n" +
+        "    for (size_t i = 0; i < sn; i++) {\n" +
+        "        unsigned char c = (unsigned char)s[i];\n" +
         "        int keep = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||\n" +
         "            (c >= '0' && c <= '9') || c == '-' || c == '_' ||\n" +
         "            c == '.' || c == '~';\n" +
@@ -81,11 +82,13 @@ fn c_header_enc() -> str {
         "    return -1;\n" +
         "}\n" +
         "static __attribute__((unused)) const char *gw_url_decode(const char *s) {\n" +
-        "    char *out = malloc(strlen(s) + 1);\n" +
+        "    size_t sn = (size_t)gw_str_byte_len(s);\n" +
+        "    char *out = malloc(sn + 1);\n" +
         "    size_t n = 0;\n" +
-        "    for (size_t i = 0; s[i]; i++) {\n"
+        "    for (size_t i = 0; i < sn; i++) {\n"
     out = out +
-        "        if (s[i] == '%' && gw_hex_val(s[i + 1]) >= 0 &&\n" +
+        "        if (s[i] == '%' && i + 2 < sn &&\n" +
+        "            gw_hex_val(s[i + 1]) >= 0 &&\n" +
         "            gw_hex_val(s[i + 2]) >= 0) {\n" +
         "            out[n++] = (char)(gw_hex_val(s[i + 1]) * 16 +\n" +
         "                gw_hex_val(s[i + 2]));\n" +
@@ -93,8 +96,7 @@ fn c_header_enc() -> str {
         "        } else if (s[i] == '+') out[n++] = ' ';\n" +
         "        else out[n++] = s[i];\n" +
         "    }\n" +
-        "    out[n] = 0;\n" +
-        "    return out;\n" +
+        "    return gw_str_finish(out, (long long)n);\n" +
         "}\n" +
         "static __attribute__((unused)) long long gw_crc32(GwBytes data) {\n" +
         "    unsigned crc = 0xFFFFFFFFu;\n" +
@@ -249,6 +251,7 @@ fn c_header_enc() -> str {
         "    int y, mo, d, h, mi, sec;\n" +
         "    char extra;\n"
     out = out +
+        "    if (gw_str_byte_len(s) != 19) return r;\n" +
         "    if (sscanf(s, \"%4d-%2d-%2d %2d:%2d:%2d%c\",\n" +
         "        &y, &mo, &d, &h, &mi, &sec, &extra) != 6) return r;\n" +
         "    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 ||\n" +
@@ -266,11 +269,14 @@ fn c_header_enc() -> str {
         "    return r;\n" +
         "}\n" +
         "static __attribute__((unused)) const char *gw_path_extname(const char *p) {\n" +
-        "    const char *slash = strrchr(p, '/');\n" +
-        "    const char *base = slash ? slash + 1 : p;\n" +
-        "    const char *dot = strrchr(base, '.');\n" +
-        "    if (!dot || dot == base) return \"\";\n" +
-        "    return dot;\n" +
+        "    long long n = gw_str_byte_len(p);\n" +
+        "    long long slash = -1, dot = -1;\n" +
+        "    for (long long i = 0; i < n; i++) {\n" +
+        "        if (p[i] == '/') slash = i;\n" +
+        "        if (p[i] == '.') dot = i;\n" +
+        "    }\n" +
+        "    if (dot < 0 || dot == slash + 1) return \"\";\n" +
+        "    return gw_dup_range(p + dot, (size_t)(n - dot));\n" +
         "}\n"
     return out
 }

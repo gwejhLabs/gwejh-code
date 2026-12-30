@@ -155,8 +155,8 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
         let found_tmp = fresh(ctx, "found")
         let cmp = ""
         if elem == "str" {
-            cmp = "strcmp(" + val_tmp + ", " + arr_tmp + ".data[" +
-                idx_tmp + "]) == 0"
+            cmp = "gw_str_eq(" + val_tmp + ", " + arr_tmp + ".data[" +
+                idx_tmp + "])"
         } else if is_record_type(elem, ctx) {
             cmp = "gw_eq_rec_" + elem + "(" + val_tmp + ", " + arr_tmp +
                 ".data[" + idx_tmp + "])"

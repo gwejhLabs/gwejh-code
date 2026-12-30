@@ -213,7 +213,7 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
     if is_map_type(ty) {
         let value = map_value_type(ty)
         return value == "int" || value == "str" || value == "bool" ||
-            value == "float" || value == "bytes" ||
+            value == "float" || value == "bytes" || value == "Json" ||
             is_enum_type(value) || is_record_type(value, ctx) ||
             is_object_type(value, ctx) ||
             (is_map_type(value) && supported_type(value, ctx)) ||
@@ -450,6 +450,7 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
             return "GwMapRec_" + mvalue
         }
         if mvalue == "bytes" { return "GwMapBytes" }
+        if mvalue == "Json" { return "GwMapJson" }
         let sfx = map_suffix(gw_type, ctx)
         if sfx == "i" { return "GwMapI" }
         if sfx == "s" { return "GwMapS" }

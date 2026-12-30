@@ -40,6 +40,9 @@ fn wasm_str_of_code(ctx: WasmCtx, ty: str) -> str {
             "      i32.const " + str(no) + "\n" +
             "    end\n"
     }
+    if wasm_is_future(ty) || wasm_is_channel(ty) {
+        return wasm_fail("str of " + ty)
+    }
     if wasm_is_fn_type(ty) {
         let text = wasm_literal(ctx, "<fn>")
         return "    drop\n" +
@@ -93,6 +96,7 @@ fn wasm_eq_code(ctx: WasmCtx, ty: str) -> str {
     if ty == "int" { return "    i64.eq\n" }
     if ty == "float" { return "    f64.eq\n" }
     if ty == "bool" || wasm_is_fn_type(ty) ||
+        wasm_is_future(ty) || wasm_is_channel(ty) ||
         wasm_find_enum(ctx, ty) >= 0 {
         return "    i32.eq\n"
     }

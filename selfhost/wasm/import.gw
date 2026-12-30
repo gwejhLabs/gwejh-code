@@ -17,6 +17,7 @@ import "../parselib.gw"
 import "ctx.gw"
 import "types.gw"
 import "../emit/std-sources.gw"
+import "../emit/std-http.gw"
 
 record WasmLoader {
     seen: [str],
@@ -30,6 +31,27 @@ record WasmLoader {
 // base32/jsonpath need runtime services the Wasm host does
 // not provide).
 fn wasm_std_source(path: str) -> str {
+    if path == "std:queue" {
+        return "record Queue {\n" +
+            "    items: [str],\n" +
+            "    head: int = 0,\n" +
+            "    fn push(text: str) { self.items = append(self.items, text) }\n" +
+            "    fn pop() -> str? {\n" +
+            "        if self.head >= len(self.items) { return none }\n" +
+            "        let value = self.items[self.head]\n" +
+            "        self.head += 1\n" +
+            "        if self.head > 1024 && self.head * 2 > len(self.items) {\n" +
+            "            self.items = slice(self.items, self.head, len(self.items))\n" +
+            "            self.head = 0\n" +
+            "        }\n" +
+            "        return value\n" +
+            "    }\n" +
+            "    fn size() -> int = len(self.items) - self.head\n" +
+            "    fn empty() -> bool = self.size() == 0\n" +
+            "}\n" +
+            "fn queue_new() -> Queue = Queue{items: []}\n"
+    }
+    if path == "std:http" { return std_source_http() }
     if path == "std:math" { return std_source_math() }
     if path == "std:path" { return std_source_path() }
     if path == "std:text" { return std_source_text() }

@@ -16,7 +16,7 @@ fn eq_field(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
         return "if (" + a + " != " + b + ") return 0; "
     }
     if ty == "str" {
-        return "if (strcmp(" + a + ", " + b + ") != 0) return 0; "
+        return "if (!gw_str_eq(" + a + ", " + b + ")) return 0; "
     }
     if is_record_type(ty, ctx) {
         return "if (!gw_eq_rec_" + ty + "_d(" + a + ", " + b +
@@ -52,7 +52,7 @@ fn record_c(ctx: EmitCtx, names: [str]) -> str {
     let out = "typedef struct { char *data; size_t len; " +
         "size_t cap; } GwBuf;\n"
     out = out + "static __attribute__((unused)) void gw_buf_puts(GwBuf *b, const char *s) {\n" +
-        "    size_t n = strlen(s);\n" +
+        "    size_t n = (size_t)gw_str_byte_len(s);\n" +
         "    if (b->len + n + 1 > b->cap) {\n" +
         "        size_t cap = b->cap ? b->cap : 64;\n" +
         "        while (b->len + n + 1 > cap) cap *= 2;\n" +
@@ -127,10 +127,10 @@ fn record_c(ctx: EmitCtx, names: [str]) -> str {
             name + "(GwRec_" + name + " *v, long long depth) {\n" +
             "    GwBuf b = {NULL, 0, 0};\n" +
             "    gw_buf_rec_" + name + "(&b, v, depth);\n" +
-            "    return b.data;\n}\n"
+            "    return gw_str_finish(b.data, (long long)b.len);\n}\n"
         out = out + "static __attribute__((unused)) void gw_print_rec_" +
             name + "(GwRec_" + name + " *v) {\n" +
-            "    printf(\"%s\", gw_str_rec_" + name + "(v, 0));\n}\n"
+            "    gw_print_str(gw_str_rec_" + name + "(v, 0));\n}\n"
         out = out + "static __attribute__((unused)) const char *gw_str_arr_" +
             name + "(GwArrRec_" + name + " a, long long depth) {\n" +
             "    if (depth >= 64) return \"...\";\n" +
@@ -139,7 +139,7 @@ fn record_c(ctx: EmitCtx, names: [str]) -> str {
             "    for (long long i = 0; i < a.len; i++) {\n" +
             "        if (i) gw_buf_puts(&b, \", \");\n" +
             "        gw_buf_rec_" + name + "(&b, a.data[i], depth + 1);\n" +
-            "    }\n    gw_buf_puts(&b, \"]\");\n    return b.data;\n}\n"
+            "    }\n    gw_buf_puts(&b, \"]\");\n    return gw_str_finish(b.data, (long long)b.len);\n}\n"
         out = out + arr_helpers("arr_" + name, "GwArrRec_" + name,
             "GwRec_" + name + " *")
         out = out + map_helpers("rec_" + name, "GwMapRec_" + name,
@@ -229,14 +229,15 @@ fn check_default_literal(node: Node, ctx: EmitCtx, label: str) -> bool {
 // return of a map function) reads as empty.
 fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
     let out = ""
+    let bare_init = sfx == "json" ? "m->bare = 0; " : ""
     out = out + "static __attribute__((unused)) " + map_ty + " gw_map_new_" + sfx +
         "(void) { " + map_ty + " m = malloc(sizeof(*m)); " +
         "m->keys = NULL; m->vals = NULL; m->len = 0; m->cap = 0; " +
-        "return m; }\n"
+        bare_init + "return m; }\n"
     out = out + "static __attribute__((unused)) long long gw_map_find_" + sfx +
         "(" + map_ty + " m, const char *k) { if (!m) return -1; " +
         "for (long long i = 0; i < m->len; i++) " +
-        "if (strcmp(m->keys[i], k) == 0) return i; return -1; }\n"
+        "if (gw_str_eq(m->keys[i], k)) return i; return -1; }\n"
     out = out + "static __attribute__((unused)) void gw_map_put_" + sfx + "(" +
         map_ty + " m, const char *k, " + val_ty + " v) { " +
         "long long i = gw_map_find_" + sfx + "(m, k); " +
@@ -276,13 +277,16 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
         "return r; }\n"
     out = out + "static __attribute__((unused)) " + arr_ty + " gw_map_values_" +
         sfx + "(" + map_ty + " m) { " + arr_ty + " r; r.data = NULL; " +
-        "r.len = 0; if (!m || !m->len) return r; r.len = m->len; " +
+        "r.len = 0; " +
+        (sfx == "json" ? "r.bare = m ? m->bare : 0; " : "") +
+        "if (!m || !m->len) return r; r.len = m->len; " +
         "r.data = malloc(sizeof(" + val_ty + ") * (size_t)r.len); " +
         "for (long long i = 0; i < r.len; i++) r.data[i] = m->vals[i]; " +
         "return r; }\n"
     out = out + "static __attribute__((unused)) " + map_ty + " gw_map_merge_" +
         sfx + "(" + map_ty + " a, " + map_ty + " b) { " + map_ty +
         " r = gw_map_new_" + sfx + "(); " +
+        (sfx == "json" ? "r->bare = a ? a->bare : 0; " : "") +
         "if (a) for (long long i = 0; i < a->len; i++) " +
         "gw_map_put_" + sfx + "(r, a->keys[i], a->vals[i]); " +
         "if (b) for (long long i = 0; i < b->len; i++) " +
@@ -301,12 +305,12 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
     } else if starts_with(sfx, "res_") {
         let ok_field = substr(sfx, 4, 5)
         let ok_cmp = ok_field == "s" ?
-            "strcmp(a->vals[i].s, b->vals[j].s) != 0" :
+            "!gw_str_eq(a->vals[i].s, b->vals[j].s)" :
             "a->vals[i]." + ok_field + " != b->vals[j]." + ok_field
         val_neq = "(a->vals[i].ok != b->vals[j].ok || " +
             "(a->vals[i].ok && " + ok_cmp + ") || " +
-            "(!a->vals[i].ok && strcmp(a->vals[i].es, " +
-            "b->vals[j].es) != 0))"
+            "(!a->vals[i].ok && !gw_str_eq(a->vals[i].es, " +
+            "b->vals[j].es)))"
     } else if starts_with(sfx, "optrec_") {
         val_neq = "!gw_eq_rec_" + substr(sfx, 7, len(sfx)) +
             "_d(a->vals[i], b->vals[j], depth + 1)"
@@ -319,7 +323,7 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
         if sfx == "opt_s" {
             val_neq = "((a->vals[i] == NULL) != " +
                 "(b->vals[j] == NULL) || (a->vals[i] && " +
-                "strcmp(a->vals[i], b->vals[j]) != 0))"
+                "!gw_str_eq(a->vals[i], b->vals[j])))"
         } else {
             val_neq = "(a->vals[i].has != b->vals[j].has || " +
                 "(a->vals[i].has && a->vals[i].val != " +
@@ -334,10 +338,12 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
     } else if starts_with(sfx, "arr_") {
         val_neq = "!gw_eq_" + substr(sfx, 4, len(sfx)) +
             "(a->vals[i], b->vals[j])"
+    } else if sfx == "json" {
+        val_neq = "!gw_json_eq(a->vals[i], b->vals[j])"
     } else if sfx == "bytes" {
         val_neq = "!gw_bytes_eq(a->vals[i], b->vals[j])"
     } else if sfx == "s" {
-        val_neq = "strcmp(a->vals[i], b->vals[j]) != 0"
+        val_neq = "!gw_str_eq(a->vals[i], b->vals[j])"
     } else if sfx == "f" {
         val_neq = "!(a->vals[i] == b->vals[j] || " +
             "(isnan(a->vals[i]) && isnan(b->vals[j])))"
@@ -385,7 +391,7 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
         // Result values print in container form: [v] or [e, e].
         let ok_field = substr(sfx, 4, 5)
         let ok_print = ok_field == "s" ?
-            "printf(\"[%s]\", m->vals[i].s);" :
+            "printf(\"[\"); gw_print_str(m->vals[i].s); printf(\"]\");" :
             ok_field == "b" ?
             "printf(\"[%s]\", m->vals[i].b ? \"true\" : " +
                 "\"false\");" :
@@ -399,17 +405,17 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
             ok_field == "f" ? "gw_str_float(m->vals[i].f)" :
             "gw_str_int(m->vals[i].i)"
         print_val = "if (m->vals[i].ok) { " + ok_print +
-            " } else printf(\"[%s, %s]\", m->vals[i].es, " +
-            "m->vals[i].es);"
+            " } else { printf(\"[\"); gw_print_str(m->vals[i].es); printf(\", \"); " +
+            "gw_print_str(m->vals[i].es); printf(\"]\"); }"
         text_val = "m->vals[i].ok ? gw_concat(\"[\", " +
             "gw_concat(" + ok_text + ", \"]\")) : " +
             "gw_concat(\"[\", gw_concat(m->vals[i].es, " +
             "gw_concat(\", \", gw_concat(m->vals[i].es, " +
             "\"]\"))))"
     } else if starts_with(sfx, "optrec_") {
-        print_val = "if (m->vals[i]) printf(\"[%s]\", " +
-            "gw_str_rec_" + substr(sfx, 7, len(sfx)) +
-            "(m->vals[i], depth + 1)); else printf(\"[]\");"
+        print_val = "if (m->vals[i]) { printf(\"[\"); " +
+            "gw_print_str(gw_str_rec_" + substr(sfx, 7, len(sfx)) +
+            "(m->vals[i], depth + 1)); printf(\"]\"); } else printf(\"[]\");"
         text_val = "m->vals[i] ? gw_concat(\"[\", " +
             "gw_concat(gw_str_rec_" + substr(sfx, 7, len(sfx)) +
             "(m->vals[i], depth + 1), \"]\")) : \"[]\""
@@ -461,6 +467,10 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
             "(m->vals[i]);"
         text_val = "gw_str_arr_" + substr(sfx, 4, len(sfx)) +
             "(m->vals[i])"
+    } else if sfx == "json" {
+        print_val = "gw_print_str(m->bare ? \"record\" : " +
+            "gw_json_repr(m->vals[i]));"
+        text_val = "m->bare ? \"record\" : gw_json_repr(m->vals[i])"
     } else if sfx == "bytes" {
         print_val = "printf(\"%s\", gw_bytes_hex(m->vals[i]));"
         text_val = "gw_bytes_hex(m->vals[i])"
@@ -468,7 +478,7 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
         print_val = "printf(\"%lld\", m->vals[i]);"
         text_val = "gw_str_int(m->vals[i])"
     } else if sfx == "s" {
-        print_val = "printf(\"%s\", m->vals[i]);"
+        print_val = "gw_print_str(m->vals[i]);"
         text_val = "m->vals[i]"
     } else if sfx == "b" {
         print_val = "printf(\"%s\", m->vals[i] ? \"true\" : \"false\");"
@@ -483,7 +493,7 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
         "if (depth >= 64) { printf(\"...\"); return; } " +
         "printf(\"{\"); " +
         "if (m) for (long long i = 0; i < m->len; i++) { " +
-        "if (i) printf(\", \"); printf(\"%s: \", m->keys[i]); " +
+        "if (i) printf(\", \"); gw_print_str(m->keys[i]); printf(\": \"); " +
         print_val + " } printf(\"}\"); }\n"
     out = out + "static __attribute__((unused)) void gw_map_print_" +
         sfx + "(" + map_ty + " m) { gw_map_print_" + sfx +

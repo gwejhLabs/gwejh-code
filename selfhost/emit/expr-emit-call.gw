@@ -8,44 +8,19 @@
 import "../parselib.gw"
 
 
-// regex_match: pattern, text, and flags are ordinary str
-// expressions; the emitted gw_regex_match (C header)
-// translates the native pattern syntax to POSIX ERE at
-// runtime -- \d-style classes, non-capturing and named
-// groups, lazy quantifiers, inline (?ims) flags, \b/\B,
-// \A/\z, codepoint dot -- and an invalid pattern or flag
-// is false, like native. See the header for the exact
-// supported set and its remaining limits. The rest of the
-// regex family (find/find_all/split/replace/valid) takes a
-// literal pattern transformed at emit time instead.
+// Regex family: pattern, text, replacement, and flags are
+// ordinary dynamic str expressions; the emitted runtime is
+// the native Thompson NFA + Pike VM core (regex-core.gw), so
+// leftmost-first and lazy semantics match native.
 
-// Decode a quoted str literal node text to its value for the
-// subset check; "" plus ok=false on an escape outside the
-// subset. Returns [value, "1"] or ["", ""].
-fn regex_literal_value(text: str) -> [str] {
-    let inner = substr(text, 1, len(text) - 1)
-    let data = bytes(inner)
-    let out = ""
-    let i = 0
-    while i < len(data) {
-        if data[i] == 92 {
-            if i + 1 >= len(data) { return ["", ""] }
-            let next = substr(inner, i + 1, i + 2)
-            if next == "n" { out += "\n" }
-            else if next == "t" { out += "\t" }
-            else if next == "r" { out += "\r" }
-            else if next == "\\" { out += "\\" }
-            else if next == "\"" { out += "\"" }
-            else { return ["", ""] }
-            i += 2
-        } else {
-            out += substr(inner, i, i + 1)
-            i += 1
-        }
+fn format_seg_code(seg: str) -> str {
+    let quoted = "\"" + seg + "\""
+    if str_literal_has_nul(quoted) {
+        return "gw_str_lit(" + quoted + ", " +
+            str(literal_byte_len(quoted)) + "LL)"
     }
-    return [out, "1"]
+    return quoted
 }
-
 
 fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     let name = node_rest(node)
@@ -940,111 +915,34 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail(name + " needs " + str(min_args) +
                 " or " + str(max_args) + " argument")
         }
-        if name == "regex_match" {
-            if node_type(node.kids[0], ctx) != "str" {
-                return emit_fail("regex_match needs str pattern")
+        // Pattern, text, replacement, and flags are all dynamic
+        // str expressions, evaluated once left to right.
+        let out = "({ "
+        let tmps: [str] = []
+        for i in range(len(node.kids)) {
+            if node_type(node.kids[i], ctx) != "str" {
+                return emit_fail(name + " needs str argument")
             }
-            if node_type(node.kids[1], ctx) != "str" {
-                return emit_fail("regex_match needs str text")
-            }
-            let pat_tmp = fresh(ctx, "t")
-            let text_tmp = fresh(ctx, "t")
-            let out = "({ const char *" + pat_tmp + " = " +
-                emit_expr(node.kids[0], ctx) +
-                "; const char *" + text_tmp + " = " +
-                emit_expr(node.kids[1], ctx) + "; "
-            if len(node.kids) == 3 {
-                if node_type(node.kids[2], ctx) != "str" {
-                    return emit_fail("regex_match needs str flags")
-                }
-                let flag_tmp = fresh(ctx, "t")
-                out = out + "const char *" + flag_tmp + " = " +
-                    emit_expr(node.kids[2], ctx) +
-                    "; gw_regex_match(" + pat_tmp + ", " +
-                    text_tmp + ", " + flag_tmp + "); })"
-                return out
-            }
-            return out + "gw_regex_match(" + pat_tmp + ", " +
-                text_tmp + ", \"\"); })"
+            let tmp = fresh(ctx, "t")
+            tmps = append(tmps, tmp)
+            out = out + "const char *" + tmp + " = " +
+                emit_expr(node.kids[i], ctx) + "; "
         }
-        if node.kids[0].kind != "str" {
-            return emit_fail(name + " pattern must be a " +
-                "str literal in the emit subset")
-        }
-        let decoded = regex_literal_value(
-            node_rest(node.kids[0]))
-        if decoded[1] == "" {
-            return emit_fail(name + " pattern outside " +
-                "the emit subset: " + node_rest(node.kids[0]))
-        }
-        let flags = 0
-        let bad_flag = ""
         let flag_idx = is_valid ? 1 : is_replace ? 3 : 2
-        if len(node.kids) > flag_idx {
-            if node.kids[flag_idx].kind != "str" {
-                return emit_fail(name + " flags must be " +
-                    "a str literal in the emit subset")
-            }
-            let flag_text = regex_literal_value(
-                node_rest(node.kids[flag_idx]))
-            if flag_text[1] == "" {
-                return emit_fail(name + " flags outside " +
-                    "the emit subset")
-            }
-            for i in range(len(flag_text[0])) {
-                let flag = substr(flag_text[0], i, i + 1)
-                if flag == "i" { flags += 1 }
-                else if flag == "m" { flags += 2 }
-                else if flag == "s" { flags += 4 }
-                else if bad_flag == "" { bad_flag = flag }
-            }
-        }
-        if is_valid {
-            let message = bad_flag != "" ?
-                "regex error: unknown flag '" + bad_flag +
-                    "' (use i, m, s)" :
-                regex_valid_message(decoded[0])
-            if message == "" {
-                return "({ GwArrS _gw_empty; _gw_empty.data = " +
-                    "NULL; _gw_empty.len = 0; _gw_empty; })"
-            }
-            let esc = replace(replace(message, "\\", "\\\\"),
-                "\"", "\\\"")
-            return "gw_append_s(({ GwArrS _gw_empty; " +
-                "_gw_empty.data = NULL; _gw_empty.len = 0; " +
-                "_gw_empty; }), \"" + esc + "\")"
-        }
-        if node_type(node.kids[1], ctx) != "str" {
-            return emit_fail(name + " needs str text")
-        }
-        if is_replace && node_type(node.kids[2], ctx) != "str" {
-            return emit_fail(name + " needs str replacement")
-        }
-        let transformed = regex_transform(decoded[0], flags)
-        if transformed[2] == "" {
-            return emit_fail(name + " pattern outside " +
-                "the emit subset: " + node_rest(node.kids[0]))
-        }
-        let pat_text = bad_flag != "" ? "[" : transformed[0]
-        let map_text = transformed[1]
-        let text_tmp = fresh(ctx, "t")
-        let out = "({ const char *" + text_tmp + " = " +
-            emit_expr(node.kids[1], ctx) + "; "
-        if is_replace {
-            let repl_tmp = fresh(ctx, "r")
-            out = out + "const char *" + repl_tmp + " = " +
-                emit_expr(node.kids[2], ctx) + "; " +
-                "gw_regex_replace(\"" + pat_text + "\", " +
-                text_tmp + ", " + repl_tmp + ", " + str(flags) +
-                ", \"" + map_text + "\"); })"
-            return out
-        }
+        let flags = len(tmps) > flag_idx ? tmps[flag_idx] : "\"\""
         if name == "regex_find_all" {
             collect_signature(ctx, "[[str]]")
         }
-        return out + "gw_" + name + "(\"" + pat_text + "\", " +
-            text_tmp + ", " + str(flags) + ", \"" + map_text +
-            "\"); })"
+        if is_valid {
+            return out + "gw_regex_valid(" + tmps[0] + ", " +
+                flags + "); })"
+        }
+        if is_replace {
+            return out + "gw_regex_replace(" + tmps[0] + ", " +
+                tmps[1] + ", " + tmps[2] + ", " + flags + "); })"
+        }
+        return out + "gw_" + name + "(" + tmps[0] + ", " +
+            tmps[1] + ", " + flags + "); })"
     }
     if name == "sqrt" && !map_has(ctx.fn_rets, name) {
         need_args(name, node, 1)
@@ -1411,10 +1309,6 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail("format template must be a string " +
                 "literal")
         }
-        if str_literal_has_nul(node_rest(node.kids[0])) {
-            return emit_fail("format template with a NUL byte " +
-                "is outside the emit subset")
-        }
         // Every argument evaluates once, left to right, even
         // one no placeholder uses; placeholders {} (auto) and
         // {0}/{1} (indexed) then pick from the temporaries,
@@ -1476,7 +1370,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                         str(idx) + " has no argument")
                 }
                 if seg != "" {
-                    parts = append(parts, "\"" + seg + "\"")
+                    parts = append(parts, format_seg_code(seg))
                     seg = ""
                 }
                 parts = append(parts, arg_texts[idx])
@@ -1487,7 +1381,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             }
         }
         if seg != "" || len(parts) == 0 {
-            parts = append(parts, "\"" + seg + "\"")
+            parts = append(parts, format_seg_code(seg))
         }
         let joined = parts[0]
         for k in range(1, len(parts)) {

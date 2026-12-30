@@ -5,14 +5,15 @@ fn c_header_json() -> str {
     let out = ""
     out = out +
         "typedef struct GwJson GwJson;\n" +
-        "typedef struct { GwJson **data; long long len; } GwArrJson;\n" +
+        "typedef struct { GwJson **data; long long len; int bare; } GwArrJson;\n" +
+        "typedef struct GwMapJsonS { const char **keys; GwJson **vals;\n" +
+        "    long long len; long long cap; int bare; } *GwMapJson;\n" +
         "struct GwJson {\n" +
         "    long long kind; int b; long long i; double f;\n" +
-        "    const char *s; GwArrJson arr;\n" +
-        "    const char **keys; GwJson **vals; long long olen; long long ocap;\n" +
+        "    const char *s; GwArrJson arr; GwMapJson obj;\n" +
         "};\n" +
         "static __attribute__((unused)) GwArrJson gw_append_json(GwArrJson a, GwJson *v) {\n" +
-        "    GwArrJson r; r.len = a.len + 1;\n" +
+        "    GwArrJson r; r.len = a.len + 1; r.bare = a.bare;\n" +
         "    r.data = malloc(sizeof(GwJson *) * (size_t)r.len);\n" +
         "    for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i];\n" +
         "    r.data[a.len] = v; return r;\n" +
@@ -20,7 +21,10 @@ fn c_header_json() -> str {
         "static __attribute__((unused)) GwJson *gw_json_new(long long kind) {\n" +
         "    GwJson *j = calloc(1, sizeof(GwJson));\n" +
         "    j->kind = kind; j->s = \"\";\n" +
-        "    j->arr.data = NULL; j->arr.len = 0;\n" +
+        "    j->arr.data = NULL; j->arr.len = 0; j->arr.bare = 1;\n" +
+        "    j->obj = malloc(sizeof(*j->obj));\n" +
+        "    j->obj->keys = NULL; j->obj->vals = NULL;\n" +
+        "    j->obj->len = 0; j->obj->cap = 0; j->obj->bare = 1;\n" +
         "    return j;\n" +
         "}\n" +
         "static __attribute__((unused)) GwJson *gw_json_null(void) { return gw_json_new(0); }\n" +
@@ -45,43 +49,44 @@ fn c_header_json() -> str {
         "static __attribute__((unused)) int gw_json_set(GwJson *j, const char *k, GwJson *v) {\n" +
         "    if (!j || j->kind != 6) return 0;\n"
     out = out +
-        "    for (long long i = 0; i < j->olen; i++) {\n" +
-        "        if (strcmp(j->keys[i], k) == 0) { j->vals[i] = v; return 1; }\n" +
+        "    for (long long i = 0; i < j->obj->len; i++) {\n" +
+        "        if (gw_str_eq(j->obj->keys[i], k)) { j->obj->vals[i] = v; return 1; }\n" +
         "    }\n" +
-        "    if (j->olen == j->ocap) {\n" +
-        "        j->ocap = j->ocap ? j->ocap * 2 : 8;\n" +
-        "        j->keys = realloc(j->keys, sizeof(const char *) * (size_t)j->ocap);\n" +
-        "        j->vals = realloc(j->vals, sizeof(GwJson *) * (size_t)j->ocap);\n" +
+        "    if (j->obj->len == j->obj->cap) {\n" +
+        "        j->obj->cap = j->obj->cap ? j->obj->cap * 2 : 8;\n" +
+        "        j->obj->keys = realloc(j->obj->keys, sizeof(const char *) * (size_t)j->obj->cap);\n" +
+        "        j->obj->vals = realloc(j->obj->vals, sizeof(GwJson *) * (size_t)j->obj->cap);\n" +
         "    }\n" +
-        "    j->keys[j->olen] = k; j->vals[j->olen] = v; j->olen++;\n" +
+        "    j->obj->keys[j->obj->len] = k; j->obj->vals[j->obj->len] = v; j->obj->len++;\n" +
         "    return 1;\n" +
         "}\n" +
         "static __attribute__((unused)) GwJson *gw_json_find(GwJson *j, const char *k) {\n" +
         "    if (!j || j->kind != 6) return NULL;\n" +
-        "    for (long long i = 0; i < j->olen; i++) {\n" +
-        "        if (strcmp(j->keys[i], k) == 0) return j->vals[i];\n" +
+        "    for (long long i = 0; i < j->obj->len; i++) {\n" +
+        "        if (gw_str_eq(j->obj->keys[i], k)) return j->obj->vals[i];\n" +
         "    }\n" +
         "    return NULL;\n" +
         "}\n" +
         "static __attribute__((unused)) GwArrJson gw_json_get(GwJson *j, const char *k) {\n" +
-        "    GwArrJson r; r.data = NULL; r.len = 0;\n" +
+        "    GwArrJson r; r.data = NULL; r.len = 0; r.bare = 1;\n" +
         "    GwJson *v = gw_json_find(j, k);\n" +
         "    if (v) r = gw_append_json(r, v);\n" +
         "    return r;\n" +
         "}\n" +
         "static __attribute__((unused)) GwArrJson gw_json_at(GwJson *j, long long idx) {\n" +
-        "    GwArrJson r; r.data = NULL; r.len = 0;\n" +
+        "    GwArrJson r; r.data = NULL; r.len = 0; r.bare = 1;\n" +
         "    if (j && j->kind == 5 && idx >= 0 && idx < j->arr.len) {\n" +
         "        r = gw_append_json(r, j->arr.data[idx]);\n" +
         "    }\n" +
         "    return r;\n" +
         "}\n" +
         "static __attribute__((unused)) const char *gw_json_escape(const char *s) {\n" +
-        "    size_t cap = strlen(s) * 6 + 3;\n" +
+        "    size_t sn = (size_t)gw_str_byte_len(s);\n" +
+        "    size_t cap = sn * 6 + 3;\n" +
         "    char *out = malloc(cap); size_t n = 0;\n" +
         "    out[n++] = '\"';\n" +
-        "    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {\n" +
-        "        unsigned char c = *p;\n" +
+        "    for (size_t i = 0; i < sn; i++) {\n" +
+        "        unsigned char c = (unsigned char)s[i];\n" +
         "        if (c == '\"') { out[n++] = '\\\\'; out[n++] = '\"'; }\n" +
         "        else if (c == '\\\\') { out[n++] = '\\\\'; out[n++] = '\\\\'; }\n" +
         "        else if (c == '\\n') { out[n++] = '\\\\'; out[n++] = 'n'; }\n"
@@ -121,11 +126,11 @@ fn c_header_json() -> str {
         "        }\n" +
         "        default: {\n" +
         "            const char *out = \"{\";\n" +
-        "            for (long long i = 0; i < j->olen; i++) {\n" +
+        "            for (long long i = 0; i < j->obj->len; i++) {\n" +
         "                if (i) out = gw_concat(out, \",\");\n" +
-        "                out = gw_concat(out, gw_json_escape(j->keys[i]));\n" +
+        "                out = gw_concat(out, gw_json_escape(j->obj->keys[i]));\n" +
         "                out = gw_concat(out, \":\");\n" +
-        "                out = gw_concat(out, gw_json_stringify(j->vals[i]));\n"
+        "                out = gw_concat(out, gw_json_stringify(j->obj->vals[i]));\n"
     out = out +
         "            }\n" +
         "            return gw_concat(out, \"}\");\n" +
@@ -140,7 +145,7 @@ fn c_header_json() -> str {
         "        case 1: return a->b == b->b;\n" +
         "        case 2: return a->i == b->i;\n" +
         "        case 3: return a->f == b->f;\n" +
-        "        case 4: return strcmp(a->s, b->s) == 0;\n" +
+        "        case 4: return gw_str_eq(a->s, b->s);\n" +
         "        case 5: {\n" +
         "            if (a->arr.len != b->arr.len) return 0;\n" +
         "            for (long long i = 0; i < a->arr.len; i++) {\n" +
@@ -149,10 +154,10 @@ fn c_header_json() -> str {
         "            return 1;\n" +
         "        }\n" +
         "        default: {\n" +
-        "            if (a->olen != b->olen) return 0;\n" +
-        "            for (long long i = 0; i < a->olen; i++) {\n" +
-        "                GwJson *v = gw_json_find(b, a->keys[i]);\n" +
-        "                if (!v || !gw_json_eq(a->vals[i], v)) return 0;\n" +
+        "            if (a->obj->len != b->obj->len) return 0;\n" +
+        "            for (long long i = 0; i < a->obj->len; i++) {\n" +
+        "                GwJson *v = gw_json_find(b, a->obj->keys[i]);\n" +
+        "                if (!v || !gw_json_eq(a->obj->vals[i], v)) return 0;\n" +
         "            }\n" +
         "            return 1;\n" +
         "        }\n" +
@@ -163,23 +168,26 @@ fn c_header_json() -> str {
         "    char head[256]; char fbuf[64];\n" +
         "    gw_fmt_float(j->f, fbuf);\n" +
         "    if (strpbrk(fbuf, \".eEnN\") == NULL) strcat(fbuf, \".0\");\n" +
-        "    sprintf(head, \"Json{kind: %lld, b: %s, i: %lld, f: %s, s: %s, arr: [\",\n" +
-        "        j->kind, j->b ? \"true\" : \"false\", j->i, fbuf, j->s);\n" +
-        "    const char *out = gw_concat(head, \"\");\n" +
+        "    sprintf(head, \"Json{kind: %lld, b: %s, i: %lld, f: %s, s: \",\n" +
+        "        j->kind, j->b ? \"true\" : \"false\", j->i, fbuf);\n" +
+        "    const char *out = gw_concat(gw_concat(head, j->s), \", arr: [\");\n" +
         "    for (long long i = 0; i < j->arr.len; i++) {\n"
     out = out +
         "        if (i) out = gw_concat(out, \", \");\n" +
-        "        out = gw_concat(out, \"record\");\n" +
+        "        out = gw_concat(out, j->arr.bare ? \"record\" :\n" +
+        "            gw_json_repr(j->arr.data[i]));\n" +
         "    }\n" +
         "    out = gw_concat(out, \"], obj: {\");\n" +
-        "    for (long long i = 0; i < j->olen; i++) {\n" +
+        "    for (long long i = 0; i < j->obj->len; i++) {\n" +
         "        if (i) out = gw_concat(out, \", \");\n" +
-        "        out = gw_concat(out, j->keys[i]);\n" +
-        "        out = gw_concat(out, \": record\");\n" +
+        "        out = gw_concat(out, j->obj->keys[i]);\n" +
+        "        out = gw_concat(out, \": \");\n" +
+        "        out = gw_concat(out, j->obj->bare ? \"record\" :\n" +
+        "            gw_json_repr(j->obj->vals[i]));\n" +
         "    }\n" +
         "    return gw_concat(out, \"}}\");\n" +
         "}\n" +
-        "typedef struct { const char *p; int ok; } GwJsonParser;\n" +
+        "typedef struct { const char *p; const char *end; int ok; } GwJsonParser;\n" +
         "static __attribute__((unused)) void gw_json_ws(GwJsonParser *ps) {\n" +
         "    while (*ps->p == ' ' || *ps->p == '\\t' || *ps->p == '\\n' ||\n" +
         "        *ps->p == '\\r') ps->p++;\n" +
@@ -200,7 +208,7 @@ fn c_header_json() -> str {
         "static __attribute__((unused)) const char *gw_json_parse_string(GwJsonParser *ps) {\n" +
         "    if (*ps->p != '\"') { ps->ok = 0; return \"\"; }\n" +
         "    ps->p++;\n" +
-        "    size_t cap = strlen(ps->p) + 1;\n" +
+        "    size_t cap = (size_t)gw_str_byte_len(ps->p) + 1;\n" +
         "    char *out = malloc(cap); size_t n = 0;\n" +
         "    while (1) {\n" +
         "        unsigned char c = (unsigned char)*ps->p;\n" +
@@ -251,8 +259,7 @@ fn c_header_json() -> str {
         "        } else { ps->ok = 0; free(out); return \"\"; }\n"
     out = out +
         "    }\n" +
-        "    out[n] = 0;\n" +
-        "    return out;\n" +
+        "    return gw_str_finish(out, (long long)n);\n" +
         "}\n" +
         "static __attribute__((unused)) GwJson *gw_json_parse_value(GwJsonParser *ps) {\n" +
         "    gw_json_ws(ps);\n" +
@@ -334,12 +341,13 @@ fn c_header_json() -> str {
     out = out +
         "}\n" +
         "static __attribute__((unused)) GwArrJson gw_json_parse(const char *text) {\n" +
-        "    GwArrJson r; r.data = NULL; r.len = 0;\n" +
-        "    GwJsonParser ps; ps.p = text; ps.ok = 1;\n" +
+        "    GwArrJson r; r.data = NULL; r.len = 0; r.bare = 1;\n" +
+        "    GwJsonParser ps; ps.p = text;\n" +
+        "    ps.end = text + gw_str_byte_len(text); ps.ok = 1;\n" +
         "    GwJson *v = gw_json_parse_value(&ps);\n" +
         "    if (!ps.ok) return r;\n" +
         "    gw_json_ws(&ps);\n" +
-        "    if (*ps.p != 0) return r;\n" +
+        "    if (ps.p != ps.end) return r;\n" +
         "    return gw_append_json(r, v);\n" +
         "}\n" +
         "static __attribute__((unused)) int gw_json_valid(const char *text) {\n" +
@@ -376,15 +384,57 @@ fn c_header_json() -> str {
         "    GwArrS r; r.data = NULL; r.len = 0;\n" +
         "    GwJson *j = gw_json_doc(text);\n" +
         "    if (!j || j->kind != 6) return r;\n" +
-        "    for (long long i = 0; i < j->olen; i++) r = gw_append_s(r, j->keys[i]);\n" +
+        "    for (long long i = 0; i < j->obj->len; i++) r = gw_append_s(r, j->obj->keys[i]);\n" +
         "    return r;\n" +
         "}\n" +
         "static __attribute__((unused)) long long gw_json_len(const char *text) {\n" +
         "    GwJson *j = gw_json_doc(text);\n" +
         "    if (!j) return -1;\n" +
         "    if (j->kind == 5) return j->arr.len;\n" +
-        "    if (j->kind == 6) return j->olen;\n" +
+        "    if (j->kind == 6) return j->obj->len;\n" +
         "    return -1;\n" +
         "}\n"
+    // {str: Json} maps share the generic map helpers; the bare
+    // flag (set on a Json record's own obj/arr, clear on user
+    // containers) drives native's record-placeholder printing.
+    out = out + map_helpers("json", "GwMapJson", "GwJson *",
+        "GwArrJson")
+    out = out +
+        "static __attribute__((unused)) GwArrJson gw_arr_concat_json(GwArrJson a, GwArrJson b) {\n" +
+        "    GwArrJson r; r.len = a.len + b.len; r.bare = a.bare;\n" +
+        "    r.data = r.len ? malloc(sizeof(GwJson *) * (size_t)r.len) : NULL;\n" +
+        "    for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i];\n" +
+        "    for (long long i = 0; i < b.len; i++) r.data[a.len + i] = b.data[i];\n" +
+        "    return r;\n}\n" +
+        "static __attribute__((unused)) GwArrJson gw_slice_json(GwArrJson a, long long lo, long long hi) {\n" +
+        "    if (lo < 0 || hi < lo || hi > a.len) {\n" +
+        "        fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n" +
+        "    GwArrJson r; r.len = hi - lo; r.bare = a.bare;\n" +
+        "    r.data = r.len ? malloc(sizeof(GwJson *) * (size_t)r.len) : NULL;\n" +
+        "    for (long long i = 0; i < r.len; i++) r.data[i] = a.data[lo + i];\n" +
+        "    return r;\n}\n" +
+        "static __attribute__((unused)) GwArrJson gw_reverse_json(GwArrJson a) {\n" +
+        "    GwArrJson r; r.len = a.len; r.bare = a.bare;\n" +
+        "    r.data = r.len ? malloc(sizeof(GwJson *) * (size_t)r.len) : NULL;\n" +
+        "    for (long long i = 0; i < a.len; i++) r.data[i] = a.data[a.len - 1 - i];\n" +
+        "    return r;\n}\n" +
+        "static __attribute__((unused)) int gw_eq_json(GwArrJson a, GwArrJson b) {\n" +
+        "    if (a.len != b.len) return 0;\n" +
+        "    for (long long i = 0; i < a.len; i++)\n" +
+        "        if (!gw_json_eq(a.data[i], b.data[i])) return 0;\n" +
+        "    return 1;\n}\n" +
+        "static __attribute__((unused)) long long gw_index_json(GwArrJson a, GwJson *v) {\n" +
+        "    for (long long i = 0; i < a.len; i++)\n" +
+        "        if (gw_json_eq(a.data[i], v)) return i;\n" +
+        "    return -1;\n}\n" +
+        "static __attribute__((unused)) const char *gw_str_arr_json(GwArrJson a) {\n" +
+        "    const char *out = \"[\";\n" +
+        "    for (long long i = 0; i < a.len; i++) {\n" +
+        "        if (i) out = gw_concat(out, \", \");\n" +
+        "        out = gw_concat(out, a.bare ? \"record\" : gw_json_repr(a.data[i]));\n" +
+        "    }\n" +
+        "    return gw_concat(out, \"]\");\n}\n" +
+        "static __attribute__((unused)) void gw_print_json(GwArrJson a) {\n" +
+        "    printf(\"%s\", gw_str_arr_json(a));\n}\n"
     return out
 }

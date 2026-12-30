@@ -14,6 +14,10 @@ import "../parselib.gw"
 fn ffi_callback_error(ty: str, ctx: EmitCtx) -> str {
     let empty: [str] = []
     for param in fn_param_types(ty) {
+        if is_generic_record_type(param) {
+            return "generic record " + param +
+                " cannot cross FFI in a callback"
+        }
         let err = ffi_type_error(param, ctx, empty)
         if err != "" { return err }
     }
@@ -23,6 +27,10 @@ fn ffi_callback_error(ty: str, ctx: EmitCtx) -> str {
             " needs an explicit result type"
     }
     if ret != "void" {
+        if is_generic_record_type(ret) {
+            return "generic record " + ret +
+                " cannot cross FFI in a callback"
+        }
         return ffi_type_error(ret, ctx, empty)
     }
     return ""
@@ -39,8 +47,7 @@ fn abi_type(ty: str, is_return: bool, ctx: EmitCtx) -> str {
     if ty == "float" { return "double" }
     if ty == "str" { return "const char *" }
     if ty == "ptr" { return "void *" }
-    if is_record_type(ty, ctx) ||
-        is_object_record_type(ty, ctx) { return "GwFfi_" + ty }
+    if is_ffi_record(ty, ctx) { return "GwFfi_" + ffi_name(ty) }
     if is_fn_type(ty) {
         let params: [str] = []
         for param in fn_param_types(ty) {
@@ -70,13 +77,15 @@ fn ffi_struct_code(ty: str, ctx: EmitCtx) -> str {
     if map_has(ctx.extra, key) { return "" }
     ctx.extra[key] = "1"
     let object = is_object_record_type(ty, ctx)
-    let fields = object ? all_field_entries(ty, ctx) :
-        record_fields(ty, ctx)
-    let gw_ty = object ? "GwObj_" + ty : "GwRec_" + ty
+    let generic = is_generic_record_type(ty)
+    if generic { register_record_type(ctx.mono, ty) }
+    let fields = ffi_fields(ty, ctx)
+    let gw_ty = object ? "GwObj_" + ty :
+        generic ? c_record_name(ty) : "GwRec_" + ty
+    let name = ffi_name(ty)
     let out = ""
     for entry in fields {
-        if is_record_type(entry_type(entry), ctx) ||
-            is_object_record_type(entry_type(entry), ctx) {
+        if is_ffi_record(entry_type(entry), ctx) {
             out = out + ffi_struct_code(entry_type(entry), ctx)
         }
     }
@@ -87,65 +96,66 @@ fn ffi_struct_code(ty: str, ctx: EmitCtx) -> str {
         out = out + "static const GwVTable GwVTableFor_" + ty +
             ";\n"
     }
-    out = out + "typedef struct GwFfi_" + ty + " {\n"
+    out = out + "typedef struct GwFfi_" + name + " {\n"
     for entry in fields {
         out = out + "    " +
             abi_decl(entry_type(entry), "f_" + entry_name(entry),
                 ctx) + ";\n"
     }
-    out = out + "} GwFfi_" + ty + ";\n"
-    out = out + "static __attribute__((unused)) GwFfi_" + ty +
-        " gw_to_ffi_" + ty + "(" + gw_ty + " *gw_r) {\n" +
-        "    GwFfi_" + ty + " gw_s;\n" +
+    out = out + "} GwFfi_" + name + ";\n"
+    out = out + "static __attribute__((unused)) GwFfi_" + name +
+        " gw_to_ffi_" + name + "(" + gw_ty +
+        (generic ? " gw_r) {\n" : " *gw_r) {\n") +
+        "    GwFfi_" + name + " gw_s;\n" +
         "    memset(&gw_s, 0, sizeof(gw_s));\n" +
-        "    if (!gw_r) return gw_s;\n"
+        (generic ? "" : "    if (!gw_r) return gw_s;\n")
     for entry in fields {
         let field = "f_" + entry_name(entry)
-        let member = object ? entry_name(entry) : field
-        let value = "gw_r->" + member
+        let member = object || generic ? entry_name(entry) : field
+        let value = generic ? "gw_r." + member : "gw_r->" + member
         if entry_type(entry) == "str" {
             value = value + " ? gw_concat(" + value + ", \"\") : \"\""
         } else if entry_type(entry) == "bool" {
             value = "(" + value + " ? 1 : 0)"
-        } else if is_record_type(entry_type(entry), ctx) ||
-            is_object_record_type(entry_type(entry), ctx) {
-            value = "gw_to_ffi_" + entry_type(entry) + "(" + value + ")"
+        } else if is_ffi_record(entry_type(entry), ctx) {
+            value = "gw_to_ffi_" + ffi_name(entry_type(entry)) + "(" + value + ")"
         }
         out = out + "    gw_s." + field + " = " + value + ";\n"
     }
     out = out + "    return gw_s;\n}\n"
     out = out + "static __attribute__((unused)) " + gw_ty +
-        " *gw_from_ffi_" + ty + "(GwFfi_" + ty + " gw_s) {\n" +
-        "    " + gw_ty + " *gw_r = malloc(sizeof(*gw_r));\n"
+        (generic ? " gw_from_ffi_" : " *gw_from_ffi_") + name +
+        "(GwFfi_" + name + " gw_s) {\n" +
+        (generic ? "    " + gw_ty + " gw_r;\n" :
+            "    " + gw_ty + " *gw_r = malloc(sizeof(*gw_r));\n")
     if object {
         out = out + "    gw_r->_gw_vt = &GwVTableFor_" + ty +
             ";\n"
     }
     for entry in fields {
         let field = "f_" + entry_name(entry)
-        let member = object ? entry_name(entry) : field
+        let member = object || generic ? entry_name(entry) : field
         let value = "gw_s." + field
         if entry_type(entry) == "str" {
             value = value + " ? gw_concat(" + value + ", \"\") : \"\""
         } else if entry_type(entry) == "bool" {
             value = value + " != 0"
-        } else if is_record_type(entry_type(entry), ctx) ||
-            is_object_record_type(entry_type(entry), ctx) {
-            value = "gw_from_ffi_" + entry_type(entry) + "(" + value +
+        } else if is_ffi_record(entry_type(entry), ctx) {
+            value = "gw_from_ffi_" + ffi_name(entry_type(entry)) + "(" + value +
                 ")"
         }
-        out = out + "    gw_r->" + member + " = " + value + ";\n"
+        out = out + (generic ? "    gw_r." : "    gw_r->") + member +
+            " = " + value + ";\n"
     }
     out = out + "    return gw_r;\n}\n"
     out = out + "static __attribute__((unused)) void gw_ffi_free_" +
-        ty + "(GwFfi_" + ty + " gw_s) {\n"
+        name + "(GwFfi_" + name + " gw_s) {\n"
     for entry in fields {
         if entry_type(entry) == "str" {
             out = out + "    free((void *)gw_s.f_" +
                 entry_name(entry) + ");\n"
-        } else if is_record_type(entry_type(entry), ctx) ||
-            is_object_record_type(entry_type(entry), ctx) {
-            out = out + "    gw_ffi_free_" + entry_type(entry) +
+        } else if is_ffi_record(entry_type(entry), ctx) {
+            out = out + "    gw_ffi_free_" + ffi_name(entry_type(entry)) +
                 "(gw_s.f_" + entry_name(entry) + ");\n"
         }
     }
@@ -156,8 +166,7 @@ fn ffi_struct_code(ty: str, ctx: EmitCtx) -> str {
 // signature, so their GwFfi_ twins exist before the prototype,
 // trampoline, or wrapper that mentions them.
 fn ffi_structs_for(ty: str, ctx: EmitCtx) -> str {
-    if is_record_type(ty, ctx) ||
-        is_object_record_type(ty, ctx) {
+    if is_ffi_record(ty, ctx) {
         return ffi_struct_code(ty, ctx)
     }
     if is_fn_type(ty) {
@@ -199,9 +208,8 @@ fn ffi_callback_code(name: str, index: int, ty: str,
             value = value + " ? gw_concat(" + value + ", \"\") : \"\""
         } else if params[i] == "bool" {
             value = value + " != 0"
-        } else if is_record_type(params[i], ctx) ||
-            is_object_record_type(params[i], ctx) {
-            value = "gw_from_ffi_" + params[i] + "(" + value + ")"
+        } else if is_ffi_record(params[i], ctx) {
+            value = "gw_from_ffi_" + ffi_name(params[i]) + "(" + value + ")"
         }
         args = append(args, value)
     }
@@ -220,9 +228,8 @@ fn ffi_callback_code(name: str, index: int, ty: str,
     if ret == "int" {
         return out + "    return (int)(" + call + ");\n}\n"
     }
-    if is_record_type(ret, ctx) ||
-        is_object_record_type(ret, ctx) {
-        return out + "    return gw_to_ffi_" + ret + "(" + call +
+    if is_ffi_record(ret, ctx) {
+        return out + "    return gw_to_ffi_" + ffi_name(ret) + "(" + call +
             ");\n}\n"
     }
     return out + "    return " + call + ";\n}\n"
@@ -333,6 +340,11 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
             "' result: a fn returned from C is outside the emit " +
             "subset, not " + display_type(ret))
     }
+    if is_generic_record_type(ret) {
+        return emit_fail("extern '" + name +
+            "' result: generic record " + ret +
+            " cannot cross FFI by value")
+    }
     if ret != "void" {
         let err = ffi_type_error(ret, ctx, empty)
         if err != "" {
@@ -423,10 +435,9 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
             arg = "gw_s" + str(i)
         } else if param_types[i] == "bool" {
             arg = "(" + arg + " ? 1 : 0)"
-        } else if is_record_type(param_types[i], ctx) ||
-            is_object_record_type(param_types[i], ctx) {
-            out = out + "    GwFfi_" + param_types[i] + " gw_t" +
-                str(i) + " = gw_to_ffi_" + param_types[i] + "(" +
+        } else if is_ffi_record(param_types[i], ctx) {
+            out = out + "    GwFfi_" + ffi_name(param_types[i]) + " gw_t" +
+                str(i) + " = gw_to_ffi_" + ffi_name(param_types[i]) + "(" +
                 arg + ");\n"
             arg = "gw_t" + str(i)
         } else if is_fn_type(param_types[i]) {
@@ -445,25 +456,22 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
         if ret == "str" {
             out = out + "    const char *gw_out = gw_r == NULL ?" +
                 " \"\" : gw_concat(gw_r, \"\");\n"
-        } else if is_record_type(ret, ctx) ||
-            is_object_record_type(ret, ctx) {
+        } else if is_ffi_record(ret, ctx) {
             out = out + "    " + c_type(ret, ctx) + " gw_out = " +
-                "gw_from_ffi_" + ret + "(gw_r);\n"
+                "gw_from_ffi_" + ffi_name(ret) + "(gw_r);\n"
         }
     }
     for i in range(len(param_types)) {
         if param_types[i] == "str" {
             out = out + "    free(gw_s" + str(i) + ");\n"
-        } else if is_record_type(param_types[i], ctx) ||
-            is_object_record_type(param_types[i], ctx) {
-            out = out + "    gw_ffi_free_" + param_types[i] +
+        } else if is_ffi_record(param_types[i], ctx) {
+            out = out + "    gw_ffi_free_" + ffi_name(param_types[i]) +
                 "(gw_t" + str(i) + ");\n"
         }
     }
     if ret == "int" { out = out + "    return (long long)gw_r;\n" }
     if ret == "bool" { out = out + "    return gw_r != 0;\n" }
-    if ret == "str" || is_record_type(ret, ctx) ||
-        is_object_record_type(ret, ctx) {
+    if ret == "str" || is_ffi_record(ret, ctx) {
         out = out + "    return gw_out;\n"
     }
     if ret == "float" || ret == "ptr" {

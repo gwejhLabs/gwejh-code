@@ -1,0 +1,11 @@
+fn total(a: int, ...nums: int) -> int = a + sum(nums)
+print(total(1))
+print(total(1, 2, 3))
+let xs = [4, 5]
+print(total(1, ...xs))
+print(total(1, 2, ...xs))
+record Acc { base: int, fn add(...nums: int) -> int = self.base + sum(nums) }
+print(Acc{base: 10}.add(1, 2))
+fn pick[T](first: T, ...rest: T) -> T = len(rest) > 0 ? rest[0] : first
+print(pick(1, 2, 3))
+print(pick("a", "b"))

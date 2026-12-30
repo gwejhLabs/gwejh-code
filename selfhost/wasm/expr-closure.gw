@@ -64,7 +64,9 @@ fn wasm_builtin_name(name: str) -> bool {
         "map_merge", "map_clear", "concat", "clamp", "min",
         "max", "substr", "contains", "starts_with",
         "ends_with", "index_of", "replace", "split", "join",
-        "trim", "upper", "lower", "sort", "slice"]
+        "trim", "upper", "lower", "sort", "slice", "sleep_ms",
+        "spawn", "url_decode", "split_ws", "parse_int_try",
+        "ord", "bytes"]
     return wasm_list_has(builtins, name)
 }
 

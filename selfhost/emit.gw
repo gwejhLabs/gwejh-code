@@ -19,12 +19,20 @@
 // queue, plus the inline source modules in emit/std-sources.gw),
 // subprocess run_cmd/run_cmd_input (no shell, captured
 // output), variadic parameters and spread, record destructuring,
-// format(), the regex family over a literal pattern (transformed
-// to POSIX ERE; lazy quantifiers, inline flags, and dynamic
-// patterns reject clearly), JSON values and builtins, encoding
+// format(), the full dynamic regex family (pattern, text,
+// replacement, and flags are runtime strings; the native
+// Thompson NFA / Pike VM core is embedded, so leftmost-first
+// and lazy semantics match), length-prefixed NUL strings
+// (runtime-built, const, and format-template NULs included;
+// only the FFI char* boundary stays NUL-terminated), JSON
+// values and builtins including Json.obj / {str: Json} with
+// shared aliasing, encoding
 // and WIB date helpers, std:http inline over tcp_* builtins,
-// FFI with ptr, fn callbacks, and plain or object records by
+// FFI with ptr, fn callbacks, plain or object records by
 // value (object fields in ancestor-first order, no vtable),
+// and concrete generic records whose substituted fields are
+// all FFI scalars (as parameters, variadic fixed arguments,
+// and nested in plain records),
 // bytes, effects (needs/provide), and inheritance/interface/trait
 // records. Interactions between these are covered by
 // selfhost/emit-cases, including maps of scalar or optional-scalar
@@ -42,7 +50,8 @@
 // fn, or array types (their typedefs would have to live in the C
 // header, before the generic record typedefs), nested optionals
 // through ?. on an already-optional field or result, FFI
-// generic/recursive records and interfaces, and a fn
+// generic records as a direct return, generic records with
+// non-scalar fields, recursive records, interfaces, and a fn
 // returned from C. After a thread has been spawned, gc_collect
 // returns -1 and arena_reset refuses, because the emitted heap
 // cannot scan other threads' stacks. See the reject/ and
@@ -71,14 +80,13 @@ import "emit/expr-kind-fits.gw"
 import "emit/expr-emit-expr-want.gw"
 import "emit/expr-emit-expr.gw"
 import "emit/expr-check-no-capture-assign.gw"
-import "emit/expr-regex-transform.gw"
 import "emit/expr-emit-call.gw"
 import "emit/expr-emit-print.gw"
 import "emit/stmt-mark-var.gw"
 import "emit/stmt-emit-for.gw"
 import "emit/stmt-async-helpers.gw"
 import "emit/stmt-c-header.gw"
-import "emit/regex-engine.gw"
+import "emit/regex-core.gw"
 import "emit/stmt-c-header-bounds.gw"
 import "emit/stmt-c-header-json.gw"
 import "emit/stmt-c-header-enc.gw"

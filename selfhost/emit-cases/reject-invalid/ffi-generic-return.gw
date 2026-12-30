@@ -1,0 +1,3 @@
+record Box[T] { v: T, w: T }
+extern fn ldiv(n: int, d: int) -> Box[int]
+print(Box[int]{v: 1, w: 2})

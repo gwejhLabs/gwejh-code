@@ -23,6 +23,18 @@ fn wasm_elem_type(ty: str) -> str {
     return substr(ty, 1, len(ty) - 1)
 }
 
+fn wasm_is_future(ty: str) -> bool {
+    return starts_with(ty, "Future[") && ends_with(ty, "]")
+}
+fn wasm_is_channel(ty: str) -> bool {
+    return starts_with(ty, "Channel[") && ends_with(ty, "]")
+}
+fn wasm_future_inner(ty: str) -> str {
+    return substr(ty, 7, len(ty) - 1)
+}
+fn wasm_channel_inner(ty: str) -> str {
+    return substr(ty, 8, len(ty) - 1)
+}
 fn wasm_is_map(ty: str) -> bool {
     return starts_with(ty, "{str:") && ends_with(ty, "}") &&
         len(ty) > 6
@@ -205,6 +217,13 @@ fn wasm_supported_type(ctx: WasmCtx, ty: str) -> bool {
         ty == "str" || ty == "void" {
         return true
     }
+    if wasm_is_future(ty) {
+        return wasm_supported_type(ctx, wasm_future_inner(ty))
+    }
+    if wasm_is_channel(ty) {
+        let elem = wasm_channel_inner(ty)
+        return elem != "void" && wasm_supported_type(ctx, elem)
+    }
     if wasm_is_array(ty) {
         let elem = wasm_elem_type(ty)
         return elem != "void" && wasm_supported_type(ctx, elem)
@@ -266,6 +285,12 @@ fn wasm_generic_args(ty: str) -> [str] {
 // The concrete record name for a generic instantiation:
 // Box[Box[str]] becomes Box__Box__str.
 fn wasm_mangle_type(ty: str) -> str {
+    if wasm_is_future(ty) {
+        return "Future__" + wasm_mangle_type(wasm_future_inner(ty))
+    }
+    if wasm_is_channel(ty) {
+        return "Channel__" + wasm_mangle_type(wasm_channel_inner(ty))
+    }
     if wasm_is_generic_type(ty) {
         let out = wasm_generic_base(ty)
         for arg in wasm_generic_args(ty) {
@@ -348,6 +373,14 @@ args: [str]) -> str {
         return "fn(" + join(parts, ", ") + ") -> " +
             wasm_subst_type(wasm_fn_ret_type(ty), params, args)
     }
+    if wasm_is_future(ty) {
+        return "Future[" + wasm_subst_type(
+            wasm_future_inner(ty), params, args) + "]"
+    }
+    if wasm_is_channel(ty) {
+        return "Channel[" + wasm_subst_type(
+            wasm_channel_inner(ty), params, args) + "]"
+    }
     if wasm_is_generic_type(ty) {
         let parts: [str] = []
         for arg in wasm_generic_args(ty) {
@@ -392,6 +425,12 @@ fn wasm_type_mentions(ty: str, params: [str]) -> bool {
             if wasm_type_mentions(param, params) { return true }
         }
         return wasm_type_mentions(wasm_fn_ret_type(ty), params)
+    }
+    if wasm_is_future(ty) {
+        return wasm_type_mentions(wasm_future_inner(ty), params)
+    }
+    if wasm_is_channel(ty) {
+        return wasm_type_mentions(wasm_channel_inner(ty), params)
     }
     if wasm_is_generic_type(ty) {
         for arg in wasm_generic_args(ty) {
@@ -445,6 +484,12 @@ fn wasm_type_tag(ty: str) -> str {
     if ty == "int" || ty == "float" || ty == "bool" ||
         ty == "str" || ty == "void" {
         return ty
+    }
+    if wasm_is_future(ty) {
+        return "future_" + wasm_type_tag(wasm_future_inner(ty))
+    }
+    if wasm_is_channel(ty) {
+        return "channel_" + wasm_type_tag(wasm_channel_inner(ty))
     }
     if wasm_is_generic_type(ty) {
         return "named_" + wasm_mangle_type(ty)

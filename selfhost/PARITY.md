@@ -1,5 +1,22 @@
 # Self-hosting parity inventory
 
+Lane gw176-w (base 1.7.5 `5a37566`, not pushed): the C emitter
+gains the full dynamic regex family over the embedded native
+NFA/Pike core (emit-cases/72), runtime/const/format NUL strings
+length-prefixed end to end (71), `Json.obj` and `{str: Json}`
+with shared aliasing (70), and FFI concrete generic records
+with scalar fields (73); generic FFI returns, non-scalar
+generic fields, and interfaces reject clearly. The Wasm
+backend gains rest parameters with spread, eager
+async/spawn/await/channel, `sleep_ms`, a libc extern
+whitelist, `std:queue`, and pure `std:http` helpers/router
+(wasm-cases 24-28); network http, unknown externs, bytes
+values, rest-fn values, and tcp builtins reject clearly.
+Measured: `sh selfhost/check-wasm.sh` passes (14 positive,
+15 superset, 5 reject) and `sh selfhost/check-emit.sh`
+passes (112 positive cases match `gw run` exactly, 31
+negative cases rejected clearly).
+
 Measured 2026-12-31 on the merged 1.7.5 tree (lanes gw175-r,
 gw175-s, gw175-t, gw175-u on the 1.7.4 base `c88fb58`, plus the
 origin docs merge): `sh selfhost/check.sh` passes (lexer ok;

@@ -44,6 +44,12 @@ fn wasm_canon_type(ty: str) -> str {
         }
         return "(" + join(parts, ", ") + ")"
     }
+    if wasm_is_future(ty) {
+        return "Future[" + wasm_canon_type(wasm_future_inner(ty)) + "]"
+    }
+    if wasm_is_channel(ty) {
+        return "Channel[" + wasm_canon_type(wasm_channel_inner(ty)) + "]"
+    }
     if wasm_is_fn_type(ty) {
         let parts: [str] = []
         for param in wasm_fn_param_types(ty) {
@@ -71,29 +77,72 @@ fn wasm_declared_fn_type(func: WasmFn) -> str {
 // call, which must supply every argument).
 fn wasm_check_call_args(ctx: WasmCtx, name: str, args: [Node],
 param_types: [str], has_default: [bool]) -> str {
+    return wasm_check_call_args_rest(ctx, name, args,
+        param_types, has_default, false)
+}
+
+fn wasm_check_call_args_rest(ctx: WasmCtx, name: str,
+args: [Node], param_types: [str], has_default: [bool],
+rest: bool) -> str {
+    let fixed = rest ? len(param_types) - 1 : len(param_types)
     let required = 0
     let i = 0
-    while i < len(param_types) {
+    while i < fixed {
         if i >= len(has_default) || !has_default[i] {
             required += 1
         }
         i += 1
     }
-    if len(args) < required || len(args) > len(param_types) {
+    if len(args) < required ||
+        (!rest && len(args) > len(param_types)) {
         return wasm_fail("call to '" + name + "' with " +
             str(len(args)) + " arguments")
     }
     i = 0
     while i < len(args) {
-        let got = wasm_infer(ctx, args[i], param_types[i])
-        if !wasm_type_fits(ctx, got, param_types[i]) {
-            return wasm_fail("argument " + str(i + 1) + " of '" +
-                name + "': expected " + param_types[i] +
-                ", got " + got)
+        let want = i < fixed ? param_types[i] :
+            wasm_elem_type(param_types[fixed])
+        // A spread node reaching here is a non-literal spread
+        // into the rest parameter: it must be the whole tail.
+        if args[i].kind == "spread" {
+            if !rest || i < fixed {
+                return wasm_fail("spread argument to '" + name + "'")
+            }
+            let got = wasm_infer(ctx, args[i].kids[0],
+                param_types[fixed])
+            if !wasm_type_fits(ctx, got, param_types[fixed]) {
+                return wasm_fail("spread argument of '" + name +
+                    "': expected " + param_types[fixed] +
+                    ", got " + got)
+            }
+        } else {
+            let got = wasm_infer(ctx, args[i], want)
+            if !wasm_type_fits(ctx, got, want) {
+                return wasm_fail("argument " + str(i + 1) +
+                    " of '" + name + "': expected " + want +
+                    ", got " + got)
+            }
         }
         i += 1
     }
     return ""
+}
+
+// Whether a body directly calls a network/clock builtin the
+// Wasm host does not provide. Such functions (std:http client
+// and server entry points) are not emitted; calling one is
+// refused by name, while pure siblings stay usable.
+fn wasm_node_network(node: Node) -> bool {
+    if node.kind == "call" {
+        let name = wasm_rest(node)
+        if starts_with(name, "tcp_") || name == "now_ms" {
+            return true
+        }
+    }
+    for kid in node.kids {
+        if wasm_node_network(kid) { return true }
+    }
+    return false
 }
 
 fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
@@ -130,6 +179,14 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
         return "void"
     }
     if name == "len" && len(args) == 1 {
+        if args[0].kind == "call" &&
+            wasm_rest(args[0]) == "bytes" &&
+            len(args[0].kids) == 1 {
+            if wasm_infer(ctx, args[0].kids[0], "") != "str" {
+                return wasm_fail("len(bytes(...)) needs str")
+            }
+            return "int"
+        }
         let ty = wasm_infer(ctx, args[0], "")
         if ty == "str" || wasm_is_array(ty) || wasm_is_map(ty) ||
             wasm_is_optional(ty) || wasm_is_tuple(ty) {
@@ -399,16 +456,62 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
         }
         return ty
     }
+    if name == "sleep_ms" && len(args) == 1 {
+        if wasm_infer(ctx, args[0], "") != "int" {
+            return wasm_fail("sleep_ms needs int")
+        }
+        return "void"
+    }
+    if name == "spawn" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if !wasm_is_fn_type(ty) ||
+            len(wasm_fn_param_types(ty)) != 0 {
+            return wasm_fail("spawn of " + ty)
+        }
+        return "Future[" + wasm_fn_ret_type(ty) + "]"
+    }
+    if starts_with(name, "channel[") && len(args) == 0 {
+        let elem = wasm_resolve_type(ctx,
+            substr(name, 8, len(name) - 1))
+        if elem == "void" || !wasm_supported_type(ctx, elem) {
+            return wasm_fail("channel of " + elem)
+        }
+        return "Channel[" + elem + "]"
+    }
+    if starts_with(name, "tcp_") || name == "now_ms" {
+        return wasm_fail("network/clock builtin " + name +
+            " (no Wasm host service)")
+    }
+    if (name == "url_decode" || name == "split_ws" ||
+        name == "parse_int_try" || name == "ord") &&
+        len(args) == 1 {
+        if wasm_infer(ctx, args[0], "") != "str" {
+            return wasm_fail(name + " needs str")
+        }
+        if name == "split_ws" { return "[str]" }
+        if name == "parse_int_try" { return "[int]" }
+        if name == "ord" { return "int" }
+        return "str"
+    }
+    if name == "bytes" {
+        return wasm_fail("bytes value (only len(bytes(s)) " +
+            "is in the Wasm subset)")
+    }
     let generic_target = wasm_generic_call_target(ctx, node)
     if generic_target != "" {
         let gfunc = ctx.fns[wasm_find_fn(ctx, generic_target)]
-        wasm_check_call_args(ctx, generic_target, args,
-            gfunc.param_types, gfunc.has_default)
+        if wasm_node_network(gfunc.body) {
+            return wasm_fail("network function '" + name +
+                "' (no Wasm host service)")
+        }
+        wasm_check_call_args_rest(ctx, generic_target, args,
+            gfunc.param_types, gfunc.has_default, gfunc.rest)
         if gfunc.ret == "" {
             return wasm_fail("return type of '" + name +
                 "' (annotate it)")
         }
-        return gfunc.ret
+        return gfunc.is_async ? "Future[" + gfunc.ret + "]" :
+            gfunc.ret
     }
     let idx_at = wasm_find_fn(ctx, name)
     if idx_at < 0 {
@@ -417,12 +520,16 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
             "supported builtins)")
     }
     let func = ctx.fns[idx_at]
-    wasm_check_call_args(ctx, name, args, func.param_types,
-        func.has_default)
+    if wasm_node_network(func.body) {
+        return wasm_fail("network function '" + name +
+            "' (no Wasm host service)")
+    }
+    wasm_check_call_args_rest(ctx, name, args,
+        func.param_types, func.has_default, func.rest)
     if func.ret == "" {
         return wasm_fail("return type of '" + name +
             "' (annotate it)")
     }
-    return func.ret
+    return func.is_async ? "Future[" + func.ret + "]" : func.ret
 }
 

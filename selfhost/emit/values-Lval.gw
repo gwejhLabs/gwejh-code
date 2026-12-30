@@ -32,6 +32,7 @@ fn map_suffix(ty: str, ctx: EmitCtx) -> str {
     if value == "bool" { return "b" }
     if value == "float" { return "f" }
     if value == "bytes" { return "bytes" }
+    if value == "Json" { return "json" }
     if is_enum_type(value) { return "enum_" + enum_name_of(value) }
     if is_object_type(value, ctx) { return "obj_" + value }
     if is_record_type(value, ctx) { return "rec_" + value }
@@ -291,6 +292,21 @@ fn emit_assign_target(node: Node, ctx: EmitCtx) -> Lval {
             return Lval{ty: ofty, prefix: decl_of(bt, otmp, ctx) +
                 " = " + emit_expr_want(base, ctx, bt) + ";\n",
                 code: otmp + "->" + fname}
+        }
+        if bt == "Json" {
+            let jty = fname == "kind" || fname == "i" ? "int" :
+                fname == "b" ? "bool" :
+                fname == "f" ? "float" :
+                fname == "s" ? "str" :
+                fname == "arr" ? "[Json]" :
+                fname == "obj" ? "{str:Json}" : ""
+            if jty == "" {
+                emit_fail("record Json has no field " + fname)
+            }
+            let jtmp = fresh(ctx, "t")
+            return Lval{ty: jty, prefix: decl_of(bt, jtmp, ctx) +
+                " = " + emit_expr_want(base, ctx, bt) + ";\n",
+                code: jtmp + "->" + fname}
         }
         if !is_record_type(bt, ctx) {
             emit_fail("assign field ." + fname + " for type " + bt)

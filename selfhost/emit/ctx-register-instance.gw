@@ -358,7 +358,7 @@ fn print_field_code(expr: str, ty: str, ctx: EmitCtx) -> str {
     }
     if ty == "str" { return "gw_print_str(" + expr + "); " }
     if ty == "Json" {
-        return "printf(\"%s\", gw_json_repr(" + expr + ")); "
+        return "gw_print_str(gw_json_repr(" + expr + ")); "
     }
     if ty == "bool" {
         return "printf(\"%s\", " + expr + " ? \"true\" : \"false\"); "
@@ -369,13 +369,13 @@ fn print_field_code(expr: str, ty: str, ctx: EmitCtx) -> str {
     }
     if ty == "str?" {
         // Inside a record native prints an optional as [x] or [].
-        return "if (" + expr + " != NULL) { printf(\"[%s]\", " +
-            expr + "); } else { printf(\"[]\"); } "
+        return "if (" + expr + " != NULL) { printf(\"[\"); " +
+            "gw_print_str(" + expr + "); printf(\"]\"); } else { printf(\"[]\"); } "
     }
     if is_optional_record_type(ty, ctx) {
-        return "if (" + expr + " != NULL) { printf(\"[%s]\", " +
-            "gw_str_rec_" + optional_base(ty) + "(" + expr +
-            ", 0)); } else { printf(\"[]\"); } "
+        return "if (" + expr + " != NULL) { printf(\"[\"); " +
+            "gw_print_str(gw_str_rec_" + optional_base(ty) + "(" + expr +
+            ", 0)); printf(\"]\"); } else { printf(\"[]\"); } "
     }
     if is_generic_record_type(ty) {
         return "gw_print_rec_" + mangle_type(ty) + "(" + expr + "); "
@@ -400,8 +400,8 @@ fn eq_field_code(left: str, right: str, ty: str, ctx: EmitCtx) -> str {
     }
     if ty == "str?" {
         return "(" + left + " == " + right + " || (" + left +
-            " != NULL && " + right + " != NULL && strcmp(" + left +
-            ", " + right + ") == 0))"
+            " != NULL && " + right + " != NULL && gw_str_eq(" + left +
+            ", " + right + ")))"
     }
     if is_generic_record_type(ty) {
         return "gw_eq_rec_" + mangle_type(ty) + "(" + left + ", " +

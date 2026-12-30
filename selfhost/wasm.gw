@@ -16,9 +16,18 @@
 // is_none / map_* / concat / clamp / min / max / substr /
 // contains / starts_with / ends_with / index_of / replace /
 // split / join / trim / upper / lower / sort / slice
-// builtins. Async, externs, rest parameters, the non-inlined
-// std: modules, and everything else outside the subset are
-// refused by name with "error: wasm subset: ..." and exit 1.
+// builtins, plus rest parameters (fn, method, and generic,
+// with literal and non-literal spread), async fn / spawn /
+// await / channel[T] (run eagerly on the single Wasm thread;
+// a recv that would block traps instead of inventing a
+// value), sleep_ms, a libc extern whitelist (puts, strlen,
+// labs, abs, atol), std:queue, and the pure std:http helpers
+// and router (url_decode, split_ws, parse_int_try, and ord
+// included). Network std:http entry points, other externs,
+// rest/async/extern functions as values, bytes values, the
+// remaining non-inlined std: modules, and everything else
+// outside the subset are refused by name with
+// "error: wasm subset: ..." and exit 1.
 // Much of this is a measured superset: `gw wasm` refuses it,
 // so those corpus cases compare against `gw run`.
 //

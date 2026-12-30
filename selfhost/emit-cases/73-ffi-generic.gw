@@ -1,0 +1,19 @@
+// Concrete generic records cross FFI by value when every
+// substituted field is an FFI scalar, directly, nested in a
+// plain record, and as a fixed variadic argument. Interface
+// values and generic returns/callbacks stay rejected, as native.
+record Box[T] { v: T, w: T }
+record Pair[A, B] { a: A, b: B }
+record Name[T] { text: T }
+record C[T] { re: T, im: T }
+record Holder { b: Box[int] }
+record Div { quot: int, rem: int }
+extern fn ldiv(p: Box[int]) -> Div
+extern fn lldiv(p: Pair[int, int], ...args: ptr) -> Div
+extern fn atol(s: Name[str]) -> int
+extern fn cabs(z: C[float]) -> float
+print(ldiv(Box[int]{v: 17, w: 5}))
+print(lldiv(Pair[int, int]{a: 20, b: 6}))
+print(atol(Name[str]{text: "42"}), cabs(C[float]{re: 3.0, im: 4.0}))
+let h = Holder{b: Box[int]{v: 17, w: 5}}
+print(h, h == Holder{b: Box[int]{v: 17, w: 5}})

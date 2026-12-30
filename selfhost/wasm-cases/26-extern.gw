@@ -1,0 +1,4 @@
+extern fn puts(s: str) -> int
+extern fn atol(s: str) -> int
+print(puts("hello"))
+print(atol("  -42x"))

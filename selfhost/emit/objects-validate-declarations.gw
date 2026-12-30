@@ -154,11 +154,11 @@ fn print_value_stmt(ty: str, expr: str, ctx: EmitCtx) -> str {
             " ? \"true\" : \"false\"); "
     }
     if ty == "str" {
-        return "printf(\"%s\", " + expr + "); "
+        return "gw_print_str(" + expr + "); "
     }
     if ty == "str?" {
-        return "if (" + expr + " != NULL) { printf(\"[%s]\", " +
-            expr + "); } else { printf(\"[]\"); } "
+        return "if (" + expr + " != NULL) { printf(\"[\"); " +
+            "gw_print_str(" + expr + "); printf(\"]\"); } else { printf(\"[]\"); } "
     }
     if is_object_type(ty, ctx) {
         return "GwPrint_" + ty + "(" + expr + "); "
@@ -172,7 +172,7 @@ fn print_value_stmt(ty: str, expr: str, ctx: EmitCtx) -> str {
 fn eq_value_expr(ty: str, left: str, right: str,
     ctx: EmitCtx) -> str {
     if ty == "str" {
-        return "(strcmp(" + left + ", " + right + ") == 0)"
+        return "(gw_str_eq(" + left + ", " + right + "))"
     }
     if ty == "str?" {
         let a = fresh(ctx, "eqa")
@@ -180,7 +180,7 @@ fn eq_value_expr(ty: str, left: str, right: str,
         return "({ const char *" + a + " = " + left +
             "; const char *" + b + " = " + right + "; " + a +
             " == " + b + " || (" + a + " != NULL && " + b +
-            " != NULL && strcmp(" + a + ", " + b + ") == 0); })"
+            " != NULL && gw_str_eq(" + a + ", " + b + ")); })"
     }
     if is_object_type(ty, ctx) ||
         (is_array_type(ty) && is_object_type(elem_type(ty), ctx)) {

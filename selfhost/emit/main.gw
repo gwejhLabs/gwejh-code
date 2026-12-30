@@ -656,12 +656,20 @@ fn emit_program(entry_path: str) -> str {
                 " does not match value " + value[0])
         }
         ctx.const_types[name] = value[0]
+        let nul_len = len(value) > 2 ? value[2] : ""
         let c_decl = value[0] == "str" ?
             "static const char * const " + name +
                 " __attribute__((unused))" :
             "static const " + decl_of(value[0], name, ctx) +
                 " __attribute__((unused))"
         const_out = const_out + c_decl + " = " + value[1] + ";\n"
+        if nul_len != "" {
+            const_out = const_out +
+                "static __attribute__((constructor, unused)) " +
+                "void gw_const_reg_" + name + "(void) { " +
+                "gw_str_register(" + name + ", " + nul_len +
+                "LL); }\n"
+        }
     }
     // Plain record fields, defaults included.
     for kid in loader.records {
@@ -950,9 +958,9 @@ fn emit_program(entry_path: str) -> str {
     let marker = "/* gw-runtime: selfhost-gw/1 sha256:" +
         hex(sha256(bytes(header))) + " bytes:" +
         str(len(header)) + " */\n"
-    return marker + header + typedefs +
+    return marker + header + typedefs + rec_protos +
         record_c(ctx, record_names) +
-        emit_object_declarations(ctx) + rec_protos +
+        emit_object_declarations(ctx) +
         nested_map_helpers(ctx) +
         const_out + out
 }
