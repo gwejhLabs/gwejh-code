@@ -45,6 +45,10 @@ want: str) -> str {
         let fn_at = wasm_find_fn(ctx, name)
         if fn_at >= 0 {
             let func = ctx.fns[fn_at]
+            if func.ret == "" &&
+                starts_with(name, "__lambda_") {
+                wasm_resolve_lambda_ret(ctx, func)
+            }
             if func.ret == "" {
                 return wasm_fail("return type of '" + name +
                     "' (annotate it)")
@@ -69,19 +73,56 @@ want: str) -> str {
         if wasm_is_array(want) {
             elem = wasm_elem_type(want)
         } else {
-            elem = wasm_infer(ctx, node.kids[0], "")
+            let first = node.kids[0]
+            if first.kind == "spread" {
+                let spread_ty = wasm_infer(ctx, first.kids[0],
+                    "")
+                if !wasm_is_array(spread_ty) {
+                    return wasm_fail("spread of " + spread_ty)
+                }
+                elem = wasm_elem_type(spread_ty)
+            } else {
+                elem = wasm_infer(ctx, first, "")
+            }
         }
         if !wasm_supported_type(ctx, elem) || elem == "void" {
             return wasm_fail("array of " + elem)
         }
         for kid in node.kids {
-            let got = wasm_infer(ctx, kid, elem)
-            if got != elem {
-                return wasm_fail("array mixes " + elem + " and " +
-                    got + " elements")
+            if kid.kind == "spread" {
+                let got = wasm_infer(ctx, kid.kids[0],
+                    "[" + elem + "]")
+                if got != "[" + elem + "]" {
+                    return wasm_fail("spread of " + got +
+                        " in array of " + elem)
+                }
+            } else {
+                let got = wasm_infer(ctx, kid, elem)
+                if got != elem {
+                    return wasm_fail("array mixes " + elem +
+                        " and " + got + " elements")
+                }
             }
         }
         return "[" + elem + "]"
+    }
+    if kind == "comprehension" || kind == "reduce" {
+        return wasm_infer_comprehension(ctx, node, want)
+    }
+    if kind == "slice" {
+        let base = wasm_infer(ctx, node.kids[0], "")
+        if base != "str" && !wasm_is_array(base) {
+            return wasm_fail("slice of " + base)
+        }
+        let si = 1
+        while si < 3 {
+            if node.kids[si].kind != "missing" &&
+                wasm_infer(ctx, node.kids[si], "") != "int" {
+                return wasm_fail("slice bound must be int")
+            }
+            si += 1
+        }
+        return base
     }
     if kind == "map" {
         if len(node.kids) == 0 {
@@ -117,6 +158,10 @@ want: str) -> str {
             return wasm_fail("record literal " + name)
         }
         let record = ctx.records[record_at]
+        if record.parent == "__iface__" {
+            return wasm_fail("record literal " + name +
+                " (interface/trait)")
+        }
         let seen: [str] = []
         for field in node.kids {
             let fname = wasm_rest(field)
@@ -137,7 +182,8 @@ want: str) -> str {
             seen = append(seen, fname)
             let got = wasm_infer(ctx, field.kids[0],
                 record.field_types[pos_at])
-            if got != record.field_types[pos_at] {
+            if !wasm_type_fits(ctx, got,
+                record.field_types[pos_at]) {
                 return wasm_fail("field " + fname +
                     ": expected " + record.field_types[pos_at] +
                     ", got " + got)
@@ -152,7 +198,7 @@ want: str) -> str {
             }
             i += 1
         }
-        return name
+        return record.name
     }
     if kind == "tuple" {
         let parts: [str] = []
@@ -236,18 +282,20 @@ want: str) -> str {
             }
             record_ty = wasm_optional_inner(base_ty)
         }
-        let fn_at = wasm_find_fn(ctx, record_ty + "." + mname)
-        if fn_at < 0 {
-            return wasm_fail("method " + mname + " on " +
-                base_ty)
-        }
-        let func = ctx.fns[fn_at]
         let args: [Node] = []
         let i = 1
         while i < len(node.kids) {
             args = append(args, node.kids[i])
             i += 1
         }
+        args = wasm_expand_args(ctx, args)
+        let target = wasm_method_target(ctx, record_ty, mname,
+            args)
+        if target == "" {
+            return wasm_fail("method " + mname + " on " +
+                base_ty)
+        }
+        let func = ctx.fns[wasm_find_fn(ctx, target)]
         // The method's first parameter is self.
         let param_types: [str] = []
         let has_default: [bool] = []
@@ -370,6 +418,9 @@ want: str) -> str {
         if op == "+" && left == "str" && right == "str" {
             return "str"
         }
+        if op == "+" && wasm_is_array(left) && left == right {
+            return left
+        }
         if (op == "+" || op == "-" || op == "*" || op == "/" ||
             op == "%") && left == right &&
             (left == "int" || left == "float") {
@@ -385,7 +436,10 @@ want: str) -> str {
     if kind == "index" {
         let base = wasm_infer(ctx, node.kids[0], "")
         if base == "str" {
-            return wasm_fail("indexing str")
+            if wasm_infer(ctx, node.kids[1], "") != "int" {
+                return wasm_fail("string index must be int")
+            }
+            return "str"
         }
         if wasm_is_map(base) {
             if wasm_infer(ctx, node.kids[1], "") != "str" {
@@ -456,6 +510,7 @@ want: str) -> str {
             args = append(args, node.kids[i])
             i += 1
         }
+        args = wasm_expand_args(ctx, args)
         let empty_flags: [bool] = []
         wasm_check_call_args(ctx, "closure", args,
             wasm_fn_param_types(ty), empty_flags)
@@ -465,19 +520,92 @@ want: str) -> str {
 }
 
 fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
-    let wanted = wasm_canon_type(want)
+    let wanted = wasm_resolve_type(ctx, want)
     if wanted != "" && wasm_is_optional(wanted) &&
         !wasm_is_optional(wasm_optional_inner(wanted)) {
         if wasm_is_none_node(node) { return wanted }
         if node.kind == "choose" {
-            return wasm_canon_type(
+            return wasm_resolve_type(ctx,
                 wasm_infer_inner(ctx, node, wanted))
         }
         let inner = wasm_optional_inner(wanted)
-        let got = wasm_canon_type(
+        let got = wasm_resolve_type(ctx,
             wasm_infer_inner(ctx, node, inner))
-        if got == inner || got == wanted { return wanted }
+        if wasm_type_fits(ctx, got, inner) ||
+            wasm_type_fits(ctx, got, wanted) {
+            return wanted
+        }
         return wasm_fail("expected " + wanted + ", got " + got)
     }
-    return wasm_canon_type(wasm_infer_inner(ctx, node, wanted))
+    let got = wasm_resolve_type(ctx,
+        wasm_infer_inner(ctx, node, wanted))
+    if wanted != "" && wasm_type_fits(ctx, got, wanted) {
+        return wanted
+    }
+    return got
+}
+
+// The element type and variable type of a comprehension or
+// reduce source: an array, a map (keys), or range(...).
+fn wasm_comprehension_source(ctx: WasmCtx,
+source: Node) -> str {
+    if source.kind == "call" && wasm_rest(source) == "range" {
+        if len(source.kids) < 1 || len(source.kids) > 2 {
+            return wasm_fail("range in comprehension needs " +
+                "range(end) or range(start, end)")
+        }
+        for arg in source.kids {
+            if wasm_infer(ctx, arg, "") != "int" {
+                return wasm_fail("range bound must be int")
+            }
+        }
+        return "int"
+    }
+    let ty = wasm_infer(ctx, source, "")
+    if wasm_is_array(ty) { return wasm_elem_type(ty) }
+    if wasm_is_map(ty) { return "str" }
+    return wasm_fail("comprehension over " + ty)
+}
+
+fn wasm_infer_comprehension(ctx: WasmCtx, node: Node,
+want: str) -> str {
+    let rest = wasm_rest(node)
+    let variable = rest
+    let op = ""
+    if node.kind == "reduce" {
+        let space = index_of(rest, " ")
+        op = substr(rest, 0, space)
+        variable = substr(rest, space + 1, len(rest))
+    }
+    let var_ty = wasm_comprehension_source(ctx, node.kids[1])
+    let saved = len(ctx.scope_names)
+    wasm_scope_push(ctx, variable, var_ty, "$comp")
+    let elem_want = ""
+    if node.kind == "comprehension" && wasm_is_array(want) {
+        elem_want = wasm_elem_type(want)
+    }
+    let elem = wasm_infer(ctx, node.kids[0], elem_want)
+    if node.kids[2].kind != "missing" {
+        let cond = wasm_infer(ctx, node.kids[2], "")
+        if cond != "bool" {
+            wasm_scope_restore(ctx, saved)
+            return wasm_fail("comprehension condition of " +
+                cond)
+        }
+    }
+    wasm_scope_restore(ctx, saved)
+    if elem == "void" || !wasm_supported_type(ctx, elem) {
+        return wasm_fail("comprehension of " + elem)
+    }
+    if node.kind == "comprehension" {
+        return "[" + elem + "]"
+    }
+    if op == "sum" && (elem == "int" || elem == "float") {
+        return elem
+    }
+    if (op == "min" || op == "max") &&
+        (elem == "int" || elem == "float") {
+        return elem
+    }
+    return wasm_fail("reduce " + op + " of " + elem)
 }

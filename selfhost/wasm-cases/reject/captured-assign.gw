@@ -1,5 +1,0 @@
-let factor = 3
-let scale = fn(x: int) -> int { return x * factor }
-print(scale(7))
-factor = 4
-print(scale(7))

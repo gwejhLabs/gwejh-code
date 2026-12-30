@@ -1,0 +1,39 @@
+// By-reference capture: a captured variable that is assigned
+// (inside the closure or after it is created) lives in a
+// heap cell shared with the closure. Superset case.
+fn make_counter(start: int) -> fn() -> int {
+    let n = start
+    return fn() -> int {
+        n += 1
+        return n
+    }
+}
+let counter = make_counter(10)
+print(counter())
+print(counter())
+
+let factor = 3
+let scale = fn(x: int) -> int { return x * factor }
+print(scale(7))
+factor = 4
+print(scale(7))
+
+let total = 0
+let add = fn(n: int) -> int {
+    total += n
+    return total
+}
+print(add(5))
+print(add(7))
+print(total)
+
+let counters: [fn() -> int] = []
+for i in range(3) {
+    counters = append(counters, fn() -> int {
+        i += 10
+        return i
+    })
+}
+print(counters[0]())
+print(counters[0]())
+print(counters[1]())

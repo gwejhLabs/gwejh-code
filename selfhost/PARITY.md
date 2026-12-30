@@ -85,8 +85,40 @@ exactly and the other 3 are `std:` import collisions that
 `gwc` reports because it follows imports when checking a
 document, where the Rust server checks the single document
 only. `check-tools.sh` passes against `gw` (fmt, local-folder
-pkg, and the full LSP session reply for reply). `check.sh`
-passes with parser AST byte-identical on 136 files and checker
+pkg, and the full LSP session reply for reply). Lane gw175-s
+(base 1.7.4 `c88fb58`, measured 2026-12-31) then widened the
+Wasm backend past the Rust `gw wasm` subset: generic records
+and functions monomorphized per instantiation (nested
+generics, generic methods, explicit type arguments),
+inheritance with interfaces and traits dispatched on a
+concrete-type tag (print and equality follow the static
+type, as natively; `?.` method calls dispatch statically,
+also as natively), imports (local files and `pkg:` resolved
+like the C emitter, the pure `std:` modules inlined from the
+same sources, declarations filtered by reachability so an
+unused out-of-subset std function cannot fail a program),
+by-reference capture through heap cells (counter closures,
+assignment after creation, per-iteration loop cells),
+lambdas without a return annotation, character-indexed
+string indexing and slicing (`len` counts characters, as
+natively), array slicing, spread, comprehensions and
+`sum`/`min`/`max` reduce generators, array concatenation,
+and the `concat`/`clamp`/`min`/`max`/`substr`/`contains`/
+`starts_with`/`ends_with`/`index_of`/`replace`/`split`/
+`join`/`trim`/`upper`/`lower`/`sort`/`slice` builtins.
+`check-wasm.sh` passes with the same 14 positive cases
+matching `gw wasm` output byte for byte under one host, 10
+superset cases matching `gw run` (the 2 above plus generic,
+inheritance, std import, local import, capture mutation,
+inferred lambda return, string index/slice, and
+slice/spread/comprehension/concat), and 5 reject cases
+refused clearly (async function, extern, the non-inlined
+`std:queue` import, rest parameter, spawn/channel). Bounds
+failures (array/string index, slice, `substr`) trap with
+`unreachable` instead of the native runtime message, as
+array indexing already did; `upper`/`lower` fold ASCII
+only. `check.sh`
+passes with parser AST byte-identical on 139 files and checker
 agreement on 229 cases. Bootstrap stage 2 reaches the fixed
 point: compiler A (built by the Rust `gw`) emits the emitter
 source, compiler B built from that C emits it again, stage2.c
@@ -94,8 +126,8 @@ source, compiler B built from that C emits it again, stage2.c
 matches stage2.c as well. Stage 3 probes pass 4/4 as-is files
 (checker, driver, parser, lexer). The unified `gwc` fixed
 point also holds with std inlining, tools, and Wasm merged in:
-`check-gwc.sh` stage2.c == stage3.c byte for byte (3,026,761
-bytes), stage1.c matching as well, and compiler B
+`check-gwc.sh` stage2.c == stage3.c byte for byte
+(3,325,497 bytes), stage1.c matching as well, and compiler B
 checks/builds/runs without Rust. The previous measurement, on
 the merged 1.7.3 batch (base 1.7.2 `b483b88`), was emitter
 pass=28 reject=16 wrong=0 skip=4 of 44 measured examples,

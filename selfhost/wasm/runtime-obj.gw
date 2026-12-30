@@ -136,7 +136,8 @@ fn wasm_str_helper(ctx: WasmCtx, ty: str, slot: bool) -> str {
         let record = ctx.records[record_at]
         let out = wasm_str_helper_head(ctx, ty, slot, "") +
             "    i32.const " +
-            str(wasm_literal(ctx, ty + "{")) + "\n" +
+            str(wasm_literal(ctx, record.display + "{")) +
+            "\n" +
             "    local.set $out\n"
         let i = 0
         while i < len(record.field_names) {
@@ -146,7 +147,8 @@ fn wasm_str_helper(ctx: WasmCtx, ty: str, slot: bool) -> str {
             out += wasm_out_lit(ctx,
                 record.field_names[i] + ": ")
             out += wasm_out_value(ctx,
-                wasm_slot_addr(i) +
+                wasm_slot_addr(wasm_field_slot(ctx, record,
+                    i)) +
                     wasm_slot_load(record.field_types[i]),
                 record.field_types[i], true)
             i += 1

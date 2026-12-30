@@ -2,12 +2,12 @@
 // values. A lambda is a lifted fn node; its captures are the
 // free variables of its body (including the free variables of
 // lambdas nested in it), resolved against the scope at the
-// creation site. Captures are by value: the closure object is
-// a slot object whose first slot is the callable index and
-// whose remaining slots copy the captured values, and
-// assigning to a captured variable afterwards (or inside the
-// lambda) is refused by name rather than silently diverging
-// from the native by-reference capture. A named function as a
+// creation site. The closure object is a slot object whose
+// first slot is the callable index and whose remaining slots
+// copy the captured values; a captured variable that is
+// assigned anywhere lives in a heap cell (see ctx.gw), and
+// the slot then copies the cell pointer, so the capture is
+// by reference exactly as natively. A named function as a
 // value is the same object with no captures. Calls through a
 // fn-typed value dispatch in runtime-call.gw. Not a standalone
 // program (no main).
@@ -61,7 +61,10 @@ fn wasm_builtin_name(name: str) -> bool {
         "int", "float", "abs", "sqrt", "floor", "ceil",
         "trunc", "range", "ok", "err", "unwrap_or", "is_none",
         "map_get", "map_has", "map_del", "map_values",
-        "map_merge", "map_clear"]
+        "map_merge", "map_clear", "concat", "clamp", "min",
+        "max", "substr", "contains", "starts_with",
+        "ends_with", "index_of", "replace", "split", "join",
+        "trim", "upper", "lower", "sort", "slice"]
     return wasm_list_has(builtins, name)
 }
 
@@ -170,13 +173,15 @@ name: str) -> bool {
 }
 
 // Code leaving a closure value for the named lambda or named
-// function on the stack, capturing by value from the current
-// scope. Captured names are recorded so a later assignment to
-// one in this function is refused.
+// function on the stack, capturing from the current scope
+// (cell pointers for assigned captured variables, values
+// otherwise). Plain captured names are recorded so a later
+// assignment to one in this function is refused.
 fn wasm_closure_value(ctx: WasmCtx, name: str) -> str {
     let cap_names: [str] = []
     let cap_types: [str] = []
     let cap_wats: [str] = []
+    let cap_cells: [bool] = []
     if starts_with(name, "__lambda_") {
         let func = ctx.fns[wasm_find_fn(ctx, name)]
         let visited = [name]
@@ -190,16 +195,24 @@ fn wasm_closure_value(ctx: WasmCtx, name: str) -> str {
             cap_types = append(cap_types,
                 wasm_bound_type(bound))
             cap_wats = append(cap_wats, wasm_bound_wat(bound))
+            cap_cells = append(cap_cells, wasm_bound_cell(bound))
             if !wasm_list_has(ctx.captured_names, cap) {
                 ctx.captured_names = append(ctx.captured_names,
                     cap)
             }
         }
     }
+    if starts_with(name, "__lambda_") {
+        let lfunc = ctx.fns[wasm_find_fn(ctx, name)]
+        if lfunc.ret == "" {
+            wasm_resolve_lambda_ret(ctx, lfunc)
+        }
+    }
     let pairs: [str] = []
     let i = 0
     while i < len(cap_names) {
-        pairs = append(pairs, cap_names[i] + ":" + cap_types[i])
+        pairs = append(pairs, cap_names[i] + ":" +
+            cap_types[i] + (cap_cells[i] ? "*" : ""))
         i += 1
     }
     let index = wasm_register_callable(ctx, name,
@@ -221,9 +234,154 @@ fn wasm_closure_value(ctx: WasmCtx, name: str) -> str {
             "    i32.const " + str(12 + 8 * i) + "\n" +
             "    i32.add\n" +
             "    local.get " + cap_wats[i] + "\n" +
-            wasm_slot_encode(cap_types[i]) +
+            (cap_cells[i] ? "    i64.extend_i32_u\n" :
+                wasm_slot_encode(cap_types[i])) +
             "    i64.store\n"
         i += 1
     }
     return out + "    local.get " + tmp + "\n"
+}
+
+// Code loading a bound variable's value (through its cell
+// when it has one).
+fn wasm_var_load(ctx: WasmCtx, bound: str) -> str {
+    let wat = wasm_bound_wat(bound)
+    if wasm_bound_cell(bound) {
+        return "    local.get " + wat + "\n" +
+            "    i32.const 4\n" +
+            "    i32.add\n" +
+            wasm_slot_load(wasm_bound_type(bound))
+    }
+    return "    local.get " + wat + "\n"
+}
+
+// The first return-with-value node in a statement tree, or an
+// empty node.
+fn wasm_first_return(node: Node) -> Node {
+    if node.kind == "return" && len(node.kids) > 0 {
+        return node
+    }
+    for kid in node.kids {
+        let found = wasm_first_return(kid)
+        if found.kind == "return" {
+            return found
+        }
+    }
+    return nd_at(0, "", "")
+}
+
+// Resolve a lambda's inferred return type at a creation site,
+// where its captures have known types in the current scope.
+fn wasm_resolve_lambda_ret(ctx: WasmCtx, func: WasmFn) -> void {
+    if func.ret != "" { return }
+    let found = wasm_first_return(func.body)
+    if found.kind != "return" {
+        func.ret = "void"
+        return
+    }
+    let saved_names = ctx.scope_names
+    let saved_types = ctx.scope_types
+    let saved_wat = ctx.scope_wat
+    let saved_cells = ctx.scope_cells
+    let visited = [func.name]
+    let free = wasm_lambda_free_vars(ctx, func, visited)
+    let i = 0
+    while i < len(func.param_names) {
+        wasm_scope_push(ctx, func.param_names[i],
+            func.param_types[i], "$p_" + func.param_names[i])
+        i += 1
+    }
+    for cap in free {
+        let bound = wasm_scope_lookup(ctx, cap)
+        if bound != "" {
+            wasm_scope_push(ctx, cap, wasm_bound_type(bound),
+                wasm_bound_wat(bound))
+        }
+    }
+    func.ret = wasm_infer(ctx, found.kids[0], "")
+    ctx.scope_names = saved_names
+    ctx.scope_types = saved_types
+    ctx.scope_wat = saved_wat
+    ctx.scope_cells = saved_cells
+}
+
+// Names assigned anywhere in a tree, expanding nested
+// lambdas to their bodies.
+fn wasm_collect_assigned(ctx: WasmCtx, node: Node,
+assigned: [str], visited: [str]) -> [str] {
+    if node.kind == "assign" && len(node.kids) > 0 &&
+        node.kids[0].kind == "var" {
+        let name = wasm_rest(node.kids[0])
+        if !wasm_list_has(assigned, name) {
+            assigned = append(assigned, name)
+        }
+    }
+    if node.kind == "var" &&
+        starts_with(wasm_rest(node), "__lambda_") {
+        let name = wasm_rest(node)
+        if !wasm_list_has(visited, name) {
+            visited = append(visited, name)
+            let pos_at = wasm_find_fn(ctx, name)
+            if pos_at >= 0 {
+                assigned = wasm_collect_assigned(ctx,
+                    ctx.fns[pos_at].body, assigned, visited)
+            }
+        }
+    }
+    for kid in node.kids {
+        assigned = wasm_collect_assigned(ctx, kid, assigned,
+            visited)
+    }
+    return assigned
+}
+
+// The variables of one function that need heap cells: those
+// captured by a lambda created in it and assigned somewhere
+// (in the function or inside a capturing lambda), so the
+// capture is by reference as natively.
+fn wasm_cell_names(ctx: WasmCtx, func: WasmFn) -> [str] {
+    let captured: [str] = []
+    let visited: [str] = []
+    // Walk the body collecting lambda references; a nested
+    // lambda's free variables are already the outer lambda's.
+    let names = wasm_lambda_refs(ctx, func.body, visited)
+    for name in names {
+        let pos_at = wasm_find_fn(ctx, name)
+        if pos_at >= 0 {
+            let seen = [name]
+            for free in wasm_lambda_free_vars(ctx,
+                ctx.fns[pos_at], seen) {
+                if !wasm_list_has(captured, free) {
+                    captured = append(captured, free)
+                }
+            }
+        }
+    }
+    let assigned: [str] = []
+    let seen_assigned: [str] = []
+    assigned = wasm_collect_assigned(ctx, func.body, assigned,
+        seen_assigned)
+    let cells: [str] = []
+    for name in captured {
+        if wasm_list_has(assigned, name) {
+            cells = append(cells, name)
+        }
+    }
+    return cells
+}
+
+// Lambda names referenced anywhere in a tree.
+fn wasm_lambda_refs(ctx: WasmCtx, node: Node,
+refs: [str]) -> [str] {
+    if node.kind == "var" &&
+        starts_with(wasm_rest(node), "__lambda_") {
+        let name = wasm_rest(node)
+        if !wasm_list_has(refs, name) {
+            refs = append(refs, name)
+        }
+    }
+    for kid in node.kids {
+        refs = wasm_lambda_refs(ctx, kid, refs)
+    }
+    return refs
 }

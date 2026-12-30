@@ -27,8 +27,8 @@ fn wasm_stmt_let(ctx: WasmCtx, node: Node) -> str {
     let rest = wasm_rest(node)
     let space = index_of(rest, " ")
     let name = space < 0 ? rest : substr(rest, 0, space)
-    let annotated = space < 0 ? "" :
-        wasm_canon_type(substr(rest, space + 1, len(rest)))
+    let annotated = space < 0 ? "" : wasm_resolve_type(ctx,
+        substr(rest, space + 1, len(rest)))
     if len(node.kids) != 1 {
         return wasm_fail("let without a value")
     }
@@ -48,7 +48,7 @@ fn wasm_stmt_let(ctx: WasmCtx, node: Node) -> str {
             return wasm_fail("let of type " + ty)
         }
         let got = wasm_infer(ctx, node.kids[0], ty)
-        if got != ty {
+        if !wasm_type_fits(ctx, got, ty) {
             return wasm_fail("let " + name + ": expected " + ty +
                 ", got " + got)
         }
@@ -58,7 +58,7 @@ fn wasm_stmt_let(ctx: WasmCtx, node: Node) -> str {
     }
     let code = wasm_expr(ctx, node.kids[0], ty)
     let wat = wasm_declare(ctx, name, ty)
-    return code + "    local.set " + wat + "\n"
+    return wasm_store_declared(ctx, name, ty, wat, code)
 }
 
 fn wasm_loop_push(ctx: WasmCtx, break_label: str,
@@ -103,6 +103,7 @@ fn wasm_stmt_for(ctx: WasmCtx, node: Node) -> str {
             }
         }
         let end_tmp = wasm_temp(ctx, "i64")
+        let iter_tmp = wasm_temp(ctx, "i64")
         let saved = len(ctx.scope_names)
         let code = ""
         if len(iterable.kids) == 2 {
@@ -110,26 +111,28 @@ fn wasm_stmt_for(ctx: WasmCtx, node: Node) -> str {
         } else {
             code += "    i64.const 0\n"
         }
-        let wat = wasm_declare(ctx, first, "int")
-        code += "    local.set " + wat + "\n"
+        code += "    local.set " + iter_tmp + "\n"
         code += wasm_expr(ctx,
             iterable.kids[len(iterable.kids) - 1], "")
         code += "    local.set " + end_tmp + "\n"
+        let wat = wasm_declare(ctx, first, "int")
         code += "    block " + break_label + "\n" +
             "      loop " + loop_label + "\n" +
-            "        local.get " + wat + "\n" +
+            "        local.get " + iter_tmp + "\n" +
             "        local.get " + end_tmp + "\n" +
             "        i64.ge_s\n" +
             "        br_if " + break_label + "\n" +
+            wasm_store_declared(ctx, first, "int", wat,
+                "        local.get " + iter_tmp + "\n") +
             "        block " + cont_label + "\n"
         wasm_loop_push(ctx, break_label, cont_label)
         code += wasm_block(ctx, body)
         wasm_loop_pop(ctx)
         code += "        end\n" +
-            "        local.get " + wat + "\n" +
+            "        local.get " + iter_tmp + "\n" +
             "        i64.const 1\n" +
             "        i64.add\n" +
-            "        local.set " + wat + "\n" +
+            "        local.set " + iter_tmp + "\n" +
             "        br " + loop_label + "\n" +
             "      end\n" +
             "    end\n"
@@ -140,72 +143,51 @@ fn wasm_stmt_for(ctx: WasmCtx, node: Node) -> str {
     if wasm_is_map(ty) {
         wasm_need_helper(ctx, "map")
         let map_tmp = wasm_temp(ctx, "i32")
+        let iter_tmp = wasm_temp(ctx, "i64")
         let saved_map = len(ctx.scope_names)
         let code = wasm_expr(ctx, iterable, "") +
-            "    local.set " + map_tmp + "
-"
+            "    local.set " + map_tmp + "\n" +
+            "    i64.const 0\n" +
+            "    local.set " + iter_tmp + "\n"
         let index_wat = ""
         let key_name = first
         if pair {
             index_wat = wasm_declare(ctx, first, "int")
             key_name = second
-        } else {
-            index_wat = wasm_temp(ctx, "i64")
         }
-        code += "    i64.const 0
-" +
-            "    local.set " + index_wat + "
-"
         let key_wat = wasm_declare(ctx, key_name, "str")
-        code += "    block " + break_label + "
-" +
-            "      loop " + loop_label + "
-" +
-            "        local.get " + index_wat + "
-" +
-            "        i32.wrap_i64
-" +
-            "        local.get " + map_tmp + "
-" +
-            "        i32.load
-" +
-            "        i32.ge_u
-" +
-            "        br_if " + break_label + "
-" +
-            "        block " + cont_label + "
-" +
-            "        local.get " + map_tmp + "
-" +
-            "        local.get " + index_wat + "
-" +
-            "        i32.wrap_i64
-" +
-            "        call $gw_map_entry
-" +
-            "        i32.load
-" +
-            "        local.set " + key_wat + "
-"
+        code += "    block " + break_label + "\n" +
+            "      loop " + loop_label + "\n" +
+            "        local.get " + iter_tmp + "\n" +
+            "        i32.wrap_i64\n" +
+            "        local.get " + map_tmp + "\n" +
+            "        i32.load\n" +
+            "        i32.ge_u\n" +
+            "        br_if " + break_label + "\n"
+        if pair {
+            code += wasm_store_declared(ctx, first, "int",
+                index_wat,
+                "        local.get " + iter_tmp + "\n")
+        }
+        code += wasm_store_declared(ctx, key_name, "str",
+                key_wat,
+                "        local.get " + map_tmp + "\n" +
+                "        local.get " + iter_tmp + "\n" +
+                "        i32.wrap_i64\n" +
+                "        call $gw_map_entry\n" +
+                "        i32.load\n") +
+            "        block " + cont_label + "\n"
         wasm_loop_push(ctx, break_label, cont_label)
         code += wasm_block(ctx, body)
         wasm_loop_pop(ctx)
-        code += "        end
-" +
-            "        local.get " + index_wat + "
-" +
-            "        i64.const 1
-" +
-            "        i64.add
-" +
-            "        local.set " + index_wat + "
-" +
-            "        br " + loop_label + "
-" +
-            "      end
-" +
-            "    end
-"
+        code += "        end\n" +
+            "        local.get " + iter_tmp + "\n" +
+            "        i64.const 1\n" +
+            "        i64.add\n" +
+            "        local.set " + iter_tmp + "\n" +
+            "        br " + loop_label + "\n" +
+            "      end\n" +
+            "    end\n"
         wasm_scope_restore(ctx, saved_map)
         return code
     }
@@ -214,49 +196,52 @@ fn wasm_stmt_for(ctx: WasmCtx, node: Node) -> str {
     }
     let elem = wasm_elem_type(ty)
     let arr_tmp = wasm_temp(ctx, "i32")
+    let iter_tmp = wasm_temp(ctx, "i64")
     let saved = len(ctx.scope_names)
     let code = wasm_expr(ctx, iterable, "") +
-        "    local.set " + arr_tmp + "\n"
+        "    local.set " + arr_tmp + "\n" +
+        "    i64.const 0\n" +
+        "    local.set " + iter_tmp + "\n"
     let index_wat = ""
     let value_name = first
     if pair {
         index_wat = wasm_declare(ctx, first, "int")
         value_name = second
-        code += "    i64.const 0\n" +
-            "    local.set " + index_wat + "\n"
-    } else {
-        index_wat = wasm_temp(ctx, "i64")
-        code += "    i64.const 0\n" +
-            "    local.set " + index_wat + "\n"
     }
     let value_wat = wasm_declare(ctx, value_name, elem)
     code += "    block " + break_label + "\n" +
         "      loop " + loop_label + "\n" +
-        "        local.get " + index_wat + "\n" +
+        "        local.get " + iter_tmp + "\n" +
         "        i32.wrap_i64\n" +
         "        local.get " + arr_tmp + "\n" +
         "        i32.load\n" +
         "        i32.ge_u\n" +
-        "        br_if " + break_label + "\n" +
-        "        block " + cont_label + "\n" +
-        "        local.get " + arr_tmp + "\n" +
-        "        i32.const 4\n" +
-        "        i32.add\n" +
-        "        local.get " + index_wat + "\n" +
-        "        i32.wrap_i64\n" +
-        "        i32.const 8\n" +
-        "        i32.mul\n" +
-        "        i32.add\n" +
-        wasm_slot_load(elem) +
-        "        local.set " + value_wat + "\n"
+        "        br_if " + break_label + "\n"
+    if pair {
+        code += wasm_store_declared(ctx, first, "int",
+            index_wat,
+            "        local.get " + iter_tmp + "\n")
+    }
+    code += wasm_store_declared(ctx, value_name, elem,
+            value_wat,
+            "        local.get " + arr_tmp + "\n" +
+            "        i32.const 4\n" +
+            "        i32.add\n" +
+            "        local.get " + iter_tmp + "\n" +
+            "        i32.wrap_i64\n" +
+            "        i32.const 8\n" +
+            "        i32.mul\n" +
+            "        i32.add\n" +
+            wasm_slot_load(elem)) +
+        "        block " + cont_label + "\n"
     wasm_loop_push(ctx, break_label, cont_label)
     code += wasm_block(ctx, body)
     wasm_loop_pop(ctx)
     code += "        end\n" +
-        "        local.get " + index_wat + "\n" +
+        "        local.get " + iter_tmp + "\n" +
         "        i64.const 1\n" +
         "        i64.add\n" +
-        "        local.set " + index_wat + "\n" +
+        "        local.set " + iter_tmp + "\n" +
         "        br " + loop_label + "\n" +
         "      end\n" +
         "    end\n"
@@ -329,7 +314,7 @@ fn wasm_stmt(ctx: WasmCtx, node: Node) -> str {
             return wasm_fail("return without a value")
         }
         let got = wasm_infer(ctx, node.kids[0], ctx.ret_type)
-        if got != ctx.ret_type {
+        if !wasm_type_fits(ctx, got, ctx.ret_type) {
             return wasm_fail("return: expected " + ctx.ret_type +
                 ", got " + got)
         }
@@ -357,13 +342,12 @@ fn wasm_stmt(ctx: WasmCtx, node: Node) -> str {
 }
 
 fn wasm_function(ctx: WasmCtx, func: WasmFn) -> str {
-    ctx.scope_names = []
-    ctx.scope_types = []
-    ctx.scope_wat = []
+    wasm_scope_clear(ctx)
     ctx.local_decls = []
     ctx.loop_break = []
     ctx.loop_cont = []
     ctx.captured_names = []
+    ctx.cell_names = wasm_cell_names(ctx, func)
     ctx.ret_type = func.ret
     let params = ""
     let prologue = ""
@@ -378,18 +362,24 @@ fn wasm_function(ctx: WasmCtx, func: WasmFn) -> str {
                 let cap_name = substr(pairs[ci], 0, colon)
                 let cap_ty = substr(pairs[ci], colon + 1,
                     len(pairs[ci]))
-                let wat = wasm_declare(ctx, cap_name, cap_ty)
-                ctx.captured_names = append(ctx.captured_names,
-                    cap_name)
-                prologue += "    local.get $p___closure
-" +
+                let cap_cell = ends_with(cap_ty, "*")
+                if cap_cell {
+                    cap_ty = substr(cap_ty, 0, len(cap_ty) - 1)
+                }
+                let wat = wasm_declare_cell(ctx, cap_name,
+                    cap_ty, cap_cell)
+                if !cap_cell {
+                    ctx.captured_names = append(
+                        ctx.captured_names, cap_name)
+                }
+                prologue += "    local.get $p___closure\n" +
                     "    i32.const " + str(12 + 8 * ci) +
-                    "
-" +
-                    "    i32.add
-" + wasm_slot_load(cap_ty) +
-                    "    local.set " + wat + "
-"
+                    "\n" +
+                    "    i32.add\n" +
+                    (cap_cell ?
+                        "    i64.load\n    i32.wrap_i64\n" :
+                        wasm_slot_load(cap_ty)) +
+                    "    local.set " + wat + "\n"
                 ci += 1
             }
         }
@@ -399,8 +389,16 @@ fn wasm_function(ctx: WasmCtx, func: WasmFn) -> str {
         let wat = "$p_" + func.param_names[i]
         params += " (param " + wat + " " +
             wasm_wat_type(func.param_types[i]) + ")"
-        wasm_scope_push(ctx, func.param_names[i],
-            func.param_types[i], wat)
+        if wasm_list_has(ctx.cell_names, func.param_names[i]) {
+            let cell_wat = wasm_declare_cell(ctx,
+                func.param_names[i], func.param_types[i], true)
+            prologue += wasm_store_declared(ctx,
+                func.param_names[i], func.param_types[i],
+                cell_wat, "    local.get " + wat + "\n")
+        } else {
+            wasm_scope_push(ctx, func.param_names[i],
+                func.param_types[i], wat)
+        }
         i += 1
     }
     let body = prologue + wasm_block(ctx, func.body.kids)

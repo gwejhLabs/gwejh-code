@@ -1,0 +1,31 @@
+// Array slicing, spread, comprehensions, reduce generators,
+// and array concatenation. Superset case: `gw wasm` refuses
+// all of them.
+let xs = [1, 2, 3, 4]
+print(xs[1:3])
+print(xs[:2])
+print(xs[2:])
+print(xs[:])
+print(xs[1:][0])
+print([0, ...xs, 5])
+print([...xs, ...xs])
+fn add(a: int, b: int) -> int = a + b
+print(add(...[3, 4]))
+print(xs + [5, 6])
+print(concat(xs, [7]))
+print(slice(xs, 1, 3))
+print([x * x for x in xs])
+print([x for x in range(10) if x % 2 == 0])
+print([w + "!" for w in ["a", "b"]])
+let stock = {"a": 1, "b": 2}
+print([k for k in stock])
+print([stock[k] * 10 for k in stock])
+print(sum(x * 2 for x in xs))
+print(sum(x for x in xs if x > 2))
+print(min(x for x in xs))
+print(max(x for x in range(5)))
+let fns = [fn() -> int { x += 1
+    return x } for x in [10, 20]]
+print(fns[0]())
+print(fns[0]())
+print(fns[1]())

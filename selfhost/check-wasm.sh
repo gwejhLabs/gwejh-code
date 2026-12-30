@@ -12,11 +12,15 @@
 # for byte; the WAT text itself is not compared, since the
 # self-hosted module only carries the helpers it uses.
 #
-# Two cases are measured supersets: 11-template.gw (string
-# interpolation) and 15-tuple-closure.gw (tuples and closures)
+# The superset cases below (string interpolation, tuples and
+# closures, generics, inheritance/interfaces/traits, imports,
+# by-reference capture, inferred lambda returns, string
+# indexing/slicing, and slice/spread/comprehension/concat)
 # are refused by `gw wasm`, so they are compared against
 # `gw run` instead, and the script fails if `gw wasm` starts
-# accepting them (fold them into the main corpus then).
+# accepting one (fold it into the main corpus then). Their
+# prints are single-argument (bools through str(...)), so the
+# host newline and 1/0 forms match `gw run` byte for byte.
 #
 # Valid programs outside the subset live in wasm-cases/reject/:
 # gw run must accept them, and the self-hosted backend must
@@ -37,11 +41,12 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.
-    case $f in *11-template.gw|*15-tuple-closure.gw) continue ;; esac
     name=$(basename "$f" .gw)
+    case " $superset " in *" $name "*) continue ;; esac
     timeout 60 ./gw run "$f" > "$work/$name.native" \
         2> "$work/$name.native.err" \
         || { cat "$work/$name.native.err" >&2
@@ -75,9 +80,9 @@ fi
 # The superset cases: output must match gw run (each print is
 # a single str/int argument or a bool through str(...), so the
 # host newline and 1/0 forms match).
-for f in selfhost/wasm-cases/11-template.gw \
-    selfhost/wasm-cases/15-tuple-closure.gw; do
-    name=$(basename "$f" .gw)
+sup_count=0
+for name in $superset; do
+    f="selfhost/wasm-cases/$name.gw"
     timeout 60 ./gw run "$f" > "$work/$name.native" 2>&1 \
         || fail "gw run rejects $f"
     if timeout 60 ./gw wasm "$f" > "$work/$name.rust.wat" 2>/dev/null; then
@@ -93,6 +98,7 @@ for f in selfhost/wasm-cases/11-template.gw \
     cmp -s "$work/$name.native" "$work/$name.ours.out" \
         || { diff -u "$work/$name.native" "$work/$name.ours.out" >&2
              fail "superset output differs from gw run for $f"; }
+    sup_count=$((sup_count + 1))
     echo "ok $f (superset: gw wasm rejects it, output matches gw run)"
 done
 
@@ -118,4 +124,4 @@ if [ "$neg" -lt 5 ]; then
     fail "only $neg negative cases, minimum 5"
 fi
 
-echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, 2 superset cases match gw run, $neg negative cases rejected clearly"
+echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, $neg negative cases rejected clearly"

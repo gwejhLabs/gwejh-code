@@ -150,7 +150,9 @@ fn wasm_eq_helper(ctx: WasmCtx, ty: str) -> str {
         let out = head
         let i = 0
         while i < len(record.field_types) {
-            out += wasm_eq_slot(ctx, i, record.field_types[i])
+            out += wasm_eq_slot(ctx,
+                wasm_field_slot(ctx, record, i),
+                record.field_types[i])
             i += 1
         }
         return out + "    i32.const 1)\n"

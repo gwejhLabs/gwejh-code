@@ -3,8 +3,9 @@
 // (plain and compound), and destructuring lets. Array
 // elements are immutable in the language, so assignment into
 // an array is refused, as in the Rust backend.
-// Assigning to a captured variable is refused: captures are by
-// value in this subset. Not a standalone program (no main).
+// Assigning to a cell-backed captured variable stores
+// through the cell; assigning to a plain captured variable
+// is refused. Not a standalone program (no main).
 
 import "../parselib.gw"
 import "ctx.gw"
@@ -27,11 +28,14 @@ fn wasm_assign_value(ctx: WasmCtx, op: str, ty: str,
 current: str, value: Node) -> str {
     if op == "" {
         let got = wasm_infer(ctx, value, ty)
-        if got != ty {
+        if !wasm_type_fits(ctx, got, ty) {
             return wasm_fail("assign: expected " + ty +
                 ", got " + got)
         }
         return wasm_expr(ctx, value, ty)
+    }
+    if wasm_is_array(ty) {
+        return wasm_fail("compound assignment to " + ty)
     }
     let tmp = wasm_temp(ctx, wasm_wat_type(ty))
     let fake_name = "__wasm_cur_" + str(wasm_fresh(ctx))
@@ -57,11 +61,6 @@ fn wasm_stmt_assign(ctx: WasmCtx, node: Node) -> str {
     let target = node.kids[0]
     if target.kind == "var" {
         let name = wasm_rest(target)
-        if wasm_list_has(ctx.captured_names, name) {
-            return wasm_fail("assignment to captured variable " +
-                name + " (captures are by value in this " +
-                "subset)")
-        }
         let bound = wasm_scope_lookup(ctx, name)
         if bound == "" {
             if wasm_find_const(ctx, name) >= 0 {
@@ -71,6 +70,20 @@ fn wasm_stmt_assign(ctx: WasmCtx, node: Node) -> str {
         }
         let ty = wasm_bound_type(bound)
         let wat = wasm_bound_wat(bound)
+        if wasm_bound_cell(bound) {
+            let addr = "    local.get " + wat + "\n" +
+                "    i32.const 4\n" +
+                "    i32.add\n"
+            return addr + wasm_assign_value(ctx, op, ty,
+                addr + wasm_slot_load(ty), node.kids[1]) +
+                wasm_slot_encode(ty) +
+                "    i64.store\n"
+        }
+        if wasm_list_has(ctx.captured_names, name) {
+            return wasm_fail("assignment to captured variable " +
+                name + " (captures are by value in this " +
+                "subset)")
+        }
         let before = len(ctx.captured_names)
         let code = wasm_assign_value(ctx, op, ty,
             "    local.get " + wat + "\n", node.kids[1])
@@ -95,7 +108,9 @@ fn wasm_stmt_assign(ctx: WasmCtx, node: Node) -> str {
         }
         let tmp = wasm_temp(ctx, "i32")
         let addr = "    local.get " + tmp + "\n" +
-            "    i32.const " + str(4 + 8 * pos_at) + "\n" +
+            "    i32.const " +
+            str(4 + 8 * wasm_field_slot(ctx, record, pos_at)) +
+            "\n" +
             "    i32.add\n"
         return wasm_expr(ctx, target.kids[0], "") +
             "    local.set " + tmp + "\n" + addr +
@@ -167,7 +182,9 @@ fn wasm_stmt_let_pattern(ctx: WasmCtx, node: Node) -> str {
             }
             part_ty = record.field_types[found]
             load = "    local.get " + tmp + "\n" +
-                "    i32.const " + str(4 + 8 * found) + "\n" +
+                "    i32.const " +
+                str(4 + 8 * wasm_field_slot(ctx, record,
+                    found)) + "\n" +
                 "    i32.add\n" + wasm_slot_load(part_ty)
         } else if wasm_is_tuple(ty) {
             let elems = wasm_tuple_elems(ty)
@@ -191,7 +208,8 @@ fn wasm_stmt_let_pattern(ctx: WasmCtx, node: Node) -> str {
             code += load + "    drop\n"
         } else {
             let wat = wasm_declare(ctx, name, part_ty)
-            code += load + "    local.set " + wat + "\n"
+            code += wasm_store_declared(ctx, name, part_ty,
+                wat, load)
         }
         i += 1
     }

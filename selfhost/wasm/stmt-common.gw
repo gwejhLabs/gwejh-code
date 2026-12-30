@@ -32,10 +32,43 @@ fn wasm_block(ctx: WasmCtx, kids: [Node]) -> str {
 }
 
 fn wasm_declare(ctx: WasmCtx, name: str, ty: str) -> str {
+    return wasm_declare_cell(ctx, name, ty,
+        wasm_list_has(ctx.cell_names, name))
+}
+
+// Declare a local; a cell local holds a pointer to a
+// one-slot heap object (see ctx.gw).
+fn wasm_declare_cell(ctx: WasmCtx, name: str, ty: str,
+cell: bool) -> str {
     let wat = "$v" + str(wasm_fresh(ctx)) + "_" + name
     ctx.local_decls = append(ctx.local_decls,
-        " (local " + wat + " " + wasm_wat_type(ty) + ")")
-    wasm_scope_push(ctx, name, ty, wat)
+        " (local " + wat + " " +
+        (cell ? "i32" : wasm_wat_type(ty)) + ")")
+    wasm_scope_push_cell(ctx, name, ty, wat, cell)
     return wat
+}
+
+// Code storing the value code leaves on the stack into a
+// declared local, allocating its cell when it has one. The
+// declaration must be the innermost binding of the name.
+fn wasm_store_declared(ctx: WasmCtx, name: str, ty: str,
+wat: str, code: str) -> str {
+    let bound = wasm_scope_lookup(ctx, name)
+    if bound == "" || !wasm_bound_cell(bound) ||
+        wasm_bound_wat(bound) != wat {
+        return code + "    local.set " + wat + "\n"
+    }
+    wasm_need_helper(ctx, "arr")
+    let tmp = wasm_temp(ctx, wasm_wat_type(ty))
+    return code + "    local.set " + tmp + "\n" +
+        "    i32.const 1\n" +
+        "    call $gw_arr_alloc\n" +
+        "    local.set " + wat + "\n" +
+        "    local.get " + wat + "\n" +
+        "    i32.const 4\n" +
+        "    i32.add\n" +
+        "    local.get " + tmp + "\n" +
+        wasm_slot_encode(ty) +
+        "    i64.store\n"
 }
 

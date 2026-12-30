@@ -1,0 +1,41 @@
+// Inheritance, interfaces, and traits with dynamic dispatch
+// through the concrete-type tag. Superset case: `gw wasm`
+// refuses them, so check-wasm.sh compares against `gw run`.
+interface Speaker {
+    fn speak() -> str
+}
+trait Greeter {
+    fn name() -> str
+    fn greet() -> str = "hello, " + self.name()
+}
+record Animal implements Speaker, Greeter {
+    label: str,
+    fn name() -> str = self.label
+    fn speak() -> str = "..."
+    fn describe() -> str = self.label + " says " + self.speak()
+}
+record Dog extends Animal {
+    breed: str,
+    fn speak() -> str = "woof"
+}
+record Cat extends Animal {
+    fn speak() -> str = "meow"
+}
+fn announce(s: Speaker) -> str = s.speak()
+fn label_of(a: Animal) -> str = a.describe()
+let d = Dog{label: "Bimo", breed: "mixed"}
+let c = Cat{label: "Mimi"}
+print(d)
+print(d.greet())
+print(d.breed)
+print(announce(d))
+print(announce(c))
+print(label_of(d))
+let animals: [Animal] = [d, c]
+for a in animals { print(a.speak()) }
+let s: Speaker = d
+print(s)
+print(s.speak())
+let a: Animal = d
+print(a)
+print(str(a == Animal{label: "Bimo"}))

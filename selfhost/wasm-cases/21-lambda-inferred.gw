@@ -1,0 +1,16 @@
+// Lambdas without a return type annotation; the return type
+// is inferred from the first return at the creation site.
+// Superset case: `gw wasm` refuses lambdas altogether.
+let double = fn(x: int) { return x * 2 }
+print(double(21))
+let greet = fn() { print("hi") }
+greet()
+print(greet)
+fn apply(f: fn(int) -> int, x: int) -> int = f(x)
+print(apply(fn(x: int) { return x + 1 }, 4))
+let label = fn(x: int) {
+    if x > 0 { return "pos" }
+    return "neg"
+}
+print(label(1))
+print(label(-1))

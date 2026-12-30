@@ -1,0 +1,350 @@
+// Part of the self-hosting Wasm backend (import group):
+// loading the entry file plus its imports. Local files are
+// resolved relative to the importing file, pkg: imports
+// through .gw-packages searched upward, and std: modules are
+// inlined from the same source texts the C emitter uses
+// (emit/std-sources.gw), so semantics follow the native
+// source. Diamond and cyclic imports load once. Imported
+// declarations are kept only when reachable from the entry
+// program, so an unused std function outside the subset does
+// not refuse a program that never calls it; a reachable one
+// still refuses by name at collect or emit time. Lambdas in
+// imported files are renamed, since their position-based
+// names can collide with the entry file's. Not a standalone
+// program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "../emit/std-sources.gw"
+
+record WasmLoader {
+    seen: [str],
+    entry: [Node],
+    imported: [Node],
+    counter: int
+}
+
+// The inline source of a std: module, or "" when the module
+// is not inlined (queue/http/https/db/task/ws/ai/time/uuid/
+// base32/jsonpath need runtime services the Wasm host does
+// not provide).
+fn wasm_std_source(path: str) -> str {
+    if path == "std:math" { return std_source_math() }
+    if path == "std:path" { return std_source_path() }
+    if path == "std:text" { return std_source_text() }
+    if path == "std:color" { return std_source_color() }
+    if path == "std:xml" { return std_source_xml() }
+    if path == "std:set" { return std_source_set() }
+    if path == "std:csv" { return std_source_csv() }
+    if path == "std:hash" { return std_source_hash() }
+    if path == "std:fuzzy" { return std_source_fuzzy() }
+    if path == "std:stack" { return std_source_stack() }
+    if path == "std:deque" { return std_source_deque() }
+    if path == "std:dotenv" { return std_source_dotenv() }
+    if path == "std:retry" { return std_source_retry() }
+    if path == "std:validate" { return std_source_validate() }
+    if path == "std:semver" { return std_source_semver() }
+    if path == "std:cache" { return std_source_cache() }
+    if path == "std:heap" { return std_source_heap() }
+    if path == "std:sql" { return std_source_sql() }
+    if path == "std:config" { return std_source_config() }
+    if path == "std:log" { return std_source_log() }
+    if path == "std:ui" { return std_source_ui() }
+    if path == "std:image" { return std_source_image() }
+    if path == "std:audio" { return std_source_audio() }
+    if path == "std:glob" { return std_source_glob() }
+    if path == "std:graph" { return std_source_graph() }
+    if path == "std:unionfind" {
+        return std_source_unionfind()
+    }
+    if path == "std:bitset" { return std_source_bitset() }
+    if path == "std:roman" { return std_source_roman() }
+    if path == "std:money" { return std_source_money() }
+    if path == "std:geo" { return std_source_geo() }
+    if path == "std:units" { return std_source_units() }
+    if path == "std:ratelimit" {
+        return std_source_ratelimit()
+    }
+    if path == "std:diff" { return std_source_diff() }
+    if path == "std:bloom" { return std_source_bloom() }
+    if path == "std:trie" { return std_source_trie() }
+    return ""
+}
+
+// The path of an import node: import "path" with escapes.
+fn wasm_import_path(node: Node) -> str {
+    let raw = substr(node.text, 8, len(node.text) - 1)
+    let out = ""
+    let data = bytes(raw)
+    let i = 0
+    while i < len(data) {
+        if data[i] == 92 && i + 1 < len(data) {
+            i += 1
+            if data[i] == 110 { out += "\n" }
+            else if data[i] == 116 { out += "\t" }
+            else { out += substr(raw, i, i + 1) }
+        } else {
+            out += substr(raw, i, i + 1)
+        }
+        i += 1
+    }
+    return out
+}
+
+fn wasm_canon_path(path: str) -> str {
+    if path_is_absolute(path) { return path_clean(path) }
+    return path_clean(path_join(cwd(), path))
+}
+
+// Rename imported lambdas in one module's declarations.
+fn wasm_rename_lambdas(loader: WasmLoader,
+decls: [Node]) -> void {
+    let olds: [str] = []
+    let news: [str] = []
+    for decl in decls {
+        if decl.kind == "fn" &&
+            starts_with(wasm_rest(decl), "__lambda_") {
+            loader.counter += 1
+            olds = append(olds, wasm_rest(decl))
+            news = append(news, wasm_rest(decl) + "__imp" +
+                str(loader.counter))
+        }
+    }
+    if len(olds) == 0 { return }
+    for decl in decls {
+        wasm_rename_lambda_refs(decl, olds, news)
+    }
+}
+
+fn wasm_rename_lambda_refs(node: Node, olds: [str],
+news: [str]) -> void {
+    if node.kind == "var" || node.kind == "fn" {
+        let rest = wasm_rest(node)
+        let i = 0
+        while i < len(olds) {
+            if rest == olds[i] {
+                node.text = node.kind + " " + news[i]
+            }
+            i += 1
+        }
+    }
+    for kid in node.kids {
+        wasm_rename_lambda_refs(kid, olds, news)
+    }
+}
+
+fn wasm_load_module(loader: WasmLoader, module: Node,
+is_entry: bool, label: str, dir: str) -> void {
+    let decls: [Node] = []
+    for kid in module.kids {
+        if kid.kind == "import" {
+            let imp = wasm_import_path(kid)
+            if starts_with(imp, "std:") {
+                if wasm_list_has(loader.seen, imp) {
+                    continue
+                }
+                loader.seen = append(loader.seen, imp)
+                let source = wasm_std_source(imp)
+                if source == "" {
+                    wasm_fail("import " + imp +
+                        " (not inlined for Wasm)")
+                    return
+                }
+                let sub = parse_module_text(source)
+                if sub.kind == "error" {
+                    print(imp + ": " + sub.text)
+                    exit(1)
+                }
+                wasm_load_module(loader, sub, false, imp, dir)
+                continue
+            }
+            let target = path_join(dir, imp)
+            if starts_with(imp, "pkg:") {
+                let rest = substr(imp, 4, len(imp))
+                let search = wasm_canon_path(dir)
+                let found = ""
+                let hops = 0
+                while hops < 8 && found == "" {
+                    let cand = path_join(path_join(search,
+                        ".gw-packages"), rest)
+                    if is_file(cand) { found = cand }
+                    let parent = path_dirname(search)
+                    if parent == search { hops = 8 }
+                    search = parent
+                    hops += 1
+                }
+                if found == "" {
+                    wasm_fail("import " + imp +
+                        " (package not found; run gw pkg add)")
+                    return
+                }
+                target = found
+            }
+            wasm_load_file(loader, target, false)
+        } else if kid.kind == "toplevel" {
+            if !is_entry && len(kid.kids) > 0 {
+                wasm_fail("import " + label +
+                    " (imported files hold declarations " +
+                    "only, not top-level statements)")
+                return
+            }
+            if is_entry {
+                decls = append(decls, kid)
+            }
+        } else if kid.kind == "fn" && !is_entry &&
+            wasm_rest(kid) == "main" {
+            wasm_fail("import " + label +
+                " (imported files hold declarations only, " +
+                "not main)")
+            return
+        } else {
+            decls = append(decls, kid)
+        }
+    }
+    if is_entry {
+        for decl in decls {
+            loader.entry = append(loader.entry, decl)
+        }
+    } else {
+        wasm_rename_lambdas(loader, decls)
+        for decl in decls {
+            loader.imported = append(loader.imported, decl)
+        }
+    }
+}
+
+fn wasm_load_file(loader: WasmLoader, path: str,
+is_entry: bool) -> void {
+    let canon = wasm_canon_path(path)
+    if wasm_list_has(loader.seen, canon) { return }
+    loader.seen = append(loader.seen, canon)
+    if !is_file(path) {
+        print("error: cannot read '" + path + "'")
+        exit(1)
+    }
+    let module = parse_module_text(read_file(path))
+    if module.kind == "error" {
+        print(path + ": " + module.text)
+        exit(1)
+    }
+    wasm_load_module(loader, module, is_entry, path,
+        path_dirname(path))
+}
+
+// Identifier tokens of a text.
+fn wasm_idents(text: str) -> [str] {
+    let out: [str] = []
+    let data = bytes(text)
+    let start = -1
+    let i = 0
+    while i <= len(data) {
+        let ok = false
+        if i < len(data) {
+            let b = data[i]
+            ok = (b >= 65 && b <= 90) ||
+                (b >= 97 && b <= 122) || b == 95 ||
+                (b >= 48 && b <= 57)
+        }
+        if ok && start < 0 {
+            start = i
+        }
+        if !ok && start >= 0 {
+            out = append(out, substr(text, start, i))
+            start = -1
+        }
+        i += 1
+    }
+    return out
+}
+
+// Names a declaration tree references.
+fn wasm_collect_refs(node: Node, refs: [str]) -> [str] {
+    let kind = node.kind
+    if kind == "call" || kind == "var" ||
+        kind == "record-lit" {
+        let name = wasm_generic_name_part(wasm_rest(node))
+        if !wasm_list_has(refs, name) {
+            refs = append(refs, name)
+        }
+    } else if kind == "method" || kind == "field" ||
+        kind == "opt-field" {
+        let name = wasm_rest(node)
+        if ends_with(name, " optional") {
+            name = substr(name, 0, len(name) - 9)
+        }
+        if !wasm_list_has(refs, name) {
+            refs = append(refs, name)
+        }
+    } else if kind == "param" || kind == "returns" ||
+        kind == "let" || kind == "const" || kind == "record" ||
+        kind == "interface" || kind == "trait" ||
+        kind == "enum" || kind == "fn" {
+        for name in wasm_idents(node.text) {
+            if !wasm_list_has(refs, name) {
+                refs = append(refs, name)
+            }
+        }
+    }
+    for kid in node.kids {
+        refs = wasm_collect_refs(kid, refs)
+    }
+    return refs
+}
+
+// Whether an imported declaration is referenced.
+fn wasm_decl_referenced(decl: Node, refs: [str]) -> bool {
+    let rest = wasm_rest(decl)
+    if decl.kind == "fn" {
+        let name = wasm_generic_name_part(rest)
+        if wasm_list_has(refs, name) { return true }
+        let dot = index_of(name, ".")
+        if dot >= 0 {
+            let mname = substr(name, dot + 1, len(name))
+            if wasm_list_has(refs, mname) { return true }
+        }
+        return false
+    }
+    if decl.kind == "extern" {
+        let parts = split(rest, " ")
+        return wasm_list_has(refs, parts[len(parts) - 1])
+    }
+    let name = wasm_generic_name_part(rest)
+    let space = index_of(name, " ")
+    if space >= 0 {
+        name = substr(name, 0, space)
+    }
+    return wasm_list_has(refs, name)
+}
+
+// The imported declarations reachable from the entry program.
+fn wasm_kept_imports(loader: WasmLoader) -> [Node] {
+    let refs: [str] = []
+    for decl in loader.entry {
+        refs = wasm_collect_refs(decl, refs)
+    }
+    let kept: [Node] = []
+    let kept_at: [int] = []
+    let progress = true
+    while progress {
+        progress = false
+        let i = 0
+        while i < len(loader.imported) {
+            let already = false
+            for kept_idx in kept_at {
+                if kept_idx == i { already = true }
+            }
+            if !already &&
+                wasm_decl_referenced(loader.imported[i],
+                    refs) {
+                kept_at = append(kept_at, i)
+                kept = append(kept, loader.imported[i])
+                refs = wasm_collect_refs(loader.imported[i],
+                    refs)
+                progress = true
+            }
+            i += 1
+        }
+    }
+    return kept
+}
