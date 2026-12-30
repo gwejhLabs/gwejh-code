@@ -227,6 +227,49 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "static __attribute__((unused)) int gw_append_file(const char *path, const char *text) {\n"
     out = out + "    return gw_write_file_mode(path, text, \"a\");\n"
     out = out + "}\n"
+    // File builtins mirroring the native runtime (runtime/gw.c
+    // gc_copy_file / gc_make_dir / gc_chmod_file / gc_home_dir):
+    // binary copy capped at 1 GiB, make_dir creates parents and
+    // is true only when the result is a directory, chmod mode
+    // must be 0..07777, home_dir is $HOME or "".
+    out = out + "static __attribute__((unused)) int gw_copy_file(const char *from, const char *to) {\n" +
+        "    FILE *in = fopen(from, \"rb\");\n" +
+        "    if (!in) return 0;\n" +
+        "    FILE *out_f = fopen(to, \"wb\");\n" +
+        "    if (!out_f) { fclose(in); return 0; }\n" +
+        "    char buf[65536]; size_t n; int ok = 1;\n" +
+        "    long long total = 0;\n" +
+        "    while ((n = fread(buf, 1, sizeof buf, in)) > 0) {\n" +
+        "        total += (long long)n;\n" +
+        "        if (total > 1073741824LL || fwrite(buf, 1, n, out_f) != n) { ok = 0; break; }\n" +
+        "    }\n" +
+        "    if (ferror(in)) ok = 0;\n" +
+        "    fclose(in);\n" +
+        "    if (fclose(out_f) != 0) ok = 0;\n" +
+        "    return ok;\n}\n"
+    out = out + "static __attribute__((unused)) int gw_make_dir(const char *path) {\n" +
+        "    if (!path[0]) return 0;\n" +
+        "    size_t len = strlen(path);\n" +
+        "    char *copy = (char *)malloc(len + 1);\n" +
+        "    memcpy(copy, path, len + 1);\n" +
+        "    for (char *at = copy + 1; *at; ++at) {\n" +
+        "        if (*at == '/') {\n" +
+        "            *at = 0;\n" +
+        "            if (mkdir(copy, 0777) != 0 && errno != EEXIST) { free(copy); return 0; }\n" +
+        "            *at = '/';\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if (mkdir(copy, 0777) != 0 && errno != EEXIST) { free(copy); return 0; }\n" +
+        "    struct stat st;\n" +
+        "    int ok = stat(copy, &st) == 0 && S_ISDIR(st.st_mode);\n" +
+        "    free(copy);\n" +
+        "    return ok;\n}\n"
+    out = out + "static __attribute__((unused)) int gw_chmod_file(const char *path, long long mode) {\n" +
+        "    if (mode < 0 || mode > 07777) return 0;\n" +
+        "    return chmod(path, (mode_t)mode) == 0;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_home_dir(void) {\n" +
+        "    const char *home = getenv(\"HOME\");\n" +
+        "    return home ? home : \"\";\n}\n"
     out = out + "static __attribute__((unused)) int gw_write_bytes(const char *path, GwBytes data) {\n" +
         "    FILE *f = fopen(path, \"wb\");\n" +
         "    if (!f) return 0;\n" +

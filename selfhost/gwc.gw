@@ -18,8 +18,9 @@
 //   gwc emit-wasm file.gw             print WAT (no check first)
 //   gwc ast file.gw                   print AST text
 //   gwc lex file.gw                   print one token per line
-//   gwc build [--no-check] file.gw output
-//   gwc run [--no-check] file.gw [-- program-args...]
+//   gwc build [--no-check] [--release] [--static]
+//             file.gw [-o output | output]
+//   gwc run [--no-check] [--static] file.gw [-- program-args...]
 //   gwc fmt file.gw [--check]         format in place, or check
 //   gwc pkg init|add NAME SOURCE [VERSION]|install|verify|list
 //   gwc lsp                           language server over stdio
@@ -35,8 +36,26 @@
 // (initialize, diagnostics, formatting, hover, completion,
 // definition, references, rename, document symbols, and
 // semantic tokens) live in tools/*.gw and mirror the Rust
-// tools; git/registry package sources stay outside, as
-// does the native backend. The Wasm backend is the wasm.gw subset (records,
+// tools; git/registry package sources stay outside. The
+// native backend is the cc pathway below: default builds use
+// -std=c99 -O2 with function/data sections, --release adds
+// -O3, -Wl,--gc-sections, and stripping (-s), and --static
+// adds -static through $GW_MUSL_CC, a probed musl-gcc, $CC,
+// or plain cc, in that order -- so a static binary is a musl
+// binary only when a musl cc is actually present, and a
+// static glibc binary otherwise; there is no embedded
+// TinyCC/musl payload like the Rust gw on Linux x86-64.
+// build/run share a cache keyed by SHA-256 over the entry
+// source plus every transitively imported file (relative and
+// pkg: resolved like the loader, std: by name), the check/
+// release/static mode, and the cc name, mirroring the gw CLI
+// cache: a hit skips check, emit, and cc. GW_CACHE_DIR
+// overrides the location ($XDG_CACHE_HOME/gwejh-code-gwc or
+// ~/.cache/gwejh-code-gwc) and GW_NO_CACHE=1 disables it.
+// The emitted C runtime is the emit/*.gw template text; its
+// first line is a gw-runtime marker carrying the SHA-256 of
+// the exact header that follows, verified before cc runs.
+// The Wasm backend is the wasm.gw subset (records,
 // enums, maps, optionals, results, tuples, match, and closures
 // included; generic/inherited records and imports refused), and
 // producing the first gwc binary still needs the Rust bootstrap
@@ -124,15 +143,15 @@ import "wasm/main.gw"
 
 fn gwc_usage() -> str {
     return "usage: gwc <check|emit|emit-wasm|ast|lex> file.gw\n"
-    + "       gwc build [--no-check] file.gw output\n"
-    + "       gwc run [--no-check] file.gw [-- program-args...]\n"
+    + "       gwc build [--no-check] [--release] [--static] file.gw [-o output | output]\n"
+    + "       gwc run [--no-check] [--static] file.gw [-- program-args...]\n"
     + "       gwc fmt file.gw [--check] | gwc pkg ... | gwc lsp\n"
     + "  check  type-check the subset, print ok or the error\n"
     + "  emit   print the subset C to stdout (no check first)\n"
     + "  emit-wasm  print the subset WAT to stdout (no check first)\n"
     + "  ast    print the AST text\n"
     + "  lex    print one token per line\n"
-    + "  build  check, emit, then cc: build the output binary\n"
+    + "  build  check, emit, then cc (-O2; --release -O3+gc+strip, --static)\n"
     + "  run    check, emit, cc, then execute the program\n"
     + "  fmt    format a file in place (or --check)\n"
     + "  pkg    init|add NAME SOURCE [VERSION]|install|verify|list\n"
@@ -153,29 +172,232 @@ fn gwc_env_positive(name: str, fallback: int) -> int {
     return fallback
 }
 
-// Check (unless skipped), emit in-process, write the C to
-// c_path, and let cc build bin_path. Returns 0 on success; on
-// cc failure reports to stderr, removes both temporaries, and
-// returns cc's exit code (124 on timeout). A check/emit refusal
-// exits the process directly with that stage's message, before
-// any temporary is written.
+// ---- native backend: cc pathway, cache, runtime marker ----
+
+// The cc for a build. $CC always wins for a plain build. For
+// --static, $GW_MUSL_CC wins, then a probed musl-gcc (the
+// musl pathway), then $CC, then plain cc -static (static
+// glibc where its archives exist). Probing runs the candidate
+// with --version; a missing candidate exits nonzero.
+fn gwc_cc_name(static_link: bool) -> str {
+    if static_link && env("GW_MUSL_CC") != "" {
+        return env("GW_MUSL_CC")
+    }
+    if static_link && env("CC") == "" {
+        for cand in ["musl-gcc", "x86_64-linux-musl-gcc",
+            "aarch64-linux-musl-gcc"] {
+            let probe = run_cmd([cand, "--version"], 5000, 65536)
+            if probe[0] == 0 { return cand }
+        }
+    }
+    if env("CC") != "" { return env("CC") }
+    return "cc"
+}
+
+fn gwc_cache_dir() -> str {
+    if env("GW_NO_CACHE") != "" { return "" }
+    if env("GW_CACHE_DIR") != "" { return env("GW_CACHE_DIR") }
+    if env("XDG_CACHE_HOME") != "" {
+        return path_join(env("XDG_CACHE_HOME"), "gwejh-code-gwc")
+    }
+    if env("HOME") != "" {
+        return path_join(path_join(env("HOME"), ".cache"),
+            "gwejh-code-gwc")
+    }
+    return ""
+}
+
+// Cache material: entry plus every transitively imported
+// file, resolved exactly like load_emit_module (relative to
+// the importer, pkg: searched upward for .gw-packages, std:
+// recorded by name because its source is embedded in this
+// binary and covered by the cache version). Any missing or
+// unparseable file makes the material empty: no cache lookup,
+// and the normal check/emit stage reports the real error.
+record GwcMaterial {
+    seen: [str],
+    text: str,
+    ok: bool
+}
+
+fn gwc_material_walk(mat: GwcMaterial, path: str) -> void {
+    if !mat.ok { return }
+    let canon = canon_path(path)
+    if canon in mat.seen { return }
+    mat.seen = append(mat.seen, canon)
+    if !is_file(path) { mat.ok = false; return }
+    let content = read_file(path)
+    mat.text = mat.text + chr(1) + "file" + chr(1) + canon
+        + chr(1) + str(len(content)) + chr(1) + content
+    let module = parse_module_text(content)
+    if module.kind == "error" { mat.ok = false; return }
+    for kid in module.kids {
+        if kid.kind != "import" { continue }
+        let imp = import_path_of(kid)
+        if starts_with(imp, "std:") {
+            mat.text = mat.text + chr(1) + "std" + chr(1) + imp
+            continue
+        }
+        let target = path_join(path_dirname(path), imp)
+        if starts_with(imp, "pkg:") {
+            let rest = substr(imp, 4, len(imp))
+            let dir = canon_path(path_dirname(path))
+            let found = ""
+            let hops = 0
+            while hops < 8 && found == "" {
+                let cand = path_join(path_join(dir,
+                    ".gw-packages"), rest)
+                if is_file(cand) { found = cand }
+                let parent = path_dirname(dir)
+                if parent == dir { hops = 8 }
+                dir = parent
+                hops += 1
+            }
+            if found == "" { mat.ok = false; return }
+            target = found
+        }
+        gwc_material_walk(mat, target)
+        if !mat.ok { return }
+    }
+}
+
+// Cache key, or "" when caching is off or the material could
+// not be collected. Mode and cc are part of the key, and the
+// check mode is too: a --no-check build must never satisfy a
+// later checked build of the same source.
+fn gwc_cache_key(src: str, do_check: bool, release: bool,
+static_link: bool, cc: str) -> str {
+    if gwc_cache_dir() == "" { return "" }
+    let empty_seen: [str] = []
+    let mat = GwcMaterial{seen: empty_seen, text: "", ok: true}
+    gwc_material_walk(mat, src)
+    if !mat.ok { return "" }
+    let material = "gwc-cache-v1" + chr(1) + "src" + chr(1) + src
+        + chr(1) + "check" + chr(1) + (do_check ? "1" : "0")
+        + chr(1) + "release" + chr(1) + (release ? "1" : "0")
+        + chr(1) + "static" + chr(1) + (static_link ? "1" : "0")
+        + chr(1) + "cc" + chr(1) + cc + mat.text
+    return hex(sha256(bytes(material)))
+}
+
+fn gwc_cache_path(key: str) -> str {
+    if key == "" || gwc_cache_dir() == "" { return "" }
+    return path_join(gwc_cache_dir(), key)
+}
+
+// A cache entry is trusted only when it is a plausible
+// executable for this host family: over 4 KiB with an ELF or
+// Mach-O magic, like the gw cache validation. Anything else
+// is a miss and gets rebuilt over.
+fn gwc_cache_valid(path: str) -> bool {
+    if !is_file(path) { return false }
+    let data = read_bytes(path)
+    if len(data) <= 4096 { return false }
+    if data[0] == 127 && data[1] == 69 && data[2] == 76
+        && data[3] == 70 { return true }
+    if data[0] == 254 && data[1] == 237 && data[2] == 250
+        && (data[3] == 206 || data[3] == 207) { return true }
+    if data[0] == 207 && data[1] == 250 && data[2] == 237
+        && data[3] == 254 { return true }
+    if data[0] == 202 && data[1] == 254 && data[2] == 186
+        && data[3] == 190 { return true }
+    return false
+}
+
+fn gwc_cache_fetch(key: str, bin_path: str) -> bool {
+    let path = gwc_cache_path(key)
+    if path == "" || !gwc_cache_valid(path) { return false }
+    if !copy_file(path, bin_path) { return false }
+    return chmod_file(bin_path, 493)
+}
+
+fn gwc_cache_store(key: str, bin_path: str) -> void {
+    let path = gwc_cache_path(key)
+    if path == "" { return }
+    if !make_dir(gwc_cache_dir()) { return }
+    let tmp = path + ".tmp-" + substr(hex(sha256(bytes(
+        bin_path + str(now_ms())))), 0, 12)
+    if copy_file(bin_path, tmp) {
+        chmod_file(tmp, 493)
+        if !rename_file(tmp, path) { delete_file(tmp) }
+    }
+}
+
+// Verify the embedded-runtime marker emit_program stamps on
+// the C: first line "/* gw-runtime: selfhost-gw/1 sha256:H
+// bytes:N */", where H is the SHA-256 of the N header bytes
+// that follow. A mismatch means the runtime text in this
+// binary is not the runtime text being compiled; refuse.
+fn gwc_verify_runtime(c_text: str) -> bool {
+    let prefix = "/* gw-runtime: selfhost-gw/1 sha256:"
+    if !starts_with(c_text, prefix) { return false }
+    let nl = index_of(c_text, "\n")
+    if nl < 0 { return false }
+    let line = substr(c_text, 0, nl)
+    let bytes_at = index_of(line, " bytes:")
+    if bytes_at < 0 { return false }
+    let want = substr(line, len(prefix), bytes_at)
+    let count_text = substr(line, bytes_at + 7, len(line) - 3)
+    let parsed = parse_int_try(count_text)
+    if len(parsed) != 1 || parsed[0] <= 0 { return false }
+    let header = substr(c_text, nl + 1, nl + 1 + parsed[0])
+    if len(header) != parsed[0] { return false }
+    return hex(sha256(bytes(header))) == want
+}
+
+// Cache lookup first (a hit skips check, emit, and cc, like
+// the gw CLI cache); otherwise check (unless skipped), emit
+// in-process, verify the embedded-runtime marker, write the
+// C to c_path, and let cc build bin_path. Returns 0 on a
+// fresh build, -2 on a cache hit; on cc failure reports to
+// stderr, removes both temporaries, and returns cc's exit
+// code (124 on timeout). A check/emit refusal exits the
+// process directly with that stage's message, before any
+// temporary is written.
 fn gwc_emit_cc(src: str, c_path: str, bin_path: str,
-label: str, do_check: bool) -> int {
+label: str, do_check: bool, release: bool,
+static_link: bool) -> int {
+    let cc = gwc_cc_name(static_link)
+    let key = gwc_cache_key(src, do_check, release,
+        static_link, cc)
+    if gwc_cache_fetch(key, bin_path) { return -2 }
     if do_check { check_program(src) }
     let c_text = emit_program(src)
+    if !gwc_verify_runtime(c_text) {
+        gwc_write_err("error: gwc " + label
+        + ": embedded runtime marker does not verify for '"
+        + src + "'; refusing to compile\n")
+        return 1
+    }
     if !write_file(c_path, c_text) {
         delete_file(c_path)
         gwc_write_err("error: gwc " + label
         + ": cannot write temporary C '" + c_path + "'\n")
         return 1
     }
-    let cc = env("CC")
-    if cc == "" { cc = "cc" }
     let timeout_ms = gwc_env_positive("GW_DRIVER_TIMEOUT_MS",
         120000)
     let max_output = gwc_env_positive("GW_DRIVER_MAX_OUTPUT",
         67108864)
-    let cc_args = [cc, "-o", bin_path, c_path]
+    // Native flags, mirroring gw: the cc pathway in
+    // src/backend.rs compiles -O2 by default and -O3 for
+    // --release; release also garbage-collects sections and
+    // strips, like the gw --release link. --static is the
+    // only addition, and it is not -nostdlib: the emitted C
+    // needs the libc of whichever cc gwc_cc_name picked.
+    let cc_args = [cc, "-std=c99",
+        release ? "-O3" : "-O2",
+        "-ffunction-sections", "-fdata-sections"]
+    if release {
+        cc_args = append(cc_args, "-Wl,--gc-sections")
+        cc_args = append(cc_args, "-s")
+    }
+    if static_link {
+        cc_args = append(cc_args, "-static")
+    }
+    cc_args = append(cc_args, "-o")
+    cc_args = append(cc_args, bin_path)
+    cc_args = append(cc_args, c_path)
     for flag in gw_link_flags(c_text) {
         cc_args = append(cc_args, flag)
     }
@@ -193,6 +415,11 @@ label: str, do_check: bool) -> int {
         gwc_write_err("error: gwc " + label + ": cc ('" + cc
         + "') failed building '" + src + "' (exit "
         + str(built[0]) + ")\n")
+        if static_link {
+            gwc_write_err("error: gwc " + label
+            + ": --static needs a static libc for '" + cc
+            + "' (install musl-gcc, or set GW_MUSL_CC/CC)\n")
+        }
         gwc_write_err(built[1])
         gwc_write_err(built[2])
         if built[0] < 0 { return 1 }
@@ -200,10 +427,12 @@ label: str, do_check: bool) -> int {
     }
     gwc_write_err(built[1])
     gwc_write_err(built[2])
+    gwc_cache_store(key, bin_path)
     return 0
 }
 
-fn gwc_build(src: str, out: str, do_check: bool) -> void {
+fn gwc_build(src: str, out: str, do_check: bool,
+release: bool, static_link: bool) -> void {
     if src == out {
         gwc_write_err("error: gwc build: output is the source '"
         + src + "'; refusing to overwrite it\n")
@@ -223,18 +452,20 @@ fn gwc_build(src: str, out: str, do_check: bool) -> void {
         exit(1)
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "build",
-        do_check)
-    if code != 0 { exit(code) }
+        do_check, release, static_link)
+    if code != 0 && code != -2 { exit(code) }
     if !rename_file(bin_path, out) {
         delete_file(bin_path)
         gwc_write_err("error: gwc build: cannot move '"
         + bin_path + "' to '" + out + "'\n")
         exit(1)
     }
-    write_str("build ok: " + out + "\n")
+    write_str("build ok: " + out
+    + (code == -2 ? " (cached)" : "") + "\n")
 }
 
-fn gwc_run(src: str, prog_args: [str], do_check: bool) -> void {
+fn gwc_run(src: str, prog_args: [str], do_check: bool,
+static_link: bool) -> void {
     let c_path = src + ".gw-run.c"
     let bin_path = src + ".gw-run-bin"
     if exists(c_path) || exists(bin_path) {
@@ -244,8 +475,8 @@ fn gwc_run(src: str, prog_args: [str], do_check: bool) -> void {
         exit(1)
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "run",
-        do_check)
-    if code != 0 { exit(code) }
+        do_check, false, static_link)
+    if code != 0 && code != -2 { exit(code) }
     let exec_path = bin_path
     if count_substr(bin_path, "/") == 0 {
         exec_path = "./" + bin_path
@@ -287,18 +518,68 @@ fn main() {
     if len(argv) >= 2
     && (argv[0] == "build" || argv[0] == "run") {
         let do_check = true
+        let release = false
+        let static_link = false
+        let out_flag = ""
         let first = 1
-        if argv[1] == "--no-check" {
-            do_check = false
-            first = 2
-        }
-        if argv[0] == "build" {
-            if len(argv) != first + 2 {
+        while first < len(argv)
+            && starts_with(argv[first], "-")
+            && argv[first] != "--" {
+            if argv[first] == "--no-check" {
+                do_check = false
+            } else if argv[first] == "--release"
+                && argv[0] == "build" {
+                release = true
+            } else if argv[first] == "--static" {
+                static_link = true
+            } else if argv[first] == "-o"
+                && argv[0] == "build" && out_flag == ""
+                && first + 1 < len(argv) {
+                out_flag = argv[first + 1]
+                first += 1
+            } else {
                 gwc_write_err(gwc_usage())
                 exit(2)
             }
-            gwc_build(argv[first], argv[first + 1], do_check)
-            return
+            first += 1
+        }
+        if argv[0] == "build" {
+            // gw build takes its flags after the file too
+            // (gw build FILE [-o PATH] [--release]), so scan
+            // the rest: flags anywhere, positionals in order.
+            let positional: [str] = []
+            let scan = first
+            while scan < len(argv) {
+                if argv[scan] == "--no-check" {
+                    do_check = false
+                } else if argv[scan] == "--release" {
+                    release = true
+                } else if argv[scan] == "--static" {
+                    static_link = true
+                } else if argv[scan] == "-o" && out_flag == ""
+                    && scan + 1 < len(argv) {
+                    out_flag = argv[scan + 1]
+                    scan += 1
+                } else if starts_with(argv[scan], "-") {
+                    gwc_write_err(gwc_usage())
+                    exit(2)
+                } else {
+                    positional = append(positional, argv[scan])
+                }
+                scan += 1
+            }
+            if out_flag != "" && len(positional) == 1 {
+                gwc_build(positional[0], out_flag, do_check,
+                    release, static_link)
+                return
+            }
+            if out_flag == "" && len(positional) == 2 {
+                gwc_build(positional[0], positional[1],
+                    do_check, release, static_link)
+                return
+            }
+            gwc_write_err(gwc_usage())
+            exit(2)
         }
         if len(argv) < first + 1 {
             gwc_write_err(gwc_usage())
@@ -311,7 +592,7 @@ fn main() {
             prog_args = append(prog_args, argv[i])
             i += 1
         }
-        gwc_run(argv[first], prog_args, do_check)
+        gwc_run(argv[first], prog_args, do_check, static_link)
         return
     }
     if len(argv) >= 1 && argv[0] == "fmt" {

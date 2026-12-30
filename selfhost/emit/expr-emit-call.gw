@@ -1049,6 +1049,35 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         return "gw_read_file(" + emit_expr(node.kids[0], ctx) + ")"
     }
+    if name == "copy_file" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("copy_file needs str and str")
+        }
+        return emit_call2("gw_copy_file", node.kids[0], "str",
+            node.kids[1], "str", ctx)
+    }
+    if name == "make_dir" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("make_dir needs str")
+        }
+        return "gw_make_dir(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "chmod_file" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "int" {
+            return emit_fail("chmod_file needs str and int")
+        }
+        return emit_call2("gw_chmod_file", node.kids[0], "str",
+            node.kids[1], "int", ctx)
+    }
+    if name == "home_dir" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 0)
+        return "gw_home_dir()"
+    }
     if name == "write_file" || name == "append_file" {
         need_args(name, node, 2)
         if node_type(node.kids[0], ctx) != "str" ||
@@ -1137,8 +1166,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     }
     if name in ["bytes",
         "list_dir", "file_size",
-        "make_dir", "copy_file",
-        "home_dir", "temp_dir", "env_set", "env_has", "assert",
+        "temp_dir", "env_set", "env_has", "assert",
         "assert_eq", "type_name", "format",
         "split_ws", "unique", "array_contains", "first_opt",
         "last_opt", "get_or", "bool"] {

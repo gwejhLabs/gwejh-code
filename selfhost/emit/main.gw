@@ -928,7 +928,16 @@ fn emit_program(entry_path: str) -> str {
         "gw_argc = _gw_argc; gw_argv = _gw_argv;\n" + main_body +
         "return 0;\n}\n"
     collect_declared_types(ctx, record_names, loader.records)
-    return c_header(ctx, record_names, loader.fns) + typedefs +
+    // Embedded-runtime marker: the first line names the runtime
+    // source (the emit/*.gw templates above, not runtime/gw.c)
+    // and carries the SHA-256 and byte length of the exact
+    // c_header text that follows it, so a driver or a test can
+    // verify the embedded runtime byte for byte before cc runs.
+    let header = c_header(ctx, record_names, loader.fns)
+    let marker = "/* gw-runtime: selfhost-gw/1 sha256:" +
+        hex(sha256(bytes(header))) + " bytes:" +
+        str(len(header)) + " */\n"
+    return marker + header + typedefs +
         record_c(ctx, record_names) +
         emit_object_declarations(ctx) + rec_protos +
         nested_map_helpers(ctx) +
