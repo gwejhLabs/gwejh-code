@@ -16,10 +16,14 @@
 //! a [int?], [int!], or [[int]] is expected), records
 //! with int/float/bool/str/array/record/map/enum/optional/
 //! result fields (one 8-byte slot per field, passed and returned as a
-//! pointer), record methods, {str: int}, {str: float},
-//! {str: bool}, and {str: str} maps (a float value travels in
-//! the same 8-byte slot as its bit pattern, a bool or str value
-//! as its i32 in the low half; a handle cell
+//! pointer), record methods, and {str: T} maps for any supported
+//! value type T: {str: int}, {str: float}, {str: bool},
+//! {str: str}, {str: [int]}, {str: Record}, {str: Enum},
+//! {str: int?}, {str: int!}, and nested {str: {str: int}} (a
+//! float value travels in the same 8-byte slot as its bit
+//! pattern, every other non-int value as its i32 pointer or
+//! variant index in the low half, exactly like an array
+//! element; a handle cell
 //! pointing at a growable entry table, so growth is visible
 //! through every alias), enums (an i32 variant index; print and
 //! str give "Status.Done", int gives 0 for the first variant and
@@ -52,10 +56,12 @@
 //! for a [int?] (an optional inside a container prints as a
 //! 0/1-element array, a result as `[x]` or `[err, err]`, and
 //! an enum as its index, exactly as natively), and
-//! `Name{field: value}` for a record. A record type that
-//! contains itself keeps erroring by name there, as do slices,
-//! spread, comprehensions, and map values other than
-//! int/float/bool/str.
+//! `Name{field: value}` for a record, and a map value in its
+//! native slot form (`{a: [1, 2]}`, `{x: Item{name: pen}}`,
+//! `{x: 1}` for an enum, `{x: [5], y: []}` for optionals,
+//! `{x: {y: 1}}` nested). A record type that contains itself
+//! (also through a map) keeps erroring by name there, as do
+//! slices, spread, and comprehensions.
 //! Functions, locals,
 //! if/while/for-range/for-array/for-map, match, if-let, if-ok, `??`,
 //! `?.` field and method access, recursion, and print through
@@ -83,28 +89,31 @@ fn is_array_elem(ty: &Type, ctx: &Ctx) -> bool {
     *ty != Type::Void && supported(ty, ctx)
 }
 
-/// A map value type the subset carries: each fits the map's
-/// 8-byte slot (an int as itself, a float as its bit pattern, a
-/// bool or str pointer as its i32 in the low half).
-fn is_map_value(ty: &Type) -> bool {
-    matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Str)
+/// A map value type the subset carries: every supported
+/// non-void type, because each fits the map's 8-byte slot (an
+/// int as itself, a float as its bit pattern, and a bool, str,
+/// array, record, enum, optional, result, or nested map as its
+/// i32 pointer or variant index in the low half), the same
+/// argument as `is_array_elem`.
+fn is_map_value(ty: &Type, ctx: &Ctx) -> bool {
+    *ty != Type::Void && supported(ty, ctx)
 }
 
 /// Pack a map value on the stack into its i64 slot, if needed.
 fn map_slot_encode(ty: &Type) -> Option<&'static str> {
     match ty {
+        Type::Int => None,
         Type::Float => Some("i64.reinterpret_f64"),
-        Type::Bool | Type::Str => Some("i64.extend_i32_u"),
-        _ => None,
+        _ => Some("i64.extend_i32_u"),
     }
 }
 
 /// Unpack an i64 map slot on the stack back to the value type.
 fn map_slot_decode(ty: &Type) -> Option<&'static str> {
     match ty {
+        Type::Int => None,
         Type::Float => Some("f64.reinterpret_i64"),
-        Type::Bool | Type::Str => Some("i32.wrap_i64"),
-        _ => None,
+        _ => Some("i32.wrap_i64"),
     }
 }
 
@@ -112,7 +121,7 @@ fn supported(ty: &Type, ctx: &Ctx) -> bool {
     match ty {
         Type::Int | Type::Float | Type::Bool | Type::Str | Type::Void => true,
         Type::Array(inner) => is_array_elem(inner, ctx),
-        Type::Map(value) => is_map_value(value),
+        Type::Map(value) => is_map_value(value, ctx),
         // The parser spells every named type Record(name); an enum
         // name only becomes Type::Enum after checking, which the
         // wasm path does not run, so both spellings count here.
@@ -288,13 +297,14 @@ impl Ctx<'_> {
         Type::Void
     }
 
-    /// The element type of an array literal, from its items.
-    /// Items that need a type context of their own (`none`,
-    /// `ok(x)`/`err(x)`, an empty inner array) do not fix the
-    /// element type; a concrete sibling does, and an all-ok/err
-    /// literal fixes a result element from its two sides, as
-    /// natively (`[ok(1), err("x")]` is a [int!]).
-    fn array_elem_type(
+    /// The element or value type of an array or map literal,
+    /// from its items or values. Items that need a type context
+    /// of their own (`none`, `ok(x)`/`err(x)`, an empty inner
+    /// array or map) do not fix the type; a concrete sibling
+    /// does, and an all-ok/err literal fixes a result type from
+    /// its two sides, as natively (`[ok(1), err("x")]` is a
+    /// [int!], and `{"a": ok(1), "b": err("x")}` a {str: int!}).
+    fn literal_elem_type(
         &self,
         items: &[Expr],
         locals: &HashMap<String, Type>,
@@ -387,13 +397,25 @@ impl Ctx<'_> {
                             .into(),
                     );
                 }
-                Type::Array(Box::new(self.array_elem_type(items, locals, depth)?))
+                Type::Array(Box::new(
+                    self.literal_elem_type(items, locals, depth)?,
+                ))
             }
             ExprKind::Map(entries) => {
-                let first = entries.first().ok_or(
-                    "wasm subset: cannot infer the type of an empty map; annotate it, as in let m: {str: int} = {}",
-                )?;
-                Type::Map(Box::new(self.infer(&first.1, locals, depth)?))
+                if entries.is_empty() {
+                    return Err(
+                        "wasm subset: cannot infer the type of an empty map; annotate it, as in let m: {str: int} = {}"
+                            .into(),
+                    );
+                }
+                // The value type comes from the first value that
+                // fixes one, so `{"a": [], "b": [1]}` is a
+                // {str: [int]}, as natively.
+                let values: Vec<Expr> =
+                    entries.iter().map(|(_, value)| value.clone()).collect();
+                Type::Map(Box::new(
+                    self.literal_elem_type(&values, locals, depth)?,
+                ))
             }
             ExprKind::Record(name, _) => {
                 if !self.records.contains_key(name.as_str()) {
@@ -904,6 +926,16 @@ impl Emitter<'_> {
                 return self.array_literal(items, Some(&elem));
             }
         }
+        // A map literal takes the expected value type as the
+        // context for every value, which is what lets
+        // `{"a": [1, none]}` and `{"a": none}` emit against a
+        // {str: [int?]} or {str: int?}.
+        if let Type::Map(value) = expected {
+            if let ExprKind::Map(entries) = &e.kind {
+                let value = (**value).clone();
+                return self.map_literal(entries, Some(&value));
+            }
+        }
         // A ternary against a known type: each branch takes that
         // type as its context, as in `let ys: [int?] = c ? [1] :
         // [none, 2]`, where neither branch infers [int?] alone.
@@ -995,6 +1027,16 @@ impl Emitter<'_> {
                             return self.box_value(inner);
                         }
                     }
+                    // A map literal whose values need a context
+                    // (`{"a": none}` against a {str: int?}?)
+                    // boxes against the inner map type.
+                    if let ExprKind::Map(entries) = &e.kind {
+                        if let Type::Map(value) = &**inner {
+                            let value = (**value).clone();
+                            self.map_literal(entries, Some(&value))?;
+                            return self.box_value(inner);
+                        }
+                    }
                     let empty_literal = match &e.kind {
                         ExprKind::Array(items) => items.is_empty(),
                         ExprKind::Map(entries) => entries.is_empty(),
@@ -1037,7 +1079,7 @@ impl Emitter<'_> {
             Some(elem) => self.ctx.norm(elem),
             None => self
                 .ctx
-                .array_elem_type(items, &self.locals, 0)?,
+                .literal_elem_type(items, &self.locals, 0)?,
         };
         if !is_array_elem(&elem_ty, self.ctx) {
             return Err(format!(
@@ -1092,11 +1134,103 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// Emit a map literal. Every supported value shares the
+    /// 8-byte slot (see `is_map_value`), so an array, record,
+    /// enum, optional, result, or nested-map value is just its
+    /// i32 in the low half. `expected` is the value type from
+    /// the surrounding context, when there is one; each value
+    /// is emitted against it, so `none`, `ok(x)`/`err(x)`, and
+    /// empty inner arrays or maps get their type. An empty
+    /// literal with no context keeps the plain empty map: the
+    /// layout is the same whatever the value type.
+    fn map_literal(
+        &mut self,
+        entries: &[(Expr, Expr)],
+        expected: Option<&Type>,
+    ) -> Result<(), String> {
+        for (key, _) in entries {
+            if self.infer(key)? != Type::Str {
+                return Err(
+                    "wasm subset: map keys must be str in the wasm subset".into(),
+                );
+            }
+        }
+        let value_ty = match expected {
+            Some(value) => Some(self.ctx.norm(value)),
+            None if entries.is_empty() => None,
+            None => {
+                let values: Vec<Expr> =
+                    entries.iter().map(|(_, value)| value.clone()).collect();
+                Some(
+                    self.ctx
+                        .literal_elem_type(&values, &self.locals, 0)?,
+                )
+            }
+        };
+        if let Some(value_ty) = &value_ty {
+            if !is_map_value(value_ty, self.ctx) {
+                return Err(format!(
+                    "wasm subset: map of {value_ty} is not supported yet"
+                ));
+            }
+            // A concrete value of another type is a mix, named
+            // as before; values that need the value type as
+            // context (none, ok/err, a nested literal) and a
+            // plain T among T? values are not.
+            for (_, value) in entries {
+                if matches!(
+                    &value.kind,
+                    ExprKind::Array(_)
+                        | ExprKind::Map(_)
+                        | ExprKind::Choose(..)
+                        | ExprKind::NoneLit
+                ) || matches!(
+                    &value.kind,
+                    ExprKind::Call(name, _) if name == "ok" || name == "err"
+                ) {
+                    continue;
+                }
+                if let Ok(ty) = self.infer(value) {
+                    let coerces = matches!(
+                        value_ty,
+                        Type::Optional(inner) if **inner == ty
+                    );
+                    if ty != *value_ty && !coerces {
+                        return Err(format!(
+                            "wasm subset: map mixes {value_ty} and {ty} values"
+                        ));
+                    }
+                }
+            }
+        }
+        let tmp = self.fresh("i32");
+        self.line(&format!("i32.const {}", entries.len().max(4)));
+        self.line("call $map_new");
+        self.line(&format!("local.set ${tmp}"));
+        for (key, value) in entries {
+            self.line(&format!("local.get ${tmp}"));
+            self.expr(key)?;
+            match &value_ty {
+                Some(value_ty) => {
+                    self.expr_expected(value, value_ty)?;
+                    if let Some(instr) = map_slot_encode(value_ty) {
+                        self.line(instr);
+                    }
+                }
+                None => self.expr(value)?,
+            }
+            self.line("call $map_set");
+            self.line("drop");
+        }
+        self.line(&format!("local.get ${tmp}"));
+        Ok(())
+    }
+
     /// Whether print/str can format this type exactly as
-    /// natively. Only a record type that contains itself (and
-    /// map values other than int/float/bool/str, which the
-    /// subset rejects anyway) cannot; floats and maps format
-    /// exactly, and everything else recurses through arrays,
+    /// natively. Only a record type that contains itself
+    /// (directly, or through an array, optional, result, or
+    /// map) cannot; floats and maps format exactly, and
+    /// everything else recurses through arrays, maps,
     /// optionals, results, and record fields.
     fn str_formattable(&self, ty: &Type, visiting: &mut Vec<String>) -> bool {
         // Record fields keep the parser's Record(name) spelling
@@ -1106,7 +1240,7 @@ impl Emitter<'_> {
             Type::Int | Type::Float | Type::Bool | Type::Str | Type::Enum(_) => {
                 true
             }
-            Type::Map(value) => is_map_value(value),
+            Type::Map(value) => self.str_formattable(value, visiting),
             Type::Optional(inner) => self.str_formattable(inner, visiting),
             Type::Result(ok, err) => {
                 self.str_formattable(ok, visiting)
@@ -1298,12 +1432,12 @@ impl Emitter<'_> {
                 Ok(())
             }
             Type::Map(value) => {
-                if !is_map_value(value) {
+                if !is_map_value(value, self.ctx) {
                     return Err(format!(
                         "wasm subset: str({{str:{value}}}) formatting is not supported yet"
                     ));
                 }
-                let value = (**value).clone();
+                let value = self.ctx.norm(value);
                 // Entries sit in insertion order in the entry
                 // table (update in place, delete shifts, as
                 // natively), so a plain walk prints the native
@@ -1371,7 +1505,9 @@ impl Emitter<'_> {
                     self.line(instr);
                 }
                 // Nested formatting is the native slot form:
-                // true/false for a bool, the raw text for a str.
+                // true/false for a bool, the raw text for a str,
+                // [1, 2] for an array, the index for an enum,
+                // [x]/[] for an optional, and so on.
                 self.str_of_value_mode(&value, true, visiting)?;
                 self.line("call $str_concat");
                 self.line(&format!("local.set ${out}"));
@@ -1807,7 +1943,7 @@ impl Emitter<'_> {
                     let right_ty = self.infer(right)?;
                     if !matches!(
                         &right_ty,
-                        Type::Map(value) if is_map_value(value)
+                        Type::Map(value) if is_map_value(value, self.ctx)
                     ) {
                         return Err(format!(
                             "wasm subset: 'in' on {right_ty} is not supported yet (only key in a map)"
@@ -1946,48 +2082,7 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::Map(entries) => {
-                // Values share the i64 slot (see is_map_value).
-                // One value type per literal.
-                let mut literal_ty: Option<Type> = None;
-                for (key, value) in entries {
-                    if self.infer(key)? != Type::Str {
-                        return Err(
-                            "wasm subset: map keys must be str in the wasm subset".into(),
-                        );
-                    }
-                    let value_ty = self.infer(value)?;
-                    if !is_map_value(&value_ty) {
-                        return Err(format!(
-                            "wasm subset: map of {value_ty} is not supported yet (only int, float, bool, and str values)"
-                        ));
-                    }
-                    match &literal_ty {
-                        None => literal_ty = Some(value_ty),
-                        Some(first) if *first != value_ty => {
-                            return Err(format!(
-                                "wasm subset: map mixes {first} and {value_ty} values"
-                            ));
-                        }
-                        _ => {}
-                    }
-                }
-                let tmp = self.fresh("i32");
-                self.line(&format!("i32.const {}", entries.len().max(4)));
-                self.line("call $map_new");
-                self.line(&format!("local.set ${tmp}"));
-                for (key, value) in entries {
-                    self.line(&format!("local.get ${tmp}"));
-                    self.expr(key)?;
-                    self.expr(value)?;
-                    if let Some(instr) =
-                        literal_ty.as_ref().and_then(map_slot_encode)
-                    {
-                        self.line(instr);
-                    }
-                    self.line("call $map_set");
-                    self.line("drop");
-                }
-                self.line(&format!("local.get ${tmp}"));
+                self.map_literal(entries, None)?;
             }
             ExprKind::Record(name, given) => {
                 let decl = *self.ctx.records.get(name.as_str()).ok_or_else(|| {
@@ -2143,7 +2238,7 @@ impl Emitter<'_> {
                         self.line("i32.add");
                         self.line(load_instr(&inner));
                     }
-                    Type::Map(value) if is_map_value(value) => {
+                    Type::Map(value) if is_map_value(value, self.ctx) => {
                         let value = (**value).clone();
                         if self.infer(index)? != Type::Str {
                             return Err(
@@ -2627,9 +2722,9 @@ impl Emitter<'_> {
                     Ok(Type::Map(value)) => *value,
                     _ => self.infer(&args[2]).unwrap_or(Type::Int),
                 };
-                if !is_map_value(&value_ty) {
+                if !is_map_value(&value_ty, self.ctx) {
                     return Err(format!(
-                        "wasm subset: map_get of {value_ty} is not supported yet (only int, float, bool, and str values)"
+                        "wasm subset: map_get of {value_ty} is not supported yet"
                     ));
                 }
                 self.expr(&args[0])?;
@@ -2758,9 +2853,9 @@ impl Emitter<'_> {
                             "wasm subset: assignment into {base_ty} is not supported yet (only map entries)"
                         ));
                     };
-                    if !is_map_value(value_ty) {
+                    if !is_map_value(value_ty, self.ctx) {
                         return Err(format!(
-                            "wasm subset: assignment into {base_ty} is not supported yet (only int, float, bool, and str entries)"
+                            "wasm subset: assignment into {base_ty} is not supported yet"
                         ));
                     }
                     let value_ty = (**value_ty).clone();
@@ -3061,7 +3156,7 @@ impl Emitter<'_> {
         let source_ty = self.infer(source)?;
         let is_map = matches!(
             &source_ty,
-            Type::Map(value) if is_map_value(value)
+            Type::Map(value) if is_map_value(value, self.ctx)
         );
         // The element type of an array source; a map iterates its
         // str keys from a snapshot instead (4-byte slots there,

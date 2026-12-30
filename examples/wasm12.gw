@@ -1,0 +1,142 @@
+// WebAssembly subset: {str: T} maps for any supported value
+// type T, exactly as natively, including inside arrays,
+// optionals, results, and records.
+// Run natively with gw run examples/wasm12.gw, or emit WAT with
+// gw wasm examples/wasm12.gw and assemble it with wat2wasm.
+// Every line matches between the native and Wasm runs: an array,
+// record, enum, optional, result, or nested-map value travels in
+// the map slot as its i32 in the low half, and the map prints in
+// insertion order with each value in its native slot form, as in
+// {a: [1, 2], b: []} or {x: Item{name: pen, qty: 3}}.
+record Item {
+    name: str,
+    qty: int
+}
+
+record Shelf {
+    name: str,
+    groups: {str: [int]},
+    backup: {str: [str]} = {"initial": ["none"]},
+    fn first(key: str) -> int = map_get(self.groups, key, [0])[0]
+}
+
+enum Status { Pending, Done }
+
+fn make_groups() -> {str: [int]} {
+    return {"x": [1], "y": []}
+}
+
+fn total(groups: {str: [int]}) -> int {
+    let acc = 0
+    for key in groups {
+        acc += sum(groups[key])
+    }
+    return acc
+}
+
+let groups = {"a": [1, 2], "b": []}
+print(groups)
+print(str(groups) + "!")
+print(groups["a"][0] + groups["a"][1])
+print(len(groups["b"]))
+groups["a"] = append(groups["a"], 3)
+groups["c"] = [4, 5]
+print(groups)
+print(map_get(groups, "b", [9]))
+print(map_get(groups, "z", [9]))
+print(str(map_has(groups, "c")) + " " + str("c" in groups) +
+    " " + str("z" in groups))
+print(str(map_del(groups, "a")))
+print(groups)
+groups["a"] = [7]
+print(groups)
+print(len(groups))
+print(map_values(groups))
+print(map_values(groups)[0])
+print(map_merge({"a": [1], "b": [2]}, {"b": [9], "c": [3]}))
+print(total(groups))
+for key in groups {
+    print(key + "=" + str(groups[key]))
+}
+for i, key in groups {
+    print(i)
+    print(groups[key])
+}
+let empty_groups: {str: [int]} = {}
+print(empty_groups)
+print(len(empty_groups))
+print(make_groups())
+print(total(empty_groups))
+
+let items = {"x": Item{name: "pen", qty: 3},
+    "y": Item{name: "cup", qty: 1}}
+print(items)
+print(items["x"].name + " " + str(items["x"].qty))
+items["x"].qty = 4
+items["z"] = Item{name: "box", qty: 2}
+print(items)
+print(map_get(items, "z", Item{name: "-", qty: 0}).name)
+print(map_values(items))
+
+let states = {"x": Status.Done, "y": Status.Pending}
+print(states)
+print(str(states["x"]))
+print(int(states["y"]))
+states["y"] = Status.Done
+print(states)
+print(map_values(states))
+
+let maybe: {str: int?} = {"x": 5, "y": none}
+print(maybe)
+print(maybe["x"] ?? 0)
+print(maybe["y"] ?? 9)
+maybe["z"] = none
+maybe["x"] = none
+print(maybe)
+print(map_get(maybe, "z", 7) ?? 8)
+print(map_values(maybe))
+
+let nested = {"x": {"y": 1}, "z": {}}
+print(nested)
+print(nested["x"]["y"])
+nested["x"]["y"] = 2
+nested["z"]["w"] = 3
+print(nested)
+print(map_get(nested, "q", {"r": 4}))
+print(map_values(nested))
+
+let results: {str: int!} = {"x": ok(5), "y": err("bad")}
+print(results)
+print(unwrap_or(results["x"], 0))
+print(unwrap_or(results["y"], 9))
+results["z"] = ok(7)
+print(results)
+print(map_values(results))
+
+let plain: {str: [int?]} = {"a": [1, none], "b": [2]}
+print(plain)
+
+print([groups, empty_groups])
+print(append([empty_groups], groups))
+let maybe_groups: {str: [int]}? = groups
+print(maybe_groups)
+let empty_maybe: {str: [int]}? = none
+print(empty_maybe)
+let maybe_list: [{str: [int]}?] = [groups, none]
+print(maybe_list)
+let groups_result: {str: [int]}! = ok(groups)
+print(groups_result)
+let groups_failed: {str: [int]}! = err("empty")
+print(groups_failed)
+
+let s = Shelf{name: "top", groups: groups}
+print(s)
+print(s.first("a"))
+print(s.first("z"))
+print([s])
+s.groups["new"] = [6]
+print(s.groups)
+print(s.backup)
+map_clear(s.backup)
+print(s.backup)
+print(len(s.backup))
