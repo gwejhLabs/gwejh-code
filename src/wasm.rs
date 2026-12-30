@@ -1,11 +1,13 @@
 //! WebAssembly text (WAT) backend.
 //!
 //! Supported subset: int (i64), float (f64), bool (i32, prints as
-//! 1/0), str, [int], [str], [float], and [bool] (length-prefixed
-//! in linear memory;
-//! array elements sit in 8-byte slots after the length, so a str
-//! element is its pointer in the low half of its slot), records
-//! with int/float/bool/str/[int]/[str]/record/{str: int}/enum/optional
+//! 1/0), str, [int], [str], [float], [bool], [Record], and [Enum]
+//! (length-prefixed in linear memory;
+//! array elements sit in 8-byte slots after the length, so a str,
+//! record, or enum element is its pointer or variant index in the
+//! low half of its slot; `append(xs, v)` copies the slots into a
+//! fresh array, leaving the original unchanged, as natively), records
+//! with int/float/bool/str/array/record/{str: int}/enum/optional
 //! fields (one 8-byte slot per field, passed and returned as a
 //! pointer), record methods, {str: int} maps (a handle cell
 //! pointing at a growable entry table, so growth is visible
@@ -34,13 +36,26 @@ use crate::syntax::{
 };
 use std::collections::HashMap;
 
+/// An element type an array literal/index/for can carry: the
+/// scalars plus records (an i32 pointer) and enums (an i32
+/// variant index), all in the low half of an 8-byte slot. The
+/// parser spells an enum element Record(name) until normalized,
+/// so both spellings count, as in `supported`.
+fn is_array_elem(ty: &Type, ctx: &Ctx) -> bool {
+    match ty {
+        Type::Int | Type::Float | Type::Bool | Type::Str => true,
+        Type::Record(name) => {
+            ctx.records.contains_key(name.as_str()) || ctx.enums.contains_key(name.as_str())
+        }
+        Type::Enum(name) => ctx.enums.contains_key(name.as_str()),
+        _ => false,
+    }
+}
+
 fn supported(ty: &Type, ctx: &Ctx) -> bool {
     match ty {
         Type::Int | Type::Float | Type::Bool | Type::Str | Type::Void => true,
-        Type::Array(inner) => matches!(
-            **inner,
-            Type::Int | Type::Str | Type::Float | Type::Bool
-        ),
+        Type::Array(inner) => is_array_elem(inner, ctx),
         Type::Map(value) => **value == Type::Int,
         // The parser spells every named type Record(name); an enum
         // name only becomes Type::Enum after checking, which the
@@ -470,6 +485,35 @@ impl Ctx<'_> {
                     Some(arg) => self.infer(arg, locals, depth)?,
                     None => return Err(format!("wasm subset: {name} needs an argument")),
                 },
+                "append" => {
+                    if args.len() != 2 {
+                        return Err(
+                            "wasm subset: append needs an array and a value".into(),
+                        );
+                    }
+                    match self.infer(&args[0], locals, depth) {
+                        Ok(Type::Array(inner)) => {
+                            if let Ok(value_ty) = self.infer(&args[1], locals, depth) {
+                                if value_ty != *inner {
+                                    return Err(format!(
+                                        "wasm subset: append of {value_ty} into [{inner}] is not supported yet"
+                                    ));
+                                }
+                            }
+                            Type::Array(inner)
+                        }
+                        Ok(other) => {
+                            return Err(format!(
+                                "wasm subset: append on {other} is not supported yet (only arrays)"
+                            ));
+                        }
+                        // append([], v): the element type comes
+                        // from the value, as natively.
+                        Err(_) => {
+                            Type::Array(Box::new(self.infer(&args[1], locals, depth)?))
+                        }
+                    }
+                }
                 "map_values" => Type::Array(Box::new(Type::Int)),
                 "map_merge" => Type::Map(Box::new(Type::Int)),
                 "map_get" => match args.first() {
@@ -1260,21 +1304,19 @@ impl Emitter<'_> {
                 self.line("end");
             }
             ExprKind::Array(items) => {
-                // [int] and [str] share the layout: a length prefix
-                // then one 8-byte slot per element (an i64, or a
-                // str pointer in the low half of the slot). An empty
+                // Every supported array shares the layout: a length
+                // prefix then one 8-byte slot per element (an i64,
+                // an f64, or an i32 pointer/index in the low half
+                // of the slot). An empty
                 // literal reaches here only with an expected type
                 // (annotated let, parameter, return, record field),
                 // which expr_expected has already checked.
                 let mut elem_ty: Option<Type> = None;
                 for item in items {
                     let ty = self.infer(item)?;
-                    if !matches!(
-                        ty,
-                        Type::Int | Type::Str | Type::Float | Type::Bool
-                    ) {
+                    if !is_array_elem(&ty, self.ctx) {
                         return Err(format!(
-                            "wasm subset: array of {ty} is not supported yet (only [int], [str], [float], and [bool])"
+                            "wasm subset: array of {ty} is not supported yet (only [int], [str], [float], and [bool] scalar arrays, plus [Record] and [Enum])"
                         ));
                     }
                     match &elem_ty {
@@ -1465,12 +1507,7 @@ impl Emitter<'_> {
             ExprKind::Index(base, index) => {
                 let base_ty = self.infer(base)?;
                 match &base_ty {
-                    Type::Array(inner)
-                        if matches!(
-                            **inner,
-                            Type::Int | Type::Str | Type::Float | Type::Bool
-                        ) =>
-                    {
+                    Type::Array(inner) if is_array_elem(inner, self.ctx) => {
                         let inner = (**inner).clone();
                         if self.infer(index)? != Type::Int {
                             return Err(
@@ -1920,6 +1957,38 @@ impl Emitter<'_> {
                 self.depth -= 1;
                 self.line("end");
             }
+            "append" if args.len() == 2 => {
+                // append(xs, v) is a fresh array with v at the
+                // end; the original is unchanged, as natively.
+                // The helper copies whole 8-byte slots, so the
+                // value travels as its i64 bit pattern.
+                let ty = self.infer(&args[0]).unwrap_or_else(|_| {
+                    // append([], v): element type from the value.
+                    match self.infer(&args[1]) {
+                        Ok(elem) => Type::Array(Box::new(elem)),
+                        Err(_) => Type::Array(Box::new(Type::Int)),
+                    }
+                });
+                let Type::Array(inner) = &ty else {
+                    return Err(format!(
+                        "wasm subset: append on {ty} is not supported yet (only arrays)"
+                    ));
+                };
+                if !is_array_elem(inner, self.ctx) {
+                    return Err(format!(
+                        "wasm subset: append into {ty} is not supported yet (only [int], [str], [float], and [bool] scalar arrays, plus [Record] and [Enum])"
+                    ));
+                }
+                let inner = (**inner).clone();
+                self.expr(&args[0])?;
+                self.expr_expected(&args[1], &inner)?;
+                match inner {
+                    Type::Int => {}
+                    Type::Float => self.line("i64.reinterpret_f64"),
+                    _ => self.line("i64.extend_i32_u"),
+                }
+                self.line("call $arr_append");
+            }
             "map_has" if args.len() == 2 => {
                 self.expr(&args[0])?;
                 self.expr(&args[1])?;
@@ -2338,21 +2407,16 @@ impl Emitter<'_> {
         let is_map = source_ty == Type::Map(Box::new(Type::Int));
         // The element type of an array source; a map iterates its
         // str keys from a snapshot instead (4-byte slots there,
-        // 8-byte slots in a real [int]/[str]).
+        // 8-byte slots in a real array).
         let array_elem = match &source_ty {
-            Type::Array(inner)
-                if matches!(
-                    **inner,
-                    Type::Int | Type::Str | Type::Float | Type::Bool
-                ) =>
-            {
+            Type::Array(inner) if is_array_elem(inner, self.ctx) => {
                 Some((**inner).clone())
             }
             _ => None,
         };
         if !is_map && array_elem.is_none() {
             return Err(format!(
-                "wasm subset: for over {source_ty} is not supported yet (only range, [int], [str], [float], [bool], and {{str: int}})"
+                "wasm subset: for over {source_ty} is not supported yet (only range, [int], [str], [float], [bool], [Record], [Enum], and {{str: int}})"
             ));
         }
         let tmp = self.fresh("i32");
@@ -2778,6 +2842,53 @@ const WASM_HELPERS: &str = r#"
     local.get $out
     local.get $n
     i32.store
+    local.get $out)
+  (func $arr_append (param $p i32) (param $v i64) (result i32)
+    (local $out i32) (local $n i32) (local $i i32)
+    local.get $p
+    i32.load
+    local.set $n
+    local.get $n
+    i32.const 1
+    i32.add
+    call $arr_alloc
+    local.set $out
+    (block $done
+      (loop $each
+        local.get $i
+        local.get $n
+        i32.ge_u
+        br_if $done
+        local.get $out
+        i32.const 4
+        i32.add
+        local.get $i
+        i32.const 8
+        i32.mul
+        i32.add
+        local.get $p
+        i32.const 4
+        i32.add
+        local.get $i
+        i32.const 8
+        i32.mul
+        i32.add
+        i64.load
+        i64.store
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br $each))
+    local.get $out
+    i32.const 4
+    i32.add
+    local.get $n
+    i32.const 8
+    i32.mul
+    i32.add
+    local.get $v
+    i64.store
     local.get $out)
   (func $arr_sum (param $p i32) (result i64)
     (local $n i32) (local $i i32) (local $total i64)

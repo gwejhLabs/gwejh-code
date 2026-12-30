@@ -26,7 +26,7 @@ selfhost/parselib.gw selfhost/checker.gw selfhost/emit.gw"
 # game/ lokal dan gitignored: di clone bersih tidak ada, jadi hanya
 # dimasukkan bila berkasnya memang ada.
 for f in game/*.gw; do
-    if [ -e "" ]; then ast_files=" "; fi
+    if [ -e "$f" ]; then ast_files="$ast_files $f"; fi
 done
 count=0
 for f in $ast_files; do
@@ -55,15 +55,27 @@ for bad in 'let x = ' 'fn f(x) {}' 'if true {' 'let s = "abc' 'print(1 +)'; do
 done
 echo "selfhost parser menolak 5 berkas rusak, sama dengan gw ast"
 
-# Subset checker: program kecil tanpa builtin di luar tabel
-# checker.gw; import relatif diikuti (kasus multi-berkas di bawah).
-# fondasi.gw dan ffi-sdl.gw sengaja di luar subset ini; parser tetap
-# mencakup keduanya di atas.
-check_files="selfhost/fixture.gw examples/kasir.gw examples/voucher.gw
-examples/stok.gw examples/jadwal.gw examples/nilai-siswa.gw
-examples/rekap.gw examples/async.gw examples/stdlib2.gw
-examples/stdlib3.gw examples/stdlib4.gw examples/stdlib5.gw
-examples/stdlib6.gw examples/stdlib7.gw"
+# Subset checker: semua examples, guide, proyek contoh, dan berkas
+# selfhost tingkat masuk (termasuk checker.gw mengecek dirinya
+# sendiri) harus lulus dua-duanya; import relatif diikuti (kasus
+# multi-berkas di bawah). Berkas pustaka impor (proyek-*/stok.gw,
+# catatan.gw, lexlib/parselib.gw) tidak berdiri sendiri di
+# `gw check`, jadi tidak masuk daftar ini.
+check_files="selfhost/fixture.gw examples/async.gw examples/closure.gw
+examples/effects.gw examples/exceptions.gw examples/ffi-sdl.gw
+examples/ffi.gw examples/fondasi.gw examples/gc.gw
+examples/generics.gw examples/https.gw examples/inheritance.gw
+examples/jadwal.gw examples/kasir.gw examples/nilai-siswa.gw
+examples/ownership.gw examples/rekap.gw examples/sqlite.gw
+examples/stdlib.gw examples/stdlib2.gw examples/stdlib3.gw
+examples/stdlib4.gw examples/stdlib5.gw examples/stdlib6.gw
+examples/stdlib7.gw examples/stdlib8.gw examples/stok.gw
+examples/voucher.gw examples/wasm.gw examples/wasm2.gw
+examples/wasm3.gw examples/wasm4.gw examples/wasm5.gw
+examples/wasm6.gw examples/wasm7.gw guide.gw guide-mini.gw
+examples/proyek-kasir/main.gw examples/proyek-catatan/main.gw
+examples/proyek-catatan/catatan_test.gw selfhost/lexer.gw
+selfhost/parser.gw selfhost/emit.gw selfhost/checker.gw"
 count=0
 for f in $check_files; do
     ./gw check "$f"
@@ -210,6 +222,27 @@ count=$((count + 1))
 for spec in "std-arg.gw|argument 'xs': expected [float], got int" \
     "std-count.gw|'math_mean' expects 1 arguments, got 0" \
     "std-method.gw|argument 'text': expected str, got int"; do
+    file=${spec%%|*}; want=${spec#*|}
+    if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
+        echo "gw check harus menolak $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-rust.txt
+    if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
+        echo "checker.gw harus menolak $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-gw.txt
+    count=$((count + 1))
+done
+
+# Galat pada fitur subset baru ditolak dua-duanya, pesan inti sama:
+# subtype terbalik, variabel tak dikenal di lambda, catch bertipe
+# dipakai salah.
+printf 'record Animal { label: str }\nrecord Dog extends Animal { breed: str }\nlet d: Dog = Animal{label: "x"}\nprint(d)\n' > /tmp/gw-check-import/subtype-bad.gw
+printf 'let f = fn(x: int) = x + tidakada\nprint(f(1))\n' > /tmp/gw-check-import/lambda-bad.gw
+printf 'try { throw 1 } catch (code: int) { print(code + "x") }\n' > /tmp/gw-check-import/catch-bad.gw
+for spec in "subtype-bad.gw|expected Dog, got Animal" \
+    "lambda-bad.gw|unknown variable 'tidakada'" \
+    "catch-bad.gw|cannot apply '+' to int and str"; do
     file=${spec%%|*}; want=${spec#*|}
     if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
         echo "gw check harus menolak $file" >&2; exit 1

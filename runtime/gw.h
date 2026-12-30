@@ -29,6 +29,22 @@ typedef union gc_slot {
     void *p;
 } gc_slot;
 typedef gc_slot *gc_rec;
+/* Map layout is shared so generated code can inline hash/probe for
+ * set/get; growth, delete, and iteration stay in the runtime.
+ * keys/hashes/vals keep insertion order; table is an open-addressing
+ * index of packed entries (hash tag in the high 32 bits, entry
+ * position +1 in the low 32; 0 = empty). */
+struct gc_map {
+    gc_str *keys;
+    unsigned long long *hashes;
+    gc_slot *vals;
+    gc_int len;
+    gc_int cap;
+    int tag;
+    void *aux;
+    unsigned long long *table;
+    gc_int tcap;
+};
 typedef struct gc_map gc_map;
 /* Growable scratch buffer (malloc, freed by gc_sb_finish) used to build
  * str/print output in one pass instead of quadratic arena concats. */
@@ -147,7 +163,54 @@ static inline gc_int gc_mod_fast(gc_int a, gc_int b, gc_int loc) {
     return a % b;
 }
 gc_int gc_neg(gc_int, gc_int);
+/* Arena fast path shared with generated code: bump allocation and
+ * object registration inline, falling back to gc_alloc_slow for
+ * large allocations, a full block/registry, the collect threshold,
+ * or while worker threads are active. The globals are maintained by
+ * the runtime (gw.c); generated code only decrements gc_arena_top
+ * and appends registry entries on the fast path. */
+typedef struct { void *ptr; unsigned long size; void *block; int marked; int pad; } gc_arena_obj;
+extern char *gc_arena_top;
+extern char *gc_arena_limit;
+extern void *gc_arena_block;
+extern gc_arena_obj *gc_objects;
+extern unsigned long gc_objects_len;
+extern unsigned long gc_objects_cap;
+extern gc_int gc_bytes_since_collect;
+extern gc_int gc_threshold;
+extern int gc_workers_active_flag;
+void *gc_alloc_slow(unsigned long);
+static inline void *gc_arena_alloc_fast(unsigned long bytes) {
+    unsigned long size = (bytes + 7) & ~7UL;
+    if (!bytes || size > 8192 || gc_workers_active_flag ||
+        (gc_threshold > 0 && gc_bytes_since_collect > gc_threshold) ||
+        gc_objects_len >= gc_objects_cap ||
+        (unsigned long)(gc_arena_top - gc_arena_limit) < size)
+        return gc_alloc_slow(bytes);
+    gc_arena_top -= size;
+    gc_objects[gc_objects_len].ptr = gc_arena_top;
+    gc_objects[gc_objects_len].size = size;
+    gc_objects[gc_objects_len].block = gc_arena_block;
+    gc_objects[gc_objects_len].marked = 0;
+    gc_objects_len++;
+    gc_bytes_since_collect += (gc_int)size;
+    return gc_arena_top;
+}
+#ifdef GW_RUNTIME_IMPL
 gc_str gc_string(const char *, gc_int);
+#else
+/* Literal strings dominate generated code: inlining lets the
+ * compiler fold the codepoint count of a constant literal instead
+ * of calling the runtime (and scanning) on every loop iteration. */
+static inline gc_str gc_string(const char *data, gc_int len) {
+    gc_str s;
+    gc_int cp = 0;
+    for (gc_int i = 0; i < len; i++)
+        cp += ((unsigned char)data[i] & 0xc0) != 0x80;
+    s.data = data; s.len = len; s.cap = 0; s.cp = cp;
+    return s;
+}
+#endif
 gc_str gc_concat(gc_str, gc_str);
 /* Fast paths for the two loop idioms that dominate small programs:
  * s += piece and xs = append(xs, n). When the growable buffer has
@@ -162,12 +225,54 @@ static inline gc_str gc_concat_fast(gc_str a, gc_str b) {
         a.len = n; a.cp += b.cp;
         return a;
     }
-    return gc_concat(a, b);
+    if (!a.len) return b;
+    if (!b.len) return a;
+    if (n < 0 || n > 8000) return gc_concat(a, b);
+    /* Small fresh buffer (the key-building idiom "k" + str(i)):
+     * allocate inline instead of a runtime call. Same growable
+     * layout as gc_concat: 16-byte tip header, doubled capacity. */
+    gc_int cap = a.len > 8 ? a.len : 8;
+    while (cap < n) cap *= 2;
+    char *base = (char *)gc_arena_alloc_fast((unsigned long)(16 + cap));
+    char *buf = base + 16;
+    ((gc_int *)base)[0] = n;
+    __builtin_memcpy(buf, a.data, a.len);
+    __builtin_memcpy(buf + a.len, b.data, b.len);
+    gc_str out;
+    out.data = buf; out.len = n; out.cap = cap; out.cp = a.cp + b.cp;
+    return out;
 }
+#ifdef GW_RUNTIME_IMPL
 gc_bool gc_eq(gc_str, gc_str);
+#else
+static inline gc_bool gc_eq(gc_str a, gc_str b) {
+    if (a.len != b.len) return 0;
+    if (a.data == b.data) return 1;
+    for (gc_int i = 0; i < a.len; i++)
+        if (a.data[i] != b.data[i]) return 0;
+    return 1;
+}
+#endif
+#ifdef GW_RUNTIME_IMPL
 gc_str gc_from_int(gc_int);
-gc_str gc_from_bool(gc_bool);
 gc_int gc_strlen(gc_str);
+#else
+static inline gc_str gc_from_int(gc_int n) {
+    char tmp[20];
+    int len = 0;
+    unsigned long long v = n < 0 ? 0ULL - (unsigned long long)n
+                                 : (unsigned long long)n;
+    do { tmp[len++] = (char)(48 + v % 10); v /= 10; } while (v);
+    if (n < 0) tmp[len++] = 45;
+    char *buf = (char *)gc_arena_alloc_fast((unsigned long)len);
+    for (int i = 0; i < len; i++) buf[i] = tmp[len - 1 - i];
+    gc_str out;
+    out.data = buf; out.len = len; out.cap = 0; out.cp = len;
+    return out;
+}
+static inline gc_int gc_strlen(gc_str s) { return s.cp; }
+#endif
+gc_str gc_from_bool(gc_bool);
 gc_arr gc_array(gc_int, int);
 gc_arr gc_range(gc_int, gc_int, gc_int);
 gc_int gc_sum(gc_arr, gc_int);
@@ -177,8 +282,11 @@ gc_int gc_max_arr(gc_arr, gc_int);
 void gc_empty(gc_int);
 static inline gc_int gc_min(gc_int x, gc_int y) { return x < y ? x : y; }
 static inline gc_int gc_max(gc_int x, gc_int y) { return x > y ? x : y; }
+void gc_index_fail(gc_int);
+#ifdef GW_RUNTIME_IMPL
 void *gc_index(gc_arr, gc_int, gc_int);
 gc_int gc_index_int(gc_arr, gc_int, gc_int);
+#endif
 void gc_print_int(gc_int);
 void gc_print_bool(gc_bool);
 void gc_print_str(gc_str);
@@ -251,10 +359,101 @@ void gc_print_bytes(gc_str);
 enum { GC_REC = 5, GC_MAP = 6, GC_ARR = 7 };
 gc_rec gc_record(gc_int);
 gc_map *gc_map_new(int, void *);
+/* Word-at-a-time hash with a murmur finalizer: short keys hash in
+ * one multiply instead of a dependent per-byte chain, and the
+ * finalizer gives the low bits (table mask) full avalanche. */
+static inline unsigned long long gc_map_hash(gc_str key) {
+    const unsigned char *p = (const unsigned char *)key.data;
+    gc_int len = key.len, i = 0;
+    unsigned long long hash = 1469598103934665603ULL ^
+        ((unsigned long long)len * 0x9e3779b97f4a7c15ULL);
+    while (i + 8 <= len) {
+        unsigned long long w;
+        __builtin_memcpy(&w, p + i, 8);
+        hash = (hash ^ w) * 1099511628211ULL;
+        i += 8;
+    }
+    if (i < len) {
+        unsigned long long w = 0;
+        switch (len - i) {
+        case 7: w |= (unsigned long long)p[i + 6] << 48; /* fallthrough */
+        case 6: w |= (unsigned long long)p[i + 5] << 40; /* fallthrough */
+        case 5: w |= (unsigned long long)p[i + 4] << 32; /* fallthrough */
+        case 4: w |= (unsigned long long)p[i + 3] << 24; /* fallthrough */
+        case 3: w |= (unsigned long long)p[i + 2] << 16; /* fallthrough */
+        case 2: w |= (unsigned long long)p[i + 1] << 8; /* fallthrough */
+        case 1: w |= (unsigned long long)p[i];
+        }
+        hash = (hash ^ w) * 1099511628211ULL;
+    }
+    hash ^= hash >> 33;
+    hash *= 0xff51afd7ed558ccdULL;
+    hash ^= hash >> 33;
+    return hash;
+}
+void gc_map_set_slow(gc_map *, gc_str, gc_slot, unsigned long long);
+gc_slot gc_map_get_fail(gc_map *, gc_str, gc_int);
+#ifdef GW_RUNTIME_IMPL
 void gc_map_set(gc_map *, gc_str, gc_slot);
 gc_slot gc_map_get(gc_map *, gc_str, gc_int);
 gc_slot gc_map_get_or(gc_map *, gc_str, gc_slot);
 gc_bool gc_map_has(gc_map *, gc_str);
+#else
+static inline gc_int gc_map_probe(gc_map *map, gc_str key,
+                                  unsigned long long hash,
+                                  gc_int *empty_at) {
+    gc_int mask = map->tcap - 1;
+    gc_int at = (gc_int)hash & mask;
+    unsigned int tag = (unsigned int)(hash >> 32);
+    unsigned long long entry;
+    while ((entry = map->table[at]) != 0) {
+        if ((unsigned int)(entry >> 32) == tag) {
+            gc_int index = (gc_int)(unsigned int)entry - 1;
+            if (gc_eq(map->keys[index], key)) return index;
+        }
+        at = (at + 1) & mask;
+    }
+    if (empty_at) *empty_at = at;
+    return -1;
+}
+static inline void gc_map_set(gc_map *map, gc_str key, gc_slot value) {
+    unsigned long long hash = gc_map_hash(key);
+    if (map->tcap) {
+        gc_int empty_at = -1;
+        gc_int found = gc_map_probe(map, key, hash, &empty_at);
+        if (found >= 0) { map->vals[found] = value; return; }
+        if (map->len < map->cap && map->len + 1 <= map->tcap / 2 &&
+            map->len < 4294967294LL) {
+            map->keys[map->len] = key;
+            map->hashes[map->len] = hash;
+            map->vals[map->len] = value;
+            map->table[empty_at] =
+                (hash & 0xffffffff00000000ULL) |
+                (unsigned long long)(map->len + 1);
+            map->len++;
+            return;
+        }
+    }
+    gc_map_set_slow(map, key, value, hash);
+}
+static inline gc_slot gc_map_get_or(gc_map *map, gc_str key,
+                                    gc_slot fallback) {
+    if (!map->tcap) return fallback;
+    gc_int found = gc_map_probe(map, key, gc_map_hash(key), 0);
+    return found >= 0 ? map->vals[found] : fallback;
+}
+static inline gc_slot gc_map_get(gc_map *map, gc_str key, gc_int loc) {
+    if (map->tcap) {
+        gc_int found = gc_map_probe(map, key, gc_map_hash(key), 0);
+        if (found >= 0) return map->vals[found];
+    }
+    return gc_map_get_fail(map, key, loc);
+}
+static inline gc_bool gc_map_has(gc_map *map, gc_str key) {
+    return map->tcap &&
+           gc_map_probe(map, key, gc_map_hash(key), 0) >= 0;
+}
+#endif
 gc_bool gc_map_del(gc_map *, gc_str);
 gc_int gc_map_len(gc_map *);
 gc_arr gc_map_keys(gc_map *);
@@ -277,6 +476,26 @@ void gc_str_leave(void);
  * shared records/maps are not thread-safe, so there are no threads. */
 typedef double gc_float;
 enum { GC_FLOAT = 8 };
+#ifndef GW_RUNTIME_IMPL
+/* Indexing inline (defined here, where every element tag is known):
+ * bounds check plus element width, no runtime call per access. */
+static inline void *gc_index(gc_arr a, gc_int i, gc_int loc) {
+    if (i < 0 || i >= a.len) gc_index_fail(loc);
+    unsigned long w;
+    switch (a.tag) {
+    case GC_BOOL: w = sizeof(gc_bool); break;
+    case GC_STR:
+    case GC_BYTES: w = sizeof(gc_str); break;
+    case GC_ARR: w = sizeof(gc_arr); break;
+    default: w = sizeof(gc_int); break;
+    }
+    return (char *)a.data + i * (gc_int)w;
+}
+static inline gc_int gc_index_int(gc_arr a, gc_int i, gc_int loc) {
+    if (i < 0 || i >= a.len) gc_index_fail(loc);
+    return a.tag == GC_RANGE ? a.first + i : ((gc_int *)a.data)[i];
+}
+#endif
 gc_str gc_from_float(gc_float);
 void gc_print_float(gc_float);
 gc_float gc_float_from_int(gc_int);

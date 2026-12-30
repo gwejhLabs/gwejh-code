@@ -23,7 +23,12 @@
 // hanya dasar, tidak ada cek exhaustiveness match (compiler Rust
 // pun menerima match enum yang kurang varian) atau kode mati;
 // mutabilitas lain di luar assignment ke const, mis. deklarasi
-// yang menaungi nama const, belum dicek.
+// yang menaungi nama const, belum dicek. Closure dicek dengan
+// snapshot lingkungan di titik rujukan lambda terangkatnya;
+// generics diterima dengan parameter tipe (satu huruf kapital)
+// sebagai unknown, bukan dimonomorfisasi; inheritance/interface/
+// trait dicek lewat rantai supertype (extends/implements), field
+// dan method warisan ikut dicari ke atas.
 
 import "parselib.gw"
 
@@ -36,6 +41,11 @@ record Checker {
     // menangkapnya sebagai variabel bebas, jadi tipenya diikat
     // di sini sebelum badan fungsi dicek.
     globals: {str: str},
+    // Supertype langsung per record/interface/trait, dipisah spasi.
+    supers: {str: str},
+    // Snapshot lingkungan per lambda terangkat (__lambda_*):
+    // "nama\ttipe;nama\ttipe" dari titik rujukannya.
+    captures: {str: str},
     env_names: [str],
     env_types: [str],
     ret_type: str
@@ -94,9 +104,66 @@ fn is_result_ty(ty: str) -> bool = ends_with(ty, "!")
 
 fn known(ty: str) -> bool = ty != "" && ty != "unknown"
 
-fn expect_ty(context: str, want: str, got: str) -> void {
+// Parameter tipe generics ditulis satu huruf kapital (T, A, U);
+// tipe yang memuatnya tidak bisa dibandingkan konkret di subset ini.
+fn has_type_var(ty: str) -> bool {
+    let data = bytes(ty)
+    let i = 0
+    while i < len(data) {
+        if data[i] >= 65 && data[i] <= 90 {
+            let before_ok = i == 0 || !(data[i - 1] >= 65
+                && data[i - 1] <= 90) && !(data[i - 1] >= 97
+                && data[i - 1] <= 122) && !(data[i - 1] >= 48
+                && data[i - 1] <= 57) && data[i - 1] != 95
+            let after_ok = i + 1 >= len(data) || !(data[i + 1] >= 65
+                && data[i + 1] <= 90) && !(data[i + 1] >= 97
+                && data[i + 1] <= 122) && !(data[i + 1] >= 48
+                && data[i + 1] <= 57) && data[i + 1] != 95
+            if before_ok && after_ok { return true }
+        }
+        i += 1
+    }
+    return false
+}
+
+// "Box[int]" -> "Box", "identity[T]" -> "identity".
+fn strip_generic(name: str) -> str {
+    let bracket = index_of(name, "[")
+    if bracket > 0 { return substr(name, 0, bracket) }
+    return name
+}
+
+// Semua supertype transitif (extends + implements) dari record.
+fn super_closure(c: Checker, record: str) -> [str] {
+    let out: [str] = []
+    let queue: [str] = [record]
+    while len(queue) > 0 {
+        let cur = queue[0]
+        queue = slice(queue, 1, len(queue))
+        if map_has(c.supers, cur) {
+            for sup in split(c.supers[cur], " ") {
+                if sup != "" && !(sup in out) {
+                    out = append(out, sup)
+                    queue = append(queue, sup)
+                }
+            }
+        }
+    }
+    return out
+}
+
+fn is_subtype(c: Checker, got: str, want: str) -> bool {
+    if got == want { return true }
+    return want in super_closure(c, strip_generic(got))
+}
+
+fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
     if !known(want) || !known(got) { return }
     if want == got { return }
+    if has_type_var(want) || has_type_var(got) { return }
+    if is_subtype(c, got, want) { return }
+    if is_array_ty(want) && is_array_ty(got)
+        && is_subtype(c, elem_ty(got), elem_ty(want)) { return }
     // Tabel std menulis {str: str}, inferensi menulis {str:str}.
     if replace(want, " ", "") == replace(got, " ", "") { return }
     if got == "none" && is_optional_ty(want) { return }
@@ -130,11 +197,15 @@ fn env_restore(c: Checker, mark: int) -> void {
 }
 
 fn record_field_ty(c: Checker, record: str, field: str) -> str {
-    if !map_has(c.records, record) { return "" }
-    for part in split(c.records[record], ";") {
-        let eq = index_of(part, "=")
-        if eq > 0 && substr(part, 0, eq) == field {
-            return substr(part, eq + 1, len(part))
+    for name in concat([strip_generic(record)],
+        super_closure(c, strip_generic(record))) {
+        if map_has(c.records, name) {
+            for part in split(c.records[name], ";") {
+                let eq = index_of(part, "=")
+                if eq > 0 && substr(part, 0, eq) == field {
+                    return substr(part, eq + 1, len(part))
+                }
+            }
         }
     }
     return ""
@@ -186,7 +257,12 @@ fn is_builtin(name: str) -> bool {
         "split_ws", "parse_int_try", "parse_float_try", "path_stem",
         "path_clean", "path_is_absolute", "path_is_within", "test_new",
         "test_check", "test_done", "duration_str", "epoch_from_parts",
-        "iso8601"]
+        "iso8601", "ptr_alloc", "ptr_free", "ptr_from_int",
+        "ptr_is_null", "ptr_null", "ptr_read_byte", "ptr_read_float",
+        "ptr_read_int", "ptr_read_ptr", "ptr_str", "ptr_to_int",
+        "ptr_write_byte", "ptr_write_float", "ptr_write_int",
+        "ptr_write_ptr", "gc_collect", "gc_stats",
+        "gc_set_threshold"]
     return name in names
 }
 
@@ -202,6 +278,17 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "var" {
         let name = header_rest(node)
+        if starts_with(name, "__lambda_")
+            && !map_has(c.captures, name) {
+            let parts: [str] = []
+            let ci = 0
+            while ci < len(c.env_names) {
+                parts = append(parts, c.env_names[ci] + "\t"
+                    + c.env_types[ci])
+                ci += 1
+            }
+            c.captures[name] = join(parts, ";")
+        }
         let ty = env_lookup(c, name)
         if ty != "" { return ty }
         if map_has(c.consts, name) { return c.consts[name] }
@@ -232,8 +319,25 @@ fn infer(c: Checker, node: Node) -> str {
             if kid.kind == "spread" && is_array_ty(ty) { ty = elem_ty(ty) }
             if elem == "unknown" {
                 elem = ty
-            } else {
-                expect_ty("array element", elem, ty)
+            } else if elem != ty && known(elem) && known(ty)
+                && !has_type_var(elem) && !has_type_var(ty) {
+                if is_subtype(c, ty, elem) {
+                    // Elemen tetap tipe supertype yang pertama.
+                } else if is_subtype(c, elem, ty) {
+                    elem = ty
+                } else {
+                    let common = ""
+                    for sup in super_closure(c, strip_generic(elem)) {
+                        if common == "" && is_subtype(c, ty, sup) {
+                            common = sup
+                        }
+                    }
+                    if common != "" {
+                        elem = common
+                    } else {
+                        expect_ty(c, "array element", elem, ty)
+                    }
+                }
             }
         }
         return "[" + elem + "]"
@@ -246,12 +350,12 @@ fn infer(c: Checker, node: Node) -> str {
     if kind == "map" {
         let value = "unknown"
         for entry in node.kids {
-            expect_ty("map key", "str", infer(c, entry.kids[0]))
+            expect_ty(c, "map key", "str", infer(c, entry.kids[0]))
             let ty = infer(c, entry.kids[1])
             if value == "unknown" {
                 value = ty
             } else {
-                expect_ty("map value", value, ty)
+                expect_ty(c, "map value", value, ty)
             }
         }
         return "{str:" + value + "}"
@@ -263,8 +367,8 @@ fn infer(c: Checker, node: Node) -> str {
             let ty = infer(c, field.kids[0])
             let want = record_field_ty(c, name, field_name)
             if want != "" {
-                expect_ty("field " + field_name, want, ty)
-            } else if map_has(c.records, name) {
+                expect_ty(c, "field " + field_name, want, ty)
+            } else if map_has(c.records, strip_generic(name)) {
                 check_fail("record '" + name + "' has no field '" + field_name + "'")
             }
         }
@@ -274,11 +378,11 @@ fn infer(c: Checker, node: Node) -> str {
         let base = infer(c, node.kids[0])
         let index = infer(c, node.kids[1])
         if is_array_ty(base) {
-            expect_ty("index", "int", index)
+            expect_ty(c, "index", "int", index)
             return elem_ty(base)
         }
         if is_map_ty(base) {
-            expect_ty("map key", "str", index)
+            expect_ty(c, "map key", "str", index)
             return map_value_ty(base)
         }
         if base == "str" { return "str" }
@@ -308,7 +412,7 @@ fn infer(c: Checker, node: Node) -> str {
         if ty != "" {
             return kind == "opt-field" ? ty + "?" : ty
         }
-        if map_has(c.records, record) {
+        if map_has(c.records, strip_generic(record)) {
             check_fail("record '" + record + "' has no field '" + field + "'")
         }
         return "unknown"
@@ -337,13 +441,13 @@ fn infer(c: Checker, node: Node) -> str {
         return infer_binary(c, node)
     }
     if kind == "choose" {
-        expect_ty("ternary condition", "bool", infer(c, node.kids[0]))
+        expect_ty(c, "ternary condition", "bool", infer(c, node.kids[0]))
         let yes = infer(c, node.kids[1])
         let no = infer(c, node.kids[2])
         if known(yes) && known(no) && yes != no {
             if yes == "none" && is_optional_ty(no) { return no }
             if no == "none" && is_optional_ty(yes) { return yes }
-            expect_ty("ternary branches", yes, no)
+            expect_ty(c, "ternary branches", yes, no)
         }
         return known(yes) ? yes : no
     }
@@ -377,11 +481,23 @@ fn infer(c: Checker, node: Node) -> str {
         if map_has(c.fns, full) {
             return check_sig_args(c, full, c.fns[full], arg_types, true)
         }
+        for sup in super_closure(c, strip_generic(record)) {
+            let inherited = sup + "." + method
+            if map_has(c.fns, inherited) {
+                return check_sig_args(c, inherited, c.fns[inherited],
+                    arg_types, true)
+            }
+        }
+        let generic_full = strip_generic(record) + "." + method
+        if generic_full != full && map_has(c.fns, generic_full) {
+            return check_sig_args(c, generic_full, c.fns[generic_full],
+                arg_types, true)
+        }
         if starts_with(base, "Channel<") {
             let elem = substr(base, 8, len(base) - 1)
             if method == "send" {
                 if len(arg_types) > 0 {
-                    expect_ty("argument 'value'", elem, arg_types[0])
+                    expect_ty(c, "argument 'value'", elem, arg_types[0])
                 }
                 return "void"
             }
@@ -415,7 +531,7 @@ fn infer(c: Checker, node: Node) -> str {
         env_bind(c, variable, is_array_ty(source) ? elem_ty(source) : "unknown")
         let proj = infer(c, node.kids[0])
         if node.kids[2].kind != "missing" {
-            expect_ty(kind == "comprehension" ? "comprehension filter"
+            expect_ty(c, kind == "comprehension" ? "comprehension filter"
                 : "reduction filter", "bool", infer(c, node.kids[2]))
         }
         env_restore(c, mark)
@@ -441,11 +557,11 @@ fn infer_binary(c: Checker, node: Node) -> str {
     }
     if op == "in" {
         if is_array_ty(b) {
-            expect_ty("in element", elem_ty(b), a)
+            expect_ty(c, "in element", elem_ty(b), a)
         } else if b == "str" {
-            expect_ty("in element", "str", a)
+            expect_ty(c, "in element", "str", a)
         } else if is_map_ty(b) {
-            expect_ty("map key", "str", a)
+            expect_ty(c, "map key", "str", a)
         }
         return "bool"
     }
@@ -536,7 +652,7 @@ fn check_sig_args(c: Checker, name: str, sig: str,
         if ends_with(want, "=") {
             want = substr(want, 0, len(want) - 1)
         }
-        expect_ty(context, want, arg_types[j])
+        expect_ty(c, context, want, arg_types[j])
         j += 1
     }
     return parts[0] == "" ? "unknown" : parts[0]
@@ -586,6 +702,10 @@ fn infer_call(c: Checker, node: Node) -> str {
     if name == "ok" || name == "err" { return "unknown" }
     if map_has(c.fns, name) {
         return check_sig_args(c, name, c.fns[name], arg_types, false)
+    }
+    let bare = strip_generic(name)
+    if bare != name && map_has(c.fns, bare) {
+        return check_sig_args(c, bare, c.fns[bare], arg_types, false)
     }
     if is_builtin(name) {
         return builtin_type(name, arg_types)
@@ -642,6 +762,20 @@ fn builtin_type(name: str, args: [str]) -> str {
     }
     if name == "parse_int_try" { return "[int]" }
     if name == "parse_float_try" { return "[float]" }
+    if name == "ptr_alloc" || name == "ptr_from_int"
+        || name == "ptr_null" || name == "ptr_read_ptr" {
+        return "ptr"
+    }
+    if name == "ptr_read_int" || name == "ptr_read_byte"
+        || name == "ptr_to_int" || name == "gc_collect"
+        || name == "arena_used" { return "int" }
+    if name == "ptr_read_float" { return "float" }
+    if name == "ptr_is_null" { return "bool" }
+    if name == "ptr_str" { return "str" }
+    if name == "gc_stats" { return "[int]" }
+    if starts_with(name, "ptr_write_") || name == "ptr_free" {
+        return "void"
+    }
     // Builtin dikenal tapi di luar tabel tipe subset ini.
     return "unknown"
 }
@@ -659,7 +793,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let annotation = after_words(node.text, 1)
         let ty = infer(c, node.kids[0])
         if annotation != "" {
-            expect_ty("let annotation", annotation, ty)
+            expect_ty(c, "let annotation", annotation, ty)
             env_bind(c, name, annotation)
         } else {
             env_bind(c, name, ty)
@@ -702,7 +836,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let value_ty = infer(c, node.kids[1])
         let op = header_rest(node)
         if op == "" {
-            expect_ty("assignment", target_ty, value_ty)
+            expect_ty(c, "assignment", target_ty, value_ty)
         } else {
             let fake = nd("binary", "binary " + op)
             let left = nd("var", "var __target")
@@ -714,12 +848,12 @@ fn check_stmt(c: Checker, node: Node) -> void {
             add(fake, right)
             let result = infer_binary(c, fake)
             env_restore(c, mark)
-            expect_ty("compound assignment", target_ty, result)
+            expect_ty(c, "compound assignment", target_ty, result)
         }
         return
     }
     if kind == "if" {
-        expect_ty("if condition", "bool", infer(c, node.kids[0]))
+        expect_ty(c, "if condition", "bool", infer(c, node.kids[0]))
         check_block(c, node.kids[1])
         check_block(c, node.kids[2])
         return
@@ -741,7 +875,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         return
     }
     if kind == "while" {
-        expect_ty("while condition", "bool", infer(c, node.kids[0]))
+        expect_ty(c, "while condition", "bool", infer(c, node.kids[0]))
         check_block(c, node.kids[1])
         return
     }
@@ -782,7 +916,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         while i < len(node.kids) {
             let part = node.kids[i]
             if part.kind == "case" {
-                expect_ty("match case", subject, infer(c, part.kids[0]))
+                expect_ty(c, "match case", subject, infer(c, part.kids[0]))
                 let mark = env_mark(c)
                 let j = 1
                 while j < len(part.kids) {
@@ -801,7 +935,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if len(node.kids) > 0 {
             let ty = infer(c, node.kids[0])
             if c.ret_type != "" && c.ret_type != "void" {
-                expect_ty("return", c.ret_type, ty)
+                expect_ty(c, "return", c.ret_type, ty)
             }
         }
         return
@@ -811,12 +945,20 @@ fn check_stmt(c: Checker, node: Node) -> void {
         return
     }
     if kind == "try" {
-        // kids: pernyataan try..., node catch terakhir bila ada.
+        // kids: pernyataan try..., lalu catch/finally bila ada.
+        // catch (e) mengikat pesan str; catch (e: int) tipe itu.
         for kid in node.kids {
             if kid.kind == "catch" {
                 let mark = env_mark(c)
-                let bound = header_rest(kid)
-                if bound != "" { env_bind(c, bound, "unknown") }
+                let bound = word_at(kid.text, 1)
+                let bound_ty = after_words(kid.text, 1)
+                if bound != "" {
+                    env_bind(c, bound, bound_ty == "" ? "str" : bound_ty)
+                }
+                for stmt in kid.kids { check_stmt(c, stmt) }
+                env_restore(c, mark)
+            } else if kid.kind == "finally" {
+                let mark = env_mark(c)
                 for stmt in kid.kids { check_stmt(c, stmt) }
                 env_restore(c, mark)
             } else {
@@ -972,8 +1114,11 @@ fn collect_and_check(loader: Loader) -> void {
     let empty_names: [str] = []
     let empty_types: [str] = []
     let empty_globals: {str: str} = {}
+    let empty_supers: {str: str} = {}
+    let empty_captures: {str: str} = {}
     let c = Checker{fns: empty_fns, records: empty_records,
         enums: empty_enums, consts: empty_consts, globals: empty_globals,
+        supers: empty_supers, captures: empty_captures,
         env_names: empty_names, env_types: empty_types, ret_type: ""}
     // Fungsi modul std yang diimpor: signature penuh (nama
     // parameter, tipe argumen, tipe hasil) dari deklarasi std di
@@ -1013,7 +1158,8 @@ fn collect_and_check(loader: Loader) -> void {
     for node in module.kids {
         if node.kind == "import" {
             // Sudah diikuti loader; deklarasinya ada di modules.
-        } else if node.kind == "record" {
+        } else if node.kind == "record" || node.kind == "interface"
+            || node.kind == "trait" {
             let fields: [str] = []
             for kid in node.kids {
                 if kid.kind == "field" {
@@ -1021,7 +1167,28 @@ fn collect_and_check(loader: Loader) -> void {
                         + after_words(kid.text, 1))
                 }
             }
-            c.records[header_rest(node)] = join(fields, ";")
+            let record_name = strip_generic(word_at(node.text, 1))
+            c.records[record_name] = join(fields, ";")
+            // "record Dog extends Animal" / "record Animal
+            // implements Speaker,Greeter": supertype langsung.
+            let words = split(node.text, " ")
+            let sups: [str] = []
+            let wi = 2
+            while wi < len(words) {
+                if words[wi] == "extends" && wi + 1 < len(words) {
+                    sups = append(sups, strip_generic(words[wi + 1]))
+                    wi += 1
+                } else if words[wi] == "implements" && wi + 1 < len(words) {
+                    for sup in split(words[wi + 1], ",") {
+                        sups = append(sups, strip_generic(sup))
+                    }
+                    wi += 1
+                }
+                wi += 1
+            }
+            if len(sups) > 0 {
+                c.supers[record_name] = join(sups, " ")
+            }
         } else if node.kind == "enum" {
             c.enums[word_at(node.text, 1)] = after_words(node.text, 1)
         } else if node.kind == "const" {
@@ -1033,8 +1200,14 @@ fn collect_and_check(loader: Loader) -> void {
             let sig = "void"
             for kid in node.kids {
                 if kid.kind == "param" {
-                    sig += ";" + word_at(kid.text, 1) + "\t"
-                        + after_words(kid.text, 1)
+                    // Varargs extern (...args: ptr) menerima tipe
+                    // apa pun di titik panggil, seperti compiler.
+                    let param_ty = after_words(kid.text, 1)
+                    if starts_with(word_at(kid.text, 1), "...") {
+                        param_ty = "...[unknown]"
+                    }
+                    sig += ";" + replace(word_at(kid.text, 1), "...", "")
+                        + "\t" + param_ty
                 }
                 if kid.kind == "returns" {
                     sig = header_rest(kid) + substr(sig, 4, len(sig))
@@ -1066,7 +1239,7 @@ fn collect_and_check(loader: Loader) -> void {
                         + "\t" + ty
                 }
             }
-            c.fns[fn_name_of(node)] = sig
+            c.fns[strip_generic(fn_name_of(node))] = sig
         } else if node.kind == "toplevel" {
             if !is_entry {
                 check_fail("imported file may only declare functions, "
@@ -1077,26 +1250,6 @@ fn collect_and_check(loader: Loader) -> void {
             has_toplevel = true
         }
     }
-    }
-    // Fungsi tanpa anotasi return: tebak dari return-nya supaya
-    // pemanggil tetap dicek. Rekursi tanpa anotasi tetap unknown
-    // di sini; compiler menolaknya, subset ini tidak.
-    for function in functions {
-        let name = fn_name_of(function)
-        let sig = c.fns[name]
-        if starts_with(sig, ";") || sig == "" {
-            let mark = env_mark(c)
-            for kid in function.kids {
-                if kid.kind == "param" {
-                    env_bind(c, replace(word_at(kid.text, 1), "...", ""),
-                        after_words(kid.text, 1))
-                }
-            }
-            let body = function.kids[len(function.kids) - 1]
-            let ret = scan_return_ty(c, body)
-            env_restore(c, mark)
-            c.fns[name] = ret + sig
-        }
     }
     // Ikat let tingkat atas dulu: badan lambda terangkat
     // menangkapnya, dan lambda dicek sebagai fungsi biasa.
@@ -1126,9 +1279,10 @@ fn collect_and_check(loader: Loader) -> void {
                 } else if kid.kind == "bool" {
                     c.globals[word_at(stmt.text, 1)] = "bool"
                 } else if kid.kind == "call"
-                    && map_has(c.fns, header_rest(kid)) {
+                    && map_has(c.fns, strip_generic(header_rest(kid))) {
                     c.globals[word_at(stmt.text, 1)] =
-                        split(c.fns[header_rest(kid)], ";")[0]
+                        split(c.fns[strip_generic(header_rest(kid))],
+                            ";")[0]
                 } else if kid.kind == "call"
                     && header_rest(kid) == "spawn" {
                     c.globals[word_at(stmt.text, 1)] = "unknown"
@@ -1136,26 +1290,118 @@ fn collect_and_check(loader: Loader) -> void {
             }
         }
     }
+    // Fungsi tanpa anotasi return: tebak dari return-nya supaya
+    // pemanggil tetap dicek. Rekursi tanpa anotasi tetap unknown
+    // di sini; compiler menolaknya, subset ini tidak. Lambda
+    // terangkat ditunda: return-nya bisa memakai variabel
+    // tangkapan yang baru dikenal sesudah snapshot di bawah.
     for function in functions {
-        let mark = env_mark(c)
-        for kid in function.kids {
-            if kid.kind == "param" {
-                env_bind(c, replace(word_at(kid.text, 1), "...", ""),
-                    after_words(kid.text, 1))
+        let name = strip_generic(fn_name_of(function))
+        if starts_with(name, "__lambda_") { continue }
+        let sig = c.fns[name]
+        if starts_with(sig, ";") || sig == "" {
+            let mark = env_mark(c)
+            for kid in function.kids {
+                if kid.kind == "param" {
+                    env_bind(c, replace(word_at(kid.text, 1), "...", ""),
+                        after_words(kid.text, 1))
+                }
             }
+            let body = function.kids[len(function.kids) - 1]
+            let ret = scan_return_ty(c, body)
+            env_restore(c, mark)
+            c.fns[name] = ret + sig
         }
-        c.ret_type = split(c.fns[fn_name_of(function)], ";")[0]
-        if starts_with(c.ret_type, "Future<") {
-            c.ret_type = substr(c.ret_type, 7, len(c.ret_type) - 1)
-        }
-        let body = function.kids[len(function.kids) - 1]
-        for stmt in body.kids { check_stmt(c, stmt) }
-        env_restore(c, mark)
     }
+    // Toplevel dan fungsi biasa dicek sebelum lambda: rujukan
+    // __lambda_* di dalamnya merekam snapshot lingkungan
+    // (tangkapan closure) untuk badan lambda itu.
     c.ret_type = ""
     if has_toplevel {
         for stmt in toplevel.kids { check_stmt(c, stmt) }
     }
+    for function in functions {
+        if starts_with(fn_name_of(function), "__lambda_") { continue }
+        check_function(c, function)
+    }
+    // Lambda dicek sesudah snapshot-nya ada; lambda bersarang
+    // menunggu lambda luarnya, jadi ulangi sampai tidak ada
+    // kemajuan, sisanya (tak pernah dirujuk) dicek apa adanya.
+    let pending: [Node] = []
+    for function in functions {
+        if starts_with(fn_name_of(function), "__lambda_") {
+            pending = append(pending, function)
+        }
+    }
+    while len(pending) > 0 {
+        let rest: [Node] = []
+        let progressed = false
+        for function in pending {
+            if map_has(c.captures, fn_name_of(function)) {
+                check_lambda(c, function)
+                progressed = true
+            } else {
+                rest = append(rest, function)
+            }
+        }
+        pending = rest
+        if !progressed {
+            for function in pending { check_lambda(c, function) }
+            pending = []
+        }
+    }
+    c.ret_type = ""
+}
+
+// Cek satu fungsi biasa: parameter terikat, ret_type dari sig.
+fn check_function(c: Checker, function: Node) -> void {
+    let mark = env_mark(c)
+    for kid in function.kids {
+        if kid.kind == "param" {
+            env_bind(c, replace(word_at(kid.text, 1), "...", ""),
+                after_words(kid.text, 1))
+        }
+    }
+    c.ret_type = split(c.fns[strip_generic(fn_name_of(function))],
+        ";")[0]
+    if starts_with(c.ret_type, "Future<") {
+        c.ret_type = substr(c.ret_type, 7, len(c.ret_type) - 1)
+    }
+    let body = function.kids[len(function.kids) - 1]
+    for stmt in body.kids { check_stmt(c, stmt) }
+    env_restore(c, mark)
+}
+
+// Cek lambda terangkat dengan snapshot tangkapannya; return
+// tanpa anotasi ditebak dulu dari badan dengan tangkapan itu.
+fn check_lambda(c: Checker, function: Node) -> void {
+    let name = fn_name_of(function)
+    let mark = env_mark(c)
+    if map_has(c.captures, name) && c.captures[name] != "" {
+        for entry in split(c.captures[name], ";") {
+            let tab = index_of(entry, "\t")
+            if tab > 0 {
+                env_bind(c, substr(entry, 0, tab),
+                    substr(entry, tab + 1, len(entry)))
+            }
+        }
+    }
+    for kid in function.kids {
+        if kid.kind == "param" {
+            env_bind(c, replace(word_at(kid.text, 1), "...", ""),
+                after_words(kid.text, 1))
+        }
+    }
+    let sig = c.fns[name]
+    if starts_with(sig, ";") || sig == "" {
+        let body = function.kids[len(function.kids) - 1]
+        c.fns[name] = scan_return_ty(c, body) + sig
+        sig = c.fns[name]
+    }
+    c.ret_type = split(sig, ";")[0]
+    let body = function.kids[len(function.kids) - 1]
+    for stmt in body.kids { check_stmt(c, stmt) }
+    env_restore(c, mark)
 }
 
 fn main() {

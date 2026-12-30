@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.6.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.6.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.6.3
+./gw --version  # Gwejh Code 1.6.4
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.6.3 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.6.4 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -191,7 +191,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   `is_none`, `unwrap_or`). Bool tercetak 1/0 lewat import host,
   dan pembagian nol atau kunci map yang tidak ada membuat modul
   trap. Sisanya error menyebut konstruksinya; lihat
-  `examples/wasm.gw` sampai `examples/wasm5.gw`.
+  `examples/wasm.gw` sampai `examples/wasm7.gw`.
 - Pemeriksaan ownership hanya definite-move, tanpa lifetime:
   `borrow xs` berlaku satu statement dan nilai pinjamannya nilai
   biasa. Variabel yang di-move di satu cabang saja dianggap hidup
@@ -199,6 +199,26 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.6.4** — runtime lebih cepat, Wasm dan checker lebih luas.
+  Jalur panas string, map, dan regex pindah ke inline header:
+  hash map word-at-a-time dengan tabel tag terpadat, concat
+  buffer kecil, dan Pike VM (tetap tanpa backtracking) yang
+  tabel closure dan first-byte-nya dibangun sekali saat compile.
+  Median 7 kali di VPS lab saat berbeban: concat 5,0 ms, map
+  96,1 ms, regex 158,6 ms (`--release`), di depan
+  Go/Python/Node di semua beban; baris Rust/Blood/PHP tercatat
+  dari 1.5.9 masih menang regex dan beberapa baris lain — lihat
+  tabel benchmark. Dua bug lama beres: scan GC atas map hidup
+  melewati threshold arena 32 MiB, dan class regex negasi
+  (`[^0-9]+`) yang selalu kosong. Wasm dapat `[Record]`,
+  `[Enum]`, dan `append` pada array yang didukung
+  (`examples/wasm7.gw`, identik byte-per-byte native vs Wasm).
+  Checker self-hosting belajar closure/capture, catch bertipe
+  dan finally, builtin FFI dan GC/arena, nama generik, serta cek
+  subtype inheritance/interface/trait; `selfhost/cek.sh` kini
+  mencakup 51 berkas parser dan 70 kasus checker.
+  `examples/stdlib8.gw` melatih queue, set, math, text, money.
 
 - **1.6.3** — tiga modul stdlib. `std:cache` adalah cache
   string least-recently-used dengan TTL opsional;

@@ -1,3 +1,14 @@
+## Version 1.6.4 — faster runtime, Wasm arrays, wider checker
+
+Header inlines for string/map/regex hot paths (concat 5.0 ms,
+map 96.1 ms, regex 158.6 ms median of 7 under load, ahead of
+Go/Python/Node; recorded Rust/Blood/PHP rows still win some).
+GC-over-live-map and negated-regex-class bugs fixed. Wasm gains
+`[Record]`, `[Enum]`, and `append` (`examples/wasm7.gw`). The
+self-hosting checker covers closures, typed catch/finally, FFI,
+generics, and subtype checks — 51 parser files, 70 checker
+cases. See `examples/stdlib8.gw`.
+
 ## Version 1.6.3 — std:cache, std:ratelimit, std:diff
 
 `std:cache` (LRU + TTL), `std:ratelimit` (per-key token
