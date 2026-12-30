@@ -455,6 +455,11 @@ const char gc_file").nth(1).unwrap_or(source);
     let mut idents = idents;
     if idents.contains("gc_append_int") { idents.insert("gc_append"); }
     if idents.contains("gc_concat_fast") { idents.insert("gc_concat"); }
+    if idents.contains("gc_mul_fast") { idents.insert("gc_mul"); }
+    if idents.contains("gc_div_fast") || idents.contains("gc_mod_fast") {
+        idents.insert("gc_div_zero");
+    }
+    idents.insert("gc_overflow");
     let mut keep = vec![false; shnum];
     for (idx, name) in sym_name.iter().enumerate() {
         if idents.contains(name.as_str()) || matches!(name.as_str(), "_start" | "gc_file" | "main" | "gc_depth" | "gc_depth_limit" | "gc_main_depth" | "gc_too_deep") {

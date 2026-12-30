@@ -1824,3 +1824,13 @@ Tiga modul baru: `std:validate` (`valid_email`, `valid_url`,
 `parse_idr`, `money_format`, `money_split`, `money_percent`),
 dan `std:geo` (`geo_distance_km`, `geo_bearing_deg`,
 `geo_midpoint`). Contoh `examples/stdlib5.gw`.
+
+## 52. Versi 1.5.9 — optimasi terukur, benchmark PHP dan Blood
+
+Fungsi pengguna di-hint inline, aritmetika integer memakai flag
+overflow dan cek kali/bagi/modulo inline, map menyimpan hash
+kunci. Benchmark kini mengukur Go, Python, Node, Rust, PHP 8.3,
+dan Blood 0.0.26: `--release` menang lawan Go/Python/Node di
+semua beban (fib 28 ms lawan Go 32), Rust dan Blood masih lebih
+cepat di kebanyakan baris, PCRE PHP menang regex. Tabel penuh
+di README; ulangi dengan `python3 benchmark/perf.py --runs 7`.

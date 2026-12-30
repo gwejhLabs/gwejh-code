@@ -97,6 +97,18 @@ gc_int gc_sub(gc_int, gc_int, gc_int);
  * more than the check itself, and TinyCC does not inline functions.
  * Macros, so operands must be side-effect-free: generated code only
  * ever passes temporaries and literals. Overflow traps R001. */
+#if defined(__GNUC__) && !defined(__TINYC__)
+/* System cc/clang: one overflow-flag test per operator instead of
+ * the portable range comparisons below. Statement expressions are
+ * a GNU extension the release compiler accepts; TinyCC takes the
+ * portable path. Operands are temporaries, evaluated once here. */
+#define gc_add_fast(a, b, loc) \
+    ({ gc_int _r; __builtin_add_overflow((a), (b), &_r) \
+         ? (gc_overflow(loc), (gc_int)0) : _r; })
+#define gc_sub_fast(a, b, loc) \
+    ({ gc_int _r; __builtin_sub_overflow((a), (b), &_r) \
+         ? (gc_overflow(loc), (gc_int)0) : _r; })
+#else
 #define gc_add_fast(a, b, loc) \
     (((b) > 0 && (a) > 9223372036854775807LL - (b)) || \
      ((b) < 0 && (a) < (-9223372036854775807LL - 1) - (b)) \
@@ -105,11 +117,35 @@ gc_int gc_sub(gc_int, gc_int, gc_int);
     (((b) < 0 && (a) > 9223372036854775807LL + (b)) || \
      ((b) > 0 && (a) < (-9223372036854775807LL - 1) + (b)) \
          ? (gc_overflow(loc), (gc_int)0) : (a) - (b))
+#endif
 #define gc_neg_fast(a, loc) \
     ((a) == -9223372036854775807LL - 1 ? (gc_overflow(loc), (gc_int)0) : -(a))
 gc_int gc_mul(gc_int, gc_int, gc_int);
 gc_int gc_div(gc_int, gc_int, gc_int);
 gc_int gc_mod(gc_int, gc_int, gc_int);
+void gc_div_zero(gc_int);
+/* Multiply/divide/modulo inline too: a runtime call per operator
+ * dominated numeric loops. The checks are the same R001/R002
+ * traps; only the call is gone. */
+static inline gc_int gc_mul_fast(gc_int a, gc_int b, gc_int loc) {
+#if defined(__GNUC__) && !defined(__TINYC__)
+    gc_int r;
+    if (__builtin_mul_overflow(a, b, &r)) gc_overflow(loc);
+    return r;
+#else
+    return gc_mul(a, b, loc);
+#endif
+}
+static inline gc_int gc_div_fast(gc_int a, gc_int b, gc_int loc) {
+    if (!b) gc_div_zero(loc);
+    if (a == -9223372036854775807LL - 1 && b == -1) gc_overflow(loc);
+    return a / b;
+}
+static inline gc_int gc_mod_fast(gc_int a, gc_int b, gc_int loc) {
+    if (!b) gc_div_zero(loc);
+    if (a == -9223372036854775807LL - 1 && b == -1) gc_overflow(loc);
+    return a % b;
+}
 gc_int gc_neg(gc_int, gc_int);
 gc_str gc_string(const char *, gc_int);
 gc_str gc_concat(gc_str, gc_str);

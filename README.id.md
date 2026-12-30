@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.5.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.5.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.5.8
+./gw --version  # Gwejh Code 1.5.9
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.5.8 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.5.9 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -197,6 +197,29 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.5.9** — optimasi terukur. Fungsi pengguna membawa hint
+  inline untuk compiler release, tambah/kurang integer memakai
+  flag overflow, kali/bagi/modulo meng-inline cek R001/R002
+  tanpa memanggil runtime, dan map menyimpan hash kunci supaya
+  reindex saat tumbuh tidak menghash ulang. Harness benchmark
+  kini juga mengukur PHP dan Blood. Median 7 kali jalan proses
+  penuh di mesin lab (Go, Python 3.12, Node, Rust 1.97,
+  PHP 8.3, Blood 0.0.26; checksum terverifikasi sama; makin
+  kecil makin baik, ms):
+
+| workload | gw | gw --release | Go | Python | Node | Rust | PHP | Blood |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib(32) | 127 | 28 | 32 | 812 | 398 | 14 | 253 | 26 |
+| append 500k | 53 | 19 | 52 | 171 | 422 | 15 | 55 | 10 |
+| concat 1 MB | 25 | 12 | 28 | 59 | 380 | 11 | 36 | 4 |
+| regex find-all | 234 | 214 | 488 | 302 | 434 | — | 73 | — |
+| map 100k | 239 | 149 | 260 | 299 | 664 | 132 | 99 | 67 |
+
+  Bacaan jujurnya: `--release` mengalahkan Go, Python, dan Node
+  di semua beban ini dan PHP di tiga dari lima; Rust dan Blood
+  masih menang di kebanyakan baris, dan PCRE PHP menang regex.
+  Ulangi dengan `python3 benchmark/perf.py --runs 7`.
 
 - **1.5.8** — tiga modul stdlib. `std:validate` memeriksa
   bentuk email, URL, IPv4, slug, warna hex, dan username, serta

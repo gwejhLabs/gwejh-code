@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.5.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.5.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.5.8
+./gw --version  # Gwejh Code 1.5.9
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.5.8 is an early release aimed at small CLI programs on
+Version 1.5.9 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -199,6 +199,29 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.5.9** — measured optimization. User functions carry an
+  inline hint for the release compiler, integer add/subtract use
+  the overflow flag, multiply/divide/modulo inline their
+  R001/R002 checks instead of calling the runtime, and maps
+  cache key hashes so growth reindexing stops rehashing. The
+  benchmark harness now also measures PHP and Blood.
+  Median of 7 whole-process runs on the lab machine (Go,
+  Python 3.12, Node, Rust 1.97, PHP 8.3, Blood 0.0.26;
+  checksums verified identical; lower is better, ms):
+
+| workload | gw | gw --release | Go | Python | Node | Rust | PHP | Blood |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib(32) | 127 | 28 | 32 | 812 | 398 | 14 | 253 | 26 |
+| append 500k | 53 | 19 | 52 | 171 | 422 | 15 | 55 | 10 |
+| concat 1 MB | 25 | 12 | 28 | 59 | 380 | 11 | 36 | 4 |
+| regex find-all | 234 | 214 | 488 | 302 | 434 | — | 73 | — |
+| map 100k | 239 | 149 | 260 | 299 | 664 | 132 | 99 | 67 |
+
+  Honest reading: `--release` beats Go, Python, and Node on
+  every workload here and PHP on three of five; Rust and Blood
+  still win most rows, and PHP's PCRE wins regex. Reproduce
+  with `python3 benchmark/perf.py --runs 7`.
 
 - **1.5.8** — three stdlib modules. `std:validate` checks
   email, URL, IPv4, slug, hex color, and username shapes and

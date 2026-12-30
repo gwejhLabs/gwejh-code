@@ -1092,6 +1092,7 @@ static void check_divisor(gc_int a, gc_int b, gc_int loc) {
     if (a == LLONG_MIN && b == -1) gc_overflow(loc);
 }
 
+void gc_div_zero(gc_int loc) { fail(loc, "R002 division by zero"); }
 gc_int gc_div(gc_int a, gc_int b, gc_int loc) {
     check_divisor(a, b, loc);
     return a / b;
@@ -2304,6 +2305,10 @@ gc_rec gc_record(gc_int fields) {
 
 struct gc_map {
     gc_str *keys;
+    /* Cached key hashes, parallel to keys: reindexing after growth
+     * and collision probes reuse them instead of rehashing every
+     * key on every doubling. */
+    unsigned long long *hashes;
     gc_slot *vals;
     gc_int len;
     gc_int cap;
@@ -2319,9 +2324,11 @@ struct gc_map {
  * old buffers instead of leaking them for the life of the process. */
 static void map_free_internals(struct gc_map *map) {
     free(map->keys);
+    free(map->hashes);
     free(map->vals);
     free(map->table);
     map->keys = NULL;
+    map->hashes = NULL;
     map->vals = NULL;
     map->table = NULL;
     map->len = map->cap = map->tcap = 0;
@@ -2336,16 +2343,22 @@ static unsigned long long hash_key(gc_str key) {
     return hash;
 }
 
-static gc_int map_find(gc_map *map, gc_str key) {
+static gc_int map_find_hash(gc_map *map, gc_str key,
+    unsigned long long hash) {
     if (!map->tcap) return -1;
     gc_int mask = map->tcap - 1;
-    gc_int at = (gc_int)hash_key(key) & mask;
+    gc_int at = (gc_int)hash & mask;
     while (map->table[at]) {
         gc_int index = map->table[at] - 1;
-        if (gc_eq(map->keys[index], key)) return index;
+        if (map->hashes[index] == hash && gc_eq(map->keys[index], key))
+            return index;
         at = (at + 1) & mask;
     }
     return -1;
+}
+
+static gc_int map_find(gc_map *map, gc_str key) {
+    return map_find_hash(map, key, hash_key(key));
 }
 
 static void map_reindex(gc_map *map, gc_int tcap) {
@@ -2358,7 +2371,7 @@ static void map_reindex(gc_map *map, gc_int tcap) {
     memset(map->table, 0, sizeof(gc_int) * (size_t)tcap);
     gc_int mask = tcap - 1;
     for (gc_int i = 0; i < map->len; ++i) {
-        gc_int at = (gc_int)hash_key(map->keys[i]) & mask;
+        gc_int at = (gc_int)map->hashes[i] & mask;
         while (map->table[at]) at = (at + 1) & mask;
         map->table[at] = i + 1;
     }
@@ -2374,7 +2387,8 @@ gc_map *gc_map_new(int tag, void *aux) {
 }
 
 void gc_map_set(gc_map *map, gc_str key, gc_slot value) {
-    gc_int found = map_find(map, key);
+    unsigned long long hash = hash_key(key);
+    gc_int found = map_find_hash(map, key, hash);
     if (found >= 0) {
         map->vals[found] = value;
         return;
@@ -2383,17 +2397,20 @@ void gc_map_set(gc_map *map, gc_str key, gc_slot value) {
         if (map->cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
         gc_int cap = map->cap ? map->cap * 2 : 8;
         map->keys = scratch_realloc_array(map->keys, cap, sizeof(gc_str));
+        map->hashes = scratch_realloc_array(map->hashes, cap,
+            sizeof(unsigned long long));
         map->vals = scratch_realloc_array(map->vals, cap, sizeof(gc_slot));
         map->cap = cap;
     }
     map->keys[map->len] = key;
+    map->hashes[map->len] = hash;
     map->vals[map->len] = value;
     map->len++;
     if (map->len > map->tcap / 2)
         map_reindex(map, map->tcap ? map->tcap * 2 : 16);
     else {
         gc_int mask = map->tcap - 1;
-        gc_int at = (gc_int)hash_key(key) & mask;
+        gc_int at = (gc_int)hash & mask;
         while (map->table[at]) at = (at + 1) & mask;
         map->table[at] = map->len;
     }
@@ -2423,6 +2440,7 @@ gc_bool gc_map_del(gc_map *map, gc_str key) {
     if (found < 0) return 0;
     for (gc_int i = found + 1; i < map->len; ++i) {
         map->keys[i - 1] = map->keys[i];
+        map->hashes[i - 1] = map->hashes[i];
         map->vals[i - 1] = map->vals[i];
     }
     map->len--;

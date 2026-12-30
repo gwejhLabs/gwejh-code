@@ -330,7 +330,10 @@ fn signature(f: &Function, types: &Types) -> String {
             .map(|((n, _), ty)| format!("{} {}", c_type(ty), symbol("gw_v_", n))),
     );
     let args = parts.join(", ");
-    format!("static {ret} {name}({args})")
+    // Inline hint: small helpers fold into callers under the
+    // release compiler; TinyCC ignores it and emits the function.
+    // Recursive and address-taken functions still get a real body.
+    format!("static inline {ret} {name}({args})")
 }
 
 fn quoted(s: &str) -> String {
@@ -2106,9 +2109,9 @@ impl<'a> Emitter<'a> {
             "&" | "|" | "^" => format!("({a} {op} {b})"),
             "+" => format!("gc_add_fast({a}, {b}, {pos})"),
             "-" => format!("gc_sub_fast({a}, {b}, {pos})"),
-            "*" => format!("gc_mul({a}, {b}, {pos})"),
-            "/" => format!("gc_div({a}, {b}, {pos})"),
-            "%" => format!("gc_mod({a}, {b}, {pos})"),
+            "*" => format!("gc_mul_fast({a}, {b}, {pos})"),
+            "/" => format!("gc_div_fast({a}, {b}, {pos})"),
+            "%" => format!("gc_mod_fast({a}, {b}, {pos})"),
             "<" | "<=" | ">" | ">=" => format!("({a} {op} {b})"),
             _ => unreachable!("unknown binary operator"),
         }

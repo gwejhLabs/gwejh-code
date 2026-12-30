@@ -1,3 +1,13 @@
+## Version 1.5.9 — measured optimization, PHP and Blood benchmarks
+
+User functions carry an inline hint, integer arithmetic uses the
+overflow flag with inline multiply/divide/modulo checks, and maps
+cache key hashes. The benchmark now measures Go, Python, Node,
+Rust, PHP 8.3, and Blood 0.0.26: `--release` beats Go, Python,
+and Node on every workload (fib 28 ms vs Go 32), Rust and Blood
+still win most rows, and PHP's PCRE wins regex. Full table in the
+README; reproduce with `python3 benchmark/perf.py --runs 7`.
+
 ## Version 1.5.8 — std:validate, std:money, std:geo
 
 Three new modules: `std:validate` (`valid_email`, `valid_url`,

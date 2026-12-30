@@ -1,14 +1,18 @@
-"""Runtime benchmark: Gwejh Code vs Go, Python, Node, Rust.
+"""Runtime benchmark: Gwejh Code vs Go, Python, Node, Rust, PHP, Blood.
 
 Each workload is the idiomatic version in every language and prints the
 same checksum, which the harness verifies before timing. Timing is the
 median of N runs of the whole process (startup included), after one
 warmup run. Gwejh Code is measured twice: the default TinyCC build and
-`--release` (system cc -O2). Rust has no regex in std, so it is skipped
-for the regex workload instead of hand-rolling a matcher.
+`--release` (system cc -O2). Rust has no regex in std and the Blood
+std guide lists no regex either, so both are skipped for the regex
+workload instead of hand-rolling a matcher. Blood builds a real
+package per workload with `blood build --release` (needs `blood` on
+PATH plus Clang 16+; BLOOD_CC may point at it). PHP runs the CLI
+interpreter, its normal deployment shape.
 
 Usage: python3 benchmark/perf.py [--runs 7] [--only fib,map]
-Needs: ./gw (or target/release/gw), go, python3, node, rustc on PATH.
+Needs: ./gw (or target/release/gw), go, python3, node, rustc, php, blood on PATH.
 Missing tools are reported and skipped, never faked.
 """
 
@@ -196,7 +200,19 @@ fn main() {
     },
 }
 
-LANGS = ["gw", "gw-release", "go", "py", "js", "rs"]
+
+# PHP and Blood sources, same checksums as above.
+WORKLOADS['fib']["php"] = '<?php\nfunction fib($n) { return $n < 2 ? $n : fib($n - 1) + fib($n - 2); }\necho fib(32), "\\n";\n'
+WORKLOADS['append']["php"] = '<?php\n$xs = [];\nfor ($i = 0; $i < 500000; $i++) $xs[] = $i;\necho array_sum($xs), "\\n";\n'
+WORKLOADS['concat']["php"] = '<?php\n$s = "";\nfor ($i = 0; $i < 100000; $i++) $s .= "abcdefghij";\necho strlen($s), "\\n";\n'
+WORKLOADS['regex']["php"] = '<?php\n$text = str_repeat("abc123 def456 ghi789 ", 3000);\n$total = 0;\nfor ($r = 0; $r < 30; $r++) {\n    preg_match_all("/[a-z]+[0-9]+/", $text, $m);\n    foreach ($m[0] as $hit) $total += strlen($hit);\n}\necho $total, "\\n";\n'
+WORKLOADS['map']["php"] = '<?php\n$m = [];\nfor ($i = 0; $i < 100000; $i++) $m["k" . $i] = $i;\n$total = 0;\nfor ($i = 0; $i < 100000; $i++) $total += $m["k" . $i] ?? -1;\necho $total, "\\n";\n'
+WORKLOADS['fib']["blood"] = 'namespace bench\npub fn fib(n: i64) -> i64 {\n    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    std.sys.Stdio.write_out("${fib(32)}\\n")?\n}\n'
+WORKLOADS['append']["blood"] = 'namespace bench\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    let xs = Vec.new<i64>()\n    for i in 0..500000 { xs.push(i.to_i64()) }\n    let total: i64 = 0\n    for x in xs { total = total + x }\n    std.sys.Stdio.write_out("${total}\\n")?\n}\n'
+WORKLOADS['concat']["blood"] = 'namespace bench\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    let s = ""\n    for i in 0..100000 { s.push("abcdefghij") }\n    std.sys.Stdio.write_out("${s.len()}\\n")?\n}\n'
+WORKLOADS['map']["blood"] = 'namespace bench\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    let m = Map.new<str, i64>()\n    for i in 0..100000 { m.insert("k${i}", i.to_i64()) }\n    let total: i64 = 0\n    for i in 0..100000 { total = total + (m.get("k${i}") ?? 0) }\n    std.sys.Stdio.write_out("${total}\\n")?\n}\n'
+
+LANGS = ["gw", "gw-release", "go", "py", "js", "rs", "php", "blood"]
 
 
 def build_all(workload, sources, tmp):
@@ -204,7 +220,7 @@ def build_all(workload, sources, tmp):
     cmds = {}
     env = dict(os.environ, GOTOOLCHAIN="local", GOPROXY="off", GO111MODULE="off")
     for lang, src in sources.items():
-        ext = {"gw": "gw", "go": "go", "py": "py", "js": "js", "rs": "rs"}[lang]
+        ext = {"gw": "gw", "go": "go", "py": "py", "js": "js", "rs": "rs", "php": "php", "blood": "blood"}[lang]
         path = tmp / f"{workload}.{ext}"
         path.write_text(src, encoding="utf-8")
         if lang == "gw":
@@ -239,6 +255,22 @@ def build_all(workload, sources, tmp):
             cmds["py"] = [sys.executable, "-I", str(path)]
         elif lang == "js" and shutil.which("node"):
             cmds["js"] = ["node", str(path)]
+        elif lang == "php" and shutil.which("php"):
+            cmds["php"] = ["php", str(path)]
+        elif lang == "blood" and shutil.which("blood"):
+            pkg = tmp / f"{workload}-blood-pkg"
+            pkg.mkdir()
+            (pkg / "package.blood").write_text(
+                'Package {\n    name: "bench"\n    version: "0.1.0"\n'
+                '    entry: "bench.main"\n}\n', encoding="utf-8")
+            (pkg / "main.blood").write_text(src, encoding="utf-8")
+            r = subprocess.run(["blood", "build", "--release"], cwd=pkg,
+                               capture_output=True, text=True, env=os.environ)
+            exe = pkg / "bench"
+            if r.returncode == 0 and exe.is_file():
+                cmds["blood"] = [str(exe)]
+            else:
+                print(f"skip blood/{workload}: build failed\n{r.stdout}{r.stderr}")
     return cmds
 
 
@@ -264,7 +296,7 @@ def main():
     ap.add_argument("--only", default="", help="comma list, e.g. fib,map")
     args = ap.parse_args()
     only = [w for w in args.only.split(",") if w] or list(WORKLOADS)
-    for tool in ("go", "node", "rustc", "php"):
+    for tool in ("go", "node", "rustc", "php", "blood"):
         print(f"{tool}: {shutil.which(tool) or 'not installed'}")
     print(f"gw: {GW} | python: {sys.version.split()[0]} | median of {args.runs} runs, ms")
     print(f"{'workload':9}" + "".join(f"{lang:>12}" for lang in LANGS) + "   checksum")
