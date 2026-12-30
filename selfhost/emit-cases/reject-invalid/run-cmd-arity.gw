@@ -1,0 +1,2 @@
+// run_cmd_input needs argv, stdin, timeout_ms, max_output.
+print(run_cmd_input(["/bin/cat"], 5000, 1024))

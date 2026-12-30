@@ -1,0 +1,337 @@
+// Part of the self-hosting C emitter (stmt group): the
+// subprocess builtins run_cmd and run_cmd_input, plus the
+// small file/string builtins the driver needs next to them
+// (delete_file, rename_file, count_substr). Split into its
+// own module so each file stays short to read and edit;
+// selfhost/emit.gw imports it with the other stmt modules.
+// Not a standalone program (no main).
+//
+// run_cmd(argv, timeout_ms, max_output) and
+// run_cmd_input(argv, stdin, timeout_ms, max_output) both
+// return (int, str, str): exit code, captured stdout, and
+// captured stderr. The C helper below mirrors the native
+// runtime (runtime/gw.c gc_run_cmd): argv is execvp'd as-is,
+// never through a shell, so a bare name is searched on PATH
+// and shell syntax in an argument stays literal. Bounds are
+// clamped the same way: argv must hold 1..256 items (else
+// code -2 with a message on the stderr slot), timeout_ms is
+// clamped to 1..600000, and each captured stream is capped
+// at max_output bytes clamped to 0..16777216 (output past
+// the cap is drained and dropped, so the child never blocks
+// on a full pipe). A program that cannot be executed gives
+// 127 with empty output, a signal death gives 128 + signal,
+// and a child still running at the deadline is killed with
+// its whole process group and gives -1, with "timeout" on
+// the stderr slot when the child wrote nothing there.
+//
+// Two deliberate differences from the native runtime, both
+// forced by the emitted representation: strings here are
+// NUL-terminated char*, so an argv item or stdin text cannot
+// carry a NUL byte and captured output stops at its first
+// NUL when read back as str. And stdin feeding and output
+// draining share one poll loop under one deadline, where
+// the native runtime writes stdin first and only then reads,
+// so a child that fills its stdout pipe while still being
+// fed cannot stall this helper until the deadline.
+
+import "../parselib.gw"
+
+// C runtime helpers for the subprocess and file builtins.
+// GwRunResult has the same field shape as the tuple type
+// (int, str, str); emit_run_cmd converts between the two,
+// so this helper never names the generated tuple typedef
+// and can be emitted whether or not the program uses it.
+fn run_cmd_helpers() -> str {
+    let out = "typedef struct { long long f0; const char *f1; " +
+        "const char *f2; } GwRunResult;\n"
+    out = out + "static __attribute__((unused)) long long " +
+        "gw_run_now_ms(void) {\n" +
+        "    struct timespec ts;\n" +
+        "    clock_gettime(CLOCK_MONOTONIC, &ts);\n" +
+        "    return (long long)ts.tv_sec * 1000LL +\n" +
+        "        ts.tv_nsec / 1000000LL;\n}\n"
+    // Append up to the per-stream cap, keeping the buffer
+    // NUL-terminated; bytes past the cap are dropped here
+    // but were still read off the pipe by the caller.
+    out = out + "static __attribute__((unused)) void " +
+        "gw_run_buf_add(char **buf, size_t *len, size_t *cap,\n" +
+        "    const char *data, size_t n, long long limit) {\n" +
+        "    if ((long long)*len >= limit) return;\n" +
+        "    size_t take = n;\n" +
+        "    if ((long long)take > limit - (long long)*len)\n" +
+        "        take = (size_t)(limit - (long long)*len);\n" +
+        "    if (*len + take + 1 > *cap) {\n" +
+        "        size_t want = *cap ? *cap : 4096;\n" +
+        "        while (want < *len + take + 1) want *= 2;\n" +
+        "        *buf = (char *)realloc(*buf, want);\n"
+    out = out +
+        "        *cap = want;\n    }\n" +
+        "    memcpy(*buf + *len, data, take);\n" +
+        "    *len += take; (*buf)[*len] = 0;\n}\n"
+    out = out + "static __attribute__((unused)) GwRunResult " +
+        "gw_run_cmd(GwArrS argv, const char *stdin_data,\n" +
+        "    long long timeout_ms, long long max_output) {\n" +
+        "    GwRunResult result;\n" +
+        "    result.f0 = -2; result.f1 = \"\"; result.f2 = \"\";\n" +
+        "    if (argv.len < 1 || argv.len > 256) {\n" +
+        "        result.f2 = \"argv must have 1..256 items\";\n" +
+        "        return result;\n    }\n" +
+        "    if (timeout_ms < 1) timeout_ms = 1;\n" +
+        "    if (timeout_ms > 600000) timeout_ms = 600000;\n" +
+        "    if (max_output < 0) max_output = 0;\n"
+    out = out +
+        "    if (max_output > 16777216) max_output = 16777216;\n" +
+        "    char **cargv = (char **)malloc(\n" +
+        "        sizeof(char *) * (size_t)(argv.len + 1));\n" +
+        "    for (long long i = 0; i < argv.len; i++)\n" +
+        "        cargv[i] = (char *)argv.data[i];\n" +
+        "    cargv[argv.len] = NULL;\n" +
+        "    int in_pipe[2], out_pipe[2], err_pipe[2];\n" +
+        "    if (pipe(in_pipe) || pipe(out_pipe) ||\n" +
+        "        pipe(err_pipe)) {\n" +
+        "        result.f2 = \"pipe failed\";\n"
+    out = out +
+        "        free(cargv); return result;\n    }\n" +
+        // Flush before fork so buffered parent output cannot
+        // be duplicated or reordered around the child, and
+        // ignore SIGPIPE while feeding stdin: the native
+        // runtime inherits Rust's ignored SIGPIPE, an emitted
+        // C program does not, and a child that exits early
+        // must not kill its parent through the stdin pipe.
+        "    fflush(stdout); fflush(stderr);\n" +
+        "    void (*old_sigpipe)(int) = signal(SIGPIPE, SIG_IGN);\n" +
+        "    pid_t pid = fork();\n" +
+        "    if (pid < 0) {\n" +
+        "        close(in_pipe[0]); close(in_pipe[1]);\n" +
+        "        close(out_pipe[0]); close(out_pipe[1]);\n" +
+        "        close(err_pipe[0]); close(err_pipe[1]);\n" +
+        "        signal(SIGPIPE, old_sigpipe);\n" +
+        "        result.f2 = \"fork failed\";\n"
+    out = out +
+        "        free(cargv); return result;\n    }\n" +
+        "    if (pid == 0) {\n" +
+        "        signal(SIGPIPE, SIG_DFL);\n" +
+        "        setsid();\n" +
+        "        dup2(in_pipe[0], 0);\n" +
+        "        dup2(out_pipe[1], 1);\n" +
+        "        dup2(err_pipe[1], 2);\n" +
+        "        close(in_pipe[0]); close(in_pipe[1]);\n" +
+        "        close(out_pipe[0]); close(out_pipe[1]);\n" +
+        "        close(err_pipe[0]); close(err_pipe[1]);\n"
+    out = out +
+        "        execvp(cargv[0], cargv);\n" +
+        "        _exit(127);\n    }\n" +
+        "    close(in_pipe[0]);\n" +
+        "    close(out_pipe[1]); close(err_pipe[1]);\n" +
+        "    int in_fd = in_pipe[1];\n" +
+        "    int out_fd = out_pipe[0];\n" +
+        "    int err_fd = err_pipe[0];\n" +
+        "    fcntl(in_fd, F_SETFL,\n" +
+        "        fcntl(in_fd, F_GETFL, 0) | O_NONBLOCK);\n" +
+        "    fcntl(out_fd, F_SETFL,\n"
+    out = out +
+        "        fcntl(out_fd, F_GETFL, 0) | O_NONBLOCK);\n" +
+        "    fcntl(err_fd, F_SETFL,\n" +
+        "        fcntl(err_fd, F_GETFL, 0) | O_NONBLOCK);\n" +
+        "    size_t in_len = strlen(stdin_data);\n" +
+        "    size_t in_sent = 0;\n" +
+        "    if (in_len == 0) { close(in_fd); in_fd = -1; }\n" +
+        "    char *out_buf = NULL; char *err_buf = NULL;\n" +
+        "    size_t out_len = 0, out_cap = 0;\n" +
+        "    size_t err_len = 0, err_cap = 0;\n" +
+        "    long long deadline = gw_run_now_ms() + timeout_ms;\n"
+    out = out +
+        "    int status = 0, reaped = 0, timed_out = 0;\n" +
+        "    int poll_failed = 0;\n" +
+        // One poll loop feeds stdin and drains both outputs
+        // until every pipe is closed and the child is reaped.
+        // A reaped child whose grandchildren still hold a
+        // pipe open keeps draining until EOF or the deadline,
+        // exactly like the native runtime.
+        "    while (in_fd >= 0 || out_fd >= 0 || err_fd >= 0 ||\n" +
+        "        !reaped) {\n" +
+        "        if (!reaped) {\n" +
+        "            pid_t w = waitpid(pid, &status, WNOHANG);\n" +
+        "            if (w == pid) reaped = 1;\n" +
+        "            else if (w < 0 && errno == ECHILD) reaped = 1;\n" +
+        "        }\n" +
+        "        if (in_fd < 0 && out_fd < 0 && err_fd < 0 &&\n"
+    out = out +
+        "            reaped) break;\n" +
+        "        long long remain = deadline - gw_run_now_ms();\n" +
+        "        if (remain <= 0) { timed_out = 1; break; }\n" +
+        "        struct pollfd pfds[3];\n" +
+        "        pfds[0].fd = in_fd; pfds[0].events = POLLOUT;\n" +
+        "        pfds[0].revents = 0;\n" +
+        "        pfds[1].fd = out_fd; pfds[1].events = POLLIN;\n" +
+        "        pfds[1].revents = 0;\n" +
+        "        pfds[2].fd = err_fd; pfds[2].events = POLLIN;\n" +
+        "        pfds[2].revents = 0;\n"
+    out = out +
+        "        int slice = remain > 50 ? 50 : (int)remain;\n" +
+        "        int ready = poll(pfds, 3, slice);\n" +
+        "        if (ready < 0) {\n" +
+        "            if (errno == EINTR) continue;\n" +
+        "            poll_failed = 1; break;\n        }\n" +
+        "        if (in_fd >= 0 && (pfds[0].revents &\n" +
+        "            (POLLOUT | POLLHUP | POLLERR))) {\n" +
+        "            for (;;) {\n" +
+        "                ssize_t n = write(in_fd,\n" +
+        "                    stdin_data + in_sent, in_len - in_sent);\n"
+    out = out +
+        "                if (n > 0) {\n" +
+        "                    in_sent += (size_t)n;\n" +
+        "                    if (in_sent >= in_len) {\n" +
+        "                        close(in_fd); in_fd = -1; break;\n" +
+        "                    }\n" +
+        "                    continue;\n                }\n" +
+        "                if (n < 0 && (errno == EAGAIN ||\n" +
+        "                    errno == EWOULDBLOCK || errno == EINTR))\n" +
+        "                    break;\n" +
+        "                close(in_fd); in_fd = -1; break;\n"
+    out = out +
+        "            }\n        }\n" +
+        "        for (int i = 0; i < 2; i++) {\n" +
+        "            int *fdp = i ? &err_fd : &out_fd;\n" +
+        "            if (*fdp < 0 || !(pfds[i + 1].revents &\n" +
+        "                (POLLIN | POLLHUP | POLLERR))) continue;\n" +
+        "            for (;;) {\n" +
+        "                char buf[16384];\n" +
+        "                ssize_t n = read(*fdp, buf, sizeof buf);\n" +
+        "                if (n > 0) {\n" +
+        "                    if (i) gw_run_buf_add(&err_buf,\n"
+    out = out +
+        "                        &err_len, &err_cap, buf, (size_t)n,\n" +
+        "                        max_output);\n" +
+        "                    else gw_run_buf_add(&out_buf,\n" +
+        "                        &out_len, &out_cap, buf, (size_t)n,\n" +
+        "                        max_output);\n" +
+        "                    continue;\n                }\n" +
+        "                if (n < 0 && (errno == EAGAIN ||\n" +
+        "                    errno == EWOULDBLOCK || errno == EINTR))\n" +
+        "                    break;\n" +
+        "                close(*fdp); *fdp = -1; break;\n"
+    out = out +
+        "            }\n        }\n    }\n" +
+        "    if (in_fd >= 0) close(in_fd);\n" +
+        "    if (out_fd >= 0) close(out_fd);\n" +
+        "    if (err_fd >= 0) close(err_fd);\n" +
+        "    if (timed_out || poll_failed) {\n" +
+        "        kill(-pid, SIGKILL);\n" +
+        "        kill(pid, SIGKILL);\n    }\n" +
+        "    if (!reaped) {\n" +
+        "        while (waitpid(pid, &status, 0) < 0 &&\n" +
+        "            errno == EINTR) {}\n    }\n"
+    out = out +
+        "    if (timed_out) result.f0 = -1;\n" +
+        "    else if (poll_failed) result.f0 = -2;\n" +
+        "    else if (WIFEXITED(status))\n" +
+        "        result.f0 = WEXITSTATUS(status);\n" +
+        "    else if (WIFSIGNALED(status))\n" +
+        "        result.f0 = 128 + WTERMSIG(status);\n" +
+        "    result.f1 = out_buf ? out_buf : \"\";\n" +
+        "    result.f2 = err_buf ? err_buf : \"\";\n" +
+        "    if (timed_out && err_len == 0)\n" +
+        "        result.f2 = \"timeout\";\n"
+    out = out +
+        "    if (poll_failed && err_len == 0)\n" +
+        "        result.f2 = \"poll failed\";\n" +
+        "    signal(SIGPIPE, old_sigpipe);\n" +
+        "    free(cargv);\n" +
+        "    return result;\n}\n"
+    // The driver removes its temporaries and renames its
+    // build output; both report success as bool, like native.
+    out = out + "static __attribute__((unused)) int " +
+        "gw_delete_file(const char *path) {\n" +
+        "    return unlink(path) == 0;\n}\n"
+    out = out + "static __attribute__((unused)) int " +
+        "gw_rename_file(const char *from, const char *to) {\n" +
+        "    return rename(from, to) == 0;\n}\n"
+    // Non-overlapping occurrences, empty needle counts 0,
+    // matching the native byte-oriented count_substr.
+    out = out + "static __attribute__((unused)) long long " +
+        "gw_count_substr(const char *s, const char *part) {\n" +
+        "    size_t m = strlen(part);\n" +
+        "    if (!m) return 0;\n" +
+        "    long long n = 0;\n" +
+        "    const char *p = s;\n" +
+        "    while ((p = strstr(p, part)) != NULL) {\n" +
+        "        n++; p += m;\n    }\n" +
+        "    return n;\n}\n"
+    return out
+}
+
+// Emit one run_cmd / run_cmd_input call as the tuple value
+// (int, str, str). Arguments are materialized left to right
+// into temporaries first, so their side effects keep native
+// evaluation order, and the GwRunResult is converted into
+// the generated tuple struct field by field.
+fn emit_run_cmd(node: Node, ctx: EmitCtx, name: str) -> str {
+    need_args(name, node, name == "run_cmd" ? 3 : 4)
+    if !kind_fits("[str]", node.kids[0], ctx) {
+        return emit_fail(name + " needs [str] argv, not " +
+            node_type(node.kids[0], ctx))
+    }
+    let stdin_index = name == "run_cmd" ? -1 : 1
+    if stdin_index >= 0 &&
+        node_type(node.kids[stdin_index], ctx) != "str" {
+        return emit_fail(name + " needs str stdin, not " +
+            node_type(node.kids[stdin_index], ctx))
+    }
+    let timeout_index = name == "run_cmd" ? 1 : 2
+    if node_type(node.kids[timeout_index], ctx) != "int" ||
+        node_type(node.kids[timeout_index + 1], ctx) != "int" {
+        return emit_fail(name +
+            " needs int timeout_ms and int max_output")
+    }
+    register_type(ctx, "(int, str, str)")
+    let argv_tmp = fresh(ctx, "a")
+    let stdin_tmp = fresh(ctx, "a")
+    let timeout_tmp = fresh(ctx, "a")
+    let max_tmp = fresh(ctx, "a")
+    let result_tmp = fresh(ctx, "r")
+    let stdin_code = stdin_index >= 0 ?
+        emit_expr_want(node.kids[stdin_index], ctx, "str") : "\"\""
+    return "({ GwArrS " + argv_tmp + " = " +
+        emit_expr_want(node.kids[0], ctx, "[str]") +
+        "; const char *" + stdin_tmp + " = " + stdin_code +
+        "; long long " + timeout_tmp + " = " +
+        emit_expr_want(node.kids[timeout_index], ctx, "int") +
+        "; long long " + max_tmp + " = " +
+        emit_expr_want(node.kids[timeout_index + 1], ctx, "int") +
+        "; GwRunResult " + result_tmp + " = gw_run_cmd(" +
+        argv_tmp + ", " + stdin_tmp + ", " + timeout_tmp + ", " +
+        max_tmp + "); (" + tuple_c_name("(int, str, str)") +
+        "){" + result_tmp + ".f0, " + result_tmp + ".f1, " +
+        result_tmp + ".f2}; })"
+}
+
+// Dispatch for the five builtins this module owns; the
+// caller in expr-emit-call.gw routes exactly these names
+// here, after user functions have had their chance to
+// shadow the builtin, matching native resolution.
+fn emit_process_builtin(node: Node, ctx: EmitCtx,
+    name: str) -> str {
+    if name == "run_cmd" || name == "run_cmd_input" {
+        return emit_run_cmd(node, ctx, name)
+    }
+    if name == "delete_file" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("delete_file needs str")
+        }
+        return "gw_delete_file(" +
+            emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "rename_file" || name == "count_substr" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail(name + " needs str and str")
+        }
+        return emit_call2("gw_" + name, node.kids[0], "str",
+            node.kids[1], "str", ctx)
+    }
+    return emit_fail("builtin " + name +
+        " not supported yet in subset emit")
+}

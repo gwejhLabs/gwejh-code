@@ -1,0 +1,37 @@
+// Subprocess builtins: run_cmd and run_cmd_input exec argv
+// without a shell and return (exit code, stdout, stderr).
+// Shell syntax inside an argument stays literal, a missing
+// program gives 127, empty argv gives -2, output is capped
+// per stream, a timeout kills the child and gives -1, and
+// a signal death gives 128 + signal. The file builtins the
+// driver uses beside them (delete_file, rename_file,
+// count_substr) are covered at the end.
+fn show(label: str, result: (int, str, str)) {
+    print(label, result[0], "[" + result[1] + "]",
+        "[" + result[2] + "]")
+}
+
+fn main() {
+    show("echo", run_cmd(["echo", "hi; rm -rf /"], 5000, 1024))
+    show("exit3", run_cmd(["/bin/sh", "-c",
+        "echo out; echo err >&2; exit 3"], 5000, 1024))
+    show("missing", run_cmd(["/no/such/prog-xyz"], 5000, 1024))
+    let empty: [str] = []
+    show("empty", run_cmd(empty, 5000, 1024))
+    show("input", run_cmd_input(["/bin/cat"], "hello stdin",
+        5000, 1024))
+    show("trunc", run_cmd(["echo", "abcdefghij"], 5000, 4))
+    show("timeout", run_cmd(["/bin/sleep", "5"], 200, 1024))
+    show("signal", run_cmd(["/bin/sh", "-c", "kill -TERM $$"],
+        5000, 1024))
+    let argv = ["echo", "destructured"]
+    let (code, out, err) = run_cmd(argv, 5000, 1024)
+    print("parts", code, "[" + out + "]", "[" + err + "]")
+    let path = "/tmp/gw171-emit-run-cmd.txt"
+    let moved = "/tmp/gw171-emit-run-cmd-moved.txt"
+    print(write_file(path, "data"))
+    print(rename_file(path, moved), exists(path), exists(moved))
+    print(delete_file(moved), delete_file(moved))
+    print(count_substr("aaaa", "aa"), count_substr("abc", ""),
+        count_substr("abcabc", "bc"))
+}

@@ -4,7 +4,8 @@
 // Supported: scalar, array, map, plain and generic records, enums,
 // interpolation, tuples, optionals, results, closures with captures,
 // exceptions, generics, async/spawn/channel, file imports, std:
-// imports (math, path, text, color, xml, queue), FFI to libc and
+// imports (math, path, text, color, xml, queue), subprocess
+// run_cmd/run_cmd_input (no shell, captured output), FFI to libc and
 // libm with ptr, fn callbacks, plain records by value, bytes, and
 // inheritance/interface/trait records. Interactions between these
 // (record fields of map/optional/enum/fn type, maps of records,
@@ -57,6 +58,7 @@ import "emit/stmt-async-helpers.gw"
 import "emit/stmt-c-header.gw"
 import "emit/stmt-c-header-bounds.gw"
 import "emit/stmt-c-header-ord.gw"
+import "emit/stmt-run-cmd.gw"
 import "emit/values-Lval.gw"
 import "emit/values-eq-field.gw"
 import "emit/values-nested-map-protos.gw"

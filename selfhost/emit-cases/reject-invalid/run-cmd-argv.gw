@@ -1,0 +1,2 @@
+// run_cmd argv must be [str], not a bare str.
+print(run_cmd("echo hi", 5000, 1024))

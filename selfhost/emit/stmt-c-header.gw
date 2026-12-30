@@ -11,7 +11,10 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "#include <string.h>\n#include <math.h>\n" +
         "#include <pthread.h>\n#include <time.h>\n" +
         "#include <unistd.h>\n#include <sys/stat.h>\n" +
-        "#include <errno.h>\n#include <setjmp.h>\n"
+        "#include <errno.h>\n#include <setjmp.h>\n" +
+        "#include <poll.h>\n#include <signal.h>\n" +
+        "#include <fcntl.h>\n#include <sys/types.h>\n" +
+        "#include <sys/wait.h>\n"
     out = out + gc_runtime()
     out = out + "static int gw_argc = 0;\n" +
         "static char **gw_argv = NULL;\n"

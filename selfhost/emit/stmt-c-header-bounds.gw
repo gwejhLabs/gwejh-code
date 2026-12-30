@@ -49,6 +49,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    return m <= n && strcmp(s + n - m, suf) == 0;\n}\n"
     out = out + async_helpers()
     out = out + type_header(ctx, fn_nodes)
+    out = out + run_cmd_helpers()
     out = out + arr_helpers("i", "GwArrI", "long long")
     out = out + arr_helpers("s", "GwArrS", "const char *")
     out = out + arr_helpers("b", "GwArrB", "int")
