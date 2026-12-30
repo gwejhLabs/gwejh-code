@@ -135,6 +135,47 @@ fn gwc_lsp_publish(uri: str, items: str) -> str {
         + "\",\"diagnostics\":[" + items + "]}}"
 }
 
+// The document with every import declaration replaced by
+// spaces (newlines kept), so byte offsets are unchanged.
+// Only used with the Rust bootstrap binary, whose check
+// follows imports where its language server does not.
+fn gwc_lsp_blank_imports(module: Node, text: str) -> str {
+    let data = bytes(text)
+    let out = ""
+    let blank_until = -1
+    let kid_index = 0
+    let i = 0
+    while i < len(data) {
+        while kid_index < len(module.kids)
+            && module.kids[kid_index].pos < i {
+            kid_index += 1
+        }
+        if kid_index < len(module.kids)
+            && module.kids[kid_index].kind == "import"
+            && module.kids[kid_index].pos == i {
+            // Blank through the closing quote of the path.
+            let j = i
+            let quotes = 0
+            while j < len(data) && quotes < 2 {
+                if data[j] == 34
+                    && (j == i || data[j - 1] != 92) {
+                    quotes += 1
+                }
+                j += 1
+            }
+            blank_until = j
+            kid_index += 1
+        }
+        if i < blank_until && data[i] != 10 {
+            out = out + " "
+        } else {
+            out = out + substr(text, i, i + 1)
+        }
+        i += 1
+    }
+    return out
+}
+
 // Diagnostics body for one document, as in the header note.
 fn gwc_lsp_diagnostics(uri: str, text: str) -> str {
     let module = parse_module_text(text)
@@ -170,8 +211,24 @@ fn gwc_lsp_diagnostics(uri: str, text: str) -> str {
     if !write_file(tmp, text) {
         return gwc_lsp_publish(uri, "")
     }
-    let result = run_cmd(["/proc/self/exe", "check", tmp],
-        30000, 16777216)
+    // Single-document semantics, like the Rust server: the
+    // document is checked alone, imports are not followed
+    // and std: names are not registered, so a name that
+    // only collides with an imported std: module is not a
+    // diagnostic. The Rust bootstrap binary has no
+    // check-document command; there the imports are blanked
+    // out (byte offsets kept) and plain check gives the
+    // same single-document result.
+    let result = run_cmd(["/proc/self/exe", "check-document",
+        tmp], 30000, 16777216)
+    if result[0] != 0 && (contains(result[1], "unknown command")
+        || contains(result[2], "unknown command")
+        || contains(result[2], "unexpected")) {
+        if write_file(tmp, gwc_lsp_blank_imports(module, text)) {
+            result = run_cmd(["/proc/self/exe", "check", tmp],
+                30000, 16777216)
+        }
+    }
     delete_file(tmp)
     if result[0] == 0 {
         return gwc_lsp_publish(uri, "")

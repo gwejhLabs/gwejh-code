@@ -150,10 +150,12 @@ sh selfhost/check-tools.sh          # fmt/pkg/lsp vs gw, bounded
 
 The tools mirror the Rust commands where they cover them:
 `fmt` re-indents on brace depth and refuses unparseable files;
-`pkg` installs local folder sources (transitively) into
-`.gw-packages/`, writes the same manifest and lockfile, and
-hashes packages with a pure-Gwejh SHA-256, while git and
-registry sources are refused; `lsp` answers initialize with
+`pkg` installs local folder, git (`[git+]URL[#REV[:SUBDIR]]`,
+cloned shallow through `git`), and registry sources
+(`search`, `add NAME` against the `GW_REGISTRY` index, hash
+checked) transitively into `.gw-packages/`, writes the same
+manifest and lockfile, and hashes packages with a
+pure-Gwejh SHA-256; `lsp` answers initialize with
 the Rust server's capabilities, publishDiagnostics on
 didOpen/didChange, formatting, hover, completion, definition,
 references, rename, document symbols, semantic tokens, and
@@ -162,11 +164,12 @@ skip strings and comments; positions count codepoints). Parse
 and type diagnostics carry the Rust range, code, and message:
 the checker reports `error: CODE@byte: message` and the
 server converts the byte offset to a line and codepoint
-column. Measured against the Rust server over the 120
-`cases/*.gw` documents, 117 diagnostics match exactly; the
-other three are `std:` import collisions that `gwc` reports
-because it follows imports when checking a document, where
-the Rust server checks the single document only.
+column. Diagnostics check the single document alone, like
+the Rust server: imports are not followed and `std:` names
+are not registered, so a name that only collides with an
+imported `std:` module reports nothing. Measured against
+the Rust server over the 120 `cases/*.gw` documents, all
+120 diagnostics match exactly (`check-tools.sh`).
 
 `check-gwc.sh` proves the chain end to end: stage 0 (Rust) builds
 compiler A; A checks `gwc.gw` and builds it into B (check + emit
@@ -459,10 +462,17 @@ exception is `std:sql`: its sqlite3 externs resolve through
 `dlopen` on the runtime soname (`libsqlite3.so.0`, falling back
 to `libsqlite3.so`), because the `-lsqlite3` linker symlink
 needs the `-dev` package while the soname is present wherever
-SQLite runs. `regex_match` is supported only for a literal
-pattern in the POSIX-ERE-compatible subset (no `\d`-style
-classes, lazy quantifiers, bare `.`, or negated classes) with
-literal `i`/`m` flags; anything else rejects clearly. It also
+SQLite runs. `regex_match` takes dynamic pattern, text, and
+flags: the emitted runtime translates the native pattern
+syntax to POSIX ERE (`\d`-style classes in and out of
+classes, non-capturing and named groups, lazy quantifiers,
+inline `(?ims)` flag scoping, `\b`/`\B`, `\A`/`\z`,
+codepoint `.`, POSIX `[:alpha:]` classes, non-ASCII
+literals and positive classes, ASCII + Latin-1 case
+folding), and an invalid pattern or flag is `false`, like
+native. Remaining limits: a negated class with a non-ASCII
+member and a class range expanding past 512 codepoints are
+`false` instead of matching. It also
 covers the GC/arena builtins over the emitted mark-sweep heap,
 generic tuple/fn-type/method-type/default/optional-record
 patterns, float/bool throw/catch payloads, bool/float channels,

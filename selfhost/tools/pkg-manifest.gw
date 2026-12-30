@@ -18,6 +18,19 @@ record GwcLocked {
     sources: {str: str},
     hashes: {str: str},
     files: {str: int},
+    cleanups: [str],
+    error: str
+}
+
+// One static registry index (registry.json), as parallel
+// arrays in index order.
+record GwcRegistry {
+    names: [str],
+    versions: [str],
+    sources: [str],
+    hashes: [str],
+    desc_en: [str],
+    desc_id: [str],
     error: str
 }
 
@@ -395,3 +408,196 @@ fn gwc_pkg_render_lock(locked: GwcLocked) -> str {
     return out + "  }\n}\n"
 }
 
+
+fn gwc_pkg_new_registry() -> GwcRegistry {
+    let empty: [str] = []
+    return GwcRegistry{names: empty, versions: empty,
+        sources: empty, hashes: empty, desc_en: empty,
+        desc_id: empty, error: ""}
+}
+
+// Parse a registry index, mirroring parse_registry: the
+// "packages" array of objects with name/version/source/
+// sha256/description_en/description_id string fields;
+// non-object items are skipped, every kept entry needs a
+// valid name, a valid version, a source, and a 64-hex
+// sha256. On failure error holds the message.
+fn gwc_pkg_parse_registry(text: str) -> GwcRegistry {
+    let registry = gwc_pkg_new_registry()
+    let scan = GwcJsonScan{text: text, i: 0, error: ""}
+    if !gwc_pkg_scan_expect(scan, "{") {
+        registry.error = scan.error
+        return registry
+    }
+    if gwc_pkg_scan_peek(scan) == "}" {
+        scan.i += 1
+        return registry
+    }
+    while true {
+        let key = gwc_pkg_scan_string(scan)
+        if len(key) == 0 {
+            registry.error = scan.error
+            return registry
+        }
+        if !gwc_pkg_scan_expect(scan, ":") {
+            registry.error = scan.error
+            return registry
+        }
+        if key[0] != "packages" {
+            if !gwc_pkg_scan_skip(scan) {
+                registry.error = scan.error
+                return registry
+            }
+        } else {
+            if gwc_pkg_scan_peek(scan) != "[" {
+                registry.error = "E_PKG registry: packages"
+                    + " must be an array"
+                return registry
+            }
+            scan.i += 1
+            let reg_name = ""
+            let reg_version = ""
+            let reg_source = ""
+            let reg_hash = ""
+            let reg_en = ""
+            let reg_id = ""
+            let entry_field = ""
+            let entry_value = ""
+            if gwc_pkg_scan_peek(scan) == "]" {
+                scan.i += 1
+            } else {
+                while true {
+                    if gwc_pkg_scan_peek(scan) != "{" {
+                        if !gwc_pkg_scan_skip(scan) {
+                            registry.error = scan.error
+                            return registry
+                        }
+                    } else {
+                        scan.i += 1
+                        reg_name = ""
+                        reg_version = ""
+                        reg_source = ""
+                        reg_hash = ""
+                        reg_en = ""
+                        reg_id = ""
+                        if gwc_pkg_scan_peek(scan) == "}" {
+                            scan.i += 1
+                        } else {
+                            while true {
+                                let field_found =
+                                    gwc_pkg_scan_string(scan)
+                                if len(field_found) == 0 {
+                                    registry.error = scan.error
+                                    return registry
+                                }
+                                if !gwc_pkg_scan_expect(
+                                    scan, ":") {
+                                    registry.error = scan.error
+                                    return registry
+                                }
+                                if gwc_pkg_scan_peek(scan)
+                                    == "\"" {
+                                    let value =
+                                        gwc_pkg_scan_string(scan)
+                                    if len(value) == 0 {
+                                        registry.error =
+                                            scan.error
+                                        return registry
+                                    }
+                                    if field_found[0] == "name" {
+                                        reg_name = value[0]
+                                    } else if field_found[0]
+                                        == "version" {
+                                        reg_version = value[0]
+                                    } else if field_found[0]
+                                        == "source" {
+                                        reg_source = value[0]
+                                    } else if field_found[0]
+                                        == "sha256" {
+                                        reg_hash = value[0]
+                                    } else if field_found[0]
+                                        == "description_en" {
+                                        reg_en = value[0]
+                                    } else if field_found[0]
+                                        == "description_id" {
+                                        reg_id = value[0]
+                                    }
+                                } else if !gwc_pkg_scan_skip(
+                                    scan) {
+                                    registry.error = scan.error
+                                    return registry
+                                }
+                                if gwc_pkg_scan_peek(scan)
+                                    == "," {
+                                    scan.i += 1
+                                } else {
+                                    break
+                                }
+                            }
+                            if !gwc_pkg_scan_expect(scan, "}") {
+                                registry.error = scan.error
+                                return registry
+                            }
+                        }
+                        if !gwc_pkg_valid_name(reg_name)
+                            || !gwc_pkg_valid_version(
+                                reg_version)
+                            || reg_source == "" {
+                            registry.error =
+                                "E_PKG registry: bad entry '"
+                                + reg_name + "'"
+                            return registry
+                        }
+                        let hash_ok = len(reg_hash) == 64
+                        let hi = 0
+                        while hi < len(reg_hash) {
+                            if index_of("0123456789abcdef"
+                                + "ABCDEF",
+                                substr(reg_hash, hi,
+                                    hi + 1)) < 0 {
+                                hash_ok = false
+                            }
+                            hi += 1
+                        }
+                        if !hash_ok {
+                            registry.error = "E_PKG registry: '"
+                                + reg_name
+                                + "' has no valid sha256"
+                            return registry
+                        }
+                        registry.names = append(registry.names,
+                            reg_name)
+                        registry.versions = append(
+                            registry.versions, reg_version)
+                        registry.sources = append(
+                            registry.sources, reg_source)
+                        registry.hashes = append(
+                            registry.hashes, reg_hash)
+                        registry.desc_en = append(
+                            registry.desc_en, reg_en)
+                        registry.desc_id = append(
+                            registry.desc_id, reg_id)
+                    }
+                    if gwc_pkg_scan_peek(scan) == "," {
+                        scan.i += 1
+                    } else {
+                        break
+                    }
+                }
+                if !gwc_pkg_scan_expect(scan, "]") {
+                    registry.error = scan.error
+                    return registry
+                }
+            }
+        }
+        if gwc_pkg_scan_peek(scan) == "," {
+            scan.i += 1
+        } else {
+            break
+        }
+    }
+    if !gwc_pkg_scan_expect(scan, "}") {
+        registry.error = scan.error
+    }
+    return registry
+}

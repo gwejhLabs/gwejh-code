@@ -277,17 +277,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    return gw_pad(s, width, pad, 1);\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_pad_end(const char *s, long long width, const char *pad) {\n" +
         "    return gw_pad(s, width, pad, 0);\n}\n"
-    // flags: 1 = case-insensitive, 2 = ^/$ per line. An
-    // invalid pattern is false, never an abort, like native.
-    out = out + "static __attribute__((unused)) int gw_regex_match(const char *pat, const char *text, long long flags) {\n" +
-        "    regex_t re;\n" +
-        "    int cflags = REG_EXTENDED;\n" +
-        "    if (flags & 1) cflags |= REG_ICASE;\n" +
-        "    if (flags & 2) cflags |= REG_NEWLINE;\n" +
-        "    if (regcomp(&re, pat, cflags) != 0) return 0;\n" +
-        "    int ok = regexec(&re, text, 0, NULL, 0) == 0;\n" +
-        "    regfree(&re);\n" +
-        "    return ok;\n}\n"
+    out = out + gw_regex_engine_c()
     // SHA-256 (FIPS 180-4) and hex decoding.
     out = out + "static __attribute__((unused)) unsigned int gw_sha_rotr(unsigned int x, int n) {\n" +
         "    return (x >> n) | (x << (32 - n));\n" +

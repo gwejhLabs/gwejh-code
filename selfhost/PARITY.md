@@ -95,6 +95,30 @@ not current state. Nothing in this file is a target or a
 promise; every number here came from running the commands and
 recording the exit code and first output line.
 
+Lane gw175-t (on the 1.7.4 base above) closes three of the
+listed gaps. `gwc pkg` covers git sources
+(`[git+]URL[#REV[:SUBDIR]]`, shallow clone through `git`)
+and the registry (`search`, `add NAME` against the
+`GW_REGISTRY` index with hash check), twin-directory
+compared against `gw` in `check-tools.sh` over a local
+`file://` repository and index, including hash mismatch
+and clone failure. `gwc lsp` diagnostics check the single
+document alone (imports not followed, `std:` names not
+registered), so all 120 `cases/*.gw` diagnostics match the
+Rust server exactly. The emitter `regex_match` takes
+dynamic pattern/text/flags and translates the native
+syntax to POSIX ERE at runtime (`\d`-style classes,
+non-capturing/named groups, lazy quantifiers, inline
+`(?ims)` scoping, `\b`/`\B`, `\A`/`\z`, codepoint dot,
+POSIX classes, non-ASCII literals and positive classes);
+invalid pattern/flag is `false` like native, and the
+remaining limits are a negated class with a non-ASCII
+member and a class range expanding past 512 codepoints,
+both `false` instead of matching. Emit corpus gains
+`59-regex-match.gw`. Still a subset: variadic parameters,
+the Wasm refusals above, those two regex limits, and the
+native backend/runtime have no `.gw` counterpart.
+
 ## Method
 
 Emitter, per file in `examples/*.gw` (40 files):

@@ -10,11 +10,13 @@
 # initialize capabilities, hover/completion/definition/
 # references/rename/document symbols/semantic tokens, and
 # parse and type diagnostics (range, code, message) included.
-# The one known difference is not exercised here: gwc follows
-# std: and relative imports when checking a document, where
-# the Rust server checks the single document only, so an
-# import collision is reported by gwc and not by gw. Git or
-# registry package sources are refused, asserted as such.
+# Diagnostics use single-document semantics on both sides
+# (imports not followed), measured over all 120 cases/*.gw
+# documents below. Pkg covers local folders, a git source
+# (a local file:// repository with a #rev:subdir fragment),
+# and the registry (search, add by name, hash mismatch)
+# through a file:// GW_REGISTRY index, twin-directory
+# compared like the local cases.
 #
 # Every command is bounded (timeout + ulimit + nice), like
 # check-gwc.sh; bounds via GW_TOOLS_TIMEOUT_S / GW_TOOLS_CPU_S /
@@ -175,21 +177,69 @@ echo "ok pkg failed add restores manifest"
 run_case "$work/app-rust" "$GW" pkg bogus
 run_case "$work/app-gwc" "$GWC" pkg bogus
 compare_case "pkg unknown subcommand" "$work/app-rust" "$work/app-gwc"
-# Deliberate refusals: registry and git sources.
-run_case "$work/app-gwc" "$GWC" pkg add onlyname
-[ "$(cat "$work/app-gwc/.rc")" = 1 ] \
-    || fail "pkg registry add was not refused"
-grep -q "registry add is not supported" "$work/app-gwc/.err" \
-    || fail "pkg registry add refusal is unclear"
-run_case "$work/app-gwc" "$GWC" pkg search mid
-[ "$(cat "$work/app-gwc/.rc")" = 1 ] \
-    || fail "pkg search was not refused"
-run_case "$work/app-gwc" "$GWC" pkg add gitpkg https://example.com/x.git
-[ "$(cat "$work/app-gwc/.rc")" = 1 ] \
-    || fail "pkg git source was not refused"
-grep -q "local folders only" "$work/app-gwc/.err" \
-    || fail "pkg git refusal is unclear"
-echo "ok pkg registry/git refusals"
+echo "== pkg: git source, registry search/add, hash mismatch"
+command -v git > /dev/null 2>&1 || fail "git not found on PATH"
+mkdir -p "$work/repo/packages/mathx" "$work/git-rust" \
+    "$work/git-gwc" "$work/reg-rust" "$work/reg-gwc" \
+    "$work/bad-rust" "$work/bad-gwc"
+printf '{"name":"mathx","version":"0.1.0","dependencies":{}}\n' \
+    > "$work/repo/packages/mathx/gwejh.json"
+printf 'fn mathx_double(x: int) -> int = x * 2\n' \
+    > "$work/repo/packages/mathx/mathx.gw"
+(cd "$work/repo" && git init -q -b main && git add -A \
+    && git -c user.email=t@t -c user.name=t commit -qm init)
+git_src="git+file://$work/repo#main:packages/mathx"
+run_case "$work/git-rust" "$GW" pkg add mathx "$git_src" 0.1.0
+run_case "$work/git-gwc" "$GWC" pkg add mathx "$git_src" 0.1.0
+compare_case "pkg add git source" "$work/git-rust" "$work/git-gwc"
+diff -r --exclude=.out --exclude=.err --exclude=.rc \
+    "$work/git-rust" "$work/git-gwc" > /dev/null \
+    || fail "pkg git tree/manifest/lockfile differs"
+echo "ok pkg git tree, manifest, lockfile identical"
+reg_hash=$(sed -n 's/.*"sha256": "\([0-9a-f]*\)".*/\1/p' \
+    "$work/git-rust/gwejh.lock")
+[ -n "$reg_hash" ] || fail "no sha256 in git lockfile"
+printf '{"registry":1,"packages":[{"name":"mathx","version":"0.1.0","source":"%s","sha256":"%s","description_en":"Math helpers","description_id":"Bantuan matematika"}]}\n' \
+    "$git_src" "$reg_hash" > "$work/registry.json"
+GW_REGISTRY="file://$work/registry.json"
+export GW_REGISTRY
+run_case "$work/reg-rust" "$GW" pkg search math
+run_case "$work/reg-gwc" "$GWC" pkg search math
+compare_case "pkg registry search" "$work/reg-rust" "$work/reg-gwc"
+run_case "$work/reg-rust" "$GW" pkg search zzz
+run_case "$work/reg-gwc" "$GWC" pkg search zzz
+compare_case "pkg registry search no match" \
+    "$work/reg-rust" "$work/reg-gwc"
+run_case "$work/reg-rust" "$GW" pkg add mathx
+run_case "$work/reg-gwc" "$GWC" pkg add mathx
+compare_case "pkg registry add" "$work/reg-rust" "$work/reg-gwc"
+diff -r --exclude=.out --exclude=.err --exclude=.rc \
+    "$work/reg-rust" "$work/reg-gwc" > /dev/null \
+    || fail "pkg registry tree/manifest/lockfile differs"
+echo "ok pkg registry tree, manifest, lockfile identical"
+run_case "$work/reg-rust" "$GW" pkg add nope
+run_case "$work/reg-gwc" "$GWC" pkg add nope
+compare_case "pkg registry add missing" \
+    "$work/reg-rust" "$work/reg-gwc"
+printf '{"registry":1,"packages":[{"name":"mathx","version":"0.1.0","source":"%s","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","description_en":"Math helpers","description_id":"Bantuan matematika"}]}\n' \
+    "$git_src" > "$work/registry-bad.json"
+GW_REGISTRY="file://$work/registry-bad.json"
+export GW_REGISTRY
+run_case "$work/bad-rust" "$GW" pkg add mathx
+run_case "$work/bad-gwc" "$GWC" pkg add mathx
+compare_case "pkg registry hash mismatch" \
+    "$work/bad-rust" "$work/bad-gwc"
+diff -r --exclude=.out --exclude=.err --exclude=.rc \
+    "$work/bad-rust" "$work/bad-gwc" > /dev/null \
+    || fail "pkg hash mismatch left different trees"
+echo "ok pkg registry hash mismatch identical"
+run_case "$work/bad-rust" "$GW" pkg add ghost \
+    "git+file://$work/nope.git"
+run_case "$work/bad-gwc" "$GWC" pkg add ghost \
+    "git+file://$work/nope.git"
+compare_case "pkg git clone failure" \
+    "$work/bad-rust" "$work/bad-gwc"
+unset GW_REGISTRY
 
 echo "== lsp: initialize, diagnostics, hover, completion,"
 echo "   definition, references, rename, symbols, semantic"
@@ -302,6 +352,32 @@ _, gwc_rc, _ = session([sys.argv[2], "lsp"],
                        [{"jsonrpc": "2.0", "method": "exit"}])
 assert rust_rc == 1 and gwc_rc == 1, (rust_rc, gwc_rc)
 print("ok lsp session")
+
+# Diagnostics over every cases/*.gw document: single-document
+# semantics on both sides (imports not followed), so the
+# std: import collisions report nothing on either server.
+import glob
+docs = []
+for path in sorted(glob.glob("selfhost/cases/*.gw")):
+    with open(path) as f:
+        docs.append(("/tmp/" + path.split("/")[-1], f.read()))
+assert len(docs) == 120, len(docs)
+messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {}}]
+for path, text in docs:
+    messages.append(
+        {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+         "params": {"textDocument": {"uri": "file://" + path,
+                                     "text": text}}})
+messages.append({"jsonrpc": "2.0", "id": 2, "method": "shutdown"})
+messages.append({"jsonrpc": "2.0", "method": "exit"})
+rust, rust_rc, _ = session([sys.argv[1], "lsp"], messages)
+gwc, gwc_rc, gwc_err = session([sys.argv[2], "lsp"], messages)
+assert rust_rc == 0 and gwc_rc == 0, (rust_rc, gwc_rc, gwc_err)
+assert len(rust) == len(gwc) == len(docs) + 2, (len(rust), len(gwc))
+for index in range(len(rust)):
+    assert gwc[index] == rust[index], (index, gwc[index], rust[index])
+print("ok lsp diagnostics 120/120")
 PY
 run_bounded python3 "$work/lsp.py" "$GW" "$GWC" \
     || fail "lsp comparison failed"

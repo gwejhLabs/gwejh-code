@@ -272,19 +272,18 @@ stated plainly so you can decide whether the language fits your program.
   rejected clearly), and `gwc lsp` answers initialize,
   diagnostics with the Rust range/code/message, formatting,
   hover, completion, definition, references, rename, document
-  symbols, and semantic tokens (117 of 120 measured case
-  diagnostics match the Rust server exactly). Still a subset,
-  not 100% self-hosting: the one remaining measured example
-  reject is the variadic parameters in `foundations.gw`;
-  `regex_match` in the emitter is only a literal
-  POSIX-ERE-compatible subset with literal `i`/`m` flags;
-  the Wasm subset refuses generic and inherited records,
-  imports, capture mutation, lambdas without a return
-  annotation, and string indexing by name; 3 of the 120 LSP
-  diagnostics differ because `gwc` follows `std:` imports
-  when checking a document where the Rust server checks the
-  single document only; `pkg` refuses git/registry sources;
-  the native backend and runtime have no `.gw` counterpart;
+  symbols, and semantic tokens (all 120 measured case
+  diagnostics match the Rust server exactly, single-document
+  semantics on both sides), and `gwc pkg` covers local, git,
+  and registry sources. Still a subset, not 100%
+  self-hosting: the one remaining measured example reject is
+  the variadic parameters in `foundations.gw`; the emitted
+  `regex_match` engine translates to POSIX ERE and still
+  returns `false` for a negated class with a non-ASCII
+  member; the Wasm subset refuses generic and inherited
+  records, imports, capture mutation, lambdas without a
+  return annotation, and string indexing by name; the
+  native backend and runtime have no `.gw` counterpart;
   and producing the first `gwc` binary still needs the Rust
   bootstrap. Measured: `check.sh` (including `check-emit.sh`
   and the emitter fixed point, 1,903,755 bytes, stage-3

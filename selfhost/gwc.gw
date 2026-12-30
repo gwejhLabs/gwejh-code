@@ -21,7 +21,8 @@
 //   gwc build [--no-check] file.gw output
 //   gwc run [--no-check] file.gw [-- program-args...]
 //   gwc fmt file.gw [--check]         format in place, or check
-//   gwc pkg init|add NAME SOURCE [VERSION]|install|verify|list
+//   gwc pkg init|search [QUERY]|add NAME [SOURCE [VERSION]]
+//       |install|verify|list
 //   gwc lsp                           language server over stdio
 //
 // build/run check first (the checker subset), then emit (the
@@ -31,12 +32,12 @@
 // but the checker subset does not. The subsets and their limits
 // are the ones README.md lists for checker.gw, emit.gw, and
 // wasm.gw; gwc adds no language coverage of its own. fmt, the
-// local package commands, and a language server
-// (initialize, diagnostics, formatting, hover, completion,
-// definition, references, rename, document symbols, and
-// semantic tokens) live in tools/*.gw and mirror the Rust
-// tools; git/registry package sources stay outside, as
-// does the native backend. The Wasm backend is the wasm.gw subset (records,
+// package commands (local, git, and registry sources), and
+// a language server (initialize, diagnostics, formatting,
+// hover, completion, definition, references, rename,
+// document symbols, and semantic tokens) live in
+// tools/*.gw and mirror the Rust tools; only the native
+// backend stays outside. The Wasm backend is the wasm.gw subset (records,
 // enums, maps, optionals, results, tuples, match, and closures
 // included; generic/inherited records and imports refused), and
 // producing the first gwc binary still needs the Rust bootstrap
@@ -73,6 +74,7 @@ import "emit/stmt-mark-var.gw"
 import "emit/stmt-emit-for.gw"
 import "emit/stmt-async-helpers.gw"
 import "emit/stmt-c-header.gw"
+import "emit/regex-engine.gw"
 import "emit/stmt-c-header-bounds.gw"
 import "emit/stmt-c-header-ord.gw"
 import "emit/stmt-run-cmd.gw"
@@ -135,7 +137,7 @@ fn gwc_usage() -> str {
     + "  build  check, emit, then cc: build the output binary\n"
     + "  run    check, emit, cc, then execute the program\n"
     + "  fmt    format a file in place (or --check)\n"
-    + "  pkg    init|add NAME SOURCE [VERSION]|install|verify|list\n"
+    + "  pkg    init|search [QUERY]|add NAME [SOURCE [VERSION]]|install|verify|list\n"
     + "  lsp    language server over stdio\n"
 }
 
@@ -339,6 +341,12 @@ fn main() {
     let file = argv[1]
     if cmd == "check" {
         check_program(file)
+        print("ok")
+    } else if cmd == "check-document" {
+        // Internal: single-document check for gwc lsp
+        // diagnostics (imports not followed), mirroring
+        // the Rust language server. Not in the usage text.
+        check_document(file)
         print("ok")
     } else if cmd == "emit" {
         write_str(emit_program(file))
