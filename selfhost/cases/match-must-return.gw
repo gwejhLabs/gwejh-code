@@ -1,0 +1,8 @@
+enum Color { Red, Blue }
+fn f(c: Color) -> int {
+    match c {
+        case Color.Red { return 1 }
+        case Color.Blue { return 2 }
+    }
+}
+print(f(Color.Red))

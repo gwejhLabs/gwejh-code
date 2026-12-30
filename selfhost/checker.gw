@@ -40,6 +40,8 @@
 // trait dicek lewat rantai supertype (extends/implements), field
 // dan method warisan ikut dicari ke atas.
 //
+// Return-on-every-path for non-void functions (E209, including
+// a match without else falling through) is checked.
 // Expected-type context (array/map literals, none, ok/err),
 // generic substitution for calls and generic records, closure
 // calls through function values, missing/duplicate record
