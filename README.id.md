@@ -202,8 +202,15 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 - Kegagalan biasanya nilai (result `T!`, `ok` / `err` / `try`);
   exception ada untuk menembus banyak lapisan panggilan.
 - `await` memblokir thread sekarang sampai future selesai; bukan
-  suspensi kooperatif. Nilai mutable bersama perlu channel atau
-  sinkronisasi lain.
+  suspensi kooperatif. Permukaan scheduler non-blocking-nya
+  `future.ready()` / `future.wait(timeout_ms)`,
+  `channel.try_recv()` / `channel.recv_timeout(timeout_ms)` /
+  `channel.len()`, dan `yield_now()`: poll banyak future/channel
+  dan blokir hanya sampai deadline berikutnya (lihat
+  `examples/scheduler.gw`). Tetap tidak ada select atas banyak
+  channel dalam satu panggilan, dan task yang tidak pernah
+  await, sleep, atau yield memegang thread pekerjanya. Nilai
+  mutable bersama perlu channel atau sinkronisasi lain.
 - Memori hybrid: alokasi arena plus kolektor penelusur yang
   membebaskan blok arena utuh yang tidak berisi objek hidup. Blok
   dengan satu objek hidup dipertahankan utuh, jadi fragmentasi

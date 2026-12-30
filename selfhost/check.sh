@@ -70,7 +70,7 @@ examples/effects.gw examples/exceptions.gw examples/ffi-sdl.gw
 examples/ffi.gw examples/foundations.gw examples/gc.gw
 examples/generics.gw examples/https.gw examples/inheritance.gw
 examples/nested-maps.gw
-examples/schedule.gw examples/cashier.gw examples/student-grades.gw
+examples/schedule.gw examples/scheduler.gw examples/cashier.gw examples/student-grades.gw
 examples/ownership.gw examples/recap.gw examples/sqlite.gw
 examples/stdlib.gw examples/stdlib2.gw examples/stdlib3.gw
 examples/stdlib4.gw examples/stdlib5.gw examples/stdlib6.gw

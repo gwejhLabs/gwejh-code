@@ -430,6 +430,7 @@ fn infer(c: Checker, node: Node) -> str {
         let base = infer(c, node.kids[0])
         let record = is_optional_ty(base) ? substr(base, 0, len(base) - 1) : base
         if starts_with(base, "Channel[") {
+            c.err_pos = node.pos
             let elem = substr(base, 8, len(base) - 1)
             if method == "send" {
                 if len(node.kids) != 2 {
@@ -439,11 +440,66 @@ fn infer(c: Checker, node: Node) -> str {
                 expect_ty(c, "send", elem, ty)
                 return "void"
             }
-            if method == "recv" { return elem }
+            if method == "recv" {
+                if len(node.kids) != 1 {
+                    check_fail(c, "recv expects 0 arguments")
+                }
+                return elem
+            }
+            // Non-blocking scheduler surface, mirroring the Rust
+            // checker: try_recv/recv_timeout yield none on
+            // empty/timeout; recv_timeout still throws on a
+            // closed, drained channel like recv.
+            if method == "try_recv" {
+                if len(node.kids) != 1 {
+                    check_fail(c, "try_recv expects 0 arguments")
+                }
+                return elem + "?"
+            }
+            if method == "recv_timeout" {
+                if len(node.kids) != 2 {
+                    check_fail(c,
+                        "recv_timeout expects 1 argument (timeout_ms)")
+                }
+                let ty = infer_expect(c, node.kids[1], "int")
+                expect_ty(c, "recv_timeout", "int", ty)
+                return elem + "?"
+            }
+            if method == "len" {
+                if len(node.kids) != 1 {
+                    check_fail(c, "len expects 0 arguments")
+                }
+                return "int"
+            }
             if method == "close" { return "void" }
+            check_fail(c, "Channel has no method '" + method +
+                "' (methods: send, recv, try_recv, recv_timeout, " +
+                "len, close)")
         }
-        if starts_with(base, "Future[") && method == "await" {
-            return substr(base, 7, len(base) - 1)
+        if starts_with(base, "Future[") {
+            c.err_pos = node.pos
+            if method == "await" {
+                return substr(base, 7, len(base) - 1)
+            }
+            // Non-blocking scheduler surface: poll or
+            // bounded-wait instead of blocking in await.
+            if method == "ready" {
+                if len(node.kids) != 1 {
+                    check_fail(c, "ready expects 0 arguments")
+                }
+                return "bool"
+            }
+            if method == "wait" {
+                if len(node.kids) != 2 {
+                    check_fail(c,
+                        "wait expects 1 argument (timeout_ms)")
+                }
+                let ty = infer_expect(c, node.kids[1], "int")
+                expect_ty(c, "wait", "int", ty)
+                return "bool"
+            }
+            check_fail(c, "Future has no method '" + method +
+                "' (methods: ready, wait; use await for the value)")
         }
         let target = ""
         let full = record + "." + method

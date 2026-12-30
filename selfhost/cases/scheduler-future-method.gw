@@ -1,0 +1,3 @@
+async fn work() -> int { return 1 }
+let f = work()
+print(f.poll())

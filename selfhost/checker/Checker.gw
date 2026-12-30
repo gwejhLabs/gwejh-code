@@ -155,6 +155,7 @@ fn check_error_code(msg: str) -> str {
         || contains(msg, "must be called so its type") {
         return "E216"
     }
+    if contains(msg, "has no method") { return "E217" }
     if contains(msg, "override must keep")
         || contains(msg, "does not match interface")
         || contains(msg, "is a record, not an interface") {
