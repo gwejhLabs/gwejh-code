@@ -129,8 +129,11 @@ label: str, do_check: bool) -> int {
         120000)
     let max_output = gwc_env_positive("GW_DRIVER_MAX_OUTPUT",
         67108864)
-    let built = run_cmd([cc, "-o", bin_path, c_path, "-lm"],
-        timeout_ms, max_output)
+    let cc_args = [cc, "-o", bin_path, c_path]
+    for flag in gw_link_flags(c_text) {
+        cc_args = append(cc_args, flag)
+    }
+    let built = run_cmd(cc_args, timeout_ms, max_output)
     delete_file(c_path)
     if built[0] != 0 {
         delete_file(bin_path)

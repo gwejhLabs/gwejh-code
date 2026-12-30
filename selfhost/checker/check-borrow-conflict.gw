@@ -243,8 +243,10 @@ fn check_stmt(c: Checker, node: Node) -> void {
             second = elem_ty(source)
         }
         if is_map_ty(source) {
-            first = "str"
-            second = map_value_ty(source)
+            // for i, key in map: i is the index, key the str key
+            // (the map analogue of array index + element).
+            first = "int"
+            second = "str"
         }
         let outer = c.env_names
         let base_moved = c.moved

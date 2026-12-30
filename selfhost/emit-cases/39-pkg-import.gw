@@ -1,0 +1,3 @@
+import "pkg:example/lib.gw"
+
+print(package_answer(), PACKAGE_NAME)

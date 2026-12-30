@@ -214,9 +214,11 @@ fn ffi_callback_code(name: str, index: int, ty: str,
 // becomes "", copied before the argument copies are freed). A
 // variadic extern has no wrapper and is called directly by
 // emit_checked_call, which converts its fixed record/callback
-// arguments and a record result at the call site. Only libc and
-// libm: another library is rejected because the emitted C is
-// compiled by cc with -lm as its only extra -l flag.
+// arguments and a record result at the call site. A library
+// other than libc/libm is marked with a /* gw-link: NAME */
+// comment in the emitted C; build drivers (driver.gw, gwc.gw,
+// check-emit.sh) turn it into a -lNAME cc flag. Compiling the C
+// by hand needs that flag added manually.
 fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
     let fn_rets = ctx.fn_rets
     let fn_params = ctx.fn_params
@@ -232,9 +234,20 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
         lib = substr(parts[0], 1, len(parts[0]) - 1)
         name = parts[1]
     }
-    if lib != "" && lib != "c" && lib != "m" {
-        return emit_fail("extern library \"" + lib +
-            "\" not in subset emit (only libc and libm)")
+    if lib != "" {
+        // Library names become -lNAME flags, so keep them to a
+        // plain linker-name charset.
+        let lib_bytes = bytes(lib)
+        for i in range(len(lib_bytes)) {
+            let b = lib_bytes[i]
+            let ok_byte = (b >= 48 && b <= 57) ||
+                (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+                b == 95 || b == 43 || b == 46 || b == 45
+            if !ok_byte || (i == 0 && (b == 45 || b == 46)) {
+                return emit_fail("extern library \"" + lib +
+                    "\" is not a plain linker name")
+            }
+        }
     }
     if name == "" || index_of(name, " ") >= 0 ||
         starts_with(name, "gw_") || starts_with(name, "gc_") ||
@@ -305,6 +318,9 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
     fn_params[name] = join(param_types, ";")
     externs[name] = variadic ? "variadic" : "fixed"
     let out = ""
+    if lib != "" && lib != "c" && lib != "m" {
+        out = out + "/* gw-link: " + lib + " */\n"
+    }
     for ty in param_types {
         out = out + ffi_structs_for(ty, ctx)
     }

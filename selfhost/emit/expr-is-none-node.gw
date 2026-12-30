@@ -28,6 +28,28 @@ fn is_user_fn(ctx: EmitCtx, name: str) -> bool {
 // Type value node: int/bool/str/str?/float/[elem]/none/[] (array
 // empty untyped yet), or "" when unknown/unsupported.
 // Not gagal own; pemeriksaan subset exists in emit_expr.
+// Element/value type of an array or map literal: ok(...) infers
+// its result type, err(...)/none borrow from a sibling (none
+// makes the element optional when a sibling is plain).
+fn literal_elem_type(kids: [Node], ctx: EmitCtx) -> str {
+    let seen = ""
+    let saw_none = false
+    for kid in kids {
+        let ty = node_type(kid, ctx)
+        if ty == "ok" { ty = inferred_result_type(kid, ctx) }
+        if ty == "none" {
+            saw_none = true
+        } else if ty != "err" && ty != "" && seen == "" {
+            seen = ty
+        }
+    }
+    if seen == "" { return node_type(kids[0], ctx) }
+    if saw_none && !is_any_optional_type(seen, ctx) {
+        return seen + "?"
+    }
+    return seen
+}
+
 fn node_type(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "int" { return "int" }
     if node.kind == "float" { return "float" }
@@ -96,7 +118,7 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
     }
     if node.kind == "array" {
         if len(node.kids) == 0 { return "[]" }
-        return "[" + node_type(node.kids[0], ctx) + "]"
+        return "[" + literal_elem_type(node.kids, ctx) + "]"
     }
     if node.kind == "record-lit" {
         let name = node_rest(node)
@@ -140,10 +162,28 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
         if pattern == "" { return "" }
         return subst_type(pattern, receiver_subst(base, ctx.mono))
     }
+    if node.kind == "opt-field" {
+        if len(node.kids) == 0 { return "" }
+        let base = node_type(node.kids[0], ctx)
+        if is_optional_record_type(base, ctx) {
+            let fty = field_type(optional_base(base),
+                node_rest(node), ctx)
+            return fty == "" ? "" : fty + "?"
+        }
+        return ""
+    }
     if node.kind == "method" {
         if len(node.kids) == 0 { return "" }
         let base = node_type(node.kids[0], ctx)
         let mname = split(node_rest(node), " ")[0]
+        if len(split(node_rest(node), " ")) > 1 &&
+            is_optional_record_type(base, ctx) {
+            let key = optional_base(base) + "." + mname
+            if map_has(ctx.fn_rets, key) {
+                return ctx.fn_rets[key] + "?"
+            }
+            return ""
+        }
         let key = base + "." + mname
         if is_object_type(base, ctx) {
             let owner = method_decl_owner(base, mname, ctx)
@@ -176,7 +216,11 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
     }
     if node.kind == "map" {
         if len(node.kids) == 0 { return "{}" }
-        return "{str:" + node_type(node.kids[0].kids[1], ctx) + "}"
+        let values: [Node] = []
+        for entry in node.kids {
+            values = append(values, entry.kids[1])
+        }
+        return "{str:" + literal_elem_type(values, ctx) + "}"
     }
     if node.kind == "index" {
         let base = node_type(node.kids[0], ctx)

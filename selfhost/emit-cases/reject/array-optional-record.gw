@@ -1,3 +1,0 @@
-record Animal { label: str }
-let xs: [Animal?] = [Animal{label: "cat"}, none]
-print(xs)

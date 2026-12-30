@@ -1,0 +1,32 @@
+enum Status { Pending, Done }
+
+record User {
+    name: str,
+    scores: [int]? = none,
+    status: Status? = Status.Pending,
+    fn greet() -> str = "hi " + self.name
+}
+
+let status: Status? = Status.Done
+let missing_status: Status? = none
+let scores: [int]? = [1, 2]
+let no_scores: [int]? = none
+let data: bytes? = bytes("abc")
+let no_data: bytes? = none
+print(status, missing_status, scores, no_scores, data, no_data)
+print(is_none(status), is_none(missing_status), len(scores ?? []))
+print(status ?? Status.Pending, missing_status ?? Status.Pending)
+if let values = scores {
+    print(values)
+}
+let user: User? = User{name: "Ana", scores: [3, 4]}
+let absent: User? = none
+print(user, user?.name ?? "-", absent?.name ?? "-")
+print(user?.greet() ?? "-", absent?.greet() ?? "-")
+let users: [User?] = [User{name: "Ben"}, none]
+print(users)
+let counts: {str: int?} = {"a": 1, "b": none}
+let states: {str: Status?} = {"a": Status.Done, "b": none}
+let grouped: {str: [int?]} = {"a": [1, none], "b": [2]}
+print(counts, states, grouped)
+print(map_values(counts), map_values(states))

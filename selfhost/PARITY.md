@@ -1,18 +1,31 @@
 # Self-hosting parity inventory
 
-Measured 2026-12-30 on the 1.7.2 lane A branch with
-`sh selfhost/measure-parity.sh`: emitter pass=17 reject=25 wrong=0 skip=4
-of 42 measured examples (46 in total); checker agree=46 disagree=0 of 46.
-Emit corpus: 76 positive cases match `gw run` byte for byte, 45 negative
-cases rejected clearly. Bootstrap stage 2 reaches the fixed point:
-compiler A (built by the Rust `gw`) emits the emitter source, compiler B
-built from that C emits it again, and stage2.c == stage3.c byte for byte
-(1,466,642 bytes). Stage 3 probes pass 4/4 as-is files (checker, driver,
-parser, lexer). The emitter covers nested maps, maps of records, arrays
-of maps, optional plain records, async bool/void, FFI callbacks plus
-plain records by value to libc/libm, comprehensions and sum/min/max
-reductions, move/borrow markers, cumsum/range/clock builtins, and
-inferred return types for functions declared without one. The tables below are the older 1.6.7-era measurement and are kept
+Measured 2026-12-30 on the lane K branch (base 1.7.2 `b483b88`) with
+`sh selfhost/measure-parity.sh`: emitter pass=28 reject=16 wrong=0
+skip=4 of 44 measured examples (48 in total); checker agree=48
+disagree=0 of 48. The same measurement on the clean base was
+pass=16 reject=27 wrong=1 skip=4, checker agree=47 disagree=1 (the
+one wrong row was an `ffi.gw` reference timeout). Emit corpus: 84
+positive cases match `gw run` byte for byte, 42 negative cases
+rejected clearly. `check.sh` passes with parser AST byte-identical
+on 105 files and checker agreement on 199 cases. Bootstrap stage 2
+reaches the fixed point: compiler A (built by the Rust `gw`) emits
+the emitter source, compiler B built from that C emits it again,
+stage2.c == stage3.c byte for byte (1,609,984 bytes), and stage1.c
+matches stage2.c as well. Stage 3 probes pass 4/4 as-is files
+(checker, driver, parser, lexer). The emitter now also covers
+`pkg:` imports, maps of scalar/optional-scalar arrays, maps of
+optional/result scalars and enums, arrays of optionals/results,
+boxed results of containers, optional enum/array/bytes/record
+values with `?.` access, effects (`needs`/`provide`), functions
+named like C keywords, FFI libraries beyond libc/libm through
+`gw-link` markers, and a clear rejection for a NUL byte in a `str`
+literal (`bytes(...)` keeps NUL data; a runtime-built NUL in a
+`str` still truncates in the C representation). The 16 remaining
+example rejects are unsupported `std:` imports (set, sql, csv,
+hash, fuzzy, stack, deque, dotenv, retry, validate, semver,
+cache, heap), the GC arena builtins in `gc.gw`, and the generic
+tuple type in `generics.gw`. The tables below are the older 1.6.7-era measurement and are kept
 as history, not current state. Nothing in this file is a target or a
 promise; every number here came from running the commands and recording the
 exit code and first output line.

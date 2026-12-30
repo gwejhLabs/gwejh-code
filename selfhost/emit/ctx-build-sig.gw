@@ -43,8 +43,8 @@ fn build_sig(node: Node, params: [str], mono: Mono,
                     " is outside the emit subset"
             }
         } else if kid.kind == "needs" {
-            return "!effects of " + display +
-                " are outside the emit subset"
+            // Effects are checker-enforced; no C behaviour.
+            continue
         }
     }
     return join(params, ",") + "|" + join(types, ";") + "|" + ret
@@ -171,8 +171,11 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
         is_channel_type(ty) {
         return true
     }
-    if is_optional_type(ty) || is_optional_record_type(ty, ctx) ||
-        is_result_type(ty) { return true }
+    if is_any_optional_type(ty, ctx) { return true }
+    if is_result_type(ty) {
+        return supported_type(result_ok_type(ty), ctx) &&
+            supported_type(result_err_type(ty), ctx)
+    }
     if is_fn_type(ty) {
         let ret = fn_return_type(ty)
         if ret == "" || !supported_type(ret, ctx) { return false }
@@ -196,6 +199,8 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
             is_enum_type(elem) ||
             (is_fn_type(elem) && supported_type(elem, ctx)) ||
             (is_map_type(elem) && supported_type(elem, ctx)) ||
+            is_any_optional_type(elem, ctx) ||
+            (is_result_type(elem) && supported_type(elem, ctx)) ||
             ((is_array_type(elem) || is_tuple_type(elem)) &&
              nested_array_elem_ok(elem, ctx) &&
              supported_type(elem, ctx))
@@ -206,12 +211,16 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
             value == "float" || value == "bytes" ||
             is_enum_type(value) || is_record_type(value, ctx) ||
             is_object_type(value, ctx) ||
-            (is_map_type(value) && supported_type(value, ctx))
+            (is_map_type(value) && supported_type(value, ctx)) ||
+            is_scalar_array_type(value) ||
+            is_opt_scalar_array_type(value) ||
+            is_optional_type(value) || is_optional_enum_type(value) ||
+            is_scalar_result_type(value)
     }
     if is_tuple_type(ty) {
         for elem in tuple_elems(ty) {
-            if !is_scalar_type(elem) && !is_optional_type(elem) &&
-                !is_optional_record_type(elem, ctx) &&
+            if !is_scalar_type(elem) &&
+                !is_any_optional_type(elem, ctx) &&
                 !is_result_type(elem) && !is_enum_type(elem) &&
                 !is_record_type(elem, ctx) &&
                 !is_generic_record_type(elem) &&
@@ -234,6 +243,23 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
     return false
 }
 
+// A scalar array type: the array values a map may hold in the
+// emit subset ({str: [int]} and friends). Arrays of records,
+// enums, optionals, or containers inside a map stay outside.
+fn is_scalar_array_type(ty: str) -> bool {
+    if !is_array_type(ty) { return false }
+    let elem = elem_type(ty)
+    return elem == "int" || elem == "str" || elem == "bool" ||
+        elem == "float"
+}
+
+// An array of optional scalars: also a map value in the subset
+// ({str: [int?]}), with its own GwMapArr_opt_* representation.
+fn is_opt_scalar_array_type(ty: str) -> bool {
+    if !is_array_type(ty) { return false }
+    return is_optional_type(elem_type(ty))
+}
+
 // A nested array element (array, map, or tuple inside an array)
 // is supported when every container inside it holds scalars:
 // [[int]], [[str]], [{str: str}], [[{str: str}]]. Containers of
@@ -249,7 +275,9 @@ fn nested_array_elem_ok(elem: str, ctx: EmitCtx) -> bool {
         }
         return inner == "int" || inner == "str" ||
             inner == "bool" || inner == "float" ||
-            inner == "bytes" || is_enum_type(inner)
+            inner == "bytes" || is_enum_type(inner) ||
+            is_any_optional_type(inner, ctx) ||
+            (is_result_type(inner) && supported_type(inner, ctx))
     }
     if is_map_type(elem) {
         let value = map_value_type(elem)
@@ -258,7 +286,11 @@ fn nested_array_elem_ok(elem: str, ctx: EmitCtx) -> bool {
             value == "bytes" || is_enum_type(value) ||
             is_record_type(value, ctx) ||
             is_object_type(value, ctx) ||
-            (is_map_type(value) && nested_array_elem_ok(value, ctx))
+            (is_map_type(value) && nested_array_elem_ok(value, ctx)) ||
+            is_scalar_array_type(value) ||
+            is_opt_scalar_array_type(value) ||
+            is_optional_type(value) || is_optional_enum_type(value) ||
+            is_scalar_result_type(value)
     }
     if is_tuple_type(elem) {
         for part in tuple_elems(elem) {
@@ -290,7 +322,8 @@ fn arr_suffix(ty: str, ctx: EmitCtx) -> str {
     if is_object_type(elem, ctx) { return "o" }
     if is_enum_type(elem) { return "i" }
     if is_map_type(elem) { return "maparr_" + map_suffix(elem, ctx) }
-    if is_array_type(elem) || is_tuple_type(elem) {
+    if is_array_type(elem) || is_tuple_type(elem) ||
+        is_any_optional_type(elem, ctx) || is_result_type(elem) {
         return type_mangle(ty)
     }
     return "arr_" + elem
@@ -312,7 +345,10 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
     if gw_type == "int?" { return "GwOptI" }
     if gw_type == "bool?" { return "GwOptB" }
     if gw_type == "float?" { return "GwOptF" }
-    if is_result_type(gw_type) { return "GwRes" }
+    if is_result_type(gw_type) {
+        return is_scalar_result_type(gw_type) ? "GwRes" :
+            "GwResBox *"
+    }
     if gw_type == "void" || gw_type == "" { return "void" }
     if is_generic_record_type(gw_type) &&
         supported_type(gw_type, ctx) {
@@ -324,6 +360,11 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
     if gw_type == "Future[void]" { return "GwFutureV *" }
     if is_optional_record_type(gw_type, ctx) {
         return "GwRec_" + optional_base(gw_type) + " *"
+    }
+    if is_optional_enum_type(gw_type) { return "GwOptI" }
+    if is_ptr_optional_type(gw_type, ctx) ||
+        is_len_optional_type(gw_type, ctx) {
+        return c_type(optional_base(gw_type), ctx)
     }
     if gw_type == "Channel[int]" { return "GwChanI *" }
     if gw_type == "Channel[str]" { return "GwChanS *" }
@@ -344,7 +385,9 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
         if is_object_type(elem, ctx) { return "GwArrO" }
         if is_record_type(elem, ctx) { return "GwArrRec_" + elem }
         if is_fn_type(elem) || is_array_type(elem) ||
-            is_tuple_type(elem) {
+            is_tuple_type(elem) ||
+            is_any_optional_type(elem, ctx) ||
+            is_result_type(elem) {
             return "GwArr_" + type_mangle(gw_type)
         }
         if is_enum_type(elem) { return "GwArrI" }
@@ -357,6 +400,26 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
     if is_map_type(gw_type) && supported_type(gw_type, ctx) {
         let mvalue = map_value_type(gw_type)
         if is_map_type(mvalue) { return "GwMapNested" }
+        if is_scalar_array_type(mvalue) {
+            return "GwMapArr_" + arr_suffix(mvalue, ctx)
+        }
+        if is_opt_scalar_array_type(mvalue) {
+            return "GwMapArr_" +
+                substr(map_suffix(gw_type, ctx), 4,
+                    len(map_suffix(gw_type, ctx)))
+        }
+        if is_optional_enum_type(mvalue) {
+            return "GwMapOptEnum_" +
+                enum_name_of(optional_base(mvalue))
+        }
+        if is_optional_type(mvalue) {
+            return "GwMapOpt" +
+                upper(substr(map_suffix(gw_type, ctx), 4, 5))
+        }
+        if is_scalar_result_type(mvalue) {
+            return "GwMapRes" +
+                upper(substr(map_suffix(gw_type, ctx), 4, 5))
+        }
         if is_enum_type(mvalue) {
             return "GwMapEnum_" + enum_name_of(mvalue)
         }

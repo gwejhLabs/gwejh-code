@@ -3,8 +3,11 @@
 # in selfhost/emit-cases/*.gw uses only the subset already
 # supported by emit.gw, which includes maps with record values
 # ({str: Item}), nested maps ({str: {str: int}} at any depth),
-# arrays of maps ([{str: int}]), str? and Record? some/none/??/
-# is_none, and async/spawn returning int/str/bool/void.
+# maps of scalar/optional-scalar arrays, arrays of maps
+# ([{str: int}]), optional/result containers, ?. access, pkg:
+# imports, FFI link markers, effects, str? and Record?
+# some/none/??/is_none, and async/spawn returning
+# int/str/bool/void.
 # emit.gw output is compiled with cc and its output compared byte
 # for byte with `gw run` on the same program; any difference at all
 # fails the harness. Valid programs outside the subset live in
@@ -34,7 +37,8 @@ for f in selfhost/emit-cases/*.gw; do
         cat "$tmp/$name.c" "$tmp/$name.emit.err" >&2
         exit 1
     fi
-    if ! cc -o "$tmp/$name.bin" "$tmp/$name.c" -lm 2> "$tmp/$name.cc.err"; then
+    link_flags=$(sed -n 's|^/\* gw-link: \([A-Za-z0-9_+.-]*\) \*/$|-l\1|p' "$tmp/$name.c" | sort -u)
+    if ! cc -o "$tmp/$name.bin" "$tmp/$name.c" -lm $link_flags 2> "$tmp/$name.cc.err"; then
         echo "FAIL: cc rejects emitted C for $f" >&2
         cat "$tmp/$name.cc.err" >&2
         exit 1

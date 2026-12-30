@@ -15,7 +15,10 @@
 
 import "lexlib.gw"
 
-record Node { kind: str, text: str, kids: [Node] }
+// raw keeps a float literal's source spelling for the emitter:
+// text is the canonical AST line (15 significant digits), which
+// can round a boundary literal such as DBL_MAX past the range.
+record Node { kind: str, text: str, kids: [Node], raw: str }
 
 record Parser {
     toks: [Token],
@@ -29,7 +32,7 @@ record Parser {
 
 fn nd(kind: str, text: str) -> Node {
     let empty: [Node] = []
-    return Node{kind: kind, text: text, kids: empty}
+    return Node{kind: kind, text: text, kids: empty, raw: ""}
 }
 
 fn add(parent: Node, kid: Node) -> Node {
@@ -828,7 +831,10 @@ fn parse_prefix(p: Parser) -> Node {
         return nd("int", "int " + str(parse_int_text(p, t.text)))
     }
     if t.kind == "float" {
-        return nd("float", "float " + str(parse_float_text(p, t.text)))
+        let node = nd("float",
+            "float " + str(parse_float_text(p, t.text)))
+        node.raw = strip_underscores(t.text)
+        return node
     }
     if t.kind == "string" {
         if index_of(t.value, "$" + "{") >= 0 {

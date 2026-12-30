@@ -62,26 +62,22 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail(name + " needs " + inner)
         }
         return make_result_code(ty, name == "ok",
-            emit_expr_want(node.kids[0], ctx, inner))
+            emit_expr_want(node.kids[0], ctx, inner), ctx)
     }
     if name == "is_none" {
         need_args(name, node, 1)
         let ty = node_type(node.kids[0], ctx)
-        if ty == "str?" || is_optional_record_type(ty, ctx) {
-            return "(" + emit_expr_want(node.kids[0], ctx, ty) +
-                " == NULL)"
-        }
-        if is_optional_type(ty) {
+        if is_any_optional_type(ty, ctx) {
             let tmp = fresh(ctx, "v")
             return "({ " + decl_of(ty, tmp, ctx) + " = " +
-                emit_expr_want(node.kids[0], ctx, ty) + "; !" + tmp +
-                ".has; })"
+                emit_expr_want(node.kids[0], ctx, ty) + "; !(" +
+                optional_has_code(ty, tmp, ctx) + "); })"
         }
         if is_result_type(ty) {
             let tmp = fresh(ctx, "v")
-            return "({ GwRes " + tmp + " = " +
-                emit_expr_want(node.kids[0], ctx, ty) + "; !" + tmp +
-                ".ok; })"
+            return "({ " + decl_of(ty, tmp, ctx) + " = " +
+                emit_expr_want(node.kids[0], ctx, ty) + "; !(" +
+                result_ok_code(ty, tmp) + "); })"
         }
         return emit_fail("is_none for type " + ty)
     }
@@ -99,15 +95,11 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             let fallback = fresh(ctx, "f")
             let first = emit_expr_want(node.kids[0], ctx, ty)
             let second = emit_expr_want(node.kids[1], ctx, base)
-            if ty == "str?" || is_optional_record_type(ty, ctx) {
-                return "({ " + decl_of(ty, tmp, ctx) + " = " + first +
-                    "; " + decl_of(base, fallback, ctx) + " = " + second +
-                    "; " + tmp + " != NULL ? " + tmp + " : " +
-                    fallback + "; })"
-            }
             return "({ " + decl_of(ty, tmp, ctx) + " = " + first + "; " +
-                decl_of(base, fallback, ctx) + " = " + second + "; " + tmp +
-                ".has ? " + tmp + ".val : " + fallback + "; })"
+                decl_of(base, fallback, ctx) + " = " + second + "; (" +
+                optional_has_code(ty, tmp, ctx) + ") ? " +
+                optional_val_code(ty, tmp, ctx) + " : " +
+                fallback + "; })"
         }
         if is_result_type(ty) {
             let base = result_ok_type(ty)
@@ -118,9 +110,10 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             let fallback = fresh(ctx, "f")
             let first = emit_expr_want(node.kids[0], ctx, ty)
             let second = emit_expr_want(node.kids[1], ctx, base)
-            return "({ GwRes " + tmp + " = " + first + "; " +
-                decl_of(base, fallback, ctx) + " = " + second + "; " + tmp +
-                ".ok ? " + tmp + "." + result_field(base, false) +
+            return "({ " + decl_of(ty, tmp, ctx) + " = " + first +
+                "; " + decl_of(base, fallback, ctx) + " = " + second +
+                "; (" + result_ok_code(ty, tmp) + ") ? " +
+                result_val_code(ty, tmp, false, ctx) +
                 " : " + fallback + "; })"
         }
         return emit_fail("unwrap_or for type " + ty)
@@ -147,14 +140,10 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         if is_any_optional_type(ty, ctx) {
             let tmp = fresh(ctx, "v")
-            if ty == "str?" || is_optional_record_type(ty, ctx) {
-                return "({ " + decl_of(ty, tmp, ctx) + " = " +
-                    emit_expr_want(node.kids[0], ctx, ty) + "; " + tmp +
-                    " != NULL ? 1LL : 0LL; })"
-            }
             return "({ " + decl_of(ty, tmp, ctx) + " = " +
-                emit_expr(node.kids[0], ctx) + "; " + tmp +
-                ".has ? 1LL : 0LL; })"
+                emit_expr_want(node.kids[0], ctx, ty) + "; (" +
+                optional_has_code(ty, tmp, ctx) +
+                ") ? 1LL : 0LL; })"
         }
         if is_tuple_type(ty) && supported_type(ty, ctx) {
             register_type(ctx, ty)

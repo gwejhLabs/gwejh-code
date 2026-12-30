@@ -89,29 +89,26 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
             return emit_fail("?? only for optional, not " + lt)
         }
         let base = optional_base(lt)
-        if rt != base && rt != lt && rt != "none" {
+        if rt != base && rt != lt && rt != "none" &&
+            !(rt == "{str:}" && is_map_type(base)) &&
+            !(rt == "[]" && is_array_type(base)) {
             return emit_fail("fallback ?? must be " + base + " or " + lt)
         }
         // Once evaluation: call in kiri not run twice,
         // and fallback only evaluated when kiri none.
         let tmp = fresh(ctx, "v")
         let left_code = l0 == "" ? emit_expr_want(left, ctx, lt) : l0
-        if lt == "str?" || is_optional_record_type(lt, ctx) {
-            // Pointer optionals: NULL is none, the value itself
-            // is the wrapped record/string.
-            return "({ " + decl_of(lt, tmp, ctx) + " = " + left_code +
-                "; " + tmp + " != NULL ? " + tmp + " : " +
-                emit_expr_want(right, ctx, rt == "none" ? lt : rt) +
-                "; })"
-        }
         if rt == lt || rt == "none" {
             return "({ " + decl_of(lt, tmp, ctx) + " = " + left_code +
-                "; " + tmp + ".has ? " + tmp + " : " +
+                "; (" + optional_has_code(lt, tmp, ctx) + ") ? " +
+                tmp + " : " +
                 emit_expr_want(right, ctx, lt) + "; })"
         }
         return "({ " + decl_of(lt, tmp, ctx) + " = " + left_code +
-            "; " + tmp + ".has ? " + tmp + ".val : " +
+            "; (" + optional_has_code(lt, tmp, ctx) + ") ? " +
+            optional_val_code(lt, tmp, ctx) + " : " +
             emit_expr_want(right, ctx, base) + "; })"
+        // (empty {} / [] fallbacks emit with the base as want)
     }
     if op == "in" && is_map_type(rt) {
         if lt != "str" || !supported_type(rt, ctx) {

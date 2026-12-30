@@ -22,6 +22,24 @@ fn closure_typedef(ty: str, ctx: EmitCtx) -> str {
 // list (shorter nested types first), so a prototype is always
 // safe and sometimes required.
 fn nested_helper_protos(elem: str, ctx: EmitCtx) -> str {
+    if is_any_optional_type(elem, ctx) {
+        return nested_helper_protos(optional_base(elem), ctx)
+    }
+    if is_record_type(elem, ctx) {
+        return "static int gw_eq_rec_" + elem + "(GwRec_" + elem +
+            " *a, GwRec_" + elem + " *b);\n" +
+            "static void gw_print_rec_" + elem + "(GwRec_" + elem +
+            " *v);\n"
+    }
+    if is_object_type(elem, ctx) {
+        return "static int " + eq_helper_name(elem, ctx) + "(" +
+            c_type(elem, ctx) + " a, " + c_type(elem, ctx) +
+            " b);\n"
+    }
+    if is_result_type(elem) {
+        return nested_helper_protos(result_ok_type(elem), ctx) +
+            nested_helper_protos(result_err_type(elem), ctx)
+    }
     if is_array_type(elem) {
         let sfx = arr_suffix(elem, ctx)
         let arr = c_type(elem, ctx)
@@ -97,7 +115,9 @@ fn fn_array_typedef(ty: str, ctx: EmitCtx) -> str {
         "r.data[i] = a.data[a.len - 1 - i]; return r; }\n"
     let elem_ty_text = elem_type(ty)
     if is_array_type(elem_ty_text) || is_map_type(elem_ty_text) ||
-        is_tuple_type(elem_ty_text) {
+        is_tuple_type(elem_ty_text) ||
+        is_any_optional_type(elem_ty_text, ctx) ||
+        is_result_type(elem_ty_text) {
         out = nested_helper_protos(elem_ty_text, ctx) + out
         out = out + "static __attribute__((unused)) int gw_eq_" +
             sfx + "(" + arr + " a, " + arr + " b) { " +
@@ -147,8 +167,13 @@ fn tuple_typedef(ty: str, ctx: EmitCtx) -> str {
 // environment struct per capturing lambda.
 fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
     let info = ctx.info
+    // [T?] array typedefs always exist: the scalar optional-map
+    // helpers return them from map_values.
     let all = union_names(union_names(info.fn_signatures,
         info.fn_array_types), info.tuple_types)
+    all = union_names(all, ["[int?]", "[str?]", "[bool?]",
+        "[float?]", "[int!]", "[str!]", "[bool!]", "[float!]",
+        "[[int?]]", "[[str?]]", "[[bool?]]", "[[float?]]"])
     let out = ""
     for ty in sorted_by_length(all) {
         if is_fn_type(ty) {

@@ -1,4 +1,0 @@
-// Only libc and libm cross in the emit subset, because the
-// emitted C is compiled with -lm as its only extra -l flag.
-extern "z" fn zlibVersion() -> str
-print(zlibVersion() != "")

@@ -123,10 +123,6 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
     let ctx = fresh_fn_ctx(base, name)
     ctx.subst = subst
     let mono = ctx.mono
-    if !lambda && is_c_keyword(name) {
-        return emit_fail("function name " + name +
-            " collides with a C keyword")
-    }
     let param_names: [str] = []
     let param_cnames: [str] = []
     let param_types: [str] = []
@@ -204,6 +200,8 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
                     " must return int, str, bool, or void, not " +
                     ctx.ret_type)
             }
+        } else if kid.kind == "needs" {
+            continue
         } else if kid.kind == "body" {
             body = kid.kids
         } else {

@@ -27,6 +27,14 @@ fn emit_block(node: Node, ctx: EmitCtx) -> str {
 }
 
 fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
+    if node.kind == "provide" {
+        // Effect provision is checker-enforced; emit the block
+        // in its own scope, like any other block.
+        let snapshot = snapshot_scope(ctx)
+        let inner = emit_block(node, ctx)
+        restore_scope(ctx, snapshot)
+        return "{\n" + inner + "}\n"
+    }
     if node.kind == "let-pattern" {
         let parts = split(node_rest(node), " ")
         if parts[0] != "seq" {
@@ -74,14 +82,12 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
         let tmp = fresh(ctx, "v")
         if node.kind == "if-let" && is_any_optional_type(ty, ctx) {
             bind_ty = optional_base(ty)
-            let ptr_opt = ty == "str?" ||
-                is_optional_record_type(ty, ctx)
-            cond = ptr_opt ? tmp + " != NULL" : tmp + ".has"
-            bind_expr = ptr_opt ? tmp : tmp + ".val"
+            cond = optional_has_code(ty, tmp, ctx)
+            bind_expr = optional_val_code(ty, tmp, ctx)
         } else if node.kind == "if-ok" && is_result_type(ty) {
             bind_ty = result_ok_type(ty)
-            cond = tmp + ".ok"
-            bind_expr = tmp + "." + result_field(bind_ty, false)
+            cond = result_ok_code(ty, tmp)
+            bind_expr = result_val_code(ty, tmp, false, ctx)
         } else {
             return emit_fail(node.kind + " for type " + ty)
         }
@@ -127,15 +133,13 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
                 "let " + name + ": {str:int} = {}")
         }
         if !supported_type(kind, ctx) || kind == "" || kind == "void" {
-            // Arrays/maps of optional records are outside the
-            // subset; name the annotated type instead of probing
+            // Maps of optional records are outside the subset;
+            // name the annotated type instead of probing
             // the value, which would infer the plain record type.
-            if (is_array_type(kind) &&
-                is_optional_record_type(elem_type(kind), ctx)) ||
-                (is_map_type(kind) &&
-                is_optional_record_type(map_value_type(kind), ctx)) {
+            if is_map_type(kind) &&
+                is_optional_record_type(map_value_type(kind), ctx) {
                 return emit_fail("type let " + display_type(kind) +
-                    " (optional records in arrays/maps are outside" +
+                    " (optional records in maps are outside" +
                     " the emit subset)")
             }
             // Emit the value first so a specific rejection (such as
@@ -342,7 +346,10 @@ fn emit_default_return(ty: str, ctx: EmitCtx) -> str {
         return "return (" + c_type(ty, ctx) + "){NULL, NULL};\n"
     }
     if is_result_type(ty) {
-        return "return (GwRes){0};\n"
+        return is_scalar_result_type(ty) ?
+            "return (GwRes){0};\n" :
+            "return " + make_result_code(ty, false, "\"\"", ctx) +
+                ";\n"
     }
     if is_tuple_type(ty) {
         return "return (" + c_type(ty, ctx) + "){0};\n"
