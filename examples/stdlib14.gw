@@ -1,0 +1,22 @@
+// Dotenv text and Roman numerals: parse config without
+// aborting on a stray line, format it back, and number
+// chapters in canonical Roman form.
+import "std:dotenv"
+import "std:roman"
+
+let env = dotenv_parse("# app\nHOST=localhost\nPORT=8080 # dev\n" +
+    "export NAME=\"my app\"\nTOKEN='a$b #c'\nBAD-KEY=x\nnoequals\n" +
+    "EMPTY=\nHOST=example.org\n")
+print(dotenv_get(env, "HOST", "?"), dotenv_get(env, "PORT", "?"))
+print(dotenv_get(env, "NAME", "?"), dotenv_get(env, "TOKEN", "?"))
+print(dotenv_get(env, "MISSING", "fallback"), len(env))
+print(dotenv_valid_key("A_1"), dotenv_valid_key("1A"), dotenv_valid_key(""))
+let text = dotenv_format(env)
+print(text)
+print(dotenv_parse(text) == env)
+
+print(roman_encode(1), roman_encode(4), roman_encode(49))
+print(roman_encode(2026), roman_encode(3999), roman_encode(0), roman_encode(4000))
+print(roman_decode("MMXXVI"), roman_decode("XLIX"), roman_decode("MMMCMXCIX"))
+print(roman_decode("IIII"), roman_decode("IC"), roman_decode("xiv"))
+print(roman_valid("XIV"), roman_valid("VV"), roman_valid(""))
