@@ -594,6 +594,64 @@ fn emit_main() {
     for kid in loader.externs {
         extern_code = extern_code + emit_extern_decl(kid, ctx)
     }
+    // Functions declared without a return type: infer it from
+    // their value returns (see infer_fn_return). Runs after
+    // record fields, consts, and externs are registered so
+    // field/const/extern types resolve; repeated until stable
+    // so a caller of an inferred function infers too.
+    let infer_changed = true
+    let infer_rounds = 0
+    while infer_changed && infer_rounds <= len(loader.fns) {
+        infer_changed = false
+        infer_rounds += 1
+        for kid in loader.fns {
+            let name = fn_name_of(kid)
+            if is_lambda_name(name) || is_async_fn(kid) ||
+                name == "main" || index_of(name, "[") >= 0 ||
+                !map_has(ctx.fn_rets, name) ||
+                ctx.fn_rets[name] != "void" {
+                continue
+            }
+            let dot = index_of(name, ".")
+            let owner = dot >= 0 ?
+                substr(name, 0, dot) : ""
+            if dot >= 0 && !map_has(ctx.records, owner) &&
+                !is_object_type(owner, ctx) {
+                continue
+            }
+            let has_returns = false
+            for part in kid.kids {
+                if part.kind == "returns" {
+                    has_returns = true
+                }
+            }
+            if has_returns { continue }
+            let inferred = infer_fn_return(kid, ctx, owner)
+            if inferred != "" {
+                if !supported_type(inferred, ctx) {
+                    emit_fail("return type " + inferred +
+                        " of " + name +
+                        " is outside the emit subset")
+                }
+                ctx.fn_rets[name] = inferred
+                if map_has(ctx.method_sigs, name) {
+                    let sig = inferred
+                    let types: [str] = []
+                    if ctx.fn_params[name] != "" {
+                        types = split(ctx.fn_params[name], ";")
+                    }
+                    for i in range(len(types)) {
+                        if i > 0 {
+                            sig = sig + ";" + types[i]
+                        }
+                    }
+                    ctx.method_sigs[name] = sig
+                }
+                infer_changed = true
+            }
+        }
+    }
+    validate_declarations(ctx)
     analyze_closures(loader.fns, loader.toplevel, ctx)
     // Plain, async and plain-method definitions first; generic
     // calls and spawns register instantiations as they are found.

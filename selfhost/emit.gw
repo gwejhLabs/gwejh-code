@@ -3,7 +3,10 @@
 //
 // Supported: scalar, array, map, plain and generic records, enums,
 // interpolation, tuples, optionals, results, closures with captures,
-// exceptions, generics, async/spawn/channel, file imports, std:
+// exceptions, generics, async/spawn/channel, comprehensions and
+// sum/min/max reductions, move/borrow markers, cumsum/range and
+// clock builtins, inferred return types for functions declared
+// without one, file imports, std:
 // imports (math, path, text, color, xml, queue), subprocess
 // run_cmd/run_cmd_input (no shell, captured output), FFI to libc and
 // libm with ptr, fn callbacks, plain records by value, bytes, and

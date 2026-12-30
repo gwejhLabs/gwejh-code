@@ -132,6 +132,7 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
     let param_types: [str] = []
     let params: [str] = []
     let ret = "void"
+    let has_returns = false
     let body: [Node] = []
     let prologue = ""
     if lambda {
@@ -181,6 +182,7 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
                 ctx.cell_expr[pname] = cell
             }
         } else if kid.kind == "returns" {
+            has_returns = true
             let declared = subst_type(normalize_type(
                 node_rest(kid), ctx.enums), subst)
             if lambda && declared != ctx.ret_type {
@@ -207,6 +209,20 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
         } else {
             return emit_fail("part function " + kid.kind)
         }
+    }
+    if !has_returns && !lambda && !async &&
+        map_has(ctx.fn_rets, name) {
+        // Undeclared return type: the registered type is the
+        // inferred one (void when inference could not prove a
+        // single type, which keeps the old clear rejection).
+        ctx.ret_type = ctx.fn_rets[name]
+        if ctx.ret_type != "void" &&
+            !supported_type(ctx.ret_type, ctx) {
+            return emit_fail("type result " +
+                display_type(ctx.ret_type))
+        }
+        register_record_type(mono, ctx.ret_type)
+        collect_signature(ctx, ctx.ret_type)
     }
     if lambda {
         collect_signature(ctx, ctx.ret_type)
