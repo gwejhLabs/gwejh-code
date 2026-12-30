@@ -752,9 +752,9 @@ document.body.appendChild(c);var x=c.getContext('2d'),W,H,flakes=[],run=true;
 var reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 function size(){W=c.width=window.innerWidth;H=c.height=window.innerHeight}
 size();window.addEventListener('resize',size);
-var N=Math.min(170,Math.max(80,Math.floor(window.innerWidth/8)));
+var N=Math.min(55,Math.max(28,Math.floor(window.innerWidth/18)));
 for(var i=0;i<N;i++)flakes.push({x:Math.random()*2000,y:Math.random()*1200,
-r:1.4+Math.random()*3.4,s:.7+Math.random()*1.7,p:Math.random()*6.28});
+r:1.0+Math.random()*2.2,s:.45+Math.random()*1.0,p:Math.random()*6.28});
 function draw(t){x.clearRect(0,0,W,H);
 for(var i=0;i<flakes.length;i++){var f=flakes[i];
 f.y+=f.s;if(f.y>H+12){f.y=-12;f.x=Math.random()*W}var px=((f.x+Math.sin(t/900+f.p)*22)%(W+20)+(W+20))%(W+20)-10,py=f.y;
