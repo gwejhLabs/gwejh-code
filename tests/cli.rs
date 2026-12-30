@@ -1246,6 +1246,41 @@ fn channel_and_future_values_are_gc_roots() {
 }
 
 #[test]
+fn nonblocking_future_and_channel_scheduler_primitives() {
+    // ready/wait(0)/try_recv poll without blocking; wait/recv_timeout
+    // block only up to their deadline; a closed, drained channel
+    // throws from recv_timeout like recv, try_recv stays none. The
+    // ack channel keeps the interleaving deterministic.
+    let out = run(
+        "async fn work(n: int, ms: int) -> int { sleep_ms(ms); return n * n }\n\
+         let ch = channel[int]()\n\
+         let ack = channel[int]()\n\
+         print(ch.try_recv(), ch.len())\n\
+         let t0 = now_ms()\n\
+         print(ch.recv_timeout(30), now_ms() - t0 >= 30)\n\
+         let a = work(6, 200)\n\
+         let b = work(7, 10)\n\
+         print(a.ready(), a.wait(0))\n\
+         print(b.wait(2000), b.ready(), a.ready())\n\
+         let p = spawn(fn() -> int { ch.send(10); ack.recv(); ch.send(20); ch.close(); return 99 })\n\
+         print(ch.recv_timeout(2000), p.ready())\n\
+         ack.send(1)\n\
+         let rounds = 0\n\
+         while !p.ready() && rounds < 1000000 { yield_now(); rounds += 1 }\n\
+         print(p.ready(), ch.len())\n\
+         print(ch.recv_timeout(1000), ch.try_recv())\n\
+         try { print(ch.recv_timeout(10)) } catch (e) { print(\"closed\", e) }\n\
+         print(await a, await b, await p)",
+    );
+    assert_eq!(
+        out,
+        "none 0\nnone true\nfalse false\ntrue true false\n\
+         some(10) false\ntrue 1\nsome(20) none\n\
+         closed recv on closed channel\n36 49 99\n"
+    );
+}
+
+#[test]
 fn arena_reset_refuses_while_worker_runs() {
     // Resetting under a running worker freed the blocks it was
     // allocating from and returning into. It now refuses (false,
