@@ -1757,8 +1757,8 @@ fn wasm_unsupported_constructs_error_by_name() {
             "structural equality",
         ),
         (
-            "let m: {str: [int]} = {\"a\": [1]}\nprint(len(m))",
-            "{str:[int]}",
+            "let m: {str: (int, int)} = {}\nprint(m)",
+            "{str:(int, int)}",
         ),
         ("import \"std:http\"\nprint(1)", "import"),
     ] {
@@ -1909,8 +1909,8 @@ fn wasm_nested_optional_result_arrays() {
         ("let xs = [[1]]\nprint(len([...xs, [2]]))", "spread"),
         ("print(len([ [x] for x in [1, 2] ]))", "comprehension"),
         (
-            "let m: {str: [int]} = {\"a\": [1]}\nprint(m[\"a\"][0])",
-            "{str:[int]}",
+            "let m: {str: (int, int)} = {}\nprint(m)",
+            "{str:(int, int)}",
         ),
         ("let xs = [\"a\", 1]\nprint(xs[0])", "mixes str and int"),
         (
@@ -2084,8 +2084,8 @@ fn wasm_float_value_map() {
     for (source, needle) in [
         ("let m = {\"a\": 1.5, \"b\": 2}\nprint(m)", "mixes float and int"),
         (
-            "let m: {str: [int]} = {\"a\": [1]}\nprint(len(m))",
-            "{str:[int]}",
+            "let m: {str: (int, int)} = {}\nprint(m)",
+            "{str:(int, int)}",
         ),
     ] {
         let bad = Project::new(source);
@@ -2244,8 +2244,8 @@ fn wasm_bool_str_value_maps() {
             "mixes bool and str",
         ),
         (
-            "let m: {str: [int]} = {\"a\": [1]}\nprint(len(m))",
-            "{str:[int]}",
+            "let m: {str: (int, int)} = {}\nprint(m)",
+            "{str:(int, int)}",
         ),
     ] {
         let bad = Project::new(source);
@@ -2253,6 +2253,196 @@ fn wasm_bool_str_value_maps() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(needle), "{source:?}: {err}");
     }
+}
+
+
+#[test]
+fn wasm_container_value_maps() {
+    // {str: T} maps for any supported value type T: [int],
+    // record, enum, int?, nested {str: int}, and int! values.
+    // Literal (including values that need the value type as
+    // context, as in {"a": [1, none]} and {"y": none}), index,
+    // assignment, append into a value, map_get/map_has/map_del/
+    // map_clear, map_values, map_merge, `in`, for over keys,
+    // and print/str also inside arrays, optionals, results, and
+    // records; examples/wasm12.gw is the byte-identical
+    // native/Wasm run. A container value crosses the i64 map
+    // slot as its i32 in the low half, like an array element.
+    let source = "record Item { name: str, qty: int }\n\
+         record Shelf { name: str, groups: {str: [int]}, backup: {str: [str]} = {\"initial\": [\"none\"]}, fn first(key: str) -> int = map_get(self.groups, key, [0])[0] }\n\
+         enum Status { Pending, Done }\n\
+         fn make() -> {str: [int]} { return {\"x\": [1], \"y\": []} }\n\
+         fn total(groups: {str: [int]}) -> int { let acc = 0\n\
+         for key in groups { acc += sum(groups[key]) }\n\
+         return acc }\n\
+         let groups = {\"a\": [1, 2], \"b\": []}\n\
+         print(groups)\n\
+         print(str(groups) + \"!\")\n\
+         print(groups[\"a\"][0] + len(groups[\"b\"]))\n\
+         groups[\"a\"] = append(groups[\"a\"], 3)\n\
+         groups[\"c\"] = [4, 5]\n\
+         print(groups)\n\
+         print(map_get(groups, \"b\", [9]))\n\
+         print(map_get(groups, \"z\", [9]))\n\
+         print(str(map_has(groups, \"c\")) + \" \" + str(\"c\" in groups) + \" \" + str(\"z\" in groups))\n\
+         print(str(map_del(groups, \"a\")))\n\
+         groups[\"a\"] = [7]\n\
+         print(groups)\n\
+         print(len(groups))\n\
+         print(map_values(groups))\n\
+         print(map_merge({\"a\": [1], \"b\": [2]}, {\"b\": [9], \"c\": [3]}))\n\
+         print(total(groups))\n\
+         for key in groups { print(key + \"=\" + str(groups[key])) }\n\
+         let empty: {str: [int]} = {}\n\
+         print(empty)\n\
+         print(make())\n\
+         print(total(empty))\n\
+         let items = {\"x\": Item{name: \"pen\", qty: 3}}\n\
+         print(items)\n\
+         items[\"x\"].qty = 4\n\
+         print(items[\"x\"].name + \" \" + str(items[\"x\"].qty))\n\
+         print(map_get(items, \"z\", Item{name: \"-\", qty: 0}).name)\n\
+         let states = {\"x\": Status.Done, \"y\": Status.Pending}\n\
+         print(states)\n\
+         print(str(states[\"x\"]) + \" \" + str(int(states[\"y\"])))\n\
+         let maybe: {str: int?} = {\"x\": 5, \"y\": none}\n\
+         print(maybe)\n\
+         print(maybe[\"x\"] ?? 0)\n\
+         print(maybe[\"y\"] ?? 9)\n\
+         maybe[\"x\"] = none\n\
+         print(map_values(maybe))\n\
+         let nested = {\"x\": {\"y\": 1}, \"z\": {}}\n\
+         print(nested)\n\
+         nested[\"z\"][\"w\"] = 3\n\
+         print(nested)\n\
+         print(map_get(nested, \"q\", {\"r\": 4}))\n\
+         let results: {str: int!} = {\"x\": ok(5), \"y\": err(\"bad\")}\n\
+         print(results)\n\
+         print(unwrap_or(results[\"y\"], 9))\n\
+         let plain: {str: [int?]} = {\"a\": [1, none], \"b\": [2]}\n\
+         print(plain)\n\
+         print([groups, empty])\n\
+         print(append([empty], groups))\n\
+         let maybe_groups: {str: [int]}? = groups\n\
+         print(maybe_groups)\n\
+         let list: [{str: [int]}?] = [groups, none]\n\
+         print(list)\n\
+         let result: {str: [int]}! = ok(groups)\n\
+         print(result)\n\
+         let failed: {str: [int]}! = err(\"empty\")\n\
+         print(failed)\n\
+         let s = Shelf{name: \"top\", groups: groups}\n\
+         print(s)\n\
+         print(s.first(\"a\"))\n\
+         print(s.first(\"z\"))\n\
+         print([s])\n\
+         s.groups[\"new\"] = [6]\n\
+         print(s.groups)\n\
+         print(s.backup)\n\
+         map_clear(s.backup)\n\
+         print(s.backup)";
+    let project = Project::new(source);
+    let out = execute(&mut project.gw("wasm"), true);
+    let wat = String::from_utf8(out.stdout).unwrap();
+    for needle in [
+        "call $map_set",
+        "call $map_get",
+        "call $map_get_or",
+        "call $map_values",
+        "call $map_merge",
+        "i64.extend_i32_u",
+        "i32.wrap_i64",
+    ] {
+        assert!(wat.contains(needle), "missing {needle}: {wat}");
+    }
+    // The native output the Wasm code reproduces.
+    assert_eq!(
+        run(source),
+        "{a: [1, 2], b: []}\n\
+         {a: [1, 2], b: []}!\n\
+         1\n\
+         {a: [1, 2, 3], b: [], c: [4, 5]}\n\
+         []\n\
+         [9]\n\
+         true true false\n\
+         true\n\
+         {b: [], c: [4, 5], a: [7]}\n\
+         3\n\
+         [[], [4, 5], [7]]\n\
+         {a: [1], b: [9], c: [3]}\n\
+         16\n\
+         b=[]\n\
+         c=[4, 5]\n\
+         a=[7]\n\
+         {}\n\
+         {x: [1], y: []}\n\
+         0\n\
+         {x: Item{name: pen, qty: 3}}\n\
+         pen 4\n\
+         -\n\
+         {x: 1, y: 0}\n\
+         Status.Done 0\n\
+         {x: [5], y: []}\n\
+         5\n\
+         9\n\
+         [[], []]\n\
+         {x: {y: 1}, z: {}}\n\
+         {x: {y: 1}, z: {w: 3}}\n\
+         {r: 4}\n\
+         {x: [5], y: [bad, bad]}\n\
+         9\n\
+         {a: [[1], []], b: [[2]]}\n\
+         [{b: [], c: [4, 5], a: [7]}, {}]\n\
+         [{}, {b: [], c: [4, 5], a: [7]}]\n\
+         some({b: [], c: [4, 5], a: [7]})\n\
+         [[{b: [], c: [4, 5], a: [7]}], []]\n\
+         ok({b: [], c: [4, 5], a: [7]})\n\
+         err(empty)\n\
+         Shelf{name: top, groups: {b: [], c: [4, 5], a: [7]}, backup: {initial: [none]}}\n\
+         7\n\
+         0\n\
+         [Shelf{name: top, groups: {b: [], c: [4, 5], a: [7]}, backup: {initial: [none]}}]\n\
+         {b: [], c: [4, 5], a: [7], new: [6]}\n\
+         {initial: [none]}\n\
+         {}\n"
+    );
+    // Mixed values, unsupported value types, map equality, and
+    // printing a record that contains itself through a map
+    // still error by name; using such a record without printing
+    // it works.
+    for (source, needle) in [
+        (
+            "let m = {\"a\": [1], \"b\": [\"x\"]}\nprint(m)",
+            "mixes int and str",
+        ),
+        (
+            "let m = {\"a\": 1, \"b\": \"x\"}\nprint(m)",
+            "map mixes int and str values",
+        ),
+        (
+            "let m: {str: (int, int)} = {}\nprint(m)",
+            "{str:(int, int)}",
+        ),
+        (
+            "let m = {\"a\": [1]}\nprint(m == m)",
+            "structural equality on {str:[int]}",
+        ),
+        (
+            "record Node { kids: {str: Node} }\n\
+             let n = Node{kids: {}}\nprint(n)",
+            "print of Node is not supported yet",
+        ),
+    ] {
+        let bad = Project::new(source);
+        let out = execute(&mut bad.gw("wasm"), false);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(needle), "{source:?}: {err}");
+    }
+    let project = Project::new(
+        "record Node { kids: {str: Node} }\n\
+         let n = Node{kids: {}}\nprint(len(n.kids))",
+    );
+    execute(&mut project.gw("wasm"), true);
 }
 
 #[test]
