@@ -1484,7 +1484,7 @@ fn wasm_str_arrays() {
     // are named errors, never invalid WAT.
     for (source, needle) in [
         ("let xs = [\"a\", 1]\nprint(xs[0])", "mixes str and int"),
-        ("print(len([1.5]))", "only [int] and [str]"),
+        ("print(len([[1]]))", "only [int], [str], [float], and [bool]"),
         ("let xs = [\"a\"]\nprint(xs[\"a\"])", "array index must be int"),
     ] {
         let bad = Project::new(source);
@@ -1542,6 +1542,26 @@ fn wasm_results() {
     let out = execute(&mut bad.gw("wasm"), false);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("result type context"), "{err}");
+}
+
+#[test]
+fn wasm_float_bool_arrays() {
+    let project = Project::new(
+        "let skor = [0.5, 1.25, 2.5]\nprint(sum(skor))\n\
+         print(skor[1])\nlet tanda = [true, false]\n\
+         print(str(tanda[0]))\nfor x in skor { print(x) }",
+    );
+    let out = execute(&mut project.gw("wasm"), true);
+    let wat = String::from_utf8(out.stdout).unwrap();
+    for needle in ["f64.store", "f64.load", "call $arr_sum_f64"] {
+        assert!(wat.contains(needle), "missing {needle}: {wat}");
+    }
+    // Native optional/result array literals must not panic.
+    assert_eq!(
+        run("let xs: [int]? = [1, 2]\nprint(xs)\n\
+             let ys: [str]! = ok([\"a\"])\nprint(ys)"),
+        "some([1, 2])\nok([a])\n"
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.6.1-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.6.2-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.6.1
+./gw --version  # Gwejh Code 1.6.2
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.6.1 is an early release aimed at small CLI programs on
+Version 1.6.2 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -185,6 +185,7 @@ stated plainly so you can decide whether the language fits your program.
   unknown. The Rust compiler
   is the authority.
 - The Wasm target is a subset: int, float, bool, str, `[int]`, `[str]`,
+  `[float]`, `[bool]`,
   records with methods, `{str: int}` maps, enums, `match`,
   optionals `T?` (`??`, `?.`, `if let`), and results `T!` /
   `(T, E)!` (`ok`/`err`, `if ok`, `try`, `is_none`, `unwrap_or`)
@@ -199,6 +200,15 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.6.2** — Wasm `[float]` and `[bool]` arrays: literals,
+  indexing, `len`, for-in with or without index, parameters,
+  returns, record fields, optional/result wrapping, and
+  `sum` over `[float]`. `examples/wasm6.gw` prints
+  byte-identically natively and in Wasm. Fixing that exposed
+  a native panic on optional/result array literals
+  (`let xs: [int]? = [1, 2]`); the emitter now unwraps the
+  wrapper type when it needs the element type.
 
 - **1.6.1** — the self-hosting checker learns async and
   captures. `async fn` results type as `Future<T>`, `await`

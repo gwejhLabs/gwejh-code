@@ -1,7 +1,8 @@
 //! WebAssembly text (WAT) backend.
 //!
 //! Supported subset: int (i64), float (f64), bool (i32, prints as
-//! 1/0), str, [int], and [str] (length-prefixed in linear memory;
+//! 1/0), str, [int], [str], [float], and [bool] (length-prefixed
+//! in linear memory;
 //! array elements sit in 8-byte slots after the length, so a str
 //! element is its pointer in the low half of its slot), records
 //! with int/float/bool/str/[int]/[str]/record/{str: int}/enum/optional
@@ -36,7 +37,10 @@ use std::collections::HashMap;
 fn supported(ty: &Type, ctx: &Ctx) -> bool {
     match ty {
         Type::Int | Type::Float | Type::Bool | Type::Str | Type::Void => true,
-        Type::Array(inner) => matches!(**inner, Type::Int | Type::Str),
+        Type::Array(inner) => matches!(
+            **inner,
+            Type::Int | Type::Str | Type::Float | Type::Bool
+        ),
         Type::Map(value) => **value == Type::Int,
         // The parser spells every named type Record(name); an enum
         // name only becomes Type::Enum after checking, which the
@@ -244,7 +248,7 @@ impl Ctx<'_> {
             }
             ExprKind::Array(items) => {
                 let first = items.first().ok_or(
-                    "wasm subset: cannot infer the type of an empty array; annotate it, as in let xs: [int] = [] or let xs: [str] = []",
+                    "wasm subset: cannot infer the type of an empty array; annotate it, as in let xs: [int] = [] or let xs: [float] = []",
                 )?;
                 Type::Array(Box::new(self.infer(first, locals, depth)?))
             }
@@ -1265,9 +1269,12 @@ impl Emitter<'_> {
                 let mut elem_ty: Option<Type> = None;
                 for item in items {
                     let ty = self.infer(item)?;
-                    if !matches!(ty, Type::Int | Type::Str) {
+                    if !matches!(
+                        ty,
+                        Type::Int | Type::Str | Type::Float | Type::Bool
+                    ) {
                         return Err(format!(
-                            "wasm subset: array of {ty} is not supported yet (only [int] and [str])"
+                            "wasm subset: array of {ty} is not supported yet (only [int], [str], [float], and [bool])"
                         ));
                     }
                     match &elem_ty {
@@ -1459,7 +1466,10 @@ impl Emitter<'_> {
                 let base_ty = self.infer(base)?;
                 match &base_ty {
                     Type::Array(inner)
-                        if matches!(**inner, Type::Int | Type::Str) =>
+                        if matches!(
+                            **inner,
+                            Type::Int | Type::Str | Type::Float | Type::Bool
+                        ) =>
                     {
                         let inner = (**inner).clone();
                         if self.infer(index)? != Type::Int {
@@ -1697,13 +1707,19 @@ impl Emitter<'_> {
             }
             "sum" if args.len() == 1 => {
                 let ty = self.infer(&args[0])?;
-                if ty != Type::Array(Box::new(Type::Int)) {
-                    return Err(format!(
-                        "wasm subset: sum of {ty} is not supported yet (only [int])"
-                    ));
-                }
+                let helper = match &ty {
+                    Type::Array(inner) if **inner == Type::Int => "$arr_sum",
+                    Type::Array(inner) if **inner == Type::Float => {
+                        "$arr_sum_f64"
+                    }
+                    _ => {
+                        return Err(format!(
+                            "wasm subset: sum of {ty} is not supported yet (only [int] and [float])"
+                        ));
+                    }
+                };
                 self.expr(&args[0])?;
-                self.line("call $arr_sum");
+                self.line(&format!("call {helper}"));
             }
             "float" if args.len() == 1 => {
                 let ty = self.infer(&args[0])?;
@@ -2324,14 +2340,19 @@ impl Emitter<'_> {
         // str keys from a snapshot instead (4-byte slots there,
         // 8-byte slots in a real [int]/[str]).
         let array_elem = match &source_ty {
-            Type::Array(inner) if matches!(**inner, Type::Int | Type::Str) => {
+            Type::Array(inner)
+                if matches!(
+                    **inner,
+                    Type::Int | Type::Str | Type::Float | Type::Bool
+                ) =>
+            {
                 Some((**inner).clone())
             }
             _ => None,
         };
         if !is_map && array_elem.is_none() {
             return Err(format!(
-                "wasm subset: for over {source_ty} is not supported yet (only range, [int], [str], and {{str: int}})"
+                "wasm subset: for over {source_ty} is not supported yet (only range, [int], [str], [float], [bool], and {{str: int}})"
             ));
         }
         let tmp = self.fresh("i32");
@@ -2786,6 +2807,35 @@ const WASM_HELPERS: &str = r#"
         local.set $i
         br $each))
     local.get $total)
+  (func $arr_sum_f64 (param $p i32) (result f64)
+    (local $i i32) (local $n i32) (local $total f64)
+    local.get $p
+    i32.load
+    local.set $n
+    (block $done
+      (loop $again
+        local.get $i
+        local.get $n
+        i32.ge_u
+        br_if $done
+        local.get $total
+        local.get $p
+        i32.const 4
+        i32.add
+        local.get $i
+        i32.const 8
+        i32.mul
+        i32.add
+        f64.load
+        f64.add
+        local.set $total
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br $again))
+    local.get $total)
+
   (func $map_new (param $cap i32) (result i32)
     (local $entries i32) (local $handle i32)
     i32.const 8

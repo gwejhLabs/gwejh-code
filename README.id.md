@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.6.1-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.6.2-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.6.1
+./gw --version  # Gwejh Code 1.6.2
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.6.1 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.6.2 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -199,6 +199,15 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.6.2** — array `[float]` dan `[bool]` di Wasm: literal,
+  index, `len`, for-in dengan atau tanpa index, parameter,
+  return, field record, bungkus optional/result, dan `sum`
+  atas `[float]`. `examples/wasm6.gw` tercetak identik
+  byte-per-byte di native dan Wasm. Pengerjaan itu membuka
+  panic native pada literal array optional/result
+  (`let xs: [int]? = [1, 2]`); emitter kini membuka tipe
+  pembungkus saat butuh tipe elemen.
 
 - **1.6.1** — checker self-hosting belajar async dan capture.
   Hasil `async fn` bertipe `Future<T>`, `await` membukanya,

@@ -1854,3 +1854,10 @@ Checker self-hosting kini paham `async fn`/`Future<T>`, `await`,
 `spawn`, `channel[T]`, try/catch/throw, dan variabel tangkapan
 lambda dari `let` tingkat atas. `examples/async.gw` dan
 stdlib2–6 masuk subset checker. `--release` memakai `-O3`.
+
+## 55. Versi 1.6.2 — array [float] dan [bool] di Wasm
+
+Wasm kini mendukung `[float]` dan `[bool]` selain `[int]` dan
+`[str]`, termasuk `sum` atas `[float]`. Contoh
+`examples/wasm6.gw`. Panic native pada literal array
+optional/result diperbaiki.

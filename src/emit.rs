@@ -302,6 +302,10 @@ fn slot_member(ty: &Type) -> &'static str {
 fn element_type(ty: &Type) -> &Type {
     match ty {
         Type::Array(element) => element,
+        // An array literal in an optional/result context carries
+        // the wrapper type; its element is the wrapped array's.
+        Type::Optional(inner) => element_type(inner),
+        Type::Result(ok, _) => element_type(ok),
         _ => unreachable!("expected a checked array type"),
     }
 }

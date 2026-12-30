@@ -1,3 +1,10 @@
+## Version 1.6.2 — [float] and [bool] arrays in Wasm
+
+Wasm now supports `[float]` and `[bool]` alongside `[int]` and
+`[str]`, including `sum` over `[float]`. See
+`examples/wasm6.gw`. A native panic on optional/result array
+literals is fixed.
+
 ## Version 1.6.1 — async and captures in the checker
 
 The self-hosting checker now understands `async fn`/`Future<T>`,

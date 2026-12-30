@@ -1,0 +1,47 @@
+// WebAssembly subset: [float] and [bool] arrays.
+// Run natively with gw run examples/wasm6.gw, or emit WAT with
+// gw wasm examples/wasm6.gw and assemble it with wat2wasm.
+// Bool lines go through str(...) so native true/false matches.
+record Nilai {
+    skor: [float] = [1.5],
+    lulus: [bool] = [true],
+    fn total() -> float = sum(self.skor)
+}
+fn buat() -> [float] {
+    return [0.5, 1.25, 2.5]
+}
+fn hitung(xs: [bool]) -> int {
+    let n = 0
+    for x in xs {
+        if x { n += 1 }
+    }
+    return n
+}
+let skor = buat()
+print(len(skor))
+print(skor[0])
+print(skor[1] + skor[2])
+print(sum(skor))
+for x in skor { print(x) }
+for i, x in skor { print(i) print(x) }
+let tanda = [true, false, true]
+print(len(tanda))
+print(str(tanda[0]))
+print(str(tanda[1]))
+print(hitung(tanda))
+for t in tanda { print(str(t)) }
+let kosong_f: [float] = []
+print(len(kosong_f))
+print(sum(kosong_f) + 0.5)
+let kosong_b: [bool] = []
+print(hitung(kosong_b))
+let n = Nilai{skor: skor, lulus: tanda}
+print(n.total())
+print(str(n.lulus[2]))
+let n2 = Nilai{}
+print(n2.skor[0])
+print(str(n2.lulus[0]))
+let hasil: [float]! = ok([3.5])
+if ok ys = hasil { print(ys[0]) } else { print("gagal") }
+let mungkin: [bool]? = [false]
+if let zs = mungkin { print(str(zs[0])) } else { print("none") }
