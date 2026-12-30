@@ -1756,7 +1756,10 @@ fn wasm_unsupported_constructs_error_by_name() {
             "record P { x: int }\nlet a = P{x: 1}\nprint(a == P{x: 1})",
             "structural equality",
         ),
-        ("let m = {\"a\": \"b\"}\nprint(len(m))", "{str:str}"),
+        (
+            "let m: {str: [int]} = {\"a\": [1]}\nprint(len(m))",
+            "{str:[int]}",
+        ),
         ("import \"std:http\"\nprint(1)", "import"),
     ] {
         let project = Project::new(source);
@@ -1892,8 +1895,9 @@ fn wasm_nested_optional_result_arrays() {
         assert!(text.contains(needle), "missing {needle}: {text}");
     }
     // A self-containing record print, slices, spread,
-    // comprehensions, and map values other than int still
-    // error by name. (Containers holding a float or a map
+    // comprehensions, and map values other than
+    // int/float/bool/str still error by name. (Containers
+    // holding a float or a map
     // print exactly as natively; see the next test.)
     for (source, needle) in [
         (
@@ -2079,8 +2083,170 @@ fn wasm_float_value_map() {
     // Mixed and unsupported map values still error by name.
     for (source, needle) in [
         ("let m = {\"a\": 1.5, \"b\": 2}\nprint(m)", "mixes float and int"),
-        ("let m = {\"a\": \"b\"}\nprint(len(m))", "{str:str}"),
-        ("let m: {str: bool} = {\"a\": true}\nprint(len(m))", "{str:bool}"),
+        (
+            "let m: {str: [int]} = {\"a\": [1]}\nprint(len(m))",
+            "{str:[int]}",
+        ),
+    ] {
+        let bad = Project::new(source);
+        let out = execute(&mut bad.gw("wasm"), false);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(needle), "{source:?}: {err}");
+    }
+}
+
+
+#[test]
+fn wasm_bool_str_value_maps() {
+    // {str: bool} and {str: str} maps: literal, index,
+    // assignment (plain, plus compound += for str),
+    // map_get/map_has/map_del/map_clear, map_values,
+    // map_merge, `in`, for over keys, and print/str also inside
+    // arrays, optionals, results, and records;
+    // examples/wasm11.gw is the byte-identical native/Wasm run.
+    // A bool or str value crosses the i64 map slot as its i32
+    // in the low half.
+    let source = "record Menu { name: str, open: {str: bool}, label: {str: str}, backup: {str: str} = {\"initial\": \"none\"}, fn get(key: str) -> str = map_get(self.label, key, \"-\") }\n\
+         fn make_flags() -> {str: bool} { return {\"x\": true, \"y\": false} }\n\
+         fn count_true(flags: {str: bool}) -> int { let n = 0\n\
+         for key in flags { if flags[key] { n += 1 } }\n\
+         return n }\n\
+         let flags = {\"a\": true, \"b\": false}\n\
+         print(flags)\n\
+         print(str(flags) + \"!\")\n\
+         flags[\"a\"] = false\n\
+         flags[\"c\"] = true\n\
+         print(flags)\n\
+         print(str(map_get(flags, \"b\", true)))\n\
+         print(str(map_get(flags, \"z\", true)))\n\
+         print(str(map_has(flags, \"c\")) + \" \" + str(\"c\" in flags) + \" \" + str(\"z\" in flags))\n\
+         print(str(map_del(flags, \"a\")))\n\
+         flags[\"a\"] = true\n\
+         print(flags)\n\
+         print(len(flags))\n\
+         print(map_values(flags))\n\
+         print(map_merge({\"a\": true, \"b\": false}, {\"b\": true, \"c\": true}))\n\
+         print(count_true(flags))\n\
+         for key in flags { print(key + \"=\" + str(flags[key])) }\n\
+         let empty_flags: {str: bool} = {}\n\
+         print(empty_flags)\n\
+         print(make_flags())\n\
+         let names = {\"a\": \"coffee\", \"b\": \"tea\"}\n\
+         print(names)\n\
+         names[\"a\"] = \"milk\"\n\
+         names[\"c\"] = \"sugar\"\n\
+         names[\"a\"] += \"!\"\n\
+         print(names)\n\
+         print(names[\"a\"])\n\
+         print(map_get(names, \"b\", \"none\"))\n\
+         print(map_get(names, \"z\", \"none\"))\n\
+         print(str(map_del(names, \"a\")))\n\
+         names[\"a\"] = \"coffee\"\n\
+         print(names)\n\
+         print(len(names))\n\
+         print(map_values(names))\n\
+         print(map_merge({\"a\": \"one\", \"b\": \"two\"}, {\"b\": \"TWO\", \"c\": \"three\"}))\n\
+         for key in names { print(key + \"=\" + names[key]) }\n\
+         let empty_names: {str: str} = {}\n\
+         print(empty_names)\n\
+         print([flags, empty_flags])\n\
+         print(append([empty_names], names))\n\
+         let maybe: {str: bool}? = flags\n\
+         print(maybe)\n\
+         let empty_maybe: {str: str}? = none\n\
+         print(empty_maybe)\n\
+         let list: [{str: str}?] = [names, none]\n\
+         print(list)\n\
+         let result: {str: bool}! = ok(flags)\n\
+         print(result)\n\
+         let failed: {str: str}! = err(\"empty\")\n\
+         print(failed)\n\
+         let m = Menu{name: \"cafe\", open: flags, label: names}\n\
+         print(m)\n\
+         print(m.get(\"b\"))\n\
+         print(m.get(\"z\"))\n\
+         print([m])\n\
+         m.open[\"new\"] = true\n\
+         m.label[\"new\"] = \"fresh\"\n\
+         print(m.open)\n\
+         print(m.label)\n\
+         print(m.backup)\n\
+         map_clear(m.backup)\n\
+         print(m.backup)";
+    let project = Project::new(source);
+    let out = execute(&mut project.gw("wasm"), true);
+    let wat = String::from_utf8(out.stdout).unwrap();
+    for needle in [
+        "call $map_set",
+        "call $map_get",
+        "call $map_get_or",
+        "call $map_values",
+        "call $map_merge",
+        "i64.extend_i32_u",
+        "i32.wrap_i64",
+    ] {
+        assert!(wat.contains(needle), "missing {needle}: {wat}");
+    }
+    // The native output the Wasm code reproduces.
+    assert_eq!(
+        run(source),
+        "{a: true, b: false}\n\
+         {a: true, b: false}!\n\
+         {a: false, b: false, c: true}\n\
+         false\n\
+         true\n\
+         true true false\n\
+         true\n\
+         {b: false, c: true, a: true}\n\
+         3\n\
+         [false, true, true]\n\
+         {a: true, b: true, c: true}\n\
+         2\n\
+         b=false\n\
+         c=true\n\
+         a=true\n\
+         {}\n\
+         {x: true, y: false}\n\
+         {a: coffee, b: tea}\n\
+         {a: milk!, b: tea, c: sugar}\n\
+         milk!\n\
+         tea\n\
+         none\n\
+         true\n\
+         {b: tea, c: sugar, a: coffee}\n\
+         3\n\
+         [tea, sugar, coffee]\n\
+         {a: one, b: TWO, c: three}\n\
+         b=tea\n\
+         c=sugar\n\
+         a=coffee\n\
+         {}\n\
+         [{b: false, c: true, a: true}, {}]\n\
+         [{}, {b: tea, c: sugar, a: coffee}]\n\
+         some({b: false, c: true, a: true})\n\
+         none\n\
+         [[{b: tea, c: sugar, a: coffee}], []]\n\
+         ok({b: false, c: true, a: true})\n\
+         err(empty)\n\
+         Menu{name: cafe, open: {b: false, c: true, a: true}, label: {b: tea, c: sugar, a: coffee}, backup: {initial: none}}\n\
+         tea\n\
+         -\n\
+         [Menu{name: cafe, open: {b: false, c: true, a: true}, label: {b: tea, c: sugar, a: coffee}, backup: {initial: none}}]\n\
+         {b: false, c: true, a: true, new: true}\n\
+         {b: tea, c: sugar, a: coffee, new: fresh}\n\
+         {initial: none}\n\
+         {}\n"
+    );
+    // Mixed and unsupported map values still error by name.
+    for (source, needle) in [
+        (
+            "let m = {\"a\": true, \"b\": \"x\"}\nprint(m)",
+            "mixes bool and str",
+        ),
+        (
+            "let m: {str: [int]} = {\"a\": [1]}\nprint(len(m))",
+            "{str:[int]}",
+        ),
     ] {
         let bad = Project::new(source);
         let out = execute(&mut bad.gw("wasm"), false);

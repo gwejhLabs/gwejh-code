@@ -1,0 +1,122 @@
+// WebAssembly subset: {str: bool} and {str: str} maps, exactly
+// as natively, including inside arrays, optionals, results, and
+// records.
+// Run natively with gw run examples/wasm11.gw, or emit WAT with
+// gw wasm examples/wasm11.gw and assemble it with wat2wasm.
+// Every line matches between the native and Wasm runs: a bool or
+// str value travels in the map slot as its i32 in the low half,
+// and the map prints in insertion order as {a: true, b: false}
+// or {a: coffee, b: tea}.
+record Menu {
+    name: str,
+    open: {str: bool},
+    label: {str: str},
+    backup: {str: str} = {"initial": "none"},
+    fn get(key: str) -> str = map_get(self.label, key, "-")
+}
+
+fn make_flags() -> {str: bool} {
+    return {"x": true, "y": false}
+}
+
+fn make_names() -> {str: str} {
+    return {"x": "one", "y": "two"}
+}
+
+fn count_true(flags: {str: bool}) -> int {
+    let n = 0
+    for key in flags {
+        if flags[key] { n += 1 }
+    }
+    return n
+}
+
+let flags = {"a": true, "b": false}
+print(flags)
+print(str(flags) + "!")
+print(str(flags["a"]) + " " + str(flags["b"]))
+flags["a"] = false
+flags["c"] = true
+print(flags)
+print(str(map_get(flags, "b", true)))
+print(str(map_get(flags, "z", true)))
+print(str(map_has(flags, "c")) + " " + str("c" in flags) +
+    " " + str("z" in flags))
+print(str(map_del(flags, "a")))
+print(flags)
+flags["a"] = true
+print(flags)
+print(len(flags))
+print(map_values(flags))
+print(map_merge({"a": true, "b": false}, {"b": true, "c": true}))
+print(count_true(flags))
+for key in flags {
+    print(key + "=" + str(flags[key]))
+}
+let empty_flags: {str: bool} = {}
+print(empty_flags)
+print(len(empty_flags))
+print(make_flags())
+print(count_true(empty_flags))
+
+let names = {"a": "coffee", "b": "tea"}
+print(names)
+print(str(names) + "!")
+print(names["a"] + " " + names["b"])
+names["a"] = "milk"
+names["c"] = "sugar"
+print(names)
+names["a"] += "!"
+print(names["a"])
+print(map_get(names, "b", "none"))
+print(map_get(names, "z", "none"))
+print(str(map_has(names, "c")) + " " + str("c" in names) +
+    " " + str("z" in names))
+print(str(map_del(names, "a")))
+print(names)
+names["a"] = "coffee"
+print(names)
+print(len(names))
+print(map_values(names))
+print(map_values(names)[0])
+print(map_merge({"a": "one", "b": "two"}, {"b": "TWO", "c": "three"}))
+for key in names {
+    print(key + "=" + names[key])
+}
+for i, key in names {
+    print(i)
+    print(names[key])
+}
+let empty_names: {str: str} = {}
+print(empty_names)
+print(len(empty_names))
+print(make_names())
+
+print([flags, empty_flags])
+print(append([empty_flags], flags))
+print([names, empty_names])
+print(append([empty_names], names))
+let maybe_flags: {str: bool}? = flags
+print(maybe_flags)
+let empty_maybe: {str: str}? = none
+print(empty_maybe)
+let maybe_list: [{str: str}?] = [names, none]
+print(maybe_list)
+let flags_result: {str: bool}! = ok(flags)
+print(flags_result)
+let names_failed: {str: str}! = err("empty")
+print(names_failed)
+
+let m = Menu{name: "cafe", open: flags, label: names}
+print(m)
+print(m.get("b"))
+print(m.get("z"))
+print([m])
+m.open["new"] = true
+m.label["new"] = "fresh"
+print(m.open)
+print(m.label)
+print(m.backup)
+map_clear(m.backup)
+print(m.backup)
+print(len(m.backup))
