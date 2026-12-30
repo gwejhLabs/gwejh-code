@@ -69,7 +69,7 @@ examples/jadwal.gw examples/kasir.gw examples/nilai-siswa.gw
 examples/ownership.gw examples/rekap.gw examples/sqlite.gw
 examples/stdlib.gw examples/stdlib2.gw examples/stdlib3.gw
 examples/stdlib4.gw examples/stdlib5.gw examples/stdlib6.gw
-examples/stdlib7.gw examples/stdlib8.gw examples/stdlib9.gw
+examples/stdlib7.gw examples/stdlib8.gw examples/stdlib9.gw examples/stdlib10.gw
 examples/stok.gw
 examples/voucher.gw examples/wasm.gw examples/wasm2.gw
 examples/wasm3.gw examples/wasm4.gw examples/wasm5.gw
@@ -260,6 +260,29 @@ for spec in "std9-heap.gw|argument 'priority': expected int, got str" \
     count=$((count + 1))
 done
 
+# Modul std hash/color: pemakaian benar diterima dua-duanya;
+# argumen salah pada tiap modul ditolak dua-duanya, pesan inti sama.
+printf 'import "std:hash"\nimport "std:color"\nprint(hash_hex("halo"), hash_bucket("halo", 16), color_mix("#000000", "#ffffff", 0.5), color_text_on("#111111"))\n' > /tmp/gw-check-import/std10-ok.gw
+./gw check /tmp/gw-check-import/std10-ok.gw
+./gw run selfhost/checker.gw -- /tmp/gw-check-import/std10-ok.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+count=$((count + 1))
+printf 'import "std:hash"\nprint(hash_bucket("halo", "banyak"))\n' > /tmp/gw-check-import/std10-hash.gw
+printf 'import "std:color"\nprint(color_mix("#000000", "#ffffff", "setengah"))\n' > /tmp/gw-check-import/std10-color.gw
+for spec in "std10-hash.gw|argument 'buckets': expected int, got str" \
+    "std10-color.gw|argument 't': expected float, got str"; do
+    file=${spec%%|*}; want=${spec#*|}
+    if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
+        echo "gw check harus menolak $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-rust.txt
+    if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
+        echo "checker.gw harus menolak $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-gw.txt
+    count=$((count + 1))
+done
+
 # Galat pada fitur subset baru ditolak dua-duanya, pesan inti sama:
 # subtype terbalik, variabel tak dikenal di lambda, catch bertipe
 # dipakai salah.
@@ -304,3 +327,40 @@ cc -o /tmp/gw-emit-bin /tmp/gw-emit.c
 ./gw run /tmp/gw-emit-src.gw > /tmp/gw-emit-want.txt
 diff -u /tmp/gw-emit-want.txt /tmp/gw-emit-out.txt
 echo "selfhost emit ok (C dari emit.gw sama keluaran dengan gw run)"
+
+# Emitter str?: let anotasi some/none, parameter dan hasil str?,
+# print some(...)/none, ??, is_none, dan kesamaan isi harus sama
+# persis dengan gw run.
+cat > /tmp/gw-emit-opt.gw <<'EOF'
+fn sapa(x: str?) -> str? {
+    if is_none(x) { return none }
+    return x
+}
+fn ambil(ok: bool) -> str? {
+    if ok { return "isi" }
+    return none
+}
+let a: str? = "halo"
+let b: str? = none
+print(a)
+print(b)
+print(a, b, sapa("hai"), sapa(b), ambil(true), ambil(false))
+let c = a
+print(c, c == a, c != b, is_none(a), is_none(b))
+b = "baru"
+print(b, a ?? "cadangan", ambil(false) ?? "cadangan")
+let d: str? = sapa(a)
+print(d)
+EOF
+./gw run selfhost/emit.gw -- /tmp/gw-emit-opt.gw > /tmp/gw-emit-opt.c
+cc -o /tmp/gw-emit-opt-bin /tmp/gw-emit-opt.c
+/tmp/gw-emit-opt-bin > /tmp/gw-emit-opt-out.txt
+./gw run /tmp/gw-emit-opt.gw > /tmp/gw-emit-opt-want.txt
+diff -u /tmp/gw-emit-opt-want.txt /tmp/gw-emit-opt-out.txt
+# Di luar subset str? ditolak jelas, bukan C yang salah diam-diam.
+printf 'let a: str? = "x"\nprint(a + "y")\n' > /tmp/gw-emit-bad.gw
+if ./gw run selfhost/emit.gw -- /tmp/gw-emit-bad.gw > /tmp/gw-emit-bad.c 2>&1; then
+    echo "emit.gw harus menolak str? + str" >&2; exit 1
+fi
+grep -qF 'error: emit subset:' /tmp/gw-emit-bad.c
+echo "selfhost emit str? ok (some/none sama dengan gw run, di luar subset ditolak)"

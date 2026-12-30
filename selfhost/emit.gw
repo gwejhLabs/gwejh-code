@@ -1,11 +1,30 @@
 // Self-hosting, tahap 4: emitter C subset, ditulis dalam Gwejh Code
-// di atas AST parselib.gw. Subset: fungsi int/bool/str, let, assign,
-// if/while/for-range, return, print, operator biner/unary, panggilan
-// fungsi. Di luar subset ditolak dengan pesan jelas, bukan diam-diam
-// salah. Bukti: sh selfhost/cek.sh mengompilasi hasil emit dengan cc
-// dan membandingkan keluaran dengan gw run.
+// di atas AST parselib.gw. Subset: fungsi int/bool/str/str?, let
+// (termasuk anotasi str? = "halo"/none), assign, if/while/for-range,
+// return, print (str? tercetak some(halo)/none persis native, bool
+// tercetak true/false), operator biner/unary, ?? dan is_none untuk
+// str?, panggilan fungsi (parameter dan hasil str? didukung). Di
+// luar subset ditolak dengan pesan jelas, bukan diam-diam salah.
+// Bukti: sh selfhost/cek.sh mengompilasi hasil emit dengan cc dan
+// membandingkan keluaran dengan gw run.
+//
+// Representasi C: str? adalah const char * dengan none = NULL dan
+// some(x) = x, jadi str masuk ke str? tanpa konversi. Kesamaan str?
+// membandingkan isi (some("halo") == some("halo")), bukan alamat.
 
 import "parselib.gw"
+
+// Keadaan emitter per fungsi: variabel str/str?/bool yang dikenal,
+// signature semua fungsi (untuk print/panggilan), dan tipe hasil
+// fungsi yang sedang diemit (untuk memeriksa return).
+record EmitCtx {
+    str_vars: {str: bool},
+    opt_vars: {str: bool},
+    bool_vars: {str: bool},
+    fn_rets: {str: str},
+    fn_params: {str: str},
+    ret_type: str
+}
 
 fn emit_fail(msg: str) -> str {
     print("error: emit subset: " + msg)
@@ -21,112 +40,310 @@ fn node_rest(node: Node) -> str {
 fn c_type(gw_type: str) -> str {
     if gw_type == "int" { return "long long" }
     if gw_type == "bool" { return "int" }
-    if gw_type == "str" { return "const char *" }
+    if gw_type == "str" || gw_type == "str?" { return "const char *" }
     if gw_type == "void" || gw_type == "" { return "void" }
     return emit_fail("tipe " + gw_type)
 }
 
-fn is_str_node(node: Node, str_vars: {str: bool}) -> bool {
-    if node.kind == "str" { return true }
-    if node.kind == "var" { return map_has(str_vars, node_rest(node)) }
+fn is_none_node(node: Node) -> bool {
+    return node.kind == "var" && node_rest(node) == "none"
+}
+
+fn is_opt_node(node: Node, ctx: EmitCtx) -> bool {
+    if node.kind == "var" { return map_has(ctx.opt_vars, node_rest(node)) }
+    if node.kind == "call" {
+        let name = node_rest(node)
+        return map_has(ctx.fn_rets, name) && ctx.fn_rets[name] == "str?"
+    }
+    if node.kind == "choose" {
+        return is_opt_node(node.kids[1], ctx) || is_opt_node(node.kids[2], ctx)
+    }
+    if node.kind == "binary" && node_rest(node) == "??" {
+        return is_opt_node(node.kids[1], ctx)
+    }
     return false
 }
 
-fn emit_expr(node: Node, str_vars: {str: bool}) -> str {
+fn is_str_node(node: Node, ctx: EmitCtx) -> bool {
+    if node.kind == "str" { return true }
+    if node.kind == "var" { return map_has(ctx.str_vars, node_rest(node)) }
+    if node.kind == "call" {
+        let name = node_rest(node)
+        return map_has(ctx.fn_rets, name) && ctx.fn_rets[name] == "str"
+    }
+    if node.kind == "choose" {
+        return is_str_node(node.kids[1], ctx) && is_str_node(node.kids[2], ctx)
+    }
+    if node.kind == "binary" && node_rest(node) == "??" {
+        return is_str_node(node.kids[1], ctx)
+    }
+    if node.kind == "binary" && node_rest(node) == "+" {
+        return is_str_node(node.kids[0], ctx) && is_str_node(node.kids[1], ctx)
+    }
+    return false
+}
+
+fn is_bool_node(node: Node, ctx: EmitCtx) -> bool {
+    if node.kind == "bool" { return true }
+    if node.kind == "var" { return map_has(ctx.bool_vars, node_rest(node)) }
+    if node.kind == "call" {
+        let name = node_rest(node)
+        if name == "is_none" { return true }
+        return map_has(ctx.fn_rets, name) && ctx.fn_rets[name] == "bool"
+    }
+    if node.kind == "unary" { return node_rest(node) == "!" }
+    if node.kind == "choose" {
+        return is_bool_node(node.kids[1], ctx) && is_bool_node(node.kids[2], ctx)
+    }
+    if node.kind == "binary" {
+        let op = node_rest(node)
+        return op == "==" || op == "!=" || op == "<" || op == ">" ||
+            op == "<=" || op == ">=" || op == "&&" || op == "||"
+    }
+    return false
+}
+
+// Jenis nilai simpul untuk pemeriksaan subset: "str?", "str",
+// "bool", "none", atau "" (int / tidak dikenal).
+fn node_kind_of(node: Node, ctx: EmitCtx) -> str {
+    if is_none_node(node) { return "none" }
+    if is_opt_node(node, ctx) { return "str?" }
+    if is_str_node(node, ctx) { return "str" }
+    if is_bool_node(node, ctx) { return "bool" }
+    return ""
+}
+
+// Bolehkah nilai `value` masuk ke tempat bertipe `want`?
+fn kind_fits(want: str, value: Node, ctx: EmitCtx) -> bool {
+    let got = node_kind_of(value, ctx)
+    if want == "str?" { return got == "str?" || got == "str" || got == "none" }
+    if want == "str" { return got == "str" }
+    if want == "bool" { return got == "bool" }
+    if want == "int" { return got == "" }
+    return false
+}
+
+fn emit_expr(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "int" { return node_rest(node) }
     if node.kind == "float" { return node_rest(node) }
     if node.kind == "bool" { return node_rest(node) == "true" ? "1" : "0" }
     if node.kind == "str" { return node_rest(node) }
-    if node.kind == "var" { return node_rest(node) }
+    if node.kind == "var" {
+        if is_none_node(node) { return "NULL" }
+        return node_rest(node)
+    }
     if node.kind == "binary" {
         let op = node_rest(node)
-        if op == "==" && is_str_node(node.kids[0], str_vars) {
-            return "(strcmp(" + emit_expr(node.kids[0], str_vars) + ", " + emit_expr(node.kids[1], str_vars) + ") == 0)"
+        let left = node.kids[0]
+        let right = node.kids[1]
+        if op == "??" {
+            if !is_opt_node(left, ctx) {
+                return emit_fail("?? hanya untuk str?")
+            }
+            if !is_str_node(right, ctx) && !is_opt_node(right, ctx) &&
+                !is_none_node(right) {
+                return emit_fail("cadangan ?? harus str atau str?")
+            }
+            // Sekali evaluasi: panggilan di kiri tidak jalan dua kali.
+            return "({ const char *_gw_v = " + emit_expr(left, ctx) +
+                "; _gw_v != NULL ? _gw_v : " + emit_expr(right, ctx) + "; })"
         }
-        if op == "!=" && is_str_node(node.kids[0], str_vars) {
-            return "(strcmp(" + emit_expr(node.kids[0], str_vars) + ", " + emit_expr(node.kids[1], str_vars) + ") != 0)"
+        if op == "==" || op == "!=" {
+            let opt_cmp = is_opt_node(left, ctx) || is_opt_node(right, ctx) ||
+                is_none_node(left) || is_none_node(right)
+            if opt_cmp {
+                if !kind_fits("str?", left, ctx) || !kind_fits("str?", right, ctx) {
+                    return emit_fail("perbandingan str? dengan bukan str/str?")
+                }
+                let same = "({ const char *_gw_a = " + emit_expr(left, ctx) +
+                    "; const char *_gw_b = " + emit_expr(right, ctx) +
+                    "; _gw_a == _gw_b || (_gw_a != NULL && _gw_b != NULL &&" +
+                    " strcmp(_gw_a, _gw_b) == 0); })"
+                return op == "==" ? same : "(!" + same + ")"
+            }
+            if is_str_node(left, ctx) || is_str_node(right, ctx) {
+                if !is_str_node(left, ctx) || !is_str_node(right, ctx) {
+                    return emit_fail("perbandingan str dengan bukan str")
+                }
+                return "(strcmp(" + emit_expr(left, ctx) + ", " +
+                    emit_expr(right, ctx) + ") " + op + " 0)"
+            }
         }
-        return "(" + emit_expr(node.kids[0], str_vars) + " " + op + " " + emit_expr(node.kids[1], str_vars) + ")"
+        if op == "+" && (is_str_node(left, ctx) || is_str_node(right, ctx)) {
+            if !is_str_node(left, ctx) || !is_str_node(right, ctx) {
+                return emit_fail("gabung str hanya dengan str (str? pakai ?? dulu)")
+            }
+            return "gw_concat(" + emit_expr(left, ctx) + ", " +
+                emit_expr(right, ctx) + ")"
+        }
+        if node_kind_of(left, ctx) != "" || node_kind_of(right, ctx) != "" {
+            // Sisa operator hanya int/bool: &&/|| butuh bool dua
+            // sisi, ==/!= int atau bool dua sisi (str/str? sudah
+            // ditangani di atas), selain itu ditolak jelas.
+            let both_bool = is_bool_node(left, ctx) && is_bool_node(right, ctx)
+            let logic_ok = ((op == "&&" || op == "||") && both_bool) ||
+                ((op == "==" || op == "!=") && both_bool)
+            if !logic_ok {
+                return emit_fail("operator " + op + " untuk " +
+                    node_kind_of(left, ctx) + " dan " + node_kind_of(right, ctx))
+            }
+        }
+        return "(" + emit_expr(left, ctx) + " " + op + " " + emit_expr(right, ctx) + ")"
     }
     if node.kind == "unary" {
-        return "(" + node_rest(node) + emit_expr(node.kids[0], str_vars) + ")"
+        if node_kind_of(node.kids[0], ctx) == "str" ||
+            node_kind_of(node.kids[0], ctx) == "str?" ||
+            is_none_node(node.kids[0]) {
+            return emit_fail("operator unary untuk str/str?")
+        }
+        return "(" + node_rest(node) + emit_expr(node.kids[0], ctx) + ")"
     }
     if node.kind == "choose" {
-        return "(" + emit_expr(node.kids[0], str_vars) + " ? " + emit_expr(node.kids[1], str_vars) + " : " + emit_expr(node.kids[2], str_vars) + ")"
+        return "(" + emit_expr(node.kids[0], ctx) + " ? " + emit_expr(node.kids[1], ctx) + " : " + emit_expr(node.kids[2], ctx) + ")"
     }
     if node.kind == "call" {
-        if node_rest(node) == "print" { return emit_fail("print hanya sebagai pernyataan") }
+        let name = node_rest(node)
+        if name == "print" { return emit_fail("print hanya sebagai pernyataan") }
+        if name == "is_none" {
+            if len(node.kids) != 1 ||
+                (!is_opt_node(node.kids[0], ctx) && !is_none_node(node.kids[0])) {
+                return emit_fail("is_none hanya untuk str?")
+            }
+            return "(" + emit_expr(node.kids[0], ctx) + " == NULL)"
+        }
+        // Argumen dicek terhadap tipe parameter bila fungsi dikenal,
+        // supaya str?/none tidak diam-diam masuk ke str/int.
+        if map_has(ctx.fn_params, name) && ctx.fn_params[name] != "" {
+            let wants = split(ctx.fn_params[name], ",")
+            if len(wants) == len(node.kids) {
+                for i in range(len(wants)) {
+                    if !kind_fits(wants[i], node.kids[i], ctx) {
+                        return emit_fail("argumen " + str(i + 1) + " " + name +
+                            ": butuh " + wants[i])
+                    }
+                }
+            }
+        }
         let parts: [str] = []
         for kid in node.kids {
-            parts = append(parts, emit_expr(kid, str_vars))
+            parts = append(parts, emit_expr(kid, ctx))
         }
-        return node_rest(node) + "(" + join(parts, ", ") + ")"
+        return name + "(" + join(parts, ", ") + ")"
     }
     return emit_fail("ekspresi " + node.kind)
 }
 
-fn emit_print(node: Node, str_vars: {str: bool}) -> str {
+fn emit_print(node: Node, ctx: EmitCtx) -> str {
     let out = ""
     let first = true
     for kid in node.kids {
         if !first { out = out + "printf(\" \");\n" }
         first = false
-        if is_str_node(kid, str_vars) {
-            out = out + "printf(\"%s\", " + emit_expr(kid, str_vars) + ");\n"
+        if is_opt_node(kid, ctx) || is_none_node(kid) {
+            // Sekali evaluasi dalam blok sendiri: some(x)/none
+            // persis keluaran native.
+            out = out + "{ const char *_gw_opt = " + emit_expr(kid, ctx) +
+                "; if (_gw_opt != NULL) { printf(\"some(%s)\", _gw_opt); }" +
+                " else { printf(\"none\"); } }\n"
+        } else if is_str_node(kid, ctx) {
+            out = out + "printf(\"%s\", " + emit_expr(kid, ctx) + ");\n"
+        } else if is_bool_node(kid, ctx) {
+            out = out + "printf(\"%s\", (" + emit_expr(kid, ctx) +
+                ") ? \"true\" : \"false\");\n"
         } else {
-            out = out + "printf(\"%lld\", (long long)(" + emit_expr(kid, str_vars) + "));\n"
+            out = out + "printf(\"%lld\", (long long)(" + emit_expr(kid, ctx) + "));\n"
         }
     }
     return out + "printf(\"\\n\");\n"
 }
 
-fn emit_stmt(node: Node, str_vars: {str: bool}) -> str {
+// Catat jenis variabel let/parameter; jenis lama dibuang supaya
+// shadowing tidak menyisakan tanda basi.
+fn mark_var(ctx: EmitCtx, name: str, kind: str) {
+    map_del(ctx.str_vars, name)
+    map_del(ctx.opt_vars, name)
+    map_del(ctx.bool_vars, name)
+    if kind == "str" { ctx.str_vars[name] = true }
+    if kind == "str?" { ctx.opt_vars[name] = true }
+    if kind == "bool" { ctx.bool_vars[name] = true }
+}
+
+fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "let" {
-        let name = split(node_rest(node), " ")[0]
+        let parts = split(node_rest(node), " ")
+        let name = parts[0]
         let value = node.kids[0]
-        if is_str_node(value, str_vars) {
-            str_vars[name] = true
-            return "const char *" + name + " = " + emit_expr(value, str_vars) + ";\n"
+        // Anotasi eksplisit menang; tanpa anotasi jenis nilai
+        // menentukan (let c = a dengan a str? ikut str?).
+        let kind = len(parts) > 1 ? parts[1] : node_kind_of(value, ctx)
+        if kind == "none" {
+            return emit_fail("none butuh anotasi, mis. let " + name + ": str? = none")
         }
-        return "long long " + name + " = " + emit_expr(value, str_vars) + ";\n"
+        if kind != "int" && kind != "bool" && kind != "str" && kind != "str?" && kind != "" {
+            return emit_fail("tipe let " + kind)
+        }
+        if len(parts) > 1 && !kind_fits(kind, value, ctx) {
+            return emit_fail("let " + name + ": " + kind + " tidak cocok dengan nilai")
+        }
+        mark_var(ctx, name, kind)
+        let decl = kind == "str" || kind == "str?" ? "const char *" :
+            kind == "bool" ? "int " : "long long "
+        return decl + name + " = " + emit_expr(value, ctx) + ";\n"
     }
     if node.kind == "assign" {
         let target = node_rest(node.kids[0])
-        if node_rest(node) == "" {
-            return target + " = " + emit_expr(node.kids[1], str_vars) + ";\n"
+        let value = node.kids[1]
+        if node_rest(node) != "" {
+            if map_has(ctx.str_vars, target) || map_has(ctx.opt_vars, target) {
+                return emit_fail("assign gabungan untuk str/str?")
+            }
+            return target + " " + node_rest(node) + "= " + emit_expr(value, ctx) + ";\n"
         }
-        return target + " " + node_rest(node) + "= " + emit_expr(node.kids[1], str_vars) + ";\n"
+        if map_has(ctx.opt_vars, target) && !kind_fits("str?", value, ctx) {
+            return emit_fail("assign ke " + target + ": str? butuh str/str?/none")
+        }
+        if map_has(ctx.str_vars, target) && !kind_fits("str", value, ctx) {
+            return emit_fail("assign ke " + target + ": str butuh str")
+        }
+        if map_has(ctx.bool_vars, target) && !kind_fits("bool", value, ctx) {
+            return emit_fail("assign ke " + target + ": bool butuh bool")
+        }
+        return target + " = " + emit_expr(value, ctx) + ";\n"
     }
     if node.kind == "return" {
         if len(node.kids) == 0 { return "return;\n" }
-        return "return " + emit_expr(node.kids[0], str_vars) + ";\n"
+        if ctx.ret_type != "" && ctx.ret_type != "void" &&
+            !kind_fits(ctx.ret_type, node.kids[0], ctx) {
+            return emit_fail("return butuh " + ctx.ret_type)
+        }
+        return "return " + emit_expr(node.kids[0], ctx) + ";\n"
     }
     if node.kind == "expr" {
         let inner = node.kids[0]
         if inner.kind == "call" && node_rest(inner) == "print" {
-            return emit_print(inner, str_vars)
+            return emit_print(inner, ctx)
         }
-        return emit_expr(inner, str_vars) + ";\n"
+        return emit_expr(inner, ctx) + ";\n"
     }
     if node.kind == "if" {
-        let out = "if (" + emit_expr(node.kids[0], str_vars) + ") {\n"
+        let out = "if (" + emit_expr(node.kids[0], ctx) + ") {\n"
         for kid in node.kids[1].kids {
-            out = out + emit_stmt(kid, str_vars)
+            out = out + emit_stmt(kid, ctx)
         }
         out = out + "}"
         if len(node.kids) > 2 && len(node.kids[2].kids) > 0 {
             out = out + " else {\n"
             for kid in node.kids[2].kids {
-                out = out + emit_stmt(kid, str_vars)
+                out = out + emit_stmt(kid, ctx)
             }
             out = out + "}"
         }
         return out + "\n"
     }
     if node.kind == "while" {
-        let out = "while (" + emit_expr(node.kids[0], str_vars) + ") {\n"
+        let out = "while (" + emit_expr(node.kids[0], ctx) + ") {\n"
         for kid in node.kids[1].kids {
-            out = out + emit_stmt(kid, str_vars)
+            out = out + emit_stmt(kid, ctx)
         }
         return out + "}\n"
     }
@@ -135,11 +352,11 @@ fn emit_stmt(node: Node, str_vars: {str: bool}) -> str {
         if source.kind != "call" || node_rest(source) != "range" {
             return emit_fail("for hanya range(...)")
         }
-        let start = len(source.kids) == 2 ? emit_expr(source.kids[0], str_vars) : "0"
-        let end = emit_expr(source.kids[len(source.kids) - 1], str_vars)
+        let start = len(source.kids) == 2 ? emit_expr(source.kids[0], ctx) : "0"
+        let end = emit_expr(source.kids[len(source.kids) - 1], ctx)
         let out = "for (long long " + node_rest(node) + " = " + start + "; " + node_rest(node) + " < " + end + "; " + node_rest(node) + "++) {\n"
         for kid in node.kids[1].kids {
-            out = out + emit_stmt(kid, str_vars)
+            out = out + emit_stmt(kid, ctx)
         }
         return out + "}\n"
     }
@@ -148,8 +365,9 @@ fn emit_stmt(node: Node, str_vars: {str: bool}) -> str {
     return emit_fail("pernyataan " + node.kind)
 }
 
-fn emit_fn(node: Node) -> str {
-    let str_vars: {str: bool} = {}
+fn emit_fn(node: Node, fn_rets: {str: str}, fn_params: {str: str}) -> str {
+    let ctx = EmitCtx{str_vars: {}, opt_vars: {}, bool_vars: {},
+        fn_rets: fn_rets, fn_params: fn_params, ret_type: "void"}
     let params: [str] = []
     let ret = "void"
     let body: [Node] = []
@@ -157,19 +375,24 @@ fn emit_fn(node: Node) -> str {
         if kid.kind == "param" {
             let parts = split(kid.text, " ")
             let ty = len(parts) > 2 ? parts[2] : "int"
-            if ty == "str" { str_vars[parts[1]] = true }
+            mark_var(ctx, parts[1], ty)
             params = append(params, c_type(ty) + " " + parts[1])
         } else if kid.kind == "returns" {
-            ret = c_type(node_rest(kid))
+            ctx.ret_type = node_rest(kid)
+            ret = c_type(ctx.ret_type)
         } else if kid.kind == "body" {
             body = kid.kids
         }
     }
     let out = ret + " " + node_rest(node) + "(" + join(params, ", ") + ") {\n"
     for stmt in body {
-        out = out + emit_stmt(stmt, str_vars)
+        out = out + emit_stmt(stmt, ctx)
     }
-    if ret != "void" {
+    if ctx.ret_type == "str?" {
+        out = out + "return NULL;\n"
+    } else if ctx.ret_type == "str" {
+        out = out + "return \"\";\n"
+    } else if ret != "void" {
         out = out + "return 0;\n"
     }
     return out + "}\n"
@@ -186,11 +409,30 @@ fn main() {
         print(module.text)
         exit(1)
     }
-    let out = "#include <stdio.h>\n#include <string.h>\n"
+    // Signature semua fungsi dulu, supaya print/panggilan tahu
+    // fungsi mana yang mengembalikan str/str?/bool.
+    let fn_rets: {str: str} = {}
+    let fn_params: {str: str} = {}
+    for kid in module.kids {
+        if kid.kind == "fn" {
+            let types: [str] = []
+            fn_rets[node_rest(kid)] = "void"
+            for part in kid.kids {
+                if part.kind == "param" {
+                    let pieces = split(part.text, " ")
+                    types = append(types, len(pieces) > 2 ? pieces[2] : "int")
+                } else if part.kind == "returns" {
+                    fn_rets[node_rest(kid)] = node_rest(part)
+                }
+            }
+            fn_params[node_rest(kid)] = join(types, ",")
+        }
+    }
+    let out = ""
     let toplevel: [Node] = []
     for kid in module.kids {
         if kid.kind == "fn" {
-            out = out + emit_fn(kid)
+            out = out + emit_fn(kid, fn_rets, fn_params)
         } else if kid.kind == "toplevel" {
             toplevel = kid.kids
         } else {
@@ -198,10 +440,20 @@ fn main() {
         }
     }
     out = out + "int main(void) {\n"
-    let str_vars: {str: bool} = {}
+    let ctx = EmitCtx{str_vars: {}, opt_vars: {}, bool_vars: {},
+        fn_rets: fn_rets, fn_params: fn_params, ret_type: "void"}
     for stmt in toplevel {
-        out = out + emit_stmt(stmt, str_vars)
+        out = out + emit_stmt(stmt, ctx)
     }
     out = out + "return 0;\n}\n"
-    write_str(out)
+    // Helper gabung str hanya bila memang dipakai badan program.
+    let header = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
+    if index_of(out, "gw_concat(") >= 0 {
+        header = header +
+            "static const char *gw_concat(const char *a, const char *b) {\n" +
+            "    size_t n = strlen(a) + strlen(b) + 1;\n" +
+            "    char *out = (char *)malloc(n);\n" +
+            "    strcpy(out, a); strcat(out, b); return out;\n}\n"
+    }
+    write_str(header + out)
 }

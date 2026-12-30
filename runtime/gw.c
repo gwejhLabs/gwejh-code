@@ -24,6 +24,15 @@
 #include <strings.h>
 #include <termios.h>
 
+/* The runtime object is built -Os for size (tools/native.sh), which
+ * leaves the append/concat/map/sum slow paths unoptimized. Mark just
+ * those hot functions O3; --gc-sections still prunes the rest. */
+#if defined(__GNUC__) && !defined(__TINYC__)
+#define GW_HOT __attribute__((optimize("O3"), hot))
+#else
+#define GW_HOT
+#endif
+
 /* A location is a 1-based line:column pair, not the source text. */
 static void fail(gc_int loc, const char *error) {
     if (loc) fprintf(stderr, "%s:%lld:%lld ", gc_file, loc >> 32, loc & 0xffffffffLL);
@@ -1214,7 +1223,7 @@ static gc_int grow_cap(gc_int len, gc_int need) {
     return cap;
 }
 
-gc_str gc_concat(gc_str a, gc_str b) {
+GW_HOT gc_str gc_concat(gc_str a, gc_str b) {
     if (!a.len) return b;
     if (!b.len) return a;
     gc_int n = gc_add(a.len, b.len, 0);
@@ -1317,7 +1326,7 @@ gc_int gc_index_int(gc_arr a, gc_int i, gc_int loc) {
     return gc_get_int(a, i);
 }
 
-gc_int gc_sum(gc_arr a, gc_int loc) {
+GW_HOT gc_int gc_sum(gc_arr a, gc_int loc) {
     gc_int total = 0;
     if (a.tag == GC_RANGE) {
         for (gc_int i = 0; i < a.len; ++i)
@@ -1512,7 +1521,7 @@ gc_str gc_append_byte(gc_str s, gc_int byte) {
     return make_str(buf, n, cap, s.cp + ((byte & 0xc0) != 0x80));
 }
 
-gc_arr gc_append(gc_arr a, const void *elem, int tag) {
+GW_HOT gc_arr gc_append(gc_arr a, const void *elem, int tag) {
     gc_int n = gc_add(a.len, 1, 0);
     size_t w = width(tag);
     if (a.cap >= n && grow_tip(a.data) == a.len) {
@@ -1620,16 +1629,48 @@ gc_bool gc_ends_with(gc_str s, gc_str part) {
     return part.len <= s.len &&
            memcmp(s.data + s.len - part.len, part.data, part.len) == 0;
 }
-gc_int gc_index_of(gc_str s, gc_str part) {
+/* index_of/substr count codepoints, like len(str) and s[a:b]:
+ * STDLIB promises code-point indexes, so substr(s, 0, len(s)) == s
+ * and substr(s, index_of(s, p), index_of(s, p) + len(p)) == p even
+ * for non-ASCII text. The byte search itself is unchanged (memchr
+ * candidates instead of a memcmp at every offset); only the index
+ * reported / accepted is converted. ASCII text (cp == len) needs no
+ * conversion at all, which keeps every internal ASCII caller --
+ * URL/HTTP/JSON parsing in the embedded stdlib -- byte-identical. */
+GW_HOT gc_int gc_index_of(gc_str s, gc_str part) {
     if (!part.len) return 0;
     if (part.len > s.len) return -1;
-    for (gc_int i = 0; i <= s.len - part.len; ++i)
-        if (memcmp(s.data + i, part.data, part.len) == 0) return i;
+    gc_int last = s.len - part.len;
+    gc_int i = 0;
+    while (i <= last) {
+        const char *hit =
+            memchr(s.data + i, (unsigned char)part.data[0],
+                   (size_t)(last - i + 1));
+        if (!hit) return -1;
+        i = (gc_int)(hit - s.data);
+        if (part.len == 1 ||
+            memcmp(s.data + i + 1, part.data + 1,
+                   (size_t)(part.len - 1)) == 0)
+            return s.cp == s.len ? i : count_cp(s.data, i);
+        ++i;
+    }
     return -1;
 }
-gc_str gc_substr(gc_str s, gc_int start, gc_int end, gc_int loc) {
-    slice_bounds(s.len, start, end, loc);
-    return gc_string(s.data + start, end - start);
+GW_HOT gc_str gc_substr(gc_str s, gc_int start, gc_int end, gc_int loc) {
+    if (start < 0 || end < start || end > s.cp)
+        fail(loc, "R003 slice out of bounds");
+    if (start == end) return gc_string("", 0);
+    if (s.cp == s.len)
+        return make_str(s.data + start, end - start, 0, end - start);
+    gc_int cp = 0, from = s.len, to = s.len;
+    for (gc_int i = 0; i <= s.len; ++i) {
+        if (i == s.len || (s.data[i] & 0xc0) != 0x80) {
+            if (cp == start) from = i;
+            if (cp == end) { to = i; break; }
+            ++cp;
+        }
+    }
+    return make_str(s.data + from, to - from, 0, end - start);
 }
 
 gc_str gc_read_file(gc_str path, gc_int loc) {
@@ -2420,7 +2461,7 @@ static gc_int map_find(gc_map *map, gc_str key) {
     return map_find_hash(map, key, gc_map_hash(key));
 }
 
-static void map_reindex(gc_map *map, gc_int tcap) {
+GW_HOT static void map_reindex(gc_map *map, gc_int tcap) {
     if (tcap != map->tcap || !map->table) {
         unsigned long long *table =
             scratch_alloc_array(tcap, sizeof(unsigned long long));
@@ -2447,7 +2488,7 @@ gc_map *gc_map_new(int tag, void *aux) {
     return map;
 }
 
-void gc_map_set_slow(gc_map *map, gc_str key, gc_slot value,
+GW_HOT void gc_map_set_slow(gc_map *map, gc_str key, gc_slot value,
                      unsigned long long hash) {
     gc_int found = map_find_hash(map, key, hash);
     if (found >= 0) {
@@ -3924,9 +3965,16 @@ gc_arr gc_join_try(gc_arr parts, gc_str sep) {
 }
 gc_int gc_count_substr(gc_str s, gc_str part) {
     if (!part.len || part.len > s.len) return 0;
-    gc_int n = 0;
-    for (gc_int i = 0; i + part.len <= s.len;) {
-        if (memcmp(s.data + i, part.data, (size_t)part.len) == 0) {
+    gc_int n = 0, last = s.len - part.len, i = 0;
+    while (i <= last) {
+        const char *hit =
+            memchr(s.data + i, (unsigned char)part.data[0],
+                   (size_t)(last - i + 1));
+        if (!hit) break;
+        i = (gc_int)(hit - s.data);
+        if (part.len == 1 ||
+            memcmp(s.data + i + 1, part.data + 1,
+                   (size_t)(part.len - 1)) == 0) {
             ++n;
             i += part.len;
         } else ++i;

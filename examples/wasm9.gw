@@ -1,0 +1,121 @@
+// WebAssembly subset: print/str of floats and {str: int} maps,
+// exactly as natively, including inside arrays, optionals,
+// results, and records.
+// Run natively with gw run examples/wasm9.gw, or emit WAT with
+// gw wasm examples/wasm9.gw and assemble it with wat2wasm.
+// Every line matches between the native and Wasm runs: a float
+// uses the native %.15g formatting (2.0 keeps its .0, 0.1 + 0.2
+// prints 0.3, large/small values switch to e notation at the
+// same points), and a map prints in insertion order as
+// {a: 1, b: 2}.
+record Produk {
+    nama: str,
+    harga: float,
+    stok: {str: int},
+    skor: [float] = [1.5, 2.0],
+    cadangan: float? = none,
+    fn label() -> str = self.nama + " " + str(self.harga)
+}
+
+record Gudang {
+    harga: float = 2.0,
+    stok: {str: int} = {"awal": 1},
+    skor: [float] = [0.5],
+}
+
+fn buat_map() -> {str: int} {
+    return {"x": 1, "y": 2}
+}
+
+fn label_float(x: float) -> str {
+    return str(x) + "!"
+}
+
+print(1.5)
+print(2.0)
+print(0.1 + 0.2)
+print(-0.0)
+print(0.0)
+print(1.0 / 3.0)
+print(2.0 / 3.0)
+print(100000.0)
+print(123456789.123456789)
+print(999999999999999.0)
+print(1.0e14)
+print(1.0e15)
+print(1234567890123456.0)
+print(0.0001)
+print(0.00001)
+print(1.5e-7)
+print(0.00009999999999999999)
+print(1.7976931348623157e308)
+print(2.2250738585072014e-308)
+print(5.0e-324)
+print(1.0 / 0.0)
+print(-1.0 / 0.0)
+print(0.0 / 0.0)
+print(str(1.5) + "!")
+print(label_float(2.0))
+
+let stok = {"a": 1, "b": 2}
+print(stok)
+print(str(stok) + "!")
+stok["a"] = 9
+stok["c"] = 3
+print(stok)
+print(str(map_del(stok, "a")))
+print(stok)
+stok["a"] = 7
+print(stok)
+let kosong: {str: int} = {}
+print(kosong)
+print(buat_map())
+print(map_merge({"a": 1, "b": 2}, {"b": 9, "c": 3}))
+for kunci in stok {
+    print(kunci + "=" + str(stok[kunci]))
+}
+
+print([1.5, 2.0, 0.1 + 0.2])
+print(str([1.5, 2.0]))
+print([[1.5], [2.0, 3.5], []])
+print(append([1.5], 2.0))
+print(str([1.5, 2.0] == [1.5, 2.0]))
+print([stok, kosong])
+print(append([kosong], stok))
+print([{"a": 1}, {"b": 2}])
+
+let mungkin_float: float? = 1.5
+print(mungkin_float)
+let kosong_float: float? = none
+print(kosong_float)
+print([mungkin_float, kosong_float])
+let mungkin_map: {str: int}? = stok
+print(mungkin_map)
+let kosong_map: {str: int}? = none
+print(kosong_map)
+let daftar_mungkin_map: [{str: int}?] = [stok, none]
+print(daftar_mungkin_map)
+let daftar_mungkin_float: [float?] = [1.5, none, 2.0]
+print(daftar_mungkin_float)
+
+let hasil_float: float! = ok(2.0)
+print(hasil_float)
+let gagal_float: float! = err("gagal")
+print(gagal_float)
+print([hasil_float, gagal_float])
+let hasil_map: {str: int}! = ok(stok)
+print(hasil_map)
+let gagal_map: {str: int}! = err("kosong")
+print(gagal_map)
+
+let p = Produk{nama: "kopi", harga: 2.0, stok: stok, cadangan: 0.5}
+print(p)
+print(p.label())
+print([p])
+let g = Gudang{}
+print(g)
+print(g.stok)
+print(g.skor)
+g.harga = 0.1 + 0.2
+g.stok["baru"] = 4
+print(g)

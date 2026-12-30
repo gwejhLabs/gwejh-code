@@ -353,6 +353,14 @@ fn quoted(s: &str) -> String {
     quoted_bytes(s.as_bytes())
 }
 
+/// A string literal as a compound literal with its codepoint count
+/// folded in: no gc_string call and no scan per evaluation, which
+/// is what a literal inside a loop paid under TinyCC (it does not
+/// inline gc_string). Same value gc_string(quoted, len) produced.
+fn str_literal(s: &str) -> String {
+    format!("(gc_str){{{}, {}, 0, {}}}", quoted(s), s.len(), s.chars().count())
+}
+
 fn quoted_bytes(bytes: &[u8]) -> String {
     // Fixed-width octal preserves embedded NULs and UTF-8 bytes, and cannot
     // absorb a digit from the next byte or form a C99 trigraph.
@@ -1436,10 +1444,16 @@ impl<'a> Emitter<'a> {
                         {
                             let element = element_type(&ty).clone();
                             let elem = self.stage(&args[1]);
-                            self.line(format!(
-                                "gc_append_inplace(&{place}, &{elem}, {});",
-                                tag_of(&element)
-                            ));
+                            if element == Type::Int {
+                                self.line(format!(
+                                    "gc_append_int_inplace(&{place}, {elem});"
+                                ));
+                            } else {
+                                self.line(format!(
+                                    "gc_append_inplace(&{place}, &{elem}, {});",
+                                    tag_of(&element)
+                                ));
+                            }
                             return;
                         }
                     }
@@ -1495,7 +1509,7 @@ impl<'a> Emitter<'a> {
                             }
                         } else {
                             let rhs = self.stage(e);
-                            self.apply_op(op, &current, &rhs, &ty, pos)
+                            self.apply_op_lit(op, &current, &rhs, &ty, pos, const_int(e))
                         }
                     }
                 };
@@ -1526,7 +1540,7 @@ impl<'a> Emitter<'a> {
                             }
                         } else {
                             let rhs = self.stage(e);
-                            self.apply_op(op, &current, &rhs, &ty, pos)
+                            self.apply_op_lit(op, &current, &rhs, &ty, pos, const_int(e))
                         }
                     }
                 };
@@ -1557,7 +1571,7 @@ impl<'a> Emitter<'a> {
                             }
                         } else {
                             let rhs = self.stage(e);
-                            self.apply_op(op, &current, &rhs, &ty, pos)
+                            self.apply_op_lit(op, &current, &rhs, &ty, pos, const_int(e))
                         };
                         let staged = self.fresh();
                         self.line(format!("{} {staged} = {combined};", c_type(&ty)));
@@ -1695,7 +1709,7 @@ impl<'a> Emitter<'a> {
             ExprKind::Int(n) => format!("{n}LL"),
             ExprKind::Float(v) => format!("{v:?}"),
             ExprKind::Bool(b) => u8::from(*b).to_string(),
-            ExprKind::Str(s) => format!("gc_string({}, {})", quoted(s), s.len()),
+            ExprKind::Str(s) => str_literal(s),
             ExprKind::Var(name) if name == "none" && matches!(self.ty(e), Type::Optional(_)) => {
                 let inner = match self.ty(e) { Type::Optional(inner) => (**inner).clone(), _ => unreachable!() };
                 format!("gc_opt_none({}, {})", tag_of(&inner), aux_of(&inner))
@@ -1708,9 +1722,7 @@ impl<'a> Emitter<'a> {
                 Some(ConstValue::Int(n)) => format!("{n}LL"),
                 Some(ConstValue::Float(v)) => format!("{v:?}"),
                 Some(ConstValue::Bool(b)) => u8::from(*b).to_string(),
-                Some(ConstValue::Str(text)) => {
-                    format!("gc_string({}, {})", quoted(text), text.len())
-                }
+                Some(ConstValue::Str(text)) => str_literal(text),
                 None => {
                     if matches!(self.ty(e), Type::Func(..))
                         && self.program.contains_key(name.as_str())
@@ -2292,12 +2304,18 @@ impl<'a> Emitter<'a> {
         }
         let b = self.stage(right);
         let ty = self.ty(left).clone();
-        self.apply_op(op, &a, &b, &ty, pos)
+        self.apply_op_lit(op, &a, &b, &ty, pos, const_int(right))
     }
 
     // Both operands are already staged C values of the same checked type
     // (for comparisons, the operand type).
     fn apply_op(&mut self, op: &str, a: &str, b: &str, ty: &Type, pos: u64) -> String {
+        self.apply_op_lit(op, a, b, ty, pos, None)
+    }
+
+    // lit is the right operand's value when it is an int literal:
+    // a +/- literal then needs one overflow compare, not two.
+    fn apply_op_lit(&mut self, op: &str, a: &str, b: &str, ty: &Type, pos: u64, lit: Option<i64>) -> String {
         match op {
             "+" if matches!(ty, Type::Str | Type::Bytes) => {
                 format!("gc_concat_fast({a}, {b})")
@@ -2330,6 +2348,16 @@ impl<'a> Emitter<'a> {
             "<<" => format!("gc_shl({a}, {b})"),
             ">>" => format!("gc_shr({a}, {b})"),
             "&" | "|" | "^" => format!("({a} {op} {b})"),
+            "+" | "-" if *ty == Type::Int && matches!(lit, Some(k) if k != i64::MIN) => {
+                let k = lit.unwrap();
+                match (op, k) {
+                    (_, 0) => a.to_string(),
+                    ("+", k) if k > 0 => format!("gc_add_lit_fast({a}, {k}LL, {pos})"),
+                    ("+", k) => format!("gc_sub_lit_fast({a}, {}LL, {pos})", -k),
+                    ("-", k) if k > 0 => format!("gc_sub_lit_fast({a}, {k}LL, {pos})"),
+                    _ => format!("gc_add_lit_fast({a}, {}LL, {pos})", -k),
+                }
+            }
             "+" => format!("gc_add_fast({a}, {b}, {pos})"),
             "-" => format!("gc_sub_fast({a}, {b}, {pos})"),
             "*" => format!("gc_mul_fast({a}, {b}, {pos})"),

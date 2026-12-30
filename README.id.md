@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.6.5-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.6.6-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.6.5
+./gw --version  # Gwejh Code 1.6.6
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.6.5 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.6.6 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -191,7 +191,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   `is_none`, `unwrap_or`). Bool tercetak 1/0 lewat import host,
   dan pembagian nol atau kunci map yang tidak ada membuat modul
   trap. Sisanya error menyebut konstruksinya; lihat
-  `examples/wasm.gw` sampai `examples/wasm8.gw`.
+  `examples/wasm.gw` sampai `examples/wasm9.gw`.
 - Pemeriksaan ownership hanya definite-move, tanpa lifetime:
   `borrow xs` berlaku satu statement dan nilai pinjamannya nilai
   biasa. Variabel yang di-move di satu cabang saja dianggap hidup
@@ -199,6 +199,26 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.6.6** — substr codepoint, print float/map di Wasm, cache basi
+  diperbaiki. `substr` dan `index_of` kini memakai indeks code
+  point, sama dengan `len(str)` dan slicing. Wasm `print`/`str`
+  memformat float persis native (`2.0`, `0.3` untuk `0.1 + 0.2`,
+  `inf`, `nan`) dan mencetak map `{str: int}` urutan sisip,
+  termasuk di dalam array, optional, result, dan record
+  (`examples/wasm9.gw`, 64 baris identik byte-per-byte native vs
+  Wasm). Kunci cache build kini memasukkan isi modul `std:` yang
+  diimpor, jadi perubahan stdlib di versi compiler yang sama
+  tidak lagi menyajikan biner basi. Emitter self-hosting belajar
+  `str?`, dan `std:hash` plus `std:color` masuk stdlib dan tabel
+  checker (`examples/stdlib10.gw`); `selfhost/cek.sh` mencakup
+  55 berkas parser dan 79 kasus checker. Median 7 proses penuh
+  di VPS lab saat berbeban (`--release`): fib 14,5 ms (Rust
+  23,5, Blood 20,7), append 14,9 ms (Rust 12,4, Blood 9,1),
+  concat 4,2 ms (Rust 4,1, Blood 4,2), regex 50,6 ms (PHP
+  PCRE 54,6), map 52,9 ms (Rust 94,9, Blood 41,6). Di depan
+  Go/Python/Node di semua beban; Blood masih menang append dan
+  map, Rust append.
 
 - **1.6.5** — runtime terukur, Wasm bersarang, tiga modul
   stdlib. Jalur cepat regex sekuens deterministik (tetap tanpa
@@ -211,13 +231,13 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   16,8 ms, concat 5,4 ms, map 65,7 ms (`--release`, tabel
   penuh di bawah). Array Wasm kini bersarang dan menampung
   optional/result (`[[int]]`, `[int?]`, `[int!]`, record
-  berisi itu; `examples/wasm8.gw`, identik byte-per-byte native
+  berisi itu; `examples/wasm9.gw`, identik byte-per-byte native
   vs Wasm). `std:heap` (antrean prioritas stabil), `std:bloom`
   (Bloom filter), dan `std:trie` (prefix tree) baru masuk tabel
   checker; `selfhost/cek.sh` mencakup 53 berkas parser dan 75
   kasus checker. Lihat `examples/stdlib9.gw`.
 
-- **1.6.5** — runtime lebih cepat, Wasm dan checker lebih luas.
+- **1.6.4** — runtime lebih cepat, Wasm dan checker lebih luas.
   Jalur panas string, map, dan regex pindah ke inline header:
   hash map word-at-a-time dengan tabel tag terpadat, concat
   buffer kecil, dan Pike VM (tetap tanpa backtracking) yang

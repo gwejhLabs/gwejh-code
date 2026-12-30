@@ -31,19 +31,30 @@
 //! offset 8; `ok(x)`/`err(x)`, `if ok`, `try`, `is_none`,
 //! `unwrap_or`, structural equality (also through nested arrays,
 //! optionals, and results), and print/str as "ok(x)"/"err(x)").
-//! Print/str of an array or record matches the native container
-//! formatting byte for byte: `[1, 2]`, `[[1], []]` for a [int?]
-//! (an optional inside a container prints as a 0/1-element array,
-//! a result as `[x]` or `[err, err]`, and an enum as its index,
-//! exactly as natively), and `Name{field: value}` for a record.
-//! Containers holding a float or a map, and a record type that
-//! contains itself, keep erroring by name there, as do slices,
+//! Print/str matches the native formatting byte for byte,
+//! including floats and maps wherever they sit: a float is
+//! formatted in-module exactly as the native runtime does
+//! (C `%.15g`, with `.0` appended to a bare integer result, so
+//! 1.5, 2.0, and 0.1 + 0.2 print as `1.5`, `2.0`, and `0.3`,
+//! and inf/nan as `inf`/`nan`), and a {str: int} map prints in
+//! insertion order as `{a: 1, b: 2}` (updating a key keeps its
+//! place, deleting and re-adding moves it to the end, exactly
+//! as natively). That holds inside arrays (`[1.5, 2.0]`,
+//! `[{a: 1}]`), optionals and results (`some(1.5)`,
+//! `ok({a: 1})`, and the container forms `[[1.5], []]`), and
+//! record fields (`Name{harga: 2.0, stok: {a: 1}}`), alongside
+//! the existing container formatting: `[1, 2]`, `[[1], []]`
+//! for a [int?] (an optional inside a container prints as a
+//! 0/1-element array, a result as `[x]` or `[err, err]`, and
+//! an enum as its index, exactly as natively), and
+//! `Name{field: value}` for a record. A record type that
+//! contains itself keeps erroring by name there, as do slices,
 //! spread, comprehensions, and map values other than int.
 //! Functions, locals,
 //! if/while/for-range/for-array/for-map, match, if-let, if-ok, `??`,
-//! `?.` field and method access, recursion, and print of numbers
-//! and strings through the host
-//! imports env.print_i64, env.print_f64, and env.print_str.
+//! `?.` field and method access, recursion, and print through
+//! the host imports env.print_i64 and env.print_str (floats
+//! are formatted in-module, so there is no env.print_f64).
 //! Anything outside the subset is a clear error naming the
 //! construct, never a silent miscompile. Assemble with wat2wasm or
 //! any WAT tool. Division by zero and a missing map key trap, the
@@ -1023,16 +1034,20 @@ impl Emitter<'_> {
     }
 
     /// Whether print/str can format this type exactly as
-    /// natively. Floats (no exact formatting here yet), maps,
-    /// and a record type that contains itself cannot; everything
-    /// else recurses through arrays, optionals, results, and
-    /// record fields.
+    /// natively. Only a record type that contains itself (and
+    /// map values other than int, which the subset rejects
+    /// anyway) cannot; floats and {str: int} maps format
+    /// exactly, and everything else recurses through arrays,
+    /// optionals, results, and record fields.
     fn str_formattable(&self, ty: &Type, visiting: &mut Vec<String>) -> bool {
         // Record fields keep the parser's Record(name) spelling
         // of an enum type; normalize before matching.
         let ty = &self.ctx.norm(ty);
         match ty {
-            Type::Int | Type::Bool | Type::Str | Type::Enum(_) => true,
+            Type::Int | Type::Float | Type::Bool | Type::Str | Type::Enum(_) => {
+                true
+            }
+            Type::Map(value) => **value == Type::Int,
             Type::Optional(inner) => self.str_formattable(inner, visiting),
             Type::Result(ok, err) => {
                 self.str_formattable(ok, visiting)
@@ -1213,6 +1228,100 @@ impl Emitter<'_> {
                 self.line("call $str_concat");
                 self.depth -= 1;
                 self.line("end");
+                Ok(())
+            }
+            Type::Float => {
+                // $f64_to_str reproduces the native %.15g
+                // formatting exactly (see the helper), nested
+                // or not: the native slot formatting for a
+                // float is the same inside a container.
+                self.line("call $f64_to_str");
+                Ok(())
+            }
+            Type::Map(value) => {
+                if **value != Type::Int {
+                    return Err(format!(
+                        "wasm subset: str({{str:{value}}}) formatting is not supported yet"
+                    ));
+                }
+                // Entries sit in insertion order in the entry
+                // table (update in place, delete shifts, as
+                // natively), so a plain walk prints the native
+                // order: {a: 1, b: 2}, {} when empty, keys raw.
+                let map = self.fresh("i32");
+                self.line(&format!("local.set ${map}"));
+                let entries = self.fresh("i32");
+                self.line(&format!("local.get ${map}"));
+                self.line("i32.load");
+                self.line(&format!("local.set ${entries}"));
+                let out = self.fresh("i32");
+                self.str_literal("{");
+                self.line(&format!("local.set ${out}"));
+                let idx = self.fresh("i32");
+                self.line("i32.const 0");
+                self.line(&format!("local.set ${idx}"));
+                let done = self.fresh_label("map_str_done");
+                let each = self.fresh_label("map_str_each");
+                self.line(&format!("block ${done}"));
+                self.depth += 1;
+                self.line(&format!("loop ${each}"));
+                self.depth += 1;
+                self.line(&format!("local.get ${idx}"));
+                self.line(&format!("local.get ${entries}"));
+                self.line("i32.load");
+                self.line("i32.ge_u");
+                self.line(&format!("br_if ${done}"));
+                self.line(&format!("local.get ${idx}"));
+                self.line("if");
+                self.depth += 1;
+                self.line(&format!("local.get ${out}"));
+                self.str_literal(", ");
+                self.line("call $str_concat");
+                self.line(&format!("local.set ${out}"));
+                self.depth -= 1;
+                self.line("end");
+                // out += key
+                self.line(&format!("local.get ${out}"));
+                self.line(&format!("local.get ${entries}"));
+                self.line("i32.const 8");
+                self.line("i32.add");
+                self.line(&format!("local.get ${idx}"));
+                self.line("i32.const 16");
+                self.line("i32.mul");
+                self.line("i32.add");
+                self.line("i32.load");
+                self.line("call $str_concat");
+                self.line(&format!("local.set ${out}"));
+                // out += ": "
+                self.line(&format!("local.get ${out}"));
+                self.str_literal(": ");
+                self.line("call $str_concat");
+                self.line(&format!("local.set ${out}"));
+                // out += str(value)
+                self.line(&format!("local.get ${out}"));
+                self.line(&format!("local.get ${entries}"));
+                self.line("i32.const 8");
+                self.line("i32.add");
+                self.line(&format!("local.get ${idx}"));
+                self.line("i32.const 16");
+                self.line("i32.mul");
+                self.line("i32.add");
+                self.line("i64.load offset=8");
+                self.line("call $i64_to_str");
+                self.line("call $str_concat");
+                self.line(&format!("local.set ${out}"));
+                self.line(&format!("local.get ${idx}"));
+                self.line("i32.const 1");
+                self.line("i32.add");
+                self.line(&format!("local.set ${idx}"));
+                self.line(&format!("br ${each}"));
+                self.depth -= 1;
+                self.line("end");
+                self.depth -= 1;
+                self.line("end");
+                self.line(&format!("local.get ${out}"));
+                self.str_literal("}");
+                self.line("call $str_concat");
                 Ok(())
             }
             Type::Array(elem) => {
@@ -2107,10 +2216,6 @@ impl Emitter<'_> {
                             self.line("call $str_len");
                             self.line("call $print_str");
                         }
-                        Type::Float => {
-                            self.expr(arg)?;
-                            self.line("call $print_f64");
-                        }
                         Type::Int => {
                             self.expr(arg)?;
                             self.line("call $print_i64");
@@ -2120,7 +2225,9 @@ impl Emitter<'_> {
                             self.line("i64.extend_i32_u");
                             self.line("call $print_i64");
                         }
-                        ty @ (Type::Enum(_)
+                        ty @ (Type::Float
+                            | Type::Map(_)
+                            | Type::Enum(_)
                             | Type::Optional(_)
                             | Type::Result(..)
                             | Type::Array(_)
@@ -3259,6 +3366,849 @@ const WASM_HELPERS: &str = r#"
       i32.store8
     end
     local.get $out)
+  (func $buf_put (param $buf i32) (param $pos i32) (param $ch i32) (result i32)
+    local.get $buf
+    i32.const 4
+    i32.add
+    local.get $pos
+    i32.add
+    local.get $ch
+    i32.store8
+    local.get $pos
+    i32.const 1
+    i32.add)
+  (func $big_mul_small (param $limbs i32) (param $n i32) (param $k i64) (result i32)
+    (local $i i32) (local $carry i64) (local $cur i64)
+    (block $done
+      (loop $each
+        local.get $i
+        local.get $n
+        i32.ge_u
+        br_if $done
+        local.get $limbs
+        local.get $i
+        i32.const 4
+        i32.mul
+        i32.add
+        i32.load
+        i64.extend_i32_u
+        local.get $k
+        i64.mul
+        local.get $carry
+        i64.add
+        local.set $cur
+        local.get $limbs
+        local.get $i
+        i32.const 4
+        i32.mul
+        i32.add
+        local.get $cur
+        i64.const 1000000000
+        i64.rem_u
+        i32.wrap_i64
+        i32.store
+        local.get $cur
+        i64.const 1000000000
+        i64.div_u
+        local.set $carry
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br $each))
+    (block $carry_done
+      (loop $carry_each
+        local.get $carry
+        i64.eqz
+        br_if $carry_done
+        local.get $limbs
+        local.get $n
+        i32.const 4
+        i32.mul
+        i32.add
+        local.get $carry
+        i64.const 1000000000
+        i64.rem_u
+        i32.wrap_i64
+        i32.store
+        local.get $carry
+        i64.const 1000000000
+        i64.div_u
+        local.set $carry
+        local.get $n
+        i32.const 1
+        i32.add
+        local.set $n
+        br $carry_each))
+    local.get $n)
+  ;; Exact native float formatting: C %.15g plus ".0" appended
+  ;; to a bare integer result, nan without a sign. The exact
+  ;; decimal expansion comes from a base-1e9 big integer:
+  ;; value = m * 2^e, so for e >= 0 the digits are m << e and
+  ;; for e < 0 they are m * 5^(-e) scaled by 10^e. The first
+  ;; 15 digits are rounded to nearest, ties to even, using the
+  ;; 16th digit and a sticky bit over the rest, then laid out
+  ;; by the %g rules (fixed for -4 <= exponent < 15, else
+  ;; scientific with a signed at-least-two-digit exponent).
+  (func $f64_to_str (param $x f64) (result i32)
+    (local $bits i64) (local $frac i64) (local $m i64)
+    (local $tmp i64) (local $pow5 i64)
+    (local $sign i32) (local $exp i32) (local $e i32) (local $eorig i32)
+    (local $limbs i32) (local $nlimb i32) (local $digits i32)
+    (local $ndig i32) (local $sig i32) (local $out i32) (local $pos i32)
+    (local $i i32) (local $limb i32) (local $div i32) (local $d i32)
+    (local $started i32) (local $dexp i32) (local $slen i32)
+    (local $sticky i32) (local $round i32) (local $carry i32)
+    (local $doround i32) (local $k i32) (local $aexp i32)
+    i32.const 64
+    call $alloc
+    local.set $out
+    local.get $x
+    i64.reinterpret_f64
+    local.set $bits
+    local.get $bits
+    i64.const 63
+    i64.shr_u
+    i32.wrap_i64
+    local.set $sign
+    local.get $bits
+    i64.const 52
+    i64.shr_u
+    i64.const 2047
+    i64.and
+    i32.wrap_i64
+    local.set $exp
+    local.get $bits
+    i64.const 4503599627370495
+    i64.and
+    local.set $frac
+    local.get $exp
+    i32.const 2047
+    i32.eq
+    if
+      local.get $frac
+      i64.eqz
+      if
+        local.get $sign
+        if
+          local.get $out
+          local.get $pos
+          i32.const 45
+          call $buf_put
+          local.set $pos
+        end
+        local.get $out
+        local.get $pos
+        i32.const 105
+        call $buf_put
+        local.set $pos
+        local.get $out
+        local.get $pos
+        i32.const 110
+        call $buf_put
+        local.set $pos
+        local.get $out
+        local.get $pos
+        i32.const 102
+        call $buf_put
+        local.set $pos
+      else
+        local.get $out
+        local.get $pos
+        i32.const 110
+        call $buf_put
+        local.set $pos
+        local.get $out
+        local.get $pos
+        i32.const 97
+        call $buf_put
+        local.set $pos
+        local.get $out
+        local.get $pos
+        i32.const 110
+        call $buf_put
+        local.set $pos
+      end
+      local.get $out
+      local.get $pos
+      i32.store
+      local.get $out
+      return
+    end
+    local.get $exp
+    i32.eqz
+    local.get $frac
+    i64.eqz
+    i32.and
+    if
+      local.get $sign
+      if
+        local.get $out
+        local.get $pos
+        i32.const 45
+        call $buf_put
+        local.set $pos
+      end
+      local.get $out
+      local.get $pos
+      i32.const 48
+      call $buf_put
+      local.set $pos
+      local.get $out
+      local.get $pos
+      i32.const 46
+      call $buf_put
+      local.set $pos
+      local.get $out
+      local.get $pos
+      i32.const 48
+      call $buf_put
+      local.set $pos
+      local.get $out
+      local.get $pos
+      i32.store
+      local.get $out
+      return
+    end
+    local.get $exp
+    i32.eqz
+    if
+      local.get $frac
+      local.set $m
+      i32.const -1074
+      local.set $e
+    else
+      local.get $frac
+      i64.const 4503599627370496
+      i64.or
+      local.set $m
+      local.get $exp
+      i32.const 1075
+      i32.sub
+      local.set $e
+    end
+    local.get $e
+    local.set $eorig
+    i32.const 512
+    call $alloc
+    local.set $limbs
+    i32.const 1024
+    call $alloc
+    local.set $digits
+    i32.const 32
+    call $alloc
+    local.set $sig
+    local.get $m
+    local.set $tmp
+    (block $init_done
+      (loop $init
+        local.get $tmp
+        i64.eqz
+        br_if $init_done
+        local.get $limbs
+        local.get $nlimb
+        i32.const 4
+        i32.mul
+        i32.add
+        local.get $tmp
+        i64.const 1000000000
+        i64.rem_u
+        i32.wrap_i64
+        i32.store
+        local.get $tmp
+        i64.const 1000000000
+        i64.div_u
+        local.set $tmp
+        local.get $nlimb
+        i32.const 1
+        i32.add
+        local.set $nlimb
+        br $init))
+    local.get $e
+    i32.const 0
+    i32.gt_s
+    if
+      (block $pow2_done
+        (loop $pow2
+          local.get $e
+          i32.const 29
+          i32.lt_s
+          br_if $pow2_done
+          local.get $limbs
+          local.get $nlimb
+          i64.const 536870912
+          call $big_mul_small
+          local.set $nlimb
+          local.get $e
+          i32.const 29
+          i32.sub
+          local.set $e
+          br $pow2))
+      local.get $e
+      i32.const 0
+      i32.gt_s
+      if
+        local.get $limbs
+        local.get $nlimb
+        i64.const 1
+        local.get $e
+        i64.extend_i32_u
+        i64.shl
+        call $big_mul_small
+        local.set $nlimb
+      end
+    else
+      i32.const 0
+      local.get $e
+      i32.sub
+      local.set $k
+      (block $pow5_done
+        (loop $pow5_loop
+          local.get $k
+          i32.const 12
+          i32.lt_s
+          br_if $pow5_done
+          local.get $limbs
+          local.get $nlimb
+          i64.const 244140625
+          call $big_mul_small
+          local.set $nlimb
+          local.get $k
+          i32.const 12
+          i32.sub
+          local.set $k
+          br $pow5_loop))
+      local.get $k
+      i32.const 0
+      i32.gt_s
+      if
+        i64.const 1
+        local.set $pow5
+        (block $pow5r_done
+          (loop $pow5r
+            local.get $k
+            i32.eqz
+            br_if $pow5r_done
+            local.get $pow5
+            i64.const 5
+            i64.mul
+            local.set $pow5
+            local.get $k
+            i32.const 1
+            i32.sub
+            local.set $k
+            br $pow5r))
+        local.get $limbs
+        local.get $nlimb
+        local.get $pow5
+        call $big_mul_small
+        local.set $nlimb
+      end
+    end
+    local.get $nlimb
+    i32.const 1
+    i32.sub
+    local.set $i
+    (block $dig_done
+      (loop $dig
+        local.get $i
+        i32.const 0
+        i32.lt_s
+        br_if $dig_done
+        local.get $limbs
+        local.get $i
+        i32.const 4
+        i32.mul
+        i32.add
+        i32.load
+        local.set $limb
+        i32.const 100000000
+        local.set $div
+        (block $div_done
+          (loop $div_loop
+            local.get $div
+            i32.eqz
+            br_if $div_done
+            local.get $limb
+            local.get $div
+            i32.div_u
+            i32.const 10
+            i32.rem_u
+            local.set $d
+            local.get $started
+            local.get $d
+            i32.or
+            if
+              local.get $digits
+              local.get $ndig
+              i32.add
+              local.get $d
+              i32.store8
+              local.get $ndig
+              i32.const 1
+              i32.add
+              local.set $ndig
+              i32.const 1
+              local.set $started
+            end
+            local.get $div
+            i32.const 10
+            i32.div_u
+            local.set $div
+            br $div_loop))
+        local.get $i
+        i32.const 1
+        i32.sub
+        local.set $i
+        br $dig))
+    local.get $ndig
+    i32.const 1
+    i32.sub
+    local.set $dexp
+    local.get $eorig
+    i32.const 0
+    i32.lt_s
+    if
+      local.get $dexp
+      local.get $eorig
+      i32.add
+      local.set $dexp
+    end
+    i32.const 0
+    local.set $i
+    (block $sig_done
+      (loop $sig_loop
+        local.get $i
+        i32.const 15
+        i32.ge_u
+        br_if $sig_done
+        local.get $sig
+        local.get $i
+        i32.add
+        local.get $i
+        local.get $ndig
+        i32.lt_u
+        if (result i32)
+          local.get $digits
+          local.get $i
+          i32.add
+          i32.load8_u
+        else
+          i32.const 0
+        end
+        i32.store8
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br $sig_loop))
+    local.get $ndig
+    i32.const 15
+    i32.gt_u
+    if
+      local.get $digits
+      i32.const 15
+      i32.add
+      i32.load8_u
+      local.set $round
+    end
+    i32.const 16
+    local.set $i
+    (block $sticky_done
+      (loop $sticky_loop
+        local.get $i
+        local.get $ndig
+        i32.ge_u
+        br_if $sticky_done
+        local.get $digits
+        local.get $i
+        i32.add
+        i32.load8_u
+        if
+          i32.const 1
+          local.set $sticky
+        end
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br $sticky_loop))
+    local.get $round
+    i32.const 5
+    i32.gt_u
+    if
+      i32.const 1
+      local.set $doround
+    end
+    local.get $round
+    i32.const 5
+    i32.eq
+    if
+      local.get $sticky
+      local.get $sig
+      i32.const 14
+      i32.add
+      i32.load8_u
+      i32.const 1
+      i32.and
+      i32.or
+      if
+        i32.const 1
+        local.set $doround
+      end
+    end
+    local.get $doround
+    if
+      i32.const 1
+      local.set $carry
+      i32.const 14
+      local.set $i
+      (block $round_done
+        (loop $round_loop
+          local.get $i
+          i32.const 0
+          i32.lt_s
+          local.get $carry
+          i32.eqz
+          i32.or
+          br_if $round_done
+          local.get $sig
+          local.get $i
+          i32.add
+          i32.load8_u
+          i32.const 1
+          i32.add
+          local.set $d
+          local.get $d
+          i32.const 10
+          i32.eq
+          if
+            local.get $sig
+            local.get $i
+            i32.add
+            i32.const 0
+            i32.store8
+          else
+            local.get $sig
+            local.get $i
+            i32.add
+            local.get $d
+            i32.store8
+            i32.const 0
+            local.set $carry
+          end
+          local.get $i
+          i32.const 1
+          i32.sub
+          local.set $i
+          br $round_loop))
+      local.get $carry
+      if
+        local.get $sig
+        i32.const 1
+        i32.store8
+        local.get $dexp
+        i32.const 1
+        i32.add
+        local.set $dexp
+      end
+    end
+    i32.const 15
+    local.set $slen
+    (block $trim_done
+      (loop $trim
+        local.get $slen
+        i32.const 1
+        i32.le_u
+        br_if $trim_done
+        local.get $sig
+        local.get $slen
+        i32.const 1
+        i32.sub
+        i32.add
+        i32.load8_u
+        br_if $trim_done
+        local.get $slen
+        i32.const 1
+        i32.sub
+        local.set $slen
+        br $trim))
+    local.get $sign
+    if
+      local.get $out
+      local.get $pos
+      i32.const 45
+      call $buf_put
+      local.set $pos
+    end
+    local.get $dexp
+    i32.const -4
+    i32.ge_s
+    local.get $dexp
+    i32.const 15
+    i32.lt_s
+    i32.and
+    if
+      local.get $dexp
+      i32.const 0
+      i32.ge_s
+      if
+        i32.const 0
+        local.set $i
+        (block $int_done
+          (loop $int_loop
+            local.get $i
+            local.get $dexp
+            i32.gt_s
+            br_if $int_done
+            local.get $out
+            local.get $pos
+            i32.const 48
+            local.get $i
+            local.get $slen
+            i32.lt_u
+            if (result i32)
+              local.get $sig
+              local.get $i
+              i32.add
+              i32.load8_u
+            else
+              i32.const 0
+            end
+            i32.add
+            call $buf_put
+            local.set $pos
+            local.get $i
+            i32.const 1
+            i32.add
+            local.set $i
+            br $int_loop))
+        local.get $slen
+        local.get $dexp
+        i32.const 1
+        i32.add
+        i32.gt_s
+        if
+          local.get $out
+          local.get $pos
+          i32.const 46
+          call $buf_put
+          local.set $pos
+          local.get $dexp
+          i32.const 1
+          i32.add
+          local.set $i
+          (block $frac_done
+            (loop $frac_loop
+              local.get $i
+              local.get $slen
+              i32.ge_u
+              br_if $frac_done
+              local.get $out
+              local.get $pos
+              i32.const 48
+              local.get $sig
+              local.get $i
+              i32.add
+              i32.load8_u
+              i32.add
+              call $buf_put
+              local.set $pos
+              local.get $i
+              i32.const 1
+              i32.add
+              local.set $i
+              br $frac_loop))
+        else
+          local.get $out
+          local.get $pos
+          i32.const 46
+          call $buf_put
+          local.set $pos
+          local.get $out
+          local.get $pos
+          i32.const 48
+          call $buf_put
+          local.set $pos
+        end
+      else
+        local.get $out
+        local.get $pos
+        i32.const 48
+        call $buf_put
+        local.set $pos
+        local.get $out
+        local.get $pos
+        i32.const 46
+        call $buf_put
+        local.set $pos
+        i32.const 0
+        local.set $i
+        (block $zero_done
+          (loop $zero_loop
+            local.get $i
+            i32.const -1
+            local.get $dexp
+            i32.sub
+            i32.ge_s
+            br_if $zero_done
+            local.get $out
+            local.get $pos
+            i32.const 48
+            call $buf_put
+            local.set $pos
+            local.get $i
+            i32.const 1
+            i32.add
+            local.set $i
+            br $zero_loop))
+        i32.const 0
+        local.set $i
+        (block $small_done
+          (loop $small_loop
+            local.get $i
+            local.get $slen
+            i32.ge_u
+            br_if $small_done
+            local.get $out
+            local.get $pos
+            i32.const 48
+            local.get $sig
+            local.get $i
+            i32.add
+            i32.load8_u
+            i32.add
+            call $buf_put
+            local.set $pos
+            local.get $i
+            i32.const 1
+            i32.add
+            local.set $i
+            br $small_loop))
+      end
+    else
+      local.get $out
+      local.get $pos
+      i32.const 48
+      local.get $sig
+      i32.load8_u
+      i32.add
+      call $buf_put
+      local.set $pos
+      local.get $slen
+      i32.const 1
+      i32.gt_u
+      if
+        local.get $out
+        local.get $pos
+        i32.const 46
+        call $buf_put
+        local.set $pos
+        i32.const 1
+        local.set $i
+        (block $sci_done
+          (loop $sci_loop
+            local.get $i
+            local.get $slen
+            i32.ge_u
+            br_if $sci_done
+            local.get $out
+            local.get $pos
+            i32.const 48
+            local.get $sig
+            local.get $i
+            i32.add
+            i32.load8_u
+            i32.add
+            call $buf_put
+            local.set $pos
+            local.get $i
+            i32.const 1
+            i32.add
+            local.set $i
+            br $sci_loop))
+      end
+      local.get $out
+      local.get $pos
+      i32.const 101
+      call $buf_put
+      local.set $pos
+      local.get $dexp
+      i32.const 0
+      i32.lt_s
+      if
+        local.get $out
+        local.get $pos
+        i32.const 45
+        call $buf_put
+        local.set $pos
+        i32.const 0
+        local.get $dexp
+        i32.sub
+        local.set $aexp
+      else
+        local.get $out
+        local.get $pos
+        i32.const 43
+        call $buf_put
+        local.set $pos
+        local.get $dexp
+        local.set $aexp
+      end
+      local.get $aexp
+      i32.const 10
+      i32.lt_u
+      if
+        local.get $out
+        local.get $pos
+        i32.const 48
+        call $buf_put
+        local.set $pos
+      end
+      local.get $aexp
+      i32.const 100
+      i32.ge_u
+      if
+        local.get $out
+        local.get $pos
+        i32.const 48
+        local.get $aexp
+        i32.const 100
+        i32.div_u
+        i32.add
+        call $buf_put
+        local.set $pos
+      end
+      local.get $aexp
+      i32.const 10
+      i32.ge_u
+      if
+        local.get $out
+        local.get $pos
+        i32.const 48
+        local.get $aexp
+        i32.const 10
+        i32.div_u
+        i32.const 10
+        i32.rem_u
+        i32.add
+        call $buf_put
+        local.set $pos
+      end
+      local.get $out
+      local.get $pos
+      i32.const 48
+      local.get $aexp
+      i32.const 10
+      i32.rem_u
+      i32.add
+      call $buf_put
+      local.set $pos
+    end
+    local.get $out
+    local.get $pos
+    i32.store
+    local.get $out)
   (func $arr_alloc (param $n i32) (result i32)
     (local $out i32)
     i32.const 4
@@ -3887,7 +4837,7 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
     let mut literals: Vec<(i32, String)> = Vec::new();
     let mut next_addr: i32 = 1024;
     let mut out = String::from(
-        "(module\n  (import \"env\" \"print_i64\" (func $print_i64 (param i64)))\n  (import \"env\" \"print_f64\" (func $print_f64 (param f64)))\n  (import \"env\" \"print_str\" (func $print_str (param i32 i32)))\n  (memory (export \"memory\") 16)\n  (global $heap (mut i32) (i32.const 65536))\n",
+        "(module\n  (import \"env\" \"print_i64\" (func $print_i64 (param i64)))\n  (import \"env\" \"print_str\" (func $print_str (param i32 i32)))\n  (memory (export \"memory\") 16)\n  (global $heap (mut i32) (i32.const 65536))\n",
     );
     out.push_str(WASM_HELPERS);
     for function in &module.functions {

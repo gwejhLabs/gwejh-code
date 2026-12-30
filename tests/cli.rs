@@ -933,7 +933,7 @@ fn len_counts_codepoints_through_every_string_path() {
         print(len(str([1, 2])))
         print(len(""))
     "#;
-    assert_eq!(run(source), "8\n6\n5\n3\n1\n4\n6\n0\n");
+    assert_eq!(run(source), "8\n7\n5\n3\n1\n4\n6\n0\n");
 }
 
 #[test]
@@ -1508,7 +1508,7 @@ fn wasm_float_record_map() {
     let out = execute(&mut project.gw("wasm"), true);
     let wat = String::from_utf8(out.stdout).unwrap();
     for needle in [
-        "$print_f64",
+        "$f64_to_str",
         "f64.mul",
         "f64.convert_i64_s",
         "i64.trunc_f64_s",
@@ -1630,7 +1630,7 @@ fn wasm_unsupported_constructs_error_by_name() {
             "structural equality",
         ),
         ("let m = {\"a\": \"b\"}\nprint(len(m))", "{str:str}"),
-        ("print(str(1.5))", "str(float) formatting"),
+        ("let m: {str: float} = {\"a\": 1.5}\nprint(len(m))", "{str:float}"),
         ("import \"std:http\"\nprint(1)", "import"),
     ] {
         let project = Project::new(source);
@@ -1638,6 +1638,64 @@ fn wasm_unsupported_constructs_error_by_name() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(needle), "{source:?}: {err}");
     }
+}
+
+#[test]
+fn wasm_float_map_print_str() {
+    // Float and {str: int} map print/str, also inside arrays,
+    // optionals, results, and records; examples/wasm9.gw is
+    // the byte-identical native/Wasm run. Floats format
+    // in-module (no env.print_f64 import), exactly as the
+    // native %.15g runtime formatting.
+    let source = "record Produk { nama: str, harga: float, \
+         stok: {str: int}, skor: [float] = [1.5, 2.0], \
+         cadangan: float? = none }\n\
+         print(1.5)\nprint(2.0)\nprint(0.1 + 0.2)\n\
+         print(1.0e15)\nprint(0.00001)\nprint(1.0 / 0.0)\n\
+         print(0.0 / 0.0)\nprint(str(1.5) + \"!\")\n\
+         let stok = {\"a\": 1, \"b\": 2}\nprint(stok)\n\
+         stok[\"a\"] = 9\nstok[\"c\"] = 3\nprint(stok)\n\
+         print(str(map_del(stok, \"a\")))\nstok[\"a\"] = 7\n\
+         print(str(stok))\nlet kosong: {str: int} = {}\n\
+         print(kosong)\nprint([1.5, 2.0, 0.1 + 0.2])\n\
+         print([[1.5], []])\nprint([stok, kosong])\n\
+         let mungkin: float? = 1.5\nprint(mungkin)\n\
+         let daftar: [float?] = [1.5, none]\nprint(daftar)\n\
+         let mungkin_map: {str: int}? = stok\nprint(mungkin_map)\n\
+         let hasil: float! = ok(2.0)\nprint(hasil)\n\
+         print([hasil, err(\"gagal\")])\n\
+         let hasil_map: {str: int}! = ok(stok)\nprint(hasil_map)\n\
+         let p = Produk{nama: \"kopi\", harga: 2.0, stok: stok, \
+         cadangan: 0.5}\nprint(p)\nprint([p])";
+    let project = Project::new(source);
+    let out = execute(&mut project.gw("wasm"), true);
+    let wat = String::from_utf8(out.stdout).unwrap();
+    for needle in [
+        "call $f64_to_str",
+        "call $big_mul_small",
+        "call $i64_to_str",
+        "call $str_concat",
+    ] {
+        assert!(wat.contains(needle), "missing {needle}: {wat}");
+    }
+    assert!(!wat.contains("print_f64"), "{wat}");
+    // The native output the Wasm print/str code reproduces.
+    assert_eq!(
+        run(source),
+        "1.5\n2.0\n0.3\n1e+15\n1e-05\ninf\nnan\n1.5!\n\
+         {a: 1, b: 2}\n{a: 9, b: 2, c: 3}\ntrue\n\
+         {b: 2, c: 3, a: 7}\n{}\n[1.5, 2.0, 0.3]\n\
+         [[1.5], []]\n[{b: 2, c: 3, a: 7}, {}]\n\
+         some(1.5)\n[[1.5], []]\nsome({b: 2, c: 3, a: 7})\n\
+         ok(2.0)\n[[2.0], [gagal, gagal]]\n\
+         ok({b: 2, c: 3, a: 7})\n\
+         Produk{nama: kopi, harga: 2.0, \
+         stok: {b: 2, c: 3, a: 7}, skor: [1.5, 2.0], \
+         cadangan: [0.5]}\n\
+         [Produk{nama: kopi, harga: 2.0, \
+         stok: {b: 2, c: 3, a: 7}, skor: [1.5, 2.0], \
+         cadangan: [0.5]}]\n"
+    );
 }
 
 #[test]
@@ -1707,12 +1765,11 @@ fn wasm_nested_optional_result_arrays() {
     ] {
         assert!(text.contains(needle), "missing {needle}: {text}");
     }
-    // Containers holding a float or a map, a self-containing
-    // record print, slices, spread, comprehensions, and map
-    // values other than int still error by name.
+    // A self-containing record print, slices, spread,
+    // comprehensions, and map values other than int still
+    // error by name. (Containers holding a float or a map
+    // print exactly as natively; see the next test.)
     for (source, needle) in [
-        ("print([1.5])", "print of [float]"),
-        ("print([{\"a\": 1}])", "print of [{str:int}]"),
         (
             "record Node { v: int, kids: [Node] = [] }\n\
              print(Node{v: 1})",
@@ -1735,5 +1792,37 @@ fn wasm_nested_optional_result_arrays() {
         let out = execute(&mut bad.gw("wasm"), false);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(needle), "{source:?}: {err}");
+    }
+}
+
+#[test]
+fn stdlib_hash_and_color() {
+    let out = run(
+        "import \"std:hash\"\nimport \"std:color\"\n\
+         print(hash_fnv1a(\"\"), hash_hex(\"\"))\n\
+         print(hash_fnv1a(\"a\"), hash_hex(\"a\"), hash_djb2(\"a\"))\n\
+         print(hash_hex(\"halo\"), hash_bucket(\"halo\", 16), \
+         hash_bucket(\"halo\", 0))\n\
+         print(color_hex(255, 128, 0), color_hex(300, -1, 16))\n\
+         print(color_parse(\"#ff8000\"), color_parse(\"f80\"), \
+         color_parse(\"#xyz\"))\n\
+         print(color_mix(\"#000000\", \"#ffffff\", 0.5), \
+         color_mix(\"nope\", \"#ffffff\", 0.5) == \"\")\n\
+         print(color_brightness(255, 255, 255) > 0.99, \
+         color_brightness(0, 0, 0) < 0.01)\n\
+         print(color_text_on(\"#ffffff\"), color_text_on(\"#111111\"), \
+         color_text_on(\"nope\") == \"\")",
+    );
+    for needle in [
+        "2166136261 811c9dc5",
+        "3826002220 e40c292c 177670",
+        "cfbebd9f 15 0",
+        "#ff8000 #ff0010",
+        "[255, 128, 0] [255, 136, 0] []",
+        "#808080 true",
+        "true true",
+        "#000000 #ffffff true",
+    ] {
+        assert!(out.contains(needle), "missing {needle}: {out}");
     }
 }

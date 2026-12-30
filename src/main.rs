@@ -2701,6 +2701,126 @@ fn trie_new() -> Trie {
 }
 "##;
 
+const STD_HASH: &str = r##"
+// Non-cryptographic 32-bit hashes over the UTF-8 bytes of text,
+// for bucketing, sharding, and cache keys. Not for passwords or
+// integrity checks; use sha256/crc32 builtins for those. Results
+// are unsigned 32-bit values held in an int.
+fn hash_fnv1a(text: str) -> int {
+    let raw = bytes(text)
+    let h = 2166136261
+    for i in range(len(raw)) {
+        h = ((h ^ raw[i]) * 16777619) & 4294967295
+    }
+    return h
+}
+fn hash_djb2(text: str) -> int {
+    let raw = bytes(text)
+    let h = 5381
+    for i in range(len(raw)) {
+        h = (h * 33 + raw[i]) & 4294967295
+    }
+    return h
+}
+// FNV-1a as exactly 8 lowercase hex digits, zero padded, so it
+// can be used directly in file names and cache keys.
+fn hash_hex(text: str) -> str {
+    let digits = "0123456789abcdef"
+    let value = hash_fnv1a(text)
+    let out = ""
+    for i in range(8) {
+        let digit = value % 16
+        out = substr(digits, digit, digit + 1) + out
+        value = value / 16
+    }
+    return out
+}
+// Stable bucket in 0..buckets for the same text; buckets <= 0
+// yields 0 instead of dividing by zero.
+fn hash_bucket(text: str, buckets: int) -> int {
+    if buckets <= 0 { return 0 }
+    return hash_fnv1a(text) % buckets
+}
+"##;
+
+const STD_COLOR: &str = r##"
+// RGB color helpers over "#rrggbb" text. Parsing also accepts
+// "rrggbb" and the short "#rgb" form; invalid input yields []
+// from color_parse and "" from the text-returning helpers.
+fn color_clamp(value: int) -> int {
+    if value < 0 { return 0 }
+    if value > 255 { return 255 }
+    return value
+}
+fn color_byte_hex(value: int) -> str {
+    let digits = "0123456789abcdef"
+    let v = color_clamp(value)
+    return substr(digits, v / 16, v / 16 + 1) +
+        substr(digits, v % 16, v % 16 + 1)
+}
+fn color_hex(r: int, g: int, b: int) -> str {
+    return "#" + color_byte_hex(r) + color_byte_hex(g) + color_byte_hex(b)
+}
+fn color_digit(text: str, at: int) -> int {
+    return index_of("0123456789abcdef", substr(text, at, at + 1))
+}
+fn color_parse(text: str) -> [int] {
+    let body = lower(trim(text))
+    if starts_with(body, "#") { body = substr(body, 1, len(body)) }
+    if len(body) == 3 {
+        body = substr(body, 0, 1) + substr(body, 0, 1) +
+            substr(body, 1, 2) + substr(body, 1, 2) +
+            substr(body, 2, 3) + substr(body, 2, 3)
+    }
+    if len(body) != 6 {
+        let empty: [int] = []
+        return empty
+    }
+    let out: [int] = []
+    for i in range(3) {
+        let hi = color_digit(body, i * 2)
+        let lo = color_digit(body, i * 2 + 1)
+        if hi < 0 || lo < 0 {
+            let empty: [int] = []
+            return empty
+        }
+        out = append(out, hi * 16 + lo)
+    }
+    return out
+}
+// Blend two colors: t = 0 gives a, t = 1 gives b, clamped.
+fn color_mix(a: str, b: str, t: float) -> str {
+    let from = color_parse(a)
+    let to = color_parse(b)
+    if len(from) != 3 || len(to) != 3 { return "" }
+    let k = t
+    if k < 0.0 { k = 0.0 }
+    if k > 1.0 { k = 1.0 }
+    let mixed: [int] = []
+    for i in range(3) {
+        mixed = append(mixed,
+            int(float(from[i]) * (1.0 - k) + float(to[i]) * k + 0.5))
+    }
+    return color_hex(mixed[0], mixed[1], mixed[2])
+}
+// Perceived brightness 0.0 (black) to 1.0 (white).
+fn color_brightness(r: int, g: int, b: int) -> float {
+    return (0.299 * float(color_clamp(r)) +
+        0.587 * float(color_clamp(g)) +
+        0.114 * float(color_clamp(b))) / 255.0
+}
+// Readable text color on a background: black on light, white on
+// dark, "" when the background does not parse.
+fn color_text_on(background: str) -> str {
+    let rgb = color_parse(background)
+    if len(rgb) != 3 { return "" }
+    if color_brightness(rgb[0], rgb[1], rgb[2]) > 0.6 {
+        return "#000000"
+    }
+    return "#ffffff"
+}
+"##;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -2738,6 +2858,8 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:heap" => Some(STD_HEAP),
         "std:bloom" => Some(STD_BLOOM),
         "std:trie" => Some(STD_TRIE),
+        "std:hash" => Some(STD_HASH),
+        "std:color" => Some(STD_COLOR),
         _ => None,
     }
 }
@@ -2845,7 +2967,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie, std:hash, std:color", import.path),
                     ),
                 ));
             }
@@ -2943,12 +3065,22 @@ fn load_program(
     Ok(Loaded { functions, records, enums, consts, externs, map })
 }
 
-/// Entry source plus contents of every transitively imported file.
-/// Returns None when an import cannot be read (the normal load path
-/// then reports the real error) or for std: modules, whose contents
-/// are versioned with the compiler and covered by the cache key.
+/// Entry source plus contents of every transitively imported file,
+/// including std: modules: the full std source (and, transitively,
+/// std: modules it imports, e.g. std:ai -> std:https) is part of
+/// the material, so editing a std module invalidates the CLI cache
+/// even when the compiler version does not change. Returns None
+/// when an import cannot be read or names an unknown std: module;
+/// the normal load path then reports the real error.
 fn import_material(base_dir: &Path, entry_source: &str) -> Option<String> {
-    fn scan(dir: &Path, source: &str, out: &mut String, seen: &mut Vec<PathBuf>, depth: usize) -> Option<()> {
+    fn scan(
+        dir: &Path,
+        source: &str,
+        out: &mut String,
+        seen: &mut Vec<PathBuf>,
+        seen_std: &mut Vec<String>,
+        depth: usize,
+    ) -> Option<()> {
         if depth > 32 { return None; }
         out.push_str(source);
         out.push('\0');
@@ -2957,19 +3089,66 @@ fn import_material(base_dir: &Path, entry_source: &str) -> Option<String> {
             let Some(rest) = line.strip_prefix("import \"") else { continue };
             let Some(end) = rest.find('"') else { continue };
             let path = &rest[..end];
-            if path.starts_with("std:") { out.push_str(path); out.push('\0'); continue; }
+            if path.starts_with("std:") {
+                let content = std_module(path)?;
+                if seen_std.iter().any(|seen| seen == path) { continue; }
+                seen_std.push(path.to_string());
+                out.push_str(path);
+                out.push('\0');
+                // Std sources only import other std: modules, so
+                // scanning the content with the same dir picks up
+                // transitive std: imports (std:ai -> std:https).
+                scan(dir, content, out, seen, seen_std, depth + 1)?;
+                continue;
+            }
             let full = dir.join(path);
             let canon = fs::canonicalize(&full).ok()?;
             if seen.contains(&canon) { continue; }
             seen.push(canon);
             let child = fs::read_to_string(&full).ok()?;
-            scan(full.parent().unwrap_or(dir), &child, out, seen, depth + 1)?;
+            scan(full.parent().unwrap_or(dir), &child, out, seen, seen_std, depth + 1)?;
         }
         Some(())
     }
     let mut out = String::new();
-    scan(base_dir, entry_source, &mut out, &mut Vec::new(), 0)?;
+    scan(base_dir, entry_source, &mut out, &mut Vec::new(), &mut Vec::new(), 0)?;
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_material_includes_std_source_not_just_name() {
+        let material = import_material(
+            Path::new("."),
+            "import \"std:hash\"\nprint(hash_hex(\"halo\"))\n",
+        )
+        .unwrap();
+        assert!(material.contains(std_module("std:hash").unwrap()));
+    }
+
+    #[test]
+    fn import_material_includes_transitive_std_source() {
+        // std:ai imports std:https, so both sources must be in the
+        // cache material of a program that only names std:ai.
+        let material =
+            import_material(Path::new("."), "import \"std:ai\"\nprint(1)\n").unwrap();
+        assert!(material.contains(std_module("std:ai").unwrap()));
+        assert!(material.contains(std_module("std:https").unwrap()));
+    }
+
+    #[test]
+    fn import_material_rejects_unknown_std_module() {
+        assert!(import_material(Path::new("."), "import \"std:nope\"\nprint(1)\n").is_none());
+    }
+
+    #[test]
+    fn hash_and_color_std_modules_registered() {
+        assert!(std_module("std:hash").is_some());
+        assert!(std_module("std:color").is_some());
+    }
 }
 
 fn pkg_command(sub: &str, rest: &[String]) -> Result<u8, String> { pkg::command(sub, rest) }

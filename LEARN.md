@@ -1,3 +1,12 @@
+## Version 1.6.6 — codepoint substr, Wasm float/map print, hash/color
+
+`substr`/`index_of` use code-point indices like `len(str)`.
+Wasm prints floats and `{str: int}` maps exactly as natively
+(`examples/wasm9.gw`). New `std:hash` and `std:color`
+(`examples/stdlib10.gw`). The build cache key includes imported
+`std:` module contents, and the self-hosting emitter handles
+`str?`.
+
 ## Version 1.6.5 — faster regex/runtime, nested Wasm, heap/bloom/trie
 
 Deterministic-sequence regex fast path: find-all 56.9 ms vs PHP

@@ -136,6 +136,21 @@ gc_int gc_sub(gc_int, gc_int, gc_int);
 #endif
 #define gc_neg_fast(a, loc) \
     ((a) == -9223372036854775807LL - 1 ? (gc_overflow(loc), (gc_int)0) : -(a))
+/* Add/subtract a positive literal k (emit picks the form by sign):
+ * one compare instead of the portable macro's two, which is what
+ * TinyCC code pays per fib-style n - 1. Same R001 trap. Operands
+ * are staged temporaries / a literal, evaluated more than once. */
+#if defined(__GNUC__) && !defined(__TINYC__)
+#define gc_add_lit_fast(a, k, loc) gc_add_fast(a, k, loc)
+#define gc_sub_lit_fast(a, k, loc) gc_sub_fast(a, k, loc)
+#else
+#define gc_add_lit_fast(a, k, loc) \
+    ((a) > 9223372036854775807LL - (k) \
+         ? (gc_overflow(loc), (gc_int)0) : (a) + (k))
+#define gc_sub_lit_fast(a, k, loc) \
+    ((a) < (-9223372036854775807LL - 1) + (k) \
+         ? (gc_overflow(loc), (gc_int)0) : (a) - (k))
+#endif
 gc_int gc_mul(gc_int, gc_int, gc_int);
 gc_int gc_div(gc_int, gc_int, gc_int);
 gc_int gc_mod(gc_int, gc_int, gc_int);
@@ -324,12 +339,36 @@ static inline gc_str gc_int_concat_fast(gc_int n, gc_str b) {
     out.data = buf; out.len = total; out.cap = cap; out.cp = digits + b.cp;
     return out;
 }
-/* s = s + piece / s += piece in place, avoiding the gc_str
- * header copy out and back per iteration (same tip check). */
+/* s = s + piece / s += piece in place: extend the tip buffer and
+ * update the header where it lives, instead of copying the 32-byte
+ * gc_str out to gc_concat_fast and back per iteration (TinyCC turns
+ * that struct copy into word moves / a call). Same tip check, so
+ * aliasing semantics are unchanged; anything else falls back. */
 static inline void gc_concat_inplace(gc_str *a, gc_str b) {
+    gc_int n = a->len + b.len;
+    if (b.len && n >= 0 && a->cap >= n &&
+        ((const gc_int *)a->data)[-2] == a->len) {
+        __builtin_memcpy((char *)a->data + a->len, b.data, b.len);
+        ((gc_int *)a->data)[-2] = n;
+        a->len = n;
+        a->cp += b.cp;
+        return;
+    }
     *a = gc_concat_fast(*a, b);
 }
 static inline void gc_concat_int_inplace(gc_str *a, gc_int n) {
+    char tmp[20];
+    int digits = gc_int_digits(n, tmp);
+    gc_int total = a->len + digits;
+    if (total >= 0 && a->cap >= total &&
+        ((const gc_int *)a->data)[-2] == a->len) {
+        char *buf = (char *)a->data;
+        for (int i = 0; i < digits; i++) buf[a->len + i] = tmp[digits - 1 - i];
+        ((gc_int *)buf)[-2] = total;
+        a->len = total;
+        a->cp += digits;
+        return;
+    }
     *a = gc_concat_int_fast(*a, n);
 }
 #ifdef GW_RUNTIME_IMPL
@@ -510,9 +549,12 @@ static inline unsigned long long gc_map_hash(gc_str key) {
         }
         hash = (hash ^ w) * 1099511628211ULL;
     }
+    /* One multiply of avalanche is enough: probe lengths for
+     * sequential keys match the two-multiply murmur finalizer in
+     * simulation, and hashing runs twice per map operation. */
     hash ^= hash >> 33;
     hash *= 0xff51afd7ed558ccdULL;
-    hash ^= hash >> 33;
+    hash ^= hash >> 29;
     return hash;
 }
 void gc_map_set_slow(gc_map *, gc_str, gc_slot, unsigned long long);
@@ -639,6 +681,17 @@ static inline void gc_append_inplace(gc_arr *a, const void *elem, int tag) {
         return;
     }
     *a = gc_append(*a, elem, tag);
+}
+/* xs = append(xs, n) for int elements: no tag switch, no element
+ * address/copy per iteration. Same tip check and fallback. */
+static inline void gc_append_int_inplace(gc_arr *a, gc_int v) {
+    if (a->cap > a->len && ((const gc_int *)a->data)[-2] == a->len) {
+        ((gc_int *)a->data)[a->len] = v;
+        a->len += 1;
+        ((gc_int *)a->data)[-2] = a->len;
+        return;
+    }
+    *a = gc_append_int(*a, v);
 }
 gc_str gc_from_float(gc_float);
 void gc_print_float(gc_float);

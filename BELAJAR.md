@@ -1890,3 +1890,7 @@ bersarang dan menampung optional/result
 (`examples/wasm8.gw`). Modul baru `std:heap`, `std:bloom`,
 `std:trie` (`examples/stdlib9.gw`); checker mencakup 53 berkas
 parser, 75 kasus.
+
+## 59. Versi 1.6.6 — substr codepoint, print float/map Wasm, hash/color
+
+`substr`/`index_of` memakai indeks code point seperti `len(str)`. Wasm mencetak float dan map `{str: int}` persis native (`examples/wasm9.gw`). Modul baru `std:hash` dan `std:color` (`examples/stdlib10.gw`). Kunci cache build memasukkan isi modul `std:` yang diimpor, dan emitter self-hosting menangani `str?`.

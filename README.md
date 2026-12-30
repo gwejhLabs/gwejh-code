@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.6.5-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.6.6-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.6.5
+./gw --version  # Gwejh Code 1.6.6
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.6.5 is an early release aimed at small CLI programs on
+Version 1.6.6 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -192,7 +192,7 @@ stated plainly so you can decide whether the language fits your program.
   over those types. Bool prints as 1/0 through the host imports,
   and division by zero or a missing map key traps. Everything
   else errors by name; see `examples/wasm.gw` through
-  `examples/wasm8.gw`.
+  `examples/wasm9.gw`.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -200,6 +200,27 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.6.6** — codepoint substr, Wasm float/map printing, stale-cache
+  fix. `substr` and `index_of` now use code-point indices, matching
+  `len(str)` and slicing, so `substr(s, 0, len(s)) == s` holds for
+  non-ASCII text. Wasm `print`/`str` formats floats exactly as
+  natively (`2.0`, `0.3` for `0.1 + 0.2`, `inf`, `nan`) and prints
+  `{str: int}` maps in insertion order, including inside arrays,
+  optionals, results, and records (`examples/wasm9.gw`, 64 lines
+  byte-identical native vs Wasm). The build cache key now includes
+  the contents of imported `std:` modules, so a stdlib change at
+  the same compiler version no longer serves a stale binary. The
+  self-hosting emitter learns `str?` (`some(x)`/`none` printing,
+  `??`, `is_none`), and `std:hash` plus `std:color` join the
+  stdlib and checker table (`examples/stdlib10.gw`);
+  `selfhost/cek.sh` covers 55 parser files and 79 checker cases.
+  Median of 7 full processes on the lab VPS under load
+  (`--release`): fib 14.5 ms (Rust 23.5, Blood 20.7), append
+  14.9 ms (Rust 12.4, Blood 9.1), concat 4.2 ms (Rust 4.1,
+  Blood 4.2), regex 50.6 ms (PHP PCRE 54.6), map 52.9 ms
+  (Rust 94.9, Blood 41.6). Ahead of Go/Python/Node on every
+  workload; Blood still wins append and map, Rust append.
 
 - **1.6.5** — measured runtime work, nested Wasm, three stdlib
   modules. A deterministic-sequence regex fast path (still no
@@ -211,13 +232,13 @@ stated plainly so you can decide whether the language fits your program.
   fib 21.2 ms, append 16.8 ms, concat 5.4 ms, map 65.7 ms
   (`--release`, full table below). Wasm arrays now nest and hold
   optionals/results (`[[int]]`, `[int?]`, `[int!]`, records of
-  those; `examples/wasm8.gw`, byte-identical native vs Wasm).
+  those; `examples/wasm9.gw`, byte-identical native vs Wasm).
   New `std:heap` (stable priority queue), `std:bloom` (Bloom
   filter), and `std:trie` (prefix tree) join the checker table;
   `selfhost/cek.sh` covers 53 parser files and 75 checker cases.
   See `examples/stdlib9.gw`.
 
-- **1.6.5** — faster runtime, wider Wasm and checker. String,
+- **1.6.4** — faster runtime, wider Wasm and checker. String,
   map, and regex hot paths move into header inlines: word-at-a-time
   map hashing with a packed tag table, small-buffer concat, and a
   Pike VM (still no backtracking) whose closure and first-byte

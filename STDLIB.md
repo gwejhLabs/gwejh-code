@@ -725,3 +725,30 @@ autocomplete and command completion: `add(word) -> bool`
 the word, shared prefix nodes stay), `size() -> int`, and
 `clear()`. Matching is exact and case-sensitive, per code
 point. See `examples/stdlib9.gw`.
+
+## Built-in modules (hash, color)
+
+### `std:hash`
+
+Non-cryptographic 32-bit hashes over the UTF-8 bytes of a
+string, for bucketing, sharding, and cache keys (not passwords
+or integrity; use the `sha256`/`crc32` builtins for those).
+`hash_fnv1a(text) -> int` and `hash_djb2(text) -> int` return
+unsigned 32-bit values held in an `int`, `hash_hex(text) -> str`
+is the FNV-1a value as exactly 8 lowercase hex digits, and
+`hash_bucket(text, buckets) -> int` is a stable bucket in
+`0..buckets` (`buckets <= 0` yields 0). See
+`examples/stdlib10.gw`.
+
+### `std:color`
+
+RGB helpers over `"#rrggbb"` text. `color_hex(r, g, b) -> str`
+formats clamped 0..255 channels, `color_parse(text) -> [int]`
+parses `"#rrggbb"`, `"rrggbb"`, or short `"#rgb"` into
+`[r, g, b]` (`[]` on invalid input), `color_mix(a, b, t) -> str`
+blends two colors with `t` clamped to 0..1 (`""` on invalid
+input), `color_brightness(r, g, b) -> float` is perceived
+brightness 0.0..1.0, and `color_text_on(background) -> str`
+returns `"#000000"` or `"#ffffff"`, whichever reads better on
+that background (`""` when it does not parse). See
+`examples/stdlib10.gw`.
