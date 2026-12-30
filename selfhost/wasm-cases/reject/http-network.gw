@@ -1,2 +1,0 @@
-import "std:http"
-print(http_get("https://example.invalid/", 1))

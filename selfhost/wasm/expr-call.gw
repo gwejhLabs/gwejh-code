@@ -58,6 +58,12 @@ code: str) -> str {
 // dispatcher for the fn type.
 fn wasm_closure_call(ctx: WasmCtx, ty: str, callee: str,
 args: [Node]) -> str {
+    return wasm_closure_call_check(ctx, ty, callee, args,
+        true)
+}
+
+fn wasm_closure_call_check(ctx: WasmCtx, ty: str,
+callee: str, args: [Node], check: bool) -> str {
     if !wasm_list_has(ctx.call_types, ty) {
         ctx.call_types = append(ctx.call_types, ty)
     }
@@ -68,8 +74,10 @@ args: [Node]) -> str {
         out += wasm_expr(ctx, args[i], params[i])
         i += 1
     }
-    return out + "    call $gw_call_" + wasm_type_tag(ty) +
-        "\n"
+    let code = out + "    call $gw_call_" +
+        wasm_type_tag(ty) + "\n"
+    return check ? wasm_exc_check(ctx,
+        wasm_fn_ret_type(ty), code) : code
 }
 
 // Wrap a completed value as a Future[T] slot object. Async
@@ -78,9 +86,13 @@ args: [Node]) -> str {
 // results for programs whose native interleaving is not
 // observable except through channels (see channel recv).
 fn wasm_wrap_future(ctx: WasmCtx, ty: str, code: str) -> str {
+    // Slots: value, exc_active, exc_kind, exc_msg. An eager
+    // async/spawn body that throws is captured here (the
+    // creation itself does not throw, as natively) and await
+    // rethrows it, every time.
     wasm_need_helper(ctx, "arr")
     let tmp = wasm_temp(ctx, "i32")
-    let out = "    i32.const 1\n" +
+    let out = "    i32.const 4\n" +
         "    call $gw_arr_alloc\n" +
         "    local.set " + tmp + "\n"
     if ty != "void" {
@@ -92,6 +104,20 @@ fn wasm_wrap_future(ctx: WasmCtx, ty: str, code: str) -> str {
     } else {
         out += code
     }
+    out += "    local.get " + tmp + "\n" +
+        "    i32.const 12\n    i32.add\n" +
+        "    global.get $gw_exc_active\n" +
+        "    i64.extend_i32_u\n    i64.store\n" +
+        "    local.get " + tmp + "\n" +
+        "    i32.const 20\n    i32.add\n" +
+        "    global.get $gw_exc_kind\n" +
+        "    i64.extend_i32_u\n    i64.store\n" +
+        "    local.get " + tmp + "\n" +
+        "    i32.const 28\n    i32.add\n" +
+        "    global.get $gw_exc_msg\n" +
+        "    i64.extend_i32_u\n    i64.store\n" +
+        "    i32.const 0\n" +
+        "    global.set $gw_exc_active\n"
     return out + "    local.get " + tmp + "\n"
 }
 
@@ -201,6 +227,36 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         return wasm_expr(ctx, args[0], "") +
             "    call " + helper + "\n"
     }
+    if name == "bytes" {
+        return wasm_expr(ctx, args[0], "str")
+    }
+    if name == "hex" || name == "unhex" {
+        wasm_need_helper(ctx, "bytes_hex")
+        return wasm_expr(ctx, args[0], "") +
+            "    call $gw_bytes_" + name + "\n"
+    }
+    if name == "type_name" {
+        let ty = wasm_infer(ctx, args[0], "")
+        let wat = ty == "int" ? "i64" :
+            ty == "float" ? "f64" : "i32"
+        let tmp = wasm_temp(ctx, wat)
+        return wasm_expr(ctx, args[0], "") +
+            "    local.set " + tmp + "\n" +
+            "    i32.const " +
+            str(wasm_literal(ctx,
+                wasm_type_display(ctx, ty))) + "\n"
+    }
+    if name == "append" &&
+        (args[0].kind != "array" ||
+            len(args[0].kids) > 0) &&
+        (args[0].kind != "array" ||
+            len(args[0].kids) > 0) &&
+        wasm_infer(ctx, args[0], "") == "bytes" {
+        wasm_need_helper(ctx, "bytes_hex")
+        return wasm_expr(ctx, args[0], "bytes") +
+            wasm_expr(ctx, args[1], "int") +
+            "    call $gw_bytes_append\n"
+    }
     if name == "append" {
         let ty = wasm_infer(ctx, node, want)
         let elem = wasm_elem_type(ty)
@@ -212,6 +268,9 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     }
     if name == "str" {
         let ty = wasm_infer(ctx, args[0], "")
+        if ty == "bytes" {
+            return wasm_expr(ctx, args[0], "")
+        }
         return wasm_expr(ctx, args[0], "") +
             wasm_str_of_code(ctx, ty)
     }
@@ -368,6 +427,13 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
             "    call $gw_arr_concat\n"
     }
     if name == "slice" {
+        if wasm_infer(ctx, args[0], "") == "bytes" {
+            wasm_need_helper(ctx, "bytes_hex")
+            return wasm_expr(ctx, args[0], "") +
+                wasm_expr(ctx, args[1], "") +
+                wasm_expr(ctx, args[2], "") +
+                "    call $gw_bytes_slice\n"
+        }
         wasm_need_helper(ctx, "arr_slice")
         return wasm_expr(ctx, args[0], "") +
             wasm_expr(ctx, args[1], "") +
@@ -491,9 +557,10 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     if name == "spawn" {
         let ty = wasm_infer(ctx, args[0], "")
         let empty_args: [Node] = []
+        let call = wasm_closure_call_check(ctx, ty,
+            wasm_expr(ctx, args[0], ty), empty_args, false)
         return wasm_wrap_future(ctx, wasm_fn_ret_type(ty),
-            wasm_closure_call(ctx, ty,
-                wasm_expr(ctx, args[0], ty), empty_args))
+            call)
     }
     if starts_with(name, "channel[") {
         wasm_need_helper(ctx, "arr")
@@ -520,7 +587,8 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     if target == "" { target = name }
     let func = ctx.fns[wasm_find_fn(ctx, target)]
     if func.is_extern {
-        if name == "puts" {
+        if name == "puts" && len(func.param_types) == 1 &&
+            func.param_types[0] == "str" && func.ret == "int" {
             let tmp = wasm_temp(ctx, "i32")
             return wasm_expr(ctx, args[0], "str") +
                 "    local.tee " + tmp + "\n" +
@@ -535,32 +603,94 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
                 "    i64.const 1\n" +
                 "    i64.add\n"
         }
-        if name == "strlen" {
+        if name == "strlen" && len(func.param_types) == 1 &&
+            func.param_types[0] == "str" && func.ret == "int" {
             return wasm_expr(ctx, args[0], "str") +
                 "    i32.load\n    i64.extend_i32_u\n"
         }
-        if name == "atol" {
+        if name == "atol" && len(func.param_types) == 1 &&
+            func.param_types[0] == "str" && func.ret == "int" {
             wasm_need_helper(ctx, "str_extra")
             return wasm_expr(ctx, args[0], "str") +
                 "    call $gw_atol\n"
         }
-        // labs / abs
-        let tmp = wasm_temp(ctx, "i64")
-        return wasm_expr(ctx, args[0], "int") +
-            "    local.tee " + tmp + "\n" +
-            "    i64.const 0\n    i64.lt_s\n" +
-            "    if (result i64)\n" +
-            "      i64.const 0\n" +
-            "      local.get " + tmp + "\n" +
-            "      i64.sub\n" +
-            "    else\n" +
-            "      local.get " + tmp + "\n" +
-            "    end\n"
+        if (name == "labs" || name == "abs") &&
+            len(func.param_types) == 1 &&
+            func.param_types[0] == "int" && func.ret == "int" {
+            let tmp = wasm_temp(ctx, "i64")
+            return wasm_expr(ctx, args[0], "int") +
+                "    local.tee " + tmp + "\n" +
+                "    i64.const 0\n    i64.lt_s\n" +
+                "    if (result i64)\n" +
+                "      i64.const 0\n" +
+                "      local.get " + tmp + "\n" +
+                "      i64.sub\n" +
+                "    else\n" +
+                "      local.get " + tmp + "\n" +
+                "    end\n"
+        }
+        // General extern: a host import env.<name>. The
+        // whitelist above is emulated only at its exact
+        // signature; anything else goes to the host.
+        let fixed = func.rest ?
+            len(func.param_types) - 1 :
+            len(func.param_types)
+        let params: [str] = []
+        let code = ""
+        let i = 0
+        while i < len(args) {
+            let aty = i < fixed ? func.param_types[i] :
+                wasm_infer(ctx, args[i], "")
+            params = append(params, wasm_wat_type(aty))
+            code += wasm_expr(ctx, args[i], aty)
+            i += 1
+        }
+        while i < fixed {
+            params = append(params,
+                wasm_wat_type(func.param_types[i]))
+            code += wasm_expr(ctx, func.defaults[i],
+                func.param_types[i])
+            i += 1
+        }
+        if func.ret == "str" || func.ret == "bytes" {
+            wasm_need_helper(ctx, "alloc")
+        }
+        let host = wasm_host_import(ctx, name,
+            join(params, " "),
+            func.ret == "void" ? "" :
+                wasm_wat_type(func.ret))
+        return code + "    call " + host + "\n"
     }
-    let code = wasm_pack_args(ctx, func, args, 0) +
-        "    call " + wasm_fn_wat_name(target) + "\n"
+    if (name == "http_get" || name == "http_post") &&
+        wasm_node_network(func.body) {
+        // Network std:http through a host import: the host
+        // performs the request and returns the same str!
+        // result object (ok raw response / err message) the
+        // inlined tcp implementation would build.
+        wasm_need_helper(ctx, "alloc")
+        let params: [str] = []
+        let code = ""
+        let i = 0
+        while i < len(func.param_types) {
+            params = append(params,
+                wasm_wat_type(func.param_types[i]))
+            code += wasm_expr(ctx, args[i],
+                func.param_types[i])
+            i += 1
+        }
+        let host = wasm_host_import(ctx, name,
+            join(params, " "), "i32")
+        return code + "    call " + host + "\n"
+    }
     if func.is_async {
+        // No post-call check: wrap_future captures a throw
+        // from the body. Argument evaluation above the call
+        // still checks and propagates immediately.
+        let code = wasm_pack_args(ctx, func, args, 0) +
+            "    call " + wasm_fn_wat_name(target) + "\n"
         return wasm_wrap_future(ctx, func.ret, code)
     }
-    return code
+    return wasm_exc_check(ctx, func.ret,
+        wasm_pack_args(ctx, func, args, 0) +
+            "    call " + wasm_fn_wat_name(target) + "\n")
 }

@@ -197,7 +197,12 @@ fn wasm_program(entry_path: str) -> str {
         helpers: empty_strs, str_types: empty_strs,
         slot_str_types: empty_strs, eq_types: empty_strs,
         call_types: empty_strs, callable_names: empty_strs,
-        callable_caps: empty_strs, captured_names: empty_strs}
+        callable_caps: empty_strs, captured_names: empty_strs,
+        exc_labels: empty_strs, fin_bodies: empty_nodes,
+        fin_loops: empty_ints, fin_exc: empty_ints,
+        exc_types: empty_strs,
+        host_imports: empty_strs, cur_fn: "",
+        exc_suppress: 0}
     let toplevel: [Node] = []
     let has_toplevel = false
     // Generic record templates first, so a field or parameter
@@ -323,14 +328,35 @@ fn wasm_program(entry_path: str) -> str {
     }
     heap = (heap + 7) / 8 * 8
     let pages = heap / 65536 + 15
+    let imports = ""
+    for entry in ctx.host_imports {
+        let parts = split(entry, "|")
+        let suffix = parts[1] == "" ? "" :
+            "_" + replace(parts[1], " ", "_")
+        imports += "  (import \"env\" \"" + parts[0] +
+            "\" (func $host_" + parts[0] + suffix
+        if parts[1] != "" {
+            imports += " (param " + parts[1] + ")"
+        }
+        if parts[2] != "" {
+            imports += " (result " + parts[2] + ")"
+        }
+        imports += "))\n"
+    }
     let out = "(module\n" +
         "  (import \"env\" \"print_i64\" " +
         "(func $print_i64 (param i64)))\n" +
         "  (import \"env\" \"print_str\" " +
         "(func $print_str (param i32 i32)))\n" +
+        imports +
         "  (memory (export \"memory\") " + str(pages) + ")\n" +
         "  (global $gw_heap (mut i32) (i32.const " +
         str(heap) + "))\n" +
+        "  (global $gw_exc_active (mut i32) " +
+        "(i32.const 0))\n" +
+        "  (global $gw_exc_kind (mut i32) (i32.const 0))\n" +
+        "  (global $gw_exc_val (mut i64) (i64.const 0))\n" +
+        "  (global $gw_exc_msg (mut i32) (i32.const 0))\n" +
         runtime + functions
     let i = 0
     while i < len(ctx.data_texts) {

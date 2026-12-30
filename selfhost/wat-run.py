@@ -21,6 +21,8 @@ mistake here is a loud failure, never a silent pass.
 Usage: wat-run.py FILE.wat   (program output on stdout)
 """
 
+import json
+import re
 import struct
 import subprocess
 import sys
@@ -668,16 +670,187 @@ def assemble(text):
 
 HOST_JS = r"""
 const fs = require("fs");
+const { spawnSync } = require("child_process");
 const bytes = fs.readFileSync(process.argv[1]);
+const imports = JSON.parse(process.argv[2] || "[]");
 let instance = null;
+function mem() {
+  return new Uint8Array(instance.exports.memory.buffer);
+}
+function readStr(ptr) {
+  const m = mem();
+  const len = new DataView(m.buffer).getInt32(ptr, true);
+  return Buffer.from(m.subarray(ptr + 4, ptr + 4 + len))
+    .toString("utf8");
+}
+function allocBytes(buf) {
+  const ptr = instance.exports.gw_alloc(4 + buf.length);
+  const m = mem();
+  new DataView(m.buffer).setInt32(ptr, buf.length, true);
+  m.set(buf, ptr + 4);
+  return ptr;
+}
+function allocStr(text) {
+  return allocBytes(Buffer.from(text, "utf8"));
+}
+function allocResult(ok, text) {
+  const payload = allocStr(text);
+  const ptr = instance.exports.gw_alloc(20);
+  const view = new DataView(mem().buffer);
+  view.setInt32(ptr, 2, true);
+  view.setBigInt64(ptr + 4, ok ? 1n : 0n, true);
+  view.setBigInt64(ptr + 12, BigInt(payload), true);
+  return ptr;
+}
+const HTTP_CHILD = `
+const net = require("net");
+const [method, host, portS, path, hostport, body, ctype,
+  timeoutS] = process.argv.slice(1);
+const timeout = Math.max(1, Number(timeoutS));
+const chunks = [];
+let done = false;
+const sock = net.connect(Number(portS), host);
+function finish(code) {
+  if (done) return;
+  done = true;
+  if (code === 0) process.stdout.write(Buffer.concat(chunks));
+  process.exit(code);
+}
+sock.setTimeout(timeout, () => { sock.destroy(); finish(0); });
+sock.on("error", () => finish(chunks.length ? 0 : 2));
+sock.on("connect", () => {
+  let req;
+  if (method === "POST") {
+    req = "POST " + path + " HTTP/1.1\\r\\nHost: " + hostport +
+      "\\r\\nContent-Type: " + ctype +
+      "\\r\\nContent-Length: " + Buffer.byteLength(body) +
+      "\\r\\nConnection: close\\r\\n\\r\\n" + body;
+  } else {
+    req = "GET " + path + " HTTP/1.1\\r\\nHost: " + hostport +
+      "\\r\\nConnection: close\\r\\nUser-Agent: GwejhCode/0.8\\r\\n\\r\\n";
+  }
+  sock.write(req, (err) => { if (err) finish(3); });
+});
+sock.on("data", (chunk) => {
+  chunks.push(chunk);
+  const total = chunks.reduce((a, c) => a + c.length, 0);
+  if (total > 16777216) { sock.destroy(); finish(4); }
+});
+sock.on("end", () => finish(0));
+sock.on("close", () => finish(0));
+`;
+function httpRequest(method, url, body, ctype, timeoutMs) {
+  const httpsMsg = method === "POST"
+    ? "https not supported by std:http; use std:https"
+    : "https not supported by std:http; use TLS stack";
+  if (url.startsWith("https://")) {
+    return allocResult(false, httpsMsg);
+  }
+  if (!url.startsWith("http://")) {
+    return allocResult(false, "url must start with http://");
+  }
+  const rest = url.slice(7);
+  const slash = rest.indexOf("/");
+  const hostport = slash < 0 ? rest : rest.slice(0, slash);
+  const path = slash < 0 ? "/" : rest.slice(slash);
+  const colon = hostport.indexOf(":");
+  const host = colon < 0 ? hostport : hostport.slice(0, colon);
+  const port = colon < 0 ? 80
+    : parseInt(hostport.slice(colon + 1), 10);
+  if (!host || !(port >= 1 && port <= 65535)) {
+    return allocResult(false, "bad host or port");
+  }
+  const timeout = Number(timeoutMs);
+  const proc = spawnSync(process.execPath,
+    ["-e", HTTP_CHILD, method, host, String(port), path,
+     hostport, body, ctype, String(timeout)],
+    { timeout: Math.max(1000, timeout + 5000),
+      maxBuffer: 32 * 1024 * 1024 });
+  if (proc.status === 2 || proc.error) {
+    return allocResult(false, "connect failed");
+  }
+  if (proc.status === 3) {
+    return allocResult(false, "send failed");
+  }
+  if (proc.status === 4) {
+    return allocResult(false, "response too large");
+  }
+  if (proc.status !== 0) {
+    return allocResult(false, "connect failed");
+  }
+  const payload = allocBytes(proc.stdout || Buffer.alloc(0));
+  const ptr = instance.exports.gw_alloc(20);
+  const view = new DataView(mem().buffer);
+  view.setInt32(ptr, 2, true);
+  view.setBigInt64(ptr + 4, 1n, true);
+  view.setBigInt64(ptr + 12, BigInt(payload), true);
+  return ptr;
+}
+function printfHost(fmtPtr, ...args) {
+  const fmt = readStr(fmtPtr);
+  let ai = 0;
+  const out = fmt.replace(
+    /%([-+ 0#]*)(\d+)?(?:\.(\d+))?(ll|l)?([difgsc%])/g,
+    (whole, flags, width, prec, _len, conv) => {
+      if (conv === "%") return "%";
+      const arg = args[ai++];
+      let text;
+      if (conv === "s") text = readStr(arg);
+      else if (conv === "c") text = String.fromCharCode(
+        Number(arg) & 0xff);
+      else if (conv === "f") text = Number(arg).toFixed(
+        prec === undefined ? 6 : Number(prec));
+      else if (conv === "g") text = String(Number(arg));
+      else text = BigInt(arg).toString();
+      const w = width ? Number(width) : 0;
+      if (text.length < w) {
+        const pad = flags.includes("0") &&
+          !flags.includes("-") && conv !== "s"
+          ? "0".repeat(w - text.length)
+          : " ".repeat(w - text.length);
+        text = flags.includes("-") ? text + pad : pad + text;
+      }
+      return text;
+    });
+  process.stdout.write(out);
+  return BigInt(Buffer.byteLength(out));
+}
+const MATH = {
+  sqrt: Math.sqrt, floor: Math.floor, ceil: Math.ceil,
+  fabs: Math.abs, pow: Math.pow, sin: Math.sin,
+  cos: Math.cos, tan: Math.tan, asin: Math.asin,
+  acos: Math.acos, atan: Math.atan, atan2: Math.atan2,
+  log: Math.log, exp: Math.exp, trunc: Math.trunc,
+  round: (x) => Math.sign(x) * Math.round(Math.abs(x)),
+  hypot: Math.hypot, fmod: (a, b) => a % b,
+};
 const env = {
   print_i64: (v) => process.stdout.write(v.toString() + "\n"),
   print_str: (ptr, len) => {
-    const mem = new Uint8Array(instance.exports.memory.buffer);
+    const m = mem();
     process.stdout.write(
-      Buffer.from(mem.subarray(ptr, ptr + len)).toString("utf8") + "\n");
+      Buffer.from(m.subarray(ptr, ptr + len)).toString("utf8") + "\n");
   },
+  getenv: (ptr) => allocStr(process.env[readStr(ptr)] || ""),
+  printf: printfHost,
+  http_get: (url, timeout) =>
+    httpRequest("GET", readStr(url), "", "", timeout),
+  http_post: (url, body, ctype, timeout) => httpRequest(
+    "POST", readStr(url), readStr(body), readStr(ctype), timeout),
 };
+// Any other env import (a general extern) gets a stub of the
+// right shape: a known libm name computes, anything else
+// returns zero. A real host provides the symbol; this host
+// only has to let the module run deterministically.
+for (const imp of imports) {
+  if (env[imp.name]) continue;
+  if (MATH[imp.name]) {
+    env[imp.name] = MATH[imp.name];
+    continue;
+  }
+  const result = imp.results[0];
+  env[imp.name] = () => result === "i64" ? 0n : 0;
+}
 WebAssembly.instantiate(bytes, { env }).then(({ instance: inst }) => {
   instance = inst;
   if (typeof inst.exports.main === "function") inst.exports.main();
@@ -702,8 +875,23 @@ def main(argv):
     with tempfile.NamedTemporaryFile(suffix=".wasm") as tmp:
         tmp.write(binary)
         tmp.flush()
+        found = []
+        for match in re.finditer(
+                r'\(import "env" "([^"]+)" \(func \$[^\s()]+'
+                r'((?: \(param [^)]*\))*)'
+                r'((?: \(result [^)]*\))*)', text):
+            params = re.findall(r"\(param ([^)]*)\)",
+                                match.group(2))
+            results = re.findall(r"\(result ([^)]*)\)",
+                                 match.group(3))
+            found.append({
+                "name": match.group(1),
+                "params": " ".join(params).split(),
+                "results": " ".join(results).split(),
+            })
         proc = subprocess.run(
-            ["node", "-e", HOST_JS, tmp.name],
+            ["node", "-e", HOST_JS, tmp.name,
+             json.dumps(found)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     sys.stdout.buffer.write(proc.stdout)
     sys.stderr.buffer.write(proc.stderr)

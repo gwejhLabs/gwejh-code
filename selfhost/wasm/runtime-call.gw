@@ -173,6 +173,9 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
         wasm_need_helper(ctx, "arr")
         wasm_need_helper(ctx, "str_bytes")
     }
+    if wasm_list_has(ctx.helpers, "bytes_hex") {
+        wasm_need_helper(ctx, "alloc")
+    }
     if wasm_list_has(ctx.helpers, "i64_to_str") ||
         wasm_list_has(ctx.helpers, "str_concat") ||
         wasm_list_has(ctx.helpers, "arr") ||
@@ -258,6 +261,9 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
     }
     if wasm_list_has(ctx.helpers, "str_extra") {
         out += wasm_helper_str_extra()
+    }
+    if wasm_list_has(ctx.helpers, "bytes_hex") {
+        out += wasm_helper_bytes()
     }
     return out + generated
 }

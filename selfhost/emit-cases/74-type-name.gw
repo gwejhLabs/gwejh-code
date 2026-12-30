@@ -1,0 +1,23 @@
+record P { x: int }
+record Box[T] { v: T }
+enum E { A, B }
+fn side() -> int { print("side") return 1 }
+print(type_name(side()))
+print(type_name(P{x: 1}))
+print(type_name(Box[int]{v: 1}))
+print(type_name(E.A))
+let m: {str: int} = {}
+print(type_name(m))
+let t = (1, "a")
+print(type_name(t))
+let f = fn(x: int) -> int { return x }
+print(type_name(f))
+let r: (int, str)! = ok(1)
+print(type_name(r))
+print(type_name(bytes("x")))
+print(type_name([["a"]]))
+let o: int? = none
+print(type_name(o))
+fn g[T](x: T) -> str { return type_name(x) }
+print(g(1))
+print(g("s"))

@@ -269,17 +269,20 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
         is_extern: false})
 }
 
-// Extern declarations the Wasm host/runtime can honour
-// exactly: a small libc whitelist. Anything else is refused
-// by name rather than emitted as a dangling import.
+// Extern declarations: a small libc whitelist is emulated
+// exactly in-module (puts, strlen, labs, abs, atol); every
+// other extern becomes a host import env.<name> (a library
+// qualifier is accepted and ignored, since the host provides
+// the symbol). The host ABI carries int as i64, float as
+// f64, and bool/str/bytes/ptr as i32 (str/bytes a pointer to
+// the length-prefixed layout, allocated with the exported
+// gw_alloc when the host returns one). A variadic extern
+// imports once per call-site arity. Types outside that set
+// are refused by name.
 fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
     let rest = wasm_rest(node)
     let parts = split(rest, " ")
     let name = parts[len(parts) - 1]
-    if len(parts) > 1 {
-        wasm_fail("extern library function " + name)
-        return
-    }
     if wasm_find_fn(ctx, name) >= 0 {
         wasm_fail("duplicate function " + name)
         return
@@ -309,13 +312,25 @@ fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
             ret = wasm_resolve_type(ctx, wasm_rest(kid))
         }
     }
+    if ret == "" { ret = "void" }
     let sig = join(param_types, ",") + "->" + ret
-    let ok = (name == "puts" && sig == "str->int") ||
-        (name == "strlen" && sig == "str->int") ||
-        (name == "labs" && sig == "int->int") ||
-        (name == "abs" && sig == "int->int") ||
-        (name == "atol" && sig == "str->int")
-    if !ok || rest_param {
+    let host_ok = ret == "int" || ret == "float" ||
+        ret == "bool" || ret == "str" || ret == "bytes" ||
+        ret == "ptr" || ret == "void"
+    let pi = 0
+    while pi < len(param_types) {
+        let pty = param_types[pi]
+        if rest_param && pi == len(param_types) - 1 &&
+            wasm_is_array(pty) {
+            pty = wasm_elem_type(pty)
+        }
+        if pty != "int" && pty != "float" && pty != "bool" &&
+            pty != "str" && pty != "bytes" && pty != "ptr" {
+            host_ok = false
+        }
+        pi += 1
+    }
+    if !host_ok {
         wasm_fail("extern function " + name + " (" + sig +
             ") has no Wasm host equivalent")
         return
@@ -323,7 +338,7 @@ fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
     ctx.fns = append(ctx.fns, WasmFn{name: name,
         param_names: param_names, param_types: param_types,
         ret: ret, defaults: defaults, has_default: has_default,
-        body: nd_at(0, "body", "body"), rest: false,
+        body: nd_at(0, "body", "body"), rest: rest_param,
         is_async: false, is_extern: true})
 }
 

@@ -1,0 +1,2 @@
+import "std:http"
+print(http_serve(0, fn(m: str, p: str) -> str { return "ok" }, 0))

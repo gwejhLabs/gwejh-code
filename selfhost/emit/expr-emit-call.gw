@@ -1472,10 +1472,37 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             ".len ? " + arr_tmp + ".data[" + idx_tmp + "] : " +
             fb_tmp + "; })"
     }
+    if name == "type_name" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        let orig = node_type(node.kids[0], ctx)
+        let ty = orig
+        if starts_with(ty, "enum:") {
+            ty = substr(ty, 5, len(ty))
+        }
+        // Native spelling: maps are {str:V} with no space, a
+        // result with a str error is T! (not (T, str)!), and
+        // generic arguments join with ",".
+        ty = replace(ty, "{str: ", "{str:")
+        if ends_with(ty, ", str)!") &&
+            starts_with(ty, "(") {
+            ty = substr(ty, 1, len(ty) - 7) + "!"
+        }
+        if ty == "" || ty == "none" || ty == "[]" ||
+            ty == "{str:}" {
+            return emit_fail("type_name of a value whose " +
+                "type the emitter cannot name")
+        }
+        // The argument still evaluates (side effects), as
+        // natively; only its static type is reported.
+        let tmp = fresh(ctx, "tn")
+        return "({ " + decl_of(orig, tmp, ctx) + " = " +
+            emit_expr_want(node.kids[0], ctx, orig) +
+            "; (void)" + tmp + "; \"" + ty + "\"; })"
+    }
     if name in ["bytes",
         "list_dir", "file_size",
         "temp_dir", "env_set", "env_has", "assert",
-        "assert_eq", "type_name",
+        "assert_eq",
         "split_ws", "bool"] {
         return emit_fail("builtin " + name +
             " not supported yet in subset emit")

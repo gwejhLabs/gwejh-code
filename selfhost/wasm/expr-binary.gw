@@ -169,7 +169,8 @@ fn wasm_expr_binary(ctx: WasmCtx, node: Node) -> str {
     }
     let left = wasm_expr(ctx, node.kids[0], left_ty)
     let right = wasm_expr(ctx, node.kids[1], left_ty)
-    if op == "+" && left_ty == "str" {
+    if op == "+" && (left_ty == "str" ||
+        left_ty == "bytes") {
         wasm_need_helper(ctx, "str_concat")
         return left + right + "    call $gw_str_concat\n"
     }
