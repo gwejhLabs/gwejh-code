@@ -138,7 +138,7 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
     let wrap = sfx == "s" ?
         "return v;" :
         opt + " r; r.has = 1; r.val = v; return r;"
-    let none = sfx == "s" ?
+    let none_ret = sfx == "s" ?
         "return NULL;" :
         opt + " r; r.has = 0; r.val = " + zero + "; return r;"
     let out = "typedef struct { pthread_mutex_t mutex; " +
@@ -190,7 +190,7 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         " gw_chan_try_recv_" + sfx + "(" + chan + " *c) { " +
         elem + " v = " + zero + "; " +
         "if (gw_chan_try_" + sfx + "(c, &v)) { " + wrap + " } " +
-        none + " }\n"
+        none_ret + " }\n"
     out = out + "static __attribute__((unused)) " + opt +
         " gw_chan_recv_timeout_" + sfx + "(" + chan +
         " *c, long long timeout_ms) {\n" +
@@ -212,7 +212,7 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         "    int closed = c->closed;\n" +
         "    pthread_mutex_unlock(&c->mutex);\n" +
         "    if (closed) gw_throw_str(\"recv on closed channel\");\n" +
-        "    " + none + "\n}\n"
+        "    " + none_ret + "\n}\n"
     out = out + "static __attribute__((unused)) long long " +
         "gw_chan_len_" + sfx + "(" + chan + " *c) { " +
         "pthread_mutex_lock(&c->mutex); long long len = c->len; " +
