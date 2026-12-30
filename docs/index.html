@@ -222,6 +222,28 @@ footer{margin-top:36px}
 @media(prefers-reduced-motion:reduce){
 html{scroll-behavior:auto}
 }
+
+/* winter edition: snowfall over the blueprint, identity unchanged */
+#snow{position:fixed;inset:0;pointer-events:none;z-index:60}
+.masthead{box-shadow:inset 0 6px 0 #EAF6FF}
+.winter-tag{font-family:var(--mono);font-size:.78rem;font-weight:700;
+color:var(--cyan);border:2px solid var(--cyan);padding:2px 8px;white-space:nowrap}
+/* live project numbers */
+.st-grid{display:grid;gap:0;border-top:2px solid var(--line)}
+.st-row{display:grid;gap:4px 24px;padding:16px 0;border-bottom:1px solid var(--line)}
+@media(min-width:820px){.st-row{grid-template-columns:220px minmax(0,1fr)}}
+.st-row h3{font-size:1.05rem}
+.st-big{font-family:var(--mono);font-weight:800;font-size:1.6rem;color:var(--amber)}
+.st-note{color:var(--muted);max-width:44em}
+.st-langs{list-style:none;display:grid;gap:8px;max-width:560px}
+.st-langs li{display:grid;grid-template-columns:96px minmax(0,1fr) 64px;gap:12px;
+align-items:center;font-family:var(--mono);font-size:.9rem}
+.st-bar{height:12px;border:1px solid var(--line-strong);background:var(--code-bg)}
+.st-bar i{display:block;height:100%;background:var(--amber)}
+.st-team{list-style:none;display:grid;gap:12px}
+.st-team li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.st-team img{border:2px solid var(--line-strong);background:#fff}
+.st-team span{color:var(--muted);font-family:var(--mono);font-size:.86rem}
 </style>
 </head>
 <body>
@@ -231,6 +253,7 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <header class="masthead">
 <div class="wrap mast-in">
 <a class="wordmark" href="#home"><img src="logo.svg" alt="" width="36" height="36">gwejh<b>Code</b></a>
+<span class="winter-tag" data-id="edisi winter" data-en="winter edition">winter edition</span>
 <span class="mast-meta">v1.7.0 · Linux x86-64 · Apache-2.0</span>
 <nav class="main" aria-label="Main">
 <a href="#language" data-id="Bahasa" data-en="Language">Language</a>
@@ -612,6 +635,47 @@ data-en="prints a runnable syntax summary that works as context. One-line errors
 </details>
 </div>
 </section>
+
+<section id="project" aria-labelledby="project-h">
+<div class="wrap">
+<div class="sec-head"><span class="sec-no">§9</span>
+<h2 id="project-h" data-id="Proyek ini, angka langsung dari GitHub"
+data-en="This project, live from GitHub">This project, live from GitHub</h2></div>
+<p class="sec-intro" data-id="Bintang, bahasa, dan tim diambil langsung dari API publik GitHub saat halaman dibuka. Angka cadangan di bawah adalah potret terverifikasi 30 Des 2026 kalau API tidak terjangkau."
+data-en="Stars, languages, and the team are fetched live from the public GitHub API when this page opens. The fallback figures below are a verified snapshot from 30 Dec 2026 if the API is unreachable.">Stars, languages, and the team are fetched live from the public GitHub API when this page opens. The fallback figures below are a verified snapshot from 30 Dec 2026 if the API is unreachable.</p>
+<div class="st-grid">
+<div class="st-row"><h3 data-id="Total pengunjung" data-en="Total visitors">Total visitors</h3>
+<div><span class="st-big" id="st-visitors">—</span>
+<p class="st-note" data-id="Kunjungan terhitung sejak penghitung dipasang 30 Des 2026, satu hitungan per sesi browser. GitHub Pages tidak menyediakan jumlah pengunjung sepanjang masa, jadi angka sebelum tanggal itu memang tidak ada, bukan disembunyikan."
+data-en="Visits counted since the counter was installed on 30 Dec 2026, one count per browser session. GitHub Pages provides no all-time visitor total, so visits before that date are uncounted, not hidden.">Visits counted since the counter was installed on 30 Dec 2026, one count per browser session. GitHub Pages provides no all-time visitor total, so visits before that date are uncounted, not hidden.</p></div></div>
+<div class="st-row"><h3 data-id="Bintang repo" data-en="Repository stars">Repository stars</h3>
+<div><span class="st-big" id="st-stars">0</span>
+<p class="st-note"><a href="https://github.com/gwejhLabs/gwejh-code">gwejhLabs/gwejh-code</a> ·
+<span id="st-forks">0</span> <span data-id="fork" data-en="forks">forks</span> ·
+<span data-id="push terakhir" data-en="last push">last push</span> <span id="st-updated">2026-12-30</span></p></div></div>
+<div class="st-row"><h3 data-id="Bahasa repo" data-en="Repository languages">Repository languages</h3>
+<div><ul class="st-langs" id="st-langs">
+<li><span>Rust</span><span class="st-bar"><i style="width:68.4%"></i></span><b>68.4%</b></li>
+<li><span>C</span><span class="st-bar"><i style="width:28.1%"></i></span><b>28.1%</b></li>
+<li><span>Shell</span><span class="st-bar"><i style="width:2.9%"></i></span><b>2.9%</b></li>
+<li><span>JavaScript</span><span class="st-bar"><i style="width:1.5%"></i></span><b>0.6%</b></li>
+<li><span>Makefile</span><span class="st-bar"><i style="width:1.5%"></i></span><b>0.05%</b></li>
+</ul>
+<p class="st-note" data-id="Menurut GitHub Linguist. Program .gw belum dikenal Linguist, jadi bahasa Gwejh Code sendiri belum terhitung di sini."
+data-en="As measured by GitHub Linguist. .gw programs are not known to Linguist yet, so Gwejh Code itself is not counted here.">As measured by GitHub Linguist. .gw programs are not known to Linguist yet, so Gwejh Code itself is not counted here.</p></div></div>
+<div class="st-row"><h3 data-id="Tim pengembang" data-en="Development team">Development team</h3>
+<div><p class="st-note"><a href="https://github.com/gwejhLabs">gwejhLabs</a>
+<span data-id="organisasi" data-en="organization">organization</span> ·
+<span id="st-org-repos">3</span> <span data-id="repo publik" data-en="public repositories">public repositories</span> ·
+<span id="st-org-followers">1</span> <span data-id="pengikut" data-en="followers">followers</span></p>
+<ul class="st-team" id="st-team">
+<li><a href="https://github.com/RFL-KSPULLX">RFL-KSPULLX</a><span>2 contributions</span></li>
+</ul>
+<p class="st-note" data-id="Kontributor publik yang dicatat GitHub untuk repo ini. Anggota organisasi yang profilnya privat tidak tampil di API publik."
+data-en="Public contributors GitHub records for this repository. Organization members with private profiles do not appear in the public API.">Public contributors GitHub records for this repository. Organization members with private profiles do not appear in the public API.</p></div></div>
+</div>
+</div>
+</section>
 </main>
 
 <footer>
@@ -679,6 +743,79 @@ document.execCommand('copy');ta.remove();done()}
 }
 setLang((function(){try{return localStorage.getItem('gwejh-lang')||'en'}
 catch(e){return 'en'}})());
+
+/* winter: gentle snowfall, off for reduced motion */
+(function(){
+var c=document.createElement('canvas');c.id='snow';c.setAttribute('aria-hidden','true');
+document.body.appendChild(c);var x=c.getContext('2d'),W,H,flakes=[],run=true;
+var reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function size(){W=c.width=window.innerWidth;H=c.height=window.innerHeight}
+size();window.addEventListener('resize',size);
+var N=Math.min(90,Math.max(35,Math.floor(window.innerWidth/14)));
+for(var i=0;i<N;i++)flakes.push({x:Math.random()*2000,y:Math.random()*1200,
+r:.8+Math.random()*2.2,s:.35+Math.random()*.9,p:Math.random()*6.28});
+function draw(t){x.clearRect(0,0,W,H);
+for(var i=0;i<flakes.length;i++){var f=flakes[i];
+var px=(f.x+Math.sin(t/1600+f.p)*18)%(W+20)-10,py=f.y%(H+20)-10;
+x.beginPath();x.arc(px,py,f.r,0,6.29);x.fillStyle='rgba(234,246,255,.9)';x.fill();
+if(f.r>2.2){x.strokeStyle='rgba(103,232,249,.55)';x.lineWidth=1;x.beginPath();
+x.moveTo(px-f.r*2,py);x.lineTo(px+f.r*2,py);
+x.moveTo(px,py-f.r*2);x.lineTo(px,py+f.r*2);x.stroke()}}
+if(run&&!reduced)requestAnimationFrame(draw)}
+requestAnimationFrame(draw);
+document.addEventListener('visibilitychange',function(){
+run=!document.hidden;if(run&&!reduced)requestAnimationFrame(draw)});
+})();
+
+/* live project numbers: GitHub public API + visit counter */
+(function(){
+var REPO='gwejh-code',KEY='gwejh-code';
+function set(id,v){var e=document.getElementById(id);if(e)e.textContent=v}
+function num(n){return Number(n).toLocaleString('en-US')}
+try{
+var counted=sessionStorage.getItem('visit-counted-'+KEY);
+var mode=counted?'get':'hit';
+fetch('https://abacus.jasoncameron.dev/'+mode+'/gwejhlabs.github.io/'+KEY)
+.then(function(r){return r.json()}).then(function(d){
+if(d&&typeof d.value==='number'){set('st-visitors',num(d.value));
+try{sessionStorage.setItem('visit-counted-'+KEY,'1')}catch(e){}}})
+.catch(function(){});
+}catch(e){}
+fetch('https://api.github.com/repos/gwejhLabs/'+REPO)
+.then(function(r){return r.json()}).then(function(d){
+if(d&&typeof d.stargazers_count==='number'){
+set('st-stars',num(d.stargazers_count));
+set('st-forks',num(d.forks_count));
+set('st-updated',String(d.pushed_at||'').slice(0,10));}})
+.catch(function(){});
+fetch('https://api.github.com/repos/gwejhLabs/'+REPO+'/languages')
+.then(function(r){return r.json()}).then(function(d){
+var keys=Object.keys(d||{});if(!keys.length)return;
+var total=keys.reduce(function(a,k){return a+d[k]},0);
+var html=keys.sort(function(a,b){return d[b]-d[a]}).map(function(k){
+var p=(d[k]/total*100);
+return '<li><span>'+k+'</span><span class="st-bar"><i style="width:'+
+Math.max(p,1.5).toFixed(1)+'%"></i></span><b>'+
+(p<0.1?p.toFixed(2):p.toFixed(1))+'%</b></li>'}).join('');
+var e=document.getElementById('st-langs');if(e)e.innerHTML=html;})
+.catch(function(){});
+fetch('https://api.github.com/repos/gwejhLabs/'+REPO+'/contributors?per_page=100')
+.then(function(r){return r.json()}).then(function(d){
+if(!Array.isArray(d))return;
+var users=d.filter(function(u){return u.type==='User'});
+if(!users.length)return;
+var e=document.getElementById('st-team');if(!e)return;
+e.innerHTML=users.map(function(u){
+return '<li><img src="'+u.avatar_url+'" alt="" width="40" height="40" loading="lazy">'+
+'<a href="'+u.html_url+'">'+u.login+'</a><span>'+u.contributions+
+' contributions</span></li>'}).join('');})
+.catch(function(){});
+fetch('https://api.github.com/orgs/gwejhLabs')
+.then(function(r){return r.json()}).then(function(d){
+if(d&&d.login){set('st-org-repos',num(d.public_repos));
+set('st-org-followers',num(d.followers));}})
+.catch(function(){});
+})();
 </script>
 </body>
 </html>
