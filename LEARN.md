@@ -1,3 +1,25 @@
+## Version 1.7.4 — std inlining, GC/generics, wide Wasm, full LSP in gwc
+
+The C emitter inlines the remaining pure `std:` source modules
+(set, csv, hash, fuzzy, stack, deque, dotenv, retry, validate,
+semver, cache, heap, sql, and siblings) and gains the GC/arena
+builtins, wider generic patterns, float/bool payloads and
+channels, and spawn capture assignment; it passes 42/43 measured
+examples (emit corpus 97/31), with only the variadic parameters
+in `foundations.gw` still rejected and `regex_match` limited to
+a literal POSIX-ERE-compatible subset. The Wasm subset covers
+records, enums, maps, optionals, results, tuples, `match`, and
+closures (14 cases match `gw wasm`, 2 supersets match `gw run`,
+7 rejected: generic/inherited records, imports, capture
+mutation, unannotated lambdas, string indexing), and `gwc lsp`
+is full — hover, completion, definition, references, rename,
+document symbols, semantic tokens, precise diagnostics
+(117/120 exact; 3 differ on `std:` import collisions). Still a
+subset: git/registry packages are refused, the native backend
+and runtime have no `.gw` counterpart, and the first `gwc`
+binary still comes from the Rust bootstrap (fixed points:
+emitter 1,903,755 bytes, `gwc` 3,026,761 bytes).
+
 ## Version 1.7.3 — checker parity, wider emitter, fmt/pkg/lsp and Wasm in gwc
 
 The `.gw` checker agrees with `gw check` on the full measured corpus

@@ -1946,3 +1946,24 @@ import `std:` yang belum didukung, builtin arena GC, dan tuple
 generik tetap penolakan emitter, paket git/registry dan fitur LSP
 lanjutan belum diimplementasikan, dan binary `gwc` pertama tetap
 dari bootstrap Rust.
+
+## 64. Versi 1.7.4 — inline std, GC/generics, Wasm luas, LSP penuh di gwc
+
+Emitter C meng-inline sisa modul sumber `std:` murni (set, csv,
+hash, fuzzy, stack, deque, dotenv, retry, validate, semver,
+cache, heap, sql, dan saudaranya) dan dapat builtin GC/arena,
+pola generik lebih luas, payload dan channel float/bool, serta
+assign capture di spawn; lulus 42/43 contoh terukur (korpus emit
+97/31), hanya parameter variadic di `foundations.gw` yang masih
+ditolak dan `regex_match` terbatas subset literal kompatibel
+POSIX-ERE. Subset Wasm mencakup record, enum, map, optional,
+result, tuple, `match`, dan closure (14 kasus cocok `gw wasm`,
+2 superset cocok `gw run`, 7 ditolak: record generik/turunan,
+import, mutasi capture, lambda tanpa anotasi, pengindeksan
+string), dan `gwc lsp` sudah penuh — hover, completion,
+definition, references, rename, document symbols, semantic
+tokens, diagnostik presisi (117/120 persis; 3 berbeda soal
+tabrakan import `std:`). Masih subset: paket git/registry
+ditolak, backend native dan runtime belum punya padanan `.gw`,
+dan binary `gwc` pertama tetap dari bootstrap Rust (titik tetap:
+emitter 1.903.755 byte, `gwc` 3.026.761 byte).

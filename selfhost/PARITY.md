@@ -1,113 +1,99 @@
 # Self-hosting parity inventory
 
-Measured 2026-12-30 on lane gw174-n (base 1.7.3 `5f3c44f`)
-with `sh selfhost/measure-parity.sh`: emitter pass=40 reject=3
+Measured 2026-12-30 on the merged 1.7.4 self-hosting batch
+(lanes gw174-n std inlining, gw174-o Wasm widening, gw174-p
+full LSP, and gw174-q GC/generics, base 1.7.3 `5f3c44f`) with
+`sh selfhost/measure-parity.sh`: emitter pass=42 reject=1
 wrong=0 skip=5 of 43 measured examples (48 in total); checker
-agree=48 disagree=0 of 48 examples. That lane inlines the
-remaining pure `std:` source modules into the emitter
-(`emit/std-sources.gw`, copied exactly from the `STD_*`
-constants in `src/main.rs`: set, csv, hash, fuzzy, stack,
-deque, dotenv, retry, validate, semver, cache, heap, sql, plus
-their sibling modules config, log, ui, image, audio, glob,
-graph, unionfind, bitset, roman, money, geo, units, ratelimit,
-diff, bloom, trie), merging records, consts, enums,
-interfaces/traits, and externs as well as functions, with
-clear duplicate-name rejections. `std:sql` resolves libsqlite3
-through `dlopen` on the runtime soname instead of a `-lsqlite3`
-link flag. Supporting emitter work: int bitwise operators,
-float math builtins, `pad_start`/`pad_end`, `input`,
-`read_bytes`/`write_bytes`, `bytes(chr(n))` keeping a NUL byte,
-`sha256`/`hex`/`unhex`, `regex_match` for a literal
+agree=48 disagree=0 of 48 examples. The one remaining example
+reject is the variadic parameters in `foundations.gw` (first
+refusal: `type parameter [int]`). The 5 skips are the HTTPS
+client, the two localhost HTTP servers, the SDL example, and
+`stdlib.gw`, which emits, compiles, and runs but whose
+`std:log` line carries a millisecond timestamp, so stdout can
+never match byte for byte between two runs; the measured diff
+is the timestamp alone. The `gc.gw` pass normalizes digits on
+its first five lines, because arena byte counts and gc_stats
+numbers are implementation-defined; its labels and final
+saved-chain total match exactly. Emit corpus: 97 positive
+cases match `gw run` byte for byte, 31 negative cases rejected
+clearly (3 in emit-cases/reject/: an FFI record object, the
+unsupported `std:http` import, and a NUL byte in a `str`
+literal; 28 in emit-cases/reject-invalid/); `check-emit.sh`
+passes. Lane gw174-n inlines the remaining pure `std:` source
+modules into the emitter (`emit/std-sources.gw`, copied exactly
+from the `STD_*` constants in `src/main.rs`: set, csv, hash,
+fuzzy, stack, deque, dotenv, retry, validate, semver, cache,
+heap, sql, plus their sibling modules config, log, ui, image,
+audio, glob, graph, unionfind, bitset, roman, money, geo,
+units, ratelimit, diff, bloom, trie), merging records, consts,
+enums, interfaces/traits, and externs as well as functions,
+with clear duplicate-name rejections; `std:sql` resolves
+libsqlite3 through `dlopen` on the runtime soname instead of a
+`-lsqlite3` link flag. Supporting emitter work: int bitwise
+operators, float math builtins, `pad_start`/`pad_end`,
+`input`, `read_bytes`/`write_bytes`, `bytes(chr(n))` keeping a
+NUL byte, `sha256`/`hex`/`unhex`, `regex_match` for a literal
 POSIX-ERE-compatible pattern subset with literal `i`/`m` flags
 (anything else rejects clearly), and generic unification and
-substitution through fn/result/optional/map/tuple types (which
-also moved the generic-tuple case from reject to positive).
-`examples/stdlib.gw` moved from reject to skip: it emits,
-compiles, and runs, but its `std:log` line carries a
-millisecond timestamp, so stdout can never match byte for byte
-between two runs; the measured diff is the timestamp alone.
-The 3 remaining example rejects are variadic parameters in
-`foundations.gw` (first refusal: `type parameter [int]`), the
-GC arena builtins in `gc.gw` (first refusal: `arena_used`), and
-a generic method with its own type parameters in
-`generics.gw`. Emit corpus: 86 positive cases match `gw run`
-byte for byte, 41 negative cases rejected clearly (13 in
-emit-cases/reject/, 28 in emit-cases/reject-invalid/);
-`check-emit.sh` passes. The previous measurement, on the
-merged 1.7.3 self-hosting batch (lanes gw173-j checker parity,
-gw173-k emitter widening, gw173-l fmt/pkg/lsp, and gw173-m Wasm
-subset, base 1.7.2 `b483b88`), was emitter pass=28 reject=16
-wrong=0 skip=4 of 44 measured examples, checker agree=48
-disagree=0, with an 84-positive / 42-negative emit corpus. `selfhost/check.sh` passes with
-Measured 2026-12-30 on lane gw174-q (base 1.7.3 `5f3c44f`,
-emitter widening: GC/arena builtins, generic tuple/fn-type/
-method-type/default/optional-record patterns, float/bool
-exception payloads, bool/float channels, float match, spawn
-capture assignment, maps of optional records) with
-`sh selfhost/measure-parity.sh`: emitter pass=30 reject=14
-wrong=0 skip=4 of 44 measured examples (48 in total); checker
-agree=48 disagree=0 of 48 examples. The gc.gw pass normalizes
-digits on its first five lines, because arena byte counts and
-gc_stats numbers are implementation-defined; its labels and
-final saved-chain total match exactly. Emit corpus: 96 positive
-cases match `gw run` byte for byte, 31 negative cases rejected
-clearly (3 in emit-cases/reject/, 28 in
-emit-cases/reject-invalid/). The previous 1.7.3 measurement was
-pass=28 reject=16 wrong=0 with an 84/42 corpus. `selfhost/check.sh` passes with
-
-parser AST byte-identical on 120 files and checker agreement on
-229 cases; checker parity on the gw173-j lane measured
-agree=128 disagree=0 over examples/*.gw (48) plus guide.gw and
-guide-mini.gw, the then-77 selfhost/emit-cases/*.gw, and the
-cyclic emit-cases/import/main.gw, with the 120 negative
-selfhost/cases/*.gw rejected by both with the same core message.
-That closed the eight emit-valid checker rejections (array
-concatenation, Future[T]/Channel[T] annotations, str_ptr, std
-record field defaults such as Queue.head) plus inferred returns
-tracking locals, for-pair over maps yielding int index and str
-key, import cycles loading once like Rust, and a complete
-builtin signature table (241 names: argument types, arity,
-result type). The emitter now also covers `pkg:` imports, maps
-of scalar/optional-scalar arrays, maps of optional/result
-scalars and enums, arrays of optionals/results, boxed results
-of containers, optional enum/array/bytes/record values with
-`?.` access, effects (`needs`/`provide`), functions named like
-C keywords, FFI libraries beyond libc/libm through `gw-link`
-markers, and a clear rejection for a NUL byte in a `str`
-literal (`bytes(...)` keeps NUL data; a runtime-built NUL in a
-`str` still truncates in the C representation). Lane gw174-q
-added the GC/arena builtins over the emitted mark-sweep heap
-(after a thread has spawned, `gc_collect` returns -1 and
-`arena_reset` refuses, since other threads' stacks cannot be
-scanned), generic tuple/fn-type/map/optional/result patterns,
-method type parameters, generic default parameters, optional
-generic records with `?.` access, maps of optional plain and
-generic records, float/bool throw/catch payloads, bool/float
-channels, float match, and spawn closures assigning captured
-variables through shared heap cells; generic records inside
-tuple, fn, or array types are refused clearly instead of
-emitting C that names a typedef before it exists. `gwc` also carries `fmt`, local-folder
-
-`pkg`, and a basic `lsp` (`check-tools.sh` passes against `gw`)
-and `emit-wasm` for the `wasm.gw` subset (`check-wasm.sh`: 11
-positive cases match `gw wasm` output byte for byte under one
-host, the template case matches `gw run` as a measured
-superset, 8 reject cases refused clearly; records, enums,
-maps, optionals, results, closures, imports, `match`, tuples,
-and string indexing are refused by name). Bootstrap stage 2
-reaches the fixed point: compiler A (built by the Rust `gw`)
-emits the emitter source, compiler B built from that C emits it
-again, stage2.c == stage3.c byte for byte (1,696,698 bytes on
-lane gw174-q), and stage1.c matches stage2.c as well. Stage 3
-probes pass 4/4 as-is files (checker, driver, parser, lexer).
-The unified `gwc` fixed point also holds with tools and Wasm
-merged in: `check-gwc.sh` stage2.c == stage3.c byte for byte
-(2,486,704 bytes), stage1.c matching as well, and compiler B
-checks/builds/runs without Rust. The tables below are the older
-1.6.7-era measurement and are kept
-as history, not current state. Nothing in this file is a target or a
-promise; every number here came from running the commands and recording the
-exit code and first output line.
+substitution through fn/result/optional/map/tuple types. Lane
+gw174-q added the GC/arena builtins over the emitted
+mark-sweep heap (after a thread has spawned, `gc_collect`
+returns -1 and `arena_reset` refuses, since other threads'
+stacks cannot be scanned), generic tuple/fn-type/map/optional/
+result patterns, method type parameters, generic default
+parameters, optional generic records with `?.` access, maps of
+optional plain and generic records, float/bool throw/catch
+payloads, bool/float channels, float match, and spawn closures
+assigning captured variables through shared heap cells;
+generic records inside tuple, fn, or array types are refused
+clearly instead of emitting C that names a typedef before it
+exists. Lane gw174-o widened the Wasm subset to records with
+methods and field defaults, enums, `{str: V}` maps, optionals,
+results, tuples, `match`, `if let` / `if ok`, `try`, `??`,
+`?.`, destructuring lets, and closures; `check-wasm.sh` passes
+with 14 positive cases matching `gw wasm` output byte for byte
+under one host, 2 superset cases (string interpolation,
+tuples/closures) matching `gw run`, and 7 reject cases refused
+clearly (capture mutation, captured assignment, generic
+record, inherited record, import, lambda without a return
+annotation, string indexing). Lane gw174-p made `gwc lsp`
+full: initialize with the Rust capabilities, diagnostics with
+the Rust range, code, and message (the checker reports
+`error: CODE@byte: message` over `Node.pos`), formatting,
+hover, completion, definition, references, rename, document
+symbols, and semantic tokens; measured against the Rust server
+over the 120 `cases/*.gw` documents, 117 diagnostics match
+exactly and the other 3 are `std:` import collisions that
+`gwc` reports because it follows imports when checking a
+document, where the Rust server checks the single document
+only. `check-tools.sh` passes against `gw` (fmt, local-folder
+pkg, and the full LSP session reply for reply). `check.sh`
+passes with parser AST byte-identical on 136 files and checker
+agreement on 229 cases. Bootstrap stage 2 reaches the fixed
+point: compiler A (built by the Rust `gw`) emits the emitter
+source, compiler B built from that C emits it again, stage2.c
+== stage3.c byte for byte (1,903,755 bytes), and stage1.c
+matches stage2.c as well. Stage 3 probes pass 4/4 as-is files
+(checker, driver, parser, lexer). The unified `gwc` fixed
+point also holds with std inlining, tools, and Wasm merged in:
+`check-gwc.sh` stage2.c == stage3.c byte for byte (3,026,761
+bytes), stage1.c matching as well, and compiler B
+checks/builds/runs without Rust. The previous measurement, on
+the merged 1.7.3 batch (base 1.7.2 `b483b88`), was emitter
+pass=28 reject=16 wrong=0 skip=4 of 44 measured examples,
+checker agree=48 disagree=0, an 84-positive / 42-negative emit
+corpus, parser 120 files, and a `gwc` fixed point of 2,399,205
+bytes. Still a subset, not 100% self-hosting: variadic
+parameters, the `regex_match` subset boundary, the Wasm
+refusals above, the 3/120 LSP diagnostic differences,
+git/registry package sources, and the native backend and
+runtime have no `.gw` counterpart, and producing the first
+`gwc` binary still needs the Rust bootstrap. The tables below
+are the older 1.6.7-era measurement and are kept as history,
+not current state. Nothing in this file is a target or a
+promise; every number here came from running the commands and
+recording the exit code and first output line.
 
 ## Method
 

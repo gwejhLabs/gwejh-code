@@ -4,7 +4,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.7.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.7.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -75,7 +75,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.7.3
+./gw --version  # Gwejh Code 1.7.4
 ```
 
 ## Quick start
@@ -189,7 +189,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.7.3 is an early release aimed at small CLI programs, with
+Version 1.7.4 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -236,7 +236,7 @@ stated plainly so you can decide whether the language fits your program.
   over those types. Bool prints as 1/0 through the host imports,
   and division by zero or a missing map key traps. Everything
   else errors by name; see `examples/wasm.gw` through
-  `examples/wasm10.gw`.
+  `examples/wasm12.gw`.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -245,6 +245,53 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.7.4** — self-hosting batch: the remaining pure `std:`
+  source modules inlined into the C emitter, GC/arena builtins
+  and wider generics, a wide Wasm subset, and a full LSP in
+  `gwc`. The emitter now inlines set, csv, hash, fuzzy, stack,
+  deque, dotenv, retry, validate, semver, cache, heap, and sql
+  plus their sibling modules (config, log, ui, image, audio,
+  glob, graph, unionfind, bitset, roman, money, geo, units,
+  ratelimit, diff, bloom, trie) from `emit/std-sources.gw`,
+  with `std:sql` resolving libsqlite3 through `dlopen`, and
+  gains int bitwise operators, float math builtins, `input`,
+  `read_bytes`/`write_bytes`, `sha256`/`hex`/`unhex`, the
+  GC/arena builtins over the emitted mark-sweep heap, generic
+  tuple/fn-type/method-type/default/optional-record patterns,
+  float/bool throw/catch payloads, bool/float channels, float
+  `match`, spawn closures assigning captures, and maps of
+  optional records. It passes 42 of 43 measured examples
+  (1 rejected clearly, 5 skipped, 0 wrong; emit corpus 97
+  positive cases match `gw run` byte for byte, 31 rejected
+  clearly) and the checker agrees 48/48 on the examples
+  (`check.sh`: 136 parser files byte-identical to `gw ast`,
+  229 checker cases). `gwc emit-wasm` now covers records,
+  enums, `{str: V}` maps, optionals, results, tuples, `match`,
+  and closures (14 cases match `gw wasm` output byte for byte
+  under one host, 2 superset cases match `gw run`, 7 cases
+  rejected clearly), and `gwc lsp` answers initialize,
+  diagnostics with the Rust range/code/message, formatting,
+  hover, completion, definition, references, rename, document
+  symbols, and semantic tokens (117 of 120 measured case
+  diagnostics match the Rust server exactly). Still a subset,
+  not 100% self-hosting: the one remaining measured example
+  reject is the variadic parameters in `foundations.gw`;
+  `regex_match` in the emitter is only a literal
+  POSIX-ERE-compatible subset with literal `i`/`m` flags;
+  the Wasm subset refuses generic and inherited records,
+  imports, capture mutation, lambdas without a return
+  annotation, and string indexing by name; 3 of the 120 LSP
+  diagnostics differ because `gwc` follows `std:` imports
+  when checking a document where the Rust server checks the
+  single document only; `pkg` refuses git/registry sources;
+  the native backend and runtime have no `.gw` counterpart;
+  and producing the first `gwc` binary still needs the Rust
+  bootstrap. Measured: `check.sh` (including `check-emit.sh`
+  and the emitter fixed point, 1,903,755 bytes, stage-3
+  probes 4/4), `check-wasm.sh`, `check-tools.sh`,
+  `check-gwc.sh` (fixed point 3,026,761 bytes), and
+  `measure-parity.sh` pass as recorded in
+  `selfhost/PARITY.md`.
 - **1.7.3** — self-hosting batch: checker parity, a wider C
   emitter, and `fmt` / local `pkg` / basic `lsp` / `emit-wasm`
   inside the unified `gwc`. The `.gw` checker now agrees with

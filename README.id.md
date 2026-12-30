@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.7.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.7.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -78,7 +78,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.7.3
+./gw --version  # Gwejh Code 1.7.4
 ```
 
 ## Langsung coba
@@ -192,7 +192,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.7.3 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.7.4 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -228,7 +228,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   `is_none`, `unwrap_or`). Bool tercetak 1/0 lewat import host,
   dan pembagian nol atau kunci map yang tidak ada membuat modul
   trap. Sisanya error menyebut konstruksinya; lihat
-  `examples/wasm.gw` sampai `examples/wasm10.gw`.
+  `examples/wasm.gw` sampai `examples/wasm12.gw`.
 - Pemeriksaan ownership hanya definite-move, tanpa lifetime:
   `borrow xs` berlaku satu statement dan nilai pinjamannya nilai
   biasa. Variabel yang di-move di satu cabang saja dianggap hidup
@@ -237,6 +237,51 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.7.4** — batch self-hosting: sisa modul sumber `std:`
+  murni di-inline ke emitter C, builtin GC/arena dan generics
+  lebih luas, subset Wasm yang luas, dan LSP penuh di `gwc`.
+  Emitter kini meng-inline set, csv, hash, fuzzy, stack,
+  deque, dotenv, retry, validate, semver, cache, heap, dan sql
+  plus modul saudaranya (config, log, ui, image, audio, glob,
+  graph, unionfind, bitset, roman, money, geo, units,
+  ratelimit, diff, bloom, trie) dari `emit/std-sources.gw`,
+  dengan `std:sql` me-resolve libsqlite3 lewat `dlopen`, dan
+  dapat operator bitwise int, builtin matematika float,
+  `input`, `read_bytes`/`write_bytes`, `sha256`/`hex`/`unhex`,
+  builtin GC/arena di atas heap mark-sweep hasil emit, pola
+  generik tuple/fn-type/method-type/default/optional-record,
+  payload throw/catch float/bool, channel bool/float, `match`
+  float, closure spawn yang meng-assign capture, dan map
+  berisi record opsional. Emitter lulus 42 dari 43 contoh
+  terukur (1 ditolak jelas, 5 dilewati, 0 salah; korpus emit
+  97 kasus positif cocok `gw run` byte-per-byte, 31 ditolak
+  jelas) dan checker sepakat 48/48 pada contoh (`check.sh`:
+  136 berkas parser identik byte-per-byte dengan `gw ast`,
+  229 kasus checker). `gwc emit-wasm` kini mencakup record,
+  enum, map `{str: V}`, optional, result, tuple, `match`, dan
+  closure (14 kasus cocok keluaran `gw wasm` byte-per-byte di
+  host yang sama, 2 kasus superset cocok `gw run`, 7 kasus
+  ditolak jelas), dan `gwc lsp` menjawab initialize,
+  diagnostics dengan range/code/message Rust, formatting,
+  hover, completion, definition, references, rename, document
+  symbols, dan semantic tokens (117 dari 120 diagnostik kasus
+  terukur cocok persis dengan server Rust). Masih subset,
+  bukan self-hosting 100%: satu-satunya sisa penolakan contoh
+  terukur adalah parameter variadic di `foundations.gw`;
+  `regex_match` di emitter hanya subset literal yang kompatibel
+  POSIX-ERE dengan flag literal `i`/`m`; subset Wasm menolak
+  record generik dan turunan, import, mutasi capture, lambda
+  tanpa anotasi return, dan pengindeksan string dengan menyebut
+  namanya; 3 dari 120 diagnostik LSP berbeda karena `gwc`
+  mengikuti import `std:` saat memeriksa dokumen sedangkan
+  server Rust memeriksa dokumen tunggal saja; `pkg` menolak
+  sumber git/registry; backend native dan runtime belum punya
+  padanan `.gw`; dan binary `gwc` pertama tetap butuh bootstrap
+  Rust. Terukur: `check.sh` (termasuk `check-emit.sh` dan titik
+  tetap emitter 1.903.755 byte, probe tahap-3 4/4),
+  `check-wasm.sh`, `check-tools.sh`, `check-gwc.sh` (titik tetap
+  3.026.761 byte), dan `measure-parity.sh` lulus seperti
+  dicatat di `selfhost/PARITY.md`.
 - **1.7.3** — batch self-hosting: paritas checker, emitter C
   lebih luas, dan `fmt` / `pkg` lokal / `lsp` dasar /
   `emit-wasm` di dalam `gwc` terpadu. Checker `.gw` kini sepakat

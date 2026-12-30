@@ -28,9 +28,9 @@ compiler" and "The Wasm backend").
 | `lexer.gw` | 24 | Command-line front end for `lexlib.gw`. Prints one `kind:text` line per token, without the end token. | Same fixture, byte for byte |
 | `parselib.gw` | 1,442 | Parser library over `lexlib.gw` tokens. Builds a tree of `Node` records (`kind`, `text`, `kids`, `raw`, `pos`); the `text` of each node is the header line `gw ast` prints for that node, `dump_ast` renders the tree back to that text, and `pos` is the byte offset of the node's token, mirroring the Rust AST positions. | `gw ast`, byte for byte |
 | `parser.gw` | 19 | Command-line front end for `parselib.gw`. Prints the AST text for one file. | `gw ast`, byte for byte |
-| `checker.gw` + `checker/*.gw` | 81 + 3,710 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
-| `emit.gw` + `emit/*.gw` | 78 + 11,284 | C emitter over the `parselib.gw` tree, in 31 short modules under `emit/` (most under 500 lines), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
-| `tools/*.gw` | 2,330 | Formatter, local package commands, and language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list` for local folder sources, and `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
+| `checker.gw` + `checker/*.gw` | 85 + 3,710 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
+| `emit.gw` + `emit/*.gw` | 97 + 16,663 | C emitter over the `parselib.gw` tree, in 33 modules under `emit/` (most under 500 lines; `emit/std-sources.gw` is the one large inline-std module), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
+| `tools/*.gw` | 2,331 | Formatter, local package commands, and language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list` for local folder sources, and `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
 | `wasm.gw` + `wasm/*.gw` | 66 + 6,360 | Wasm emitter over the `parselib.gw` tree, in 21 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
 | `check.sh` | 492 | The parity script. Runs all stages against the Rust compiler and stops at the first mismatch. | — |
 | `check-wasm.sh` + `wat-run.py` | 121 + 714 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
@@ -267,7 +267,7 @@ run. A passing run in the current tree prints:
 
 ```text
 selfhost lexer ok
-selfhost parser ok (120 files match gw ast)
+selfhost parser ok (136 files match gw ast)
 selfhost parser rejects 5 broken files, same as gw ast
 selfhost checker ok (229 cases; subset agrees with gw check)
 selfhost emit ok (C from emit.gw matches gw run output)
@@ -276,7 +276,7 @@ selfhost emit str? ok (some/none matches gw run, outside subset rejected)
 
 The script's own messages are in Indonesian; the summary above is
 the literal output. `check.sh` then runs the emit corpus
-(`check-emit.sh`: 84 positive cases, 42 negative) and
+(`check-emit.sh`: 97 positive cases, 31 negative) and
 `bootstrap.sh` (stage 1, the stage-2 fixed point, and stage-3
 probes).
 `sh selfhost/measure-parity.sh` instead measures every `examples/*.gw` file
@@ -296,12 +296,12 @@ every `examples/*.gw` file without an error token; for the examples
 the output is discarded, so this stage proves the lexer survives
 those files, not that every token in them is right.
 
-**Parser: 133 files.** For each file, the output of `parser.gw` and
-the output of `gw ast` must be byte-identical (`cmp`). The 120 are
+**Parser: 136 files.** For each file, the output of `parser.gw` and
+the output of `gw ast` must be byte-identical (`cmp`). The 136 are
 the fixture, the 48 files in `examples/`, the 5 files in the two
 example projects, `guide.gw` and `guide-mini.gw`, the 10 entry
 `.gw` files in this directory, the 8 `checker/*.gw` modules, the
-32 `emit/*.gw` modules, the 8 `wasm/*.gw` modules, and the 6
+33 `emit/*.gw` modules, the 21 `wasm/*.gw` modules, and the 8
 `tools/*.gw` modules. Files under `game/` are added only
 when they exist (that directory is gitignored and local). Five
 further malformed inputs (an unfinished `let`, a parameter without
@@ -350,7 +350,7 @@ same position information.
 for two programs (recursion/`while`/`for`/`print`, and a `str?`
 program) plus one refusal, but the real evidence is
 `check-emit.sh`: every program in `selfhost/emit-cases/*.gw`
-(96 at the time of writing) is emitted, compiled with `cc`, and
+(97 at the time of writing) is emitted, compiled with `cc`, and
 diffed byte for byte against `gw run`, and every program in
 `emit-cases/reject/` and `emit-cases/reject-invalid/` (31) must
 be refused with a clear `error: emit subset:` message.
@@ -381,8 +381,10 @@ there, and parse error wording does not always match the Rust
 wording.
 
 The tree itself is a plain structure: each `Node` is a kind string,
-a text string, and a list of children, and the checker and emitter
-read details such as parameter types back out of the text. That
+a text string, a list of children, the raw token text, and the
+byte offset of its token (`pos`, mirroring the Rust AST
+positions), and the checker and emitter read details such as
+parameter types back out of the text. That
 keeps the AST text and the internal tree the same thing, at the
 cost of string parsing where a typed tree would carry fields.
 
@@ -460,7 +462,13 @@ needs the `-dev` package while the soname is present wherever
 SQLite runs. `regex_match` is supported only for a literal
 pattern in the POSIX-ERE-compatible subset (no `\d`-style
 classes, lazy quantifiers, bare `.`, or negated classes) with
-literal `i`/`m` flags; anything else rejects clearly. The exact
+literal `i`/`m` flags; anything else rejects clearly. It also
+covers the GC/arena builtins over the emitted mark-sweep heap,
+generic tuple/fn-type/method-type/default/optional-record
+patterns, float/bool throw/catch payloads, bool/float channels,
+float `match`, spawn closures assigning captured variables, and
+maps of optional records; the one measured example it still
+refuses is the variadic parameters in `foundations.gw`. The exact
 boundary is the corpus: `emit-cases/` for what works,
 `emit-cases/reject/` and `emit-cases/reject-invalid/` for what
 is refused with a clear `error: emit subset:` message.

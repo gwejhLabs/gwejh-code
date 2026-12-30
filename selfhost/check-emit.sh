@@ -10,7 +10,7 @@
 # (spawn closures may assign captures), bool/float channels,
 # float match, throw/catch of float/bool, generic tuple/fn-type/
 # method-type/default/optional-record patterns, maps of optional
-# records, and the GC/arena builtins (57-gc-arena.gw asserts only
+# records, and the GC/arena builtins (58-gc-arena.gw asserts only
 # portable facts, since arena byte counts are
 # implementation-defined).
 # emit.gw output is compiled with cc and its output compared byte
