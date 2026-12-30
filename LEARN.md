@@ -1,3 +1,25 @@
+## Version 1.7.5 — every measured example emits, wide Wasm, pkg git/registry, native gwc
+
+The self-hosted compiler (`selfhost/gwc.gw`) grew on four sides.
+The C emitter now handles variadic parameters and spread,
+record destructuring, `format()`, JSON values, `std:http`
+inlined over `tcp_*` builtins, FFI object records by value, and
+NUL string literals, so every measured example emits, compiles,
+and matches `gw run` (emit corpus: 108 positive cases, 30
+rejected clearly). `regex_match` accepts a dynamic pattern
+through a runtime engine; the rest of the regex family works
+over a literal pattern. The Wasm emitter covers generics,
+inheritance/interfaces/traits, imports, by-reference capture,
+slicing, spread, and comprehensions. `gwc pkg` installs from
+local folders, git, and a registry, `gwc lsp` diagnostics match
+the Rust server on all 120 measured cases, and `gwc build`
+gained `--release`, `--static`, and a SHA-256 cache, so an
+earlier `gwc` rebuilds `gwc` with no Rust in the path. It is
+still a subset, not 100% self-hosting: the first `gwc` binary
+needs the Rust bootstrap, there is no embedded TinyCC/musl
+payload, and one self-build stage takes about 13 minutes on
+the lab VPS. The unified fixed point is 3,733,277 bytes.
+
 ## Version 1.7.4 — std inlining, GC/generics, wide Wasm, full LSP in gwc
 
 The C emitter inlines the remaining pure `std:` source modules

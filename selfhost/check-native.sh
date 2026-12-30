@@ -29,7 +29,9 @@
 #      line of the emitted C verifies against the SHA-256 of
 #      the header bytes that follow it.
 #
-# Bounds: GW_NATIVE_TIMEOUT_S (default 900) per command.
+# Bounds: GW_NATIVE_TIMEOUT_S (default 1800) per command; the
+# self-build stage alone measured about 13 minutes on the lab
+# VPS after the 1.7.5 merge grew gwc.gw.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -43,7 +45,7 @@ command -v python3 > /dev/null 2>&1 || { echo "check-native FAIL: python3 not fo
 work=$(mktemp -d "${TMPDIR:-/tmp}/gw-native.XXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
 fail() { echo "check-native FAIL: $*" >&2; exit 1; }
-timeout_s=${GW_NATIVE_TIMEOUT_S:-900}
+timeout_s=${GW_NATIVE_TIMEOUT_S:-1800}
 run_bounded() { timeout -k 5 "$timeout_s" nice -n 10 "$@"; }
 
 # Rust-free proof: any gw/cargo/rustc call fails loudly.

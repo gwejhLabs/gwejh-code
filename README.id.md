@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.7.4-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.7.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -78,7 +78,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.7.4
+./gw --version  # Gwejh Code 1.7.5
 ```
 
 ## Langsung coba
@@ -192,7 +192,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.7.4 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.7.5 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -237,6 +237,60 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.7.5** — batch self-hosting: emitter kini lulus semua
+  contoh terukur, subset Wasm dan tools melebar, dan `gwc`
+  dapat jalur native cc dengan cache. Emitter C dapat
+  parameter variadic dan spread, destrukturisasi record,
+  `format()`, `unique`/`array_contains`/`first_opt`/
+  `last_opt`/`get_or`, str-in-str, nilai JSON dan keluarga
+  `json_get_*`, helper base64/url/crc32/sha1/md5 dan tanggal
+  WIB, `assert`/`assert_eq`, `std:http` di-inline di atas
+  builtin `tcp_*` baru, record objek FFI by value, literal
+  `str` NUL berprefix panjang, dan `copy_file`/`make_dir`/
+  `chmod_file`/`home_dir`. `regex_match` menerima pola, teks,
+  dan flag dinamis lewat mesin runtime yang menerjemahkan
+  sintaks native ke POSIX ERE (kelas gaya `\d`, grup
+  non-capturing/bernama, quantifier lazy, scoping flag inline
+  `(?ims)`, `\b`/`\B`, `\A`/`\z`, dot codepoint); sisa
+  keluarga regex (`regex_find`/`find_all`/`split`/`replace`/
+  `valid`) bekerja atas pola literal yang ditransformasi saat
+  emit, dengan quantifier lazy, flag inline, dan pola dinamis
+  di sana ditolak jelas. `gwc emit-wasm` kini memonomorfisasi
+  record/fungsi/method generik, mendispatch method
+  inheritance/interface/trait, memuat import lokal/`pkg:`/
+  `std:`, menangkap variabel yang di-assign by reference,
+  menginferensi return lambda, dan mencakup indexing/slicing
+  string, slice/spread/comprehension array, dan konkatenasi
+  (14 kasus cocok `gw wasm` byte-per-byte, 10 kasus superset
+  cocok `gw run`, 5 ditolak jelas). `gwc pkg` mencakup sumber
+  lokal, git, dan registry yang dibandingkan kembar melawan
+  `gw`, dan diagnostik `gwc lsp` cocok server Rust pada semua
+  120 kasus terukur. `gwc build` dapat `--release` (`-O3`, GC
+  section, strip), `--static` lewat `$GW_MUSL_CC`/musl-gcc
+  yang terdeteksi/`$CC`/`cc` (musl hanya bila musl cc memang
+  ada, selain itu glibc statis; tanpa payload TinyCC/musl
+  tertanam), cache build/run SHA-256 (`GW_CACHE_DIR`/
+  `GW_NO_CACHE=1`), dan penanda `gw-runtime` SHA-256
+  terverifikasi pada C hasil emit; `gwc` yang lebih lama
+  membangun ulang `gwc` dari sumber tanpa Rust di jalurnya
+  (`check-native.sh`). Terukur pada pohon hasil merge:
+  `check.sh` lulus (145 berkas parser identik byte-per-byte
+  dengan `gw ast`, 229 kasus checker, korpus emit 108 kasus
+  positif cocok `gw run` byte-per-byte dan 30 ditolak jelas,
+  titik tetap emitter 2.241.705 byte), `check-wasm.sh` dan
+  `check-tools.sh` lulus, dan `check-gwc.sh` mencapai titik
+  tetap terpadu 3.733.277 byte. Tetap subset, bukan
+  self-hosting 100%: `str` NUL yang dibangun saat runtime di
+  luar subset emitter, `regex_match` mengembalikan `false`
+  untuk kelas negasi dengan anggota non-ASCII atau rentang
+  kelas yang mengembang lewat 512 codepoint, subset Wasm
+  menolak async, extern, parameter rest, spawn/channel, dan
+  import `std:queue`, `--static` tanpa `--target aarch64` dan
+  linking statis FFI bergantung arsip statis, compiler hasil
+  emit lambat (sekitar 13 menit untuk satu tahap bangun-diri
+  di VPS lab, jadi batas bawaan per tahap skrip pemeriksa kini
+  1800 detik), dan menghasilkan binary `gwc` pertama tetap
+  butuh bootstrap Rust.
 - **1.7.4** — batch self-hosting: sisa modul sumber `std:`
   murni di-inline ke emitter C, builtin GC/arena dan generics
   lebih luas, subset Wasm yang luas, dan LSP penuh di `gwc`.

@@ -1967,3 +1967,25 @@ tabrakan import `std:`). Masih subset: paket git/registry
 ditolak, backend native dan runtime belum punya padanan `.gw`,
 dan binary `gwc` pertama tetap dari bootstrap Rust (titik tetap:
 emitter 1.903.755 byte, `gwc` 3.026.761 byte).
+
+## 65. Versi 1.7.5 — semua contoh terukur ter-emit, Wasm luas, pkg git/registry, gwc native
+
+Compiler self-hosted (`selfhost/gwc.gw`) tumbuh di empat sisi.
+Emitter C kini menangani parameter variadic dan spread,
+destrukturisasi record, `format()`, nilai JSON, `std:http`
+yang di-inline di atas builtin `tcp_*`, record objek FFI by
+value, dan literal string NUL, jadi semua contoh terukur
+ter-emit, terkompilasi, dan cocok `gw run` (korpus emit: 108
+kasus positif, 30 ditolak jelas). `regex_match` menerima pola
+dinamis lewat mesin runtime; sisa keluarga regex bekerja atas
+pola literal. Emitter Wasm mencakup generics,
+inheritance/interface/trait, import, capture by reference,
+slicing, spread, dan comprehension. `gwc pkg` memasang dari
+folder lokal, git, dan registry, diagnostik `gwc lsp` cocok
+server Rust pada semua 120 kasus terukur, dan `gwc build`
+dapat `--release`, `--static`, dan cache SHA-256, jadi `gwc`
+yang lebih lama membangun ulang `gwc` tanpa Rust di jalurnya.
+Tetap subset, bukan self-hosting 100%: binary `gwc` pertama
+butuh bootstrap Rust, tidak ada payload TinyCC/musl tertanam,
+dan satu tahap bangun-diri memakan sekitar 13 menit di VPS
+lab. Titik tetap terpadunya 3.733.277 byte.

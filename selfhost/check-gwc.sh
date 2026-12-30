@@ -31,8 +31,8 @@ fail() {
     exit 1
 }
 
-timeout_s=${GW_GWC_TIMEOUT_S:-600}
-cpu_s=${GW_GWC_CPU_S:-590}
+timeout_s=${GW_GWC_TIMEOUT_S:-1800}
+cpu_s=${GW_GWC_CPU_S:-1790}
 mem_kb=${GW_GWC_MEM_KB:-8388608}
 for v in "$timeout_s" "$cpu_s" "$mem_kb"; do
     case $v in

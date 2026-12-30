@@ -35,7 +35,7 @@ compiler" and "The Wasm backend").
 | `parser.gw` | 19 | Command-line front end for `parselib.gw`. Prints the AST text for one file. | `gw ast`, byte for byte |
 | `checker.gw` + `checker/*.gw` | 85 + 3,710 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
 | `emit.gw` + `emit/*.gw` | 97 + 16,663 | C emitter over the `parselib.gw` tree, in 33 modules under `emit/` (most under 500 lines; `emit/std-sources.gw` is the one large inline-std module), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
-| `tools/*.gw` | 2,331 | Formatter, local package commands, and language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list` for local folder sources, and `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
+| `tools/*.gw` | 2,331 | Formatter, package commands, and language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list/search` for local, git, and registry sources, and `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
 | `wasm.gw` + `wasm/*.gw` | 66 + 6,360 | Wasm emitter over the `parselib.gw` tree, in 21 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
 | `check.sh` | 492 | The parity script. Runs all stages against the Rust compiler and stops at the first mismatch. | — |
 | `check-wasm.sh` + `wat-run.py` | 121 + 714 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
@@ -359,7 +359,7 @@ run. A passing run in the current tree prints:
 
 ```text
 selfhost lexer ok
-selfhost parser ok (136 files match gw ast)
+selfhost parser ok (145 files match gw ast)
 selfhost parser rejects 5 broken files, same as gw ast
 selfhost checker ok (229 cases; subset agrees with gw check)
 selfhost emit ok (C from emit.gw matches gw run output)
@@ -388,13 +388,12 @@ every `examples/*.gw` file without an error token; for the examples
 the output is discarded, so this stage proves the lexer survives
 those files, not that every token in them is right.
 
-**Parser: 136 files.** For each file, the output of `parser.gw` and
-the output of `gw ast` must be byte-identical (`cmp`). The 136 are
+**Parser: 145 files.** For each file, the output of `parser.gw` and
+the output of `gw ast` must be byte-identical (`cmp`). The 145 are
 the fixture, the 48 files in `examples/`, the 5 files in the two
-example projects, `guide.gw` and `guide-mini.gw`, the 10 entry
-`.gw` files in this directory, the 8 `checker/*.gw` modules, the
-33 `emit/*.gw` modules, the 21 `wasm/*.gw` modules, and the 8
-`tools/*.gw` modules. Files under `game/` are added only
+example projects, `guide.gw` and `guide-mini.gw`, and the entry
+`.gw` files in this directory plus the `checker/*.gw`,
+`emit/*.gw`, `wasm/*.gw`, and `tools/*.gw` modules. Files under `game/` are added only
 when they exist (that directory is gitignored and local). Five
 further malformed inputs (an unfinished `let`, a parameter without
 a type, an unclosed block, an unterminated string, a dangling
@@ -632,6 +631,8 @@ directory, and the tools cover only part of their Rust
 commands. The Wasm backend's
 counterpart is the subset above, not the full Rust backend. The
 emitted compiler is also
-slow — roughly a minute to emit itself, against a few seconds
-under the Rust runtime — because its string building is
-quadratic; the GC keeps it near 100 MB while it does so.
+slow — about 13 minutes for one self-build stage on the lab
+VPS after the 1.7.5 merge, against a few seconds under the
+Rust runtime — because its string building is quadratic. The
+checker scripts' default per-stage bound is therefore 1800 s
+(`GW_GWC_TIMEOUT_S` / `GW_NATIVE_TIMEOUT_S`).

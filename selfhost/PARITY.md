@@ -1,5 +1,36 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the merged 1.7.5 tree (lanes gw175-r,
+gw175-s, gw175-t, gw175-u on the 1.7.4 base `c88fb58`, plus the
+origin docs merge): `sh selfhost/check.sh` passes (lexer ok;
+parser 145 files byte-identical to `gw ast`, 5 broken files
+rejected the same; checker 229 cases agree with `gw check`;
+emit corpus 108 positive cases match `gw run` byte for byte,
+30 negative cases rejected clearly; emitter fixed point
+stage2.c == stage3.c at 2,241,705 bytes, stage-3 probes 4/4).
+`sh selfhost/check-wasm.sh` passes (14 cases match `gw wasm`
+byte for byte, 10 superset cases match `gw run`, 5 rejected
+clearly). `GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh`
+measures emitter pass=43 reject=0 wrong=0 skip=5 of 43 measured
+examples and checker agree=48 disagree=0 (at the default 10 s
+per-step bound, `examples/ffi.gw` reference run alone takes
+about 10 s and counts as a reference-timeout). `sh
+selfhost/check-tools.sh` passes after rebuilding `./gw` from
+the 1.7.5 Cargo version (LSP diagnostics 120/120), and `make
+test` passes 138 tests. `sh selfhost/check-gwc.sh` reaches the unified fixed
+point (stage2.c == stage3.c, 3,733,277 bytes, stage1.c matching
+as well) in 17m44s total; one self-build stage measured about
+13 minutes, past the old 600 s per-stage bound, so the default
+bound in `check-gwc.sh`/`check-native.sh` is now 1800 s. The
+lane measurements below are the per-lane records that fed this
+merge; where a lane note says a gap is still open (variadic
+parameters, git/registry pkg, the native backend, Wasm
+generic/inherited/import refusals, 117/120 LSP diagnostics),
+the sibling lane in this merge closed it, and the current
+limits are the ones in the 1.7.5 README entry. Still a subset,
+not 100% self-hosting, and producing the first `gwc` binary
+still needs the Rust bootstrap.
+
 Measured 2026-12-31 on lane gw175-r (base 1.7.4 `c88fb58`)
 with `sh selfhost/measure-parity.sh`: emitter pass=43 reject=0
 wrong=0 skip=5 of 43 measured examples (48 in total); checker

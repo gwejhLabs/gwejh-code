@@ -4,7 +4,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.7.4-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.7.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -75,7 +75,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.7.4
+./gw --version  # Gwejh Code 1.7.5
 ```
 
 ## Quick start
@@ -189,7 +189,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.7.4 is an early release aimed at small CLI programs, with
+Version 1.7.5 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -245,6 +245,59 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.7.5** — self-hosting batch: the emitter now passes every
+  measured example, the Wasm subset and the tools widen, and
+  `gwc` gains a native cc pathway with cache. The C emitter
+  gains variadic parameters and spread, record destructuring,
+  `format()`, `unique`/`array_contains`/`first_opt`/`last_opt`/
+  `get_or`, str-in-str, JSON values and the `json_get_*`
+  family, base64/url/crc32/sha1/md5 and WIB date helpers,
+  `assert`/`assert_eq`, `std:http` inlined over new `tcp_*`
+  builtins, FFI object records by value, length-prefixed NUL
+  `str` literals, and `copy_file`/`make_dir`/`chmod_file`/
+  `home_dir`. `regex_match` takes a dynamic pattern, text, and
+  flags through a runtime engine translating the native syntax
+  to POSIX ERE (`\d`-style classes, non-capturing/named groups,
+  lazy quantifiers, inline `(?ims)` scoping, `\b`/`\B`,
+  `\A`/`\z`, codepoint dot); the rest of the regex family
+  (`regex_find`/`find_all`/`split`/`replace`/`valid`) works
+  over a literal pattern transformed at emit time, with lazy
+  quantifiers, inline flags, and dynamic patterns there
+  rejected clearly. `gwc emit-wasm` now monomorphizes generic
+  records/functions/methods, dispatches inheritance/interface/
+  trait methods, loads local/`pkg:`/`std:` imports, captures
+  assigned variables by reference, infers lambda returns, and
+  covers string indexing/slicing, array slice/spread/
+  comprehensions, and concatenation (14 cases match `gw wasm`
+  byte for byte, 10 superset cases match `gw run`, 5 rejected
+  clearly). `gwc pkg` covers local, git, and registry sources
+  twin-compared against `gw`, and `gwc lsp` diagnostics match
+  the Rust server on all 120 measured cases. `gwc build` gains
+  `--release` (`-O3`, section GC, strip), `--static` through
+  `$GW_MUSL_CC`/a probed musl-gcc/`$CC`/`cc` (musl only when a
+  musl cc is actually present, static glibc otherwise; no
+  embedded TinyCC/musl payload), a SHA-256 build/run cache
+  (`GW_CACHE_DIR`/`GW_NO_CACHE=1`), and a verified
+  `gw-runtime` SHA-256 marker on the emitted C; an earlier
+  `gwc` rebuilds `gwc` from source with no Rust in the path
+  (`check-native.sh`). Measured on the merged tree:
+  `check.sh` passes (145 parser files byte-identical to
+  `gw ast`, 229 checker cases, emit corpus 108 positive cases
+  matching `gw run` byte for byte and 30 rejected clearly,
+  emitter fixed point 2,241,705 bytes), `check-wasm.sh` and
+  `check-tools.sh` pass, and `check-gwc.sh` reaches the
+  unified fixed point at 3,733,277 bytes. Still a subset, not
+  100% self-hosting: a runtime-built NUL `str` is outside the
+  emitter subset, `regex_match` returns `false` for a negated
+  class with a non-ASCII member or a class range expanding
+  past 512 codepoints, the Wasm subset refuses async, externs,
+  rest parameters, spawn/channel, and `std:queue` imports,
+  `--static` has no `--target aarch64` and FFI static linking
+  depends on static archives, the emitted compiler is slow
+  (about 13 minutes for one self-build stage on the lab VPS,
+  so the checker scripts' default per-stage bound is now
+  1800 s), and producing the first `gwc` binary still needs
+  the Rust bootstrap.
 - **1.7.4** — self-hosting batch: the remaining pure `std:`
   source modules inlined into the C emitter, GC/arena builtins
   and wider generics, a wide Wasm subset, and a full LSP in
@@ -272,18 +325,19 @@ stated plainly so you can decide whether the language fits your program.
   rejected clearly), and `gwc lsp` answers initialize,
   diagnostics with the Rust range/code/message, formatting,
   hover, completion, definition, references, rename, document
-  symbols, and semantic tokens (all 120 measured case
-  diagnostics match the Rust server exactly, single-document
-  semantics on both sides), and `gwc pkg` covers local, git,
-  and registry sources. Still a subset, not 100%
-  self-hosting: the one remaining measured example reject is
-  the variadic parameters in `foundations.gw`; the emitted
-  `regex_match` engine translates to POSIX ERE and still
-  returns `false` for a negated class with a non-ASCII
-  member; the Wasm subset refuses generic and inherited
-  records, imports, capture mutation, lambdas without a
-  return annotation, and string indexing by name; the
-  native backend and runtime have no `.gw` counterpart;
+  symbols, and semantic tokens (117 of 120 measured case
+  diagnostics match the Rust server exactly). Still a subset,
+  not 100% self-hosting: the one remaining measured example
+  reject is the variadic parameters in `foundations.gw`;
+  `regex_match` in the emitter is only a literal
+  POSIX-ERE-compatible subset with literal `i`/`m` flags;
+  the Wasm subset refuses generic and inherited records,
+  imports, capture mutation, lambdas without a return
+  annotation, and string indexing by name; 3 of the 120 LSP
+  diagnostics differ because `gwc` follows `std:` imports
+  when checking a document where the Rust server checks the
+  single document only; `pkg` refuses git/registry sources;
+  the native backend and runtime have no `.gw` counterpart;
   and producing the first `gwc` binary still needs the Rust
   bootstrap. Measured: `check.sh` (including `check-emit.sh`
   and the emitter fixed point, 1,903,755 bytes, stage-3
