@@ -1,0 +1,320 @@
+// Part of the self-hosting Wasm backend (expr group): type
+// call inference over the parselib.gw tree: builtins, user
+// functions, methods are in expr-infer.gw, and closure calls.
+// Inference is pure (it registers no literals or helpers) and
+// takes a wanted type so a none or an ok/err can take its type
+// from context. Anything outside the subset is refused by
+// name. Not a standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "runtime-arr.gw"
+
+fn wasm_fn_wat_name(name: str) -> str {
+    if name == "main" { return "$main" }
+    return "$fn_" + replace(name, ".", "_")
+}
+
+// The canonical spelling of a type: a result with a str error
+// is "T!", never "(T, str)!", so type equality is text
+// equality after canonicalising both sides once.
+fn wasm_canon_type(ty: str) -> str {
+    if wasm_is_array(ty) {
+        return "[" + wasm_canon_type(wasm_elem_type(ty)) + "]"
+    }
+    if wasm_is_map(ty) {
+        return "{str:" +
+            wasm_canon_type(wasm_map_value_type(ty)) + "}"
+    }
+    if wasm_is_optional(ty) {
+        return wasm_canon_type(wasm_optional_inner(ty)) + "?"
+    }
+    if wasm_is_result(ty) {
+        let ok_ty = wasm_canon_type(wasm_result_ok_type(ty))
+        let err_ty = wasm_canon_type(wasm_result_err_type(ty))
+        if err_ty == "str" { return ok_ty + "!" }
+        return "(" + ok_ty + ", " + err_ty + ")!"
+    }
+    if wasm_is_tuple(ty) {
+        let parts: [str] = []
+        for elem in wasm_tuple_elems(ty) {
+            parts = append(parts, wasm_canon_type(elem))
+        }
+        return "(" + join(parts, ", ") + ")"
+    }
+    if wasm_is_fn_type(ty) {
+        let parts: [str] = []
+        for param in wasm_fn_param_types(ty) {
+            parts = append(parts, wasm_canon_type(param))
+        }
+        return "fn(" + join(parts, ", ") + ") -> " +
+            wasm_canon_type(wasm_fn_ret_type(ty))
+    }
+    return ty
+}
+
+fn wasm_is_none_node(node: Node) -> bool {
+    return node.kind == "var" && wasm_rest(node) == "none"
+}
+
+// The fn type of a declared function (a user fn, a method
+// without its self, or a lambda).
+fn wasm_declared_fn_type(func: WasmFn) -> str {
+    return "fn(" + join(func.param_types, ", ") + ") -> " +
+        func.ret
+}
+
+// Check call arguments against parameter types; defaults fill
+// the rest when has_default is given (empty for a closure
+// call, which must supply every argument).
+fn wasm_check_call_args(ctx: WasmCtx, name: str, args: [Node],
+param_types: [str], has_default: [bool]) -> str {
+    let required = 0
+    let i = 0
+    while i < len(param_types) {
+        if i >= len(has_default) || !has_default[i] {
+            required += 1
+        }
+        i += 1
+    }
+    if len(args) < required || len(args) > len(param_types) {
+        return wasm_fail("call to '" + name + "' with " +
+            str(len(args)) + " arguments")
+    }
+    i = 0
+    while i < len(args) {
+        let got = wasm_infer(ctx, args[i], param_types[i])
+        if got != param_types[i] {
+            return wasm_fail("argument " + str(i + 1) + " of '" +
+                name + "': expected " + param_types[i] +
+                ", got " + got)
+        }
+        i += 1
+    }
+    return ""
+}
+
+fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
+    let name = wasm_rest(node)
+    let args = node.kids
+    // A local or const closure shadows every other meaning.
+    let bound = wasm_scope_lookup(ctx, name)
+    if bound != "" {
+        let ty = wasm_bound_type(bound)
+        if !wasm_is_fn_type(ty) {
+            return wasm_fail("call of '" + name + "' of type " +
+                ty)
+        }
+        let empty_flags: [bool] = []
+        wasm_check_call_args(ctx, name, args,
+            wasm_fn_param_types(ty), empty_flags)
+        return wasm_fn_ret_type(ty)
+    }
+    let const_at = wasm_find_const(ctx, name)
+    if const_at >= 0 && wasm_is_fn_type(ctx.consts[const_at].ty) {
+        let ty = ctx.consts[const_at].ty
+        let empty_flags: [bool] = []
+        wasm_check_call_args(ctx, name, args,
+            wasm_fn_param_types(ty), empty_flags)
+        return wasm_fn_ret_type(ty)
+    }
+    if name == "print" {
+        for arg in args {
+            let ty = wasm_infer(ctx, arg, "")
+            if ty == "void" {
+                return wasm_fail("print of void")
+            }
+        }
+        return "void"
+    }
+    if name == "len" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty == "str" || wasm_is_array(ty) || wasm_is_map(ty) ||
+            wasm_is_optional(ty) || wasm_is_tuple(ty) {
+            return "int"
+        }
+        return wasm_fail("len of " + ty)
+    }
+    if name == "sum" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty == "[int]" { return "int" }
+        if ty == "[float]" { return "float" }
+        return wasm_fail("sum of " + ty)
+    }
+    if name == "append" && len(args) == 2 {
+        if args[0].kind == "array" && len(args[0].kids) == 0 &&
+            !wasm_is_array(want) {
+            let elem = wasm_infer(ctx, args[1], "")
+            if !wasm_supported_type(ctx, elem) ||
+                elem == "void" {
+                return wasm_fail("append of " + elem)
+            }
+            return "[" + elem + "]"
+        }
+        let ty = wasm_infer(ctx, args[0], want)
+        if !wasm_is_array(ty) {
+            return wasm_fail("append to " + ty)
+        }
+        let elem = wasm_elem_type(ty)
+        let got = wasm_infer(ctx, args[1], elem)
+        if got != elem {
+            return wasm_fail("append element: expected " + elem +
+                ", got " + got)
+        }
+        return ty
+    }
+    if name == "str" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty == "void" || !wasm_supported_type(ctx, ty) {
+            return wasm_fail("str of " + ty)
+        }
+        return "str"
+    }
+    if name == "int" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty == "str" {
+            return wasm_fail("int(str) conversion")
+        }
+        if ty == "int" || ty == "float" || ty == "bool" ||
+            wasm_find_enum(ctx, ty) >= 0 {
+            return "int"
+        }
+        return wasm_fail("int of " + ty)
+    }
+    if name == "float" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty == "str" {
+            return wasm_fail("float(str) conversion")
+        }
+        if ty == "float" || ty == "int" { return "float" }
+        return wasm_fail("float of " + ty)
+    }
+    if name == "abs" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty == "int" || ty == "float" { return ty }
+        return wasm_fail("abs of " + ty)
+    }
+    if (name == "sqrt" || name == "floor" || name == "ceil" ||
+        name == "trunc") && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty != "float" {
+            return wasm_fail(name + " needs a float argument")
+        }
+        return "float"
+    }
+    if name == "range" {
+        return wasm_fail("range outside a for loop")
+    }
+    if (name == "ok" || name == "err") && len(args) == 1 {
+        if wasm_is_result(want) {
+            let payload = name == "ok" ?
+                wasm_result_ok_type(want) :
+                wasm_result_err_type(want)
+            let got = wasm_infer(ctx, args[0], payload)
+            if got != payload {
+                return wasm_fail(name + " value: expected " +
+                    payload + ", got " + got)
+            }
+            return want
+        }
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty == "void" || !wasm_supported_type(ctx, ty) {
+            return wasm_fail(name + " of " + ty)
+        }
+        return ty + "!"
+    }
+    if name == "unwrap_or" && len(args) == 2 {
+        let ty = wasm_infer(ctx, args[0], "")
+        let inner = ""
+        if wasm_is_optional(ty) {
+            inner = wasm_optional_inner(ty)
+        } else if wasm_is_result(ty) {
+            inner = wasm_result_ok_type(ty)
+        } else {
+            return wasm_fail("unwrap_or of " + ty)
+        }
+        let got = wasm_infer(ctx, args[1], inner)
+        if got != inner {
+            return wasm_fail("unwrap_or default: expected " +
+                inner + ", got " + got)
+        }
+        return inner
+    }
+    if name == "is_none" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if wasm_is_optional(ty) || wasm_is_result(ty) {
+            return "bool"
+        }
+        return wasm_fail("is_none of " + ty)
+    }
+    if name == "map_get" && len(args) == 3 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if !wasm_is_map(ty) {
+            return wasm_fail("map_get of " + ty)
+        }
+        if wasm_infer(ctx, args[1], "") != "str" {
+            return wasm_fail("map_get key must be str")
+        }
+        let value = wasm_map_value_type(ty)
+        let got = wasm_infer(ctx, args[2], value)
+        if got != value {
+            return wasm_fail("map_get default: expected " +
+                value + ", got " + got)
+        }
+        return value
+    }
+    if (name == "map_has" || name == "map_del") &&
+        len(args) == 2 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if !wasm_is_map(ty) {
+            return wasm_fail(name + " of " + ty)
+        }
+        if wasm_infer(ctx, args[1], "") != "str" {
+            return wasm_fail(name + " key must be str")
+        }
+        return "bool"
+    }
+    if name == "map_values" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if !wasm_is_map(ty) {
+            return wasm_fail("map_values of " + ty)
+        }
+        return "[" + wasm_map_value_type(ty) + "]"
+    }
+    if name == "map_merge" && len(args) == 2 {
+        let ty = wasm_infer(ctx, args[0], want)
+        if !wasm_is_map(ty) {
+            return wasm_fail("map_merge of " + ty)
+        }
+        let got = wasm_infer(ctx, args[1], ty)
+        if got != ty {
+            return wasm_fail("map_merge of " + ty + " and " +
+                got)
+        }
+        return ty
+    }
+    if name == "map_clear" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if !wasm_is_map(ty) {
+            return wasm_fail("map_clear of " + ty)
+        }
+        return "bool"
+    }
+    let idx_at = wasm_find_fn(ctx, name)
+    if idx_at < 0 {
+        return wasm_fail("call to '" + name +
+            "' (only user functions, closures, and the " +
+            "supported builtins)")
+    }
+    let func = ctx.fns[idx_at]
+    wasm_check_call_args(ctx, name, args, func.param_types,
+        func.has_default)
+    if func.ret == "" {
+        return wasm_fail("return type of '" + name +
+            "' (annotate it)")
+    }
+    return func.ret
+}
+

@@ -1,0 +1,209 @@
+// Part of the self-hosting Wasm backend (main group):
+// collecting record, enum, function, method, lambda, and
+// const declarations from the module tree. Generic or
+// inherited records, async and generic functions, rest
+// parameters, and lambdas without a return annotation are
+// refused by name. Not a standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "runtime-arr.gw"
+import "runtime-map.gw"
+import "expr-infer-call.gw"
+import "expr-infer.gw"
+import "expr-closure.gw"
+
+fn wasm_collect_record(ctx: WasmCtx, node: Node) -> void {
+    let rest = wasm_rest(node)
+    let space = index_of(rest, " ")
+    let name = space < 0 ? rest : substr(rest, 0, space)
+    if space >= 0 {
+        wasm_fail("generic or inherited record " + rest)
+        return
+    }
+    if wasm_find_record(ctx, name) >= 0 ||
+        wasm_find_enum(ctx, name) >= 0 {
+        wasm_fail("duplicate type " + name)
+        return
+    }
+    let field_names: [str] = []
+    let field_types: [str] = []
+    let defaults: [Node] = []
+    let has_default: [bool] = []
+    for kid in node.kids {
+        if kid.kind == "method" {
+            continue
+        }
+        if kid.kind != "field" {
+            wasm_fail("record " + name + " with " + kid.kind)
+            return
+        }
+        let frest = wasm_rest(kid)
+        let fspace = index_of(frest, " ")
+        let fname = substr(frest, 0, fspace)
+        let fty = wasm_canon_type(
+            substr(frest, fspace + 1, len(frest)))
+        if wasm_list_has(field_names, fname) {
+            wasm_fail("record " + name + " field " + fname +
+                " twice")
+            return
+        }
+        field_names = append(field_names, fname)
+        field_types = append(field_types, fty)
+        if len(kid.kids) > 0 && kid.kids[0].kind == "default" {
+            defaults = append(defaults, kid.kids[0].kids[0])
+            has_default = append(has_default, true)
+        } else {
+            defaults = append(defaults, nd("none", "none"))
+            has_default = append(has_default, false)
+        }
+    }
+    ctx.records = append(ctx.records, WasmRecord{name: name,
+        field_names: field_names, field_types: field_types,
+        defaults: defaults, has_default: has_default})
+}
+
+fn wasm_collect_enum(ctx: WasmCtx, node: Node) -> void {
+    let parts = split(wasm_rest(node), " ")
+    let name = parts[0]
+    if wasm_find_record(ctx, name) >= 0 ||
+        wasm_find_enum(ctx, name) >= 0 {
+        wasm_fail("duplicate type " + name)
+        return
+    }
+    let variants: [str] = []
+    let i = 1
+    while i < len(parts) {
+        if wasm_list_has(variants, parts[i]) {
+            wasm_fail("enum " + name + " variant " + parts[i] +
+                " twice")
+            return
+        }
+        variants = append(variants, parts[i])
+        i += 1
+    }
+    if len(variants) == 0 {
+        wasm_fail("enum " + name + " without variants")
+        return
+    }
+    ctx.enums = append(ctx.enums,
+        WasmEnum{name: name, variants: variants})
+}
+
+fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
+    if starts_with(node.text, "async ") {
+        wasm_fail("async function")
+        return
+    }
+    let name = wasm_rest(node)
+    if index_of(name, "[") >= 0 {
+        wasm_fail("generic function " + name)
+        return
+    }
+    if wasm_find_fn(ctx, name) >= 0 {
+        wasm_fail("duplicate function " + name)
+        return
+    }
+    let builtins = ["print", "len", "sum", "append", "str",
+        "int", "float", "abs", "sqrt", "floor", "ceil",
+        "trunc", "range", "ok", "err", "unwrap_or", "is_none",
+        "map_get", "map_has", "map_del", "map_values",
+        "map_merge", "map_clear"]
+    if wasm_list_has(builtins, name) {
+        wasm_fail("function named after the builtin " + name)
+        return
+    }
+    let param_names: [str] = []
+    let param_types: [str] = []
+    let defaults: [Node] = []
+    let has_default: [bool] = []
+    let ret = ""
+    let body = nd("body", "body")
+    for kid in node.kids {
+        if kid.kind == "param" {
+            let rest = wasm_rest(kid)
+            let space = index_of(rest, " ")
+            let pname = substr(rest, 0, space)
+            let pty = wasm_canon_type(
+                substr(rest, space + 1, len(rest)))
+            if starts_with(pname, "...") {
+                wasm_fail("rest parameter " + pname)
+                return
+            }
+            if !wasm_supported_type(ctx, pty) || pty == "void" {
+                wasm_fail("parameter " + pname + " of type " + pty)
+                return
+            }
+            if wasm_list_has(param_names, pname) {
+                wasm_fail("duplicate parameter " + pname)
+                return
+            }
+            param_names = append(param_names, pname)
+            param_types = append(param_types, pty)
+            if len(kid.kids) > 0 && kid.kids[0].kind == "default" {
+                defaults = append(defaults, kid.kids[0].kids[0])
+                has_default = append(has_default, true)
+            } else {
+                defaults = append(defaults, nd("none", "none"))
+                has_default = append(has_default, false)
+            }
+        } else if kid.kind == "returns" {
+            ret = wasm_canon_type(wasm_rest(kid))
+            if !wasm_supported_type(ctx, ret) {
+                wasm_fail("return type " + ret)
+                return
+            }
+        } else if kid.kind == "body" {
+            body = kid
+        } else {
+            wasm_fail("function " + name + " with " + kid.kind)
+            return
+        }
+    }
+    if starts_with(name, "__lambda_") && ret == "" {
+        wasm_fail("lambda without a return type annotation")
+        return
+    }
+    if name == "main" {
+        if len(param_names) > 0 {
+            wasm_fail("main with parameters")
+            return
+        }
+        if ret != "" && ret != "void" {
+            wasm_fail("main returning " + ret)
+            return
+        }
+        ret = "void"
+    }
+    ctx.fns = append(ctx.fns, WasmFn{name: name,
+        param_names: param_names, param_types: param_types,
+        ret: ret, defaults: defaults, has_default: has_default,
+        body: body})
+}
+
+fn wasm_collect_const(ctx: WasmCtx, node: Node) -> void {
+    let rest = wasm_rest(node)
+    let space = index_of(rest, " ")
+    let name = space < 0 ? rest : substr(rest, 0, space)
+    let ty = space < 0 ? "" :
+        wasm_canon_type(substr(rest, space + 1, len(rest)))
+    if wasm_find_const(ctx, name) >= 0 {
+        wasm_fail("duplicate const " + name)
+        return
+    }
+    if len(node.kids) != 1 {
+        wasm_fail("const " + name + " without a value")
+        return
+    }
+    let kind = node.kids[0].kind
+    if kind == "template" || kind == "call-expr" ||
+        kind == "try" || kind == "method" {
+        wasm_fail("const " + name + " from " + kind)
+        return
+    }
+    ctx.consts = append(ctx.consts,
+        WasmConst{name: name, ty: ty, node: node.kids[0]})
+}
+

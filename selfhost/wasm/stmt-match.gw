@@ -1,0 +1,142 @@
+// Part of the self-hosting Wasm backend (stmt group): if-let,
+// if-ok, and match statement emission. Not a standalone
+// program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "runtime-arr.gw"
+import "runtime-map.gw"
+import "expr-infer-call.gw"
+import "expr-infer.gw"
+import "expr-closure.gw"
+import "expr-call.gw"
+import "expr-binary.gw"
+import "expr.gw"
+import "stmt-assign.gw"
+import "stmt-common.gw"
+
+fn wasm_stmt_if_let(ctx: WasmCtx, node: Node) -> str {
+    let kind = node.kind
+let name = wasm_rest(node)
+let ty = wasm_infer(ctx, node.kids[0], "")
+let inner = ""
+let missing = ""
+let load_at = 4
+if kind == "if-let" {
+    if !wasm_is_optional(ty) {
+        return wasm_fail("if let of " + ty)
+    }
+    inner = wasm_optional_inner(ty)
+} else {
+    if !wasm_is_result(ty) {
+        return wasm_fail("if ok of " + ty)
+    }
+    inner = wasm_result_ok_type(ty)
+    load_at = 12
+}
+let tmp = wasm_temp(ctx, "i32")
+if kind == "if-let" {
+    missing = "    local.get " + tmp + "
+" +
+        "    i32.eqz
+"
+} else {
+    missing = "    local.get " + tmp + "
+" +
+        "    i32.const 4
+" +
+        "    i32.add
+" +
+        "    i64.load
+" +
+        "    i64.eqz
+"
+}
+let code = wasm_expr(ctx, node.kids[0], "") +
+    "    local.set " + tmp + "
+" + missing +
+    "    if
+"
+if len(node.kids) > 2 {
+    code += wasm_block(ctx, node.kids[2].kids)
+}
+code += "    else
+"
+let saved = len(ctx.scope_names)
+if name != "_" {
+    let wat = wasm_declare(ctx, name, inner)
+    code += "    local.get " + tmp + "
+" +
+        "    i32.const " + str(load_at) + "
+" +
+        "    i32.add
+" + wasm_slot_load(inner) +
+        "    local.set " + wat + "
+"
+}
+code += wasm_block(ctx, node.kids[1].kids)
+wasm_scope_restore(ctx, saved)
+return code + "    end
+"
+}
+
+fn wasm_stmt_match(ctx: WasmCtx, node: Node) -> str {
+let ty = wasm_infer(ctx, node.kids[0], "")
+if ty == "void" || wasm_is_fn_type(ty) {
+    return wasm_fail("match on " + ty)
+}
+let tmp = wasm_temp(ctx, wasm_wat_type(ty))
+let cases: [Node] = []
+let i = 1
+while i < len(node.kids) {
+    cases = append(cases, node.kids[i])
+    i += 1
+}
+return wasm_expr(ctx, node.kids[0], "") +
+    "    local.set " + tmp + "
+" +
+    wasm_match_cases(ctx, tmp, ty, cases, 0)
+}
+
+// The case chain of a match: compare the subject in tmp with
+// each case expression in order, else the else block.
+fn wasm_match_cases(ctx: WasmCtx, tmp: str, ty: str,
+cases: [Node], pos_at: int) -> str {
+    if pos_at >= len(cases) { return "" }
+    let node = cases[pos_at]
+    if node.kind == "else" {
+        return wasm_block(ctx, node.kids)
+    }
+    if node.kind != "case" {
+        return wasm_fail("match " + node.kind)
+    }
+    let pattern = node.kids[0]
+    let got = wasm_infer(ctx, pattern, ty)
+    if got != ty {
+        return wasm_fail("match case: expected " + ty +
+            ", got " + got)
+    }
+    let body: [Node] = []
+    let i = 1
+    while i < len(node.kids) {
+        body = append(body, node.kids[i])
+        i += 1
+    }
+    let code = "    local.get " + tmp + "
+" +
+        wasm_expr(ctx, pattern, ty) +
+        wasm_eq_code(ctx, ty) +
+        "    if
+" +
+        wasm_block(ctx, body)
+    if pos_at + 1 < len(cases) {
+        code += "    else
+" +
+            wasm_match_cases(ctx, tmp, ty, cases, pos_at + 1)
+    }
+    return code + "    end
+"
+}
+

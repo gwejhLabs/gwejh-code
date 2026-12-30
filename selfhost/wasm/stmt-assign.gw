@@ -1,0 +1,200 @@
+// Part of the self-hosting Wasm backend (stmt group):
+// assignment to variables, record fields, and map entries
+// (plain and compound), and destructuring lets. Array
+// elements are immutable in the language, so assignment into
+// an array is refused, as in the Rust backend.
+// Assigning to a captured variable is refused: captures are by
+// value in this subset. Not a standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "runtime-arr.gw"
+import "runtime-map.gw"
+import "expr-infer-call.gw"
+import "expr-infer.gw"
+import "expr-closure.gw"
+import "expr-call.gw"
+import "expr-binary.gw"
+import "expr.gw"
+
+// The value code for an assignment: the plain value, or the
+// compound operation on the current value. The current value
+// is parked in a synthetic local so the binary operator
+// emission (and its type refusals) is reused exactly.
+fn wasm_assign_value(ctx: WasmCtx, op: str, ty: str,
+current: str, value: Node) -> str {
+    if op == "" {
+        let got = wasm_infer(ctx, value, ty)
+        if got != ty {
+            return wasm_fail("assign: expected " + ty +
+                ", got " + got)
+        }
+        return wasm_expr(ctx, value, ty)
+    }
+    let tmp = wasm_temp(ctx, wasm_wat_type(ty))
+    let fake_name = "__wasm_cur_" + str(wasm_fresh(ctx))
+    let saved = len(ctx.scope_names)
+    wasm_scope_push(ctx, fake_name, ty, tmp)
+    let fake = nd("binary", "binary " + op)
+    add(fake, nd("var", "var " + fake_name))
+    add(fake, value)
+    let got = wasm_infer(ctx, fake, "")
+    if got != ty {
+        wasm_scope_restore(ctx, saved)
+        return wasm_fail("assign: expected " + ty +
+            ", got " + got)
+    }
+    let code = current + "    local.set " + tmp + "\n" +
+        wasm_expr(ctx, fake, "")
+    wasm_scope_restore(ctx, saved)
+    return code
+}
+
+fn wasm_stmt_assign(ctx: WasmCtx, node: Node) -> str {
+    let op = wasm_rest(node)
+    let target = node.kids[0]
+    if target.kind == "var" {
+        let name = wasm_rest(target)
+        if wasm_list_has(ctx.captured_names, name) {
+            return wasm_fail("assignment to captured variable " +
+                name + " (captures are by value in this " +
+                "subset)")
+        }
+        let bound = wasm_scope_lookup(ctx, name)
+        if bound == "" {
+            if wasm_find_const(ctx, name) >= 0 {
+                return wasm_fail("assignment to const " + name)
+            }
+            return wasm_fail("unknown variable '" + name + "'")
+        }
+        let ty = wasm_bound_type(bound)
+        let wat = wasm_bound_wat(bound)
+        let before = len(ctx.captured_names)
+        let code = wasm_assign_value(ctx, op, ty,
+            "    local.get " + wat + "\n", node.kids[1])
+        if len(ctx.captured_names) > before &&
+            wasm_list_has(ctx.captured_names, name) {
+            return wasm_fail("recursive closure capturing " +
+                name + " (captures are by value in this " +
+                "subset)")
+        }
+        return code + "    local.set " + wat + "\n"
+    }
+    if target.kind == "field" {
+        let ty = wasm_infer(ctx, target, "")
+        let base_ty = wasm_infer(ctx, target.kids[0], "")
+        let record = ctx.records[wasm_find_record(ctx, base_ty)]
+        let fname = wasm_rest(target)
+        let pos_at = -1
+        let i = 0
+        while i < len(record.field_names) {
+            if record.field_names[i] == fname { pos_at = i }
+            i += 1
+        }
+        let tmp = wasm_temp(ctx, "i32")
+        let addr = "    local.get " + tmp + "\n" +
+            "    i32.const " + str(4 + 8 * pos_at) + "\n" +
+            "    i32.add\n"
+        return wasm_expr(ctx, target.kids[0], "") +
+            "    local.set " + tmp + "\n" + addr +
+            wasm_assign_value(ctx, op, ty,
+                addr + wasm_slot_load(ty), node.kids[1]) +
+            wasm_slot_encode(ty) +
+            "    i64.store\n"
+    }
+    if target.kind == "index" {
+        let base_ty = wasm_infer(ctx, target.kids[0], "")
+        let ty = wasm_infer(ctx, target, "")
+        if wasm_is_map(base_ty) {
+            wasm_need_helper(ctx, "map")
+            let map_tmp = wasm_temp(ctx, "i32")
+            let key_tmp = wasm_temp(ctx, "i32")
+            let current = "    local.get " + map_tmp + "\n" +
+                "    local.get " + key_tmp + "\n" +
+                "    call $gw_map_get\n" +
+                wasm_slot_decode(ty)
+            return wasm_expr(ctx, target.kids[0], "") +
+                "    local.set " + map_tmp + "\n" +
+                wasm_expr(ctx, target.kids[1], "") +
+                "    local.set " + key_tmp + "\n" +
+                "    local.get " + map_tmp + "\n" +
+                "    local.get " + key_tmp + "\n" +
+                wasm_assign_value(ctx, op, ty, current,
+                    node.kids[1]) +
+                wasm_slot_encode(ty) +
+                "    call $gw_map_put\n"
+        }
+        if wasm_is_tuple(base_ty) {
+            return wasm_fail("assignment to a tuple element")
+        }
+        return wasm_fail("assignment into " + base_ty +
+            " (arrays are immutable, use append)")
+    }
+    return wasm_fail("assignment to " + target.kind)
+}
+
+// let (a, b) = tuple / let [a, b] = array / let {x, y} = record
+fn wasm_stmt_let_pattern(ctx: WasmCtx, node: Node) -> str {
+    let parts = split(wasm_rest(node), " ")
+    let form = parts[0]
+    let ty = wasm_infer(ctx, node.kids[0], "")
+    let tmp = wasm_temp(ctx, "i32")
+    let code = wasm_expr(ctx, node.kids[0], "") +
+        "    local.set " + tmp + "\n"
+    let i = 1
+    while i < len(parts) {
+        let name = parts[i]
+        let pos_at = i - 1
+        let part_ty = ""
+        let load = ""
+        if form == "record" {
+            let record_at = wasm_find_record(ctx, ty)
+            if record_at < 0 {
+                return wasm_fail("destructuring " + ty)
+            }
+            let record = ctx.records[record_at]
+            let j = 0
+            let found = -1
+            while j < len(record.field_names) {
+                if record.field_names[j] == name { found = j }
+                j += 1
+            }
+            if found < 0 {
+                return wasm_fail("record " + ty +
+                    " has no field " + name)
+            }
+            part_ty = record.field_types[found]
+            load = "    local.get " + tmp + "\n" +
+                "    i32.const " + str(4 + 8 * found) + "\n" +
+                "    i32.add\n" + wasm_slot_load(part_ty)
+        } else if wasm_is_tuple(ty) {
+            let elems = wasm_tuple_elems(ty)
+            if pos_at >= len(elems) {
+                return wasm_fail("destructuring " + ty +
+                    " into " + str(len(parts) - 1) + " names")
+            }
+            part_ty = elems[pos_at]
+            load = "    local.get " + tmp + "\n" +
+                "    i32.const " + str(4 + 8 * pos_at) + "\n" +
+                "    i32.add\n" + wasm_slot_load(part_ty)
+        } else if wasm_is_array(ty) {
+            part_ty = wasm_elem_type(ty)
+            load = "    local.get " + tmp + "\n" +
+                "    i32.const " + str(4 + 8 * pos_at) + "\n" +
+                "    i32.add\n" + wasm_slot_load(part_ty)
+        } else {
+            return wasm_fail("destructuring " + ty)
+        }
+        if name == "_" {
+            code += load + "    drop\n"
+        } else {
+            let wat = wasm_declare(ctx, name, part_ty)
+            code += load + "    local.set " + wat + "\n"
+        }
+        i += 1
+    }
+    return code
+}
+

@@ -1,0 +1,229 @@
+// Part of the self-hosting Wasm backend (expr group): closure
+// values. A lambda is a lifted fn node; its captures are the
+// free variables of its body (including the free variables of
+// lambdas nested in it), resolved against the scope at the
+// creation site. Captures are by value: the closure object is
+// a slot object whose first slot is the callable index and
+// whose remaining slots copy the captured values, and
+// assigning to a captured variable afterwards (or inside the
+// lambda) is refused by name rather than silently diverging
+// from the native by-reference capture. A named function as a
+// value is the same object with no captures. Calls through a
+// fn-typed value dispatch in runtime-call.gw. Not a standalone
+// program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "expr-infer-call.gw"
+import "expr-infer.gw"
+
+// Names bound anywhere inside a tree: let, let-pattern, for,
+// for-pair, if-let, and if-ok targets. A use of a name bound
+// anywhere in the body is treated as local; a capture-then-
+// shadow program is then refused as an unknown variable when
+// the lambda is emitted, never miscompiled.
+fn wasm_collect_bound(node: Node, bound: [str]) -> [str] {
+    let kind = node.kind
+    if kind == "let" || kind == "if-let" || kind == "if-ok" {
+        let rest = wasm_rest(node)
+        let space = index_of(rest, " ")
+        let name = space < 0 ? rest : substr(rest, 0, space)
+        if name != "_" && !wasm_list_has(bound, name) {
+            bound = append(bound, name)
+        }
+    } else if kind == "let-pattern" {
+        let parts = split(wasm_rest(node), " ")
+        let i = 1
+        while i < len(parts) {
+            if parts[i] != "_" &&
+                !wasm_list_has(bound, parts[i]) {
+                bound = append(bound, parts[i])
+            }
+            i += 1
+        }
+    } else if kind == "for" || kind == "for-pair" {
+        for name in split(wasm_rest(node), " ") {
+            if name != "_" && !wasm_list_has(bound, name) {
+                bound = append(bound, name)
+            }
+        }
+    }
+    for kid in node.kids {
+        bound = wasm_collect_bound(kid, bound)
+    }
+    return bound
+}
+
+fn wasm_builtin_name(name: str) -> bool {
+    let builtins = ["print", "len", "sum", "append", "str",
+        "int", "float", "abs", "sqrt", "floor", "ceil",
+        "trunc", "range", "ok", "err", "unwrap_or", "is_none",
+        "map_get", "map_has", "map_del", "map_values",
+        "map_merge", "map_clear"]
+    return wasm_list_has(builtins, name)
+}
+
+// Free variable uses in a tree, expanding nested lambdas to
+// their own free variables. visited guards recursive lambdas.
+fn wasm_collect_uses(ctx: WasmCtx, node: Node, uses: [str],
+visited: [str]) -> [str] {
+    if node.kind == "var" {
+        let name = wasm_rest(node)
+        if name == "none" || wasm_find_enum(ctx, name) >= 0 ||
+            wasm_find_record(ctx, name) >= 0 {
+            return uses
+        }
+        if starts_with(name, "__lambda_") {
+            if wasm_list_has(visited, name) { return uses }
+            visited = append(visited, name)
+            let pos_at = wasm_find_fn(ctx, name)
+            if pos_at >= 0 {
+                for free in wasm_lambda_free_vars(ctx,
+                    ctx.fns[pos_at], visited) {
+                    if !wasm_list_has(uses, free) {
+                        uses = append(uses, free)
+                    }
+                }
+            }
+            return uses
+        }
+        if !wasm_list_has(uses, name) {
+            uses = append(uses, name)
+        }
+        return uses
+    }
+    if node.kind == "call" {
+        let name = wasm_rest(node)
+        if !wasm_builtin_name(name) &&
+            wasm_find_fn(ctx, name) < 0 &&
+            !wasm_list_has(uses, name) {
+            uses = append(uses, name)
+        }
+    }
+    for kid in node.kids {
+        uses = wasm_collect_uses(ctx, kid, uses, visited)
+    }
+    return uses
+}
+
+// The capture names of a lambda, in first-use order.
+fn wasm_lambda_free_vars(ctx: WasmCtx, func: WasmFn,
+visited: [str]) -> [str] {
+    let bound: [str] = []
+    for name in func.param_names {
+        bound = append(bound, name)
+    }
+    bound = wasm_collect_bound(func.body, bound)
+    let empty: [str] = []
+    let uses = wasm_collect_uses(ctx, func.body, empty, visited)
+    let free: [str] = []
+    for name in uses {
+        if !wasm_list_has(bound, name) &&
+            wasm_find_const(ctx, name) < 0 &&
+            wasm_find_fn(ctx, name) < 0 {
+            free = append(free, name)
+        }
+    }
+    return free
+}
+
+// Register a callable (lambda or named function) and return
+// its index. The same lambda created in two scopes must
+// capture the same names with the same types.
+fn wasm_register_callable(ctx: WasmCtx, name: str,
+caps: str) -> int {
+    let i = 0
+    while i < len(ctx.callable_names) {
+        if ctx.callable_names[i] == name {
+            if ctx.callable_caps[i] != caps {
+                wasm_fail("closure " + name +
+                    " created with different captures")
+                return -1
+            }
+            return i
+        }
+        i += 1
+    }
+    ctx.callable_names = append(ctx.callable_names, name)
+    ctx.callable_caps = append(ctx.callable_caps, caps)
+    return len(ctx.callable_names) - 1
+}
+
+// The encoded captures ("name:type;...") registered for a
+// callable, or "" for a named function / unknown name.
+fn wasm_callable_caps(ctx: WasmCtx, name: str) -> str {
+    let i = 0
+    while i < len(ctx.callable_names) {
+        if ctx.callable_names[i] == name {
+            return ctx.callable_caps[i]
+        }
+        i += 1
+    }
+    return ""
+}
+
+fn wasm_is_callable_registered(ctx: WasmCtx,
+name: str) -> bool {
+    return wasm_list_has(ctx.callable_names, name)
+}
+
+// Code leaving a closure value for the named lambda or named
+// function on the stack, capturing by value from the current
+// scope. Captured names are recorded so a later assignment to
+// one in this function is refused.
+fn wasm_closure_value(ctx: WasmCtx, name: str) -> str {
+    let cap_names: [str] = []
+    let cap_types: [str] = []
+    let cap_wats: [str] = []
+    if starts_with(name, "__lambda_") {
+        let func = ctx.fns[wasm_find_fn(ctx, name)]
+        let visited = [name]
+        for cap in wasm_lambda_free_vars(ctx, func, visited) {
+            let bound = wasm_scope_lookup(ctx, cap)
+            if bound == "" {
+                return wasm_fail("closure capture " + cap +
+                    " is not in scope here")
+            }
+            cap_names = append(cap_names, cap)
+            cap_types = append(cap_types,
+                wasm_bound_type(bound))
+            cap_wats = append(cap_wats, wasm_bound_wat(bound))
+            if !wasm_list_has(ctx.captured_names, cap) {
+                ctx.captured_names = append(ctx.captured_names,
+                    cap)
+            }
+        }
+    }
+    let pairs: [str] = []
+    let i = 0
+    while i < len(cap_names) {
+        pairs = append(pairs, cap_names[i] + ":" + cap_types[i])
+        i += 1
+    }
+    let index = wasm_register_callable(ctx, name,
+        join(pairs, ";"))
+    wasm_need_helper(ctx, "arr")
+    let tmp = wasm_temp(ctx, "i32")
+    let out = "    i32.const " + str(1 + len(cap_names)) +
+        "\n" +
+        "    call $gw_arr_alloc\n" +
+        "    local.set " + tmp + "\n" +
+        "    local.get " + tmp + "\n" +
+        "    i32.const 4\n" +
+        "    i32.add\n" +
+        "    i64.const " + str(index) + "\n" +
+        "    i64.store\n"
+    i = 0
+    while i < len(cap_names) {
+        out += "    local.get " + tmp + "\n" +
+            "    i32.const " + str(12 + 8 * i) + "\n" +
+            "    i32.add\n" +
+            "    local.get " + cap_wats[i] + "\n" +
+            wasm_slot_encode(cap_types[i]) +
+            "    i64.store\n"
+        i += 1
+    }
+    return out + "    local.get " + tmp + "\n"
+}

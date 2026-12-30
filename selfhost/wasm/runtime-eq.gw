@@ -1,0 +1,225 @@
+// Part of the self-hosting Wasm backend (runtime group): the
+// per-type equality comparators for arrays, records, maps,
+// optionals, results, and tuples, generated only for the types
+// a module actually compares. Content equality throughout, as
+// natively; generating one comparator may register a nested
+// type, so wasm_runtime drains the queue by index. Not a
+// standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "runtime-arr.gw"
+import "runtime-map.gw"
+
+// One field/element comparison inside an equality helper: the
+// two slot loads and the comparison, returning 0 on a mismatch.
+fn wasm_eq_slot(ctx: WasmCtx, i: int, ty: str) -> str {
+    return "    local.get $a\n" +
+        "    i32.const " + str(4 + 8 * i) + "\n" +
+        "    i32.add\n" + wasm_slot_load(ty) +
+        "    local.get $b\n" +
+        "    i32.const " + str(4 + 8 * i) + "\n" +
+        "    i32.add\n" + wasm_slot_load(ty) +
+        wasm_eq_code(ctx, ty) +
+        "    i32.eqz\n" +
+        "    if\n" +
+        "      i32.const 0\n" +
+        "      return\n" +
+        "    end\n"
+}
+
+// $gw_eq_<ty>: content equality for one container type.
+fn wasm_eq_helper(ctx: WasmCtx, ty: str) -> str {
+    let head = "  (func $gw_eq_" + wasm_type_tag(ty) +
+        " (param $a i32) (param $b i32) (result i32)\n"
+    if wasm_is_array(ty) {
+        let elem = wasm_elem_type(ty)
+        let out = head +
+            "    (local $p i32) (local $n i32) (local $i i32)\n" +
+            "    local.get $a\n" +
+            "    i32.load\n" +
+            "    local.get $b\n" +
+            "    i32.load\n" +
+            "    i32.ne\n" +
+            "    if\n" +
+            "      i32.const 0\n" +
+            "      return\n" +
+            "    end\n" +
+            "    local.get $a\n" +
+            "    local.set $p\n" +
+            "    local.get $p\n" +
+            "    i32.load\n" +
+            "    local.set $n\n" +
+            "    block $done\n" +
+            "      loop $each\n" +
+            "        local.get $i\n" +
+            "        local.get $n\n" +
+            "        i32.ge_u\n" +
+            "        br_if $done\n" +
+            wasm_elem_addr() + wasm_slot_load(elem) +
+            "        local.get $b\n" +
+            "        i32.const 4\n" +
+            "        i32.add\n" +
+            "        local.get $i\n" +
+            "        i32.const 8\n" +
+            "        i32.mul\n" +
+            "        i32.add\n" + wasm_slot_load(elem) +
+            wasm_eq_code(ctx, elem) +
+            "        i32.eqz\n" +
+            "        if\n" +
+            "          i32.const 0\n" +
+            "          return\n" +
+            "        end\n" +
+            "        local.get $i\n" +
+            "        i32.const 1\n" +
+            "        i32.add\n" +
+            "        local.set $i\n" +
+            "        br $each\n" +
+            "      end\n" +
+            "    end\n" +
+            "    i32.const 1)\n"
+        return out
+    }
+    if wasm_is_map(ty) {
+        let value = wasm_map_value_type(ty)
+        wasm_need_helper(ctx, "map")
+        let a_entry = "        local.get $a\n" +
+            "        local.get $i\n" +
+            "        call $gw_map_entry\n"
+        let out = head +
+            "    (local $n i32) (local $i i32) (local $idx i32)\n" +
+            "    local.get $a\n" +
+            "    i32.load\n" +
+            "    local.get $b\n" +
+            "    i32.load\n" +
+            "    i32.ne\n" +
+            "    if\n" +
+            "      i32.const 0\n" +
+            "      return\n" +
+            "    end\n" +
+            "    local.get $a\n" +
+            "    i32.load\n" +
+            "    local.set $n\n" +
+            "    block $done\n" +
+            "      loop $each\n" +
+            "        local.get $i\n" +
+            "        local.get $n\n" +
+            "        i32.ge_u\n" +
+            "        br_if $done\n" +
+            "        local.get $b\n" +
+            a_entry +
+            "        i32.load\n" +
+            "        call $gw_map_find\n" +
+            "        local.set $idx\n" +
+            "        local.get $idx\n" +
+            "        i32.const 0\n" +
+            "        i32.lt_s\n" +
+            "        if\n" +
+            "          i32.const 0\n" +
+            "          return\n" +
+            "        end\n" +
+            a_entry +
+            "        i32.const 8\n" +
+            "        i32.add\n" + wasm_slot_load(value) +
+            "        local.get $b\n" +
+            "        local.get $idx\n" +
+            "        call $gw_map_entry\n" +
+            "        i32.const 8\n" +
+            "        i32.add\n" + wasm_slot_load(value) +
+            wasm_eq_code(ctx, value) +
+            "        i32.eqz\n" +
+            "        if\n" +
+            "          i32.const 0\n" +
+            "          return\n" +
+            "        end\n" +
+            "        local.get $i\n" +
+            "        i32.const 1\n" +
+            "        i32.add\n" +
+            "        local.set $i\n" +
+            "        br $each\n" +
+            "      end\n" +
+            "    end\n" +
+            "    i32.const 1)\n"
+        return out
+    }
+    let record_at = wasm_find_record(ctx, ty)
+    if record_at >= 0 {
+        let record = ctx.records[record_at]
+        let out = head
+        let i = 0
+        while i < len(record.field_types) {
+            out += wasm_eq_slot(ctx, i, record.field_types[i])
+            i += 1
+        }
+        return out + "    i32.const 1)\n"
+    }
+    if wasm_is_tuple(ty) {
+        let elems = wasm_tuple_elems(ty)
+        let out = head
+        let i = 0
+        while i < len(elems) {
+            out += wasm_eq_slot(ctx, i, elems[i])
+            i += 1
+        }
+        return out + "    i32.const 1)\n"
+    }
+    if wasm_is_optional(ty) {
+        let inner = wasm_optional_inner(ty)
+        return head +
+            "    local.get $a\n" +
+            "    i32.eqz\n" +
+            "    if\n" +
+            "      local.get $b\n" +
+            "      i32.eqz\n" +
+            "      return\n" +
+            "    end\n" +
+            "    local.get $b\n" +
+            "    i32.eqz\n" +
+            "    if\n" +
+            "      i32.const 0\n" +
+            "      return\n" +
+            "    end\n" +
+            wasm_eq_slot(ctx, 0, inner) +
+            "    i32.const 1)\n"
+    }
+    if wasm_is_result(ty) {
+        let ok_ty = wasm_result_ok_type(ty)
+        let err_ty = wasm_result_err_type(ty)
+        let tag_a = "    local.get $a\n" +
+            "    i32.const 4\n" +
+            "    i32.add\n" +
+            "    i64.load\n"
+        let tag_b = "    local.get $b\n" +
+            "    i32.const 4\n" +
+            "    i32.add\n" +
+            "    i64.load\n"
+        return head + tag_a + tag_b +
+            "    i64.ne\n" +
+            "    if\n" +
+            "      i32.const 0\n" +
+            "      return\n" +
+            "    end\n" +
+            tag_a +
+            "    i64.eqz\n" +
+            "    if (result i32)\n" +
+            "      local.get $a\n" +
+            "      i32.const 12\n" +
+            "      i32.add\n" + wasm_slot_load(err_ty) +
+            "      local.get $b\n" +
+            "      i32.const 12\n" +
+            "      i32.add\n" + wasm_slot_load(err_ty) +
+            wasm_eq_code(ctx, err_ty) +
+            "    else\n" +
+            "      local.get $a\n" +
+            "      i32.const 12\n" +
+            "      i32.add\n" + wasm_slot_load(ok_ty) +
+            "      local.get $b\n" +
+            "      i32.const 12\n" +
+            "      i32.add\n" + wasm_slot_load(ok_ty) +
+            wasm_eq_code(ctx, ok_ty) +
+            "    end)\n"
+    }
+    return wasm_fail("equality of " + ty)
+}

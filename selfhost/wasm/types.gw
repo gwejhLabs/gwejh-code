@@ -1,0 +1,261 @@
+// Part of the self-hosting Wasm backend (types group): the type
+// vocabulary. Types travel as their source text; this module
+// parses that text (arrays, maps, optionals, results, tuples,
+// fn types, record/enum names), decides what the subset
+// supports, and spells a type for WAT and for helper names.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+
+// Types travel as their source text: "int", "float", "bool",
+// "str", "void", "[T]", "{str:V}", "T?", "T!", "(Ok, Err)!",
+// "(A, B)" tuples, "fn(A, B) -> R", or a declared record or
+// enum name. Anything else (a generic type, a channel, a
+// future) is outside the subset.
+fn wasm_is_array(ty: str) -> bool {
+    return starts_with(ty, "[") && ends_with(ty, "]") &&
+        len(ty) > 2
+}
+
+fn wasm_elem_type(ty: str) -> str {
+    return substr(ty, 1, len(ty) - 1)
+}
+
+fn wasm_is_map(ty: str) -> bool {
+    return starts_with(ty, "{str:") && ends_with(ty, "}") &&
+        len(ty) > 6
+}
+
+fn wasm_map_value_type(ty: str) -> str {
+    return substr(ty, 5, len(ty) - 1)
+}
+
+fn wasm_is_optional(ty: str) -> bool {
+    return ends_with(ty, "?") && len(ty) > 1
+}
+
+fn wasm_optional_inner(ty: str) -> str {
+    return substr(ty, 0, len(ty) - 1)
+}
+
+fn wasm_is_result(ty: str) -> bool {
+    return ends_with(ty, "!") && len(ty) > 1
+}
+
+// Split a comma list at nesting depth zero ("int, {str: [int]}"
+// gives ["int", "{str: [int]}"]).
+fn wasm_split_top(text: str) -> [str] {
+    let parts: [str] = []
+    if text == "" { return parts }
+    let data = bytes(text)
+    let depth = 0
+    let start = 0
+    let i = 0
+    while i < len(data) {
+        let b = data[i]
+        if b == 40 || b == 91 || b == 123 {
+            depth += 1
+        } else if b == 41 || b == 93 || b == 125 {
+            depth -= 1
+        } else if b == 44 && depth == 0 {
+            parts = append(parts, trim(substr(text, start, i)))
+            start = i + 1
+        }
+        i += 1
+    }
+    parts = append(parts, trim(substr(text, start, len(text))))
+    return parts
+}
+
+fn wasm_is_tuple(ty: str) -> bool {
+    if !starts_with(ty, "(") || !ends_with(ty, ")") {
+        return false
+    }
+    return len(wasm_split_top(substr(ty, 1, len(ty) - 1))) >= 2
+}
+
+fn wasm_tuple_elems(ty: str) -> [str] {
+    return wasm_split_top(substr(ty, 1, len(ty) - 1))
+}
+
+// The ok and error types of a result: "T!" carries a str error,
+// "(Ok, Err)!" names both.
+fn wasm_result_ok_type(ty: str) -> str {
+    let inner = substr(ty, 0, len(ty) - 1)
+    if wasm_is_tuple(inner) {
+        return wasm_tuple_elems(inner)[0]
+    }
+    return inner
+}
+
+fn wasm_result_err_type(ty: str) -> str {
+    let inner = substr(ty, 0, len(ty) - 1)
+    if wasm_is_tuple(inner) {
+        return wasm_tuple_elems(inner)[1]
+    }
+    return "str"
+}
+
+fn wasm_is_fn_type(ty: str) -> bool {
+    return starts_with(ty, "fn(")
+}
+
+// The parameter types of a fn type, and its return type.
+fn wasm_fn_param_types(ty: str) -> [str] {
+    let data = bytes(ty)
+    let depth = 0
+    let i = 2
+    while i < len(data) {
+        let b = data[i]
+        if b == 40 || b == 91 || b == 123 {
+            depth += 1
+        } else if b == 41 || b == 93 || b == 125 {
+            depth -= 1
+            if depth == 0 {
+                return wasm_split_top(substr(ty, 3, i))
+            }
+        }
+        i += 1
+    }
+    return []
+}
+
+fn wasm_fn_ret_type(ty: str) -> str {
+    let arrow = index_of(ty, " -> ")
+    if arrow < 0 { return "" }
+    // The first arrow at depth zero: parameter fn types carry
+    // their own, so scan for the one closing the parameter list.
+    let data = bytes(ty)
+    let depth = 0
+    let i = 2
+    while i < len(data) {
+        let b = data[i]
+        if b == 40 || b == 91 || b == 123 {
+            depth += 1
+        } else if b == 41 || b == 93 || b == 125 {
+            depth -= 1
+            if depth == 0 {
+                return trim(substr(ty, i + 5, len(ty)))
+            }
+        }
+        i += 1
+    }
+    return ""
+}
+
+fn wasm_find_record(ctx: WasmCtx, name: str) -> int {
+    let i = 0
+    while i < len(ctx.records) {
+        if ctx.records[i].name == name { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn wasm_find_enum(ctx: WasmCtx, name: str) -> int {
+    let i = 0
+    while i < len(ctx.enums) {
+        if ctx.enums[i].name == name { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn wasm_supported_type(ctx: WasmCtx, ty: str) -> bool {
+    if ty == "int" || ty == "float" || ty == "bool" ||
+        ty == "str" || ty == "void" {
+        return true
+    }
+    if wasm_is_array(ty) {
+        let elem = wasm_elem_type(ty)
+        return elem != "void" && wasm_supported_type(ctx, elem)
+    }
+    if wasm_is_map(ty) {
+        let value = wasm_map_value_type(ty)
+        return value != "void" && wasm_supported_type(ctx, value)
+    }
+    if wasm_is_optional(ty) {
+        let inner = wasm_optional_inner(ty)
+        return inner != "void" && !wasm_is_optional(inner) &&
+            wasm_supported_type(ctx, inner)
+    }
+    if wasm_is_result(ty) {
+        let ok_ty = wasm_result_ok_type(ty)
+        let err_ty = wasm_result_err_type(ty)
+        return ok_ty != "void" && err_ty != "void" &&
+            wasm_supported_type(ctx, ok_ty) &&
+            wasm_supported_type(ctx, err_ty)
+    }
+    if wasm_is_tuple(ty) {
+        for elem in wasm_tuple_elems(ty) {
+            if elem == "void" || !wasm_supported_type(ctx, elem) {
+                return false
+            }
+        }
+        return true
+    }
+    if wasm_is_fn_type(ty) {
+        for param in wasm_fn_param_types(ty) {
+            if param == "void" ||
+                !wasm_supported_type(ctx, param) {
+                return false
+            }
+        }
+        let ret = wasm_fn_ret_type(ty)
+        return ret != "" && wasm_supported_type(ctx, ret)
+    }
+    return wasm_find_record(ctx, ty) >= 0 ||
+        wasm_find_enum(ctx, ty) >= 0
+}
+
+// The WAT value type carrying a subset type: int is i64, float
+// is f64, and everything else (bool, str, array, record, enum,
+// map, optional, result, tuple, closure) is an i32 flag,
+// ordinal, or pointer.
+fn wasm_wat_type(ty: str) -> str {
+    if ty == "int" { return "i64" }
+    if ty == "float" { return "f64" }
+    return "i32"
+}
+
+// A type spelled for a generated helper name: [int] becomes
+// arr_int, {str: [int?]} becomes map_arr_opt_int, (int, str)
+// becomes tup_int_str, fn(int) -> str becomes fn_int_to_str.
+fn wasm_type_tag(ty: str) -> str {
+    if wasm_is_array(ty) {
+        return "arr_" + wasm_type_tag(wasm_elem_type(ty))
+    }
+    if wasm_is_map(ty) {
+        return "map_" + wasm_type_tag(wasm_map_value_type(ty))
+    }
+    if wasm_is_optional(ty) {
+        return "opt_" + wasm_type_tag(wasm_optional_inner(ty))
+    }
+    if wasm_is_result(ty) {
+        return "res_" + wasm_type_tag(wasm_result_ok_type(ty)) +
+            "_" + wasm_type_tag(wasm_result_err_type(ty))
+    }
+    if wasm_is_tuple(ty) {
+        let out = "tup"
+        for elem in wasm_tuple_elems(ty) {
+            out += "_" + wasm_type_tag(elem)
+        }
+        return out
+    }
+    if wasm_is_fn_type(ty) {
+        let out = "fn"
+        for param in wasm_fn_param_types(ty) {
+            out += "_" + wasm_type_tag(param)
+        }
+        return out + "_to_" + wasm_type_tag(wasm_fn_ret_type(ty))
+    }
+    if ty == "int" || ty == "float" || ty == "bool" ||
+        ty == "str" || ty == "void" {
+        return ty
+    }
+    // A record or enum name; the caller knows which, and the
+    // prefixes below keep the two apart in helper names.
+    return "named_" + ty
+}
+

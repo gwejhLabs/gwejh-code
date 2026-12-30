@@ -1,0 +1,6 @@
+record Box[T] {
+    value: T,
+    fn get() -> T = self.value
+}
+let b: Box[int] = Box[int]{value: 5}
+print(b.get())

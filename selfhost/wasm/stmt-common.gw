@@ -1,0 +1,41 @@
+// Part of the self-hosting Wasm backend (stmt group): block
+// and local declaration helpers shared by the statement
+// emitters. Not a standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "runtime-arr.gw"
+import "runtime-map.gw"
+import "expr-infer-call.gw"
+import "expr-infer.gw"
+import "expr-closure.gw"
+import "expr-call.gw"
+import "expr-binary.gw"
+import "expr.gw"
+import "stmt-assign.gw"
+
+fn wasm_stmts(ctx: WasmCtx, kids: [Node]) -> str {
+    let out = ""
+    for kid in kids {
+        out += wasm_stmt(ctx, kid)
+    }
+    return out
+}
+
+fn wasm_block(ctx: WasmCtx, kids: [Node]) -> str {
+    let saved = len(ctx.scope_names)
+    let out = wasm_stmts(ctx, kids)
+    wasm_scope_restore(ctx, saved)
+    return out
+}
+
+fn wasm_declare(ctx: WasmCtx, name: str, ty: str) -> str {
+    let wat = "$v" + str(wasm_fresh(ctx)) + "_" + name
+    ctx.local_decls = append(ctx.local_decls,
+        " (local " + wat + " " + wasm_wat_type(ty) + ")")
+    wasm_scope_push(ctx, name, ty, wat)
+    return wat
+}
+

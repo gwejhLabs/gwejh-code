@@ -1,0 +1,75 @@
+record User {
+    name: str,
+    age: int = 0,
+    fn greet() -> str = "hello " + self.name
+}
+
+fn search(n: int) -> int? {
+    if n > 0 { return n }
+    return none
+}
+
+fn divide(a: int, b: int) -> int! {
+    if b == 0 { return err("divide zero") }
+    return ok(a / b)
+}
+
+fn add_one(r: int!) -> int! {
+    let n = try r
+    return ok(n + 1)
+}
+
+fn label(ok_flag: bool) -> (str, int)! {
+    if ok_flag { return ok("done") }
+    return err(404)
+}
+
+let empty: int? = none
+let contents: int? = 41
+print(empty)
+print(contents)
+print(empty ?? 42)
+print(contents ?? 42)
+print(empty ?? contents ?? 99)
+print(search(7) ?? -1)
+print(search(0) ?? -1)
+print(len(empty))
+print(len(contents))
+if let x = contents { print(x + 1) } else { print("none") }
+if let y = empty { print(y) } else { print("empty") }
+print(unwrap_or(contents, -1))
+print(str(is_none(empty)) + " " + str(is_none(contents)))
+let maybe_list: [int?] = [1, none, 3]
+print(maybe_list)
+print(maybe_list[1] ?? -1)
+
+let good = divide(20, 4)
+let bad = divide(1, 0)
+print(good)
+print(bad)
+if ok n = good { print(n * 2) } else { print("failed") }
+if ok n = bad { print(n) } else { print("failed as planned") }
+print(unwrap_or(bad, -1))
+print(str(is_none(good)) + " " + str(is_none(bad)))
+print(add_one(good))
+print(add_one(bad))
+print(label(true))
+print(label(false))
+let results: [int!] = [ok(10), err("failed"), ok(30)]
+print(results)
+print(str(good == divide(20, 4)))
+print(str(good == bad))
+
+let u: User? = User{name: "Rina", age: 20}
+let v: User? = none
+print(u)
+print(v)
+print(u?.name ?? "-")
+print(v?.name ?? "-")
+print(u?.age ?? -1)
+print(u?.greet() ?? "-")
+print(v?.greet() ?? "-")
+match contents ?? 0 {
+    case 41 { print("forty-one") }
+    else { print("other") }
+}

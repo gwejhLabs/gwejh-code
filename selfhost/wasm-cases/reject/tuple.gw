@@ -1,2 +1,0 @@
-let pair = (1, "a")
-print(pair)

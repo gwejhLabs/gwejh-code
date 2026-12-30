@@ -1,0 +1,314 @@
+// Part of the self-hosting Wasm backend (expr group): call
+// emission -- builtins, user functions, and closure calls
+// through the generated dispatchers. Inference (expr-infer.gw)
+// has already accepted the call before emission runs. Not a
+// standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "runtime-arr.gw"
+import "runtime-map.gw"
+import "expr-infer-call.gw"
+import "expr-infer.gw"
+import "expr-closure.gw"
+
+// Code wrapping the value code leaves on the stack in some,
+// for a wanted optional type.
+fn wasm_wrap_optional(ctx: WasmCtx, inner: str,
+code: str) -> str {
+    wasm_need_helper(ctx, "arr")
+    let tmp = wasm_temp(ctx, "i32")
+    return "    i32.const 1\n" +
+        "    call $gw_arr_alloc\n" +
+        "    local.set " + tmp + "\n" +
+        "    local.get " + tmp + "\n" +
+        "    i32.const 4\n" +
+        "    i32.add\n" + code +
+        wasm_slot_encode(inner) +
+        "    i64.store\n" +
+        "    local.get " + tmp + "\n"
+}
+
+// Code building a result value of type ty from a payload.
+fn wasm_wrap_result(ctx: WasmCtx, ty: str, is_ok: bool,
+code: str) -> str {
+    wasm_need_helper(ctx, "arr")
+    let payload = is_ok ? wasm_result_ok_type(ty) :
+        wasm_result_err_type(ty)
+    let tmp = wasm_temp(ctx, "i32")
+    return "    i32.const 2\n" +
+        "    call $gw_arr_alloc\n" +
+        "    local.set " + tmp + "\n" +
+        "    local.get " + tmp + "\n" +
+        "    i32.const 4\n" +
+        "    i32.add\n" +
+        "    i64.const " + (is_ok ? "1" : "0") + "\n" +
+        "    i64.store\n" +
+        "    local.get " + tmp + "\n" +
+        "    i32.const 12\n" +
+        "    i32.add\n" + code +
+        wasm_slot_encode(payload) +
+        "    i64.store\n" +
+        "    local.get " + tmp + "\n"
+}
+
+// A closure call: the callee code, the arguments, and the
+// dispatcher for the fn type.
+fn wasm_closure_call(ctx: WasmCtx, ty: str, callee: str,
+args: [Node]) -> str {
+    if !wasm_list_has(ctx.call_types, ty) {
+        ctx.call_types = append(ctx.call_types, ty)
+    }
+    let params = wasm_fn_param_types(ty)
+    let out = callee
+    let i = 0
+    while i < len(args) {
+        out += wasm_expr(ctx, args[i], params[i])
+        i += 1
+    }
+    return out + "    call $gw_call_" + wasm_type_tag(ty) +
+        "\n"
+}
+
+fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
+    let name = wasm_rest(node)
+    let args = node.kids
+    let bound = wasm_scope_lookup(ctx, name)
+    if bound != "" {
+        let ty = wasm_bound_type(bound)
+        let wat = wasm_bound_wat(bound)
+        return wasm_closure_call(ctx, ty,
+            "    local.get " + wat + "\n", args)
+    }
+    let const_at = wasm_find_const(ctx, name)
+    if const_at >= 0 && wasm_is_fn_type(ctx.consts[const_at].ty) {
+        return wasm_closure_call(ctx, ctx.consts[const_at].ty,
+            wasm_expr(ctx, ctx.consts[const_at].node,
+                ctx.consts[const_at].ty), args)
+    }
+    if name == "print" {
+        let out = ""
+        for arg in args {
+            let ty = wasm_infer(ctx, arg, "")
+            let code = wasm_expr(ctx, arg, "")
+            if ty == "int" {
+                out += code + "    call $print_i64\n"
+            } else if ty == "bool" {
+                out += code + "    i64.extend_i32_u\n" +
+                    "    call $print_i64\n"
+            } else {
+                let tmp = wasm_temp(ctx, "i32")
+                out += code + wasm_str_of_code(ctx, ty) +
+                    "    local.tee " + tmp + "\n" +
+                    "    i32.const 4\n" +
+                    "    i32.add\n" +
+                    "    local.get " + tmp + "\n" +
+                    "    i32.load\n" +
+                    "    call $print_str\n"
+            }
+        }
+        return out
+    }
+    if name == "len" {
+        let ty = wasm_infer(ctx, args[0], "")
+        if wasm_is_tuple(ty) {
+            return wasm_expr(ctx, args[0], "") +
+                "    drop\n" +
+                "    i64.const " +
+                str(len(wasm_tuple_elems(ty))) + "\n"
+        }
+        if wasm_is_optional(ty) {
+            return wasm_expr(ctx, args[0], "") +
+                "    i32.eqz\n" +
+                "    if (result i64)\n" +
+                "      i64.const 0\n" +
+                "    else\n" +
+                "      i64.const 1\n" +
+                "    end\n"
+        }
+        return wasm_expr(ctx, args[0], "") +
+            "    i32.load\n    i64.extend_i32_u\n"
+    }
+    if name == "sum" {
+        let ty = wasm_infer(ctx, args[0], "")
+        wasm_need_helper(ctx, "arr")
+        let helper = ty == "[int]" ? "$gw_arr_sum" :
+            "$gw_arr_sum_f64"
+        return wasm_expr(ctx, args[0], "") +
+            "    call " + helper + "\n"
+    }
+    if name == "append" {
+        let ty = wasm_infer(ctx, node, want)
+        let elem = wasm_elem_type(ty)
+        wasm_need_helper(ctx, "arr")
+        return wasm_expr(ctx, args[0], ty) +
+            wasm_expr(ctx, args[1], elem) +
+            wasm_slot_encode(elem) +
+            "    call $gw_arr_append\n"
+    }
+    if name == "str" {
+        let ty = wasm_infer(ctx, args[0], "")
+        return wasm_expr(ctx, args[0], "") +
+            wasm_str_of_code(ctx, ty)
+    }
+    if name == "int" {
+        let ty = wasm_infer(ctx, args[0], "")
+        let code = wasm_expr(ctx, args[0], "")
+        if ty == "float" {
+            return code + "    i64.trunc_f64_s\n"
+        }
+        if ty == "bool" || wasm_find_enum(ctx, ty) >= 0 {
+            return code + "    i64.extend_i32_u\n"
+        }
+        return code
+    }
+    if name == "float" {
+        let ty = wasm_infer(ctx, args[0], "")
+        let code = wasm_expr(ctx, args[0], "")
+        if ty == "int" {
+            return code + "    f64.convert_i64_s\n"
+        }
+        return code
+    }
+    if name == "abs" {
+        let ty = wasm_infer(ctx, args[0], "")
+        let code = wasm_expr(ctx, args[0], "")
+        if ty == "float" {
+            return code + "    f64.abs\n"
+        }
+        let tmp = wasm_temp(ctx, "i64")
+        return code + "    local.tee " + tmp + "\n" +
+            "    i64.const 0\n" +
+            "    i64.lt_s\n" +
+            "    if (result i64)\n" +
+            "      i64.const 0\n" +
+            "      local.get " + tmp + "\n" +
+            "      i64.sub\n" +
+            "    else\n" +
+            "      local.get " + tmp + "\n" +
+            "    end\n"
+    }
+    if name == "sqrt" || name == "floor" || name == "ceil" ||
+        name == "trunc" {
+        return wasm_expr(ctx, args[0], "") +
+            "    f64." + name + "\n"
+    }
+    if name == "ok" || name == "err" {
+        let ty = wasm_is_result(want) ? want :
+            wasm_infer(ctx, node, "")
+        let payload = name == "ok" ? wasm_result_ok_type(ty) :
+            wasm_result_err_type(ty)
+        return wasm_wrap_result(ctx, ty, name == "ok",
+            wasm_expr(ctx, args[0], payload))
+    }
+    if name == "unwrap_or" {
+        let ty = wasm_infer(ctx, args[0], "")
+        let inner = wasm_is_optional(ty) ?
+            wasm_optional_inner(ty) : wasm_result_ok_type(ty)
+        let tmp = wasm_temp(ctx, "i32")
+        let missing = ""
+        let load = ""
+        if wasm_is_optional(ty) {
+            missing = "    local.get " + tmp + "\n" +
+                "    i32.eqz\n"
+            load = "    local.get " + tmp + "\n" +
+                "    i32.const 4\n" +
+                "    i32.add\n" + wasm_slot_load(inner)
+        } else {
+            missing = "    local.get " + tmp + "\n" +
+                "    i32.const 4\n" +
+                "    i32.add\n" +
+                "    i64.load\n" +
+                "    i64.eqz\n"
+            load = "    local.get " + tmp + "\n" +
+                "    i32.const 12\n" +
+                "    i32.add\n" + wasm_slot_load(inner)
+        }
+        return wasm_expr(ctx, args[0], "") +
+            "    local.set " + tmp + "\n" + missing +
+            "    if (result " + wasm_wat_type(inner) + ")\n" +
+            wasm_expr(ctx, args[1], inner) +
+            "    else\n" + load +
+            "    end\n"
+    }
+    if name == "is_none" {
+        let ty = wasm_infer(ctx, args[0], "")
+        if wasm_is_optional(ty) {
+            return wasm_expr(ctx, args[0], "") +
+                "    i32.eqz\n"
+        }
+        return wasm_expr(ctx, args[0], "") +
+            "    i32.const 4\n" +
+            "    i32.add\n" +
+            "    i64.load\n" +
+            "    i64.eqz\n"
+    }
+    if name == "map_get" {
+        let ty = wasm_infer(ctx, args[0], "")
+        let value = wasm_map_value_type(ty)
+        wasm_need_helper(ctx, "map")
+        let map_tmp = wasm_temp(ctx, "i32")
+        let key_tmp = wasm_temp(ctx, "i32")
+        let idx_tmp = wasm_temp(ctx, "i32")
+        return wasm_expr(ctx, args[0], "") +
+            "    local.set " + map_tmp + "\n" +
+            wasm_expr(ctx, args[1], "") +
+            "    local.set " + key_tmp + "\n" +
+            "    local.get " + map_tmp + "\n" +
+            "    local.get " + key_tmp + "\n" +
+            "    call $gw_map_find\n" +
+            "    local.set " + idx_tmp + "\n" +
+            "    local.get " + idx_tmp + "\n" +
+            "    i32.const 0\n" +
+            "    i32.lt_s\n" +
+            "    if (result " + wasm_wat_type(value) + ")\n" +
+            wasm_expr(ctx, args[2], value) +
+            "    else\n" +
+            "      local.get " + map_tmp + "\n" +
+            "      local.get " + idx_tmp + "\n" +
+            "      call $gw_map_entry\n" +
+            "      i32.const 8\n" +
+            "      i32.add\n" + wasm_slot_load(value) +
+            "    end\n"
+    }
+    if name == "map_has" || name == "map_del" {
+        wasm_need_helper(ctx, "map")
+        let helper = name == "map_has" ? "$gw_map_has" :
+            "$gw_map_del"
+        return wasm_expr(ctx, args[0], "") +
+            wasm_expr(ctx, args[1], "") +
+            "    call " + helper + "\n"
+    }
+    if name == "map_values" {
+        wasm_need_helper(ctx, "map")
+        return wasm_expr(ctx, args[0], "") +
+            "    call $gw_map_values\n"
+    }
+    if name == "map_merge" {
+        let ty = wasm_infer(ctx, node, want)
+        wasm_need_helper(ctx, "map")
+        return wasm_expr(ctx, args[0], ty) +
+            wasm_expr(ctx, args[1], ty) +
+            "    call $gw_map_merge\n"
+    }
+    if name == "map_clear" {
+        wasm_need_helper(ctx, "map")
+        return wasm_expr(ctx, args[0], "") +
+            "    call $gw_map_clear\n"
+    }
+    let func = ctx.fns[wasm_find_fn(ctx, name)]
+    let out = ""
+    let i = 0
+    while i < len(func.param_types) {
+        if i < len(args) {
+            out += wasm_expr(ctx, args[i], func.param_types[i])
+        } else {
+            out += wasm_expr(ctx, func.defaults[i],
+                func.param_types[i])
+        }
+        i += 1
+    }
+    return out + "    call " + wasm_fn_wat_name(name) + "\n"
+}

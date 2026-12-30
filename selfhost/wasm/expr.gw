@@ -2,153 +2,35 @@
 // expression emission over the parselib.gw tree, on the types
 // expr-infer.gw computes. Emission recomputes the types it
 // needs from inference; programs in the subset are small, so
-// the repeated walks are cheap. Not a standalone program
-// (no main).
+// the repeated walks are cheap. Call emission is in
+// expr-call.gw and closure values in expr-closure.gw. Not a
+// standalone program (no main).
 
 import "../parselib.gw"
 import "ctx.gw"
+import "types.gw"
 import "runtime.gw"
 import "runtime-arr.gw"
+import "runtime-map.gw"
+import "expr-infer-call.gw"
 import "expr-infer.gw"
+import "expr-closure.gw"
+import "expr-call.gw"
+import "expr-binary.gw"
 
-fn wasm_binary_instr(op: str, ty: str) -> str {
-    if ty == "int" {
-        if op == "+" { return "i64.add" }
-        if op == "-" { return "i64.sub" }
-        if op == "*" { return "i64.mul" }
-        if op == "/" { return "i64.div_s" }
-        if op == "%" { return "i64.rem_s" }
-        if op == "<<" { return "i64.shl" }
-        if op == ">>" { return "i64.shr_s" }
-        if op == "&" { return "i64.and" }
-        if op == "|" { return "i64.or" }
-        if op == "^" { return "i64.xor" }
-        if op == "<" { return "i64.lt_s" }
-        if op == "<=" { return "i64.le_s" }
-        if op == ">" { return "i64.gt_s" }
-        if op == ">=" { return "i64.ge_s" }
-    }
-    if op == "+" { return "f64.add" }
-    if op == "-" { return "f64.sub" }
-    if op == "*" { return "f64.mul" }
-    if op == "/" { return "f64.div" }
-    if op == "<" { return "f64.lt" }
-    if op == "<=" { return "f64.le" }
-    if op == ">" { return "f64.gt" }
-    if op == ">=" { return "f64.ge" }
-    return wasm_fail("operator '" + op + "' on " + ty)
+// Code storing the value code leaves on the stack into slot i
+// of the object in tmp.
+fn wasm_store_slot(ctx: WasmCtx, tmp: str, i: int, ty: str,
+code: str) -> str {
+    return "    local.get " + tmp + "\n" +
+        "    i32.const " + str(4 + 8 * i) + "\n" +
+        "    i32.add\n" + code +
+        wasm_slot_encode(ty) +
+        "    i64.store\n"
 }
 
-fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
-    let name = wasm_rest(node)
-    let args = node.kids
-    if name == "print" {
-        let out = ""
-        for arg in args {
-            let ty = wasm_infer(ctx, arg, "")
-            let code = wasm_expr(ctx, arg, "")
-            if ty == "int" {
-                out += code + "    call $print_i64\n"
-            } else if ty == "bool" {
-                out += code + "    i64.extend_i32_u\n" +
-                    "    call $print_i64\n"
-            } else {
-                let tmp = wasm_temp(ctx, "i32")
-                out += code + wasm_str_of_code(ctx, ty) +
-                    "    local.tee " + tmp + "\n" +
-                    "    i32.const 4\n" +
-                    "    i32.add\n" +
-                    "    local.get " + tmp + "\n" +
-                    "    i32.load\n" +
-                    "    call $print_str\n"
-            }
-        }
-        return out
-    }
-    if name == "len" {
-        return wasm_expr(ctx, args[0], "") +
-            "    i32.load\n    i64.extend_i32_u\n"
-    }
-    if name == "sum" {
-        let ty = wasm_infer(ctx, args[0], "")
-        wasm_need_helper(ctx, "arr")
-        let helper = ty == "[int]" ? "$gw_arr_sum" :
-            "$gw_arr_sum_f64"
-        return wasm_expr(ctx, args[0], "") +
-            "    call " + helper + "\n"
-    }
-    if name == "append" {
-        let ty = wasm_infer(ctx, node, want)
-        let elem = wasm_elem_type(ty)
-        wasm_need_helper(ctx, "arr")
-        return wasm_expr(ctx, args[0], ty) +
-            wasm_expr(ctx, args[1], elem) +
-            wasm_slot_encode(elem) +
-            "    call $gw_arr_append\n"
-    }
-    if name == "str" {
-        let ty = wasm_infer(ctx, args[0], "")
-        return wasm_expr(ctx, args[0], "") +
-            wasm_str_of_code(ctx, ty)
-    }
-    if name == "int" {
-        let ty = wasm_infer(ctx, args[0], "")
-        let code = wasm_expr(ctx, args[0], "")
-        if ty == "float" {
-            return code + "    i64.trunc_f64_s\n"
-        }
-        if ty == "bool" {
-            return code + "    i64.extend_i32_u\n"
-        }
-        return code
-    }
-    if name == "float" {
-        let ty = wasm_infer(ctx, args[0], "")
-        let code = wasm_expr(ctx, args[0], "")
-        if ty == "int" {
-            return code + "    f64.convert_i64_s\n"
-        }
-        return code
-    }
-    if name == "abs" {
-        let ty = wasm_infer(ctx, args[0], "")
-        let code = wasm_expr(ctx, args[0], "")
-        if ty == "float" {
-            return code + "    f64.abs\n"
-        }
-        let tmp = wasm_temp(ctx, "i64")
-        return code + "    local.tee " + tmp + "\n" +
-            "    i64.const 0\n" +
-            "    i64.lt_s\n" +
-            "    if (result i64)\n" +
-            "      i64.const 0\n" +
-            "      local.get " + tmp + "\n" +
-            "      i64.sub\n" +
-            "    else\n" +
-            "      local.get " + tmp + "\n" +
-            "    end\n"
-    }
-    if name == "sqrt" || name == "floor" || name == "ceil" ||
-        name == "trunc" {
-        return wasm_expr(ctx, args[0], "") +
-            "    f64." + name + "\n"
-    }
-    let func = ctx.fns[wasm_find_fn(ctx, name)]
-    let out = ""
-    let i = 0
-    while i < len(func.param_types) {
-        if i < len(args) {
-            out += wasm_expr(ctx, args[i], func.param_types[i])
-        } else {
-            out += wasm_expr(ctx, func.defaults[i],
-                func.param_types[i])
-        }
-        i += 1
-    }
-    return out + "    call " + wasm_fn_wat_name(name) + "\n"
-}
-
-fn wasm_expr(ctx: WasmCtx, node: Node, want: str) -> str {
+fn wasm_expr_inner(ctx: WasmCtx, node: Node,
+want: str) -> str {
     let kind = node.kind
     if kind == "int" {
         return "    i64.const " + wasm_rest(node) + "\n"
@@ -213,10 +95,13 @@ fn wasm_expr(ctx: WasmCtx, node: Node, want: str) -> str {
     }
     if kind == "var" {
         let name = wasm_rest(node)
+        if name == "none" {
+            return wasm_fail("none without an optional type " +
+                "(annotate it, as in let x: int? = none)")
+        }
         let bound = wasm_scope_lookup(ctx, name)
         if bound != "" {
-            let wat = substr(bound, index_of(bound, " ") + 1,
-                len(bound))
+            let wat = wasm_bound_wat(bound)
             return "    local.get " + wat + "\n"
         }
         let idx_at = wasm_find_const(ctx, name)
@@ -224,8 +109,8 @@ fn wasm_expr(ctx: WasmCtx, node: Node, want: str) -> str {
             return wasm_expr(ctx, ctx.consts[idx_at].node,
                 ctx.consts[idx_at].ty)
         }
-        if starts_with(name, "__lambda_") {
-            return wasm_fail("lambda")
+        if wasm_find_fn(ctx, name) >= 0 {
+            return wasm_closure_value(ctx, name)
         }
         return wasm_fail("unknown variable '" + name + "'")
     }
@@ -239,15 +124,224 @@ fn wasm_expr(ctx: WasmCtx, node: Node, want: str) -> str {
             "    local.set " + tmp + "\n"
         let i = 0
         while i < len(node.kids) {
-            out += "    local.get " + tmp + "\n" +
-                "    i32.const " + str(4 + 8 * i) + "\n" +
-                "    i32.add\n" +
-                wasm_expr(ctx, node.kids[i], elem) +
-                wasm_slot_encode(elem) +
-                "    i64.store\n"
+            out += wasm_store_slot(ctx, tmp, i, elem,
+                wasm_expr(ctx, node.kids[i], elem))
             i += 1
         }
         return out + "    local.get " + tmp + "\n"
+    }
+    if kind == "map" {
+        let ty = wasm_infer(ctx, node, want)
+        let value = wasm_map_value_type(ty)
+        wasm_need_helper(ctx, "map")
+        let tmp = wasm_temp(ctx, "i32")
+        let out = "    i32.const " + str(len(node.kids)) +
+            "\n" +
+            "    call $gw_map_new\n" +
+            "    local.set " + tmp + "\n"
+        for entry in node.kids {
+            out += "    local.get " + tmp + "\n" +
+                wasm_expr(ctx, entry.kids[0], "") +
+                wasm_expr(ctx, entry.kids[1], value) +
+                wasm_slot_encode(value) +
+                "    call $gw_map_put\n"
+        }
+        return out + "    local.get " + tmp + "\n"
+    }
+    if kind == "record-lit" {
+        let name = wasm_rest(node)
+        let record = ctx.records[wasm_find_record(ctx, name)]
+        wasm_need_helper(ctx, "arr")
+        let tmp = wasm_temp(ctx, "i32")
+        let out = "    i32.const " +
+            str(len(record.field_names)) + "\n" +
+            "    call $gw_arr_alloc\n" +
+            "    local.set " + tmp + "\n"
+        let seen: [str] = []
+        for field in node.kids {
+            let fname = wasm_rest(field)
+            seen = append(seen, fname)
+            let i = 0
+            while i < len(record.field_names) {
+                if record.field_names[i] == fname {
+                    out += wasm_store_slot(ctx, tmp, i,
+                        record.field_types[i],
+                        wasm_expr(ctx, field.kids[0],
+                            record.field_types[i]))
+                }
+                i += 1
+            }
+        }
+        let i = 0
+        while i < len(record.field_names) {
+            if !wasm_list_has(seen, record.field_names[i]) {
+                out += wasm_store_slot(ctx, tmp, i,
+                    record.field_types[i],
+                    wasm_expr(ctx, record.defaults[i],
+                        record.field_types[i]))
+            }
+            i += 1
+        }
+        return out + "    local.get " + tmp + "\n"
+    }
+    if kind == "tuple" {
+        let ty = wasm_infer(ctx, node, "")
+        let elems = wasm_tuple_elems(ty)
+        wasm_need_helper(ctx, "arr")
+        let tmp = wasm_temp(ctx, "i32")
+        let out = "    i32.const " + str(len(elems)) + "\n" +
+            "    call $gw_arr_alloc\n" +
+            "    local.set " + tmp + "\n"
+        let i = 0
+        while i < len(elems) {
+            out += wasm_store_slot(ctx, tmp, i, elems[i],
+                wasm_expr(ctx, node.kids[i], ""))
+            i += 1
+        }
+        return out + "    local.get " + tmp + "\n"
+    }
+    if kind == "field" {
+        let fname = wasm_rest(node)
+        let base = node.kids[0]
+        if base.kind == "var" &&
+            wasm_find_enum(ctx, wasm_rest(base)) >= 0 {
+            let variants = ctx.enums[
+                wasm_find_enum(ctx, wasm_rest(base))].variants
+            let i = 0
+            while i < len(variants) {
+                if variants[i] == fname {
+                    return "    i32.const " + str(i) + "\n"
+                }
+                i += 1
+            }
+            return wasm_fail("enum variant " + fname)
+        }
+        let base_ty = wasm_infer(ctx, base, "")
+        let record = ctx.records[wasm_find_record(ctx, base_ty)]
+        let i = 0
+        while i < len(record.field_names) {
+            if record.field_names[i] == fname {
+                return wasm_expr(ctx, base, "") +
+                    "    i32.const " + str(4 + 8 * i) + "\n" +
+                    "    i32.add\n" +
+                    wasm_slot_load(record.field_types[i])
+            }
+            i += 1
+        }
+        return wasm_fail("record " + base_ty + " has no field " +
+            fname)
+    }
+    if kind == "opt-field" {
+        let fname = wasm_rest(node)
+        let base_ty = wasm_infer(ctx, node.kids[0], "")
+        let inner = wasm_optional_inner(base_ty)
+        let record = ctx.records[wasm_find_record(ctx, inner)]
+        let tmp = wasm_temp(ctx, "i32")
+        let i = 0
+        while i < len(record.field_names) {
+            if record.field_names[i] == fname {
+                let field_ty = record.field_types[i]
+                // Dereference the optional payload (the
+                // record pointer in slot 0) before the field.
+                let load = "    local.get " + tmp + "\n" +
+                    "    i32.const 4\n" +
+                    "    i32.add\n" +
+                    "    i64.load\n" +
+                    "    i32.wrap_i64\n" +
+                    "    i32.const " + str(4 + 8 * i) + "\n" +
+                    "    i32.add\n" + wasm_slot_load(field_ty)
+                let present = load
+                if !wasm_is_optional(field_ty) {
+                    present = wasm_wrap_optional(ctx, field_ty,
+                        load)
+                }
+                return wasm_expr(ctx, node.kids[0], "") +
+                    "    local.set " + tmp + "\n" +
+                    "    local.get " + tmp + "\n" +
+                    "    i32.eqz\n" +
+                    "    if (result i32)\n" +
+                    "      i32.const 0\n" +
+                    "    else\n" + present +
+                    "    end\n"
+            }
+            i += 1
+        }
+        return wasm_fail("record " + inner + " has no field " +
+            fname)
+    }
+    if kind == "method" {
+        let rest = wasm_rest(node)
+        let optional = ends_with(rest, " optional")
+        let mname = optional ?
+            substr(rest, 0, len(rest) - 9) : rest
+        let base_ty = wasm_infer(ctx, node.kids[0], "")
+        let record_ty = optional ?
+            wasm_optional_inner(base_ty) : base_ty
+        let func = ctx.fns[wasm_find_fn(ctx,
+            record_ty + "." + mname)]
+        let args_code = ""
+        let i = 1
+        while i < len(func.param_types) {
+            if i < len(node.kids) {
+                args_code += wasm_expr(ctx, node.kids[i],
+                    func.param_types[i])
+            } else {
+                args_code += wasm_expr(ctx, func.defaults[i],
+                    func.param_types[i])
+            }
+            i += 1
+        }
+        let call = "    call " +
+            wasm_fn_wat_name(record_ty + "." + mname) + "\n"
+        if !optional {
+            return wasm_expr(ctx, node.kids[0], "") +
+                args_code + call
+        }
+        let tmp = wasm_temp(ctx, "i32")
+        // Self is the optional payload, not the optional.
+        let present = "    local.get " + tmp + "\n" +
+            "    i32.const 4\n" +
+            "    i32.add\n" +
+            "    i64.load\n" +
+            "    i32.wrap_i64\n" +
+            args_code + call
+        if func.ret == "void" {
+            return wasm_expr(ctx, node.kids[0], "") +
+                "    local.set " + tmp + "\n" +
+                "    local.get " + tmp + "\n" +
+                "    if\n" + present +
+                "    end\n"
+        }
+        if !wasm_is_optional(func.ret) {
+            present = wasm_wrap_optional(ctx, func.ret, present)
+        }
+        return wasm_expr(ctx, node.kids[0], "") +
+            "    local.set " + tmp + "\n" +
+            "    local.get " + tmp + "\n" +
+            "    i32.eqz\n" +
+            "    if (result i32)\n" +
+            "      i32.const 0\n" +
+            "    else\n" + present +
+            "    end\n"
+    }
+    if kind == "try" {
+        let ty = wasm_infer(ctx, node.kids[0], "")
+        let inner = wasm_result_ok_type(ty)
+        let tmp = wasm_temp(ctx, "i32")
+        return wasm_expr(ctx, node.kids[0], "") +
+            "    local.set " + tmp + "\n" +
+            "    local.get " + tmp + "\n" +
+            "    i32.const 4\n" +
+            "    i32.add\n" +
+            "    i64.load\n" +
+            "    i64.eqz\n" +
+            "    if\n" +
+            "      local.get " + tmp + "\n" +
+            "      return\n" +
+            "    end\n" +
+            "    local.get " + tmp + "\n" +
+            "    i32.const 12\n" +
+            "    i32.add\n" + wasm_slot_load(inner)
     }
     if kind == "unary" {
         let op = wasm_rest(node)
@@ -268,56 +362,25 @@ fn wasm_expr(ctx: WasmCtx, node: Node, want: str) -> str {
         return wasm_fail("operator '" + op + "' on " + ty)
     }
     if kind == "binary" {
-        let op = wasm_rest(node)
-        let left_ty = wasm_infer(ctx, node.kids[0], "")
-        if op == "&&" {
-            return wasm_expr(ctx, node.kids[0], "") +
-                "    if (result i32)\n" +
-                wasm_expr(ctx, node.kids[1], "") +
-                "    else\n" +
-                "      i32.const 0\n" +
-                "    end\n"
-        }
-        if op == "||" {
-            return wasm_expr(ctx, node.kids[0], "") +
-                "    if (result i32)\n" +
-                "      i32.const 1\n" +
-                "    else\n" +
-                wasm_expr(ctx, node.kids[1], "") +
-                "    end\n"
-        }
-        let left = wasm_expr(ctx, node.kids[0], left_ty)
-        let right = wasm_expr(ctx, node.kids[1], left_ty)
-        if op == "+" && left_ty == "str" {
-            wasm_need_helper(ctx, "str_concat")
-            return left + right + "    call $gw_str_concat\n"
-        }
-        if op == "==" || op == "!=" {
-            let code = left + right + wasm_eq_code(ctx, left_ty)
-            if op == "!=" {
-                code += "    i32.eqz\n"
-            }
-            return code
-        }
-        if op == "%" && left_ty == "float" {
-            let a = wasm_temp(ctx, "f64")
-            let b = wasm_temp(ctx, "f64")
-            return left + "    local.set " + a + "\n" +
-                right + "    local.set " + b + "\n" +
-                "    local.get " + a + "\n" +
-                "    local.get " + a + "\n" +
-                "    local.get " + b + "\n" +
-                "    f64.div\n" +
-                "    f64.trunc\n" +
-                "    local.get " + b + "\n" +
-                "    f64.mul\n" +
-                "    f64.sub\n"
-        }
-        return left + right + "    " +
-            wasm_binary_instr(op, left_ty) + "\n"
+        return wasm_expr_binary(ctx, node)
     }
     if kind == "index" {
         let base_ty = wasm_infer(ctx, node.kids[0], "")
+        if wasm_is_map(base_ty) {
+            let value = wasm_map_value_type(base_ty)
+            wasm_need_helper(ctx, "map")
+            return wasm_expr(ctx, node.kids[0], "") +
+                wasm_expr(ctx, node.kids[1], "") +
+                "    call $gw_map_get\n" +
+                wasm_slot_decode(value)
+        }
+        if wasm_is_tuple(base_ty) {
+            let elems = wasm_tuple_elems(base_ty)
+            let pos_at = int(wasm_rest(node.kids[1]))
+            return wasm_expr(ctx, node.kids[0], "") +
+                "    i32.const " + str(4 + 8 * pos_at) + "\n" +
+                "    i32.add\n" + wasm_slot_load(elems[pos_at])
+        }
         let elem = wasm_elem_type(base_ty)
         return wasm_expr(ctx, node.kids[0], "") +
             "    i32.const 4\n" +
@@ -347,5 +410,41 @@ fn wasm_expr(ctx: WasmCtx, node: Node, want: str) -> str {
         wasm_infer(ctx, node, want)
         return wasm_expr_call(ctx, node, want)
     }
+    if kind == "call-expr" {
+        let ty = wasm_infer(ctx, node.kids[0], "")
+        let args: [Node] = []
+        let i = 1
+        while i < len(node.kids) {
+            args = append(args, node.kids[i])
+            i += 1
+        }
+        return wasm_closure_call(ctx, ty,
+            wasm_expr(ctx, node.kids[0], ""), args)
+    }
     return wasm_fail("expression " + kind)
+}
+
+fn wasm_expr(ctx: WasmCtx, node: Node, want: str) -> str {
+    let wanted = wasm_canon_type(want)
+    if wanted != "" && wasm_is_optional(wanted) {
+        if wasm_is_none_node(node) {
+            return "    i32.const 0\n"
+        }
+        if node.kind == "choose" {
+            // Each branch takes the optional type itself, so
+            // a none branch and a wrapped branch both work.
+            return wasm_expr_inner(ctx, node, wanted)
+        }
+        let inner = wasm_optional_inner(wanted)
+        let got = wasm_infer(ctx, node, inner)
+        if got == inner {
+            return wasm_wrap_optional(ctx, inner,
+                wasm_expr_inner(ctx, node, inner))
+        }
+        if got == wanted {
+            return wasm_expr_inner(ctx, node, wanted)
+        }
+        return wasm_fail("expected " + wanted + ", got " + got)
+    }
+    return wasm_expr_inner(ctx, node, wanted)
 }
