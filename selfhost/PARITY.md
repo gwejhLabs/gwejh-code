@@ -1,30 +1,42 @@
 # Self-hosting parity inventory
 
-Measured 2026-12-30 on the 1.7.2 lane A branch with
-`sh selfhost/measure-parity.sh`: emitter pass=17 reject=25 wrong=0 skip=4
-of 42 measured examples (46 in total); checker agree=46 disagree=0 of 46.
-Emit corpus: 76 positive cases match `gw run` byte for byte, 45 negative
-cases rejected clearly. Checker parity was re-measured the same day on
-the gw173-j branch (gwc built from gwc.gw against `gw check`, verdict
-only): agree=128 disagree=0 over examples/*.gw (48) plus guide.gw and
-guide-mini.gw, selfhost/emit-cases/*.gw (77), and the cyclic
-emit-cases/import/main.gw; the 120 negative selfhost/cases/*.gw are
-rejected by both with the same core message, and checker verdicts also
-agree on emit-cases/reject/ (17) and emit-cases/reject-invalid/ (28).
-That closed the eight emit-valid checker rejections (array
-concatenation, Future[T]/Channel[T] annotations, str_ptr, std record
-field defaults such as Queue.head) plus inferred returns tracking
-locals, for-pair over maps yielding int index and str key, import
-cycles loading once like Rust, and a complete builtin signature
-table (241 names: argument types, arity, result type). Bootstrap stage 2 reaches the fixed point:
-compiler A (built by the Rust `gw`) emits the emitter source, compiler B
-built from that C emits it again, and stage2.c == stage3.c byte for byte
-(1,466,642 bytes). Stage 3 probes pass 4/4 as-is files (checker, driver,
-parser, lexer). The emitter covers nested maps, maps of records, arrays
-of maps, optional plain records, async bool/void, FFI callbacks plus
-plain records by value to libc/libm, comprehensions and sum/min/max
-reductions, move/borrow markers, cumsum/range/clock builtins, and
-inferred return types for functions declared without one. The tables below are the older 1.6.7-era measurement and are kept
+Measured 2026-12-30 on the merged 1.7.3 self-hosting batch
+(lanes gw173-j checker parity and gw173-k emitter widening, base
+1.7.2 `b483b88`) with `sh selfhost/measure-parity.sh`: emitter
+pass=28 reject=16 wrong=0 skip=4 of 44 measured examples (48 in
+total). Emit corpus: 84 positive cases match `gw run` byte for
+byte, 42 negative cases rejected clearly. Checker parity was
+re-measured the same day on the gw173-j branch (gwc built from
+gwc.gw against `gw check`, verdict only): agree=128 disagree=0
+over examples/*.gw (48) plus guide.gw and guide-mini.gw,
+selfhost/emit-cases/*.gw (77), and the cyclic
+emit-cases/import/main.gw; the 120 negative selfhost/cases/*.gw
+are rejected by both with the same core message, and checker
+verdicts also agree on emit-cases/reject/ (17) and
+emit-cases/reject-invalid/ (28). That closed the eight emit-valid
+checker rejections (array concatenation, Future[T]/Channel[T]
+annotations, str_ptr, std record field defaults such as
+Queue.head) plus inferred returns tracking locals, for-pair over
+maps yielding int index and str key, import cycles loading once
+like Rust, and a complete builtin signature table (241 names:
+argument types, arity, result type). The emitter now also covers
+`pkg:` imports, maps of scalar/optional-scalar arrays, maps of
+optional/result scalars and enums, arrays of optionals/results,
+boxed results of containers, optional enum/array/bytes/record
+values with `?.` access, effects (`needs`/`provide`), functions
+named like C keywords, FFI libraries beyond libc/libm through
+`gw-link` markers, and a clear rejection for a NUL byte in a
+`str` literal (`bytes(...)` keeps NUL data; a runtime-built NUL
+in a `str` still truncates in the C representation). The 16
+remaining example rejects are unsupported `std:` imports (set,
+sql, csv, hash, fuzzy, stack, deque, dotenv, retry, validate,
+semver, cache, heap), the GC arena builtins in `gc.gw`, and the
+generic tuple type in `generics.gw`. Bootstrap stage 2 reaches
+the fixed point: compiler A (built by the Rust `gw`) emits the
+emitter source, compiler B built from that C emits it again, and
+stage2.c == stage3.c byte for byte. Stage 3 probes pass 4/4
+as-is files (checker, driver, parser, lexer). The tables below
+are the older 1.6.7-era measurement and are kept
 as history, not current state. Nothing in this file is a target or a
 promise; every number here came from running the commands and recording the
 exit code and first output line.

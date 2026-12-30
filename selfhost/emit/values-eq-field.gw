@@ -201,6 +201,22 @@ fn check_default_literal(node: Node, ctx: EmitCtx, label: str) -> bool {
         }
         return true
     }
+    if node.kind == "field" && len(node.kids) == 1 &&
+        node.kids[0].kind == "var" &&
+        map_has(ctx.enums, node_rest(node.kids[0])) {
+        return true
+    }
+    if node.kind == "map" {
+        for kid in node.kids {
+            check_default_literal(kid.kids[0], ctx, label)
+            check_default_literal(kid.kids[1], ctx, label)
+        }
+        return true
+    }
+    if node.kind == "tuple" {
+        for kid in node.kids { check_default_literal(kid, ctx, label) }
+        return true
+    }
     emit_fail("default " + label + " must be literal")
     return false
 }
@@ -282,6 +298,34 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
     } else if starts_with(sfx, "obj_") {
         val_neq = "!GwEq_" + substr(sfx, 4, len(sfx)) +
             "(a->vals[i], b->vals[j])"
+    } else if starts_with(sfx, "res_") {
+        let ok_field = substr(sfx, 4, 5)
+        let ok_cmp = ok_field == "s" ?
+            "strcmp(a->vals[i].s, b->vals[j].s) != 0" :
+            "a->vals[i]." + ok_field + " != b->vals[j]." + ok_field
+        val_neq = "(a->vals[i].ok != b->vals[j].ok || " +
+            "(a->vals[i].ok && " + ok_cmp + ") || " +
+            "(!a->vals[i].ok && strcmp(a->vals[i].es, " +
+            "b->vals[j].es) != 0))"
+    } else if starts_with(sfx, "opt_") {
+        if sfx == "opt_s" {
+            val_neq = "((a->vals[i] == NULL) != " +
+                "(b->vals[j] == NULL) || (a->vals[i] && " +
+                "strcmp(a->vals[i], b->vals[j]) != 0))"
+        } else {
+            val_neq = "(a->vals[i].has != b->vals[j].has || " +
+                "(a->vals[i].has && a->vals[i].val != " +
+                "b->vals[j].val))"
+        }
+    } else if starts_with(sfx, "arr_opt_") {
+        let letter = substr(sfx, 8, 9)
+        let base = letter == "i" ? "int" : letter == "s" ? "str" :
+            letter == "b" ? "bool" : "float"
+        val_neq = "!gw_eq_" + type_mangle("[" + base + "?]") +
+            "(a->vals[i], b->vals[j])"
+    } else if starts_with(sfx, "arr_") {
+        val_neq = "!gw_eq_" + substr(sfx, 4, len(sfx)) +
+            "(a->vals[i], b->vals[j])"
     } else if sfx == "bytes" {
         val_neq = "!gw_bytes_eq(a->vals[i], b->vals[j])"
     } else if sfx == "s" {
@@ -329,6 +373,71 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
     } else if starts_with(sfx, "enum_") {
         print_val = "printf(\"%lld\", m->vals[i]);"
         text_val = "gw_str_int(m->vals[i])"
+    } else if starts_with(sfx, "res_") {
+        // Result values print in container form: [v] or [e, e].
+        let ok_field = substr(sfx, 4, 5)
+        let ok_print = ok_field == "s" ?
+            "printf(\"[%s]\", m->vals[i].s);" :
+            ok_field == "b" ?
+            "printf(\"[%s]\", m->vals[i].b ? \"true\" : " +
+                "\"false\");" :
+            ok_field == "f" ?
+            "{ char buf[64]; printf(\"[%s]\", " +
+                "gw_fmt_float(m->vals[i].f, buf)); }" :
+            "printf(\"[%lld]\", m->vals[i].i);"
+        let ok_text = ok_field == "s" ? "m->vals[i].s" :
+            ok_field == "b" ?
+            "m->vals[i].b ? \"true\" : \"false\"" :
+            ok_field == "f" ? "gw_str_float(m->vals[i].f)" :
+            "gw_str_int(m->vals[i].i)"
+        print_val = "if (m->vals[i].ok) { " + ok_print +
+            " } else printf(\"[%s, %s]\", m->vals[i].es, " +
+            "m->vals[i].es);"
+        text_val = "m->vals[i].ok ? gw_concat(\"[\", " +
+            "gw_concat(" + ok_text + ", \"]\")) : " +
+            "gw_concat(\"[\", gw_concat(m->vals[i].es, " +
+            "gw_concat(\", \", gw_concat(m->vals[i].es, " +
+            "\"]\"))))"
+    } else if starts_with(sfx, "opt_") {
+        // Optional values print in container form: [v] or [].
+        if sfx == "opt_s" {
+            print_val = "if (m->vals[i]) printf(\"[%s]\", " +
+                "m->vals[i]); else printf(\"[]\");"
+            text_val = "m->vals[i] ? gw_concat(\"[\", " +
+                "gw_concat(m->vals[i], \"]\")) : \"[]\""
+        } else if sfx == "opt_b" {
+            print_val = "if (m->vals[i].has) printf(\"[%s]\", " +
+                "m->vals[i].val ? \"true\" : \"false\"); " +
+                "else printf(\"[]\");"
+            text_val = "m->vals[i].has ? gw_concat(\"[\", " +
+                "gw_concat(m->vals[i].val ? \"true\" : " +
+                "\"false\", \"]\")) : \"[]\""
+        } else if sfx == "opt_f" {
+            print_val = "if (m->vals[i].has) { char buf[64]; " +
+                "printf(\"[%s]\", gw_fmt_float(m->vals[i].val, " +
+                "buf)); } else printf(\"[]\");"
+            text_val = "m->vals[i].has ? gw_concat(\"[\", " +
+                "gw_concat(gw_str_float(m->vals[i].val), " +
+                "\"]\")) : \"[]\""
+        } else {
+            print_val = "if (m->vals[i].has) printf(\"[%lld]\", " +
+                "m->vals[i].val); else printf(\"[]\");"
+            text_val = "m->vals[i].has ? gw_concat(\"[\", " +
+                "gw_concat(gw_str_int(m->vals[i].val), " +
+                "\"]\")) : \"[]\""
+        }
+    } else if starts_with(sfx, "arr_opt_") {
+        let letter = substr(sfx, 8, 9)
+        let base = letter == "i" ? "int" : letter == "s" ? "str" :
+            letter == "b" ? "bool" : "float"
+        let mangle = type_mangle("[" + base + "?]")
+        print_val = "gw_print_" + mangle + "(m->vals[i]);"
+        text_val = "gw_str_arr_" + mangle + "(m->vals[i])"
+    } else if starts_with(sfx, "arr_") {
+        print_val = "gw_print_" + substr(sfx, 4, len(sfx)) +
+            "(m->vals[i]);"
+        text_val = "gw_str_arr_" + substr(sfx, 4, len(sfx)) +
+            "(m->vals[i])"
     } else if sfx == "bytes" {
         print_val = "printf(\"%s\", gw_bytes_hex(m->vals[i]));"
         text_val = "gw_bytes_hex(m->vals[i])"

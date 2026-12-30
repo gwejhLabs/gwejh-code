@@ -118,9 +118,7 @@ the checker side (`check_split_top`, `check_is_subtype`,
 write, and `check_program(path)` is the checker entry both
 `checker.gw` and `gwc.gw` call. `build`/`run` check first;
 `--no-check` skips the checker for programs the emitter accepts
-but the checker subset rejects (measured on `emit-cases/`:
-65/74 run with check, 73/74 with `--no-check`; the remaining
-case is the NUL-in-`str` limit below). One parity fix came with
+but the checker subset rejects. One parity fix came with
 the merge: the emitted runtime `split("", sep)` returned `[]`
 where Rust returns `[""]`, which crashed the emitted checker on
 any `main` without a return annotation;
@@ -140,9 +138,7 @@ sh selfhost/check-gwc.sh            # full proof, bounded
 compiler A; A checks `gwc.gw` and builds it into B (check + emit
 + `cc` in one process, no Rust); B emits `gwc.gw` to `stage2.c`,
 `cc` builds C, C emits `stage3.c`, and the two are byte-identical
--- the fixed point for the unified compiler, with the same one
-known `stage1.c` difference (the `lexlib.gw` `"\0"` literal) as
-the emitter fixed point. It then exercises B on fixtures, a
+-- the fixed point for the unified compiler. It then exercises B on fixtures, a
 corpus sample against `gw run` output (oracle only), argument/
 stderr/exit forwarding, and refusal cleanup. Self-check takes
 roughly 20 s and self-emit roughly 30 s on the lab VPS; the
@@ -170,16 +166,16 @@ run. A passing run in the current tree prints:
 
 ```text
 selfhost lexer ok
-selfhost parser ok (103 files match gw ast)
+selfhost parser ok (105 files match gw ast)
 selfhost parser rejects 5 broken files, same as gw ast
-selfhost checker ok (191 cases; subset agrees with gw check)
+selfhost checker ok (199 cases; subset agrees with gw check)
 selfhost emit ok (C from emit.gw matches gw run output)
 selfhost emit str? ok (some/none matches gw run, outside subset rejected)
 ```
 
 The script's own messages are in Indonesian; the summary above is
 the literal output. `check.sh` then runs the emit corpus
-(`check-emit.sh`: 77 positive cases, 45 negative) and
+(`check-emit.sh`: 84 positive cases, 42 negative) and
 `bootstrap.sh` (stage 1, the stage-2 fixed point, and stage-3
 probes).
 `sh selfhost/measure-parity.sh` instead measures every `examples/*.gw` file
@@ -199,9 +195,9 @@ every `examples/*.gw` file without an error token; for the examples
 the output is discarded, so this stage proves the lexer survives
 those files, not that every token in them is right.
 
-**Parser: 103 files.** For each file, the output of `parser.gw` and
-the output of `gw ast` must be byte-identical (`cmp`). The 103 are
-the fixture, the 46 files in `examples/`, the 5 files in the two
+**Parser: 105 files.** For each file, the output of `parser.gw` and
+the output of `gw ast` must be byte-identical (`cmp`). The 105 are
+the fixture, the 48 files in `examples/`, the 5 files in the two
 example projects, `guide.gw` and `guide-mini.gw`, the 9 entry
 `.gw` files in this directory, the 8 `checker/*.gw` modules, and
 the 32 `emit/*.gw` modules. Files under `game/` are added only
@@ -212,8 +208,8 @@ operator) must be rejected by both parsers; the wording of the two
 errors is not compared. Adding a file to `examples/` raises the
 parser count on its own, because the script globs that directory.
 
-**Checker: 191 cases.** The cases break down as 56 accepted files + 102
-error cases in `cases/` + 33 generated import/std/pkg cases:
+**Checker: 199 cases.** The cases break down as 56 accepted files + 102
+error cases in `cases/` + 41 generated import/std/pkg cases:
 
 - 56 programs both checkers must accept, with `checker.gw`
   printing exactly `ok`. The list is written out in `check.sh` — it
@@ -227,7 +223,7 @@ error cases in `cases/` + 33 generated import/std/pkg cases:
 - 102 rejected programs in `cases/`. Both checkers must reject
   each one, and both messages must contain the core text in the
   matching `.txt` file.
-- 33 cases the script generates under `/tmp/gw-check-import/`:
+- 41 cases the script generates under `/tmp/gw-check-import/`:
   transitive relative imports with declarations merged across files
   and a file reached by two paths loaded once; a missing import, a
   type error inside an imported file, and assignment to an imported
@@ -251,9 +247,9 @@ same position information.
 for two programs (recursion/`while`/`for`/`print`, and a `str?`
 program) plus one refusal, but the real evidence is
 `check-emit.sh`: every program in `selfhost/emit-cases/*.gw`
-(74 at the time of writing) is emitted, compiled with `cc`, and
+(84 at the time of writing) is emitted, compiled with `cc`, and
 diffed byte for byte against `gw run`, and every program in
-`emit-cases/reject/` and `emit-cases/reject-invalid/` (43) must
+`emit-cases/reject/` and `emit-cases/reject-invalid/` (42) must
 be refused with a clear `error: emit subset:` message.
 
 ## Subset limits
@@ -335,28 +331,35 @@ Not checked, stated plainly:
 The emitter covers most of the language the self-hosted sources
 use: scalar, array, map, plain and generic records, enums,
 interpolation, tuples, optionals, results, closures with
-captures, exceptions, generics, async/spawn/channel, file
-imports, `std:` imports (math, path, text, color, xml, queue),
-FFI to libc with `ptr`, bytes, inheritance/interface/trait
-records, and nested arrays whose containers hold scalars
-(`[[int]]`, `[[str]]`, `[{str: str}]`, `[[{str: str}]]`). A
-user-declared function shadows a same-named non-reserved builtin,
-as in the Rust compiler. The exact boundary is the corpus:
-`emit-cases/` for what works, `emit-cases/reject/` and
-`emit-cases/reject-invalid/` for what is refused with a clear
-`error: emit subset:` message (nested maps, maps of arrays,
-nested arrays of records/objects, `pkg:` imports, non-libc FFI,
-async bool/void results, and more).
+captures, exceptions, generics, async/spawn/channel, file and
+`pkg:` imports, `std:` imports (math, path, text, color, xml,
+queue), FFI with `ptr`, bytes, effects (`needs`/`provide`),
+inheritance/interface/trait records, maps of scalar or
+optional-scalar arrays, maps of optional/result scalars and
+enums, arrays of optionals/results, boxed results of containers,
+optional enum/array/bytes/record values, and `?.` field/method
+access on an optional record. A user-declared function shadows a
+same-named non-reserved builtin, as in the Rust compiler, and a
+function named like a C keyword (`double`) is emitted under a
+prefixed C name. FFI libraries beyond libc/libm are recorded in
+the emitted C as `/* gw-link: NAME */` markers; `gwc`, the
+driver, and the check scripts add the matching `-lNAME` flag,
+while a manual `cc` invocation must add it itself. The exact
+boundary is the corpus: `emit-cases/` for what works,
+`emit-cases/reject/` and `emit-cases/reject-invalid/` for what
+is refused with a clear `error: emit subset:` message.
 
 The generated C carries its own runtime: a conservative
 mark-sweep garbage collector (stack, data segment, and register
 roots; collection disabled once a thread has spawned), because
 string building otherwise leaks every intermediate concat and a
 compiler-sized program exhausts memory. Strings are still
-NUL-terminated `const char *`, so a `str` value containing a NUL
-byte does not survive emission: the `"\0"` literal in
-`lexlib.gw` is the one known place this bites (see the fixed
-point below).
+NUL-terminated `const char *`: a `str` literal containing a NUL
+byte is rejected clearly instead of being silently truncated,
+and `bytes(...)` keeps NUL data with an explicit length. A NUL
+byte built into a `str` at runtime (for example through
+`chr(0)`) still truncates at that representation boundary; that
+is a stated limit, not full length-prefixed `str` parity.
 
 ## Bootstrap map and the fixed point
 
@@ -376,14 +379,13 @@ far:
 | 6. Fixed point | Reached for the emitter: compiler B, built from A's output, emits C byte-identical to A's output (`bootstrap.sh` stage 2, hard-failing). |
 | 7. Unified compiler | `gwc.gw` merges lexer, parser, checker, emitter, and driver into one program; A builds B from it (check + emit + `cc`, no Rust), and B/C emit byte-identical C for `gwc.gw` (`check-gwc.sh`, hard-failing). |
 
-The one known stage-1/stage-2 difference is the `"\0"` string
-literal in `lexlib.gw`: the Rust runtime keeps the NUL byte in
-the token value, the emitted C runtime's NUL-terminated strings
-read it back as `""`, so compiler A's output differs from the
-Rust-run emitter's output in exactly that one literal. A and B
-agree with each other, which is the fixed point; programs whose
-own source contains a `"\0"` literal are the visible casualty
-of the C string representation.
+`lexlib.gw` builds its NUL character with `chr(0)` rather than
+a `"\0"` literal, so the compiler sources contain no NUL `str`
+literal for the emitter to reject and stage1.c matches
+stage2.c as well. That does not give emitted programs
+length-prefixed `str` semantics: a runtime-built NUL in a `str`
+still truncates in the C representation, while `bytes` values
+keep their length.
 
 What is not self-hosted: the Rust compiler remains the stage-1
 bootstrap that produces the first compiler A (after that, `gwc`

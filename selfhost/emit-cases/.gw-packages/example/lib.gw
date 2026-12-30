@@ -1,0 +1,5 @@
+const PACKAGE_NAME: str = "example"
+
+fn package_answer() -> int {
+    return 42
+}

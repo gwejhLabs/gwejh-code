@@ -252,6 +252,8 @@ fn check_stmt(c: Checker, node: Node) -> void {
             second = elem_ty(source)
         }
         if is_map_ty(source) {
+            // for i, key in map: i is the index, key the str key
+            // (the map analogue of array index + element).
             first = "int"
             second = "str"
         }

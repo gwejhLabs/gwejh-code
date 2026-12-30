@@ -1,3 +1,0 @@
-enum Color { Red, Green }
-let maybe: Color? = Color.Green
-print(maybe)

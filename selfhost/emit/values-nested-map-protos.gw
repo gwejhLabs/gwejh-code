@@ -22,8 +22,15 @@ fn nested_map_protos(ctx: EmitCtx, record_names: [str]) -> str {
             c_type(name, ctx), "GwArrO")
     }
     for ty in ctx.info.nested_map_types {
-        out = out + map_protos(map_suffix(ty, ctx), "GwMapNested",
-            "void *", "GwArrMap")
+        if is_scalar_array_type(map_value_type(ty)) ||
+            is_optional_enum_type(map_value_type(ty)) {
+            out = out + map_protos(map_suffix(ty, ctx),
+                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
+                c_type("[" + map_value_type(ty) + "]", ctx))
+        } else {
+            out = out + map_protos(map_suffix(ty, ctx),
+                "GwMapNested", "void *", "GwArrMap")
+        }
     }
     for ty in ctx.info.map_array_types {
         let sfx = arr_suffix(ty, ctx)
@@ -59,8 +66,15 @@ fn nested_map_protos(ctx: EmitCtx, record_names: [str]) -> str {
 fn nested_map_helpers(ctx: EmitCtx) -> str {
     let out = ""
     for ty in sorted_by_length(ctx.info.nested_map_types) {
-        out = out + map_helpers(map_suffix(ty, ctx), "GwMapNested",
-            "void *", "GwArrMap")
+        if is_scalar_array_type(map_value_type(ty)) ||
+            is_optional_enum_type(map_value_type(ty)) {
+            out = out + map_helpers(map_suffix(ty, ctx),
+                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
+                c_type("[" + map_value_type(ty) + "]", ctx))
+        } else {
+            out = out + map_helpers(map_suffix(ty, ctx),
+                "GwMapNested", "void *", "GwArrMap")
+        }
     }
     for ty in sorted_by_length(ctx.info.map_array_types) {
         let sfx = arr_suffix(ty, ctx)

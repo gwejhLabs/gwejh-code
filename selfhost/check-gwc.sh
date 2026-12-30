@@ -8,9 +8,7 @@
 #   2. A builds gwc.gw (check + emit + cc in one process) -> B.
 #   3. B emits gwc.gw to stage2.c; cc builds C; C emits gwc.gw
 #      to stage3.c; stage2.c == stage3.c byte for byte (the
-#      fixed point for the unified compiler). Stage1.c (Rust
-#      bootstrap) may differ in the one known lexlib.gw "\0"
-#      literal, exactly as in bootstrap.sh.
+#      fixed point for the unified compiler).
 #   4. B runs the command surface on real programs: check
 #      accept/reject, lex/ast against the fixtures, build + run
 #      a corpus sample against ./gw run output (./gw is only the
@@ -87,7 +85,7 @@ echo "stage2.c == stage3.c byte for byte ($(wc -c < "$work/stage2.c") bytes)"
 if cmp -s "$work/stage1.c" "$work/stage2.c"; then
     echo "stage1.c == stage2.c as well"
 else
-    echo "stage1.c differs from stage2.c in $(diff "$work/stage1.c" "$work/stage2.c" | grep -c '^[<>]') line(s) (known: the lexlib.gw NUL literal)"
+    echo "stage1.c differs from stage2.c in $(diff "$work/stage1.c" "$work/stage2.c" | grep -c '^[<>]') line(s)"
 fi
 
 echo "== stage 3: B command surface (no Rust in B's path)"

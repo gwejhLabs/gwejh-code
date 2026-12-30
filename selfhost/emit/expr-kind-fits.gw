@@ -43,6 +43,23 @@ fn kind_fits(want: str, value: Node, ctx: EmitCtx) -> bool {
         }
         return false
     }
+    if is_array_type(want) && value.kind == "array" {
+        for kid in value.kids {
+            if !kind_fits(elem_type(want), kid, ctx) {
+                return false
+            }
+        }
+        return true
+    }
+    if is_map_type(want) && value.kind == "map" {
+        for entry in value.kids {
+            if !kind_fits(map_value_type(want), entry.kids[1],
+                ctx) {
+                return false
+            }
+        }
+        return true
+    }
     if subst_type(got, ctx.subst) == want { return true }
     if is_subtype(got, want, ctx) { return true }
     if is_array_type(want) && is_array_type(got) &&

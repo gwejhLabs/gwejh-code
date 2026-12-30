@@ -45,6 +45,39 @@ fn import_path_of(node: Node) -> str {
     return out
 }
 
+// True when a quoted str literal node text contains a \0 escape
+// (an escaped backslash followed by 0 does not count).
+fn str_literal_has_nul(text: str) -> bool {
+    let data = bytes(text)
+    let i = 0
+    while i + 1 < len(data) {
+        if data[i] == 92 {
+            if data[i + 1] == 48 { return true }
+            i += 1
+        }
+        i += 1
+    }
+    return false
+}
+
+// Link flags for emitted C: the emitter marks each non-libc/libm
+// extern library with a /* gw-link: NAME */ comment, and build
+// drivers turn those into -lNAME flags (always after -lm).
+fn gw_link_flags(c_text: str) -> [str] {
+    let flags = ["-lm"]
+    for line in split(c_text, "\n") {
+        if starts_with(line, "/* gw-link: ") &&
+            ends_with(line, " */") {
+            let lib = substr(line, 12, len(line) - 3)
+            if lib != "" && index_of(lib, " ") < 0 &&
+                !("-l" + lib in flags) {
+                flags = append(flags, "-l" + lib)
+            }
+        }
+    }
+    return flags
+}
+
 fn canon_path(path: str) -> str {
     if path_is_absolute(path) { return path_clean(path) }
     return path_clean(path_join(cwd(), path))
@@ -74,10 +107,30 @@ fn load_emit_module(loader: EmitLoader, path: str, is_entry: bool) -> void {
                 }
                 continue
             }
-            if starts_with(imp, "pkg:") {
-                emit_fail("import pkg: not supported yet emitter: " + imp)
-            }
             let target = path_join(path_dirname(path), imp)
+            if starts_with(imp, "pkg:") {
+                // pkg:name/file.gw -> .gw-packages/name/file.gw,
+                // searched upward from the importing file (max 8
+                // levels), same as the Rust compiler and checker.
+                let rest = substr(imp, 4, len(imp))
+                let dir = canon_path(path_dirname(path))
+                let found = ""
+                let hops = 0
+                while hops < 8 && found == "" {
+                    let cand = path_join(path_join(dir,
+                        ".gw-packages"), rest)
+                    if is_file(cand) { found = cand }
+                    let parent = path_dirname(dir)
+                    if parent == dir { hops = 8 }
+                    dir = parent
+                    hops += 1
+                }
+                if found == "" {
+                    emit_fail("package '" + imp +
+                        "' not found; run gw pkg add")
+                }
+                target = found
+            }
             if !is_file(target) {
                 emit_fail("import not found: " + imp +
                     " (from " + path + ")")
@@ -128,12 +181,17 @@ fn const_literal(node: Node, decls: [Node], seen: [str]) -> [str] {
         return ["int", strip_us(node_rest(node)) + "LL"]
     }
     if node.kind == "float" {
-        return ["float", strip_us(node_rest(node))]
+        return ["float", node.raw != "" ? node.raw : strip_us(node_rest(node))]
     }
     if node.kind == "bool" {
         return ["bool", node_rest(node) == "true" ? "1" : "0"]
     }
     if node.kind == "str" {
+        if str_literal_has_nul(node_rest(node)) {
+            emit_fail("str literal with a NUL byte is outside " +
+                "the emit subset (C strings are NUL-terminated); " +
+                "use bytes(...) for NUL data")
+        }
         return ["str", node_rest(node)]
     }
     if node.kind == "unary" && node_rest(node) == "-" &&
@@ -146,7 +204,7 @@ fn const_literal(node: Node, decls: [Node], seen: [str]) -> [str] {
             return ["int", "-" + strip_us(node_rest(inner)) + "LL"]
         }
         if inner.kind == "float" {
-            return ["float", "-" + strip_us(node_rest(inner))]
+            return ["float", "-" + (inner.raw != "" ? inner.raw : strip_us(node_rest(inner)))]
         }
     }
     if node.kind == "var" {

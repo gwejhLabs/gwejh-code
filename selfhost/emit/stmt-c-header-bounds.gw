@@ -95,6 +95,34 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + map_helpers("s", "GwMapS", "const char *", "GwArrS")
     out = out + map_helpers("b", "GwMapB", "int", "GwArrB")
     out = out + map_helpers("f", "GwMapF", "double", "GwArrF")
+    out = out + map_helpers("opt_i", "GwMapOptI", "GwOptI",
+        c_type("[int?]", ctx))
+    out = out + map_helpers("opt_s", "GwMapOptS", "const char *",
+        c_type("[str?]", ctx))
+    out = out + map_helpers("opt_b", "GwMapOptB", "GwOptB",
+        c_type("[bool?]", ctx))
+    out = out + map_helpers("opt_f", "GwMapOptF", "GwOptF",
+        c_type("[float?]", ctx))
+    out = out + map_helpers("res_i", "GwMapResI", "GwRes",
+        c_type("[int!]", ctx))
+    out = out + map_helpers("res_s", "GwMapResS", "GwRes",
+        c_type("[str!]", ctx))
+    out = out + map_helpers("res_b", "GwMapResB", "GwRes",
+        c_type("[bool!]", ctx))
+    out = out + map_helpers("res_f", "GwMapResF", "GwRes",
+        c_type("[float!]", ctx))
+    for base in ["int", "str", "bool", "float"] {
+        let letter = base == "int" ? "i" : base == "str" ? "s" :
+            base == "bool" ? "b" : "f"
+        let arr_ty = "[" + base + "?]"
+        out = out + "typedef struct GwMapArr_opt_" + letter +
+            " { const char **keys; " + c_type(arr_ty, ctx) +
+            " *vals; long long len; long long cap; } " +
+            "*GwMapArr_opt_" + letter + ";\n"
+        out = out + map_helpers("arr_opt_" + letter,
+            "GwMapArr_opt_" + letter, c_type(arr_ty, ctx),
+            c_type("[" + arr_ty + "]", ctx))
+    }
     out = out + "typedef struct GwMapBytes { const char **keys; GwBytes *vals; long long len; long long cap; } *GwMapBytes;\n"
     out = out + map_helpers("bytes", "GwMapBytes", "GwBytes", "GwArrBytes")
     out = out + "static __attribute__((unused)) long long gw_sum_i(GwArrI a) {\n" +

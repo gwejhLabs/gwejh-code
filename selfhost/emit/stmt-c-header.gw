@@ -38,12 +38,27 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // distinguish equality, print, and text per inner type.
     out = out + "typedef struct GwMapNested { const char **keys; void **vals; long long len; long long cap; } *GwMapNested;\n"
     out = out + "typedef struct { void **data; long long len; } GwArrMap;\n"
+    // Maps of scalar arrays hold the array struct by value.
+    out = out + "typedef struct GwMapArr_i { const char **keys; GwArrI *vals; long long len; long long cap; } *GwMapArr_i;\n"
+    out = out + "typedef struct GwMapArr_s { const char **keys; GwArrS *vals; long long len; long long cap; } *GwMapArr_s;\n"
+    out = out + "typedef struct GwMapArr_b { const char **keys; GwArrB *vals; long long len; long long cap; } *GwMapArr_b;\n"
+    out = out + "typedef struct GwMapArr_f { const char **keys; GwArrF *vals; long long len; long long cap; } *GwMapArr_f;\n"
     out = out + "typedef struct { int has; long long val; } GwOptI;\n"
+    out = out + "typedef struct GwMapOptI { const char **keys; GwOptI *vals; long long len; long long cap; } *GwMapOptI;\n"
     out = out + "typedef struct { int has; int val; } GwOptB;\n"
+    out = out + "typedef struct GwMapOptB { const char **keys; GwOptB *vals; long long len; long long cap; } *GwMapOptB;\n"
     out = out + "typedef struct { int has; double val; } GwOptF;\n"
+    out = out + "typedef struct GwMapOptF { const char **keys; GwOptF *vals; long long len; long long cap; } *GwMapOptF;\n"
+    out = out + "typedef struct GwMapOptS { const char **keys; const char **vals; long long len; long long cap; } *GwMapOptS;\n"
     out = out + "typedef struct { int ok; long long i; int b; " +
         "double f; const char *s; long long ei; int eb; double ef; " +
         "const char *es; } GwRes;\n"
+    out = out + "typedef struct { int ok; void *val; " +
+        "const char *err; } GwResBox;\n"
+    out = out + "typedef struct GwMapResI { const char **keys; GwRes *vals; long long len; long long cap; } *GwMapResI;\n"
+    out = out + "typedef struct GwMapResS { const char **keys; GwRes *vals; long long len; long long cap; } *GwMapResS;\n"
+    out = out + "typedef struct GwMapResB { const char **keys; GwRes *vals; long long len; long long cap; } *GwMapResB;\n"
+    out = out + "typedef struct GwMapResF { const char **keys; GwRes *vals; long long len; long long cap; } *GwMapResF;\n"
     for rec_name in record_names {
         out = out + "typedef struct GwRec_" + rec_name + " GwRec_" +
             rec_name + ";\n"
@@ -70,6 +85,9 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         out = out + "typedef struct GwMapEnum_" + enum_name +
             " { const char **keys; long long *vals; long long len; " +
             "long long cap; } *GwMapEnum_" + enum_name + ";\n"
+        out = out + "typedef struct GwMapOptEnum_" + enum_name +
+            " { const char **keys; GwOptI *vals; long long len; " +
+            "long long cap; } *GwMapOptEnum_" + enum_name + ";\n"
     }
     if len(ctx.decl_order) > 0 {
         out = out + "typedef struct GwObj GwObj;\n"

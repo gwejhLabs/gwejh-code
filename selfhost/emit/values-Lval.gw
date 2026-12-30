@@ -36,6 +36,33 @@ fn map_suffix(ty: str, ctx: EmitCtx) -> str {
     if is_object_type(value, ctx) { return "obj_" + value }
     if is_record_type(value, ctx) { return "rec_" + value }
     if is_map_type(value) { return "map_" + map_suffix(value, ctx) }
+    if is_scalar_array_type(value) {
+        return "arr_" + arr_suffix(value, ctx)
+    }
+    if is_opt_scalar_array_type(value) {
+        let base = optional_base(elem_type(value))
+        if base == "int" { return "arr_opt_i" }
+        if base == "str" { return "arr_opt_s" }
+        if base == "bool" { return "arr_opt_b" }
+        return "arr_opt_f"
+    }
+    if is_optional_enum_type(value) {
+        return "opt_enum_" + enum_name_of(optional_base(value))
+    }
+    if is_optional_type(value) {
+        let base = optional_base(value)
+        if base == "int" { return "opt_i" }
+        if base == "str" { return "opt_s" }
+        if base == "bool" { return "opt_b" }
+        return "opt_f"
+    }
+    if is_scalar_result_type(value) {
+        let base = result_ok_type(value)
+        if base == "int" { return "res_i" }
+        if base == "str" { return "res_s" }
+        if base == "bool" { return "res_b" }
+        return "res_f"
+    }
     return "f"
 }
 
@@ -82,7 +109,12 @@ fn c_fn_name(name: str) -> str {
     if index_of(name, ".") >= 0 {
         return "gw_m_" + join(split(name, "."), "_")
     }
-    return name == "main" ? "_gw_main" : name
+    if name == "main" { return "_gw_main" }
+    // A user function named like a C keyword (double, static)
+    // gets a prefix instead of a rejection; every call site,
+    // prototype, and wrapper goes through here.
+    if is_c_keyword(name) { return "gw_fn_" + name }
+    return name
 }
 
 // Call function user or method: argument dicek terhadap

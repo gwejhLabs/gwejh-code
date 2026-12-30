@@ -129,9 +129,16 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         return strip_us(node_rest(node)) + "LL"
     }
-    if node.kind == "float" { return strip_us(node_rest(node)) }
+    if node.kind == "float" { return node.raw != "" ? node.raw : strip_us(node_rest(node)) }
     if node.kind == "bool" { return node_rest(node) == "true" ? "1" : "0" }
-    if node.kind == "str" { return node_rest(node) }
+    if node.kind == "str" {
+        if str_literal_has_nul(node_rest(node)) {
+            return emit_fail("str literal with a NUL byte is " +
+                "outside the emit subset (C strings are " +
+                "NUL-terminated); use bytes(...) for NUL data")
+        }
+        return node_rest(node)
+    }
     if node.kind == "template" {
         // Parts evaluate left to right into temporaries, then join.
         let out = "({ "
@@ -186,12 +193,13 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
                 " does not match result " + ctx.ret_type)
         }
         let tmp = fresh(ctx, "r")
-        let err_field = result_field(result_err_type(inner), true)
-        return "({ GwRes " + tmp + " = " +
-            emit_expr_want(node.kids[0], ctx, inner) + "; if (!" + tmp +
-            ".ok) return " + make_result_code(ctx.ret_type, false,
-                tmp + "." + err_field) + "; " + tmp + "." +
-            result_field(result_ok_type(inner), false) + "; })"
+        return "({ " + decl_of(inner, tmp, ctx) + " = " +
+            emit_expr_want(node.kids[0], ctx, inner) + "; if (!(" +
+            result_ok_code(inner, tmp) + ")) return " +
+            make_result_code(ctx.ret_type, false,
+                result_val_code(inner, tmp, true, ctx), ctx) +
+            "; " + result_val_code(inner, tmp, false, ctx) +
+            "; })"
     }
     if node.kind == "var" {
         if is_none_node(node) {
@@ -305,6 +313,107 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
                 emit_expr_want(ctx.defaults[key], dctx, entry_type(entry)) + "; "
         }
         return out + tmp + "; })"
+    }
+    if node.kind == "opt-field" {
+        let bt = node_type(node.kids[0], ctx)
+        if !is_optional_record_type(bt, ctx) {
+            return emit_fail("optional field access for type " + bt)
+        }
+        let rec = optional_base(bt)
+        let fname = node_rest(node)
+        let fty = field_type(rec, fname, ctx)
+        if fty == "" {
+            return emit_fail("record " + rec + " has no field " +
+                fname)
+        }
+        if is_any_optional_type(fty, ctx) {
+            return emit_fail("optional field ?." + fname +
+                " of optional type " + fty +
+                " is outside the emit subset")
+        }
+        let result_ty = fty + "?"
+        if !supported_type(result_ty, ctx) {
+            return emit_fail("optional field ?." + fname +
+                " type " + result_ty)
+        }
+        collect_signature(ctx, result_ty)
+        let tmp = fresh(ctx, "t")
+        return "({ " + decl_of(bt, tmp, ctx) + " = " +
+            emit_expr_want(node.kids[0], ctx, bt) + "; " + tmp +
+            " != NULL ? " +
+            wrap_optional_code(result_ty, tmp + "->f_" + fname,
+                ctx) +
+            " : " + none_code(result_ty, ctx) + "; })"
+    }
+    if node.kind == "method" && len(node.kids) > 0 &&
+        len(split(node_rest(node), " ")) > 1 &&
+        is_optional_record_type(node_type(node.kids[0], ctx),
+            ctx) {
+        let bt = node_type(node.kids[0], ctx)
+        let rec = optional_base(bt)
+        let mname = split(node_rest(node), " ")[0]
+        let key = rec + "." + mname
+        if !map_has(ctx.fn_rets, key) {
+            return emit_fail("record " + rec + " has no method " +
+                mname)
+        }
+        let ret = ctx.fn_rets[key]
+        if is_any_optional_type(ret, ctx) || ret == "void" {
+            return emit_fail("optional method ?." + mname +
+                " returning " + ret +
+                " is outside the emit subset")
+        }
+        let result_ty = ret + "?"
+        if !supported_type(result_ty, ctx) {
+            return emit_fail("optional method ?." + mname +
+                " type " + result_ty)
+        }
+        collect_signature(ctx, result_ty)
+        let wants: [str] = []
+        if ctx.fn_params[key] != "" {
+            wants = split(ctx.fn_params[key], ";")
+        }
+        // Receiver first, arguments only when present (lazy,
+        // like native): emit_call_args over a receiver variable
+        // bound in the some branch would evaluate arguments
+        // eagerly, so build the call here with defaults filled.
+        if len(node.kids) > len(wants) {
+            return emit_fail(key + " needs " + str(len(wants)) +
+                " argument")
+        }
+        let full: [Node] = []
+        for i in range(len(wants)) {
+            if i < len(node.kids) {
+                full = append(full, node.kids[i])
+            } else if map_has(ctx.fn_defaults,
+                key + "#" + str(i)) {
+                full = append(full,
+                    ctx.fn_defaults[key + "#" + str(i)])
+            } else {
+                return emit_fail(key + " needs " +
+                    str(len(wants)) + " argument")
+            }
+        }
+        let tmp = fresh(ctx, "t")
+        let parts = [tmp]
+        let prefix = ""
+        for i in range(1, len(wants)) {
+            if !kind_fits(wants[i], full[i], ctx) {
+                return emit_fail("argument " + str(i + 1) + " " +
+                    key + ": needs " + wants[i])
+            }
+            let arg_tmp = fresh(ctx, "a")
+            prefix = prefix + decl_of(wants[i], arg_tmp, ctx) +
+                " = " + emit_expr_want(full[i], ctx, wants[i]) +
+                "; "
+            parts = append(parts, arg_tmp)
+        }
+        let call = c_fn_name(key) + "(" + join(parts, ", ") + ")"
+        return "({ " + decl_of(bt, tmp, ctx) + " = " +
+            emit_expr_want(node.kids[0], ctx, bt) + "; " + tmp +
+            " != NULL ? ({ " + prefix +
+            wrap_optional_code(result_ty, call, ctx) + "; }) : " +
+            none_code(result_ty, ctx) + "; })"
     }
     if node.kind == "field" &&
         is_record_type(node_type(node.kids[0], ctx), ctx) {

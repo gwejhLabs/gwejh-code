@@ -178,6 +178,23 @@ fn not_found(component: str) -> void {
 // so a nonzero return leaves no temporaries behind. On success
 // bin_path exists and belongs to the caller (build renames it, run
 // executes and then removes it).
+// Link flags for emitted C: /* gw-link: NAME */ markers from
+// non-libc/libm extern libraries become -lNAME, after -lm.
+fn link_flags(c_text: str) -> [str] {
+    let flags = ["-lm"]
+    for line in split(c_text, "\n") {
+        if starts_with(line, "/* gw-link: ") &&
+            ends_with(line, " */") {
+            let lib = substr(line, 12, len(line) - 3)
+            if lib != "" && index_of(lib, " ") < 0 &&
+                !("-l" + lib in flags) {
+                flags = append(flags, "-l" + lib)
+            }
+        }
+    }
+    return flags
+}
+
 fn emit_cc(src: str, c_path: str, bin_path: str, label: str,
 fail_note: str, display_out: str) -> int {
     let found = resolve("emit.gw")
@@ -220,11 +237,15 @@ fail_note: str, display_out: str) -> int {
         + "sementara '" + c_path + "'\n")
         return 1
     }
-    // Emitted C uses libm (math helpers, extern "m"): link -lm.
+    // Emitted C uses libm (math helpers, extern "m") plus any
+    // gw-link marked extern libraries.
     let cc = env("CC")
     if cc == "" { cc = "cc" }
-    let built = run_cmd([cc, "-o", bin_path, c_path, "-lm"],
-    timeout_ms, max_output)
+    let cc_args = [cc, "-o", bin_path, c_path]
+    for flag in link_flags(emitted[1]) {
+        cc_args = append(cc_args, flag)
+    }
+    let built = run_cmd(cc_args, timeout_ms, max_output)
     delete_file(c_path)
     if built[0] != 0 {
         delete_file(bin_path)

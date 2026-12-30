@@ -1,0 +1,28 @@
+record Shelf {
+    groups: {str: [int]} = {"start": [1]},
+    labels: {str: [str]} = {}
+}
+
+fn total(groups: {str: [int]}) -> int {
+    let total_len = 0
+    for name in map_keys(groups) {
+        total_len += len(groups[name])
+    }
+    return total_len
+}
+
+let groups: {str: [int]} = {"a": [1, 2], "b": []}
+groups["b"] = append(groups["b"], 3)
+groups = map_merge(groups, {"c": [4, 5]})
+print(groups, total(groups), map_has(groups, "c"), "a" in groups)
+print(map_get(groups, "missing", [0]), map_values(groups))
+print(map_del(groups, "b"), groups, groups == {"a": [1, 2], "c": [4, 5]})
+let words: {str: [str]} = {"x": ["one", "two"]}
+let flags: {str: [bool]} = {"x": [true, false]}
+let scores: {str: [float]} = {}
+print(words, flags, scores)
+let shelf = Shelf{}
+shelf.groups["next"] = [7, 8]
+shelf.labels = {"main": ["front"]}
+print(shelf)
+print([groups, {"z": [9]}])

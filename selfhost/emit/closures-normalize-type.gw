@@ -98,7 +98,11 @@ fn inferred_result_type(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "call" && node_rest(node) == "ok" &&
         len(node.kids) == 1 {
         let inner = node_type(node.kids[0], ctx)
-        if is_scalar_type(inner) { return inner + "!" }
+        if inner != "" && inner != "void" && inner != "none" &&
+            inner != "ok" && inner != "err" && inner != "[]" &&
+            inner != "{str:}" && supported_type(inner, ctx) {
+            return inner + "!"
+        }
     }
     return ""
 }
@@ -107,6 +111,25 @@ fn inferred_result_type(node: Node, ctx: EmitCtx) -> str {
 fn result_field(ty: str, is_err: bool) -> str {
     let base = scalar_suffix(ty)
     return is_err ? "e" + base : base
+}
+
+// Ok-flag test and value extraction for a result-typed
+// side-effect-free C expression, scalar GwRes or boxed GwResBox.
+fn result_ok_code(ty: str, expr: str) -> str {
+    return is_scalar_result_type(ty) ? expr + ".ok" :
+        expr + "->ok"
+}
+
+fn result_val_code(ty: str, expr: str, is_err: bool,
+    ctx: EmitCtx) -> str {
+    if is_scalar_result_type(ty) {
+        return expr + "." + result_field(
+            is_err ? result_err_type(ty) : result_ok_type(ty),
+            is_err)
+    }
+    if is_err { return expr + "->err" }
+    return "(*(" + c_type(result_ok_type(ty), ctx) + " *)" +
+        expr + "->val)"
 }
 
 // C expression converting a side-effect-free value expression of a
@@ -145,29 +168,42 @@ fn str_expr_code_in(ty: str, expr: str, in_container: bool,
             return "((" + expr + " != NULL) ? gw_concat(\"some(\", " +
                 "gw_concat(" + rec_text + ", \")\")) : \"none\")"
         }
-        if !in_container {
+        if !in_container && is_optional_type(ty) && ty != "str?" {
             return "gw_str_opt_" + scalar_suffix(optional_base(ty)) +
                 "(" + expr + ")"
         }
-        let has = ty == "str?" ? expr + " != NULL" : expr + ".has"
-        let val = ty == "str?" ? expr : expr + ".val"
+        if !in_container {
+            return "((" + optional_has_code(ty, expr, ctx) +
+                ") ? gw_concat(\"some(\", gw_concat(" +
+                str_expr_code(optional_base(ty),
+                    optional_val_code(ty, expr, ctx), ctx) +
+                ", \")\")) : \"none\")"
+        }
+        let has = optional_has_code(ty, expr, ctx)
+        let val = optional_val_code(ty, expr, ctx)
         return "((" + has + ") ? gw_concat(\"[\", gw_concat(" +
-            str_expr_code(optional_base(ty), val, ctx) +
+            str_expr_code_in(optional_base(ty), val, in_container,
+                ctx) +
             ", \"]\")) : \"[]\")"
     }
     if is_result_type(ty) {
-        if !in_container {
-            return "gw_str_res_" + scalar_suffix(result_ok_type(ty)) +
-                "_" + scalar_suffix(result_err_type(ty)) + "(" + expr + ")"
+        let ok_text = str_expr_code_in(result_ok_type(ty),
+            result_val_code(ty, expr, false, ctx), in_container,
+            ctx)
+        let err_text = str_expr_code_in(result_err_type(ty),
+            result_val_code(ty, expr, true, ctx), in_container,
+            ctx)
+        if in_container {
+            return "((" + result_ok_code(ty, expr) +
+                ") ? gw_concat(\"[\", gw_concat(" + ok_text +
+                ", \"]\")) : gw_concat(\"[\", gw_concat(" +
+                err_text + ", gw_concat(\", \", gw_concat(" +
+                err_text + ", \"]\")))))"
         }
-        let ok_text = str_expr_code(result_ok_type(ty),
-            expr + "." + result_field(result_ok_type(ty), false), ctx)
-        let err_text = str_expr_code(result_err_type(ty),
-            expr + "." + result_field(result_err_type(ty), true), ctx)
-        return "((" + expr + ".ok) ? gw_concat(\"[\", gw_concat(" +
-            ok_text + ", \"]\")) : gw_concat(\"[\", gw_concat(" +
-            err_text + ", gw_concat(\", \", gw_concat(" + err_text +
-            ", \"]\")))))"
+        return "((" + result_ok_code(ty, expr) +
+            ") ? gw_concat(\"ok(\", gw_concat(" + ok_text +
+            ", \")\")) : gw_concat(\"err(\", gw_concat(" +
+            err_text + ", \")\")))"
     }
     if is_record_type(ty, ctx) {
         return "gw_str_rec_" + ty + "(" + expr + ", 0)"
@@ -226,12 +262,11 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
             expr + "); } else { printf(\"none\"); } "
     }
     if is_any_optional_type(ty, ctx) {
-        let ptr_opt = is_optional_record_type(ty, ctx)
-        let has = ptr_opt ? expr + " != NULL" : expr + ".has"
-        let val = ptr_opt ? expr : expr + ".val"
+        let has = optional_has_code(ty, expr, ctx)
+        let val = optional_val_code(ty, expr, ctx)
         if in_container {
             return "if (" + has + ") { printf(\"[\"); " +
-                print_code(optional_base(ty), val, ctx) +
+                print_code_in(optional_base(ty), val, true, ctx) +
                 "printf(\"]\"); } else { printf(\"[]\"); } "
         }
         return "if (" + has + ") { printf(\"some(\"); " +
@@ -240,28 +275,28 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
     }
     if is_result_type(ty) {
         if in_container {
-            return "if (" + expr + ".ok) { printf(\"[\"); " +
-                print_code(result_ok_type(ty),
-                    expr + "." + result_field(result_ok_type(ty), false),
+            return "if (" + result_ok_code(ty, expr) +
+                ") { printf(\"[\"); " +
+                print_code_in(result_ok_type(ty),
+                    result_val_code(ty, expr, false, ctx), true,
                     ctx) +
                 "printf(\"]\"); } else { printf(\"[\"); " +
-                print_code(result_err_type(ty),
-                    expr + "." + result_field(result_err_type(ty), true),
+                print_code_in(result_err_type(ty),
+                    result_val_code(ty, expr, true, ctx), true,
                     ctx) +
                 "printf(\", \"); " +
-                print_code(result_err_type(ty),
-                    expr + "." + result_field(result_err_type(ty), true),
+                print_code_in(result_err_type(ty),
+                    result_val_code(ty, expr, true, ctx), true,
                     ctx) +
                 "printf(\"]\"); } "
         }
-        return "if (" + expr + ".ok) { printf(\"ok(\"); " +
+        return "if (" + result_ok_code(ty, expr) +
+            ") { printf(\"ok(\"); " +
             print_code(result_ok_type(ty),
-                expr + "." + result_field(result_ok_type(ty), false),
-                ctx) +
+                result_val_code(ty, expr, false, ctx), ctx) +
             "printf(\")\"); } else { printf(\"err(\"); " +
             print_code(result_err_type(ty),
-                expr + "." + result_field(result_err_type(ty), true),
-                ctx) +
+                result_val_code(ty, expr, true, ctx), ctx) +
             "printf(\")\"); } "
     }
     if ty == "Queue" {
@@ -325,25 +360,25 @@ fn eq_code(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
         return "(" + a + " == " + b + " || (" + a + " != NULL && " +
             b + " != NULL && strcmp(" + a + ", " + b + ") == 0))"
     }
-    if is_optional_record_type(ty, ctx) {
-        return "((" + a + " == NULL) == (" + b + " == NULL) && (" +
-            a + " == NULL || " +
-            eq_code(optional_base(ty), a, b, ctx) + "))"
-    }
-    if is_optional_type(ty) {
-        return "(" + a + ".has == " + b + ".has && (!" + a +
-            ".has || " + eq_code(optional_base(ty), a + ".val",
-                b + ".val", ctx) + "))"
+    if is_any_optional_type(ty, ctx) {
+        return "((" + optional_has_code(ty, a, ctx) + ") == (" +
+            optional_has_code(ty, b, ctx) + ") && (!(" +
+            optional_has_code(ty, a, ctx) + ") || " +
+            eq_code(optional_base(ty),
+                optional_val_code(ty, a, ctx),
+                optional_val_code(ty, b, ctx), ctx) + "))"
     }
     if is_result_type(ty) {
-        return "(" + a + ".ok == " + b + ".ok && (" + a + ".ok ? " +
+        return "((" + result_ok_code(ty, a) + ") == (" +
+            result_ok_code(ty, b) + ") && ((" +
+            result_ok_code(ty, a) + ") ? " +
             eq_code(result_ok_type(ty),
-                a + "." + result_field(result_ok_type(ty), false),
-                b + "." + result_field(result_ok_type(ty), false), ctx) +
+                result_val_code(ty, a, false, ctx),
+                result_val_code(ty, b, false, ctx), ctx) +
             " : " +
             eq_code(result_err_type(ty),
-                a + "." + result_field(result_err_type(ty), true),
-                b + "." + result_field(result_err_type(ty), true), ctx) +
+                result_val_code(ty, a, true, ctx),
+                result_val_code(ty, b, true, ctx), ctx) +
             "))"
     }
     if is_record_type(ty, ctx) || is_generic_record_type(ty) ||
@@ -367,21 +402,41 @@ fn eq_code(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
 }
 
 fn none_code(ty: str, ctx: EmitCtx) -> str {
-    if ty == "str?" || is_optional_record_type(ty, ctx) {
+    if is_ptr_optional_type(ty, ctx) {
         return "NULL"
+    }
+    if is_len_optional_type(ty, ctx) {
+        return "(" + c_type(ty, ctx) + "){NULL, -1}"
     }
     return "(" + c_type(ty, ctx) + "){0, 0}"
 }
 
 fn wrap_optional_code(ty: str, value: str, ctx: EmitCtx) -> str {
-    if ty == "str?" || is_optional_record_type(ty, ctx) {
+    if is_ptr_optional_type(ty, ctx) ||
+        is_len_optional_type(ty, ctx) {
         return value
     }
     return "(" + c_type(ty, ctx) + "){1, " + value + "}"
 }
 
-// GwRes compound literal with only the relevant field set.
-fn make_result_code(ty: str, is_ok: bool, value: str) -> str {
+// Result construction: a GwRes compound literal for scalar
+// results, a heap GwResBox holding a copy of the ok value (or
+// the err string) otherwise. The value evaluates once.
+fn make_result_code(ty: str, is_ok: bool, value: str,
+    ctx: EmitCtx) -> str {
+    if !is_scalar_result_type(ty) {
+        let ok_ty = c_type(result_ok_type(ty), ctx)
+        if is_ok {
+            return "({ GwResBox *_gw_rb = malloc(sizeof(GwResBox)); " +
+                "_gw_rb->ok = 1; _gw_rb->err = NULL; " +
+                "_gw_rb->val = malloc(sizeof(" + ok_ty + ")); " +
+                "*(" + ok_ty + " *)_gw_rb->val = " + value +
+                "; _gw_rb; })"
+        }
+        return "({ GwResBox *_gw_rb = malloc(sizeof(GwResBox)); " +
+            "_gw_rb->ok = 0; _gw_rb->val = NULL; _gw_rb->err = " +
+            value + "; _gw_rb; })"
+    }
     let defaults = ["0", "0", "0", "0", "NULL", "0", "0", "0", "NULL"]
     let names = ["ok", "i", "b", "f", "s", "ei", "eb", "ef", "es"]
     let want = result_field(

@@ -91,6 +91,12 @@ fn method_impl_owner(record: str, method: str, ctx: EmitCtx) -> str {
 
 fn is_subtype(got: str, want: str, ctx: EmitCtx) -> bool {
     if got == want { return true }
+    // A plain value widens to its optional type.
+    if is_any_optional_type(want, ctx) &&
+        got == optional_base(want) { return true }
+    if got == "none" && is_any_optional_type(want, ctx) {
+        return true
+    }
     if !is_object_record_type(got, ctx) { return false }
     if is_object_record_type(want, ctx) {
         return list_has(record_chain(got, ctx), want)

@@ -12,12 +12,10 @@
 #   emits itself to stage1.c and cc builds compiler A; A emits
 #   the same source to stage2.c and cc builds compiler B; B
 #   emits it again to stage3.c. Stage2.c and stage3.c must be
-#   byte-identical. Stage1.c is reported against stage2.c but
-#   not required to match: the one known difference is the
-#   "\0" string literal in lexlib.gw, which the emitted C
-#   runtime (NUL-terminated strings) reads back as "" when A
-#   parses it, while the Rust runtime keeps the NUL byte. A and
-#   B therefore agree with each other, which is the fixed point.
+#   byte-identical; stage1.c is reported against stage2.c too.
+#   lexlib.gw builds its NUL character with chr(0), so the
+#   compiler sources hold no NUL str literal and stage1.c is
+#   expected to match as well.
 #   The emitted compiler is slow (quadratic string building,
 #   roughly a minute per self-emit) and needs the conservative
 #   GC in the emitted runtime to stay near 100 MB; the bounds
@@ -180,7 +178,7 @@ echo "stage2.c == stage3.c byte for byte ($(wc -c < "$work/stage2.c") bytes)"
 if cmp -s "$work/stage1.c" "$work/stage2.c"; then
     echo "stage1.c == stage2.c as well"
 else
-    echo "stage1.c differs from stage2.c in $(diff "$work/stage1.c" "$work/stage2.c" | grep -c '^[<>]') line(s) (known: the lexlib.gw \"\\0\" literal, see header)"
+    echo "stage1.c differs from stage2.c in $(diff "$work/stage1.c" "$work/stage2.c" | grep -c '^[<>]') line(s)"
     diff "$work/stage1.c" "$work/stage2.c" | head -n 6 || true
 fi
 echo "stage 2 ok: fixed point reached for the emitter"

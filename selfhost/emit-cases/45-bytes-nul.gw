@@ -1,0 +1,2 @@
+print(bytes("a\0b"), len(bytes("a\0b")))
+print(bytes("plain"))

@@ -1,0 +1,24 @@
+record Box {
+    values: [int]!,
+    label: str!
+}
+
+fn load(flag: bool) -> [int]! {
+    if flag { return ok([1, 2]) }
+    return err("missing")
+}
+
+let loaded = load(true)
+let failed = load(false)
+print(loaded, failed, is_none(loaded), unwrap_or(failed, [9]))
+if ok values = loaded {
+    print(values)
+}
+let direct = [ok(1), err("x")]
+let results: {str: int!} = {"a": ok(1), "b": err("bad")}
+let named: {str: [int]} = {"a": [1]}
+let wrapped: {str: [int]}! = ok(named)
+print(direct, results, wrapped)
+print(map_values(results))
+let box = Box{values: ok([1]), label: err("unset")}
+print(box)

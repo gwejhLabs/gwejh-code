@@ -1,2 +1,2 @@
-import "pkg:example/lib.gw"
+import "pkg:missing/lib.gw"
 print(1)

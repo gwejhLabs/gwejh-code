@@ -57,15 +57,67 @@ fn is_optional_type(ty: str) -> bool {
 
 // Optional plain record, e.g. Animal? for a declared record
 // Animal. Its C value is the record pointer, NULL for none.
-// Optional enums/objects stay outside the subset: their base is
-// not in ctx.records, so they never match here.
+// Optional enums/objects have their own helpers below and never
+// match here, because their base is not in ctx.records.
 fn is_optional_record_type(ty: str, ctx: EmitCtx) -> bool {
     return len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" &&
         is_record_type(substr(ty, 0, len(ty) - 1), ctx)
 }
 
+// Optional enum: GwOptI, like int? (the value is the variant
+// index); printing and text use the enum name helpers.
+fn is_optional_enum_type(ty: str) -> bool {
+    return len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" &&
+        is_enum_type(substr(ty, 0, len(ty) - 1))
+}
+
+// Pointer optionals: str?, record?, map?, and object? share the
+// base pointer representation, with NULL for none.
+fn is_ptr_optional_type(ty: str, ctx: EmitCtx) -> bool {
+    if len(ty) <= 1 || substr(ty, len(ty) - 1, len(ty)) != "?" {
+        return false
+    }
+    let base = substr(ty, 0, len(ty) - 1)
+    return base == "str" || is_record_type(base, ctx) ||
+        is_object_type(base, ctx) ||
+        (is_map_type(base) && supported_type(base, ctx))
+}
+
+// Length optionals: [T]? and bytes? keep the base struct, with
+// len == -1 for none (a real array/bytes never has negative len).
+fn is_len_optional_type(ty: str, ctx: EmitCtx) -> bool {
+    if len(ty) <= 1 || substr(ty, len(ty) - 1, len(ty)) != "?" {
+        return false
+    }
+    let base = substr(ty, 0, len(ty) - 1)
+    return base == "bytes" ||
+        (is_array_type(base) && supported_type(base, ctx))
+}
+
 fn is_any_optional_type(ty: str, ctx: EmitCtx) -> bool {
-    return is_optional_type(ty) || is_optional_record_type(ty, ctx)
+    return is_optional_type(ty) || is_optional_enum_type(ty) ||
+        is_ptr_optional_type(ty, ctx) ||
+        is_len_optional_type(ty, ctx)
+}
+
+// "Has a value" test and value extraction for an optional-typed
+// side-effect-free C expression, per representation above.
+fn optional_has_code(ty: str, expr: str, ctx: EmitCtx) -> str {
+    if is_ptr_optional_type(ty, ctx) {
+        return expr + " != NULL"
+    }
+    if is_len_optional_type(ty, ctx) {
+        return expr + ".len >= 0"
+    }
+    return expr + ".has"
+}
+
+fn optional_val_code(ty: str, expr: str, ctx: EmitCtx) -> str {
+    if is_ptr_optional_type(ty, ctx) ||
+        is_len_optional_type(ty, ctx) {
+        return expr
+    }
+    return expr + ".val"
 }
 
 fn optional_base(ty: str) -> str {
@@ -104,11 +156,26 @@ fn tuple_elems(ty: str) -> [str] {
 }
 
 // Result types: T! means ok T with a str error; (T, E)! names the
-// error type too. Only scalar T/E are in this subset.
+// error type too (scalar T/E, the GwRes form). A non-scalar T
+// (array, map, record, enum, optional, bytes) uses the boxed
+// GwResBox form: a heap box holding a copy of the ok value.
 fn is_result_type(ty: str) -> bool {
+    // fn(int) -> int! is a function type whose return is a
+    // result, not a result of a function.
+    if starts_with(ty, "fn(") { return false }
     if len(ty) < 2 || substr(ty, len(ty) - 1, len(ty)) != "!" {
         return false
     }
+    let inner = substr(ty, 0, len(ty) - 1)
+    if inner == "" || inner == "void" { return false }
+    if substr(inner, len(inner) - 1, len(inner)) == "!" {
+        return false
+    }
+    return true
+}
+
+fn is_scalar_result_type(ty: str) -> bool {
+    if !is_result_type(ty) { return false }
     let inner = substr(ty, 0, len(ty) - 1)
     if is_scalar_type(inner) { return true }
     if is_tuple_type(inner) {
@@ -121,12 +188,18 @@ fn is_result_type(ty: str) -> bool {
 
 fn result_ok_type(ty: str) -> str {
     let inner = substr(ty, 0, len(ty) - 1)
-    return is_scalar_type(inner) ? inner : tuple_elems(inner)[0]
+    if is_scalar_result_type(ty) && is_tuple_type(inner) {
+        return tuple_elems(inner)[0]
+    }
+    return inner
 }
 
 fn result_err_type(ty: str) -> str {
     let inner = substr(ty, 0, len(ty) - 1)
-    return is_scalar_type(inner) ? "str" : tuple_elems(inner)[1]
+    if is_scalar_result_type(ty) && is_tuple_type(inner) {
+        return tuple_elems(inner)[1]
+    }
+    return "str"
 }
 
 fn is_builtin_name(name: str) -> bool {
@@ -157,7 +230,21 @@ fn is_builtin_name(name: str) -> bool {
         name == "ptr_read_byte" || name == "ptr_write_byte" ||
         name == "ptr_read_ptr" || name == "ptr_write_ptr" ||
         name == "ptr_read_float" || name == "ptr_write_float" ||
-        name == "str_ptr" || name == "ptr_str"
+        name == "str_ptr" || name == "ptr_str" ||
+        name == "sleep_ms" || name == "now" || name == "now_ms" ||
+        name == "wall_ms" || name == "env" || name == "env_get" ||
+        name == "cwd" || name == "exit" || name == "bytes" ||
+        name == "slice" || name == "concat" ||
+        name == "array_index" || name == "count_substr" ||
+        name == "cumsum" || name == "map_clear" ||
+        name == "map_del" || name == "parse_int_try" ||
+        name == "parse_float_try" ||
+        name == "path_is_absolute" || name == "delete_file" ||
+        name == "rename_file" || name == "run_cmd" ||
+        name == "run_cmd_input" || name == "split_ws" ||
+        name == "trim_start" || name == "trim_end" ||
+        name == "write_str" || name == "sqrt" || name == "hex" ||
+        name == "unhex" || name == "queue_new"
 }
 
 fn contains_str(xs: [str], want: str) -> bool {
@@ -308,7 +395,9 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
             !contains_str(info.map_array_types, ty) {
             info.map_array_types = append(info.map_array_types, ty)
         } else if (is_fn_type(elem) || is_array_type(elem) ||
-            is_tuple_type(elem)) &&
+            is_tuple_type(elem) ||
+            is_any_optional_type(elem, ctx) ||
+            is_result_type(elem)) &&
             supported_type(ty, ctx) &&
             !contains_str(info.fn_array_types, ty) {
             info.fn_array_types = append(info.fn_array_types, ty)
@@ -316,9 +405,12 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
         collect_signature(ctx, elem)
     } else if is_map_type(ty) {
         // A nested map ({str:{str:int}}, {str:{str:Item}}, deeper)
-        // gets its own helper set; map_values of it is an array
-        // of the inner map, so register that array type too.
-        if is_map_type(map_value_type(ty)) &&
+        // and a map of scalar arrays ({str:[int]}) each get their
+        // own helper set; map_values of either is an array of the
+        // value type, so register that array type too.
+        if (is_map_type(map_value_type(ty)) ||
+            is_scalar_array_type(map_value_type(ty)) ||
+            is_optional_enum_type(map_value_type(ty))) &&
             supported_type(ty, ctx) &&
             !contains_str(info.nested_map_types, ty) {
             info.nested_map_types = append(info.nested_map_types, ty)

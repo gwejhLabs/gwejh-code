@@ -28,6 +28,8 @@
 # 10. Executed programs run with stdin closed, each in its own
 # scratch directory, so file side effects cannot leak between
 # the reference run and the compiled binary or into the tree.
+# The repo guide files are copied into both scratch dirs:
+# examples/effects.gw reads guide.gw relative to the cwd.
 #
 # Exit status: 0 when there are no wrong/disagree rows, 1 when
 # there are, 2 when the measurement itself cannot run.
@@ -128,7 +130,8 @@ for f in examples/*.gw; do
                     detail="emit-failed rc=$emit_rc without subset marker${detail:+; $detail}"
                 fi
             else
-                run_timed cc -o "$tmp/$name.bin" "$tmp/$name.c" -lm 2>"$tmp/$name.cc.err"
+                link_flags=$(sed -n 's|^/\* gw-link: \([A-Za-z0-9_+.-]*\) \*/$|-l\1|p' "$tmp/$name.c" | sort -u)
+                run_timed cc -o "$tmp/$name.bin" "$tmp/$name.c" -lm $link_flags 2>"$tmp/$name.cc.err"
                 cc_rc=$?
                 if [ "$cc_rc" -ne 0 ]; then
                     emitter=wrong
@@ -139,6 +142,12 @@ for f in examples/*.gw; do
                     fi
                 else
                 mkdir -p "$tmp/$name.ref" "$tmp/$name.bin.dir"
+                for guide in guide.gw guide-mini.gw; do
+                    if [ -f "$guide" ]; then
+                        cp "$guide" "$tmp/$name.ref/$guide"
+                        cp "$guide" "$tmp/$name.bin.dir/$guide"
+                    fi
+                done
                 (cd "$tmp/$name.bin.dir" && run_timed "$tmp/$name.bin") >"$tmp/$name.got" 2>"$tmp/$name.got.err"
                 bin_rc=$?
                 if is_timeout "$bin_rc"; then

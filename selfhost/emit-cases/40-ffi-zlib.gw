@@ -1,0 +1,4 @@
+// Libraries beyond libc/libm are recorded in the emitted C as
+// gw-link markers; the build adds the matching -l flag.
+extern "z" fn zlibVersion() -> str
+print(zlibVersion() != "")
