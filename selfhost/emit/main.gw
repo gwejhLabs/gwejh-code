@@ -102,12 +102,14 @@ fn emit_program(entry_path: str) -> str {
     let empty_named: [str] = []
     let empty_nested: [str] = []
     let empty_map_arrays: [str] = []
+    let empty_opt_records: [str] = []
     let info = ClosureInfo{lambda_types: {}, lambda_captures: {},
         boxed_scopes: {}, scope_returns: {},
         fn_signatures: empty_sigs, fn_array_types: empty_arrays,
         tuple_types: empty_tuples,
         nested_map_types: empty_nested,
-        map_array_types: empty_map_arrays, enums: {},
+        map_array_types: empty_map_arrays,
+        opt_record_types: empty_opt_records, enums: {},
         named_value_fns: empty_named, pending: false}
     let empty_blocks: [Node] = []
     let empty_scopes: [[{str: str}]] = []
@@ -262,7 +264,8 @@ fn emit_program(entry_path: str) -> str {
                         }
                     }
                     specs = append(specs, field + ":" +
-                        join_from(pieces, 2))
+                        normalize_type(join_from(pieces, 2),
+                            ctx.enums))
                 } else if part.kind != "method" {
                     emit_fail("part record " + part.kind)
                 }
@@ -377,14 +380,47 @@ fn emit_program(entry_path: str) -> str {
                 }
                 let rec_params = sig_type_params(
                     mono.record_sigs[rec_base])
-                if len(mparams) > len(rec_params) {
+                // The parser expands a method's parameters to
+                // the record's plus its own (Box.map[T,U]); the
+                // record's must come first, unchanged.
+                let params_ok = len(mparams) >= len(rec_params)
+                for i in range(len(rec_params)) {
+                    if i >= len(mparams) ||
+                        mparams[i] != rec_params[i] {
+                        params_ok = false
+                    }
+                }
+                for i in range(len(mparams)) {
+                    for j in range(len(mparams)) {
+                        if i < j && mparams[i] == mparams[j] {
+                            params_ok = false
+                        }
+                    }
+                }
+                if !params_ok {
                     mono.method_sigs[key_name] =
-                        "!generic method with its own type " +
-                        "parameters outside the emit subset: " +
-                        key_name
+                        "!generic method type parameters of " +
+                        key_name + " are outside the emit subset"
                 } else {
                     mono.method_sigs[key_name] = build_sig(kid,
-                        rec_params, mono, true, key_name)
+                        mparams, mono, true, key_name, ctx.enums)
+                    // Default nodes, indexed as in the call
+                    // wants list (receiver first, then arguments).
+                    let didx = 1
+                    let dskip = true
+                    for part in kid.kids {
+                        if part.kind == "param" {
+                            if dskip {
+                                dskip = false
+                                continue
+                            }
+                            if len(part.kids) > 0 {
+                                ctx.fn_defaults[key_name + "#" +
+                                    str(didx)] = part.kids[0].kids[0]
+                            }
+                            didx += 1
+                        }
+                    }
                 }
                 continue
             }
@@ -425,7 +461,17 @@ fn emit_program(entry_path: str) -> str {
                     " needs an explicit return type")
             }
             mono.fn_sigs[base] = build_sig(kid, params, mono,
-                false, base)
+                false, base, ctx.enums)
+            let didx = 0
+            for part in kid.kids {
+                if part.kind == "param" {
+                    if len(part.kids) > 0 {
+                        ctx.fn_defaults[base + "#" + str(didx)] =
+                            part.kids[0].kids[0]
+                    }
+                    didx += 1
+                }
+            }
             continue
         }
         if map_has(mono.fn_sigs, name) {
@@ -707,19 +753,23 @@ fn emit_program(entry_path: str) -> str {
         if parts[0] == "fn" {
             let sig = mono.fn_sigs[parts[1]]
             let subst = zip_subst(sig_type_params(sig),
-                split(parts[2], ","))
+                split(parts[2], ";"))
             mono_defs = mono_defs + emit_fn(
                 find_generic_fn(loader.fns, parts[1]), ctx, subst,
                 mono.seen[key], "")
         } else if parts[0] == "method" {
             let sig = mono.method_sigs[parts[1]]
             let subst = zip_subst(sig_type_params(sig),
-                split(parts[2], ","))
+                split(parts[2], ";"))
             let rec_base = substr(parts[1], 0,
                 index_of(parts[1], "."))
+            let rec_count = len(sig_type_params(
+                mono.record_sigs[rec_base]))
+            let rec_args = split(parts[2], ";")[0:rec_count]
             mono_defs = mono_defs + emit_fn(
                 find_method_fn(loader.fns, parts[1]), ctx, subst,
-                mono.seen[key], rec_base + "[" + parts[2] + "]")
+                mono.seen[key],
+                rec_base + "[" + join(rec_args, ",") + "]")
         }
         index += 1
     }
@@ -737,28 +787,42 @@ fn emit_program(entry_path: str) -> str {
             }
         }
     }
+    for ty in ctx.info.opt_record_types {
+        if !map_has(done, "opt|" + ty) {
+            done["opt|" + ty] = "1"
+            typedefs = typedefs + "typedef struct { int has; " +
+                c_record_name(optional_base(ty)) + " val; } " +
+                "GwOptRec_" + mangle_type(optional_base(ty)) + ";\n"
+        }
+    }
     let prototypes = ""
+    let rec_protos = ""
     let helper_defs = ""
     for key in mono.queue {
         let parts = split(key, "|")
         if parts[0] == "record" {
+            rec_protos = rec_protos + record_helper_protos(key, mono)
             prototypes = prototypes + record_helper_protos(key, mono)
             helper_defs = helper_defs + record_helper_defs(key,
                 loader.records, mono, ctx)
         } else if parts[0] == "fn" {
             let sig = mono.fn_sigs[parts[1]]
             let subst = zip_subst(sig_type_params(sig),
-                split(parts[2], ","))
+                split(parts[2], ";"))
             prototypes = prototypes + prototype_code(mono.seen[key],
                 subst_types(sig_param_types(sig), subst),
                 subst_type(sig_ret(sig), subst), ctx)
         } else if parts[0] == "method" {
             let sig = mono.method_sigs[parts[1]]
             let subst = zip_subst(sig_type_params(sig),
-                split(parts[2], ","))
+                split(parts[2], ";"))
             let rec_base = substr(parts[1], 0,
                 index_of(parts[1], "."))
-            let wants = concat([rec_base + "[" + parts[2] + "]"],
+            let rec_count = len(sig_type_params(
+                mono.record_sigs[rec_base]))
+            let rec_args = split(parts[2], ";")[0:rec_count]
+            let wants = concat(
+                [rec_base + "[" + join(rec_args, ",") + "]"],
                 subst_types(sig_param_types(sig), subst))
             prototypes = prototypes + prototype_code(mono.seen[key],
                 wants, subst_type(sig_ret(sig), subst), ctx)
@@ -809,12 +873,13 @@ fn emit_program(entry_path: str) -> str {
         ctx.extra["code"] + mono_defs + emit_vtables(ctx) +
         plain_defs +
         "int main(int _gw_argc, char **_gw_argv) {\n" +
-        "gw_gc_stack_base = (void *)&_gw_argc;\n" +
+        "gw_gc_set_stack_base((void *)&_gw_argc);\n" +
         "gw_argc = _gw_argc; gw_argv = _gw_argv;\n" + main_body +
         "return 0;\n}\n"
     collect_declared_types(ctx, record_names, loader.records)
     return c_header(ctx, record_names, loader.fns) + typedefs +
         record_c(ctx, record_names) +
-        emit_object_declarations(ctx) + nested_map_helpers(ctx) +
+        emit_object_declarations(ctx) + rec_protos +
+        nested_map_helpers(ctx) +
         const_out + out
 }

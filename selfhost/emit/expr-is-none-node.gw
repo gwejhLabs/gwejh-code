@@ -68,7 +68,10 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
         }
         return "{str:}"
     }
-    if node.kind == "record-lit" { return node_rest(node) }
+    if node.kind == "record-lit" &&
+        index_of(node_rest(node), "[") < 0 {
+        return node_rest(node)
+    }
     if node.kind == "move" || node.kind == "borrow" {
         // Ownership markers are compile-time only; the value and
         // its type are the wrapped variable's.
@@ -130,7 +133,8 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
         }
         let args: [str] = []
         for arg in bracket_args(name) {
-            args = append(args, subst_type(arg, ctx.subst))
+            args = append(args, subst_type(
+                normalize_type(arg, ctx.enums), ctx.subst))
         }
         return base + "[" + join(args, ",") + "]"
     }
@@ -170,6 +174,15 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
                 node_rest(node), ctx)
             return fty == "" ? "" : fty + "?"
         }
+        if is_optional_generic_record_type(base, ctx) {
+            let rec = optional_base(base)
+            let pattern = field_pattern(
+                ctx.mono.record_sigs[bracket_base(rec)],
+                node_rest(node))
+            if pattern == "" { return "" }
+            return subst_type(pattern,
+                receiver_subst(rec, ctx.mono)) + "?"
+        }
         return ""
     }
     if node.kind == "method" {
@@ -183,6 +196,23 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
                 return ctx.fn_rets[key] + "?"
             }
             return ""
+        }
+        if len(split(node_rest(node), " ")) > 1 &&
+            is_optional_generic_record_type(base, ctx) {
+            let rec = optional_base(base)
+            let key_name = bracket_base(rec) + "." + mname
+            if !map_has(ctx.mono.method_sigs, key_name) {
+                return ""
+            }
+            let sig = ctx.mono.method_sigs[key_name]
+            if substr(sig, 0, 1) == "!" { return "" }
+            let args: [Node] = []
+            for i in range(1, len(node.kids)) {
+                args = append(args, node.kids[i])
+            }
+            let inferred = infer_method(key_name, rec, args, ctx)
+            if inferred.error != "" { return "" }
+            return subst_type(sig_ret(sig), inferred.subst) + "?"
         }
         let key = base + "." + mname
         if is_object_type(base, ctx) {
@@ -211,8 +241,13 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
         if !map_has(ctx.mono.method_sigs, key_name) { return "" }
         let sig = ctx.mono.method_sigs[key_name]
         if substr(sig, 0, 1) == "!" { return "" }
-        return subst_type(sig_ret(sig),
-            receiver_subst(base, ctx.mono))
+        let args: [Node] = []
+        for i in range(1, len(node.kids)) {
+            args = append(args, node.kids[i])
+        }
+        let inferred = infer_method(key_name, base, args, ctx)
+        if inferred.error != "" { return "" }
+        return subst_type(sig_ret(sig), inferred.subst)
     }
     if node.kind == "map" {
         if len(node.kids) == 0 { return "{}" }
@@ -328,6 +363,11 @@ if map_has(ctx.externs, name) {
         if name == "sqrt" { return "float" }
         if name == "now" || name == "now_ms" ||
             name == "wall_ms" { return "int" }
+        if name == "arena_mark" || name == "arena_used" ||
+            name == "gc_collect" { return "int" }
+        if name == "gc_stats" { return "[int]" }
+        if name == "arena_reset" { return "bool" }
+        if name == "gc_set_threshold" { return "void" }
         if name == "range" { return "[int]" }
         if name == "cumsum" {
             if len(node.kids) == 1 {
@@ -340,6 +380,8 @@ if map_has(ctx.externs, name) {
         if name == "sleep_ms" { return "void" }
         if name == "channel[int]" { return "Channel[int]" }
         if name == "channel[str]" { return "Channel[str]" }
+        if name == "channel[bool]" { return "Channel[bool]" }
+        if name == "channel[float]" { return "Channel[float]" }
         if name == "spawn" {
             if len(node.kids) != 1 || node.kids[0].kind != "var" {
                 return ""

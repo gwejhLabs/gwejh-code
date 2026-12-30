@@ -316,6 +316,37 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
     }
     if node.kind == "opt-field" {
         let bt = node_type(node.kids[0], ctx)
+        if is_optional_generic_record_type(bt, ctx) {
+            let rec = optional_base(bt)
+            let fname = node_rest(node)
+            let pattern = field_pattern(
+                ctx.mono.record_sigs[bracket_base(rec)], fname)
+            if pattern == "" {
+                return emit_fail("record " + rec + " has no field " +
+                    fname)
+            }
+            let fty = subst_type(pattern,
+                receiver_subst(rec, ctx.mono))
+            if is_any_optional_type(fty, ctx) {
+                return emit_fail("optional field ?." + fname +
+                    " of optional type " + fty +
+                    " is outside the emit subset")
+            }
+            let result_ty = fty + "?"
+            if !supported_type(result_ty, ctx) {
+                return emit_fail("optional field ?." + fname +
+                    " type " + result_ty)
+            }
+            collect_signature(ctx, bt)
+            collect_signature(ctx, result_ty)
+            let tmp = fresh(ctx, "t")
+            return "({ " + decl_of(bt, tmp, ctx) + " = " +
+                emit_expr_want(node.kids[0], ctx, bt) + "; " + tmp +
+                ".has ? " +
+                wrap_optional_code(result_ty, tmp + ".val." + fname,
+                    ctx) +
+                " : " + none_code(result_ty, ctx) + "; })"
+        }
         if !is_optional_record_type(bt, ctx) {
             return emit_fail("optional field access for type " + bt)
         }
@@ -344,6 +375,98 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             wrap_optional_code(result_ty, tmp + "->f_" + fname,
                 ctx) +
             " : " + none_code(result_ty, ctx) + "; })"
+    }
+    if node.kind == "method" && len(node.kids) > 0 &&
+        len(split(node_rest(node), " ")) > 1 &&
+        is_optional_generic_record_type(
+            node_type(node.kids[0], ctx), ctx) {
+        let bt = node_type(node.kids[0], ctx)
+        let rec = optional_base(bt)
+        let mname = split(node_rest(node), " ")[0]
+        let display = bracket_base(rec) + "." + mname
+        if !map_has(ctx.mono.method_sigs, display) {
+            return emit_fail("unknown method " + display)
+        }
+        let sig = ctx.mono.method_sigs[display]
+        if substr(sig, 0, 1) == "!" {
+            return emit_fail(substr(sig, 1, len(sig)))
+        }
+        let arg_nodes: [Node] = []
+        for i in range(1, len(node.kids)) {
+            arg_nodes = append(arg_nodes, node.kids[i])
+        }
+        let inferred = infer_method(display, rec, arg_nodes, ctx)
+        if inferred.error != "" {
+            return emit_fail(inferred.error)
+        }
+        let subst = inferred.subst
+        let ret = subst_type(sig_ret(sig), subst)
+        if is_any_optional_type(ret, ctx) || ret == "void" {
+            return emit_fail("optional method ?." + mname +
+                " returning " + ret +
+                " is outside the emit subset")
+        }
+        let result_ty = ret + "?"
+        if !supported_type(result_ty, ctx) {
+            return emit_fail("optional method ?." + mname +
+                " type " + result_ty)
+        }
+        let wants = concat([rec],
+            subst_types(sig_param_types(sig), subst))
+        collect_signature(ctx, bt)
+        collect_signature(ctx, result_ty)
+        register_record_type(ctx.mono, rec)
+        register_types(ctx.mono, wants)
+        register_record_type(ctx.mono, ret)
+        let args: [str] = []
+        let mangled: [str] = []
+        for param in sig_type_params(sig) {
+            args = append(args, subst[param])
+            mangled = append(mangled, mangle_type(subst[param]))
+        }
+        let key = "method|" + display + "|" + join(args, ";")
+        let inst_name = register_instance(ctx.mono, key,
+            "gw_" + bracket_base(rec) + "_" + mname + "_" +
+            join(mangled, "_"))
+        // Arguments evaluate only in the some branch, like
+        // native; defaults fill missing ones.
+        if len(node.kids) > len(wants) {
+            return emit_fail(display + " needs " +
+                str(len(wants) - 1) + " argument")
+        }
+        let full: [Node] = []
+        for i in range(len(wants)) {
+            if i < len(node.kids) {
+                full = append(full, node.kids[i])
+            } else if map_has(ctx.fn_defaults,
+                display + "#" + str(i)) {
+                full = append(full,
+                    ctx.fn_defaults[display + "#" + str(i)])
+            } else {
+                return emit_fail(display + " needs " +
+                    str(len(wants) - 1) + " argument")
+            }
+        }
+        let tmp = fresh(ctx, "t")
+        let parts = [tmp + ".val"]
+        let prefix = ""
+        for i in range(1, len(wants)) {
+            if !kind_fits(wants[i], full[i], ctx) {
+                return emit_fail("argument " + str(i) + " " +
+                    display + ": needs " + wants[i])
+            }
+            let arg_tmp = fresh(ctx, "a")
+            prefix = prefix + decl_of(wants[i], arg_tmp, ctx) +
+                " = " + emit_expr_want(full[i], ctx, wants[i]) +
+                "; "
+            parts = append(parts, arg_tmp)
+        }
+        let call = inst_name + "(" + join(parts, ", ") + ")"
+        return "({ " + decl_of(bt, tmp, ctx) + " = " +
+            emit_expr_want(node.kids[0], ctx, bt) + "; " + tmp +
+            ".has ? ({ " + prefix +
+            wrap_optional_code(result_ty, call, ctx) + "; }) : " +
+            none_code(result_ty, ctx) + "; })"
     }
     if node.kind == "method" && len(node.kids) > 0 &&
         len(split(node_rest(node), " ")) > 1 &&
@@ -658,7 +781,8 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         let args: [str] = []
         for arg in bracket_args(name) {
-            args = append(args, subst_type(arg, ctx.subst))
+            args = append(args, subst_type(
+                normalize_type(arg, ctx.enums), ctx.subst))
         }
         let params = sig_type_params(ctx.mono.record_sigs[base])
         if len(args) != len(params) {
@@ -666,10 +790,10 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
                 " type arguments, got " + str(len(args)))
         }
         for arg in args {
-            if !is_scalar_type(arg) && !is_record_type(arg, ctx) {
+            if !supported_type(arg, ctx) ||
+                !concrete_ok(arg, ctx.mono) {
                 return emit_fail("type argument " + arg + " for " +
-                    base + " must be a scalar or plain record " +
-                    "type in the emit subset")
+                    base + " is outside the emit subset")
             }
         }
         let ty = base + "[" + join(args, ",") + "]"
@@ -777,18 +901,30 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         if substr(sig, 0, 1) == "!" {
             return emit_fail(substr(sig, 1, len(sig)))
         }
-        let subst = receiver_subst(rt, ctx.mono)
+        let arg_nodes: [Node] = []
+        for i in range(1, len(node.kids)) {
+            arg_nodes = append(arg_nodes, node.kids[i])
+        }
+        let inferred = infer_method(display, rt, arg_nodes, ctx)
+        if inferred.error != "" {
+            return emit_fail(inferred.error)
+        }
+        let subst = inferred.subst
         let wants = concat([rt],
             subst_types(sig_param_types(sig), subst))
         let ret = subst_type(sig_ret(sig), subst)
         register_record_type(ctx.mono, rt)
         register_types(ctx.mono, wants)
         register_record_type(ctx.mono, ret)
-        let key = "method|" + display + "|" +
-            join(bracket_args(rt), ",")
+        let args: [str] = []
+        let mangled: [str] = []
+        for param in sig_type_params(sig) {
+            args = append(args, subst[param])
+            mangled = append(mangled, mangle_type(subst[param]))
+        }
+        let key = "method|" + display + "|" + join(args, ";")
         let preferred = "gw_" + bracket_base(rt) + "_" +
-            node_rest(node) + "_" +
-            join(subst_types(bracket_args(rt), subst), "_")
+            node_rest(node) + "_" + join(mangled, "_")
         let inst_name = register_instance(ctx.mono, key, preferred)
         return emit_user_call(inst_name, display, wants, node.kids, ctx)
     }

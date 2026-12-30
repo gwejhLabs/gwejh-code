@@ -133,15 +133,6 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
                 "let " + name + ": {str:int} = {}")
         }
         if !supported_type(kind, ctx) || kind == "" || kind == "void" {
-            // Maps of optional records are outside the subset;
-            // name the annotated type instead of probing
-            // the value, which would infer the plain record type.
-            if is_map_type(kind) &&
-                is_optional_record_type(map_value_type(kind), ctx) {
-                return emit_fail("type let " + display_type(kind) +
-                    " (optional records in maps are outside" +
-                    " the emit subset)")
-            }
             // Emit the value first so a specific rejection (such as
             // channel[bool]) wins over the generic let message.
             let probe = emit_expr_want(value, ctx, "")
@@ -332,8 +323,14 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
         if ty == "str" {
             return "gw_throw_str(" + emit_expr(value, ctx) + ");\n"
         }
+        if ty == "float" {
+            return "gw_throw_float(" + emit_expr(value, ctx) + ");\n"
+        }
+        if ty == "bool" {
+            return "gw_throw_bool(" + emit_expr(value, ctx) + ");\n"
+        }
         return emit_fail("throw type " + display_type(ty) +
-            " (only int/str/enum in emit subset)")
+            " (only int/str/float/bool/enum in emit subset)")
     }
     if node.kind == "try" {
         return emit_try(node, ctx)

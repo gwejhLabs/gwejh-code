@@ -320,9 +320,9 @@ same position information.
 for two programs (recursion/`while`/`for`/`print`, and a `str?`
 program) plus one refusal, but the real evidence is
 `check-emit.sh`: every program in `selfhost/emit-cases/*.gw`
-(84 at the time of writing) is emitted, compiled with `cc`, and
+(96 at the time of writing) is emitted, compiled with `cc`, and
 diffed byte for byte against `gw run`, and every program in
-`emit-cases/reject/` and `emit-cases/reject-invalid/` (42) must
+`emit-cases/reject/` and `emit-cases/reject-invalid/` (31) must
 be refused with a clear `error: emit subset:` message.
 
 ## Subset limits

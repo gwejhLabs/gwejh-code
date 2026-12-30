@@ -8,10 +8,12 @@
 import "../parselib.gw"
 
 // Build an encoded signature from a fn/method node, or "!message"
-// when the declaration is outside the subset (default or rest
-// parameters, tuple/fn/map type patterns).
+// when the declaration is outside the subset (rest parameters or
+// an unsupported type pattern). Default parameters are allowed:
+// main registers their nodes in fn_defaults and the call sites
+// fill missing arguments from there, like plain functions.
 fn build_sig(node: Node, params: [str], mono: Mono,
-    skip_self: bool, display: str) -> str {
+    skip_self: bool, display: str, enums: {str: str}) -> str {
     let types: [str] = []
     let ret = "void"
     let skipped = false
@@ -26,18 +28,15 @@ fn build_sig(node: Node, params: [str], mono: Mono,
                 return "!rest parameters of " + display +
                     " are outside the emit subset"
             }
-            if len(kid.kids) > 0 {
-                return "!default parameters of " + display +
-                    " are outside the emit subset"
-            }
-            let ty = len(pieces) > 2 ? join_from(pieces, 2) : "int"
+            let ty = normalize_type(
+                len(pieces) > 2 ? join_from(pieces, 2) : "int", enums)
             if !pattern_ok(ty, params, mono, false) {
                 return "!parameter type " + ty + " of " + display +
                     " is outside the emit subset"
             }
             types = append(types, ty)
         } else if kid.kind == "returns" {
-            ret = node_rest(kid)
+            ret = normalize_type(node_rest(kid), enums)
             if !pattern_ok(ret, params, mono, true) {
                 return "!return type " + ret + " of " + display +
                     " is outside the emit subset"
@@ -177,6 +176,7 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
             supported_type(result_err_type(ty), ctx)
     }
     if is_fn_type(ty) {
+        if contains_generic_record(ty, ctx) { return false }
         let ret = fn_return_type(ty)
         if ret == "" || !supported_type(ret, ctx) { return false }
         for param in fn_param_types(ty) {
@@ -199,7 +199,8 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
             is_enum_type(elem) ||
             (is_fn_type(elem) && supported_type(elem, ctx)) ||
             (is_map_type(elem) && supported_type(elem, ctx)) ||
-            is_any_optional_type(elem, ctx) ||
+            (is_any_optional_type(elem, ctx) &&
+             !is_optional_generic_record_type(elem, ctx)) ||
             (is_result_type(elem) && supported_type(elem, ctx)) ||
             ((is_array_type(elem) || is_tuple_type(elem)) &&
              nested_array_elem_ok(elem, ctx) &&
@@ -215,15 +216,17 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
             is_scalar_array_type(value) ||
             is_opt_scalar_array_type(value) ||
             is_optional_type(value) || is_optional_enum_type(value) ||
+            is_optional_record_type(value, ctx) ||
+            is_optional_generic_record_type(value, ctx) ||
             is_scalar_result_type(value)
     }
     if is_tuple_type(ty) {
         for elem in tuple_elems(ty) {
+            if contains_generic_record(elem, ctx) { return false }
             if !is_scalar_type(elem) &&
                 !is_any_optional_type(elem, ctx) &&
                 !is_result_type(elem) && !is_enum_type(elem) &&
                 !is_record_type(elem, ctx) &&
-                !is_generic_record_type(elem) &&
                 !(is_array_type(elem) && supported_type(elem, ctx)) &&
                 !(is_map_type(elem) && supported_type(elem, ctx)) {
                 return false
@@ -233,10 +236,7 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
     }
     if is_generic_record_type(ty) {
         for arg in bracket_args(ty) {
-            if !is_scalar_type(arg) && !is_record_type(arg, ctx) &&
-                !is_enum_type(arg) {
-                return false
-            }
+            if !supported_type(arg, ctx) { return false }
         }
         return true
     }
@@ -361,6 +361,9 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
     if is_optional_record_type(gw_type, ctx) {
         return "GwRec_" + optional_base(gw_type) + " *"
     }
+    if is_optional_generic_record_type(gw_type, ctx) {
+        return "GwOptRec_" + mangle_type(optional_base(gw_type))
+    }
     if is_optional_enum_type(gw_type) { return "GwOptI" }
     if is_ptr_optional_type(gw_type, ctx) ||
         is_len_optional_type(gw_type, ctx) {
@@ -368,6 +371,8 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
     }
     if gw_type == "Channel[int]" { return "GwChanI *" }
     if gw_type == "Channel[str]" { return "GwChanS *" }
+    if gw_type == "Channel[bool]" { return "GwChanB *" }
+    if gw_type == "Channel[float]" { return "GwChanF *" }
     if is_object_record_type(gw_type, ctx) {
         return "GwObj_" + gw_type + " *"
     }
@@ -412,6 +417,13 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
             return "GwMapOptEnum_" +
                 enum_name_of(optional_base(mvalue))
         }
+        if is_optional_record_type(mvalue, ctx) {
+            return "GwMapRec_" + optional_base(mvalue)
+        }
+        if is_optional_generic_record_type(mvalue, ctx) {
+            return "GwMapOptRec_" +
+                mangle_type(optional_base(mvalue))
+        }
         if is_optional_type(mvalue) {
             return "GwMapOpt" +
                 upper(substr(map_suffix(gw_type, ctx), 4, 5))
@@ -435,6 +447,15 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
         if sfx == "s" { return "GwMapS" }
         if sfx == "b" { return "GwMapB" }
         return "GwMapF"
+    }
+    if is_array_type(gw_type) &&
+        is_optional_generic_record_type(elem_type(gw_type), ctx) {
+        // Only as the map_values result type inside the map
+        // helpers; a user [Box[int]?] stays outside the subset
+        // (supported_type rejects it, its typedef would have to
+        // live in the header before the generic typedefs).
+        return "GwArrOptRec_" +
+            mangle_type(optional_base(elem_type(gw_type)))
     }
     if is_tuple_type(gw_type) && supported_type(gw_type, ctx) {
         return tuple_c_name(gw_type)

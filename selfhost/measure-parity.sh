@@ -22,6 +22,12 @@
 # still runs for them because checking does not run the example.
 # An example printing time- or random-dependent output would
 # show up as wrong/output-diff, since stdout is compared exactly.
+# One exception: gc.gw prints arena byte counts and gc_stats
+# numbers, which are implementation-defined (the native arena
+# and the emitted mark-sweep heap account differently), so for
+# gc.gw only, digits on the first five lines are normalized
+# before comparing; the labels and the final saved-chain total
+# line must still match exactly.
 #
 # Every step (gw check, checker, emit, cc, binary, reference
 # run) has its own timeout: GW_PARITY_TIMEOUT seconds, default
@@ -165,6 +171,14 @@ for f in examples/*.gw; do
                     elif [ "$ref_rc" -ne 0 ]; then
                         emitter=wrong
                         detail="reference-exit rc=$ref_rc${detail:+; $detail}"
+                    elif [ "$name" = gc ] && \
+                        awk 'NR <= 5 { gsub(/[0-9]+/, "N") } { print }' \
+                            "$tmp/$name.want" >"$tmp/$name.want.norm" && \
+                        awk 'NR <= 5 { gsub(/[0-9]+/, "N") } { print }' \
+                            "$tmp/$name.got" >"$tmp/$name.got.norm" && \
+                        cmp -s "$tmp/$name.want.norm" "$tmp/$name.got.norm"; then
+                        emitter=pass
+                        detail="arena numbers normalized${detail:+; $detail}"
                     elif cmp -s "$tmp/$name.want" "$tmp/$name.got"; then
                         emitter=pass
                         detail="-${detail:+; $detail}"

@@ -6,8 +6,13 @@
 # maps of scalar/optional-scalar arrays, arrays of maps
 # ([{str: int}]), optional/result containers, ?. access, pkg:
 # imports, FFI link markers, effects, str? and Record?
-# some/none/??/is_none, and async/spawn returning
-# int/str/bool/void.
+# some/none/??/is_none, async/spawn returning int/str/bool/void
+# (spawn closures may assign captures), bool/float channels,
+# float match, throw/catch of float/bool, generic tuple/fn-type/
+# method-type/default/optional-record patterns, maps of optional
+# records, and the GC/arena builtins (57-gc-arena.gw asserts only
+# portable facts, since arena byte counts are
+# implementation-defined).
 # emit.gw output is compiled with cc and its output compared byte
 # for byte with `gw run` on the same program; any difference at all
 # fails the harness. Valid programs outside the subset live in

@@ -34,14 +34,18 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         return "gw_sleep_ms(" + emit_expr(node.kids[0], ctx) + ")"
     }
-    if name == "channel[int]" || name == "channel[str]" {
+    if name == "channel[int]" || name == "channel[str]" ||
+        name == "channel[bool]" || name == "channel[float]" {
         need_args(name, node, 0)
-        return "gw_chan_new_" + (name == "channel[int]" ? "i" : "s") +
-            "()"
+        let sfx = name == "channel[int]" ? "i" :
+            name == "channel[str]" ? "s" :
+            name == "channel[bool]" ? "b" : "f"
+        return "gw_chan_new_" + sfx + "()"
     }
     if name == "channel" || starts_with(name, "channel[") {
-        return emit_fail("only channel[int] and channel[str] are " +
-            "in the emit async subset, not " + name)
+        return emit_fail("only channel[int], channel[str], " +
+            "channel[bool] and channel[float] are in the emit " +
+            "async subset, not " + name)
     }
     if name == "spawn" {
         return emit_spawn(node, ctx)
@@ -333,6 +337,25 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         need_args(name, node, 0)
         return "gw_" + name + "()"
     }
+    if name == "arena_mark" || name == "arena_used" {
+        need_args(name, node, 0)
+        return "gw_" + name + "()"
+    }
+    if name == "gc_collect" {
+        need_args(name, node, 0)
+        return "gw_gc_collect_builtin()"
+    }
+    if name == "gc_stats" {
+        need_args(name, node, 0)
+        return "gw_gc_stats()"
+    }
+    if name == "arena_reset" || name == "gc_set_threshold" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "int" {
+            return emit_fail(name + " needs int")
+        }
+        return "gw_" + name + "(" + emit_expr(node.kids[0], ctx) + ")"
+    }
     if name == "abs" {
         need_args(name, node, 1)
         let ty = node_type(node.kids[0], ctx)
@@ -390,6 +413,11 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         if is_record_type(ty, ctx) {
             return "gw_str_rec_" + ty + "(" +
+                emit_expr(node.kids[0], ctx) + ", 0)"
+        }
+        if is_generic_record_type(ty) && supported_type(ty, ctx) {
+            register_record_type(ctx.mono, ty)
+            return "gw_str_rec_" + mangle_type(ty) + "(" +
                 emit_expr(node.kids[0], ctx) + ", 0)"
         }
         if is_array_type(ty) && is_record_type(elem_type(ty), ctx) {
@@ -639,7 +667,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         for param in sig_type_params(sig) {
             args = append(args, inferred.subst[param])
         }
-        let key = "fn|" + base + "|" + join(args, ",")
+        let key = "fn|" + base + "|" + join(args, ";")
         let mangled_args: [str] = []
         for arg in args {
             mangled_args = append(mangled_args, mangle_type(arg))
