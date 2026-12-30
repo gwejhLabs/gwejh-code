@@ -88,7 +88,8 @@ want: str) -> str {
         for kid in node.kids {
             let ty = wasm_infer(ctx, kid, "")
             out += wasm_expr(ctx, kid, "") +
-                wasm_str_of_code(ctx, ty) +
+                (ty == "bytes" ? "" :
+                    wasm_str_of_code(ctx, ty)) +
                 "    call $gw_str_concat\n"
         }
         return out
@@ -167,6 +168,8 @@ want: str) -> str {
         if node.kids[2].kind == "missing" {
             if base_ty == "str" {
                 hi = "    i64.const 4611686018427387904\n"
+            } else if base_ty == "bytes" {
+                hi = ""
             } else {
                 wasm_need_helper(ctx, "arr_slice")
                 let tmp = wasm_temp(ctx, "i32")
@@ -186,6 +189,21 @@ want: str) -> str {
             return wasm_expr(ctx, node.kids[0], "") + lo + hi +
                 "    i32.const 0\n" +
                 "    call $gw_str_slice\n"
+        }
+        if base_ty == "bytes" {
+            wasm_need_helper(ctx, "bytes_hex")
+            if node.kids[2].kind == "missing" {
+                let tmp = wasm_temp(ctx, "i32")
+                return wasm_expr(ctx, node.kids[0], "") +
+                    "    local.set " + tmp + "\n" +
+                    "    local.get " + tmp + "\n" + lo +
+                    "    local.get " + tmp + "\n" +
+                    "    i32.load\n" +
+                    "    i64.extend_i32_u\n" +
+                    "    call $gw_bytes_slice\n"
+            }
+            return wasm_expr(ctx, node.kids[0], "") + lo + hi +
+                "    call $gw_bytes_slice\n"
         }
         wasm_need_helper(ctx, "arr_slice")
         return wasm_expr(ctx, node.kids[0], "") + lo + hi +
@@ -350,11 +368,34 @@ want: str) -> str {
     if kind == "await" {
         let ty = wasm_infer(ctx, node.kids[0], "")
         let inner = wasm_future_inner(ty)
+        let tmp = wasm_temp(ctx, "i32")
+        let code = wasm_expr(ctx, node.kids[0], "") +
+            "    local.set " + tmp + "\n" +
+            "    local.get " + tmp + "\n" +
+            "    i32.const 12\n    i32.add\n" +
+            "    i64.load\n    i64.eqz\n" +
+            "    if\n" +
+            "    else\n" +
+            "      i32.const 1\n" +
+            "      global.set $gw_exc_active\n" +
+            "      local.get " + tmp + "\n" +
+            "      i32.const 20\n    i32.add\n" +
+            "      i64.load\n    i32.wrap_i64\n" +
+            "      global.set $gw_exc_kind\n" +
+            "      local.get " + tmp + "\n" +
+            "      i32.const 28\n    i32.add\n" +
+            "      i64.load\n    i32.wrap_i64\n" +
+            "      global.set $gw_exc_msg\n" +
+            "      local.get " + tmp + "\n" +
+            "      i32.const 4\n    i32.add\n" +
+            "      i64.load\n" +
+            "      global.set $gw_exc_val\n" +
+            wasm_exc_escape(ctx) +
+            "    end\n"
         if inner == "void" {
-            return wasm_expr(ctx, node.kids[0], "") +
-                "    drop\n"
+            return code
         }
-        return wasm_expr(ctx, node.kids[0], "") +
+        return code + "    local.get " + tmp + "\n" +
             "    i32.const 4\n" +
             "    i32.add\n" + wasm_slot_load(inner)
     }
@@ -468,7 +509,7 @@ want: str) -> str {
             if func.is_async {
                 return wasm_wrap_future(ctx, func.ret, code)
             }
-            return code
+            return wasm_exc_check(ctx, func.ret, code)
         }
         // Park self and arguments in temps so each is
         // evaluated once, whichever branch runs.
@@ -570,6 +611,8 @@ want: str) -> str {
         }
         if func.is_async {
             present = wasm_wrap_future(ctx, func.ret, present)
+        } else {
+            present = wasm_exc_check(ctx, func.ret, present)
         }
         if !optional {
             return setup + present
@@ -638,6 +681,26 @@ want: str) -> str {
     }
     if kind == "index" {
         let base_ty = wasm_infer(ctx, node.kids[0], "")
+        if base_ty == "bytes" {
+            let base_tmp = wasm_temp(ctx, "i32")
+            let idx_tmp = wasm_temp(ctx, "i64")
+            return wasm_expr(ctx, node.kids[0], "") +
+                "    local.set " + base_tmp + "\n" +
+                wasm_expr(ctx, node.kids[1], "") +
+                "    local.set " + idx_tmp + "\n" +
+                "    local.get " + idx_tmp + "\n" +
+                "    i64.const 0\n    i64.lt_s\n" +
+                "    local.get " + idx_tmp + "\n" +
+                "    local.get " + base_tmp + "\n" +
+                "    i32.load\n    i64.extend_i32_u\n" +
+                "    i64.ge_s\n    i32.or\n" +
+                "    if\n      unreachable\n    end\n" +
+                "    local.get " + base_tmp + "\n" +
+                "    i32.const 4\n    i32.add\n" +
+                "    local.get " + idx_tmp + "\n" +
+                "    i32.wrap_i64\n    i32.add\n" +
+                "    i32.load8_u\n    i64.extend_i32_u\n"
+        }
         if base_ty == "str" {
             wasm_need_helper(ctx, "str_slice")
             let idx_tmp = wasm_temp(ctx, "i64")

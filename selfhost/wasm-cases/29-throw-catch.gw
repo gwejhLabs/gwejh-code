@@ -1,0 +1,31 @@
+fn risky(n: int) -> int {
+    if n < 0 { throw "negative: " + str(n) }
+    if n == 0 { throw 404 }
+    return n * 2
+}
+print(risky(21))
+try { print(risky(-1)) } catch (e) {
+    print("caught: " + e)
+} finally { print("finally runs") }
+try { risky(0) } catch (code: int) { print(code) }
+for i in range(5) {
+    try {
+        if i == 2 { break }
+        if i == 1 { throw "one" }
+        print(i)
+    } catch (e) { print("catch " + e) }
+    finally { print("fin") }
+}
+fn f() -> int {
+    try { return 1 } catch (e) { return 2 }
+    finally { print("fin-ret") }
+}
+print(f())
+try {
+    try { throw 1.5 } catch (e: int) { print("int") }
+    finally { print("inner-fin") }
+} catch (e) { print("outer " + e) }
+async fn failer() -> int { throw "boom" }
+let fut = failer()
+try { print(await fut) } catch (e) { print("first " + e) }
+try { print(await fut) } catch (e) { print("second " + e) }

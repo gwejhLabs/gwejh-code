@@ -29,12 +29,15 @@
 // map_merge, map_clear, concat, clamp, min, max, substr,
 // contains, starts_with, ends_with, index_of, replace,
 // split, join, trim, upper, lower, sort, slice, sleep_ms,
-// spawn, url_decode, split_ws, parse_int_try, and ord, rest
+// spawn, url_decode, split_ws, parse_int_try, ord, bytes,
+// hex, unhex, and type_name, rest
 // parameters with spread, async fn/await/channel[T] run
-// eagerly on the single thread, a libc extern whitelist
-// (puts, strlen, labs, abs, atol), std:queue, and the pure
-// std:http helpers/router. Network functions, other
-// externs, non-inlined std: modules, and everything else
+// eagerly on the single thread, throw/catch/finally, extern
+// functions (libc whitelist emulated, others host imports
+// env.<name>), std:queue, and std:http (pure helpers/router
+// inlined, http_get/http_post host imports). Tcp/clock/fs
+// builtins, http_serve, non-inlined std: modules, and
+// everything else
 // outside the subset are refused by name
 // with "error: wasm subset: ..." and exit 1, never silently
 // miscompiled. The host interface matches the Rust backend
@@ -125,7 +128,15 @@ record WasmCtx {
     call_types: [str],
     callable_names: [str],
     callable_caps: [str],
-    captured_names: [str]
+    captured_names: [str],
+    exc_labels: [str],
+    fin_bodies: [Node],
+    fin_loops: [int],
+    fin_exc: [int],
+    exc_types: [str],
+    host_imports: [str],
+    cur_fn: str,
+    exc_suppress: int
 }
 
 fn wasm_fail(msg: str) -> str {
@@ -333,4 +344,88 @@ fn wasm_data_segment(value: str, addr: int) -> str {
         bi += 1
     }
     return out + "\")\n"
+}
+
+// ---- exceptions (throw/catch) and host imports ----
+// A thrown value lives in module globals ($gw_exc_active,
+// $gw_exc_kind, $gw_exc_val, $gw_exc_msg): kind is an index
+// into ctx.exc_types (exact-type catch, as natively), val is
+// the value in an i64 slot, and msg is str(value) for an
+// untyped catch. Throwing branches to the innermost catch
+// block in this function, or returns a dummy value so the
+// caller's post-call check propagates it; in main with no
+// catch it prints the native uncaught line and traps.
+fn wasm_exc_tag(ctx: WasmCtx, ty: str) -> int {
+    let i = 0
+    while i < len(ctx.exc_types) {
+        if ctx.exc_types[i] == ty { return i + 1 }
+        i += 1
+    }
+    ctx.exc_types = append(ctx.exc_types, ty)
+    return len(ctx.exc_types)
+}
+
+fn wasm_dummy_code(ty: str) -> str {
+    if ty == "void" { return "" }
+    if ty == "int" { return "    i64.const 0\n" }
+    if ty == "float" { return "    f64.const 0.0\n" }
+    return "    i32.const 0\n"
+}
+
+fn wasm_exc_escape(ctx: WasmCtx) -> str {
+    if len(ctx.exc_labels) > 0 {
+        return "    br " +
+            ctx.exc_labels[len(ctx.exc_labels) - 1] + "\n"
+    }
+    if ctx.cur_fn == "main" {
+        wasm_need_helper(ctx, "str_concat")
+        let tmp = wasm_temp(ctx, "i32")
+        return "    i32.const " +
+            str(wasm_literal(ctx,
+                "uncaught exception: ")) + "\n" +
+            "    global.get $gw_exc_msg\n" +
+            "    call $gw_str_concat\n" +
+            "    local.tee " + tmp + "\n" +
+            "    i32.const 4\n    i32.add\n" +
+            "    local.get " + tmp + "\n" +
+            "    i32.load\n" +
+            "    call $print_str\n" +
+            "    unreachable\n"
+    }
+    return wasm_dummy_code(ctx.ret_type) + "    return\n"
+}
+
+// Wrap code leaving a value of type ty: if it threw, escape
+// to the innermost catch (or propagate to the caller) instead
+// of letting the dummy value flow on. Suppressed while an
+// async/spawn call is being captured into its Future.
+fn wasm_exc_check(ctx: WasmCtx, ty: str, code: str) -> str {
+    if ctx.exc_suppress > 0 { return code }
+    if ty == "void" {
+        return code + "    global.get $gw_exc_active\n" +
+            "    if\n" + wasm_exc_escape(ctx) + "    end\n"
+    }
+    let wat = ty == "int" ? "i64" :
+        ty == "float" ? "f64" : "i32"
+    let tmp = wasm_temp(ctx, wat)
+    return code + "    local.set " + tmp + "\n" +
+        "    global.get $gw_exc_active\n" +
+        "    if\n" + wasm_exc_escape(ctx) + "    end\n" +
+        "    local.get " + tmp + "\n"
+}
+
+// Register a host import env.<name> with the given WAT
+// parameter/result types and return its WAT name. The same
+// name at another arity (a variadic extern) is a second
+// import of the same field, which the host answers with one
+// variadic function.
+fn wasm_host_import(ctx: WasmCtx, name: str,
+params: str, result: str) -> str {
+    let key = name + "|" + params + "|" + result
+    if !wasm_list_has(ctx.host_imports, key) {
+        ctx.host_imports = append(ctx.host_imports, key)
+    }
+    let suffix = params == "" ? "" :
+        "_" + replace(params, " ", "_")
+    return "$host_" + name + suffix
 }

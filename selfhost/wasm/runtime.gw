@@ -23,6 +23,13 @@ import "types.gw"
 // "ok(5)"/"err(bad)", a closure is "<fn>".
 fn wasm_str_of_code(ctx: WasmCtx, ty: str) -> str {
     if ty == "str" { return "" }
+    if ty == "bytes" {
+        // print/str-of-container form is hex; a direct
+        // str(bytes) and a template take the raw bytes and
+        // are special-cased at those call sites.
+        wasm_need_helper(ctx, "bytes_hex")
+        return "    call $gw_bytes_hex\n"
+    }
     if ty == "int" {
         wasm_need_helper(ctx, "i64_to_str")
         return "    call $gw_i64_to_str\n"
@@ -74,8 +81,8 @@ fn wasm_slot_str_of_code(ctx: WasmCtx, ty: str) -> str {
     if wasm_is_fn_type(ty) {
         return wasm_fail("printing a container of closures")
     }
-    if ty == "str" || ty == "int" || ty == "float" ||
-        ty == "bool" {
+    if ty == "str" || ty == "bytes" || ty == "int" ||
+        ty == "float" || ty == "bool" {
         return wasm_str_of_code(ctx, ty)
     }
     if !wasm_supported_type(ctx, ty) || ty == "void" {
@@ -100,7 +107,7 @@ fn wasm_eq_code(ctx: WasmCtx, ty: str) -> str {
         wasm_find_enum(ctx, ty) >= 0 {
         return "    i32.eq\n"
     }
-    if ty == "str" {
+    if ty == "str" || ty == "bytes" {
         wasm_need_helper(ctx, "str_eq")
         return "    call $gw_str_eq\n"
     }
@@ -208,7 +215,8 @@ fn wasm_helper_str_contains() -> str {
 
 fn wasm_helper_alloc() -> str {
     let lines = [
-        "  (func $gw_alloc (param $n i32) (result i32)",
+        "  (func $gw_alloc (export \"gw_alloc\") " +
+            "(param $n i32) (result i32)",
         "    (local $out i32) (local $need i32) (local $have i32)",
         "    global.get $gw_heap",
         "    i32.const 7",

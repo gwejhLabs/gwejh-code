@@ -249,6 +249,158 @@ fn wasm_stmt_for(ctx: WasmCtx, node: Node) -> str {
     return code
 }
 
+
+// ---- throw / try / catch / finally ----
+// fin_bodies/fin_loops/fin_exc are the finally stack: each
+// entry is a finally node (empty when absent), the loop
+// depth at try entry, and the catch-label depth outside the
+// try. Break/continue run the finallys entered inside the
+// loop they leave; return runs them all. Emitting a finally
+// truncates both stacks to outside its try, so a throw,
+// break, or return inside it acts on the outer context.
+fn wasm_fin_push(ctx: WasmCtx, node: Node) -> void {
+    ctx.fin_bodies = append(ctx.fin_bodies, node)
+    ctx.fin_loops = append(ctx.fin_loops,
+        len(ctx.loop_break))
+    ctx.fin_exc = append(ctx.fin_exc, len(ctx.exc_labels))
+}
+
+fn wasm_fin_pop(ctx: WasmCtx) -> void {
+    let n = len(ctx.fin_bodies) - 1
+    ctx.fin_bodies = ctx.fin_bodies[0:n]
+    ctx.fin_loops = ctx.fin_loops[0:n]
+    ctx.fin_exc = ctx.fin_exc[0:n]
+}
+
+fn wasm_emit_finallys(ctx: WasmCtx, for_loop: bool) -> str {
+    let depth = len(ctx.loop_break)
+    let idxs: [int] = []
+    let i = len(ctx.fin_bodies) - 1
+    while i >= 0 {
+        if for_loop && ctx.fin_loops[i] != depth {
+            break
+        }
+        idxs = append(idxs, i)
+        i -= 1
+    }
+    if len(idxs) == 0 { return "" }
+    let saved_bodies = ctx.fin_bodies
+    let saved_loops = ctx.fin_loops
+    let saved_exc = ctx.fin_exc
+    let saved_labels = ctx.exc_labels
+    let out = ""
+    for idx_at in idxs {
+        ctx.fin_bodies = saved_bodies[0:idx_at]
+        ctx.fin_loops = saved_loops[0:idx_at]
+        ctx.fin_exc = saved_exc[0:idx_at]
+        ctx.exc_labels = saved_labels[0:saved_exc[idx_at]]
+        if len(saved_bodies[idx_at].kids) > 0 {
+            out += wasm_block(ctx, saved_bodies[idx_at].kids)
+        }
+    }
+    ctx.fin_bodies = saved_bodies
+    ctx.fin_loops = saved_loops
+    ctx.fin_exc = saved_exc
+    ctx.exc_labels = saved_labels
+    return out
+}
+
+fn wasm_stmt_throw(ctx: WasmCtx, node: Node) -> str {
+    let ty = wasm_infer(ctx, node.kids[0], "")
+    if ty == "void" || !wasm_supported_type(ctx, ty) {
+        return wasm_fail("throw of " + ty)
+    }
+    let wat = wasm_wat_type(ty)
+    let tmp = wasm_temp(ctx, wat)
+    return wasm_expr(ctx, node.kids[0], "") +
+        "    local.set " + tmp + "\n" +
+        "    i32.const 1\n" +
+        "    global.set $gw_exc_active\n" +
+        "    i32.const " + str(wasm_exc_tag(ctx, ty)) +
+        "\n    global.set $gw_exc_kind\n" +
+        "    local.get " + tmp + "\n" +
+        wasm_slot_encode(ty) +
+        "    global.set $gw_exc_val\n" +
+        "    local.get " + tmp + "\n" +
+        wasm_str_of_code(ctx, ty) +
+        "    global.set $gw_exc_msg\n" +
+        wasm_exc_escape(ctx)
+}
+
+fn wasm_stmt_try(ctx: WasmCtx, node: Node) -> str {
+    let body: [Node] = []
+    let catch_node = nd_at(0, "catch", "catch e")
+    let finally_node = nd_at(0, "finally", "finally")
+    for kid in node.kids {
+        if kid.kind == "catch" {
+            catch_node = kid
+        } else if kid.kind == "finally" {
+            finally_node = kid
+        } else {
+            body = append(body, kid)
+        }
+    }
+    let rest = wasm_rest(catch_node)
+    let space = index_of(rest, " ")
+    let cname = space < 0 ? rest :
+        substr(rest, 0, space)
+    let cty = space < 0 ? "str" : wasm_resolve_type(ctx,
+        substr(rest, space + 1, len(rest)))
+    if space >= 0 && (!wasm_supported_type(ctx, cty) ||
+        cty == "void") {
+        return wasm_fail("catch of type " + cty)
+    }
+    let label = "$wx" + str(wasm_fresh(ctx))
+    wasm_fin_push(ctx, finally_node)
+    ctx.exc_labels = append(ctx.exc_labels, label)
+    let body_code = wasm_block(ctx, body)
+    ctx.exc_labels = ctx.exc_labels[0:
+        len(ctx.exc_labels) - 1]
+    wasm_fin_pop(ctx)
+    // Catch body. Finally runs on normal catch completion
+    // only: a return/break/continue from catch skips it,
+    // exactly as natively, so it is not on the stack here.
+    let saved = len(ctx.scope_names)
+    let wat = wasm_declare(ctx, cname, cty)
+    let bind = ""
+    if space < 0 {
+        bind = "    global.get $gw_exc_msg\n"
+    } else {
+        bind = "    global.get $gw_exc_val\n" +
+            wasm_slot_decode(cty)
+    }
+    let catch_code = wasm_store_declared(ctx, cname, cty,
+        wat, bind)
+    catch_code += wasm_stmts(ctx, catch_node.kids)
+    wasm_scope_restore(ctx, saved)
+    let fin_code = len(finally_node.kids) > 0 ?
+        wasm_block(ctx, finally_node.kids) : ""
+    let thrown = ""
+    if space >= 0 {
+        thrown = "    global.get $gw_exc_kind\n" +
+            "    i32.const " +
+            str(wasm_exc_tag(ctx, cty)) + "\n" +
+            "    i32.ne\n" +
+            "    if\n" + fin_code +
+            wasm_exc_escape(ctx) +
+            "    else\n" +
+            "    i32.const 0\n" +
+            "    global.set $gw_exc_active\n" +
+            catch_code + fin_code +
+            "    end\n"
+    } else {
+        thrown = "    i32.const 0\n" +
+            "    global.set $gw_exc_active\n" +
+            catch_code + fin_code
+    }
+    return "    block " + label + "\n" + body_code +
+        "    end\n" +
+        "    global.get $gw_exc_active\n" +
+        "    if\n" + thrown +
+        "    else\n" + fin_code +
+        "    end\n"
+}
+
 fn wasm_stmt(ctx: WasmCtx, node: Node) -> str {
     let kind = node.kind
     if kind == "let" {
@@ -301,14 +453,22 @@ fn wasm_stmt(ctx: WasmCtx, node: Node) -> str {
         let idx_at = len(ctx.loop_break) - 1
         let label = kind == "break" ? ctx.loop_break[idx_at] :
             ctx.loop_cont[idx_at]
-        return "        br " + label + "\n"
+        return wasm_emit_finallys(ctx, true) +
+            "        br " + label + "\n"
+    }
+    if kind == "throw" {
+        return wasm_stmt_throw(ctx, node)
+    }
+    if kind == "try" {
+        return wasm_stmt_try(ctx, node)
     }
     if kind == "return" {
         if ctx.ret_type == "void" {
             if len(node.kids) > 0 {
                 return wasm_fail("return value in a void function")
             }
-            return "    return\n"
+            return wasm_emit_finallys(ctx, false) +
+                "    return\n"
         }
         if len(node.kids) == 0 {
             return wasm_fail("return without a value")
@@ -318,7 +478,11 @@ fn wasm_stmt(ctx: WasmCtx, node: Node) -> str {
             return wasm_fail("return: expected " + ctx.ret_type +
                 ", got " + got)
         }
+        let tmp = wasm_temp(ctx, wasm_wat_type(ctx.ret_type))
         return wasm_expr(ctx, node.kids[0], ctx.ret_type) +
+            "    local.set " + tmp + "\n" +
+            wasm_emit_finallys(ctx, false) +
+            "    local.get " + tmp + "\n" +
             "    return\n"
     }
     if kind == "expr" {
@@ -346,6 +510,12 @@ fn wasm_function(ctx: WasmCtx, func: WasmFn) -> str {
     ctx.local_decls = []
     ctx.loop_break = []
     ctx.loop_cont = []
+    ctx.exc_labels = []
+    ctx.fin_bodies = []
+    ctx.fin_loops = []
+    ctx.fin_exc = []
+    ctx.cur_fn = func.name
+    ctx.exc_suppress = 0
     ctx.captured_names = []
     ctx.cell_names = wasm_cell_names(ctx, func)
     ctx.ret_type = func.ret

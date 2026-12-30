@@ -115,7 +115,8 @@ want: str) -> str {
     }
     if kind == "slice" {
         let base = wasm_infer(ctx, node.kids[0], "")
-        if base != "str" && !wasm_is_array(base) {
+        if base != "str" && base != "bytes" &&
+            !wasm_is_array(base) {
             return wasm_fail("slice of " + base)
         }
         let si = 1
@@ -453,6 +454,9 @@ want: str) -> str {
         if op == "+" && left == "str" && right == "str" {
             return "str"
         }
+        if op == "+" && left == "bytes" && right == "bytes" {
+            return "bytes"
+        }
         if op == "+" && wasm_is_array(left) && left == right {
             return left
         }
@@ -470,6 +474,12 @@ want: str) -> str {
     }
     if kind == "index" {
         let base = wasm_infer(ctx, node.kids[0], "")
+        if base == "bytes" {
+            if wasm_infer(ctx, node.kids[1], "") != "int" {
+                return wasm_fail("bytes index must be int")
+            }
+            return "int"
+        }
         if base == "str" {
             if wasm_infer(ctx, node.kids[1], "") != "int" {
                 return wasm_fail("string index must be int")

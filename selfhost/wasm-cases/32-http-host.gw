@@ -1,0 +1,7 @@
+import "std:http"
+print(http_get("https://example.invalid/", 1))
+print(http_post("https://example.invalid/", "b",
+    "text/plain", 1))
+print(http_get("ftp://x/", 1))
+print(http_get("http://127.0.0.1:1/", 500))
+print(http_status("HTTP/1.1 404 No"))

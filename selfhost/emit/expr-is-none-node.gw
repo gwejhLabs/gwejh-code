@@ -376,6 +376,7 @@ if map_has(ctx.externs, name) {
         }
         if name == "bytes" || name == "unhex" { return "bytes" }
         if name == "hex" { return "str" }
+        if name == "type_name" { return "str" }
         if name == "queue_new" && ctx.queue_ok { return "Queue" }
         if name == "split_ws" { return "[str]" }
         if name in ["sqrt", "floor", "ceil", "round", "trunc",

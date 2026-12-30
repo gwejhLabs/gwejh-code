@@ -33,7 +33,10 @@
 //
 // The module shape and host interface match the Rust backend:
 // imports env.print_i64 and env.print_str (bool prints as 1/0
-// through the host, each print argument is one host call), an
+// through the host, each print argument is one host call),
+// plus env.<name> for general externs and the http client
+// (str/bytes cross as length-prefixed pointers; a host
+// returning one allocates it with the exported gw_alloc), an
 // exported memory, exported functions, and an exported main,
 // with the same string/array linear-memory layout. Float
 // printing is the native %.15g form, computed exactly.

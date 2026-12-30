@@ -1,0 +1,7 @@
+extern fn getenv(s: str) -> str
+extern fn printf(fmt: str, ...args: int) -> int
+extern fn puts(s: str) -> int
+print(getenv("HOME"))
+print("[" + getenv("GW_NOPE_XYZ_123") + "]")
+print(printf("hi %d\n", 42))
+print(puts("hello"))

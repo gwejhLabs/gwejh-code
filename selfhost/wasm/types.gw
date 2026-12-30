@@ -214,7 +214,7 @@ fn wasm_find_enum(ctx: WasmCtx, name: str) -> int {
 
 fn wasm_supported_type(ctx: WasmCtx, ty: str) -> bool {
     if ty == "int" || ty == "float" || ty == "bool" ||
-        ty == "str" || ty == "void" {
+        ty == "str" || ty == "bytes" || ty == "void" {
         return true
     }
     if wasm_is_future(ty) {
@@ -482,7 +482,7 @@ fn wasm_type_tag(ty: str) -> str {
         return out + "_to_" + wasm_type_tag(wasm_fn_ret_type(ty))
     }
     if ty == "int" || ty == "float" || ty == "bool" ||
-        ty == "str" || ty == "void" {
+        ty == "str" || ty == "bytes" || ty == "void" {
         return ty
     }
     if wasm_is_future(ty) {
