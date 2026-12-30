@@ -2,17 +2,25 @@
 // for a core subset, written in Gwejh Code over the
 // parselib.gw AST. This is the .gw counterpart of `gw wasm`
 // for the subset wasm/ctx.gw lists: int, float, bool, str,
-// arrays, records with methods, enums, {str: V} maps,
-// optionals, results, tuples, match, if-let/if-ok, try, and
-// closures, with functions, recursion, defaults, consts,
-// control flow, templates, and the print / len / sum / append /
-// str / int / float / abs / sqrt / floor / ceil / trunc / ok /
-// err / unwrap_or / is_none / map_* builtins. Generic or
-// inherited records, imports, assignment to a captured
-// variable, and everything else outside the subset are refused
-// by name with "error: wasm subset: ..." and exit 1. Tuple and
-// closure programs are a measured superset: `gw wasm` refuses
-// them, so their corpus cases compare against `gw run`.
+// arrays, records with methods, generic records and functions
+// (monomorphized), inheritance with interfaces and traits
+// (dynamic dispatch), enums, {str: V} maps, optionals,
+// results, tuples, match, if-let/if-ok, try, closures with
+// by-reference capture and inferred lambda returns, imports
+// (local files, pkg:, and the inlined pure std: modules),
+// string indexing and slicing, array slicing, spread,
+// comprehensions, and array concatenation, with functions,
+// recursion, defaults, consts, control flow, templates, and
+// the print / len / sum / append / str / int / float / abs /
+// sqrt / floor / ceil / trunc / ok / err / unwrap_or /
+// is_none / map_* / concat / clamp / min / max / substr /
+// contains / starts_with / ends_with / index_of / replace /
+// split / join / trim / upper / lower / sort / slice
+// builtins. Async, externs, rest parameters, the non-inlined
+// std: modules, and everything else outside the subset are
+// refused by name with "error: wasm subset: ..." and exit 1.
+// Much of this is a measured superset: `gw wasm` refuses it,
+// so those corpus cases compare against `gw run`.
 //
 // The module shape and host interface match the Rust backend:
 // imports env.print_i64 and env.print_str (bool prints as 1/0
@@ -32,7 +40,8 @@
 //
 // The emitter body lives in selfhost/wasm/*.gw, split into
 // short modules (ctx, types, runtime*, expr*, stmt*, then
-// main-collect and main.gw) so each file is cheap to read and
+// main-collect, generic, import, and main.gw) so each file is
+// cheap to read and
 // edit. This entry file imports them in declaration order with
 // wasm/main.gw last and a thin main() below. Cross-module
 // calls resolve through the flat import merge, as with
@@ -44,6 +53,7 @@ import "wasm/types.gw"
 import "wasm/runtime.gw"
 import "wasm/runtime-float.gw"
 import "wasm/runtime-arr.gw"
+import "wasm/runtime-extra.gw"
 import "wasm/runtime-map.gw"
 import "wasm/runtime-obj.gw"
 import "wasm/runtime-eq.gw"
@@ -59,6 +69,8 @@ import "wasm/stmt-common.gw"
 import "wasm/stmt-match.gw"
 import "wasm/stmt.gw"
 import "wasm/main-collect.gw"
+import "wasm/generic.gw"
+import "wasm/import.gw"
 import "wasm/main.gw"
 
 fn main() {

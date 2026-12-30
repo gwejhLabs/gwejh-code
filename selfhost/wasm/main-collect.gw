@@ -1,9 +1,12 @@
 // Part of the self-hosting Wasm backend (main group):
 // collecting record, enum, function, method, lambda, and
-// const declarations from the module tree. Generic or
-// inherited records, async and generic functions, rest
-// parameters, and lambdas without a return annotation are
-// refused by name. Not a standalone program (no main).
+// const declarations from the module tree. Generic records
+// and functions are kept as templates for generic.gw to
+// monomorphize; inherited records are flattened (parent
+// fields first) and inherit method copies, trait defaults
+// included, with a concrete-type tag slot for dynamic
+// dispatch. Async functions and rest parameters are refused
+// by name. Not a standalone program (no main).
 
 import "../parselib.gw"
 import "ctx.gw"
@@ -14,19 +17,64 @@ import "runtime-map.gw"
 import "expr-infer-call.gw"
 import "expr-infer.gw"
 import "expr-closure.gw"
+import "generic.gw"
+
+// The parent and interfaces of a record rest such as
+// "Dog extends Animal implements Speaker,Greeter", as
+// [parent, iface...] with parent "" when absent.
+fn wasm_record_suffix(rest: str) -> [str] {
+    let parent = ""
+    let tail = rest
+    let space = index_of(tail, " ")
+    if space < 0 { return [parent] }
+    tail = substr(tail, space + 1, len(tail))
+    if starts_with(tail, "extends ") {
+        tail = substr(tail, 8, len(tail))
+        space = index_of(tail, " ")
+        if space < 0 {
+            return [tail]
+        }
+        parent = substr(tail, 0, space)
+        tail = substr(tail, space + 1, len(tail))
+    }
+    let out = [parent]
+    if starts_with(tail, "implements ") {
+        tail = substr(tail, 11, len(tail))
+        for iface in split(tail, ",") {
+            out = append(out, trim(iface))
+        }
+    }
+    return out
+}
 
 fn wasm_collect_record(ctx: WasmCtx, node: Node) -> void {
     let rest = wasm_rest(node)
-    let space = index_of(rest, " ")
-    let name = space < 0 ? rest : substr(rest, 0, space)
+    let name = wasm_generic_name_part(rest)
+    let space = index_of(name, " ")
     if space >= 0 {
-        wasm_fail("generic or inherited record " + rest)
+        name = substr(name, 0, space)
+    }
+    if index_of(rest, "[") >= 0 &&
+        index_of(rest, "[") < len(name) + 1 {
+        if wasm_gen_record_template(ctx, name) >= 0 ||
+            wasm_find_record(ctx, name) >= 0 {
+            wasm_fail("duplicate type " + name)
+            return
+        }
+        ctx.gen_records = append(ctx.gen_records, node)
         return
     }
     if wasm_find_record(ctx, name) >= 0 ||
         wasm_find_enum(ctx, name) >= 0 {
         wasm_fail("duplicate type " + name)
         return
+    }
+    let suffix = wasm_record_suffix(rest)
+    let ifaces: [str] = []
+    let si = 1
+    while si < len(suffix) {
+        ifaces = append(ifaces, suffix[si])
+        si += 1
     }
     let field_names: [str] = []
     let field_types: [str] = []
@@ -43,7 +91,7 @@ fn wasm_collect_record(ctx: WasmCtx, node: Node) -> void {
         let frest = wasm_rest(kid)
         let fspace = index_of(frest, " ")
         let fname = substr(frest, 0, fspace)
-        let fty = wasm_canon_type(
+        let fty = wasm_resolve_type(ctx,
             substr(frest, fspace + 1, len(frest)))
         if wasm_list_has(field_names, fname) {
             wasm_fail("record " + name + " field " + fname +
@@ -62,7 +110,31 @@ fn wasm_collect_record(ctx: WasmCtx, node: Node) -> void {
     }
     ctx.records = append(ctx.records, WasmRecord{name: name,
         field_names: field_names, field_types: field_types,
-        defaults: defaults, has_default: has_default})
+        defaults: defaults, has_default: has_default,
+        display: name, parent: suffix[0], ifaces: ifaces,
+        hierarchy: false})
+}
+
+// An interface or trait declaration: a fieldless record entry
+// whose methods are the fn nodes Name.method already in the
+// module; abstract methods have an empty body.
+fn wasm_collect_iface(ctx: WasmCtx, node: Node) -> void {
+    let name = wasm_rest(node)
+    if wasm_find_record(ctx, name) >= 0 ||
+        wasm_find_enum(ctx, name) >= 0 {
+        wasm_fail("duplicate type " + name)
+        return
+    }
+    let field_names: [str] = []
+    let field_types: [str] = []
+    let defaults: [Node] = []
+    let has_default: [bool] = []
+    let ifaces: [str] = []
+    ctx.records = append(ctx.records, WasmRecord{name: name,
+        field_names: field_names, field_types: field_types,
+        defaults: defaults, has_default: has_default,
+        display: name, parent: "__iface__", ifaces: ifaces,
+        hierarchy: true})
 }
 
 fn wasm_collect_enum(ctx: WasmCtx, node: Node) -> void {
@@ -99,7 +171,12 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
     }
     let name = wasm_rest(node)
     if index_of(name, "[") >= 0 {
-        wasm_fail("generic function " + name)
+        if wasm_gen_template(ctx,
+            wasm_generic_name_part(name)) >= 0 {
+            wasm_fail("duplicate function " + name)
+            return
+        }
+        ctx.gen_fns = append(ctx.gen_fns, node)
         return
     }
     if wasm_find_fn(ctx, name) >= 0 {
@@ -110,7 +187,10 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
         "int", "float", "abs", "sqrt", "floor", "ceil",
         "trunc", "range", "ok", "err", "unwrap_or", "is_none",
         "map_get", "map_has", "map_del", "map_values",
-        "map_merge", "map_clear"]
+        "map_merge", "map_clear", "concat", "clamp", "min",
+        "max", "substr", "contains", "starts_with",
+        "ends_with", "index_of", "replace", "split", "join",
+        "trim", "upper", "lower", "sort", "slice"]
     if wasm_list_has(builtins, name) {
         wasm_fail("function named after the builtin " + name)
         return
@@ -126,7 +206,7 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
             let rest = wasm_rest(kid)
             let space = index_of(rest, " ")
             let pname = substr(rest, 0, space)
-            let pty = wasm_canon_type(
+            let pty = wasm_resolve_type(ctx,
                 substr(rest, space + 1, len(rest)))
             if starts_with(pname, "...") {
                 wasm_fail("rest parameter " + pname)
@@ -150,7 +230,7 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
                 has_default = append(has_default, false)
             }
         } else if kid.kind == "returns" {
-            ret = wasm_canon_type(wasm_rest(kid))
+            ret = wasm_resolve_type(ctx, wasm_rest(kid))
             if !wasm_supported_type(ctx, ret) {
                 wasm_fail("return type " + ret)
                 return
@@ -161,10 +241,6 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
             wasm_fail("function " + name + " with " + kid.kind)
             return
         }
-    }
-    if starts_with(name, "__lambda_") && ret == "" {
-        wasm_fail("lambda without a return type annotation")
-        return
     }
     if name == "main" {
         if len(param_names) > 0 {
@@ -187,8 +263,8 @@ fn wasm_collect_const(ctx: WasmCtx, node: Node) -> void {
     let rest = wasm_rest(node)
     let space = index_of(rest, " ")
     let name = space < 0 ? rest : substr(rest, 0, space)
-    let ty = space < 0 ? "" :
-        wasm_canon_type(substr(rest, space + 1, len(rest)))
+    let ty = space < 0 ? "" : wasm_resolve_type(ctx,
+        substr(rest, space + 1, len(rest)))
     if wasm_find_const(ctx, name) >= 0 {
         wasm_fail("duplicate const " + name)
         return
@@ -207,3 +283,266 @@ fn wasm_collect_const(ctx: WasmCtx, node: Node) -> void {
         WasmConst{name: name, ty: ty, node: node.kids[0]})
 }
 
+// Whether a method function is abstract: a non-void return
+// with an empty body (an interface/trait signature).
+fn wasm_method_abstract(func: WasmFn) -> bool {
+    return func.ret != "" && func.ret != "void" &&
+        len(func.body.kids) == 0
+}
+
+// Every interface a record implements, its ancestors'
+// included.
+fn wasm_all_ifaces(ctx: WasmCtx, name: str) -> [str] {
+    let out: [str] = []
+    let pos_at = wasm_find_record(ctx, name)
+    if pos_at < 0 { return out }
+    let record = ctx.records[pos_at]
+    if record.parent != "" && record.parent != "__iface__" {
+        for iface in wasm_all_ifaces(ctx, record.parent) {
+            if !wasm_list_has(out, iface) {
+                out = append(out, iface)
+            }
+        }
+    }
+    for iface in record.ifaces {
+        if !wasm_list_has(out, iface) {
+            out = append(out, iface)
+        }
+    }
+    return out
+}
+
+// Copy a method function onto a record under its own name,
+// with self retyped to the record.
+fn wasm_copy_method(ctx: WasmCtx, source: WasmFn,
+record_name: str, mname: str) -> void {
+    let param_types: [str] = []
+    let i = 0
+    while i < len(source.param_types) {
+        param_types = append(param_types,
+            i == 0 ? record_name : source.param_types[i])
+        i += 1
+    }
+    ctx.fns = append(ctx.fns, WasmFn{
+        name: record_name + "." + mname,
+        param_names: source.param_names,
+        param_types: param_types, ret: source.ret,
+        defaults: source.defaults,
+        has_default: source.has_default, body: source.body})
+}
+
+// Flatten inherited fields, mark hierarchy records, and give
+// every record its effective methods (own, inherited, and
+// trait defaults) as concrete functions.
+fn wasm_finalize_hierarchy(ctx: WasmCtx) -> void {
+    let i = 0
+    while i < len(ctx.records) {
+        let record = ctx.records[i]
+        if record.parent != "" || len(record.ifaces) > 0 {
+            record.hierarchy = true
+        }
+        i += 1
+    }
+    i = 0
+    while i < len(ctx.records) {
+        let record = ctx.records[i]
+        if record.parent != "" && record.parent != "__iface__" {
+            let parent_at = wasm_find_record(ctx, record.parent)
+            if parent_at < 0 {
+                wasm_fail("record " + record.name +
+                    " extends unknown " + record.parent)
+                return
+            }
+            ctx.records[parent_at].hierarchy = true
+        }
+        for iface in record.ifaces {
+            if wasm_find_record(ctx, iface) < 0 {
+                wasm_fail("record " + record.name +
+                    " implements unknown " + iface)
+                return
+            }
+        }
+        i += 1
+    }
+    // Snapshot own fields, then rebuild each record's fields
+    // parent-first from the snapshots.
+    let own_names: [[str]] = []
+    let own_types: [[str]] = []
+    // Defaults stay in one flat list with per-record counts:
+    // the C emitter subset has no [[Node]] empty literal.
+    let own_defaults: [Node] = []
+    let own_counts: [int] = []
+    let own_has: [[bool]] = []
+    for record in ctx.records {
+        own_names = append(own_names, record.field_names)
+        own_types = append(own_types, record.field_types)
+        own_counts = append(own_counts, len(record.defaults))
+        for node in record.defaults {
+            own_defaults = append(own_defaults, node)
+        }
+        own_has = append(own_has, record.has_default)
+    }
+    i = 0
+    while i < len(ctx.records) {
+        let record = ctx.records[i]
+        if record.parent != "__iface__" {
+            let chain: [int] = []
+            let pos_at = i
+            let guard = 0
+            while pos_at >= 0 && guard < 64 {
+                chain = append(chain, pos_at)
+                let parent = ctx.records[pos_at].parent
+                if parent == "" || parent == "__iface__" {
+                    pos_at = -1
+                } else {
+                    pos_at = wasm_find_record(ctx, parent)
+                }
+                guard += 1
+            }
+            if guard >= 64 {
+                wasm_fail("record " + record.name +
+                    " inheritance cycle")
+                return
+            }
+            let field_names: [str] = []
+            let field_types: [str] = []
+            let defaults: [Node] = []
+            let has_default: [bool] = []
+            let ci = len(chain) - 1
+            while ci >= 0 {
+                let src = chain[ci]
+                let src_off = 0
+                let oi = 0
+                while oi < src {
+                    src_off += own_counts[oi]
+                    oi += 1
+                }
+                let j = 0
+                while j < len(own_names[src]) {
+                    if wasm_list_has(field_names,
+                        own_names[src][j]) {
+                        wasm_fail("record " + record.name +
+                            " field " + own_names[src][j] +
+                            " twice")
+                        return
+                    }
+                    field_names = append(field_names,
+                        own_names[src][j])
+                    field_types = append(field_types,
+                        own_types[src][j])
+                    defaults = append(defaults,
+                        own_defaults[src_off + j])
+                    has_default = append(has_default,
+                        own_has[src][j])
+                    j += 1
+                }
+                ci -= 1
+            }
+            record.field_names = field_names
+            record.field_types = field_types
+            record.defaults = defaults
+            record.has_default = has_default
+        }
+        i += 1
+    }
+    // Method copies, parents before children.
+    let done: [str] = []
+    let progress = true
+    while progress {
+        progress = false
+        for record in ctx.records {
+            if record.parent == "__iface__" ||
+                wasm_list_has(done, record.name) {
+                continue
+            }
+            if record.parent != "" &&
+                !wasm_list_has(done, record.parent) {
+                continue
+            }
+            done = append(done, record.name)
+            progress = true
+            let sources: [str] = []
+            if record.parent != "" {
+                sources = append(sources, record.parent)
+            }
+            for iface in wasm_all_ifaces(ctx, record.name) {
+                sources = append(sources, iface)
+            }
+            for source_name in sources {
+                let fns_snapshot: [WasmFn] = []
+                for func in ctx.fns {
+                    fns_snapshot = append(fns_snapshot, func)
+                }
+                for func in fns_snapshot {
+                    if !starts_with(func.name,
+                        source_name + ".") {
+                        continue
+                    }
+                    let mname = substr(func.name,
+                        len(source_name) + 1, len(func.name))
+                    if index_of(mname, ".") >= 0 { continue }
+                    if wasm_find_fn(ctx,
+                        record.name + "." + mname) >= 0 {
+                        continue
+                    }
+                    if wasm_method_abstract(func) { continue }
+                    wasm_copy_method(ctx, func, record.name,
+                        mname)
+                }
+                let gen_snapshot: [Node] = []
+                for node in ctx.gen_fns {
+                    gen_snapshot = append(gen_snapshot, node)
+                }
+                for node in gen_snapshot {
+                    let name_part = wasm_generic_name_part(
+                        wasm_rest(node))
+                    if !starts_with(name_part,
+                        source_name + ".") {
+                        continue
+                    }
+                    let mname = substr(name_part,
+                        len(source_name) + 1, len(name_part))
+                    if wasm_find_fn(ctx,
+                        record.name + "." + mname) >= 0 ||
+                        wasm_gen_template(ctx,
+                            record.name + "." + mname) >= 0 {
+                        continue
+                    }
+                    let params = wasm_generic_params(
+                        wasm_rest(node))
+                    let empty_params: [str] = []
+                    let empty_args: [str] = []
+                    let cloned = wasm_clone_subst(node,
+                        empty_params, empty_args)
+                    if len(cloned.kids) > 0 &&
+                        cloned.kids[0].kind == "param" {
+                        cloned.kids[0].text =
+                            "param self " + record.name
+                    }
+                    cloned.text = "fn " + record.name + "." +
+                        mname + "[" + join(params, ",") + "]"
+                    ctx.gen_fns = append(ctx.gen_fns, cloned)
+                }
+            }
+            for iface in wasm_all_ifaces(ctx, record.name) {
+                for func in ctx.fns {
+                    if !starts_with(func.name, iface + ".") {
+                        continue
+                    }
+                    let mname = substr(func.name,
+                        len(iface) + 1, len(func.name))
+                    if index_of(mname, ".") >= 0 { continue }
+                    if wasm_find_fn(ctx,
+                        record.name + "." + mname) < 0 &&
+                        wasm_gen_template(ctx,
+                            record.name + "." + mname) < 0 {
+                        wasm_fail("record " + record.name +
+                            " missing method " + mname +
+                            " of " + iface)
+                        return
+                    }
+                }
+            }
+        }
+    }
+}

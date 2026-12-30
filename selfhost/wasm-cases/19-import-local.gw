@@ -1,0 +1,12 @@
+// A local file import, resolved relative to this file, with
+// its own std: import merged in. Superset case: `gw wasm`
+// refuses imports.
+import "import-lib/util.gw"
+
+let p = Point{x: 3, y: 4}
+print(p)
+print(p.sum())
+print(double(21))
+print(scaled(2))
+print(FACTOR)
+print(math_factorial(4))

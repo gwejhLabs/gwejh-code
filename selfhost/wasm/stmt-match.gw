@@ -67,14 +67,10 @@ code += "    else
 let saved = len(ctx.scope_names)
 if name != "_" {
     let wat = wasm_declare(ctx, name, inner)
-    code += "    local.get " + tmp + "
-" +
-        "    i32.const " + str(load_at) + "
-" +
-        "    i32.add
-" + wasm_slot_load(inner) +
-        "    local.set " + wat + "
-"
+    code += wasm_store_declared(ctx, name, inner, wat,
+        "    local.get " + tmp + "\n" +
+        "    i32.const " + str(load_at) + "\n" +
+        "    i32.add\n" + wasm_slot_load(inner))
 }
 code += wasm_block(ctx, node.kids[1].kids)
 wasm_scope_restore(ctx, saved)

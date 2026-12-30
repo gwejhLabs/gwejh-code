@@ -1,8 +1,9 @@
 // Part of the self-hosting Wasm backend (types group): the type
 // vocabulary. Types travel as their source text; this module
 // parses that text (arrays, maps, optionals, results, tuples,
-// fn types, record/enum names), decides what the subset
-// supports, and spells a type for WAT and for helper names.
+// fn types, record/enum/interface names, generic named
+// types), decides what the subset supports, and spells a
+// type for WAT and for helper names.
 // Not a standalone program (no main).
 
 import "../parselib.gw"
@@ -150,7 +151,44 @@ fn wasm_find_record(ctx: WasmCtx, name: str) -> int {
         if ctx.records[i].name == name { return i }
         i += 1
     }
+    if wasm_is_generic_type(name) {
+        let mangled = wasm_instantiate_record(ctx, name)
+        i = 0
+        while i < len(ctx.records) {
+            if ctx.records[i].name == mangled { return i }
+            i += 1
+        }
+    }
     return -1
+}
+
+// Whether sub is sup or inherits/implements it (transitively).
+// Interface and trait declarations live in ctx.records with
+// parent "__iface__" and no fields.
+fn wasm_is_subtype(ctx: WasmCtx, sub: str, sup: str) -> bool {
+    if sub == sup { return true }
+    let pos_at = wasm_find_record(ctx, sub)
+    if pos_at < 0 { return false }
+    let record = ctx.records[pos_at]
+    if record.parent != "" && record.parent != "__iface__" &&
+        wasm_is_subtype(ctx, record.parent, sup) {
+        return true
+    }
+    for iface in record.ifaces {
+        if wasm_is_subtype(ctx, iface, sup) { return true }
+    }
+    return false
+}
+
+fn wasm_type_fits(ctx: WasmCtx, got: str, want: str) -> bool {
+    return got == want || wasm_is_subtype(ctx, got, want)
+}
+
+// The slot index of field i: hierarchy records carry a
+// concrete-type tag in slot 0, fields follow it.
+fn wasm_field_slot(ctx: WasmCtx, record: WasmRecord,
+i: int) -> int {
+    return record.hierarchy ? i + 1 : i
 }
 
 fn wasm_find_enum(ctx: WasmCtx, name: str) -> int {
@@ -209,6 +247,160 @@ fn wasm_supported_type(ctx: WasmCtx, ty: str) -> bool {
         wasm_find_enum(ctx, ty) >= 0
 }
 
+// A generic named type such as Box[int] (not an array type).
+fn wasm_is_generic_type(ty: str) -> bool {
+    let open = index_of(ty, "[")
+    return open > 0 && ends_with(ty, "]") &&
+        !starts_with(ty, "[")
+}
+
+fn wasm_generic_base(ty: str) -> str {
+    return substr(ty, 0, index_of(ty, "["))
+}
+
+fn wasm_generic_args(ty: str) -> [str] {
+    let open = index_of(ty, "[")
+    return wasm_split_top(substr(ty, open + 1, len(ty) - 1))
+}
+
+// The concrete record name for a generic instantiation:
+// Box[Box[str]] becomes Box__Box__str.
+fn wasm_mangle_type(ty: str) -> str {
+    if wasm_is_generic_type(ty) {
+        let out = wasm_generic_base(ty)
+        for arg in wasm_generic_args(ty) {
+            out += "__" + wasm_mangle_type(arg)
+        }
+        return out
+    }
+    if wasm_is_array(ty) {
+        return "arr_" + wasm_mangle_type(wasm_elem_type(ty))
+    }
+    if wasm_is_map(ty) {
+        return "map_" + wasm_mangle_type(wasm_map_value_type(ty))
+    }
+    if wasm_is_optional(ty) {
+        return "opt_" + wasm_mangle_type(wasm_optional_inner(ty))
+    }
+    if wasm_is_result(ty) {
+        return "res_" + wasm_mangle_type(wasm_result_ok_type(ty)) +
+            "_" + wasm_mangle_type(wasm_result_err_type(ty))
+    }
+    if wasm_is_tuple(ty) {
+        let out = "tup"
+        for elem in wasm_tuple_elems(ty) {
+            out += "_" + wasm_mangle_type(elem)
+        }
+        return out
+    }
+    if wasm_is_fn_type(ty) {
+        let out = "fn"
+        for param in wasm_fn_param_types(ty) {
+            out += "_" + wasm_mangle_type(param)
+        }
+        return out + "_to_" + wasm_mangle_type(wasm_fn_ret_type(ty))
+    }
+    return ty
+}
+
+// Substitute type parameters in a type text.
+fn wasm_subst_type(ty: str, params: [str],
+args: [str]) -> str {
+    let i = 0
+    while i < len(params) {
+        if ty == params[i] { return args[i] }
+        i += 1
+    }
+    if wasm_is_array(ty) {
+        return "[" + wasm_subst_type(wasm_elem_type(ty),
+            params, args) + "]"
+    }
+    if wasm_is_map(ty) {
+        return "{str:" + wasm_subst_type(
+            wasm_map_value_type(ty), params, args) + "}"
+    }
+    if wasm_is_optional(ty) {
+        return wasm_subst_type(wasm_optional_inner(ty),
+            params, args) + "?"
+    }
+    if wasm_is_result(ty) {
+        let ok_ty = wasm_subst_type(wasm_result_ok_type(ty),
+            params, args)
+        let err_ty = wasm_subst_type(wasm_result_err_type(ty),
+            params, args)
+        if err_ty == "str" { return ok_ty + "!" }
+        return "(" + ok_ty + ", " + err_ty + ")!"
+    }
+    if wasm_is_tuple(ty) {
+        let parts: [str] = []
+        for elem in wasm_tuple_elems(ty) {
+            parts = append(parts,
+                wasm_subst_type(elem, params, args))
+        }
+        return "(" + join(parts, ", ") + ")"
+    }
+    if wasm_is_fn_type(ty) {
+        let parts: [str] = []
+        for param in wasm_fn_param_types(ty) {
+            parts = append(parts,
+                wasm_subst_type(param, params, args))
+        }
+        return "fn(" + join(parts, ", ") + ") -> " +
+            wasm_subst_type(wasm_fn_ret_type(ty), params, args)
+    }
+    if wasm_is_generic_type(ty) {
+        let parts: [str] = []
+        for arg in wasm_generic_args(ty) {
+            parts = append(parts,
+                wasm_subst_type(arg, params, args))
+        }
+        return wasm_generic_base(ty) + "[" +
+            join(parts, ",") + "]"
+    }
+    return ty
+}
+
+// Whether a type text mentions any of the parameters.
+fn wasm_type_mentions(ty: str, params: [str]) -> bool {
+    for param in params {
+        if ty == param { return true }
+    }
+    if wasm_is_array(ty) {
+        return wasm_type_mentions(wasm_elem_type(ty), params)
+    }
+    if wasm_is_map(ty) {
+        return wasm_type_mentions(wasm_map_value_type(ty),
+            params)
+    }
+    if wasm_is_optional(ty) {
+        return wasm_type_mentions(wasm_optional_inner(ty),
+            params)
+    }
+    if wasm_is_result(ty) {
+        return wasm_type_mentions(wasm_result_ok_type(ty),
+            params) || wasm_type_mentions(
+            wasm_result_err_type(ty), params)
+    }
+    if wasm_is_tuple(ty) {
+        for elem in wasm_tuple_elems(ty) {
+            if wasm_type_mentions(elem, params) { return true }
+        }
+        return false
+    }
+    if wasm_is_fn_type(ty) {
+        for param in wasm_fn_param_types(ty) {
+            if wasm_type_mentions(param, params) { return true }
+        }
+        return wasm_type_mentions(wasm_fn_ret_type(ty), params)
+    }
+    if wasm_is_generic_type(ty) {
+        for arg in wasm_generic_args(ty) {
+            if wasm_type_mentions(arg, params) { return true }
+        }
+    }
+    return false
+}
+
 // The WAT value type carrying a subset type: int is i64, float
 // is f64, and everything else (bool, str, array, record, enum,
 // map, optional, result, tuple, closure) is an i32 flag,
@@ -253,6 +445,9 @@ fn wasm_type_tag(ty: str) -> str {
     if ty == "int" || ty == "float" || ty == "bool" ||
         ty == "str" || ty == "void" {
         return ty
+    }
+    if wasm_is_generic_type(ty) {
+        return "named_" + wasm_mangle_type(ty)
     }
     // A record or enum name; the caller knows which, and the
     // prefixes below keep the two apart in helper names.

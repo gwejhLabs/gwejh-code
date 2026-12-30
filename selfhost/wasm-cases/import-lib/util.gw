@@ -1,0 +1,13 @@
+// Library for 19-import-local.gw; declarations only.
+import "std:math"
+
+record Point {
+    x: int,
+    y: int,
+    fn sum() -> int = self.x + self.y
+}
+
+const FACTOR: int = 3
+
+fn double(n: int) -> int = n * 2
+fn scaled(n: int) -> int = double(n) * FACTOR

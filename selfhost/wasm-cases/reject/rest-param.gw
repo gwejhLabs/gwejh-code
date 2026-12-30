@@ -1,0 +1,2 @@
+fn total(...nums: int) -> int = sum(nums)
+print(total(1, 2, 3))

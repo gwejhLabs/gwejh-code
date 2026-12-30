@@ -30,21 +30,9 @@ import "stmt-common.gw"
 import "stmt-match.gw"
 import "stmt.gw"
 import "main-collect.gw"
-
-// The first return-with-value node in a statement tree, or an
-// empty node. Used only to infer a missing return annotation.
-fn wasm_first_return(node: Node) -> Node {
-    if node.kind == "return" && len(node.kids) > 0 {
-        return node
-    }
-    for kid in node.kids {
-        let found = wasm_first_return(kid)
-        if found.kind == "return" {
-            return found
-        }
-    }
-    return nd_at(0, "", "")
-}
+import "generic.gw"
+import "import.gw"
+import "runtime-extra.gw"
 
 // Whether every user call in the tree already has a known
 // return type, so inferring this return cannot fail on a
@@ -68,9 +56,7 @@ fn wasm_return_ready(ctx: WasmCtx, node: Node) -> bool {
 // inlined idx_at each use, so its type must be known before any
 // function body is inferred.
 fn wasm_resolve(ctx: WasmCtx) -> void {
-    ctx.scope_names = []
-    ctx.scope_types = []
-    ctx.scope_wat = []
+    wasm_scope_clear(ctx)
     ctx.ret_type = "void"
     for record in ctx.records {
         let i = 0
@@ -84,7 +70,7 @@ fn wasm_resolve(ctx: WasmCtx) -> void {
             if record.has_default[i] {
                 let got = wasm_infer(ctx, record.defaults[i],
                     fty)
-                if got != fty {
+                if !wasm_type_fits(ctx, got, fty) {
                     wasm_fail("default for field " +
                         record.field_names[i] + " of " +
                         record.name + ": expected " + fty +
@@ -116,7 +102,7 @@ fn wasm_resolve(ctx: WasmCtx) -> void {
         let got = wasm_infer(ctx, decl.node, decl.ty)
         if decl.ty == "" {
             decl.ty = got
-        } else if got != decl.ty {
+        } else if !wasm_type_fits(ctx, got, decl.ty) {
             wasm_fail("const " + decl.name + ": expected " +
                 decl.ty + ", got " + got)
             return
@@ -135,7 +121,8 @@ fn wasm_resolve(ctx: WasmCtx) -> void {
             if func.has_default[j] {
                 let got = wasm_infer(ctx, func.defaults[j],
                     func.param_types[j])
-                if got != func.param_types[j] {
+                if !wasm_type_fits(ctx, got,
+                    func.param_types[j]) {
                     wasm_fail("default for parameter " +
                         func.param_names[j] + " of '" + func.name +
                         "': expected " + func.param_types[j] +
@@ -153,15 +140,14 @@ fn wasm_resolve(ctx: WasmCtx) -> void {
         i = 0
         while i < len(ctx.fns) {
             let func = ctx.fns[i]
-            if func.ret == "" {
+            if func.ret == "" &&
+                !starts_with(func.name, "__lambda_") {
                 let found = wasm_first_return(func.body)
                 if found.kind != "return" {
                     func.ret = "void"
                     progress = true
                 } else if wasm_return_ready(ctx, found.kids[0]) {
-                    ctx.scope_names = []
-                    ctx.scope_types = []
-                    ctx.scope_wat = []
+                    wasm_scope_clear(ctx)
                     let j = 0
                     while j < len(func.param_names) {
                         wasm_scope_push(ctx, func.param_names[j],
@@ -176,31 +162,35 @@ fn wasm_resolve(ctx: WasmCtx) -> void {
             i += 1
         }
     }
-    ctx.scope_names = []
-    ctx.scope_types = []
-    ctx.scope_wat = []
+    wasm_scope_clear(ctx)
 }
 
 fn wasm_program(entry_path: str) -> str {
-    if !is_file(entry_path) {
-        print("error: cannot read '" + entry_path + "'")
-        exit(1)
+    let empty_strs: [str] = []
+    let empty_nodes: [Node] = []
+    let loader = WasmLoader{seen: empty_strs,
+        entry: empty_nodes, imported: empty_nodes, counter: 0}
+    wasm_load_file(loader, entry_path, true)
+    let decls: [Node] = []
+    for decl in wasm_kept_imports(loader) {
+        decls = append(decls, decl)
     }
-    let module = parse_module_text(read_file(entry_path))
-    if module.kind == "error" {
-        print(module.text)
-        exit(1)
+    for decl in loader.entry {
+        decls = append(decls, decl)
     }
     let empty_fns: [WasmFn] = []
     let empty_consts: [WasmConst] = []
     let empty_records: [WasmRecord] = []
     let empty_enums: [WasmEnum] = []
-    let empty_strs: [str] = []
     let empty_ints: [int] = []
+    let empty_bools: [bool] = []
     let ctx = WasmCtx{fns: empty_fns, consts: empty_consts,
         records: empty_records, enums: empty_enums,
         scope_names: empty_strs, scope_types: empty_strs,
-        scope_wat: empty_strs, local_decls: empty_strs,
+        scope_wat: empty_strs, scope_cells: empty_bools,
+        cell_names: empty_strs, gen_fns: empty_nodes,
+        gen_records: empty_nodes, gen_count: 0,
+        local_decls: empty_strs,
         counter: 0, ret_type: "void", loop_break: empty_strs,
         loop_cont: empty_strs, data_texts: empty_strs,
         data_addrs: empty_ints, data_next: 1024,
@@ -210,20 +200,39 @@ fn wasm_program(entry_path: str) -> str {
         callable_caps: empty_strs, captured_names: empty_strs}
     let toplevel: [Node] = []
     let has_toplevel = false
-    // Records and enums first, so every type name is known
-    // before a signature or field is validated.
-    for kid in module.kids {
-        if kid.kind == "record" {
+    // Generic record templates first, so a field or parameter
+    // naming Box[int] can instantiate it; then records, enums,
+    // and interfaces, so every type name is known before a
+    // signature or field is validated.
+    for kid in decls {
+        if kid.kind == "record" &&
+            index_of(wasm_rest(kid), "[") >= 0 {
             wasm_collect_record(ctx, kid)
-        } else if kid.kind == "enum" {
-            wasm_collect_enum(ctx, kid)
+        } else if kid.kind == "fn" &&
+            index_of(wasm_rest(kid), "[") >= 0 {
+            wasm_collect_fn(ctx, kid)
         }
     }
-    for kid in module.kids {
-        if kid.kind == "record" || kid.kind == "enum" {
+    for kid in decls {
+        if kid.kind == "record" {
+            if index_of(wasm_rest(kid), "[") < 0 {
+                wasm_collect_record(ctx, kid)
+            }
+        } else if kid.kind == "enum" {
+            wasm_collect_enum(ctx, kid)
+        } else if kid.kind == "interface" ||
+            kid.kind == "trait" {
+            wasm_collect_iface(ctx, kid)
+        }
+    }
+    for kid in decls {
+        if kid.kind == "record" || kid.kind == "enum" ||
+            kid.kind == "interface" || kid.kind == "trait" {
             continue
         } else if kid.kind == "fn" {
-            wasm_collect_fn(ctx, kid)
+            if index_of(wasm_rest(kid), "[") < 0 {
+                wasm_collect_fn(ctx, kid)
+            }
         } else if kid.kind == "const" {
             wasm_collect_const(ctx, kid)
         } else if kid.kind == "toplevel" {
@@ -231,9 +240,6 @@ fn wasm_program(entry_path: str) -> str {
             for stmt in kid.kids {
                 toplevel = append(toplevel, stmt)
             }
-        } else if kid.kind == "import" {
-            return wasm_fail("import " + wasm_rest(kid) +
-                " (one file only)")
         } else {
             return wasm_fail("declaration " + kid.kind + " " +
                 wasm_rest(kid))
@@ -243,16 +249,28 @@ fn wasm_program(entry_path: str) -> str {
         return wasm_fail("use either top-level statements or " +
             "fn main, not both")
     }
+    wasm_finalize_hierarchy(ctx)
     wasm_resolve(ctx)
     let functions = ""
-    // Lambdas are emitted after every creation site, when
-    // their captures are registered; a lambda created inside
-    // another lambda registers while that one is emitted, so
-    // this drains by progress. An uncreated lambda is dead
-    // code and is not emitted at all.
-    for func in ctx.fns {
-        if !starts_with(func.name, "__lambda_") {
-            functions += wasm_function(ctx, func)
+    let emitted: [str] = []
+    // Emit user functions, then main, then drain: emitting a
+    // body can instantiate generic functions and register
+    // lambdas, which are emitted in turn. An uncreated lambda
+    // is dead code and is not emitted at all.
+    let progress = true
+    while progress {
+        progress = false
+        let i = 0
+        while i < len(ctx.fns) {
+            let func = ctx.fns[i]
+            if !starts_with(func.name, "__lambda_") &&
+                func.name != "main" &&
+                !wasm_list_has(emitted, func.name) {
+                emitted = append(emitted, func.name)
+                functions += wasm_function(ctx, func)
+                progress = true
+            }
+            i += 1
         }
     }
     if has_toplevel || wasm_find_fn(ctx, "main") < 0 {
@@ -269,19 +287,27 @@ fn wasm_program(entry_path: str) -> str {
             ret: "void", defaults: empty_defaults,
             has_default: empty_flags, body: body}
         functions += wasm_function(ctx, main_fn)
+        emitted = append(emitted, "main")
+    } else {
+        let main_at = wasm_find_fn(ctx, "main")
+        functions += wasm_function(ctx, ctx.fns[main_at])
+        emitted = append(emitted, "main")
     }
-    let emitted: [str] = []
-    let progress = true
+    progress = true
     while progress {
         progress = false
-        for func in ctx.fns {
-            if starts_with(func.name, "__lambda_") &&
-                wasm_is_callable_registered(ctx, func.name) &&
-                !wasm_list_has(emitted, func.name) {
+        let i = 0
+        while i < len(ctx.fns) {
+            let func = ctx.fns[i]
+            if !wasm_list_has(emitted, func.name) &&
+                (!starts_with(func.name, "__lambda_") ||
+                    wasm_is_callable_registered(ctx,
+                        func.name)) {
                 emitted = append(emitted, func.name)
                 functions += wasm_function(ctx, func)
                 progress = true
             }
+            i += 1
         }
     }
     let runtime = wasm_runtime(ctx)

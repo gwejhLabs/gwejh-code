@@ -1,0 +1,20 @@
+// std: imports inlined from the native module sources.
+// Superset case: `gw wasm` refuses imports.
+import "std:math"
+import "std:set"
+import "std:csv"
+
+print(clamp(15, 0, 10))
+print(math_factorial(5))
+print(math_mean([1.0, 2.0, 3.0]))
+print(math_median([3.0, 1.0, 2.0]))
+print(str(math_is_prime(7)))
+let seen = set_new()
+seen.add("a")
+seen.add("b")
+seen.add("a")
+print(seen.size())
+print(str(seen.has("a")) + " " + str(seen.has("z")))
+let rows = csv_parse("a,b\nc,d\n")
+print(rows)
+print(csv_format(rows))

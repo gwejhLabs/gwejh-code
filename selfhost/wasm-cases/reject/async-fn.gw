@@ -1,0 +1,4 @@
+async fn work(n: int) -> int {
+    return n * n
+}
+print(await work(6))

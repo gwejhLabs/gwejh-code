@@ -1,0 +1,3 @@
+import "std:queue"
+let q = queue_new()
+print(q)

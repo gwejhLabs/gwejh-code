@@ -173,6 +173,10 @@ fn wasm_expr_binary(ctx: WasmCtx, node: Node) -> str {
         wasm_need_helper(ctx, "str_concat")
         return left + right + "    call $gw_str_concat\n"
     }
+    if op == "+" && wasm_is_array(left_ty) {
+        wasm_need_helper(ctx, "arr_concat")
+        return left + right + "    call $gw_arr_concat\n"
+    }
     if op == "==" || op == "!=" {
         let code = left + right + wasm_eq_code(ctx, left_ty)
         if op == "!=" {

@@ -1,2 +1,0 @@
-let double = fn(x: int) { return x * 2 }
-print(double(21))

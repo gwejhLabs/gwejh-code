@@ -86,7 +86,7 @@ param_types: [str], has_default: [bool]) -> str {
     i = 0
     while i < len(args) {
         let got = wasm_infer(ctx, args[i], param_types[i])
-        if got != param_types[i] {
+        if !wasm_type_fits(ctx, got, param_types[i]) {
             return wasm_fail("argument " + str(i + 1) + " of '" +
                 name + "': expected " + param_types[i] +
                 ", got " + got)
@@ -98,7 +98,7 @@ param_types: [str], has_default: [bool]) -> str {
 
 fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
     let name = wasm_rest(node)
-    let args = node.kids
+    let args = wasm_expand_args(ctx, node.kids)
     // A local or const closure shadows every other meaning.
     let bound = wasm_scope_lookup(ctx, name)
     if bound != "" {
@@ -301,6 +301,114 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
             return wasm_fail("map_clear of " + ty)
         }
         return "bool"
+    }
+    if name == "concat" && len(args) == 2 {
+        let ty = wasm_infer(ctx, args[0], want)
+        if !wasm_is_array(ty) {
+            return wasm_fail("concat of " + ty)
+        }
+        let got = wasm_infer(ctx, args[1], ty)
+        if got != ty {
+            return wasm_fail("concat of " + ty + " and " + got)
+        }
+        return ty
+    }
+    if name == "slice" && len(args) == 3 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if !wasm_is_array(ty) {
+            return wasm_fail("slice of " + ty)
+        }
+        if wasm_infer(ctx, args[1], "") != "int" ||
+            wasm_infer(ctx, args[2], "") != "int" {
+            return wasm_fail("slice bound must be int")
+        }
+        return ty
+    }
+    if (name == "clamp" && len(args) == 3) ||
+        ((name == "min" || name == "max") &&
+            len(args) == 2) {
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty != "int" && ty != "float" {
+            return wasm_fail(name + " of " + ty)
+        }
+        for arg in args {
+            if wasm_infer(ctx, arg, ty) != ty {
+                return wasm_fail(name + " arguments must be " +
+                    ty)
+            }
+        }
+        return ty
+    }
+    if name == "substr" && len(args) == 3 {
+        if wasm_infer(ctx, args[0], "") != "str" ||
+            wasm_infer(ctx, args[1], "") != "int" ||
+            wasm_infer(ctx, args[2], "") != "int" {
+            return wasm_fail("substr needs (str, int, int)")
+        }
+        return "str"
+    }
+    if (name == "contains" || name == "starts_with" ||
+        name == "ends_with") && len(args) == 2 {
+        if wasm_infer(ctx, args[0], "") != "str" ||
+            wasm_infer(ctx, args[1], "") != "str" {
+            return wasm_fail(name + " needs (str, str)")
+        }
+        return "bool"
+    }
+    if name == "index_of" && len(args) == 2 {
+        if wasm_infer(ctx, args[0], "") != "str" ||
+            wasm_infer(ctx, args[1], "") != "str" {
+            return wasm_fail("index_of needs (str, str)")
+        }
+        return "int"
+    }
+    if name == "replace" && len(args) == 3 {
+        for arg in args {
+            if wasm_infer(ctx, arg, "") != "str" {
+                return wasm_fail("replace needs (str, str, str)")
+            }
+        }
+        return "str"
+    }
+    if name == "split" && len(args) == 2 {
+        if wasm_infer(ctx, args[0], "") != "str" ||
+            wasm_infer(ctx, args[1], "") != "str" {
+            return wasm_fail("split needs (str, str)")
+        }
+        return "[str]"
+    }
+    if name == "join" && len(args) == 2 {
+        if wasm_infer(ctx, args[0], "") != "[str]" ||
+            wasm_infer(ctx, args[1], "") != "str" {
+            return wasm_fail("join needs ([str], str)")
+        }
+        return "str"
+    }
+    if (name == "trim" || name == "upper" ||
+        name == "lower") && len(args) == 1 {
+        if wasm_infer(ctx, args[0], "") != "str" {
+            return wasm_fail(name + " needs str")
+        }
+        return "str"
+    }
+    if name == "sort" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], want)
+        if ty != "[int]" && ty != "[float]" &&
+            ty != "[str]" {
+            return wasm_fail("sort of " + ty)
+        }
+        return ty
+    }
+    let generic_target = wasm_generic_call_target(ctx, node)
+    if generic_target != "" {
+        let gfunc = ctx.fns[wasm_find_fn(ctx, generic_target)]
+        wasm_check_call_args(ctx, generic_target, args,
+            gfunc.param_types, gfunc.has_default)
+        if gfunc.ret == "" {
+            return wasm_fail("return type of '" + name +
+                "' (annotate it)")
+        }
+        return gfunc.ret
     }
     let idx_at = wasm_find_fn(ctx, name)
     if idx_at < 0 {

@@ -19,6 +19,7 @@ import "runtime-arr.gw"
 import "runtime-map.gw"
 import "runtime-obj.gw"
 import "runtime-eq.gw"
+import "runtime-extra.gw"
 
 // The fn type of a registered callable, spelled as an
 // annotation would spell it.
@@ -124,6 +125,49 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
         wasm_need_helper(ctx, "str_eq")
         wasm_need_helper(ctx, "arr")
     }
+    let extra = ["arr_concat", "arr_slice", "str_slice",
+        "str_char_len", "str_cmp", "arr_sort_int",
+        "arr_sort_float", "arr_sort_str", "str_index_of",
+        "str_affix", "str_replace", "str_split", "str_join",
+        "str_trim_case"]
+    let uses_extra = false
+    for name in extra {
+        if wasm_list_has(ctx.helpers, name) {
+            uses_extra = true
+        }
+    }
+    if uses_extra {
+        wasm_need_helper(ctx, "alloc")
+        wasm_need_helper(ctx, "arr")
+    }
+    if wasm_list_has(ctx.helpers, "str_slice") ||
+        wasm_list_has(ctx.helpers, "str_replace") ||
+        wasm_list_has(ctx.helpers, "str_split") ||
+        wasm_list_has(ctx.helpers, "str_trim_case") {
+        wasm_need_helper(ctx, "str_bytes")
+        wasm_need_helper(ctx, "str_char_len")
+    }
+    if wasm_list_has(ctx.helpers, "str_replace") ||
+        wasm_list_has(ctx.helpers, "str_join") {
+        wasm_need_helper(ctx, "str_concat")
+    }
+    if wasm_list_has(ctx.helpers, "str_index_of") ||
+        wasm_list_has(ctx.helpers, "str_affix") ||
+        wasm_list_has(ctx.helpers, "str_replace") ||
+        wasm_list_has(ctx.helpers, "str_split") {
+        wasm_need_helper(ctx, "str_find")
+    }
+    if wasm_list_has(ctx.helpers, "arr_sort_int") ||
+        wasm_list_has(ctx.helpers, "arr_sort_float") ||
+        wasm_list_has(ctx.helpers, "arr_sort_str") {
+        wasm_need_helper(ctx, "arr_slice")
+    }
+    if wasm_list_has(ctx.helpers, "arr_sort_str") {
+        wasm_need_helper(ctx, "str_cmp")
+    }
+    if wasm_list_has(ctx.helpers, "str_split") {
+        wasm_need_helper(ctx, "str_slice")
+    }
     if wasm_list_has(ctx.helpers, "i64_to_str") ||
         wasm_list_has(ctx.helpers, "str_concat") ||
         wasm_list_has(ctx.helpers, "arr") ||
@@ -160,6 +204,52 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
     }
     if wasm_list_has(ctx.helpers, "map") {
         out += wasm_helper_map()
+    }
+    if wasm_list_has(ctx.helpers, "str_bytes") {
+        out += wasm_helper_str_bytes()
+    }
+    if wasm_list_has(ctx.helpers, "str_char_len") {
+        out += wasm_helper_str_char_len()
+    }
+    if wasm_list_has(ctx.helpers, "str_slice") {
+        out += wasm_helper_str_slice()
+    }
+    if wasm_list_has(ctx.helpers, "arr_concat") {
+        out += wasm_helper_arr_concat()
+    }
+    if wasm_list_has(ctx.helpers, "arr_slice") {
+        out += wasm_helper_arr_slice()
+    }
+    if wasm_list_has(ctx.helpers, "str_cmp") {
+        out += wasm_helper_str_cmp()
+    }
+    if wasm_list_has(ctx.helpers, "arr_sort_int") {
+        out += wasm_helper_arr_sort_int()
+    }
+    if wasm_list_has(ctx.helpers, "arr_sort_float") {
+        out += wasm_helper_arr_sort_float()
+    }
+    if wasm_list_has(ctx.helpers, "arr_sort_str") {
+        out += wasm_helper_arr_sort_str()
+    }
+    if wasm_list_has(ctx.helpers, "str_find") ||
+        wasm_list_has(ctx.helpers, "str_index_of") {
+        out += wasm_helper_str_index_of()
+    }
+    if wasm_list_has(ctx.helpers, "str_affix") {
+        out += wasm_helper_str_affix()
+    }
+    if wasm_list_has(ctx.helpers, "str_replace") {
+        out += wasm_helper_str_replace()
+    }
+    if wasm_list_has(ctx.helpers, "str_split") {
+        out += wasm_helper_str_split()
+    }
+    if wasm_list_has(ctx.helpers, "str_join") {
+        out += wasm_helper_str_join()
+    }
+    if wasm_list_has(ctx.helpers, "str_trim_case") {
+        out += wasm_helper_str_trim_case()
     }
     return out + generated
 }

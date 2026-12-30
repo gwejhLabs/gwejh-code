@@ -1,0 +1,17 @@
+// String indexing and slicing by character (UTF-8 aware),
+// matching the native character indices. Superset case:
+// `gw wasm` refuses both.
+print("abc"[1])
+print("héllo"[1])
+print("a😀b"[1])
+let s = "héllo"
+print(len(s))
+print(s[0])
+print(s[4])
+for i in range(len(s)) { print(s[i]) }
+print(s[1:3])
+print("hello"[:2])
+print("hello"[3:])
+print("hello"[:])
+print("abc"[5:9] + "!")
+print(substr(s, 1, 3))

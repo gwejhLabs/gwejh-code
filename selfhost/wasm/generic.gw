@@ -1,0 +1,575 @@
+// Part of the self-hosting Wasm backend (generic group):
+// monomorphization. Generic records and functions are kept as
+// template nodes at collect time and instantiated per concrete
+// type-argument list on first use: Box[int] becomes a plain
+// record Box__int (printed as Box[int] through its display
+// name), identity[int] a plain function identity__int, and a
+// generic method Box.map[T, U] on Box[int] a template
+// Box__int.map[U] instantiated per call. Type arguments are
+// inferred by unifying parameter type patterns with argument
+// types, or read from an explicit call name. Instantiation is
+// capped so a recursively growing generic refuses clearly
+// instead of looping. Not a standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "expr-infer-call.gw"
+import "expr-infer.gw"
+import "main-collect.gw"
+
+// The printed form of a resolved type: instantiated records
+// show their generic spelling again.
+fn wasm_type_display(ctx: WasmCtx, ty: str) -> str {
+    if wasm_is_array(ty) {
+        return "[" + wasm_type_display(ctx,
+            wasm_elem_type(ty)) + "]"
+    }
+    if wasm_is_map(ty) {
+        return "{str:" + wasm_type_display(ctx,
+            wasm_map_value_type(ty)) + "}"
+    }
+    if wasm_is_optional(ty) {
+        return wasm_type_display(ctx,
+            wasm_optional_inner(ty)) + "?"
+    }
+    if wasm_is_result(ty) {
+        let ok_ty = wasm_type_display(ctx,
+            wasm_result_ok_type(ty))
+        let err_ty = wasm_type_display(ctx,
+            wasm_result_err_type(ty))
+        if err_ty == "str" { return ok_ty + "!" }
+        return "(" + ok_ty + ", " + err_ty + ")!"
+    }
+    if wasm_is_tuple(ty) {
+        let parts: [str] = []
+        for elem in wasm_tuple_elems(ty) {
+            parts = append(parts, wasm_type_display(ctx, elem))
+        }
+        return "(" + join(parts, ", ") + ")"
+    }
+    if wasm_is_fn_type(ty) {
+        let parts: [str] = []
+        for param in wasm_fn_param_types(ty) {
+            parts = append(parts, wasm_type_display(ctx, param))
+        }
+        return "fn(" + join(parts, ", ") + ") -> " +
+            wasm_type_display(ctx, wasm_fn_ret_type(ty))
+    }
+    let pos_at = wasm_find_record(ctx, ty)
+    if pos_at >= 0 { return ctx.records[pos_at].display }
+    return ty
+}
+
+// Resolve a type text to the concrete spelling the rest of
+// the backend uses, instantiating generic records on the way.
+fn wasm_resolve_type(ctx: WasmCtx, ty: str) -> str {
+    let text = wasm_canon_type(trim(ty))
+    if text == "" { return "" }
+    if wasm_is_array(text) {
+        return "[" + wasm_resolve_type(ctx,
+            wasm_elem_type(text)) + "]"
+    }
+    if wasm_is_map(text) {
+        return "{str:" + wasm_resolve_type(ctx,
+            wasm_map_value_type(text)) + "}"
+    }
+    if wasm_is_optional(text) {
+        return wasm_resolve_type(ctx,
+            wasm_optional_inner(text)) + "?"
+    }
+    if wasm_is_result(text) {
+        let ok_ty = wasm_resolve_type(ctx,
+            wasm_result_ok_type(text))
+        let err_ty = wasm_resolve_type(ctx,
+            wasm_result_err_type(text))
+        if err_ty == "str" { return ok_ty + "!" }
+        return "(" + ok_ty + ", " + err_ty + ")!"
+    }
+    if wasm_is_tuple(text) {
+        let parts: [str] = []
+        for elem in wasm_tuple_elems(text) {
+            parts = append(parts, wasm_resolve_type(ctx, elem))
+        }
+        return "(" + join(parts, ", ") + ")"
+    }
+    if wasm_is_fn_type(text) {
+        let parts: [str] = []
+        for param in wasm_fn_param_types(text) {
+            parts = append(parts, wasm_resolve_type(ctx, param))
+        }
+        return "fn(" + join(parts, ", ") + ") -> " +
+            wasm_resolve_type(ctx, wasm_fn_ret_type(text))
+    }
+    if wasm_is_generic_type(text) {
+        return wasm_instantiate_record(ctx, text)
+    }
+    return text
+}
+
+// Deep-copy a node tree, substituting type parameters in the
+// type texts it carries (parameters, returns, annotations,
+// record literals, explicit generic calls).
+fn wasm_clone_subst(node: Node, params: [str],
+args: [str]) -> Node {
+    let text = node.text
+    let kind = node.kind
+    if kind == "param" || kind == "returns" ||
+        kind == "let" || kind == "const" || kind == "field" {
+        let rest = wasm_rest(node)
+        let space = index_of(rest, " ")
+        if kind == "returns" {
+            text = "returns " + wasm_subst_type(rest,
+                params, args)
+        } else if space >= 0 {
+            text = kind + " " + substr(rest, 0, space) + " " +
+                wasm_subst_type(substr(rest, space + 1,
+                    len(rest)), params, args)
+        }
+    } else if kind == "record-lit" {
+        text = "record-lit " + wasm_subst_type(wasm_rest(node),
+            params, args)
+    } else if kind == "call" {
+        text = "call " + wasm_subst_type(wasm_rest(node),
+            params, args)
+    }
+    let out = nd_at(node.pos, kind, text)
+    out.raw = node.raw
+    for kid in node.kids {
+        add(out, wasm_clone_subst(kid, params, args))
+    }
+    return out
+}
+
+// The name part and parameter list of a generic declaration
+// rest such as "Box[T,U]" or "Box.map[T,U]".
+fn wasm_generic_name_part(rest: str) -> str {
+    let open = index_of(rest, "[")
+    if open < 0 { return rest }
+    return substr(rest, 0, open)
+}
+
+fn wasm_generic_params(rest: str) -> [str] {
+    let open = index_of(rest, "[")
+    if open < 0 {
+        let empty: [str] = []
+        return empty
+    }
+    let close = index_of(rest, "]")
+    let inner = substr(rest, open + 1, close)
+    if inner == "" {
+        let empty: [str] = []
+        return empty
+    }
+    return wasm_split_top(inner)
+}
+
+fn wasm_gen_template(ctx: WasmCtx, base: str) -> int {
+    let i = 0
+    while i < len(ctx.gen_fns) {
+        if wasm_generic_name_part(wasm_rest(ctx.gen_fns[i])) ==
+            base {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn wasm_gen_record_template(ctx: WasmCtx, base: str) -> int {
+    let i = 0
+    while i < len(ctx.gen_records) {
+        if wasm_generic_name_part(
+            wasm_rest(ctx.gen_records[i])) == base {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn wasm_gen_cap(ctx: WasmCtx, what: str) -> void {
+    ctx.gen_count += 1
+    if ctx.gen_count > 128 {
+        wasm_fail("generic instantiation of " + what +
+            " (too many instantiations)")
+    }
+}
+
+// Instantiate a generic record type text such as Box[int];
+// returns the concrete record name.
+fn wasm_instantiate_record(ctx: WasmCtx, ty: str) -> str {
+    let base = wasm_generic_base(ty)
+    let raw_args = wasm_generic_args(ty)
+    let args: [str] = []
+    for arg in raw_args {
+        args = append(args, wasm_resolve_type(ctx, arg))
+    }
+    let mangled = wasm_mangle_type(base + "[" +
+        join(args, ",") + "]")
+    let i = 0
+    while i < len(ctx.records) {
+        if ctx.records[i].name == mangled { return mangled }
+        i += 1
+    }
+    let pos_at = wasm_gen_record_template(ctx, base)
+    if pos_at < 0 {
+        return wasm_fail("generic record " + ty)
+    }
+    let template = ctx.gen_records[pos_at]
+    let rest = wasm_rest(template)
+    if index_of(rest, " extends ") >= 0 ||
+        index_of(rest, " implements ") >= 0 {
+        return wasm_fail("generic record " + base +
+            " with inheritance")
+    }
+    let params = wasm_generic_params(rest)
+    if len(args) != len(params) {
+        return wasm_fail("generic record " + ty + " with " +
+            str(len(args)) + " type arguments")
+    }
+    wasm_gen_cap(ctx, ty)
+    let displays: [str] = []
+    for arg in args {
+        displays = append(displays, wasm_type_display(ctx, arg))
+    }
+    let field_names: [str] = []
+    let field_types: [str] = []
+    let defaults: [Node] = []
+    let has_default: [bool] = []
+    let empty_strs: [str] = []
+    // The placeholder goes in first so a self-referential
+    // field type resolves to this same instantiation.
+    ctx.records = append(ctx.records, WasmRecord{
+        name: mangled, field_names: field_names,
+        field_types: field_types, defaults: defaults,
+        has_default: has_default,
+        display: base + "[" + join(displays, ",") + "]",
+        parent: "", ifaces: empty_strs, hierarchy: false})
+    let record_at = len(ctx.records) - 1
+    for kid in template.kids {
+        if kid.kind != "field" { continue }
+        let frest = wasm_rest(kid)
+        let fspace = index_of(frest, " ")
+        field_names = append(field_names,
+            substr(frest, 0, fspace))
+        field_types = append(field_types, wasm_resolve_type(
+            ctx, wasm_subst_type(substr(frest, fspace + 1,
+                len(frest)), params, args)))
+        if len(kid.kids) > 0 && kid.kids[0].kind == "default" {
+            defaults = append(defaults, wasm_clone_subst(
+                kid.kids[0].kids[0], params, args))
+            has_default = append(has_default, true)
+        } else {
+            defaults = append(defaults,
+                nd_at(0, "none", "none"))
+            has_default = append(has_default, false)
+        }
+    }
+    ctx.records[record_at].field_names = field_names
+    ctx.records[record_at].field_types = field_types
+    ctx.records[record_at].defaults = defaults
+    ctx.records[record_at].has_default = has_default
+    // Methods: fully determined ones become concrete
+    // functions; ones with their own parameters stay
+    // templates keyed by the concrete record name.
+    let templates: [Node] = []
+    for node in ctx.gen_fns {
+        templates = append(templates, node)
+    }
+    for node in templates {
+        let nrest = wasm_rest(node)
+        let name_part = wasm_generic_name_part(nrest)
+        if !starts_with(name_part, base + ".") { continue }
+        let mname = substr(name_part, len(base) + 1,
+            len(name_part))
+        let all_params = wasm_generic_params(nrest)
+        if len(all_params) < len(params) {
+            return wasm_fail("generic method " + name_part)
+        }
+        let extra: [str] = []
+        let j = len(params)
+        while j < len(all_params) {
+            extra = append(extra, all_params[j])
+            j += 1
+        }
+        let cloned = wasm_clone_subst(node, params, args)
+        if len(cloned.kids) > 0 &&
+            cloned.kids[0].kind == "param" {
+            cloned.kids[0].text = "param self " + mangled
+        }
+        if len(extra) == 0 {
+            cloned.text = (starts_with(node.text, "async ") ?
+                "async fn " : "fn ") + mangled + "." + mname
+            if wasm_find_fn(ctx, mangled + "." + mname) < 0 {
+                wasm_collect_fn(ctx, cloned)
+            }
+        } else {
+            cloned.text = "fn " + mangled + "." + mname +
+                "[" + join(extra, ",") + "]"
+            if wasm_gen_template(ctx,
+                mangled + "." + mname) < 0 {
+                ctx.gen_fns = append(ctx.gen_fns, cloned)
+            }
+        }
+    }
+    return mangled
+}
+
+// Instantiate a generic function template; returns the
+// concrete function name.
+fn wasm_instantiate_fn(ctx: WasmCtx, template: Node,
+args: [str]) -> str {
+    let rest = wasm_rest(template)
+    let name_part = wasm_generic_name_part(rest)
+    let params = wasm_generic_params(rest)
+    if len(args) != len(params) {
+        return wasm_fail("generic function " + name_part +
+            " with " + str(len(args)) + " type arguments")
+    }
+    let tags: [str] = []
+    for arg in args {
+        tags = append(tags, wasm_mangle_type(arg))
+    }
+    let concrete = name_part + "__" + join(tags, "__")
+    if wasm_find_fn(ctx, concrete) >= 0 { return concrete }
+    wasm_gen_cap(ctx, name_part)
+    let cloned = wasm_clone_subst(template, params, args)
+    cloned.text = (starts_with(template.text, "async ") ?
+        "async fn " : "fn ") + concrete
+    wasm_collect_fn(ctx, cloned)
+    return concrete
+}
+
+// Unify a parameter type pattern with a concrete argument
+// type, binding type parameters in bound (parallel to
+// params, "" while unbound).
+fn wasm_unify(ctx: WasmCtx, pattern: str, concrete: str,
+params: [str], bound: [str]) -> [str] {
+    let i = 0
+    while i < len(params) {
+        if pattern == params[i] {
+            if bound[i] == "" {
+                let next: [str] = []
+                let j = 0
+                while j < len(bound) {
+                    next = append(next,
+                        j == i ? concrete : bound[j])
+                    j += 1
+                }
+                bound = next
+            } else if bound[i] != concrete {
+                wasm_fail("generic type parameter " + params[i] +
+                    ": expected " + bound[i] + ", got " +
+                    concrete)
+            }
+            return bound
+        }
+        i += 1
+    }
+    if !wasm_type_mentions(pattern, params) {
+        if !wasm_type_fits(ctx, concrete,
+            wasm_resolve_type(ctx, pattern)) {
+            wasm_fail("generic argument: expected " + pattern +
+                ", got " + concrete)
+        }
+        return bound
+    }
+    if wasm_is_array(pattern) && wasm_is_array(concrete) {
+        return wasm_unify(ctx, wasm_elem_type(pattern),
+            wasm_elem_type(concrete), params, bound)
+    }
+    if wasm_is_map(pattern) && wasm_is_map(concrete) {
+        return wasm_unify(ctx, wasm_map_value_type(pattern),
+            wasm_map_value_type(concrete), params, bound)
+    }
+    if wasm_is_optional(pattern) &&
+        wasm_is_optional(concrete) {
+        return wasm_unify(ctx, wasm_optional_inner(pattern),
+            wasm_optional_inner(concrete), params, bound)
+    }
+    if wasm_is_result(pattern) && wasm_is_result(concrete) {
+        bound = wasm_unify(ctx, wasm_result_ok_type(pattern),
+            wasm_result_ok_type(concrete), params, bound)
+        return wasm_unify(ctx, wasm_result_err_type(pattern),
+            wasm_result_err_type(concrete), params, bound)
+    }
+    if wasm_is_tuple(pattern) && wasm_is_tuple(concrete) {
+        let pelems = wasm_tuple_elems(pattern)
+        let celems = wasm_tuple_elems(concrete)
+        if len(pelems) != len(celems) {
+            wasm_fail("generic argument: expected " + pattern +
+                ", got " + concrete)
+        }
+        i = 0
+        while i < len(pelems) {
+            bound = wasm_unify(ctx, pelems[i], celems[i],
+                params, bound)
+            i += 1
+        }
+        return bound
+    }
+    if wasm_is_fn_type(pattern) && wasm_is_fn_type(concrete) {
+        let pparams = wasm_fn_param_types(pattern)
+        let cparams = wasm_fn_param_types(concrete)
+        if len(pparams) != len(cparams) {
+            wasm_fail("generic argument: expected " + pattern +
+                ", got " + concrete)
+        }
+        i = 0
+        while i < len(pparams) {
+            bound = wasm_unify(ctx, pparams[i], cparams[i],
+                params, bound)
+            i += 1
+        }
+        return wasm_unify(ctx, wasm_fn_ret_type(pattern),
+            wasm_fn_ret_type(concrete), params, bound)
+    }
+    if wasm_is_generic_type(pattern) {
+        // The concrete side is the mangled record name; its
+        // display spelling carries the type arguments.
+        let display = wasm_type_display(ctx, concrete)
+        if wasm_is_generic_type(display) &&
+            wasm_generic_base(display) ==
+                wasm_generic_base(pattern) {
+            let pargs = wasm_generic_args(pattern)
+            let cargs = wasm_generic_args(display)
+            if len(pargs) != len(cargs) {
+                wasm_fail("generic argument: expected " +
+                    pattern + ", got " + concrete)
+            }
+            i = 0
+            while i < len(pargs) {
+                bound = wasm_unify(ctx, pargs[i],
+                    wasm_resolve_type(ctx, cargs[i]),
+                    params, bound)
+                i += 1
+            }
+            return bound
+        }
+    }
+    wasm_fail("generic argument: expected " + pattern +
+        ", got " + concrete)
+    return bound
+}
+
+// Expand spread arguments of a literal array; a spread of
+// anything else needs a rest parameter, outside the subset.
+fn wasm_expand_args(ctx: WasmCtx, args: [Node]) -> [Node] {
+    let out: [Node] = []
+    for arg in args {
+        if arg.kind == "spread" {
+            let inner = arg.kids[0]
+            if inner.kind != "array" {
+                wasm_fail("spread of a non-literal array " +
+                    "(rest parameter)")
+            }
+            for kid in inner.kids {
+                if kid.kind == "spread" {
+                    wasm_fail("nested spread argument")
+                }
+                out = append(out, kid)
+            }
+        } else {
+            out = append(out, arg)
+        }
+    }
+    return out
+}
+
+// The concrete function for a generic call node, or "" when
+// the call is not to a generic function.
+fn wasm_generic_call_target(ctx: WasmCtx, node: Node) -> str {
+    let rest = wasm_rest(node)
+    let base = wasm_generic_name_part(rest)
+    let pos_at = wasm_gen_template(ctx, base)
+    if pos_at < 0 {
+        if index_of(rest, "[") >= 0 {
+            return wasm_fail("generic function " + rest)
+        }
+        return ""
+    }
+    let template = ctx.gen_fns[pos_at]
+    let params = wasm_generic_params(wasm_rest(template))
+    if index_of(rest, "[") >= 0 {
+        let args: [str] = []
+        for arg in wasm_generic_args(rest) {
+            args = append(args, wasm_resolve_type(ctx, arg))
+        }
+        return wasm_instantiate_fn(ctx, template, args)
+    }
+    let patterns: [str] = []
+    for kid in template.kids {
+        if kid.kind == "param" {
+            let prest = wasm_rest(kid)
+            let space = index_of(prest, " ")
+            patterns = append(patterns, substr(prest,
+                space + 1, len(prest)))
+        }
+    }
+    let args = wasm_expand_args(ctx, node.kids)
+    let bound: [str] = []
+    for param in params {
+        bound = append(bound, "")
+    }
+    let i = 0
+    while i < len(args) && i < len(patterns) {
+        let arg_ty = wasm_infer(ctx, args[i], "")
+        bound = wasm_unify(ctx, patterns[i], arg_ty, params,
+            bound)
+        i += 1
+    }
+    for value in bound {
+        if value == "" {
+            return wasm_fail("generic function " + base +
+                " (type parameter cannot be inferred)")
+        }
+    }
+    return wasm_instantiate_fn(ctx, template, bound)
+}
+
+// The concrete function for a method call, instantiating a
+// generic method template when needed, or "".
+fn wasm_method_target(ctx: WasmCtx, record_ty: str,
+mname: str, args: [Node]) -> str {
+    if wasm_find_fn(ctx, record_ty + "." + mname) >= 0 {
+        return record_ty + "." + mname
+    }
+    let pos_at = wasm_gen_template(ctx, record_ty + "." + mname)
+    if pos_at < 0 { return "" }
+    let template = ctx.gen_fns[pos_at]
+    let params = wasm_generic_params(wasm_rest(template))
+    let patterns: [str] = []
+    let seen_self = false
+    for kid in template.kids {
+        if kid.kind == "param" {
+            if !seen_self {
+                seen_self = true
+                continue
+            }
+            let prest = wasm_rest(kid)
+            let space = index_of(prest, " ")
+            patterns = append(patterns, substr(prest,
+                space + 1, len(prest)))
+        }
+    }
+    let bound: [str] = []
+    for param in params {
+        bound = append(bound, "")
+    }
+    let i = 0
+    while i < len(args) && i < len(patterns) {
+        let arg_ty = wasm_infer(ctx, args[i], "")
+        bound = wasm_unify(ctx, patterns[i], arg_ty, params,
+            bound)
+        i += 1
+    }
+    for value in bound {
+        if value == "" {
+            return wasm_fail("generic method " + mname +
+                " (type parameter cannot be inferred)")
+        }
+    }
+    return wasm_instantiate_fn(ctx, template, bound)
+}

@@ -1,0 +1,45 @@
+// Generic records and functions, monomorphized per
+// instantiation. Superset case: `gw wasm` refuses generics,
+// so check-wasm.sh compares against `gw run`.
+fn identity[T](x: T) -> T = x
+fn first[T](xs: [T]) -> T = xs[0]
+fn pair[A, B](a: A, b: B) -> (A, B) = (a, b)
+fn apply[T, U](x: T, f: fn(T) -> U) -> U = f(x)
+
+record Box[T] {
+    value: T,
+    fn get() -> T = self.value
+    fn map[U](f: fn(T) -> U) -> Box[U] {
+        return Box[U]{value: f(self.value)}
+    }
+}
+
+record Shelf {
+    box: Box[int],
+    name: str
+}
+
+print(identity(42))
+print(identity("hello"))
+print(identity[int](7))
+print(first([10, 20]))
+print(first(["a", "b"]))
+let p = pair(1, "one")
+print(p[0])
+print(p[1])
+print(apply(21, fn(x: int) -> int = x * 2))
+let b: Box[int] = Box[int]{value: 5}
+print(b)
+print(b.get())
+print(b.value)
+let c = b.map(fn(x: int) -> str = "n=" + str(x))
+print(c.get())
+let nested: Box[Box[str]] =
+    Box[Box[str]]{value: Box[str]{value: "inside"}}
+print(nested)
+print(nested.value.value)
+let shelf = Shelf{box: Box[int]{value: 9}, name: "s"}
+print(shelf)
+print(shelf.box.get())
+let boxes: [Box[str]] = [Box[str]{value: "a"}]
+print(boxes)

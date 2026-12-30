@@ -74,13 +74,12 @@ args: [Node]) -> str {
 
 fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     let name = wasm_rest(node)
-    let args = node.kids
+    let args = wasm_expand_args(ctx, node.kids)
     let bound = wasm_scope_lookup(ctx, name)
     if bound != "" {
         let ty = wasm_bound_type(bound)
-        let wat = wasm_bound_wat(bound)
         return wasm_closure_call(ctx, ty,
-            "    local.get " + wat + "\n", args)
+            wasm_var_load(ctx, bound), args)
     }
     let const_at = wasm_find_const(ctx, name)
     if const_at >= 0 && wasm_is_fn_type(ctx.consts[const_at].ty) {
@@ -127,6 +126,11 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
                 "    else\n" +
                 "      i64.const 1\n" +
                 "    end\n"
+        }
+        if ty == "str" {
+            wasm_need_helper(ctx, "str_char_len")
+            return wasm_expr(ctx, args[0], "") +
+                "    call $gw_str_char_len\n"
         }
         return wasm_expr(ctx, args[0], "") +
             "    i32.load\n    i64.extend_i32_u\n"
@@ -298,7 +302,134 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         return wasm_expr(ctx, args[0], "") +
             "    call $gw_map_clear\n"
     }
-    let func = ctx.fns[wasm_find_fn(ctx, name)]
+    if name == "concat" {
+        wasm_need_helper(ctx, "arr_concat")
+        let ty = wasm_infer(ctx, node, want)
+        return wasm_expr(ctx, args[0], ty) +
+            wasm_expr(ctx, args[1], ty) +
+            "    call $gw_arr_concat\n"
+    }
+    if name == "slice" {
+        wasm_need_helper(ctx, "arr_slice")
+        return wasm_expr(ctx, args[0], "") +
+            wasm_expr(ctx, args[1], "") +
+            wasm_expr(ctx, args[2], "") +
+            "    call $gw_arr_slice\n"
+    }
+    if name == "clamp" || name == "min" || name == "max" {
+        let ty = wasm_infer(ctx, args[0], "")
+        let a_tmp = wasm_temp(ctx, wasm_wat_type(ty))
+        let b_tmp = wasm_temp(ctx, wasm_wat_type(ty))
+        let lt = ty == "int" ? "i64.lt_s" : "f64.lt"
+        let gt = ty == "int" ? "i64.gt_s" : "f64.gt"
+        let wat = wasm_wat_type(ty)
+        if name == "min" || name == "max" {
+            let cmp = name == "min" ? lt : gt
+            return wasm_expr(ctx, args[0], "") +
+                "    local.set " + a_tmp + "\n" +
+                wasm_expr(ctx, args[1], "") +
+                "    local.set " + b_tmp + "\n" +
+                "    local.get " + a_tmp + "\n" +
+                "    local.get " + b_tmp + "\n" +
+                "    " + cmp + "\n" +
+                "    if (result " + wat + ")\n" +
+                "      local.get " + a_tmp + "\n" +
+                "    else\n" +
+                "      local.get " + b_tmp + "\n" +
+                "    end\n"
+        }
+        let c_tmp = wasm_temp(ctx, wat)
+        return wasm_expr(ctx, args[0], "") +
+            "    local.set " + a_tmp + "\n" +
+            wasm_expr(ctx, args[1], "") +
+            "    local.set " + b_tmp + "\n" +
+            wasm_expr(ctx, args[2], "") +
+            "    local.set " + c_tmp + "\n" +
+            "    local.get " + a_tmp + "\n" +
+            "    local.get " + b_tmp + "\n" +
+            "    " + lt + "\n" +
+            "    if (result " + wat + ")\n" +
+            "      local.get " + b_tmp + "\n" +
+            "    else\n" +
+            "      local.get " + a_tmp + "\n" +
+            "      local.get " + c_tmp + "\n" +
+            "      " + gt + "\n" +
+            "      if (result " + wat + ")\n" +
+            "        local.get " + c_tmp + "\n" +
+            "      else\n" +
+            "        local.get " + a_tmp + "\n" +
+            "      end\n" +
+            "    end\n"
+    }
+    if name == "substr" {
+        wasm_need_helper(ctx, "str_slice")
+        return wasm_expr(ctx, args[0], "") +
+            wasm_expr(ctx, args[1], "") +
+            wasm_expr(ctx, args[2], "") +
+            "    i32.const 1\n" +
+            "    call $gw_str_slice\n"
+    }
+    if name == "contains" {
+        wasm_need_helper(ctx, "str_contains")
+        return wasm_expr(ctx, args[0], "") +
+            wasm_expr(ctx, args[1], "") +
+            "    call $gw_str_contains\n"
+    }
+    if name == "starts_with" || name == "ends_with" {
+        wasm_need_helper(ctx, "str_affix")
+        let helper = name == "starts_with" ?
+            "$gw_str_starts" : "$gw_str_ends"
+        return wasm_expr(ctx, args[0], "") +
+            wasm_expr(ctx, args[1], "") +
+            "    call " + helper + "\n"
+    }
+    if name == "index_of" {
+        wasm_need_helper(ctx, "str_index_of")
+        return wasm_expr(ctx, args[0], "") +
+            wasm_expr(ctx, args[1], "") +
+            "    call $gw_str_index_of\n"
+    }
+    if name == "replace" {
+        wasm_need_helper(ctx, "str_replace")
+        return wasm_expr(ctx, args[0], "") +
+            wasm_expr(ctx, args[1], "") +
+            wasm_expr(ctx, args[2], "") +
+            "    call $gw_str_replace\n"
+    }
+    if name == "split" {
+        wasm_need_helper(ctx, "str_split")
+        return wasm_expr(ctx, args[0], "") +
+            wasm_expr(ctx, args[1], "") +
+            "    call $gw_str_split\n"
+    }
+    if name == "join" {
+        wasm_need_helper(ctx, "str_join")
+        return wasm_expr(ctx, args[0], "") +
+            wasm_expr(ctx, args[1], "") +
+            "    call $gw_str_join\n"
+    }
+    if name == "trim" {
+        wasm_need_helper(ctx, "str_trim_case")
+        return wasm_expr(ctx, args[0], "") +
+            "    call $gw_str_trim\n"
+    }
+    if name == "upper" || name == "lower" {
+        wasm_need_helper(ctx, "str_trim_case")
+        return wasm_expr(ctx, args[0], "") +
+            "    i32.const " + (name == "upper" ? "1" : "0") +
+            "\n" +
+            "    call $gw_str_case\n"
+    }
+    if name == "sort" {
+        let ty = wasm_infer(ctx, args[0], want)
+        let elem = wasm_elem_type(ty)
+        wasm_need_helper(ctx, "arr_sort_" + elem)
+        return wasm_expr(ctx, args[0], ty) +
+            "    call $gw_arr_sort_" + elem + "\n"
+    }
+    let target = wasm_generic_call_target(ctx, node)
+    if target == "" { target = name }
+    let func = ctx.fns[wasm_find_fn(ctx, target)]
     let out = ""
     let i = 0
     while i < len(func.param_types) {
@@ -310,5 +441,5 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         }
         i += 1
     }
-    return out + "    call " + wasm_fn_wat_name(name) + "\n"
+    return out + "    call " + wasm_fn_wat_name(target) + "\n"
 }

@@ -36,9 +36,12 @@
 // definition, references, rename, document symbols, and
 // semantic tokens) live in tools/*.gw and mirror the Rust
 // tools; git/registry package sources stay outside, as
-// does the native backend. The Wasm backend is the wasm.gw subset (records,
-// enums, maps, optionals, results, tuples, match, and closures
-// included; generic/inherited records and imports refused), and
+// does the native backend. The Wasm backend is the wasm.gw
+// subset (records, generics, inheritance/interfaces/traits,
+// imports, enums, maps, optionals, results, tuples, match,
+// closures with by-reference capture, slicing, spread, and
+// comprehensions included; async, externs, and rest
+// parameters refused), and
 // producing the first gwc binary still needs the Rust bootstrap
 // (or a gwc binary built earlier).
 //
@@ -105,6 +108,7 @@ import "wasm/types.gw"
 import "wasm/runtime.gw"
 import "wasm/runtime-float.gw"
 import "wasm/runtime-arr.gw"
+import "wasm/runtime-extra.gw"
 import "wasm/runtime-map.gw"
 import "wasm/runtime-obj.gw"
 import "wasm/runtime-eq.gw"
@@ -120,6 +124,8 @@ import "wasm/stmt-common.gw"
 import "wasm/stmt-match.gw"
 import "wasm/stmt.gw"
 import "wasm/main-collect.gw"
+import "wasm/generic.gw"
+import "wasm/import.gw"
 import "wasm/main.gw"
 
 fn gwc_usage() -> str {
