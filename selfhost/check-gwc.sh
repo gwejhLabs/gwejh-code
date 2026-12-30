@@ -131,18 +131,18 @@ for f in selfhost/bootstrap-src.gw \
     echo "ok run $f"
 done
 
-# The import corpus case has an import cycle: Rust and the
-# emitter accept it, the checker subset deliberately rejects
-# cycles (README), so it runs with --no-check.
+# The import corpus case has an import cycle: Rust, the
+# emitter, and the checker all load each file once and accept
+# it, so it runs through the checked path like the rest.
 run_bounded ./gw run selfhost/emit-cases/import/main.gw \
     > "$work/want.txt" 2> "$work/want.err" \
     || fail "gw run rejects import/main.gw"
-run_bounded "$B" run --no-check selfhost/emit-cases/import/main.gw \
+run_bounded "$B" run selfhost/emit-cases/import/main.gw \
     > "$work/got.txt" 2> "$work/got.err" \
-    || { cat "$work/got.txt" "$work/got.err" >&2; fail "B run --no-check rejects import/main.gw"; }
+    || { cat "$work/got.txt" "$work/got.err" >&2; fail "B run rejects import/main.gw"; }
 cmp -s "$work/want.txt" "$work/got.txt" \
-    || fail "B run --no-check output differs for import/main.gw"
-echo "ok run --no-check selfhost/emit-cases/import/main.gw"
+    || fail "B run output differs for import/main.gw"
+echo "ok run selfhost/emit-cases/import/main.gw"
 
 # Program arguments, stderr, and exit code forwarding.
 set +e

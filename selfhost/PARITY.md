@@ -4,7 +4,19 @@ Measured 2026-12-30 on the 1.7.2 lane A branch with
 `sh selfhost/measure-parity.sh`: emitter pass=17 reject=25 wrong=0 skip=4
 of 42 measured examples (46 in total); checker agree=46 disagree=0 of 46.
 Emit corpus: 76 positive cases match `gw run` byte for byte, 45 negative
-cases rejected clearly. Bootstrap stage 2 reaches the fixed point:
+cases rejected clearly. Checker parity was re-measured the same day on
+the gw173-j branch (gwc built from gwc.gw against `gw check`, verdict
+only): agree=128 disagree=0 over examples/*.gw (48) plus guide.gw and
+guide-mini.gw, selfhost/emit-cases/*.gw (77), and the cyclic
+emit-cases/import/main.gw; the 120 negative selfhost/cases/*.gw are
+rejected by both with the same core message, and checker verdicts also
+agree on emit-cases/reject/ (17) and emit-cases/reject-invalid/ (28).
+That closed the eight emit-valid checker rejections (array
+concatenation, Future[T]/Channel[T] annotations, str_ptr, std record
+field defaults such as Queue.head) plus inferred returns tracking
+locals, for-pair over maps yielding int index and str key, import
+cycles loading once like Rust, and a complete builtin signature
+table (241 names: argument types, arity, result type). Bootstrap stage 2 reaches the fixed point:
 compiler A (built by the Rust `gw`) emits the emitter source, compiler B
 built from that C emits it again, and stage2.c == stage3.c byte for byte
 (1,466,642 bytes). Stage 3 probes pass 4/4 as-is files (checker, driver,

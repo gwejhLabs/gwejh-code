@@ -69,6 +69,10 @@ fn infer(c: Checker, node: Node) -> str {
         return "unknown"
     }
     if kind == "array" {
+        if len(node.kids) == 0 && !is_array_ty(expected) {
+            check_fail("cannot infer the type of an empty array; "
+                + "annotate it, as in let xs: [int] = []")
+        }
         if is_array_ty(expected) {
             let want_elem = elem_ty(expected)
             for kid in node.kids {
@@ -85,15 +89,26 @@ fn infer(c: Checker, node: Node) -> str {
         let elem = "unknown"
         for kid in node.kids {
             let ty = "unknown"
-            if kid.kind == "var" && header_rest(kid) == "none"
+            if (kid.kind == "array" || kid.kind == "map")
+                && len(kid.kids) == 0 {
+                ty = kid.kind == "array" ? "[unknown]"
+                    : "{str:unknown}"
+            } else if kid.kind == "var" && header_rest(kid) == "none"
                 && is_optional_ty(elem) {
                 ty = elem
             } else {
                 ty = infer(c, kid)
             }
             if kid.kind == "spread" && is_array_ty(ty) { ty = elem_ty(ty) }
-            if elem == "unknown" {
-                elem = ty
+            if elem == "unknown" || elem == "[unknown]"
+                || elem == "{str:unknown}" {
+                if ty != "[unknown]" && ty != "{str:unknown}" {
+                    elem = ty
+                } else if elem == "unknown" {
+                    elem = ty
+                }
+            } else if ty == "[unknown]" || ty == "{str:unknown}" {
+                // Empty literal element adopts the element type.
             } else if elem != ty && known(elem) && known(ty)
                 && !has_type_var_c(c, elem)
                 && !has_type_var_c(c, ty) {
@@ -116,6 +131,14 @@ fn infer(c: Checker, node: Node) -> str {
                 }
             }
         }
+        if elem == "[unknown]" {
+            check_fail("cannot infer the type of an empty array; "
+                + "annotate it, as in let xs: [int] = []")
+        }
+        if elem == "{str:unknown}" {
+            check_fail("cannot infer the type of an empty map; "
+                + "annotate it, as in let m: {str:int} = {}")
+        }
         return "[" + elem + "]"
     }
     if kind == "tuple" {
@@ -133,6 +156,10 @@ fn infer(c: Checker, node: Node) -> str {
         return "(" + join(items, ", ") + ")"
     }
     if kind == "map" {
+        if len(node.kids) == 0 && !is_map_ty(expected) {
+            check_fail("cannot infer the type of an empty map; "
+                + "annotate it, as in let m: {str:int} = {}")
+        }
         if is_map_ty(expected) {
             let want_value = map_value_ty(expected)
             for entry in node.kids {
@@ -147,18 +174,36 @@ fn infer(c: Checker, node: Node) -> str {
         for entry in node.kids {
             expect_ty(c, "map key", "str", infer(c, entry.kids[0]))
             let ty = "unknown"
-            if entry.kids[1].kind == "var"
+            if (entry.kids[1].kind == "array"
+                || entry.kids[1].kind == "map")
+                && len(entry.kids[1].kids) == 0 {
+                ty = entry.kids[1].kind == "array" ? "[unknown]"
+                    : "{str:unknown}"
+            } else if entry.kids[1].kind == "var"
                 && header_rest(entry.kids[1]) == "none"
                 && is_optional_ty(value) {
                 ty = value
             } else {
                 ty = infer(c, entry.kids[1])
             }
-            if value == "unknown" {
-                value = ty
-            } else {
+            if value == "unknown" || value == "[unknown]"
+                || value == "{str:unknown}" {
+                if ty != "[unknown]" && ty != "{str:unknown}" {
+                    value = ty
+                } else if value == "unknown" {
+                    value = ty
+                }
+            } else if ty != "[unknown]" && ty != "{str:unknown}" {
                 expect_ty(c, "map value", value, ty)
             }
+        }
+        if value == "[unknown]" {
+            check_fail("cannot infer the map value type; "
+                + "annotate it, as in let m: {str:[int]} = {}")
+        }
+        if value == "{str:unknown}" {
+            check_fail("cannot infer the map value type; "
+                + "annotate it, as in let m: {str:{str:int}} = {}")
         }
         return "{str:" + value + "}"
     }
@@ -234,10 +279,20 @@ fn infer(c: Checker, node: Node) -> str {
         }
         if base == "str" { return "str" }
         if base == "bytes" { return "int" }
-        if starts_with(base, "(") && node.kids[1].kind == "int" {
-            let items = split(substr(base, 1, len(base) - 1), ", ")
+        if starts_with(base, "(") && ends_with(base, ")") {
+            if node.kids[1].kind != "int" {
+                check_fail("tuple index must be a literal, as in "
+                    + "pair[0]")
+            }
+            let items = check_split_top(
+                substr(base, 1, len(base) - 1))
             let idx = int(header_rest(node.kids[1]))
-            if idx >= 0 && idx < len(items) { return items[idx] }
+            if idx < 0 || idx >= len(items) {
+                check_fail("tuple has " + str(len(items))
+                    + " values, index " + str(idx)
+                    + " is out of range")
+            }
+            return items[idx]
         }
         return "unknown"
     }
@@ -332,6 +387,9 @@ fn infer(c: Checker, node: Node) -> str {
         let no_maybe = c.maybe_moved
         merge_moved(c, before_moved, [yes_moved, no_moved],
             [yes_maybe, no_maybe])
+        if yes == "void" || no == "void" {
+            check_fail("cannot use void as a value")
+        }
         if expected != "" {
             expect_ty(c, "ternary branches", expected, yes)
             expect_ty(c, "ternary branches", expected, no)
@@ -362,7 +420,7 @@ fn infer(c: Checker, node: Node) -> str {
         let method = word_at(node.text, 1)
         let base = infer(c, node.kids[0])
         let record = is_optional_ty(base) ? substr(base, 0, len(base) - 1) : base
-        if starts_with(base, "Channel<") {
+        if starts_with(base, "Channel[") {
             let elem = substr(base, 8, len(base) - 1)
             if method == "send" {
                 if len(node.kids) != 2 {
@@ -375,7 +433,7 @@ fn infer(c: Checker, node: Node) -> str {
             if method == "recv" { return elem }
             if method == "close" { return "void" }
         }
-        if starts_with(base, "Future<") && method == "await" {
+        if starts_with(base, "Future[") && method == "await" {
             return substr(base, 7, len(base) - 1)
         }
         let target = ""
@@ -410,7 +468,9 @@ fn infer(c: Checker, node: Node) -> str {
             let arg_types = infer_args(c, node, 1, wants)
             let ret = check_sig_args(c, target, c.fns[target],
                 arg_types, true, gen_params, gen_args)
-            if kind == "opt-method" && known(ret) {
+            if (kind == "opt-method"
+                || word_at(node.text, 2) == "optional")
+                && known(ret) && !is_optional_ty(ret) {
                 return ret + "?"
             }
             return ret
@@ -424,7 +484,7 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "await" {
         let ty = infer(c, node.kids[0])
-        if starts_with(ty, "Future<") && ends_with(ty, ">") {
+        if starts_with(ty, "Future[") && ends_with(ty, "]") {
             return substr(ty, 7, len(ty) - 1)
         }
         if known(ty) {

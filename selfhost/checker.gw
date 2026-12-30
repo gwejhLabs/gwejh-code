@@ -10,16 +10,16 @@
 //
 // Import relatif berkas .gw diikuti transitif: path relatif terhadap
 // berkas pengimpor, deklarasi fungsi/const/record/enum/extern dari
-// semua berkas digabung, siklus dan berkas hilang ditolak, berkas
-// yang sama lewat dua jalur hanya dimuat sekali. Import std:
+// semua berkas digabung, berkas hilang ditolak, berkas yang
+// sama lewat dua jalur atau siklus hanya dimuat sekali seperti
+// compiler Rust. Import std:
 // yang dikenal diterima dan argumennya dicek dari tabel
 // signature std, pkg: diikuti
 // dari .gw-packages ke atas seperti compiler.
 // belum didukung dan ditolak sebagai unsupported.
 //
 // Di luar subset lain (disebut apa adanya, bukan diam-diam lulus):
-// builtin di luar tabel di bawah dikenal namanya tapi tipenya
-// unknown, metode pada tipe unknown tidak dicek, optional/result
+// metode pada tipe unknown tidak dicek, optional/result
 // hanya dasar, tidak ada cek exhaustiveness match (compiler Rust
 // pun menerima match enum yang kurang varian) atau kode mati.
 // Integritas deklarasi dicek penuh seperti compiler: tabrakan
@@ -48,7 +48,12 @@
 // fields and literal defaults, await/channel/pointer builtin
 // argument checks, ownership (move/borrow with branch merging
 // and loop boundaries), and effects (needs/provide) are also
-// checked against the Rust checker; see selfhost/cases/.
+// checked against the Rust checker; see selfhost/cases/. Every
+// builtin name carries its Rust signature (argument types,
+// arity, and result type) in the builtin_sig table, array
+// concatenation and Future[T]/Channel[T] annotations match the
+// source spelling, inferred returns track locals, and std
+// record field defaults (Queue.head and friends) are honoured.
 //
 // The checker body lives in selfhost/checker/*.gw, split along
 // declaration boundaries into short modules so each file is cheap

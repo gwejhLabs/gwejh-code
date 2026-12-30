@@ -30,9 +30,7 @@ fn is_core_builtin(name: str) -> bool {
 // Nama builtin penuh compiler: terlarang untuk deklarasi
 // record/enum/const/extern (fungsi dan lokal hanya builtin inti).
 fn is_decl_builtin(name: str) -> bool {
-    return is_builtin(name) || name in ["https_request", "udp_bind",
-        "udp_send", "udp_recv", "str_ptr", "chr", "ord", "spawn",
-        "channel"]
+    return is_builtin(name)
 }
 
 // Satu namespace untuk semua nama: lokal sekitar yang terikat,
@@ -201,7 +199,8 @@ fn is_builtin(name: str) -> bool {
         "ptr_read_int", "ptr_read_ptr", "ptr_str", "ptr_to_int",
         "ptr_write_byte", "ptr_write_float", "ptr_write_int",
         "ptr_write_ptr", "gc_collect", "gc_stats",
-        "gc_set_threshold", "chr", "ord"]
+        "gc_set_threshold", "chr", "ord", "channel", "https_request",
+        "spawn", "str_ptr"]
     return name in names
 }
 
@@ -354,6 +353,9 @@ fn infer_args(c: Checker, node: Node, start: int,
         if want != "" && has_type_var_c(c, want) { want = "" }
         let kid = node.kids[i]
         let ty = infer_expect(c, kid, want)
+        if ty == "void" {
+            check_fail("cannot use void as a value")
+        }
         if kid.kind == "spread" && is_array_ty(ty) {
             ty = elem_ty(ty)
         }

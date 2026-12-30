@@ -240,11 +240,9 @@ error cases in `cases/` + 33 generated import/std/pkg cases:
   variable inside a lambda; and a typed `catch` binding used at the
   wrong type.
 
-One generated case is not agreement. An import cycle is rejected
-by `checker.gw` with a message that spells the cycle out
-(`import cycle detected: a.gw -> b.gw -> a.gw`), while the Rust
-loader loads each file once and accepts the cycle. The subset is
-deliberately stricter there. The other cases require the same
+Import cycles agree too: both loaders load each file once and
+accept the cycle, including cross-file mutual recursion. The
+cases require the same
 verdict from both checkers, and for rejected programs the same
 core message as a substring — not the same full text, and not the
 same position information.

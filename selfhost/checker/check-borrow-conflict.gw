@@ -72,7 +72,13 @@ fn check_stmt(c: Checker, node: Node) -> void {
     if kind == "let" {
         let name = word_at(node.text, 1)
         let annotation = after_words(node.text, 1)
+        if annotation == "void" {
+            check_fail("variable '" + name + "' cannot be void")
+        }
         let ty = infer_expect(c, node.kids[0], annotation)
+        if ty == "void" {
+            check_fail("cannot use void as a value")
+        }
         if annotation != "" {
             expect_ty(c, "let annotation", annotation, ty)
             bind_local(c, name, annotation)
@@ -218,7 +224,10 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let bound = "unknown"
         if is_array_ty(source) { bound = elem_ty(source) }
         if is_map_ty(source) { bound = "str" }
-        if source == "str" { bound = "str" }
+        if known(source) && !is_array_ty(source)
+            && !is_map_ty(source) {
+            check_fail("expected an array or map, got " + source)
+        }
         let outer = c.env_names
         let base_moved = c.moved
         let base_maybe = c.maybe_moved
@@ -243,8 +252,12 @@ fn check_stmt(c: Checker, node: Node) -> void {
             second = elem_ty(source)
         }
         if is_map_ty(source) {
-            first = "str"
-            second = map_value_ty(source)
+            first = "int"
+            second = "str"
+        }
+        if known(source) && !is_array_ty(source)
+            && !is_map_ty(source) {
+            check_fail("expected an array or map, got " + source)
         }
         let outer = c.env_names
         let base_moved = c.moved
@@ -406,6 +419,28 @@ fn check_stmt(c: Checker, node: Node) -> void {
 fn scan_return_ty(c: Checker, node: Node) -> str {
     if node.kind == "return" && len(node.kids) > 0 {
         return infer(c, node.kids[0])
+    }
+    if node.kind == "let" && len(node.kids) > 0 {
+        let annotation = after_words(node.text, 1)
+        let ty = infer_expect(c, node.kids[0], annotation)
+        env_bind(c, word_at(node.text, 1),
+            annotation == "" ? ty : annotation)
+        return ""
+    }
+    if node.kind == "for" && len(node.kids) > 0 {
+        let source = infer(c, node.kids[0])
+        let bound = "unknown"
+        if is_array_ty(source) { bound = elem_ty(source) }
+        if is_map_ty(source) { bound = "str" }
+        env_bind(c, header_rest(node), bound)
+    }
+    if node.kind == "for-pair" && len(node.kids) > 0 {
+        let source = infer(c, node.kids[0])
+        let second = "unknown"
+        if is_array_ty(source) { second = elem_ty(source) }
+        if is_map_ty(source) { second = "str" }
+        env_bind(c, word_at(node.text, 1), "int")
+        env_bind(c, word_at(node.text, 2), second)
     }
     for kid in node.kids {
         let ty = scan_return_ty(c, kid)

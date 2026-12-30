@@ -1,0 +1,1 @@
+extern 'f' parameter 'xs': FFI supports int, float, bool, str, ptr, record structs, and fn callbacks, got [int]

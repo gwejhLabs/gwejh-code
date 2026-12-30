@@ -33,17 +33,7 @@ fn check_canon_path(path: str) -> str {
 
 fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
     let canon = check_canon_path(path)
-    let cycle_at = array_index(loader.stack, canon)
-    if cycle_at >= 0 {
-        let names: [str] = []
-        let i = cycle_at
-        while i < len(loader.stack) {
-            names = append(names, path_basename(loader.stack[i]))
-            i += 1
-        }
-        names = append(names, path_basename(canon))
-        check_fail("import cycle detected: " + join(names, " -> "))
-    }
+    if canon in loader.stack { return }
     if canon in loader.done { return }
     let module = parse_module_text(read_file(path))
     if module.kind == "error" {

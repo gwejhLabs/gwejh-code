@@ -1,0 +1,3 @@
+interface Speaker { fn speak() -> str }
+record Dog implements Speaker { label: str }
+print(Dog{label: "Bimo"}.label)

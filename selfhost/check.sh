@@ -8,7 +8,8 @@
 #    error cases in selfhost/cases/ are rejected by both with the
 #    same core message (first line of cases/<name>.txt), and relative
 #    multi-file imports are followed transitively; known std: and
-#    pkg: from .gw-packages are accepted, cycles/missing rejected.
+#    pkg: from .gw-packages are accepted, cycles load once like
+#    the Rust compiler, missing imports rejected.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -78,7 +79,19 @@ examples/stock.gw
 examples/voucher.gw examples/wasm.gw examples/wasm2.gw
 examples/wasm3.gw examples/wasm4.gw examples/wasm5.gw
 examples/wasm6.gw examples/wasm7.gw examples/wasm8.gw
-examples/wasm9.gw examples/wasm10.gw guide.gw guide-mini.gw
+examples/wasm9.gw examples/wasm10.gw examples/wasm11.gw
+examples/wasm12.gw examples/async-bool-void.gw
+examples/optional-record.gw guide.gw guide-mini.gw
+selfhost/emit-cases/01-array-int.gw
+selfhost/emit-cases/13-record-array.gw
+selfhost/emit-cases/14-map-nested-record.gw
+selfhost/emit-cases/24-async-spawn.gw
+selfhost/emit-cases/25-async-channel.gw
+selfhost/emit-cases/27-ffi-record.gw
+selfhost/emit-cases/29-std-import.gw
+selfhost/emit-cases/33-async-bool-void.gw
+selfhost/emit-cases/37-inferred-return.gw
+selfhost/emit-cases/import/main.gw
 examples/cashier-project/main.gw examples/notes-project/main.gw
 examples/notes-project/notes_test.gw selfhost/lexer.gw
 selfhost/parser.gw selfhost/emit.gw selfhost/checker.gw
@@ -130,14 +143,13 @@ EOF
 grep -qx 'ok' /tmp/gw-check-out.txt
 count=$((count + 1))
 
-# Import cycles are rejected by checker.gw (the Rust compiler loads
-# each file once so it accepts cycles; the subset checker is stricter).
+# Import cycles load each file once and are accepted, matching
+# the Rust compiler (cross-file mutual recursion included).
 printf 'import "b.gw"\nfn fa() -> int = fb()\nprint(fa())\n' > /tmp/gw-check-import/a.gw
 printf 'import "a.gw"\nfn fb() -> int = 1\n' > /tmp/gw-check-import/b.gw
-if ./gw run selfhost/checker.gw -- /tmp/gw-check-import/a.gw > /tmp/gw-check-gw.txt 2>&1; then
-    echo "checker.gw must reject import cycle" >&2; exit 1
-fi
-grep -qF 'import cycle detected: a.gw -> b.gw -> a.gw' /tmp/gw-check-gw.txt
+./gw check /tmp/gw-check-import/a.gw
+./gw run selfhost/checker.gw -- /tmp/gw-check-import/a.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
 count=$((count + 1))
 
 # Missing imports are rejected by both with the same core message.

@@ -10,8 +10,19 @@ fn infer_binary(c: Checker, node: Node) -> str {
     let op = header_rest(node)
     let a = infer(c, node.kids[0])
     let b_want = op == "??" && is_optional_ty(a) ? a : ""
+    if op == "+" && is_array_ty(a) { b_want = a }
     let b = infer_expect(c, node.kids[1], b_want)
+    if op == "+" && is_array_ty(a) {
+        if b == a { return a }
+        check_fail("cannot apply '+' to " + a + " and " + b)
+    }
+    if a == "void" || b == "void" {
+        check_fail("cannot use void as a value")
+    }
     if op == "??" {
+        if known(a) && !is_optional_ty(a) {
+            check_fail("?? needs an optional on the left, got " + a)
+        }
         if is_optional_ty(a) {
             let inner = substr(a, 0, len(a) - 1)
             if known(b) && b != inner && b != a {
@@ -29,6 +40,9 @@ fn infer_binary(c: Checker, node: Node) -> str {
             expect_ty(c, "in element", "str", a)
         } else if is_map_ty(b) {
             expect_ty(c, "map key", "str", a)
+        } else if known(b) {
+            check_fail("cannot use 'in' with " + a + " and " + b
+                + "; use x in [..], key in map, or sub in text")
         }
         return "bool"
     }
@@ -169,7 +183,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         }
         let arg = len(arg_types) > 0 ? arg_types[0] : "unknown"
         if starts_with(arg, "fn() -> ") {
-            return "Future<" + substr(arg, 8, len(arg)) + ">"
+            return "Future[" + substr(arg, 8, len(arg)) + "]"
         }
         if known(arg) {
             check_fail("spawn needs a fn() -> T closure, got " + arg)
@@ -178,7 +192,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
     }
     if starts_with(name, "channel[") && ends_with(name, "]") {
         infer_args(c, node, 0, no_wants)
-        return "Channel<" + substr(name, 8, len(name) - 1) + ">"
+        return "Channel[" + substr(name, 8, len(name) - 1) + "]"
     }
     if name == "channel" {
         check_fail("channel needs a type argument, as in channel[int]()")
@@ -206,6 +220,10 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         return "unknown"
     }
     if name == "append" && len(node.kids) == 2 {
+        if node.kids[0].kind == "array"
+            && len(node.kids[0].kids) == 0 {
+            return "[" + infer(c, node.kids[1]) + "]"
+        }
         let base = infer(c, node.kids[0])
         if is_array_ty(base) {
             let elem = elem_ty(base)
@@ -247,35 +265,225 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
     }
     if is_builtin(name) {
         check_effect(c, builtin_effect(name), name)
-        // Pointer builtins have fixed signatures in the Rust
-        // checker; check their arguments with its message shape.
-        let ptr_wants: [str] = []
-        if name in ["ptr_alloc", "ptr_from_int"] {
-            ptr_wants = ["int"]
-        } else if name in ["ptr_free", "ptr_to_int", "ptr_is_null",
-            "ptr_str"] {
-            ptr_wants = ["ptr"]
-        } else if name in ["ptr_read_int", "ptr_read_byte",
-            "ptr_read_ptr", "ptr_read_float"] {
-            ptr_wants = ["ptr", "int"]
-        } else if name in ["ptr_write_int", "ptr_write_byte"] {
-            ptr_wants = ["ptr", "int", "int"]
-        } else if name == "ptr_write_float" {
-            ptr_wants = ["ptr", "int", "float"]
-        } else if name == "ptr_write_ptr" {
-            ptr_wants = ["ptr", "int", "ptr"]
+        if name in ["concat", "map_merge"] && len(node.kids) == 2 {
+            let base = infer(c, node.kids[0])
+            let ty = infer_expect(c, node.kids[1], base)
+            if name == "concat" && known(base)
+                && !is_array_ty(base) {
+                check_fail("concat expects arrays, got " + base)
+            }
+            if name == "map_merge" && known(base)
+                && !is_map_ty(base) {
+                check_fail("map_merge expects maps, got " + base)
+            }
+            expect_ty(c, name, base, ty)
+            return base
         }
-        let arg_types = infer_args(c, node, 0, ptr_wants)
+        if name in ["array_contains", "array_index", "get_or"]
+            && len(node.kids) >= 2 {
+            let base = infer(c, node.kids[0])
+            if known(base) && !is_array_ty(base) {
+                check_fail(name == "get_or"
+                    ? "get_or expects an array, got " + base
+                    : "'" + name + "' expects an array, got " + base)
+            }
+            let elem = is_array_ty(base) ? elem_ty(base) : "unknown"
+            if name == "get_or" {
+                if len(node.kids) != 3 {
+                    check_fail("'get_or' expects 3 arguments, got "
+                        + str(len(node.kids)))
+                }
+                expect_ty(c, name, "int", infer(c, node.kids[1]))
+                let ty = infer_expect(c, node.kids[2], elem)
+                expect_ty(c, name, elem, ty)
+                return elem
+            }
+            if len(node.kids) != 2 {
+                check_fail("'" + name + "' expects 2 arguments, got "
+                    + str(len(node.kids)))
+            }
+            let ty = infer_expect(c, node.kids[1], elem)
+            expect_ty(c, name, elem, ty)
+            return name == "array_contains" ? "bool" : "int"
+        }
+        let sig = builtin_sig(name)
+        if sig == "" {
+            let arg_types = infer_args(c, node, 0, no_wants)
+            return builtin_type(name, arg_types)
+        }
+        let parts = split(sig, ";")
+        let wants: [str] = []
+        let required = 0
+        let variadic = false
+        let wi = 1
+        while wi < len(parts) {
+            let want = parts[wi]
+            if want == "..." {
+                variadic = true
+                wants = append(wants, "")
+            } else if ends_with(want, "=") {
+                wants = append(wants,
+                    substr(want, 0, len(want) - 1))
+            } else {
+                required += 1
+                wants = append(wants, want)
+            }
+            wi += 1
+        }
+        let infer_wants: [str] = []
+        for want in wants {
+            infer_wants = append(infer_wants,
+                want == "unknown" ? "" : want)
+        }
+        let arg_types = infer_args(c, node, 0, infer_wants)
+        let total = variadic ? len(parts) - 2 : len(parts) - 1
+        if len(arg_types) < required
+            || (!variadic && len(arg_types) > total) {
+            if required == total {
+                let noun = total == 1 ? "argument" : "arguments"
+                check_fail("'" + name + "' expects " + str(total)
+                    + " " + noun + ", got " + str(len(arg_types)))
+            }
+            check_fail("'" + name + "' expects " + str(required)
+                + " to " + str(total) + " arguments, got "
+                + str(len(arg_types)))
+        }
         let pi = 0
-        while pi < len(ptr_wants) && pi < len(arg_types) {
-            expect_ty(c, name, ptr_wants[pi], arg_types[pi])
+        while pi < len(wants) && pi < len(arg_types) {
+            if wants[pi] != "" && wants[pi] != "unknown" {
+                expect_ty(c, name, wants[pi], arg_types[pi])
+            }
             pi += 1
         }
-        return builtin_type(name, arg_types)
+        let first = len(arg_types) > 0 ? arg_types[0] : "unknown"
+        if name in ["sort", "reverse", "unique", "shuffle",
+            "first_opt", "last_opt", "choice", "concat", "get_or",
+            "array_contains", "array_index"] && known(first)
+            && !is_array_ty(first) {
+            if name == "concat" {
+                check_fail("concat expects arrays, got " + first)
+            }
+            if name == "get_or" {
+                check_fail("get_or expects an array, got " + first)
+            }
+            check_fail("'" + name + "' expects an array, got "
+                + first)
+        }
+        if name == "sort" && is_array_ty(first)
+            && known(elem_ty(first))
+            && !(elem_ty(first) in ["int", "float", "str", "bool"])
+            && !map_has(c.enums, elem_ty(first)) {
+            check_fail("sort supports [int], [float], [str], "
+                + "[bool], [enum], got " + first)
+        }
+        if name == "map_merge" && known(first) && !is_map_ty(first) {
+            check_fail("map_merge expects maps, got " + first)
+        }
+        if name in ["map_has", "map_keys", "map_values", "map_del",
+            "map_get", "map_clear"] && known(first)
+            && !is_map_ty(first) {
+            check_fail("'" + name + "' expects a map, got " + first)
+        }
+        if name in ["abs", "sign", "clamp"] && known(first)
+            && first != "int" && first != "float" {
+            check_fail("'" + name + "' expects int or float, got "
+                + first)
+        }
+        if name in ["sum", "cumsum"] && known(first)
+            && !(is_array_ty(first) && (elem_ty(first) == "int"
+                || elem_ty(first) == "float")) {
+            check_fail("'" + name + "' expects [int] or [float], "
+                + "got " + first)
+        }
+        if name in ["min", "max"] && len(arg_types) == 1
+            && known(first) && !(is_array_ty(first)
+                && (elem_ty(first) == "int"
+                    || elem_ty(first) == "float")) {
+            check_fail("'" + name + "' expects [int] or [float], "
+                + "got " + first)
+        }
+        if name in ["min", "max", "clamp"] && len(arg_types) > 1
+            && known(first) {
+            let qi = 1
+            while qi < len(arg_types) {
+                expect_ty(c, name, first, arg_types[qi])
+                qi += 1
+            }
+        }
+        if name == "len" && known(first) && first != "str"
+            && first != "bytes" && !is_array_ty(first)
+            && !is_map_ty(first) && !is_optional_ty(first)
+            && !starts_with(first, "(") {
+            check_fail("'len' expects an array, map, str, bytes, "
+                + "optional or tuple, got " + first)
+        }
+        if name == "int" && known(first)
+            && !(first in ["str", "float", "bool"])
+            && !map_has(c.enums, first) {
+            check_fail("'int' expects str, float, bool or enum, "
+                + "got " + first)
+        }
+        if name == "float" && known(first)
+            && !(first in ["int", "str", "bool"]) {
+            check_fail("'float' expects int, str or bool, got "
+                + first)
+        }
+        if name == "bool" && known(first)
+            && !(first in ["str", "int", "float"]) {
+            check_fail("'bool' expects str, int or float, got "
+                + first)
+        }
+        if name == "is_none" && known(first)
+            && !is_optional_ty(first) && !is_result_ty(first) {
+            check_fail("is_none expects an optional or result, got "
+                + first)
+        }
+        return builtin_ret(parts[0], arg_types)
     }
     infer_args(c, node, 0, no_wants)
     check_fail("unknown function '" + name + "'")
     return "unknown"
+}
+
+// Fixed builtin signatures, mirroring the Rust checker's table:
+// name|ret;arg;arg with a trailing = for an optional argument
+// and ... for a variadic tail. @0 is the first argument type,
+// @elem its element, @elemopt the optional element, @minmax the
+// one-array-or-two-number min/max result, @mapvalues/@mapget the
+// map value (array of it). spawn/channel/append/unwrap_or are
+// handled above; every other builtin name is in this table.
+fn builtin_sig(name: str) -> str {
+    let table = "print|void;unknown;...\nformat|str;str;...\nlen|int;unknown\nsum|@elem;unknown\nmin|@minmax;unknown;unknown=\nmax|@minmax;unknown;unknown=\ncumsum|@0;unknown\nrange|[int];int;int=\nstr|str;unknown\nint|int;unknown\nfloat|float;unknown\nbool|bool;unknown\nbytes|bytes;str\nhex|str;bytes\nunhex|bytes;str\nslice|@0;unknown;int;int\nargs|[str]\ninput|str\nenv|str;str\nexit|void;int\nnow|int\nnow_ms|int\nwall_ms|int\nsleep_ms|void;int\nread_file|str;str\nwrite_file|bool;str;str\nappend_file|bool;str;str\nread_bytes|bytes;str\nwrite_bytes|bool;str;bytes\nexists|bool;str\nrand_bytes|bytes;int\nsha256|bytes;bytes\nsha512|bytes;bytes\nsha1|str;bytes\nmd5|str;bytes\nhmac_sha256|bytes;bytes;bytes\nhkdf_sha256|bytes;bytes;bytes;bytes;int\naes_gcm_encrypt|bytes;bytes;bytes;bytes;bytes\naes_gcm_decrypt|bytes;bytes;bytes;bytes;bytes\naes_gcm_decrypt_try|[bytes];bytes;bytes;bytes;bytes\naes_cbc_encrypt|bytes;bytes;bytes;bytes\naes_cbc_decrypt|bytes;bytes;bytes;bytes\naes_cbc_decrypt_try|[bytes];bytes;bytes;bytes\nx25519_secret|bytes\nx25519_public|bytes;bytes\nx25519_shared|bytes;bytes;bytes\ntcp_connect|int;str;int\ntcp_connect_timeout|int;str;int;int\ntcp_listen|int;int\ntcp_accept|int;int\ntcp_send|int;int;bytes\ntcp_send_nb|int;int;bytes\ntcp_recv|bytes;int;int\ntcp_recv_timeout|bytes;int;int;int\ntcp_close|void;int\ntcp_poll|int;int;int\ntcp_set_nonblocking|bool;int;bool\ntcp_port|int;int\nfd_poll|[int];[int];int\nfd_poll_write|[int];[int];int\ncontains|bool;str;str\nstarts_with|bool;str;str\nends_with|bool;str;str\nindex_of|int;str;str\ncount_substr|int;str;str\nsubstr|str;str;int;int\nmap_has|bool;unknown;str\nmap_keys|[str];unknown\nmap_values|@mapvalues;unknown\nmap_del|bool;unknown;str\nmap_get|@mapget;unknown;str;unknown\nmap_clear|bool;unknown\nmap_merge|@0;unknown;unknown\nchmod_file|bool;str;int\nrename_file|bool;str;str\ndelete_file|bool;str\nfile_mode|int;str\nmake_dir|bool;str\nwrite_file_atomic|bool;str;str;int\nwrite_bytes_atomic|bool;str;bytes;int\nzlib_compress|[bytes];bytes;int=\nzlib_decompress|[bytes];bytes;int=\ngzip_compress|[bytes];bytes;int=\ngzip_decompress|[bytes];bytes;int=\narena_mark|int\narena_reset|bool;int\narena_used|int\ngc_collect|int\ngc_stats|[int]\ngc_set_threshold|void;int\nhttps_request|str!;str;str;str;str;int;int\nptr_null|ptr\nptr_alloc|ptr;int\nptr_free|void;ptr\nptr_from_int|ptr;int\nptr_to_int|int;ptr\nptr_read_int|int;ptr;int\nptr_write_int|void;ptr;int;int\nptr_read_byte|int;ptr;int\nptr_write_byte|void;ptr;int;int\nptr_read_ptr|ptr;ptr;int\nptr_write_ptr|void;ptr;int;ptr\nptr_read_float|float;ptr;int\nptr_write_float|void;ptr;int;float\nstr_ptr|ptr;str\nptr_str|str;ptr\nptr_is_null|bool;ptr\nchr|str;int\nord|int;str\nterm_raw|bool;bool\nread_key|str;int\nwrite_str|void;str\nregex_match|bool;str;str;str=\nregex_find|[str];str;str;str=\nregex_find_all|[[str]];str;str;str=\nregex_replace|str;str;str;str;str=\nregex_split|[str];str;str;str=\nregex_valid|[str];str;str=\nsplit|[str];str;str\nsplit_ws|[str];str\njoin|str;[str];str\ntrim|str;str\ntrim_start|str;str\ntrim_end|str;str\nlower|str;str\nupper|str;str\nreplace|str;str;str;str\nrepeat|str;str;int\npad_start|str;str;int;str\npad_end|str;str;int;str\nsort|@0;unknown\nreverse|@0;unknown\narray_contains|bool;unknown;unknown\narray_index|int;unknown;unknown\nunique|@0;unknown\nconcat|@0;unknown;unknown\nfirst_opt|@elemopt;unknown\nlast_opt|@elemopt;unknown\nchoice|@elem;unknown\nget_or|@elem;unknown;int;unknown\nfloor|float;float\nceil|float;float\nround|float;float\ntrunc|float;float\nsqrt|float;float\npow|float;float;float\nabs|@0;unknown\nsign|@0;unknown\nclamp|@0;unknown;unknown;unknown\nlog|float;float\nlog10|float;float\nexp|float;float\nsin|float;float\ncos|float;float\ntan|float;float\nasin|float;float\nacos|float;float\natan|float;float\natan2|float;float;float\nhypot|float;float;float\npi|float\ne|float\nrand_int|int;int;int\nrand_float|float\nshuffle|@0;unknown\nformat_wib|str;int\nformat_utc7|str;int\ndate_parts|[int];int\nparse_date|int?;str\njson_valid|bool;str\njson_get_str|str;str;str;str\njson_get_int|int;str;str;int\njson_get_float|float;str;str;float\njson_get_bool|bool;str;str;bool\njson_keys|[str];str\njson_len|int;str\njson_stringify|str;unknown\njson_escape|str;str\nbase64_encode|str;bytes\nbase64_decode|[bytes];str\nurl_encode|str;str\nurl_decode|str;str\ncrc32|int;bytes\npath_join|str;str;str\npath_basename|str;str\npath_dirname|str;str\npath_extname|str;str\npath_stem|str;str\npath_clean|str;str\npath_is_absolute|bool;str\npath_is_within|bool;str;str\nlist_dir|[str];str\nis_dir|bool;str\nis_file|bool;str\nfile_size|int?;str\ncopy_file|bool;str;str\ncwd|str\nhome_dir|str\ntemp_dir|str\nenv_get|str;str;str\nenv_has|bool;str\nenv_set|bool;str;str\nrun_cmd|(int, str, str);[str];int;int\nrun_cmd_input|(int, str, str);[str];str;int;int\nassert|void;bool;str=\nassert_eq|void;unknown;unknown;str=\ntype_name|str;unknown\nis_none|bool;unknown\njson_parse|[Json];str\njson_null|Json\njson_bool|Json;bool\njson_int|Json;int\njson_float|Json;float\njson_str|Json;str\njson_array|Json\njson_object|Json\njson_push|bool;Json;Json\njson_set|bool;Json;str;Json\njson_kind|int;Json\njson_get|[Json];Json;str\njson_at|[Json];Json;int\njson_as_str_or|str;Json;str\njson_as_int_or|int;Json;int\njson_as_float_or|float;Json;float\njson_as_bool_or|bool;Json;bool\nis_nan|bool;float\nis_inf|bool;float\nis_finite|bool;float\ngcd|int;int;int\nparse_int_try|[int];str\nparse_float_try|[float];str\ntest_new|TestCtx\ntest_check|void;TestCtx;bool;str\ntest_done|int;TestCtx\nduration_str|str;int\nepoch_from_parts|[int];int;int;int;int;int;int;int\niso8601|[str];int;int"
+    for row in split(table, "\n") {
+        let bar = index_of(row, "|")
+        if substr(row, 0, bar) == name {
+            return substr(row, bar + 1, len(row))
+        }
+    }
+    return ""
+}
+
+fn builtin_ret(ret: str, args: [str]) -> str {
+    let first = len(args) > 0 ? args[0] : "unknown"
+    if ret == "@0" { return first }
+    if ret == "@elem" {
+        return is_array_ty(first) ? elem_ty(first) : "unknown"
+    }
+    if ret == "@elemopt" {
+        return is_array_ty(first) ? elem_ty(first) + "?" : "unknown"
+    }
+    if ret == "@minmax" {
+        if len(args) > 1 { return first }
+        return is_array_ty(first) ? elem_ty(first) : "unknown"
+    }
+    if ret == "@mapvalues" {
+        return is_map_ty(first) ? "[" + map_value_ty(first) + "]"
+            : "unknown"
+    }
+    if ret == "@mapget" {
+        return is_map_ty(first) ? map_value_ty(first) : "unknown"
+    }
+    return ret
 }
 
 fn builtin_type(name: str, args: [str]) -> str {
@@ -328,7 +536,8 @@ fn builtin_type(name: str, args: [str]) -> str {
     if name == "parse_int_try" { return "[int]" }
     if name == "parse_float_try" { return "[float]" }
     if name == "ptr_alloc" || name == "ptr_from_int"
-        || name == "ptr_null" || name == "ptr_read_ptr" {
+        || name == "ptr_null" || name == "ptr_read_ptr"
+        || name == "str_ptr" {
         return "ptr"
     }
     if name == "ptr_read_int" || name == "ptr_read_byte"
@@ -337,6 +546,7 @@ fn builtin_type(name: str, args: [str]) -> str {
     if name == "ptr_read_float" { return "float" }
     if name == "ptr_is_null" { return "bool" }
     if name == "ptr_str" { return "str" }
+    if name == "https_request" { return "str!" }
     if name == "gc_stats" { return "[int]" }
     if starts_with(name, "ptr_write_") || name == "ptr_free" {
         return "void"
