@@ -2406,5 +2406,35 @@ fn stdlib_deque_and_bitset() {
     assert!(
         err.contains("std:deque") && err.contains("std:bitset"),
         "{err}"
+}
+
+#[test]
+fn run_cmd_large_input_is_fed_while_output_is_drained() {
+    // Regression: stdin used to be written before stdout/stderr were
+    // read, so a child echoing more than a pipe buffer deadlocked and
+    // truncated, and a child that exited without reading its input
+    // killed the parent with SIGPIPE. Feeding and draining must
+    // interleave under one deadline; output past the cap is drained
+    // and discarded, and the exit-code semantics stay as documented.
+    let out = run(r#"
+        let input = repeat("y", 200000)
+        let early = run_cmd_input(["/bin/true"], input, 5000, 4096)
+        print(early[0], len(early[1]), len(early[2]))
+        let echoed = run_cmd_input(["/bin/cat"], input, 5000, 300000)
+        print(echoed[0], len(echoed[1]), echoed[1] == input, len(echoed[2]))
+        let to_err = run_cmd_input(["/bin/sh", "-c", "cat >&2"], input, 5000, 300000)
+        print(to_err[0], len(to_err[1]), len(to_err[2]), to_err[2] == input)
+        let capped = run_cmd_input(["/bin/cat"], input, 5000, 1000)
+        print(capped[0], len(capped[1]))
+        let missing = run_cmd(["/nonexistent/gw-missing"], 5000, 4096)
+        print(missing[0])
+        let signaled = run_cmd(["/bin/sh", "-c", "kill -TERM $$"], 5000, 4096)
+        print(signaled[0])
+        let slow = run_cmd(["/bin/sleep", "5"], 200, 4096)
+        print(slow[0], slow[2])
+    "#);
+    assert_eq!(
+        out,
+        "0 0 0\n0 200000 true 0\n0 0 200000 true\n0 1000\n127\n143\n-1 timeout\n"
     );
 }

@@ -8984,6 +8984,13 @@ gc_bool gc_copy_file(gc_str from, gc_str to) {
 }
 
 /* ---- subprocess: argv only, never a shell ---- */
+/* One poll loop feeds stdin while draining stdout and stderr under a
+ * single deadline, so a child that echoes more than a pipe buffer, or
+ * exits before reading its input, cannot deadlock the parent or kill
+ * it with SIGPIPE. Output past max_output is drained and discarded so
+ * the child never blocks on a full pipe. The result is (exit code,
+ * stdout, stderr): -1 on timeout (the process group is killed), 127
+ * when exec fails, and 128 + signal when the child dies by a signal. */
 gc_rec gc_run_cmd(gc_arr argv, gc_str stdin_data, gc_int timeout_ms, gc_int max_output) {
     gc_rec result = gc_record(3);
     result[0].i = -2;
@@ -9011,14 +9018,30 @@ gc_rec gc_run_cmd(gc_arr argv, gc_str stdin_data, gc_int timeout_ms, gc_int max_
         result[2].s = gc_string("pipe failed", 11);
         goto cleanup_argv;
     }
+    /* Ignore SIGPIPE while feeding the child, and restore the caller's
+     * disposition when done: a child that stops reading must surface
+     * as EPIPE here, not kill the whole program. The child resets the
+     * disposition to SIG_DFL before exec, so the executed program
+     * keeps its usual SIGPIPE behaviour. */
+    struct sigaction ignore_pipe, old_pipe;
+    memset(&ignore_pipe, 0, sizeof ignore_pipe);
+    ignore_pipe.sa_handler = SIG_IGN;
+    sigemptyset(&ignore_pipe.sa_mask);
+    int pipe_ignored = sigaction(SIGPIPE, &ignore_pipe, &old_pipe) == 0;
     pid_t pid = fork();
     if (pid < 0) {
+        if (pipe_ignored) sigaction(SIGPIPE, &old_pipe, NULL);
         result[2].s = gc_string("fork failed", 11);
         close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
         close(err_pipe[0]); close(err_pipe[1]);
         goto cleanup_argv;
     }
     if (pid == 0) {
+        struct sigaction default_pipe;
+        memset(&default_pipe, 0, sizeof default_pipe);
+        default_pipe.sa_handler = SIG_DFL;
+        sigemptyset(&default_pipe.sa_mask);
+        sigaction(SIGPIPE, &default_pipe, NULL);
         setsid();
         dup2(in_pipe[0], 0); dup2(out_pipe[1], 1); dup2(err_pipe[1], 2);
         close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
@@ -9027,67 +9050,99 @@ gc_rec gc_run_cmd(gc_arr argv, gc_str stdin_data, gc_int timeout_ms, gc_int max_
         _exit(127);
     }
     close(in_pipe[0]); close(out_pipe[1]); close(err_pipe[1]);
-    /* Write stdin (bounded), then read both outputs with poll+deadline. */
-    {
-        gc_int sent = 0;
-        int flags = fcntl(in_pipe[1], F_GETFL, 0);
-        fcntl(in_pipe[1], F_SETFL, flags | O_NONBLOCK);
-        gc_int deadline = gc_now_ms() + timeout_ms;
-        while (sent < stdin_data.len && gc_now_ms() < deadline) {
-            ssize_t n = write(in_pipe[1], stdin_data.data + sent, (size_t)(stdin_data.len - sent));
-            if (n > 0) sent += n;
-            else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                struct pollfd pfd = {in_pipe[1], POLLOUT, 0};
-                poll(&pfd, 1, 50);
-            } else break;
-        }
-        close(in_pipe[1]);
+    int in_fd = in_pipe[1], out_fd = out_pipe[0], err_fd = err_pipe[0];
+    int all_fds[3] = {in_fd, out_fd, err_fd};
+    for (int i = 0; i < 3; i++) {
+        int flags = fcntl(all_fds[i], F_GETFL, 0);
+        if (flags >= 0) fcntl(all_fds[i], F_SETFL, flags | O_NONBLOCK);
     }
-    {
-        gc_sb out_sb, err_sb;
-        gc_sb_init(&out_sb); gc_sb_init(&err_sb);
-        int fds[2] = {out_pipe[0], err_pipe[0]};
-        gc_sb *sbs[2] = {&out_sb, &err_sb};
-        int open_count = 2;
-        gc_int deadline = gc_now_ms() + timeout_ms;
-        int timed_out = 0;
-        while (open_count > 0) {
-            gc_int remain = deadline - gc_now_ms();
-            if (remain <= 0) { timed_out = 1; break; }
-            struct pollfd pfds[2];
-            for (int i = 0; i < 2; i++) { pfds[i].fd = fds[i]; pfds[i].events = POLLIN; pfds[i].revents = 0; }
-            int ready = poll(pfds, 2, remain > 100 ? 100 : (int)remain);
-            if (ready < 0 && errno != EINTR) break;
-            for (int i = 0; i < 2; i++) {
-                if (fds[i] < 0 || !(pfds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-                char buf[16384];
-                ssize_t n = read(fds[i], buf, sizeof buf);
+    gc_sb out_sb, err_sb;
+    gc_sb_init(&out_sb); gc_sb_init(&err_sb);
+    gc_int sent = 0;
+    if (stdin_data.len <= 0) { close(in_fd); in_fd = -1; }
+    gc_int deadline = gc_now_ms() + timeout_ms;
+    int timed_out = 0;
+    while (in_fd >= 0 || out_fd >= 0 || err_fd >= 0) {
+        gc_int remain = deadline - gc_now_ms();
+        if (remain <= 0) { timed_out = 1; break; }
+        struct pollfd pfds[3] = {
+            {in_fd, POLLOUT, 0},
+            {out_fd, POLLIN, 0},
+            {err_fd, POLLIN, 0},
+        };
+        int ready = poll(pfds, 3, (int)remain);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) continue;
+        if (in_fd >= 0 && (pfds[0].revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL))) {
+            if (!(pfds[0].revents & POLLOUT)) {
+                close(in_fd); in_fd = -1;
+            } else {
+                gc_int chunk = stdin_data.len - sent;
+                if (chunk > 16384) chunk = 16384;
+                ssize_t n = write(in_fd, stdin_data.data + sent, (size_t)chunk);
                 if (n > 0) {
-                    if (sbs[i]->len < max_output) {
-                        gc_int take = max_output - sbs[i]->len;
-                        if (take > n) take = n;
-                        gc_sb_append(sbs[i], buf, take);
-                    }
-                } else {
-                    close(fds[i]); fds[i] = -1; open_count--;
+                    sent += n;
+                    if (sent >= stdin_data.len) { close(in_fd); in_fd = -1; }
+                } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                    /* EPIPE: the child stopped reading; keep draining. */
+                    close(in_fd); in_fd = -1;
                 }
             }
         }
-        for (int i = 0; i < 2; i++) if (fds[i] >= 0) close(fds[i]);
-        int status = 0;
-        if (timed_out) {
-            kill(-pid, SIGKILL);
-            result[0].i = -1;
+        int *out_fds[2] = {&out_fd, &err_fd};
+        gc_sb *sbs[2] = {&out_sb, &err_sb};
+        for (int i = 0; i < 2; i++) {
+            if (*out_fds[i] < 0) continue;
+            short rev = pfds[i + 1].revents;
+            if (!(rev & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
+            char buf[16384];
+            ssize_t n = (rev & POLLNVAL) ? -1 : read(*out_fds[i], buf, sizeof buf);
+            if (n > 0) {
+                if (sbs[i]->len < max_output) {
+                    gc_int take = max_output - sbs[i]->len;
+                    if (take > n) take = n;
+                    gc_sb_append(sbs[i], buf, take);
+                }
+            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) &&
+                       !(rev & (POLLHUP | POLLERR | POLLNVAL))) {
+                /* Spurious readiness; keep the fd open. */
+            } else {
+                close(*out_fds[i]); *out_fds[i] = -1;
+            }
         }
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-        if (!timed_out) {
-            if (WIFEXITED(status)) result[0].i = WEXITSTATUS(status);
-            else if (WIFSIGNALED(status)) result[0].i = 128 + WTERMSIG(status);
-        }
-        result[1].s = gc_sb_finish(&out_sb);
-        result[2].s = gc_sb_finish(&err_sb);
-        if (timed_out && result[2].s.len == 0) result[2].s = gc_string("timeout", 7);
     }
+    if (in_fd >= 0) close(in_fd);
+    if (out_fd >= 0) close(out_fd);
+    if (err_fd >= 0) close(err_fd);
+    /* The deadline also bounds reaping: a child that closed its pipes
+     * but keeps running is killed at the deadline, not waited on. */
+    int status = 0;
+    pid_t reaped = 0;
+    if (!timed_out) {
+        for (;;) {
+            reaped = waitpid(pid, &status, WNOHANG);
+            if (reaped == pid) break;
+            if (reaped < 0 && errno != EINTR) break;
+            gc_int remain = deadline - gc_now_ms();
+            if (remain <= 0) { timed_out = 1; break; }
+            poll(NULL, 0, remain > 10 ? 10 : (int)remain);
+        }
+    }
+    if (timed_out) {
+        if (kill(-pid, SIGKILL) != 0) kill(pid, SIGKILL);
+        result[0].i = -1;
+        while ((reaped = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {}
+    } else if (reaped == pid) {
+        if (WIFEXITED(status)) result[0].i = WEXITSTATUS(status);
+        else if (WIFSIGNALED(status)) result[0].i = 128 + WTERMSIG(status);
+    }
+    if (pipe_ignored) sigaction(SIGPIPE, &old_pipe, NULL);
+    result[1].s = gc_sb_finish(&out_sb);
+    result[2].s = gc_sb_finish(&err_sb);
+    if (timed_out && result[2].s.len == 0) result[2].s = gc_string("timeout", 7);
 cleanup_argv:
     for (gc_int i = 0; i < argv.len; i++) free(cargv[i]);
     free(cargv);
