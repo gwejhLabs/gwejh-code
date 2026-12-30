@@ -352,7 +352,7 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
     let base = node_type(node.kids[0], ctx)
     if !is_channel_type(base) {
         return emit_fail("method " + method +
-            " only supports Channel[int]/Channel[str], not " + base)
+            " only supports Channel[int]/[str]/[bool]/[float], not " + base)
     }
     let sfx = async_suffix(base)
     if method == "send" {

@@ -7,14 +7,24 @@
 
 import "../parselib.gw"
 
-fn check_no_capture_assign(node: Node, captures: {str: str}) -> void {
+// Captured names the spawn closure assigns to. Those travel as
+// heap-cell pointers (the same cells ordinary closures capture
+// by reference), so the worker writes the shared variable and
+// the spawner sees the new value after await, like native.
+// Read-only captures keep travelling by value.
+fn collect_capture_assigns(node: Node, captures: {str: str},
+    out: {str: str}) -> void {
     if node.kind == "assign" && len(node.kids) > 0 &&
         node.kids[0].kind == "var" &&
         map_has(captures, node_rest(node.kids[0])) {
-        emit_fail("assign to captured variable " +
-            node_rest(node.kids[0]) +
-            " is outside the emit async subset")
+        out[node_rest(node.kids[0])] = "1"
     }
+    for kid in node.kids {
+        collect_capture_assigns(kid, captures, out)
+    }
+}
+
+fn check_no_capture_assign(node: Node, captures: {str: str}) -> void {
     if node.kind == "let" && len(node.kids) > 0 &&
         map_has(captures, split(node_rest(node), " ")[0]) &&
         contains_var(node.kids[0], split(node_rest(node), " ")[0]) {
@@ -79,6 +89,17 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             }
         }
         check_no_capture_assign(lambda, capture_set)
+        let assigned: {str: str} = {}
+        collect_capture_assigns(lambda, capture_set, assigned)
+        for name in captures {
+            if map_has(assigned, name) &&
+                (!map_has(ctx.cell_expr, name) ||
+                 ctx.cell_expr[name] == "") {
+                return emit_fail("assign to captured variable " +
+                    name + " at a spawn site where it has no " +
+                    "shared cell is outside the emit subset")
+            }
+        }
         ctx.shared["n"] = ctx.shared["n"] + 1
         let inst = target + "_s" + str(ctx.shared["n"])
         let future_ty = "Future[" + ret + "]"
@@ -91,11 +112,23 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
         for name in captures {
             let ty = ctx.var_types[name]
             impl_ctx.var_types[name] = ty
-            params = append(params, decl_of(ty, name, ctx))
-            fields = fields + decl_of(ty, name, ctx) + "; "
-            unpack = unpack + decl_of(ty, name, ctx) + " = task->" + name +
-                "; "
-            call_args = append(call_args, name)
+            if map_has(assigned, name) {
+                let cell = name + "_cell"
+                impl_ctx.var_expr[name] = "(*" + cell + ")"
+                impl_ctx.cell_expr[name] = cell
+                impl_ctx.boxed[name] = true
+                params = append(params, cell_decl(ty, cell, ctx))
+                fields = fields + cell_decl(ty, cell, ctx) + "; "
+                unpack = unpack + cell_decl(ty, cell, ctx) +
+                    " = task->" + cell + "; "
+                call_args = append(call_args, cell)
+            } else {
+                params = append(params, decl_of(ty, name, ctx))
+                fields = fields + decl_of(ty, name, ctx) + "; "
+                unpack = unpack + decl_of(ty, name, ctx) +
+                    " = task->" + name + "; "
+                call_args = append(call_args, name)
+            }
         }
         let body: [Node] = []
         for kid in lambda.kids {
@@ -132,7 +165,12 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             ")); future->joined = 0; " + task_ty + " *task = malloc(" +
             "sizeof(" + task_ty + ")); task->future = future; "
         for name in captures {
-            code = code + "task->" + name + " = " + name + "; "
+            if map_has(assigned, name) {
+                code = code + "task->" + name + "_cell = " + name +
+                    "_cell; "
+            } else {
+                code = code + "task->" + name + " = " + name + "; "
+            }
         }
         code = code + "if (pthread_create(&future->thread, NULL, " +
             "gw_thread_" + inst + ", task) != 0) { " +
@@ -141,7 +179,9 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
         ctx.extra["code"] = ctx.extra["code"] + code
         let spawn_args: [str] = []
         for name in captures {
-            spawn_args = append(spawn_args, lhs_of(ctx, name))
+            spawn_args = append(spawn_args,
+                map_has(assigned, name) ? ctx.cell_expr[name] :
+                lhs_of(ctx, name))
         }
         return "gw_spawn_" + inst + "(" + join(spawn_args, ", ") + ")"
     }

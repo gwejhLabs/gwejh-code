@@ -67,6 +67,16 @@ fn display_type(ty: str) -> str {
         }
         return "(" + join(elems, ", ") + ")"
     }
+    if is_map_type(ty) {
+        return "{str:" + display_type(map_value_type(ty)) + "}"
+    }
+    if is_generic_record_type(ty) {
+        let args: [str] = []
+        for arg in bracket_args(ty) {
+            args = append(args, display_type(arg))
+        }
+        return bracket_base(ty) + "[" + join(args, ",") + "]"
+    }
     if len(ty) > 1 && (substr(ty, len(ty) - 1, len(ty)) == "?" ||
         substr(ty, len(ty) - 1, len(ty)) == "!") {
         return display_type(substr(ty, 0, len(ty) - 1)) +
@@ -207,6 +217,9 @@ fn str_expr_code_in(ty: str, expr: str, in_container: bool,
     }
     if is_record_type(ty, ctx) {
         return "gw_str_rec_" + ty + "(" + expr + ", 0)"
+    }
+    if is_generic_record_type(ty) && supported_type(ty, ctx) {
+        return "gw_str_rec_" + mangle_type(ty) + "(" + expr + ", 0)"
     }
     if is_map_type(ty) && supported_type(ty, ctx) {
         return "gw_map_str_" + map_suffix(ty, ctx) + "(" + expr + ")"

@@ -1,0 +1,32 @@
+// GC/arena builtins. Arena byte counts and gc_stats numbers
+// are implementation-defined, so this case asserts only the
+// portable facts: positive usage, collection keeps live data,
+// mark/reset spends a mark once, unknown marks fail.
+record Node { value: int, next: Node? }
+fn make_chain(n: int) -> Node {
+    let head = Node{value: 0, next: none}
+    for i in range(1, n) { head = Node{value: i, next: head} }
+    return head
+}
+let keep = make_chain(100)
+print(arena_used() > 0)
+for round in range(5) {
+    let junk = make_chain(2000)
+    if junk.value < 0 { print(round) }
+}
+print(gc_collect() >= 0)
+print(len(gc_stats()), gc_stats()[0] > 0, gc_stats()[3] > 0)
+let total = 0
+let cur: Node? = keep
+while !is_none(cur) {
+    if let node = cur { total += node.value; cur = node.next }
+}
+print(total)
+let mark = arena_mark()
+let tmp = "x" + str(total)
+print(len(tmp), arena_reset(mark), arena_reset(mark), arena_reset(999999))
+print(keep.value)
+gc_set_threshold(0)
+print(gc_collect() >= 0)
+gc_set_threshold(33554432)
+print(arena_used() >= 0)

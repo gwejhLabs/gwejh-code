@@ -39,6 +39,22 @@ gw173-k emitter widening, gw173-l fmt/pkg/lsp, and gw173-m Wasm
 subset, base 1.7.2 `b483b88`), was emitter pass=28 reject=16
 wrong=0 skip=4 of 44 measured examples, checker agree=48
 disagree=0, with an 84-positive / 42-negative emit corpus. `selfhost/check.sh` passes with
+Measured 2026-12-30 on lane gw174-q (base 1.7.3 `5f3c44f`,
+emitter widening: GC/arena builtins, generic tuple/fn-type/
+method-type/default/optional-record patterns, float/bool
+exception payloads, bool/float channels, float match, spawn
+capture assignment, maps of optional records) with
+`sh selfhost/measure-parity.sh`: emitter pass=30 reject=14
+wrong=0 skip=4 of 44 measured examples (48 in total); checker
+agree=48 disagree=0 of 48 examples. The gc.gw pass normalizes
+digits on its first five lines, because arena byte counts and
+gc_stats numbers are implementation-defined; its labels and
+final saved-chain total match exactly. Emit corpus: 96 positive
+cases match `gw run` byte for byte, 31 negative cases rejected
+clearly (3 in emit-cases/reject/, 28 in
+emit-cases/reject-invalid/). The previous 1.7.3 measurement was
+pass=28 reject=16 wrong=0 with an 84/42 corpus. `selfhost/check.sh` passes with
+
 parser AST byte-identical on 120 files and checker agreement on
 229 cases; checker parity on the gw173-j lane measured
 agree=128 disagree=0 over examples/*.gw (48) plus guide.gw and
@@ -59,8 +75,19 @@ of containers, optional enum/array/bytes/record values with
 C keywords, FFI libraries beyond libc/libm through `gw-link`
 markers, and a clear rejection for a NUL byte in a `str`
 literal (`bytes(...)` keeps NUL data; a runtime-built NUL in a
-`str` still truncates in the C representation). `gwc` also
-carries `fmt`, local-folder
+`str` still truncates in the C representation). Lane gw174-q
+added the GC/arena builtins over the emitted mark-sweep heap
+(after a thread has spawned, `gc_collect` returns -1 and
+`arena_reset` refuses, since other threads' stacks cannot be
+scanned), generic tuple/fn-type/map/optional/result patterns,
+method type parameters, generic default parameters, optional
+generic records with `?.` access, maps of optional plain and
+generic records, float/bool throw/catch payloads, bool/float
+channels, float match, and spawn closures assigning captured
+variables through shared heap cells; generic records inside
+tuple, fn, or array types are refused clearly instead of
+emitting C that names a typedef before it exists. `gwc` also carries `fmt`, local-folder
+
 `pkg`, and a basic `lsp` (`check-tools.sh` passes against `gw`)
 and `emit-wasm` for the `wasm.gw` subset (`check-wasm.sh`: 11
 positive cases match `gw wasm` output byte for byte under one
@@ -70,12 +97,12 @@ maps, optionals, results, closures, imports, `match`, tuples,
 and string indexing are refused by name). Bootstrap stage 2
 reaches the fixed point: compiler A (built by the Rust `gw`)
 emits the emitter source, compiler B built from that C emits it
-again, stage2.c == stage3.c byte for byte (1,609,984 bytes),
-and stage1.c matches stage2.c as well. Stage 3 probes pass 4/4
-as-is files (checker, driver, parser, lexer). The unified
-`gwc` fixed point also holds with tools and Wasm merged in:
-`check-gwc.sh` stage2.c == stage3.c byte for byte (2,399,205
-bytes), stage1.c matching as well, and compiler B
+again, stage2.c == stage3.c byte for byte (1,696,698 bytes on
+lane gw174-q), and stage1.c matches stage2.c as well. Stage 3
+probes pass 4/4 as-is files (checker, driver, parser, lexer).
+The unified `gwc` fixed point also holds with tools and Wasm
+merged in: `check-gwc.sh` stage2.c == stage3.c byte for byte
+(2,486,704 bytes), stage1.c matching as well, and compiler B
 checks/builds/runs without Rust. The tables below are the older
 1.6.7-era measurement and are kept
 as history, not current state. Nothing in this file is a target or a

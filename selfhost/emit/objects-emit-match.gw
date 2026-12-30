@@ -15,13 +15,13 @@ import "../parselib.gw"
 // Scrutinee types: int/str/bool/enum plus the optional, result,
 // tuple, and scalar-array types; a pattern may use the wrapped
 // forms native accepts (a plain value or none against an
-// optional, ok(...)/err(...) against a result). Float and
-// function scrutinees stay outside the subset.
+// optional, ok(...)/err(...) against a result). Function
+// scrutinees stay outside the subset.
 fn emit_match(node: Node, ctx: EmitCtx) -> str {
     let scrutinee = node.kids[0]
     let ty = node_type(scrutinee, ctx)
     if ty == "ok" { ty = inferred_result_type(scrutinee, ctx) }
-    if ty != "int" && ty != "str" && ty != "bool" &&
+    if ty != "int" && ty != "str" && ty != "bool" && ty != "float" &&
         !is_enum_type(ty) && !is_any_optional_type(ty, ctx) &&
         !is_result_type(ty) && !is_tuple_type(ty) &&
         !(is_array_type(ty) && supported_type(ty, ctx)) {
@@ -156,7 +156,7 @@ fn declare_binding(ctx: EmitCtx, name: str, ty: str,
     return user_decl(ty, cname, ctx) + " = " + init + ";\n"
 }
 
-// try { body } catch (e [: int|str]) { ... } [finally { ... }]
+// try { body } catch (e [: int|str|float|bool]) { ... } [finally]
 // Frame setjmp dipasang selama badan try; throw longjmp to sini.
 // catch without type mengikat message str (int so teksnya, exactly
 // native); catch bertipe that tak cocok menjalankan finally then
@@ -178,9 +178,10 @@ fn emit_try(node: Node, ctx: EmitCtx) -> str {
     let parts = split(node_rest(catch_node), " ")
     let catch_name = parts[0]
     let catch_ty = len(parts) > 1 ? parts[1] : ""
-    if catch_ty != "" && catch_ty != "int" && catch_ty != "str" {
+    if catch_ty != "" && catch_ty != "int" && catch_ty != "str" &&
+        catch_ty != "float" && catch_ty != "bool" {
         return emit_fail("catch type " + catch_ty +
-            " (only int/str in emit subset)")
+            " (only int/str/float/bool in emit subset)")
     }
     let entry_scope = snapshot_scope(ctx)
     let entry_loops = copy_int_list(ctx.loop_depths)
@@ -201,23 +202,32 @@ fn emit_try(node: Node, ctx: EmitCtx) -> str {
     let tag = fresh(ctx, "tag")
     let ival = fresh(ctx, "ival")
     let sval = fresh(ctx, "sval")
+    let fval = fresh(ctx, "fval")
     out = out + "gw_exc_pop();\n} else {\n" +
         "gw_exc_pop();\n" +
         "int " + tag + " = gw_exc_tag;\n" +
         "long long " + ival + " = gw_exc_int;\n" +
-        "const char *" + sval + " = gw_exc_str;\n"
+        "const char *" + sval + " = gw_exc_str;\n" +
+        "double " + fval + " = gw_exc_float;\n"
     if catch_ty != "" {
-        let want_tag = catch_ty == "int" ? "1" : "2"
+        let want_tag = catch_ty == "int" ? "1" :
+            catch_ty == "str" ? "2" :
+            catch_ty == "float" ? "3" : "4"
         out = out + "if (" + tag + " != " + want_tag + ") {\n" +
             emit_finally_block(finally_node, ctx, entry_scope,
                 entry_loops) +
             "gw_rethrow(" + tag + ", " + ival + ", " + sval +
-            ");\n} else {\n"
+            ", " + fval + ");\n} else {\n"
     }
     let bind_ty = catch_ty == "" ? "str" : catch_ty
     let bind_value = catch_ty == "int" ? ival :
         catch_ty == "str" ? sval :
-        "(" + tag + " == 1 ? gw_str_int(" + ival + ") : " + sval + ")"
+        catch_ty == "float" ? fval :
+        catch_ty == "bool" ? "(" + ival + " != 0)" :
+        "(" + tag + " == 1 ? gw_str_int(" + ival + ") : " +
+        tag + " == 3 ? gw_str_float(" + fval + ") : " +
+        tag + " == 4 ? (" + ival + " ? \"true\" : \"false\") : " +
+        sval + ")"
     out = out + declare_binding(ctx, catch_name, bind_ty,
         bind_value) + emit_block(catch_node, ctx)
     restore_scope(ctx, entry_scope)
@@ -374,7 +384,9 @@ fn is_reserved_extern_name(name: str) -> bool {
         "ptr_null", "ptr_read_byte", "ptr_read_float", "ptr_read_int",
         "ptr_read_ptr", "ptr_str", "ptr_to_int", "ptr_write_byte",
         "ptr_write_float", "ptr_write_int", "ptr_write_ptr",
-        "gc_collect", "https_request", "udp_bind", "udp_send",
+        "gc_collect", "gc_stats", "gc_set_threshold",
+        "arena_mark", "arena_reset", "arena_used",
+        "https_request", "udp_bind", "udp_send",
         "udp_recv", "str_ptr", "chr", "ord", "spawn", "channel",
         "main", "record", "const", "extern", "enum", "fn", "let",
         "if", "else", "while", "for", "return", "true", "false",

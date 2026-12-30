@@ -153,14 +153,16 @@ fn is_lambda_name(name: str) -> bool {
     return starts_with(name, "__lambda_")
 }
 
-// Future[int]/[str]/[bool]/[void] and Channel[int]/[str] only.
+// Future[int]/[str]/[bool]/[void] and
+// Channel[int]/[str]/[bool]/[float] only.
 fn is_future_type(ty: str) -> bool {
     return ty == "Future[int]" || ty == "Future[str]" ||
         ty == "Future[bool]" || ty == "Future[void]"
 }
 
 fn is_channel_type(ty: str) -> bool {
-    return ty == "Channel[int]" || ty == "Channel[str]"
+    return ty == "Channel[int]" || ty == "Channel[str]" ||
+        ty == "Channel[bool]" || ty == "Channel[float]"
 }
 
 fn inner_type(ty: str) -> str {
@@ -173,6 +175,7 @@ fn async_suffix(ty: str) -> str {
     if inner == "int" { return "i" }
     if inner == "bool" { return "b" }
     if inner == "void" { return "v" }
+    if inner == "float" { return "f" }
     return "s"
 }
 
@@ -302,31 +305,22 @@ fn c_record_name(ty: str) -> str {
 
 fn subst_type(ty: str, subst: {str: str}) -> str {
     if map_has(subst, ty) { return subst[ty] }
-    if is_array_type(ty) {
-        return "[" + subst_type(elem_type(ty), subst) + "]"
-    }
-    if is_generic_record_type(ty) {
-        let args: [str] = []
-        for arg in bracket_args(ty) {
-            args = append(args, subst_type(arg, subst))
-        }
-        return bracket_base(ty) + "[" + join(args, ",") + "]"
-    }
     if is_fn_type(ty) {
         let params: [str] = []
         for param in fn_param_types(ty) {
             params = append(params, subst_type(param, subst))
         }
-        return "fn(" + join(params, ", ") + ") -> " +
-            subst_type(fn_return_type(ty), subst)
+        return make_fn_type(params,
+            subst_type(fn_return_type(ty), subst))
     }
     if is_result_type(ty) {
-        // (T, E)! keeps both sides; T! is ok T, str error.
-        return subst_type(substr(ty, 0, len(ty) - 1), subst) + "!"
-    }
-    if is_map_type(ty) {
-        return "{str:" +
-            subst_type(map_value_type(ty), subst) + "}"
+        let inner = substr(ty, 0, len(ty) - 1)
+        if is_tuple_type(inner) && len(tuple_elems(inner)) == 2 {
+            let elems = tuple_elems(inner)
+            return "(" + subst_type(elems[0], subst) + ", " +
+                subst_type(elems[1], subst) + ")!"
+        }
+        return subst_type(inner, subst) + "!"
     }
     if is_tuple_type(ty) {
         let elems: [str] = []
@@ -335,16 +329,29 @@ fn subst_type(ty: str, subst: {str: str}) -> str {
         }
         return "(" + join(elems, ", ") + ")"
     }
+    if is_map_type(ty) {
+        return "{str:" + subst_type(map_value_type(ty), subst) + "}"
+    }
+    if is_array_type(ty) {
+        return "[" + subst_type(elem_type(ty), subst) + "]"
+    }
     if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
         return subst_type(substr(ty, 0, len(ty) - 1), subst) + "?"
+    }
+    if is_generic_record_type(ty) {
+        let args: [str] = []
+        for arg in bracket_args(ty) {
+            args = append(args, subst_type(arg, subst))
+        }
+        return bracket_base(ty) + "[" + join(args, ",") + "]"
     }
     return ty
 }
 
 // A type pattern in a generic signature: a type parameter, a
-// concrete supported type, [T] or [scalar], or Name[T,...] for a
-// declared generic record. Tuples, fn types, maps, nested arrays
-// and T? are outside the subset.
+// concrete supported type, or a container of patterns ([T],
+// (A, B), fn(T) -> U, {str:T}, T?, T!, Name[T,...] for a
+// declared generic record).
 fn pattern_ok(ty: str, params: [str], mono: Mono,
     allow_void: bool) -> bool {
     if list_has(params, ty) { return true }
@@ -393,7 +400,33 @@ fn concrete_ok(ty: str, mono: Mono) -> bool {
         if !map_has(mono.record_sigs, bracket_base(ty)) { return false }
         let want = split(split(mono.record_sigs[bracket_base(ty)],
             "|")[0], ",")
-        return len(bracket_args(ty)) == len(want)
+        if len(bracket_args(ty)) != len(want) { return false }
+        for arg in bracket_args(ty) {
+            if !concrete_ok(arg, mono) { return false }
+        }
+        return true
+    }
+    if is_tuple_type(ty) {
+        for elem in tuple_elems(ty) {
+            if !concrete_ok(elem, mono) { return false }
+        }
+        return true
+    }
+    if is_fn_type(ty) {
+        for param in fn_param_types(ty) {
+            if !concrete_ok(param, mono) { return false }
+        }
+        return concrete_ok(fn_return_type(ty), mono)
+    }
+    if is_map_type(ty) {
+        return concrete_ok(map_value_type(ty), mono)
+    }
+    if is_result_type(ty) {
+        return concrete_ok(result_ok_type(ty), mono) &&
+            concrete_ok(result_err_type(ty), mono)
+    }
+    if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
+        return concrete_ok(substr(ty, 0, len(ty) - 1), mono)
     }
     return true
 }

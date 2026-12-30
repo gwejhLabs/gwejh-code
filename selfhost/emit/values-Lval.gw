@@ -49,6 +49,12 @@ fn map_suffix(ty: str, ctx: EmitCtx) -> str {
     if is_optional_enum_type(value) {
         return "opt_enum_" + enum_name_of(optional_base(value))
     }
+    if is_optional_record_type(value, ctx) {
+        return "optrec_" + optional_base(value)
+    }
+    if is_optional_generic_record_type(value, ctx) {
+        return "optgen_" + mangle_type(optional_base(value))
+    }
     if is_optional_type(value) {
         let base = optional_base(value)
         if base == "int" { return "opt_i" }

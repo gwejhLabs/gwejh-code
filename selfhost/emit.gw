@@ -3,7 +3,15 @@
 //
 // Supported: scalar, array, map, plain and generic records, enums,
 // interpolation, tuples, optionals, results, closures with captures,
-// exceptions, generics, async/spawn/channel, comprehensions and
+// exceptions (throw/catch of int, str, float, and bool payloads),
+// generics (tuple, fn-type, map, optional, and result type
+// patterns, method type parameters, default parameters, optional
+// generic records), match over float, GC/arena builtins
+// (arena_mark/reset/used, gc_collect/stats/set_threshold over the
+// emitted mark-sweep heap; byte counts are implementation-defined),
+// async/spawn/channel (int, str, bool, and float channels; spawn
+// closures may assign captured variables through shared cells),
+// comprehensions and
 // sum/min/max reductions, move/borrow markers, cumsum/range and
 // clock builtins, inferred return types for functions declared
 // without one, file and pkg: imports (through .gw-packages,
@@ -14,22 +22,26 @@
 // bytes, effects (needs/provide), and inheritance/interface/trait
 // records. Interactions between these are covered by
 // selfhost/emit-cases, including maps of scalar or optional-scalar
-// arrays, maps of optional/result scalars and enums, arrays of
-// optionals/results/records, boxed results of containers, optional
-// enum/array/bytes/record values, ?. field and method access on an
-// optional record, and 31-combined-interactions.gw. FFI libraries
+// arrays, maps of optional/result scalars, enums, and records
+// (plain or generic), arrays of optionals/results/records, boxed
+// results of containers, optional enum/array/bytes/record values,
+// ?. field and method access on an optional plain or generic
+// record, and 31-combined-interactions.gw. FFI libraries
 // beyond libc/libm are emitted as /* gw-link: NAME */ markers;
 // gwc/driver and the check scripts turn them into -lNAME flags,
 // and a manual cc invocation must add those flags itself.
 //
 // Limits, rejected with a clear "error: emit subset:" message:
-// nested arrays of records/objects, optional records inside maps
-// or generics, nested optionals through ?. on an already-optional
-// field or result, a str literal containing a NUL byte (emitted
-// str is NUL-terminated; bytes(...) keeps NUL data), FFI
-// object/generic/recursive records, a fn returned from C, and
-// generic methods with their own type parameters. See the
-// reject/ and reject-invalid/ case folders for the exact boundary.
+// nested arrays of records/objects, generic records inside tuple,
+// fn, or array types (their typedefs would have to live in the C
+// header, before the generic record typedefs), nested optionals
+// through ?. on an already-optional field or result, a str literal
+// containing a NUL byte (emitted str is NUL-terminated; bytes(...)
+// keeps NUL data), FFI object/generic/recursive records, and a fn
+// returned from C. After a thread has been spawned, gc_collect
+// returns -1 and arena_reset refuses, because the emitted heap
+// cannot scan other threads' stacks. See the reject/ and
+// reject-invalid/ case folders for the exact boundary.
 //
 // Proof: sh selfhost/check-emit.sh compiles the emitted C with
 // cc (linking -lm plus any gw-link markers) and compares output

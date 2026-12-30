@@ -22,8 +22,16 @@ fn nested_map_protos(ctx: EmitCtx, record_names: [str]) -> str {
             c_type(name, ctx), "GwArrO")
     }
     for ty in ctx.info.nested_map_types {
+        if is_optional_generic_record_type(map_value_type(ty),
+            ctx) {
+            // Its map struct is typedef'd with the helpers,
+            // after the generic record typedefs; no header
+            // prototype can name it yet.
+            continue
+        }
         if is_scalar_array_type(map_value_type(ty)) ||
-            is_optional_enum_type(map_value_type(ty)) {
+            is_optional_enum_type(map_value_type(ty)) ||
+            is_optional_record_type(map_value_type(ty), ctx) {
             out = out + map_protos(map_suffix(ty, ctx),
                 c_type(ty, ctx), c_type(map_value_type(ty), ctx),
                 c_type("[" + map_value_type(ty) + "]", ctx))
@@ -66,8 +74,23 @@ fn nested_map_protos(ctx: EmitCtx, record_names: [str]) -> str {
 fn nested_map_helpers(ctx: EmitCtx) -> str {
     let out = ""
     for ty in sorted_by_length(ctx.info.nested_map_types) {
-        if is_scalar_array_type(map_value_type(ty)) ||
-            is_optional_enum_type(map_value_type(ty)) {
+        if is_optional_generic_record_type(map_value_type(ty),
+            ctx) {
+            let base = optional_base(map_value_type(ty))
+            out = out + "typedef struct GwMapOptRec_" +
+                mangle_type(base) + " { const char **keys; " +
+                "GwOptRec_" + mangle_type(base) + " *vals; " +
+                "long long len; long long cap; } *GwMapOptRec_" +
+                mangle_type(base) + ";\n"
+            out = out + "typedef struct { GwOptRec_" +
+                mangle_type(base) + " *data; long long len; } " +
+                "GwArrOptRec_" + mangle_type(base) + ";\n"
+            out = out + map_helpers(map_suffix(ty, ctx),
+                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
+                c_type("[" + map_value_type(ty) + "]", ctx))
+        } else if is_scalar_array_type(map_value_type(ty)) ||
+            is_optional_enum_type(map_value_type(ty)) ||
+            is_optional_record_type(map_value_type(ty), ctx) {
             out = out + map_helpers(map_suffix(ty, ctx),
                 c_type(ty, ctx), c_type(map_value_type(ty), ctx),
                 c_type("[" + map_value_type(ty) + "]", ctx))
@@ -128,7 +151,7 @@ fn collect_declared_types(ctx: EmitCtx, record_names: [str],
         if parts[0] != "record" { continue }
         let subst = zip_subst(
             sig_type_params(ctx.mono.record_sigs[parts[1]]),
-            split(parts[2], ","))
+            split(parts[2], ";"))
         let node = find_record_node(records, parts[1])
         for kid in node.kids {
             if kid.kind == "field" {

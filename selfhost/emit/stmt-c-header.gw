@@ -7,7 +7,8 @@ import "../parselib.gw"
 
 fn c_header_part1(ctx: EmitCtx, record_names: [str],
     fn_nodes: [Node]) -> str {
-    let out = "#include <stdio.h>\n#include <stdlib.h>\n" +
+    let out = "#define _GNU_SOURCE\n" +
+        "#include <stdio.h>\n#include <stdlib.h>\n" +
         "#include <string.h>\n#include <math.h>\n" +
         "#include <pthread.h>\n#include <time.h>\n" +
         "#include <unistd.h>\n#include <sys/stat.h>\n" +
@@ -19,6 +20,78 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     out = out + "static int gw_argc = 0;\n" +
         "static char **gw_argv = NULL;\n"
     out = out + "typedef struct { long long *data; long long len; } GwArrI;\n"
+    // GC/arena builtins over the mark-sweep runtime above.
+    // arena_used is the tracked heap bytes (live plus not yet
+    // collected garbage); gc_collect returns bytes freed, or -1
+    // once a thread has been spawned (other stacks are not
+    // scanned, so collection stays disabled, as for the
+    // automatic collector); gc_stats is [objects, live bytes,
+    // garbage bytes, blocks] from the last collection's marks,
+    // where every allocation is its own block here, unlike the
+    // native arena chunks, so the numbers are not the native
+    // ones. arena_mark/arena_reset free every block allocated
+    // after the mark by sequence number, so a collection in
+    // between does not lose the boundary; resetting spends
+    // that mark and every newer one, and refuses while threads
+    // have been spawned, like the native worker refusal.
+    out = out + "static __attribute__((unused)) long long " +
+        "gw_arena_used(void) { return (long long)gw_gc_live_bytes; }\n" +
+        "static __attribute__((unused)) long long " +
+        "gw_gc_collect_builtin(void) {\n" +
+        "    if (gw_gc_threads) return -1;\n" +
+        "    size_t before = gw_gc_live_bytes;\n" +
+        "    gw_gc_collect();\n" +
+        "    return before > gw_gc_live_bytes ?\n" +
+        "        (long long)(before - gw_gc_live_bytes) : 0;\n}\n" +
+        "static __attribute__((unused)) GwArrI gw_gc_stats(void) {\n" +
+        "    long long objects = 0, live = 0, garbage = 0;\n" +
+        "    for (GwGcBlock *b = gw_gc_blocks; b; b = b->next) {\n" +
+        "        objects++;\n" +
+        "        if (b->mark) live += (long long)b->size;\n" +
+        "        else garbage += (long long)b->size;\n" +
+        "    }\n" +
+        "    GwArrI r; r.len = 4;\n" +
+        "    r.data = malloc(sizeof(long long) * 4);\n" +
+        "    r.data[0] = objects; r.data[1] = live;\n" +
+        "    r.data[2] = garbage; r.data[3] = objects;\n" +
+        "    return r;\n}\n" +
+        "static __attribute__((unused)) void " +
+        "gw_gc_set_threshold(long long n) {\n" +
+        "    gw_gc_threshold_explicit = 1;\n" +
+        "    gw_gc_next_collect = n <= 0 ? (size_t)-1 : (size_t)n;\n}\n" +
+        "typedef struct { long long id; size_t seq; } GwArenaMark;\n" +
+        "static GwArenaMark gw_arena_marks[1024];\n" +
+        "static long long gw_arena_marks_len = 0;\n" +
+        "static long long gw_arena_next_id = 1;\n" +
+        "static __attribute__((unused)) long long " +
+        "gw_arena_mark(void) {\n" +
+        "    if (gw_arena_marks_len >= 1024) return -1;\n" +
+        "    long long id = gw_arena_next_id++;\n" +
+        "    gw_arena_marks[gw_arena_marks_len].id = id;\n" +
+        "    gw_arena_marks[gw_arena_marks_len].seq = gw_gc_seq;\n" +
+        "    gw_arena_marks_len++;\n" +
+        "    return id;\n}\n" +
+        "#undef free\n" +
+        "static __attribute__((unused)) int " +
+        "gw_arena_reset(long long id) {\n" +
+        "    if (gw_gc_threads) return 0;\n" +
+        "    long long at = -1;\n" +
+        "    for (long long i = gw_arena_marks_len - 1; i >= 0; i--)\n" +
+        "        if (gw_arena_marks[i].id == id) { at = i; break; }\n" +
+        "    if (at < 0) return 0;\n" +
+        "    size_t seq = gw_arena_marks[at].seq;\n" +
+        "    GwGcBlock **link = &gw_gc_blocks;\n" +
+        "    while (*link) {\n" +
+        "        GwGcBlock *b = *link;\n" +
+        "        if (b->seq > seq) {\n" +
+        "            *link = b->next;\n" +
+        "            gw_gc_live_bytes -= b->size;\n" +
+        "            free(b);\n" +
+        "        } else link = &b->next;\n" +
+        "    }\n" +
+        "    gw_arena_marks_len = at;\n" +
+        "    return 1;\n}\n" +
+        "#define free gw_gc_free\n"
     out = out + "typedef struct { const char **data; long long len; } GwArrS;\n"
     out = out + "typedef struct { int *data; long long len; } GwArrB;\n"
     out = out + "typedef struct { double *data; long long len; } GwArrF;\n"
@@ -104,14 +177,18 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
                 name + ";\n"
         }
     }
-    // Exception int/str: tumpukan frame setjmp. Tag 1=int, 2=str.
+    // Exception payloads: setjmp frame stack. Tag 1=int/enum,
+    // 2=str, 3=float, 4=bool (bool rides in gw_exc_int).
     // Throw without frame = uncaught, message+exit same like native.
+    out = out + "static __attribute__((unused)) const char *" +
+        "gw_fmt_float(double v, char *buf);\n"
     out = out + "typedef struct GwExcFrame { jmp_buf buf; " +
         "struct GwExcFrame *prev; } GwExcFrame;\n" +
         "static GwExcFrame *gw_exc_top = NULL;\n" +
         "static int gw_exc_tag = 0;\n" +
         "static long long gw_exc_int = 0;\n" +
         "static const char *gw_exc_str = NULL;\n" +
+        "static double gw_exc_float = 0;\n" +
         "static __attribute__((unused)) void gw_exc_push(GwExcFrame *f) {" +
         " f->prev = gw_exc_top; gw_exc_top = f; }\n" +
         "static __attribute__((unused)) void gw_exc_pop(void) {" +
@@ -126,9 +203,23 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    if (!gw_exc_top) { fprintf(stderr, " +
         "\"uncaught exception: %s\\n\", v); exit(1); }\n" +
         "    longjmp(gw_exc_top->buf, 1);\n}\n" +
+        "static __attribute__((unused)) void gw_throw_float(double v) {\n" +
+        "    gw_exc_tag = 3; gw_exc_float = v; gw_exc_str = NULL;\n" +
+        "    if (!gw_exc_top) { char buf[64]; gw_fmt_float(v, buf);\n" +
+        "        fprintf(stderr, \"uncaught exception: %s\\n\", buf);\n" +
+        "        exit(1); }\n" +
+        "    longjmp(gw_exc_top->buf, 1);\n}\n" +
+        "static __attribute__((unused)) void gw_throw_bool(int v) {\n" +
+        "    gw_exc_tag = 4; gw_exc_int = v ? 1 : 0; gw_exc_str = NULL;\n" +
+        "    if (!gw_exc_top) { fprintf(stderr, \"uncaught exception: %s\\n\",\n" +
+        "        v ? \"true\" : \"false\"); exit(1); }\n" +
+        "    longjmp(gw_exc_top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_rethrow(int tag, " +
-        "long long ival, const char *sval) {\n" +
-        "    if (tag == 1) gw_throw_int(ival); else gw_throw_str(sval);\n" +
+        "long long ival, const char *sval, double fval) {\n" +
+        "    if (tag == 1) gw_throw_int(ival);\n" +
+        "    else if (tag == 3) gw_throw_float(fval);\n" +
+        "    else if (tag == 4) gw_throw_bool((int)ival);\n" +
+        "    else gw_throw_str(sval);\n" +
         "}\n"
     out = out + "static __attribute__((unused)) const char *gw_concat(const char *a, const char *b) {\n" +
         "    size_t n = strlen(a) + strlen(b) + 1;\n" +

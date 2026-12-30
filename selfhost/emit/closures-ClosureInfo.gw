@@ -29,6 +29,7 @@ record ClosureInfo {
     tuple_types: [str],
     nested_map_types: [str],
     map_array_types: [str],
+    opt_record_types: [str],
     enums: {str: str},
     named_value_fns: [str],
     pending: bool
@@ -94,10 +95,61 @@ fn is_len_optional_type(ty: str, ctx: EmitCtx) -> bool {
         (is_array_type(base) && supported_type(base, ctx))
 }
 
+// Optional generic record, e.g. Box[int]?. The generic record
+// itself is a struct value, so the optional is a {has, val}
+// struct (GwOptRec_Box_int), like the scalar optionals.
+fn is_optional_generic_record_type(ty: str, ctx: EmitCtx) -> bool {
+    if len(ty) <= 1 || substr(ty, len(ty) - 1, len(ty)) != "?" {
+        return false
+    }
+    let base = substr(ty, 0, len(ty) - 1)
+    return is_generic_record_type(base) &&
+        map_has(ctx.mono.record_sigs, bracket_base(base)) &&
+        supported_type(base, ctx)
+}
+
 fn is_any_optional_type(ty: str, ctx: EmitCtx) -> bool {
     return is_optional_type(ty) || is_optional_enum_type(ty) ||
         is_ptr_optional_type(ty, ctx) ||
-        is_len_optional_type(ty, ctx)
+        is_len_optional_type(ty, ctx) ||
+        is_optional_generic_record_type(ty, ctx)
+}
+
+// Whether a type mentions a generic record anywhere inside it.
+// Tuple, fn, and array typedefs live in the C header, before the
+// generic record typedefs, so a container of that shape holding
+// a generic record cannot name its C type there and stays
+// outside the subset instead of emitting uncompilable C.
+fn contains_generic_record(ty: str, ctx: EmitCtx) -> bool {
+    if is_generic_record_type(ty) { return true }
+    if is_optional_generic_record_type(ty, ctx) { return true }
+    if is_fn_type(ty) {
+        for param in fn_param_types(ty) {
+            if contains_generic_record(param, ctx) { return true }
+        }
+        return contains_generic_record(fn_return_type(ty), ctx)
+    }
+    if is_tuple_type(ty) {
+        for elem in tuple_elems(ty) {
+            if contains_generic_record(elem, ctx) { return true }
+        }
+        return false
+    }
+    if is_array_type(ty) {
+        return contains_generic_record(elem_type(ty), ctx)
+    }
+    if is_map_type(ty) {
+        return contains_generic_record(map_value_type(ty), ctx)
+    }
+    if is_result_type(ty) {
+        return contains_generic_record(result_ok_type(ty), ctx) ||
+            contains_generic_record(result_err_type(ty), ctx)
+    }
+    if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
+        return contains_generic_record(
+            substr(ty, 0, len(ty) - 1), ctx)
+    }
+    return false
 }
 
 // "Has a value" test and value extraction for an optional-typed
@@ -244,7 +296,10 @@ fn is_builtin_name(name: str) -> bool {
         name == "run_cmd_input" || name == "split_ws" ||
         name == "trim_start" || name == "trim_end" ||
         name == "write_str" || name == "sqrt" || name == "hex" ||
-        name == "unhex" || name == "queue_new"
+        name == "unhex" || name == "queue_new" ||
+        name == "arena_mark" || name == "arena_reset" ||
+        name == "arena_used" || name == "gc_collect" ||
+        name == "gc_stats" || name == "gc_set_threshold"
 }
 
 fn contains_str(xs: [str], want: str) -> bool {
@@ -374,7 +429,10 @@ fn closure_type_name(ty: str) -> str {
 fn collect_signature(ctx: EmitCtx, ty: str) -> void {
     let info = ctx.info
     if is_fn_type(ty) {
-        if !contains_str(info.fn_signatures, ty) {
+        // A generic pattern such as fn(T) -> U is not a C type;
+        // only its concrete instantiations get a closure struct.
+        if supported_type(ty, ctx) &&
+            !contains_str(info.fn_signatures, ty) {
             info.fn_signatures = append(info.fn_signatures, ty)
         }
         for param in fn_param_types(ty) {
@@ -410,13 +468,29 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
         // value type, so register that array type too.
         if (is_map_type(map_value_type(ty)) ||
             is_scalar_array_type(map_value_type(ty)) ||
-            is_optional_enum_type(map_value_type(ty))) &&
+            is_optional_enum_type(map_value_type(ty)) ||
+            is_optional_record_type(map_value_type(ty), ctx) ||
+            is_optional_generic_record_type(map_value_type(ty),
+                ctx)) &&
             supported_type(ty, ctx) &&
             !contains_str(info.nested_map_types, ty) {
             info.nested_map_types = append(info.nested_map_types, ty)
         }
         collect_signature(ctx, map_value_type(ty))
         collect_signature(ctx, "[" + map_value_type(ty) + "]")
+    } else if is_optional_generic_record_type(ty, ctx) {
+        if !contains_str(info.opt_record_types, ty) {
+            info.opt_record_types = append(info.opt_record_types, ty)
+        }
+        collect_signature(ctx, optional_base(ty))
+    } else if is_generic_record_type(ty) && supported_type(ty, ctx) {
+        // Pattern types from generic signatures (Box[T]) are not
+        // instantiations (T is not a supported type); only
+        // concrete ones get typedefs.
+        register_record_type(ctx.mono, ty)
+        for arg in bracket_args(ty) {
+            collect_signature(ctx, arg)
+        }
     } else if is_any_optional_type(ty, ctx) {
         collect_signature(ctx, optional_base(ty))
     } else if is_result_type(ty) {
