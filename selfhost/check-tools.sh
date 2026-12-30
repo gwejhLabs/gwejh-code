@@ -11,7 +11,7 @@
 # references/rename/document symbols/semantic tokens, and
 # parse and type diagnostics (range, code, message) included.
 # Diagnostics use single-document semantics on both sides
-# (imports not followed), measured over all 124 cases/*.gw
+# (imports not followed), measured over all 126 cases/*.gw
 # documents below. Pkg covers local folders, a git source
 # (a local file:// repository with a #rev:subdir fragment),
 # and the registry (search, add by name, hash mismatch)
@@ -361,7 +361,7 @@ docs = []
 for path in sorted(glob.glob("selfhost/cases/*.gw")):
     with open(path) as f:
         docs.append(("/tmp/" + path.split("/")[-1], f.read()))
-assert len(docs) == 124, len(docs)
+assert len(docs) == 126, len(docs)
 messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
              "params": {}}]
 for path, text in docs:
@@ -377,7 +377,7 @@ assert rust_rc == 0 and gwc_rc == 0, (rust_rc, gwc_rc, gwc_err)
 assert len(rust) == len(gwc) == len(docs) + 2, (len(rust), len(gwc))
 for index in range(len(rust)):
     assert gwc[index] == rust[index], (index, gwc[index], rust[index])
-print("ok lsp diagnostics 124/124")
+print("ok lsp diagnostics 126/126")
 PY
 run_bounded python3 "$work/lsp.py" "$GW" "$GWC" \
     || fail "lsp comparison failed"
