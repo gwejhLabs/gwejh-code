@@ -498,7 +498,7 @@ Gwejh Code and versioned with the compiler.
 | `std:https` | Native HTTPS client (OpenSSL, verification always on). |
 | `std:uuid` / `std:base32` / `std:jsonpath` | UUID v4, RFC 4648 base32, JSONPath subset (1.5.2). |
 
-## WebAssembly subset (1.5.0)
+## WebAssembly subset (1.5.6)
 
 `gw wasm FILE` emits WAT for a subset of the language: int,
 float, bool, str, `[int]`, records with int/float/bool/str/
@@ -511,8 +511,11 @@ comparison, `%`, `float(int)` / `int(float)`, `abs` / `min` /
 the host imports `env.print_i64`, `env.print_f64`, and
 `env.print_str` are included. Bool prints as 1/0, division by
 zero and a missing map key trap, and everything outside the
-subset is an error naming the construct. See
-`examples/wasm.gw` and `examples/wasm2.gw`.
+subset is an error naming the construct. Enums, optionals `T?`,
+and results `T!` / `(T, E)!` (`ok`/`err`, `if ok`, `try`,
+`is_none`, `unwrap_or`, equality, `ok(x)`/`err(x)` printing) are
+included since 1.5.4-1.5.6. See `examples/wasm.gw` through
+`examples/wasm4.gw`.
 
 ## Built-in modules (1.5.2 additions)
 

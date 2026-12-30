@@ -1427,6 +1427,29 @@ fn wasm_float_record_map() {
 }
 
 #[test]
+fn wasm_results() {
+    let project = Project::new(
+        "fn bagi(a: int, b: int) -> int! { if b == 0 { return err(\"bagi nol\") } return ok(a / b) }\n\
+         fn tambah(r: int!) -> int! { let n = try r\nreturn ok(n + 1) }\n\
+         let baik = bagi(20, 4)\nprint(baik)\nprint(bagi(1, 0))\n\
+         if ok n = baik { print(n) } else { print(\"gagal\") }\n\
+         print(is_none(bagi(1, 0)))\nprint(unwrap_or(bagi(1, 0), -1))\n\
+         print(tambah(baik))\nprint(tambah(bagi(1, 0)))\n\
+         print(str(baik == bagi(20, 4)))",
+    );
+    let out = execute(&mut project.gw("wasm"), true);
+    let wat = String::from_utf8(out.stdout).unwrap();
+    for needle in ["i32.const 16", "call ", "i32.load", "i32.store"] {
+        assert!(wat.contains(needle), "missing {needle}: {wat}");
+    }
+    // ok/err without a result type context is a named error.
+    let bad = Project::new("let x = ok(1)\nprint(x)");
+    let out = execute(&mut bad.gw("wasm"), false);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("result type context"), "{err}");
+}
+
+#[test]
 fn wasm_unsupported_constructs_error_by_name() {
     for (source, needle) in [
         (

@@ -11,8 +11,13 @@
 //! 1 for any other, exactly as natively), and optionals
 //! `T?` for any supported T (a pointer to an 8-byte cell holding
 //! the value, or 0 for none; print and str give "none"/"some(x)"
-//! for int/bool/str/enum inners). Functions, locals,
-//! if/while/for-range/for-array/for-map, match, if-let, `??`,
+//! for int/bool/str/enum inners), and results `T!` / `(T, E)!`
+//! for supported T and E (a pointer to a 16-byte cell: an i32 tag,
+//! 0 for ok and 1 for err, then the value in an 8-byte slot at
+//! offset 8; `ok(x)`/`err(x)`, `if ok`, `try`, `is_none`,
+//! `unwrap_or`, equality, and print/str as "ok(x)"/"err(x)").
+//! Functions, locals,
+//! if/while/for-range/for-array/for-map, match, if-let, if-ok, `??`,
 //! `?.` field and method access, recursion, and print of numbers
 //! and strings through the host
 //! imports env.print_i64, env.print_f64, and env.print_str.
@@ -40,6 +45,12 @@ fn supported(ty: &Type, ctx: &Ctx) -> bool {
         Type::Enum(name) => ctx.enums.contains_key(name.as_str()),
         Type::Optional(inner) => {
             !matches!(**inner, Type::Void | Type::Optional(_)) && supported(inner, ctx)
+        }
+        Type::Result(ok, err) => {
+            !matches!(**ok, Type::Void)
+                && !matches!(**err, Type::Void)
+                && supported(ok, ctx)
+                && supported(err, ctx)
         }
         _ => false,
     }
@@ -309,6 +320,14 @@ impl Ctx<'_> {
                         .into(),
                 );
             }
+            ExprKind::Try(inner) => match self.infer(inner, locals, depth)? {
+                Type::Result(ok, _) => *ok,
+                other => {
+                    return Err(format!(
+                        "wasm subset: 'try' needs a result, got {other}"
+                    ));
+                }
+            },
             ExprKind::Index(base, _) => match self.infer(base, locals, depth)? {
                 Type::Array(inner) => *inner,
                 Type::Map(value) => *value,
@@ -393,6 +412,16 @@ impl Ctx<'_> {
                             other => Type::Optional(Box::new(other)),
                         }
                     }
+                    (Some(a @ Type::Result(..)), None)
+                        if matches!(&no.kind, ExprKind::Call(name, _) if name == "ok" || name == "err") =>
+                    {
+                        a
+                    }
+                    (None, Some(b @ Type::Result(..)))
+                        if matches!(&yes.kind, ExprKind::Call(name, _) if name == "ok" || name == "err") =>
+                    {
+                        b
+                    }
                     (Some(a), _) => a,
                     (None, Some(b)) => b,
                     (None, None) => self.infer(yes, locals, depth)?,
@@ -402,7 +431,23 @@ impl Ctx<'_> {
                 "print" => Type::Void,
                 "len" | "int" => Type::Int,
                 "float" | "sqrt" | "floor" | "ceil" | "trunc" => Type::Float,
-                "bool" | "map_has" | "map_del" | "map_clear" => Type::Bool,
+                "bool" | "map_has" | "map_del" | "map_clear" | "is_none" => Type::Bool,
+                "ok" | "err" => {
+                    return Err(format!(
+                        "wasm subset: {name}(...) needs a result type context, as in let x: int! = {name}(...)"
+                    ));
+                }
+                "unwrap_or" => match args.first() {
+                    Some(arg) => match self.infer(arg, locals, depth)? {
+                        Type::Optional(inner) | Type::Result(inner, _) => *inner,
+                        other => {
+                            return Err(format!(
+                                "wasm subset: unwrap_or needs an optional or result, got {other}"
+                            ));
+                        }
+                    },
+                    None => return Err("wasm subset: unwrap_or needs arguments".into()),
+                },
                 "str" => Type::Str,
                 "sum" => match args.first() {
                     Some(arg) => match self.infer(arg, locals, depth)? {
@@ -601,12 +646,56 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// Box the value already on the stack into a fresh result
+    /// cell (16 bytes: i32 tag 0=ok/1=err, value at offset 8)
+    /// and leave the cell pointer on the stack.
+    fn box_result(&mut self, tag: i32, inner: &Type) -> Result<(), String> {
+        let value = self.fresh(wat_type(inner, self.ctx)?);
+        self.line(&format!("local.set ${value}"));
+        let cell = self.fresh("i32");
+        self.line("i32.const 16");
+        self.line("call $alloc");
+        self.line(&format!("local.set ${cell}"));
+        self.line(&format!("local.get ${cell}"));
+        self.line(&format!("i32.const {tag}"));
+        self.line("i32.store");
+        self.line(&format!("local.get ${cell}"));
+        self.line("i32.const 8");
+        self.line("i32.add");
+        self.line(&format!("local.get ${value}"));
+        self.line(store_instr(inner));
+        self.line(&format!("local.get ${cell}"));
+        Ok(())
+    }
+
     /// Emit `e` where a value of type `expected` is needed. This is
     /// where optional coercion happens: `none` becomes 0 and a
     /// plain T is boxed into a T? cell. A plain type mismatch is
     /// an error here, because `gw wasm` does not run the checker.
     fn expr_expected(&mut self, e: &Expr, expected: &Type) -> Result<(), String> {
         let expected = &self.ctx.norm(expected);
+        if let Type::Result(ok, err) = expected {
+            if let ExprKind::Call(name, args) = &e.kind {
+                if (name == "ok" || name == "err") && args.len() == 1 {
+                    let (tag, inner) = if name == "ok" {
+                        (0, (**ok).clone())
+                    } else {
+                        (1, (**err).clone())
+                    };
+                    self.expr_expected(&args[0], &inner)?;
+                    return self.box_result(tag, &inner);
+                }
+            }
+            match self.infer(e) {
+                Ok(ty) if ty == *expected => return self.expr(e),
+                Ok(ty) => {
+                    return Err(format!(
+                        "wasm subset: expected {expected}, got {ty}"
+                    ));
+                }
+                Err(_) => return self.expr(e),
+            }
+        }
         if let Type::Optional(inner) = expected {
             if is_none_expr(
                 e,
@@ -620,6 +709,13 @@ impl Emitter<'_> {
                 Ok(ty) if ty == *expected => return self.expr(e),
                 Ok(ty) if ty == **inner => {
                     self.expr(e)?;
+                    return self.box_value(inner);
+                }
+                Err(_)
+                    if matches!(&**inner, Type::Result(..))
+                        && matches!(&e.kind, ExprKind::Call(name, _) if name == "ok" || name == "err") =>
+                {
+                    self.expr_expected(e, inner)?;
                     return self.box_value(inner);
                 }
                 Ok(ty) => {
@@ -732,6 +828,47 @@ impl Emitter<'_> {
                 self.line("end");
                 Ok(())
             }
+            Type::Result(ok, err)
+                if matches!(
+                    &**ok,
+                    Type::Int | Type::Bool | Type::Str | Type::Enum(_) | Type::Optional(_) | Type::Result(..)
+                ) && matches!(
+                    &**err,
+                    Type::Int | Type::Bool | Type::Str | Type::Enum(_) | Type::Optional(_) | Type::Result(..)
+                ) =>
+            {
+                let (ok, err) = ((**ok).clone(), (**err).clone());
+                let tmp = self.fresh("i32");
+                self.line(&format!("local.set ${tmp}"));
+                self.line(&format!("local.get ${tmp}"));
+                self.line("i32.load");
+                self.line("if (result i32)");
+                self.depth += 1;
+                self.str_literal("err(");
+                self.line(&format!("local.get ${tmp}"));
+                self.line("i32.const 8");
+                self.line("i32.add");
+                self.line(load_instr(&err));
+                self.str_of_value(&err)?;
+                self.line("call $str_concat");
+                self.str_literal(")");
+                self.line("call $str_concat");
+                self.depth -= 1;
+                self.line("else");
+                self.depth += 1;
+                self.str_literal("ok(");
+                self.line(&format!("local.get ${tmp}"));
+                self.line("i32.const 8");
+                self.line("i32.add");
+                self.line(load_instr(&ok));
+                self.str_of_value(&ok)?;
+                self.line("call $str_concat");
+                self.str_literal(")");
+                self.line("call $str_concat");
+                self.depth -= 1;
+                self.line("end");
+                Ok(())
+            }
             other => Err(format!(
                 "wasm subset: str({other}) formatting is not supported yet"
             )),
@@ -757,6 +894,46 @@ impl Emitter<'_> {
                 } else {
                     return Err(format!("wasm subset: unknown variable '{name}'"));
                 }
+            }
+            ExprKind::Try(inner) => {
+                let inner_ty = self.infer(inner)?;
+                let Type::Result(ok, err) = &inner_ty else {
+                    return Err(format!(
+                        "wasm subset: 'try' needs a result, got {inner_ty}"
+                    ));
+                };
+                let (ok, err) = ((**ok).clone(), (**err).clone());
+                let ret = self.ret.clone();
+                let Type::Result(_, ret_err) = &ret else {
+                    return Err(
+                        "wasm subset: 'try' needs the enclosing function to return a result"
+                            .into(),
+                    );
+                };
+                if **ret_err != err {
+                    return Err(format!(
+                        "wasm subset: 'try' error type {err} does not match the enclosing result error type {ret_err}"
+                    ));
+                }
+                let tmp = self.fresh("i32");
+                self.expr(inner)?;
+                self.line(&format!("local.set ${tmp}"));
+                self.line(&format!("local.get ${tmp}"));
+                self.line("i32.load");
+                self.line("if");
+                self.depth += 1;
+                self.line(&format!("local.get ${tmp}"));
+                self.line("i32.const 8");
+                self.line("i32.add");
+                self.line(load_instr(&err));
+                self.box_result(1, &err)?;
+                self.line("return");
+                self.depth -= 1;
+                self.line("end");
+                self.line(&format!("local.get ${tmp}"));
+                self.line("i32.const 8");
+                self.line("i32.add");
+                self.line(load_instr(&ok));
             }
             ExprKind::Move(inner) | ExprKind::Borrow(inner) => self.expr(inner)?,
             ExprKind::Unary(op, inner) => {
@@ -882,6 +1059,74 @@ impl Emitter<'_> {
                                 if op == "==" { "eq" } else { "ne" }
                             ));
                             return Ok(());
+                        }
+                        Type::Result(ok, err) => {
+                            let (ok, err) = ((**ok).clone(), (**err).clone());
+                            if !matches!(
+                                ok,
+                                Type::Int | Type::Float | Type::Bool | Type::Str | Type::Enum(_)
+                            ) || !matches!(
+                                err,
+                                Type::Int | Type::Float | Type::Bool | Type::Str | Type::Enum(_)
+                            ) {
+                                return Err(format!(
+                                    "wasm subset: structural equality on {left_ty} is not supported yet"
+                                ));
+                            }
+                            let a = self.fresh("i32");
+                            self.expr(left)?;
+                            self.line(&format!("local.set ${a}"));
+                            let b = self.fresh("i32");
+                            self.expr(right)?;
+                            self.line(&format!("local.set ${b}"));
+                            self.line(&format!("local.get ${a}"));
+                            self.line("i32.load");
+                            self.line(&format!("local.get ${b}"));
+                            self.line("i32.load");
+                            self.line("i32.ne");
+                            self.line("if (result i32)");
+                            self.depth += 1;
+                            self.line("i32.const 0");
+                            self.depth -= 1;
+                            self.line("else");
+                            self.depth += 1;
+                            // Same tag: compare the value slot with
+                            // the ok or err type as appropriate.
+                            self.line(&format!("local.get ${a}"));
+                            self.line("i32.load");
+                            self.line("if (result i32)");
+                            self.depth += 1;
+                            for (tmp, ty) in [(&a, &err), (&b, &err)] {
+                                self.line(&format!("local.get ${tmp}"));
+                                self.line("i32.const 8");
+                                self.line("i32.add");
+                                self.line(load_instr(ty));
+                            }
+                            match err {
+                                Type::Str => self.line("call $str_eq"),
+                                Type::Int => self.line("i64.eq"),
+                                Type::Float => self.line("f64.eq"),
+                                _ => self.line("i32.eq"),
+                            }
+                            self.depth -= 1;
+                            self.line("else");
+                            self.depth += 1;
+                            for (tmp, ty) in [(&a, &ok), (&b, &ok)] {
+                                self.line(&format!("local.get ${tmp}"));
+                                self.line("i32.const 8");
+                                self.line("i32.add");
+                                self.line(load_instr(ty));
+                            }
+                            match ok {
+                                Type::Str => self.line("call $str_eq"),
+                                Type::Int => self.line("i64.eq"),
+                                Type::Float => self.line("f64.eq"),
+                                _ => self.line("i32.eq"),
+                            }
+                            self.depth -= 1;
+                            self.line("end");
+                            self.depth -= 1;
+                            self.line("end");
                         }
                         Type::Optional(inner) => {
                             let inner = (**inner).clone();
@@ -1376,7 +1621,7 @@ impl Emitter<'_> {
                             self.line("i64.extend_i32_u");
                             self.line("call $print_i64");
                         }
-                        ty @ (Type::Enum(_) | Type::Optional(_)) => {
+                        ty @ (Type::Enum(_) | Type::Optional(_) | Type::Result(..)) => {
                             self.expr(arg)?;
                             self.str_of_value(&ty).map_err(|_| {
                                 format!(
@@ -1568,6 +1813,69 @@ impl Emitter<'_> {
                 }
                 self.expr(&args[0])?;
                 self.line(&format!("f64.{name}"));
+            }
+            "is_none" if args.len() == 1 => {
+                let ty = self.infer(&args[0])?;
+                match &ty {
+                    Type::Optional(_) => {
+                        self.expr(&args[0])?;
+                        self.line("i32.eqz");
+                    }
+                    Type::Result(..) => {
+                        self.expr(&args[0])?;
+                        self.line("i32.load");
+                    }
+                    other => {
+                        return Err(format!(
+                            "wasm subset: is_none of {other} is not supported yet"
+                        ));
+                    }
+                }
+            }
+            "unwrap_or" if args.len() == 2 => {
+                let ty = self.infer(&args[0])?;
+                let inner = match &ty {
+                    Type::Optional(inner) | Type::Result(inner, _) => (**inner).clone(),
+                    other => {
+                        return Err(format!(
+                            "wasm subset: unwrap_or needs an optional or result, got {other}"
+                        ));
+                    }
+                };
+                let tmp = self.fresh("i32");
+                self.expr(&args[0])?;
+                self.line(&format!("local.set ${tmp}"));
+                let missing = if matches!(ty, Type::Optional(_)) {
+                    self.line(&format!("local.get ${tmp}"));
+                    "i32.eqz"
+                } else {
+                    self.line(&format!("local.get ${tmp}"));
+                    self.line("i32.load");
+                    "i32.const 1"
+                };
+                if missing == "i32.const 1" {
+                    self.line("i32.const 1");
+                    self.line("i32.eq");
+                } else {
+                    self.line(missing);
+                }
+                self.line(&format!(
+                    "if (result {})",
+                    wat_type(&inner, self.ctx)?
+                ));
+                self.depth += 1;
+                self.expr_expected(&args[1], &inner)?;
+                self.depth -= 1;
+                self.line("else");
+                self.depth += 1;
+                self.line(&format!("local.get ${tmp}"));
+                if matches!(ty, Type::Result(..)) {
+                    self.line("i32.const 8");
+                    self.line("i32.add");
+                }
+                self.line(load_instr(&inner));
+                self.depth -= 1;
+                self.line("end");
             }
             "map_has" if args.len() == 2 => {
                 self.expr(&args[0])?;
@@ -1826,26 +2134,38 @@ impl Emitter<'_> {
                 self.match_chain(&tmp, &ty, cases, otherwise)?;
             }
             StmtKind::IfLet(name, source, yes, no, is_ok) => {
-                if *is_ok {
-                    return Err(
-                        "wasm subset: if ok (result) is not supported yet".into(),
-                    );
-                }
                 let source_ty = self.infer(source)?;
-                let Type::Optional(inner) = &source_ty else {
-                    return Err(format!(
-                        "wasm subset: if let needs an optional, got {source_ty}"
-                    ));
+                let inner = if *is_ok {
+                    let Type::Result(ok, _) = &source_ty else {
+                        return Err(format!(
+                            "wasm subset: if ok needs a result, got {source_ty}"
+                        ));
+                    };
+                    (**ok).clone()
+                } else {
+                    let Type::Optional(inner) = &source_ty else {
+                        return Err(format!(
+                            "wasm subset: if let needs an optional, got {source_ty}"
+                        ));
+                    };
+                    (**inner).clone()
                 };
-                let inner = (**inner).clone();
                 wat_type(&inner, self.ctx)?;
                 let tmp = self.fresh("i32");
                 self.expr(source)?;
                 self.line(&format!("local.set ${tmp}"));
                 self.line(&format!("local.get ${tmp}"));
+                if *is_ok {
+                    self.line("i32.load");
+                    self.line("i32.eqz");
+                }
                 self.line("if");
                 self.depth += 1;
                 self.line(&format!("local.get ${tmp}"));
+                if *is_ok {
+                    self.line("i32.const 8");
+                    self.line("i32.add");
+                }
                 self.line(load_instr(&inner));
                 self.locals.insert(name.clone(), inner);
                 self.line(&format!("local.set ${name}"));
@@ -2110,10 +2430,14 @@ fn collect_locals(
                 collect_locals(ctx, otherwise, locals, out);
             }
             StmtKind::IfLet(name, source, yes, no, is_ok) => {
-                if !is_ok {
-                    if let Ok(Type::Optional(inner)) = ctx.infer(source, locals, 0) {
-                        declare(name, *inner, locals, out);
+                if *is_ok {
+                    if let Ok(Type::Result(ok, _)) = ctx.infer(source, locals, 0) {
+                        declare(name, *ok, locals, out);
                     }
+                } else if let Ok(Type::Optional(inner)) =
+                    ctx.infer(source, locals, 0)
+                {
+                    declare(name, *inner, locals, out);
                 }
                 collect_locals(ctx, yes, locals, out);
                 collect_locals(ctx, no, locals, out);

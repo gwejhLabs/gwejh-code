@@ -2,7 +2,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.5.5-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.5.6-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#instalasi)
 
@@ -55,7 +55,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.5.5
+./gw --version  # Gwejh Code 1.5.6
 ```
 
 ## Langsung coba
@@ -157,7 +157,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.5.5 adalah rilis awal untuk program CLI kecil di Linux x86-64.
+Versi 1.5.6 adalah rilis awal untuk program CLI kecil di Linux x86-64.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
@@ -184,12 +184,12 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   unsupported), dan builtin di luar tabelnya bertipe unknown.
   Compiler Rust yang menentukan.
 - Target Wasm adalah subset: int, float, bool, str, `[int]`,
-  record dengan field int/float/bool/str/`[int]`/record/
-  `{str: int}` beserta method-nya, dan map `{str: int}`. Bool
-  tercetak 1/0 lewat import host, dan pembagian nol atau kunci
-  map yang tidak ada membuat modul trap. Sisanya error menyebut
-  konstruksinya; lihat `examples/wasm.gw` dan
-  `examples/wasm2.gw`.
+  record beserta method-nya, map `{str: int}`, enum, optional
+  `T?`, dan result `T!` / `(T, E)!` (`ok`/`err`, `if ok`, `try`,
+  `is_none`, `unwrap_or`). Bool tercetak 1/0 lewat import host,
+  dan pembagian nol atau kunci map yang tidak ada membuat modul
+  trap. Sisanya error menyebut konstruksinya; lihat
+  `examples/wasm.gw` sampai `examples/wasm4.gw`.
 - Pemeriksaan ownership hanya definite-move, tanpa lifetime:
   `borrow xs` berlaku satu statement dan nilai pinjamannya nilai
   biasa. Variabel yang di-move di satu cabang saja dianggap hidup
@@ -197,6 +197,14 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.5.6** — result di WebAssembly. `gw wasm` kini mencakup
+  nilai `T!` dan `(T, E)!`: `ok(x)` / `err(x)` di posisi return,
+  argumen, assignment, field record, dan ternary, binding
+  `if ok`, penerusan error `try`, `is_none`, `unwrap_or`,
+  kesetaraan struktural, dan cetak `ok(x)` / `err(x)`.
+  `examples/wasm4.gw` mencetak identik byte-per-byte native dan
+  Wasm (dirakit wat2wasm, dijalankan di Node).
 
 - **1.5.5** — perbaikan konversi enum. `int(enum)` kini
   mengembalikan indeks varian, dan optional enum mencetak namanya:

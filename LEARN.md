@@ -1,3 +1,12 @@
+## Version 1.5.6 — results in WebAssembly
+
+`gw wasm` accepts results `T!` and `(T, E)!`: `ok(x)` / `err(x)`
+in return, argument, assignment, record-field, and ternary
+positions; `if ok n = result { ... }` binds the ok value;
+`try result` forwards the error; `is_none`, `unwrap_or`,
+equality, and `ok(x)` / `err(x)` printing match native.
+`examples/wasm4.gw` prints identically natively and in Wasm.
+
 ## Version 1.5.5 — int(enum) and optional enum names
 
 `int(Status.Failed)` is the variant index (0, 1, 2, ...), not

@@ -1797,3 +1797,13 @@ batasan lama yang sudah dibuang tidak ditulis lagi.
 `int(Status.Failed)` kini indeks variannya (0, 1, 2, ...), bukan
 0/1. Optional enum mencetak namanya: `some(Status.Failed)`.
 Native dan Wasm sama persis.
+
+## 49. Versi 1.5.6 — result di WebAssembly
+
+`gw wasm` kini menerima result `T!` dan `(T, E)!`: `ok(x)` dan
+`err(x)` di return, argumen, assignment, field record, dan
+ternary; `if ok n = hasil { ... }` mengikat nilai ok-nya;
+`try hasil` meneruskan error ke pemanggil; `is_none`,
+`unwrap_or`, kesetaraan, dan cetak `ok(x)`/`err(x)` sama seperti
+native. Contoh `examples/wasm4.gw` mencetak identik native dan
+Wasm.
