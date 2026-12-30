@@ -1,3 +1,5 @@
+#![deny(warnings)]
+
 mod backend;
 mod check;
 mod diagnostic;

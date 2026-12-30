@@ -66,25 +66,7 @@ World`, or `-- fail` for stderr plus exit 3 — and `sh
 selfhost/check-driver.sh` tests the whole driver: run output against `gw
 run`, literal argument passing (no shell), stdout/stderr/exit forwarding,
 emit refusal, `cc` failure, timeout, temporary refusal, and the `build` and
-dispatch regressions. The  command chains all three stages itself — emit, ,
-execute — through , the no-shell subprocess builtin that captures stdout,
-stderr, and the exit code:
-
-
-
-The emitted C goes to the temporary  and the binary to  (an existing
-temporary is never overwritten); the driver then executes the binary with
-the arguments after , forwards its stdout, stderr, and exit code exactly,
-and removes the temporaries on success, failure, and timeout alike. A
-failing emit or  stage is reported on stderr with an  prefix and that
-stage's exit code, and the program is not run; a program that exceeds
-(falling back to , default 120 s) is killed and exits 124.  is a worked
-example — , or  for stderr plus exit 3 — and  tests the whole driver: run
-output against , literal argument passing (no shell), stdout/stderr/exit
-forwarding, emit refusal,  failure, timeout, temporary refusal, and the  and
-dispatch regressions. All of this is orchestration over subprocesses of the
-Rust `gw` plus an external `cc`, not yet a single-process compiler.
-(`emit.gw` compiling itself is proven separately by `bootstrap.sh`, below.)
+dispatch regressions. (`emit.gw` compiling itself is proven separately by `bootstrap.sh`, below.)
 Each stage also has its own
 `main()` and is invoked on its own:
 
@@ -95,7 +77,6 @@ Each stage also has its own
 ./gw run selfhost/emit.gw    -- file.gw > file.c
 cc -o file file.c
 ./gw run selfhost/driver.gw  -- build file.gw file   # emit + cc, as above
-./gw run selfhost/driver.gw  -- run file.gw -- args  # emit + cc + execute
 ./gw run selfhost/driver.gw  -- run file.gw -- args  # emit + cc + execute
 ```
 
@@ -108,11 +89,12 @@ that exists is `check.sh` and `bootstrap.sh`, shell scripts, and the
 Rust `gw` binary underneath all of it. `bootstrap.sh` proves three stages: stage 1, the subset program
 `bootstrap-src.gw` through `emit.gw` and `cc`, output identical
 to `gw run`; stage 2, the fixed point for the emitter (below);
-and stage 3, reported-only probes that try to emit `checker.gw`,
-`driver.gw`, `parser.gw`, and `lexer.gw` exactly as they are and
-print each refusal verbatim. A probe only counts as passing
-after its emitted binary also matches `gw run` on a safe fixture
-argument. The native backend, the Wasm
+and stage 3, probes that emit `checker.gw`, `driver.gw`,
+`parser.gw`, and `lexer.gw` exactly as they are; a probe only
+counts as passing after its emitted binary also matches `gw run`
+on a safe fixture argument. Since 1.7.1 all four pass: the
+emitter supports `run_cmd` / `run_cmd_input`, so the driver
+itself is emitted and runs. The native backend, the Wasm
 backend, the runtime, the standard library, the package commands,
 the formatter, and the language server have no counterpart in this
 directory.
