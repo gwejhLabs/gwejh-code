@@ -1,5 +1,38 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the merged 1.7.7 tree (lanes gw177-x
+`0e7e1cc` and gw177-y `e5e5412` on the 1.7.6 base `3ea9ed3`,
+plus the checker scheduler sync): `make test` passes 139
+tests. `sh selfhost/check.sh` passes (lexer ok; parser 145
+files byte-identical to `gw ast`, 5 broken files rejected
+the same; checker 234 cases agree with `gw check`; emit
+corpus 113 positive cases match `gw run` byte for byte, 30
+negative cases rejected clearly, no valid-program emit
+reject left; emitter fixed point stage2.c == stage3.c at
+2,445,393 bytes, stage1.c matching as well, stage-3 probes
+4/4). `sh selfhost/check-wasm.sh` passes (14 cases match
+`gw wasm` byte for byte, 19 superset cases match `gw run`,
+5 rejected clearly: `http_serve`, `now_ms`, `read_file`,
+rest/async/extern functions as values, tcp builtins), `sh
+selfhost/check-tools.sh` passes (LSP diagnostics 124/124),
+`sh selfhost/check-driver.sh` passes (9 cases), `sh
+selfhost/check-native.sh` passes (Rust-free bootstrap,
+release, cache, runtime marker, static), and
+`GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh`
+measures emitter pass=43 reject=1 wrong=0 skip=5 of 44
+measured examples (the reject is `examples/scheduler.gw`:
+channel scheduler methods are outside the emit subset) and
+checker agree=49 disagree=0. `sh selfhost/check-gwc.sh`
+reaches the unified fixed point (stage2.c == stage3.c,
+4,111,959 bytes, stage1.c matching as well) and B
+checks/builds/runs without Rust. The self-hosted checker
+types `future.ready()`/`wait(ms)`, `channel.try_recv()`/
+`recv_timeout(ms)`/`len()`, and `yield_now()` like the Rust
+checker. Still a subset, not 100% self-hosting, and
+producing the first `gwc` binary still needs the Rust
+bootstrap; the current limits are the ones in the 1.7.7
+README entry. The lane records below fed earlier merges.
+
 Measured 2026-12-31 on the merged 1.7.6 tree (lanes gw176-v
 `c6f4a60` and gw176-w `b1c98af` on the 1.7.5 base `5a37566`;
 merge resolution keeps the chunk builders and hash map index

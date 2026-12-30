@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.7.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.7.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -78,7 +78,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.7.6
+./gw --version  # Gwejh Code 1.7.7
 ```
 
 ## Langsung coba
@@ -192,7 +192,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.7.6 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.7.7 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -244,6 +244,40 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.7.7** — Wasm throw/bytes/import host, emit `type_name`,
+  cache kata GC, scheduler non-blocking. Backend Wasm
+  self-hosted dapat throw/catch/finally (throw async ditangkap
+  future dan dilempar ulang `await`), nilai `bytes`,
+  `type_name`, extern umum sebagai import host `env.<nama>`,
+  dan `http_get`/`http_post` `std:http` lewat import host
+  (14 kasus cocok `gw wasm` byte-per-byte, 19 kasus superset
+  cocok `gw run`, 5 ditolak jelas: `http_serve`, `now_ms`,
+  `read_file`, fungsi rest/async/extern sebagai nilai, builtin
+  tcp). Emitter C dapat `type_name`, jadi tidak ada lagi
+  penolakan emit program-valid. Scan konservatif GC native
+  dapat cache kata kandidat, dan permukaan scheduler jadi
+  non-blocking: `future.ready()` / `future.wait(timeout_ms)`,
+  `channel.try_recv()` / `channel.recv_timeout(timeout_ms)` /
+  `channel.len()`, dan `yield_now()` (lihat
+  `examples/scheduler.gw`); checker self-hosted memberi tipe
+  method ini dan `yield_now` seperti checker Rust, dengan
+  pesan aritas, tipe argumen, dan method-tak-dikenal yang
+  sama. Terukur pada pohon hasil merge: `make test` 139 tes,
+  `check.sh` lulus (145 berkas parser identik byte-per-byte
+  dengan `gw ast`, 234 kasus checker, korpus emit 113 kasus
+  positif cocok `gw run` byte-per-byte dan 30 ditolak jelas,
+  titik tetap emitter 2.445.393 byte), `check-wasm.sh`,
+  `check-tools.sh` (diagnostik LSP 124/124),
+  `check-driver.sh` (9 kasus), `check-native.sh` (bootstrap
+  tanpa Rust, release, cache, marker runtime, static), dan
+  paritas (43 contoh terukur lulus, 1 ditolak — contoh
+  scheduler, method channel-nya di luar subset emit — 5
+  dilewati, checker sepakat 49/49) lulus, dan `check-gwc.sh`
+  mencapai titik tetap terpadu 4.111.959 byte dengan stage1.c
+  ikut cocok. Tetap subset, bukan self-hosting 100%: binary
+  `gwc` pertama tetap butuh bootstrap Rust, tidak ada payload
+  TinyCC/musl tertanam, dan penolakan Wasm di atas tetap
+  berlaku.
 - **1.7.6** — batch self-hosting: kecepatan, regex dinamis,
   string NUL runtime, `Json.obj`, generik FFI, Wasm lebih
   luas. Emitter, lexer, dan parser membangun output dalam

@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.7.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.7.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -75,7 +75,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.7.6
+./gw --version  # Gwejh Code 1.7.7
 ```
 
 ## Quick start
@@ -189,7 +189,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.7.6 is an early release aimed at small CLI programs, with
+Version 1.7.7 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -242,7 +242,12 @@ stated plainly so you can decide whether the language fits your program.
   over those types. Bool prints as 1/0 through the host imports,
   and division by zero or a missing map key traps. Everything
   else errors by name; see `examples/wasm.gw` through
-  `examples/wasm12.gw`.
+  `examples/wasm12.gw`. The self-hosted `gwc emit-wasm`
+  additionally covers throw/catch/finally, `bytes` values,
+  `type_name`, general externs as `env.<name>` host imports,
+  and `std:http` through host imports; `http_serve`,
+  `now_ms`, `read_file`, rest/async/extern functions as
+  values, and tcp builtins reject clearly there.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -251,6 +256,40 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.7.7** — Wasm throw/bytes/host imports, emit `type_name`,
+  GC word cache, non-blocking scheduler. The self-hosted Wasm
+  backend gains throw/catch/finally (async throws are captured
+  in the future and rethrown by `await`), `bytes` values,
+  `type_name`, general externs as `env.<name>` host imports,
+  and `std:http` `http_get`/`http_post` through host imports
+  (14 cases match `gw wasm` byte for byte, 19 superset cases
+  match `gw run`, 5 rejected clearly: `http_serve`, `now_ms`,
+  `read_file`, rest/async/extern functions as values, tcp
+  builtins). The C emitter gains `type_name`, leaving no
+  valid-program emit reject. The native GC conservative scan
+  gains a candidate word cache, and the scheduler surface is
+  non-blocking: `future.ready()` / `future.wait(timeout_ms)`,
+  `channel.try_recv()` / `channel.recv_timeout(timeout_ms)` /
+  `channel.len()`, and `yield_now()` (see
+  `examples/scheduler.gw`); the self-hosted checker types
+  these methods and `yield_now` like the Rust checker, with
+  the same arity, argument-type, and unknown-method messages.
+  Measured on the merged tree: `make test` 139 tests,
+  `check.sh` passes (145 parser files byte-identical to
+  `gw ast`, 234 checker cases, emit corpus 113 positive cases
+  matching `gw run` byte for byte and 30 rejected clearly,
+  emitter fixed point 2,445,393 bytes), `check-wasm.sh`,
+  `check-tools.sh` (LSP diagnostics 124/124),
+  `check-driver.sh` (9 cases), `check-native.sh` (Rust-free
+  bootstrap, release, cache, runtime marker, static), and
+  parity (43 measured examples pass, 1 rejected — the
+  scheduler example, whose channel methods are outside the
+  emit subset — 5 skipped, checker agree 49/49) pass, and
+  `check-gwc.sh` reaches the unified fixed point at
+  4,111,959 bytes with stage1.c matching too. Still a subset,
+  not 100% self-hosting: producing the first `gwc` binary
+  still needs the Rust bootstrap, there is no embedded
+  TinyCC/musl payload, and the Wasm rejects above stand.
 - **1.7.6** — self-hosting batch: speed, dynamic regex,
   runtime NUL strings, `Json.obj`, FFI generics, wider Wasm.
   The emitter, lexer, and parser build output in chunk lists

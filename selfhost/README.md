@@ -33,15 +33,15 @@ compiler" and "The Wasm backend").
 | `lexer.gw` | 24 | Command-line front end for `lexlib.gw`. Prints one `kind:text` line per token, without the end token. | Same fixture, byte for byte |
 | `parselib.gw` | 1,442 | Parser library over `lexlib.gw` tokens. Builds a tree of `Node` records (`kind`, `text`, `kids`, `raw`, `pos`); the `text` of each node is the header line `gw ast` prints for that node, `dump_ast` renders the tree back to that text, and `pos` is the byte offset of the node's token, mirroring the Rust AST positions. | `gw ast`, byte for byte |
 | `parser.gw` | 19 | Command-line front end for `parselib.gw`. Prints the AST text for one file. | `gw ast`, byte for byte |
-| `checker.gw` + `checker/*.gw` | 85 + 3,710 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
-| `emit.gw` + `emit/*.gw` | 97 + 16,663 | C emitter over the `parselib.gw` tree, in 33 modules under `emit/` (most under 500 lines; `emit/std-sources.gw` is the one large inline-std module), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
-| `tools/*.gw` | 2,331 | Formatter, package commands, and language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list/search` for local, git, and registry sources, and `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
-| `wasm.gw` + `wasm/*.gw` | 66 + 6,360 | Wasm emitter over the `parselib.gw` tree, in 21 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
+| `checker.gw` + `checker/*.gw` | 85 + 3,784 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
+| `emit.gw` + `emit/*.gw` | 116 + 21,767 | C emitter over the `parselib.gw` tree, in 38 modules under `emit/` (most under 500 lines; `emit/std-sources.gw` is the one large inline-std module), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
+| `tools/*.gw` | 2,816 | Formatter, package commands, and language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list/search` for local, git, and registry sources, and `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
+| `wasm.gw` + `wasm/*.gw` | 90 + 12,242 | Wasm emitter over the `parselib.gw` tree, in 24 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
 | `check.sh` | 492 | The parity script. Runs all stages against the Rust compiler and stops at the first mismatch. | — |
-| `check-wasm.sh` + `wat-run.py` | 121 + 714 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
-| `check-tools.sh` | 309 | The tools parity script: `gwc fmt`/`pkg`/`lsp` against the Rust commands. | — |
+| `check-wasm.sh` + `wat-run.py` | 127 + 902 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
+| `check-tools.sh` | 385 | The tools parity script: `gwc fmt`/`pkg`/`lsp` against the Rust commands. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
-| `cases/` | — | 120 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
+| `cases/` | — | 124 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
 
 The import graph inside the directory is a chain, not four separate
 programs: `lexer.gw` imports `lexlib.gw`; `parselib.gw` imports
@@ -174,8 +174,8 @@ column. Diagnostics check the single document alone, like
 the Rust server: imports are not followed and `std:` names
 are not registered, so a name that only collides with an
 imported `std:` module reports nothing. Measured against
-the Rust server over the 120 `cases/*.gw` documents, all
-120 diagnostics match exactly (`check-tools.sh`).
+the Rust server over the 124 `cases/*.gw` documents, all
+124 diagnostics match exactly (`check-tools.sh`).
 
 `check-gwc.sh` proves the chain end to end: stage 0 (Rust) builds
 compiler A; A checks `gwc.gw` and builds it into B (check + emit
@@ -373,7 +373,7 @@ selfhost emit str? ok (some/none matches gw run, outside subset rejected)
 
 The script's own messages are in Indonesian; the summary above is
 the literal output. `check.sh` then runs the emit corpus
-(`check-emit.sh`: 112 positive cases, 31 negative) and
+(`check-emit.sh`: 113 positive cases, 30 negative) and
 `bootstrap.sh` (stage 1, the stage-2 fixed point, and stage-3
 probes).
 `sh selfhost/measure-parity.sh` instead measures every `examples/*.gw` file
@@ -406,10 +406,10 @@ operator) must be rejected by both parsers; the wording of the two
 errors is not compared. Adding a file to `examples/` raises the
 parser count on its own, because the script globs that directory.
 
-**Checker: 229 cases.** The cases break down as 72 accepted files + 120
+**Checker: 234 cases.** The cases break down as 73 accepted files + 124
 error cases in `cases/` + 37 generated import/std/pkg cases:
 
-- 72 programs both checkers must accept, with `checker.gw`
+- 73 programs both checkers must accept, with `checker.gw`
   printing exactly `ok`. The list is written out in `check.sh` — it
   is not a glob. It covers the fixture, most of `examples/`, both
   guides, the entry points of the two example projects, and
@@ -419,7 +419,7 @@ error cases in `cases/` + 37 generated import/std/pkg cases:
   only ever imported (`lexlib.gw`, `parselib.gw`, the project
   modules) are not on the list, because `gw check` does not treat
   them as standalone programs either.
-- 120 rejected programs in `cases/`. Both checkers must reject
+- 124 rejected programs in `cases/. Both checkers must reject
   each one, and both messages must contain the core text in the
   matching `.txt` file.
 - 37 cases the script generates under `/tmp/gw-check-import/`:
@@ -446,9 +446,9 @@ same position information.
 for two programs (recursion/`while`/`for`/`print`, and a `str?`
 program) plus one refusal, but the real evidence is
 `check-emit.sh`: every program in `selfhost/emit-cases/*.gw`
-(112 at the time of writing) is emitted, compiled with `cc`, and
+(113 at the time of writing) is emitted, compiled with `cc`, and
 diffed byte for byte against `gw run`, and every program in
-`emit-cases/reject/` and `emit-cases/reject-invalid/` (31) must
+`emit-cases/reject-invalid/` (30) must
 be refused with a clear `error: emit subset:` message.
 
 ## Subset limits

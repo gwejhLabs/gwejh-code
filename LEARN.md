@@ -1,3 +1,22 @@
+## Version 1.7.7 — Wasm throw/bytes/host imports, emit type_name, GC word cache, non-blocking scheduler
+
+The self-hosted Wasm backend gains throw/catch/finally
+(async throws are captured in the future and rethrown by
+`await`), `bytes` values, `type_name`, general externs as
+`env.<name>` host imports, and `std:http` through host
+imports (14 cases match `gw wasm`, 19 superset cases match
+`gw run`, 5 rejected clearly). The C emitter gains
+`type_name`, leaving no valid-program emit reject (emit
+corpus: 113 positive cases, 30 rejected clearly). Native
+programs gain a non-blocking scheduler surface —
+`future.ready()` / `future.wait(timeout_ms)`,
+`channel.try_recv()` / `channel.recv_timeout(timeout_ms)` /
+`channel.len()`, and `yield_now()` — and the self-hosted
+checker types them like the Rust checker. Unified fixed
+point 4,111,959 bytes. Still a subset: the first `gwc`
+binary needs the Rust bootstrap and there is no embedded
+TinyCC/musl payload.
+
 ## Version 1.7.6 — faster self-hosting, dynamic regex, runtime NUL, Json.obj, FFI generics, wider Wasm
 
 The self-hosted compiler got faster and wider. Chunk-list

@@ -2009,3 +2009,21 @@ jelas). Korpus emit: 112 kasus positif, 31 ditolak jelas;
 titik tetap terpadu 4.026.853 byte. Tetap subset: binary
 `gwc` pertama butuh bootstrap Rust dan tidak ada payload
 TinyCC/musl tertanam.
+
+## 67. Versi 1.7.7 — Wasm throw/bytes/import host, emit type_name, cache kata GC, scheduler non-blocking
+
+Backend Wasm self-hosted dapat throw/catch/finally (throw
+async ditangkap future dan dilempar ulang `await`), nilai
+`bytes`, `type_name`, extern umum sebagai import host
+`env.<nama>`, dan `std:http` lewat import host (14 kasus
+cocok `gw wasm`, 19 kasus superset cocok `gw run`, 5 ditolak
+jelas). Emitter C dapat `type_name`, jadi tidak ada lagi
+penolakan emit program-valid (korpus emit: 113 kasus
+positif, 30 ditolak jelas). Program native dapat permukaan
+scheduler non-blocking — `future.ready()` /
+`future.wait(timeout_ms)`, `channel.try_recv()` /
+`channel.recv_timeout(timeout_ms)` / `channel.len()`, dan
+`yield_now()` — dan checker self-hosted memberi tipenya
+seperti checker Rust. Titik tetap terpadu 4.111.959 byte.
+Tetap subset: binary `gwc` pertama butuh bootstrap Rust dan
+tidak ada payload TinyCC/musl tertanam.
