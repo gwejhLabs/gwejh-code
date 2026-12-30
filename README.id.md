@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.7.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.7.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -78,7 +78,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.7.2
+./gw --version  # Gwejh Code 1.7.3
 ```
 
 ## Langsung coba
@@ -192,7 +192,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.7.2 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.7.3 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -237,6 +237,44 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.7.3** — batch self-hosting: paritas checker, emitter C
+  lebih luas, dan `fmt` / `pkg` lokal / `lsp` dasar /
+  `emit-wasm` di dalam `gwc` terpadu. Checker `.gw` kini sepakat
+  dengan `gw check` pada seluruh korpus terukur (128/128 pada
+  contoh, kedua panduan, kasus emit, dan kasus import siklik di
+  lane-nya; `selfhost/check.sh` kini menjalankan 229 kasus
+  checker dan 120 berkas parser identik byte-per-byte dengan
+  `gw ast`), dengan tabel signature builtin lengkap 241 nama.
+  Emitter lulus 28 dari 44 contoh terukur (16 ditolak jelas, 4
+  dilewati, 0 salah; korpus emit 84 kasus positif cocok
+  `gw run` byte-per-byte, 42 ditolak jelas) dan dapat import
+  `pkg:`, map berisi array, optional/result kontainer, nilai
+  optional enum/array/bytes/record, effects, nama fungsi kata
+  kunci C, pustaka FFI di luar libc/libm lewat penanda
+  `gw-link`, dan penolakan jelas untuk byte NUL di literal
+  `str`. `gwc fmt` meniru `gw fmt`, `gwc pkg` memasang paket
+  folder lokal secara transitif dengan manifest/lockfile yang
+  sama dan SHA-256 Gwejh murni, `gwc lsp` menjawab initialize,
+  diagnostics, dan formatting lewat stdio, dan
+  `gwc emit-wasm` meng-emit WAT untuk subset `wasm.gw` (11
+  kasus korpus cocok keluaran `gw wasm` di host yang sama,
+  kasus template cocok `gw run` sebagai superset terukur, 8
+  kasus ditolak jelas). Masih subset, bukan self-hosting 100%:
+  emitter menolak import `std:` yang belum didukung (hanya
+  math/path/text/color/xml/queue yang di-inline), builtin
+  arena GC, dan tipe tuple generik di antara sisa penolakan
+  contoh; subset Wasm menolak record, enum, map, optional,
+  result, closure, import, `match`, tuple, dan pengindeksan
+  string; `pkg` menolak sumber git/registry; LSP belum punya
+  hover, completion, definition, references, rename, document
+  symbols, atau semantic tokens, dan diagnostik tipe membawa
+  pesan checker di baris 0; backend native, runtime, dan
+  pustaka standar belum punya padanan `.gw`; dan binary `gwc`
+  pertama tetap butuh bootstrap Rust. Terukur:
+  138 tes lulus (`cargo test`); `check.sh`,
+  `check-gwc.sh` (titik tetap 2.399.205 byte),
+  `check-tools.sh`, `check-wasm.sh`, dan `measure-parity.sh`
+  lulus seperti dicatat di `selfhost/PARITY.md`.
 - **1.7.2** — compiler self-hosted terpadu (`gwc`), paritas lebih
   luas, concurrency aman-GC, host portabel. `selfhost/gwc.gw`
   adalah satu program `.gw` yang memeriksa, meng-emit, mengompilasi

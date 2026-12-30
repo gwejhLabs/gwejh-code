@@ -1,6 +1,6 @@
 name: Release
 
-# Tag a version (v1.7.2) to build, smoke-test, and publish one
+# Tag a version (v1.7.3) to build, smoke-test, and publish one
 # archive per platform. The tag must match Cargo.toml's version.
 on:
   push:

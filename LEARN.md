@@ -1,3 +1,18 @@
+## Version 1.7.3 — checker parity, wider emitter, fmt/pkg/lsp and Wasm in gwc
+
+The `.gw` checker agrees with `gw check` on the full measured corpus
+(128/128 on its lane; `check.sh` now 229 checker cases, 120 parser
+files), the C emitter passes 28/44 measured examples (emit corpus
+84/42) with `pkg:` imports, container optionals/results, and FFI
+`gw-link` markers, and `gwc` gains `fmt`, local-folder `pkg`, a basic
+`lsp` (initialize/diagnostics/formatting), and `emit-wasm` for the
+`wasm.gw` subset (int/float/bool/str/arrays; records, enums, maps,
+optionals, results, closures, and imports refused by name). Still a
+subset: unsupported `std:` imports, the GC arena builtins, and
+generic tuples remain emitter rejects, git/registry packages and the
+advanced LSP features are not implemented, and the first `gwc`
+binary still comes from the Rust bootstrap.
+
 ## Version 1.7.2 — unified gwc compiler, E209, discard _, Wasm {str: T}, dotenv/roman, GC-safe futures
 
 `selfhost/gwc.gw` checks, emits, compiles with `cc`, and runs `.gw` programs;

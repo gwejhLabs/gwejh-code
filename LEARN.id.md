@@ -1931,3 +1931,18 @@ menjalankan hasilnya. Modul baru `std:stack`, `std:graph`,
 `std:unionfind` (`examples/stdlib12.gw`). Sumber emitter dan
 checker dipecah jadi modul pendek di `selfhost/emit/` dan
 `selfhost/checker/`.
+
+## 63. Versi 1.7.3 — paritas checker, emitter lebih luas, fmt/pkg/lsp dan Wasm di gwc
+
+Checker `.gw` sepakat dengan `gw check` pada seluruh korpus terukur
+(128/128 di lane-nya; `check.sh` kini 229 kasus checker, 120 berkas
+parser), emitter C lulus 28/44 contoh terukur (korpus emit 84/42)
+dengan import `pkg:`, optional/result kontainer, dan penanda FFI
+`gw-link`, dan `gwc` dapat `fmt`, `pkg` folder lokal, `lsp` dasar
+(initialize/diagnostics/formatting), dan `emit-wasm` untuk subset
+`wasm.gw` (int/float/bool/str/array; record, enum, map, optional,
+result, closure, dan import ditolak menyebut namanya). Masih subset:
+import `std:` yang belum didukung, builtin arena GC, dan tuple
+generik tetap penolakan emitter, paket git/registry dan fitur LSP
+lanjutan belum diimplementasikan, dan binary `gwc` pertama tetap
+dari bootstrap Rust.

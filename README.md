@@ -4,7 +4,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.7.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.7.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -75,7 +75,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.7.2
+./gw --version  # Gwejh Code 1.7.3
 ```
 
 ## Quick start
@@ -189,7 +189,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.7.2 is an early release aimed at small CLI programs, with
+Version 1.7.3 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -245,6 +245,44 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.7.3** — self-hosting batch: checker parity, a wider C
+  emitter, and `fmt` / local `pkg` / basic `lsp` / `emit-wasm`
+  inside the unified `gwc`. The `.gw` checker now agrees with
+  `gw check` on the full measured corpus (128/128 over the
+  examples, both guides, the emit cases, and the cyclic import
+  case on its lane; `selfhost/check.sh` now runs 229 checker
+  cases and 120 parser files byte-identical to `gw ast`), with a
+  complete 241-name builtin signature table. The emitter passes
+  28 of 44 measured examples (16 rejected clearly, 4 skipped,
+  0 wrong; emit corpus 84 positive cases match `gw run` byte for
+  byte, 42 rejected clearly) and gains `pkg:` imports, maps of
+  arrays, container optionals/results, optional
+  enum/array/bytes/record values, effects, C-keyword function
+  names, FFI libraries beyond libc/libm through `gw-link`
+  markers, and a clear rejection for a NUL byte in a `str`
+  literal. `gwc fmt` mirrors `gw fmt`, `gwc pkg` installs local
+  folder packages transitively with the same manifest/lockfile
+  and a pure-Gwejh SHA-256, `gwc lsp` answers initialize,
+  diagnostics, and formatting over stdio, and `gwc emit-wasm`
+  emits WAT for the `wasm.gw` subset (11 corpus cases match
+  `gw wasm` output under one host, the template case matches
+  `gw run` as a measured superset, 8 cases rejected clearly).
+  Still a subset, not 100% self-hosting: the emitter rejects
+  unsupported `std:` imports (only math/path/text/color/xml/
+  queue are inlined), the GC arena builtins, and generic tuple
+  types among the remaining example rejects; the Wasm subset
+  rejects records, enums, maps, optionals, results, closures,
+  imports, `match`, tuples, and string indexing; `pkg` refuses
+  git/registry sources; the LSP has no hover, completion,
+  definition, references, rename, document symbols, or semantic
+  tokens, and type diagnostics carry the checker message at
+  line 0; the native backend, runtime, and standard library
+  have no `.gw` counterpart; and producing the first `gwc`
+  binary still needs the Rust bootstrap. Measured:
+  138 tests pass (`cargo test`); `check.sh`,
+  `check-gwc.sh` (fixed point 2,399,205 bytes),
+  `check-tools.sh`, `check-wasm.sh`, and `measure-parity.sh`
+  pass as recorded in `selfhost/PARITY.md`.
 - **1.7.2** — unified self-hosted compiler (`gwc`), wider parity,
   GC-safe concurrency, portable hosts. `selfhost/gwc.gw` is one
   `.gw` program that checks, emits, compiles with `cc`, and runs

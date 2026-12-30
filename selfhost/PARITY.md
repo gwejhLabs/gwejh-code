@@ -1,42 +1,57 @@
 # Self-hosting parity inventory
 
 Measured 2026-12-30 on the merged 1.7.3 self-hosting batch
-(lanes gw173-j checker parity and gw173-k emitter widening, base
-1.7.2 `b483b88`) with `sh selfhost/measure-parity.sh`: emitter
+(lanes gw173-j checker parity, gw173-k emitter widening,
+gw173-l fmt/pkg/lsp, and gw173-m Wasm subset, base 1.7.2
+`b483b88`) with `sh selfhost/measure-parity.sh`: emitter
 pass=28 reject=16 wrong=0 skip=4 of 44 measured examples (48 in
-total). Emit corpus: 84 positive cases match `gw run` byte for
-byte, 42 negative cases rejected clearly. Checker parity was
-re-measured the same day on the gw173-j branch (gwc built from
-gwc.gw against `gw check`, verdict only): agree=128 disagree=0
-over examples/*.gw (48) plus guide.gw and guide-mini.gw,
-selfhost/emit-cases/*.gw (77), and the cyclic
-emit-cases/import/main.gw; the 120 negative selfhost/cases/*.gw
-are rejected by both with the same core message, and checker
-verdicts also agree on emit-cases/reject/ (17) and
-emit-cases/reject-invalid/ (28). That closed the eight emit-valid
-checker rejections (array concatenation, Future[T]/Channel[T]
-annotations, str_ptr, std record field defaults such as
-Queue.head) plus inferred returns tracking locals, for-pair over
-maps yielding int index and str key, import cycles loading once
-like Rust, and a complete builtin signature table (241 names:
-argument types, arity, result type). The emitter now also covers
-`pkg:` imports, maps of scalar/optional-scalar arrays, maps of
-optional/result scalars and enums, arrays of optionals/results,
-boxed results of containers, optional enum/array/bytes/record
-values with `?.` access, effects (`needs`/`provide`), functions
-named like C keywords, FFI libraries beyond libc/libm through
-`gw-link` markers, and a clear rejection for a NUL byte in a
-`str` literal (`bytes(...)` keeps NUL data; a runtime-built NUL
-in a `str` still truncates in the C representation). The 16
-remaining example rejects are unsupported `std:` imports (set,
-sql, csv, hash, fuzzy, stack, deque, dotenv, retry, validate,
-semver, cache, heap), the GC arena builtins in `gc.gw`, and the
-generic tuple type in `generics.gw`. Bootstrap stage 2 reaches
-the fixed point: compiler A (built by the Rust `gw`) emits the
-emitter source, compiler B built from that C emits it again, and
-stage2.c == stage3.c byte for byte. Stage 3 probes pass 4/4
-as-is files (checker, driver, parser, lexer). The tables below
-are the older 1.6.7-era measurement and are kept
+total); checker agree=48 disagree=0 of 48 examples. Emit corpus:
+84 positive cases match `gw run` byte for byte, 42 negative
+cases rejected clearly (14 in emit-cases/reject/, 28 in
+emit-cases/reject-invalid/). `selfhost/check.sh` passes with
+parser AST byte-identical on 120 files and checker agreement on
+229 cases; checker parity on the gw173-j lane measured
+agree=128 disagree=0 over examples/*.gw (48) plus guide.gw and
+guide-mini.gw, the then-77 selfhost/emit-cases/*.gw, and the
+cyclic emit-cases/import/main.gw, with the 120 negative
+selfhost/cases/*.gw rejected by both with the same core message.
+That closed the eight emit-valid checker rejections (array
+concatenation, Future[T]/Channel[T] annotations, str_ptr, std
+record field defaults such as Queue.head) plus inferred returns
+tracking locals, for-pair over maps yielding int index and str
+key, import cycles loading once like Rust, and a complete
+builtin signature table (241 names: argument types, arity,
+result type). The emitter now also covers `pkg:` imports, maps
+of scalar/optional-scalar arrays, maps of optional/result
+scalars and enums, arrays of optionals/results, boxed results
+of containers, optional enum/array/bytes/record values with
+`?.` access, effects (`needs`/`provide`), functions named like
+C keywords, FFI libraries beyond libc/libm through `gw-link`
+markers, and a clear rejection for a NUL byte in a `str`
+literal (`bytes(...)` keeps NUL data; a runtime-built NUL in a
+`str` still truncates in the C representation). The 16
+remaining example rejects are unsupported `std:` imports (set
+in two examples, sql, csv, hash, fuzzy, stack, deque, dotenv,
+retry, validate, semver, cache, heap), the GC arena builtins
+in `gc.gw` (first refusal: `arena_used`), and the generic tuple
+type in `generics.gw`. `gwc` also carries `fmt`, local-folder
+`pkg`, and a basic `lsp` (`check-tools.sh` passes against `gw`)
+and `emit-wasm` for the `wasm.gw` subset (`check-wasm.sh`: 11
+positive cases match `gw wasm` output byte for byte under one
+host, the template case matches `gw run` as a measured
+superset, 8 reject cases refused clearly; records, enums,
+maps, optionals, results, closures, imports, `match`, tuples,
+and string indexing are refused by name). Bootstrap stage 2
+reaches the fixed point: compiler A (built by the Rust `gw`)
+emits the emitter source, compiler B built from that C emits it
+again, stage2.c == stage3.c byte for byte (1,609,984 bytes),
+and stage1.c matches stage2.c as well. Stage 3 probes pass 4/4
+as-is files (checker, driver, parser, lexer). The unified
+`gwc` fixed point also holds with tools and Wasm merged in:
+`check-gwc.sh` stage2.c == stage3.c byte for byte (2,399,205
+bytes), stage1.c matching as well, and compiler B
+checks/builds/runs without Rust. The tables below are the older
+1.6.7-era measurement and are kept
 as history, not current state. Nothing in this file is a target or a
 promise; every number here came from running the commands and recording the
 exit code and first output line.
