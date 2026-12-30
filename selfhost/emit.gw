@@ -8,7 +8,8 @@
 // clock builtins, inferred return types for functions declared
 // without one, file and pkg: imports (through .gw-packages,
 // searched upward), std: imports (math, path, text, color, xml,
-// queue), subprocess run_cmd/run_cmd_input (no shell, captured
+// queue, plus the inline source modules in emit/std-sources.gw),
+// subprocess run_cmd/run_cmd_input (no shell, captured
 // output), FFI with ptr, fn callbacks, and plain records by value,
 // bytes, effects (needs/provide), and inheritance/interface/trait
 // records. Interactions between these are covered by
@@ -73,6 +74,7 @@ import "emit/closures-analyze-stmt.gw"
 import "emit/closures-closure-typedef.gw"
 import "emit/objects-emit-match.gw"
 import "emit/objects-ffi-callback-error.gw"
+import "emit/std-sources.gw"
 import "emit/objects-emit-queue-literal.gw"
 import "emit/objects-field-entry-type.gw"
 import "emit/objects-validate-declarations.gw"

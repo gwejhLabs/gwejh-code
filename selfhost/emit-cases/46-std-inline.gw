@@ -1,0 +1,67 @@
+// Inline std: source modules (emit/std-sources.gw): records,
+// methods, generics, and externs merge into the program.
+import "std:set"
+import "std:csv"
+import "std:hash"
+import "std:fuzzy"
+import "std:stack"
+import "std:deque"
+import "std:dotenv"
+import "std:retry"
+import "std:validate"
+import "std:semver"
+import "std:cache"
+import "std:heap"
+import "std:sql"
+
+let seen = set_new()
+seen.add("a")
+seen.add("a")
+print(seen.has("a"), seen.has("b"), seen.size(), seen.del("a"), seen.size())
+print(csv_parse("a,b\n\"c,d\",e\n"))
+print(csv_format([["a", "b"], ["c,d", "e"]]))
+print(hash_fnv1a("gwejh"), hash_hex("gwejh"), hash_bucket("gwejh", 16))
+print(6 & 3, 6 | 3, 6 ^ 3, 1 << 10, 256 >> 4)
+print(fuzzy_distance("kitten", "sitting"), fuzzy_closest("coffx", ["coffee", "tea"]))
+let st = stack_from(["a", "b"])
+st.push("c")
+print(st.pop(), st.peek(), st.size(), st.to_list(), st.contains("a"))
+let dq = deque_new()
+dq.push_back("b")
+dq.push_front("a")
+print(dq.pop_front(), dq.pop_back(), dq.empty())
+let env = dotenv_parse("HOST=localhost\nPORT=8080\n")
+print(dotenv_get(env, "HOST", "?"), dotenv_get(env, "MISSING", "fallback"))
+print(backoff_delay(2, 100, 1000))
+let tries = 0
+let result = retry(3, 0, 0, fn() -> int! {
+    tries += 1
+    if tries < 2 { return err("not yet") }
+    return ok(42)
+})
+if ok value = result { print(value, tries) }
+print(valid_email("rina@example.org"), valid_email("nope"))
+print(valid_slug("halo-dunia"), valid_hex_color("#ff8000"))
+print(semver_valid("1.2.3"), semver_valid("1.2"), semver_compare("1.2.3", "1.10.0"))
+let cache = cache_new(2, 1000)
+cache.set("a", "one", 0)
+cache.set("b", "two", 0)
+print(cache.get("a", 10), is_none(cache.get("missing", 10)), cache.size())
+let heap = heap_new()
+heap.push("deploy", 2)
+heap.push("backup", 1)
+heap.push("alert", 0)
+print(heap.peek(), heap.pop(), heap.pop(), heap.size())
+let opened = sql_open(":memory:")
+if ok db = opened {
+    print(db.exec("CREATE TABLE t (name TEXT)"))
+    print(db.exec_params("INSERT INTO t VALUES (?)", ["rina"]))
+    print(db.query("SELECT name FROM t"))
+    db.close()
+} else {
+    print("sql failed")
+}
+print(regex_match("^[0-9]+$", "12345"), regex_match("^b", "a\nb", "m"))
+print(hex(sha256(bytes("abc"))))
+print(pad_end("ab", 5, "."), pad_start("ab", 5, "."))
+print(sin(0.0), cos(0.0), floor(1.75), pow(2.0, 10.0))

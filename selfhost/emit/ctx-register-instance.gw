@@ -99,6 +99,75 @@ fn unify_pattern(pattern: str, concrete: str, params: [str],
         }
         return ""
     }
+    if is_fn_type(pattern) {
+        if !is_fn_type(concrete) ||
+            len(fn_param_types(concrete)) !=
+                len(fn_param_types(pattern)) {
+            return display + " argument must be " + pattern +
+                ", got " + concrete
+        }
+        let pparams = fn_param_types(pattern)
+        let cparams = fn_param_types(concrete)
+        for i in range(len(pparams)) {
+            let err = unify_pattern(pparams[i], cparams[i],
+                params, subst, display)
+            if err != "" { return err }
+        }
+        return unify_pattern(fn_return_type(pattern),
+            fn_return_type(concrete), params, subst, display)
+    }
+    if is_result_type(pattern) {
+        if !is_result_type(concrete) {
+            return display + " argument must be " + pattern +
+                ", got " + concrete
+        }
+        let err = unify_pattern(result_ok_type(pattern),
+            result_ok_type(concrete), params, subst, display)
+        if err != "" { return err }
+        return unify_pattern(result_err_type(pattern),
+            result_err_type(concrete), params, subst, display)
+    }
+    if len(pattern) > 1 &&
+        substr(pattern, len(pattern) - 1, len(pattern)) == "?" {
+        if concrete == "none" {
+            if list_has(params, optional_base(pattern)) {
+                return "cannot infer " + optional_base(pattern) +
+                    " of " + display + " from none; write " +
+                    "explicit type arguments"
+            }
+            return ""
+        }
+        let inner = len(concrete) > 1 &&
+            substr(concrete, len(concrete) - 1,
+                len(concrete)) == "?" ?
+            optional_base(concrete) : concrete
+        return unify_pattern(optional_base(pattern), inner,
+            params, subst, display)
+    }
+    if is_map_type(pattern) {
+        if !is_map_type(concrete) {
+            return display + " argument must be " + pattern +
+                ", got " + concrete
+        }
+        return unify_pattern(map_value_type(pattern),
+            map_value_type(concrete), params, subst, display)
+    }
+    if is_tuple_type(pattern) {
+        if !is_tuple_type(concrete) ||
+            len(tuple_elems(concrete)) !=
+                len(tuple_elems(pattern)) {
+            return display + " argument must be " + pattern +
+                ", got " + concrete
+        }
+        let pelems = tuple_elems(pattern)
+        let celems = tuple_elems(concrete)
+        for i in range(len(pelems)) {
+            let err = unify_pattern(pelems[i], celems[i],
+                params, subst, display)
+            if err != "" { return err }
+        }
+        return ""
+    }
     if pattern == concrete { return "" }
     if pattern == "str?" &&
         (concrete == "str" || concrete == "none") { return "" }

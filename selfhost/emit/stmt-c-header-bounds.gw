@@ -227,6 +227,168 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "static __attribute__((unused)) int gw_append_file(const char *path, const char *text) {\n"
     out = out + "    return gw_write_file_mode(path, text, \"a\");\n"
     out = out + "}\n"
+    out = out + "static __attribute__((unused)) int gw_write_bytes(const char *path, GwBytes data) {\n" +
+        "    FILE *f = fopen(path, \"wb\");\n" +
+        "    if (!f) return 0;\n" +
+        "    int ok = fwrite(data.data, 1, (size_t)data.len, f) == (size_t)data.len;\n" +
+        "    if (fclose(f) != 0) ok = 0;\n" +
+        "    return ok;\n}\n"
+    out = out + "static __attribute__((unused)) GwBytes gw_read_bytes(const char *path) {\n" +
+        "    FILE *f = fopen(path, \"rb\");\n" +
+        "    if (!f) { fprintf(stderr, \"cannot read file\\n\"); exit(1); }\n" +
+        "    size_t cap = 8192, n = 0;\n" +
+        "    unsigned char *buf = (unsigned char *)malloc(cap);\n" +
+        "    for (;;) {\n" +
+        "        if (n + 4096 > cap) { cap *= 2; buf = (unsigned char *)realloc(buf, cap); }\n" +
+        "        size_t got = fread(buf + n, 1, 4096, f);\n" +
+        "        n += got;\n" +
+        "        if (got < 4096) break;\n" +
+        "    }\n" +
+        "    fclose(f);\n" +
+        "    GwBytes r; r.data = buf; r.len = (long long)n; return r;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_input(void) {\n" +
+        "    size_t cap = 256, n = 0;\n" +
+        "    char *buf = (char *)malloc(cap);\n" +
+        "    int c;\n" +
+        "    while ((c = getchar()) != EOF && c != '\\n') {\n" +
+        "        if (n + 1 >= cap) { cap *= 2; buf = (char *)realloc(buf, cap); }\n" +
+        "        buf[n++] = (char)c;\n" +
+        "    }\n" +
+        "    if (n && buf[n - 1] == '\\r') n--;\n" +
+        "    buf[n] = 0; return buf;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_input_prompt(const char *prompt) {\n" +
+        "    fputs(prompt, stdout); fflush(stdout);\n" +
+        "    return gw_input();\n}\n"
+    // pad width counts UTF-8 codepoints like native; the whole
+    // pad string repeats once per missing codepoint.
+    out = out + "static __attribute__((unused)) const char *gw_pad(const char *s, long long width, const char *pad, int at_start) {\n" +
+        "    long long have = gw_str_len(s);\n" +
+        "    size_t pad_n = strlen(pad);\n" +
+        "    if (pad_n == 0 || have >= width) return s;\n" +
+        "    long long missing = width - have;\n" +
+        "    size_t total = strlen(s) + (size_t)missing * pad_n;\n" +
+        "    char *buf = (char *)malloc(total + 1);\n" +
+        "    char *w = buf;\n" +
+        "    if (at_start) { for (long long i = 0; i < missing; i++) { memcpy(w, pad, pad_n); w += pad_n; } }\n" +
+        "    memcpy(w, s, strlen(s)); w += strlen(s);\n" +
+        "    if (!at_start) { for (long long i = 0; i < missing; i++) { memcpy(w, pad, pad_n); w += pad_n; } }\n" +
+        "    *w = 0; return buf;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_pad_start(const char *s, long long width, const char *pad) {\n" +
+        "    return gw_pad(s, width, pad, 1);\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_pad_end(const char *s, long long width, const char *pad) {\n" +
+        "    return gw_pad(s, width, pad, 0);\n}\n"
+    // flags: 1 = case-insensitive, 2 = ^/$ per line. An
+    // invalid pattern is false, never an abort, like native.
+    out = out + "static __attribute__((unused)) int gw_regex_match(const char *pat, const char *text, long long flags) {\n" +
+        "    regex_t re;\n" +
+        "    int cflags = REG_EXTENDED;\n" +
+        "    if (flags & 1) cflags |= REG_ICASE;\n" +
+        "    if (flags & 2) cflags |= REG_NEWLINE;\n" +
+        "    if (regcomp(&re, pat, cflags) != 0) return 0;\n" +
+        "    int ok = regexec(&re, text, 0, NULL, 0) == 0;\n" +
+        "    regfree(&re);\n" +
+        "    return ok;\n}\n"
+    // SHA-256 (FIPS 180-4) and hex decoding.
+    out = out + "static __attribute__((unused)) unsigned int gw_sha_rotr(unsigned int x, int n) {\n" +
+        "    return (x >> n) | (x << (32 - n));\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwBytes gw_sha256(GwBytes data) {\n" +
+        "    static const unsigned int k[64] = {\n" +
+        "        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,\n" +
+        "        0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,\n" +
+        "        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,\n" +
+        "        0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,\n" +
+        "        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,\n" +
+        "        0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,\n" +
+        "        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,\n" +
+        "        0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,\n" +
+        "        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,\n" +
+        "        0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,\n" +
+        "        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,\n" +
+        "        0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,\n" +
+        "        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,\n" +
+        "        0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,\n" +
+        "        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,\n" +
+        "        0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u\n" +
+        "    };\n" +
+        "    unsigned int h[8] = {\n" +
+        "        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,\n" +
+        "        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u\n" +
+        "    };\n" +
+        "    unsigned long long bit_len = (unsigned long long)data.len * 8u;\n" +
+        "    unsigned long long padded = ((unsigned long long)data.len + 9u + 63u) / 64u * 64u;\n" +
+        "    unsigned char *msg = (unsigned char *)calloc((size_t)padded, 1);\n" +
+        "    memcpy(msg, data.data, (size_t)data.len);\n"
+    out = out + "    msg[data.len] = 0x80u;\n" +
+        "    for (int i = 0; i < 8; i++) {\n" +
+        "        msg[padded - 1u - (unsigned long long)i] =\n" +
+        "            (unsigned char)(bit_len >> (8 * i));\n" +
+        "    }\n" +
+        "    for (unsigned long long off = 0; off < padded; off += 64u) {\n" +
+        "        unsigned int w[64];\n" +
+        "        for (int i = 0; i < 16; i++) {\n" +
+        "            const unsigned char *p = msg + off + (unsigned long long)i * 4u;\n" +
+        "            w[i] = ((unsigned int)p[0] << 24) |\n" +
+        "                ((unsigned int)p[1] << 16) |\n" +
+        "                ((unsigned int)p[2] << 8) | (unsigned int)p[3];\n" +
+        "        }\n" +
+        "        for (int i = 16; i < 64; i++) {\n" +
+        "            unsigned int s0 = gw_sha_rotr(w[i - 15], 7) ^\n" +
+        "                gw_sha_rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);\n" +
+        "            unsigned int s1 = gw_sha_rotr(w[i - 2], 17) ^\n" +
+        "                gw_sha_rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);\n" +
+        "            w[i] = w[i - 16] + s0 + w[i - 7] + s1;\n" +
+        "        }\n" +
+        "        unsigned int a = h[0], b = h[1], c = h[2], d = h[3];\n" +
+        "        unsigned int e = h[4], f = h[5], g = h[6], hh = h[7];\n" +
+        "        for (int i = 0; i < 64; i++) {\n" +
+        "            unsigned int s1 = gw_sha_rotr(e, 6) ^\n" +
+        "                gw_sha_rotr(e, 11) ^ gw_sha_rotr(e, 25);\n" +
+        "            unsigned int ch = (e & f) ^ (~e & g);\n" +
+        "            unsigned int t1 = hh + s1 + ch + k[i] + w[i];\n" +
+        "            unsigned int s0 = gw_sha_rotr(a, 2) ^\n" +
+        "                gw_sha_rotr(a, 13) ^ gw_sha_rotr(a, 22);\n" +
+        "            unsigned int maj = (a & b) ^ (a & c) ^ (b & c);\n"
+    out = out + "            unsigned int t2 = s0 + maj;\n" +
+        "            hh = g; g = f; f = e; e = d + t1;\n" +
+        "            d = c; c = b; b = a; a = t1 + t2;\n" +
+        "        }\n" +
+        "        h[0] += a; h[1] += b; h[2] += c; h[3] += d;\n" +
+        "        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;\n" +
+        "    }\n" +
+        "    free(msg);\n" +
+        "    GwBytes out;\n" +
+        "    out.len = 32;\n" +
+        "    out.data = (unsigned char *)malloc(32);\n" +
+        "    for (int i = 0; i < 8; i++) {\n" +
+        "        out.data[i * 4] = (unsigned char)(h[i] >> 24);\n" +
+        "        out.data[i * 4 + 1] = (unsigned char)(h[i] >> 16);\n" +
+        "        out.data[i * 4 + 2] = (unsigned char)(h[i] >> 8);\n" +
+        "        out.data[i * 4 + 3] = (unsigned char)h[i];\n" +
+        "    }\n" +
+        "    return out;\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwBytes gw_bytes_unhex(const char *s) {\n" +
+        "    size_t n = strlen(s);\n" +
+        "    if (n % 2 != 0) {\n" +
+        "        fprintf(stderr, \"invalid hex\\n\"); exit(1);\n" +
+        "    }\n" +
+        "    GwBytes out;\n" +
+        "    out.len = (long long)(n / 2);\n" +
+        "    out.data = (unsigned char *)malloc(n / 2 + 1);\n" +
+        "    for (size_t i = 0; i < n / 2; i++) {\n" +
+        "        int v[2];\n" +
+        "        for (int j = 0; j < 2; j++) {\n"
+    out = out + "            char c = s[i * 2 + (size_t)j];\n" +
+        "            if (c >= '0' && c <= '9') v[j] = c - '0';\n" +
+        "            else if (c >= 'a' && c <= 'f') v[j] = c - 'a' + 10;\n" +
+        "            else if (c >= 'A' && c <= 'F') v[j] = c - 'A' + 10;\n" +
+        "            else { fprintf(stderr, \"invalid hex\\n\"); exit(1); }\n" +
+        "        }\n" +
+        "        out.data[i] = (unsigned char)(v[0] * 16 + v[1]);\n" +
+        "    }\n" +
+        "    return out;\n" +
+        "}\n"
     out = out + "static __attribute__((unused)) int gw_is_file(const char *path) {\n"
     out = out + "    struct stat st; return stat(path, &st) == 0 && S_ISREG(st.st_mode);\n"
     out = out + "}\n"
@@ -320,5 +482,16 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "    out[2] = (char)(0x80 | ((n >> 6) & 0x3F));\n"
     out = out + "    out[3] = (char)(0x80 | (n & 0x3F)); out[4] = 0; return out;\n"
     out = out + "}\n"
+    // bytes(chr(n)) without a C string in between: chr(0) is
+    // one zero byte, invalid codepoints are the replacement
+    // character, matching native.
+    out = out + "static __attribute__((unused)) GwBytes gw_bytes_chr(long long n) {\n" +
+        "    GwBytes r; r.data = (unsigned char *)gw_chr(n);\n" +
+        "    if (n < 0 || n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF)) r.len = 3;\n" +
+        "    else if (n < 0x80) r.len = 1;\n" +
+        "    else if (n < 0x800) r.len = 2;\n" +
+        "    else if (n < 0x10000) r.len = 3;\n" +
+        "    else r.len = 4;\n" +
+        "    return r;\n}\n"
     return out
 }

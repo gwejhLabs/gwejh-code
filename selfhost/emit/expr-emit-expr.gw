@@ -67,8 +67,8 @@ fn emit_binary(node: Node, ctx: EmitCtx, want: str) -> str {
         emit_binary_inner(node, ctx, want, a, b) + "; })"
 }
 
-// l/r empty means operand diemit langsung; filled means name
-// temporary that already evaluated in order by emit_binary.
+// l/r empty means the operand is emitted directly; filled
+// means a temporary already evaluated in order by emit_binary.
 fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
     r0: str) -> str {
     let op = node_rest(node)
@@ -248,6 +248,26 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
         return "gw_arr_concat_" + arr_helper_suffix(ty, ctx) + "(" +
             (l0 == "" ? emit_expr_want(left, ctx, ty) : l0) + ", " +
             (r0 == "" ? emit_expr_want(right, ctx, ty) : r0) + ")"
+    }
+    if op == "&" || op == "|" || op == "^" || op == "<<" ||
+        op == ">>" {
+        if lt != "int" || rt != "int" {
+            return emit_fail("operator " + op + " for " + lt +
+                " and " + rt)
+        }
+        let l = l0 == "" ? emit_expr(left, ctx) : l0
+        let r = r0 == "" ? emit_expr(right, ctx) : r0
+        // Shifts mask the count to 0..63 like the native
+        // gc_shl/gc_shr; left shift goes through unsigned so
+        // shifting into the sign bit is defined.
+        if op == "<<" {
+            return "((long long)((unsigned long long)(" + l +
+                ") << ((" + r + ") & 63LL)))"
+        }
+        if op == ">>" {
+            return "((" + l + ") >> ((" + r + ") & 63LL))"
+        }
+        return "((" + l + ") " + op + " (" + r + "))"
     }
     if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
         if lt != rt || (lt != "int" && lt != "float") {

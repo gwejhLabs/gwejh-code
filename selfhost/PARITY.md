@@ -1,14 +1,44 @@
 # Self-hosting parity inventory
 
-Measured 2026-12-30 on the merged 1.7.3 self-hosting batch
-(lanes gw173-j checker parity, gw173-k emitter widening,
-gw173-l fmt/pkg/lsp, and gw173-m Wasm subset, base 1.7.2
-`b483b88`) with `sh selfhost/measure-parity.sh`: emitter
-pass=28 reject=16 wrong=0 skip=4 of 44 measured examples (48 in
-total); checker agree=48 disagree=0 of 48 examples. Emit corpus:
-84 positive cases match `gw run` byte for byte, 42 negative
-cases rejected clearly (14 in emit-cases/reject/, 28 in
-emit-cases/reject-invalid/). `selfhost/check.sh` passes with
+Measured 2026-12-30 on lane gw174-n (base 1.7.3 `5f3c44f`)
+with `sh selfhost/measure-parity.sh`: emitter pass=40 reject=3
+wrong=0 skip=5 of 43 measured examples (48 in total); checker
+agree=48 disagree=0 of 48 examples. That lane inlines the
+remaining pure `std:` source modules into the emitter
+(`emit/std-sources.gw`, copied exactly from the `STD_*`
+constants in `src/main.rs`: set, csv, hash, fuzzy, stack,
+deque, dotenv, retry, validate, semver, cache, heap, sql, plus
+their sibling modules config, log, ui, image, audio, glob,
+graph, unionfind, bitset, roman, money, geo, units, ratelimit,
+diff, bloom, trie), merging records, consts, enums,
+interfaces/traits, and externs as well as functions, with
+clear duplicate-name rejections. `std:sql` resolves libsqlite3
+through `dlopen` on the runtime soname instead of a `-lsqlite3`
+link flag. Supporting emitter work: int bitwise operators,
+float math builtins, `pad_start`/`pad_end`, `input`,
+`read_bytes`/`write_bytes`, `bytes(chr(n))` keeping a NUL byte,
+`sha256`/`hex`/`unhex`, `regex_match` for a literal
+POSIX-ERE-compatible pattern subset with literal `i`/`m` flags
+(anything else rejects clearly), and generic unification and
+substitution through fn/result/optional/map/tuple types (which
+also moved the generic-tuple case from reject to positive).
+`examples/stdlib.gw` moved from reject to skip: it emits,
+compiles, and runs, but its `std:log` line carries a
+millisecond timestamp, so stdout can never match byte for byte
+between two runs; the measured diff is the timestamp alone.
+The 3 remaining example rejects are variadic parameters in
+`foundations.gw` (first refusal: `type parameter [int]`), the
+GC arena builtins in `gc.gw` (first refusal: `arena_used`), and
+a generic method with its own type parameters in
+`generics.gw`. Emit corpus: 86 positive cases match `gw run`
+byte for byte, 41 negative cases rejected clearly (13 in
+emit-cases/reject/, 28 in emit-cases/reject-invalid/);
+`check-emit.sh` passes. The previous measurement, on the
+merged 1.7.3 self-hosting batch (lanes gw173-j checker parity,
+gw173-k emitter widening, gw173-l fmt/pkg/lsp, and gw173-m Wasm
+subset, base 1.7.2 `b483b88`), was emitter pass=28 reject=16
+wrong=0 skip=4 of 44 measured examples, checker agree=48
+disagree=0, with an 84-positive / 42-negative emit corpus. `selfhost/check.sh` passes with
 parser AST byte-identical on 120 files and checker agreement on
 229 cases; checker parity on the gw173-j lane measured
 agree=128 disagree=0 over examples/*.gw (48) plus guide.gw and
@@ -29,12 +59,8 @@ of containers, optional enum/array/bytes/record values with
 C keywords, FFI libraries beyond libc/libm through `gw-link`
 markers, and a clear rejection for a NUL byte in a `str`
 literal (`bytes(...)` keeps NUL data; a runtime-built NUL in a
-`str` still truncates in the C representation). The 16
-remaining example rejects are unsupported `std:` imports (set
-in two examples, sql, csv, hash, fuzzy, stack, deque, dotenv,
-retry, validate, semver, cache, heap), the GC arena builtins
-in `gc.gw` (first refusal: `arena_used`), and the generic tuple
-type in `generics.gw`. `gwc` also carries `fmt`, local-folder
+`str` still truncates in the C representation). `gwc` also
+carries `fmt`, local-folder
 `pkg`, and a basic `lsp` (`check-tools.sh` passes against `gw`)
 and `emit-wasm` for the `wasm.gw` subset (`check-wasm.sh`: 11
 positive cases match `gw wasm` output byte for byte under one
