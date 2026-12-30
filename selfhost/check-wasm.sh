@@ -12,11 +12,16 @@
 # for byte; the WAT text itself is not compared, since the
 # self-hosted module only carries the helpers it uses.
 #
+# Two cases are measured supersets: 11-template.gw (string
+# interpolation) and 15-tuple-closure.gw (tuples and closures)
+# are refused by `gw wasm`, so they are compared against
+# `gw run` instead, and the script fails if `gw wasm` starts
+# accepting them (fold them into the main corpus then).
+#
 # Valid programs outside the subset live in wasm-cases/reject/:
 # gw run must accept them, and the self-hosted backend must
 # reject them with an "error: wasm subset: ..." message, never
-# silently wrong WAT. (The Rust backend accepts some of them;
-# that gap is the documented subset boundary, not a failure.)
+# silently wrong WAT.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -34,10 +39,8 @@ command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
-    # 11-template.gw is a measured superset: the self-hosted
-    # backend accepts string interpolation, `gw wasm` rejects
-    # it. It is checked against gw run below instead.
-    case $f in *11-template.gw) continue ;; esac
+    # The superset cases are checked against gw run below.
+    case $f in *11-template.gw|*15-tuple-closure.gw) continue ;; esac
     name=$(basename "$f" .gw)
     timeout 60 ./gw run "$f" > "$work/$name.native" \
         2> "$work/$name.native.err" \
@@ -69,25 +72,29 @@ if [ "$count" -lt 10 ]; then
     fail "only $count positive cases, minimum 10"
 fi
 
-# The template superset case: output must match gw run (each
-# print is a single str argument, so the host newline matches).
-f=selfhost/wasm-cases/11-template.gw
-timeout 60 ./gw run "$f" > "$work/template.native" 2>&1 \
-    || fail "gw run rejects $f"
-if timeout 60 ./gw wasm "$f" > "$work/template.rust.wat" 2>/dev/null; then
-    fail "gw wasm now accepts templates; fold 11-template.gw into the main corpus"
-fi
-timeout 120 ./gw run selfhost/wasm.gw -- "$f" \
-    > "$work/template.ours.wat" 2> "$work/template.err" \
-    || { cat "$work/template.err" >&2; fail "wasm.gw rejects $f"; }
-timeout 60 python3 selfhost/wat-run.py "$work/template.ours.wat" \
-    > "$work/template.ours.out" 2> "$work/template-run.err" \
-    || { cat "$work/template-run.err" >&2
-         fail "self-hosted WAT for $f does not assemble/run"; }
-cmp -s "$work/template.native" "$work/template.ours.out" \
-    || { diff -u "$work/template.native" "$work/template.ours.out" >&2
-         fail "template output differs from gw run"; }
-echo "ok $f (superset: gw wasm rejects interpolation, output matches gw run)"
+# The superset cases: output must match gw run (each print is
+# a single str/int argument or a bool through str(...), so the
+# host newline and 1/0 forms match).
+for f in selfhost/wasm-cases/11-template.gw \
+    selfhost/wasm-cases/15-tuple-closure.gw; do
+    name=$(basename "$f" .gw)
+    timeout 60 ./gw run "$f" > "$work/$name.native" 2>&1 \
+        || fail "gw run rejects $f"
+    if timeout 60 ./gw wasm "$f" > "$work/$name.rust.wat" 2>/dev/null; then
+        fail "gw wasm now accepts $f; fold it into the main corpus"
+    fi
+    timeout 120 ./gw run selfhost/wasm.gw -- "$f" \
+        > "$work/$name.ours.wat" 2> "$work/$name.err" \
+        || { cat "$work/$name.err" >&2; fail "wasm.gw rejects $f"; }
+    timeout 60 python3 selfhost/wat-run.py "$work/$name.ours.wat" \
+        > "$work/$name.ours.out" 2> "$work/$name-run.err" \
+        || { cat "$work/$name-run.err" >&2
+             fail "self-hosted WAT for $f does not assemble/run"; }
+    cmp -s "$work/$name.native" "$work/$name.ours.out" \
+        || { diff -u "$work/$name.native" "$work/$name.ours.out" >&2
+             fail "superset output differs from gw run for $f"; }
+    echo "ok $f (superset: gw wasm rejects it, output matches gw run)"
+done
 
 neg=0
 for f in selfhost/wasm-cases/reject/*.gw; do
@@ -111,4 +118,4 @@ if [ "$neg" -lt 5 ]; then
     fail "only $neg negative cases, minimum 5"
 fi
 
-echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $neg negative cases rejected clearly"
+echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, 2 superset cases match gw run, $neg negative cases rejected clearly"

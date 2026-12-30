@@ -1,0 +1,165 @@
+// Part of the self-hosting Wasm backend (runtime group): the
+// closure call dispatchers and wasm_runtime, which assembles
+// every helper the module turned out to need. A closure value
+// is a slot object whose first slot is the callable index and
+// whose remaining slots are the captured values; calling
+// through a fn-typed value goes to a generated dispatcher for
+// that signature, which switches on the index and calls the
+// lambda (with the closure object, so it can load its captures)
+// or the named function. There is no call_indirect, so the
+// module needs no table and assembles under the same host.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "runtime-float.gw"
+import "runtime-arr.gw"
+import "runtime-map.gw"
+import "runtime-obj.gw"
+import "runtime-eq.gw"
+
+// The fn type of a registered callable, spelled as an
+// annotation would spell it.
+fn wasm_callable_sig(ctx: WasmCtx, name: str) -> str {
+    let func = ctx.fns[wasm_find_fn(ctx, name)]
+    return "fn(" + join(func.param_types, ", ") + ") -> " +
+        func.ret
+}
+
+fn wasm_sig_key(ty: str) -> str {
+    return replace(ty, " ", "")
+}
+
+// $gw_call_<sig>: dispatch a closure call of this signature.
+fn wasm_dispatcher(ctx: WasmCtx, ty: str) -> str {
+    let params = wasm_fn_param_types(ty)
+    let ret = wasm_fn_ret_type(ty)
+    let head = "  (func $gw_call_" + wasm_type_tag(ty) +
+        " (param $c i32)"
+    let i = 0
+    while i < len(params) {
+        head += " (param $a" + str(i) + " " +
+            wasm_wat_type(params[i]) + ")"
+        i += 1
+    }
+    if ret != "void" {
+        head += " (result " + wasm_wat_type(ret) + ")"
+    }
+    let out = head + "\n"
+    let ci = 0
+    while ci < len(ctx.callable_names) {
+        let name = ctx.callable_names[ci]
+        if wasm_sig_key(wasm_callable_sig(ctx, name)) ==
+            wasm_sig_key(ty) {
+            out += "    local.get $c\n" +
+                "    i32.const 4\n" +
+                "    i32.add\n" +
+                "    i64.load\n" +
+                "    i32.wrap_i64\n" +
+                "    i32.const " + str(ci) + "\n" +
+                "    i32.eq\n" +
+                "    if\n"
+            if starts_with(name, "__lambda_") {
+                out += "      local.get $c\n"
+            }
+            i = 0
+            while i < len(params) {
+                out += "      local.get $a" + str(i) + "\n"
+                i += 1
+            }
+            // A method name carries a dot; the WAT name folds
+            // it to an underscore (see wasm_fn_wat_name).
+            out += "      call $fn_" +
+                replace(name, ".", "_") + "\n" +
+                "      return\n" +
+                "    end\n"
+        }
+        ci += 1
+    }
+    return out + "    unreachable)\n"
+}
+
+// Every helper the module needs, in a fixed order. The per-type
+// formatters and comparators are generated first because
+// generating one may register a nested type, a literal, or a
+// plain helper; the plain helpers are expanded to their
+// dependencies only after those queues drain.
+fn wasm_runtime(ctx: WasmCtx) -> str {
+    let generated = ""
+    let i = 0
+    let j = 0
+    let k = 0
+    let progress = true
+    while progress {
+        progress = false
+        while i < len(ctx.str_types) {
+            generated += wasm_str_helper(ctx,
+                ctx.str_types[i], false)
+            i += 1
+            progress = true
+        }
+        while j < len(ctx.slot_str_types) {
+            generated += wasm_str_helper(ctx,
+                ctx.slot_str_types[j], true)
+            j += 1
+            progress = true
+        }
+        while k < len(ctx.eq_types) {
+            generated += wasm_eq_helper(ctx, ctx.eq_types[k])
+            k += 1
+            progress = true
+        }
+    }
+    for ty in ctx.call_types {
+        generated += wasm_dispatcher(ctx, ty)
+    }
+    if wasm_list_has(ctx.helpers, "f64_to_str") {
+        wasm_need_helper(ctx, "buf")
+        wasm_need_helper(ctx, "big_mul")
+        wasm_need_helper(ctx, "alloc")
+    }
+    if wasm_list_has(ctx.helpers, "map") {
+        wasm_need_helper(ctx, "str_eq")
+        wasm_need_helper(ctx, "arr")
+    }
+    if wasm_list_has(ctx.helpers, "i64_to_str") ||
+        wasm_list_has(ctx.helpers, "str_concat") ||
+        wasm_list_has(ctx.helpers, "arr") ||
+        wasm_list_has(ctx.helpers, "map") {
+        wasm_need_helper(ctx, "alloc")
+    }
+    let out = ""
+    if wasm_list_has(ctx.helpers, "alloc") {
+        out += wasm_helper_alloc()
+    }
+    if wasm_list_has(ctx.helpers, "str_concat") {
+        out += wasm_helper_str_concat()
+    }
+    if wasm_list_has(ctx.helpers, "str_eq") {
+        out += wasm_helper_str_eq()
+    }
+    if wasm_list_has(ctx.helpers, "str_contains") {
+        out += wasm_helper_str_contains()
+    }
+    if wasm_list_has(ctx.helpers, "i64_to_str") {
+        out += wasm_helper_i64_to_str()
+    }
+    if wasm_list_has(ctx.helpers, "buf") {
+        out += wasm_helper_buf()
+    }
+    if wasm_list_has(ctx.helpers, "big_mul") {
+        out += wasm_helper_big_mul()
+    }
+    if wasm_list_has(ctx.helpers, "f64_to_str") {
+        out += wasm_helper_f64_to_str()
+    }
+    if wasm_list_has(ctx.helpers, "arr") {
+        out += wasm_helper_arr()
+    }
+    if wasm_list_has(ctx.helpers, "map") {
+        out += wasm_helper_map()
+    }
+    return out + generated
+}

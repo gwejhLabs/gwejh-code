@@ -1,0 +1,57 @@
+record Shelf {
+    name: str,
+    stock: {str: int} = {"initial": 1},
+    fn get(key: str) -> int = map_get(self.stock, key, -1)
+}
+
+fn add(m: {str: int}, key: str, n: int) -> {str: int} {
+    m[key] = map_get(m, key, 0) + n
+    return m
+}
+
+let stock = {"apple": 10, "orange": 4}
+print(stock)
+print(len(stock))
+print(stock["apple"])
+stock["apple"] += 5
+stock["mango"] = 7
+print(stock)
+print(map_get(stock, "banana", 99))
+print(str(map_has(stock, "orange")) + " " +
+str("apple" in stock) + " " + str("pear" in stock))
+add(stock, "apple", 1)
+print(stock["apple"])
+for key in stock {
+    print(key + "=" + str(stock[key]))
+}
+for i, key in stock {
+    print(i)
+    print(key)
+}
+print(str(map_del(stock, "orange")))
+print(stock)
+stock["orange"] = 2
+print(map_values(stock))
+print(sum(map_values(stock)))
+print(map_merge(stock, {"apple": 1, "pear": 3}))
+let empty: {str: int} = {}
+print(empty)
+print(len(empty))
+let nested = {"x": {"y": 1}, "z": {}}
+print(nested)
+nested["x"]["y"] = 2
+nested["z"]["w"] = 3
+print(nested)
+print(nested["x"]["y"])
+let shelf = Shelf{name: "top"}
+print(shelf)
+print(shelf.get("initial"))
+print(shelf.get("missing"))
+shelf.stock["new"] = 4
+print(shelf.stock)
+print(str(map_clear(shelf.stock)))
+print(shelf.stock)
+let words = {"a": "coffee", "b": "tea"}
+words["a"] += "!"
+print(words)
+print([stock, empty])

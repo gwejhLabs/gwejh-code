@@ -8,21 +8,31 @@
 // program (no main).
 //
 // The subset: int (i64), float (f64), bool (i32, printed as 1/0
-// through the host, exactly as the Rust backend), str, and arrays
-// of those at any depth ([int], [str], [[float]]), with functions,
-// recursion, parameter defaults, consts, if/else, while,
-// for over range(...) and arrays (including the index pair form),
-// break/continue, choose (a ? b : c), string templates, and the
-// builtins print, len, sum, append, str, int, float, abs, sqrt,
-// floor, ceil, and trunc. Records, enums, maps, optionals,
-// results, closures, imports, and everything else are refused by
-// name with "error: wasm subset: ..." and exit 1, never silently
+// through the host, exactly as the Rust backend), str, arrays,
+// records (with methods and field defaults), enums, {str: V}
+// maps, optionals (T?), results (T! and (Ok, Err)!), tuples,
+// match, if-let/if-ok, try, and closures (fn types, lambdas, and
+// named functions as values), with functions, recursion,
+// parameter defaults, consts, if/else, while, for over
+// range(...), arrays, and maps (including the index pair form),
+// break/continue, choose (a ? b : c), ??, ?., string templates,
+// and the builtins print, len, sum, append, str, int, float,
+// abs, sqrt, floor, ceil, trunc, ok, err, unwrap_or, is_none,
+// map_get, map_has, map_del, map_values, map_merge, and
+// map_clear. Captures are by value: assigning to a captured
+// variable after the closure is created (or inside it) is
+// refused by name, as are generic/inherited records, imports,
+// and everything else outside the subset, with
+// "error: wasm subset: ..." and exit 1, never silently
 // miscompiled. The host interface matches the Rust backend byte
 // for byte in shape: imports env.print_i64 / env.print_str, an
 // exported memory, exported functions, and an exported main.
 // Strings and arrays use the same linear-memory layout as the
-// Rust backend (an i32 length, then the bytes, or 8-byte slots),
-// so the two modules are interchangeable for a host.
+// Rust backend (an i32 length, then the bytes, or 8-byte slots);
+// records, tuples, optionals, results, and closures are slot
+// objects of the same shape, an enum is its i32 ordinal, and a
+// map is a header (length, capacity, entry pointer) over
+// insertion-ordered 16-byte key/value entries.
 
 import "../parselib.gw"
 
@@ -42,6 +52,19 @@ record WasmConst {
     node: Node
 }
 
+record WasmRecord {
+    name: str,
+    field_names: [str],
+    field_types: [str],
+    defaults: [Node],
+    has_default: [bool]
+}
+
+record WasmEnum {
+    name: str,
+    variants: [str]
+}
+
 // One context for the whole module. Scope is three parallel
 // arrays; a block restores its scope by slicing them back to
 // the saved length, and lookups scan from the innermost binding
@@ -54,6 +77,8 @@ record WasmConst {
 record WasmCtx {
     fns: [WasmFn],
     consts: [WasmConst],
+    records: [WasmRecord],
+    enums: [WasmEnum],
     scope_names: [str],
     scope_types: [str],
     scope_wat: [str],
@@ -66,8 +91,13 @@ record WasmCtx {
     data_addrs: [int],
     data_next: int,
     helpers: [str],
-    arr_str_types: [str],
-    arr_eq_types: [str]
+    str_types: [str],
+    slot_str_types: [str],
+    eq_types: [str],
+    call_types: [str],
+    callable_names: [str],
+    callable_caps: [str],
+    captured_names: [str]
 }
 
 fn wasm_fail(msg: str) -> str {
@@ -87,46 +117,6 @@ fn wasm_list_has(items: [str], wanted: str) -> bool {
         if item == wanted { return true }
     }
     return false
-}
-
-// Types travel as their source text: "int", "float", "bool",
-// "str", "void", or "[T]" nested. Anything else (a record or
-// enum name, a map, an optional, a tuple, a fn type) is outside
-// the subset.
-fn wasm_supported_type(ty: str) -> bool {
-    if ty == "int" || ty == "float" || ty == "bool" ||
-        ty == "str" || ty == "void" {
-        return true
-    }
-    if starts_with(ty, "[") && ends_with(ty, "]") && len(ty) > 2 {
-        return wasm_supported_type(substr(ty, 1, len(ty) - 1))
-    }
-    return false
-}
-
-fn wasm_is_array(ty: str) -> bool {
-    return starts_with(ty, "[") && ends_with(ty, "]")
-}
-
-fn wasm_elem_type(ty: str) -> str {
-    return substr(ty, 1, len(ty) - 1)
-}
-
-// The WAT value type carrying a subset type: int is i64, float
-// is f64, and bool/str/array are an i32 (a flag or a pointer).
-fn wasm_wat_type(ty: str) -> str {
-    if ty == "int" { return "i64" }
-    if ty == "float" { return "f64" }
-    return "i32"
-}
-
-// A type spelled for a generated helper name: [int] becomes
-// arr_int, [[str]] becomes arr_arr_str.
-fn wasm_type_tag(ty: str) -> str {
-    if wasm_is_array(ty) {
-        return "arr_" + wasm_type_tag(wasm_elem_type(ty))
-    }
-    return ty
 }
 
 fn wasm_fresh(ctx: WasmCtx) -> int {
@@ -168,6 +158,31 @@ fn wasm_scope_lookup(ctx: WasmCtx, name: str) -> str {
         i -= 1
     }
     return ""
+}
+
+// Split a scope lookup result: the type may itself contain
+// spaces ("fn(int) -> int", "(int, str)"), so the WAT name is
+// the last space-separated token.
+fn wasm_bound_type(bound: str) -> str {
+    let data = bytes(bound)
+    let space = 0
+    let i = 0
+    while i < len(data) {
+        if data[i] == 32 { space = i }
+        i += 1
+    }
+    return substr(bound, 0, space)
+}
+
+fn wasm_bound_wat(bound: str) -> str {
+    let data = bytes(bound)
+    let space = 0
+    let i = 0
+    while i < len(data) {
+        if data[i] == 32 { space = i }
+        i += 1
+    }
+    return substr(bound, space + 1, len(bound))
 }
 
 fn wasm_find_fn(ctx: WasmCtx, name: str) -> int {

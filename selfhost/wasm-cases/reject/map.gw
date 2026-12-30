@@ -1,2 +1,0 @@
-let stock = {"apple": 10}
-print(stock["apple"])

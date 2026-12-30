@@ -1,0 +1,199 @@
+// Part of the self-hosting Wasm backend (expr group): binary
+// operator emission, including ??, in, equality, and string
+// concatenation. Not a standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "runtime-arr.gw"
+import "runtime-map.gw"
+import "expr-infer-call.gw"
+import "expr-infer.gw"
+import "expr-closure.gw"
+import "expr-call.gw"
+
+fn wasm_binary_instr(op: str, ty: str) -> str {
+    if ty == "int" {
+        if op == "+" { return "i64.add" }
+        if op == "-" { return "i64.sub" }
+        if op == "*" { return "i64.mul" }
+        if op == "/" { return "i64.div_s" }
+        if op == "%" { return "i64.rem_s" }
+        if op == "<<" { return "i64.shl" }
+        if op == ">>" { return "i64.shr_s" }
+        if op == "&" { return "i64.and" }
+        if op == "|" { return "i64.or" }
+        if op == "^" { return "i64.xor" }
+        if op == "<" { return "i64.lt_s" }
+        if op == "<=" { return "i64.le_s" }
+        if op == ">" { return "i64.gt_s" }
+        if op == ">=" { return "i64.ge_s" }
+    }
+    if op == "+" { return "f64.add" }
+    if op == "-" { return "f64.sub" }
+    if op == "*" { return "f64.mul" }
+    if op == "/" { return "f64.div" }
+    if op == "<" { return "f64.lt" }
+    if op == "<=" { return "f64.le" }
+    if op == ">" { return "f64.gt" }
+    if op == ">=" { return "f64.ge" }
+    return wasm_fail("operator '" + op + "' on " + ty)
+}
+
+fn wasm_expr_binary(ctx: WasmCtx, node: Node) -> str {
+    let op = wasm_rest(node)
+    if op == "&&" {
+        return wasm_expr(ctx, node.kids[0], "") +
+            "    if (result i32)\n" +
+            wasm_expr(ctx, node.kids[1], "") +
+            "    else\n" +
+            "      i32.const 0\n" +
+            "    end\n"
+    }
+    if op == "||" {
+        return wasm_expr(ctx, node.kids[0], "") +
+            "    if (result i32)\n" +
+            "      i32.const 1\n" +
+            "    else\n" +
+            wasm_expr(ctx, node.kids[1], "") +
+            "    end\n"
+    }
+    if op == "??" {
+        let left_ty = wasm_infer(ctx, node.kids[0], "")
+        let result_ty = wasm_infer(ctx, node, "")
+        let inner = wasm_is_optional(left_ty) ?
+            wasm_optional_inner(left_ty) :
+            wasm_result_ok_type(left_ty)
+        let tmp = wasm_temp(ctx, "i32")
+        let missing = ""
+        let payload = ""
+        if wasm_is_optional(left_ty) {
+            missing = "    local.get " + tmp + "\n" +
+                "    i32.eqz\n"
+            payload = "    local.get " + tmp + "\n" +
+                "    i32.const 4\n" +
+                "    i32.add\n" + wasm_slot_load(inner)
+        } else {
+            missing = "    local.get " + tmp + "\n" +
+                "    i32.const 4\n" +
+                "    i32.add\n" +
+                "    i64.load\n" +
+                "    i64.eqz\n"
+            payload = "    local.get " + tmp + "\n" +
+                "    i32.const 12\n" +
+                "    i32.add\n" + wasm_slot_load(inner)
+        }
+        if result_ty != inner {
+            if wasm_is_optional(result_ty) {
+                payload = wasm_wrap_optional(ctx, inner,
+                    payload)
+            } else {
+                payload = wasm_wrap_result(ctx, result_ty,
+                    true, payload)
+            }
+        }
+        return wasm_expr(ctx, node.kids[0], "") +
+            "    local.set " + tmp + "\n" + missing +
+            "    if (result " + wasm_wat_type(result_ty) +
+            ")\n" +
+            wasm_expr(ctx, node.kids[1], result_ty) +
+            "    else\n" + payload +
+            "    end\n"
+    }
+    if op == "in" {
+        let right_ty = wasm_infer(ctx, node.kids[1], "")
+        if wasm_is_map(right_ty) {
+            wasm_need_helper(ctx, "map")
+            let key_tmp = wasm_temp(ctx, "i32")
+            return wasm_expr(ctx, node.kids[0], "") +
+                "    local.set " + key_tmp + "\n" +
+                wasm_expr(ctx, node.kids[1], "") +
+                "    local.get " + key_tmp + "\n" +
+                "    call $gw_map_has\n"
+        }
+        if right_ty == "str" {
+            wasm_need_helper(ctx, "str_contains")
+            let needle_tmp = wasm_temp(ctx, "i32")
+            return wasm_expr(ctx, node.kids[0], "") +
+                "    local.set " + needle_tmp + "\n" +
+                wasm_expr(ctx, node.kids[1], "") +
+                "    local.get " + needle_tmp + "\n" +
+                "    call $gw_str_contains\n"
+        }
+        let elem = wasm_elem_type(right_ty)
+        let needle_tmp = wasm_temp(ctx, wasm_wat_type(elem))
+        let arr_tmp = wasm_temp(ctx, "i32")
+        let idx_tmp = wasm_temp(ctx, "i32")
+        let found_tmp = wasm_temp(ctx, "i32")
+        let n = wasm_fresh(ctx)
+        return wasm_expr(ctx, node.kids[0], "") +
+            "    local.set " + needle_tmp + "\n" +
+            wasm_expr(ctx, node.kids[1], "") +
+            "    local.set " + arr_tmp + "\n" +
+            "    block $wb" + str(n) + "\n" +
+            "      loop $wc" + str(n) + "\n" +
+            "        local.get " + idx_tmp + "\n" +
+            "        local.get " + arr_tmp + "\n" +
+            "        i32.load\n" +
+            "        i32.ge_u\n" +
+            "        br_if $wb" + str(n) + "\n" +
+            "        local.get " + arr_tmp + "\n" +
+            "        i32.const 4\n" +
+            "        i32.add\n" +
+            "        local.get " + idx_tmp + "\n" +
+            "        i32.const 8\n" +
+            "        i32.mul\n" +
+            "        i32.add\n" + wasm_slot_load(elem) +
+            "        local.get " + needle_tmp + "\n" +
+            wasm_eq_code(ctx, elem) +
+            "        if\n" +
+            "          i32.const 1\n" +
+            "          local.set " + found_tmp + "\n" +
+            "          br $wb" + str(n) + "\n" +
+            "        end\n" +
+            "        local.get " + idx_tmp + "\n" +
+            "        i32.const 1\n" +
+            "        i32.add\n" +
+            "        local.set " + idx_tmp + "\n" +
+            "        br $wc" + str(n) + "\n" +
+            "      end\n" +
+            "    end\n" +
+            "    local.get " + found_tmp + "\n"
+    }
+    let left_ty = ""
+    if wasm_is_none_node(node.kids[0]) {
+        left_ty = wasm_infer(ctx, node.kids[1], "")
+    } else {
+        left_ty = wasm_infer(ctx, node.kids[0], "")
+    }
+    let left = wasm_expr(ctx, node.kids[0], left_ty)
+    let right = wasm_expr(ctx, node.kids[1], left_ty)
+    if op == "+" && left_ty == "str" {
+        wasm_need_helper(ctx, "str_concat")
+        return left + right + "    call $gw_str_concat\n"
+    }
+    if op == "==" || op == "!=" {
+        let code = left + right + wasm_eq_code(ctx, left_ty)
+        if op == "!=" {
+            code += "    i32.eqz\n"
+        }
+        return code
+    }
+    if op == "%" && left_ty == "float" {
+        let a = wasm_temp(ctx, "f64")
+        let b = wasm_temp(ctx, "f64")
+        return left + "    local.set " + a + "\n" +
+            right + "    local.set " + b + "\n" +
+            "    local.get " + a + "\n" +
+            "    local.get " + a + "\n" +
+            "    local.get " + b + "\n" +
+            "    f64.div\n" +
+            "    f64.trunc\n" +
+            "    local.get " + b + "\n" +
+            "    f64.mul\n" +
+            "    f64.sub\n"
+    }
+    return left + right + "    " +
+        wasm_binary_instr(op, left_ty) + "\n"
+}

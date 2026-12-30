@@ -1,0 +1,69 @@
+// Tuple and closure superset case: `gw wasm` refuses tuples
+// and lambdas, so check-wasm.sh compares this output against
+// `gw run` instead. Captures are by value; assigning to a
+// captured variable is refused (see reject/).
+fn apply(f: fn(int) -> int, x: int) -> int {
+    return f(x)
+}
+
+fn named(x: int) -> int {
+    return x + 100
+}
+
+fn make_adder(base: int) -> fn(int) -> int {
+    return fn(x: int) -> int { return x + base }
+}
+
+let pair = (1, "a", true, 1.5)
+print(pair)
+print(pair[0])
+print(pair[1])
+print(str(pair == (1, "a", true, 1.5)))
+let (n, word, flag, ratio) = pair
+print(n)
+print(word)
+print(str(flag))
+print(ratio)
+let nested = ((1, 2), ("x", "y"))
+print(nested)
+print(nested[0][1])
+print([pair, pair])
+
+let double = fn(x: int) -> int { return x * 2 }
+print(double(21))
+print(double)
+print(apply(double, 3))
+print(apply(fn(x: int) -> int { return x + 1 }, 4))
+let base = 10
+let add_base = fn(x: int) -> int { return x + base }
+print(add_base(1))
+let add_five = make_adder(5)
+let add_seven = make_adder(7)
+print(add_five(1))
+print(add_seven(1))
+let h = named
+print(h(1))
+print(apply(named, 2))
+print(str(h == h))
+let fns = [double, add_base, named]
+print(fns[0](10))
+print(fns[1](10))
+print(fns[2](10))
+let outer = fn(x: int) -> int {
+    let inner = fn(y: int) -> int { return y + base }
+    return inner(x)
+}
+print(outer(2))
+let counters: [fn() -> int] = []
+for i in range(3) {
+    counters = append(counters, fn() -> int { return i * 10 })
+}
+print(counters[0]())
+print(counters[1]())
+print(counters[2]())
+record Box {
+    f: fn(int) -> int,
+    value: int = 0
+}
+let box = Box{f: double, value: 21}
+print((box.f)(box.value))

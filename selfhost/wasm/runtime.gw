@@ -14,9 +14,13 @@
 
 import "../parselib.gw"
 import "ctx.gw"
+import "types.gw"
 
 // WAT fragment turning the value of type ty on the stack into a
-// str pointer, registering whatever helper that needs.
+// str pointer, registering whatever helper that needs. This is
+// the top-level form print and str use: an enum is
+// "Status.Done", an optional is "some(41)"/"none", a result is
+// "ok(5)"/"err(bad)", a closure is "<fn>".
 fn wasm_str_of_code(ctx: WasmCtx, ty: str) -> str {
     if ty == "str" { return "" }
     if ty == "int" {
@@ -36,34 +40,73 @@ fn wasm_str_of_code(ctx: WasmCtx, ty: str) -> str {
             "      i32.const " + str(no) + "\n" +
             "    end\n"
     }
-    if wasm_is_array(ty) {
-        if !wasm_list_has(ctx.arr_str_types, ty) {
-            ctx.arr_str_types = append(ctx.arr_str_types, ty)
-        }
-        return "    call $gw_str_" + wasm_type_tag(ty) + "\n"
+    if wasm_is_fn_type(ty) {
+        let text = wasm_literal(ctx, "<fn>")
+        return "    drop\n" +
+            "    i32.const " + str(text) + "\n"
     }
-    return wasm_fail("str of " + ty)
+    if !wasm_supported_type(ctx, ty) || ty == "void" {
+        return wasm_fail("str of " + ty)
+    }
+    if !wasm_list_has(ctx.str_types, ty) {
+        ctx.str_types = append(ctx.str_types, ty)
+    }
+    return "    call $gw_str_" + wasm_type_tag(ty) + "\n"
+}
+
+// The container-slot form, as a value prints inside an array,
+// map, record, or tuple, exactly as natively: an enum is its
+// ordinal, an optional is "[41]"/"[]", a result is "[5]" or
+// "[bad, bad]". A closure has no stable slot form natively (it
+// prints an address), so a container of closures is refused
+// rather than printed differently.
+fn wasm_slot_str_of_code(ctx: WasmCtx, ty: str) -> str {
+    if wasm_is_tuple(ty) {
+        // A tuple inside a container prints as the bare word
+        // "record" natively, like an unnamed record value.
+        let text = wasm_literal(ctx, "record")
+        return "    drop\n" +
+            "    i32.const " + str(text) + "\n"
+    }
+    if wasm_is_fn_type(ty) {
+        return wasm_fail("printing a container of closures")
+    }
+    if ty == "str" || ty == "int" || ty == "float" ||
+        ty == "bool" {
+        return wasm_str_of_code(ctx, ty)
+    }
+    if !wasm_supported_type(ctx, ty) || ty == "void" {
+        return wasm_fail("str of " + ty)
+    }
+    if !wasm_list_has(ctx.slot_str_types, ty) {
+        ctx.slot_str_types = append(ctx.slot_str_types, ty)
+    }
+    return "    call $gw_slot_" + wasm_type_tag(ty) + "\n"
 }
 
 // WAT fragment comparing two values of type ty on the stack,
 // leaving an i32. Floats compare as floats (so NaN is unequal
-// and -0.0 equals 0.0, as natively); strings and arrays compare
-// by content.
+// and -0.0 equals 0.0, as natively); strings, arrays, records,
+// maps, optionals, results, and tuples compare by content; an
+// enum compares by ordinal and a closure by identity.
 fn wasm_eq_code(ctx: WasmCtx, ty: str) -> str {
     if ty == "int" { return "    i64.eq\n" }
     if ty == "float" { return "    f64.eq\n" }
-    if ty == "bool" { return "    i32.eq\n" }
+    if ty == "bool" || wasm_is_fn_type(ty) ||
+        wasm_find_enum(ctx, ty) >= 0 {
+        return "    i32.eq\n"
+    }
     if ty == "str" {
         wasm_need_helper(ctx, "str_eq")
         return "    call $gw_str_eq\n"
     }
-    if wasm_is_array(ty) {
-        if !wasm_list_has(ctx.arr_eq_types, ty) {
-            ctx.arr_eq_types = append(ctx.arr_eq_types, ty)
-        }
-        return "    call $gw_eq_" + wasm_type_tag(ty) + "\n"
+    if !wasm_supported_type(ctx, ty) || ty == "void" {
+        return wasm_fail("equality of " + ty)
     }
-    return wasm_fail("equality of " + ty)
+    if !wasm_list_has(ctx.eq_types, ty) {
+        ctx.eq_types = append(ctx.eq_types, ty)
+    }
+    return "    call $gw_eq_" + wasm_type_tag(ty) + "\n"
 }
 
 // Slot encode/decode fragments for array elements (see the
@@ -78,6 +121,85 @@ fn wasm_slot_load(ty: str) -> str {
     if ty == "int" { return "    i64.load\n" }
     if ty == "float" { return "    f64.load\n" }
     return "    i64.load\n    i32.wrap_i64\n"
+}
+
+// Decode an i64 slot already on the stack (a map value) to the
+// value of type ty.
+fn wasm_slot_decode(ty: str) -> str {
+    if ty == "int" { return "" }
+    if ty == "float" { return "    f64.reinterpret_i64\n" }
+    return "    i32.wrap_i64\n"
+}
+
+fn wasm_helper_str_contains() -> str {
+    let lines = [
+        "  (func $gw_str_contains (param $a i32) (param $b i32)",
+        "      (result i32)",
+        "    (local $la i32) (local $lb i32) (local $i i32)",
+        "    (local $j i32)",
+        "    local.get $a",
+        "    i32.load",
+        "    local.set $la",
+        "    local.get $b",
+        "    i32.load",
+        "    local.set $lb",
+        "    block $done",
+        "      loop $outer",
+        "        local.get $i",
+        "        local.get $lb",
+        "        i32.add",
+        "        local.get $la",
+        "        i32.gt_u",
+        "        br_if $done",
+        "        i32.const 0",
+        "        local.set $j",
+        "        block $mismatch",
+        "          loop $inner",
+        "            local.get $j",
+        "            local.get $lb",
+        "            i32.ge_u",
+        "            br_if $mismatch",
+        "            local.get $a",
+        "            i32.const 4",
+        "            i32.add",
+        "            local.get $i",
+        "            i32.add",
+        "            local.get $j",
+        "            i32.add",
+        "            i32.load8_u",
+        "            local.get $b",
+        "            i32.const 4",
+        "            i32.add",
+        "            local.get $j",
+        "            i32.add",
+        "            i32.load8_u",
+        "            i32.ne",
+        "            if",
+        "              br $mismatch",
+        "            end",
+        "            local.get $j",
+        "            i32.const 1",
+        "            i32.add",
+        "            local.set $j",
+        "            br $inner",
+        "          end",
+        "        end",
+        "        local.get $j",
+        "        local.get $lb",
+        "        i32.eq",
+        "        if",
+        "          i32.const 1",
+        "          return",
+        "        end",
+        "        local.get $i",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $i",
+        "        br $outer",
+        "      end",
+        "    end",
+        "    i32.const 0)"]
+    return join(lines, "\n") + "\n"
 }
 
 fn wasm_helper_alloc() -> str {

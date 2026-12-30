@@ -1,140 +1,23 @@
 // Part of the self-hosting Wasm backend (expr group): type
 // inference over the parselib.gw tree. Inference is pure (it
 // registers no literals or helpers) and takes a wanted type so
-// an empty array literal, a choose branch, or an append can
-// take its element type from context, as in the Rust backend.
+// an empty array or map literal, a none, an ok/err, a choose
+// branch, or an append can take its type from context, as in
+// the Rust backend. A value of type T also fits a wanted T?
+// (it is wrapped in some), exactly where the language allows
+// that coercion. Call inference is in expr-infer-call.gw.
 // Anything outside the subset is refused by name. Expression
 // emission is in expr.gw. Not a standalone program (no main).
 
 import "../parselib.gw"
 import "ctx.gw"
+import "types.gw"
 import "runtime.gw"
 import "runtime-arr.gw"
+import "expr-infer-call.gw"
 
-fn wasm_fn_wat_name(name: str) -> str {
-    if name == "main" { return "$main" }
-    return "$fn_" + name
-}
-
-fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
-    let name = wasm_rest(node)
-    let args = node.kids
-    if name == "print" {
-        for arg in args {
-            let ty = wasm_infer(ctx, arg, "")
-            if ty == "void" {
-                return wasm_fail("print of void")
-            }
-        }
-        return "void"
-    }
-    if name == "len" && len(args) == 1 {
-        let ty = wasm_infer(ctx, args[0], "")
-        if ty == "str" || wasm_is_array(ty) { return "int" }
-        return wasm_fail("len of " + ty)
-    }
-    if name == "sum" && len(args) == 1 {
-        let ty = wasm_infer(ctx, args[0], "")
-        if ty == "[int]" { return "int" }
-        if ty == "[float]" { return "float" }
-        return wasm_fail("sum of " + ty)
-    }
-    if name == "append" && len(args) == 2 {
-        if args[0].kind == "array" && len(args[0].kids) == 0 &&
-            !wasm_is_array(want) {
-            let elem = wasm_infer(ctx, args[1], "")
-            if !wasm_supported_type(elem) || elem == "void" {
-                return wasm_fail("append of " + elem)
-            }
-            return "[" + elem + "]"
-        }
-        let ty = wasm_infer(ctx, args[0], want)
-        if !wasm_is_array(ty) {
-            return wasm_fail("append to " + ty)
-        }
-        let elem = wasm_elem_type(ty)
-        let got = wasm_infer(ctx, args[1], elem)
-        if got != elem {
-            return wasm_fail("append element: expected " + elem +
-                ", got " + got)
-        }
-        return ty
-    }
-    if name == "str" && len(args) == 1 {
-        let ty = wasm_infer(ctx, args[0], "")
-        if ty == "void" || !wasm_supported_type(ty) {
-            return wasm_fail("str of " + ty)
-        }
-        return "str"
-    }
-    if name == "int" && len(args) == 1 {
-        let ty = wasm_infer(ctx, args[0], "")
-        if ty == "str" {
-            return wasm_fail("int(str) conversion")
-        }
-        if ty == "int" || ty == "float" || ty == "bool" {
-            return "int"
-        }
-        return wasm_fail("int of " + ty)
-    }
-    if name == "float" && len(args) == 1 {
-        let ty = wasm_infer(ctx, args[0], "")
-        if ty == "str" {
-            return wasm_fail("float(str) conversion")
-        }
-        if ty == "float" || ty == "int" { return "float" }
-        return wasm_fail("float of " + ty)
-    }
-    if name == "abs" && len(args) == 1 {
-        let ty = wasm_infer(ctx, args[0], "")
-        if ty == "int" || ty == "float" { return ty }
-        return wasm_fail("abs of " + ty)
-    }
-    if (name == "sqrt" || name == "floor" || name == "ceil" ||
-        name == "trunc") && len(args) == 1 {
-        let ty = wasm_infer(ctx, args[0], "")
-        if ty != "float" {
-            return wasm_fail(name + " needs a float argument")
-        }
-        return "float"
-    }
-    if name == "range" {
-        return wasm_fail("range outside a for loop")
-    }
-    let idx_at = wasm_find_fn(ctx, name)
-    if idx_at < 0 {
-        return wasm_fail("call to '" + name +
-            "' (only user functions and the supported builtins)")
-    }
-    let func = ctx.fns[idx_at]
-    let required = 0
-    let i = 0
-    while i < len(func.param_types) {
-        if !func.has_default[i] { required += 1 }
-        i += 1
-    }
-    if len(args) < required || len(args) > len(func.param_types) {
-        return wasm_fail("call to '" + name + "' with " +
-            str(len(args)) + " arguments")
-    }
-    i = 0
-    while i < len(args) {
-        let got = wasm_infer(ctx, args[i], func.param_types[i])
-        if got != func.param_types[i] {
-            return wasm_fail("argument " + str(i + 1) + " of '" +
-                name + "': expected " + func.param_types[i] +
-                ", got " + got)
-        }
-        i += 1
-    }
-    if func.ret == "" {
-        return wasm_fail("return type of '" + name +
-            "' (annotate it)")
-    }
-    return func.ret
-}
-
-fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
+fn wasm_infer_inner(ctx: WasmCtx, node: Node,
+want: str) -> str {
     let kind = node.kind
     if kind == "int" { return "int" }
     if kind == "float" { return "float" }
@@ -142,20 +25,37 @@ fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
     if kind == "str" || kind == "template" { return "str" }
     if kind == "var" {
         let name = wasm_rest(node)
+        if name == "none" {
+            return wasm_fail("none without an optional type " +
+                "(annotate it, as in let x: int? = none)")
+        }
         let bound = wasm_scope_lookup(ctx, name)
         if bound != "" {
-            return substr(bound, 0, index_of(bound, " "))
+            return wasm_bound_type(bound)
         }
         let idx_at = wasm_find_const(ctx, name)
         if idx_at >= 0 {
             let ty = ctx.consts[idx_at].ty
-            if !wasm_supported_type(ty) {
-                return wasm_fail("const " + name + " of type " + ty)
+            if !wasm_supported_type(ctx, ty) {
+                return wasm_fail("const " + name + " of type " +
+                    ty)
             }
             return ty
         }
-        if starts_with(name, "__lambda_") {
-            return wasm_fail("lambda")
+        let fn_at = wasm_find_fn(ctx, name)
+        if fn_at >= 0 {
+            let func = ctx.fns[fn_at]
+            if func.ret == "" {
+                return wasm_fail("return type of '" + name +
+                    "' (annotate it)")
+            }
+            for flag in func.has_default {
+                if flag {
+                    return wasm_fail("function '" + name +
+                        "' with parameter defaults as a value")
+                }
+            }
+            return wasm_declared_fn_type(func)
         }
         return wasm_fail("unknown variable '" + name + "'")
     }
@@ -171,7 +71,7 @@ fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
         } else {
             elem = wasm_infer(ctx, node.kids[0], "")
         }
-        if !wasm_supported_type(elem) || elem == "void" {
+        if !wasm_supported_type(ctx, elem) || elem == "void" {
             return wasm_fail("array of " + elem)
         }
         for kid in node.kids {
@@ -182,6 +82,211 @@ fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
             }
         }
         return "[" + elem + "]"
+    }
+    if kind == "map" {
+        if len(node.kids) == 0 {
+            if wasm_is_map(want) { return want }
+            return wasm_fail("empty map without a type " +
+                "(annotate it, as in let m: {str: int} = {})")
+        }
+        let value = ""
+        if wasm_is_map(want) {
+            value = wasm_map_value_type(want)
+        } else {
+            value = wasm_infer(ctx, node.kids[0].kids[1], "")
+        }
+        if !wasm_supported_type(ctx, value) || value == "void" {
+            return wasm_fail("map of " + value)
+        }
+        for entry in node.kids {
+            if wasm_infer(ctx, entry.kids[0], "") != "str" {
+                return wasm_fail("map key must be str")
+            }
+            let got = wasm_infer(ctx, entry.kids[1], value)
+            if got != value {
+                return wasm_fail("map mixes " + value + " and " +
+                    got + " values")
+            }
+        }
+        return "{str:" + value + "}"
+    }
+    if kind == "record-lit" {
+        let name = wasm_rest(node)
+        let record_at = wasm_find_record(ctx, name)
+        if record_at < 0 {
+            return wasm_fail("record literal " + name)
+        }
+        let record = ctx.records[record_at]
+        let seen: [str] = []
+        for field in node.kids {
+            let fname = wasm_rest(field)
+            let pos_at = -1
+            let i = 0
+            while i < len(record.field_names) {
+                if record.field_names[i] == fname { pos_at = i }
+                i += 1
+            }
+            if pos_at < 0 {
+                return wasm_fail("record " + name +
+                    " has no field " + fname)
+            }
+            if wasm_list_has(seen, fname) {
+                return wasm_fail("record " + name +
+                    " field " + fname + " twice")
+            }
+            seen = append(seen, fname)
+            let got = wasm_infer(ctx, field.kids[0],
+                record.field_types[pos_at])
+            if got != record.field_types[pos_at] {
+                return wasm_fail("field " + fname +
+                    ": expected " + record.field_types[pos_at] +
+                    ", got " + got)
+            }
+        }
+        let i = 0
+        while i < len(record.field_names) {
+            if !wasm_list_has(seen, record.field_names[i]) &&
+                !record.has_default[i] {
+                return wasm_fail("record " + name +
+                    " missing field " + record.field_names[i])
+            }
+            i += 1
+        }
+        return name
+    }
+    if kind == "tuple" {
+        let parts: [str] = []
+        for kid in node.kids {
+            let ty = wasm_infer(ctx, kid, "")
+            if ty == "void" {
+                return wasm_fail("tuple of void")
+            }
+            parts = append(parts, ty)
+        }
+        return "(" + join(parts, ", ") + ")"
+    }
+    if kind == "field" {
+        let fname = wasm_rest(node)
+        let base = node.kids[0]
+        if base.kind == "var" &&
+            wasm_find_enum(ctx, wasm_rest(base)) >= 0 {
+            let enum_name = wasm_rest(base)
+            let variants =
+                ctx.enums[wasm_find_enum(ctx, enum_name)].variants
+            if !wasm_list_has(variants, fname) {
+                return wasm_fail("enum " + enum_name +
+                    " has no variant " + fname)
+            }
+            return enum_name
+        }
+        let base_ty = wasm_infer(ctx, base, "")
+        let record_at = wasm_find_record(ctx, base_ty)
+        if record_at < 0 {
+            return wasm_fail("field " + fname + " of " + base_ty)
+        }
+        let record = ctx.records[record_at]
+        let i = 0
+        while i < len(record.field_names) {
+            if record.field_names[i] == fname {
+                return record.field_types[i]
+            }
+            i += 1
+        }
+        return wasm_fail("record " + base_ty + " has no field " +
+            fname)
+    }
+    if kind == "opt-field" {
+        let fname = wasm_rest(node)
+        let base_ty = wasm_infer(ctx, node.kids[0], "")
+        if !wasm_is_optional(base_ty) {
+            return wasm_fail("?. on " + base_ty)
+        }
+        let inner = wasm_optional_inner(base_ty)
+        let record_at = wasm_find_record(ctx, inner)
+        if record_at < 0 {
+            return wasm_fail("?. field " + fname + " of " +
+                base_ty)
+        }
+        let record = ctx.records[record_at]
+        let i = 0
+        while i < len(record.field_names) {
+            if record.field_names[i] == fname {
+                let field_ty = record.field_types[i]
+                if wasm_is_optional(field_ty) {
+                    return field_ty
+                }
+                return field_ty + "?"
+            }
+            i += 1
+        }
+        return wasm_fail("record " + inner + " has no field " +
+            fname)
+    }
+    if kind == "method" {
+        let rest = wasm_rest(node)
+        let optional = ends_with(rest, " optional")
+        let mname = optional ?
+            substr(rest, 0, len(rest) - 9) : rest
+        let base_ty = wasm_infer(ctx, node.kids[0], "")
+        let record_ty = base_ty
+        if optional {
+            if !wasm_is_optional(base_ty) {
+                return wasm_fail("?. method " + mname + " on " +
+                    base_ty)
+            }
+            record_ty = wasm_optional_inner(base_ty)
+        }
+        let fn_at = wasm_find_fn(ctx, record_ty + "." + mname)
+        if fn_at < 0 {
+            return wasm_fail("method " + mname + " on " +
+                base_ty)
+        }
+        let func = ctx.fns[fn_at]
+        let args: [Node] = []
+        let i = 1
+        while i < len(node.kids) {
+            args = append(args, node.kids[i])
+            i += 1
+        }
+        // The method's first parameter is self.
+        let param_types: [str] = []
+        let has_default: [bool] = []
+        i = 1
+        while i < len(func.param_types) {
+            param_types = append(param_types,
+                func.param_types[i])
+            has_default = append(has_default,
+                func.has_default[i])
+            i += 1
+        }
+        wasm_check_call_args(ctx, mname, args, param_types,
+            has_default)
+        if func.ret == "" {
+            return wasm_fail("return type of method " + mname +
+                " (annotate it)")
+        }
+        if optional && func.ret != "void" &&
+            !wasm_is_optional(func.ret) {
+            return func.ret + "?"
+        }
+        return func.ret
+    }
+    if kind == "try" {
+        let ty = wasm_infer(ctx, node.kids[0], "")
+        if !wasm_is_result(ty) {
+            return wasm_fail("try of " + ty)
+        }
+        if !wasm_is_result(ctx.ret_type) {
+            return wasm_fail("try in a function returning " +
+                ctx.ret_type)
+        }
+        if wasm_result_err_type(ty) !=
+            wasm_result_err_type(ctx.ret_type) {
+            return wasm_fail("try error type " +
+                wasm_result_err_type(ty) +
+                " in a function returning " + ctx.ret_type)
+        }
+        return wasm_result_ok_type(ty)
     }
     if kind == "unary" {
         let op = wasm_rest(node)
@@ -195,8 +300,50 @@ fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
     }
     if kind == "binary" {
         let op = wasm_rest(node)
-        let left = wasm_infer(ctx, node.kids[0], "")
-        let right = wasm_infer(ctx, node.kids[1], left)
+        if op == "??" {
+            let left = wasm_infer(ctx, node.kids[0], "")
+            let inner = ""
+            if wasm_is_optional(left) {
+                inner = wasm_optional_inner(left)
+            } else if wasm_is_result(left) {
+                inner = wasm_result_ok_type(left)
+            } else {
+                return wasm_fail("operator '??' on " + left)
+            }
+            if wasm_is_none_node(node.kids[1]) {
+                return left
+            }
+            let right = wasm_infer(ctx, node.kids[1], inner)
+            if right == inner { return inner }
+            if right == left { return left }
+            return wasm_fail("operator '??' on " + left +
+                " and " + right)
+        }
+        if op == "in" {
+            let right = wasm_infer(ctx, node.kids[1], "")
+            let left = wasm_infer(ctx, node.kids[0], "")
+            if wasm_is_map(right) && left == "str" {
+                return "bool"
+            }
+            if wasm_is_array(right) &&
+                left == wasm_elem_type(right) {
+                return "bool"
+            }
+            if right == "str" && left == "str" {
+                return "bool"
+            }
+            return wasm_fail("operator 'in' on " + left +
+                " and " + right)
+        }
+        let left = ""
+        let right = ""
+        if wasm_is_none_node(node.kids[0]) {
+            right = wasm_infer(ctx, node.kids[1], "")
+            left = wasm_infer(ctx, node.kids[0], right)
+        } else {
+            left = wasm_infer(ctx, node.kids[0], "")
+            right = wasm_infer(ctx, node.kids[1], left)
+        }
         if op == "&&" || op == "||" {
             if left == "bool" && right == "bool" {
                 return "bool"
@@ -206,7 +353,7 @@ fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
         }
         if op == "==" || op == "!=" {
             if left == right && left != "void" &&
-                wasm_supported_type(left) {
+                wasm_supported_type(ctx, left) {
                 return "bool"
             }
             return wasm_fail("operator '" + op + "' on " + left +
@@ -240,12 +387,32 @@ fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
         if base == "str" {
             return wasm_fail("indexing str")
         }
+        if wasm_is_map(base) {
+            if wasm_infer(ctx, node.kids[1], "") != "str" {
+                return wasm_fail("map index must be str")
+            }
+            return wasm_map_value_type(base)
+        }
+        if wasm_is_tuple(base) {
+            if node.kids[1].kind != "int" {
+                return wasm_fail("tuple index must be a " +
+                    "literal")
+            }
+            let elems = wasm_tuple_elems(base)
+            let pos_at = int(wasm_rest(node.kids[1]))
+            if pos_at < 0 || pos_at >= len(elems) {
+                return wasm_fail("tuple index " + str(pos_at) +
+                    " of " + base)
+            }
+            return elems[pos_at]
+        }
         if !wasm_is_array(base) {
             return wasm_fail("indexing " + base)
         }
         let idx_at = wasm_infer(ctx, node.kids[1], "")
         if idx_at != "int" {
-            return wasm_fail("array index must be int, got " + idx_at)
+            return wasm_fail("array index must be int, got " +
+                idx_at)
         }
         return wasm_elem_type(base)
     }
@@ -253,6 +420,18 @@ fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
         let cond = wasm_infer(ctx, node.kids[0], "")
         if cond != "bool" {
             return wasm_fail("choose condition of type " + cond)
+        }
+        if want == "" && wasm_is_none_node(node.kids[1]) &&
+            !wasm_is_none_node(node.kids[2]) {
+            let other = wasm_infer(ctx, node.kids[2], "")
+            return wasm_is_optional(other) ? other :
+                other + "?"
+        }
+        if want == "" && wasm_is_none_node(node.kids[2]) &&
+            !wasm_is_none_node(node.kids[1]) {
+            let other = wasm_infer(ctx, node.kids[1], "")
+            return wasm_is_optional(other) ? other :
+                other + "?"
         }
         let yes = wasm_infer(ctx, node.kids[1], want)
         let no = wasm_infer(ctx, node.kids[2],
@@ -266,6 +445,39 @@ fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
     if kind == "call" {
         return wasm_infer_call(ctx, node, want)
     }
+    if kind == "call-expr" {
+        let ty = wasm_infer(ctx, node.kids[0], "")
+        if !wasm_is_fn_type(ty) {
+            return wasm_fail("call of a value of type " + ty)
+        }
+        let args: [Node] = []
+        let i = 1
+        while i < len(node.kids) {
+            args = append(args, node.kids[i])
+            i += 1
+        }
+        let empty_flags: [bool] = []
+        wasm_check_call_args(ctx, "closure", args,
+            wasm_fn_param_types(ty), empty_flags)
+        return wasm_fn_ret_type(ty)
+    }
     return wasm_fail("expression " + kind)
 }
 
+fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
+    let wanted = wasm_canon_type(want)
+    if wanted != "" && wasm_is_optional(wanted) &&
+        !wasm_is_optional(wasm_optional_inner(wanted)) {
+        if wasm_is_none_node(node) { return wanted }
+        if node.kind == "choose" {
+            return wasm_canon_type(
+                wasm_infer_inner(ctx, node, wanted))
+        }
+        let inner = wasm_optional_inner(wanted)
+        let got = wasm_canon_type(
+            wasm_infer_inner(ctx, node, inner))
+        if got == inner || got == wanted { return wanted }
+        return wasm_fail("expected " + wanted + ", got " + got)
+    }
+    return wasm_canon_type(wasm_infer_inner(ctx, node, wanted))
+}

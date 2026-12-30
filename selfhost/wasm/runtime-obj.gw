@@ -1,0 +1,288 @@
+// Part of the self-hosting Wasm backend (runtime group): the
+// per-type string formatters for arrays, records, enums, maps,
+// optionals, results, and tuples, generated only for the types
+// a module actually prints. Equality comparators are in
+// runtime-eq.gw. The top-level form (print/str) and the container
+// slot form differ for enums, optionals, and results, exactly
+// as natively (see runtime.gw); a container's elements always
+// take the slot form. Generating one helper may register a
+// nested type, so wasm_runtime drains the queues by index.
+// Not a standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+import "runtime.gw"
+import "runtime-arr.gw"
+import "runtime-map.gw"
+
+// Append a literal to the $out string being built.
+fn wasm_out_lit(ctx: WasmCtx, text: str) -> str {
+    wasm_need_helper(ctx, "str_concat")
+    return "        local.get $out\n" +
+        "        i32.const " + str(wasm_literal(ctx, text)) +
+        "\n" +
+        "        call $gw_str_concat\n" +
+        "        local.set $out\n"
+}
+
+// Append the value already described by code (which leaves it
+// on the stack) to $out, in the given form.
+fn wasm_out_value(ctx: WasmCtx, code: str, ty: str,
+slot: bool) -> str {
+    wasm_need_helper(ctx, "str_concat")
+    let form = slot ? wasm_slot_str_of_code(ctx, ty) :
+        wasm_str_of_code(ctx, ty)
+    return "        local.get $out\n" + code + form +
+        "        call $gw_str_concat\n" +
+        "        local.set $out\n"
+}
+
+// The address of slot i of the object in $p.
+fn wasm_slot_addr(i: int) -> str {
+    return "        local.get $p\n" +
+        "        i32.const " + str(4 + 8 * i) + "\n" +
+        "        i32.add\n"
+}
+
+fn wasm_str_helper_head(ctx: WasmCtx, ty: str, slot: bool,
+locals: str) -> str {
+    let prefix = slot ? "$gw_slot_" : "$gw_str_"
+    return "  (func " + prefix + wasm_type_tag(ty) +
+        " (param $p i32) (result i32)\n" +
+        "    (local $out i32)" + locals + "\n"
+}
+
+// $gw_str_<ty> / $gw_slot_<ty>: the formatter for one type.
+fn wasm_str_helper(ctx: WasmCtx, ty: str, slot: bool) -> str {
+    if wasm_is_array(ty) {
+        let elem = wasm_elem_type(ty)
+        let out = wasm_str_helper_head(ctx, ty, slot,
+            " (local $n i32) (local $i i32)") +
+            "    i32.const " + str(wasm_literal(ctx, "[")) +
+            "\n" +
+            "    local.set $out\n" +
+            "    local.get $p\n" +
+            "    i32.load\n" +
+            "    local.set $n\n" +
+            "    block $done\n" +
+            "      loop $each\n" +
+            "        local.get $i\n" +
+            "        local.get $n\n" +
+            "        i32.ge_u\n" +
+            "        br_if $done\n" +
+            "        local.get $i\n" +
+            "        if\n" +
+            wasm_out_lit(ctx, ", ") +
+            "        end\n" +
+            wasm_out_value(ctx,
+                wasm_elem_addr() + wasm_slot_load(elem),
+                elem, true) +
+            "        local.get $i\n" +
+            "        i32.const 1\n" +
+            "        i32.add\n" +
+            "        local.set $i\n" +
+            "        br $each\n" +
+            "      end\n" +
+            "    end\n" +
+            wasm_out_lit(ctx, "]") +
+            "    local.get $out)\n"
+        return out
+    }
+    if wasm_is_map(ty) {
+        let value = wasm_map_value_type(ty)
+        wasm_need_helper(ctx, "map")
+        let entry = "        local.get $p\n" +
+            "        local.get $i\n" +
+            "        call $gw_map_entry\n"
+        let out = wasm_str_helper_head(ctx, ty, slot,
+            " (local $n i32) (local $i i32)") +
+            "    i32.const " + str(wasm_literal(ctx, "{")) +
+            "\n" +
+            "    local.set $out\n" +
+            "    local.get $p\n" +
+            "    i32.load\n" +
+            "    local.set $n\n" +
+            "    block $done\n" +
+            "      loop $each\n" +
+            "        local.get $i\n" +
+            "        local.get $n\n" +
+            "        i32.ge_u\n" +
+            "        br_if $done\n" +
+            "        local.get $i\n" +
+            "        if\n" +
+            wasm_out_lit(ctx, ", ") +
+            "        end\n" +
+            wasm_out_value(ctx, entry + "        i32.load\n",
+                "str", true) +
+            wasm_out_lit(ctx, ": ") +
+            wasm_out_value(ctx,
+                entry + "        i32.const 8\n" +
+                    "        i32.add\n" + wasm_slot_load(value),
+                value, true) +
+            "        local.get $i\n" +
+            "        i32.const 1\n" +
+            "        i32.add\n" +
+            "        local.set $i\n" +
+            "        br $each\n" +
+            "      end\n" +
+            "    end\n" +
+            wasm_out_lit(ctx, "}") +
+            "    local.get $out)\n"
+        return out
+    }
+    let record_at = wasm_find_record(ctx, ty)
+    if record_at >= 0 {
+        let record = ctx.records[record_at]
+        let out = wasm_str_helper_head(ctx, ty, slot, "") +
+            "    i32.const " +
+            str(wasm_literal(ctx, ty + "{")) + "\n" +
+            "    local.set $out\n"
+        let i = 0
+        while i < len(record.field_names) {
+            if i > 0 {
+                out += wasm_out_lit(ctx, ", ")
+            }
+            out += wasm_out_lit(ctx,
+                record.field_names[i] + ": ")
+            out += wasm_out_value(ctx,
+                wasm_slot_addr(i) +
+                    wasm_slot_load(record.field_types[i]),
+                record.field_types[i], true)
+            i += 1
+        }
+        return out + wasm_out_lit(ctx, "}") +
+            "    local.get $out)\n"
+    }
+    if wasm_is_tuple(ty) {
+        let elems = wasm_tuple_elems(ty)
+        let out = wasm_str_helper_head(ctx, ty, slot, "") +
+            "    i32.const " + str(wasm_literal(ctx, "(")) +
+            "\n" +
+            "    local.set $out\n"
+        let i = 0
+        while i < len(elems) {
+            if i > 0 {
+                out += wasm_out_lit(ctx, ", ")
+            }
+            out += wasm_out_value(ctx,
+                wasm_slot_addr(i) + wasm_slot_load(elems[i]),
+                elems[i], true)
+            i += 1
+        }
+        return out + wasm_out_lit(ctx, ")") +
+            "    local.get $out)\n"
+    }
+    let enum_at = wasm_find_enum(ctx, ty)
+    if enum_at >= 0 {
+        if slot {
+            wasm_need_helper(ctx, "i64_to_str")
+            return wasm_str_helper_head(ctx, ty, slot, "") +
+                "    local.get $p\n" +
+                "    i64.extend_i32_u\n" +
+                "    call $gw_i64_to_str)\n"
+        }
+        let variants = ctx.enums[enum_at].variants
+        let out = wasm_str_helper_head(ctx, ty, slot, "")
+        let i = 0
+        while i < len(variants) {
+            out += "    local.get $p\n" +
+                "    i32.const " + str(i) + "\n" +
+                "    i32.eq\n" +
+                "    if\n" +
+                "      i32.const " +
+                str(wasm_literal(ctx,
+                    ty + "." + variants[i])) + "\n" +
+                "      return\n" +
+                "    end\n"
+            i += 1
+        }
+        return out + "    i32.const " +
+            str(wasm_literal(ctx, ty + ".?")) + ")\n"
+    }
+    if wasm_is_optional(ty) {
+        let inner = wasm_optional_inner(ty)
+        let load = wasm_slot_addr(0) + wasm_slot_load(inner)
+        if slot {
+            return wasm_str_helper_head(ctx, ty, slot, "") +
+                "    local.get $p\n" +
+                "    i32.eqz\n" +
+                "    if (result i32)\n" +
+                "      i32.const " +
+                str(wasm_literal(ctx, "[]")) + "\n" +
+                "    else\n" +
+                "      i32.const " +
+                str(wasm_literal(ctx, "[")) + "\n" +
+                "      local.set $out\n" +
+                wasm_out_value(ctx, load, inner, true) +
+                wasm_out_lit(ctx, "]") +
+                "      local.get $out\n" +
+                "    end)\n"
+        }
+        return wasm_str_helper_head(ctx, ty, slot, "") +
+            "    local.get $p\n" +
+            "    i32.eqz\n" +
+            "    if (result i32)\n" +
+            "      i32.const " +
+            str(wasm_literal(ctx, "none")) + "\n" +
+            "    else\n" +
+            "      i32.const " +
+            str(wasm_literal(ctx, "some(")) + "\n" +
+            "      local.set $out\n" +
+            wasm_out_value(ctx, load, inner, false) +
+            wasm_out_lit(ctx, ")") +
+            "      local.get $out\n" +
+            "    end)\n"
+    }
+    if wasm_is_result(ty) {
+        let ok_ty = wasm_result_ok_type(ty)
+        let err_ty = wasm_result_err_type(ty)
+        let tag = "    local.get $p\n" +
+            "    i32.const 4\n" +
+            "    i32.add\n" +
+            "    i64.load\n" +
+            "    i64.eqz\n"
+        let ok_load = wasm_slot_addr(1) + wasm_slot_load(ok_ty)
+        let err_load = wasm_slot_addr(1) +
+            wasm_slot_load(err_ty)
+        if slot {
+            return wasm_str_helper_head(ctx, ty, slot, "") +
+                tag +
+                "    if (result i32)\n" +
+                "      i32.const " +
+                str(wasm_literal(ctx, "[")) + "\n" +
+                "      local.set $out\n" +
+                wasm_out_value(ctx, err_load, err_ty, true) +
+                wasm_out_lit(ctx, ", ") +
+                wasm_out_value(ctx, err_load, err_ty, true) +
+                wasm_out_lit(ctx, "]") +
+                "      local.get $out\n" +
+                "    else\n" +
+                "      i32.const " +
+                str(wasm_literal(ctx, "[")) + "\n" +
+                "      local.set $out\n" +
+                wasm_out_value(ctx, ok_load, ok_ty, true) +
+                wasm_out_lit(ctx, "]") +
+                "      local.get $out\n" +
+                "    end)\n"
+        }
+        return wasm_str_helper_head(ctx, ty, slot, "") +
+            tag +
+            "    if (result i32)\n" +
+            "      i32.const " +
+            str(wasm_literal(ctx, "err(")) + "\n" +
+            "      local.set $out\n" +
+            wasm_out_value(ctx, err_load, err_ty, true) +
+            wasm_out_lit(ctx, ")") +
+            "      local.get $out\n" +
+            "    else\n" +
+            "      i32.const " +
+            str(wasm_literal(ctx, "ok(")) + "\n" +
+            "      local.set $out\n" +
+            wasm_out_value(ctx, ok_load, ok_ty, true) +
+            wasm_out_lit(ctx, ")") +
+            "      local.get $out\n" +
+            "    end)\n"
+    }
+    return wasm_fail("str of " + ty)
+}

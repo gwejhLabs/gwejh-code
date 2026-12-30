@@ -36,7 +36,8 @@
 // mirror the Rust tools; git/registry package sources and the
 // advanced LSP features stay outside, as does the native
 // backend. The Wasm backend is the wasm.gw subset (records,
-// enums, maps, optionals, and results are refused by name), and
+// enums, maps, optionals, results, tuples, match, and closures
+// included; generic/inherited records and imports refused), and
 // producing the first gwc binary still needs the Rust bootstrap
 // (or a gwc binary built earlier).
 //
@@ -96,12 +97,25 @@ import "tools/pkg-manifest.gw"
 import "tools/pkg.gw"
 import "tools/lsp.gw"
 import "wasm/ctx.gw"
+import "wasm/types.gw"
 import "wasm/runtime.gw"
 import "wasm/runtime-float.gw"
 import "wasm/runtime-arr.gw"
+import "wasm/runtime-map.gw"
+import "wasm/runtime-obj.gw"
+import "wasm/runtime-eq.gw"
+import "wasm/runtime-call.gw"
+import "wasm/expr-infer-call.gw"
 import "wasm/expr-infer.gw"
+import "wasm/expr-closure.gw"
+import "wasm/expr-call.gw"
+import "wasm/expr-binary.gw"
 import "wasm/expr.gw"
+import "wasm/stmt-assign.gw"
+import "wasm/stmt-common.gw"
+import "wasm/stmt-match.gw"
 import "wasm/stmt.gw"
+import "wasm/main-collect.gw"
 import "wasm/main.gw"
 
 fn gwc_usage() -> str {

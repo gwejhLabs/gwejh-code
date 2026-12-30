@@ -31,9 +31,9 @@ compiler" and "The Wasm backend").
 | `checker.gw` + `checker/*.gw` | 85 + 2,933 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; prints the error and exits nonzero otherwise. | `gw check`, accept/reject plus core message |
 | `emit.gw` + `emit/*.gw` | 78 + 11,284 | C emitter over the `parselib.gw` tree, in 31 short modules under `emit/` (most under 500 lines), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
 | `tools/*.gw` | 1,750 | Formatter, local package commands, and basic language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list` for local folder sources, and `lsp` initialize/diagnostics/formatting over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
-| `wasm.gw` + `wasm/*.gw` | 48 + 3,057 | Wasm emitter over the `parselib.gw` tree, in 8 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
+| `wasm.gw` + `wasm/*.gw` | 66 + 6,360 | Wasm emitter over the `parselib.gw` tree, in 21 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
 | `check.sh` | 492 | The parity script. Runs all stages against the Rust compiler and stops at the first mismatch. | — |
-| `check-wasm.sh` + `wat-run.py` | 114 + 714 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
+| `check-wasm.sh` + `wat-run.py` | 121 + 714 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
 | `check-tools.sh` | 268 | The tools parity script: `gwc fmt`/`pkg`/`lsp` against the Rust commands. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
 | `cases/` | — | 120 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
@@ -174,31 +174,53 @@ emitted compiler is still slow (quadratic string building).
 
 ## The Wasm backend
 
-`wasm.gw` is the `.gw` counterpart of `gw wasm` for a core
+`wasm.gw` is the `.gw` counterpart of `gw wasm` for a wide
 subset: `int` (i64), `float` (f64), `bool` (i32, printed as
-1/0 through the host, as in the Rust backend), `str`, and
-arrays of those at any depth, with functions, recursion,
-parameter defaults, consts, if/else, while, for over
-`range(...)` and arrays (including the index-pair form),
-break/continue, choose, and the `print`, `len`, `sum`,
-`append`, `str`, `int`, `float`, `abs`, `sqrt`, `floor`,
-`ceil`, and `trunc` builtins. Records, enums, maps,
-optionals, results, closures, imports, and everything else
-are refused by name with `error: wasm subset: ...` and exit 1.
+1/0 through the host, as in the Rust backend), `str`, arrays
+at any depth, records with methods and field defaults, enums,
+`{str: V}` maps for any supported value type, optionals
+(`T?`), results (`T!` and `(Ok, Err)!`), tuples, `match`,
+`if let` / `if ok`, `try`, `??`, `?.`, destructuring lets,
+and closures (fn types, lambdas, and named functions as
+values), with functions, recursion, parameter defaults,
+consts, if/else, while, for over `range(...)`, arrays, and
+maps (including the index-pair form), break/continue,
+choose, assignment to fields and map entries, and
+the `print`, `len`, `sum`, `append`, `str`, `int`, `float`,
+`abs`, `sqrt`, `floor`, `ceil`, `trunc`, `ok`, `err`,
+`unwrap_or`, `is_none`, `map_get`, `map_has`, `map_del`,
+`map_values`, `map_merge`, and `map_clear` builtins. Every
+`examples/wasm*.gw` program (wasm through wasm12) emits and
+runs with output byte-identical to `gw wasm`. Captures are by
+value: assigning to a captured variable after the closure is
+created, or inside it, is refused by name rather than
+diverging from the native by-reference capture, as are
+generic or inherited records, interfaces/traits, lambdas
+without a return annotation, imports, and everything else
+outside the subset, with `error: wasm subset: ...` and
+exit 1.
 The module shape and host interface match the Rust backend:
 imports `env.print_i64` / `env.print_str` (each `print`
 argument is one host call), an exported memory, exported
 functions, and an exported `main`, with the same
 length-prefixed string and 8-byte-slot array layout, so the
-two modules are interchangeable for a host. Only the runtime
-helpers a module uses are emitted. Float printing is the
-native `%.15g` form (plus `.0` on a bare integer), computed
-exactly from the binary value; a float literal itself still
-carries the `%.15g` text `parselib.gw` recorded, the same
-known truncation the C emitter has, with an overflowing
-literal clamped to the largest finite double. One measured
-superset: string interpolation is accepted here and refused
-by `gw wasm`.
+two modules are interchangeable for a host. Records, tuples,
+optionals, results, and closures are slot objects of the same
+shape, an enum is its i32 ordinal, and a map is a header over
+insertion-ordered key/value entries. Printing follows the
+native forms exactly, including the container-slot forms (an
+enum as its ordinal, an optional as `[41]`/`[]`, a result as
+`[5]`/`[bad, bad]`, a tuple as the bare word `record`).
+Only the runtime helpers a module uses are emitted, and
+closure calls dispatch through a generated switch per fn
+signature, so the module needs no table. Float printing is
+the native `%.15g` form (plus `.0` on a bare integer),
+computed exactly from the binary value; a float literal
+itself still carries the `%.15g` text `parselib.gw`
+recorded, the same known truncation the C emitter has, with
+an overflowing literal clamped to the largest finite double.
+Three measured supersets are accepted here and refused by
+`gw wasm`: string interpolation, tuples, and closures.
 
 ```sh
 ./gw run selfhost/wasm.gw -- file.gw > file.wat
@@ -211,9 +233,11 @@ sh selfhost/check-wasm.sh            # corpus proof, bounded
 modules with `wat-run.py` -- a small WAT assembler plus Node
 host, because the lab box has Node but no wat2wasm -- runs
 them under the identical host, and compares the output byte
-for byte; the WAT text is not compared. The template case is
-compared against `gw run` instead, and the `reject/` cases
-must be valid for `gw run` and refused clearly here.
+for byte; the WAT text is not compared. The template and
+tuple/closure superset cases are compared against `gw run`
+instead (and the script fails if `gw wasm` starts accepting
+them), and the `reject/` cases must be valid for `gw run`
+and refused clearly here.
 
 ## Running the parity check
 
@@ -266,7 +290,7 @@ every `examples/*.gw` file without an error token; for the examples
 the output is discarded, so this stage proves the lexer survives
 those files, not that every token in them is right.
 
-**Parser: 120 files.** For each file, the output of `parser.gw` and
+**Parser: 133 files.** For each file, the output of `parser.gw` and
 the output of `gw ast` must be byte-identical (`cmp`). The 120 are
 the fixture, the 48 files in `examples/`, the 5 files in the two
 example projects, `guide.gw` and `guide-mini.gw`, the 10 entry

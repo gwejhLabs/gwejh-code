@@ -1,0 +1,42 @@
+enum Status { Pending, Done, Failed }
+
+record Task {
+    title: str,
+    status: Status = Status.Pending,
+    score: int = 0,
+    fn label(prefix: str = "task") -> str {
+        return prefix + ": " + self.title
+    }
+    fn finish(points: int) -> int {
+        self.status = Status.Done
+        self.score += points
+        return self.score
+    }
+}
+
+fn describe(s: Status) -> str {
+    match s {
+        case Status.Pending { return "pending" }
+        case Status.Done { return "done" }
+        else { return "failed" }
+    }
+}
+
+let t = Task{title: "report"}
+print(t)
+print(t.label())
+print(t.status)
+print(describe(t.status))
+print(t.finish(90))
+print(t)
+match t.status {
+    case Status.Done { print("done") }
+    else { print("not yet") }
+}
+print(str(Status.Failed) + " " + str(int(Status.Failed)))
+let tasks = [t, Task{title: "mail", status: Status.Failed}]
+print(tasks)
+print(tasks[1].label("job"))
+tasks[0].score += 5
+print(tasks[0].score)
+print(str([Status.Done, Status.Pending]))

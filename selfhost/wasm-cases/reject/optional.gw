@@ -1,2 +1,0 @@
-let x: int? = 41
-print(x ?? 0)
