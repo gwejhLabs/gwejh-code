@@ -2,7 +2,7 @@
 
 # Gwejh Code
 
-**A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
+**A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
 [![Version](https://img.shields.io/badge/version-1.7.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
