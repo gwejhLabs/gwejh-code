@@ -1,0 +1,40 @@
+// Non-blocking scheduler surface: poll futures and channels instead
+// of blocking on one await/recv. ready()/wait(0)/try_recv() never
+// block; wait(ms)/recv_timeout(ms) block only up to the deadline and
+// report none/false on timeout. A closed, drained channel throws
+// from recv_timeout like recv; try_recv stays none. yield_now()
+// hands the CPU to another runnable thread.
+async fn work(n: int, ms: int) -> int {
+    sleep_ms(ms)
+    return n * n
+}
+let ch = channel[int]()
+let ack = channel[int]()
+print("empty try_recv:", ch.try_recv(), "len:", ch.len())
+print("recv_timeout(30):", ch.recv_timeout(30))
+let a = work(6, 80)
+let b = work(7, 10)
+print("a ready:", a.ready(), "a wait(0):", a.wait(0))
+print("b wait(1000):", b.wait(1000), "b ready:", b.ready(), "a ready:", a.ready())
+let p = spawn(fn() -> int {
+    ch.send(10)
+    ack.recv()
+    ch.send(20)
+    ch.close()
+    return 99
+})
+print("first:", ch.recv_timeout(1000), "p ready:", p.ready())
+ack.send(1)
+let rounds = 0
+while !p.ready() && rounds < 1000000 {
+    yield_now()
+    rounds += 1
+}
+print("p ready:", p.ready(), "queued:", ch.len())
+print("drain:", ch.recv_timeout(100), ch.try_recv())
+try {
+    print(ch.recv_timeout(10))
+} catch (e) {
+    print("closed throws:", e)
+}
+print("await:", await a, await b, await p)

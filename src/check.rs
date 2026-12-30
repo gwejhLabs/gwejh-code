@@ -82,7 +82,7 @@ fn builtin_effect(name: &str) -> Option<&'static str> {
         "tcp_connect" | "tcp_listen" | "tcp_accept" | "tcp_send"
         | "tcp_recv" | "tcp_recv_timeout" | "tcp_close" | "udp_bind"
         | "udp_send" | "udp_recv" | "https_request" | "fd_poll" => "net",
-        "now_ms" | "sleep_ms" | "now_s" | "date_now" => "clock",
+        "now_ms" | "sleep_ms" | "yield_now" | "now_s" | "date_now" => "clock",
         "env_get" | "args" | "cwd" | "exit" => "env",
         "run_cmd" => "process",
         "random_int" | "random_float" | "random_bytes" | "uuid" => "random",
@@ -101,7 +101,7 @@ fn builtin(name: &str) -> bool {
         name,
         "print" | "len" | "sum" | "min" | "max" | "cumsum" | "range" | "str" | "int" | "float"
             | "bytes" | "hex" | "unhex" | "slice" | "append" | "args" | "input" | "env"
-            | "exit" | "now" | "sleep_ms" | "read_file" | "write_file" | "append_file"
+            | "exit" | "now" | "sleep_ms" | "yield_now" | "read_file" | "write_file" | "append_file"
             | "read_bytes" | "write_bytes" | "exists" | "rand_bytes" | "sha256" | "sha512"
             | "hmac_sha256" | "hkdf_sha256" | "aes_gcm_encrypt" | "aes_gcm_decrypt"
             | "aes_cbc_encrypt" | "aes_cbc_decrypt" | "x25519_secret" | "x25519_public"
@@ -3805,6 +3805,39 @@ impl<'a> Body<'a, '_> {
                     (ty, true) => return Err(Error::new(object.pos, "E217", format!("?.{method} needs an optional record, got {ty}"))),
                     (ty, false) => return Err(Error::new(object.pos, "E217", format!("cannot call method '.{method}' on {ty}"))),
                 };
+                if let Some(("Future", type_args)) = split_mangled(&record) {
+                    if type_args.len() == 1 {
+                        // Non-blocking scheduler surface: poll or
+                        // bounded-wait instead of blocking in await.
+                        let ret = match method.as_str() {
+                            "ready" => {
+                                if !args.is_empty() {
+                                    return Err(Error::new(e.pos, "E207", "ready expects 0 arguments"));
+                                }
+                                Bool
+                            }
+                            "wait" => {
+                                if args.len() != 1 {
+                                    return Err(Error::new(e.pos, "E207", "wait expects 1 argument (timeout_ms)"));
+                                }
+                                let got = self.value(&args[0])?;
+                                self.expect(args[0].pos, "wait", &Int, got)?;
+                                Bool
+                            }
+                            _ => {
+                                return Err(Error::new(
+                                    e.pos,
+                                    "E217",
+                                    format!("Future has no method '{method}' (methods: ready, wait; use await for the value)"),
+                                ))
+                            }
+                        };
+                        self.types
+                            .expr
+                            .insert((self.current_fn.to_string(), e.pos), ret.clone());
+                        return Ok(ret);
+                    }
+                }
                 if let Some(("Channel", type_args)) = split_mangled(&record) {
                     if type_args.len() == 1 {
                         let item = type_args[0].clone();
@@ -3823,12 +3856,37 @@ impl<'a> Body<'a, '_> {
                                 }
                                 item
                             }
+                            // Non-blocking scheduler surface:
+                            // try_recv/recv_timeout yield none on
+                            // empty/timeout instead of blocking;
+                            // recv_timeout still throws on a
+                            // closed, drained channel like recv.
+                            "try_recv" => {
+                                if !args.is_empty() {
+                                    return Err(Error::new(e.pos, "E207", "try_recv expects 0 arguments"));
+                                }
+                                Optional(Box::new(item))
+                            }
+                            "recv_timeout" => {
+                                if args.len() != 1 {
+                                    return Err(Error::new(e.pos, "E207", "recv_timeout expects 1 argument (timeout_ms)"));
+                                }
+                                let got = self.value(&args[0])?;
+                                self.expect(args[0].pos, "recv_timeout", &Int, got)?;
+                                Optional(Box::new(item))
+                            }
+                            "len" => {
+                                if !args.is_empty() {
+                                    return Err(Error::new(e.pos, "E207", "len expects 0 arguments"));
+                                }
+                                Int
+                            }
                             "close" => Void,
                             _ => {
                                 return Err(Error::new(
                                     e.pos,
                                     "E217",
-                                    format!("Channel has no method '{method}' (methods: send, recv, close)"),
+                                    format!("Channel has no method '{method}' (methods: send, recv, try_recv, recv_timeout, len, close)"),
                                 ))
                             }
                         };
@@ -4523,6 +4581,7 @@ impl<'a> Body<'a, '_> {
         let fixed: Option<(&[Type], Type)> = match name {
             "args" => Some((&[], Array(Box::new(Str)))),
             "arena_mark" | "arena_used" | "gc_collect" => Some((&[], Int)),
+            "yield_now" => Some((&[], Void)),
             "gc_stats" => Some((&[], Array(Box::new(Int)))),
             "gc_set_threshold" => Some((&[Int], Void)),
             "https_request" => Some((&[Str, Str, Str, Str, Int, Int], Result(Box::new(Str), Box::new(Str)))),

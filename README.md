@@ -201,7 +201,13 @@ stated plainly so you can decide whether the language fits your program.
 - Failures are usually values (`T!` results, `ok` / `err` / `try`);
   exceptions exist for crossing many call layers.
 - `await` blocks the current thread until the future completes; it is
-  not cooperative suspension, and there is no select or timeout.
+  not cooperative suspension. The non-blocking scheduler surface is
+  `future.ready()` / `future.wait(timeout_ms)`,
+  `channel.try_recv()` / `channel.recv_timeout(timeout_ms)` /
+  `channel.len()`, and `yield_now()`: poll many futures/channels and
+  block only up to the next deadline (see `examples/scheduler.gw`).
+  There is still no select over many channels in one call, and a task
+  that never awaits, sleeps, or yields holds its worker thread.
   Awaiting a future more than once, or from several threads at once,
   is safe: one awaiter joins the worker and the rest read the cached
   result (a failed future rethrows on every await). Queued channel

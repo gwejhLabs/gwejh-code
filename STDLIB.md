@@ -180,6 +180,7 @@ seconds or milliseconds.
 | `wall_ms() -> int` | Current epoch time in **milliseconds**. |
 | `now_ms() -> int` | Monotonic milliseconds for deadlines/timers; not wall time. |
 | `sleep_ms(n: int) -> void` | Sleep `n` milliseconds. |
+| `yield_now() -> void` | Yield the CPU to another runnable thread (`sched_yield`). With `future.ready()`/`future.wait(ms)` and `channel.try_recv()`/`channel.recv_timeout(ms)`/`channel.len()` this is the non-blocking scheduler surface; see `examples/scheduler.gw`. |
 | `format_wib(ms: int) -> str` | Epoch milliseconds as `"1970-01-01 07:00:00 WIB"`. `format_utc7(ms)` is an English alias with identical output. |
 | `date_parts(ms: int) -> [int]` | Epoch milliseconds in WIB as `[year, month, day, hour, minute, second, weekday]`, weekday `0` = Sunday. |
 | `parse_date(text: str) -> int?` | Parse `"2026-12-29 23:00:00"` as WIB, giving epoch **milliseconds**, or `none` when invalid. |

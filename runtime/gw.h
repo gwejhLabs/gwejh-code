@@ -104,13 +104,32 @@ void gc_throw(gc_slot, int, void *, gc_int);
  * channel/future are shared by reference, so mutating a shared
  * record from two threads needs a channel or other synchronization
  * by the program. await and channel recv block the calling thread;
- * there is no cooperative scheduler, select, or timeout. */
+ * the non-blocking primitives below (ready/wait with a deadline,
+ * try_recv/recv_timeout/len, yield) are the scheduler surface: a
+ * program can poll many futures/channels and only block bounded
+ * by its next deadline instead of on one await/recv. There is
+ * still no preemptive or CPS cooperative scheduler: a task that
+ * never awaits, sleeps, or yields holds its worker thread. */
 gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux);
 gc_slot gc_await(gc_rec future, gc_int loc);
+/* 1 once the future finished (result or failure cached), else 0. */
+gc_bool gc_future_ready(gc_rec future);
+/* Block until ready or timeout_ms passes (0 = poll, <0 = forever);
+ * returns ready. Never throws the future failure; await does. */
+gc_bool gc_future_wait(gc_rec future, gc_int timeout_ms);
 gc_rec gc_channel_new(void);
 void gc_channel_send(gc_rec channel, gc_slot value);
 gc_slot gc_channel_recv(gc_rec channel, gc_int loc);
 void gc_channel_close(gc_rec channel);
+/* Queued value count right now. */
+gc_int gc_channel_len(gc_rec channel);
+/* 1 + *out when a value was queued, else 0 (empty or closed). */
+gc_bool gc_channel_try_recv(gc_rec channel, gc_slot *out);
+/* 1 + *out, 0 on timeout (0 = poll, <0 = forever), -1 when the
+ * channel is closed and drained. */
+gc_int gc_channel_recv_timeout(gc_rec channel, gc_int timeout_ms, gc_slot *out);
+/* Hand the CPU to another runnable thread (sched_yield). */
+void gc_yield_now(void);
 gc_int gc_add(gc_int, gc_int, gc_int);
 gc_int gc_sub(gc_int, gc_int, gc_int);
 /* Checked add/sub/neg expanded inline: integer arithmetic is the

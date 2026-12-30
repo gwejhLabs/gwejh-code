@@ -2061,6 +2061,16 @@ impl<'a> Emitter<'a> {
                     },
                     _ => unreachable!(),
                 };
+                if record.starts_with("Future[") {
+                    let future = self.stage(object);
+                    return match method.as_str() {
+                        "ready" => format!("gc_future_ready({future})"),
+                        _ => {
+                            let timeout = self.stage(&args[0]);
+                            format!("gc_future_wait({future}, {timeout})")
+                        }
+                    };
+                }
                 if record.starts_with("Channel[") {
                     let channel = self.stage(object);
                     let pos = self.locations.packed(e.pos);
@@ -2086,6 +2096,47 @@ impl<'a> Emitter<'a> {
                                 slot_member(&ty)
                             )
                         }
+                        "try_recv" | "recv_timeout" => {
+                            // Optional[T]: none on empty/timeout,
+                            // some(value) otherwise; a closed,
+                            // drained channel throws like recv.
+                            let item = match self.ty(e).clone() {
+                                Type::Optional(inner) => *inner,
+                                _ => unreachable!(),
+                            };
+                            let slot = self.fresh();
+                            let got = self.fresh();
+                            self.line(format!("gc_slot {slot};"));
+                            if method == "try_recv" {
+                                self.line(format!(
+                                    "gc_bool {got} = gc_channel_try_recv({channel}, &{slot});"
+                                ));
+                            } else {
+                                let timeout = self.stage(&args[0]);
+                                let state = self.fresh();
+                                self.line(format!(
+                                    "gc_int {state} = gc_channel_recv_timeout({channel}, {timeout}, &{slot});"
+                                ));
+                                self.line(format!(
+                                    "if ({state} < 0) {{ gc_slot gw_err; gw_err.s = gc_string(\"recv on closed channel\", 22); gc_throw(gw_err, GC_STR, 0, {pos}); }}"
+                                ));
+                                self.line(format!("gc_bool {got} = {state} == 1;"));
+                            }
+                            let value = self.fresh();
+                            self.line(format!(
+                                "{} {value} = {slot}.{};",
+                                c_type(&item),
+                                slot_member(&item)
+                            ));
+                            format!(
+                                "({got} ? gc_opt_some(&{value}, {}, {}) : gc_opt_none({}, {}))",
+                                tag_of(&item),
+                                aux_of(&item),
+                                tag_of(&item),
+                                aux_of(&item)
+                            )
+                        }
+                        "len" => format!("gc_channel_len({channel})"),
                         _ => {
                             self.line(format!("gc_channel_close({channel});"));
                             "0".into()
@@ -2804,6 +2855,7 @@ impl<'a> Emitter<'a> {
             "exists" => format!("gc_exists({})", values[0]),
             "exit" => format!("gc_exit({})", values[0]),
             "sleep_ms" => format!("gc_sleep_ms({})", values[0]),
+            "yield_now" => "gc_yield_now()".into(),
             "tcp_listen" => format!("gc_tcp_listen({})", values[0]),
             "tcp_accept" => format!("gc_tcp_accept({})", values[0]),
             "tcp_close" => format!("gc_tcp_close({})", values[0]),

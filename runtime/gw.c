@@ -27,6 +27,7 @@
 #include <ctype.h>
 #include <strings.h>
 #include <termios.h>
+#include <sched.h>
 
 /* The runtime object is built -Os for size (tools/native.sh), which
  * leaves the append/concat/map/sum slow paths unoptimized. Mark just
@@ -161,6 +162,19 @@ static Block *gc_object_block(const GcObject *object) {
     size_t offset = (size_t)(object->meta >> 25);
     return (Block *)((char *)object->ptr - offset -
                      offsetof(Block, bytes));
+}
+/* Registry order is allocation order, so consecutive objects usually
+ * share a block; containment in the last block avoids recomputing
+ * the header from the packed offset. Blocks never overlap. */
+static Block *gc_object_block_cached(const GcObject *object, Block **last) {
+    uintptr_t ptr = (uintptr_t)object->ptr;
+    Block *block = *last;
+    if (block && ptr >= (uintptr_t)block->bytes &&
+        ptr < (uintptr_t)block->bytes + block->capacity)
+        return block;
+    block = gc_object_block(object);
+    *last = block;
+    return block;
 }
 static void *allocate_locked(size_t bytes) {
     if (!bytes) return arena_dummy;
@@ -501,6 +515,9 @@ typedef struct {
     uintptr_t start, end;
     size_t seg, count;
     int ascending;
+    int descending;
+    uintptr_t last; /* scatter cursor: previous ptr in this segment */
+    Block *block;
 } GcBlockRange;
 typedef struct { uintptr_t ptr; size_t idx; } GcGroupedPair;
 static GcGroupedPair *gc_grouped;
@@ -514,6 +531,21 @@ static uintptr_t gc_obj_min, gc_obj_max;
 static GcBlockRange *gc_hint_range;
 static size_t gc_hint_pos;
 static uintptr_t gc_hint_word;
+/* Last range that contained a candidate: chain/array scans walk one
+ * block for long runs, so this skips the range binary search. Reset
+ * every collection (ranges are rebuilt and re-sorted). */
+static GcBlockRange *gc_last_range;
+/* Direct-mapped candidate cache for one collection: the same word
+ * recurs constantly (a shared string data pointer in every record,
+ * a record descriptor aux pointer, a stale stack slot), and both
+ * hits and misses (descriptor/static pointers inside the heap span
+ * but in no block) otherwise repeat both binary searches. idx is
+ * SIZE_MAX for a proven miss. The registry does not change while
+ * marking, so an entry stays valid until the next collection clears
+ * the table. */
+#define GC_WORD_CACHE_SIZE 4096
+typedef struct { uintptr_t word; size_t idx; } GcWordCache;
+static GcWordCache gc_word_cache[GC_WORD_CACHE_SIZE];
 static int gc_range_cmp(const void *x, const void *y) {
     uintptr_t a = ((const GcBlockRange *)x)->start;
     uintptr_t b = ((const GcBlockRange *)y)->start;
@@ -552,13 +584,17 @@ static void gc_group_objects(void) {
         gc_ranges[id].seg = 0;
         gc_ranges[id].count = 0;
         gc_ranges[id].ascending = 1;
+        gc_ranges[id].descending = 1;
+        gc_ranges[id].last = 0;
+        gc_ranges[id].block = block;
         id++;
     }
     gc_obj_min = UINTPTR_MAX;
     gc_obj_max = 0;
+    Block *last_block = NULL;
     for (size_t i = 0; i < n; i++) {
         gc_objects[i].meta &= ~(1ULL << 24);
-        gc_ranges[gc_object_block(&gc_objects[i])->pad].count++;
+        gc_ranges[gc_object_block_cached(&gc_objects[i], &last_block)->pad].count++;
         uintptr_t ptr = (uintptr_t)gc_objects[i].ptr;
         if (ptr < gc_obj_min) gc_obj_min = ptr;
         /* max is the highest object end, so interior pointers
@@ -572,45 +608,51 @@ static void gc_group_objects(void) {
         at += gc_ranges[b].count;
         gc_ranges[b].count = 0; /* recount as scatter cursor */
     }
+    /* Scatter, tracking segment monotonicity on the way (a separate
+     * verification pass over every grouped pair cost as much as the
+     * scatter itself). */
+    last_block = NULL;
     for (size_t i = 0; i < n; i++) {
-        GcBlockRange *range = &gc_ranges[gc_object_block(&gc_objects[i])->pad];
-        gc_grouped[range->seg + range->count].ptr =
-            (uintptr_t)gc_objects[i].ptr;
+        GcBlockRange *range =
+            &gc_ranges[gc_object_block_cached(&gc_objects[i], &last_block)->pad];
+        uintptr_t ptr = (uintptr_t)gc_objects[i].ptr;
+        if (range->count) {
+            if (ptr < range->last) range->ascending = 0;
+            if (ptr > range->last) range->descending = 0;
+        }
+        range->last = ptr;
+        gc_grouped[range->seg + range->count].ptr = ptr;
         gc_grouped[range->seg + range->count].idx = i;
         range->count++;
     }
     for (size_t b = 0; b < blocks; b++) {
         GcBlockRange *range = &gc_ranges[b];
-        int ascending = 1, descending = 1;
-        for (size_t i = 1; i < range->count; i++) {
-            uintptr_t prev = gc_grouped[range->seg + i - 1].ptr;
-            uintptr_t cur = gc_grouped[range->seg + i].ptr;
-            if (cur < prev) ascending = 0;
-            if (cur > prev) descending = 0;
-        }
-        if (!ascending && !descending) {
+        if (!range->ascending && !range->descending) {
             qsort(gc_grouped + range->seg, range->count,
                   sizeof(GcGroupedPair), gc_grouped_cmp);
-            ascending = 1;
+            range->ascending = 1;
         }
-        range->ascending = ascending;
     }
     qsort(gc_ranges, blocks, sizeof(GcBlockRange), gc_range_cmp);
 }
-static inline void gc_mark_word(uintptr_t word, size_t **work, size_t *work_len,
-                                size_t *work_cap) {
-    if ((word & 7) || word < gc_obj_min || word > gc_obj_max) return;
-    size_t lo = 0, hi = gc_ranges_len;
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (gc_ranges[mid].start <= word)
-            lo = mid + 1;
-        else
-            hi = mid;
+/* Registry index of the object containing word, or SIZE_MAX. */
+static size_t gc_find_object(uintptr_t word) {
+    GcBlockRange *range = gc_last_range;
+    if (!range || word < range->start || word >= range->end) {
+        size_t lo = 0, hi = gc_ranges_len;
+        while (lo < hi) {
+            size_t mid = (lo + hi) / 2;
+            if (gc_ranges[mid].start <= word)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        if (lo == 0) return SIZE_MAX;
+        range = &gc_ranges[lo - 1];
+        if (word >= range->end) return SIZE_MAX;
+        gc_last_range = range;
     }
-    if (lo == 0) return;
-    GcBlockRange *range = &gc_ranges[lo - 1];
-    if (word >= range->end || !range->count) return;
+    if (!range->count) return SIZE_MAX;
     size_t slo = 0, shi = range->count;
     if (range == gc_hint_range &&
         (range->ascending ? word >= gc_hint_word : word <= gc_hint_word))
@@ -623,7 +665,7 @@ static inline void gc_mark_word(uintptr_t word, size_t **work, size_t *work_len,
             else
                 shi = mid;
         }
-        if (slo == 0) return;
+        if (slo == 0) return SIZE_MAX;
         slo--;
     } else {
         while (slo < shi) {
@@ -633,16 +675,34 @@ static inline void gc_mark_word(uintptr_t word, size_t **work, size_t *work_len,
             else
                 shi = mid;
         }
-        if (slo >= range->count) return;
+        if (slo >= range->count) return SIZE_MAX;
     }
     gc_hint_range = range;
     gc_hint_pos = slo;
     gc_hint_word = word;
     size_t found = gc_grouped[range->seg + slo].idx;
     GcObject *object = &gc_objects[found];
-    if (word >= (uintptr_t)object->ptr + gc_object_size(object) ||
-        (object->meta & (1ULL << 24)))
-        return;
+    if (word >= (uintptr_t)object->ptr + gc_object_size(object))
+        return SIZE_MAX;
+    return found;
+}
+static inline void gc_mark_word(uintptr_t word, size_t **work, size_t *work_len,
+                                size_t *work_cap) {
+    if ((word & 7) || word < gc_obj_min || word > gc_obj_max) return;
+    GcWordCache *slot = &gc_word_cache[
+        (size_t)(((word >> 3) * 2654435761u) >> 20) &
+        (GC_WORD_CACHE_SIZE - 1)];
+    size_t found;
+    if (slot->word == word) {
+        found = slot->idx;
+    } else {
+        found = gc_find_object(word);
+        slot->word = word;
+        slot->idx = found;
+    }
+    if (found == SIZE_MAX) return;
+    GcObject *object = &gc_objects[found];
+    if (object->meta & (1ULL << 24)) return;
     object->meta |= 1ULL << 24;
     gc_object_block(object)->live = 1;
     if (*work_len == *work_cap) {
@@ -662,11 +722,13 @@ static void gc_scan_range(uintptr_t from, uintptr_t to, size_t **work,
         gc_mark_word(word, work, work_len, work_cap);
     }
 }
-static gc_int gc_collect_locked(void) {
+GW_HOT static gc_int gc_collect_locked(void) {
     gc_arena_sync();
     gc_bytes_since_collect = 0;
     if (gc_objects_len == 0) return 0;
     gc_hint_range = NULL;
+    gc_last_range = NULL;
+    memset(gc_word_cache, 0, sizeof(gc_word_cache));
     gc_group_objects();
     size_t *work = NULL, work_len = 0, work_cap = 0;
     /* Roots: registers (setjmp buffer), stack, map internals. */
@@ -741,6 +803,34 @@ static gc_int gc_collect_locked(void) {
                 gc_objects[kept++] = gc_objects[i];
         gc_objects_len = kept;
     }
+    /* Release map internals owned by maps in dead blocks in one
+     * pass: gc_ranges is sorted by start, so each map binary-
+     * searches its block instead of rescanning every map node for
+     * every dead block. */
+    {
+        MapNode **mlink = &map_nodes;
+        while (*mlink) {
+            uintptr_t addr = (uintptr_t)(*mlink)->map;
+            size_t lo = 0, hi = gc_ranges_len;
+            while (lo < hi) {
+                size_t mid = (lo + hi) / 2;
+                if (gc_ranges[mid].start <= addr)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            int dead = lo > 0 && addr < gc_ranges[lo - 1].end &&
+                       !gc_ranges[lo - 1].block->live;
+            if (dead) {
+                MapNode *node = *mlink;
+                *mlink = node->next;
+                map_free_internals(node->map);
+                free(node);
+            } else {
+                mlink = &(*mlink)->next;
+            }
+        }
+    }
     Block **link = &pool;
     while (*link) {
         Block *block = *link;
@@ -751,20 +841,6 @@ static gc_int gc_collect_locked(void) {
             *link = block->prev;
             if (current == block) current = NULL;
             freed += (gc_int)block->capacity;
-            /* Release map internals owned by maps in this block. */
-            MapNode **mlink = &map_nodes;
-            while (*mlink) {
-                uintptr_t addr = (uintptr_t)(*mlink)->map;
-                if (addr >= (uintptr_t)block->bytes &&
-                    addr < (uintptr_t)block->bytes + block->capacity) {
-                    MapNode *dead = *mlink;
-                    *mlink = dead->next;
-                    map_free_internals(dead->map);
-                    free(dead);
-                } else {
-                    mlink = &(*mlink)->next;
-                }
-            }
             free(block);
         }
     }
@@ -1366,6 +1442,88 @@ void gc_channel_close(gc_rec rec) {
     pthread_cond_broadcast(&channel->ready);
     pthread_mutex_unlock(&channel->mutex);
 }
+
+/* ---- non-blocking scheduler primitives ---- */
+/* Absolute CLOCK_REALTIME deadline for pthread_cond_timedwait (the
+ * condvars here use the default clock). Saturates instead of
+ * overflowing on absurd timeouts. */
+static struct timespec gc_cond_deadline(gc_int timeout_ms) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    if (timeout_ms > 1000000000000LL) timeout_ms = 1000000000000LL;
+    ts.tv_sec += (time_t)(timeout_ms / 1000);
+    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_nsec -= 1000000000L;
+        ts.tv_sec += 1;
+    }
+    return ts;
+}
+gc_bool gc_future_ready(gc_rec rec) {
+    GcFuture *future = rec[0].p;
+    pthread_mutex_lock(&future->mutex);
+    int done = future->done;
+    pthread_mutex_unlock(&future->mutex);
+    return done;
+}
+gc_bool gc_future_wait(gc_rec rec, gc_int timeout_ms) {
+    GcFuture *future = rec[0].p;
+    pthread_mutex_lock(&future->mutex);
+    if (timeout_ms < 0) {
+        while (!future->done)
+            pthread_cond_wait(&future->ready, &future->mutex);
+    } else if (timeout_ms > 0) {
+        struct timespec deadline = gc_cond_deadline(timeout_ms);
+        while (!future->done &&
+               pthread_cond_timedwait(&future->ready, &future->mutex,
+                                      &deadline) != ETIMEDOUT) {
+        }
+    }
+    int done = future->done;
+    pthread_mutex_unlock(&future->mutex);
+    return done;
+}
+gc_int gc_channel_len(gc_rec rec) {
+    GcChannel *channel = rec[0].p;
+    pthread_mutex_lock(&channel->mutex);
+    gc_int len = channel->len;
+    pthread_mutex_unlock(&channel->mutex);
+    return len;
+}
+/* Caller holds channel->mutex and len > 0. */
+static gc_slot gc_channel_pop_locked(GcChannel *channel) {
+    gc_slot value = channel->queue[channel->head++];
+    channel->len--;
+    if (channel->len == 0) channel->head = 0;
+    return value;
+}
+gc_bool gc_channel_try_recv(gc_rec rec, gc_slot *out) {
+    GcChannel *channel = rec[0].p;
+    pthread_mutex_lock(&channel->mutex);
+    int got = channel->len > 0;
+    if (got) *out = gc_channel_pop_locked(channel);
+    pthread_mutex_unlock(&channel->mutex);
+    return got;
+}
+gc_int gc_channel_recv_timeout(gc_rec rec, gc_int timeout_ms, gc_slot *out) {
+    GcChannel *channel = rec[0].p;
+    pthread_mutex_lock(&channel->mutex);
+    if (timeout_ms < 0) {
+        while (channel->len == 0 && !channel->closed)
+            pthread_cond_wait(&channel->ready, &channel->mutex);
+    } else if (timeout_ms > 0) {
+        struct timespec deadline = gc_cond_deadline(timeout_ms);
+        while (channel->len == 0 && !channel->closed &&
+               pthread_cond_timedwait(&channel->ready, &channel->mutex,
+                                      &deadline) != ETIMEDOUT) {
+        }
+    }
+    gc_int result = channel->len > 0 ? 1 : channel->closed ? -1 : 0;
+    if (result == 1) *out = gc_channel_pop_locked(channel);
+    pthread_mutex_unlock(&channel->mutex);
+    return result;
+}
+void gc_yield_now(void) { sched_yield(); }
 
 /* Generated programs get a generous stack (capped by the hard limit) and a
  * matching activation limit, so deep recursion either works or fails with
