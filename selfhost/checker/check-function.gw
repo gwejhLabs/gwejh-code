@@ -6,6 +6,27 @@
 
 import "../parselib.gw"
 
+// E209 parity: a function with a non-void return type (declared,
+// or inferred from its return statements into the signature) must
+// return on every path, exactly as the Rust checker requires.
+fn check_return_paths(c: Checker, body: Node) -> void {
+    // Abstract interface/trait signature: no body to check,
+    // mirroring the Rust checker's exemption. A concrete record
+    // method with an empty body is still rejected.
+    if len(body.kids) == 0 {
+        let dot = index_of(c.cur_fn, ".")
+        if dot > 0 && map_has(c.interfaces,
+            substr(c.cur_fn, 0, dot)) {
+            return
+        }
+    }
+    if c.ret_type != "" && c.ret_type != "void"
+        && !block_returns(body) {
+        check_fail("'" + c.cur_fn + "' must return " + c.ret_type
+            + " on every path")
+    }
+}
+
 // Cek satu fungsi biasa: parameter terikat, ret_type dari sig.
 fn check_function(c: Checker, function: Node) -> void {
     // Lingkungan bersih per fungsi: let tingkat atas milik main,
@@ -61,6 +82,7 @@ fn check_function(c: Checker, function: Node) -> void {
     }
     let body = function.kids[len(function.kids) - 1]
     for stmt in body.kids { check_stmt(c, stmt) }
+    check_return_paths(c, body)
     c.env_names = saved_names
     c.env_types = saved_types
     c.env_flags = saved_flags
@@ -130,6 +152,7 @@ fn check_lambda(c: Checker, function: Node) -> void {
     c.ret_type = split(sig, ";")[0]
     let body = function.kids[len(function.kids) - 1]
     for stmt in body.kids { check_stmt(c, stmt) }
+    check_return_paths(c, body)
     c.env_names = saved_names
     c.env_types = saved_types
     c.env_flags = saved_flags

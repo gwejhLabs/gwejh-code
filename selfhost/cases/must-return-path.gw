@@ -1,0 +1,4 @@
+fn f(x: bool) -> int {
+    if x { return 1 }
+}
+print(f(true))

@@ -17,6 +17,9 @@ record Checker {
     globals: {str: str},
     // Supertype langsung per record/interface/trait, dipisah spasi.
     supers: {str: str},
+    // Interface/trait names: their bodiless method signatures
+    // are abstract and exempt from the return-path check.
+    interfaces: {str: str},
     // Snapshot lingkungan per lambda terangkat (__lambda_*):
     // "nama\ttipe;nama\ttipe" dari titik rujukannya.
     captures: {str: str},

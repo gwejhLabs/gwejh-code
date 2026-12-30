@@ -15,6 +15,7 @@ fn collect_and_check(loader: Loader) -> void {
     let empty_types: [str] = []
     let empty_globals: {str: str} = {}
     let empty_supers: {str: str} = {}
+    let empty_interfaces: {str: str} = {}
     let empty_captures: {str: str} = {}
     let empty_flags: [bool] = []
     let empty_externs: {str: str} = {}
@@ -25,7 +26,8 @@ fn collect_and_check(loader: Loader) -> void {
     let empty_defaults: {str: Node} = {}
     let c = Checker{fns: empty_fns, records: empty_records,
         enums: empty_enums, consts: empty_consts, globals: empty_globals,
-        supers: empty_supers, captures: empty_captures,
+        supers: empty_supers, interfaces: empty_interfaces,
+        captures: empty_captures,
         env_names: empty_names, env_types: empty_types,
         env_flags: empty_flags, externs: empty_externs, ret_type: "",
         expected: "", moved: empty_moved, maybe_moved: empty_moved,
@@ -138,6 +140,9 @@ fn collect_and_check(loader: Loader) -> void {
             }
         }
         c.records[record_name] = join(fields, ";")
+        if node.kind == "interface" || node.kind == "trait" {
+            c.interfaces[record_name] = "1"
+        }
         // "record Dog extends Animal" / "record Animal
         // implements Speaker,Greeter": supertype langsung.
         let words = split(node.text, " ")

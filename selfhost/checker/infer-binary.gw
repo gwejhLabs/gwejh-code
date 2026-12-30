@@ -368,6 +368,70 @@ fn stmt_diverges(node: Node) -> bool {
     return false
 }
 
+// Return-on-every-path, mirroring the Rust checker's block():
+// a block returns when its last statement returns on every path.
+// Loops never count (the body may run zero times), and a match
+// without else has an implicit fall-through path even when its
+// cases cover every enum variant, because match exhaustiveness
+// is not checked. Unlike stmt_diverges above, break/continue do
+// not count: they leave the loop, not the function.
+fn block_returns(node: Node) -> bool {
+    if len(node.kids) == 0 { return false }
+    return stmt_returns(node.kids[len(node.kids) - 1])
+}
+
+fn stmt_returns(node: Node) -> bool {
+    if node.kind == "return" || node.kind == "throw" {
+        return true
+    }
+    if node.kind == "if" || node.kind == "if-let"
+        || node.kind == "if-ok" {
+        return len(node.kids) > 2
+            && block_returns(node.kids[1])
+            && block_returns(node.kids[2])
+    }
+    if node.kind == "match" {
+        let has_else = false
+        let i = 1
+        while i < len(node.kids) {
+            let part = node.kids[i]
+            if part.kind == "case" {
+                // Case kids: pattern, then body statements.
+                if len(part.kids) < 2
+                    || !stmt_returns(part.kids[len(part.kids) - 1]) {
+                    return false
+                }
+            } else {
+                has_else = true
+                if !block_returns(part) { return false }
+            }
+            i += 1
+        }
+        return has_else
+    }
+    if node.kind == "try" {
+        // Kids: try statements, then catch/finally nodes. Mirror
+        // Rust: (body && catch) || finally.
+        let body_returns = false
+        let catch_returns = false
+        let finally_returns = false
+        for kid in node.kids {
+            if kid.kind == "catch" {
+                catch_returns = block_returns(kid)
+            } else if kid.kind == "finally" {
+                finally_returns = block_returns(kid)
+            } else {
+                body_returns = stmt_returns(kid)
+            }
+        }
+        return (body_returns && catch_returns) || finally_returns
+    }
+    if node.kind == "provide" {
+        return block_returns(node)
+    }
+    return false
+}
+
 // Collect "borrows|moves" names in one statement's own
 // expressions; nested blocks are separate statements.
 fn collect_borrow_move(node: Node) -> str {
