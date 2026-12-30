@@ -15,7 +15,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "#include <errno.h>\n#include <setjmp.h>\n" +
         "#include <poll.h>\n#include <signal.h>\n" +
         "#include <fcntl.h>\n#include <sys/types.h>\n" +
-        "#include <sys/wait.h>\n#include <dlfcn.h>\n#include <regex.h>\n" +
+        "#include <sys/wait.h>\n#include <dlfcn.h>\n#include <limits.h>\n" +
         "#include <sys/socket.h>\n#include <netinet/in.h>\n" +
         "#include <arpa/inet.h>\n#include <netdb.h>\n"
     out = out + gc_runtime()
@@ -183,7 +183,9 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // 2=str, 3=float, 4=bool (bool rides in gw_exc_int).
     // Throw without frame = uncaught, message+exit same like native.
     out = out + "static __attribute__((unused)) const char *" +
-        "gw_fmt_float(double v, char *buf);\n"
+        "gw_fmt_float(double v, char *buf);\n" +
+        "static __attribute__((unused)) long long " +
+        "gw_str_byte_len(const char *s);\n"
     out = out + "typedef struct GwExcFrame { jmp_buf buf; " +
         "struct GwExcFrame *prev; } GwExcFrame;\n" +
         "static GwExcFrame *gw_exc_top = NULL;\n" +
@@ -202,8 +204,9 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    longjmp(gw_exc_top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_throw_str(const char *v) {\n" +
         "    gw_exc_tag = 2; gw_exc_str = v; gw_exc_int = 0;\n" +
-        "    if (!gw_exc_top) { fprintf(stderr, " +
-        "\"uncaught exception: %s\\n\", v); exit(1); }\n" +
+        "    if (!gw_exc_top) { fprintf(stderr, \"uncaught exception: \");\n" +
+        "        fwrite(v, 1, (size_t)gw_str_byte_len(v), stderr);\n" +
+        "        fprintf(stderr, \"\\n\"); exit(1); }\n" +
         "    longjmp(gw_exc_top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_throw_float(double v) {\n" +
         "    gw_exc_tag = 3; gw_exc_float = v; gw_exc_str = NULL;\n" +
@@ -229,22 +232,27 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // (concat, len, slice, contains, equality, print) consult
     // the registry before falling back to strlen. Ordinary
     // strings are never registered, so they keep the plain
-    // NUL-terminated path. Not locked: concurrent threads
-    // building NUL strings can race the table.
+    // NUL-terminated path. A mutex guards the table so
+    // concurrent threads building NUL strings cannot race it.
     out = out + "typedef struct { const char *ptr; long long len; } GwStrLen;\n" +
         "static GwStrLen *gw_str_lens = NULL;\n" +
         "static size_t gw_str_lens_cap = 0;\n" +
         "static size_t gw_str_lens_used = 0;\n" +
+        "static pthread_mutex_t gw_str_lens_mu = PTHREAD_MUTEX_INITIALIZER;\n" +
         "static __attribute__((unused)) long long gw_str_registered_len(const char *s) {\n" +
-        "    if (!gw_str_lens) return -1;\n" +
+        "    pthread_mutex_lock(&gw_str_lens_mu);\n" +
+        "    if (!gw_str_lens) { pthread_mutex_unlock(&gw_str_lens_mu); return -1; }\n" +
         "    size_t mask = gw_str_lens_cap - 1;\n" +
         "    size_t i = ((size_t)(uintptr_t)s >> 4) & mask;\n" +
         "    while (gw_str_lens[i].ptr) {\n" +
-        "        if (gw_str_lens[i].ptr == s) return gw_str_lens[i].len;\n" +
+        "        if (gw_str_lens[i].ptr == s) { long long n = gw_str_lens[i].len;\n" +
+        "            pthread_mutex_unlock(&gw_str_lens_mu); return n; }\n" +
         "        i = (i + 1) & mask;\n" +
         "    }\n" +
+        "    pthread_mutex_unlock(&gw_str_lens_mu);\n" +
         "    return -1;\n}\n" +
         "static __attribute__((unused)) const char *gw_str_register(const char *s, long long len) {\n" +
+        "    pthread_mutex_lock(&gw_str_lens_mu);\n" +
         "    if (gw_str_lens_used * 2 >= gw_str_lens_cap) {\n" +
         "        size_t cap = gw_str_lens_cap ? gw_str_lens_cap * 2 : 1024;\n" +
         "        GwStrLen *next = calloc(cap, sizeof(GwStrLen));\n" +
@@ -261,6 +269,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    while (gw_str_lens[i].ptr && gw_str_lens[i].ptr != s) i = (i + 1) & mask;\n" +
         "    if (!gw_str_lens[i].ptr) gw_str_lens_used++;\n" +
         "    gw_str_lens[i].ptr = s; gw_str_lens[i].len = len;\n" +
+        "    pthread_mutex_unlock(&gw_str_lens_mu);\n" +
         "    return s;\n}\n" +
         "static __attribute__((unused)) long long gw_str_byte_len(const char *s) {\n" +
         "    long long n = gw_str_registered_len(s);\n" +
@@ -273,15 +282,23 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    long long n = gw_str_byte_len(a);\n" +
         "    return n == gw_str_byte_len(b) && memcmp(a, b, (size_t)n) == 0;\n}\n" +
         "static __attribute__((unused)) void gw_print_str(const char *s) {\n" +
-        "    fwrite(s, 1, (size_t)gw_str_byte_len(s), stdout);\n}\n"
+        "    fwrite(s, 1, (size_t)gw_str_byte_len(s), stdout);\n}\n" +
+        "static __attribute__((unused)) int gw_str_cmp(const char *a, const char *b) {\n" +
+        "    long long la = gw_str_byte_len(a), lb = gw_str_byte_len(b);\n" +
+        "    long long n = la < lb ? la : lb;\n" +
+        "    int c = n ? memcmp(a, b, (size_t)n) : 0;\n" +
+        "    if (c) return c;\n" +
+        "    return la < lb ? -1 : la > lb ? 1 : 0;\n}\n" +
+        "static __attribute__((unused)) const char *gw_str_finish(char *out, long long len) {\n" +
+        "    out[len] = 0;\n" +
+        "    if (len && memchr(out, 0, (size_t)len))\n" +
+        "        return gw_str_register(out, len);\n" +
+        "    return out;\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_concat(const char *a, const char *b) {\n" +
         "    long long la = gw_str_byte_len(a), lb = gw_str_byte_len(b);\n" +
         "    char *out = (char *)malloc((size_t)(la + lb) + 1);\n" +
         "    memcpy(out, a, (size_t)la); memcpy(out + la, b, (size_t)lb);\n" +
-        "    out[la + lb] = 0;\n" +
-        "    if (gw_str_registered_len(a) >= 0 || gw_str_registered_len(b) >= 0)\n" +
-        "        return gw_str_register(out, la + lb);\n" +
-        "    return out;\n}\n"
+        "    return gw_str_finish(out, la + lb);\n}\n"
     // Raw pointer builtins, mirroring the native runtime: alloc
     // zero-fills, reads and writes memcpy at a byte offset, and
     // str_ptr/ptr_str copy across the NUL-terminated boundary.
@@ -352,12 +369,9 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "        out[i * 2 + 1] = digits[a.data[i] & 15]; }\n" +
         "    out[a.len * 2] = 0; return out;\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_bytes_to_str(GwBytes a) {\n" +
-        "    for (long long i = 0; i < a.len; i++) if (!a.data[i]) {\n" +
-        "        fprintf(stderr, \"str(bytes) with a NUL byte is outside the emit subset\\n\");\n" +
-        "        exit(1); }\n" +
         "    char *out = (char *)malloc((size_t)a.len + 1);\n" +
-        "    memcpy(out, a.data, (size_t)a.len); out[a.len] = 0;\n" +
-        "    return out;\n}\n"
+        "    memcpy(out, a.data, (size_t)a.len);\n" +
+        "    return gw_str_finish(out, a.len);\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_fmt_float(double v, char *buf) {\n" +
         "    if (isnan(v)) { strcpy(buf, \"nan\"); return buf; }\n" +
         "    snprintf(buf, 64, \"%.15g\", v);\n" +
@@ -373,12 +387,12 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     out = out + "static __attribute__((unused)) long long gw_parse_int(const char *s) {\n" +
         "    char *end; long long v = strtoll(s, &end, 10);\n" +
         "    while (*end == ' ' || *end == '\\t') end++;\n" +
-        "    if (end == s || *end) { fprintf(stderr, \"bad int\\n\"); exit(1); }\n" +
+        "    if (end == s || end - s != gw_str_byte_len(s)) { fprintf(stderr, \"bad int\\n\"); exit(1); }\n" +
         "    return v;\n}\n"
     out = out + "static __attribute__((unused)) double gw_parse_float(const char *s) {\n" +
         "    char *end; double v = strtod(s, &end);\n" +
         "    while (*end == ' ' || *end == '\\t') end++;\n" +
-        "    if (end == s || *end) { fprintf(stderr, \"bad float\\n\"); exit(1); }\n" +
+        "    if (end == s || end - s != gw_str_byte_len(s)) { fprintf(stderr, \"bad float\\n\"); exit(1); }\n" +
         "    return v;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_iadd(long long a, long long b) {\n" +
         "    long long r;\n" +

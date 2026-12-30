@@ -133,7 +133,7 @@ fn run_cmd_helpers() -> str {
         "        fcntl(out_fd, F_GETFL, 0) | O_NONBLOCK);\n" +
         "    fcntl(err_fd, F_SETFL,\n" +
         "        fcntl(err_fd, F_GETFL, 0) | O_NONBLOCK);\n" +
-        "    size_t in_len = strlen(stdin_data);\n" +
+        "    size_t in_len = (size_t)gw_str_byte_len(stdin_data);\n" +
         "    size_t in_sent = 0;\n" +
         "    if (in_len == 0) { close(in_fd); in_fd = -1; }\n" +
         "    char *out_buf = NULL; char *err_buf = NULL;\n" +
@@ -229,8 +229,8 @@ fn run_cmd_helpers() -> str {
         "        result.f0 = WEXITSTATUS(status);\n" +
         "    else if (WIFSIGNALED(status))\n" +
         "        result.f0 = 128 + WTERMSIG(status);\n" +
-        "    result.f1 = out_buf ? out_buf : \"\";\n" +
-        "    result.f2 = err_buf ? err_buf : \"\";\n" +
+        "    result.f1 = out_buf ? gw_str_finish(out_buf, (long long)out_len) : \"\";\n" +
+        "    result.f2 = err_buf ? gw_str_finish(err_buf, (long long)err_len) : \"\";\n" +
         "    if (timed_out && err_len == 0)\n" +
         "        result.f2 = \"timeout\";\n"
     out = out +
@@ -251,12 +251,13 @@ fn run_cmd_helpers() -> str {
     // matching the native byte-oriented count_substr.
     out = out + "static __attribute__((unused)) long long " +
         "gw_count_substr(const char *s, const char *part) {\n" +
-        "    size_t m = strlen(part);\n" +
+        "    size_t m = (size_t)gw_str_byte_len(part);\n" +
         "    if (!m) return 0;\n" +
+        "    size_t sn = (size_t)gw_str_byte_len(s);\n" +
         "    long long n = 0;\n" +
-        "    const char *p = s;\n" +
-        "    while ((p = strstr(p, part)) != NULL) {\n" +
-        "        n++; p += m;\n    }\n" +
+        "    for (size_t at = 0; at + m <= sn;) {\n" +
+        "        if (memcmp(s + at, part, m) == 0) { n++; at += m; }\n" +
+        "        else at++;\n    }\n" +
         "    return n;\n}\n"
     return out
 }

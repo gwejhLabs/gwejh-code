@@ -1,0 +1,19 @@
+// Dynamic regex family on the native Pike VM core:
+// leftmost-first, lazy, captures, invalid, NUL text.
+let p = "[0-9]+"
+let f = "i"
+print(regex_match(p, "a1"), regex_find(p, "a1b22", f))
+print(regex_find_all(p, "a1b22"), regex_split(p, "a1b22c"))
+print(regex_replace(p, "a1b22", "#"), regex_replace("([a-z]+)([0-9]+)", "abc123", "$2$1"))
+print(regex_valid(p), regex_valid("["), regex_valid(p, f), regex_valid("a", "x"))
+print(regex_find("(a|ab)", "ab"), regex_find("(ab|a)", "ab"))
+print(regex_find("a+?", "aaa"), regex_replace("a+?", "aaa", "X"), regex_split("a+?", "baacaa"))
+print(regex_find_all("a*?", "ba"), regex_find("(a+?)(a+)", "aaa"))
+print(regex_find("(?i)abc", "xABCy"), regex_find("\\d+", "abc123"), regex_find("\\b\\w+\\b", " hi there"))
+print(regex_find("(?:ab)+?", "ababab"), regex_find("(?P<n>[a-z]+)([0-9]*)", "abc"))
+print(regex_replace("(a)(b)?", "a ab", "[$0|$1|$2|$$|$]"))
+print(regex_replace("a", "aaa", "$2"), regex_find("[", "x"), regex_split("[", "x"), regex_replace("[", "x", "y"))
+print(regex_find("a.c", "a\nc"), regex_find("a.c", "a\nc", "s"), regex_find_all("^b", "a\nb\nb", "m"))
+let s = "a" + chr(0) + "b1"
+print(regex_find("[0-9]", s), regex_replace(chr(0), s, "-"), regex_find("a\\0b", s))
+print(regex_valid("(?=a)"), regex_valid("\\1"), regex_valid("a{2,1}"))

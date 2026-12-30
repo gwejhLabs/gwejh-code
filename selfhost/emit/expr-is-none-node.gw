@@ -164,6 +164,7 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
             if field == "f" { return "float" }
             if field == "s" { return "str" }
             if field == "arr" { return "[Json]" }
+            if field == "obj" { return "{str:Json}" }
             return ""
         }
         if base == "Queue" && ctx.queue_ok {

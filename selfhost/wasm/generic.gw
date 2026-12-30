@@ -57,6 +57,14 @@ fn wasm_type_display(ctx: WasmCtx, ty: str) -> str {
         return "fn(" + join(parts, ", ") + ") -> " +
             wasm_type_display(ctx, wasm_fn_ret_type(ty))
     }
+    if wasm_is_future(ty) {
+        return "Future[" + wasm_type_display(ctx,
+            wasm_future_inner(ty)) + "]"
+    }
+    if wasm_is_channel(ty) {
+        return "Channel[" + wasm_type_display(ctx,
+            wasm_channel_inner(ty)) + "]"
+    }
     let pos_at = wasm_find_record(ctx, ty)
     if pos_at >= 0 { return ctx.records[pos_at].display }
     return ty
@@ -101,6 +109,14 @@ fn wasm_resolve_type(ctx: WasmCtx, ty: str) -> str {
         }
         return "fn(" + join(parts, ", ") + ") -> " +
             wasm_resolve_type(ctx, wasm_fn_ret_type(text))
+    }
+    if wasm_is_future(text) {
+        return "Future[" + wasm_resolve_type(ctx,
+            wasm_future_inner(text)) + "]"
+    }
+    if wasm_is_channel(text) {
+        return "Channel[" + wasm_resolve_type(ctx,
+            wasm_channel_inner(text)) + "]"
     }
     if wasm_is_generic_type(text) {
         return wasm_instantiate_record(ctx, text)
@@ -462,8 +478,8 @@ fn wasm_expand_args(ctx: WasmCtx, args: [Node]) -> [Node] {
         if arg.kind == "spread" {
             let inner = arg.kids[0]
             if inner.kind != "array" {
-                wasm_fail("spread of a non-literal array " +
-                    "(rest parameter)")
+                out = append(out, arg)
+                continue
             }
             for kid in inner.kids {
                 if kid.kind == "spread" {
@@ -504,8 +520,11 @@ fn wasm_generic_call_target(ctx: WasmCtx, node: Node) -> str {
         if kid.kind == "param" {
             let prest = wasm_rest(kid)
             let space = index_of(prest, " ")
-            patterns = append(patterns, substr(prest,
-                space + 1, len(prest)))
+            let pattern = substr(prest, space + 1, len(prest))
+            if starts_with(prest, "...") {
+                pattern = wasm_elem_type(pattern)
+            }
+            patterns = append(patterns, pattern)
         }
     }
     let args = wasm_expand_args(ctx, node.kids)
@@ -515,7 +534,9 @@ fn wasm_generic_call_target(ctx: WasmCtx, node: Node) -> str {
     }
     let i = 0
     while i < len(args) && i < len(patterns) {
-        let arg_ty = wasm_infer(ctx, args[i], "")
+        let arg_ty = args[i].kind == "spread" ?
+            wasm_elem_type(wasm_infer(ctx, args[i].kids[0], "")) :
+            wasm_infer(ctx, args[i], "")
         bound = wasm_unify(ctx, patterns[i], arg_ty, params,
             bound)
         i += 1
@@ -550,8 +571,11 @@ mname: str, args: [Node]) -> str {
             }
             let prest = wasm_rest(kid)
             let space = index_of(prest, " ")
-            patterns = append(patterns, substr(prest,
-                space + 1, len(prest)))
+            let pattern = substr(prest, space + 1, len(prest))
+            if starts_with(prest, "...") {
+                pattern = wasm_elem_type(pattern)
+            }
+            patterns = append(patterns, pattern)
         }
     }
     let bound: [str] = []
@@ -560,7 +584,9 @@ mname: str, args: [Node]) -> str {
     }
     let i = 0
     while i < len(args) && i < len(patterns) {
-        let arg_ty = wasm_infer(ctx, args[i], "")
+        let arg_ty = args[i].kind == "spread" ?
+            wasm_elem_type(wasm_infer(ctx, args[i].kids[0], "")) :
+            wasm_infer(ctx, args[i], "")
         bound = wasm_unify(ctx, patterns[i], arg_ty, params,
             bound)
         i += 1

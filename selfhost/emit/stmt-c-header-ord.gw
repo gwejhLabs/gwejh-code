@@ -10,13 +10,14 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
     let out = ""
     out = out + "static __attribute__((unused)) long long gw_ord(const char *s) {\n"
     out = out + "    const unsigned char *p = (const unsigned char *)s;\n"
-    out = out + "    if (!*p) return -1;\n"
+    out = out + "    if (gw_str_byte_len(s) == 0) return -1;\n"
     out = out + "    if (*p < 0x80) return *p;\n"
     out = out + "    int need; long long cp;\n"
     out = out + "    if ((*p & 0xE0) == 0xC0) { need = 1; cp = *p & 0x1F; }\n"
     out = out + "    else if ((*p & 0xF0) == 0xE0) { need = 2; cp = *p & 0x0F; }\n"
     out = out + "    else if ((*p & 0xF8) == 0xF0) { need = 3; cp = *p & 0x07; }\n"
     out = out + "    else return *p;\n"
+    out = out + "    if (gw_str_byte_len(s) <= need) return *p;\n"
     out = out + "    for (int i = 1; i <= need; i++) {\n"
     out = out + "        if ((p[i] & 0xC0) != 0x80) return *p;\n"
     out = out + "        cp = (cp << 6) | (p[i] & 0x3F);\n"
@@ -25,25 +26,28 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
     out = out + "}\n"
     out = out + "static __attribute__((unused)) GwArrI gw_parse_int_try(const char *s) {\n"
     out = out + "    GwArrI r; r.data = NULL; r.len = 0;\n"
+    out = out + "    long long sn = gw_str_byte_len(s);\n"
     out = out + "    const char *p = s;\n"
-    out = out + "    if (*p == '+' || *p == '-') p++;\n"
-    out = out + "    if (!*p) return r;\n"
-    out = out + "    for (const char *q = p; *q; q++)\n"
+    out = out + "    if (sn > 0 && (*p == '+' || *p == '-')) p++;\n"
+    out = out + "    if (p - s >= sn) return r;\n"
+    out = out + "    for (const char *q = p; q - s < sn; q++)\n"
     out = out + "        if (*q < '0' || *q > '9') return r;\n"
     out = out + "    errno = 0; char *end;\n"
     out = out + "    long long v = strtoll(s, &end, 10);\n"
-    out = out + "    if (errno || *end) return r;\n"
+    out = out + "    if (errno || end - s != sn) return r;\n"
     out = out + "    r.data = malloc(sizeof(long long)); r.data[0] = v; r.len = 1;\n"
     out = out + "    return r;\n"
     out = out + "}\n"
     out = out + "static __attribute__((unused)) GwArrF gw_parse_float_try(const char *s) {\n"
     out = out + "    GwArrF r; r.data = NULL; r.len = 0;\n"
+    out = out + "    long long sn = gw_str_byte_len(s);\n"
     out = out + "    const char *p = s;\n"
-    out = out + "    if (*p == '+' || *p == '-') p++;\n"
-    out = out + "    if (!((*p >= '0' && *p <= '9') || *p == '.')) return r;\n"
+    out = out + "    if (sn > 0 && (*p == '+' || *p == '-')) p++;\n"
+    out = out + "    if (p - s >= sn ||\n"
+    out = out + "        !((*p >= '0' && *p <= '9') || *p == '.')) return r;\n"
     out = out + "    char *end;\n"
     out = out + "    double v = strtod(s, &end);\n"
-    out = out + "    if (end == s || *end || isinf(v) || isnan(v)) return r;\n"
+    out = out + "    if (end == s || end - s != sn || isinf(v) || isnan(v)) return r;\n"
     out = out + "    r.data = malloc(sizeof(double)); r.data[0] = v; r.len = 1;\n"
     out = out + "    return r;\n"
     out = out + "}\n"
@@ -67,17 +71,18 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
     out = out + "}\n"
     out = out +
         "static __attribute__((unused)) GwArrS gw_split_ws(const char *s) {\n" +
-        "    if (strlen(s) > 16777216) {\n" +
+        "    long long sn = gw_str_byte_len(s);\n" +
+        "    if (sn > 16777216) {\n" +
         "        fprintf(stderr, \"split_ws result too large\\n\"); exit(1);\n" +
         "    }\n" +
         "    GwArrS r; r.data = NULL; r.len = 0;\n" +
         "    long long cap = 0;\n" +
-        "    const char *p = s;\n" +
-        "    while (*p) {\n" +
-        "        while (*p && gw_is_space(*p)) p++;\n" +
-        "        if (!*p) break;\n" +
+        "    const char *p = s; const char *end = s + sn;\n" +
+        "    while (p < end) {\n" +
+        "        while (p < end && gw_is_space(*p)) p++;\n" +
+        "        if (p >= end) break;\n" +
         "        const char *start = p;\n" +
-        "        while (*p && !gw_is_space(*p)) p++;\n" +
+        "        while (p < end && !gw_is_space(*p)) p++;\n" +
         "        if (r.len >= 100000) {\n" +
         "            fprintf(stderr, \"split_ws result too large\\n\"); exit(1);\n" +
         "        }\n" +
@@ -85,10 +90,7 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
         "            cap = cap ? cap * 2 : 16;\n" +
         "            r.data = realloc(r.data, sizeof(const char *) * (size_t)cap);\n" +
         "        }\n" +
-        "        size_t n = (size_t)(p - start);\n" +
-        "        char *part = (char *)malloc(n + 1);\n" +
-        "        memcpy(part, start, n); part[n] = 0;\n" +
-        "        r.data[r.len++] = part;\n" +
+        "        r.data[r.len++] = gw_dup_range(start, (size_t)(p - start));\n" +
         "    }\n" +
         "    return r;\n" +
         "}\n" +
@@ -109,19 +111,20 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
         "#endif\n" +
         "}\n"
     out = out + "static __attribute__((unused)) const char *gw_path_join(const char *a, const char *b) {\n"
-    out = out + "    if (b[0] == '/') return gw_dup_range(b, strlen(b));\n"
-    out = out + "    if (!a[0]) return gw_dup_range(b, strlen(b));\n"
-    out = out + "    if (!b[0]) return gw_dup_range(a, strlen(a));\n"
-    out = out + "    size_t n = strlen(a), m = strlen(b);\n"
+    out = out + "    size_t n = (size_t)gw_str_byte_len(a);\n"
+    out = out + "    size_t m = (size_t)gw_str_byte_len(b);\n"
+    out = out + "    if (m > 0 && b[0] == '/') return gw_dup_range(b, m);\n"
+    out = out + "    if (n == 0) return gw_dup_range(b, m);\n"
+    out = out + "    if (m == 0) return gw_dup_range(a, n);\n"
     out = out + "    int sep = a[n - 1] != '/';\n"
     out = out + "    char *out = (char *)malloc(n + (size_t)sep + m + 1);\n"
     out = out + "    memcpy(out, a, n);\n"
     out = out + "    if (sep) out[n++] = '/';\n"
-    out = out + "    memcpy(out + n, b, m + 1);\n"
-    out = out + "    return out;\n"
+    out = out + "    memcpy(out + n, b, m);\n"
+    out = out + "    return gw_str_finish(out, (long long)(n + m));\n"
     out = out + "}\n"
     out = out + "static __attribute__((unused)) const char *gw_path_dirname(const char *path) {\n"
-    out = out + "    size_t n = strlen(path);\n"
+    out = out + "    size_t n = (size_t)gw_str_byte_len(path);\n"
     out = out + "    while (n > 1 && path[n - 1] == '/') n--;\n"
     out = out + "    if (n == 0) return \".\";\n"
     out = out + "    if (n == 1 && path[0] == '/') return \"/\";\n"
@@ -134,7 +137,7 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
     out = out + "    return gw_dup_range(path, end);\n"
     out = out + "}\n"
     out = out + "static __attribute__((unused)) const char *gw_path_basename(const char *path) {\n"
-    out = out + "    size_t n = strlen(path);\n"
+    out = out + "    size_t n = (size_t)gw_str_byte_len(path);\n"
     out = out + "    if (n == 0) return \".\";\n"
     out = out + "    while (n > 0 && path[n - 1] == '/') n--;\n"
     out = out + "    if (n == 0) return \"/\";\n"
@@ -143,16 +146,18 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
     out = out + "    return gw_dup_range(path + i, n - i);\n"
     out = out + "}\n"
     out = out + "static __attribute__((unused)) const char *gw_path_clean(const char *path) {\n"
-    out = out + "    int absolute = path[0] == '/';\n"
+    out = out + "    long long pn = gw_str_byte_len(path);\n"
+    out = out + "    int absolute = pn > 0 && path[0] == '/';\n"
     out = out + "    size_t cap = 8, count = 0;\n"
     out = out + "    const char **parts = malloc(sizeof(const char *) * cap);\n"
     out = out + "    size_t *lens = malloc(sizeof(size_t) * cap);\n"
     out = out + "    const char *p = path;\n"
-    out = out + "    while (*p) {\n"
-    out = out + "        while (*p == '/') p++;\n"
-    out = out + "        if (!*p) break;\n"
+    out = out + "    const char *pend = path + pn;\n"
+    out = out + "    while (p < pend) {\n"
+    out = out + "        while (p < pend && *p == '/') p++;\n"
+    out = out + "        if (p >= pend) break;\n"
     out = out + "        const char *start = p;\n"
-    out = out + "        while (*p && *p != '/') p++;\n"
+    out = out + "        while (p < pend && *p != '/') p++;\n"
     out = out + "        size_t len = (size_t)(p - start);\n"
     out = out + "        if (len == 1 && start[0] == '.') continue;\n"
     out = out + "        if (len == 2 && start[0] == '.' && start[1] == '.') {\n"
@@ -180,8 +185,7 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
     out = out + "        if (i) *w++ = '/';\n"
     out = out + "        memcpy(w, parts[i], lens[i]); w += lens[i];\n"
     out = out + "    }\n"
-    out = out + "    *w = 0;\n"
-    out = out + "    return out;\n"
+    out = out + "    return gw_str_finish(out, (long long)(w - out));\n"
     out = out + "}\n"
     // Text forms of optional/result/array values, matching print.
     out = out + "static __attribute__((unused)) const char *gw_str_opt_s(const char *v) {\n" +

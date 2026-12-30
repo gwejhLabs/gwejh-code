@@ -1,0 +1,24 @@
+// Json.obj is a shared {str: Json} map: aliasing, mutation,
+// field assignment, and bare/non-bare record printing.
+let doc = json_parse("{\"a\":1}")[0]
+let o = doc.obj
+o["c"] = json_int(3)
+print(json_stringify(doc), o)
+print(doc)
+let a = json_parse("[1,2]")[0].arr
+print(a)
+let doc2 = json_parse("[1,2]")[0]
+doc2.arr = append(doc2.arr, json_int(9))
+print(json_stringify(doc2))
+for k in doc.obj { print(k, json_stringify(doc.obj[k])) }
+print(len(doc.obj), map_has(doc.obj, "a"))
+let m = {"a": json_int(1), "b": json_str("x")}
+print(m, len(m), map_keys(m), json_stringify(m["a"]))
+doc.obj["b"] = json_int(2)
+print(json_stringify(doc))
+let doc3 = json_object()
+doc3.arr = [json_int(9)]
+doc3.obj = {"x": json_int(1)}
+print(doc3.arr, doc3.obj, doc3)
+print([json_int(1)] == [json_int(1)], str([json_int(1)]))
+print(map_values(doc.obj), map_merge(doc.obj, {"z": json_int(0)}))

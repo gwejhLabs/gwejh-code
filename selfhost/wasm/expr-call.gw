@@ -72,6 +72,59 @@ args: [Node]) -> str {
         "\n"
 }
 
+// Wrap a completed value as a Future[T] slot object. Async
+// and spawn run eagerly on the single Wasm thread; await
+// reads the stored result. This preserves deterministic
+// results for programs whose native interleaving is not
+// observable except through channels (see channel recv).
+fn wasm_wrap_future(ctx: WasmCtx, ty: str, code: str) -> str {
+    wasm_need_helper(ctx, "arr")
+    let tmp = wasm_temp(ctx, "i32")
+    let out = "    i32.const 1\n" +
+        "    call $gw_arr_alloc\n" +
+        "    local.set " + tmp + "\n"
+    if ty != "void" {
+        out += "    local.get " + tmp + "\n" +
+            "    i32.const 4\n" +
+            "    i32.add\n" + code +
+            wasm_slot_encode(ty) +
+            "    i64.store\n"
+    } else {
+        out += code
+    }
+    return out + "    local.get " + tmp + "\n"
+}
+
+// Argument code for params from skip on, packing a rest tail
+// into one array (spread nodes included).
+fn wasm_pack_args(ctx: WasmCtx, func: WasmFn, args: [Node],
+skip: int) -> str {
+    let out = ""
+    let fixed = func.rest ? len(func.param_types) - 1 :
+        len(func.param_types)
+    let i = skip
+    while i < fixed {
+        let ai = i - skip
+        if ai < len(args) {
+            out += wasm_expr(ctx, args[ai], func.param_types[i])
+        } else {
+            out += wasm_expr(ctx, func.defaults[i],
+                func.param_types[i])
+        }
+        i += 1
+    }
+    if func.rest {
+        let arr = nd_at(0, "array", "array")
+        let ai = fixed - skip
+        while ai < len(args) {
+            add(arr, args[ai])
+            ai += 1
+        }
+        out += wasm_expr(ctx, arr, func.param_types[fixed])
+    }
+    return out
+}
+
 fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     let name = wasm_rest(node)
     let args = wasm_expand_args(ctx, node.kids)
@@ -111,6 +164,11 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         return out
     }
     if name == "len" {
+        if args[0].kind == "call" &&
+            wasm_rest(args[0]) == "bytes" {
+            return wasm_expr(ctx, args[0].kids[0], "") +
+                "    i32.load\n    i64.extend_i32_u\n"
+        }
         let ty = wasm_infer(ctx, args[0], "")
         if wasm_is_tuple(ty) {
             return wasm_expr(ctx, args[0], "") +
@@ -427,19 +485,82 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         return wasm_expr(ctx, args[0], ty) +
             "    call $gw_arr_sort_" + elem + "\n"
     }
+    if name == "sleep_ms" {
+        return wasm_expr(ctx, args[0], "") + "    drop\n"
+    }
+    if name == "spawn" {
+        let ty = wasm_infer(ctx, args[0], "")
+        let empty_args: [Node] = []
+        return wasm_wrap_future(ctx, wasm_fn_ret_type(ty),
+            wasm_closure_call(ctx, ty,
+                wasm_expr(ctx, args[0], ty), empty_args))
+    }
+    if starts_with(name, "channel[") {
+        wasm_need_helper(ctx, "arr")
+        let tmp = wasm_temp(ctx, "i32")
+        return "    i32.const 3\n" +
+            "    call $gw_arr_alloc\n" +
+            "    local.set " + tmp + "\n" +
+            "    local.get " + tmp + "\n" +
+            "    i32.const 4\n" +
+            "    i32.add\n" +
+            "    i32.const 0\n" +
+            "    call $gw_arr_alloc\n" +
+            "    i64.extend_i32_u\n" +
+            "    i64.store\n" +
+            "    local.get " + tmp + "\n"
+    }
+    if name == "url_decode" || name == "split_ws" ||
+        name == "parse_int_try" || name == "ord" {
+        wasm_need_helper(ctx, "str_extra")
+        return wasm_expr(ctx, args[0], "") +
+            "    call $gw_" + name + "\n"
+    }
     let target = wasm_generic_call_target(ctx, node)
     if target == "" { target = name }
     let func = ctx.fns[wasm_find_fn(ctx, target)]
-    let out = ""
-    let i = 0
-    while i < len(func.param_types) {
-        if i < len(args) {
-            out += wasm_expr(ctx, args[i], func.param_types[i])
-        } else {
-            out += wasm_expr(ctx, func.defaults[i],
-                func.param_types[i])
+    if func.is_extern {
+        if name == "puts" {
+            let tmp = wasm_temp(ctx, "i32")
+            return wasm_expr(ctx, args[0], "str") +
+                "    local.tee " + tmp + "\n" +
+                "    i32.const 4\n" +
+                "    i32.add\n" +
+                "    local.get " + tmp + "\n" +
+                "    i32.load\n" +
+                "    call $print_str\n" +
+                "    local.get " + tmp + "\n" +
+                "    i32.load\n" +
+                "    i64.extend_i32_u\n" +
+                "    i64.const 1\n" +
+                "    i64.add\n"
         }
-        i += 1
+        if name == "strlen" {
+            return wasm_expr(ctx, args[0], "str") +
+                "    i32.load\n    i64.extend_i32_u\n"
+        }
+        if name == "atol" {
+            wasm_need_helper(ctx, "str_extra")
+            return wasm_expr(ctx, args[0], "str") +
+                "    call $gw_atol\n"
+        }
+        // labs / abs
+        let tmp = wasm_temp(ctx, "i64")
+        return wasm_expr(ctx, args[0], "int") +
+            "    local.tee " + tmp + "\n" +
+            "    i64.const 0\n    i64.lt_s\n" +
+            "    if (result i64)\n" +
+            "      i64.const 0\n" +
+            "      local.get " + tmp + "\n" +
+            "      i64.sub\n" +
+            "    else\n" +
+            "      local.get " + tmp + "\n" +
+            "    end\n"
     }
-    return out + "    call " + wasm_fn_wat_name(target) + "\n"
+    let code = wasm_pack_args(ctx, func, args, 0) +
+        "    call " + wasm_fn_wat_name(target) + "\n"
+    if func.is_async {
+        return wasm_wrap_future(ctx, func.ret, code)
+    }
+    return code
 }

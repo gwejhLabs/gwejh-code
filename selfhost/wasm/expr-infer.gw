@@ -53,6 +53,10 @@ want: str) -> str {
                 return wasm_fail("return type of '" + name +
                     "' (annotate it)")
             }
+            if func.rest || func.is_async || func.is_extern {
+                return wasm_fail("function '" + name +
+                    "' (rest/async/extern) as a value")
+            }
             for flag in func.has_default {
                 if flag {
                     return wasm_fail("function '" + name +
@@ -268,6 +272,13 @@ want: str) -> str {
         return wasm_fail("record " + inner + " has no field " +
             fname)
     }
+    if kind == "await" {
+        let ty = wasm_infer(ctx, node.kids[0], "")
+        if !wasm_is_future(ty) {
+            return wasm_fail("await of " + ty)
+        }
+        return wasm_future_inner(ty)
+    }
     if kind == "method" {
         let rest = wasm_rest(node)
         let optional = ends_with(rest, " optional")
@@ -289,6 +300,24 @@ want: str) -> str {
             i += 1
         }
         args = wasm_expand_args(ctx, args)
+        if wasm_is_channel(record_ty) {
+            let elem = wasm_channel_inner(record_ty)
+            if mname == "send" && len(args) == 1 {
+                let got = wasm_infer(ctx, args[0], elem)
+                if !wasm_type_fits(ctx, got, elem) {
+                    return wasm_fail("channel send: expected " +
+                        elem + ", got " + got)
+                }
+                return "void"
+            }
+            if mname == "recv" && len(args) == 0 {
+                return elem
+            }
+            if mname == "close" && len(args) == 0 {
+                return "void"
+            }
+            return wasm_fail("channel method " + mname)
+        }
         let target = wasm_method_target(ctx, record_ty, mname,
             args)
         if target == "" {
@@ -296,6 +325,10 @@ want: str) -> str {
                 base_ty)
         }
         let func = ctx.fns[wasm_find_fn(ctx, target)]
+        if wasm_node_network(func.body) {
+            return wasm_fail("network method '" + mname +
+                "' (no Wasm host service)")
+        }
         // The method's first parameter is self.
         let param_types: [str] = []
         let has_default: [bool] = []
@@ -307,17 +340,19 @@ want: str) -> str {
                 func.has_default[i])
             i += 1
         }
-        wasm_check_call_args(ctx, mname, args, param_types,
-            has_default)
+        wasm_check_call_args_rest(ctx, mname, args,
+            param_types, has_default, func.rest)
         if func.ret == "" {
             return wasm_fail("return type of method " + mname +
                 " (annotate it)")
         }
-        if optional && func.ret != "void" &&
-            !wasm_is_optional(func.ret) {
-            return func.ret + "?"
+        let mret = func.is_async ?
+            "Future[" + func.ret + "]" : func.ret
+        if optional && mret != "void" &&
+            !wasm_is_optional(mret) {
+            return mret + "?"
         }
-        return func.ret
+        return mret
     }
     if kind == "try" {
         let ty = wasm_infer(ctx, node.kids[0], "")
@@ -486,6 +521,14 @@ want: str) -> str {
             let other = wasm_infer(ctx, node.kids[1], "")
             return wasm_is_optional(other) ? other :
                 other + "?"
+        }
+        if want == "" && node.kids[1].kind == "array" &&
+            len(node.kids[1].kids) == 0 {
+            want = wasm_infer(ctx, node.kids[2], "")
+        }
+        if want == "" && node.kids[2].kind == "array" &&
+            len(node.kids[2].kids) == 0 {
+            want = wasm_infer(ctx, node.kids[1], "")
         }
         let yes = wasm_infer(ctx, node.kids[1], want)
         let no = wasm_infer(ctx, node.kids[2],

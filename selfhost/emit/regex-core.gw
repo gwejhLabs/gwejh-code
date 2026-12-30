@@ -1,0 +1,2714 @@
+// Native Thompson NFA + Pike VM regex core (same engine as
+// runtime/gw.c gwre_*), embedded as C text for emitted
+// programs. Leftmost-first semantics, dynamic pattern,
+// text, replacement, and flags. Not standalone.
+
+import "../parselib.gw"
+
+fn gw_regex_core_c() -> str {
+    let out = ""
+    out = out +
+        "/* ===== v0.8 regex (Thompson NFA + Pike VM) ===== */\n" +
+        "/* gw_regex.h -- safe regex for Gwejh Code 0.7.0 (proposal, isolated).\n" +
+        " *\n" +
+        " * Engine: Thompson NFA compiled to instructions, executed by a Pike VM\n" +
+        " * (simultaneous state set, priority ordered). There is NO backtracking,\n" +
+        " * so match time is O(text_codepoints x program_size) worst case and\n" +
+        " * patterns like (a+)+$ cannot blow up (anti-ReDoS by construction).\n" +
+        " * Backreferences and lookaround are deliberately unsupported: they are\n" +
+        " * what forces exponential backtracking in other engines.\n" +
+        " *\n" +
+        " * Two layers:\n" +
+        " *   1. Core gw_emit_re_* API: plain C, no runtime dependency. This is the part\n" +
+        " *      meant to be pasted into runtime/gw.c (all static names carry a\n" +
+        " *      gw_emit_re_ prefix, so they do not collide with gw.c internals).\n" +
+        " *   2. Glue gc_regex_* API (GW_REGEX_WITH_GC): thin wrappers returning\n" +
+        " *      gc_str/gc_arr, meant for runtime/gw.h + gw.c. Include gw.h BEFORE\n" +
+        " *      this header (gw.h has no include guard) and compile gw_regex.c\n" +
+        " *      with -DGW_REGEX_WITH_GC -I<runtime dir> to test the glue as-is.\n" +
+        " *\n" +
+        " * Semantics (leftmost-first, like Perl/Python/JS, not POSIX longest):\n" +
+        " *   - Search, not full match: the pattern may match anywhere in text.\n" +
+        " *     Use ^...$ (or \\A...\\z) to anchor. regex_match is \"contains a match\".\n" +
+        " *   - ^/$ are text start/end; with flag m they also match after/before\n" +
+        " *     '\\n'. $ does NOT match before a trailing newline unless m is set\n" +
+        " *     (RE2 semantics, unlike Python).\n" +
+        " *   - '.' matches one codepoint except '\\n'; flag s makes it match '\\n'.\n" +
+        " *   - \\d \\w \\s are ASCII: [0-9], [0-9A-Za-z_], [ \\t\\n\\f\\r\\v].\n" +
+        " *     \\D \\W \\S are their complements (also inside [...]).\n" +
+        " *   - Flag i folds ASCII and Latin-1 letters only (A-Z, a-z,\n" +
+        " *     U+00C0..U+00DE except x, U+00E0..U+00FE except division sign,\n" +
+        " *     U+0178/U+00FF). Other codepoints compare exactly.\n" +
+        " *   - Text and pattern are UTF-8, matched per codepoint. Spans are byte\n" +
+        " *     offsets. An invalid UTF-8 byte in text counts as one codepoint\n" +
+        " *     that only '.', negated classes, \\D, \\W, \\S can match; its bytes\n" +
+        " *     are preserved verbatim by replace/split. Invalid UTF-8 in the\n" +
+        " *     pattern is a compile error.\n" +
+        " *   - Inline flags (?i), (?i:...), (?-i) and named groups (?P<n>...),\n" +
+        " *     (?<n>...) are accepted; group names are ignored (positional API).\n" +
+        " *   - \\b \\B word boundary (ASCII \\w), \\A \\z absolute anchors.\n" +
+        " *   - Replacement template: $0 full match, $1..$9 groups, $"+"{n} any\n"
+    out = out +
+        " *     group, $$ literal '$'. A group that did not participate expands\n" +
+        " *     to \"\". '$' before anything else is a literal '$'.\n" +
+        " *\n" +
+        " * Hard limits (defaults; gw_emit_re_compile_ex can lower/raise within caps):\n" +
+        " *   pattern <= 8192 bytes, text <= 16 MiB, program <= 8192 instructions\n" +
+        " *   (quantifier expansion counts, so (a{1000}){1000} is rejected at\n" +
+        " *   compile time), groups <= 32, {n,m} bounds <= 1000, nesting <= 128,\n" +
+        " *   Pike steps <= 32M per top-level operation (find_all/replace/split\n" +
+        " *   share one budget across their internal searches), matches/parts\n" +
+        " *   <= 100000, replace output <= 64 MiB, replacement <= 64 KiB.\n" +
+        " * Exceeding any limit is an error (GW_EMIT_RE_ERR_LIMIT), never a hang.\n" +
+        " */\n" +
+        "\n" +
+        "#define GW_EMIT_RE_MAX_PATTERN 8192L\n" +
+        "#define GW_EMIT_RE_MAX_TEXT (16L * 1024 * 1024)\n" +
+        "#define GW_EMIT_RE_MAX_PROG 8192\n" +
+        "#define GW_EMIT_RE_MAX_GROUPS 32\n" +
+        "#define GW_EMIT_RE_MAX_STEPS 32000000L\n" +
+        "#define GW_EMIT_RE_MAX_MATCHES 100000L\n" +
+        "#define GW_EMIT_RE_MAX_OUTPUT (64L * 1024 * 1024)\n" +
+        "#define GW_EMIT_RE_MAX_REPLACEMENT 65536L\n" +
+        "#define GW_EMIT_RE_MAX_QUANT 1000\n" +
+        "#define GW_EMIT_RE_MAX_NESTING 128\n" +
+        "\n" +
+        "enum {\n" +
+        "    GW_EMIT_RE_OK = 0,\n" +
+        "    GW_EMIT_RE_ERR_PATTERN = -1, /* invalid pattern/flags/replacement */\n" +
+        "    GW_EMIT_RE_ERR_LIMIT = -2,   /* a hard limit above was exceeded */\n" +
+        "    GW_EMIT_RE_ERR_NOMEM = -3\n" +
+        "};\n" +
+        "\n" +
+        "typedef struct gw_emit_re_prog gw_emit_re_prog;\n" +
+        "\n" +
+        "/* Byte offsets into the text; start/end are -1 for a group that did\n" +
+        " * not participate in the match. */\n" +
+        "typedef struct { long start, end; } gw_emit_re_span;\n" +
+        "\n" +
+        "typedef struct {\n" +
+        "    long max_pattern; /* bytes */\n" +
+        "    long max_text;    /* bytes */\n"
+    out = out +
+        "    int max_prog;     /* instructions */\n" +
+        "    int max_groups;\n" +
+        "    long max_steps;   /* Pike VM thread steps per operation */\n" +
+        "    long max_matches; /* find_all matches / split+replace iterations */\n" +
+        "    long max_output;  /* replace output bytes */\n" +
+        "} gw_emit_re_limits;\n" +
+        "\n" +
+        "/* find_all result: count matches, each ngroups+1 spans (full match\n" +
+        " * first, then groups 1..ngroups), row-major in spans[]. */\n" +
+        "typedef struct { gw_emit_re_span *spans; long count; int ngroups; } gw_emit_re_matches;\n" +
+        "\n" +
+        "/* split result: count parts (spans into text; capture groups of each\n" +
+        " * separator are included as their own parts, Python-style). */\n" +
+        "typedef struct { gw_emit_re_span *spans; long count; } gw_emit_re_spans;\n" +
+        "\n" +
+        "extern const gw_emit_re_limits gw_emit_re_default_limits;\n" +
+        "\n" +
+        "/* flags is a string over \"ims\" (may be \"\" or NULL when flags_len is 0);\n" +
+        " * unknown flag letters are an error. On error, *out is NULL and err\n" +
+        " * (if non-NULL) receives \"regex error at byte N: ...\" or a limit note.\n" +
+        " * Returns GW_EMIT_RE_OK or a negative GW_EMIT_RE_ERR_*. */\n" +
+        "int gw_emit_re_compile(const char *pattern, long pattern_len,\n" +
+        "                 const char *flags, long flags_len,\n" +
+        "                 gw_emit_re_prog **out, char *err, long err_cap);\n" +
+        "int gw_emit_re_compile_ex(const char *pattern, long pattern_len,\n" +
+        "                    const char *flags, long flags_len,\n" +
+        "                    const gw_emit_re_limits *limits,\n" +
+        "                    gw_emit_re_prog **out, char *err, long err_cap);\n" +
+        "void gw_emit_re_free(gw_emit_re_prog *prog);\n" +
+        "int gw_emit_re_ngroups(const gw_emit_re_prog *prog);\n" +
+        "\n" +
+        "/* Compile-check only: GW_EMIT_RE_OK if the pattern+flags are valid. */\n" +
+        "int gw_emit_re_valid(const char *pattern, long pattern_len,\n" +
+        "               const char *flags, long flags_len, char *err, long err_cap);\n" +
+        "\n" +
+        "/* Leftmost-first search starting at byte offset start_pos (must be a\n" +
+        " * codepoint boundary, 0 <= start_pos <= text_len). spans must hold\n" +
+        " * ngroups+1 entries. Returns 1 match, 0 no match, <0 error. */\n" +
+        "int gw_emit_re_search(const gw_emit_re_prog *prog, const char *text, long text_len,\n" +
+        "                long start_pos, gw_emit_re_span *spans, char *err, long err_cap);\n"
+    out = out +
+        "\n" +
+        "/* All non-overlapping matches. An empty match advances the scan by one\n" +
+        " * codepoint (so a* on \"ba\" yields \"\", \"a\", \"\"). */\n" +
+        "int gw_emit_re_find_all(const gw_emit_re_prog *prog, const char *text, long text_len,\n" +
+        "                  gw_emit_re_matches *out, char *err, long err_cap);\n" +
+        "void gw_emit_re_matches_free(gw_emit_re_matches *matches);\n" +
+        "\n" +
+        "/* Replace every match using the $ template described above. *out is a\n" +
+        " * malloc'd buffer of *out_len bytes (not NUL-terminated semantically;\n" +
+        " * a NUL is appended for convenience). Caller frees. */\n" +
+        "int gw_emit_re_replace(const gw_emit_re_prog *prog, const char *text, long text_len,\n" +
+        "                 const char *replacement, long replacement_len,\n" +
+        "                 char **out, long *out_len, char *err, long err_cap);\n" +
+        "\n" +
+        "/* Split on every match; leading/trailing empty parts are kept, and\n" +
+        " * separator capture groups appear as parts (non-participating group =\n" +
+        " * span -1,-1). */\n" +
+        "int gw_emit_re_split(const gw_emit_re_prog *prog, const char *text, long text_len,\n" +
+        "               gw_emit_re_spans *out, char *err, long err_cap);\n" +
+        "void gw_emit_re_spans_free(gw_emit_re_spans *spans);\n" +
+        "\n" +
+        "\n" +
+        "/* gw_regex.c -- Thompson NFA + Pike VM regex. See gw_regex.h.\n" +
+        " * Standalone core (gw_emit_re_*); the gc_regex_* glue at the bottom compiles\n" +
+        " * only with GW_REGEX_WITH_GC and gw.h on the include path. To paste\n" +
+        " * into runtime/gw.c: drop the gw_regex.h include, keep everything else,\n" +
+        " * and put the gc_regex_* declarations from gw_regex.h into gw.h.\n" +
+        " * All static names are gw_emit_re_-prefixed to avoid gw.c collisions. */\n" +
+        "\n" +
+        "const gw_emit_re_limits gw_emit_re_default_limits = {\n" +
+        "    GW_EMIT_RE_MAX_PATTERN, GW_EMIT_RE_MAX_TEXT, GW_EMIT_RE_MAX_PROG, GW_EMIT_RE_MAX_GROUPS,\n" +
+        "    GW_EMIT_RE_MAX_STEPS, GW_EMIT_RE_MAX_MATCHES, GW_EMIT_RE_MAX_OUTPUT\n" +
+        "};\n" +
+        "\n" +
+        "/* Invalid UTF-8 byte b in text decodes to GW_EMIT_RE_CP_INVALID + b: above\n" +
+        " * every real codepoint, so only '.', negated classes and \\D\\W\\S match\n" +
+        " * it. Complement class ranges extend to GW_EMIT_RE_CP_MAX to cover it. */\n" +
+        "#define GW_EMIT_RE_CP_INVALID 0x110000L\n" +
+        "#define GW_EMIT_RE_CP_MAX 0x1100FFL\n" +
+        "\n"
+    out = out +
+        "#define GW_EMIT_RE_F_I 1\n" +
+        "#define GW_EMIT_RE_F_M 2\n" +
+        "#define GW_EMIT_RE_F_S 4\n" +
+        "\n" +
+        "static void gw_emit_re_set_err(char *err, long err_cap, const char *msg) {\n" +
+        "    if (err && err_cap > 0) snprintf(err, (size_t)err_cap, \"%s\", msg);\n" +
+        "}\n" +
+        "static void gw_emit_re_set_err_at(char *err, long err_cap, long pos,\n" +
+        "                            const char *msg) {\n" +
+        "    if (err && err_cap > 0)\n" +
+        "        snprintf(err, (size_t)err_cap, \"regex error at byte %ld: %s\", pos,\n" +
+        "                 msg);\n" +
+        "}\n" +
+        "\n" +
+        "/* Decode one UTF-8 codepoint at s[0..len). Returns byte length 1..4.\n" +
+        " * Strict: overlong forms, surrogates and > U+10FFFF are invalid.\n" +
+        " * On invalid input *cp is GW_EMIT_RE_CP_INVALID+byte, length 1, and\n" +
+        " * *valid (if given) is 0. */\n" +
+        "static int gw_emit_re_decode(const unsigned char *s, long len, long *cp,\n" +
+        "                       int *valid) {\n" +
+        "    unsigned char c = s[0];\n" +
+        "    long v;\n" +
+        "    int n, i;\n" +
+        "    if (valid) *valid = 1;\n" +
+        "    if (c < 0x80) { *cp = c; return 1; }\n" +
+        "    if (c >= 0xC2 && c <= 0xDF) { n = 2; v = c & 0x1F; }\n" +
+        "    else if (c >= 0xE0 && c <= 0xEF) { n = 3; v = c & 0x0F; }\n" +
+        "    else if (c >= 0xF0 && c <= 0xF4) { n = 4; v = c & 0x07; }\n" +
+        "    else goto invalid;\n" +
+        "    if (len < n) goto invalid;\n" +
+        "    for (i = 1; i < n; i++) {\n" +
+        "        if ((s[i] & 0xC0) != 0x80) goto invalid;\n" +
+        "        v = (v << 6) | (s[i] & 0x3F);\n" +
+        "    }\n" +
+        "    if ((n == 3 && v < 0x800) || (n == 4 && v < 0x10000) ||\n" +
+        "        v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF))\n" +
+        "        goto invalid;\n" +
+        "    *cp = v;\n" +
+        "    return n;\n" +
+        "invalid:\n"
+    out = out +
+        "    if (valid) *valid = 0;\n" +
+        "    *cp = GW_EMIT_RE_CP_INVALID + c;\n" +
+        "    return 1;\n" +
+        "}\n" +
+        "\n" +
+        "static long gw_emit_re_fold(long cp) { /* to lowercase, ASCII + Latin-1 */\n" +
+        "    if (cp >= 'A' && cp <= 'Z') return cp + 32;\n" +
+        "    if (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) return cp + 32;\n" +
+        "    if (cp == 0x178) return 0xFF;\n" +
+        "    return cp;\n" +
+        "}\n" +
+        "static long gw_emit_re_unfold(long cp) { /* to uppercase, ASCII + Latin-1 */\n" +
+        "    if (cp >= 'a' && cp <= 'z') return cp - 32;\n" +
+        "    if (cp >= 0xE0 && cp <= 0xFE && cp != 0xF7) return cp - 32;\n" +
+        "    if (cp == 0xFF) return 0x178;\n" +
+        "    return cp;\n" +
+        "}\n" +
+        "static int gw_emit_re_is_word(long cp) {\n" +
+        "    return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') ||\n" +
+        "           (cp >= 'a' && cp <= 'z') || cp == '_';\n" +
+        "}\n" +
+        "\n" +
+        "/* ---------------- character classes ---------------- */\n" +
+        "\n" +
+        "typedef struct { long lo, hi; } GwEmitReRange;\n" +
+        "typedef struct {\n" +
+        "    GwEmitReRange *ranges; /* sorted, merged, disjoint */\n" +
+        "    int nranges;\n" +
+        "    int negate;\n" +
+        "    unsigned char ascii[128]; /* raw membership for cp < 128 */\n" +
+        "    unsigned char ascii_eff[128]; /* membership with negate applied */\n" +
+        "} GwEmitReClass;\n" +
+        "\n" +
+        "typedef struct {\n" +
+        "    GwEmitReRange *v;\n" +
+        "    int n, cap;\n" +
+        "    int oom;\n" +
+        "} GwEmitReRangeVec;\n" +
+        "\n" +
+        "static void gw_emit_re_rv_push(GwEmitReRangeVec *rv, long lo, long hi) {\n"
+    out = out +
+        "    if (rv->oom) return;\n" +
+        "    if (rv->n == rv->cap) {\n" +
+        "        int cap = rv->cap ? rv->cap * 2 : 16;\n" +
+        "        GwEmitReRange *v = realloc(rv->v, (size_t)cap * sizeof *v);\n" +
+        "        if (!v) { rv->oom = 1; return; }\n" +
+        "        rv->v = v;\n" +
+        "        rv->cap = cap;\n" +
+        "    }\n" +
+        "    rv->v[rv->n].lo = lo;\n" +
+        "    rv->v[rv->n].hi = hi;\n" +
+        "    rv->n++;\n" +
+        "}\n" +
+        "\n" +
+        "/* kind: 'd' 'w' 's' or complements 'D' 'W' 'S'. */\n" +
+        "static void gw_emit_re_rv_pred(GwEmitReRangeVec *rv, int kind) {\n" +
+        "    switch (kind) {\n" +
+        "    case 'd': gw_emit_re_rv_push(rv, '0', '9'); break;\n" +
+        "    case 'D':\n" +
+        "        gw_emit_re_rv_push(rv, 0, '0' - 1);\n" +
+        "        gw_emit_re_rv_push(rv, '9' + 1, GW_EMIT_RE_CP_MAX);\n" +
+        "        break;\n" +
+        "    case 'w':\n" +
+        "        gw_emit_re_rv_push(rv, '0', '9');\n" +
+        "        gw_emit_re_rv_push(rv, 'A', 'Z');\n" +
+        "        gw_emit_re_rv_push(rv, '_', '_');\n" +
+        "        gw_emit_re_rv_push(rv, 'a', 'z');\n" +
+        "        break;\n" +
+        "    case 'W':\n" +
+        "        gw_emit_re_rv_push(rv, 0, '0' - 1);\n" +
+        "        gw_emit_re_rv_push(rv, '9' + 1, 'A' - 1);\n" +
+        "        gw_emit_re_rv_push(rv, 'Z' + 1, '_' - 1);\n" +
+        "        gw_emit_re_rv_push(rv, '_' + 1, 'a' - 1);\n" +
+        "        gw_emit_re_rv_push(rv, 'z' + 1, GW_EMIT_RE_CP_MAX);\n" +
+        "        break;\n" +
+        "    case 's':\n" +
+        "        gw_emit_re_rv_push(rv, '\\t', '\\r'); /* \\t \\n \\v \\f \\r */\n" +
+        "        gw_emit_re_rv_push(rv, ' ', ' ');\n" +
+        "        break;\n" +
+        "    case 'S':\n" +
+        "        gw_emit_re_rv_push(rv, 0, '\\t' - 1);\n"
+    out = out +
+        "        gw_emit_re_rv_push(rv, '\\r' + 1, ' ' - 1);\n" +
+        "        gw_emit_re_rv_push(rv, ' ' + 1, GW_EMIT_RE_CP_MAX);\n" +
+        "        break;\n" +
+        "    }\n" +
+        "}\n" +
+        "\n" +
+        "static int gw_emit_re_range_cmp(const void *a, const void *b) {\n" +
+        "    const GwEmitReRange *x = a, *y = b;\n" +
+        "    if (x->lo != y->lo) return x->lo < y->lo ? -1 : 1;\n" +
+        "    if (x->hi != y->hi) return x->hi < y->hi ? -1 : 1;\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "\n" +
+        "/* Sort + merge in place; returns new count. */\n" +
+        "static int gw_emit_re_ranges_merge(GwEmitReRange *v, int n) {\n" +
+        "    int i, out;\n" +
+        "    if (n <= 1) return n;\n" +
+        "    qsort(v, (size_t)n, sizeof *v, gw_emit_re_range_cmp);\n" +
+        "    out = 0;\n" +
+        "    for (i = 1; i < n; i++) {\n" +
+        "        if (v[i].lo <= v[out].hi + 1) {\n" +
+        "            if (v[i].hi > v[out].hi) v[out].hi = v[i].hi;\n" +
+        "        } else {\n" +
+        "            v[++out] = v[i];\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return out + 1;\n" +
+        "}\n" +
+        "\n" +
+        "static int gw_emit_re_class_contains(const GwEmitReClass *cls, long cp) {\n" +
+        "    int lo = 0, hi = cls->nranges - 1;\n" +
+        "    while (lo <= hi) {\n" +
+        "        int mid = lo + (hi - lo) / 2;\n" +
+        "        if (cp < cls->ranges[mid].lo) hi = mid - 1;\n" +
+        "        else if (cp > cls->ranges[mid].hi) lo = mid + 1;\n" +
+        "        else return 1;\n" +
+        "    }\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "\n"
+    out = out +
+        "static int gw_emit_re_class_match(const GwEmitReClass *cls, long cp, int fold) {\n" +
+        "    int inside = cp >= 0 && cp < 128 ? cls->ascii[cp]\n" +
+        "                                      : gw_emit_re_class_contains(cls, cp);\n" +
+        "    if (!inside && fold)\n" +
+        "        inside = gw_emit_re_class_contains(cls, gw_emit_re_fold(cp)) ||\n" +
+        "                 gw_emit_re_class_contains(cls, gw_emit_re_unfold(cp));\n" +
+        "    return inside != cls->negate;\n" +
+        "}\n" +
+        "\n" +
+        "/* ---------------- AST + parser ---------------- */\n" +
+        "\n" +
+        "enum {\n" +
+        "    GW_EMIT_RE_NODE_EMPTY, GW_EMIT_RE_NODE_CHAR, GW_EMIT_RE_NODE_ANY, GW_EMIT_RE_NODE_CLASS,\n" +
+        "    GW_EMIT_RE_NODE_CONCAT, GW_EMIT_RE_NODE_ALT, GW_EMIT_RE_NODE_REPEAT, GW_EMIT_RE_NODE_GROUP,\n" +
+        "    GW_EMIT_RE_NODE_ASSERT, GW_EMIT_RE_NODE_DIRECTIVE\n" +
+        "};\n" +
+        "enum {\n" +
+        "    GW_EMIT_RE_ASSERT_BOL, GW_EMIT_RE_ASSERT_EOL, GW_EMIT_RE_ASSERT_BOT, GW_EMIT_RE_ASSERT_EOT,\n" +
+        "    GW_EMIT_RE_ASSERT_WB, GW_EMIT_RE_ASSERT_NWB\n" +
+        "};\n" +
+        "\n" +
+        "typedef struct GwEmitReNode GwEmitReNode;\n" +
+        "struct GwEmitReNode {\n" +
+        "    int type;\n" +
+        "    long cp;          /* CHAR */\n" +
+        "    int cls;          /* CLASS: index into parser/prog class table */\n" +
+        "    int fold;         /* CHAR/CLASS: flag i was on */\n" +
+        "    int dotall;       /* ANY: flag s was on */\n" +
+        "    int assert_kind;  /* ASSERT */\n" +
+        "    int multi;        /* ASSERT BOL/EOL: flag m was on */\n" +
+        "    int group;        /* GROUP: 1..ngroups, or -1 non-capturing */\n" +
+        "    int min, max;     /* REPEAT: max -1 = unbounded */\n" +
+        "    int greedy;       /* REPEAT */\n" +
+        "    GwEmitReNode *child;  /* REPEAT/GROUP */\n" +
+        "    GwEmitReNode **kids;  /* CONCAT/ALT */\n" +
+        "    int nkids, capkids;\n" +
+        "};\n" +
+        "\n" +
+        "static GwEmitReNode *gw_emit_re_node_new(int type) {\n" +
+        "    GwEmitReNode *node = calloc(1, sizeof *node);\n"
+    out = out +
+        "    if (node) node->type = type;\n" +
+        "    return node;\n" +
+        "}\n" +
+        "static void gw_emit_re_node_free(GwEmitReNode *node) {\n" +
+        "    int i;\n" +
+        "    if (!node) return;\n" +
+        "    gw_emit_re_node_free(node->child);\n" +
+        "    for (i = 0; i < node->nkids; i++) gw_emit_re_node_free(node->kids[i]);\n" +
+        "    free(node->kids);\n" +
+        "    free(node);\n" +
+        "}\n" +
+        "static int gw_emit_re_node_add(GwEmitReNode *parent, GwEmitReNode *kid) {\n" +
+        "    if (parent->nkids == parent->capkids) {\n" +
+        "        int cap = parent->capkids ? parent->capkids * 2 : 8;\n" +
+        "        GwEmitReNode **kids = realloc(parent->kids, (size_t)cap * sizeof *kids);\n" +
+        "        if (!kids) return 0;\n" +
+        "        parent->kids = kids;\n" +
+        "        parent->capkids = cap;\n" +
+        "    }\n" +
+        "    parent->kids[parent->nkids++] = kid;\n" +
+        "    return 1;\n" +
+        "}\n" +
+        "\n" +
+        "typedef struct {\n" +
+        "    const unsigned char *pat;\n" +
+        "    long len, pos;\n" +
+        "    int flags; /* current, mutated by (?i) directives */\n" +
+        "    int ngroups;\n" +
+        "    int depth;\n" +
+        "    GwEmitReClass *classes;\n" +
+        "    int nclasses, capclasses;\n" +
+        "    int pred_cls[256]; /* cached class index per \\d\\D\\w\\W\\s\\S, -1 none */\n" +
+        "    gw_emit_re_limits limits;\n" +
+        "    char *err;\n" +
+        "    long err_cap;\n" +
+        "    int err_code; /* 0 while ok */\n" +
+        "} GwEmitReParser;\n" +
+        "\n" +
+        "static GwEmitReNode *gw_emit_re_parse_alt(GwEmitReParser *p);\n" +
+        "\n"
+    out = out +
+        "static int gw_emit_re_parse_fail(GwEmitReParser *p, long pos, const char *msg) {\n" +
+        "    if (!p->err_code) {\n" +
+        "        p->err_code = GW_EMIT_RE_ERR_PATTERN;\n" +
+        "        gw_emit_re_set_err_at(p->err, p->err_cap, pos, msg);\n" +
+        "    }\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "static int gw_emit_re_parse_limit(GwEmitReParser *p, const char *msg) {\n" +
+        "    if (!p->err_code) {\n" +
+        "        p->err_code = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "        gw_emit_re_set_err(p->err, p->err_cap, msg);\n" +
+        "    }\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "static int gw_emit_re_parse_oom(GwEmitReParser *p) {\n" +
+        "    if (!p->err_code) {\n" +
+        "        p->err_code = GW_EMIT_RE_ERR_NOMEM;\n" +
+        "        gw_emit_re_set_err(p->err, p->err_cap, \"regex: out of memory\");\n" +
+        "    }\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "\n" +
+        "static int gw_emit_re_peek(GwEmitReParser *p) {\n" +
+        "    return p->pos < p->len ? p->pat[p->pos] : -1;\n" +
+        "}\n" +
+        "static int gw_emit_re_peek2(GwEmitReParser *p) {\n" +
+        "    return p->pos + 1 < p->len ? p->pat[p->pos + 1] : -1;\n" +
+        "}\n" +
+        "\n" +
+        "/* Register a finished class; returns index or -1 (error set). */\n" +
+        "static int gw_emit_re_add_class(GwEmitReParser *p, GwEmitReRangeVec *rv, int negate) {\n" +
+        "    GwEmitReClass *cls;\n" +
+        "    if (rv->oom) { gw_emit_re_parse_oom(p); return -1; }\n" +
+        "    rv->n = gw_emit_re_ranges_merge(rv->v, rv->n);\n" +
+        "    if (rv->n > 512) {\n" +
+        "        gw_emit_re_parse_limit(p, \"regex: character class too large (limit 512 ranges)\");\n" +
+        "        return -1;\n" +
+        "    }\n" +
+        "    if (p->nclasses >= 1024) {\n" +
+        "        gw_emit_re_parse_limit(p, \"regex: too many character classes (limit 1024)\");\n"
+    out = out +
+        "        return -1;\n" +
+        "    }\n" +
+        "    if (p->nclasses == p->capclasses) {\n" +
+        "        int cap = p->capclasses ? p->capclasses * 2 : 16;\n" +
+        "        GwEmitReClass *v = realloc(p->classes, (size_t)cap * sizeof *v);\n" +
+        "        if (!v) { gw_emit_re_parse_oom(p); return -1; }\n" +
+        "        p->classes = v;\n" +
+        "        p->capclasses = cap;\n" +
+        "    }\n" +
+        "    cls = &p->classes[p->nclasses];\n" +
+        "    cls->ranges = rv->v;\n" +
+        "    cls->nranges = rv->n;\n" +
+        "    cls->negate = negate;\n" +
+        "    memset(cls->ascii, 0, sizeof cls->ascii);\n" +
+        "    for (int r2 = 0; r2 < cls->nranges; r2++)\n" +
+        "        for (long c2 = cls->ranges[r2].lo < 0 ? 0 : cls->ranges[r2].lo;\n" +
+        "             c2 <= cls->ranges[r2].hi && c2 < 128; c2++)\n" +
+        "            cls->ascii[c2] = 1;\n" +
+        "    for (int c2 = 0; c2 < 128; c2++)\n" +
+        "        cls->ascii_eff[c2] = (unsigned char)(cls->ascii[c2] != negate);\n" +
+        "    rv->v = NULL;\n" +
+        "    rv->n = rv->cap = 0;\n" +
+        "    return p->nclasses++;\n" +
+        "}\n" +
+        "\n" +
+        "static int gw_emit_re_pred_class(GwEmitReParser *p, int kind) {\n" +
+        "    GwEmitReRangeVec rv = {NULL, 0, 0, 0};\n" +
+        "    int idx;\n" +
+        "    if (p->pred_cls[kind] >= 0) return p->pred_cls[kind];\n" +
+        "    gw_emit_re_rv_pred(&rv, kind);\n" +
+        "    idx = gw_emit_re_add_class(p, &rv, 0);\n" +
+        "    free(rv.v);\n" +
+        "    if (idx >= 0) p->pred_cls[kind] = idx;\n" +
+        "    return idx;\n" +
+        "}\n" +
+        "\n" +
+        "static int gw_emit_re_hex_val(int c) {\n" +
+        "    if (c >= '0' && c <= '9') return c - '0';\n" +
+        "    if (c >= 'a' && c <= 'f') return c - 'a' + 10;\n" +
+        "    if (c >= 'A' && c <= 'F') return c - 'A' + 10;\n"
+    out = out +
+        "    return -1;\n" +
+        "}\n" +
+        "\n" +
+        "/* Parse \\xHH, \\x{H...}, \\uHHHH, \\u{H...}; p->pos is just past the\n" +
+        " * letter. Returns codepoint or -1 (error set). */\n" +
+        "static long gw_emit_re_parse_hex_escape(GwEmitReParser *p, int letter, long esc_pos) {\n" +
+        "    long v = 0;\n" +
+        "    int digits = 0, want = (letter == 'x') ? 2 : 4;\n" +
+        "    if (gw_emit_re_peek(p) == '{') {\n" +
+        "        p->pos++;\n" +
+        "        while (gw_emit_re_hex_val(gw_emit_re_peek(p)) >= 0) {\n" +
+        "            v = v * 16 + gw_emit_re_hex_val(gw_emit_re_peek(p));\n" +
+        "            p->pos++;\n" +
+        "            digits++;\n" +
+        "            if (v > 0x10FFFF) {\n" +
+        "                gw_emit_re_parse_fail(p, esc_pos, \"escape codepoint out of range\");\n" +
+        "                return -1;\n" +
+        "            }\n" +
+        "        }\n" +
+        "        if (!digits || gw_emit_re_peek(p) != '}') {\n" +
+        "            gw_emit_re_parse_fail(p, esc_pos, \"bad \\\\x{...} / \\\\u{...} escape\");\n" +
+        "            return -1;\n" +
+        "        }\n" +
+        "        p->pos++;\n" +
+        "    } else {\n" +
+        "        while (digits < want && gw_emit_re_hex_val(gw_emit_re_peek(p)) >= 0) {\n" +
+        "            v = v * 16 + gw_emit_re_hex_val(gw_emit_re_peek(p));\n" +
+        "            p->pos++;\n" +
+        "            digits++;\n" +
+        "        }\n" +
+        "        if (digits != want) {\n" +
+        "            gw_emit_re_parse_fail(p, esc_pos,\n" +
+        "                            letter == 'x' ? \"bad \\\\xHH escape\"\n" +
+        "                                          : \"bad \\\\uHHHH escape\");\n" +
+        "            return -1;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if (v >= 0xD800 && v <= 0xDFFF) {\n" +
+        "        gw_emit_re_parse_fail(p, esc_pos, \"escape is a surrogate codepoint\");\n" +
+        "        return -1;\n"
+    out = out +
+        "    }\n" +
+        "    return v;\n" +
+        "}\n" +
+        "\n" +
+        "/* One escape sequence; p->pos is just past the backslash.\n" +
+        " * Result kinds: returns node for use as an atom, or NULL on error.\n" +
+        " * Inside a class, gw_emit_re_parse_class_escape below is used instead. */\n" +
+        "static GwEmitReNode *gw_emit_re_parse_escape(GwEmitReParser *p, long esc_pos) {\n" +
+        "    int c = gw_emit_re_peek(p);\n" +
+        "    GwEmitReNode *node;\n" +
+        "    long cp;\n" +
+        "    if (c < 0) {\n" +
+        "        gw_emit_re_parse_fail(p, esc_pos, \"trailing backslash\");\n" +
+        "        return NULL;\n" +
+        "    }\n" +
+        "    p->pos++;\n" +
+        "    switch (c) {\n" +
+        "    case 'd': case 'D': case 'w': case 'W': case 's': case 'S': {\n" +
+        "        int idx = gw_emit_re_pred_class(p, c);\n" +
+        "        if (idx < 0) return NULL;\n" +
+        "        node = gw_emit_re_node_new(GW_EMIT_RE_NODE_CLASS);\n" +
+        "        if (!node) { gw_emit_re_parse_oom(p); return NULL; }\n" +
+        "        node->cls = idx;\n" +
+        "        node->cp = !p->classes[idx].negate;\n" +
+        "        for (int r3 = 0; r3 < p->classes[idx].nranges; r3++)\n" +
+        "            if (p->classes[idx].ranges[r3].hi >= 128) node->cp = 0;\n" +
+        "        node->fold = (p->flags & GW_EMIT_RE_F_I) != 0;\n" +
+        "        return node;\n" +
+        "    }\n" +
+        "    case 'b': case 'B': case 'A': case 'z':\n" +
+        "        node = gw_emit_re_node_new(GW_EMIT_RE_NODE_ASSERT);\n" +
+        "        if (!node) { gw_emit_re_parse_oom(p); return NULL; }\n" +
+        "        node->assert_kind = c == 'b' ? GW_EMIT_RE_ASSERT_WB\n" +
+        "                            : c == 'B' ? GW_EMIT_RE_ASSERT_NWB\n" +
+        "                            : c == 'A' ? GW_EMIT_RE_ASSERT_BOT\n" +
+        "                                       : GW_EMIT_RE_ASSERT_EOT;\n" +
+        "        return node;\n" +
+        "    case 'n': cp = '\\n'; break;\n" +
+        "    case 'r': cp = '\\r'; break;\n" +
+        "    case 't': cp = '\\t'; break;\n"
+    out = out +
+        "    case 'f': cp = '\\f'; break;\n" +
+        "    case 'v': cp = '\\v'; break;\n" +
+        "    case 'a': cp = '\\a'; break;\n" +
+        "    case 'e': cp = 0x1B; break;\n" +
+        "    case '0': cp = 0; break;\n" +
+        "    case 'x': case 'u':\n" +
+        "        cp = gw_emit_re_parse_hex_escape(p, c, esc_pos);\n" +
+        "        if (cp < 0) return NULL;\n" +
+        "        break;\n" +
+        "    case '1': case '2': case '3': case '4': case '5':\n" +
+        "    case '6': case '7': case '8': case '9':\n" +
+        "        gw_emit_re_parse_fail(p, esc_pos,\n" +
+        "                        \"backreferences are not supported (anti-ReDoS)\");\n" +
+        "        return NULL;\n" +
+        "    case 'p': case 'P':\n" +
+        "        gw_emit_re_parse_fail(p, esc_pos,\n" +
+        "                        \"unicode property escapes \\\\p{...} are not supported\");\n" +
+        "        return NULL;\n" +
+        "    default:\n" +
+        "        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {\n" +
+        "            char msg[64];\n" +
+        "            snprintf(msg, sizeof msg, \"unknown escape \\\\%c\", c);\n" +
+        "            gw_emit_re_parse_fail(p, esc_pos, msg);\n" +
+        "            return NULL;\n" +
+        "        }\n" +
+        "        cp = c; /* escaped punctuation is a literal */\n" +
+        "        break;\n" +
+        "    }\n" +
+        "    node = gw_emit_re_node_new(GW_EMIT_RE_NODE_CHAR);\n" +
+        "    if (!node) { gw_emit_re_parse_oom(p); return NULL; }\n" +
+        "    node->cp = cp;\n" +
+        "    node->fold = (p->flags & GW_EMIT_RE_F_I) != 0;\n" +
+        "    return node;\n" +
+        "}\n" +
+        "\n" +
+        "/* One item inside [...]: either a single codepoint (*is_pred=0,\n" +
+        " * *cp set) or a \\d-style set already pushed into rv (*is_pred=1).\n" +
+        " * Returns 0 on error. */\n" +
+        "static int gw_emit_re_parse_class_item(GwEmitReParser *p, GwEmitReRangeVec *rv,\n" +
+        "                                 long *cp, int *is_pred) {\n"
+    out = out +
+        "    long pos = p->pos;\n" +
+        "    int c = gw_emit_re_peek(p);\n" +
+        "    *is_pred = 0;\n" +
+        "    if (c == '\\\\') {\n" +
+        "        int e;\n" +
+        "        p->pos++;\n" +
+        "        e = gw_emit_re_peek(p);\n" +
+        "        if (e < 0) return gw_emit_re_parse_fail(p, pos, \"trailing backslash in class\");\n" +
+        "        p->pos++;\n" +
+        "        switch (e) {\n" +
+        "        case 'd': case 'D': case 'w': case 'W': case 's': case 'S':\n" +
+        "            gw_emit_re_rv_pred(rv, e);\n" +
+        "            *is_pred = 1;\n" +
+        "            return 1;\n" +
+        "        case 'n': *cp = '\\n'; return 1;\n" +
+        "        case 'r': *cp = '\\r'; return 1;\n" +
+        "        case 't': *cp = '\\t'; return 1;\n" +
+        "        case 'f': *cp = '\\f'; return 1;\n" +
+        "        case 'v': *cp = '\\v'; return 1;\n" +
+        "        case 'a': *cp = '\\a'; return 1;\n" +
+        "        case 'e': *cp = 0x1B; return 1;\n" +
+        "        case 'b': *cp = '\\b'; return 1; /* backspace inside a class */\n" +
+        "        case '0': *cp = 0; return 1;\n" +
+        "        case 'x': case 'u': {\n" +
+        "            long v = gw_emit_re_parse_hex_escape(p, e, pos);\n" +
+        "            if (v < 0) return 0;\n" +
+        "            *cp = v;\n" +
+        "            return 1;\n" +
+        "        }\n" +
+        "        case '1': case '2': case '3': case '4': case '5':\n" +
+        "        case '6': case '7': case '8': case '9':\n" +
+        "            return gw_emit_re_parse_fail(p, pos,\n" +
+        "                                   \"backreferences are not supported (anti-ReDoS)\");\n" +
+        "        case 'p': case 'P':\n" +
+        "            return gw_emit_re_parse_fail(p, pos,\n" +
+        "                                   \"unicode property escapes \\\\p{...} are not supported\");\n" +
+        "        default:\n" +
+        "            if ((e >= 'A' && e <= 'Z') || (e >= 'a' && e <= 'z')) {\n" +
+        "                char msg[64];\n" +
+        "                snprintf(msg, sizeof msg, \"unknown escape \\\\%c in class\", e);\n"
+    out = out +
+        "                return gw_emit_re_parse_fail(p, pos, msg);\n" +
+        "            }\n" +
+        "            *cp = e;\n" +
+        "            return 1;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    {\n" +
+        "        int valid, n = gw_emit_re_decode(p->pat + p->pos, p->len - p->pos, cp,\n" +
+        "                                   &valid);\n" +
+        "        if (!valid)\n" +
+        "            return gw_emit_re_parse_fail(p, pos, \"invalid UTF-8 in pattern\");\n" +
+        "        p->pos += n;\n" +
+        "        return 1;\n" +
+        "    }\n" +
+        "}\n" +
+        "\n" +
+        "/* POSIX [:name:] inside a class; p->pos at '['. Returns 1 if consumed\n" +
+        " * (ranges pushed), 0 if not a POSIX form, -1 on error. */\n" +
+        "static int gw_emit_re_parse_posix(GwEmitReParser *p, GwEmitReRangeVec *rv) {\n" +
+        "    static const struct { const char *name; int kind; } table[] = {\n" +
+        "        {\"alpha\", 1}, {\"digit\", 2}, {\"alnum\", 3}, {\"space\", 4},\n" +
+        "        {\"upper\", 5}, {\"lower\", 6}, {\"xdigit\", 7}, {\"punct\", 8},\n" +
+        "        {\"word\", 9}, {\"blank\", 10}, {\"cntrl\", 11}, {\"print\", 12},\n" +
+        "        {\"graph\", 13}, {NULL, 0}\n" +
+        "    };\n" +
+        "    long i, start = p->pos;\n" +
+        "    char name[16];\n" +
+        "    int kind = 0, t;\n" +
+        "    if (gw_emit_re_peek2(p) != ':') return 0;\n" +
+        "    i = p->pos + 2;\n" +
+        "    while (i < p->len && p->pat[i] >= 'a' && p->pat[i] <= 'z' &&\n" +
+        "           i - (p->pos + 2) < 15)\n" +
+        "        i++;\n" +
+        "    if (i + 1 >= p->len || p->pat[i] != ':' || p->pat[i + 1] != ']')\n" +
+        "        return 0;\n" +
+        "    memcpy(name, p->pat + p->pos + 2, (size_t)(i - (p->pos + 2)));\n" +
+        "    name[i - (p->pos + 2)] = '\\0';\n" +
+        "    for (t = 0; table[t].name; t++)\n" +
+        "        if (strcmp(name, table[t].name) == 0) kind = table[t].kind;\n" +
+        "    if (!kind) {\n"
+    out = out +
+        "        char msg[64];\n" +
+        "        snprintf(msg, sizeof msg, \"unknown POSIX class [:%s:]\", name);\n" +
+        "        gw_emit_re_parse_fail(p, start, msg);\n" +
+        "        return -1;\n" +
+        "    }\n" +
+        "    p->pos = i + 2;\n" +
+        "    switch (kind) {\n" +
+        "    case 1: gw_emit_re_rv_push(rv, 'A', 'Z'); gw_emit_re_rv_push(rv, 'a', 'z'); break;\n" +
+        "    case 2: gw_emit_re_rv_push(rv, '0', '9'); break;\n" +
+        "    case 3:\n" +
+        "        gw_emit_re_rv_push(rv, '0', '9'); gw_emit_re_rv_push(rv, 'A', 'Z');\n" +
+        "        gw_emit_re_rv_push(rv, 'a', 'z');\n" +
+        "        break;\n" +
+        "    case 4: gw_emit_re_rv_pred(rv, 's'); break;\n" +
+        "    case 5: gw_emit_re_rv_push(rv, 'A', 'Z'); break;\n" +
+        "    case 6: gw_emit_re_rv_push(rv, 'a', 'z'); break;\n" +
+        "    case 7:\n" +
+        "        gw_emit_re_rv_push(rv, '0', '9'); gw_emit_re_rv_push(rv, 'A', 'F');\n" +
+        "        gw_emit_re_rv_push(rv, 'a', 'f');\n" +
+        "        break;\n" +
+        "    case 8: /* ASCII punctuation */\n" +
+        "        gw_emit_re_rv_push(rv, '!', '/'); gw_emit_re_rv_push(rv, ':', '@');\n" +
+        "        gw_emit_re_rv_push(rv, '[', '`'); gw_emit_re_rv_push(rv, '{', '~');\n" +
+        "        break;\n" +
+        "    case 9: gw_emit_re_rv_pred(rv, 'w'); break;\n" +
+        "    case 10: gw_emit_re_rv_push(rv, '\\t', '\\t'); gw_emit_re_rv_push(rv, ' ', ' '); break;\n" +
+        "    case 11: gw_emit_re_rv_push(rv, 0, 0x1F); gw_emit_re_rv_push(rv, 0x7F, 0x7F); break;\n" +
+        "    case 12: gw_emit_re_rv_push(rv, ' ', '~'); break;\n" +
+        "    case 13: gw_emit_re_rv_push(rv, '!', '~'); break;\n" +
+        "    }\n" +
+        "    return 1;\n" +
+        "}\n" +
+        "\n" +
+        "static GwEmitReNode *gw_emit_re_parse_class(GwEmitReParser *p) {\n" +
+        "    long start = p->pos;\n" +
+        "    GwEmitReRangeVec rv = {NULL, 0, 0, 0};\n" +
+        "    GwEmitReNode *node;\n" +
+        "    int negate = 0, first = 1, idx;\n" +
+        "    p->pos++; /* '[' */\n" +
+        "    if (gw_emit_re_peek(p) == '^') { negate = 1; p->pos++; }\n"
+    out = out +
+        "    for (;;) {\n" +
+        "        long lo, hi;\n" +
+        "        int is_pred;\n" +
+        "        if (p->pos >= p->len) {\n" +
+        "            free(rv.v);\n" +
+        "            gw_emit_re_parse_fail(p, start, \"unclosed character class\");\n" +
+        "            return NULL;\n" +
+        "        }\n" +
+        "        if (gw_emit_re_peek(p) == ']' && !first) { p->pos++; break; }\n" +
+        "        first = 0;\n" +
+        "        if (gw_emit_re_peek(p) == '[') {\n" +
+        "            int r = gw_emit_re_parse_posix(p, &rv);\n" +
+        "            if (r < 0) { free(rv.v); return NULL; }\n" +
+        "            if (r > 0) continue;\n" +
+        "        }\n" +
+        "        if (!gw_emit_re_parse_class_item(p, &rv, &lo, &is_pred)) {\n" +
+        "            free(rv.v);\n" +
+        "            return NULL;\n" +
+        "        }\n" +
+        "        if (is_pred) continue;\n" +
+        "        /* range? '-' followed by something other than ']' or end */\n" +
+        "        if (gw_emit_re_peek(p) == '-' && gw_emit_re_peek2(p) >= 0 &&\n" +
+        "            gw_emit_re_peek2(p) != ']') {\n" +
+        "            long dash = p->pos;\n" +
+        "            int hi_pred;\n" +
+        "            p->pos++;\n" +
+        "            if (!gw_emit_re_parse_class_item(p, &rv, &hi, &hi_pred)) {\n" +
+        "                free(rv.v);\n" +
+        "                return NULL;\n" +
+        "            }\n" +
+        "            if (hi_pred) {\n" +
+        "                free(rv.v);\n" +
+        "                gw_emit_re_parse_fail(p, dash, \"bad character class range\");\n" +
+        "                return NULL;\n" +
+        "            }\n" +
+        "            if (lo > hi) {\n" +
+        "                free(rv.v);\n" +
+        "                gw_emit_re_parse_fail(p, dash, \"character class range out of order\");\n" +
+        "                return NULL;\n" +
+        "            }\n"
+    out = out +
+        "            gw_emit_re_rv_push(&rv, lo, hi);\n" +
+        "        } else {\n" +
+        "            gw_emit_re_rv_push(&rv, lo, lo);\n" +
+        "        }\n" +
+        "        if (rv.n > 4096) {\n" +
+        "            free(rv.v);\n" +
+        "            gw_emit_re_parse_limit(p, \"regex: character class too large\");\n" +
+        "            return NULL;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    idx = gw_emit_re_add_class(p, &rv, negate);\n" +
+        "    free(rv.v);\n" +
+        "    if (idx < 0) return NULL;\n" +
+        "    node = gw_emit_re_node_new(GW_EMIT_RE_NODE_CLASS);\n" +
+        "    if (!node) { gw_emit_re_parse_oom(p); return NULL; }\n" +
+        "    node->cls = idx;\n" +
+        "    node->cp = !p->classes[idx].negate;\n" +
+        "    for (int r3 = 0; r3 < p->classes[idx].nranges; r3++)\n" +
+        "        if (p->classes[idx].ranges[r3].hi >= 128) node->cp = 0;\n" +
+        "    node->fold = (p->flags & GW_EMIT_RE_F_I) != 0;\n" +
+        "    return node;\n" +
+        "}\n" +
+        "\n" +
+        "/* Parse (?...) after '(' and '?'. Handles (?: (?i) (?i: (?-i: (?P<n>\n" +
+        " * (?<n> and rejects lookaround. *group is the capture index or -1;\n" +
+        " * *directive is 1 for (?i) form (no group body). Returns 1 ok. */\n" +
+        "static int gw_emit_re_parse_group_head(GwEmitReParser *p, long start, int *group,\n" +
+        "                                 int *directive) {\n" +
+        "    int c = gw_emit_re_peek(p);\n" +
+        "    *group = -1;\n" +
+        "    *directive = 0;\n" +
+        "    if (c == ':') { p->pos++; return 1; }\n" +
+        "    if (c == '=' || c == '!') {\n" +
+        "        gw_emit_re_parse_fail(p, start, \"lookahead is not supported (anti-ReDoS)\");\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "    if (c == 'P' && gw_emit_re_peek2(p) == '<') {\n" +
+        "        p->pos += 2;\n" +
+        "        goto named;\n" +
+        "    }\n"
+    out = out +
+        "    if (c == '<') {\n" +
+        "        int d = gw_emit_re_peek2(p);\n" +
+        "        if (d == '=' || d == '!') {\n" +
+        "            gw_emit_re_parse_fail(p, start,\n" +
+        "                            \"lookbehind is not supported (anti-ReDoS)\");\n" +
+        "            return 0;\n" +
+        "        }\n" +
+        "        p->pos++;\n" +
+        "        goto named;\n" +
+        "    }\n" +
+        "    if (c == 'i' || c == 'm' || c == 's' || c == '-') {\n" +
+        "        int set = 0, clear = 0, neg = 0, seen = 0;\n" +
+        "        while (c == 'i' || c == 'm' || c == 's' || c == '-') {\n" +
+        "            if (c == '-') {\n" +
+        "                if (neg) {\n" +
+        "                    gw_emit_re_parse_fail(p, start, \"bad inline flags\");\n" +
+        "                    return 0;\n" +
+        "                }\n" +
+        "                neg = 1;\n" +
+        "            } else {\n" +
+        "                int bit = c == 'i' ? GW_EMIT_RE_F_I : c == 'm' ? GW_EMIT_RE_F_M : GW_EMIT_RE_F_S;\n" +
+        "                if (neg) clear |= bit; else set |= bit;\n" +
+        "                seen = 1;\n" +
+        "            }\n" +
+        "            p->pos++;\n" +
+        "            c = gw_emit_re_peek(p);\n" +
+        "        }\n" +
+        "        if (!seen || (c != ':' && c != ')')) {\n" +
+        "            gw_emit_re_parse_fail(p, start, \"bad inline flags\");\n" +
+        "            return 0;\n" +
+        "        }\n" +
+        "        p->flags = (p->flags | set) & ~clear;\n" +
+        "        p->pos++;\n" +
+        "        *directive = (c == ')');\n" +
+        "        return 1;\n" +
+        "    }\n" +
+        "    gw_emit_re_parse_fail(p, start, \"unsupported group (?...)\");\n" +
+        "    return 0;\n" +
+        "named:\n" +
+        "    /* name is accepted and ignored; groups stay positional */\n"
+    out = out +
+        "    if (!(gw_emit_re_peek(p) == '_' ||\n" +
+        "          (gw_emit_re_peek(p) >= 'A' && gw_emit_re_peek(p) <= 'Z') ||\n" +
+        "          (gw_emit_re_peek(p) >= 'a' && gw_emit_re_peek(p) <= 'z'))) {\n" +
+        "        gw_emit_re_parse_fail(p, start, \"bad group name\");\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "    while (gw_emit_re_peek(p) == '_' ||\n" +
+        "           (gw_emit_re_peek(p) >= 'A' && gw_emit_re_peek(p) <= 'Z') ||\n" +
+        "           (gw_emit_re_peek(p) >= 'a' && gw_emit_re_peek(p) <= 'z') ||\n" +
+        "           (gw_emit_re_peek(p) >= '0' && gw_emit_re_peek(p) <= '9'))\n" +
+        "        p->pos++;\n" +
+        "    if (gw_emit_re_peek(p) != '>') {\n" +
+        "        gw_emit_re_parse_fail(p, start, \"unclosed group name\");\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "    p->pos++;\n" +
+        "    if (++p->ngroups > p->limits.max_groups) {\n" +
+        "        gw_emit_re_parse_limit(p, \"regex: too many capture groups\");\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "    *group = p->ngroups;\n" +
+        "    return 1;\n" +
+        "}\n" +
+        "\n" +
+        "static GwEmitReNode *gw_emit_re_parse_atom(GwEmitReParser *p) {\n" +
+        "    long start = p->pos;\n" +
+        "    int c = gw_emit_re_peek(p);\n" +
+        "    GwEmitReNode *node;\n" +
+        "    if (c == '(') {\n" +
+        "        int saved_flags = p->flags, group = -1, directive = 0;\n" +
+        "        GwEmitReNode *body;\n" +
+        "        p->pos++;\n" +
+        "        if (gw_emit_re_peek(p) == '?') {\n" +
+        "            p->pos++;\n" +
+        "            if (!gw_emit_re_parse_group_head(p, start, &group, &directive))\n" +
+        "                return NULL;\n" +
+        "            if (directive) {\n" +
+        "                node = gw_emit_re_node_new(GW_EMIT_RE_NODE_DIRECTIVE);\n" +
+        "                if (!node) gw_emit_re_parse_oom(p);\n" +
+        "                return node;\n"
+    out = out +
+        "            }\n" +
+        "        } else {\n" +
+        "            if (++p->ngroups > p->limits.max_groups) {\n" +
+        "                gw_emit_re_parse_limit(p, \"regex: too many capture groups\");\n" +
+        "                return NULL;\n" +
+        "            }\n" +
+        "            group = p->ngroups;\n" +
+        "        }\n" +
+        "        if (++p->depth > GW_EMIT_RE_MAX_NESTING) {\n" +
+        "            gw_emit_re_parse_limit(p, \"regex: groups nested too deeply\");\n" +
+        "            return NULL;\n" +
+        "        }\n" +
+        "        body = gw_emit_re_parse_alt(p);\n" +
+        "        p->depth--;\n" +
+        "        p->flags = saved_flags;\n" +
+        "        if (!body) return NULL;\n" +
+        "        if (gw_emit_re_peek(p) != ')') {\n" +
+        "            gw_emit_re_node_free(body);\n" +
+        "            gw_emit_re_parse_fail(p, start, \"unclosed group\");\n" +
+        "            return NULL;\n" +
+        "        }\n" +
+        "        p->pos++;\n" +
+        "        node = gw_emit_re_node_new(GW_EMIT_RE_NODE_GROUP);\n" +
+        "        if (!node) {\n" +
+        "            gw_emit_re_node_free(body);\n" +
+        "            gw_emit_re_parse_oom(p);\n" +
+        "            return NULL;\n" +
+        "        }\n" +
+        "        node->group = group;\n" +
+        "        node->child = body;\n" +
+        "        return node;\n" +
+        "    }\n" +
+        "    if (c == '[') return gw_emit_re_parse_class(p);\n" +
+        "    if (c == '\\\\') {\n" +
+        "        p->pos++;\n" +
+        "        return gw_emit_re_parse_escape(p, start);\n" +
+        "    }\n" +
+        "    if (c == '.' || c == '^' || c == '$') {\n" +
+        "        p->pos++;\n" +
+        "        node = gw_emit_re_node_new(c == '.' ? GW_EMIT_RE_NODE_ANY : GW_EMIT_RE_NODE_ASSERT);\n"
+    out = out +
+        "        if (!node) { gw_emit_re_parse_oom(p); return NULL; }\n" +
+        "        if (c == '.') node->dotall = (p->flags & GW_EMIT_RE_F_S) != 0;\n" +
+        "        else {\n" +
+        "            node->assert_kind = c == '^' ? GW_EMIT_RE_ASSERT_BOL : GW_EMIT_RE_ASSERT_EOL;\n" +
+        "            node->multi = (p->flags & GW_EMIT_RE_F_M) != 0;\n" +
+        "        }\n" +
+        "        return node;\n" +
+        "    }\n" +
+        "    if (c == '*' || c == '+' || c == '?') {\n" +
+        "        char msg[48];\n" +
+        "        snprintf(msg, sizeof msg, \"quantifier '%c' has nothing to repeat\", c);\n" +
+        "        gw_emit_re_parse_fail(p, start, msg);\n" +
+        "        return NULL;\n" +
+        "    }\n" +
+        "    {\n" +
+        "        long cp;\n" +
+        "        int valid, n = gw_emit_re_decode(p->pat + p->pos, p->len - p->pos, &cp,\n" +
+        "                                   &valid);\n" +
+        "        if (!valid) {\n" +
+        "            gw_emit_re_parse_fail(p, start, \"invalid UTF-8 in pattern\");\n" +
+        "            return NULL;\n" +
+        "        }\n" +
+        "        p->pos += n;\n" +
+        "        node = gw_emit_re_node_new(GW_EMIT_RE_NODE_CHAR);\n" +
+        "        if (!node) { gw_emit_re_parse_oom(p); return NULL; }\n" +
+        "        node->cp = cp;\n" +
+        "        node->fold = (p->flags & GW_EMIT_RE_F_I) != 0;\n" +
+        "        return node;\n" +
+        "    }\n" +
+        "}\n" +
+        "\n" +
+        "/* Try {n} {n,} {n,m} at p->pos ('{'). Only called when the next byte\n" +
+        " * is a digit, so a malformed form is an error, while a{,5} and a{x}\n" +
+        " * keep '{' as a literal (handled by the caller not calling us). */\n" +
+        "static int gw_emit_re_parse_brace_quant(GwEmitReParser *p, int *min, int *max) {\n" +
+        "    long start = p->pos;\n" +
+        "    long n = 0, m = -1;\n" +
+        "    p->pos++; /* '{' */\n" +
+        "    while (gw_emit_re_peek(p) >= '0' && gw_emit_re_peek(p) <= '9') {\n" +
+        "        n = n * 10 + (gw_emit_re_peek(p) - '0');\n"
+    out = out +
+        "        if (n > GW_EMIT_RE_MAX_QUANT) {\n" +
+        "            gw_emit_re_parse_limit(p, \"regex: quantifier bound too large (limit 1000)\");\n" +
+        "            return 0;\n" +
+        "        }\n" +
+        "        p->pos++;\n" +
+        "    }\n" +
+        "    if (gw_emit_re_peek(p) == ',') {\n" +
+        "        p->pos++;\n" +
+        "        if (gw_emit_re_peek(p) >= '0' && gw_emit_re_peek(p) <= '9') {\n" +
+        "            m = 0;\n" +
+        "            while (gw_emit_re_peek(p) >= '0' && gw_emit_re_peek(p) <= '9') {\n" +
+        "                m = m * 10 + (gw_emit_re_peek(p) - '0');\n" +
+        "                if (m > GW_EMIT_RE_MAX_QUANT) {\n" +
+        "                    gw_emit_re_parse_limit(p,\n" +
+        "                                     \"regex: quantifier bound too large (limit 1000)\");\n" +
+        "                    return 0;\n" +
+        "                }\n" +
+        "                p->pos++;\n" +
+        "            }\n" +
+        "        }\n" +
+        "    } else {\n" +
+        "        m = n;\n" +
+        "    }\n" +
+        "    if (gw_emit_re_peek(p) != '}') {\n" +
+        "        gw_emit_re_parse_fail(p, start, \"bad {n,m} quantifier\");\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "    p->pos++;\n" +
+        "    if (m >= 0 && n > m) {\n" +
+        "        gw_emit_re_parse_fail(p, start, \"quantifier {n,m} with n greater than m\");\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "    *min = (int)n;\n" +
+        "    *max = (int)m;\n" +
+        "    return 1;\n" +
+        "}\n" +
+        "\n" +
+        "static GwEmitReNode *gw_emit_re_parse_repeat(GwEmitReParser *p) {\n" +
+        "    long start = p->pos;\n" +
+        "    GwEmitReNode *atom = gw_emit_re_parse_atom(p);\n"
+    out = out +
+        "    GwEmitReNode *node;\n" +
+        "    int c, min, max, greedy = 1;\n" +
+        "    if (!atom) return NULL;\n" +
+        "    c = gw_emit_re_peek(p);\n" +
+        "    if (c == '*') { min = 0; max = -1; p->pos++; }\n" +
+        "    else if (c == '+') { min = 1; max = -1; p->pos++; }\n" +
+        "    else if (c == '?') { min = 0; max = 1; p->pos++; }\n" +
+        "    else if (c == '{' && gw_emit_re_peek2(p) >= '0' && gw_emit_re_peek2(p) <= '9') {\n" +
+        "        if (!gw_emit_re_parse_brace_quant(p, &min, &max)) {\n" +
+        "            gw_emit_re_node_free(atom);\n" +
+        "            return NULL;\n" +
+        "        }\n" +
+        "    } else {\n" +
+        "        return atom;\n" +
+        "    }\n" +
+        "    if (atom->type == GW_EMIT_RE_NODE_ASSERT || atom->type == GW_EMIT_RE_NODE_DIRECTIVE) {\n" +
+        "        gw_emit_re_node_free(atom);\n" +
+        "        gw_emit_re_parse_fail(p, start, \"quantifier cannot follow an anchor\");\n" +
+        "        return NULL;\n" +
+        "    }\n" +
+        "    if (gw_emit_re_peek(p) == '?') { greedy = 0; p->pos++; }\n" +
+        "    c = gw_emit_re_peek(p);\n" +
+        "    if (c == '*' || c == '+' || c == '?' ||\n" +
+        "        (c == '{' && gw_emit_re_peek2(p) >= '0' && gw_emit_re_peek2(p) <= '9')) {\n" +
+        "        gw_emit_re_node_free(atom);\n" +
+        "        gw_emit_re_parse_fail(p, p->pos,\n" +
+        "                        \"double quantifier (possessive quantifiers are not supported)\");\n" +
+        "        return NULL;\n" +
+        "    }\n" +
+        "    node = gw_emit_re_node_new(GW_EMIT_RE_NODE_REPEAT);\n" +
+        "    if (!node) {\n" +
+        "        gw_emit_re_node_free(atom);\n" +
+        "        gw_emit_re_parse_oom(p);\n" +
+        "        return NULL;\n" +
+        "    }\n" +
+        "    node->child = atom;\n" +
+        "    node->min = min;\n" +
+        "    node->max = max;\n" +
+        "    node->greedy = greedy;\n" +
+        "    return node;\n"
+    out = out +
+        "}\n" +
+        "\n" +
+        "static GwEmitReNode *gw_emit_re_parse_concat(GwEmitReParser *p) {\n" +
+        "    GwEmitReNode *node = NULL;\n" +
+        "    while (p->pos < p->len && gw_emit_re_peek(p) != ')' && gw_emit_re_peek(p) != '|') {\n" +
+        "        GwEmitReNode *item = gw_emit_re_parse_repeat(p);\n" +
+        "        if (!item) {\n" +
+        "            gw_emit_re_node_free(node);\n" +
+        "            return NULL;\n" +
+        "        }\n" +
+        "        if (!node) {\n" +
+        "            node = item;\n" +
+        "        } else {\n" +
+        "            if (node->type != GW_EMIT_RE_NODE_CONCAT) {\n" +
+        "                GwEmitReNode *cat = gw_emit_re_node_new(GW_EMIT_RE_NODE_CONCAT);\n" +
+        "                if (!cat || !gw_emit_re_node_add(cat, node)) {\n" +
+        "                    gw_emit_re_node_free(cat);\n" +
+        "                    gw_emit_re_node_free(node);\n" +
+        "                    gw_emit_re_node_free(item);\n" +
+        "                    gw_emit_re_parse_oom(p);\n" +
+        "                    return NULL;\n" +
+        "                }\n" +
+        "                node = cat;\n" +
+        "            }\n" +
+        "            if (!gw_emit_re_node_add(node, item)) {\n" +
+        "                gw_emit_re_node_free(node);\n" +
+        "                gw_emit_re_node_free(item);\n" +
+        "                gw_emit_re_parse_oom(p);\n" +
+        "                return NULL;\n" +
+        "            }\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if (!node) {\n" +
+        "        node = gw_emit_re_node_new(GW_EMIT_RE_NODE_EMPTY);\n" +
+        "        if (!node) gw_emit_re_parse_oom(p);\n" +
+        "    }\n" +
+        "    return node;\n" +
+        "}\n" +
+        "\n" +
+        "static GwEmitReNode *gw_emit_re_parse_alt(GwEmitReParser *p) {\n"
+    out = out +
+        "    GwEmitReNode *first = gw_emit_re_parse_concat(p);\n" +
+        "    GwEmitReNode *alt;\n" +
+        "    if (!first) return NULL;\n" +
+        "    if (gw_emit_re_peek(p) != '|') return first;\n" +
+        "    alt = gw_emit_re_node_new(GW_EMIT_RE_NODE_ALT);\n" +
+        "    if (!alt || !gw_emit_re_node_add(alt, first)) {\n" +
+        "        gw_emit_re_node_free(alt);\n" +
+        "        gw_emit_re_node_free(first);\n" +
+        "        gw_emit_re_parse_oom(p);\n" +
+        "        return NULL;\n" +
+        "    }\n" +
+        "    while (gw_emit_re_peek(p) == '|') {\n" +
+        "        GwEmitReNode *branch;\n" +
+        "        p->pos++;\n" +
+        "        branch = gw_emit_re_parse_concat(p);\n" +
+        "        if (!branch || !gw_emit_re_node_add(alt, branch)) {\n" +
+        "            gw_emit_re_node_free(branch);\n" +
+        "            gw_emit_re_node_free(alt);\n" +
+        "            if (!p->err_code) gw_emit_re_parse_oom(p);\n" +
+        "            return NULL;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return alt;\n" +
+        "}\n" +
+        "\n" +
+        "/* ---------------- compiler: AST -> Thompson instructions ---------------- */\n" +
+        "\n" +
+        "enum {\n" +
+        "    GW_EMIT_RE_OP_CHAR, GW_EMIT_RE_OP_ANY, GW_EMIT_RE_OP_CLASS, GW_EMIT_RE_OP_SPLIT, GW_EMIT_RE_OP_JMP,\n" +
+        "    GW_EMIT_RE_OP_SAVE, GW_EMIT_RE_OP_ASSERT, GW_EMIT_RE_OP_MATCH\n" +
+        "};\n" +
+        "\n" +
+        "typedef struct {\n" +
+        "    int op;\n" +
+        "    int x, y;    /* SPLIT/JMP targets; SAVE slot; ASSERT kind; CLASS idx */\n" +
+        "    long cp;     /* CHAR */\n" +
+        "    int fold;    /* CHAR/CLASS */\n" +
+        "    int dotall;  /* ANY */\n" +
+        "    int multi;   /* ASSERT BOL/EOL */\n" +
+        "    const unsigned char *ascii; /* CLASS: raw membership table */\n"
+    out = out +
+        "    int negate;                 /* CLASS */\n" +
+        "} GwEmitReInst;\n" +
+        "\n" +
+        "/* Epsilon closure of one pc: consuming/match pcs reachable without\n" +
+        " * input, in priority order, with the SAVE slots to stamp. Built once\n" +
+        " * at compile time (depends only on the program) and shared read-only\n" +
+        " * by every VM run; closures through ASSERT (position-dependent) or\n" +
+        " * with >8 saves are dynamic and use the recursive path. */\n" +
+        "typedef struct {\n" +
+        "    int pc;\n" +
+        "    int nsaves;\n" +
+        "    int saves[8];\n" +
+        "} GwEmitReClosureEntry;\n" +
+        "typedef struct {\n" +
+        "    GwEmitReClosureEntry *entries;\n" +
+        "    int n;\n" +
+        "    int dynamic;\n" +
+        "    int charge; /* step-budget charge for one addthread call */\n" +
+        "} GwEmitReClosure;\n" +
+        "\n" +
+        "/* Deterministic sequence fast path: a concat of quantified ASCII\n" +
+        " * char/class atoms (min >= 1, no groups/alternation/asserts) whose\n" +
+        " * neighbouring byte sets are disjoint. Then every atom boundary in a\n" +
+        " * match is forced to a run end, so leftmost-first Pike semantics\n" +
+        " * reduce to run scanning: O(text x atoms), no backtracking, and the\n" +
+        " * greedy/lazy choice only matters for the last atom (greedy takes\n" +
+        " * the longest allowed run prefix, lazy the minimum). Anything else\n" +
+        " * keeps the Pike VM below. */\n" +
+        "typedef struct {\n" +
+        "    unsigned char set[256]; /* bytes >= 128 are never in the set */\n" +
+        "    int min, max;           /* max -1 = unbounded */\n" +
+        "    int greedy;\n" +
+        "} GwEmitReSeqAtom;\n" +
+        "\n" +
+        "struct gw_emit_re_prog {\n" +
+        "    GwEmitReInst *inst;\n" +
+        "    int ninst;\n" +
+        "    GwEmitReClass *classes;\n" +
+        "    int nclasses;\n" +
+        "    int ngroups;\n"
+    out = out +
+        "    gw_emit_re_limits limits;\n" +
+        "    int req_byte; /* mandatory ASCII byte at fixed offset, or -1 */\n" +
+        "    long req_off;\n" +
+        "    GwEmitReClosure *closures;\n" +
+        "    GwEmitReClosureEntry *entries_pool;\n" +
+        "    unsigned char first_ascii[128];\n" +
+        "    unsigned char first_table[256]; /* first_ascii + stop on >= 128 */\n" +
+        "    int first_any;\n" +
+        "    int all_static; /* no dynamic closure: fast addthread everywhere */\n" +
+        "    int start_pcs[16];\n" +
+        "    int nstart; /* -1 = dynamic/too many: never skip injection */\n" +
+        "    GwEmitReSeqAtom *seq; /* non-NULL: deterministic sequence fast path */\n" +
+        "    int nseq;\n" +
+        "};\n" +
+        "\n" +
+        "typedef struct {\n" +
+        "    GwEmitReInst *inst;\n" +
+        "    int ninst, cap;\n" +
+        "    int max_prog;\n" +
+        "    int req_byte;\n" +
+        "    long req_off;\n" +
+        "    int depth;\n" +
+        "    char *err;\n" +
+        "    long err_cap;\n" +
+        "    int err_code;\n" +
+        "} GwEmitReCompiler;\n" +
+        "\n" +
+        "static int gw_emit_re_emit(GwEmitReCompiler *c, int op) {\n" +
+        "    GwEmitReInst *in;\n" +
+        "    if (c->err_code) return -1;\n" +
+        "    if (c->ninst >= c->max_prog) {\n" +
+        "        c->err_code = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "        gw_emit_re_set_err(c->err, c->err_cap,\n" +
+        "                     \"regex: pattern compiles too large (instruction limit; \"\n" +
+        "                     \"quantifier expansion counts)\");\n" +
+        "        return -1;\n" +
+        "    }\n" +
+        "    if (c->ninst == c->cap) {\n" +
+        "        int cap = c->cap ? c->cap * 2 : 64;\n" +
+        "        GwEmitReInst *v = realloc(c->inst, (size_t)cap * sizeof *v);\n"
+    out = out +
+        "        if (!v) {\n" +
+        "            c->err_code = GW_EMIT_RE_ERR_NOMEM;\n" +
+        "            gw_emit_re_set_err(c->err, c->err_cap, \"regex: out of memory\");\n" +
+        "            return -1;\n" +
+        "        }\n" +
+        "        c->inst = v;\n" +
+        "        c->cap = cap;\n" +
+        "    }\n" +
+        "    in = &c->inst[c->ninst];\n" +
+        "    memset(in, 0, sizeof *in);\n" +
+        "    in->op = op;\n" +
+        "    return c->ninst++;\n" +
+        "}\n" +
+        "\n" +
+        "static int gw_emit_re_compile_node(GwEmitReCompiler *c, GwEmitReNode *node);\n" +
+        "\n" +
+        "/* (child)* with priority order by greediness. */\n" +
+        "static int gw_emit_re_compile_star(GwEmitReCompiler *c, GwEmitReNode *child, int greedy) {\n" +
+        "    int split = gw_emit_re_emit(c, GW_EMIT_RE_OP_SPLIT);\n" +
+        "    int body, jmp;\n" +
+        "    if (split < 0) return 0;\n" +
+        "    body = c->ninst;\n" +
+        "    if (!gw_emit_re_compile_node(c, child)) return 0;\n" +
+        "    jmp = gw_emit_re_emit(c, GW_EMIT_RE_OP_JMP);\n" +
+        "    if (jmp < 0) return 0;\n" +
+        "    c->inst[jmp].x = split;\n" +
+        "    c->inst[split].x = greedy ? body : c->ninst;\n" +
+        "    c->inst[split].y = greedy ? c->ninst : body;\n" +
+        "    return 1;\n" +
+        "}\n" +
+        "\n" +
+        "/* Nested optionals: (child (child ...)?)? -- k copies at most, in\n" +
+        " * order, so {n,m} captures and priority match a real repeat. */\n" +
+        "static int gw_emit_re_compile_opt(GwEmitReCompiler *c, GwEmitReNode *child, int k,\n" +
+        "                            int greedy) {\n" +
+        "    int split, body;\n" +
+        "    if (k == 0) return 1;\n" +
+        "    if (++c->depth > 4096) {\n" +
+        "        c->err_code = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "        gw_emit_re_set_err(c->err, c->err_cap, \"regex: pattern nested too deeply\");\n"
+    out = out +
+        "        return 0;\n" +
+        "    }\n" +
+        "    split = gw_emit_re_emit(c, GW_EMIT_RE_OP_SPLIT);\n" +
+        "    if (split < 0) { c->depth--; return 0; }\n" +
+        "    body = c->ninst;\n" +
+        "    if (!gw_emit_re_compile_node(c, child) ||\n" +
+        "        !gw_emit_re_compile_opt(c, child, k - 1, greedy)) {\n" +
+        "        c->depth--;\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "    c->inst[split].x = greedy ? body : c->ninst;\n" +
+        "    c->inst[split].y = greedy ? c->ninst : body;\n" +
+        "    c->depth--;\n" +
+        "    return 1;\n" +
+        "}\n" +
+        "\n" +
+        "static int gw_emit_re_compile_node(GwEmitReCompiler *c, GwEmitReNode *node) {\n" +
+        "    int pc, i;\n" +
+        "    if (c->err_code) return 0;\n" +
+        "    if (++c->depth > 4096) {\n" +
+        "        c->err_code = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "        gw_emit_re_set_err(c->err, c->err_cap, \"regex: pattern nested too deeply\");\n" +
+        "        c->depth--;\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "    switch (node->type) {\n" +
+        "    case GW_EMIT_RE_NODE_EMPTY:\n" +
+        "    case GW_EMIT_RE_NODE_DIRECTIVE:\n" +
+        "        break;\n" +
+        "    case GW_EMIT_RE_NODE_CHAR:\n" +
+        "        pc = gw_emit_re_emit(c, GW_EMIT_RE_OP_CHAR);\n" +
+        "        if (pc < 0) goto fail;\n" +
+        "        c->inst[pc].cp = node->cp;\n" +
+        "        c->inst[pc].fold = node->fold;\n" +
+        "        break;\n" +
+        "    case GW_EMIT_RE_NODE_ANY:\n" +
+        "        pc = gw_emit_re_emit(c, GW_EMIT_RE_OP_ANY);\n" +
+        "        if (pc < 0) goto fail;\n" +
+        "        c->inst[pc].dotall = node->dotall;\n" +
+        "        break;\n"
+    out = out +
+        "    case GW_EMIT_RE_NODE_CLASS:\n" +
+        "        pc = gw_emit_re_emit(c, GW_EMIT_RE_OP_CLASS);\n" +
+        "        if (pc < 0) goto fail;\n" +
+        "        c->inst[pc].x = node->cls;\n" +
+        "        c->inst[pc].fold = node->fold;\n" +
+        "        break;\n" +
+        "    case GW_EMIT_RE_NODE_ASSERT:\n" +
+        "        pc = gw_emit_re_emit(c, GW_EMIT_RE_OP_ASSERT);\n" +
+        "        if (pc < 0) goto fail;\n" +
+        "        c->inst[pc].x = node->assert_kind;\n" +
+        "        c->inst[pc].multi = node->multi;\n" +
+        "        break;\n" +
+        "    case GW_EMIT_RE_NODE_CONCAT:\n" +
+        "        for (i = 0; i < node->nkids; i++)\n" +
+        "            if (!gw_emit_re_compile_node(c, node->kids[i])) goto fail;\n" +
+        "        break;\n" +
+        "    case GW_EMIT_RE_NODE_ALT: {\n" +
+        "        int *jmps = malloc((size_t)node->nkids * sizeof *jmps);\n" +
+        "        int njmps = 0;\n" +
+        "        if (!jmps) {\n" +
+        "            c->err_code = GW_EMIT_RE_ERR_NOMEM;\n" +
+        "            gw_emit_re_set_err(c->err, c->err_cap, \"regex: out of memory\");\n" +
+        "            goto fail;\n" +
+        "        }\n" +
+        "        for (i = 0; i < node->nkids; i++) {\n" +
+        "            if (i + 1 < node->nkids) {\n" +
+        "                int split = gw_emit_re_emit(c, GW_EMIT_RE_OP_SPLIT);\n" +
+        "                int jmp;\n" +
+        "                if (split < 0) { free(jmps); goto fail; }\n" +
+        "                c->inst[split].x = c->ninst; /* this branch first */\n" +
+        "                if (!gw_emit_re_compile_node(c, node->kids[i])) {\n" +
+        "                    free(jmps);\n" +
+        "                    goto fail;\n" +
+        "                }\n" +
+        "                jmp = gw_emit_re_emit(c, GW_EMIT_RE_OP_JMP);\n" +
+        "                if (jmp < 0) { free(jmps); goto fail; }\n" +
+        "                jmps[njmps++] = jmp;\n" +
+        "                c->inst[split].y = c->ninst; /* next branch */\n" +
+        "            } else {\n" +
+        "                if (!gw_emit_re_compile_node(c, node->kids[i])) {\n"
+    out = out +
+        "                    free(jmps);\n" +
+        "                    goto fail;\n" +
+        "                }\n" +
+        "            }\n" +
+        "        }\n" +
+        "        for (i = 0; i < njmps; i++) c->inst[jmps[i]].x = c->ninst;\n" +
+        "        free(jmps);\n" +
+        "        break;\n" +
+        "    }\n" +
+        "    case GW_EMIT_RE_NODE_GROUP:\n" +
+        "        if (node->group >= 0) {\n" +
+        "            pc = gw_emit_re_emit(c, GW_EMIT_RE_OP_SAVE);\n" +
+        "            if (pc < 0) goto fail;\n" +
+        "            c->inst[pc].x = 2 * node->group;\n" +
+        "        }\n" +
+        "        if (!gw_emit_re_compile_node(c, node->child)) goto fail;\n" +
+        "        if (node->group >= 0) {\n" +
+        "            pc = gw_emit_re_emit(c, GW_EMIT_RE_OP_SAVE);\n" +
+        "            if (pc < 0) goto fail;\n" +
+        "            c->inst[pc].x = 2 * node->group + 1;\n" +
+        "        }\n" +
+        "        break;\n" +
+        "    case GW_EMIT_RE_NODE_REPEAT:\n" +
+        "        for (i = 0; i < node->min; i++)\n" +
+        "            if (!gw_emit_re_compile_node(c, node->child)) goto fail;\n" +
+        "        if (node->max < 0) {\n" +
+        "            if (!gw_emit_re_compile_star(c, node->child, node->greedy)) goto fail;\n" +
+        "        } else if (!gw_emit_re_compile_opt(c, node->child, node->max - node->min,\n" +
+        "                                     node->greedy)) {\n" +
+        "            goto fail;\n" +
+        "        }\n" +
+        "        break;\n" +
+        "    }\n" +
+        "    c->depth--;\n" +
+        "    return 1;\n" +
+        "fail:\n" +
+        "    c->depth--;\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "\n"
+    out = out +
+        "static gw_emit_re_limits gw_emit_re_clamp_limits(const gw_emit_re_limits *in) {\n" +
+        "    gw_emit_re_limits lim = in ? *in : gw_emit_re_default_limits;\n" +
+        "    if (lim.max_pattern <= 0 || lim.max_pattern > 1024L * 1024)\n" +
+        "        lim.max_pattern = GW_EMIT_RE_MAX_PATTERN;\n" +
+        "    if (lim.max_text <= 0 || lim.max_text > 256L * 1024 * 1024)\n" +
+        "        lim.max_text = GW_EMIT_RE_MAX_TEXT;\n" +
+        "    if (lim.max_prog <= 0 || lim.max_prog > 65536)\n" +
+        "        lim.max_prog = GW_EMIT_RE_MAX_PROG;\n" +
+        "    if (lim.max_groups < 0 || lim.max_groups > GW_EMIT_RE_MAX_GROUPS)\n" +
+        "        lim.max_groups = GW_EMIT_RE_MAX_GROUPS;\n" +
+        "    if (lim.max_steps <= 0) lim.max_steps = GW_EMIT_RE_MAX_STEPS;\n" +
+        "    if (lim.max_matches <= 0) lim.max_matches = GW_EMIT_RE_MAX_MATCHES;\n" +
+        "    if (lim.max_output <= 0 || lim.max_output > 1024L * 1024 * 1024)\n" +
+        "        lim.max_output = GW_EMIT_RE_MAX_OUTPUT;\n" +
+        "    return lim;\n" +
+        "}\n" +
+        "\n" +
+        "static long gw_emit_re_exact_len(GwEmitReNode *n) {\n" +
+        "    switch (n->type) {\n" +
+        "    case GW_EMIT_RE_NODE_CHAR: return n->cp < 128 ? 1 : -1;\n" +
+        "    case GW_EMIT_RE_NODE_CLASS: return n->cp ? 1 : -1;\n" +
+        "    case GW_EMIT_RE_NODE_ANY: return -1;\n" +
+        "    case GW_EMIT_RE_NODE_ASSERT: case GW_EMIT_RE_NODE_EMPTY: case GW_EMIT_RE_NODE_DIRECTIVE: return 0;\n" +
+        "    case GW_EMIT_RE_NODE_GROUP: return gw_emit_re_exact_len(n->child);\n" +
+        "    case GW_EMIT_RE_NODE_CONCAT: {\n" +
+        "        long total = 0;\n" +
+        "        for (int i = 0; i < n->nkids; i++) {\n" +
+        "            long k = gw_emit_re_exact_len(n->kids[i]);\n" +
+        "            if (k < 0) return -1;\n" +
+        "            total += k;\n" +
+        "        }\n" +
+        "        return total;\n" +
+        "    }\n" +
+        "    case GW_EMIT_RE_NODE_ALT: {\n" +
+        "        long first = -1;\n" +
+        "        for (int i = 0; i < n->nkids; i++) {\n" +
+        "            long k = gw_emit_re_exact_len(n->kids[i]);\n" +
+        "            if (k < 0 || (first >= 0 && k != first)) return -1;\n" +
+        "            first = k;\n" +
+        "        }\n"
+    out = out +
+        "        return first;\n" +
+        "    }\n" +
+        "    case GW_EMIT_RE_NODE_REPEAT: {\n" +
+        "        if (n->min != n->max) return -1;\n" +
+        "        long k = gw_emit_re_exact_len(n->child);\n" +
+        "        return k < 0 ? -1 : k * n->min;\n" +
+        "    }\n" +
+        "    }\n" +
+        "    return -1;\n" +
+        "}\n" +
+        "static void gw_emit_re_find_req(GwEmitReNode *n, long off, int *best_byte,\n" +
+        "                          long *best_off, int *best_score) {\n" +
+        "    if (off < 0) return;\n" +
+        "    switch (n->type) {\n" +
+        "    case GW_EMIT_RE_NODE_CHAR:\n" +
+        "        if (n->cp < 128 && !n->fold) {\n" +
+        "            int c = (int)n->cp;\n" +
+        "            int score = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||\n" +
+        "                        (c >= 'A' && c <= 'Z') ? 1 : c == ' ' ? 2 : 3;\n" +
+        "            if (score > *best_score) {\n" +
+        "                *best_score = score; *best_byte = c; *best_off = off;\n" +
+        "            }\n" +
+        "        }\n" +
+        "        break;\n" +
+        "    case GW_EMIT_RE_NODE_GROUP:\n" +
+        "        gw_emit_re_find_req(n->child, off, best_byte, best_off, best_score);\n" +
+        "        break;\n" +
+        "    case GW_EMIT_RE_NODE_REPEAT:\n" +
+        "        if (n->min >= 1)\n" +
+        "            gw_emit_re_find_req(n->child, off, best_byte, best_off, best_score);\n" +
+        "        break;\n" +
+        "    case GW_EMIT_RE_NODE_CONCAT:\n" +
+        "        for (int i = 0; i < n->nkids; i++) {\n" +
+        "            gw_emit_re_find_req(n->kids[i], off, best_byte, best_off, best_score);\n" +
+        "            long k = gw_emit_re_exact_len(n->kids[i]);\n" +
+        "            if (k < 0) break;\n" +
+        "            off += k;\n" +
+        "        }\n" +
+        "        break;\n" +
+        "    default: break;\n"
+    out = out +
+        "    }\n" +
+        "}\n" +
+        "\n" +
+        "/* Compile-time tables: first-byte prefilter, epsilon closures, and\n" +
+        " * per-instruction class tables. They depend only on the program, so\n" +
+        " * building them once here (instead of per VM run) keeps repeated\n" +
+        " * searches cheap and lets every thread share them read-only.\n" +
+        " * First-byte set: ASCII codepoints a new start thread could consume;\n" +
+        " * ANY/MATCH/ASSERT or a class that can match >=128 disables it\n" +
+        " * (first_any). Negated classes contribute their complement: the raw\n" +
+        " * ranges alone would skip starts the class actually matches. This\n" +
+        " * only skips injecting a start thread that would die on this\n" +
+        " * codepoint anyway; Pike VM order and captures are unchanged. */\n" +
+        "static int gw_emit_re_prog_build_tables(gw_emit_re_prog *prog) {\n" +
+        "    int ninst = prog->ninst;\n" +
+        "    int ncaps = 2 * (prog->ngroups + 1);\n" +
+        "    int step_cost = 1 + ncaps / 8;\n" +
+        "    int i;\n" +
+        "    for (i = 0; i < ninst; i++) {\n" +
+        "        GwEmitReInst *in = &prog->inst[i];\n" +
+        "        if (in->op == GW_EMIT_RE_OP_CLASS) {\n" +
+        "            in->ascii = prog->classes[in->x].ascii_eff;\n" +
+        "            in->negate = prog->classes[in->x].negate;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    {\n" +
+        "        int *seen = calloc((size_t)ninst, sizeof(int));\n" +
+        "        int *stack = malloc((size_t)ninst * sizeof(int));\n" +
+        "        if (!seen || !stack) { free(seen); free(stack); return 0; }\n" +
+        "        int sp2 = 0; stack[sp2++] = 0;\n" +
+        "        while (sp2) {\n" +
+        "            int pc = stack[--sp2];\n" +
+        "            if (pc < 0 || pc >= ninst || seen[pc]) continue;\n" +
+        "            seen[pc] = 1;\n" +
+        "            const GwEmitReInst *in = &prog->inst[pc];\n" +
+        "            if (in->op == GW_EMIT_RE_OP_JMP) stack[sp2++] = in->x;\n" +
+        "            else if (in->op == GW_EMIT_RE_OP_SPLIT) { stack[sp2++] = in->x; stack[sp2++] = in->y; }\n" +
+        "            else if (in->op == GW_EMIT_RE_OP_SAVE) stack[sp2++] = pc + 1;\n" +
+        "            else if (in->op == GW_EMIT_RE_OP_CHAR) {\n" +
+        "                if (in->cp < 128) {\n"
+    out = out +
+        "                    prog->first_ascii[in->cp] = 1;\n" +
+        "                    if (in->fold) {\n" +
+        "                        if (in->cp >= 97 && in->cp <= 122) prog->first_ascii[in->cp - 32] = 1;\n" +
+        "                        if (in->cp >= 65 && in->cp <= 90) prog->first_ascii[in->cp + 32] = 1;\n" +
+        "                    }\n" +
+        "                } else prog->first_any = 1;\n" +
+        "            } else if (in->op == GW_EMIT_RE_OP_CLASS) {\n" +
+        "                const GwEmitReClass *cls = &prog->classes[in->x];\n" +
+        "                for (int c = 0; c < 128; c++)\n" +
+        "                    if (gw_emit_re_class_match(cls, c, in->fold))\n" +
+        "                        prog->first_ascii[c] = 1;\n" +
+        "                if (cls->negate) prog->first_any = 1;\n" +
+        "                for (int r = 0; r < cls->nranges; r++)\n" +
+        "                    if (cls->ranges[r].hi >= 128) prog->first_any = 1;\n" +
+        "            } else prog->first_any = 1;\n" +
+        "        }\n" +
+        "        free(seen); free(stack);\n" +
+        "    }\n" +
+        "    prog->closures = calloc((size_t)ninst, sizeof(GwEmitReClosure));\n" +
+        "    if (!prog->closures) return 0;\n" +
+        "    prog->all_static = 1;\n" +
+        "    for (int start = 0; start < ninst; start++) {\n" +
+        "        GwEmitReClosure *cl = &prog->closures[start];\n" +
+        "        int *seen = calloc((size_t)ninst, sizeof(int));\n" +
+        "        typedef struct { int pc; int nsaves; int saves[8]; } Item;\n" +
+        "        Item *stack = malloc((size_t)(ninst * 2 + 16) * sizeof(Item));\n" +
+        "        if (!seen || !stack) { free(seen); free(stack); return 0; }\n" +
+        "        int sp2 = 0;\n" +
+        "        stack[sp2].pc = start; stack[sp2].nsaves = 0; sp2++;\n" +
+        "        while (sp2) {\n" +
+        "            Item it = stack[--sp2];\n" +
+        "            int pc = it.pc;\n" +
+        "            if (pc < 0 || pc >= ninst) { cl->dynamic = 1; continue; }\n" +
+        "            if (seen[pc]) continue;\n" +
+        "            seen[pc] = 1;\n" +
+        "            const GwEmitReInst *in = &prog->inst[pc];\n" +
+        "            if (in->op == GW_EMIT_RE_OP_JMP) {\n" +
+        "                stack[sp2] = it; stack[sp2].pc = in->x; sp2++;\n" +
+        "            } else if (in->op == GW_EMIT_RE_OP_SPLIT) {\n" +
+        "                stack[sp2] = it; stack[sp2].pc = in->y; sp2++;\n"
+    out = out +
+        "                stack[sp2] = it; stack[sp2].pc = in->x; sp2++;\n" +
+        "            } else if (in->op == GW_EMIT_RE_OP_SAVE) {\n" +
+        "                if (it.nsaves >= 8) { cl->dynamic = 1; continue; }\n" +
+        "                stack[sp2] = it; stack[sp2].pc = pc + 1;\n" +
+        "                stack[sp2].saves[it.nsaves] = in->x;\n" +
+        "                stack[sp2].nsaves = it.nsaves + 1; sp2++;\n" +
+        "            } else if (in->op == GW_EMIT_RE_OP_ASSERT) {\n" +
+        "                cl->dynamic = 1;\n" +
+        "            } else {\n" +
+        "                GwEmitReClosureEntry *e = realloc(cl->entries,\n" +
+        "                    (size_t)(cl->n + 1) * sizeof *e);\n" +
+        "                if (!e) { free(seen); free(stack); return 0; }\n" +
+        "                cl->entries = e;\n" +
+        "                e = &cl->entries[cl->n++];\n" +
+        "                e->pc = pc; e->nsaves = it.nsaves;\n" +
+        "                for (int k = 0; k < it.nsaves; k++) e->saves[k] = it.saves[k];\n" +
+        "            }\n" +
+        "            if (sp2 > ninst * 2 + 8) { cl->dynamic = 1; break; }\n" +
+        "        }\n" +
+        "        free(seen); free(stack);\n" +
+        "        if (cl->dynamic) {\n" +
+        "            free(cl->entries); cl->entries = NULL; cl->n = 0;\n" +
+        "            prog->all_static = 0;\n" +
+        "        }\n" +
+        "        cl->charge = step_cost * (cl->n + 1);\n" +
+        "    }\n" +
+        "    /* Flatten every closure entries array into one pool so the VM\n" +
+        "     * hot loop touches one allocation instead of one per pc. */\n" +
+        "    {\n" +
+        "        long total = 0, at = 0;\n" +
+        "        for (i = 0; i < ninst; i++) total += prog->closures[i].n;\n" +
+        "        if (total > 0) {\n" +
+        "            prog->entries_pool = malloc((size_t)total * sizeof(GwEmitReClosureEntry));\n" +
+        "            if (!prog->entries_pool) return 0;\n" +
+        "            for (i = 0; i < ninst; i++) {\n" +
+        "                GwEmitReClosure *cl = &prog->closures[i];\n" +
+        "                if (cl->n > 0) {\n" +
+        "                    memcpy(prog->entries_pool + at, cl->entries,\n" +
+        "                           (size_t)cl->n * sizeof(GwEmitReClosureEntry));\n" +
+        "                    free(cl->entries);\n"
+    out = out +
+        "                    cl->entries = prog->entries_pool + at;\n" +
+        "                    at += cl->n;\n" +
+        "                } else cl->entries = NULL;\n" +
+        "            }\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if (prog->closures[0].dynamic || prog->closures[0].n > 16)\n" +
+        "        prog->nstart = -1;\n" +
+        "    else {\n" +
+        "        prog->nstart = prog->closures[0].n;\n" +
+        "        for (i = 0; i < prog->nstart; i++)\n" +
+        "            prog->start_pcs[i] = prog->closures[0].entries[i].pc;\n" +
+        "    }\n" +
+        "    for (i = 0; i < 128; i++) prog->first_table[i] = prog->first_ascii[i];\n" +
+        "    for (i = 128; i < 256; i++) prog->first_table[i] = 1;\n" +
+        "    return 1;\n" +
+        "}\n" +
+        "\n" +
+        "/* Build the deterministic-sequence descriptor from the AST, or leave\n" +
+        " * prog->seq NULL when the pattern is not eligible (see GwEmitReSeqAtom).\n" +
+        " * Classes must be positive ASCII-only (node->cp == 1, set by the\n" +
+        " * parser); a negated or non-ASCII class could match a codepoint the\n" +
+        " * byte scanner would skip, so it stays on the Pike VM. */\n" +
+        "static int gw_emit_re_seq_atom(GwEmitReNode *node, const GwEmitReClass *classes,\n" +
+        "                         GwEmitReSeqAtom *atom) {\n" +
+        "    GwEmitReNode *inner = node;\n" +
+        "    atom->min = 1;\n" +
+        "    atom->max = 1;\n" +
+        "    atom->greedy = 1;\n" +
+        "    if (node->type == GW_EMIT_RE_NODE_REPEAT) {\n" +
+        "        if (node->min < 1) return 0;\n" +
+        "        atom->min = node->min;\n" +
+        "        atom->max = node->max;\n" +
+        "        atom->greedy = node->greedy;\n" +
+        "        inner = node->child;\n" +
+        "    }\n" +
+        "    memset(atom->set, 0, sizeof atom->set);\n" +
+        "    if (inner->type == GW_EMIT_RE_NODE_CHAR) {\n" +
+        "        if (inner->cp < 0 || inner->cp >= 128) return 0;\n" +
+        "        atom->set[inner->cp] = 1;\n"
+    out = out +
+        "        if (inner->fold) {\n" +
+        "            atom->set[gw_emit_re_fold(inner->cp)] = 1;\n" +
+        "            atom->set[gw_emit_re_unfold(inner->cp)] = 1;\n" +
+        "        }\n" +
+        "        return 1;\n" +
+        "    }\n" +
+        "    if (inner->type == GW_EMIT_RE_NODE_CLASS) {\n" +
+        "        const GwEmitReClass *cls = &classes[inner->cls];\n" +
+        "        int any = 0;\n" +
+        "        if (!inner->cp) return 0; /* negated or non-ASCII class */\n" +
+        "        for (int c = 0; c < 128; c++)\n" +
+        "            if (gw_emit_re_class_match(cls, c, inner->fold)) {\n" +
+        "                atom->set[c] = 1;\n" +
+        "                any = 1;\n" +
+        "            }\n" +
+        "        return any;\n" +
+        "    }\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "\n" +
+        "static int gw_emit_re_seq_collect(GwEmitReNode *node, const GwEmitReClass *classes,\n" +
+        "                            GwEmitReSeqAtom *atoms, int *n, int cap) {\n" +
+        "    if (node->type == GW_EMIT_RE_NODE_EMPTY ||\n" +
+        "        node->type == GW_EMIT_RE_NODE_DIRECTIVE)\n" +
+        "        return 1;\n" +
+        "    if (node->type == GW_EMIT_RE_NODE_CONCAT) {\n" +
+        "        for (int i = 0; i < node->nkids; i++)\n" +
+        "            if (!gw_emit_re_seq_collect(node->kids[i], classes, atoms, n, cap))\n" +
+        "                return 0;\n" +
+        "        return 1;\n" +
+        "    }\n" +
+        "    if (node->type == GW_EMIT_RE_NODE_GROUP && node->group < 0)\n" +
+        "        return gw_emit_re_seq_collect(node->child, classes, atoms, n, cap);\n" +
+        "    if (*n >= cap) return 0;\n" +
+        "    if (!gw_emit_re_seq_atom(node, classes, &atoms[*n])) return 0;\n" +
+        "    (*n)++;\n" +
+        "    return 1;\n" +
+        "}\n" +
+        "\n" +
+        "static void gw_emit_re_prog_build_seq(gw_emit_re_prog *prog, GwEmitReNode *ast) {\n"
+    out = out +
+        "    GwEmitReSeqAtom atoms[32];\n" +
+        "    int n = 0;\n" +
+        "    if (prog->ngroups != 0 || !ast) return;\n" +
+        "    if (!gw_emit_re_seq_collect(ast, prog->classes, atoms, &n, 32) || n == 0)\n" +
+        "        return;\n" +
+        "    for (int i = 1; i < n; i++)\n" +
+        "        for (int c = 0; c < 128; c++)\n" +
+        "            if (atoms[i - 1].set[c] && atoms[i].set[c]) return;\n" +
+        "    prog->seq = malloc((size_t)n * sizeof *prog->seq);\n" +
+        "    if (!prog->seq) return; /* OOM here only loses the fast path */\n" +
+        "    memcpy(prog->seq, atoms, (size_t)n * sizeof *prog->seq);\n" +
+        "    prog->nseq = n;\n" +
+        "}\n" +
+        "\n" +
+        "int gw_emit_re_compile_ex(const char *pattern, long pattern_len,\n" +
+        "                    const char *flags, long flags_len,\n" +
+        "                    const gw_emit_re_limits *limits,\n" +
+        "                    gw_emit_re_prog **out, char *err, long err_cap) {\n" +
+        "    GwEmitReParser p;\n" +
+        "    GwEmitReCompiler c;\n" +
+        "    GwEmitReNode *ast = NULL;\n" +
+        "    gw_emit_re_prog *prog;\n" +
+        "    long i;\n" +
+        "    int pc;\n" +
+        "    if (out) *out = NULL;\n" +
+        "    if (!pattern || pattern_len < 0 || !out) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: bad argument\");\n" +
+        "        return GW_EMIT_RE_ERR_PATTERN;\n" +
+        "    }\n" +
+        "    memset(&p, 0, sizeof p);\n" +
+        "    p.pat = (const unsigned char *)pattern;\n" +
+        "    p.len = pattern_len;\n" +
+        "    p.limits = gw_emit_re_clamp_limits(limits);\n" +
+        "    p.err = err;\n" +
+        "    p.err_cap = err_cap;\n" +
+        "    for (i = 0; i < 256; i++) p.pred_cls[i] = -1;\n" +
+        "    if (pattern_len > p.limits.max_pattern) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: pattern too long (limit exceeded)\");\n" +
+        "        return GW_EMIT_RE_ERR_LIMIT;\n" +
+        "    }\n"
+    out = out +
+        "    if (flags_len < 0 || flags_len > 16 || (flags_len > 0 && !flags)) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: bad flags\");\n" +
+        "        return GW_EMIT_RE_ERR_PATTERN;\n" +
+        "    }\n" +
+        "    for (i = 0; i < flags_len; i++) {\n" +
+        "        if (flags[i] == 'i') p.flags |= GW_EMIT_RE_F_I;\n" +
+        "        else if (flags[i] == 'm') p.flags |= GW_EMIT_RE_F_M;\n" +
+        "        else if (flags[i] == 's') p.flags |= GW_EMIT_RE_F_S;\n" +
+        "        else {\n" +
+        "            char msg[64];\n" +
+        "            snprintf(msg, sizeof msg,\n" +
+        "                     \"regex error: unknown flag '%c' (use i, m, s)\",\n" +
+        "                     flags[i] >= 32 && flags[i] < 127 ? flags[i] : '?');\n" +
+        "            gw_emit_re_set_err(err, err_cap, msg);\n" +
+        "            return GW_EMIT_RE_ERR_PATTERN;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    ast = gw_emit_re_parse_alt(&p);\n" +
+        "    if (ast && p.pos < p.len) {\n" +
+        "        /* parse_concat stops only at ')' or end here */\n" +
+        "        gw_emit_re_parse_fail(&p, p.pos, \"unmatched ')'\");\n" +
+        "    }\n" +
+        "    if (!ast || p.err_code) {\n" +
+        "        int code = p.err_code ? p.err_code : GW_EMIT_RE_ERR_PATTERN;\n" +
+        "        gw_emit_re_node_free(ast);\n" +
+        "        for (i = 0; i < p.nclasses; i++) free(p.classes[i].ranges);\n" +
+        "        free(p.classes);\n" +
+        "        return code;\n" +
+        "    }\n" +
+        "    memset(&c, 0, sizeof c);\n" +
+        "    c.max_prog = p.limits.max_prog;\n" +
+        "    c.err = err;\n" +
+        "    c.err_cap = err_cap;\n" +
+        "    pc = gw_emit_re_emit(&c, GW_EMIT_RE_OP_SAVE);\n" +
+        "    if (pc >= 0) c.inst[pc].x = 0;\n" +
+        "    if (pc >= 0 && gw_emit_re_compile_node(&c, ast)) {\n" +
+        "        pc = gw_emit_re_emit(&c, GW_EMIT_RE_OP_SAVE);\n" +
+        "        if (pc >= 0) {\n" +
+        "            c.inst[pc].x = 1;\n" +
+        "            gw_emit_re_emit(&c, GW_EMIT_RE_OP_MATCH);\n"
+    out = out +
+        "        }\n" +
+        "    }\n" +
+        "    {\n" +
+        "        int rb = -1, rs = 0; long ro = -1;\n" +
+        "        if (ast) gw_emit_re_find_req(ast, 0, &rb, &ro, &rs);\n" +
+        "        /* stash in compiler-adjacent globals via prog below */\n" +
+        "        c.req_byte = rb; c.req_off = ro;\n" +
+        "    }\n" +
+        "    if (c.err_code) {\n" +
+        "        gw_emit_re_node_free(ast);\n" +
+        "        free(c.inst);\n" +
+        "        for (i = 0; i < p.nclasses; i++) free(p.classes[i].ranges);\n" +
+        "        free(p.classes);\n" +
+        "        return c.err_code;\n" +
+        "    }\n" +
+        "    prog = calloc(1, sizeof *prog);\n" +
+        "    if (!prog) {\n" +
+        "        gw_emit_re_node_free(ast);\n" +
+        "        free(c.inst);\n" +
+        "        for (i = 0; i < p.nclasses; i++) free(p.classes[i].ranges);\n" +
+        "        free(p.classes);\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: out of memory\");\n" +
+        "        return GW_EMIT_RE_ERR_NOMEM;\n" +
+        "    }\n" +
+        "    prog->inst = c.inst;\n" +
+        "    prog->ninst = c.ninst;\n" +
+        "    prog->classes = p.classes;\n" +
+        "    prog->nclasses = p.nclasses;\n" +
+        "    prog->ngroups = p.ngroups;\n" +
+        "    prog->limits = p.limits;\n" +
+        "    prog->req_byte = c.req_byte;\n" +
+        "    prog->req_off = c.req_off;\n" +
+        "    if (!gw_emit_re_prog_build_tables(prog)) {\n" +
+        "        gw_emit_re_node_free(ast);\n" +
+        "        gw_emit_re_free(prog);\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: out of memory\");\n" +
+        "        return GW_EMIT_RE_ERR_NOMEM;\n" +
+        "    }\n" +
+        "    gw_emit_re_prog_build_seq(prog, ast);\n" +
+        "    gw_emit_re_node_free(ast);\n"
+    out = out +
+        "    *out = prog;\n" +
+        "    return GW_EMIT_RE_OK;\n" +
+        "}\n" +
+        "\n" +
+        "int gw_emit_re_compile(const char *pattern, long pattern_len,\n" +
+        "                 const char *flags, long flags_len,\n" +
+        "                 gw_emit_re_prog **out, char *err, long err_cap) {\n" +
+        "    return gw_emit_re_compile_ex(pattern, pattern_len, flags, flags_len, NULL,\n" +
+        "                           out, err, err_cap);\n" +
+        "}\n" +
+        "\n" +
+        "void gw_emit_re_free(gw_emit_re_prog *prog) {\n" +
+        "    int i;\n" +
+        "    if (!prog) return;\n" +
+        "    if (prog->closures && !prog->entries_pool)\n" +
+        "        for (i = 0; i < prog->ninst; i++) free(prog->closures[i].entries);\n" +
+        "    free(prog->entries_pool);\n" +
+        "    free(prog->seq);\n" +
+        "    free(prog->closures);\n" +
+        "    free(prog->inst);\n" +
+        "    for (i = 0; i < prog->nclasses; i++) free(prog->classes[i].ranges);\n" +
+        "    free(prog->classes);\n" +
+        "    free(prog);\n" +
+        "}\n" +
+        "\n" +
+        "int gw_emit_re_ngroups(const gw_emit_re_prog *prog) { return prog ? prog->ngroups : 0; }\n" +
+        "\n" +
+        "int gw_emit_re_valid(const char *pattern, long pattern_len,\n" +
+        "               const char *flags, long flags_len, char *err, long err_cap) {\n" +
+        "    gw_emit_re_prog *prog = NULL;\n" +
+        "    int rc = gw_emit_re_compile(pattern, pattern_len, flags, flags_len, &prog,\n" +
+        "                          err, err_cap);\n" +
+        "    gw_emit_re_free(prog);\n" +
+        "    return rc;\n" +
+        "}\n" +
+        "\n" +
+        "/* ---------------- Pike VM ----------------\n" +
+        " * Thread lists hold at most one thread per instruction (visited set),\n" +
+        " * in priority order. Each step consumes one codepoint and moves every\n" +
+        " * thread simultaneously: no backtracking, O(text x prog) worst case.\n"
+    out = out +
+        " * A MATCH thread records the match and cuts all lower-priority\n" +
+        " * threads; higher-priority threads already queued for the next step\n" +
+        " * may still overwrite it with a preferred (e.g. longer greedy) match. */\n" +
+        "\n" +
+        "typedef struct {\n" +
+        "    int pc;\n" +
+        "    long *caps; /* 2*(ngroups+1) byte offsets, -1 = unset */\n" +
+        "} GwEmitReThread;\n" +
+        "\n" +
+        "typedef struct {\n" +
+        "    GwEmitReThread *t;\n" +
+        "    int n;\n" +
+        "    int *visited; /* visited[pc] == gen means pc already in this list */\n" +
+        "    int gen;\n" +
+        "    long *caps_base; /* capture-copy slots, one per list position */\n" +
+        "} GwEmitReTList;\n" +
+        "\n" +
+        "typedef struct {\n" +
+        "    const gw_emit_re_prog *prog;\n" +
+        "    const unsigned char *text;\n" +
+        "    long len;\n" +
+        "    GwEmitReTList clist, nlist;\n" +
+        "    long steps;\n" +
+        "    int ncaps;\n" +
+        "    int step_cost;\n" +
+        "    int err_code;\n" +
+        "    void *workspace;\n" +
+        "    char *err;\n" +
+        "    long err_cap;\n" +
+        "} GwEmitReVM;\n" +
+        "\n" +
+        "static __attribute__((always_inline)) inline void gw_emit_re_tlist_clear(\n" +
+        "        GwEmitReVM *vm, GwEmitReTList *list) {\n" +
+        "    list->n = 0;\n" +
+        "    if (++list->gen == INT_MAX) {\n" +
+        "        memset(list->visited, 0, (size_t)vm->prog->ninst * sizeof(int));\n" +
+        "        list->gen = 1;\n" +
+        "    }\n" +
+        "}\n" +
+        "\n"
+    out = out +
+        "static int gw_emit_re_vm_init(GwEmitReVM *vm, const gw_emit_re_prog *prog,\n" +
+        "                        const char *text, long len, char *err, long err_cap) {\n" +
+        "    int ninst = prog->ninst;\n" +
+        "    memset(vm, 0, sizeof *vm);\n" +
+        "    vm->prog = prog;\n" +
+        "    vm->text = (const unsigned char *)text;\n" +
+        "    vm->len = len;\n" +
+        "    vm->ncaps = 2 * (prog->ngroups + 1);\n" +
+        "    vm->step_cost = 1 + vm->ncaps / 8;\n" +
+        "    vm->err = err;\n" +
+        "    vm->err_cap = err_cap;\n" +
+        "    /* One workspace block: both thread lists, both visited sets, and\n" +
+        "     * the capture-copy slots, so the hot loop touches one allocation\n" +
+        "     * and init is a single calloc. */\n" +
+        "    size_t t_bytes = (size_t)ninst * sizeof(GwEmitReThread);\n" +
+        "    size_t caps_bytes = (size_t)ninst * 2 * (size_t)vm->ncaps * sizeof(long);\n" +
+        "    size_t vis_bytes = (size_t)ninst * sizeof(int);\n" +
+        "    char *ws = calloc(1, t_bytes * 2 + caps_bytes + vis_bytes * 2);\n" +
+        "    if (!ws) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: out of memory\");\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "    vm->workspace = ws;\n" +
+        "    vm->clist.t = (GwEmitReThread *)ws;\n" +
+        "    vm->nlist.t = (GwEmitReThread *)(ws + t_bytes);\n" +
+        "    vm->clist.caps_base = (long *)(ws + t_bytes * 2);\n" +
+        "    vm->nlist.caps_base = vm->clist.caps_base + (size_t)ninst * vm->ncaps;\n" +
+        "    vm->clist.visited = (int *)(ws + t_bytes * 2 + caps_bytes);\n" +
+        "    vm->nlist.visited = (int *)(ws + t_bytes * 2 + caps_bytes + vis_bytes);\n" +
+        "    vm->clist.gen = 1;\n" +
+        "    vm->nlist.gen = 1;\n" +
+        "    return 1;\n" +
+        "}\n" +
+        "\n" +
+        "static void gw_emit_re_vm_free(GwEmitReVM *vm) {\n" +
+        "    free(vm->workspace);\n" +
+        "    vm->workspace = NULL;\n" +
+        "}\n" +
+        "\n" +
+        "static long gw_emit_re_prev_cp(GwEmitReVM *vm, long sp) {\n"
+    out = out +
+        "    long start = sp - 1, cp;\n" +
+        "    int valid, n;\n" +
+        "    if (sp <= 0) return -1;\n" +
+        "    while (start > 0 && (vm->text[start] & 0xC0) == 0x80 && sp - start < 4)\n" +
+        "        start--;\n" +
+        "    n = gw_emit_re_decode(vm->text + start, sp - start, &cp, &valid);\n" +
+        "    if (!valid || start + n != sp) return GW_EMIT_RE_CP_INVALID + vm->text[sp - 1];\n" +
+        "    return cp;\n" +
+        "}\n" +
+        "\n" +
+        "static int gw_emit_re_assert_ok(GwEmitReVM *vm, const GwEmitReInst *in, long sp) {\n" +
+        "    long prev, next;\n" +
+        "    switch (in->x) {\n" +
+        "    case GW_EMIT_RE_ASSERT_BOL:\n" +
+        "        return sp == 0 || (in->multi && vm->text[sp - 1] == '\\n');\n" +
+        "    case GW_EMIT_RE_ASSERT_EOL:\n" +
+        "        return sp == vm->len || (in->multi && vm->text[sp] == '\\n');\n" +
+        "    case GW_EMIT_RE_ASSERT_BOT:\n" +
+        "        return sp == 0;\n" +
+        "    case GW_EMIT_RE_ASSERT_EOT:\n" +
+        "        return sp == vm->len;\n" +
+        "    case GW_EMIT_RE_ASSERT_WB:\n" +
+        "    case GW_EMIT_RE_ASSERT_NWB:\n" +
+        "        prev = gw_emit_re_prev_cp(vm, sp);\n" +
+        "        next = -1;\n" +
+        "        if (sp < vm->len) gw_emit_re_decode(vm->text + sp, vm->len - sp, &next,\n" +
+        "                                      NULL);\n" +
+        "        return (gw_emit_re_is_word(prev) != gw_emit_re_is_word(next)) ==\n" +
+        "               (in->x == GW_EMIT_RE_ASSERT_WB);\n" +
+        "    }\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "\n" +
+        "/* Epsilon closure: add pc (and everything reachable without consuming\n" +
+        " * input) to list, in priority order. The visited set both dedups\n" +
+        " * threads (keeping the highest-priority one) and makes empty loops\n" +
+        " * like (a*)* terminate. */\n" +
+        "static void gw_emit_re_addthread_rec(GwEmitReVM *vm, GwEmitReTList *list, int pc, long sp,\n" +
+        "                           const long *caps, int depth) {\n" +
+        "    const GwEmitReInst *in;\n"
+    out = out +
+        "    if (vm->err_code) return;\n" +
+        "    /* Capture copies cost O(ngroups); charge steps accordingly so the\n" +
+        "     * budget bounds real work, not just thread count. */\n" +
+        "    vm->steps += vm->step_cost;\n" +
+        "    if (vm->steps > vm->prog->limits.max_steps) {\n" +
+        "        vm->err_code = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "        gw_emit_re_set_err(vm->err, vm->err_cap,\n" +
+        "                     \"regex: step limit exceeded (pattern/text too costly)\");\n" +
+        "        return;\n" +
+        "    }\n" +
+        "    if (depth > vm->prog->ninst + 16) {\n" +
+        "        vm->err_code = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "        gw_emit_re_set_err(vm->err, vm->err_cap, \"regex: epsilon loop too deep\");\n" +
+        "        return;\n" +
+        "    }\n" +
+        "    if (list->visited[pc] == list->gen) return;\n" +
+        "    list->visited[pc] = list->gen;\n" +
+        "    in = &vm->prog->inst[pc];\n" +
+        "    switch (in->op) {\n" +
+        "    case GW_EMIT_RE_OP_JMP:\n" +
+        "        gw_emit_re_addthread_rec(vm, list, in->x, sp, caps, depth + 1);\n" +
+        "        break;\n" +
+        "    case GW_EMIT_RE_OP_SPLIT:\n" +
+        "        gw_emit_re_addthread_rec(vm, list, in->x, sp, caps, depth + 1);\n" +
+        "        gw_emit_re_addthread_rec(vm, list, in->y, sp, caps, depth + 1);\n" +
+        "        break;\n" +
+        "    case GW_EMIT_RE_OP_SAVE: {\n" +
+        "        long stack_copy[66];\n" +
+        "        long *copy = stack_copy;\n" +
+        "        if (vm->ncaps > 66) {\n" +
+        "            copy = malloc((size_t)vm->ncaps * sizeof(long));\n" +
+        "            if (!copy) {\n" +
+        "                vm->err_code = GW_EMIT_RE_ERR_NOMEM;\n" +
+        "                gw_emit_re_set_err(vm->err, vm->err_cap, \"regex: out of memory\");\n" +
+        "                return;\n" +
+        "            }\n" +
+        "        }\n" +
+        "        memcpy(copy, caps, (size_t)vm->ncaps * sizeof(long));\n" +
+        "        copy[in->x] = sp;\n" +
+        "        gw_emit_re_addthread_rec(vm, list, pc + 1, sp, copy, depth + 1);\n"
+    out = out +
+        "        if (copy != stack_copy) free(copy);\n" +
+        "        break;\n" +
+        "    }\n" +
+        "    case GW_EMIT_RE_OP_ASSERT:\n" +
+        "        if (gw_emit_re_assert_ok(vm, in, sp))\n" +
+        "            gw_emit_re_addthread_rec(vm, list, pc + 1, sp, caps, depth + 1);\n" +
+        "        break;\n" +
+        "    default: { /* CHAR / ANY / CLASS / MATCH: a real thread */\n" +
+        "        long *dst = list->caps_base + (size_t)list->n * vm->ncaps;\n" +
+        "        list->t[list->n].pc = pc;\n" +
+        "        memcpy(dst, caps, (size_t)vm->ncaps * sizeof(long));\n" +
+        "        list->t[list->n].caps = dst;\n" +
+        "        list->n++;\n" +
+        "        break;\n" +
+        "    }\n" +
+        "    }\n" +
+        "}\n" +
+        "\n" +
+        "static __attribute__((always_inline)) inline void gw_emit_re_addthread(\n" +
+        "        GwEmitReVM *vm, GwEmitReTList *list, int pc, long sp,\n" +
+        "        const long *caps, long *steps) {\n" +
+        "    if (vm->err_code) return;\n" +
+        "    if (pc < 0 || pc >= vm->prog->ninst ||\n" +
+        "        vm->prog->closures[pc].dynamic) {\n" +
+        "        vm->steps = *steps;\n" +
+        "        gw_emit_re_addthread_rec(vm, list, pc, sp, caps, 0);\n" +
+        "        *steps = vm->steps;\n" +
+        "        return;\n" +
+        "    }\n" +
+        "    const GwEmitReClosure *cl = &vm->prog->closures[pc];\n" +
+        "    /* The step-limit check is hoisted to gw_emit_re_vm_search (once per\n" +
+        "     * position): one position adds at most ninst+1 threads, so the\n" +
+        "     * budget still bounds total work and the error is the same. */\n" +
+        "    *steps += cl->charge;\n" +
+        "    long *dst = list->caps_base + (size_t)list->n * vm->ncaps;\n" +
+        "    int gen = list->gen;\n" +
+        "    for (int i = 0; i < cl->n; i++) {\n" +
+        "        const GwEmitReClosureEntry *e = &cl->entries[i];\n" +
+        "        if (list->visited[e->pc] == gen) continue;\n" +
+        "        list->visited[e->pc] = gen;\n"
+    out = out +
+        "        if (vm->ncaps == 2) { dst[0] = caps[0]; dst[1] = caps[1]; }\n" +
+        "        else for (int k = 0; k < vm->ncaps; k++) dst[k] = caps[k];\n" +
+        "        for (int k = 0; k < e->nsaves; k++) dst[e->saves[k]] = sp;\n" +
+        "        list->t[list->n].caps = dst;\n" +
+        "        dst += vm->ncaps;\n" +
+        "        list->t[list->n].pc = e->pc;\n" +
+        "        list->n++;\n" +
+        "    }\n" +
+        "}\n" +
+        "\n" +
+        "static inline int gw_emit_re_inst_matches(GwEmitReVM *vm, const GwEmitReInst *in, long cp) {\n" +
+        "    switch (in->op) {\n" +
+        "    case GW_EMIT_RE_OP_CHAR:\n" +
+        "        return in->fold ? gw_emit_re_fold(cp) == gw_emit_re_fold(in->cp) : cp == in->cp;\n" +
+        "    case GW_EMIT_RE_OP_ANY:\n" +
+        "        return in->dotall || cp != 10;\n" +
+        "    case GW_EMIT_RE_OP_CLASS:\n" +
+        "        if (cp >= 0 && cp < 128 && !in->fold)\n" +
+        "            return in->ascii[cp];\n" +
+        "        return gw_emit_re_class_match(&vm->prog->classes[in->x], cp, in->fold);\n" +
+        "    }\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "\n" +
+        "/* Deterministic-sequence search (see GwEmitReSeqAtom). The first atom's\n" +
+        " * run fixes the only candidate start in that run: with a following\n" +
+        " * atom, the first atom must end exactly at its run end (a shorter\n" +
+        " * take would put a first-set byte where the disjoint second set must\n" +
+        " * match), so the leftmost feasible start is run_start, or\n" +
+        " * run_end - max when the run is longer than max. Later atoms are\n" +
+        " * forced the same way; only the last atom chooses greedy-longest vs\n" +
+        " * lazy-minimum. A failed attempt resumes after the first run, so\n" +
+        " * total work is O(text x atoms) even on adversarial text like a\n" +
+        " * megabyte of letters with no digits. Steps are charged per byte\n" +
+        " * examined (x2, roughly Pike's per-position thread charge) so the\n" +
+        " * shared step budget still bounds the operation. */\n" +
+        "static int gw_emit_re_seq_search(GwEmitReVM *vm, long start_pos, gw_emit_re_span *spans) {\n" +
+        "    const gw_emit_re_prog *prog = vm->prog;\n" +
+        "    const GwEmitReSeqAtom *atoms = prog->seq;\n" +
+        "    const unsigned char *text = vm->text;\n"
+    out = out +
+        "    long len = vm->len;\n" +
+        "    long pos = start_pos;\n" +
+        "    long examined = 0;\n" +
+        "    while (pos < len) {\n" +
+        "        long run_start = pos, run_end, s, cur;\n" +
+        "        int i, ok = 1;\n" +
+        "        while (run_start < len && !atoms[0].set[text[run_start]])\n" +
+        "            run_start++;\n" +
+        "        if (run_start >= len) { examined += len - pos; break; }\n" +
+        "        run_end = run_start + 1;\n" +
+        "        while (run_end < len && atoms[0].set[text[run_end]]) run_end++;\n" +
+        "        examined += run_end - pos;\n" +
+        "        s = run_start;\n" +
+        "        if (prog->nseq > 1 && atoms[0].max >= 0 &&\n" +
+        "            run_end - s > atoms[0].max)\n" +
+        "            s = run_end - atoms[0].max;\n" +
+        "        if (run_end - s < atoms[0].min) { pos = run_end; continue; }\n" +
+        "        cur = run_end;\n" +
+        "        for (i = 1; i < prog->nseq; i++) {\n" +
+        "            long e = cur, cnt, take;\n" +
+        "            while (e < len && atoms[i].set[text[e]]) e++;\n" +
+        "            examined += e - cur;\n" +
+        "            cnt = e - cur;\n" +
+        "            if (cnt < atoms[i].min) { ok = 0; break; }\n" +
+        "            if (i + 1 < prog->nseq) {\n" +
+        "                if (atoms[i].max >= 0 && cnt > atoms[i].max) {\n" +
+        "                    ok = 0;\n" +
+        "                    break;\n" +
+        "                }\n" +
+        "                cur = e;\n" +
+        "            } else {\n" +
+        "                take = atoms[i].greedy\n" +
+        "                    ? (atoms[i].max >= 0 && cnt > atoms[i].max\n" +
+        "                           ? atoms[i].max : cnt)\n" +
+        "                    : atoms[i].min;\n" +
+        "                cur += take;\n" +
+        "            }\n" +
+        "        }\n" +
+        "        if (ok) {\n" +
+        "            long end = cur;\n"
+    out = out +
+        "            if (prog->nseq == 1) {\n" +
+        "                long cnt = run_end - s;\n" +
+        "                end = s + (atoms[0].greedy\n" +
+        "                    ? (atoms[0].max >= 0 && cnt > atoms[0].max\n" +
+        "                           ? atoms[0].max : cnt)\n" +
+        "                    : atoms[0].min);\n" +
+        "            }\n" +
+        "            vm->steps += examined * 2 + prog->nseq;\n" +
+        "            if (vm->steps > prog->limits.max_steps) {\n" +
+        "                vm->err_code = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "                gw_emit_re_set_err(vm->err, vm->err_cap,\n" +
+        "                    \"regex: step limit exceeded (pattern/text too costly)\");\n" +
+        "                return GW_EMIT_RE_ERR_LIMIT;\n" +
+        "            }\n" +
+        "            if (spans) { spans[0].start = s; spans[0].end = end; }\n" +
+        "            return 1;\n" +
+        "        }\n" +
+        "        pos = run_end;\n" +
+        "        if (examined > prog->limits.max_steps) break;\n" +
+        "    }\n" +
+        "    vm->steps += examined * 2;\n" +
+        "    if (vm->steps > prog->limits.max_steps) {\n" +
+        "        vm->err_code = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "        gw_emit_re_set_err(vm->err, vm->err_cap,\n" +
+        "            \"regex: step limit exceeded (pattern/text too costly)\");\n" +
+        "        return GW_EMIT_RE_ERR_LIMIT;\n" +
+        "    }\n" +
+        "    return 0;\n" +
+        "}\n" +
+        "\n" +
+        "/* Search from start_pos. vm->steps is NOT reset here: top-level\n" +
+        " * operations reset it once, so find_all/replace/split share one budget\n" +
+        " * across their internal searches. Returns 1/0/<0. */\n" +
+        "static int gw_emit_re_vm_search(GwEmitReVM *vm, long start_pos, gw_emit_re_span *spans) {\n" +
+        "    long caps0_stack[66], match_stack[66];\n" +
+        "    long *caps0 = caps0_stack, *match_caps = match_stack;\n" +
+        "    long sp = start_pos;\n" +
+        "    int matched = 0, i;\n" +
+        "    const gw_emit_re_prog *prog = vm->prog;\n" +
+        "    const GwEmitReInst *inst = prog->inst;\n"
+    out = out +
+        "    const unsigned char *text = vm->text;\n" +
+        "    long len = vm->len;\n" +
+        "    long steps = vm->steps;\n" +
+        "    GwEmitReTList *clist = &vm->clist, *nlist = &vm->nlist;\n" +
+        "    if (prog->seq) return gw_emit_re_seq_search(vm, start_pos, spans);\n" +
+        "    if (vm->ncaps > 66) {\n" +
+        "        caps0 = malloc((size_t)vm->ncaps * sizeof(long));\n" +
+        "        match_caps = malloc((size_t)vm->ncaps * sizeof(long));\n" +
+        "        if (!caps0 || !match_caps) {\n" +
+        "            if (caps0 != caps0_stack) free(caps0);\n" +
+        "            if (match_caps != match_stack) free(match_caps);\n" +
+        "            gw_emit_re_set_err(vm->err, vm->err_cap, \"regex: out of memory\");\n" +
+        "            return GW_EMIT_RE_ERR_NOMEM;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    for (i = 0; i < vm->ncaps; i++) caps0[i] = -1;\n" +
+        "    gw_emit_re_tlist_clear(vm, clist);\n" +
+        "    gw_emit_re_tlist_clear(vm, nlist);\n" +
+        "    for (;;) {\n" +
+        "        long cp = -1;\n" +
+        "        int cplen = 0;\n" +
+        "        if (!matched && clist->n == 0 && !prog->first_any && sp < len &&\n" +
+        "            !prog->first_table[text[sp]]) {\n" +
+        "            /* No live thread and this byte cannot start a match:\n" +
+        "             * skip straight to the next candidate byte. first_any is\n" +
+        "             * set whenever an empty match, an assert, ANY, or a\n" +
+        "             * non-ASCII first atom is reachable from the start, so\n" +
+        "             * this cannot skip a match start (bytes >= 128 stop the\n" +
+        "             * scan via first_table). */\n" +
+        "            do { sp++; } while (sp < len && !prog->first_table[text[sp]]);\n" +
+        "            if (sp >= len) break;\n" +
+        "        }\n" +
+        "        if (sp < len) {\n" +
+        "            unsigned char b0 = text[sp];\n" +
+        "            if (b0 < 128) { cp = b0; cplen = 1; }\n" +
+        "            else cplen = gw_emit_re_decode(text + sp, len - sp, &cp, NULL);\n" +
+        "        }\n" +
+        "        if (!matched && clist->n == 0 && prog->req_byte >= 0 &&\n" +
+        "            sp + prog->req_off < len &&\n" +
+        "            text[sp + prog->req_off] != prog->req_byte) {\n"
+    out = out +
+        "            const unsigned char *hit = memchr(\n" +
+        "                text + sp + prog->req_off, prog->req_byte,\n" +
+        "                (size_t)(len - sp - prog->req_off));\n" +
+        "            if (!hit) break;\n" +
+        "            sp = (hit - text) - prog->req_off;\n" +
+        "            continue;\n" +
+        "        }\n" +
+        "        if (!matched && (prog->req_byte < 0 ||\n" +
+        "                         (sp + prog->req_off < len &&\n" +
+        "                          text[sp + prog->req_off] == prog->req_byte)) &&\n" +
+        "            (prog->first_any || sp >= len || cp >= 128 ||\n" +
+        "             prog->first_ascii[cp])) {\n" +
+        "            /* Inject a new start thread at lowest priority: threads\n" +
+        "             * already in clist started earlier and win (leftmost).\n" +
+        "             * Skip when every start-closure pc is already in clist:\n" +
+        "             * injection would only hit the visited dedup. */\n" +
+        "            int covered = prog->nstart >= 0;\n" +
+        "            for (i = 0; covered && i < prog->nstart; i++)\n" +
+        "                if (clist->visited[prog->start_pcs[i]] != clist->gen)\n" +
+        "                    covered = 0;\n" +
+        "            if (!covered) {\n" +
+        "                gw_emit_re_addthread(vm, clist, 0, sp, caps0, &steps);\n" +
+        "                if (vm->err_code) break;\n" +
+        "                if (steps > prog->limits.max_steps) {\n" +
+        "                    vm->err_code = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "                    gw_emit_re_set_err(vm->err, vm->err_cap,\n" +
+        "                        \"regex: step limit exceeded (pattern/text too costly)\");\n" +
+        "                    break;\n" +
+        "                }\n" +
+        "            }\n" +
+        "        }\n" +
+        "        gw_emit_re_tlist_clear(vm, nlist);\n" +
+        "        for (i = 0; i < clist->n; i++) {\n" +
+        "            GwEmitReThread *th = &clist->t[i];\n" +
+        "            const GwEmitReInst *in = &inst[th->pc];\n" +
+        "            if (in->op == GW_EMIT_RE_OP_CLASS) {\n" +
+        "                /* Most live threads sit on a class; test it inline\n" +
+        "                 * instead of through the generic matcher. */\n" +
+        "                int hit = 0;\n" +
+        "                if (sp < len) {\n"
+    out = out +
+        "                    if (cp >= 0 && cp < 128 && !in->fold)\n" +
+        "                        hit = in->ascii[cp];\n" +
+        "                    else\n" +
+        "                        hit = gw_emit_re_class_match(&prog->classes[in->x], cp,\n" +
+        "                                               in->fold);\n" +
+        "                }\n" +
+        "                if (hit) {\n" +
+        "                    gw_emit_re_addthread(vm, nlist, th->pc + 1, sp + cplen,\n" +
+        "                                   th->caps, &steps);\n" +
+        "                    if (vm->err_code) break;\n" +
+        "                }\n" +
+        "                continue;\n" +
+        "            }\n" +
+        "            if (in->op == GW_EMIT_RE_OP_MATCH) {\n" +
+        "                if (vm->ncaps == 2) {\n" +
+        "                    match_caps[0] = th->caps[0];\n" +
+        "                    match_caps[1] = th->caps[1];\n" +
+        "                } else memcpy(match_caps, th->caps,\n" +
+        "                              (size_t)vm->ncaps * sizeof(long));\n" +
+        "                matched = 1;\n" +
+        "                break; /* cut lower-priority threads */\n" +
+        "            }\n" +
+        "            if (sp < len && gw_emit_re_inst_matches(vm, in, cp)) {\n" +
+        "                gw_emit_re_addthread(vm, nlist, th->pc + 1, sp + cplen,\n" +
+        "                               th->caps, &steps);\n" +
+        "                if (vm->err_code) break;\n" +
+        "            }\n" +
+        "        }\n" +
+        "        if (vm->err_code) break;\n" +
+        "        if (steps > prog->limits.max_steps) {\n" +
+        "            vm->err_code = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "            gw_emit_re_set_err(vm->err, vm->err_cap,\n" +
+        "                \"regex: step limit exceeded (pattern/text too costly)\");\n" +
+        "            break;\n" +
+        "        }\n" +
+        "        {\n" +
+        "            GwEmitReTList *tmp = clist;\n" +
+        "            clist = nlist;\n" +
+        "            nlist = tmp;\n" +
+        "        }\n"
+    out = out +
+        "        if (sp >= len) break;\n" +
+        "        sp += cplen;\n" +
+        "        if (matched && clist->n == 0) break;\n" +
+        "    }\n" +
+        "    vm->steps = steps;\n" +
+        "    if (caps0 != caps0_stack) free(caps0);\n" +
+        "    if (vm->err_code) {\n" +
+        "        if (match_caps != match_stack) free(match_caps);\n" +
+        "        return vm->err_code;\n" +
+        "    }\n" +
+        "    if (matched && spans) {\n" +
+        "        for (i = 0; i <= prog->ngroups; i++) {\n" +
+        "            spans[i].start = match_caps[2 * i];\n" +
+        "            spans[i].end = match_caps[2 * i + 1];\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if (match_caps != match_stack) free(match_caps);\n" +
+        "    return matched;\n" +
+        "}\n" +
+        "\n" +
+        "static int gw_emit_re_check_text(const gw_emit_re_prog *prog, const char *text,\n" +
+        "                           long text_len, char *err, long err_cap) {\n" +
+        "    if (!prog || text_len < 0 || (text_len > 0 && !text)) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: bad argument\");\n" +
+        "        return GW_EMIT_RE_ERR_PATTERN;\n" +
+        "    }\n" +
+        "    if (text_len > prog->limits.max_text) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: text too long (limit exceeded)\");\n" +
+        "        return GW_EMIT_RE_ERR_LIMIT;\n" +
+        "    }\n" +
+        "    return GW_EMIT_RE_OK;\n" +
+        "}\n" +
+        "\n" +
+        "int gw_emit_re_search(const gw_emit_re_prog *prog, const char *text, long text_len,\n" +
+        "                long start_pos, gw_emit_re_span *spans, char *err, long err_cap) {\n" +
+        "    GwEmitReVM vm;\n" +
+        "    int rc = gw_emit_re_check_text(prog, text, text_len, err, err_cap);\n" +
+        "    if (rc != GW_EMIT_RE_OK) return rc;\n" +
+        "    if (start_pos < 0 || start_pos > text_len) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: start position out of range\");\n"
+    out = out +
+        "        return GW_EMIT_RE_ERR_PATTERN;\n" +
+        "    }\n" +
+        "    if (!gw_emit_re_vm_init(&vm, prog, text ? text : \"\", text_len, err, err_cap))\n" +
+        "        return GW_EMIT_RE_ERR_NOMEM;\n" +
+        "    rc = gw_emit_re_vm_search(&vm, start_pos, spans);\n" +
+        "    gw_emit_re_vm_free(&vm);\n" +
+        "    return rc;\n" +
+        "}\n" +
+        "\n" +
+        "static int gw_emit_re_cp_len_at(const char *text, long len, long pos) {\n" +
+        "    long cp;\n" +
+        "    return gw_emit_re_decode((const unsigned char *)text + pos, len - pos, &cp,\n" +
+        "                       NULL);\n" +
+        "}\n" +
+        "\n" +
+        "int gw_emit_re_find_all(const gw_emit_re_prog *prog, const char *text, long text_len,\n" +
+        "                  gw_emit_re_matches *out, char *err, long err_cap) {\n" +
+        "    GwEmitReVM vm;\n" +
+        "    gw_emit_re_span *spans = NULL, *tmp;\n" +
+        "    long count = 0, cap = 0, pos = 0;\n" +
+        "    int stride, rc = gw_emit_re_check_text(prog, text, text_len, err, err_cap);\n" +
+        "    if (out) { out->spans = NULL; out->count = 0; out->ngroups = 0; }\n" +
+        "    if (rc != GW_EMIT_RE_OK || !out) return rc != GW_EMIT_RE_OK ? rc : GW_EMIT_RE_ERR_PATTERN;\n" +
+        "    stride = prog->ngroups + 1;\n" +
+        "    tmp = malloc((size_t)stride * sizeof *tmp);\n" +
+        "    if (!tmp) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: out of memory\");\n" +
+        "        return GW_EMIT_RE_ERR_NOMEM;\n" +
+        "    }\n" +
+        "    if (!gw_emit_re_vm_init(&vm, prog, text ? text : \"\", text_len, err, err_cap)) {\n" +
+        "        free(tmp);\n" +
+        "        return GW_EMIT_RE_ERR_NOMEM;\n" +
+        "    }\n" +
+        "    while (pos <= text_len) {\n" +
+        "        rc = prog->seq ? gw_emit_re_seq_search(&vm, pos, tmp)\n" +
+        "                       : gw_emit_re_vm_search(&vm, pos, tmp);\n" +
+        "        if (rc <= 0) break;\n" +
+        "        if (count >= prog->limits.max_matches) {\n" +
+        "            rc = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "            gw_emit_re_set_err(err, err_cap, \"regex: too many matches (limit exceeded)\");\n"
+    out = out +
+        "            break;\n" +
+        "        }\n" +
+        "        if (count == cap) {\n" +
+        "            /* Presize from the text length so dense find_all does not\n" +
+        "             * pay repeated realloc copies; bounded, and the buffer is\n" +
+        "             * freed with the result either way. */\n" +
+        "            long ncap = cap ? cap * 2\n" +
+        "                            : (text_len / 32 < 16 ? 16\n" +
+        "                               : text_len / 32 > 4096 ? 4096\n" +
+        "                                                      : text_len / 32);\n" +
+        "            gw_emit_re_span *v = realloc(spans,\n" +
+        "                                   (size_t)(ncap * stride) * sizeof *v);\n" +
+        "            if (!v) {\n" +
+        "                rc = GW_EMIT_RE_ERR_NOMEM;\n" +
+        "                gw_emit_re_set_err(err, err_cap, \"regex: out of memory\");\n" +
+        "                break;\n" +
+        "            }\n" +
+        "            spans = v;\n" +
+        "            cap = ncap;\n" +
+        "        }\n" +
+        "        if (stride == 1) spans[count] = tmp[0];\n" +
+        "        else memcpy(spans + count * stride, tmp,\n" +
+        "                    (size_t)stride * sizeof *tmp);\n" +
+        "        count++;\n" +
+        "        if (tmp[0].end > tmp[0].start) {\n" +
+        "            pos = tmp[0].end;\n" +
+        "        } else {\n" +
+        "            if (tmp[0].end >= text_len) { rc = 1; break; }\n" +
+        "            pos = tmp[0].end + gw_emit_re_cp_len_at(text, text_len, tmp[0].end);\n" +
+        "        }\n" +
+        "    }\n" +
+        "    gw_emit_re_vm_free(&vm);\n" +
+        "    free(tmp);\n" +
+        "    if (rc < 0) {\n" +
+        "        free(spans);\n" +
+        "        return rc;\n" +
+        "    }\n" +
+        "    out->spans = spans;\n" +
+        "    out->count = count;\n" +
+        "    out->ngroups = prog->ngroups;\n"
+    out = out +
+        "    return GW_EMIT_RE_OK;\n" +
+        "}\n" +
+        "\n" +
+        "void gw_emit_re_matches_free(gw_emit_re_matches *matches) {\n" +
+        "    if (!matches) return;\n" +
+        "    free(matches->spans);\n" +
+        "    matches->spans = NULL;\n" +
+        "    matches->count = 0;\n" +
+        "}\n" +
+        "\n" +
+        "void gw_emit_re_spans_free(gw_emit_re_spans *spans) {\n" +
+        "    if (!spans) return;\n" +
+        "    free(spans->spans);\n" +
+        "    spans->spans = NULL;\n" +
+        "    spans->count = 0;\n" +
+        "}\n" +
+        "\n" +
+        "/* Growable byte buffer for replace, with a hard output cap. */\n" +
+        "typedef struct {\n" +
+        "    char *buf;\n" +
+        "    long len, cap, max;\n" +
+        "    int err_code;\n" +
+        "} GwEmitReBuf;\n" +
+        "\n" +
+        "static void gw_emit_re_buf_append(GwEmitReBuf *b, const char *data, long len,\n" +
+        "                            char *err, long err_cap) {\n" +
+        "    if (b->err_code || len == 0) return;\n" +
+        "    if (len < 0 || b->len > b->max - len) {\n" +
+        "        b->err_code = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: replace output too large (limit exceeded)\");\n" +
+        "        return;\n" +
+        "    }\n" +
+        "    if (b->len + len + 1 > b->cap) {\n" +
+        "        long cap = b->cap ? b->cap : 256;\n" +
+        "        char *v;\n" +
+        "        while (cap < b->len + len + 1) cap *= 2;\n" +
+        "        v = realloc(b->buf, (size_t)cap);\n" +
+        "        if (!v) {\n" +
+        "            b->err_code = GW_EMIT_RE_ERR_NOMEM;\n" +
+        "            gw_emit_re_set_err(err, err_cap, \"regex: out of memory\");\n"
+    out = out +
+        "            return;\n" +
+        "        }\n" +
+        "        b->buf = v;\n" +
+        "        b->cap = cap;\n" +
+        "    }\n" +
+        "    memcpy(b->buf + b->len, data, (size_t)len);\n" +
+        "    b->len += len;\n" +
+        "    b->buf[b->len] = '\\0';\n" +
+        "}\n" +
+        "\n" +
+        "/* Expand $0..$9, $"+"{n}, $$ into b for one match. */\n" +
+        "static void gw_emit_re_expand_template(GwEmitReBuf *b, const gw_emit_re_prog *prog,\n" +
+        "                                 const char *text, const gw_emit_re_span *spans,\n" +
+        "                                 const char *repl, long repl_len,\n" +
+        "                                 char *err, long err_cap) {\n" +
+        "    long i = 0;\n" +
+        "    while (i < repl_len && !b->err_code) {\n" +
+        "        if (repl[i] != '$' || i + 1 >= repl_len) {\n" +
+        "            long j = i;\n" +
+        "            while (j < repl_len && repl[j] != '$') j++;\n" +
+        "            if (j == i) j++; /* lone trailing '$' */\n" +
+        "            gw_emit_re_buf_append(b, repl + i, j - i, err, err_cap);\n" +
+        "            i = j;\n" +
+        "            continue;\n" +
+        "        }\n" +
+        "        if (repl[i + 1] == '$') {\n" +
+        "            gw_emit_re_buf_append(b, \"$\", 1, err, err_cap);\n" +
+        "            i += 2;\n" +
+        "            continue;\n" +
+        "        }\n" +
+        "        {\n" +
+        "            long group = -1, next = i + 2;\n" +
+        "            if (repl[i + 1] >= '0' && repl[i + 1] <= '9') {\n" +
+        "                group = repl[i + 1] - '0';\n" +
+        "            } else if (repl[i + 1] == '{') {\n" +
+        "                long j = i + 2, v = 0;\n" +
+        "                int digits = 0;\n" +
+        "                while (j < repl_len && repl[j] >= '0' && repl[j] <= '9') {\n" +
+        "                    v = v * 10 + (repl[j] - '0');\n" +
+        "                    if (v > 1000000) break;\n"
+    out = out +
+        "                    j++;\n" +
+        "                    digits++;\n" +
+        "                }\n" +
+        "                if (!digits || j >= repl_len || repl[j] != '}') {\n" +
+        "                    b->err_code = GW_EMIT_RE_ERR_PATTERN;\n" +
+        "                    gw_emit_re_set_err(err, err_cap,\n" +
+        "                                 \"regex error: bad $"+"{n} in replacement\");\n" +
+        "                    return;\n" +
+        "                }\n" +
+        "                group = v;\n" +
+        "                next = j + 1;\n" +
+        "            } else {\n" +
+        "                gw_emit_re_buf_append(b, \"$\", 1, err, err_cap);\n" +
+        "                i++;\n" +
+        "                continue;\n" +
+        "            }\n" +
+        "            if (group > prog->ngroups) {\n" +
+        "                b->err_code = GW_EMIT_RE_ERR_PATTERN;\n" +
+        "                gw_emit_re_set_err(err, err_cap,\n" +
+        "                             \"regex error: replacement group out of range\");\n" +
+        "                return;\n" +
+        "            }\n" +
+        "            if (spans[group].start >= 0)\n" +
+        "                gw_emit_re_buf_append(b, text + spans[group].start,\n" +
+        "                                spans[group].end - spans[group].start,\n" +
+        "                                err, err_cap);\n" +
+        "            i = next;\n" +
+        "        }\n" +
+        "    }\n" +
+        "}\n" +
+        "\n" +
+        "int gw_emit_re_replace(const gw_emit_re_prog *prog, const char *text, long text_len,\n" +
+        "                 const char *replacement, long replacement_len,\n" +
+        "                 char **out, long *out_len, char *err, long err_cap) {\n" +
+        "    GwEmitReVM vm;\n" +
+        "    GwEmitReBuf b;\n" +
+        "    gw_emit_re_span *tmp;\n" +
+        "    long pos = 0, search_pos = 0, matches = 0;\n" +
+        "    int rc = gw_emit_re_check_text(prog, text, text_len, err, err_cap);\n" +
+        "    if (out) *out = NULL;\n"
+    out = out +
+        "    if (out_len) *out_len = 0;\n" +
+        "    if (rc != GW_EMIT_RE_OK) return rc;\n" +
+        "    if (!out || !out_len || replacement_len < 0 ||\n" +
+        "        (replacement_len > 0 && !replacement)) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: bad argument\");\n" +
+        "        return GW_EMIT_RE_ERR_PATTERN;\n" +
+        "    }\n" +
+        "    if (replacement_len > GW_EMIT_RE_MAX_REPLACEMENT) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: replacement too long (limit exceeded)\");\n" +
+        "        return GW_EMIT_RE_ERR_LIMIT;\n" +
+        "    }\n" +
+        "    tmp = malloc((size_t)(prog->ngroups + 1) * sizeof *tmp);\n" +
+        "    if (!tmp) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: out of memory\");\n" +
+        "        return GW_EMIT_RE_ERR_NOMEM;\n" +
+        "    }\n" +
+        "    if (!gw_emit_re_vm_init(&vm, prog, text ? text : \"\", text_len, err, err_cap)) {\n" +
+        "        free(tmp);\n" +
+        "        return GW_EMIT_RE_ERR_NOMEM;\n" +
+        "    }\n" +
+        "    memset(&b, 0, sizeof b);\n" +
+        "    b.max = prog->limits.max_output;\n" +
+        "    rc = GW_EMIT_RE_OK;\n" +
+        "    while (search_pos <= text_len && !b.err_code) {\n" +
+        "        int r = gw_emit_re_vm_search(&vm, search_pos, tmp);\n" +
+        "        if (r < 0) { rc = r; break; }\n" +
+        "        if (r == 0) break;\n" +
+        "        if (++matches > prog->limits.max_matches) {\n" +
+        "            rc = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "            gw_emit_re_set_err(err, err_cap, \"regex: too many matches (limit exceeded)\");\n" +
+        "            break;\n" +
+        "        }\n" +
+        "        gw_emit_re_buf_append(&b, text + pos, tmp[0].start - pos, err, err_cap);\n" +
+        "        gw_emit_re_expand_template(&b, prog, text, tmp, replacement,\n" +
+        "                             replacement_len, err, err_cap);\n" +
+        "        if (tmp[0].end > tmp[0].start) {\n" +
+        "            pos = search_pos = tmp[0].end;\n" +
+        "        } else if (tmp[0].end < text_len) {\n" +
+        "            /* empty match: copy one codepoint verbatim, move past it */\n" +
+        "            int n = gw_emit_re_cp_len_at(text, text_len, tmp[0].end);\n"
+    out = out +
+        "            gw_emit_re_buf_append(&b, text + tmp[0].end, n, err, err_cap);\n" +
+        "            pos = search_pos = tmp[0].end + n;\n" +
+        "        } else {\n" +
+        "            pos = tmp[0].end;\n" +
+        "            break;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if (rc == GW_EMIT_RE_OK && !b.err_code)\n" +
+        "        gw_emit_re_buf_append(&b, text + pos, text_len - pos, err, err_cap);\n" +
+        "    gw_emit_re_vm_free(&vm);\n" +
+        "    free(tmp);\n" +
+        "    if (rc != GW_EMIT_RE_OK || b.err_code) {\n" +
+        "        int code = rc != GW_EMIT_RE_OK ? rc : b.err_code;\n" +
+        "        free(b.buf);\n" +
+        "        return code;\n" +
+        "    }\n" +
+        "    if (!b.buf) { /* empty output still returns a valid buffer */\n" +
+        "        b.buf = malloc(1);\n" +
+        "        if (!b.buf) {\n" +
+        "            gw_emit_re_set_err(err, err_cap, \"regex: out of memory\");\n" +
+        "            return GW_EMIT_RE_ERR_NOMEM;\n" +
+        "        }\n" +
+        "        b.buf[0] = '\\0';\n" +
+        "    }\n" +
+        "    *out = b.buf;\n" +
+        "    *out_len = b.len;\n" +
+        "    return GW_EMIT_RE_OK;\n" +
+        "}\n" +
+        "\n" +
+        "int gw_emit_re_split(const gw_emit_re_prog *prog, const char *text, long text_len,\n" +
+        "               gw_emit_re_spans *out, char *err, long err_cap) {\n" +
+        "    GwEmitReVM vm;\n" +
+        "    gw_emit_re_span *parts = NULL, *tmp;\n" +
+        "    long count = 0, cap = 0, part_start = 0, search_pos = 0, matches = 0;\n" +
+        "    int rc = gw_emit_re_check_text(prog, text, text_len, err, err_cap);\n" +
+        "    if (out) { out->spans = NULL; out->count = 0; }\n" +
+        "    if (rc != GW_EMIT_RE_OK || !out) return rc != GW_EMIT_RE_OK ? rc : GW_EMIT_RE_ERR_PATTERN;\n" +
+        "    tmp = malloc((size_t)(prog->ngroups + 1) * sizeof *tmp);\n" +
+        "    if (!tmp) {\n" +
+        "        gw_emit_re_set_err(err, err_cap, \"regex: out of memory\");\n"
+    out = out +
+        "        return GW_EMIT_RE_ERR_NOMEM;\n" +
+        "    }\n" +
+        "    if (!gw_emit_re_vm_init(&vm, prog, text ? text : \"\", text_len, err, err_cap)) {\n" +
+        "        free(tmp);\n" +
+        "        return GW_EMIT_RE_ERR_NOMEM;\n" +
+        "    }\n" +
+        "    rc = GW_EMIT_RE_OK;\n" +
+        "    for (;;) {\n" +
+        "        gw_emit_re_span part;\n" +
+        "        int r = 0, g;\n" +
+        "        if (search_pos <= text_len) {\n" +
+        "            r = gw_emit_re_vm_search(&vm, search_pos, tmp);\n" +
+        "            if (r < 0) { rc = r; break; }\n" +
+        "        }\n" +
+        "        if (r == 0) {\n" +
+        "            part.start = part_start;\n" +
+        "            part.end = text_len;\n" +
+        "            g = -1; /* no separator groups after the final part */\n" +
+        "        } else {\n" +
+        "            if (++matches > prog->limits.max_matches) {\n" +
+        "                rc = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "                gw_emit_re_set_err(err, err_cap,\n" +
+        "                             \"regex: too many matches (limit exceeded)\");\n" +
+        "                break;\n" +
+        "            }\n" +
+        "            part.start = part_start;\n" +
+        "            part.end = tmp[0].start;\n" +
+        "            g = 1;\n" +
+        "        }\n" +
+        "        /* append part, then separator groups 1..ngroups when r == 1 */\n" +
+        "        for (;;) {\n" +
+        "            if (count >= 1000000L) { /* parts incl. separator groups */\n" +
+        "                rc = GW_EMIT_RE_ERR_LIMIT;\n" +
+        "                gw_emit_re_set_err(err, err_cap,\n" +
+        "                             \"regex: too many split parts (limit exceeded)\");\n" +
+        "                break;\n" +
+        "            }\n" +
+        "            if (count == cap) {\n" +
+        "                long ncap = cap ? cap * 2 : 16;\n" +
+        "                gw_emit_re_span *v = realloc(parts, (size_t)ncap * sizeof *v);\n"
+    out = out +
+        "                if (!v) {\n" +
+        "                    rc = GW_EMIT_RE_ERR_NOMEM;\n" +
+        "                    gw_emit_re_set_err(err, err_cap, \"regex: out of memory\");\n" +
+        "                    break;\n" +
+        "                }\n" +
+        "                parts = v;\n" +
+        "                cap = ncap;\n" +
+        "            }\n" +
+        "            parts[count++] = part;\n" +
+        "            if (g < 0 || g > prog->ngroups) break;\n" +
+        "            part = tmp[g++];\n" +
+        "        }\n" +
+        "        if (rc != GW_EMIT_RE_OK || r == 0) break;\n" +
+        "        if (tmp[0].end > tmp[0].start) {\n" +
+        "            part_start = search_pos = tmp[0].end;\n" +
+        "        } else if (tmp[0].end < text_len) {\n" +
+        "            /* empty separator: next part starts here (the codepoint is\n" +
+        "             * kept), but the scan resumes after it */\n" +
+        "            part_start = tmp[0].end;\n" +
+        "            search_pos = tmp[0].end + gw_emit_re_cp_len_at(text, text_len,\n" +
+        "                                                     tmp[0].end);\n" +
+        "        } else {\n" +
+        "            part_start = tmp[0].end;\n" +
+        "            search_pos = text_len + 1; /* final empty part next round */\n" +
+        "        }\n" +
+        "    }\n" +
+        "    gw_emit_re_vm_free(&vm);\n" +
+        "    free(tmp);\n" +
+        "    if (rc != GW_EMIT_RE_OK) {\n" +
+        "        free(parts);\n" +
+        "        return rc;\n" +
+        "    }\n" +
+        "    out->spans = parts;\n" +
+        "    out->count = count;\n" +
+        "    return GW_EMIT_RE_OK;\n" +
+        "}\n" +
+        "\n"
+    return out
+}

@@ -28,9 +28,14 @@
 // unwrap_or, is_none, map_get, map_has, map_del, map_values,
 // map_merge, map_clear, concat, clamp, min, max, substr,
 // contains, starts_with, ends_with, index_of, replace,
-// split, join, trim, upper, lower, sort, and slice. Async,
-// externs, rest parameters, non-inlined std: modules, and
-// everything else outside the subset are refused by name
+// split, join, trim, upper, lower, sort, slice, sleep_ms,
+// spawn, url_decode, split_ws, parse_int_try, and ord, rest
+// parameters with spread, async fn/await/channel[T] run
+// eagerly on the single thread, a libc extern whitelist
+// (puts, strlen, labs, abs, atol), std:queue, and the pure
+// std:http helpers/router. Network functions, other
+// externs, non-inlined std: modules, and everything else
+// outside the subset are refused by name
 // with "error: wasm subset: ..." and exit 1, never silently
 // miscompiled. The host interface matches the Rust backend
 // byte for byte in shape: imports env.print_i64 /
@@ -54,7 +59,10 @@ record WasmFn {
     ret: str,
     defaults: [Node],
     has_default: [bool],
-    body: Node
+    body: Node,
+    rest: bool,
+    is_async: bool,
+    is_extern: bool
 }
 
 record WasmConst {

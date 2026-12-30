@@ -269,11 +269,11 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
     }
     if ty == "str?" {
         if in_container {
-            return "if (" + expr + " != NULL) { printf(\"[%s]\", " +
-                expr + "); } else { printf(\"[]\"); } "
+            return "if (" + expr + " != NULL) { printf(\"[\"); " +
+                "gw_print_str(" + expr + "); printf(\"]\"); } else { printf(\"[]\"); } "
         }
-        return "if (" + expr + " != NULL) { printf(\"some(%s)\", " +
-            expr + "); } else { printf(\"none\"); } "
+        return "if (" + expr + " != NULL) { printf(\"some(\"); " +
+            "gw_print_str(" + expr + "); printf(\")\"); } else { printf(\"none\"); } "
     }
     if is_any_optional_type(ty, ctx) {
         let has = optional_has_code(ty, expr, ctx)
@@ -317,7 +317,7 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
         return "gw_print_queue(" + expr + "); "
     }
     if ty == "Json" {
-        return "printf(\"%s\", gw_json_repr(" + expr + ")); "
+        return "gw_print_str(gw_json_repr(" + expr + ")); "
     }
     if ty == "[Json]" {
         let tmp = fresh(ctx, "pj")
@@ -326,7 +326,8 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
             "; printf(\"[\"); for (long long " + idx +
             " = 0; " + idx + " < " + tmp + ".len; " + idx +
             "++) { if (" + idx + ") printf(\", \"); " +
-            "printf(\"%s\", gw_json_repr(" + tmp + ".data[" +
+            "printf(\"%s\", " + tmp + ".bare ? \"record\" : " +
+            "gw_json_repr(" + tmp + ".data[" +
             idx + "])); } printf(\"]\"); } "
     }
     if ty == "bytes" {
@@ -388,7 +389,7 @@ fn eq_code(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
     }
     if ty == "str?" {
         return "(" + a + " == " + b + " || (" + a + " != NULL && " +
-            b + " != NULL && strcmp(" + a + ", " + b + ") == 0))"
+            b + " != NULL && gw_str_eq(" + a + ", " + b + ")))"
     }
     if is_any_optional_type(ty, ctx) {
         return "((" + optional_has_code(ty, a, ctx) + ") == (" +

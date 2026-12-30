@@ -1,8 +1,0 @@
-let ch = channel[int]()
-let producer = spawn(fn() -> int {
-    ch.send(42)
-    ch.close()
-    return 99
-})
-print(ch.recv())
-print(await producer)

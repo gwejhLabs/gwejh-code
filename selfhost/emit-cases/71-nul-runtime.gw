@@ -1,0 +1,19 @@
+// Runtime-built NUL strings are length-prefixed everywhere.
+const C = "a\0b"
+const D = C
+let s = "a" + chr(0) + "b"
+print(len(C), len(D), C == s, len(s), s)
+print(upper(s), trim(" " + s + " "), repeat(s, 2), len(repeat(s, 2)))
+print(replace(s, chr(0), "-"), replace("a-b", "-", chr(0)))
+print(split(s, chr(0)), join([s, "x"], chr(0)), len(join([s, "x"], chr(0))))
+print(contains(s, chr(0)), starts_with(s, "a" + chr(0)), index_of(s, "b"))
+print(count_substr(s + s, chr(0)), sort([s, "a", "a" + chr(0) + "a"]))
+let m = {s: 1}
+print(m[s], map_has(m, "a\0b"), map_keys(m))
+print(hex(bytes(s)), str(bytes(s)) == s, format("{}-{}", s, 1))
+print(len(format("x\0{}y", s)), ord(chr(0)), url_encode(s))
+print(url_decode("a%00b") == s, split_ws("a\0b c"))
+print(json_stringify(json_str(s)), base64_encode(bytes(s)))
+let doc = json_parse("{\"a\\u0000b\":\"x\\u0000y\"}")[0]
+print(json_stringify(doc), json_get(doc, s)[0].s == "x\0y")
+try { throw s } catch (e: str) { print(len(e), e == s) }

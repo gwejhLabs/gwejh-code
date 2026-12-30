@@ -1,0 +1,8 @@
+async fn work(n: int) -> int { sleep_ms(1) return n * n }
+print(await work(6))
+let f = spawn(fn() -> str { return "spawned" })
+print(await f)
+let ch = channel[int]()
+let producer = spawn(fn() -> int { ch.send(42) ch.close() return 99 })
+print(ch.recv())
+print(await producer)

@@ -168,6 +168,11 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
     if wasm_list_has(ctx.helpers, "str_split") {
         wasm_need_helper(ctx, "str_slice")
     }
+    if wasm_list_has(ctx.helpers, "str_extra") {
+        wasm_need_helper(ctx, "alloc")
+        wasm_need_helper(ctx, "arr")
+        wasm_need_helper(ctx, "str_bytes")
+    }
     if wasm_list_has(ctx.helpers, "i64_to_str") ||
         wasm_list_has(ctx.helpers, "str_concat") ||
         wasm_list_has(ctx.helpers, "arr") ||
@@ -250,6 +255,9 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
     }
     if wasm_list_has(ctx.helpers, "str_trim_case") {
         out += wasm_helper_str_trim_case()
+    }
+    if wasm_list_has(ctx.helpers, "str_extra") {
+        out += wasm_helper_str_extra()
     }
     return out + generated
 }

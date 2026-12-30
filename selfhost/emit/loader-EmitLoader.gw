@@ -188,11 +188,10 @@ fn const_literal(node: Node, decls: [Node], seen: [str]) -> [str] {
     }
     if node.kind == "str" {
         if str_literal_has_nul(node_rest(node)) {
-            emit_fail("str literal with a NUL byte is outside " +
-                "the emit subset (C strings are NUL-terminated); " +
-                "use bytes(...) for NUL data")
+            return ["str", node_rest(node),
+                str(literal_byte_len(node_rest(node)))]
         }
-        return ["str", node_rest(node)]
+        return ["str", node_rest(node), ""]
     }
     if node.kind == "unary" && node_rest(node) == "-" &&
         len(node.kids) == 1 {

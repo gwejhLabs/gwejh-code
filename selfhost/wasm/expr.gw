@@ -347,6 +347,17 @@ want: str) -> str {
         return wasm_fail("record " + inner + " has no field " +
             fname)
     }
+    if kind == "await" {
+        let ty = wasm_infer(ctx, node.kids[0], "")
+        let inner = wasm_future_inner(ty)
+        if inner == "void" {
+            return wasm_expr(ctx, node.kids[0], "") +
+                "    drop\n"
+        }
+        return wasm_expr(ctx, node.kids[0], "") +
+            "    i32.const 4\n" +
+            "    i32.add\n" + wasm_slot_load(inner)
+    }
     if kind == "method" {
         let rest = wasm_rest(node)
         let optional = ends_with(rest, " optional")
@@ -362,6 +373,67 @@ want: str) -> str {
             i += 1
         }
         args = wasm_expand_args(ctx, args)
+        if wasm_is_channel(record_ty) && !optional {
+            let elem = wasm_channel_inner(record_ty)
+            wasm_need_helper(ctx, "arr")
+            let ch_tmp = wasm_temp(ctx, "i32")
+            let setup_ch = wasm_expr(ctx, node.kids[0], "") +
+                "    local.set " + ch_tmp + "\n"
+            if mname == "send" {
+                // slot0 queue array, slot1 head, slot2 closed
+                return setup_ch +
+                    "    local.get " + ch_tmp + "\n" +
+                    "    i32.const 4\n    i32.add\n" +
+                    "    local.get " + ch_tmp + "\n" +
+                    "    i32.const 4\n    i32.add\n" +
+                    wasm_slot_load("[int]") +
+                    wasm_expr(ctx, args[0], elem) +
+                    wasm_slot_encode(elem) +
+                    "    call $gw_arr_append\n" +
+                    "    i64.extend_i32_u\n" +
+                    "    i64.store\n"
+            }
+            if mname == "close" {
+                return setup_ch +
+                    "    local.get " + ch_tmp + "\n" +
+                    "    i32.const 20\n    i32.add\n" +
+                    "    i64.const 1\n    i64.store\n"
+            }
+            if mname == "recv" {
+                // Eager spawn/async means a producer that can
+                // fill the channel has already run; an empty
+                // recv would block natively, so trap clearly
+                // (unreachable) instead of inventing a value.
+                let q_tmp = wasm_temp(ctx, "i32")
+                let h_tmp = wasm_temp(ctx, "i64")
+                return setup_ch +
+                    "    local.get " + ch_tmp + "\n" +
+                    "    i32.const 4\n    i32.add\n" +
+                    wasm_slot_load("[int]") +
+                    "    local.set " + q_tmp + "\n" +
+                    "    local.get " + ch_tmp + "\n" +
+                    "    i32.const 12\n    i32.add\n" +
+                    "    i64.load\n" +
+                    "    local.set " + h_tmp + "\n" +
+                    "    local.get " + h_tmp + "\n" +
+                    "    local.get " + q_tmp + "\n" +
+                    "    i32.load\n    i64.extend_i32_u\n" +
+                    "    i64.ge_u\n" +
+                    "    if\n      unreachable\n    end\n" +
+                    "    local.get " + ch_tmp + "\n" +
+                    "    i32.const 12\n    i32.add\n" +
+                    "    local.get " + h_tmp + "\n" +
+                    "    i64.const 1\n    i64.add\n" +
+                    "    i64.store\n" +
+                    "    local.get " + q_tmp + "\n" +
+                    "    i32.const 4\n    i32.add\n" +
+                    "    local.get " + h_tmp + "\n" +
+                    "    i32.wrap_i64\n" +
+                    "    i32.const 8\n    i32.mul\n" +
+                    "    i32.add\n" + wasm_slot_load(elem)
+            }
+            return wasm_fail("channel method " + mname)
+        }
         let target = wasm_method_target(ctx, record_ty, mname,
             args)
         if target == "" {
@@ -390,21 +462,13 @@ want: str) -> str {
             }
         }
         if !dispatch && !optional {
-            let args_code = ""
-            i = 1
-            while i < len(func.param_types) {
-                if i - 1 < len(args) {
-                    args_code += wasm_expr(ctx, args[i - 1],
-                        func.param_types[i])
-                } else {
-                    args_code += wasm_expr(ctx, func.defaults[i],
-                        func.param_types[i])
-                }
-                i += 1
+            let code = wasm_expr(ctx, node.kids[0], "") +
+                wasm_pack_args(ctx, func, args, 1) +
+                "    call " + wasm_fn_wat_name(target) + "\n"
+            if func.is_async {
+                return wasm_wrap_future(ctx, func.ret, code)
             }
-            return wasm_expr(ctx, node.kids[0], "") +
-                args_code + "    call " +
-                wasm_fn_wat_name(target) + "\n"
+            return code
         }
         // Park self and arguments in temps so each is
         // evaluated once, whichever branch runs.
@@ -430,7 +494,15 @@ want: str) -> str {
             let arg_tmp = wasm_temp(ctx,
                 wasm_wat_type(func.param_types[i]))
             arg_tmps = append(arg_tmps, arg_tmp)
-            if i - 1 < len(args) {
+            if func.rest && i == len(func.param_types) - 1 {
+                let arr = nd_at(0, "array", "array")
+                let ai = i - 1
+                while ai < len(args) {
+                    add(arr, args[ai])
+                    ai += 1
+                }
+                setup += wasm_expr(ctx, arr, func.param_types[i])
+            } else if i - 1 < len(args) {
                 setup += wasm_expr(ctx, args[i - 1],
                     func.param_types[i])
             } else {
@@ -496,10 +568,15 @@ want: str) -> str {
             present = call_args + "    call " +
                 wasm_fn_wat_name(target) + "\n"
         }
+        if func.is_async {
+            present = wasm_wrap_future(ctx, func.ret, present)
+        }
         if !optional {
             return setup + present
         }
-        if func.ret == "void" {
+        let mret = func.is_async ?
+            "Future[" + func.ret + "]" : func.ret
+        if mret == "void" {
             return wasm_expr(ctx, node.kids[0], "") +
                 "    local.set " + self_tmp + "\n" +
                 "    local.get " + self_tmp + "\n" +
@@ -507,9 +584,8 @@ want: str) -> str {
                 "    end\n"
         }
         let wrapped = present
-        if !wasm_is_optional(func.ret) {
-            wrapped = wasm_wrap_optional(ctx, func.ret,
-                present)
+        if !wasm_is_optional(mret) {
+            wrapped = wasm_wrap_optional(ctx, mret, present)
         }
         return wasm_expr(ctx, node.kids[0], "") +
             "    local.set " + self_tmp + "\n" +

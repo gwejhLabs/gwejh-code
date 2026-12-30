@@ -165,11 +165,11 @@ fn wasm_collect_enum(ctx: WasmCtx, node: Node) -> void {
 }
 
 fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
-    if starts_with(node.text, "async ") {
-        wasm_fail("async function")
-        return
-    }
+    let is_async = starts_with(node.text, "async ")
     let name = wasm_rest(node)
+    if is_async && starts_with(name, "fn ") {
+        name = substr(name, 3, len(name))
+    }
     if index_of(name, "[") >= 0 {
         if wasm_gen_template(ctx,
             wasm_generic_name_part(name)) >= 0 {
@@ -200,6 +200,7 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
     let defaults: [Node] = []
     let has_default: [bool] = []
     let ret = ""
+    let rest_param = false
     let body = nd_at(0, "body", "body")
     for kid in node.kids {
         if kid.kind == "param" {
@@ -208,9 +209,17 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
             let pname = substr(rest, 0, space)
             let pty = wasm_resolve_type(ctx,
                 substr(rest, space + 1, len(rest)))
-            if starts_with(pname, "...") {
-                wasm_fail("rest parameter " + pname)
+            if rest_param {
+                wasm_fail("parameter after rest parameter")
                 return
+            }
+            if starts_with(pname, "...") {
+                rest_param = true
+                pname = substr(pname, 3, len(pname))
+                if len(kid.kids) > 0 {
+                    wasm_fail("rest parameter with a default")
+                    return
+                }
             }
             if !wasm_supported_type(ctx, pty) || pty == "void" {
                 wasm_fail("parameter " + pname + " of type " + pty)
@@ -256,7 +265,66 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
     ctx.fns = append(ctx.fns, WasmFn{name: name,
         param_names: param_names, param_types: param_types,
         ret: ret, defaults: defaults, has_default: has_default,
-        body: body})
+        body: body, rest: rest_param, is_async: is_async,
+        is_extern: false})
+}
+
+// Extern declarations the Wasm host/runtime can honour
+// exactly: a small libc whitelist. Anything else is refused
+// by name rather than emitted as a dangling import.
+fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
+    let rest = wasm_rest(node)
+    let parts = split(rest, " ")
+    let name = parts[len(parts) - 1]
+    if len(parts) > 1 {
+        wasm_fail("extern library function " + name)
+        return
+    }
+    if wasm_find_fn(ctx, name) >= 0 {
+        wasm_fail("duplicate function " + name)
+        return
+    }
+    let param_names: [str] = []
+    let param_types: [str] = []
+    let defaults: [Node] = []
+    let has_default: [bool] = []
+    let ret = ""
+    let rest_param = false
+    for kid in node.kids {
+        if kid.kind == "param" {
+            let prest = wasm_rest(kid)
+            let space = index_of(prest, " ")
+            let pname = substr(prest, 0, space)
+            let pty = wasm_resolve_type(ctx,
+                substr(prest, space + 1, len(prest)))
+            if starts_with(pname, "...") {
+                rest_param = true
+                pname = substr(pname, 3, len(pname))
+            }
+            param_names = append(param_names, pname)
+            param_types = append(param_types, pty)
+            defaults = append(defaults, nd_at(0, "none", "none"))
+            has_default = append(has_default, false)
+        } else if kid.kind == "returns" {
+            ret = wasm_resolve_type(ctx, wasm_rest(kid))
+        }
+    }
+    let sig = join(param_types, ",") + "->" + ret
+    let ok = (name == "puts" && sig == "str->int") ||
+        (name == "strlen" && sig == "str->int") ||
+        (name == "labs" && sig == "int->int") ||
+        (name == "abs" && sig == "int->int") ||
+        (name == "atol" && sig == "str->int")
+    if !ok || rest_param {
+        wasm_fail("extern function " + name + " (" + sig +
+            ") has no Wasm host equivalent")
+        return
+    }
+    ctx.fns = append(ctx.fns, WasmFn{name: name,
+        param_names: param_names, param_types: param_types,
+        ret: ret, defaults: defaults, has_default: has_default,
+        body: nd_at(0, "body", "body"), rest: false,
+        is_async: false, is_extern: true})
 }
 
 fn wasm_collect_const(ctx: WasmCtx, node: Node) -> void {
@@ -328,7 +396,9 @@ record_name: str, mname: str) -> void {
         param_names: source.param_names,
         param_types: param_types, ret: source.ret,
         defaults: source.defaults,
-        has_default: source.has_default, body: source.body})
+        has_default: source.has_default, body: source.body,
+        rest: source.rest, is_async: source.is_async,
+        is_extern: source.is_extern})
 }
 
 // Flatten inherited fields, mark hierarchy records, and give
