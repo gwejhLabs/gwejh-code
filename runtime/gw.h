@@ -306,7 +306,12 @@ static inline gc_str gc_concat_int_fast(gc_str a, gc_int n) {
     char tmp[20];
     int digits = gc_int_digits(n, tmp);
     gc_int total = a.len + digits;
-    if (a.len >= 0 && total >= 0 && a.cap >= total &&
+    /* digits > 0 always (gc_int_digits emits at least "0"), like
+     * b.len > 0 in gc_concat_fast. Stating it lets GCC prove this
+     * branch dead for a literal (cap 0 < total); without it, GCC
+     * cannot bound digits and warns -Wstringop-overflow on the
+     * header store below, before the literal. */
+    if (digits > 0 && a.len >= 0 && total >= 0 && a.cap >= total &&
         ((const gc_int *)a.data)[-2] == a.len) {
         char *buf = (char *)a.data;
         for (int i = 0; i < digits; i++) buf[a.len + i] = tmp[digits - 1 - i];
