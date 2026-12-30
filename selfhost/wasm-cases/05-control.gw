@@ -1,0 +1,41 @@
+fn side(n: int) -> bool {
+    print(n)
+    return n > 0
+}
+let i = 0
+let acc = 0
+while true {
+    i += 1
+    if i == 3 { continue }
+    if i > 6 { break }
+    acc += i
+}
+print(acc)
+for k in range(2, 5) {
+    print(k)
+}
+for k in range(0) {
+    print(k)
+}
+let grade = 85
+if grade >= 90 {
+    print("A")
+} else if grade >= 80 {
+    print("B")
+} else {
+    print("C")
+}
+print(grade > 50 ? "pass" : "fail")
+print(true && side(1))
+print(false && side(2))
+print(true || side(3))
+print(false || side(4))
+let n = 10
+n -= 3
+n *= 2
+n /= 7
+n %= 2
+print(n)
+let s = "x"
+s += "y"
+print(s)

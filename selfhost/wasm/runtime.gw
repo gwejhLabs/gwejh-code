@@ -1,0 +1,488 @@
+// Part of the self-hosting Wasm backend (runtime group): the
+// WAT helper functions a module may need, generated only when
+// used, plus the per-array-type string formatters and equality
+// comparators. The layouts match the Rust backend (length
+// prefixed strings; arrays an i32 length then 8-byte slots, a
+// float in its slot as itself and every i32-carried value in
+// the low half), and float formatting is the native %.15g with
+// ".0" appended to a bare integer, computed exactly from the
+// binary value with a base-1e9 big integer: value = m * 2^e, so
+// for e >= 0 the digits are m doubled e times, and for e < 0
+// they are m * 5^(-e) scaled by 10^e; the first 15 digits are
+// rounded to nearest, ties to even, with a sticky bit over the
+// rest. Not a standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+
+// WAT fragment turning the value of type ty on the stack into a
+// str pointer, registering whatever helper that needs.
+fn wasm_str_of_code(ctx: WasmCtx, ty: str) -> str {
+    if ty == "str" { return "" }
+    if ty == "int" {
+        wasm_need_helper(ctx, "i64_to_str")
+        return "    call $gw_i64_to_str\n"
+    }
+    if ty == "float" {
+        wasm_need_helper(ctx, "f64_to_str")
+        return "    call $gw_f64_to_str\n"
+    }
+    if ty == "bool" {
+        let yes = wasm_literal(ctx, "true")
+        let no = wasm_literal(ctx, "false")
+        return "    if (result i32)\n" +
+            "      i32.const " + str(yes) + "\n" +
+            "    else\n" +
+            "      i32.const " + str(no) + "\n" +
+            "    end\n"
+    }
+    if wasm_is_array(ty) {
+        if !wasm_list_has(ctx.arr_str_types, ty) {
+            ctx.arr_str_types = append(ctx.arr_str_types, ty)
+        }
+        return "    call $gw_str_" + wasm_type_tag(ty) + "\n"
+    }
+    return wasm_fail("str of " + ty)
+}
+
+// WAT fragment comparing two values of type ty on the stack,
+// leaving an i32. Floats compare as floats (so NaN is unequal
+// and -0.0 equals 0.0, as natively); strings and arrays compare
+// by content.
+fn wasm_eq_code(ctx: WasmCtx, ty: str) -> str {
+    if ty == "int" { return "    i64.eq\n" }
+    if ty == "float" { return "    f64.eq\n" }
+    if ty == "bool" { return "    i32.eq\n" }
+    if ty == "str" {
+        wasm_need_helper(ctx, "str_eq")
+        return "    call $gw_str_eq\n"
+    }
+    if wasm_is_array(ty) {
+        if !wasm_list_has(ctx.arr_eq_types, ty) {
+            ctx.arr_eq_types = append(ctx.arr_eq_types, ty)
+        }
+        return "    call $gw_eq_" + wasm_type_tag(ty) + "\n"
+    }
+    return wasm_fail("equality of " + ty)
+}
+
+// Slot encode/decode fragments for array elements (see the
+// layout note at the top).
+fn wasm_slot_encode(ty: str) -> str {
+    if ty == "int" { return "" }
+    if ty == "float" { return "    i64.reinterpret_f64\n" }
+    return "    i64.extend_i32_u\n"
+}
+
+fn wasm_slot_load(ty: str) -> str {
+    if ty == "int" { return "    i64.load\n" }
+    if ty == "float" { return "    f64.load\n" }
+    return "    i64.load\n    i32.wrap_i64\n"
+}
+
+fn wasm_helper_alloc() -> str {
+    let lines = [
+        "  (func $gw_alloc (param $n i32) (result i32)",
+        "    (local $out i32) (local $need i32) (local $have i32)",
+        "    global.get $gw_heap",
+        "    i32.const 7",
+        "    i32.add",
+        "    i32.const -8",
+        "    i32.and",
+        "    local.set $out",
+        "    local.get $out",
+        "    local.get $n",
+        "    i32.add",
+        "    local.set $need",
+        "    memory.size",
+        "    i32.const 65536",
+        "    i32.mul",
+        "    local.set $have",
+        "    local.get $need",
+        "    local.get $have",
+        "    i32.gt_u",
+        "    if",
+        "      local.get $need",
+        "      local.get $have",
+        "      i32.sub",
+        "      i32.const 65535",
+        "      i32.add",
+        "      i32.const 65536",
+        "      i32.div_u",
+        "      memory.grow",
+        "      drop",
+        "    end",
+        "    local.get $need",
+        "    global.set $gw_heap",
+        "    local.get $out)"]
+    return join(lines, "\n") + "\n"
+}
+
+fn wasm_helper_str_concat() -> str {
+    let lines = [
+        "  (func $gw_str_concat (param $a i32) (param $b i32)",
+        "      (result i32)",
+        "    (local $la i32) (local $lb i32) (local $out i32)",
+        "    (local $i i32)",
+        "    local.get $a",
+        "    i32.load",
+        "    local.set $la",
+        "    local.get $b",
+        "    i32.load",
+        "    local.set $lb",
+        "    i32.const 4",
+        "    local.get $la",
+        "    i32.add",
+        "    local.get $lb",
+        "    i32.add",
+        "    call $gw_alloc",
+        "    local.set $out",
+        "    local.get $out",
+        "    local.get $la",
+        "    local.get $lb",
+        "    i32.add",
+        "    i32.store",
+        "    block $done_a",
+        "      loop $copy_a",
+        "        local.get $i",
+        "        local.get $la",
+        "        i32.ge_u",
+        "        br_if $done_a",
+        "        local.get $out",
+        "        i32.const 4",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.add",
+        "        local.get $a",
+        "        i32.const 4",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.add",
+        "        i32.load8_u",
+        "        i32.store8",
+        "        local.get $i",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $i",
+        "        br $copy_a",
+        "      end",
+        "    end",
+        "    i32.const 0",
+        "    local.set $i",
+        "    block $done_b",
+        "      loop $copy_b",
+        "        local.get $i",
+        "        local.get $lb",
+        "        i32.ge_u",
+        "        br_if $done_b",
+        "        local.get $out",
+        "        i32.const 4",
+        "        i32.add",
+        "        local.get $la",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.add",
+        "        local.get $b",
+        "        i32.const 4",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.add",
+        "        i32.load8_u",
+        "        i32.store8",
+        "        local.get $i",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $i",
+        "        br $copy_b",
+        "      end",
+        "    end",
+        "    local.get $out)"]
+    return join(lines, "\n") + "\n"
+}
+
+fn wasm_helper_str_eq() -> str {
+    let lines = [
+        "  (func $gw_str_eq (param $a i32) (param $b i32)",
+        "      (result i32)",
+        "    (local $la i32) (local $i i32)",
+        "    local.get $a",
+        "    i32.load",
+        "    local.set $la",
+        "    local.get $la",
+        "    local.get $b",
+        "    i32.load",
+        "    i32.ne",
+        "    if",
+        "      i32.const 0",
+        "      return",
+        "    end",
+        "    block $done",
+        "      loop $cmp",
+        "        local.get $i",
+        "        local.get $la",
+        "        i32.ge_u",
+        "        br_if $done",
+        "        local.get $a",
+        "        i32.const 4",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.add",
+        "        i32.load8_u",
+        "        local.get $b",
+        "        i32.const 4",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.add",
+        "        i32.load8_u",
+        "        i32.ne",
+        "        if",
+        "          i32.const 0",
+        "          return",
+        "        end",
+        "        local.get $i",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $i",
+        "        br $cmp",
+        "      end",
+        "    end",
+        "    i32.const 1)"]
+    return join(lines, "\n") + "\n"
+}
+
+fn wasm_helper_i64_to_str() -> str {
+    let lines = [
+        "  (func $gw_i64_to_str (param $n i64) (result i32)",
+        "    (local $out i32) (local $tmp i32) (local $mag i64)",
+        "    (local $len i32) (local $neg i32) (local $i i32)",
+        "    i32.const 32",
+        "    call $gw_alloc",
+        "    local.set $out",
+        "    i32.const 24",
+        "    call $gw_alloc",
+        "    local.set $tmp",
+        "    local.get $n",
+        "    i64.const 0",
+        "    i64.lt_s",
+        "    local.set $neg",
+        "    local.get $neg",
+        "    if (result i64)",
+        "      i64.const 0",
+        "      local.get $n",
+        "      i64.sub",
+        "    else",
+        "      local.get $n",
+        "    end",
+        "    local.set $mag",
+        "    block $digits_done",
+        "      loop $digits",
+        "        local.get $tmp",
+        "        local.get $len",
+        "        i32.add",
+        "        local.get $mag",
+        "        i64.const 10",
+        "        i64.rem_u",
+        "        i32.wrap_i64",
+        "        i32.const 48",
+        "        i32.add",
+        "        i32.store8",
+        "        local.get $len",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $len",
+        "        local.get $mag",
+        "        i64.const 10",
+        "        i64.div_u",
+        "        local.set $mag",
+        "        local.get $mag",
+        "        i64.eqz",
+        "        br_if $digits_done",
+        "        br $digits",
+        "      end",
+        "    end",
+        "    local.get $out",
+        "    local.get $len",
+        "    local.get $neg",
+        "    i32.add",
+        "    i32.store",
+        "    local.get $neg",
+        "    if",
+        "      local.get $out",
+        "      i32.const 4",
+        "      i32.add",
+        "      i32.const 45",
+        "      i32.store8",
+        "    end",
+        "    block $copy_done",
+        "      loop $copy",
+        "        local.get $i",
+        "        local.get $len",
+        "        i32.ge_u",
+        "        br_if $copy_done",
+        "        local.get $out",
+        "        i32.const 4",
+        "        i32.add",
+        "        local.get $neg",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.add",
+        "        local.get $tmp",
+        "        local.get $len",
+        "        i32.const 1",
+        "        i32.sub",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.sub",
+        "        i32.load8_u",
+        "        i32.store8",
+        "        local.get $i",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $i",
+        "        br $copy",
+        "      end",
+        "    end",
+        "    local.get $out)"]
+    return join(lines, "\n") + "\n"
+}
+
+fn wasm_helper_buf() -> str {
+    let lines = [
+        "  (func $gw_buf_put (param $buf i32) (param $pos i32)",
+        "      (param $ch i32) (result i32)",
+        "    local.get $buf",
+        "    i32.const 4",
+        "    i32.add",
+        "    local.get $pos",
+        "    i32.add",
+        "    local.get $ch",
+        "    i32.store8",
+        "    local.get $pos",
+        "    i32.const 1",
+        "    i32.add)",
+        "  (func $gw_buf_puts (param $buf i32) (param $pos i32)",
+        "      (param $src i32) (param $start i32) (param $count i32)",
+        "      (result i32)",
+        "    (local $i i32)",
+        "    block $done",
+        "      loop $each",
+        "        local.get $i",
+        "        local.get $count",
+        "        i32.ge_u",
+        "        br_if $done",
+        "        local.get $buf",
+        "        local.get $pos",
+        "        local.get $src",
+        "        local.get $start",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.add",
+        "        i32.load8_u",
+        "        call $gw_buf_put",
+        "        local.set $pos",
+        "        local.get $i",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $i",
+        "        br $each",
+        "      end",
+        "    end",
+        "    local.get $pos)",
+        "  (func $gw_buf_repeat (param $buf i32) (param $pos i32)",
+        "      (param $ch i32) (param $count i32) (result i32)",
+        "    (local $i i32)",
+        "    block $done",
+        "      loop $each",
+        "        local.get $i",
+        "        local.get $count",
+        "        i32.ge_s",
+        "        br_if $done",
+        "        local.get $buf",
+        "        local.get $pos",
+        "        local.get $ch",
+        "        call $gw_buf_put",
+        "        local.set $pos",
+        "        local.get $i",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $i",
+        "        br $each",
+        "      end",
+        "    end",
+        "    local.get $pos)"]
+    return join(lines, "\n") + "\n"
+}
+
+fn wasm_helper_big_mul() -> str {
+    let lines = [
+        "  (func $gw_big_mul (param $limbs i32) (param $n i32)",
+        "      (param $k i64) (result i32)",
+        "    (local $i i32) (local $carry i64) (local $cur i64)",
+        "    block $done",
+        "      loop $each",
+        "        local.get $i",
+        "        local.get $n",
+        "        i32.ge_u",
+        "        br_if $done",
+        "        local.get $limbs",
+        "        local.get $i",
+        "        i32.const 4",
+        "        i32.mul",
+        "        i32.add",
+        "        i32.load",
+        "        i64.extend_i32_u",
+        "        local.get $k",
+        "        i64.mul",
+        "        local.get $carry",
+        "        i64.add",
+        "        local.set $cur",
+        "        local.get $limbs",
+        "        local.get $i",
+        "        i32.const 4",
+        "        i32.mul",
+        "        i32.add",
+        "        local.get $cur",
+        "        i64.const 1000000000",
+        "        i64.rem_u",
+        "        i32.wrap_i64",
+        "        i32.store",
+        "        local.get $cur",
+        "        i64.const 1000000000",
+        "        i64.div_u",
+        "        local.set $carry",
+        "        local.get $i",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $i",
+        "        br $each",
+        "      end",
+        "    end",
+        "    block $carry_done",
+        "      loop $carry_each",
+        "        local.get $carry",
+        "        i64.eqz",
+        "        br_if $carry_done",
+        "        local.get $limbs",
+        "        local.get $n",
+        "        i32.const 4",
+        "        i32.mul",
+        "        i32.add",
+        "        local.get $carry",
+        "        i64.const 1000000000",
+        "        i64.rem_u",
+        "        i32.wrap_i64",
+        "        i32.store",
+        "        local.get $carry",
+        "        i64.const 1000000000",
+        "        i64.div_u",
+        "        local.set $carry",
+        "        local.get $n",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $n",
+        "        br $carry_each",
+        "      end",
+        "    end",
+        "    local.get $n)"]
+    return join(lines, "\n") + "\n"
+}

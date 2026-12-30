@@ -1,0 +1,5 @@
+let who = "bo"
+print("hi ${who}, sum=${1 + 2}, ok=${1 < 2}")
+let name = "rin"
+print("name=${name} scores=${[90, 80]} pi=${3.5} ok=${true}")
+print("${[1.5, 2.0]}")

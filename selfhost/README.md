@@ -1,22 +1,24 @@
 # Self-hosting
 
 This directory holds the parts of the Gwejh Code compiler that are
-written in Gwejh Code: a lexer, a parser, a type checker, and a C
-emitter. Each part is a subset, and each subset is measured against
+written in Gwejh Code: a lexer, a parser, a type checker, a C
+emitter, and a Wasm emitter. Each part is a subset, and each subset is measured against
 the Rust compiler, which stays the bootstrap and the authority. If
 the two disagree outside the cases listed below, the Rust result is
 the correct one.
 
 The stage programs still run through `gw run`, but they are no
 longer the only shape: `gwc.gw` merges lexer, parser, checker,
-emitter, and driver into one program (see "The unified compiler"
+emitters, and driver into one program (see "The unified compiler"
 below). Built once through the Rust bootstrap, the `gwc` binary
-checks, emits, builds, and runs subset programs -- including
-`gwc.gw` itself, to a fixed point -- with no Rust compiler in
-its path. It does not replace `gw`: the subsets below are still
-subsets, and the native/Wasm backends have no `.gw` counterpart.
-The formatter, the local package commands, and a basic language
-server do, in `tools/*.gw` (see "The unified compiler").
+checks, emits C and WAT, builds, and runs subset programs --
+including `gwc.gw` itself, to a fixed point -- with no Rust
+compiler in its path. It does not replace `gw`: the subsets below
+are still subsets, and the native backend has no `.gw`
+counterpart. The formatter, the local package commands, and a
+basic language server do, in `tools/*.gw`, and the Wasm backend
+has the `wasm.gw` subset counterpart (see "The unified
+compiler" and "The Wasm backend").
 
 ## Components
 
@@ -29,14 +31,17 @@ server do, in `tools/*.gw` (see "The unified compiler").
 | `checker.gw` + `checker/*.gw` | 85 + 2,933 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; prints the error and exits nonzero otherwise. | `gw check`, accept/reject plus core message |
 | `emit.gw` + `emit/*.gw` | 78 + 11,284 | C emitter over the `parselib.gw` tree, in 31 short modules under `emit/` (most under 500 lines), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
 | `tools/*.gw` | 1,750 | Formatter, local package commands, and basic language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list` for local folder sources, and `lsp` initialize/diagnostics/formatting over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
-| `check.sh` | 423 | The parity script. Runs all four stages against the Rust compiler and stops at the first mismatch. | — |
+| `wasm.gw` + `wasm/*.gw` | 48 + 3,057 | Wasm emitter over the `parselib.gw` tree, in 8 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
+| `check.sh` | 492 | The parity script. Runs all stages against the Rust compiler and stops at the first mismatch. | — |
+| `check-wasm.sh` + `wat-run.py` | 114 + 714 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
+| `check-tools.sh` | 268 | The tools parity script: `gwc fmt`/`pkg`/`lsp` against the Rust commands. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
-| `cases/` | — | Ten programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
+| `cases/` | — | 120 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
 
 The import graph inside the directory is a chain, not four separate
 programs: `lexer.gw` imports `lexlib.gw`; `parselib.gw` imports
-`lexlib.gw`; `parser.gw`, `checker.gw`, and `emit.gw` import
-`parselib.gw`. The checker and the emitter therefore run the lexer
+`lexlib.gw`; `parser.gw`, `checker.gw`, `emit.gw`, and `wasm.gw`
+import `parselib.gw`. The checker and the emitter therefore run the lexer
 and the parser as part of their own work.
 
 ## The driver
@@ -100,16 +105,18 @@ and stage 3, probes that emit `checker.gw`, `driver.gw`,
 counts as passing after its emitted binary also matches `gw run`
 on a safe fixture argument. Since 1.7.1 all four pass: the
 emitter supports `run_cmd` / `run_cmd_input`, so the driver
-itself is emitted and runs. The native backend, the Wasm
-backend, the runtime, and the standard library have no
-counterpart in this directory.
+itself is emitted and runs. The native backend, the runtime, and
+the standard library have no counterpart in this directory; the
+Wasm backend has the subset counterpart below, and the tools
+cover only part of their Rust commands.
 
 ## The unified compiler
 
 `gwc.gw` imports `parselib.gw`, every `checker/*.gw` module,
-every `emit/*.gw` module, and every `tools/*.gw` module into a
-single program and adds the
-driver logic in-process: `check`, `emit`, `ast`, and `lex` call
+every `emit/*.gw` module, every `wasm/*.gw` module, and every
+`tools/*.gw` module into a single program and adds the driver
+logic in-process: `check`, `emit`, `emit-wasm`, `ast`, and `lex`
+call
 the stages directly, and `build`/`run` chain check + emit + `cc`
 (+ execute) without dispatching to a subprocess `gw` -- `cc` and
 the built program are the only external processes. Five helper
@@ -130,6 +137,7 @@ any `main` without a return annotation;
 ./gw run selfhost/emit.gw -- selfhost/gwc.gw > gwc.c   # stage 0, Rust
 cc -O1 -o gwc gwc.c -lm
 ./gwc check file.gw
+./gwc emit-wasm file.gw > file.wat
 ./gwc build file.gw file
 ./gwc run file.gw -- program-args...
 ./gwc fmt file.gw [--check]
@@ -164,6 +172,49 @@ stderr/exit forwarding, and refusal cleanup. Self-check takes
 roughly 20 s and self-emit roughly 30 s on the lab VPS; the
 emitted compiler is still slow (quadratic string building).
 
+## The Wasm backend
+
+`wasm.gw` is the `.gw` counterpart of `gw wasm` for a core
+subset: `int` (i64), `float` (f64), `bool` (i32, printed as
+1/0 through the host, as in the Rust backend), `str`, and
+arrays of those at any depth, with functions, recursion,
+parameter defaults, consts, if/else, while, for over
+`range(...)` and arrays (including the index-pair form),
+break/continue, choose, and the `print`, `len`, `sum`,
+`append`, `str`, `int`, `float`, `abs`, `sqrt`, `floor`,
+`ceil`, and `trunc` builtins. Records, enums, maps,
+optionals, results, closures, imports, and everything else
+are refused by name with `error: wasm subset: ...` and exit 1.
+The module shape and host interface match the Rust backend:
+imports `env.print_i64` / `env.print_str` (each `print`
+argument is one host call), an exported memory, exported
+functions, and an exported `main`, with the same
+length-prefixed string and 8-byte-slot array layout, so the
+two modules are interchangeable for a host. Only the runtime
+helpers a module uses are emitted. Float printing is the
+native `%.15g` form (plus `.0` on a bare integer), computed
+exactly from the binary value; a float literal itself still
+carries the `%.15g` text `parselib.gw` recorded, the same
+known truncation the C emitter has, with an overflowing
+literal clamped to the largest finite double. One measured
+superset: string interpolation is accepted here and refused
+by `gw wasm`.
+
+```sh
+./gw run selfhost/wasm.gw -- file.gw > file.wat
+./gwc emit-wasm file.gw > file.wat   # same backend, in gwc
+sh selfhost/check-wasm.sh            # corpus proof, bounded
+```
+
+`check-wasm.sh` emits every program in `wasm-cases/` (plus
+`examples/wasm.gw`) with both backends, assembles both WAT
+modules with `wat-run.py` -- a small WAT assembler plus Node
+host, because the lab box has Node but no wat2wasm -- runs
+them under the identical host, and compares the output byte
+for byte; the WAT text is not compared. The template case is
+compared against `gw run` instead, and the `reject/` cases
+must be valid for `gw run` and refused clearly here.
+
 ## Running the parity check
 
 The script calls `./gw` by that exact path, and it calls `cc` for
@@ -186,9 +237,9 @@ run. A passing run in the current tree prints:
 
 ```text
 selfhost lexer ok
-selfhost parser ok (105 files match gw ast)
+selfhost parser ok (120 files match gw ast)
 selfhost parser rejects 5 broken files, same as gw ast
-selfhost checker ok (199 cases; subset agrees with gw check)
+selfhost checker ok (229 cases; subset agrees with gw check)
 selfhost emit ok (C from emit.gw matches gw run output)
 selfhost emit str? ok (some/none matches gw run, outside subset rejected)
 ```
@@ -215,12 +266,13 @@ every `examples/*.gw` file without an error token; for the examples
 the output is discarded, so this stage proves the lexer survives
 those files, not that every token in them is right.
 
-**Parser: 105 files.** For each file, the output of `parser.gw` and
-the output of `gw ast` must be byte-identical (`cmp`). The 105 are
+**Parser: 120 files.** For each file, the output of `parser.gw` and
+the output of `gw ast` must be byte-identical (`cmp`). The 120 are
 the fixture, the 48 files in `examples/`, the 5 files in the two
-example projects, `guide.gw` and `guide-mini.gw`, the 9 entry
-`.gw` files in this directory, the 8 `checker/*.gw` modules, and
-the 32 `emit/*.gw` modules. Files under `game/` are added only
+example projects, `guide.gw` and `guide-mini.gw`, the 10 entry
+`.gw` files in this directory, the 8 `checker/*.gw` modules, the
+32 `emit/*.gw` modules, the 8 `wasm/*.gw` modules, and the 6
+`tools/*.gw` modules. Files under `game/` are added only
 when they exist (that directory is gitignored and local). Five
 further malformed inputs (an unfinished `let`, a parameter without
 a type, an unclosed block, an unterminated string, a dangling
@@ -228,22 +280,23 @@ operator) must be rejected by both parsers; the wording of the two
 errors is not compared. Adding a file to `examples/` raises the
 parser count on its own, because the script globs that directory.
 
-**Checker: 199 cases.** The cases break down as 56 accepted files + 102
-error cases in `cases/` + 41 generated import/std/pkg cases:
+**Checker: 229 cases.** The cases break down as 72 accepted files + 120
+error cases in `cases/` + 37 generated import/std/pkg cases:
 
-- 56 programs both checkers must accept, with `checker.gw`
+- 72 programs both checkers must accept, with `checker.gw`
   printing exactly `ok`. The list is written out in `check.sh` — it
   is not a glob. It covers the fixture, most of `examples/`, both
   guides, the entry points of the two example projects, and
-  `lexer.gw`, `parser.gw`, `emit.gw`, `checker.gw` itself, and `gwc.gw`, so
+  `lexer.gw`, `parser.gw`, `emit.gw`, `checker.gw` itself, `wasm.gw`,
+  and `gwc.gw` (which also pulls in every `tools/*.gw` module), so
   the checker does check its own source. Library files that are
   only ever imported (`lexlib.gw`, `parselib.gw`, the project
   modules) are not on the list, because `gw check` does not treat
   them as standalone programs either.
-- 102 rejected programs in `cases/`. Both checkers must reject
+- 120 rejected programs in `cases/`. Both checkers must reject
   each one, and both messages must contain the core text in the
   matching `.txt` file.
-- 41 cases the script generates under `/tmp/gw-check-import/`:
+- 37 cases the script generates under `/tmp/gw-check-import/`:
   transitive relative imports with declarations merged across files
   and a file reached by two paths loaded once; a missing import, a
   type error inside an imported file, and assignment to an imported
@@ -409,9 +462,10 @@ keep their length.
 
 What is not self-hosted: the Rust compiler remains the stage-1
 bootstrap that produces the first compiler A (after that, `gwc`
-rebuilds itself), and the native backend, Wasm backend, runtime,
-standard library have no counterpart in this directory, and
-the tools below cover only part of their Rust commands. The
+rebuilds itself), and the native backend, runtime, and standard
+library have no counterpart in this directory, and the tools
+cover only part of their Rust commands. The Wasm backend's
+counterpart is the subset above, not the full Rust backend. The
 emitted compiler is also
 slow — roughly a minute to emit itself, against a few seconds
 under the Rust runtime — because its string building is

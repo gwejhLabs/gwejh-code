@@ -1,0 +1,6 @@
+enum Status { Pending, Done }
+let s = Status.Done
+match s {
+    case Status.Done { print("done") }
+    else { print("pending") }
+}

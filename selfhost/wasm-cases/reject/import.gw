@@ -1,0 +1,2 @@
+import "std:math"
+print(clamp(15, 0, 10))

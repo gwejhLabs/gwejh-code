@@ -1,0 +1,273 @@
+// Part of the self-hosting Wasm backend (ctx group): the shared
+// state, the type vocabulary, and small text helpers. Split along
+// declaration boundaries so each file stays short to read and
+// edit; selfhost/wasm.gw imports every module in order, and
+// selfhost/gwc.gw imports them too, so every name here carries a
+// wasm_ prefix (records Wasm*) to stay clear of the checker and
+// C emitter names in the merged gwc program. Not a standalone
+// program (no main).
+//
+// The subset: int (i64), float (f64), bool (i32, printed as 1/0
+// through the host, exactly as the Rust backend), str, and arrays
+// of those at any depth ([int], [str], [[float]]), with functions,
+// recursion, parameter defaults, consts, if/else, while,
+// for over range(...) and arrays (including the index pair form),
+// break/continue, choose (a ? b : c), string templates, and the
+// builtins print, len, sum, append, str, int, float, abs, sqrt,
+// floor, ceil, and trunc. Records, enums, maps, optionals,
+// results, closures, imports, and everything else are refused by
+// name with "error: wasm subset: ..." and exit 1, never silently
+// miscompiled. The host interface matches the Rust backend byte
+// for byte in shape: imports env.print_i64 / env.print_str, an
+// exported memory, exported functions, and an exported main.
+// Strings and arrays use the same linear-memory layout as the
+// Rust backend (an i32 length, then the bytes, or 8-byte slots),
+// so the two modules are interchangeable for a host.
+
+import "../parselib.gw"
+
+record WasmFn {
+    name: str,
+    param_names: [str],
+    param_types: [str],
+    ret: str,
+    defaults: [Node],
+    has_default: [bool],
+    body: Node
+}
+
+record WasmConst {
+    name: str,
+    ty: str,
+    node: Node
+}
+
+// One context for the whole module. Scope is three parallel
+// arrays; a block restores its scope by slicing them back to
+// the saved length, and lookups scan from the innermost binding
+// out, which also gives shadowing. The
+// data registry holds string literals in registration order;
+// helpers and the per-array-type formatters/comparators are
+// recorded as they are first needed and generated after the user
+// functions, so a helper may itself register literals or nested
+// array types.
+record WasmCtx {
+    fns: [WasmFn],
+    consts: [WasmConst],
+    scope_names: [str],
+    scope_types: [str],
+    scope_wat: [str],
+    local_decls: [str],
+    counter: int,
+    ret_type: str,
+    loop_break: [str],
+    loop_cont: [str],
+    data_texts: [str],
+    data_addrs: [int],
+    data_next: int,
+    helpers: [str],
+    arr_str_types: [str],
+    arr_eq_types: [str]
+}
+
+fn wasm_fail(msg: str) -> str {
+    print("error: wasm subset: " + msg)
+    exit(1)
+    return ""
+}
+
+fn wasm_rest(node: Node) -> str {
+    let space = index_of(node.text, " ")
+    if space < 0 { return "" }
+    return substr(node.text, space + 1, len(node.text))
+}
+
+fn wasm_list_has(items: [str], wanted: str) -> bool {
+    for item in items {
+        if item == wanted { return true }
+    }
+    return false
+}
+
+// Types travel as their source text: "int", "float", "bool",
+// "str", "void", or "[T]" nested. Anything else (a record or
+// enum name, a map, an optional, a tuple, a fn type) is outside
+// the subset.
+fn wasm_supported_type(ty: str) -> bool {
+    if ty == "int" || ty == "float" || ty == "bool" ||
+        ty == "str" || ty == "void" {
+        return true
+    }
+    if starts_with(ty, "[") && ends_with(ty, "]") && len(ty) > 2 {
+        return wasm_supported_type(substr(ty, 1, len(ty) - 1))
+    }
+    return false
+}
+
+fn wasm_is_array(ty: str) -> bool {
+    return starts_with(ty, "[") && ends_with(ty, "]")
+}
+
+fn wasm_elem_type(ty: str) -> str {
+    return substr(ty, 1, len(ty) - 1)
+}
+
+// The WAT value type carrying a subset type: int is i64, float
+// is f64, and bool/str/array are an i32 (a flag or a pointer).
+fn wasm_wat_type(ty: str) -> str {
+    if ty == "int" { return "i64" }
+    if ty == "float" { return "f64" }
+    return "i32"
+}
+
+// A type spelled for a generated helper name: [int] becomes
+// arr_int, [[str]] becomes arr_arr_str.
+fn wasm_type_tag(ty: str) -> str {
+    if wasm_is_array(ty) {
+        return "arr_" + wasm_type_tag(wasm_elem_type(ty))
+    }
+    return ty
+}
+
+fn wasm_fresh(ctx: WasmCtx) -> int {
+    let n = ctx.counter
+    ctx.counter += 1
+    return n
+}
+
+// Declare a WAT local for the function being emitted and return
+// its name. Locals are collected while the body is emitted and
+// declared in the function header afterwards.
+fn wasm_temp(ctx: WasmCtx, wat_type: str) -> str {
+    let name = "$t" + str(wasm_fresh(ctx))
+    ctx.local_decls = append(ctx.local_decls,
+        " (local " + name + " " + wat_type + ")")
+    return name
+}
+
+fn wasm_scope_push(ctx: WasmCtx, name: str, ty: str,
+wat: str) -> void {
+    ctx.scope_names = append(ctx.scope_names, name)
+    ctx.scope_types = append(ctx.scope_types, ty)
+    ctx.scope_wat = append(ctx.scope_wat, wat)
+}
+
+fn wasm_scope_restore(ctx: WasmCtx, saved: int) -> void {
+    ctx.scope_names = ctx.scope_names[0:saved]
+    ctx.scope_types = ctx.scope_types[0:saved]
+    ctx.scope_wat = ctx.scope_wat[0:saved]
+}
+
+// The innermost binding of name, as "type watname", or "".
+fn wasm_scope_lookup(ctx: WasmCtx, name: str) -> str {
+    let i = len(ctx.scope_names) - 1
+    while i >= 0 {
+        if ctx.scope_names[i] == name {
+            return ctx.scope_types[i] + " " + ctx.scope_wat[i]
+        }
+        i -= 1
+    }
+    return ""
+}
+
+fn wasm_find_fn(ctx: WasmCtx, name: str) -> int {
+    let i = 0
+    while i < len(ctx.fns) {
+        if ctx.fns[i].name == name { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn wasm_find_const(ctx: WasmCtx, name: str) -> int {
+    let i = 0
+    while i < len(ctx.consts) {
+        if ctx.consts[i].name == name { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn wasm_need_helper(ctx: WasmCtx, name: str) -> void {
+    if !wasm_list_has(ctx.helpers, name) {
+        ctx.helpers = append(ctx.helpers, name)
+    }
+}
+
+// Register a string literal and return its data address. The
+// layout is the Rust backend's: an i32 byte length, then the
+// bytes. Identical literals share one segment.
+fn wasm_literal(ctx: WasmCtx, value: str) -> int {
+    let i = 0
+    while i < len(ctx.data_texts) {
+        if ctx.data_texts[i] == value { return ctx.data_addrs[i] }
+        i += 1
+    }
+    let addr = ctx.data_next
+    ctx.data_texts = append(ctx.data_texts, value)
+    ctx.data_addrs = append(ctx.data_addrs, addr)
+    ctx.data_next = addr + 4 + len(bytes(value))
+    return addr
+}
+
+// The value of a str node: its text is the dump form
+// `str "..."` with the escapes escape_str wrote, so decode them
+// back to bytes. A NUL byte is refused: the C runtime this
+// compiler is itself emitted through cannot carry one in a str
+// reliably (the same known limit the C emitter documents).
+fn wasm_str_value(node: Node) -> str {
+    let text = node.text
+    if len(text) < 6 {
+        return wasm_fail("malformed string literal")
+    }
+    let inner = substr(text, 5, len(text) - 1)
+    let data = bytes(inner)
+    let out = ""
+    let chunk = 0
+    let i = 0
+    while i < len(data) {
+        let b = data[i]
+        if b == 92 && i + 1 < len(data) {
+            let e = data[i + 1]
+            out += str(data[chunk:i])
+            if e == 110 { out += "\n" }
+            else if e == 114 { out += "\r" }
+            else if e == 116 { out += "\t" }
+            else if e == 34 { out += "\"" }
+            else if e == 92 { out += "\\" }
+            else if e == 48 {
+                return wasm_fail("string literal with a NUL byte")
+            } else {
+                out += str(data[i + 1:i + 2])
+            }
+            i += 2
+            chunk = i
+        } else {
+            i += 1
+        }
+    }
+    return out + str(data[chunk:len(data)])
+}
+
+// One byte as the two hex digits of a WAT data escape.
+fn wasm_hex_byte(b: int) -> str {
+    let digits = "0123456789abcdef"
+    return "\\" + substr(digits, b / 16, b / 16 + 1) +
+        substr(digits, b % 16, b % 16 + 1)
+}
+
+// The (data ...) segment for one registered literal.
+fn wasm_data_segment(value: str, addr: int) -> str {
+    let data = bytes(value)
+    let n = len(data)
+    let out = "  (data (i32.const " + str(addr) + ") \"" +
+        wasm_hex_byte(n % 256) + wasm_hex_byte((n / 256) % 256) +
+        wasm_hex_byte((n / 65536) % 256) +
+        wasm_hex_byte((n / 16777216) % 256)
+    let bi = 0
+    while bi < len(data) {
+        out += wasm_hex_byte(data[bi])
+        bi += 1
+    }
+    return out + "\")\n"
+}

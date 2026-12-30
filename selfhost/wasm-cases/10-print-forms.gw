@@ -1,0 +1,4 @@
+print(1, "two", 3.5, true)
+print([1, 2], ["a"], [true], [[2.5]])
+print(str([1.5, 2.0]))
+print(str([[true]]))

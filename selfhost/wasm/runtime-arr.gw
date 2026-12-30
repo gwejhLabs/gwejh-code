@@ -1,0 +1,306 @@
+// Part of the self-hosting Wasm backend (runtime group): array
+// helpers, the per-array-type string formatter and equality
+// comparator generators, and wasm_runtime, which assembles
+// every helper the module turned out to need. Not a standalone
+// program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "runtime.gw"
+import "runtime-float.gw"
+
+fn wasm_helper_arr() -> str {
+    let lines = [
+        "  (func $gw_arr_alloc (param $n i32) (result i32)",
+        "    (local $out i32)",
+        "    i32.const 4",
+        "    local.get $n",
+        "    i32.const 8",
+        "    i32.mul",
+        "    i32.add",
+        "    call $gw_alloc",
+        "    local.set $out",
+        "    local.get $out",
+        "    local.get $n",
+        "    i32.store",
+        "    local.get $out)",
+        "  (func $gw_arr_append (param $p i32) (param $v i64)",
+        "      (result i32)",
+        "    (local $out i32) (local $n i32) (local $i i32)",
+        "    local.get $p",
+        "    i32.load",
+        "    local.set $n",
+        "    local.get $n",
+        "    i32.const 1",
+        "    i32.add",
+        "    call $gw_arr_alloc",
+        "    local.set $out",
+        "    block $done",
+        "      loop $each",
+        "        local.get $i",
+        "        local.get $n",
+        "        i32.ge_u",
+        "        br_if $done",
+        "        local.get $out",
+        "        i32.const 4",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.const 8",
+        "        i32.mul",
+        "        i32.add",
+        "        local.get $p",
+        "        i32.const 4",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.const 8",
+        "        i32.mul",
+        "        i32.add",
+        "        i64.load",
+        "        i64.store",
+        "        local.get $i",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $i",
+        "        br $each",
+        "      end",
+        "    end",
+        "    local.get $out",
+        "    i32.const 4",
+        "    i32.add",
+        "    local.get $n",
+        "    i32.const 8",
+        "    i32.mul",
+        "    i32.add",
+        "    local.get $v",
+        "    i64.store",
+        "    local.get $out)",
+        "  (func $gw_arr_sum (param $p i32) (result i64)",
+        "    (local $n i32) (local $i i32) (local $total i64)",
+        "    local.get $p",
+        "    i32.load",
+        "    local.set $n",
+        "    block $done",
+        "      loop $each",
+        "        local.get $i",
+        "        local.get $n",
+        "        i32.ge_u",
+        "        br_if $done",
+        "        local.get $total",
+        "        local.get $p",
+        "        i32.const 4",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.const 8",
+        "        i32.mul",
+        "        i32.add",
+        "        i64.load",
+        "        i64.add",
+        "        local.set $total",
+        "        local.get $i",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $i",
+        "        br $each",
+        "      end",
+        "    end",
+        "    local.get $total)",
+        "  (func $gw_arr_sum_f64 (param $p i32) (result f64)",
+        "    (local $n i32) (local $i i32) (local $total f64)",
+        "    local.get $p",
+        "    i32.load",
+        "    local.set $n",
+        "    block $done",
+        "      loop $each",
+        "        local.get $i",
+        "        local.get $n",
+        "        i32.ge_u",
+        "        br_if $done",
+        "        local.get $total",
+        "        local.get $p",
+        "        i32.const 4",
+        "        i32.add",
+        "        local.get $i",
+        "        i32.const 8",
+        "        i32.mul",
+        "        i32.add",
+        "        f64.load",
+        "        f64.add",
+        "        local.set $total",
+        "        local.get $i",
+        "        i32.const 1",
+        "        i32.add",
+        "        local.set $i",
+        "        br $each",
+        "      end",
+        "    end",
+        "    local.get $total)"]
+    return join(lines, "\n") + "\n"
+}
+
+// The address of element $i of array $p, as a WAT fragment
+// leaving the address on the stack.
+fn wasm_elem_addr() -> str {
+    return "        local.get $p\n" +
+        "        i32.const 4\n" +
+        "        i32.add\n" +
+        "        local.get $i\n" +
+        "        i32.const 8\n" +
+        "        i32.mul\n" +
+        "        i32.add\n"
+}
+
+// $gw_str_arr_<elem>: "[a, b, c]" with each element formatted
+// as print would format it, matching the native container form.
+fn wasm_arr_str_helper(ctx: WasmCtx, ty: str) -> str {
+    let elem = wasm_elem_type(ty)
+    wasm_need_helper(ctx, "str_concat")
+    let open = wasm_literal(ctx, "[")
+    let sep = wasm_literal(ctx, ", ")
+    let close = wasm_literal(ctx, "]")
+    let out = "  (func $gw_str_" + wasm_type_tag(ty) +
+        " (param $p i32) (result i32)\n" +
+        "    (local $out i32) (local $n i32) (local $i i32)\n" +
+        "    i32.const " + str(open) + "\n" +
+        "    local.set $out\n" +
+        "    local.get $p\n" +
+        "    i32.load\n" +
+        "    local.set $n\n" +
+        "    block $done\n" +
+        "      loop $each\n" +
+        "        local.get $i\n" +
+        "        local.get $n\n" +
+        "        i32.ge_u\n" +
+        "        br_if $done\n" +
+        "        local.get $i\n" +
+        "        if\n" +
+        "          local.get $out\n" +
+        "          i32.const " + str(sep) + "\n" +
+        "          call $gw_str_concat\n" +
+        "          local.set $out\n" +
+        "        end\n" +
+        "        local.get $out\n" +
+        wasm_elem_addr() +
+        wasm_slot_load(elem) +
+        wasm_str_of_code(ctx, elem) +
+        "        call $gw_str_concat\n" +
+        "        local.set $out\n" +
+        "        local.get $i\n" +
+        "        i32.const 1\n" +
+        "        i32.add\n" +
+        "        local.set $i\n" +
+        "        br $each\n" +
+        "      end\n" +
+        "    end\n" +
+        "    local.get $out\n" +
+        "    i32.const " + str(close) + "\n" +
+        "    call $gw_str_concat)\n"
+    return out
+}
+
+// $gw_eq_arr_<elem>: elementwise content equality.
+fn wasm_arr_eq_helper(ctx: WasmCtx, ty: str) -> str {
+    let elem = wasm_elem_type(ty)
+    let out = "  (func $gw_eq_" + wasm_type_tag(ty) +
+        " (param $a i32) (param $b i32) (result i32)\n" +
+        "    (local $p i32) (local $n i32) (local $i i32)\n" +
+        "    local.get $a\n" +
+        "    i32.load\n" +
+        "    local.get $b\n" +
+        "    i32.load\n" +
+        "    i32.ne\n" +
+        "    if\n" +
+        "      i32.const 0\n" +
+        "      return\n" +
+        "    end\n" +
+        "    local.get $a\n" +
+        "    local.set $p\n" +
+        "    local.get $p\n" +
+        "    i32.load\n" +
+        "    local.set $n\n" +
+        "    block $done\n" +
+        "      loop $each\n" +
+        "        local.get $i\n" +
+        "        local.get $n\n" +
+        "        i32.ge_u\n" +
+        "        br_if $done\n" +
+        wasm_elem_addr() +
+        wasm_slot_load(elem) +
+        "        local.get $b\n" +
+        "        i32.const 4\n" +
+        "        i32.add\n" +
+        "        local.get $i\n" +
+        "        i32.const 8\n" +
+        "        i32.mul\n" +
+        "        i32.add\n" +
+        wasm_slot_load(elem) +
+        wasm_eq_code(ctx, elem) +
+        "        i32.eqz\n" +
+        "        if\n" +
+        "          i32.const 0\n" +
+        "          return\n" +
+        "        end\n" +
+        "        local.get $i\n" +
+        "        i32.const 1\n" +
+        "        i32.add\n" +
+        "        local.set $i\n" +
+        "        br $each\n" +
+        "      end\n" +
+        "    end\n" +
+        "    i32.const 1)\n"
+    return out
+}
+
+// Every helper the module needs, in a fixed order. The array
+// formatters/comparators are generated first because generating
+// one may register a nested array type, a literal, or a plain
+// helper; the plain helpers are expanded to their dependencies
+// only after that queue drains.
+fn wasm_runtime(ctx: WasmCtx) -> str {
+    let generated = ""
+    let i = 0
+    while i < len(ctx.arr_str_types) {
+        generated += wasm_arr_str_helper(ctx, ctx.arr_str_types[i])
+        i += 1
+    }
+    i = 0
+    while i < len(ctx.arr_eq_types) {
+        generated += wasm_arr_eq_helper(ctx, ctx.arr_eq_types[i])
+        i += 1
+    }
+    if wasm_list_has(ctx.helpers, "f64_to_str") {
+        wasm_need_helper(ctx, "buf")
+        wasm_need_helper(ctx, "big_mul")
+        wasm_need_helper(ctx, "alloc")
+    }
+    if wasm_list_has(ctx.helpers, "i64_to_str") ||
+        wasm_list_has(ctx.helpers, "str_concat") ||
+        wasm_list_has(ctx.helpers, "arr") {
+        wasm_need_helper(ctx, "alloc")
+    }
+    let out = ""
+    if wasm_list_has(ctx.helpers, "alloc") {
+        out += wasm_helper_alloc()
+    }
+    if wasm_list_has(ctx.helpers, "str_concat") {
+        out += wasm_helper_str_concat()
+    }
+    if wasm_list_has(ctx.helpers, "str_eq") {
+        out += wasm_helper_str_eq()
+    }
+    if wasm_list_has(ctx.helpers, "i64_to_str") {
+        out += wasm_helper_i64_to_str()
+    }
+    if wasm_list_has(ctx.helpers, "buf") {
+        out += wasm_helper_buf()
+    }
+    if wasm_list_has(ctx.helpers, "big_mul") {
+        out += wasm_helper_big_mul()
+    }
+    if wasm_list_has(ctx.helpers, "f64_to_str") {
+        out += wasm_helper_f64_to_str()
+    }
+    if wasm_list_has(ctx.helpers, "arr") {
+        out += wasm_helper_arr()
+    }
+    return out + generated
+}

@@ -1,0 +1,7 @@
+fn helper(n: int) -> int {
+    return n * 2
+}
+fn main() {
+    print(helper(21))
+    print("in main")
+}

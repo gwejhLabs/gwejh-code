@@ -1,0 +1,24 @@
+fn greet(name: str, loud: bool = false) -> str {
+    let msg = "hello " + name
+    if loud {
+        msg += "!"
+    } else {
+        msg += "."
+    }
+    return msg
+}
+print(greet("world"))
+print(greet("world", true))
+let message = greet("gwejh")
+print(len(message))
+print(message == "hello gwejh.")
+print(message != "hello gwejh!")
+print("a\tb\nc\"d\\e")
+print(str(42) + "/" + str(1.5) + "/" + str(true))
+print(len(""))
+print("" == "")
+let built = ""
+for i in range(5) {
+    built += str(i)
+}
+print(built)
