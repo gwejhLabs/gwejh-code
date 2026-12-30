@@ -1,4 +1,4 @@
-<p><img src="docs/logo.svg" alt="Gwejh Code logo" width="72" height="72"></p>
+<p><img src="docs/logo.svg" alt="Gwejh Code" width="420"></p>
 
 # Gwejh Code
 

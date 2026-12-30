@@ -4,20 +4,22 @@
 <meta name="theme-color" content="#0E2A5E">
 <title>Learn Gwejh Code — tutorial &amp; function reference</title>
 <meta name="description" content="A step-by-step Gwejh Code tutorial with verified examples, a searchable standard library function reference, and a quiz.">
-<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Gwejh Code">
 <meta property="og:title" content="Gwejh Code — a small language writing its own compiler">
 <meta property="og:description" content="A statically typed language for Linux x86-64 CLI programs. One build, one static executable.">
 <meta property="og:url" content="https://gwejhlabs.github.io/gwejh-code/learn.html">
-<meta property="og:image" content="https://gwejhlabs.github.io/gwejh-code/og.png">
+<meta property="og:image" content="https://gwejhlabs.github.io/gwejh-code/og-winter.png">
+<meta property="og:image:secure_url" content="https://gwejhlabs.github.io/gwejh-code/og-winter.png">
+<meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Gwejh Code logo on a blue blueprint background">
+<meta property="og:image:alt" content="GWEJH CODE wordmark with a G prompt mark on a blue blueprint background">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Gwejh Code — a small language writing its own compiler">
 <meta name="twitter:description" content="A statically typed language for Linux x86-64 CLI programs. One build, one static executable.">
-<meta name="twitter:image" content="https://gwejhlabs.github.io/gwejh-code/og.png">
+<meta name="twitter:image" content="https://gwejhlabs.github.io/gwejh-code/og-winter.png">
 <style>
 :root{--bg:#0E2A5E;--surface:#0A2150;--card:#0A2150;--ink:#EAF2FF;--muted:#B9CBEA;--faint:#9FB4D8;--amber:#FFC531;--amber-ink:#0E2A5E;--cyan:#67E8F9;--line:#2A4A86;--line-strong:#7FA3D9;--code-bg:#071A3D;--code-ink:#E6F0FF;--code-dim:#8FA8CC;--ok:#86EFAC;--pink:#FF9D8A;--radius:0}
 *{box-sizing:border-box;margin:0;border-radius:0}html{scroll-behavior:smooth}
@@ -25,7 +27,7 @@ html{overflow-x:hidden;max-width:100%}body{font-family:system-ui,-apple-system,"
 ::selection{background:var(--amber);color:var(--amber-ink)}
 a{color:var(--amber)}
 header{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:12px;padding:12px 16px;background:#0A2150;border-bottom:3px solid var(--amber)}
-.logo{font-family:ui-monospace,"Cascadia Code",Consolas,monospace;font-weight:700;font-size:1.15rem;color:var(--ink);text-decoration:none}.logo b{color:var(--amber)}
+.logo{font-family:ui-monospace,"Cascadia Code",Consolas,monospace;font-weight:700;font-size:1.15rem;color:var(--ink);text-decoration:none}.logo b{color:var(--amber)}.logo img{display:block;height:40px;width:auto;max-width:64vw}
 .burger{width:44px;height:44px;border:2px solid var(--line-strong);background:transparent;cursor:pointer;display:none;flex-direction:column;align-items:center;justify-content:center;gap:5px;flex:none}
 .burger span{width:21px;height:2px;background:var(--ink);display:block}
 .lang{margin-left:auto;display:inline-flex;border:2px solid var(--line-strong)}
@@ -80,7 +82,7 @@ main{padding:20px 14px 40px}.topic{padding:22px 0}pre,textarea{padding:14px}}
 </style></head><body>
 <header>
 <button class="burger" aria-label="Menu" onclick="document.querySelector('aside').classList.toggle('open')"><span></span><span></span><span></span></button>
-<a class="logo" href="index.html">gwejh<b>Code</b></a>
+<a class="logo" href="index.html" aria-label="Gwejh Code home"><img src="logo.svg" alt="Gwejh Code" width="184" height="40"></a>
 <div class="lang"><button id="btn-en" onclick="setLang('en')">EN</button><button id="btn-id" onclick="setLang('id')">ID</button></div>
 </header>
 <div class="layout">
@@ -444,4 +446,46 @@ function setLang(l){cur=l;document.documentElement.lang=l;
  document.querySelectorAll('[data-id]').forEach(function(el){el.textContent=el.dataset[l]});
  document.title=l==='en'?'Learn Gwejh Code — tutorial & function reference':'Belajar Gwejh Code — tutorial & referensi fungsi';}
 setLang((function(){try{return localStorage.getItem('gwejh-lang')||'en'}catch(e){return 'en'}})());
-</script></body></html>
+</script><style>
+/* winter scene: tree, twinkling lights, gifts (SVG, no emoji) */
+.winter-lights{position:fixed;top:0;left:0;width:100%;height:56px;pointer-events:none;z-index:61}
+.winter-tree{position:fixed;right:10px;bottom:6px;width:150px;height:auto;pointer-events:none;z-index:59;filter:drop-shadow(0 4px 10px rgba(0,0,0,.35))}
+.wl{animation:wtw 1.6s ease-in-out infinite alternate}
+@keyframes wtw{from{opacity:.35}to{opacity:1}}
+@media(max-width:640px){.winter-tree{width:96px;right:4px}.winter-lights{height:40px}}
+@media(prefers-reduced-motion:reduce){.wl{animation:none}}
+</style><svg class="winter-lights" viewBox="0 0 1200 64" preserveAspectRatio="none" aria-hidden="true"><path d="M0,6 L50,23 L100,33 L150,36 L200,33 L250,23 L300,6 L350,23 L400,33 L450,36 L500,33 L550,23 L600,6 L650,23 L700,33 L750,36 L800,33 L850,23 L900,6 L950,23 L1000,33 L1050,36 L1100,33 L1150,23 L1200,6" fill="none" stroke="#0E2A5E" stroke-width="2.5"/><line x1="0" y1="6" x2="0" y2="16" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.00s" cx="0" cy="23" r="7" fill="#FFC531"/><line x1="50" y1="23" x2="50" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.35s" cx="50" cy="40" r="7" fill="#67E8F9"/><line x1="100" y1="33" x2="100" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.70s" cx="100" cy="50" r="7" fill="#e23b3b"/><line x1="150" y1="36" x2="150" y2="46" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.05s" cx="150" cy="53" r="7" fill="#37c978"/><line x1="200" y1="33" x2="200" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.40s" cx="200" cy="50" r="7" fill="#ffd23f"/><line x1="250" y1="23" x2="250" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.00s" cx="250" cy="40" r="7" fill="#FFC531"/><line x1="300" y1="6" x2="300" y2="16" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.35s" cx="300" cy="23" r="7" fill="#67E8F9"/><line x1="350" y1="23" x2="350" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.70s" cx="350" cy="40" r="7" fill="#e23b3b"/><line x1="400" y1="33" x2="400" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.05s" cx="400" cy="50" r="7" fill="#37c978"/><line x1="450" y1="36" x2="450" y2="46" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.40s" cx="450" cy="53" r="7" fill="#ffd23f"/><line x1="500" y1="33" x2="500" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.00s" cx="500" cy="50" r="7" fill="#FFC531"/><line x1="550" y1="23" x2="550" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.35s" cx="550" cy="40" r="7" fill="#67E8F9"/><line x1="600" y1="6" x2="600" y2="16" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.70s" cx="600" cy="23" r="7" fill="#e23b3b"/><line x1="650" y1="23" x2="650" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.05s" cx="650" cy="40" r="7" fill="#37c978"/><line x1="700" y1="33" x2="700" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.40s" cx="700" cy="50" r="7" fill="#ffd23f"/><line x1="750" y1="36" x2="750" y2="46" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.00s" cx="750" cy="53" r="7" fill="#FFC531"/><line x1="800" y1="33" x2="800" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.35s" cx="800" cy="50" r="7" fill="#67E8F9"/><line x1="850" y1="23" x2="850" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.70s" cx="850" cy="40" r="7" fill="#e23b3b"/><line x1="900" y1="6" x2="900" y2="16" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.05s" cx="900" cy="23" r="7" fill="#37c978"/><line x1="950" y1="23" x2="950" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.40s" cx="950" cy="40" r="7" fill="#ffd23f"/><line x1="1000" y1="33" x2="1000" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.00s" cx="1000" cy="50" r="7" fill="#FFC531"/><line x1="1050" y1="36" x2="1050" y2="46" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.35s" cx="1050" cy="53" r="7" fill="#67E8F9"/><line x1="1100" y1="33" x2="1100" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.70s" cx="1100" cy="50" r="7" fill="#e23b3b"/><line x1="1150" y1="23" x2="1150" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.05s" cx="1150" cy="40" r="7" fill="#37c978"/><line x1="1200" y1="6" x2="1200" y2="16" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.40s" cx="1200" cy="23" r="7" fill="#ffd23f"/></svg><svg class="winter-tree" viewBox="0 0 150 190" aria-hidden="true">
+<ellipse cx="75" cy="180" rx="72" ry="12" fill="#ffffff" opacity=".92"/>
+<rect x="67" y="152" width="16" height="24" fill="#6b4423"/>
+<polygon points="75,18 38,78 112,78" fill="#17613a"/>
+<polygon points="75,48 28,118 122,118" fill="#1d7a4a"/>
+<polygon points="75,82 18,156 132,156" fill="#14532f"/>
+<polygon points="75,18 52,58 75,50 98,58" fill="#ffffff" opacity=".85"/>
+<path d="M45,70 Q75,92 105,70 M36,108 Q75,134 114,108 M28,142 Q75,166 122,142" fill="none" stroke="#FFC531" stroke-width="3"/>
+<polygon points="75,2 79,12 90,12 81,19 84,30 75,23 66,30 69,19 60,12 71,12" fill="#ffd23f" stroke="#0E2A5E" stroke-width="1.5"/>
+<circle class="wl" style="animation-delay:0.00s" cx="75" cy="52" r="5" fill="#FFC531"/><circle class="wl" style="animation-delay:0.40s" cx="58" cy="78" r="5" fill="#67E8F9"/><circle class="wl" style="animation-delay:0.80s" cx="92" cy="80" r="5" fill="#e23b3b"/><circle class="wl" style="animation-delay:1.20s" cx="70" cy="104" r="5" fill="#37c978"/><circle class="wl" style="animation-delay:0.00s" cx="88" cy="108" r="5" fill="#ffd23f"/><circle class="wl" style="animation-delay:0.40s" cx="48" cy="118" r="5" fill="#FFC531"/><circle class="wl" style="animation-delay:0.80s" cx="102" cy="120" r="5" fill="#67E8F9"/><circle class="wl" style="animation-delay:1.20s" cx="75" cy="132" r="5" fill="#e23b3b"/><circle class="wl" style="animation-delay:0.00s" cx="60" cy="148" r="5" fill="#37c978"/><circle class="wl" style="animation-delay:0.40s" cx="92" cy="150" r="5" fill="#ffd23f"/>
+<g><rect x="8" y="158" width="30" height="24" fill="#FFC531"/><rect x="20" y="158" width="6" height="24" fill="#ffffff"/><rect x="8" y="167" width="30" height="5" fill="#ffffff"/></g>
+<g><rect x="112" y="162" width="28" height="20" fill="#e23b3b"/><rect x="123" y="162" width="6" height="20" fill="#ffd23f"/><rect x="112" y="170" width="28" height="5" fill="#ffd23f"/></g>
+<g><rect x="42" y="168" width="22" height="16" fill="#67E8F9"/><rect x="50" y="168" width="5" height="16" fill="#ffffff"/></g>
+</svg><script>
+/* winter: falling snow */
+(function(){var c=document.createElement('canvas');c.id='snow';c.setAttribute('aria-hidden','true');
+c.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:60';
+document.body.appendChild(c);var x=c.getContext('2d'),W,H,flakes=[],run=true;
+var reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function size(){W=c.width=window.innerWidth;H=c.height=window.innerHeight}
+size();window.addEventListener('resize',size);
+var N=Math.min(170,Math.max(80,Math.floor(window.innerWidth/8)));
+for(var i=0;i<N;i++)flakes.push({x:Math.random()*2000,y:Math.random()*1200,r:1.4+Math.random()*3.4,s:.7+Math.random()*1.7,p:Math.random()*6.28});
+function draw(t){x.clearRect(0,0,W,H);
+for(var i=0;i<flakes.length;i++){var f=flakes[i];f.y+=f.s;f.x+=Math.sin(t/900+f.p)*.6;
+if(f.y>H+12){f.y=-12;f.x=Math.random()*W}
+var px=((f.x%(W+20))+(W+20))%(W+20)-10,py=f.y;
+x.beginPath();x.arc(px,py,f.r,0,6.29);x.fillStyle='rgba(255,255,255,.95)';x.fill();
+if(f.r>3.4){x.strokeStyle='rgba(190,230,255,.8)';x.lineWidth=1.2;x.beginPath();
+x.moveTo(px-f.r*2,py);x.lineTo(px+f.r*2,py);x.moveTo(px,py-f.r*2);x.lineTo(px,py+f.r*2);x.stroke()}}
+if(run&&!reduced)requestAnimationFrame(draw)}
+if(reduced){draw(0)}else{requestAnimationFrame(draw)}
+document.addEventListener('visibilitychange',function(){run=!document.hidden;if(run&&!reduced)requestAnimationFrame(draw)});})();
+</script>
+</body></html>
