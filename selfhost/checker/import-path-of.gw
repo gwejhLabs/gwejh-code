@@ -71,7 +71,8 @@ fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
                     "std:ratelimit", "std:diff", "std:heap",
                     "std:bloom", "std:trie", "std:hash",
                     "std:color", "std:fuzzy", "std:glob", "std:stack",
-                    "std:graph", "std:unionfind"]
+                    "std:graph", "std:unionfind", "std:deque",
+                    "std:bitset"]
                 if !(imp in std_known) {
                     check_fail("unknown std module '" + imp + "'")
                 }

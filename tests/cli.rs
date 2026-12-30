@@ -2173,3 +2173,72 @@ fn stdlib_stack_graph_and_unionfind() {
         "{err}"
     );
 }
+
+#[test]
+fn stdlib_deque_and_bitset() {
+    let out = run(
+        "import \"std:deque\"\nimport \"std:bitset\"\n\
+         let d = deque_new()\n\
+         print(d.empty(), d.pop_front(), d.pop_back())\n\
+         d.push_back(\"middle\")\nd.push_front(\"front\")\n\
+         d.push_back(\"back\")\n\
+         print(d.size(), d.peek_front(), d.peek_back(), d.to_list())\n\
+         print(d.contains(\"middle\"), d.contains(\"missing\"))\n\
+         print(d.pop_front(), d.pop_back(), d.to_list(), d.size())\n\
+         d.push_front(\"again\")\n\
+         print(d.to_list(), d.pop_front(), d.pop_front(), d.empty())\n\
+         let e = deque_from([\"a\", \"b\", \"c\"])\n\
+         print(e.pop_back(), e.to_list())\ne.clear()\n\
+         print(e.empty(), e.size(), e.peek_front())\n\
+         let flags = bitset_new(8)\n\
+         print(flags.size(), flags.count(), flags.any(), \
+         flags.none_set())\n\
+         print(flags.set(1), flags.set(3), flags.set(8), \
+         flags.set(-1))\n\
+         print(flags.test(1), flags.test(2), flags.test(99), \
+         flags.indices())\n\
+         print(flags.flip(1), flags.flip(2), flags.indices(), \
+         flags.count())\n\
+         print(flags.unset(3), flags.indices(), flags.all())\n\
+         let other = bitset_from(10, [2, 4, 9, 99])\n\
+         print(other.indices(), other.size())\n\
+         print(flags.or_with(other).indices(), \
+         flags.and_with(other).indices())\n\
+         print(flags.xor_with(other).indices(), flags.indices())\n\
+         print(flags.equals(bitset_from(8, [2])), \
+         flags.equals(other))\n\
+         flags.fill(true)\nprint(flags.all(), flags.count())\n\
+         flags.clear()\n\
+         print(flags.none_set(), flags.count(), bitset_new(-3).size())",
+    );
+    for needle in [
+        "true none none",
+        "3 some(front) some(back) [front, middle, back]",
+        "true false",
+        "some(front) some(back) [middle] 1",
+        "[again, middle] some(again) some(middle) true",
+        "some(c) [a, b]",
+        "true 0 none",
+        "8 0 false true",
+        "true true false false",
+        "true false false [1, 3]",
+        "true true [2, 3] 2",
+        "true [2] false",
+        "[2, 4, 9] 10",
+        "[2, 4, 9] [2]",
+        "[4, 9] [2]",
+        "true false",
+        "true 8",
+        "true 0 0",
+    ] {
+        assert!(out.contains(needle), "missing {needle}: {out}");
+    }
+    // Unknown std module names list the new modules too.
+    let bad = Project::new("import \"std:nope\"\nprint(1)");
+    let out = execute(&mut bad.gw("check"), false);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("std:deque") && err.contains("std:bitset"),
+        "{err}"
+    );
+}

@@ -849,3 +849,41 @@ sets), `size() -> int` (number of elements), and
 unknown). `clear()` forgets every element. Path compression
 and union by rank keep operations near-constant amortised
 time. See `examples/stdlib12.gw`.
+
+## Built-in modules (deque, bitset)
+
+### `std:deque`
+
+Double-ended queue of strings (`deque_new() -> Deque`,
+`deque_from(items) -> Deque` with `items[0]` at the front),
+for work-stealing lists, sliding windows, and undo/redo
+buffers. `push_front(text)` and `push_back(text)` add at
+either end; `pop_front() -> str?` and `pop_back() -> str?`
+remove from either end (`none` when empty), as do the
+non-removing `peek_front() -> str?` and
+`peek_back() -> str?`. `size() -> int`, `empty() -> bool`,
+and `clear()` report or reset the deque, `to_list() -> [str]`
+copies it front-to-back, and `contains(text) -> bool` scans
+for a value. See `examples/stdlib13.gw`.
+
+### `std:bitset`
+
+Fixed-size set of bits addressed by index
+(`bitset_new(size) -> BitSet`, size clamped to 0..1048576;
+`bitset_from(size, indices) -> BitSet` with the listed
+indices set), for flags, permissions, and set operations
+over small integer domains. `set(at) -> bool`,
+`unset(at) -> bool`, and `flip(at) -> bool` change one bit
+and return false when `at` is out of range;
+`test(at) -> bool` reads one bit (false out of range).
+`count() -> int` is the number of set bits, `size() -> int`
+the width, `any() -> bool`, `all() -> bool`, and
+`none_set() -> bool` summarise the set, `fill(value)` sets
+every bit to `value`, `clear()` unsets every bit, and
+`indices() -> [int]` lists the set indices in increasing
+order. `and_with(other) -> BitSet`, `or_with(other) ->
+BitSet`, and `xor_with(other) -> BitSet` return a new
+bitset as wide as the wider operand (missing bits count as
+false) without changing either operand, and
+`equals(other) -> bool` compares width and bits. See
+`examples/stdlib13.gw`.
