@@ -128,10 +128,20 @@ rest: bool) -> str {
     return ""
 }
 
-// Whether a body directly calls a network/clock builtin the
-// Wasm host does not provide. Such functions (std:http client
-// and server entry points) are not emitted; calling one is
-// refused by name, while pure siblings stay usable.
+// The tcp/clock/fs host builtins: "param;param|ret" with the
+// native signature, or "" when name is not one. Each becomes
+// an env.<name> host import; int travels as i64, bool as i32,
+// str/bytes/[str] as a pointer to the usual length-prefixed
+// layout (the host allocates returns through gw_alloc), and
+// file_size returns i64 with -1 for none, wrapped into int?
+// by the caller. http_serve is not here: its inlined
+// std:http body runs in-module over these tcp imports, so
+// the handler closure never crosses the host boundary.
+// Whether a body directly calls a tcp/clock host builtin.
+// Only used to tell the std:http client entry points (served
+// by the http_get/http_post host imports, bodies not emitted
+// because they also use conversions outside the subset) from
+// a user function that happens to share the name.
 fn wasm_node_network(node: Node) -> bool {
     if node.kind == "call" {
         let name = wasm_rest(node)
@@ -143,6 +153,34 @@ fn wasm_node_network(node: Node) -> bool {
         if wasm_node_network(kid) { return true }
     }
     return false
+}
+
+fn wasm_host_builtin(name: str) -> str {
+    let table = "now_ms|int\nnow|int\nwall_ms|int\n" +
+        "sleep_ms|int;void\nyield_now|void\n" +
+        "read_file|str;str\nwrite_file|str;str;bool\n" +
+        "append_file|str;str;bool\nread_bytes|str;bytes\n" +
+        "write_bytes|str;bytes;bool\nexists|str;bool\n" +
+        "is_dir|str;bool\nis_file|str;bool\n" +
+        "delete_file|str;bool\nmake_dir|str;bool\n" +
+        "rename_file|str;str;bool\ncopy_file|str;str;bool\n" +
+        "file_size|str;int?\nlist_dir|str;[str]\n" +
+        "cwd|str\nhome_dir|str\ntemp_dir|str\n" +
+        "tcp_connect|str;int;int\n" +
+        "tcp_connect_timeout|str;int;int;int\n" +
+        "tcp_listen|int;int\ntcp_accept|int;int\n" +
+        "tcp_send|int;bytes;int\ntcp_send_nb|int;bytes;int\n" +
+        "tcp_recv|int;int;bytes\n" +
+        "tcp_recv_timeout|int;int;int;bytes\n" +
+        "tcp_close|int;void\ntcp_poll|int;int;int\n" +
+        "tcp_set_nonblocking|int;bool;bool\ntcp_port|int;int"
+    for line in split(table, "\n") {
+        let bar = index_of(line, "|")
+        if substr(line, 0, bar) == name {
+            return substr(line, bar + 1, len(line))
+        }
+    }
+    return ""
 }
 
 fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
@@ -466,11 +504,32 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
         }
         return ty
     }
-    if name == "sleep_ms" && len(args) == 1 {
-        if wasm_infer(ctx, args[0], "") != "int" {
-            return wasm_fail("sleep_ms needs int")
+    let host_sig = wasm_find_fn(ctx, name) < 0 ?
+        wasm_host_builtin(name) : ""
+    if host_sig != "" {
+        let parts = split(host_sig, ";")
+        let params: [str] = []
+        let i = 0
+        while i < len(parts) - 1 {
+            params = append(params, parts[i])
+            i += 1
         }
-        return "void"
+        if len(args) != len(params) {
+            return wasm_fail("'" + name + "' expects " +
+                str(len(params)) + " arguments, got " +
+                str(len(args)))
+        }
+        i = 0
+        while i < len(args) {
+            let got = wasm_infer(ctx, args[i], params[i])
+            if !wasm_type_fits(ctx, got, params[i]) {
+                return wasm_fail("argument " + str(i + 1) +
+                    " of '" + name + "': expected " + params[i] +
+                    ", got " + got)
+            }
+            i += 1
+        }
+        return parts[len(parts) - 1]
     }
     if name == "spawn" && len(args) == 1 {
         let ty = wasm_infer(ctx, args[0], "")
@@ -488,8 +547,10 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
         }
         return "Channel[" + elem + "]"
     }
-    if starts_with(name, "tcp_") || name == "now_ms" {
-        return wasm_fail("network/clock builtin " + name +
+    if starts_with(name, "tcp_") || starts_with(name, "udp_") ||
+        name == "fd_poll" || name == "fd_poll_write" ||
+        name == "select_recv" {
+        return wasm_fail("builtin " + name +
             " (no Wasm host service)")
     }
     if (name == "url_decode" || name == "split_ws" ||
@@ -531,10 +592,6 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
     let generic_target = wasm_generic_call_target(ctx, node)
     if generic_target != "" {
         let gfunc = ctx.fns[wasm_find_fn(ctx, generic_target)]
-        if wasm_node_network(gfunc.body) {
-            return wasm_fail("network function '" + name +
-                "' (no Wasm host service)")
-        }
         wasm_check_call_args_rest(ctx, generic_target, args,
             gfunc.param_types, gfunc.has_default, gfunc.rest)
         if gfunc.ret == "" {
@@ -551,11 +608,6 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
             "supported builtins)")
     }
     let func = ctx.fns[idx_at]
-    if wasm_node_network(func.body) &&
-        name != "http_get" && name != "http_post" {
-        return wasm_fail("network function '" + name +
-            "' (no Wasm host service)")
-    }
     if func.is_extern && func.rest {
         // Variadic extern: fixed parameters check as usual,
         // each extra argument is a host scalar/str value.

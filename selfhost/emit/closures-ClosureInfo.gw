@@ -283,7 +283,9 @@ fn is_builtin_name(name: str) -> bool {
         name == "ptr_read_ptr" || name == "ptr_write_ptr" ||
         name == "ptr_read_float" || name == "ptr_write_float" ||
         name == "str_ptr" || name == "ptr_str" ||
-        name == "sleep_ms" || name == "now" || name == "now_ms" ||
+        name == "sleep_ms" || name == "yield_now" ||
+        name == "select_recv" || name == "now" ||
+        name == "now_ms" ||
         name == "wall_ms" || name == "env" || name == "env_get" ||
         name == "cwd" || name == "exit" || name == "bytes" ||
         name == "slice" || name == "concat" ||

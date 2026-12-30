@@ -3,7 +3,9 @@
 // block; wait(ms)/recv_timeout(ms) block only up to the deadline and
 // report none/false on timeout. A closed, drained channel throws
 // from recv_timeout like recv; try_recv stays none. yield_now()
-// hands the CPU to another runnable thread.
+// hands the CPU to another runnable thread. select_recv(a, b,
+// timeout_ms) waits on several same-element channels at once
+// and returns (index, value?), (-1, none) on timeout.
 async fn work(n: int, ms: int) -> int {
     sleep_ms(ms)
     return n * n
@@ -38,3 +40,13 @@ try {
     print("closed throws:", e)
 }
 print("await:", await a, await b, await p)
+let left = channel[int]()
+let right = channel[int]()
+print("select timeout:", select_recv(left, right, 20))
+let sender = spawn(fn() -> int {
+    sleep_ms(30)
+    right.send(42)
+    return 1
+})
+let (which, value) = select_recv(left, right, 2000)
+print("select:", which, value, await sender)

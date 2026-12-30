@@ -285,14 +285,16 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
         " = task->future; " + unpack + "free(task); " +
         (ctx.ret_type == "void" ? "" : "future->value = ") +
         impl_name + "(" +
-        join(param_cnames, ", ") + "); return NULL; }\n"
+        join(param_cnames, ", ") + "); " +
+        "gw_future_finish(future); return NULL; }\n"
     out = out + decl_of(future_ty, c_name, ctx) + "(" +
         (len(params) == 0 ? "void" : join(params, ", ")) +
         ") { " + decl_of(future_ty, "future", ctx) +
         " = malloc(sizeof(" +
         substr(c_type(future_ty, ctx), 0,
             len(c_type(future_ty, ctx)) - 2) +
-        ")); future->joined = 0; " + task_ty + " *task = malloc(" +
+        ")); gw_future_init(future); " + task_ty +
+        " *task = malloc(" +
         "sizeof(" + task_ty + ")); task->future = future; "
     for i in range(len(param_names)) {
         out = out + "task->" + param_names[i] + " = " +

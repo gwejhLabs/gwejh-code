@@ -130,6 +130,12 @@ gc_bool gc_channel_try_recv(gc_rec channel, gc_slot *out);
 gc_int gc_channel_recv_timeout(gc_rec channel, gc_int timeout_ms, gc_slot *out);
 /* Hand the CPU to another runnable thread (sched_yield). */
 void gc_yield_now(void);
+/* Wait on several channels at once: index of the channel a
+ * value came from (+ *out), -1 on timeout (0 = poll, <0 =
+ * forever), -2 when every channel is closed and drained.
+ * Wakes on any send/close, never polls. */
+gc_int gc_channel_select(gc_rec *channels, gc_int count,
+                         gc_int timeout_ms, gc_slot *out);
 gc_int gc_add(gc_int, gc_int, gc_int);
 gc_int gc_sub(gc_int, gc_int, gc_int);
 /* Checked add/sub/neg expanded inline: integer arithmetic is the

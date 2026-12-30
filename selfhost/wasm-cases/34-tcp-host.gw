@@ -1,0 +1,26 @@
+// Tcp host imports over loopback: listen on an ephemeral
+// port, connect, accept, send/recv both ways, poll,
+// nonblocking empty recv, and a refused connect as -1.
+// Raw fd values are host-specific and never printed.
+let listener = tcp_listen(0)
+print(str(listener >= 0))
+let port = tcp_port(listener)
+print(str(port > 0))
+print(tcp_poll(listener, 0))
+let client = tcp_connect_timeout("127.0.0.1", port, 2000)
+print(str(client >= 0))
+let server = tcp_accept(listener)
+print(str(server >= 0))
+print(tcp_send(client, bytes("ping")))
+print(str(tcp_recv_timeout(server, 64, 2000)))
+print(tcp_send_nb(server, bytes("pong")))
+print(str(tcp_recv(client, 64)))
+print(str(tcp_set_nonblocking(client, true)))
+print(len(tcp_recv_timeout(client, 64, 30)))
+print(str(tcp_set_nonblocking(client, false)))
+tcp_close(client)
+tcp_close(server)
+tcp_close(listener)
+print(str(tcp_connect_timeout("127.0.0.1", port, 500) == -1))
+print(str(tcp_listen(-1) == -1))
+print(str(tcp_poll(-1, 0) == -1))

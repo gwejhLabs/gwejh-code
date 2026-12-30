@@ -1281,6 +1281,44 @@ fn nonblocking_future_and_channel_scheduler_primitives() {
 }
 
 #[test]
+fn select_recv_waits_on_several_channels() {
+    // Timeout is (-1, none) in tuple slot form, scan order wins
+    // when several channels are ready, a producer wakes a blocked
+    // select, and every channel closed and drained throws.
+    let out = run(
+        "let a = channel[int]()\n\
+         let b = channel[int]()\n\
+         print(select_recv(a, b, 30))\n\
+         b.send(20); a.send(10)\n\
+         print(select_recv(a, b, 0))\n\
+         print(select_recv(a, b, 0))\n\
+         let p = spawn(fn() -> int { sleep_ms(40); b.send(99); return 1 })\n\
+         let (i, v) = select_recv(a, b, 2000)\n\
+         print(i, v, await p)\n\
+         a.close(); b.close()\n\
+         try { print(select_recv(a, b, 10)) } catch (e) { print(\"closed\", e) }\n\
+         let s1 = channel[str]()\n\
+         let s2 = channel[str]()\n\
+         s2.send(\"hi\")\n\
+         print(select_recv(s1, s2, 0))",
+    );
+    assert_eq!(
+        out,
+        "(-1, [])\n(0, [10])\n(1, [20])\n1 some(99) 1\n\
+         closed recv on closed channel\n(1, [hi])\n"
+    );
+    // Mismatched element types and a non-channel are checker
+    // errors, not runtime surprises.
+    let project = Project::new(
+        "let a = channel[int]()\nlet b = channel[str]()\n\
+         print(select_recv(a, b, 0))",
+    );
+    let out = execute(&mut project.gw("check"), false);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("must share one element type"), "{err}");
+}
+
+#[test]
 fn arena_reset_refuses_while_worker_runs() {
     // Resetting under a running worker freed the blocks it was
     // allocating from and returning into. It now refuses (false,

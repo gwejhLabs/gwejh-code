@@ -1,0 +1,35 @@
+// select_recv over several same-element channels: timeout
+// is (-1, none), the index names the channel a value came
+// from (scan order when several are ready), a producer on
+// another thread wakes the select, and every channel closed
+// and drained throws like recv.
+let a = channel[int]()
+let b = channel[int]()
+let c = channel[int]()
+print(select_recv(a, b, c, 30))
+b.send(20)
+a.send(10)
+print(select_recv(a, b, c, 0))
+print(select_recv(a, b, c, 0))
+let p = spawn(fn() -> int {
+    sleep_ms(30)
+    c.send(99)
+    return 1
+})
+let (i, v) = select_recv(a, b, c, 2000)
+print(i, v, await p)
+a.close()
+b.close()
+c.close()
+try {
+    print(select_recv(a, b, c, 10))
+} catch (e) {
+    print("closed:", e)
+}
+let s1 = channel[str]()
+let s2 = channel[str]()
+s2.send("hi")
+print(select_recv(s1, s2, 0))
+let f1 = channel[float]()
+f1.send(2.5)
+print(select_recv(f1, 0))

@@ -35,9 +35,15 @@
 // eagerly on the single thread, throw/catch/finally, extern
 // functions (libc whitelist emulated, others host imports
 // env.<name>), std:queue, and std:http (pure helpers/router
-// inlined, http_get/http_post host imports). Tcp/clock/fs
-// builtins, http_serve, non-inlined std: modules, and
-// everything else
+// inlined, http_get/http_post host imports, http_serve
+// in-module over the tcp host). The tcp/clock/fs builtins
+// in wasm_host_builtin are env.<name> host imports with the
+// native signatures and failure values (-1 fd, empty bytes,
+// false, empty str on a missing file): the host performs
+// the blocking operation and returns the same value the
+// native runtime would, allocating str/bytes/[str] results
+// through the exported gw_alloc in the usual layout.
+// Non-inlined std: modules and everything else
 // outside the subset are refused by name
 // with "error: wasm subset: ..." and exit 1, never silently
 // miscompiled. The host interface matches the Rust backend

@@ -137,6 +137,7 @@ fn builtin(name: &str) -> bool {
             | "split_ws" | "parse_int_try" | "parse_float_try" | "path_stem" | "path_clean"
             | "path_is_absolute" | "path_is_within" | "test_new" | "test_check" | "test_done"
             | "duration_str" | "epoch_from_parts" | "iso8601" | "spawn" | "channel"
+            | "select_recv"
     )
 }
 
@@ -4237,6 +4238,68 @@ impl<'a> Body<'a, '_> {
                 "E211",
                 "channel needs a type argument, as in channel[int]()",
             ));
+        }
+        if name == "select_recv" && !self.locals.contains_key(name)
+            && !self.ids.contains_key(name)
+        {
+            // select_recv(ch1, ch2, ..., timeout_ms) -> (int, T?):
+            // wait on several same-element channels at once. The
+            // index names the channel a value came from, -1 with
+            // none is a timeout, and every channel closed and
+            // drained throws like recv. timeout 0 polls, <0 waits
+            // forever, matching recv_timeout.
+            if args.len() < 2 {
+                return Err(Error::new(
+                    pos,
+                    "E207",
+                    "select_recv expects at least 1 channel and a timeout_ms, as in select_recv(a, b, 100)",
+                ));
+            }
+            let mut item: Option<Type> = None;
+            for arg in &args[..args.len() - 1] {
+                let got = self.value(arg)?;
+                let elem = match &got {
+                    Type::Record(record) => match split_mangled(record) {
+                        Some(("Channel", type_args)) if type_args.len() == 1 => {
+                            type_args[0].clone()
+                        }
+                        _ => {
+                            return Err(Error::new(
+                                arg.pos,
+                                "E211",
+                                format!("select_recv needs Channel[T] arguments, got {got}"),
+                            ))
+                        }
+                    },
+                    _ => {
+                        return Err(Error::new(
+                            arg.pos,
+                            "E211",
+                            format!("select_recv needs Channel[T] arguments, got {got}"),
+                        ))
+                    }
+                };
+                match &item {
+                    None => item = Some(elem),
+                    Some(want) if *want != elem => {
+                        return Err(Error::new(
+                            arg.pos,
+                            "E211",
+                            format!(
+                                "select_recv channels must share one element type, got Channel[{want}] and Channel[{elem}]"
+                            ),
+                        ))
+                    }
+                    _ => {}
+                }
+            }
+            let timeout = &args[args.len() - 1];
+            let got = self.value(timeout)?;
+            self.expect(timeout.pos, "select_recv timeout_ms", &Int, got)?;
+            return Ok(Tuple(vec![
+                Int,
+                Optional(Box::new(item.expect("at least one channel"))),
+            ]));
         }
         if let Some(&i) = self.ids.get(name) {
             if self.program[i].type_params.is_empty() {

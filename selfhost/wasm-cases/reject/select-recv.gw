@@ -1,0 +1,4 @@
+let a = channel[int]()
+let b = channel[int]()
+b.send(2)
+print(select_recv(a, b, 0))

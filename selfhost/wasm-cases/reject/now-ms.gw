@@ -1,1 +1,0 @@
-print(now_ms() > 0)

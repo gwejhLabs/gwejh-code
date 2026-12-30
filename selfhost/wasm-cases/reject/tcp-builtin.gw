@@ -1,3 +1,0 @@
-let fd = tcp_listen(0)
-print(fd)
-tcp_close(fd)

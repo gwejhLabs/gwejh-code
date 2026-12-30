@@ -551,8 +551,53 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         return wasm_expr(ctx, args[0], ty) +
             "    call $gw_arr_sort_" + elem + "\n"
     }
-    if name == "sleep_ms" {
-        return wasm_expr(ctx, args[0], "") + "    drop\n"
+    let host_sig = wasm_find_fn(ctx, name) < 0 ?
+        wasm_host_builtin(name) : ""
+    if host_sig != "" {
+        // Tcp/clock/fs host import, native signature and
+        // failure values; see wasm_host_builtin.
+        let parts = split(host_sig, ";")
+        let ret = parts[len(parts) - 1]
+        let params: [str] = []
+        let code = ""
+        let i = 0
+        while i < len(args) {
+            params = append(params, wasm_wat_type(parts[i]))
+            code += wasm_expr(ctx, args[i], parts[i])
+            i += 1
+        }
+        if ret == "str" || ret == "bytes" || ret == "[str]" ||
+            ret == "int?" {
+            wasm_need_helper(ctx, "alloc")
+        }
+        if ret == "int?" {
+            // Host returns i64, -1 for none; wrap some/none.
+            wasm_need_helper(ctx, "arr")
+            let host = wasm_host_import(ctx, name,
+                join(params, " "), "i64")
+            let val_tmp = wasm_temp(ctx, "i64")
+            let opt_tmp = wasm_temp(ctx, "i32")
+            return code + "    call " + host + "\n" +
+                "    local.set " + val_tmp + "\n" +
+                "    local.get " + val_tmp + "\n" +
+                "    i64.const 0\n    i64.lt_s\n" +
+                "    if (result i32)\n" +
+                "      i32.const 0\n" +
+                "    else\n" +
+                "      i32.const 1\n" +
+                "      call $gw_arr_alloc\n" +
+                "      local.set " + opt_tmp + "\n" +
+                "      local.get " + opt_tmp + "\n" +
+                "      i32.const 4\n      i32.add\n" +
+                "      local.get " + val_tmp + "\n" +
+                "      i64.store\n" +
+                "      local.get " + opt_tmp + "\n" +
+                "    end\n"
+        }
+        let host = wasm_host_import(ctx, name,
+            join(params, " "),
+            ret == "void" ? "" : wasm_wat_type(ret))
+        return code + "    call " + host + "\n"
     }
     if name == "spawn" {
         let ty = wasm_infer(ctx, args[0], "")

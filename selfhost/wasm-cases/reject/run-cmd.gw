@@ -1,0 +1,3 @@
+let (code, out, err) = run_cmd(["echo", "hi"], 1000, 1024)
+print(code)
+print(out)
