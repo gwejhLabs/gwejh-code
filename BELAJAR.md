@@ -1791,3 +1791,9 @@ mengulang operasi yang gagal dengan jeda eksponensial terbatas
 kedalaman panggilan di-inline, fib(32) `--release` terukur 28 ms
 lawan Go 27 ms dan Rust 18 ms di mesin lab (median 9 jalan). Halaman status website diperbaiki:
 batasan lama yang sudah dibuang tidak ditulis lagi.
+
+## 48. Versi 1.5.5 — int(enum) dan nama optional enum
+
+`int(Status.Failed)` kini indeks variannya (0, 1, 2, ...), bukan
+0/1. Optional enum mencetak namanya: `some(Status.Failed)`.
+Native dan Wasm sama persis.

@@ -7742,6 +7742,15 @@ gc_str gc_opt_str(gc_arr a, int tag, void *aux) {
     gc_sb_append(&sb, ")", 1);
     return gc_sb_finish(&sb);
 }
+gc_str gc_opt_enum_str(gc_arr a, gc_str *names, gc_int count) {
+    if (a.len == 0) return gc_string("none", 4);
+    gc_sb sb; gc_sb_init(&sb);
+    gc_sb_append(&sb, "some(", 5);
+    gc_str name = gc_enum_str(gc_slot_at(a, 0).i, names, count);
+    gc_sb_append(&sb, name.data, name.len);
+    gc_sb_append(&sb, ")", 1);
+    return gc_sb_finish(&sb);
+}
 gc_str gc_result_str(gc_arr a, int ok_tag, void *ok_aux, int err_tag, void *err_aux) {
     gc_sb sb; gc_sb_init(&sb);
     if (a.len == 2) {

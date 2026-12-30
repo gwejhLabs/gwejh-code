@@ -1,3 +1,9 @@
+## Version 1.5.5 — int(enum) and optional enum names
+
+`int(Status.Failed)` is the variant index (0, 1, 2, ...), not
+0/1. An optional enum prints its name: `some(Status.Failed)`.
+Native and Wasm agree byte for byte on `examples/wasm3.gw`.
+
 ## Version 1.5.4 — Wasm enums/optionals, checker imports, retry
 
 `gw wasm` accepts enums and optionals: `Status.Done`, `match`,

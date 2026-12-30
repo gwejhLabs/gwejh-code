@@ -724,14 +724,7 @@ impl Emitter<'_> {
                 self.str_literal("some(");
                 self.line(&format!("local.get ${tmp}"));
                 self.line(load_instr(inner));
-                if matches!(&**inner, Type::Enum(_)) {
-                    // Native parity: an enum inside an optional
-                    // prints as its raw index, some(2), not its name.
-                    self.line("i64.extend_i32_u");
-                    self.line("call $i64_to_str");
-                } else {
-                    self.str_of_value(inner)?;
-                }
+                self.str_of_value(inner)?;
                 self.line("call $str_concat");
                 self.str_literal(")");
                 self.line("call $str_concat");
@@ -1460,13 +1453,8 @@ impl Emitter<'_> {
                 match ty {
                     Type::Float => self.line("i64.trunc_f64_s"),
                     Type::Bool => self.line("i64.extend_i32_u"),
-                    // Native parity: int(enum) is 0 for the first
-                    // variant and 1 for any other, not the index.
-                    Type::Enum(_) => {
-                        self.line("i32.const 0");
-                        self.line("i32.ne");
-                        self.line("i64.extend_i32_u");
-                    }
+                    // int(enum) is the variant index.
+                    Type::Enum(_) => self.line("i64.extend_i32_u"),
                     Type::Int => {}
                     other => {
                         return Err(format!(

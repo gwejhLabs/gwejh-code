@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.5.4-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.5.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.5.4
+./gw --version  # Gwejh Code 1.5.5
 ```
 
 ## Quick start
@@ -154,7 +154,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.5.4 is an early release aimed at small CLI programs on
+Version 1.5.5 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -196,6 +196,12 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.5.5** — enum conversion fixes. `int(enum)` now returns the
+  variant index (it returned 0 for the first variant and 1 for
+  every other), and an optional enum prints its name:
+  `some(Status.Failed)`, not `some(2)`. Native and Wasm agree;
+  `examples/wasm3.gw` output is byte-identical in both.
 
 - **1.5.4** — Wasm enums and optionals, checker imports, retry,
   and honest status pages. `gw wasm` now covers enums (`match`,

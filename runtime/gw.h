@@ -633,6 +633,7 @@ gc_arr gc_https_request(gc_str, gc_str, gc_str, gc_str, gc_int, gc_int);
 gc_arr gc_result_err(const void *, int, void *);
 gc_str gc_enum_str(gc_int, gc_str *, gc_int);
 gc_str gc_opt_str(gc_arr, int, void *);
+gc_str gc_opt_enum_str(gc_arr, gc_str *, gc_int);
 gc_str gc_result_str(gc_arr, int, void *, int, void *);
 gc_arr gc_opt_field(gc_arr, gc_int, int, void *);
 gc_str gc_char_at(gc_str, gc_int, gc_int);

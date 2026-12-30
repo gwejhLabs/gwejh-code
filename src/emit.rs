@@ -1404,12 +1404,15 @@ impl<'a> Emitter<'a> {
                 format!("gc_enum_str({value}, {tmp}, {})", self.enums[name.as_str()].variants.len())
             }
             Type::Optional(inner) => {
-                let inner_str = {
-                    // Build a tiny descriptor-free conversion via runtime
-                    // for scalar/array/map/record inner types.
-                    format!("gc_opt_str({value}, {}, {})", tag_of(inner), aux_of(inner))
-                };
-                inner_str
+                if let Type::Enum(name) = &**inner {
+                    let variants = self.enums[name.as_str()].variants.iter()
+                        .map(|v| { let text = format!("{name}.{v}"); format!("{{{}, {}, 0, {}}}", quoted(&text), text.len(), text.chars().count()) })
+                        .collect::<Vec<_>>().join(", ");
+                    let tmp = self.fresh();
+                    self.line(format!("static gc_str {tmp}[] = {{{variants}}};"));
+                    return format!("gc_opt_enum_str({value}, {tmp}, {})", self.enums[name.as_str()].variants.len());
+                }
+                format!("gc_opt_str({value}, {}, {})", tag_of(inner), aux_of(inner))
             }
             Type::Result(ok, err) => format!(
                 "gc_result_str({value}, {}, {}, {}, {})",
@@ -2388,7 +2391,8 @@ impl<'a> Emitter<'a> {
             }
             "int" => match self.ty(&args[0]) {
                 Type::Float => format!("gc_int_from_float({}, {pos})", values[0]),
-                Type::Bool | Type::Enum(_) => format!("({} ? 1LL : 0LL)", values[0]),
+                Type::Bool => format!("({} ? 1LL : 0LL)", values[0]),
+                Type::Enum(_) => values[0].clone(),
                 _ => format!("gc_parse_int({}, {pos})", values[0]),
             },
             "float" => match self.ty(&args[0]) {
