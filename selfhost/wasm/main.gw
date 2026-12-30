@@ -29,7 +29,7 @@ fn wasm_first_return(node: Node) -> Node {
             return found
         }
     }
-    return nd("", "")
+    return nd_at(0, "", "")
 }
 
 // Whether every user call in the tree already has a known
@@ -76,7 +76,7 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
     let defaults: [Node] = []
     let has_default: [bool] = []
     let ret = ""
-    let body = nd("body", "body")
+    let body = nd_at(0, "body", "body")
     for kid in node.kids {
         if kid.kind == "param" {
             let rest = wasm_rest(kid)
@@ -101,7 +101,7 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
                 defaults = append(defaults, kid.kids[0].kids[0])
                 has_default = append(has_default, true)
             } else {
-                defaults = append(defaults, nd("none", "none"))
+                defaults = append(defaults, nd_at(0, "none", "none"))
                 has_default = append(has_default, false)
             }
         } else if kid.kind == "returns" {
@@ -288,7 +288,7 @@ fn wasm_program(entry_path: str) -> str {
         functions += wasm_function(ctx, func)
     }
     if has_toplevel || wasm_find_fn(ctx, "main") < 0 {
-        let body = nd("body", "body")
+        let body = nd_at(0, "body", "body")
         for stmt in toplevel {
             add(body, stmt)
         }

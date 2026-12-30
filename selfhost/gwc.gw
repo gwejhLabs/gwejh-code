@@ -31,11 +31,12 @@
 // but the checker subset does not. The subsets and their limits
 // are the ones README.md lists for checker.gw, emit.gw, and
 // wasm.gw; gwc adds no language coverage of its own. fmt, the
-// local package commands, and a basic language server
-// (initialize, diagnostics, formatting) live in tools/*.gw and
-// mirror the Rust tools; git/registry package sources and the
-// advanced LSP features stay outside, as does the native
-// backend. The Wasm backend is the wasm.gw subset (records,
+// local package commands, and a language server
+// (initialize, diagnostics, formatting, hover, completion,
+// definition, references, rename, document symbols, and
+// semantic tokens) live in tools/*.gw and mirror the Rust
+// tools; git/registry package sources stay outside, as
+// does the native backend. The Wasm backend is the wasm.gw subset (records,
 // enums, maps, optionals, and results are refused by name), and
 // producing the first gwc binary still needs the Rust bootstrap
 // (or a gwc binary built earlier).
@@ -94,6 +95,8 @@ import "tools/format.gw"
 import "tools/sha256.gw"
 import "tools/pkg-manifest.gw"
 import "tools/pkg.gw"
+import "tools/lsp-advanced.gw"
+import "tools/lsp-symbols.gw"
 import "tools/lsp.gw"
 import "wasm/ctx.gw"
 import "wasm/runtime.gw"

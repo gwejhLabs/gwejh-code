@@ -1,17 +1,20 @@
 #!/bin/sh
-# Self-hosted tools proof (fmt, local pkg, basic lsp).
+# Self-hosted tools proof (fmt, local pkg, lsp).
 #
 # Stage 0 is the only Rust step: ./gw runs emit.gw on gwc.gw and
 # cc builds the gwc binary under test. ./gw then serves only as
 # the expected-output oracle: every case runs the same command
 # through gw and through gwc in twin scratch directories and
 # compares stdout, stderr, exit code, and the resulting files.
-# Known, deliberate differences are asserted as such instead of
-# compared: the LSP initialize capabilities advertise only the
-# implemented subset, a type-error diagnostic carries the
-# checker subset's message at line 0 with code E_CHECK (the
-# Rust server reports the precise range and code), and git or
-# registry package sources are refused.
+# The LSP session compares every reply with the Rust server,
+# initialize capabilities, hover/completion/definition/
+# references/rename/document symbols/semantic tokens, and
+# parse and type diagnostics (range, code, message) included.
+# The one known difference is not exercised here: gwc follows
+# std: and relative imports when checking a document, where
+# the Rust server checks the single document only, so an
+# import collision is reported by gwc and not by gw. Git or
+# registry package sources are refused, asserted as such.
 #
 # Every command is bounded (timeout + ulimit + nice), like
 # check-gwc.sh; bounds via GW_TOOLS_TIMEOUT_S / GW_TOOLS_CPU_S /
@@ -188,7 +191,9 @@ grep -q "local folders only" "$work/app-gwc/.err" \
     || fail "pkg git refusal is unclear"
 echo "ok pkg registry/git refusals"
 
-echo "== lsp: initialize, diagnostics, formatting, shutdown"
+echo "== lsp: initialize, diagnostics, hover, completion,"
+echo "   definition, references, rename, symbols, semantic"
+echo "   tokens, formatting, shutdown"
 cat > "$work/lsp.py" <<'PY'
 import json, subprocess, sys
 
@@ -214,6 +219,28 @@ def session(cmd, messages):
             replies.append(json.loads(proc.stdout.read(length)))
     return replies, proc.wait(timeout=60), proc.stderr.read().decode()
 
+RICH = (
+    "record Point { x: int, y: int }\n"
+    "enum Color { Red, Green }\n"
+    "const LIMIT: int = 10\n"
+    "extern \"m\" fn sqrt(x: float) -> float\n"
+    "fn count_it (x: int) -> int = x + LIMIT\n"
+    "fn main() {\n"
+    "    let p = Point{x: count_it(2), y: 3} // count_it\n"
+    "    let s = \"count_it Point\"\n"
+    "    print(count_it(p.x), len(s), LIMIT)\n"
+    "}\n"
+)
+URI = "file:///tmp/rich.gw"
+
+def req(i, method, line=0, char=0, extra=None):
+    params = {"textDocument": {"uri": URI},
+              "position": {"line": line, "character": char}}
+    if extra:
+        params.update(extra)
+    return {"jsonrpc": "2.0", "id": i, "method": method,
+            "params": params}
+
 MESSAGES = [
     {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
     {"jsonrpc": "2.0", "method": "initialized", "params": {}},
@@ -226,8 +253,31 @@ MESSAGES = [
     {"jsonrpc": "2.0", "method": "textDocument/didOpen",
      "params": {"textDocument": {"uri": "file:///tmp/parse.gw",
                 "text": "fn main( {\n"}}},
+    {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+     "params": {"textDocument": {"uri": URI, "text": RICH}}},
+    req(10, "textDocument/hover", 8, 24),
+    req(11, "textDocument/hover", 4, 4),
+    req(12, "textDocument/hover", 0, 8),
+    req(13, "textDocument/hover", 2, 7),
+    req(14, "textDocument/hover", 5, 4),
+    req(15, "textDocument/completion", 8, 4),
+    req(16, "textDocument/definition", 8, 12),
+    req(17, "textDocument/definition", 6, 13),
+    req(18, "textDocument/definition", 3, 15),
+    req(19, "textDocument/references", 4, 4),
+    req(20, "textDocument/references", 2, 7),
+    req(21, "textDocument/rename", 4, 4, {"newName": "tally"}),
+    req(22, "textDocument/rename", 4, 4, {"newName": "fn"}),
+    req(23, "textDocument/rename", 4, 4, {"newName": "bad-name"}),
+    req(24, "textDocument/documentSymbol"),
+    req(25, "textDocument/semanticTokens/full"),
     {"jsonrpc": "2.0", "id": 3, "method": "textDocument/formatting",
      "params": {"textDocument": {"uri": "file:///tmp/ok.gw"}}},
+    {"jsonrpc": "2.0", "method": "textDocument/didChange",
+     "params": {"textDocument": {"uri": URI},
+                "contentChanges": [
+                    {"text": "fn main() { print(1) }\n"}]}},
+    req(26, "textDocument/documentSymbol"),
     {"jsonrpc": "2.0", "method": "textDocument/didClose",
      "params": {"textDocument": {"uri": "file:///tmp/ok.gw"}}},
     {"jsonrpc": "2.0", "id": 2, "method": "shutdown"},
@@ -237,23 +287,14 @@ MESSAGES = [
 rust, rust_rc, _ = session([sys.argv[1], "lsp"], MESSAGES)
 gwc, gwc_rc, gwc_err = session([sys.argv[2], "lsp"], MESSAGES)
 assert rust_rc == 0 and gwc_rc == 0, (rust_rc, gwc_rc, gwc_err)
-assert len(rust) == len(gwc) == 7, (len(rust), len(gwc))
-# initialize: same serverInfo, capabilities are the subset.
-assert gwc[0]["result"]["serverInfo"] == rust[0]["result"]["serverInfo"]
-caps = gwc[0]["result"]["capabilities"]
-assert caps == {"textDocumentSync": 1,
-                "documentFormattingProvider": True}, caps
-# didOpen ok, parse diagnostics, formatting, didClose, shutdown:
-# byte-identical meaning.
-for index in (1, 3, 4, 5, 6):
+assert len(rust) == len(gwc), (len(rust), len(gwc))
+# Every reply matches the Rust server exactly: initialize
+# capabilities, ok/type/parse diagnostics (range, code, and
+# message), hover, completion, definition, references,
+# rename (including refused names), document symbols,
+# semantic tokens, formatting, didChange, didClose, shutdown.
+for index in range(len(rust)):
     assert gwc[index] == rust[index], (index, gwc[index], rust[index])
-# Type error: same message/severity/source, subset range/code.
-want = rust[2]["params"]["diagnostics"][0]
-got = gwc[2]["params"]["diagnostics"][0]
-assert got["message"] == want["message"], (got, want)
-assert got["severity"] == want["severity"] == 1
-assert got["source"] == want["source"] == "gwejh-code"
-assert got["code"] == "E_CHECK", got
 # exit without shutdown fails on both.
 _, rust_rc, _ = session([sys.argv[1], "lsp"],
                         [{"jsonrpc": "2.0", "method": "exit"}])

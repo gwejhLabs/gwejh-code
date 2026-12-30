@@ -58,7 +58,11 @@
 // The checker body lives in selfhost/checker/*.gw, split along
 // declaration boundaries into short modules so each file is cheap
 // to read and edit; this entry imports them in the original order
-// and keeps main() last, so behaviour is unchanged.
+// and keeps main() last, so behaviour is unchanged. A
+// rejection prints "error: CODE@byte: message": CODE is the
+// Rust checker's error code for the message and byte is the
+// offset of the node being checked (Node.pos), which the
+// language server turns into the diagnostic range.
 
 import "parselib.gw"
 import "checker/Checker.gw"

@@ -49,12 +49,141 @@ record Checker {
     // and record field default nodes keyed "Record.field".
     record_params: {str: str},
     fn_params: {str: str},
-    field_defaults: {str: Node}
+    field_defaults: {str: Node},
+    // Byte offset of the node being checked, for diagnostics:
+    // infer/check_stmt and the declaration phases keep it at
+    // the current node, mirroring the Rust error positions.
+    err_pos: int,
+    // Statement position for bind_local name-in-use errors,
+    // which the Rust checker reports at the binding statement
+    // (or the comprehension bracket), not the bound value.
+    bind_pos: int
 }
 
-fn check_fail(msg: str) -> void {
-    print("error: " + msg)
+// A rejection prints "error: CODE@byte: message" and exits 1.
+// CODE is the Rust checker's error code for the message (see
+// check_error_code) and byte is the offset of the node being
+// checked in its source file, so the language server can
+// report the same range and code as the Rust server. The
+// core message after the prefix is unchanged.
+fn check_fail(c: Checker, msg: str) -> void {
+    print("error: " + check_error_code(msg) + "@"
+        + str(c.err_pos) + ": " + msg)
     exit(1)
+}
+
+// Rejection without a Checker (import loading, unreadable
+// entry file): no node position is known, byte 0.
+fn check_fail_plain(msg: str) -> void {
+    print("error: " + check_error_code(msg) + "@0: " + msg)
+    exit(1)
+}
+
+// The Rust checker's code for a message. The messages mirror
+// src/check.rs word for word, so the code follows from the
+// message shape; E211 (type mismatch) is the default, as it
+// covers every "expected X, got Y" context.
+fn check_error_code(msg: str) -> str {
+    if starts_with(msg, "missing main") { return "E200" }
+    if starts_with(msg, "main must") { return "E201" }
+    if starts_with(msg, "function '")
+        && contains(msg, "already exists") { return "E202" }
+    if contains(msg, "cannot be void")
+        || contains(msg, "without a default cannot follow")
+        || contains(msg, "cannot wrap void")
+        || contains(msg, "cannot be stored in")
+        || starts_with(msg, "tuple can only")
+        || starts_with(msg, "tuple cannot contain")
+        || starts_with(msg, "default value must be a literal")
+        || starts_with(msg, "comprehension cannot produce") {
+        return "E203"
+    }
+    if starts_with(msg, "name '")
+        && contains(msg, "already in use") { return "E204" }
+    if starts_with(msg, "unknown variable")
+        || contains(msg, "used as a value needs") {
+        return "E205"
+    }
+    if starts_with(msg, "unknown function")
+        || starts_with(msg, "unknown reduction")
+        || starts_with(msg, "cannot call") { return "E206" }
+    if contains(msg, " expects ") && contains(msg, "argument")
+        || contains(msg, "too many arguments")
+        || starts_with(msg, "spread is not supported")
+        || contains(msg, "spread of a non-literal") {
+        return "E207"
+    }
+    if contains(msg, "needs an explicit return type")
+        || contains(msg, "recursive function") { return "E208" }
+    if contains(msg, "must return ")
+        && contains(msg, "on every path") { return "E209" }
+    if starts_with(msg, "unreachable")
+        || starts_with(msg, "break/continue") { return "E210" }
+    if contains(msg, "cannot use void")
+        || starts_with(msg, "cannot throw void")
+        || starts_with(msg, "cannot interpolate void")
+        || contains(msg, "cannot return void") { return "E212" }
+    if starts_with(msg, "cannot apply")
+        || starts_with(msg, "?? needs")
+        || starts_with(msg, "cannot use 'in'") { return "E213" }
+    if starts_with(msg, "cannot infer the type of an empty array") {
+        return "E214"
+    }
+    if starts_with(msg, "expected an array or map")
+        || starts_with(msg, "cannot slice")
+        || starts_with(msg, "cannot index")
+        || starts_with(msg, "tuple index")
+        || starts_with(msg, "tuple has") { return "E215" }
+    if starts_with(msg, "record '") || starts_with(msg, "enum '") {
+        if contains(msg, "repeats variant") { return "E216" }
+        if contains(msg, "repeats")
+            || contains(msg, "missing field")
+            || contains(msg, "has no field")
+            || contains(msg, "given twice")
+            || contains(msg, "has no variant")
+            || contains(msg, "implements")
+            || contains(msg, "extends")
+            || contains(msg, "inheritance cycle") {
+            return "E217"
+        }
+        return "E216"
+    }
+    if starts_with(msg, "unknown type")
+        || starts_with(msg, "unknown record")
+        || contains(msg, "type argument")
+        || contains(msg, "cannot infer type parameter")
+        || contains(msg, "must be called so its type") {
+        return "E216"
+    }
+    if contains(msg, "override must keep")
+        || contains(msg, "does not match interface")
+        || contains(msg, "is a record, not an interface") {
+        return "E217"
+    }
+    if starts_with(msg, "cannot infer the type of an empty map")
+        || starts_with(msg, "cannot infer the map value")
+        || starts_with(msg, "cannot assign into")
+        || starts_with(msg, "assignment target must be") {
+        return "E218"
+    }
+    if starts_with(msg, "const '")
+        || starts_with(msg, "cannot assign to const")
+        || starts_with(msg, "const value") { return "E219" }
+    if starts_with(msg, "extern '")
+        || starts_with(msg, "extern library") { return "E220" }
+    if contains(msg, "which needs '")
+        && contains(msg, "declare it:") { return "E230" }
+    if contains(msg, "was moved and cannot")
+        || contains(msg, "is moved inside a loop")
+        || starts_with(msg, "move needs") { return "E231" }
+    if contains(msg, "is borrowed and")
+        || starts_with(msg, "borrow needs") { return "E232" }
+    if starts_with(msg, "unknown std module")
+        || starts_with(msg, "cannot import")
+        || contains(msg, "not found; run gw pkg add")
+        || starts_with(msg, "imported file may only")
+        || starts_with(msg, "cannot read") { return "E_IMPORT" }
+    return "E211"
 }
 
 // Nama fungsi dari node fn: "fn nama" atau "async fn nama".
@@ -267,7 +396,7 @@ fn unify_ty(c: Checker, pattern: str, got: str,
         if map_has(subst, pattern) {
             if strict && subst[pattern] != got && known(got)
                 && !has_type_var_c(c, got) {
-                check_fail("type parameter " + pattern + ": expected "
+                check_fail(c, "type parameter " + pattern + ": expected "
                     + subst[pattern] + ", got " + got)
             }
         } else if known(got) {
@@ -343,7 +472,11 @@ fn unify_ty(c: Checker, pattern: str, got: str,
 // same, so a ternary branch holding none is still rejected),
 // except that none itself takes the optional type.
 fn infer_expect(c: Checker, node: Node, want: str) -> str {
-    if want == "" { return infer(c, node) }
+    if want == "" {
+        let got_plain = infer(c, node)
+        c.err_pos = node.pos
+        return got_plain
+    }
     if is_optional_ty(want) {
         if node.kind == "var" && header_rest(node) == "none"
             && env_lookup(c, "none") == "" {
@@ -351,6 +484,7 @@ fn infer_expect(c: Checker, node: Node, want: str) -> str {
         }
         let inner = substr(want, 0, len(want) - 1)
         let got = infer_expect(c, node, inner)
+        c.err_pos = node.pos
         if got == want || got == inner || check_is_subtype(c, got, inner) {
             return want
         }
@@ -360,6 +494,7 @@ fn infer_expect(c: Checker, node: Node, want: str) -> str {
     c.expected = want
     let got = infer(c, node)
     c.expected = saved
+    c.err_pos = node.pos
     return got
 }
 
@@ -433,5 +568,5 @@ fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
     }
     if is_array_ty(want) && got == "[unknown]" { return }
     if is_map_ty(want) && got == "{str:unknown}" { return }
-    check_fail(context + ": expected " + want + ", got " + got)
+    check_fail(c, context + ": expected " + want + ", got " + got)
 }

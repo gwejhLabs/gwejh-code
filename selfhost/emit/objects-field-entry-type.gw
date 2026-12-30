@@ -131,7 +131,7 @@ fn default_node_for(ctx: EmitCtx, key: str) -> Node {
             return ctx.default_nodes[i]
         }
     }
-    return nd("missing", "missing")
+    return nd_at(0, "missing", "missing")
 }
 
 fn is_literal_node(node: Node, ctx: EmitCtx) -> bool {

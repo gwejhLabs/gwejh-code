@@ -6,7 +6,21 @@
 
 import "../parselib.gw"
 
-fn check_borrow_conflict(node: Node) -> void {
+// Byte offset of the first `borrow name` under node, or -1.
+fn borrow_pos_of(node: Node, name: str) -> int {
+    if node.kind == "borrow" && len(node.kids) > 0
+        && node.kids[0].kind == "var"
+        && header_rest(node.kids[0]) == name {
+        return node.pos
+    }
+    for kid in node.kids {
+        let found = borrow_pos_of(kid, name)
+        if found >= 0 { return found }
+    }
+    return -1
+}
+
+fn check_borrow_conflict(c: Checker, node: Node) -> void {
     let roots: [Node] = []
     let assigned = ""
     if node.kind == "let" || node.kind == "let-pattern"
@@ -38,12 +52,14 @@ fn check_borrow_conflict(node: Node) -> void {
         }
     }
     for name in borrows {
+        let borrow_pos = borrow_pos_of(node, name)
+        if borrow_pos >= 0 { c.err_pos = borrow_pos }
         if name in moves {
-            check_fail("'" + name + "' is borrowed and moved in the "
+            check_fail(c, "'" + name + "' is borrowed and moved in the "
                 + "same statement; split it into two statements")
         }
         if assigned == name {
-            check_fail("'" + name + "' is borrowed and assigned in "
+            check_fail(c, "'" + name + "' is borrowed and assigned in "
                 + "the same statement; split it into two statements")
         }
     }
@@ -56,7 +72,7 @@ fn check_loop_boundary(c: Checker, outer: [str],
         let gained = (name in c.moved && !(name in base_moved))
             || (name in c.maybe_moved && !(name in base_maybe))
         if gained {
-            check_fail("'" + name + "' is moved inside a loop and "
+            check_fail(c, "'" + name + "' is moved inside a loop and "
                 + "not reassigned before the next iteration or the "
                 + "loop exit; assign a new value to '" + name
                 + "' in the loop body")
@@ -67,17 +83,19 @@ fn check_loop_boundary(c: Checker, outer: [str],
 }
 
 fn check_stmt(c: Checker, node: Node) -> void {
+    c.err_pos = node.pos
+    c.bind_pos = node.pos
     let kind = node.kind
-    check_borrow_conflict(node)
+    check_borrow_conflict(c, node)
     if kind == "let" {
         let name = word_at(node.text, 1)
         let annotation = after_words(node.text, 1)
         if annotation == "void" {
-            check_fail("variable '" + name + "' cannot be void")
+            check_fail(c, "variable '" + name + "' cannot be void")
         }
         let ty = infer_expect(c, node.kids[0], annotation)
         if ty == "void" {
-            check_fail("cannot use void as a value")
+            check_fail(c, "cannot use void as a value")
         }
         if annotation != "" {
             expect_ty(c, "let annotation", annotation, ty)
@@ -116,7 +134,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if node.kids[0].kind == "var" {
             let target_name = header_rest(node.kids[0])
             if map_has(c.consts, target_name) {
-                check_fail("cannot assign to const '" + target_name + "'")
+                check_fail(c, "cannot assign to const '" + target_name + "'")
             }
         }
         let op = header_rest(node)
@@ -144,9 +162,9 @@ fn check_stmt(c: Checker, node: Node) -> void {
             expect_ty(c, "assignment", target_ty, value_ty)
         } else {
             let value_ty = infer(c, node.kids[1])
-            let fake = nd("binary", "binary " + op)
-            let left = nd("var", "var __target")
-            let right = nd("var", "var __value")
+            let fake = nd_at(node.pos, "binary", "binary " + op)
+            let left = nd_at(0, "var", "var __target")
+            let right = nd_at(0, "var", "var __value")
             let mark = env_mark(c)
             env_bind(c, "__target", target_ty)
             env_bind(c, "__value", value_ty)
@@ -215,6 +233,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
             c.moved = base_moved
             c.maybe_moved = base_maybe
         } else {
+            c.err_pos = node.pos
             check_loop_boundary(c, outer, base_moved, base_maybe)
         }
         return
@@ -226,7 +245,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if is_map_ty(source) { bound = "str" }
         if known(source) && !is_array_ty(source)
             && !is_map_ty(source) {
-            check_fail("expected an array or map, got " + source)
+            check_fail(c, "expected an array or map, got " + source)
         }
         let outer = c.env_names
         let base_moved = c.moved
@@ -239,6 +258,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
             c.moved = base_moved
             c.maybe_moved = base_maybe
         } else {
+            c.err_pos = node.pos
             check_loop_boundary(c, outer, base_moved, base_maybe)
         }
         return
@@ -259,7 +279,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         }
         if known(source) && !is_array_ty(source)
             && !is_map_ty(source) {
-            check_fail("expected an array or map, got " + source)
+            check_fail(c, "expected an array or map, got " + source)
         }
         let outer = c.env_names
         let base_moved = c.moved
@@ -273,6 +293,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
             c.moved = base_moved
             c.maybe_moved = base_maybe
         } else {
+            c.err_pos = node.pos
             check_loop_boundary(c, outer, base_moved, base_maybe)
         }
         return
@@ -380,6 +401,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
                 let mark = env_mark(c)
                 let bound = word_at(kid.text, 1)
                 let bound_ty = after_words(kid.text, 1)
+                c.bind_pos = node.pos
                 if bound != "" {
                     bind_local(c, bound, bound_ty == "" ? "str" : bound_ty)
                 }

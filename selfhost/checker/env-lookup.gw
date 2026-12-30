@@ -52,7 +52,8 @@ fn bind_local(c: Checker, name: str, ty: str) -> void {
     // in any binding position; reading it stays unknown.
     if name == "_" { return }
     if name_in_use(c, name) {
-        check_fail("name '" + name + "' already in use")
+        c.err_pos = c.bind_pos
+        check_fail(c, "name '" + name + "' already in use")
     }
     c.moved = remove_name(c.moved, name)
     c.maybe_moved = remove_name(c.maybe_moved, name)
@@ -268,7 +269,7 @@ fn is_default_literal(c: Checker, node: Node) -> bool {
 
 fn check_default_value(c: Checker, node: Node, want: str) -> void {
     if !is_default_literal(c, node) {
-        check_fail("default value must be a literal or const "
+        check_fail(c, "default value must be a literal or const "
             + "(no calls or variables)")
     }
     let got = infer_expect(c, node, want)
@@ -309,7 +310,7 @@ fn check_effect(c: Checker, effect: str, what: str) -> void {
     if effect in c.provided { return }
     if c.has_effects
         && !(effect in split(c.cur_effects, " ")) {
-        check_fail("'" + c.cur_fn + "' uses " + what + " which needs '"
+        check_fail(c, "'" + c.cur_fn + "' uses " + what + " which needs '"
             + effect + "'; declare it: fn " + c.cur_fn
             + "(...) needs " + effect)
     }
@@ -354,7 +355,7 @@ fn infer_args(c: Checker, node: Node, start: int,
         let kid = node.kids[i]
         let ty = infer_expect(c, kid, want)
         if ty == "void" {
-            check_fail("cannot use void as a value")
+            check_fail(c, "cannot use void as a value")
         }
         if kid.kind == "spread" && is_array_ty(ty) {
             ty = elem_ty(ty)
@@ -376,16 +377,18 @@ fn check_fn_value_call(c: Checker, label: str, fn_ty: str,
         params = empty
     }
     let arg_types = infer_args(c, node, start, params)
+    c.err_pos = node.pos
     if len(arg_types) != len(params) {
         let noun = len(params) == 1 && label != "function value"
             ? "argument" : "arguments"
         let shown = label == "function value" ? label
             : "'" + label + "'"
-        check_fail(shown + " expects " + str(len(params))
+        check_fail(c, shown + " expects " + str(len(params))
             + " " + noun + ", got " + str(len(arg_types)))
     }
     let i = 0
     while i < len(params) {
+        c.err_pos = node.kids[start + i].pos
         expect_ty(c, "argument", params[i], arg_types[i])
         i += 1
     }

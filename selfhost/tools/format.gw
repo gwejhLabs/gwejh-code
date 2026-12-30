@@ -85,10 +85,9 @@ fn gwc_format_source(source: str) -> str {
 
 // Parse refusal shared by fmt: returns "" when source parses,
 // else the Rust diagnostic line "path:line:col E_PARSE msg"
-// (1-based). The parser reports a byte offset; for the ASCII
-// sources this matches byte for byte, and gwc_line_col counts
-// codepoints, which agrees with the Rust column for text
-// before the error on the same line.
+// (1-based). The parser reports a byte offset and
+// gwc_line_col converts it to a codepoint column, as the
+// Rust diagnostic does.
 fn gwc_parse_diagnostic(path: str, source: str) -> str {
     let module = parse_module_text(source)
     if module.kind != "error" { return "" }

@@ -1,0 +1,189 @@
+// Part of the self-hosted tools: language server document
+// symbols, semantic tokens, definition, references, and
+// rename, mirroring src/tools.rs so gwc lsp answers like
+// gw lsp. The shared word, occurrence, and declaration
+// scans live in lsp-advanced.gw; dispatch lives in lsp.gw.
+// Not standalone.
+//
+// Like the Rust server, these are text scans: references
+// and rename cover every identifier occurrence of the word
+// outside strings and // comments (no scope analysis), and
+// semantic tokens classify keywords, builtins and declared
+// names, capitalised words, strings, numbers, and comments
+// (the legend's parameter type is never emitted).
+
+fn gwc_lsp_document_symbols(text: str) -> str {
+    let items: [str] = []
+    let lines = gwc_lsp_lines(text)
+    let line_no = 0
+    while line_no < len(lines) {
+        let line = lines[line_no]
+        let kind = gwc_lsp_decl_kind(line)
+        let decl = gwc_lsp_decl_name(line)
+        if kind != 0 && len(decl) == 2 {
+            let col = parse_int_try(decl[1])[0]
+            items = append(items, "{\"name\":\""
+                + gwc_json_escape(decl[0]) + "\",\"kind\":"
+                + str(kind) + ",\"range\":"
+                + gwc_lsp_range_json(line_no, 0, len(line))
+                + ",\"selectionRange\":"
+                + gwc_lsp_range_json(line_no, col,
+                    len(decl[0])) + "}")
+        }
+        line_no += 1
+    }
+    return "[" + join(items, ",") + "]"
+}
+
+// Semantic tokens, delta encoded as the Rust server emits
+// them: [deltaLine, deltaStart, length, type, modifiers].
+fn gwc_lsp_semantic_tokens(text: str) -> str {
+    let lines = gwc_lsp_lines(text)
+    let decls: [str] = []
+    for line in lines {
+        let decl = gwc_lsp_decl_name(line)
+        if len(decl) == 2 { decls = append(decls, decl[0]) }
+    }
+    let keywords = gwc_lsp_keywords()
+    let builtins = gwc_lsp_builtin_names()
+    let data: [str] = []
+    let prev_line = 0
+    let prev_col = 0
+    let line_no = 0
+    while line_no < len(lines) {
+        let line = lines[line_no]
+        let i = 0
+        while i < len(line) {
+            let ch = substr(line, i, i + 1)
+            let start = i
+            let token_type = -1
+            if ch == "\"" {
+                i += 1
+                while i < len(line)
+                    && substr(line, i, i + 1) != "\"" {
+                    if substr(line, i, i + 1) == "\\" {
+                        i += 1
+                    }
+                    i += 1
+                }
+                i += 1
+                if i > len(line) { i = len(line) }
+                token_type = 4
+            } else if ch == "/"
+                && substr(line, i + 1, i + 2) == "/" {
+                i = len(line)
+                token_type = 6
+            } else if gwc_lsp_is_digit(ch) {
+                while i < len(line) {
+                    let digit_ch = substr(line, i, i + 1)
+                    if !gwc_lsp_is_digit(digit_ch)
+                        && digit_ch != "." && digit_ch != "_" {
+                        break
+                    }
+                    i += 1
+                }
+                token_type = 5
+            } else if gwc_lsp_is_word(ch) {
+                while i < len(line) && gwc_lsp_is_word(
+                    substr(line, i, i + 1)) {
+                    i += 1
+                }
+                let word = substr(line, start, i)
+                if word in keywords {
+                    token_type = 0
+                } else if word in builtins
+                    || word in decls {
+                    token_type = 1
+                } else if ord(ch) >= 65 && ord(ch) <= 90 {
+                    token_type = 3
+                } else {
+                    token_type = 2
+                }
+            } else {
+                i += 1
+            }
+            if token_type >= 0 {
+                let delta_line = line_no - prev_line
+                let delta_col = start
+                if delta_line == 0 {
+                    delta_col = start - prev_col
+                }
+                data = append(data, str(delta_line) + ","
+                    + str(delta_col) + ","
+                    + str(i - start) + ","
+                    + str(token_type) + ",0")
+                prev_line = line_no
+                prev_col = start
+            }
+        }
+        line_no += 1
+    }
+    return "{\"data\":[" + join(data, ",") + "]}"
+}
+
+// Definition result JSON, or "null": the first declaration
+// line whose declared name is the word at the position.
+fn gwc_lsp_definition(text: str, uri: str, line_no: int,
+character: int) -> str {
+    let word = gwc_lsp_word_at(text, line_no, character)
+    let lines = gwc_lsp_lines(text)
+    let found_at = 0
+    while found_at < len(lines) {
+        let decl = gwc_lsp_decl_name(lines[found_at])
+        if len(decl) == 2 && decl[0] == word && word != "" {
+            return "{\"uri\":\"" + gwc_json_escape(uri)
+                + "\",\"range\":"
+                + gwc_lsp_range_json(found_at,
+                    parse_int_try(decl[1])[0], len(decl[0]))
+                + "}"
+        }
+        found_at += 1
+    }
+    return "null"
+}
+
+// References result JSON: every occurrence of the word.
+fn gwc_lsp_references(text: str, uri: str, line_no: int,
+character: int) -> str {
+    let word = gwc_lsp_word_at(text, line_no, character)
+    let spots = gwc_lsp_occurrences(text, word)
+    let items: [str] = []
+    let i = 0
+    while i < len(spots) {
+        items = append(items, "{\"uri\":\""
+            + gwc_json_escape(uri) + "\",\"range\":"
+            + gwc_lsp_range_json(spots[i], spots[i + 1],
+                len(word)) + "}")
+        i += 2
+    }
+    return "[" + join(items, ",") + "]"
+}
+
+// Rename result JSON, or "null" when the new name is empty,
+// has a non-word character, or is a keyword, as in Rust.
+fn gwc_lsp_rename(text: str, uri: str, line_no: int,
+character: int, new_name: str) -> str {
+    if new_name == "" || new_name in gwc_lsp_keywords() {
+        return "null"
+    }
+    let i = 0
+    while i < len(new_name) {
+        if !gwc_lsp_is_word(substr(new_name, i, i + 1)) {
+            return "null"
+        }
+        i += 1
+    }
+    let word = gwc_lsp_word_at(text, line_no, character)
+    let spots = gwc_lsp_occurrences(text, word)
+    let edits: [str] = []
+    let found_at = 0
+    while found_at < len(spots) {
+        edits = append(edits, "{\"range\":"
+            + gwc_lsp_range_json(spots[found_at], spots[found_at + 1],
+                len(word)) + ",\"newText\":\""
+            + gwc_json_escape(new_name) + "\"}")
+        found_at += 2
+    }
+    return "{\"changes\":{\"" + gwc_json_escape(uri)
+        + "\":[" + join(edits, ",") + "]}}"
+}

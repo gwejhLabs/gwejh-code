@@ -98,7 +98,7 @@ fn wasm_stmt_assign(ctx: WasmCtx, node: Node) -> str {
     // A compound assignment is the binary operation on the
     // current value, so build that node and reuse expression
     // emission (including its type refusals).
-    let fake = nd("binary", "binary " + op)
+    let fake = nd_at(node.pos, "binary", "binary " + op)
     add(fake, target)
     add(fake, node.kids[1])
     let got = wasm_infer(ctx, fake, "")

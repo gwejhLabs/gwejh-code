@@ -18,7 +18,12 @@ import "lexlib.gw"
 // raw keeps a float literal's source spelling for the emitter:
 // text is the canonical AST line (15 significant digits), which
 // can round a boundary literal such as DBL_MAX past the range.
-record Node { kind: str, text: str, kids: [Node], raw: str }
+// pos is the byte offset of the node's token in its source
+// file, mirroring the Rust AST positions: a declaration or
+// statement starts at its first token, a call at its name, a
+// binary/postfix expression at its operator token. The AST
+// text dump ignores it; the checker reports it on errors.
+record Node { kind: str, text: str, kids: [Node], raw: str, pos: int }
 
 record Parser {
     toks: [Token],
@@ -30,9 +35,16 @@ record Parser {
     err: str
 }
 
-fn nd(kind: str, text: str) -> Node {
+// Node at the current token.
+fn nd(p: Parser, kind: str, text: str) -> Node {
+    return nd_at(peek(p).pos + p.pos_offset, kind, text)
+}
+
+// Node at an explicit byte offset (a token already consumed).
+fn nd_at(pos: int, kind: str, text: str) -> Node {
     let empty: [Node] = []
-    return Node{kind: kind, text: text, kids: empty, raw: ""}
+    return Node{kind: kind, text: text, kids: empty, raw: "",
+        pos: pos}
 }
 
 fn add(parent: Node, kid: Node) -> Node {
@@ -65,7 +77,7 @@ fn fail(p: Parser, msg: str) -> Node {
     if p.err == "" {
         p.err = "parse error at byte " + str(peek(p).pos + p.pos_offset) + ": " + msg
     }
-    return nd("error", "error")
+    return nd(p, "error", "error")
 }
 fn expect(p: Parser, text: str) -> bool {
     if eat(p, text) { return true }
@@ -266,16 +278,19 @@ fn parse_params(p: Parser, parent: Node) -> bool {
             return variadic
         }
         let rest = eat(p, "...")
+        let name_poses = [peek(p).pos + p.pos_offset]
         let names = [parse_name(p)]
         while !rest && at(p, ",") && peek_at(p, 1).kind == "ident"
             && (peek_at(p, 2).text == "," || peek_at(p, 2).text == ":") {
             p.i += 1
+            name_poses = append(name_poses,
+                peek(p).pos + p.pos_offset)
             names = append(names, parse_name(p))
         }
         expect(p, ":")
         let ty = parse_type(p)
         let has_default = false
-        let default_node = nd("default", "default")
+        let default_node = nd(p, "default", "default")
         if eat(p, "=") {
             if rest {
                 fail(p, "rest parameter cannot have a default")
@@ -286,12 +301,16 @@ fn parse_params(p: Parser, parent: Node) -> bool {
         }
         if rest {
             variadic = true
-            add(parent, nd("param", "param ..." + names[0] + " [" + ty + "]"))
+            add(parent, nd_at(name_poses[0], "param",
+                "param ..." + names[0] + " [" + ty + "]"))
         } else {
-            for name in names {
-                let param = nd("param", "param " + name + " " + ty)
+            let name_i = 0
+            while name_i < len(names) {
+                let param = nd_at(name_poses[name_i], "param",
+                    "param " + names[name_i] + " " + ty)
                 if has_default { add(param, default_node) }
                 add(parent, param)
+                name_i += 1
             }
         }
         if !eat(p, ",") {
@@ -316,6 +335,7 @@ fn parse_type_params(p: Parser) -> [str] {
 fn parse_function(p: Parser, name_override: str) -> Node {
     // Current token is at `fn` (or already past it for methods? no:
     // methods also start at fn; the caller replaces the name).
+    let start_pos = peek(p).pos + p.pos_offset
     let is_async = false
     if at_name(p, "async") { p.i += 1; is_async = true }
     expect(p, "fn")
@@ -324,23 +344,24 @@ fn parse_function(p: Parser, name_override: str) -> Node {
     if name_override != "" { name = name_override }
     let suffix = ""
     if len(type_params) > 0 { suffix = "[" + join(type_params, ",") + "]" }
-    let node = nd("fn", (is_async ? "async fn " : "fn ") + name + suffix)
+    let node = nd_at(start_pos, "fn",
+        (is_async ? "async fn " : "fn ") + name + suffix)
     expect(p, "(")
-    let holder = nd("holder", "holder")
+    let holder = nd(p, "holder", "holder")
     parse_params(p, holder)
     if at_name(p, "needs") {
         p.i += 1
         let effects: [str] = [parse_name(p)]
         while eat(p, ",") { effects = append(effects, parse_name(p)) }
-        add(node, nd("needs", "needs " + join(effects, ",")))
+        add(node, nd(p, "needs", "needs " + join(effects, ",")))
     }
     for param in holder.kids { add(node, param) }
     if eat(p, "->") {
-        add(node, nd("returns", "returns " + parse_type(p)))
+        add(node, nd(p, "returns", "returns " + parse_type(p)))
     }
-    let body = nd("body", "body")
+    let body = nd(p, "body", "body")
     if eat(p, "=") {
-        let ret = nd("return", "return")
+        let ret = nd(p, "return", "return")
         add(ret, parse_expr(p, 0))
         add(body, ret)
     } else {
@@ -352,24 +373,25 @@ fn parse_function(p: Parser, name_override: str) -> Node {
 
 // Lambda: fn(params) [-> type] (= expr | block), unnamed.
 fn parse_lambda(p: Parser, name: str) -> Node {
+    let start_pos = peek(p).pos + p.pos_offset
     expect(p, "fn")
-    let node = nd("fn", "fn " + name)
+    let node = nd_at(start_pos, "fn", "fn " + name)
     expect(p, "(")
-    let holder = nd("holder", "holder")
+    let holder = nd(p, "holder", "holder")
     parse_params(p, holder)
     if at_name(p, "needs") {
         p.i += 1
         let effects: [str] = [parse_name(p)]
         while eat(p, ",") { effects = append(effects, parse_name(p)) }
-        add(node, nd("needs", "needs " + join(effects, ",")))
+        add(node, nd(p, "needs", "needs " + join(effects, ",")))
     }
     for param in holder.kids { add(node, param) }
     if eat(p, "->") {
-        add(node, nd("returns", "returns " + parse_type(p)))
+        add(node, nd(p, "returns", "returns " + parse_type(p)))
     }
-    let body = nd("body", "body")
+    let body = nd(p, "body", "body")
     if eat(p, "=") {
-        let ret = nd("return", "return")
+        let ret = nd(p, "return", "return")
         add(ret, parse_expr(p, 0))
         add(body, ret)
     } else {
@@ -396,7 +418,7 @@ fn parse_block(p: Parser) -> [Node] {
 }
 
 fn block_node(p: Parser, kind: str) -> Node {
-    let node = nd(kind, kind)
+    let node = nd(p, kind, kind)
     for stmt in parse_block(p) { add(node, stmt) }
     return node
 }
@@ -446,19 +468,23 @@ fn assignment_op(p: Parser) -> str {
 }
 
 fn parse_lvalue(p: Parser) -> Node {
-    let target = nd("var", "var " + parse_name(p))
+    let target = nd_at(peek(p).pos + p.pos_offset, "var",
+        "var " + parse_name(p))
     let done = false
     while !done {
         if at(p, "[") {
+            let op_pos = peek(p).pos + p.pos_offset
             p.i += 1
-            let node = nd("index", "index")
+            let node = nd_at(op_pos, "index", "index")
             add(node, target)
             add(node, parse_expr(p, 0))
             expect(p, "]")
             target = node
         } else if at(p, ".") {
+            let op_pos = peek(p).pos + p.pos_offset
             p.i += 1
-            let node = nd("field", "field " + parse_name(p))
+            let node = nd_at(op_pos, "field",
+                "field " + parse_name(p))
             add(node, target)
             target = node
         } else {
@@ -469,24 +495,31 @@ fn parse_lvalue(p: Parser) -> Node {
 }
 
 fn parse_statement(p: Parser) -> Node {
-    if p.err != "" { return nd("error", "error") }
+    let start_pos = peek(p).pos + p.pos_offset
+    let node = parse_statement_inner(p)
+    if node.kind != "error" { node.pos = start_pos }
+    return node
+}
+
+fn parse_statement_inner(p: Parser) -> Node {
+    if p.err != "" { return nd(p, "error", "error") }
     if at_name(p, "provide") {
         p.i += 1
         let effects: [str] = [parse_name(p)]
         while eat(p, ",") { effects = append(effects, parse_name(p)) }
-        let node = nd("provide", "provide " + join(effects, ","))
+        let node = nd(p, "provide", "provide " + join(effects, ","))
         for stmt in parse_block(p) { add(node, stmt) }
         return node
     }
     if at_name(p, "throw") {
         p.i += 1
-        let node = nd("throw", "throw")
+        let node = nd(p, "throw", "throw")
         add(node, parse_expr(p, 0))
         return node
     }
     if at_name(p, "try") && peek_at(p, 1).text == "{" {
         p.i += 1
-        let node = nd("try", "try")
+        let node = nd(p, "try", "try")
         for stmt in parse_block(p) { add(node, stmt) }
         if !at_name(p, "catch") {
             return fail(p, "try block needs catch")
@@ -497,19 +530,19 @@ fn parse_statement(p: Parser) -> Node {
         let catch_text = "catch " + name
         if eat(p, ":") { catch_text = catch_text + " " + parse_type(p) }
         expect(p, ")")
-        let catch_node = nd("catch", catch_text)
+        let catch_node = nd(p, "catch", catch_text)
         for stmt in parse_block(p) { add(catch_node, stmt) }
         add(node, catch_node)
         if at_name(p, "finally") {
             p.i += 1
-            let finally_node = nd("finally", "finally")
+            let finally_node = nd(p, "finally", "finally")
             for stmt in parse_block(p) { add(finally_node, stmt) }
             add(node, finally_node)
         }
         return node
     }
-    if eat(p, "break") { return nd("break", "break") }
-    if eat(p, "continue") { return nd("continue", "continue") }
+    if eat(p, "break") { return nd(p, "break", "break") }
+    if eat(p, "continue") { return nd(p, "continue", "continue") }
     if eat(p, "let") {
         if at(p, "[") || at(p, "(") || at(p, "{") {
             let record = at(p, "{")
@@ -530,7 +563,7 @@ fn parse_statement(p: Parser) -> Node {
                 return fail(p, "destructuring needs at least one name")
             }
             expect(p, "=")
-            let node = nd("let-pattern",
+            let node = nd(p, "let-pattern",
                 "let-pattern " + (record ? "record " : "seq ") + join(names, " "))
             add(node, parse_expr(p, 0))
             return node
@@ -539,7 +572,7 @@ fn parse_statement(p: Parser) -> Node {
         let annotation = ""
         if eat(p, ":") { annotation = parse_type(p) }
         expect(p, "=")
-        let node = nd("let", annotation == "" ? "let " + name
+        let node = nd(p, "let", annotation == "" ? "let " + name
             : "let " + name + " " + annotation)
         add(node, parse_expr(p, 0))
         return node
@@ -552,21 +585,21 @@ fn parse_statement(p: Parser) -> Node {
             if is_ok { p.i += 1 }
             let name = parse_name(p)
             expect(p, "=")
-            let node = nd(is_ok ? "if-ok" : "if-let",
+            let node = nd(p, is_ok ? "if-ok" : "if-let",
                 (is_ok ? "if-ok " : "if-let ") + name)
             add(node, parse_expr(p, 0))
             add(node, block_node(p, "then"))
-            let otherwise = nd("else", "else")
+            let otherwise = nd(p, "else", "else")
             if eat(p, "else") {
                 for stmt in parse_block(p) { add(otherwise, stmt) }
             }
             add(node, otherwise)
             return node
         }
-        let node = nd("if", "if")
+        let node = nd(p, "if", "if")
         add(node, parse_expr(p, 0))
         add(node, block_node(p, "then"))
-        let otherwise = nd("else", "else")
+        let otherwise = nd(p, "else", "else")
         if eat(p, "else") {
             if at(p, "if") {
                 add(otherwise, parse_statement(p))
@@ -578,11 +611,11 @@ fn parse_statement(p: Parser) -> Node {
         return node
     }
     if eat(p, "match") {
-        let node = nd("match", "match")
+        let node = nd(p, "match", "match")
         add(node, parse_expr(p, 0))
         expect(p, "{")
         let cases = 0
-        let otherwise = nd("else", "else")
+        let otherwise = nd(p, "else", "else")
         while !eat(p, "}") {
             if peek(p).kind == "end" {
                 return fail(p, "expected `}` to close match")
@@ -592,7 +625,7 @@ fn parse_statement(p: Parser) -> Node {
             } else {
                 expect(p, "case")
                 cases += 1
-                let case_node = nd("case", "case")
+                let case_node = nd(p, "case", "case")
                 add(case_node, parse_expr(p, 0))
                 for stmt in parse_block(p) { add(case_node, stmt) }
                 add(node, case_node)
@@ -606,7 +639,7 @@ fn parse_statement(p: Parser) -> Node {
         return node
     }
     if eat(p, "while") {
-        let node = nd("while", "while")
+        let node = nd(p, "while", "while")
         add(node, parse_expr(p, 0))
         add(node, block_node(p, "body"))
         return node
@@ -616,13 +649,13 @@ fn parse_statement(p: Parser) -> Node {
         if eat(p, ",") {
             let second = parse_name(p)
             expect(p, "in")
-            let node = nd("for-pair", "for-pair " + first + " " + second)
+            let node = nd(p, "for-pair", "for-pair " + first + " " + second)
             add(node, parse_expr(p, 0))
             add(node, block_node(p, "body"))
             return node
         }
         expect(p, "in")
-        let node = nd("for", "for " + first)
+        let node = nd(p, "for", "for " + first)
         add(node, parse_expr(p, 0))
         add(node, block_node(p, "body"))
         return node
@@ -630,7 +663,7 @@ fn parse_statement(p: Parser) -> Node {
     if at(p, "return") {
         let return_line = peek(p).line
         p.i += 1
-        let node = nd("return", "return")
+        let node = nd(p, "return", "return")
         let next = peek(p)
         let bare = next.kind == "end" || next.text == ";" || next.text == "}"
             || next.line != return_line
@@ -642,7 +675,7 @@ fn parse_statement(p: Parser) -> Node {
         let target = parse_lvalue(p)
         expect(p, op)
         if op == "<<" || op == ">>" { expect(p, "=") }
-        let node = nd("assign", op == "=" ? "assign"
+        let node = nd(p, "assign", op == "=" ? "assign"
             : "assign " + substr(op, 0, len(op) - 1))
         // <<= and >>=: the compound operator is << / >>, no extra =.
         if op == "<<" || op == ">>" { node.text = "assign " + op }
@@ -650,14 +683,14 @@ fn parse_statement(p: Parser) -> Node {
         add(node, parse_expr(p, 0))
         return node
     }
-    let node = nd("expr", "expr")
+    let node = nd(p, "expr", "expr")
     add(node, parse_expr(p, 0))
     return node
 }
 
 // ---- expressions ----
 fn parse_template(p: Parser, value: str, pos: int) -> Node {
-    let node = nd("template", "template")
+    let node = nd_at(pos + p.pos_offset, "template", "template")
     let data = bytes(value)
     let n = len(data)
     let i = 0
@@ -665,12 +698,15 @@ fn parse_template(p: Parser, value: str, pos: int) -> Node {
     while i < n {
         if i + 2 < n && data[i] == 36 && data[i + 1] == 36 && data[i + 2] == 123 {
             let text = str(data[text_start:i]) + "$" + "{"
-            add(node, nd("str", "str " + escape_str(text)))
+            add(node, nd_at(pos + 1 + text_start + p.pos_offset,
+                "str", "str " + escape_str(text)))
             i += 3
             text_start = i
         } else if i + 1 < n && data[i] == 36 && data[i + 1] == 123 {
             if text_start < i {
-                add(node, nd("str", "str " + escape_str(str(data[text_start:i]))))
+                add(node, nd_at(pos + 1 + text_start
+                    + p.pos_offset, "str",
+                    "str " + escape_str(str(data[text_start:i]))))
             }
             let frag_start = i + 2
             let depth = 1
@@ -713,26 +749,30 @@ fn parse_template(p: Parser, value: str, pos: int) -> Node {
         }
     }
     if text_start < n {
-        add(node, nd("str", "str " + escape_str(str(data[text_start:n]))))
+        add(node, nd_at(pos + 1 + text_start + p.pos_offset,
+            "str", "str " + escape_str(str(data[text_start:n]))))
     }
     return node
 }
 
 // Argument/element list after an already-consumed `(` or `[`.
 // call_name "" means an array literal; otherwise it is that call name.
-fn parse_list(p: Parser, call_name: str, is_call: bool) -> Node {
+fn parse_list(p: Parser, call_name: str, is_call: bool,
+start_pos: int) -> Node {
     let end = is_call ? ")" : "]"
-    let node = is_call ? nd("call", "call " + call_name) : nd("array", "array")
+    let node = is_call ? nd_at(start_pos, "call",
+        "call " + call_name) : nd_at(start_pos, "array", "array")
     let items = 0
     while !eat(p, end) {
         if p.err != "" { return node }
         if peek(p).kind == "end" {
             return fail(p, "expected `" + end + "`")
         }
+        let spread_pos = peek(p).pos + p.pos_offset
         let spread = eat(p, "...")
         let item = parse_expr(p, 0)
         if spread {
-            let wrapped = nd("spread", "spread")
+            let wrapped = nd_at(spread_pos, "spread", "spread")
             add(wrapped, item)
             item = wrapped
         }
@@ -741,13 +781,14 @@ fn parse_list(p: Parser, call_name: str, is_call: bool) -> Node {
                 p.i += 1
                 let variable = parse_name(p)
                 expect(p, "in")
-                let comp = nd("comprehension", "comprehension " + variable)
+                let comp = nd_at(start_pos, "comprehension",
+                    "comprehension " + variable)
                 add(comp, item)
                 add(comp, parse_expr(p, 0))
                 if eat(p, "if") {
                     add(comp, parse_expr(p, 0))
                 } else {
-                    add(comp, nd("missing", "missing"))
+                    add(comp, nd(p, "missing", "missing"))
                 }
                 expect(p, "]")
                 return comp
@@ -757,13 +798,14 @@ fn parse_list(p: Parser, call_name: str, is_call: bool) -> Node {
                 p.i += 1
                 let variable = parse_name(p)
                 expect(p, "in")
-                let reduce = nd("reduce", "reduce " + call_name + " " + variable)
+                let reduce = nd_at(start_pos, "reduce",
+                    "reduce " + call_name + " " + variable)
                 add(reduce, item)
                 add(reduce, parse_expr(p, 0))
                 if eat(p, "if") {
                     add(reduce, parse_expr(p, 0))
                 } else {
-                    add(reduce, nd("missing", "missing"))
+                    add(reduce, nd(p, "missing", "missing"))
                 }
                 expect(p, ")")
                 return reduce
@@ -780,14 +822,17 @@ fn parse_list(p: Parser, call_name: str, is_call: bool) -> Node {
     return node
 }
 
-fn parse_record_literal(p: Parser, name: str) -> Node {
+fn parse_record_literal(p: Parser, name: str,
+start_pos: int) -> Node {
     expect(p, "{")
-    let node = nd("record-lit", "record-lit " + name)
+    let node = nd_at(start_pos, "record-lit",
+        "record-lit " + name)
     while !eat(p, "}") {
         if peek(p).kind == "end" {
             return fail(p, "expected `}`")
         }
-        let field = nd("field", "field " + parse_name(p))
+        let field = nd_at(peek(p).pos + p.pos_offset,
+            "field", "field " + parse_name(p))
         expect(p, ":")
         add(field, parse_expr(p, 0))
         add(node, field)
@@ -799,14 +844,14 @@ fn parse_record_literal(p: Parser, name: str) -> Node {
     return node
 }
 
-fn parse_map_literal(p: Parser) -> Node {
+fn parse_map_literal(p: Parser, start_pos: int) -> Node {
     // `{` was already consumed by the caller.
-    let node = nd("map", "map")
+    let node = nd_at(start_pos, "map", "map")
     while !eat(p, "}") {
         if peek(p).kind == "end" {
             return fail(p, "expected `}`")
         }
-        let entry = nd("entry", "entry")
+        let entry = nd(p, "entry", "entry")
         add(entry, parse_expr(p, 0))
         expect(p, ":")
         add(entry, parse_expr(p, 0))
@@ -828,10 +873,11 @@ fn parse_prefix(p: Parser) -> Node {
     let t = peek(p)
     p.i += 1
     if t.kind == "int" {
-        return nd("int", "int " + str(parse_int_text(p, t.text)))
+        return nd_at(t.pos + p.pos_offset, "int",
+            "int " + str(parse_int_text(p, t.text)))
     }
     if t.kind == "float" {
-        let node = nd("float",
+        let node = nd_at(t.pos + p.pos_offset, "float",
             "float " + str(parse_float_text(p, t.text)))
         node.raw = strip_underscores(t.text)
         return node
@@ -840,7 +886,8 @@ fn parse_prefix(p: Parser) -> Node {
         if index_of(t.value, "$" + "{") >= 0 {
             return parse_template(p, t.value, t.pos)
         }
-        return nd("str", "str " + escape_str(t.value))
+        return nd_at(t.pos + p.pos_offset, "str",
+            "str " + escape_str(t.value))
     }
     if t.kind == "keyword" && t.text == "fn" {
         p.i -= 1
@@ -853,34 +900,38 @@ fn parse_prefix(p: Parser) -> Node {
         let name = "__lambda_" + str(pos) + "_" + str(p.lambda_count)
         function.text = "fn " + name
         p.lambdas = append(p.lambdas, function)
-        return nd("var", "var " + name)
+        return nd_at(pos, "var", "var " + name)
     }
-    if t.kind == "keyword" && t.text == "true" { return nd("bool", "bool true") }
-    if t.kind == "keyword" && t.text == "false" { return nd("bool", "bool false") }
+    if t.kind == "keyword" && t.text == "true" {
+        return nd_at(t.pos + p.pos_offset, "bool", "bool true")
+    }
+    if t.kind == "keyword" && t.text == "false" {
+        return nd_at(t.pos + p.pos_offset, "bool", "bool false")
+    }
     if t.kind == "ident" && t.text == "move" {
-        let node = nd("move", "move")
+        let node = nd_at(t.pos + p.pos_offset, "move", "move")
         add(node, parse_expr(p, 11))
         return node
     }
     if t.kind == "ident" && t.text == "borrow" {
-        let node = nd("borrow", "borrow")
+        let node = nd_at(t.pos + p.pos_offset, "borrow", "borrow")
         add(node, parse_expr(p, 11))
         return node
     }
     if t.kind == "ident" && t.text == "await" {
-        let node = nd("await", "await")
+        let node = nd_at(t.pos + p.pos_offset, "await", "await")
         add(node, parse_expr(p, 11))
         return node
     }
     if t.kind == "ident" && t.text == "try"
         && (peek(p).kind == "ident" || at(p, "(") || at(p, "[") || at(p, "{")) {
-        let node = nd("try", "try")
+        let node = nd_at(t.pos + p.pos_offset, "try", "try")
         add(node, parse_expr(p, 11))
         return node
     }
     if t.kind == "ident" {
         if eat(p, "(") {
-            return parse_list(p, t.text, true)
+            return parse_list(p, t.text, true, t.pos + p.pos_offset)
         }
         if at(p, "[") {
             // identity[int](5) / Box[int]{...}: type arguments, not an
@@ -895,13 +946,14 @@ fn parse_prefix(p: Parser) -> Node {
             }
             let mangled = t.text + "[" + join(args, ",") + "]"
             if p.err == "" && eat(p, "(") {
-                return parse_list(p, mangled, true)
+                return parse_list(p, mangled, true, t.pos + p.pos_offset)
             }
             if p.err == "" && at(p, "{")
                 && ((peek_at(p, 1).kind == "ident"
                     && peek_at(p, 2).text == ":")
                     || peek_at(p, 1).text == "}") {
-                return parse_record_literal(p, mangled)
+                return parse_record_literal(p, mangled,
+                    t.pos + p.pos_offset)
             }
             p.i = saved
             p.err = saved_err
@@ -909,20 +961,20 @@ fn parse_prefix(p: Parser) -> Node {
         // Name{field: ...} record literal; capital Name{} too.
         if at(p, "{") && ((peek_at(p, 1).kind == "ident" && peek_at(p, 2).text == ":")
             || (starts_upper(t.text) && peek_at(p, 1).text == "}")) {
-            return parse_record_literal(p, t.text)
+            return parse_record_literal(p, t.text, t.pos + p.pos_offset)
         }
-        return nd("var", "var " + t.text)
+        return nd_at(t.pos + p.pos_offset, "var", "var " + t.text)
     }
     if t.text == "[" && t.kind == "op" {
-        return parse_list(p, "", false)
+        return parse_list(p, "", false, t.pos + p.pos_offset)
     }
     if t.text == "{" && t.kind == "op" {
-        return parse_map_literal(p)
+        return parse_map_literal(p, t.pos + p.pos_offset)
     }
     if t.text == "(" && t.kind == "op" {
         let first = parse_expr(p, 0)
         if eat(p, ",") {
-            let node = nd("tuple", "tuple")
+            let node = nd_at(t.pos + p.pos_offset, "tuple", "tuple")
             add(node, first)
             while !eat(p, ")") {
                 if peek(p).kind == "end" {
@@ -942,10 +994,12 @@ fn parse_prefix(p: Parser) -> Node {
     if t.text == "-" && t.kind == "op" && peek(p).kind == "int"
         && peek(p).text == "9223372036854775808" {
         p.i += 1
-        return nd("int", "int -9223372036854775808")
+        return nd_at(t.pos + p.pos_offset, "int",
+            "int -9223372036854775808")
     }
     if t.kind == "op" && (t.text == "!" || t.text == "-" || t.text == "~") {
-        let node = nd("unary", "unary " + t.text)
+        let node = nd_at(t.pos + p.pos_offset, "unary",
+            "unary " + t.text)
         add(node, parse_expr(p, 11))
         return node
     }
@@ -968,7 +1022,7 @@ fn binary_prec(op: str) -> int {
 }
 
 fn parse_expr(p: Parser, min_prec: int) -> Node {
-    if p.err != "" { return nd("error", "error") }
+    if p.err != "" { return nd(p, "error", "error") }
     p.depth += 1
     if p.depth > 200 {
         p.depth -= 1
@@ -979,13 +1033,14 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
     let chaining = true
     while chaining && p.err == "" {
         if at(p, "[") {
+            let op_pos = peek(p).pos + p.pos_offset
             p.i += 1
             if eat(p, ":") {
-                let node = nd("slice", "slice")
+                let node = nd_at(op_pos, "slice", "slice")
                 add(node, left)
-                add(node, nd("missing", "missing"))
+                add(node, nd(p, "missing", "missing"))
                 if at(p, "]") {
-                    add(node, nd("missing", "missing"))
+                    add(node, nd(p, "missing", "missing"))
                 } else {
                     add(node, parse_expr(p, 0))
                 }
@@ -994,11 +1049,11 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
             } else {
                 let first = parse_expr(p, 0)
                 if eat(p, ":") {
-                    let node = nd("slice", "slice")
+                    let node = nd_at(op_pos, "slice", "slice")
                     add(node, left)
                     add(node, first)
                     if at(p, "]") {
-                        add(node, nd("missing", "missing"))
+                        add(node, nd(p, "missing", "missing"))
                     } else {
                         add(node, parse_expr(p, 0))
                     }
@@ -1006,36 +1061,40 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
                     left = node
                 } else {
                     expect(p, "]")
-                    let node = nd("index", "index")
+                    let node = nd_at(op_pos, "index", "index")
                     add(node, left)
                     add(node, first)
                     left = node
                 }
             }
         } else if at(p, ".") || at(p, "?.") {
+            let op_pos = peek(p).pos + p.pos_offset
             let optional = eat(p, "?.")
             if !optional { expect(p, ".") }
             let field = parse_name(p)
             if eat(p, "(") {
-                let args = parse_list(p, "", true)
-                let node = nd("method",
+                let args = parse_list(p, "", true, op_pos)
+                let node = nd_at(op_pos, "method",
                     "method " + field + (optional ? " optional" : ""))
                 add(node, left)
                 for arg in args.kids { add(node, arg) }
                 left = node
             } else if optional {
-                let node = nd("opt-field", "opt-field " + field)
+                let node = nd_at(op_pos, "opt-field",
+                    "opt-field " + field)
                 add(node, left)
                 left = node
             } else {
-                let node = nd("field", "field " + field)
+                let node = nd_at(op_pos, "field",
+                    "field " + field)
                 add(node, left)
                 left = node
             }
         } else if at(p, "(") {
+            let op_pos = peek(p).pos + p.pos_offset
             p.i += 1
-            let args = parse_list(p, "", true)
-            let node = nd("call-expr", "call-expr")
+            let args = parse_list(p, "", true, op_pos)
+            let node = nd_at(op_pos, "call-expr", "call-expr")
             add(node, left)
             for arg in args.kids { add(node, arg) }
             left = node
@@ -1046,31 +1105,35 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
     let looping = true
     while looping && p.err == "" {
         if min_prec == 0 && at(p, "|>") {
+            let op_pos = peek(p).pos + p.pos_offset
             p.i += 1
+            let name_pos = peek(p).pos + p.pos_offset
             let name = parse_name(p)
             if at(p, ".") {
                 p.i += 1
                 let method = parse_name(p)
-                let node = nd("method", "method " + method)
-                add(node, nd("var", "var " + name))
+                let node = nd_at(op_pos, "method",
+                    "method " + method)
+                add(node, nd_at(name_pos, "var", "var " + name))
                 add(node, left)
                 if eat(p, "(") {
-                    let args = parse_list(p, "", true)
+                    let args = parse_list(p, "", true, op_pos)
                     for arg in args.kids { add(node, arg) }
                 }
                 left = node
             } else {
-                let node = nd("call", "call " + name)
+                let node = nd_at(op_pos, "call", "call " + name)
                 add(node, left)
                 if eat(p, "(") {
-                    let args = parse_list(p, "", true)
+                    let args = parse_list(p, "", true, op_pos)
                     for arg in args.kids { add(node, arg) }
                 }
                 left = node
             }
         } else if min_prec == 0 && at(p, "??") {
+            let op_pos = peek(p).pos + p.pos_offset
             p.i += 1
-            let node = nd("binary", "binary ??")
+            let node = nd_at(op_pos, "binary", "binary ??")
             add(node, left)
             add(node, parse_expr(p, 0))
             left = node
@@ -1078,8 +1141,9 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
             if 7 < min_prec {
                 looping = false
             } else {
+                let op_pos = peek(p).pos + p.pos_offset
                 p.i += 1
-                let node = nd("binary", "binary in")
+                let node = nd_at(op_pos, "binary", "binary in")
                 add(node, left)
                 add(node, parse_expr(p, 8))
                 left = node
@@ -1091,7 +1155,8 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
                 looping = false
             } else {
                 p.i += 1
-                let node = nd("binary", "binary " + t.text)
+                let node = nd_at(t.pos + p.pos_offset,
+                    "binary", "binary " + t.text)
                 add(node, left)
                 add(node, parse_expr(p, prec + 1))
                 left = node
@@ -1099,8 +1164,9 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
         }
     }
     if min_prec == 0 && at(p, "?") && p.err == "" {
+        let op_pos = peek(p).pos + p.pos_offset
         p.i += 1
-        let node = nd("choose", "choose")
+        let node = nd_at(op_pos, "choose", "choose")
         add(node, left)
         add(node, parse_expr(p, 0))
         expect(p, ":")
@@ -1126,7 +1192,7 @@ fn parse_module_text(src: str) -> Node {
     let toks = lex_tokens(src)
     for t in toks {
         if t.kind == "error" {
-            return nd("error", "parse error at byte " + str(t.pos) + ": " + t.text)
+            return nd_at(t.pos, "error", "parse error at byte " + str(t.pos) + ": " + t.text)
         }
     }
     // Comments are dropped for the parser; the lexer CLI still shows them.
@@ -1146,13 +1212,15 @@ fn parse_module_text(src: str) -> Node {
     let top: [Node] = []
     let has_main = false
     while peek(p).kind != "end" && p.err == "" {
+        let decl_pos = peek(p).pos + p.pos_offset
         if eat(p, ";") {
             // empty separator at top level
         } else if eat(p, "import") {
             let t = peek(p)
             if t.kind == "string" {
                 p.i += 1
-                imports = append(imports, nd("import", "import " + escape_str(t.value)))
+                imports = append(imports, nd_at(decl_pos,
+                    "import", "import " + escape_str(t.value)))
             } else {
                 fail(p, "import needs a string path")
             }
@@ -1167,10 +1235,11 @@ fn parse_module_text(src: str) -> Node {
                 fail(p, "extern needs `fn`")
             } else {
                 let name = parse_name(p)
-                let node = nd("extern", lib == "" ? "extern " + name
+                let node = nd_at(decl_pos, "extern",
+                    lib == "" ? "extern " + name
                     : "extern " + escape_str(lib) + " " + name)
                 expect(p, "(")
-                let holder = nd("holder", "holder")
+                let holder = nd(p, "holder", "holder")
                 let variadic = parse_params(p, holder)
                 let has_default = false
                 for param in holder.kids {
@@ -1182,7 +1251,7 @@ fn parse_module_text(src: str) -> Node {
                 }
                 let ret = "void"
                 if eat(p, "->") { ret = parse_type(p) }
-                add(node, nd("returns", "returns " + ret))
+                add(node, nd(p, "returns", "returns " + ret))
                 externs = append(externs, node)
             }
         } else if at(p, "const") {
@@ -1191,7 +1260,8 @@ fn parse_module_text(src: str) -> Node {
             let annotation = ""
             if eat(p, ":") { annotation = parse_type(p) }
             expect(p, "=")
-            let node = nd("const", annotation == "" ? "const " + name
+            let node = nd_at(decl_pos, "const",
+                annotation == "" ? "const " + name
                 : "const " + name + " " + annotation)
             add(node, parse_expr(p, 0))
             consts = append(consts, node)
@@ -1211,13 +1281,14 @@ fn parse_module_text(src: str) -> Node {
             if len(variants) == 0 && p.err == "" {
                 fail(p, "an enum needs at least one variant")
             }
-            enums = append(enums, nd("enum", "enum " + name + " " + join(variants, " ")))
+            enums = append(enums, nd_at(decl_pos, "enum",
+                "enum " + name + " " + join(variants, " ")))
         } else if at_decl(p, "interface") || at_decl(p, "trait") {
             let kind = peek(p).text
             p.i += 1
             let name = parse_name(p)
             expect(p, "{")
-            let node = nd(kind, kind + " " + name)
+            let node = nd_at(decl_pos, kind, kind + " " + name)
             let methods: [Node] = []
             while !eat(p, "}") {
                 if peek(p).kind == "end" {
@@ -1225,18 +1296,21 @@ fn parse_module_text(src: str) -> Node {
                     break
                 }
                 if eat(p, ";") { continue }
+                let method_pos = peek(p).pos + p.pos_offset
                 expect(p, "fn")
                 let method_name = parse_name(p)
-                let method = nd("fn", "fn " + name + "." + method_name)
-                add(method, nd("param", "param self " + name))
+                let method = nd_at(method_pos, "fn",
+                    "fn " + name + "." + method_name)
+                add(method, nd_at(method_pos, "param",
+                    "param self " + name))
                 expect(p, "(")
                 parse_params(p, method)
                 if eat(p, "->") {
-                    add(method, nd("returns", "returns " + parse_type(p)))
+                    add(method, nd(p, "returns", "returns " + parse_type(p)))
                 }
-                let body = nd("body", "body")
+                let body = nd(p, "body", "body")
                 if eat(p, "=") {
-                    let ret = nd("return", "return")
+                    let ret = nd(p, "return", "return")
                     add(ret, parse_expr(p, 0))
                     add(body, ret)
                 } else if at(p, "{") {
@@ -1244,7 +1318,7 @@ fn parse_module_text(src: str) -> Node {
                 }
                 add(method, body)
                 methods = append(methods, method)
-                add(node, nd("method", "method " + method_name))
+                add(node, nd(p, "method", "method " + method_name))
                 eat(p, ",")
                 eat(p, ";")
             }
@@ -1271,7 +1345,8 @@ fn parse_module_text(src: str) -> Node {
                 suffix = suffix + " implements " + join(ifaces, ",")
             }
             expect(p, "{")
-            let node = nd("record", "record " + name + suffix)
+            let node = nd_at(decl_pos, "record",
+                "record " + name + suffix)
             let methods: [Node] = []
             let field_count = 0
             while !eat(p, "}") {
@@ -1300,17 +1375,19 @@ fn parse_module_text(src: str) -> Node {
                         method.text = (starts_with(method.text, "async ") ? "async fn " : "fn ") + name + "." + method_name
                             + "[" + all + "]"
                     }
-                    let self_param = nd("param", "param self " + name)
+                    let self_param = nd_at(method.pos, "param",
+                        "param self " + name)
                     method.kids = concat([self_param], method.kids)
                     methods = append(methods, method)
-                    add(node, nd("method", "method " + method_name))
+                    add(node, nd(p, "method", "method " + method_name))
                 } else {
+                    let field_pos = peek(p).pos + p.pos_offset
                     let field = parse_name(p)
                     expect(p, ":")
-                    let field_node = nd("field",
+                    let field_node = nd_at(field_pos, "field",
                         "field " + field + " " + parse_type(p))
                     if eat(p, "=") {
-                        let default_node = nd("default", "default")
+                        let default_node = nd(p, "default", "default")
                         add(default_node, parse_expr(p, 0))
                         add(field_node, default_node)
                     }
@@ -1336,9 +1413,9 @@ fn parse_module_text(src: str) -> Node {
         }
     }
     if p.err != "" {
-        return nd("error", p.err)
+        return nd_at(0, "error", p.err)
     }
-    let module = nd("module", "module")
+    let module = nd_at(0, "module", "module")
     for node in imports { add(module, node) }
     for node in records { add(module, node) }
     for node in enums { add(module, node) }
@@ -1346,7 +1423,7 @@ fn parse_module_text(src: str) -> Node {
     for node in externs { add(module, node) }
     for node in functions { add(module, node) }
     if len(top) > 0 || len(functions) == 0 {
-        let toplevel = nd("toplevel", "toplevel")
+        let toplevel = nd_at(0, "toplevel", "toplevel")
         for stmt in top { add(toplevel, stmt) }
         add(module, toplevel)
     }
