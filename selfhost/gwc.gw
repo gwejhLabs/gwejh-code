@@ -1,0 +1,310 @@
+// gwc: the unified self-hosted compiler, one Gwejh Code program.
+//
+// This file merges every selfhost stage into a single program:
+// lexlib/parselib (lexer + parser), checker/*.gw (type checker),
+// emit/*.gw (C emitter), and the driver logic below. Nothing is
+// dispatched to a subprocess `gw`: check and emit run in this
+// process, and the only external program build/run invoke is cc
+// (plus the built program itself for run). Compiled once through
+// the Rust bootstrap (emit.gw + cc, see check-gwc.sh), the
+// resulting binary needs no Rust compiler at all: it checks,
+// emits, builds, and runs programs on its own, including this
+// file -- check-gwc.sh proves the fixed point (gwc built by gwc
+// emits byte-identical C for gwc.gw).
+//
+//   gwc check file.gw                 print ok, or the check error
+//   gwc emit file.gw                  print C (no check first)
+//   gwc ast file.gw                   print AST text
+//   gwc lex file.gw                   print one token per line
+//   gwc build [--no-check] file.gw output
+//   gwc run [--no-check] file.gw [-- program-args...]
+//
+// build/run check first (the checker subset), then emit (the
+// emitter subset), then cc. A program outside either subset is
+// refused by that stage with its usual message and exit 1;
+// --no-check skips the checker for programs the emitter accepts
+// but the checker subset does not. The subsets and their limits
+// are the ones README.md lists for checker.gw and emit.gw; gwc
+// adds no language coverage of its own. What stays outside:
+// the native and Wasm backends, the package commands, the
+// formatter, and the language server have no .gw counterpart,
+// and producing the first gwc binary still needs the Rust
+// bootstrap (or a gwc binary built earlier).
+//
+// build writes C to OUTPUT.gw-build.c and the binary to
+// OUTPUT.gw-build-bin, renaming to OUTPUT only after cc
+// succeeds; run uses FILE.gw.gw-run.c / .gw-run-bin and removes
+// both afterwards. Existing temporaries are never overwritten.
+// cc comes from $CC; stage budgets reuse the driver variables
+// GW_DRIVER_TIMEOUT_MS / GW_DRIVER_MAX_OUTPUT (run program:
+// GW_DRIVER_RUN_TIMEOUT_MS), defaults 120 s and 64 MiB.
+
+import "parselib.gw"
+import "checker/Checker.gw"
+import "checker/env-lookup.gw"
+import "checker/infer.gw"
+import "checker/infer-binary.gw"
+import "checker/check-borrow-conflict.gw"
+import "checker/import-path-of.gw"
+import "checker/collect-and-check.gw"
+import "checker/check-function.gw"
+import "emit/ctx-Mono.gw"
+import "emit/ctx-register-instance.gw"
+import "emit/ctx-build-sig.gw"
+import "emit/expr-is-none-node.gw"
+import "emit/expr-kind-fits.gw"
+import "emit/expr-emit-expr-want.gw"
+import "emit/expr-emit-expr.gw"
+import "emit/expr-check-no-capture-assign.gw"
+import "emit/expr-emit-call.gw"
+import "emit/expr-emit-print.gw"
+import "emit/stmt-mark-var.gw"
+import "emit/stmt-emit-for.gw"
+import "emit/stmt-async-helpers.gw"
+import "emit/stmt-c-header.gw"
+import "emit/stmt-c-header-bounds.gw"
+import "emit/stmt-c-header-ord.gw"
+import "emit/stmt-run-cmd.gw"
+import "emit/values-Lval.gw"
+import "emit/values-eq-field.gw"
+import "emit/values-nested-map-protos.gw"
+import "emit/loader-EmitLoader.gw"
+import "emit/closures-ClosureInfo.gw"
+import "emit/closures-normalize-type.gw"
+import "emit/closures-fn-param-type-list.gw"
+import "emit/closures-analyze-stmt.gw"
+import "emit/closures-closure-typedef.gw"
+import "emit/objects-emit-match.gw"
+import "emit/objects-ffi-callback-error.gw"
+import "emit/objects-emit-queue-literal.gw"
+import "emit/objects-field-entry-type.gw"
+import "emit/objects-validate-declarations.gw"
+import "emit/main.gw"
+
+fn gwc_usage() -> str {
+    return "usage: gwc <check|emit|ast|lex> file.gw\n"
+    + "       gwc build [--no-check] file.gw output\n"
+    + "       gwc run [--no-check] file.gw [-- program-args...]\n"
+    + "  check  type-check the subset, print ok or the error\n"
+    + "  emit   print the subset C to stdout (no check first)\n"
+    + "  ast    print the AST text\n"
+    + "  lex    print one token per line\n"
+    + "  build  check, emit, then cc: build the output binary\n"
+    + "  run    check, emit, cc, then execute the program\n"
+}
+
+// No stderr builtin; appending to /dev/stderr writes to fd 2.
+fn gwc_write_err(text: str) -> void {
+    if text == "" { return }
+    if !append_file("/dev/stderr", text) {
+        write_str(text)
+    }
+}
+
+fn gwc_env_positive(name: str, fallback: int) -> int {
+    let parsed = parse_int_try(env(name))
+    if len(parsed) == 1 && parsed[0] > 0 { return parsed[0] }
+    return fallback
+}
+
+// Check (unless skipped), emit in-process, write the C to
+// c_path, and let cc build bin_path. Returns 0 on success; on
+// cc failure reports to stderr, removes both temporaries, and
+// returns cc's exit code (124 on timeout). A check/emit refusal
+// exits the process directly with that stage's message, before
+// any temporary is written.
+fn gwc_emit_cc(src: str, c_path: str, bin_path: str,
+label: str, do_check: bool) -> int {
+    if do_check { check_program(src) }
+    let c_text = emit_program(src)
+    if !write_file(c_path, c_text) {
+        delete_file(c_path)
+        gwc_write_err("error: gwc " + label
+        + ": cannot write temporary C '" + c_path + "'\n")
+        return 1
+    }
+    let cc = env("CC")
+    if cc == "" { cc = "cc" }
+    let timeout_ms = gwc_env_positive("GW_DRIVER_TIMEOUT_MS",
+        120000)
+    let max_output = gwc_env_positive("GW_DRIVER_MAX_OUTPUT",
+        67108864)
+    let built = run_cmd([cc, "-o", bin_path, c_path, "-lm"],
+        timeout_ms, max_output)
+    delete_file(c_path)
+    if built[0] != 0 {
+        delete_file(bin_path)
+        if built[0] == -1 {
+            gwc_write_err("error: gwc " + label + ": cc ('" + cc
+            + "') timed out building '" + src + "'\n")
+            gwc_write_err(built[1])
+            gwc_write_err(built[2])
+            return 124
+        }
+        gwc_write_err("error: gwc " + label + ": cc ('" + cc
+        + "') failed building '" + src + "' (exit "
+        + str(built[0]) + ")\n")
+        gwc_write_err(built[1])
+        gwc_write_err(built[2])
+        if built[0] < 0 { return 1 }
+        return built[0]
+    }
+    gwc_write_err(built[1])
+    gwc_write_err(built[2])
+    return 0
+}
+
+fn gwc_build(src: str, out: str, do_check: bool) -> void {
+    if src == out {
+        gwc_write_err("error: gwc build: output is the source '"
+        + src + "'; refusing to overwrite it\n")
+        exit(2)
+    }
+    if is_dir(out) {
+        gwc_write_err("error: gwc build: output '" + out
+        + "' is a directory\n")
+        exit(2)
+    }
+    let c_path = out + ".gw-build.c"
+    let bin_path = out + ".gw-build-bin"
+    if exists(c_path) || exists(bin_path) {
+        gwc_write_err("error: gwc build: temporary '" + c_path
+        + "' or '" + bin_path + "' already exists; refusing "
+        + "to overwrite it\n")
+        exit(1)
+    }
+    let code = gwc_emit_cc(src, c_path, bin_path, "build",
+        do_check)
+    if code != 0 { exit(code) }
+    if !rename_file(bin_path, out) {
+        delete_file(bin_path)
+        gwc_write_err("error: gwc build: cannot move '"
+        + bin_path + "' to '" + out + "'\n")
+        exit(1)
+    }
+    write_str("build ok: " + out + "\n")
+}
+
+fn gwc_run(src: str, prog_args: [str], do_check: bool) -> void {
+    let c_path = src + ".gw-run.c"
+    let bin_path = src + ".gw-run-bin"
+    if exists(c_path) || exists(bin_path) {
+        gwc_write_err("error: gwc run: temporary '" + c_path
+        + "' or '" + bin_path + "' already exists; refusing "
+        + "to overwrite it\n")
+        exit(1)
+    }
+    let code = gwc_emit_cc(src, c_path, bin_path, "run",
+        do_check)
+    if code != 0 { exit(code) }
+    let exec_path = bin_path
+    if count_substr(bin_path, "/") == 0 {
+        exec_path = "./" + bin_path
+    }
+    let argv: [str] = [exec_path]
+    let j = 0
+    while j < len(prog_args) {
+        argv = append(argv, prog_args[j])
+        j += 1
+    }
+    let timeout_ms = gwc_env_positive(
+        "GW_DRIVER_RUN_TIMEOUT_MS",
+        gwc_env_positive("GW_DRIVER_TIMEOUT_MS", 120000))
+    let max_output = gwc_env_positive("GW_DRIVER_MAX_OUTPUT",
+        67108864)
+    let result = run_cmd(argv, timeout_ms, max_output)
+    delete_file(bin_path)
+    if result[0] == -1 {
+        gwc_write_err("error: gwc run: program '" + src
+        + "' timed out after " + str(timeout_ms) + " ms\n")
+        write_str(result[1])
+        gwc_write_err(result[2])
+        exit(124)
+    }
+    write_str(result[1])
+    gwc_write_err(result[2])
+    if result[0] < 0 { exit(1) }
+    exit(result[0])
+}
+
+fn main() {
+    let argv = args()
+    if len(argv) == 1
+    && (argv[0] == "help" || argv[0] == "--help"
+        || argv[0] == "-h") {
+        write_str(gwc_usage())
+        return
+    }
+    if len(argv) >= 2
+    && (argv[0] == "build" || argv[0] == "run") {
+        let do_check = true
+        let first = 1
+        if argv[1] == "--no-check" {
+            do_check = false
+            first = 2
+        }
+        if argv[0] == "build" {
+            if len(argv) != first + 2 {
+                gwc_write_err(gwc_usage())
+                exit(2)
+            }
+            gwc_build(argv[first], argv[first + 1], do_check)
+            return
+        }
+        if len(argv) < first + 1 {
+            gwc_write_err(gwc_usage())
+            exit(2)
+        }
+        let prog_args: [str] = []
+        let i = first + 1
+        if len(argv) > i && argv[i] == "--" { i += 1 }
+        while i < len(argv) {
+            prog_args = append(prog_args, argv[i])
+            i += 1
+        }
+        gwc_run(argv[first], prog_args, do_check)
+        return
+    }
+    if len(argv) != 2 {
+        gwc_write_err(gwc_usage())
+        exit(2)
+    }
+    let cmd = argv[0]
+    let file = argv[1]
+    if cmd == "check" {
+        check_program(file)
+        print("ok")
+    } else if cmd == "emit" {
+        write_str(emit_program(file))
+    } else if cmd == "ast" {
+        if !is_file(file) {
+            print("error: cannot read '" + file + "'")
+            exit(1)
+        }
+        let module = parse_module_text(read_file(file))
+        if module.kind == "error" {
+            print(module.text)
+            exit(1)
+        }
+        write_str(dump_ast(module))
+    } else if cmd == "lex" {
+        if !is_file(file) {
+            print("error: cannot read '" + file + "'")
+            exit(1)
+        }
+        let toks = lex_tokens(read_file(file))
+        for t in toks {
+            if t.kind == "error" {
+                print("error:" + t.text)
+                exit(1)
+            }
+            if t.kind != "end" {
+                print(t.kind + ":" + t.text)
+            }
+        }
+    } else {
+        gwc_write_err("error: gwc: unknown command '" + cmd
+        + "'\n" + gwc_usage())
+        exit(2)
+    }
+}

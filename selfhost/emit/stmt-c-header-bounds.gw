@@ -141,7 +141,9 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    }\n    return out;\n}\n"
     out = out + "static __attribute__((unused)) GwArrS gw_split(const char *s, const char *sep) {\n" +
         "    GwArrS r; r.data = NULL; r.len = 0;\n" +
-        "    if (!*s || !*sep) return r;\n" +
+        "    if (!*sep) return r;\n" +
+        "    if (!*s) { r.data = malloc(sizeof(const char *));\n" +
+        "        r.data[0] = \"\"; r.len = 1; return r; }\n" +
         "    size_t m = strlen(sep); long long count = 1;\n" +
         "    for (const char *p = s; (p = strstr(p, sep)) != NULL; p += m) count++;\n" +
         "    r.data = malloc(sizeof(const char *) * (size_t)count);\n" +

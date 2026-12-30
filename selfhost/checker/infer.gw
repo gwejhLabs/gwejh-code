@@ -97,14 +97,14 @@ fn infer(c: Checker, node: Node) -> str {
             } else if elem != ty && known(elem) && known(ty)
                 && !has_type_var_c(c, elem)
                 && !has_type_var_c(c, ty) {
-                if is_subtype(c, ty, elem) {
+                if check_is_subtype(c, ty, elem) {
                     // Elemen tetap tipe supertype yang pertama.
-                } else if is_subtype(c, elem, ty) {
+                } else if check_is_subtype(c, elem, ty) {
                     elem = ty
                 } else {
                     let common = ""
                     for sup in super_closure(c, strip_generic(elem)) {
-                        if common == "" && is_subtype(c, ty, sup) {
+                        if common == "" && check_is_subtype(c, ty, sup) {
                             common = sup
                         }
                     }
@@ -121,7 +121,7 @@ fn infer(c: Checker, node: Node) -> str {
     if kind == "tuple" {
         let wants: [str] = []
         if starts_with(expected, "(") && ends_with(expected, ")") {
-            wants = split_top(substr(expected, 1, len(expected) - 1))
+            wants = check_split_top(substr(expected, 1, len(expected) - 1))
         }
         let items: [str] = []
         let ti = 0

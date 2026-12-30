@@ -24,7 +24,7 @@ examples/notes-project/*.gw guide.gw guide-mini.gw
 selfhost/lexer.gw selfhost/lexlib.gw selfhost/parser.gw
 selfhost/parselib.gw selfhost/checker.gw selfhost/checker/*.gw
 selfhost/emit.gw selfhost/emit/*.gw
-selfhost/driver.gw selfhost/bootstrap-src.gw"
+selfhost/driver.gw selfhost/bootstrap-src.gw selfhost/gwc.gw"
 # game/ is local and gitignored: absent in a clean clone, so it is
 # only included when the files actually exist.
 for f in game/*.gw; do
@@ -82,7 +82,7 @@ examples/wasm9.gw examples/wasm10.gw guide.gw guide-mini.gw
 examples/cashier-project/main.gw examples/notes-project/main.gw
 examples/notes-project/notes_test.gw selfhost/lexer.gw
 selfhost/parser.gw selfhost/emit.gw selfhost/checker.gw
-selfhost/driver.gw selfhost/bootstrap-src.gw"
+selfhost/driver.gw selfhost/bootstrap-src.gw selfhost/gwc.gw"
 count=0
 for f in $check_files; do
     ./gw check "$f"

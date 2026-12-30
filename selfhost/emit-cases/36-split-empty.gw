@@ -1,0 +1,8 @@
+fn main() {
+    for s in ["", "a;", ";a", "a;;b", ";"] {
+        let parts = split(s, ";")
+        print(len(parts))
+        for part in parts { print("[" + part + "]") }
+    }
+    print(len(split("abc", "")))
+}

@@ -51,7 +51,7 @@ fn check_function(c: Checker, function: Node) -> void {
     let saved_has_effects = c.has_effects
     let saved_moved = c.moved
     let saved_maybe = c.maybe_moved
-    c.cur_fn = strip_generic(fn_name_of(function))
+    c.cur_fn = strip_generic(check_fn_name_of(function))
     c.cur_effects = ""
     c.has_effects = false
     for kid in function.kids {
@@ -75,7 +75,7 @@ fn check_function(c: Checker, function: Node) -> void {
                 after_words(kid.text, 1))
         }
     }
-    c.ret_type = split(c.fns[strip_generic(fn_name_of(function))],
+    c.ret_type = split(c.fns[strip_generic(check_fn_name_of(function))],
         ";")[0]
     if starts_with(c.ret_type, "Future<") {
         c.ret_type = substr(c.ret_type, 7, len(c.ret_type) - 1)
@@ -96,7 +96,7 @@ fn check_function(c: Checker, function: Node) -> void {
 // Cek lambda terangkat dengan snapshot tangkapannya; return
 // tanpa anotasi ditebak dulu dari badan dengan tangkapan itu.
 fn check_lambda(c: Checker, function: Node) -> void {
-    let name = fn_name_of(function)
+    let name = check_fn_name_of(function)
     let saved_names = c.env_names
     let saved_types = c.env_types
     let saved_flags = c.env_flags
