@@ -1,0 +1,19 @@
+// Channel int/str: producer di spawn mengirim lalu close, recv
+// menerima berurutan; nilai sesudah close tetap bisa di-recv.
+let ch: Channel[int] = channel[int]()
+let producer = spawn(fn() -> int {
+    for i in range(3) { ch.send(i * 10) }
+    ch.close()
+    return 99
+})
+print(ch.recv(), ch.recv(), ch.recv())
+print(await producer)
+let words = channel[str]()
+words.send("satu")
+words.send("dua")
+words.close()
+print(words.recv(), words.recv())
+let late = channel[int]()
+late.close()
+late.send(9)
+print(late.recv())

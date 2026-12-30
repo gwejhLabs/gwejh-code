@@ -1,0 +1,17 @@
+// Lambda tanpa tangkapan, variabel fungsi, fungsi bernama sebagai
+// nilai, parameter fungsi, dan panggilan lewat variabel.
+fn twice(x: int) -> int { return x * 2 }
+fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }
+fn greet(name: str) -> str { return "halo " + name }
+
+let inc = fn(x: int) -> int = x + 1
+print(inc(1), apply(inc, 10), apply(twice, 10))
+print(apply(fn(x: int) = x * x, 5))
+let chosen: fn(int) -> int = inc
+chosen = twice
+print(chosen(21), chosen == twice, chosen == inc, inc)
+let shout = fn(name: str) { print(greet(name)) }
+shout("dunia")
+print((fn(x: int) -> int = x + 100)(1))
+let words: [fn(str) -> str] = [greet, fn(s: str) -> str = s + "!"]
+print(words[0]("pagi"), words[1]("pagi"), len(words))

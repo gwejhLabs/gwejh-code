@@ -1,0 +1,50 @@
+// Record fields: every supported field type, literal defaults,
+// inherited field access and assignment, method arguments with
+// defaults, a void method mutating self, nested records, and
+// static-type print/equality.
+record Point {
+    x: int,
+    y: int = 7
+    fn moved(dx: int, dy: int = 1) -> Point =
+        Point{x: self.x + dx, y: self.y + dy}
+}
+record Shape {
+    origin: Point,
+    name: str,
+    note: str?,
+    score: float,
+    visible: bool,
+    tags: [str]
+}
+record Counter {
+    n: int,
+    label: str = "count"
+    fn add(k: int = 1) { self.n += k }
+    fn get() -> int = self.n
+}
+record NamedCounter extends Counter {
+    fn describe() -> str = self.label + "=" + str(self.n)
+}
+fn make_counter() -> Counter = NamedCounter{n: 10, label: "hits"}
+let p = Point{x: 1}
+print(p, p.moved(2), p.moved(2, 3))
+let shape = Shape{origin: p, name: "box", note: none,
+    score: 1.5, visible: true, tags: ["a", "b"]}
+print(shape)
+print(shape.origin.x, shape.origin.y, shape.tags[1])
+shape.origin = Point{x: 5, y: 6}
+shape.name += "!"
+print(shape.origin, shape.name)
+let counter = make_counter()
+counter.add(1)
+counter.add(4)
+print(counter.get(), counter)
+let named = NamedCounter{n: 3}
+named.n += 2
+named.label = "total"
+print(named.describe(), named)
+print(Point{x: 1, y: 7} == p, Point{x: 1, y: 8} != p)
+let points: [Point] = [p]
+points = append(points, Point{x: 9})
+print(points, len(points), points[1].x)
+print(reverse(points)[0], points[0:1])

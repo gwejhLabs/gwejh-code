@@ -2,7 +2,7 @@ use std::env::{self, consts::EXE_SUFFIX};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::process::{self, Command, Output};
+use std::process::{self, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const GW: &str = env!("CARGO_BIN_EXE_gw");
@@ -54,6 +54,41 @@ fn run(source: &str) -> String {
     let project = Project::new(source);
     let out = execute(&mut project.gw("run"), true);
     String::from_utf8(out.stdout).unwrap()
+}
+
+
+#[test]
+fn help_lists_wasm_and_signatures() {
+    let out = execute(Command::new(GW).arg("--help"), true);
+    let help = String::from_utf8(out.stdout).unwrap();
+    assert!(help.contains("gw wasm FILE"), "{help}");
+    assert!(help.contains("gw signatures FILE"), "{help}");
+}
+
+#[test]
+fn closed_stdout_pipe_exits_quietly() {
+    let mut source = String::new();
+    for n in 0..2000 {
+        source.push_str(&format!("fn f{n}() -> int = {n}\n"));
+    }
+    source.push_str("print(f0())\n");
+    let project = Project::new(&source);
+    for action in ["guide", "ast", "signatures", "wasm"] {
+        let mut cmd = Command::new(GW);
+        cmd.current_dir(&project.0).arg(action);
+        if action != "guide" {
+            cmd.arg(SOURCE);
+        }
+        let mut child = cmd
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{action}: {out:?}");
+        assert!(out.stderr.is_empty(), "{action}: {out:?}");
+    }
 }
 
 #[test]

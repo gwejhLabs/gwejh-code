@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+use crate::write_stdout;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dep { pub version: String, pub source: String }
 #[derive(Clone, Debug)]
@@ -432,7 +434,7 @@ pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
                 let m = Manifest { name: "app".into(), version: "0.1.0".into(), deps: BTreeMap::new() };
                 fs::write("gwejh.json", render_manifest(&m)).map_err(|e| format!("E_IO {e}"))?;
             }
-            println!("initialized .gw-packages/ and gwejh.json");
+            write_stdout("initialized .gw-packages/ and gwejh.json\n")?;
             Ok(0)
         }
         "search" => {
@@ -442,11 +444,11 @@ pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
             for e in &entries {
                 let hay = format!("{} {} {}", e.name, e.description_en, e.description_id).to_lowercase();
                 if query.is_empty() || hay.contains(&query) {
-                    println!("{} {} — {}", e.name, e.version, e.description_en);
+                    if !write_stdout(&format!("{} {} — {}\n", e.name, e.version, e.description_en))? { return Ok(0); }
                     shown += 1;
                 }
             }
-            if shown == 0 { println!("no packages match"); }
+            if shown == 0 { write_stdout("no packages match\n")?; }
             Ok(0)
         }
         "add" => {
@@ -487,14 +489,14 @@ pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
                         l.hash));
                 }
             }
-            println!("added {name} {} ({} files, sha256 {}) -> .gw-packages/{name}",
-                l.version, l.files, &l.hash[..16]);
+            write_stdout(&format!("added {name} {} ({} files, sha256 {}) -> .gw-packages/{name}\n",
+                l.version, l.files, &l.hash[..16]))?;
             Ok(0)
         }
         "install" => {
             let locked = install()?;
-            for (name, l) in &locked { println!("{name} {} sha256 {}", l.version, &l.hash[..16]); }
-            println!("installed {} package(s), lockfile gwejh.lock", locked.len());
+            for (name, l) in &locked { if !write_stdout(&format!("{name} {} sha256 {}\n", l.version, &l.hash[..16]))? { return Ok(0); } }
+            write_stdout(&format!("installed {} package(s), lockfile gwejh.lock\n", locked.len()))?;
             Ok(0)
         }
         "verify" => {
@@ -508,8 +510,8 @@ pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
                 let want = line.split("\"sha256\": \"").nth(1).and_then(|s| s.split('"').next()).unwrap_or("");
                 let dir = PathBuf::from(".gw-packages").join(name);
                 match package_hash(&dir) {
-                    Ok((hash, _)) if hash == want => println!("{name} ok"),
-                    _ => { println!("{name} MISMATCH"); bad += 1; }
+                    Ok((hash, _)) if hash == want => { if !write_stdout(&format!("{name} ok\n"))? { return Ok(0); } }
+                    _ => { if !write_stdout(&format!("{name} MISMATCH\n"))? { return Ok(0); } bad += 1; }
                 }
             }
             Ok(if bad == 0 { 0 } else { 1 })
@@ -522,12 +524,12 @@ pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
                         let name = line.split('"').nth(1).unwrap_or("");
                         let version = line.split("\"version\": \"").nth(1)
                             .and_then(|s| s.split('"').next()).unwrap_or("");
-                        println!("{name} {version}");
+                        if !write_stdout(&format!("{name} {version}\n"))? { return Ok(0); }
                     }
                 }
             } else if let Ok(entries) = fs::read_dir(".gw-packages") {
                 for entry in entries.flatten() {
-                    if entry.path().is_dir() { println!("{}", entry.file_name().to_string_lossy()); }
+                    if entry.path().is_dir() && !write_stdout(&format!("{}\n", entry.file_name().to_string_lossy()))? { return Ok(0); }
                 }
             }
             Ok(0)

@@ -2,7 +2,7 @@
 
 **A compact, statically typed language that builds to one static executable — easy for people to learn, easy for AI to write and fix.**
 
-[![Version](https://img.shields.io/badge/version-1.6.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.6.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)](#installation)
 
@@ -55,7 +55,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.6.8
+./gw --version  # Gwejh Code 1.6.9
 ```
 
 ## Quick start
@@ -155,7 +155,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.6.8 is an early release aimed at small CLI programs on
+Version 1.6.9 is an early release aimed at small CLI programs on
 Linux x86-64. The limits below are current and deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 
@@ -203,7 +203,20 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
-- **1.6.8** — self-hosting phase A: the `.gw` C emitter now covers
+- **1.6.9** — self-hosting phase A completed: the `.gw` C emitter
+  (about 9,900 lines) now covers imports, plain and generic records,
+  maps (including record/enum/object/bytes values), enums,
+  interpolation, tuples, optionals, results, closures, exceptions,
+  generics, async/spawn/channel, std: imports, libc FFI with ptr,
+  bytes, and inheritance/interface/trait, verified by 60 positive
+  emit cases matching `gw run` byte for byte and 44 negative cases
+  rejected clearly. The `.gw` checker agrees with the Rust checker
+  on all 40 examples; the emitter passes 8 of 36 measured examples
+  and rejects the rest clearly. Bootstrap stage 2 is 2/5; the fixed
+  point is not reached yet. Spot benchmark (median of 5, loaded lab
+  VPS): fib 14.2 ms, append 13.4 ms, concat 3.3 ms, regex 52.1 ms,
+  map 53.1 ms for the release binary.
+- **1.6.9** — self-hosting phase A: the `.gw` C emitter now covers
   arrays, floats, and core builtins with native evaluation order and
   overflow errors; the `.gw` checker rejects declaration collisions,
   reserved names, and shadowing like the Rust checker (140 parity

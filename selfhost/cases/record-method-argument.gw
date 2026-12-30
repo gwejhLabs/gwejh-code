@@ -1,0 +1,3 @@
+record Point { x: int, fn add(n: int) -> int = self.x + n }
+let p = Point{x: 1}
+print(p.add("s"))

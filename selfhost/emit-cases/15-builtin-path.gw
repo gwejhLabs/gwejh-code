@@ -1,0 +1,17 @@
+// Lexical paths plus environment: unset env is empty, env_get
+// uses its fallback, cwd is absolute.
+print(path_join("a", "b"), path_join("a/", "b"), path_join("a", "/b"),
+    "[" + path_join("", "b") + "]", "[" + path_join("a", "") + "]",
+    path_join("/", "b"))
+print(path_dirname("a/b/c"), path_dirname("a"), path_dirname("/a"),
+    path_dirname("/"), path_dirname("a/b/"))
+print(path_basename("a/b/c"), path_basename("a/b/"),
+    path_basename("/"))
+print(path_clean("a/./b/../c"), path_clean("/a//b/"),
+    path_clean(""), path_clean("../a"), path_clean("/../a"))
+print(path_is_absolute("/a"), path_is_absolute("a/b"),
+    path_is_absolute(""))
+print("[" + env("GW169D_TIDAK_ADA_XYZ") + "]",
+    env_get("GW169D_TIDAK_ADA_XYZ", "bawaan"))
+print(path_is_absolute(cwd()), len(cwd()) > 0)
+print(path_join(path_dirname("/a/b/c.gw"), "d.gw"))

@@ -1,0 +1,2 @@
+import "pkg:example/lib.gw"
+print(1)

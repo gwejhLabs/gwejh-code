@@ -1,0 +1,42 @@
+// Inheritance subset: interface + trait default, extends with
+// inherited fields, method override, and dynamic dispatch
+// through parent, interface, and array-of-parent values.
+interface Speaker {
+    fn speak() -> str
+}
+trait Greeter {
+    fn name() -> str
+    fn greet() -> str = "halo, " + self.name()
+}
+record Animal implements Speaker, Greeter {
+    label: str,
+    fn name() -> str = self.label
+    fn speak() -> str = "..."
+    fn describe() -> str = self.label + " bilang " + self.speak()
+}
+record Dog extends Animal {
+    breed: str,
+    fn speak() -> str = "guk"
+}
+record Puppy extends Dog {
+    fn speak() -> str = "guk kecil"
+    fn name() -> str = "anak " + self.label
+}
+record Cat extends Animal {
+    fn speak() -> str = "meong"
+}
+fn announce(s: Speaker) -> str = s.speak()
+fn label_of(a: Animal) -> str = a.describe()
+let d = Dog{label: "Bimo", breed: "kampung"}
+let p = Puppy{label: "Bimo", breed: "kampung"}
+let c = Cat{label: "Mimi"}
+print(d.greet(), d.breed)
+print(p.greet(), p.describe())
+print(announce(d), announce(p), announce(c))
+print(label_of(d), label_of(p))
+let animals: [Animal] = [d, p, c]
+for a in animals { print(a.speak()) }
+let s: Speaker = p
+print(s.speak())
+let chosen: Animal = true ? d : c
+print(chosen.describe())

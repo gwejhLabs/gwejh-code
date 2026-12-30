@@ -1,0 +1,30 @@
+// Generic functions monomorphized per scalar instantiation:
+// int, str, float and bool each get their own C function.
+fn identity[T](x: T) -> T = x
+fn first[T](xs: [T]) -> T = xs[0]
+fn pick[T](flag: bool, a: T, b: T) -> T = flag ? a : b
+fn wrap[T](x: T) -> [T] {
+    let y: T = x
+    return [y, y]
+}
+fn pair_first[A, B](a: A, b: B) -> A = a
+fn countdown[T](n: int, x: T) -> T {
+    if n <= 0 { return x }
+    return countdown(n - 1, x)
+}
+fn twice_identity[T](x: T) -> T = identity(identity(x))
+fn empty_list[T]() -> [T] = []
+
+print(identity(42), identity("halo"), identity(2.5), identity(true))
+print(identity[int](7), identity[str]("eksplisit"))
+print(first([10, 20]), first(["a", "b"]), first([1.5, 2.5]),
+    first([false, true]))
+print(pick(true, 1, 2), pick(false, "kiri", "kanan"),
+    pick(true, 0.5, 1.5), pick(false, true, false))
+print(wrap(3), wrap("a"), wrap(1.5), wrap(true))
+print(pair_first(1, "satu"), pair_first("satu", 1),
+    pair_first[int, str](2, "dua"))
+print(countdown(3, "done"), countdown(2, 42))
+print(twice_identity("nested"), twice_identity(9))
+let empty: [int] = empty_list[int]()
+print(len(empty), empty)

@@ -1,0 +1,24 @@
+// Async fn memberi Future, spawn closure/fungsi memberi Future,
+// await menunggu hasil int/str. Tanpa sleep: hasil deterministik.
+async fn square(n: int) -> int {
+    return n * n
+}
+async fn greet(name: str, n: int) -> str {
+    return name + "-" + str(n)
+}
+fn job() -> int {
+    return 7
+}
+let a = square(6)
+let b = square(7)
+print(await a + await b)
+print(await greet("halo", 3))
+let c = spawn(fn() -> str {
+    return "dari spawn"
+})
+print(await c)
+let d: Future[int] = spawn(job)
+print(await d)
+print(await spawn(fn() -> int { return 1 + 2 }))
+sleep_ms(1)
+print("selesai")

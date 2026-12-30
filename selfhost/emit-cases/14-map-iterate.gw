@@ -1,0 +1,13 @@
+let m = {"b": 2, "a": 1, "c": 3}
+for k in m { print(k, m[k]) }
+for i, k in m { print(i, k) }
+for k in m { m["d"] = 4 }
+print(m)
+let n = {"a": 1, "b": 2}
+for k in n { print(k); map_del(n, "b") }
+print(n)
+for i, x in [10, 20, 30] { print(i, x) }
+for i, x in range(5, 8) { print(i, x) }
+let total = 0
+for k in m { total += m[k] }
+print(total)

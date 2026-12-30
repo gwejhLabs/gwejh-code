@@ -1,0 +1,2 @@
+fn with_default[T](x: T, n: int = 3) -> int = n
+print(with_default("a"))

@@ -199,6 +199,11 @@ pub enum ExprKind {
     Spread(Box<Expr>),
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>),
     Tuple(Vec<Expr>),
+    // The parser keeps `none` as Var("none") so user code can shadow
+    // it with a local or const named `none`. Checker, emit, and wasm
+    // still match this variant, so it stays until those arms go;
+    // removing it here alone would force an emit.rs edit.
+    #[allow(dead_code)]
     NoneLit,
     Template(Vec<Expr>),
     Comprehension(Box<Expr>, String, Box<Expr>, Option<Box<Expr>>),

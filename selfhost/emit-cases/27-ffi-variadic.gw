@@ -1,0 +1,6 @@
+// FFI extern subset: variadic libc dengan argumen skalar.
+extern fn printf(fmt: str, ...args: ptr) -> int
+print("sebelum")
+let written = printf("printf %s %d %.1f\n", "halo", 42, 1.5)
+print("sesudah", written)
+printf("bool %d str %s\n", true, "x")

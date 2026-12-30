@@ -7,15 +7,33 @@
 #   functions + loops + str) to C, cc builds it, and the binary's
 #   output must match `gw run` on the same file exactly.
 #
-# Stage 2 (not yet possible, reported only, not a script failure):
-#   emit.gw compiles checker.gw and emit.gw themselves. Both are
-#   tried as-is and the exact subset rejection is printed; then
-#   tried again on a copy without the import lines (in a temporary
-#   folder, the original files untouched) so the next rejection
-#   after imports is recorded too. Until this stage passes, the
-#   Rust compiler (./gw) stays the bootstrap: the .gw lexer, parser,
-#   checker, and emitter run on top of it, but no compiler binary
-#   born from emit.gw itself exists yet.
+# Stage 2 (not yet claimed, reported only, not a script failure):
+#   emit.gw is tried on checker.gw, emit.gw, driver.gw, parser.gw,
+#   and lexer.gw exactly as they are, and each exact rejection is
+#   recorded. Files with imports are also tried again on a copy
+#   without the import lines (in a temporary folder, the original
+#   files untouched) so the next rejection after imports is
+#   recorded too; that diagnostic result does not count as a
+#   stage 2 pass. If a file as-is ever passes emit + cc, its
+#   binary is not called passing until it is tested against
+#   `gw run` on the same file with a safe example argument
+#   (a fixture, see the probes below): output and exit code must
+#   match exactly.
+#
+# The fixed point is NOT reached while emit.gw cannot compile
+# itself and the second-stage result (the emitted compiler
+# recompiling the same source) has not been shown to match.
+# Even passing emit + cc + fixture for all five files is not the
+# fixed point; it is only material for the second-stage
+# comparison. Until then the Rust compiler (./gw) stays the
+# bootstrap.
+#
+# Every command this script runs is bounded so it cannot disturb
+# other services: a wall-clock timeout, CPU and virtual-memory
+# ulimits, and nice. The bounds can be changed through
+# GW_BOOTSTRAP_TIMEOUT_S (seconds, default 60),
+# GW_BOOTSTRAP_CPU_S (CPU seconds, default 55), and
+# GW_BOOTSTRAP_MEM_KB (KiB of virtual memory, default 2097152).
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -27,21 +45,44 @@ fail() {
     exit 1
 }
 
+timeout_s=${GW_BOOTSTRAP_TIMEOUT_S:-60}
+cpu_s=${GW_BOOTSTRAP_CPU_S:-55}
+mem_kb=${GW_BOOTSTRAP_MEM_KB:-2097152}
+for v in "$timeout_s" "$cpu_s" "$mem_kb"; do
+    case $v in
+        ''|*[!0-9]*) fail "GW_BOOTSTRAP_* bounds must be positive integers, got '$v'" ;;
+    esac
+    [ "$v" -gt 0 ] || fail "GW_BOOTSTRAP_* bounds must be positive integers, got '$v'"
+done
+
+# Run one command with wall-clock/CPU/memory bounds.
+# timeout -k kills its direct child after a 5 second grace
+# period; nothing here deliberately detaches orphan children,
+# and the temporary folder is cleaned up by the trap above.
+run_bounded() {
+    (
+        ulimit -v "$mem_kb" 2> /dev/null || true
+        ulimit -t "$cpu_s" 2> /dev/null || true
+        exec timeout -k 5 "$timeout_s" nice -n 10 "$@"
+    )
+}
+
 [ -x ./gw ] || fail "./gw missing/not executable in $(pwd)"
 command -v cc > /dev/null 2>&1 || fail "cc not found on PATH"
+command -v timeout > /dev/null 2>&1 || fail "timeout not found on PATH"
 
 echo "== stage 1: emit.gw -> C -> cc -> run (claimed passing)"
-./gw run selfhost/emit.gw -- selfhost/bootstrap-src.gw \
+run_bounded ./gw run selfhost/emit.gw -- selfhost/bootstrap-src.gw \
     > "$work/bootstrap.c" 2> "$work/emit.err" \
     || { cat "$work/bootstrap.c" "$work/emit.err" >&2; \
          fail "emit.gw rejects selfhost/bootstrap-src.gw"; }
 grep -q 'int main' "$work/bootstrap.c" \
     || fail "emitted bootstrap-src.gw does not contain main"
-cc -o "$work/bootstrap-bin" "$work/bootstrap.c" \
+run_bounded cc -o "$work/bootstrap-bin" "$work/bootstrap.c" \
     || fail "cc failed to build the C emitted from bootstrap-src.gw"
-"$work/bootstrap-bin" > "$work/out.txt" \
+run_bounded "$work/bootstrap-bin" > "$work/out.txt" \
     || fail "binary emitted from bootstrap-src.gw exited non-zero"
-./gw run selfhost/bootstrap-src.gw > "$work/want.txt" \
+run_bounded ./gw run selfhost/bootstrap-src.gw > "$work/want.txt" \
     || fail "gw run selfhost/bootstrap-src.gw exited non-zero"
 if ! cmp -s "$work/want.txt" "$work/out.txt"; then
     diff -u "$work/want.txt" "$work/out.txt" >&2 || true
@@ -51,57 +92,119 @@ echo "emitted binary output (identical to gw run):"
 sed 's/^/  /' "$work/out.txt"
 echo "stage 1 ok: emit.gw + cc produces a binary whose output matches gw run"
 
-# Try emitting one file not yet claimed to work. Whatever happens is
-# reported as-is and does not fail the script: the subset rejection
-# is printed exactly, and if emit+cc ever passes one day, the binary
-# is still compared against gw run (no arguments) before it is
-# called passing.
+# Try emitting one file not yet claimed to work:
+#   probe label file [safe-argument...]
+# Whatever happens is reported as-is and does not fail the
+# script: the subset rejection is printed exactly. If emit + cc
+# passes, the binary is tested against
+# `gw run file -- safe-argument...` and only called PASS when
+# output and exit code match exactly.
+# Returns 0 only for that PASS, 1 for every NOT YET.
 probe() {
     label=$1
     file=$2
+    shift 2
     echo "-- try emitting $label"
-    if ./gw run selfhost/emit.gw -- "$file" \
+    if run_bounded ./gw run selfhost/emit.gw -- "$file" \
             > "$work/probe.c" 2> "$work/probe.err"; then
-        if ! cc -o "$work/probe-bin" "$work/probe.c" \
+        if ! run_bounded cc -o "$work/probe-bin" "$work/probe.c" \
                 2> "$work/probe-cc.err"; then
             echo "   NOT YET: emit passes but cc rejects its C:"
             sed 's/^/   /' "$work/probe-cc.err"
-            return
+            return 1
         fi
         set +e
-        "$work/probe-bin" > "$work/probe-out.txt" 2>&1
+        run_bounded "$work/probe-bin" "$@" \
+            > "$work/probe-out.txt" 2>&1
         probe_rc=$?
-        ./gw run "$file" > "$work/probe-want.txt" 2>&1
+        run_bounded ./gw run "$file" -- "$@" \
+            > "$work/probe-want.txt" 2>&1
         want_rc=$?
         set -e
         if [ "$probe_rc" -eq "$want_rc" ] \
                 && cmp -s "$work/probe-want.txt" "$work/probe-out.txt"; then
-            echo "   PASS: emit + cc runs and no-argument output matches gw run (exit $probe_rc)"
-        else
-            echo "   NOT YET: emit + cc runs but no-argument output/exit differs from gw run (binary exit $probe_rc, gw run exit $want_rc):"
-            diff -u "$work/probe-want.txt" "$work/probe-out.txt" \
-                | sed 's/^/   /' || true
+            echo "   PASS: emit + cc runs and output with example arguments ($*) matches gw run (exit $probe_rc)"
+            return 0
         fi
-    else
-        echo "   NOT YET: emit.gw rejects, the exact rejection:"
-        sed 's/^/   /' "$work/probe.c"
-        if [ -s "$work/probe.err" ]; then
-            sed 's/^/   /' "$work/probe.err"
-        fi
+        echo "   NOT YET: emit + cc runs but output/exit with example arguments ($*) differs from gw run (binary exit $probe_rc, gw run exit $want_rc):"
+        diff -u "$work/probe-want.txt" "$work/probe-out.txt" \
+            | sed 's/^/   /' || true
+        return 1
     fi
+    echo "   NOT YET: emit.gw rejects, the exact rejection:"
+    sed 's/^/   /' "$work/probe.c"
+    if [ -s "$work/probe.err" ]; then
+        sed 's/^/   /' "$work/probe.err"
+    fi
+    return 1
 }
 
-echo "== stage 2: emit checker.gw/emit.gw themselves (not yet claimed)"
-for f in selfhost/checker.gw selfhost/emit.gw; do
-    probe "$f (as-is)" "$f"
-    # Diagnostic: imports are the first rejection; a copy without
-    # the import lines shows the next blocker, so it is clear
-    # imports are not the only thing missing.
-    grep -v '^import ' "$f" > "$work/without-import.gw" || true
-    probe "$f (copy without import lines, diagnostic)" \
-        "$work/without-import.gw"
-done
+# Safe example arguments per component: all of them read the
+# fixture/bootstrap-src already in the repo, write no files, and
+# run no other command except the driver's check, which is its
+# job (a gw subprocess + checker.gw).
+echo "== stage 2: emit checker/emit/driver/parser/lexer as-is (not yet claimed)"
+stage2_pass=0
+stage2_total=0
+emit_self_pass=0
+# probe_diagnostic file arguments...: a copy without the import
+# lines, only a diagnostic for the next blocker, never counted
+# as passing.
+probe_diagnostic() {
+    file=$1
+    shift
+    grep -v '^import ' "$file" > "$work/without-import.gw" || true
+    probe "$file (copy without import lines, diagnostic)" \
+        "$work/without-import.gw" "$@" || true
+}
+
+stage2_total=$((stage2_total + 1))
+if probe "selfhost/checker.gw (as-is)" \
+        selfhost/checker.gw selfhost/fixture.gw; then
+    stage2_pass=$((stage2_pass + 1))
+fi
+probe_diagnostic selfhost/checker.gw selfhost/fixture.gw
+
+stage2_total=$((stage2_total + 1))
+if probe "selfhost/emit.gw (as-is)" \
+        selfhost/emit.gw selfhost/bootstrap-src.gw; then
+    stage2_pass=$((stage2_pass + 1))
+    emit_self_pass=1
+fi
+probe_diagnostic selfhost/emit.gw selfhost/bootstrap-src.gw
+
+stage2_total=$((stage2_total + 1))
+if probe "selfhost/driver.gw (as-is)" \
+        selfhost/driver.gw check selfhost/fixture.gw; then
+    stage2_pass=$((stage2_pass + 1))
+fi
+# driver.gw has no import lines, so there is no without-import
+# diagnostic for it; the as-is rejection above is its real
+# first blocker.
+
+stage2_total=$((stage2_total + 1))
+if probe "selfhost/parser.gw (as-is)" \
+        selfhost/parser.gw selfhost/fixture.gw; then
+    stage2_pass=$((stage2_pass + 1))
+fi
+probe_diagnostic selfhost/parser.gw selfhost/fixture.gw
+
+stage2_total=$((stage2_total + 1))
+if probe "selfhost/lexer.gw (as-is)" \
+        selfhost/lexer.gw selfhost/fixture.gw; then
+    stage2_pass=$((stage2_pass + 1))
+fi
+probe_diagnostic selfhost/lexer.gw selfhost/fixture.gw
 
 echo "== bootstrap summary"
 echo "stage 1 PASS: the bootstrap-src.gw subset program via emit.gw + cc matches gw run output"
-echo "stage 2 NOT YET: emit.gw cannot yet compile checker.gw/emit.gw themselves (exact rejections above); the Rust ./gw stays the bootstrap"
+if [ "$stage2_pass" -eq "$stage2_total" ]; then
+    echo "stage 2: $stage2_pass/$stage2_total as-is files pass emit + cc + fixture test against gw run"
+else
+    echo "stage 2 NOT YET: only $stage2_pass/$stage2_total as-is files pass emit + cc + fixture test (exact rejections above)"
+fi
+if [ "$emit_self_pass" -eq 1 ]; then
+    echo "fixed point NOT reached: emit.gw passes emit + cc + fixture for itself, but the second-stage result (the emitted compiler recompiling the same source) has not been shown to match; the Rust ./gw stays the bootstrap"
+else
+    echo "fixed point NOT reached: emit.gw cannot yet compile itself and the second-stage result has not been shown to match; the Rust ./gw stays the bootstrap"
+fi

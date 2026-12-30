@@ -1,0 +1,3 @@
+fn consume(xs: [int]) -> int = sum(xs)
+let data = [1, 2]
+print(consume(move data) + sum(borrow data))

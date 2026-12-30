@@ -1,0 +1,3 @@
+extern fn malloc(size: int) -> ptr
+let p = malloc(8)
+print(p)

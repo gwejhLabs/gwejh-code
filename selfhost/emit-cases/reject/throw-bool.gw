@@ -1,0 +1,5 @@
+try {
+    throw true
+} catch (e) {
+    print("caught", e)
+}

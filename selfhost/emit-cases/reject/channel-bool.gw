@@ -1,0 +1,3 @@
+let ch = channel[bool]()
+ch.send(true)
+print(ch.recv())

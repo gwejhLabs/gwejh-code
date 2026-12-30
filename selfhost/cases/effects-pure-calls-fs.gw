@@ -1,0 +1,3 @@
+fn load(path: str) needs fs -> str { return read_file(path) }
+fn run() needs pure -> str { return load("x") }
+print(run())

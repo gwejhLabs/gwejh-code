@@ -1,0 +1,30 @@
+// Tiap iterasi menangkap selnya sendiri, untuk variabel loop
+// maupun let di badan loop; array fungsi dipanggil lewat indeks.
+let fns: [fn() -> int] = []
+for i in range(3) {
+    fns = append(fns, fn() -> int = i * 10)
+}
+print(fns[0](), fns[1](), fns[2]())
+let scaled: [fn() -> int] = []
+for i in range(3) {
+    let y = i * 100
+    scaled = append(scaled, fn() -> int = y + i)
+}
+print(scaled[0](), scaled[1](), scaled[2]())
+let total = 0
+for f in fns { total += f() }
+print(total, len(fns))
+let names = ["a", "b"]
+let getters: [fn() -> str] = []
+for name in names {
+    getters = append(getters, fn() -> str = name + "!")
+}
+print(getters[0](), getters[1]())
+let step = 0
+let bumpers: [fn() -> int] = []
+while step < 3 {
+    let current = step
+    bumpers = append(bumpers, fn() -> int = current + 1000)
+    step += 1
+}
+print(bumpers[0](), bumpers[1](), bumpers[2]())

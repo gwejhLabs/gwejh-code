@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
 <title>Gwejh Code — a small language writing its own compiler</title>
-<meta name="description" content="Gwejh Code 1.6.8: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser and checker are written in Gwejh Code itself.">
+<meta name="description" content="Gwejh Code 1.6.9: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser and checker are written in Gwejh Code itself.">
 <style>
 :root{
 --blueprint:#0E2A5E;--blueprint-deep:#0A2150;--panel:#071A3D;
@@ -215,7 +215,7 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <header class="masthead">
 <div class="wrap mast-in">
 <a class="wordmark" href="#home">gwejh<b>Code</b></a>
-<span class="mast-meta">v1.6.8 · Linux x86-64 · Apache-2.0</span>
+<span class="mast-meta">v1.6.9 · Linux x86-64 · Apache-2.0</span>
 <nav class="main" aria-label="Main">
 <a href="#language" data-id="Bahasa" data-en="Language">Language</a>
 <a href="#selfhost" data-id="Self-hosting" data-en="Self-hosting">Self-hosting</a>
@@ -289,10 +289,10 @@ data-en="A record with a method and a field default, a rest parameter, and a com
 data-en="Where it stands, in numbers">Where it stands, in numbers</h2></div>
 <div class="table-scroll">
 <table class="ledger">
-<caption data-id="Angka dari rilis 1.6.8 dan skrip pemeriksa di repositori."
-data-en="Figures from the 1.6.8 release and the checker scripts in the repository.">Figures from the 1.6.8 release and the checker scripts in the repository.</caption>
+<caption data-id="Angka dari rilis 1.6.9 dan skrip pemeriksa di repositori."
+data-en="Figures from the 1.6.9 release and the checker scripts in the repository.">Figures from the 1.6.9 release and the checker scripts in the repository.</caption>
 <tbody>
-<tr><td>1.6.8</td>
+<tr><td>1.6.9</td>
 <td data-id="Versi saat ini. Rilis awal untuk program CLI kecil, bukan bahasa serbaguna yang sudah matang."
 data-en="Current version. An early release for small CLI programs, not a finished general-purpose language.">Current version. An early release for small CLI programs, not a finished general-purpose language.</td></tr>
 <tr><td>123</td>
@@ -417,8 +417,8 @@ data-en="AST byte-identical to gw ast on 59 files, including its own source.">AS
 data-en="Checks its own source and agrees with gw check on 140 parity cases. Builtins outside its table type as unknown.">Checks its own source and agrees with gw check on 140 parity cases. Builtins outside its table type as unknown.</td></tr>
 <tr><td>Emitter C</td>
 <td><span class="status part" data-id="subset sempit" data-en="narrow subset">narrow subset</span></td>
-<td data-id="Di 1.6.8 mencakup array, float, dan builtin inti. Berhenti di import dan record."
-data-en="In 1.6.8 it covers arrays, floats, and core builtins. It stops at imports and records.">In 1.6.8 it covers arrays, floats, and core builtins. It stops at imports and records.</td></tr>
+<td data-id="Di 1.6.9 mencakup array, float, dan builtin inti. Berhenti di import dan record."
+data-en="In 1.6.9 it covers arrays, floats, and core builtins. It stops at imports and records.">In 1.6.9 it covers arrays, floats, and core builtins. It stops at imports and records.</td></tr>
 <tr><td data-id="Kompilasi diri" data-en="Self-compilation">Self-compilation</td>
 <td><span class="status no" data-id="belum" data-en="not yet">not yet</span></td>
 <td data-id="Emitter belum bisa mengeluarkan checker.gw atau dirinya sendiri. Titik tetap belum tercapai."
@@ -497,7 +497,7 @@ data-id="Salin perintah" data-en="Copy commands">Copy commands</button>
 cd gwejh-code
 make test       <span class="c"># 123 tests</span>
 make build      <span class="c"># target/release/gw</span>
-./target/release/gw --version   <span class="c"># Gwejh Code 1.6.8</span>
+./target/release/gw --version   <span class="c"># Gwejh Code 1.6.9</span>
 ./target/release/gw run examples/stock.gw</code></pre>
 </div>
 <p class="spec-note"
@@ -513,8 +513,8 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 data-en="Limits that still apply">Limits that still apply</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
-<span data-id="1.6.8 ditujukan untuk program CLI kecil di Linux x86-64. Platform lain belum didukung."
-data-en="1.6.8 targets small CLI programs on Linux x86-64. Other platforms are not supported yet.">1.6.8 targets small CLI programs on Linux x86-64. Other platforms are not supported yet.</span></li>
+<span data-id="1.6.9 ditujukan untuk program CLI kecil di Linux x86-64. Platform lain belum didukung."
+data-en="1.6.9 targets small CLI programs on Linux x86-64. Other platforms are not supported yet.">1.6.9 targets small CLI programs on Linux x86-64. Other platforms are not supported yet.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
 data-en="blocks the current thread until the future completes; it is not cooperative suspension.">blocks the current thread until the future completes; it is not cooperative suspension.</span></li>
@@ -626,13 +626,13 @@ data-en="A statically typed language for Linux x86-64 CLI programs, writing its 
 <div>
 <h3 data-id="Keadaan" data-en="State">State</h3>
 <ul>
-<li>v1.6.8</li>
+<li>v1.6.9</li>
 <li>Linux x86-64</li>
 <li data-id="Build dari sumber" data-en="Build from source">Build from source</li>
 </ul>
 </div>
 </div>
-<p class="colophon">gwejhLabs · Gwejh Code 1.6.8 · Apache-2.0</p>
+<p class="colophon">gwejhLabs · Gwejh Code 1.6.9 · Apache-2.0</p>
 </div>
 </footer>
 

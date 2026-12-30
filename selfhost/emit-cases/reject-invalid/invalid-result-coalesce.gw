@@ -1,0 +1,2 @@
+let value: int! = ok(3)
+print(value ?? 0)

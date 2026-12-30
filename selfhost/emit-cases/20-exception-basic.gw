@@ -1,0 +1,60 @@
+// Exception subset: throw int/str, catch untyped binds the str
+// message, typed catch filters and rethrows the rest.
+fn risky(n: int) -> int {
+    if n < 0 { throw "negative: " + str(n) }
+    if n == 0 { throw 404 }
+    return n * 2
+}
+
+print(risky(21))
+try {
+    print(risky(-1))
+    print("unreachable")
+} catch (e) {
+    print("caught:", e)
+}
+try {
+    risky(0)
+} catch (code: int) {
+    print("code", code)
+}
+try {
+    risky(-2)
+} catch (text: str) {
+    print("text", text)
+}
+// Mismatch: inner typed catch rethrows, outer catches.
+try {
+    try {
+        throw 7
+    } catch (text: str) {
+        print("wrong catch")
+    } finally {
+        print("mismatch finally")
+    }
+} catch (code: int) {
+    print("outer code", code)
+}
+// Untyped catch sees an int throw as its decimal message.
+try {
+    throw 123
+} catch (e) {
+    print("message", e)
+}
+// Rethrow a new value from catch; finally of the inner try does
+// not run on that path (native behaviour).
+try {
+    try {
+        throw "inner"
+    } catch (e) {
+        print("inner catch", e)
+        throw "from-catch"
+    } finally {
+        print("inner finally skipped")
+    }
+} catch (e) {
+    print("outer catch", e)
+} finally {
+    print("outer finally")
+}
+print("done")

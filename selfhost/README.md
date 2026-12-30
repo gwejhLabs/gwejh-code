@@ -35,7 +35,7 @@ and the parser as part of their own work.
 
 ## The driver
 
-Since 1.6.8 `driver.gw` dispatches check/emit/ast/lex to the stages below over subprocesses, forwarding stdout, stderr, and exit code exactly; it is orchestration, not yet a single-process compiler. Each stage also has its own
+Since 1.6.9 `driver.gw` dispatches check/emit/ast/lex to the stages below over subprocesses, forwarding stdout, stderr, and exit code exactly. It also has a `build` command that chains `emit.gw` and `cc`: the emitted C goes to a temporary `OUTPUT.gw-build.c`, `cc` (or `$CC`) builds `OUTPUT.gw-build-bin`, and only when both succeed is the temporary binary renamed to `OUTPUT`. If the emitter refuses or `cc` fails, the refusal or compiler output goes to stderr, the failing stage's exit code becomes the driver's, the temporaries are removed, and a previous `OUTPUT` is left untouched. `build` does not run the checker first; refusing programs outside the subset is the emitter's own decision. All of this is orchestration over subprocesses of the Rust `gw` plus an external `cc`, not yet a single-process compiler and not evidence that `emit.gw` can compile itself. Each stage also has its own
 `main()` and is invoked on its own:
 
 ```sh
@@ -44,13 +44,23 @@ Since 1.6.8 `driver.gw` dispatches check/emit/ast/lex to the stages below over s
 ./gw run selfhost/checker.gw -- file.gw    # prints ok, or the error
 ./gw run selfhost/emit.gw    -- file.gw > file.c
 cc -o file file.c
+./gw run selfhost/driver.gw  -- build file.gw file   # emit + cc, as above
 ```
 
-No command chains load, check, emit, and compile into one step, and
-`emit.gw` does not run `checker.gw` first; it does its own limited
-type tracking for the types it supports and refuses the rest. The
-only orchestration that exists is `check.sh`, a shell script, and the
-Rust `gw` binary underneath all of it. The native backend, the Wasm
+No command chains load, check, emit, and compile into one step:
+`driver.gw build` chains emit and `cc` only, and `emit.gw` does not
+run `checker.gw` first; it does its own limited type tracking for
+the types it supports and refuses the rest. The other orchestration
+that exists is `check.sh` and `bootstrap.sh`, shell scripts, and the
+Rust `gw` binary underneath all of it. `bootstrap.sh` proves stage 1
+(the subset program `bootstrap-src.gw` through `emit.gw` and `cc`,
+output identical to `gw run`) and then probes stage 2 honestly: it
+tries to emit `checker.gw`, `emit.gw`, `driver.gw`, `parser.gw`, and
+`lexer.gw` exactly as they are, prints each refusal verbatim, and
+would only call a file passed after its emitted binary also matches
+`gw run` on a safe fixture argument. Its summary states that the
+fixed point is not reached while `emit.gw` cannot compile itself
+and no second-stage result has been shown to match. The native backend, the Wasm
 backend, the runtime, the standard library, the package commands,
 the formatter, and the language server have no counterpart in this
 directory.
@@ -86,6 +96,7 @@ selfhost emit str? ok (some/none matches gw run, outside subset rejected)
 
 The script's own messages are in Indonesian; the summary above is
 the literal output. The whole run takes a few seconds.
+`sh selfhost/measure-parity.sh` instead measures every `examples/*.gw` file without stopping at the first mismatch: emitter pass/reject/wrong plus checker agreement, never executing the network/server/SDL examples.
 
 ## What the numbers mean
 

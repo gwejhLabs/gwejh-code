@@ -1,0 +1,1 @@
+record 'Box' is generic; write Box[T]{...}

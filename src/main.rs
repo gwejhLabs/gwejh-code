@@ -10,7 +10,7 @@ mod wasm;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -27,16 +27,39 @@ const HELP: &str = "Gwejh Code — Linux x86-64
   gw emit-c FILE [-o PATH]              emit generated C (cross-compile)
   gw fuzz FILE [N]                      deterministic parse/check mutations
   gw ast FILE                           print the parsed AST as indented text
+  gw wasm FILE                          emit WebAssembly text (WAT) to stdout
+  gw signatures FILE                    print function signatures as JSON lines
   gw guide [--mini]                     runnable syntax guide for AI
   gw --licenses                         TinyCC and musl notices
 
 Use - for stdin. Default builds use embedded TinyCC; --release needs cc.";
 
+/// Write CLI output to stdout. Returns `false` when the reader has
+/// already closed the pipe (`gw ast FILE | head`): the caller then
+/// exits quietly with success instead of panicking on BrokenPipe,
+/// which is what `print!`/`println!` do. Other write errors surface
+/// as `E_IO`. Shared with `pkg` so every CLI listing behaves alike.
+pub(crate) fn write_stdout(text: &str) -> Result<bool, String> {
+    let mut out = io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(format!("E_IO {e}")),
+    }
+}
+
+/// Best-effort stderr line: a closed stderr pipe must not panic either.
+fn write_stderr(text: &str) {
+    let mut out = io::stderr().lock();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
+}
+
 fn main() -> ExitCode {
     match cli() {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
-            eprintln!("{message}");
+            write_stderr(&format!("{message}\n"));
             ExitCode::FAILURE
         }
     }
@@ -56,19 +79,19 @@ fn cli() -> Result<u8, String> {
     // Paths may contain bytes that are not valid UTF-8; env::args would panic.
     let mut args = env::args_os().skip(1);
     let Some(action_os) = args.next() else {
-        println!("{HELP}");
+        write_stdout(&format!("{HELP}\n"))?;
         return Ok(0);
     };
     let action = action_os.to_str().unwrap_or_default().to_owned();
     match action.as_str() {
         "--help" | "-h" => {
             no_extra(&mut args)?;
-            println!("{HELP}");
+            write_stdout(&format!("{HELP}\n"))?;
             return Ok(0);
         }
         "--version" | "-V" => {
             no_extra(&mut args)?;
-            println!("Gwejh Code {}", env!("CARGO_PKG_VERSION"));
+            write_stdout(&format!("Gwejh Code {}\n", env!("CARGO_PKG_VERSION")))?;
             return Ok(0);
         }
         "guide" => {
@@ -79,16 +102,16 @@ fn cli() -> Result<u8, String> {
                 }
                 _ => return Err("E_CLI use gw guide [--mini]".into()),
             };
-            print!("{guide}");
+            write_stdout(guide)?;
             return Ok(0);
         }
         "--licenses" => {
             no_extra(&mut args)?;
-            println!(
-                "TinyCC 0.9.27 (LGPL-2.1+)\n{}\nmusl\n{}",
+            write_stdout(&format!(
+                "TinyCC 0.9.27 (LGPL-2.1+)\n{}\nmusl\n{}\n",
                 include_str!("../vendor/TinyCC.COPYING"),
                 include_str!("../vendor/musl.COPYRIGHT")
-            );
+            ))?;
             return Ok(0);
         }
         "lsp" => { no_extra(&mut args)?; return tools::lsp(); }
@@ -114,7 +137,7 @@ fn cli() -> Result<u8, String> {
             let formatted = tools::format_source(&source);
             if check_only {
                 if formatted != source {
-                    eprintln!("{}: not formatted; run gw fmt {}", path.display(), path.display());
+                    write_stderr(&format!("{}: not formatted; run gw fmt {}\n", path.display(), path.display()));
                     return Ok(1);
                 }
                 return Ok(0);
@@ -227,7 +250,7 @@ fn cli() -> Result<u8, String> {
         let module = syntax::parse_module(&source)
             .map_err(|e| diagnostic::render(&file, &source, e, false))?;
         match wasm::emit_wat(&module) {
-            Ok(wat) => print!("{wat}"),
+            Ok(wat) => { write_stdout(&wat)?; }
             Err(message) => return Err(format!("E_WASM {message}")),
         }
         return Ok(0);
@@ -237,6 +260,7 @@ fn cli() -> Result<u8, String> {
         // per function with parameter/return types and effects.
         let module = syntax::parse_module(&source)
             .map_err(|e| diagnostic::render(&file, &source, e, false))?;
+        let mut out = String::new();
         for function in &module.functions {
             let params: Vec<String> = function
                 .args
@@ -245,15 +269,16 @@ fn cli() -> Result<u8, String> {
                 .collect();
             let needs: Vec<String> =
                 function.needs.iter().map(|n| format!("\"{n}\"")).collect();
-            println!(
-                "{{\"name\":\"{}\",\"async\":{},\"params\":[{}],\"returns\":\"{}\",\"needs\":[{}]}}",
+            out.push_str(&format!(
+                "{{\"name\":\"{}\",\"async\":{},\"params\":[{}],\"returns\":\"{}\",\"needs\":[{}]}}\n",
                 function.name,
                 function.is_async,
                 params.join(","),
                 function.ret.as_ref().map(|ty| ty.to_string()).unwrap_or_else(|| "void".into()),
                 needs.join(",")
-            );
+            ));
         }
+        write_stdout(&out)?;
         return Ok(0);
     }
     if action == "ast" {
@@ -262,7 +287,7 @@ fn cli() -> Result<u8, String> {
         // text; selfhost/check.sh diffs the two.
         let module = syntax::parse_module(&source)
             .map_err(|e| diagnostic::render(&file, &source, e, false))?;
-        print!("{}", syntax::dump_module(&module));
+        write_stdout(&syntax::dump_module(&module))?;
         return Ok(0);
     }
     if action == "fuzz" {
@@ -280,7 +305,7 @@ fn cli() -> Result<u8, String> {
             let text = String::from_utf8_lossy(&m);
             match syntax::parse_module(&text) { Ok(_) => ok += 1, Err(_) => err += 1 }
         }
-        println!("fuzz {n} mutations: {ok} parsed, {err} rejected, 0 crashes");
+        write_stdout(&format!("fuzz {n} mutations: {ok} parsed, {err} rejected, 0 crashes\n"))?;
         return Ok(0);
     }
     let base_dir = if action == "eval" || is_stdin {
@@ -319,7 +344,7 @@ fn cli() -> Result<u8, String> {
             let status = std::process::Command::new(&cached).args(&program_args).status()
                 .map_err(|e| format!("E_RUN {e}"))?;
             let code = status.code().map(|n| n as u8).unwrap_or(1);
-            if action == "test" && code == 0 { println!("ok {file}"); }
+            if action == "test" && code == 0 { write_stdout(&format!("ok {file}\n"))?; }
             return Ok(code);
         }
     }
@@ -341,13 +366,13 @@ fn cli() -> Result<u8, String> {
             pos: 0,
         });
     }
-    if env::var_os("GW_TIMING").is_some() { eprintln!("load {:?}", t0.elapsed()); }
+    if env::var_os("GW_TIMING").is_some() { write_stderr(&format!("load {:?}\n", t0.elapsed())); }
     let t1 = std::time::Instant::now();
     let types = check::check(&functions, &loaded.records, &loaded.enums, &loaded.consts, &loaded.externs)
         .map_err(|e| diagnostic::render_map(&loaded.map, e, json))?;
     if action == "check" {
         if json {
-            println!("{{\"ok\":true}}");
+            write_stdout("{\"ok\":true}\n")?;
         }
         return Ok(0);
     }
@@ -359,13 +384,13 @@ fn cli() -> Result<u8, String> {
             .map(|name| name.as_bytes().to_vec())
             .unwrap_or_else(|| file.as_bytes().to_vec())
     };
-    if env::var_os("GW_TIMING").is_some() { eprintln!("check {:?}", t1.elapsed()); }
+    if env::var_os("GW_TIMING").is_some() { write_stderr(&format!("check {:?}\n", t1.elapsed())); }
     let t2 = std::time::Instant::now();
     let (program, libs, ffi) =
         emit::emit(&types.program, &types, &basename, &loaded.map, action == "eval");
-    if env::var_os("GW_TIMING").is_some() { eprintln!("emit {:?} cbytes {}", t2.elapsed(), program.len()); }
+    if env::var_os("GW_TIMING").is_some() { write_stderr(&format!("emit {:?} cbytes {}\n", t2.elapsed(), program.len())); }
     if action == "emit-c" {
-        match output { Some(path) => fs::write(&path, &program).map_err(|e| format!("E_IO {e}"))?, None => print!("{program}") }
+        match output { Some(path) => fs::write(&path, &program).map_err(|e| format!("E_IO {e}"))?, None => { write_stdout(&program)?; } }
         return Ok(0);
     }
     if action == "build" {
@@ -386,7 +411,7 @@ fn cli() -> Result<u8, String> {
     } else {
         let code = backend::run(&program, &program_args, &libs, ffi, cache_material.as_deref())?;
         if action == "test" && code == 0 {
-            println!("ok {file}");
+            write_stdout(&format!("ok {file}\n"))?;
         }
         Ok(code)
     }

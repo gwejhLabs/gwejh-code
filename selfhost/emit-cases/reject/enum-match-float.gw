@@ -1,0 +1,4 @@
+match 1.5 {
+    case 1.5 { print("one point five") }
+    else { print("other") }
+}

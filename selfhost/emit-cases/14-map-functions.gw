@@ -1,0 +1,18 @@
+fn add_entry(m: {str: int}, key: str, value: int) -> {str: int} {
+    m[key] = value
+    return m
+}
+fn make_empty() -> {str: str} { return {} }
+fn count(m: {str: int}) -> int { return len(m) }
+fn pick(flag: bool) -> {str: int} { return flag ? {"a": 1} : {} }
+fn greet(m: {str: str}) -> str { return map_get(m, "name", "anon") }
+let m = {"a": 1}
+let same = add_entry(m, "b", 2)
+print(m, same)
+same["c"] = 3
+print(m)
+print(make_empty(), count({}), count(m))
+print(pick(true), pick(false))
+let chosen: {str: int} = false ? {} : {"z": 9}
+print(chosen)
+print(greet({"name": "Rani"}), greet({}))

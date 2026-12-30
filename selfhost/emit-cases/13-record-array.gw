@@ -1,0 +1,22 @@
+record Item { name: str, price: int, qty: int = 1 }
+fn names(items: [Item]) -> [str] {
+    let out: [str] = []
+    for item in items { out = append(out, item.name) }
+    return out
+}
+fn make_items() -> [Item] { return [Item{name: "pen", price: 3}, Item{name: "book", price: 10, qty: 2}] }
+let items = make_items()
+print(items, len(items), items[0], items[1].name, names(items))
+items = append(items, Item{name: "bag", price: 25})
+print(items)
+for item in items { print(item.name, item.price * item.qty) }
+print(reverse(items), items[0:2], items + [Item{name: "hat", price: 7}])
+print(items == make_items() + [Item{name: "bag", price: 25}], items != make_items())
+print(Item{name: "pen", price: 3} in items, Item{name: "none", price: 0} in items)
+items[0].qty += 4
+items[1].price = 12
+print(items, make_items())
+let empty: [Item] = []
+print(empty, len(empty), append(empty, Item{name: "one", price: 1}), empty + items[0:1])
+let picked = len(items) > 2 ? items : empty
+print(picked[2])

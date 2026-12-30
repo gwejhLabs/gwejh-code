@@ -1,0 +1,17 @@
+let m = {"b": 2, "a": 1}
+print(map_has(m, "a"), map_has(m, "z"), "b" in m, "z" in m)
+print(map_get(m, "a", 99), map_get(m, "z", 99))
+print(map_keys(m), map_values(m))
+let a = {"x": 1, "y": 2}
+let b = {"y": 2, "x": 1}
+print(a == b, a != b, a == {"x": 1})
+let merged = map_merge(a, {"y": 9, "z": 3})
+print(merged)
+merged["x"] = 100
+print(a, merged)
+let words = {"k": "v"}
+print(map_get(words, "missing", "fallback"), map_keys(words), map_values(words))
+let floats = {"nan": 0.0 / 0.0}
+print(floats, floats == floats)
+let empty: {str: str} = {}
+print(empty == empty, map_keys(empty), map_values(empty))

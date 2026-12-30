@@ -1,0 +1,43 @@
+enum Direction { North, South }
+
+fn score(word: str) -> int {
+    match word {
+        case "a" { return 1 }
+        case "b" + "c" { return 2 }
+        else { return 0 }
+    }
+}
+
+let n = -1
+match n {
+    case -1 { print("minus one") }
+    case 0 { print("zero") }
+    else { print("positive") }
+}
+match 7 {
+    case 1 + 2 { print("three") }
+    case 7 { print("seven") }
+    else { print("other") }
+}
+print(score("a"), score("bc"), score("z"))
+let flag = true
+match flag {
+    case true { print("yes") }
+    case false { print("no") }
+}
+match false {
+    case true { print("yes") }
+    else { print("fallback false") }
+}
+let d = Direction.South
+match d {
+    case Direction.North { print("north") }
+    else {
+        let note = "south branch"
+        print(note, d)
+    }
+}
+match "x" {
+    case "y" { print("y") }
+    else { print("not y") }
+}

@@ -1,0 +1,17 @@
+// const int/float/bool/str: literal, negative, and references to
+// other consts, used inside functions and expressions.
+const LIMIT: int = 10
+const NEGATIVE = -7
+const TEMP: float = -1.5
+const GREETING: str = "hello"
+const ACTIVE: bool = true
+const DERIVED = LIMIT
+const CHAINED: int = DERIVED
+
+fn scaled(n: int) -> int {
+    return n * LIMIT + NEGATIVE
+}
+
+print(LIMIT, NEGATIVE, DERIVED + CHAINED, scaled(2))
+print(GREETING, ACTIVE, TEMP, TEMP * 2.0)
+print(ACTIVE ? GREETING + " const" : "off")

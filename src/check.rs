@@ -447,7 +447,7 @@ fn parse_type_text(text: &str) -> Option<(Type, &str)> {
     if let Some(rest) = text.strip_prefix('[') {
         let (item, rest) = parse_type_text(rest)?;
         let rest = rest.trim_start().strip_prefix(']')?;
-        return Some((finish_type_text(Type::Array(Box::new(item)), rest)));
+        return Some(finish_type_text(Type::Array(Box::new(item)), rest));
     }
     if let Some(rest) = text.strip_prefix("{str:") {
         let (item, rest) = parse_type_text(rest)?;
@@ -1882,7 +1882,7 @@ fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
 // mirrors the checker (no shadowing, locals expire at block end).
 fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> Vec<String> {
     fn expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>, program: &[Function], ids: &HashMap<&str, usize>) {
-        let mut use_name = |name: &str, bound: &Vec<String>, out: &mut Vec<String>| {
+        let use_name = |name: &str, bound: &Vec<String>, out: &mut Vec<String>| {
             if !bound.iter().any(|b| b == name) && !out.iter().any(|b| b == name) {
                 out.push(name.to_string());
             }
@@ -2165,17 +2165,6 @@ fn call_order(program: &[Function], ids: &HashMap<&str, usize>) -> Result<Vec<us
         }
     }
     Ok(order)
-}
-
-fn expect(pos: usize, context: &str, want: &Type, got: &Type) -> Result<(), Error> {
-    if got != want {
-        return Err(Error::new(
-            pos,
-            "E211",
-            format!("{context}: expected {want}, got {got}"),
-        ));
-    }
-    Ok(())
 }
 
 fn binary_type(op: &str, a: &Type, b: &Type, pos: usize) -> Result<Type, Error> {

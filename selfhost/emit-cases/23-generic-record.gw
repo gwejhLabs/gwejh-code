@@ -1,0 +1,40 @@
+// Generic records monomorphized per scalar instantiation, with
+// field access, methods, printing and equality per instantiation.
+record Box[T] {
+    value: T,
+    fn get() -> T = self.value
+    fn replace(next: T) -> Box[T] = Box[T]{value: next}
+}
+record Pair[A, B] {
+    first: A,
+    second: B,
+    label: str
+}
+record Wrap[T] {
+    inner: Box[T],
+    tag: str
+}
+record Bag[T] {
+    items: [T]
+}
+fn make_box[T](x: T) -> Box[T] = Box[T]{value: x}
+fn unbox[T](b: Box[T]) -> T = b.value
+fn box_value(b: Box[int]) -> int = b.value
+
+let b: Box[int] = Box[int]{value: 5}
+print(b.get(), b.value, b.replace(9).value, box_value(b))
+print(Box[str]{value: "hi"}, Box[float]{value: 1.5},
+    Box[bool]{value: true})
+b.value = 6
+b.value += 1
+print(b, b == Box[int]{value: 7}, b != Box[int]{value: 7})
+let p = Pair[int, str]{first: 1, second: "satu", label: "pair"}
+print(p, p.first, p.second)
+let w = Wrap[str]{inner: Box[str]{value: "dalam"}, tag: "wrap"}
+print(w, w.inner.value, w.tag)
+let bag = Bag[int]{items: [1, 2, 3]}
+print(bag, bag.items[1], len(bag.items))
+print(unbox(make_box("halo")), make_box(3).value,
+    make_box(true).get())
+let chosen = true ? Box[int]{value: 1} : Box[int]{value: 2}
+print(chosen.value)

@@ -1,0 +1,5 @@
+async fn work() {
+    print("in")
+}
+let f = work()
+print(await f)

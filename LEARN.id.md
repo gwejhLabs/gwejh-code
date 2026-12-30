@@ -1895,6 +1895,15 @@ parser, 75 kasus.
 
 `substr`/`index_of` memakai indeks code point seperti `len(str)`. Wasm mencetak float dan map `{str: int}` persis native (`examples/wasm9.gw`). Modul baru `std:hash` dan `std:color` (`examples/stdlib10.gw`). Kunci cache build memasukkan isi modul `std:` yang diimpor, dan emitter self-hosting menangani `str?`.
 
-## 60. Versi 1.6.8 — pacing GC, marking per blok, fuzzy/glob, map float Wasm
+## 60. Versi 1.6.9 — pacing GC, marking per blok, fuzzy/glob, map float Wasm
 
 Kolektor mengatur ritmenya mengikuti heap hidup, bukan memindai ulang tiap 32 MiB, dan marking mengelompokkan objek per blok arena: beban map 1.000.000 kunci turun dari sekitar 2.090 ms ke sekitar 880 ms. Tabel map tumbuh pada beban 75%. Modul baru `std:fuzzy` dan `std:glob` (`examples/stdlib11.gw`); map Wasm menerima nilai float (`examples/wasm10.gw`).
+
+## Yang baru di 1.6.9
+
+Emitter C self-hosted di `selfhost/emit.gw` kini menangani
+record, map, enum, closure, exception, generics, async,
+import std:, FFI, bytes, dan inheritance. Jalankan
+`sh selfhost/check-emit.sh` untuk melihat 60 kasus positif
+cocok persis dengan `gw run` dan 44 kasus negatif ditolak
+jelas. Fixed point belum tercapai: bootstrap tahap 2 adalah 2/5.

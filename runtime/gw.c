@@ -9094,3 +9094,7 @@ cleanup_argv:
     return result;
 }
 
+
+#if defined(__linux__) && defined(__ELF__)
+__asm__(".section .note.GNU-stack,\"\",@progbits");
+#endif

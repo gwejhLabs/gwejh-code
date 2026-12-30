@@ -1,0 +1,1 @@
+'data' is moved inside a loop and not reassigned before the next iteration or the loop exit; assign a new value to 'data' in the loop body

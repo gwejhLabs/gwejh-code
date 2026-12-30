@@ -1,0 +1,26 @@
+enum Color { Red, Green, Blue }
+enum Status { Pending, Done, Failed }
+
+fn next_color(c: Color) -> Color {
+    if c == Color.Red { return Color.Green }
+    if c == Color.Green { return Color.Blue }
+    return Color.Red
+}
+
+fn describe(s: Status) -> str {
+    if s == Status.Done { return "done" }
+    return str(s)
+}
+
+let c: Color = Color.Green
+let plain = Color.Red
+print(c, plain, Color.Blue)
+print(int(c), int(plain), int(Color.Blue), int(Status.Failed))
+print(str(c) + "!", describe(Status.Pending), describe(Status.Done))
+print(c == Color.Green, c != Color.Red, plain == c)
+print(next_color(c), next_color(Color.Blue))
+c = Color.Blue
+print(c, next_color(next_color(plain)))
+let picked = int(c) > 1 ? Status.Done : Status.Pending
+print(picked, picked == Status.Done)
+print(true ? Color.Red : Color.Blue)

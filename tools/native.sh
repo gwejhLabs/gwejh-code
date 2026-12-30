@@ -42,5 +42,5 @@ sysroot/bin/musl-gcc -std=c99 -Os -Wall -Wextra -Werror -fno-pie -fno-pic \
     -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables \
     -c "$root/runtime/gw.c" -o gw.o
 lib=sysroot/lib
-ld -r -o runtime.o "$lib/crt1.o" "$lib/crti.o" gw.o \
+ld -r -z noexecstack -o runtime.o "$lib/crt1.o" "$lib/crti.o" gw.o \
     -u memcpy -u memmove -u memset "$lib/libc.a" "$lib/crtn.o"

@@ -1,0 +1,75 @@
+// Native rule locked in: leaving catch via return, break or
+// continue does NOT run that try's finally. Return and break
+// inside finally itself do work and win over the try outcome.
+fn early(n: int) -> int {
+    try {
+        if n > 0 { throw "x" }
+    } catch (e) {
+        print("catch")
+        return 9
+    } finally {
+        print("finally skipped")
+    }
+    return 1
+}
+
+fn finally_return(n: int) -> int {
+    try {
+        if n > 0 { throw "orig" }
+    } catch (e) {
+        print("caught", e)
+    } finally {
+        print("finally")
+        if n > 0 { return 33 }
+    }
+    return 1
+}
+
+print("early", early(1))
+print("finally_return", finally_return(1))
+for i in range(3) {
+    try {
+        throw "x"
+    } catch (e) {
+        print("catch", i)
+        break
+    } finally {
+        print("finally skipped", i)
+    }
+    print("after", i)
+}
+for i in range(3) {
+    try {
+        throw "x"
+    } catch (e) {
+        print("ccatch", i)
+        continue
+    } finally {
+        print("cfinally skipped", i)
+    }
+    print("cafter", i)
+}
+for i in range(3) {
+    try {
+        print("i", i)
+    } catch (e) {
+        print("catch")
+    } finally {
+        if i == 1 { break }
+        print("finally", i)
+    }
+    print("after", i)
+}
+// Finally and the code after try see the outer x; the catch
+// binding is scoped to catch.
+let x = 1
+try {
+    print("inner x", x)
+    throw "s"
+} catch (e) {
+    print("catch e", e)
+} finally {
+    print("finally x", x)
+}
+print("outer x", x)
+print("done")

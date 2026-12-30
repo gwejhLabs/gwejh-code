@@ -1,0 +1,3 @@
+import "std:math"
+fn math_mean(xs: [float]) -> float { return 99.0 }
+print(math_mean([1.0]))

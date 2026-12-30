@@ -1,0 +1,8 @@
+fn trace_key(k: str) -> str { print("key", k); return k }
+fn trace_value(v: int) -> int { print("value", v); return v }
+let m = {trace_key("a"): trace_value(1), trace_key("b"): trace_value(2)}
+m[trace_key("c")] = trace_value(3)
+m[trace_key("a")] += trace_value(10)
+print(m)
+print(map_get(m, "a", trace_value(99)))
+print(trace_key("a") in m)

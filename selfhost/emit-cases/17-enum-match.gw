@@ -1,0 +1,47 @@
+enum Status { Pending, Done, Failed }
+
+fn label(s: Status) -> str {
+    match s {
+        case Status.Pending { return "pending" }
+        case Status.Done { return "done" }
+        else { return "failed" }
+    }
+}
+
+fn trace(n: int) -> int {
+    print("trace", n)
+    return n
+}
+
+let s = Status.Done
+match s {
+    case Status.Pending { print("waiting") }
+    case Status.Done { print("finished", s) }
+    else { print("other") }
+}
+print(label(Status.Pending), label(s), label(Status.Failed))
+match Status.Failed {
+    case Status.Done { print("done") }
+    case Status.Failed { print("failed branch") }
+}
+match Status.Pending {
+    case Status.Done { print("done") }
+}
+print("after no-match")
+for i in range(4) {
+    match i {
+        case 1 { continue }
+        case 3 { break }
+        else { print("loop", i) }
+    }
+}
+match trace(2) {
+    case trace(1) { print("one") }
+    case trace(2) { print("two") }
+    case trace(3) { print("three") }
+    else { print("other") }
+}
+match 1 {
+    else { print("fallback") }
+    case 1 { print("case wins over else") }
+}

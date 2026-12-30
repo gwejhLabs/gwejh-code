@@ -1,0 +1,2 @@
+fn run() needs pure -> str { return read_file("x") }
+print(run())

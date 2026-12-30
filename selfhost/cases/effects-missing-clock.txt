@@ -1,0 +1,1 @@
+'run' uses stamp which needs 'clock'; declare it: fn run(...) needs clock

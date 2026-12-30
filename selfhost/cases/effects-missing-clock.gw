@@ -1,0 +1,3 @@
+fn stamp() needs clock -> int { return now_ms() }
+fn run() needs fs -> int { return stamp() }
+print(run())

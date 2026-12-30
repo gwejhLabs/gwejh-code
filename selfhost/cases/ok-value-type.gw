@@ -1,0 +1,2 @@
+let result: int! = ok("s")
+print(result)

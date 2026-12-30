@@ -1,3 +1,0 @@
-record Point { x: int, y: int }
-let t = Point{x: 1, y: 2}
-print(t.x + t.y)

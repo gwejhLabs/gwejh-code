@@ -1,0 +1,3 @@
+let ch = channel[int]()
+ch.send("s")
+print(ch.recv())

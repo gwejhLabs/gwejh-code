@@ -1,0 +1,1 @@
+'run' uses load which needs 'fs'; declare it: fn run(...) needs fs

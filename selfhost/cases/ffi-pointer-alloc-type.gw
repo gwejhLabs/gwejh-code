@@ -1,0 +1,2 @@
+let p = ptr_alloc("s")
+print(p)

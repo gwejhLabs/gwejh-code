@@ -1,0 +1,3 @@
+let data = [1]
+data = append(borrow data, 2)
+print(data)

@@ -1,0 +1,75 @@
+// Finally runs on normal, caught, return, break and continue paths
+// out of the try body, innermost first; the return value is staged
+// before finally can change the variables it came from.
+fn staged(n: int) -> int {
+    let x = 5
+    try {
+        if n > 0 { return x }
+    } catch (e) {
+        print("catch")
+    } finally {
+        x = 99
+        print("finally x", x)
+    }
+    return x
+}
+
+fn nested(n: int) -> int {
+    try {
+        try {
+            if n > 0 { return 1 }
+        } catch (e) {
+            print("inner catch")
+        } finally {
+            print("inner finally")
+        }
+    } catch (e) {
+        print("outer catch")
+    } finally {
+        print("outer finally")
+    }
+    return 2
+}
+
+print("staged", staged(1))
+print("staged0", staged(0))
+print("nested", nested(1))
+// Separate loops for continue and break: gw run currently skips
+// the finally of a break/return that follows a continue through
+// the same finally (interpreter quirk); the emitted C always runs
+// finally, so this case does not lock in that quirk.
+for i in range(4) {
+    try {
+        if i == 1 { continue }
+        if i == 2 { throw "two" }
+        print("i", i)
+    } catch (e) {
+        print("catch", e)
+    } finally {
+        print("finally", i)
+    }
+    print("after", i)
+}
+for i in range(5) {
+    try {
+        if i == 3 { break }
+        print("j", i)
+    } catch (e) {
+        print("catch", e)
+    } finally {
+        print("jfinally", i)
+    }
+    print("jafter", i)
+}
+// A variable changed inside try keeps its new value in catch and
+// finally after the throw.
+let total = 0
+try {
+    total = 42
+    throw "boom"
+} catch (e) {
+    print("total in catch", total)
+} finally {
+    print("total in finally", total)
+}
+print("done")

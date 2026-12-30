@@ -1,0 +1,21 @@
+// FFI extern subset: panggilan libc skalar int/float/str/bool/void.
+extern fn abs(x: int) -> int
+extern fn labs(x: bool) -> int
+extern fn strlen(s: str) -> int
+extern fn strcmp(a, b: str) -> int
+extern fn atof(s: str) -> float
+extern fn copysign(x: float, y: float) -> float
+extern fn isalpha(c: int) -> bool
+extern fn strerror(n: int) -> str
+extern fn puts(s: str)
+print(abs(-42), abs(7), strlen("halo"), strcmp("abc", "abd") < 0,
+    strcmp("sama", "sama"))
+print(atof("1.5") + atof("2.25"), copysign(2.5, -1.0),
+    copysign(-2.5, 1.0))
+print(isalpha(65), isalpha(48), labs(true), labs(false))
+print(strerror(0))
+puts("puts dari libc")
+fn twice_abs(x: int) -> int { return abs(x) * 2 }
+print(twice_abs(-21), strlen("gwejh") + abs(-1))
+let word = "ffi"
+print(strlen(word + "!"), abs(0 - strlen(word)))

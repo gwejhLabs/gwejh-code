@@ -1,0 +1,30 @@
+record Node {
+    tag: str,
+    value: int = 0,
+    kids: [Node] = [],
+    fn count() -> int {
+        let total = 1
+        for kid in self.kids { total += kid.count() }
+        return total
+    }
+}
+fn find(node: Node, tag: str) -> int {
+    if node.tag == tag { return node.value }
+    for kid in node.kids {
+        let found = find(kid, tag)
+        if found >= 0 { return found }
+    }
+    return -1
+}
+let root = Node{tag: "root", value: 1, kids: [Node{tag: "left", value: 2}, Node{tag: "right", value: 3, kids: [Node{tag: "leaf", value: 4}]}]}
+print(root)
+print(root.count(), find(root, "leaf"), find(root, "missing"), len(root.kids), root.kids[1].kids[0].tag)
+root.kids = append(root.kids, Node{tag: "extra", value: 5})
+root.kids[0].value = 20
+print(root, root.count())
+let copy = Node{tag: "root", value: 1, kids: [Node{tag: "left", value: 20}, Node{tag: "right", value: 3, kids: [Node{tag: "leaf", value: 4}]}, Node{tag: "extra", value: 5}]}
+print(root == copy, root != Node{tag: "root", value: 1})
+let loop = Node{tag: "loop", value: 9}
+loop.kids = append(loop.kids, loop)
+print(loop == loop)
+print(str(loop))

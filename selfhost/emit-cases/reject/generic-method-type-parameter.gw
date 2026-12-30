@@ -1,0 +1,8 @@
+record Box[T] {
+    value: T,
+    fn map[U](f: fn(T) -> U) -> Box[U] {
+        return Box[U]{value: f(self.value)}
+    }
+}
+let b = Box[int]{value: 5}
+print(b.map(fn(x: int) -> str = "n=" + str(x)).value)

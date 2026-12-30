@@ -1,0 +1,3 @@
+let point = (1, "one")
+let index = 1
+print(point[index])

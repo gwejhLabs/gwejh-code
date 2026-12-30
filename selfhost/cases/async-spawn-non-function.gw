@@ -1,0 +1,2 @@
+let task = spawn(1)
+print(await task)

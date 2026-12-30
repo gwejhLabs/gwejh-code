@@ -75,7 +75,8 @@ examples/stdlib11.gw
 examples/stock.gw
 examples/voucher.gw examples/wasm.gw examples/wasm2.gw
 examples/wasm3.gw examples/wasm4.gw examples/wasm5.gw
-examples/wasm6.gw examples/wasm7.gw guide.gw guide-mini.gw
+examples/wasm6.gw examples/wasm7.gw examples/wasm8.gw
+examples/wasm9.gw examples/wasm10.gw guide.gw guide-mini.gw
 examples/cashier-project/main.gw examples/notes-project/main.gw
 examples/notes-project/notes_test.gw selfhost/lexer.gw
 selfhost/parser.gw selfhost/emit.gw selfhost/checker.gw

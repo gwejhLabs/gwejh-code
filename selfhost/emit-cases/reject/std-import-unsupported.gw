@@ -1,0 +1,4 @@
+import "std:set"
+let seen = set_new()
+seen.add("628")
+print(seen.has("628"), seen.size())

@@ -1,0 +1,1 @@
+'run' uses read_file which needs 'fs'; declare it: fn run(...) needs fs

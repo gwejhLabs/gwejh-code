@@ -1,0 +1,3 @@
+record Point { x: int = "s" }
+let p = Point{}
+print(p)

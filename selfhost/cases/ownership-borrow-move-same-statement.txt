@@ -1,0 +1,1 @@
+'data' is borrowed and moved in the same statement; split it into two statements

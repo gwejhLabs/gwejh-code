@@ -1,0 +1,13 @@
+// Imports lib.gw back (cycle, loaded once) and uses its const.
+import "../lib.gw"
+
+const OFFSET: int = -3
+
+fn is_odd(n: int) -> bool {
+    if n == 0 { return false }
+    return is_even(n - 1)
+}
+
+fn helper_name() -> str {
+    return "helper" + str(LIMIT + OFFSET)
+}

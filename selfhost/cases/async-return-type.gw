@@ -1,0 +1,2 @@
+async fn work() -> int { return "s" }
+print(await work())

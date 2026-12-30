@@ -1,0 +1,15 @@
+// FFI extern subset: ptr opaque dari libc, tanpa aritmetika ptr.
+extern fn malloc(size: int) -> ptr
+extern fn free(p: ptr)
+extern fn memset(p: ptr, value: int, count: int) -> ptr
+extern fn strcpy(dst: ptr, src: str) -> ptr
+extern fn strlen(s: ptr) -> int
+fn release(p: ptr) { free(p) }
+let buf = malloc(16)
+print(strcpy(buf, "halo") == buf, strlen(buf))
+print(memset(buf, 0, 16) == buf, strlen(buf))
+let other: ptr = malloc(16)
+print(buf != other, other != buf)
+release(other)
+free(buf)
+print("ptr ok")

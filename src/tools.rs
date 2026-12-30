@@ -328,7 +328,7 @@ pub fn lsp() -> Result<u8, String> {
         let mut notify: Option<String> = None;
         match method.as_str() {
             "initialize" => {
-                reply = Some(format!("{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"documentFormattingProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true,\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":[\"keyword\",\"function\",\"variable\",\"type\",\"string\",\"number\",\"comment\",\"parameter\"],\"tokenModifiers\":[]}},\"full\":true}}}},\"serverInfo\":{{\"name\":\"gwejh-code\",\"version\":\"{}\"}}}}", env!("CARGO_PKG_VERSION")));
+                reply = Some(format!("{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"documentFormattingProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":true,\"documentSymbolProvider\":true,\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":[{}],\"tokenModifiers\":[]}},\"full\":true}}}},\"serverInfo\":{{\"name\":\"gwejh-code\",\"version\":\"{}\"}}}}", SEMANTIC_TYPES.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(","), env!("CARGO_PKG_VERSION")));
             }
             "shutdown" => { shutdown = true; reply = Some("null".into()); }
             "exit" => return Ok(if shutdown { 0 } else { 1 }),

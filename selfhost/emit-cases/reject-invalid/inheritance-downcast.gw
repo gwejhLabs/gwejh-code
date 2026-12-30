@@ -1,0 +1,5 @@
+record Animal { label: str }
+record Dog extends Animal { breed: str }
+let a: Animal = Dog{label: "Bimo", breed: "kampung"}
+let d: Dog = a
+print(d.breed)

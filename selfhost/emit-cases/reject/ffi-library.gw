@@ -1,0 +1,2 @@
+extern "m" fn sqrt(x: float) -> float
+print(sqrt(144.0))

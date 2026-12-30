@@ -66,11 +66,6 @@ impl<'a> Locations<'a> {
         let column = self.source[self.lines[line - 1]..pos].chars().count() + 1;
         (line, column)
     }
-
-    pub fn packed(&self, pos: usize) -> u64 {
-        let (line, column) = self.at(pos);
-        ((line as u64) << 32) | column as u64
-    }
 }
 
 /// Runtime locations for a merged multi-file program.

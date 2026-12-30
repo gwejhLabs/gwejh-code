@@ -1,0 +1,25 @@
+// Capture int/str/channel/future disalin saat spawn; spawn di
+// dalam async fn dan spawn bersarang tetap deterministik.
+async fn twice(n: int) -> int {
+    return n * 2
+}
+async fn via_spawn(n: int) -> int {
+    let inner = spawn(fn() -> int { return n + 1 })
+    return await inner
+}
+let base = 40
+let label = "nilai"
+let ch = channel[str]()
+let pending = twice(21)
+let worker = spawn(fn() -> int {
+    ch.send(label)
+    return base + await pending
+})
+print(ch.recv())
+print(await worker)
+print(await via_spawn(10))
+let outer = spawn(fn() -> int {
+    let inner = spawn(fn() -> int { return base + 2 })
+    return await inner
+})
+print(await outer)

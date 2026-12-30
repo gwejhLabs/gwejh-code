@@ -1,0 +1,2 @@
+extern fn puts(s: str) -> int
+print(puts(1))

@@ -1,0 +1,37 @@
+// Interface/trait defaults: one record overrides a default, the
+// other keeps it; two traits at once; a method returning a
+// record; entry through fn main.
+interface Speaker {
+    fn speak() -> str = "hi"
+}
+trait Named {
+    fn name() -> str
+    fn greet() -> str = "halo " + self.name()
+}
+trait Loud {
+    fn shout() -> str = self.speak() + "!"
+    fn speak() -> str
+}
+record Dog implements Speaker, Named, Loud {
+    label: str,
+    fn name() -> str = self.label
+    fn speak() -> str = "guk"
+    fn friend() -> Dog = Dog{label: self.label + " Jr"}
+}
+record Cat implements Speaker, Named {
+    label: str,
+    fn name() -> str = self.label
+}
+fn greet_all(xs: [Named]) {
+    for x in xs { print(x.greet()) }
+}
+fn main() {
+    let d = Dog{label: "Bimo"}
+    let c = Cat{label: "Mimi"}
+    print(d.speak(), c.speak())
+    print(d.shout(), d.friend().label)
+    greet_all([d, c])
+    let speakers: [Speaker] = [d, c]
+    for s in speakers { print(s.speak()) }
+    print(d, c)
+}

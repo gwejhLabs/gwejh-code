@@ -1,0 +1,16 @@
+// Multi-file relative imports: lib.gw and sub/helper.gw form a
+// diamond (both imported here, helper also imported by lib) and a
+// cycle (helper imports lib back); each file loads once. Cross-file
+// mutual recursion and a const referencing an imported const.
+import "lib.gw"
+import "sub/helper.gw"
+
+const TOTAL: int = LIMIT
+
+print(is_even(10), is_odd(7), is_even(7))
+print(hello(), TOTAL, GREETING)
+print(local())
+
+fn local() -> str {
+    return helper_name() + " local"
+}

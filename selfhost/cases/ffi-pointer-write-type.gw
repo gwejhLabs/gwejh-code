@@ -1,0 +1,3 @@
+let p = ptr_alloc(8)
+ptr_write_int(p, 0, "s")
+print(p)

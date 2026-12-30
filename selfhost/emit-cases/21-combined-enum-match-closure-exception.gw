@@ -1,0 +1,152 @@
+// Combined group-2 interactions: enum + match + closure +
+// exception + interpolation, plus optional/result/tuple values
+// crossing those boundaries.
+enum Color { Red, Green, Blue }
+enum Status { Pending, Done, Failed }
+
+fn describe(color: Color, score: int?) -> (Color, int?) {
+    return (color, score)
+}
+
+let color = Color.Green
+let maybe: int? = 41
+let pair = describe(color, maybe)
+print(pair, "${color} ${pair} ${maybe}")
+match maybe {
+    case 41 { print("match optional value") }
+    case none { print("match optional none") }
+    else { print("match optional other") }
+}
+let empty: int? = none
+match empty {
+    case 41 { print("wrong") }
+    case none { print("match none") }
+    else { print("wrong else") }
+}
+let outcome: int! = ok(7)
+match outcome {
+    case ok(7) { print("match result ok") }
+    else { print("match result other") }
+}
+match pair {
+    case (Color.Green, maybe) { print("match tuple") }
+    else { print("match tuple other") }
+}
+
+// A closure captures enum/optional/tuple/result cells by
+// reference; writes inside try are visible in catch and finally
+// after the throw, and interpolation reads the current values.
+let state = Status.Pending
+let count = 0
+let snapshot = fn() -> str {
+    return "${state} count=${count} pair=${pair} outcome=${outcome}"
+}
+print(snapshot())
+try {
+    state = Status.Done
+    count = 42
+    throw "boom"
+} catch (e) {
+    print("caught", e, snapshot())
+} finally {
+    print("finally", state, count)
+}
+print(snapshot())
+
+// A lambda that throws, caught outside; a lambda whose finally
+// mutates a captured cell on the return path.
+let risky = fn(n: int) -> int {
+    if n < 0 { throw Color.Red }
+    return n * 2
+}
+try {
+    print(risky(-1))
+} catch (code: int) {
+    print("enum throw code", code)
+}
+print(risky(21))
+let bumps = 0
+let bump = fn() -> int {
+    try {
+        return 5
+    } catch (e) {
+        return 6
+    } finally {
+        bumps += 1
+    }
+}
+print(bump(), bumps)
+
+// Closures created in a match case, a catch block, an if-let
+// branch, and after destructuring capture their bindings.
+let from_case: fn() -> int = fn() -> int = 0
+match color {
+    case Color.Green {
+        let bonus = 40
+        from_case = fn() -> int = bonus + 2
+    }
+    else { print("wrong case") }
+}
+print(from_case())
+let from_catch: fn() -> str = fn() -> str = ""
+try {
+    throw "captured"
+} catch (e) {
+    from_catch = fn() -> str = e + "!"
+}
+print(from_catch())
+let from_if_let: fn() -> int = fn() -> int = 0
+if let value = maybe {
+    from_if_let = fn() -> int = value + 1
+}
+print(from_if_let())
+let (first, second) = (10, 20)
+let sum_pair = fn() -> int = first + second
+print(sum_pair())
+
+// Function types over optional/result/enum/tuple, with two
+// signatures that must not collide in the C output.
+fn apply_opt(f: fn(int?) -> int, value: int?) -> int {
+    return f(value)
+}
+fn apply_bool_opt(f: fn(bool?) -> int, value: bool?) -> int {
+    return f(value)
+}
+print(apply_opt(fn(v: int?) -> int = v ?? -1, 9))
+print(apply_opt(fn(v: int?) -> int = v ?? -1, none))
+print(apply_bool_opt(fn(v: bool?) -> int = (v ?? false) ? 1 : 0, true))
+let paint = fn(c: Color) -> str = "paint ${c}"
+print(paint(Color.Blue), paint)
+let wrap = fn(n: int) -> int! = ok(n + 1)
+print(wrap(1), "${wrap(2)}")
+
+// Return through finally stages the value; the finally mutation
+// of the captured cell is still visible afterwards.
+fn staged() -> int {
+    let local = 5
+    let read = fn() -> int = local
+    try {
+        return read()
+    } catch (e) {
+        return -1
+    } finally {
+        local = 99
+        print("staged finally", read())
+    }
+}
+print("staged", staged())
+
+// Break out of a try inside a loop runs finally once, and the
+// closure over the loop variable keeps its own cell.
+let keepers: [fn() -> int] = []
+for i in range(5) {
+    try {
+        keepers = append(keepers, fn() -> int = i * 10)
+        if i == 2 { break }
+    } catch (e) {
+        print("wrong catch")
+    } finally {
+        print("loop finally", i)
+    }
+}
+print(keepers[0](), keepers[1](), keepers[2](), len(keepers))

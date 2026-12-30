@@ -1,0 +1,89 @@
+import "std:math"
+import "std:path"
+import "std:text"
+import "std:color"
+import "std:xml"
+import "std:queue"
+import "std:math"
+
+fn drain_one(q: Queue) -> str {
+    return q.pop() ?? "-"
+}
+
+fn make_queue() -> Queue {
+    let q = queue_new()
+    q.push("y")
+    return q
+}
+
+print(math_mean([]), math_mean([1.0, 2.0, 3.0, 4.0]), math_mean_int([]), math_mean_int([1, 2]))
+print(math_median([]), math_median([3.0, 1.0, 2.0]), math_median([4.0, 1.0, 3.0, 2.0]))
+print(math_variance([]), math_variance([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]), math_stddev([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]))
+print(math_lerp(0.0, 10.0, 0.25), math_lerp(10.0, 0.0, 1.5))
+print(math_is_prime(-7), math_is_prime(0), math_is_prime(1), math_is_prime(2), math_is_prime(3), math_is_prime(4), math_is_prime(97), math_is_prime(91))
+print(math_factorial(0), math_factorial(1), math_factorial(5), math_factorial(-3), math_factorial(20))
+print(path_join("/srv/app", "main.gw"), path_join("/srv/app/", "main.gw"), path_join("", "b"), path_join("a", ""), path_join("", ""))
+print(path_base("/srv/app/main.gw"), path_base("main.gw"), path_base("/"), path_base("a/b/"))
+print(path_dir("/srv/app/main.gw"), path_dir("main.gw"), path_dir("/main.gw"), path_dir("/"))
+print(path_ext("/srv/app/main.gw"), path_ext("main"), path_ext(".hidden"), path_ext("a.tar.gz"), path_ext("a."))
+print(path_stem("/srv/app/main.gw"), path_stem("main"), path_stem(".hidden"), path_stem("a.tar.gz"))
+print(text_slug("Halo Dunia! Gwejh Code"), text_slug("  --A__b--  "), text_slug(""), text_slug("!!!"), text_slug("café au lait"))
+print(text_title("gwejh code"), text_title("  HALO   dunia "), text_title(""))
+print(text_truncate("pemrograman", 7), text_truncate("abc", 3), text_truncate("abcdef", 3), text_truncate("abcdef", 0), text_truncate("ab", 5))
+print(text_word_count("satu dua  tiga"), text_word_count(""), text_word_count("  "))
+print(text_initials("Rina Amelia"), text_initials(""), text_initials("rina amelia putri"))
+print(color_clamp(-5), color_clamp(0), color_clamp(255), color_clamp(300))
+print(color_byte_hex(0), color_byte_hex(15), color_byte_hex(16), color_byte_hex(255), color_byte_hex(999))
+print(color_hex(255, 128, 0), color_hex(-1, 0, 999))
+print(color_digit("ff", 0), color_digit("0a", 1), color_digit("zz", 0))
+print(color_parse("#ff8000"), color_parse("ff8000"), color_parse("#f80"), color_parse(" #FF8000 "))
+print(color_parse(""), color_parse("#ff80"), color_parse("#gggggg"), color_parse("red"))
+print(color_mix("#000000", "#ffffff", 0.0), color_mix("#000000", "#ffffff", 0.5), color_mix("#000000", "#ffffff", 1.0))
+print(color_mix("#ff0000", "#0000ff", 2.0), color_mix("red", "#0000ff", 0.5))
+print(color_brightness(0, 0, 0), color_brightness(255, 255, 255), color_brightness(255, 0, 0))
+print(color_text_on("#ffffff"), color_text_on("#000000"), color_text_on("red"))
+print(xml_escape("<a> & \"b\""), xml_escape("polos"))
+print(xml_unescape("&lt;a&gt; &amp; &quot;b&quot; &apos;c&apos;"))
+print(xml_tag("nama", "Rina & Co"), xml_tag("x", ""))
+print(xml_text("<nama>Rina</nama>", "nama"), xml_text("<a>1</a><b>2</b>", "b"), xml_text("<a>1</a>", "b"))
+print(xml_text("<a>x &amp; y</a>", "a"))
+print(lower("Halo É ABC"), upper("halo é abc"), trim(" \t halo \n "))
+print(ord("A"), ord("é"), ord(""), substr("héllo", 1, 3), index_of("ééx", "x"), index_of("halo", "z"))
+print(split_ws(" satu  dua\ttiga\nempat "), split_ws(""), replace("halo halo", "halo", "hai"), sqrt(2.0), sqrt(-1.0))
+let q = queue_new()
+print(q.empty(), q.size(), q.pop() ?? "kosong", q)
+q.push("satu")
+q.push("dua")
+print(q.empty(), q.size(), q.items, q.head)
+print(q.pop() ?? "-", q.size(), q)
+let alias = q
+alias.push("tiga")
+print(q.size(), drain_one(q), q.size())
+print(make_queue().pop() ?? "-")
+let lit = Queue{items: ["a", "b"], head: 1}
+print(lit.pop() ?? "-", lit.size(), lit)
+let lit2 = Queue{items: ["z"]}
+print(lit2.pop() ?? "-", lit2.head)
+let a = queue_new()
+let b = queue_new()
+a.push("x")
+b.push("x")
+print(a == b, a != b, a)
+b.push("y")
+print(a == b, a != b)
+let c: Queue = queue_new()
+c.push("m")
+c.head = 1
+print(c.size(), c)
+c.items = ["z", "y"]
+print(c.pop() ?? "-", c)
+c.head += 0
+print(c.head, c.empty())
+let big = queue_new()
+for i in range(2100) {
+    big.push("x" + str(i))
+}
+for i in range(1500) {
+    big.pop()
+}
+print(big.head, len(big.items), big.size(), big.pop() ?? "-")

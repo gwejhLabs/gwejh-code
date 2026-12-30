@@ -1,0 +1,5 @@
+fn consume(xs: [int]) -> int = sum(xs)
+let data = [1, 2]
+let i = 0
+while i < 2 { print(consume(move data)) i += 1 }
+print(i)

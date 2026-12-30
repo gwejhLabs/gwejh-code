@@ -1,4 +1,4 @@
-## Version 1.6.8 — GC pacing, grouped marking, fuzzy/glob, Wasm float maps
+## Version 1.6.9 — GC pacing, grouped marking, fuzzy/glob, Wasm float maps
 
 The collector paces itself against the live heap instead of
 rescanning every 32 MiB, and marking groups objects by arena
@@ -321,3 +321,12 @@ recursion.
   aarch64 in the toolchain sysroot.
 - Versioning: starting at 1.3.0, the last number increments; after
   1.3.9 comes 1.4.0, after 1.9.9 comes 2.0.0.
+
+## What is new in 1.6.9
+
+The self-hosted C emitter in `selfhost/emit.gw` now handles
+records, maps, enums, closures, exceptions, generics, async
+code, std: imports, FFI, bytes, and inheritance. Run
+`sh selfhost/check-emit.sh` to see 60 positive cases match
+`gw run` exactly and 44 negative cases rejected clearly.
+The fixed point is not reached yet: bootstrap stage 2 is 2/5.

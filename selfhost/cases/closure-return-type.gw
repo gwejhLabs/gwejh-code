@@ -1,0 +1,2 @@
+let f = fn(x: int) -> str = x
+print(f(1))

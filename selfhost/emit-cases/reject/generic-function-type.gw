@@ -1,0 +1,2 @@
+fn apply[T, U](x: T, f: fn(T) -> U) -> U = f(x)
+print(apply(21, fn(x: int) -> int = x * 2))

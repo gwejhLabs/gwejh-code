@@ -1,0 +1,23 @@
+// Combined lanes: const (also as a record field default), record
+// with a method, map builtins, runtime builtins, args/write_str/exit.
+const BASE: int = 40
+const LABEL: str = " pt "
+record Point {
+    x: int = BASE,
+    y: int = 2,
+    fn sum() -> int { return self.x + self.y }
+}
+fn scores(p: Point) -> {str: int} {
+    return {"x": p.x, "sum": p.sum()}
+}
+let p = Point{}
+let m = scores(p)
+m["args"] = len(args())
+print(p, p.sum(), m, map_has(m, "x"), "sum" in m)
+print(trim(LABEL), upper("ok"), replace("a-b", "-", "+"), args())
+let pts = concat([p], [Point{x: 1}])
+print(pts, slice(pts, 1, 2), array_index(pts, p), str(p))
+write_str("no-newline")
+print(" <- write_str")
+exit(0)
+print("not printed")

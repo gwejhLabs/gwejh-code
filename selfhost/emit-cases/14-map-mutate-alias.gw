@@ -1,0 +1,29 @@
+let m = {"a": 1, "b": 2}
+let alias = m
+alias["c"] = 3
+m["a"] = 10
+print(m)
+print(alias)
+m["a"] += 5
+m["a"] -= 3
+m["a"] *= 2
+m["b"] = 7
+m["b"] /= 2
+m["b"] %= 2
+print(m, alias)
+let words = {"greet": "ha"}
+words["greet"] += "lo"
+words["bye"] = "da"
+print(words)
+let vals = {"x": 1.5}
+vals["x"] += 0.5
+vals["x"] *= 2.0
+vals["x"] /= 4.0
+vals["x"] %= 0.75
+print(vals)
+print(map_del(m, "b"), map_del(m, "missing"))
+print(m)
+m["b"] = 20
+print(m)
+print(map_clear(alias))
+print(m, len(m), alias)

@@ -1,0 +1,102 @@
+import "std:queue"
+import "std:math"
+
+enum Color { Red, Green, Blue }
+
+record Point {
+    x: int,
+    y: int = 7
+    fn moved(dx: int) -> Point = Point{x: self.x + dx, y: self.y}
+}
+
+record Holder {
+    counts: {str: int},
+    maybe: int?,
+    color: Color,
+    apply: fn(int) -> int,
+    origin: Point,
+    tags: [Color]
+}
+
+record Animal {
+    label: str,
+    fn speak() -> str = "..."
+}
+
+record Dog extends Animal {
+    fn speak() -> str = "guk"
+}
+
+fn identity[T](value: T) -> T = value
+
+record Box[T] {
+    value: T
+}
+
+async fn compute(n: int) -> int {
+    try {
+        if n < 0 { throw "negative" }
+        return n * 2
+    } catch (e) {
+        print("caught", e)
+        return -1
+    }
+}
+
+let holder = Holder{counts: {"a": 1, "b": 2}, maybe: 41,
+    color: Color.Green, apply: fn(v: int) -> int = v + 1,
+    origin: Point{x: 3}, tags: [Color.Red, Color.Blue]}
+print(holder.counts["b"], holder.maybe ?? 0, holder.color,
+    (holder.apply)(9), holder.origin, holder.tags)
+
+let by_point: {str: Point} = {"p": Point{x: 1}, "q": Point{x: 2, y: 3}}
+print(by_point, by_point["q"].x, map_values(by_point))
+by_point["r"] = Point{x: 9}
+print(map_keys(by_point), by_point == by_point)
+
+let by_color: {str: Color} = {"warm": Color.Red, "cool": Color.Blue}
+print(by_color, by_color["warm"], map_values(by_color))
+
+let counter = {"n": 10}
+let point = Point{x: 5}
+let bump = fn() -> int {
+    counter["n"] += 1
+    point.x += 1
+    return counter["n"] + point.x
+}
+print(bump(), bump(), counter, point)
+
+print(identity(Point{x: 4}), identity(Color.Blue))
+let boxed_point = Box[Point]{value: Point{x: 8}}
+print(boxed_point, boxed_point.value.x)
+let plain_box = Point{x: 1}
+print(plain_box.moved(2))
+
+let animals: [Animal] = [Dog{label: "Bimo"}, Animal{label: "generic"}]
+for animal in animals { print(animal.speak(), animal.label) }
+let by_animal: {str: Animal} = {"dog": Dog{label: "Rex"}}
+print(by_animal["dog"].speak())
+
+let queue = queue_new()
+queue.push("first")
+queue.push("second")
+print(queue, queue.size(), queue.pop() ?? "empty")
+let queue_holder = Holder{counts: {}, maybe: none, color: Color.Red,
+    apply: fn(v: int) -> int = v, origin: Point{x: 0}, tags: []}
+print(queue_holder.maybe ?? -1, queue_holder.counts)
+
+let data = bytes("hi")
+print(data, len(data), data[0], append(data, 33), str(data))
+let by_bytes: {str: bytes} = {"raw": data}
+print(by_bytes, by_bytes["raw"][1])
+
+print(await compute(21), await compute(-1))
+let spawned = spawn(fn() -> int {
+    try {
+        throw 7
+    } catch (e: int) {
+        return e + 1
+    }
+})
+print(await spawned)
+print(math_mean([1.0, 2.0, 3.0]))

@@ -1,9 +1,6 @@
 # Self-hosting parity inventory
 
-Measured 2026-12-30 against the 1.6.7 (baseline; 1.6.8 closed the array/float emitter gaps and declaration checker gaps below) tree (`./gw --version` prints
-`Gwejh Code 1.6.7`). Nothing in this file is a target or a promise; every
-number below came from running the commands in the method section and
-recording the exit code and first output line.
+Measured 2026-12-30 for 1.6.9 with `sh selfhost/measure-parity.sh`: emitter pass=8 reject=28 wrong=0 skip=4 of 36 measured examples; checker agree=40 disagree=0 of 40. Emit corpus: 60 positive cases match `gw run` byte for byte, 44 negative cases rejected clearly. Bootstrap stage 2 is 2/5; fixed point not reached. Nothing in this file is a target or a promise; every number below came from running the commands in the method section and recording the exit code and first output line.
 
 ## Method
 

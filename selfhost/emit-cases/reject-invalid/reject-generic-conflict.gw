@@ -1,0 +1,2 @@
+fn same[T](a: T, b: T) -> T = a
+print(same(1, "x"))

@@ -1,0 +1,17 @@
+// File under /tmp with a unique name: write truncates, append
+// adds, read returns contents as-is; write_str has no newline;
+// exit(0) stops the program on both paths.
+let path = "/tmp/gw169d-emit-case.txt"
+print(write_file(path, "halo\nbaris2"))
+print(read_file(path))
+print(append_file(path, "!"))
+print(read_file(path))
+print(write_file("/tmp/gw169d-tidak-ada-dir-xyz/f.txt", "x"),
+    append_file("/tmp/gw169d-tidak-ada-dir-xyz/f.txt", "x"))
+print(is_file(path), is_dir(path), is_dir("/tmp"), exists(path),
+    exists("/tmp/gw169d-tidak-ada-xyz"))
+write_str("tanpa newline")
+print(" <- sesudah write_str")
+print("sebelum exit")
+exit(0)
+print("tidak tercetak")

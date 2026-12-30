@@ -1,0 +1,15 @@
+// Imported declarations only: consts and functions. is_even calls
+// is_odd from sub/helper.gw (cross-file mutual recursion).
+import "sub/helper.gw"
+
+const LIMIT: int = 42
+const GREETING: str = "from lib"
+
+fn is_even(n: int) -> bool {
+    if n == 0 { return true }
+    return is_odd(n - 1)
+}
+
+fn hello() -> str {
+    return GREETING + " " + helper_name()
+}
