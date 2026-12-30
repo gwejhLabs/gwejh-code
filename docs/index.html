@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
-<title>Gwejh Code — a small language writing its own compiler</title>
+<title>Gwejh Code — a statically typed language with one static executable</title>
 <meta name="description" content="Gwejh Code 1.7.3: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Gwejh Code">
-<meta property="og:title" content="Gwejh Code — a small language writing its own compiler">
+<meta property="og:title" content="Gwejh Code — a statically typed language with one static executable">
 <meta property="og:description" content="A statically typed language for Linux x86-64 CLI programs. One build, one static executable.">
 <meta property="og:url" content="https://gwejhlabs.github.io/gwejh-code/">
 <meta property="og:image" content="https://gwejhlabs.github.io/gwejh-code/og-winter.png">
@@ -19,7 +19,7 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="GWEJH CODE wordmark with a G prompt mark on a blue blueprint background">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Gwejh Code — a small language writing its own compiler">
+<meta name="twitter:title" content="Gwejh Code — a statically typed language with one static executable">
 <meta name="twitter:description" content="A statically typed language for Linux x86-64 CLI programs. One build, one static executable.">
 <meta name="twitter:image" content="https://gwejhlabs.github.io/gwejh-code/og-winter.png">
 <style>
@@ -276,10 +276,10 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <div>
 <p class="kicker" data-id="Bahasa pemrograman · berkas .gw · compiler gw"
 data-en="A programming language · .gw files · the gw compiler">A programming language · .gw files · the gw compiler</p>
-<h1><span data-id="Bahasa kecil yang sedang menulis"
-data-en="A small language that is writing">A small language that is writing</span>
-<em data-id="compiler-nya sendiri."
-data-en="its own compiler.">its own compiler.</em></h1>
+<h1><span data-id="Tulis program CLI. Kirim"
+data-en="Write CLI programs. Ship">Write CLI programs. Ship</span>
+<em data-id="satu executable statis."
+data-en="one static executable.">one static executable.</em></h1>
 <p class="lead"
 data-id="Gwejh Code adalah bahasa bertipe statis untuk program baris perintah di Linux x86-64. Satu build menghasilkan satu executable statis yang bisa disalin ke mesin lain dan langsung jalan."
 data-en="Gwejh Code is a statically typed language for command-line programs on Linux x86-64. One build produces one static executable you can copy to another machine and run as-is.">Gwejh Code is a statically typed language for command-line programs on Linux x86-64. One build produces one static executable you can copy to another machine and run as-is.</p>
@@ -325,8 +325,8 @@ data-en="A record with a method and a field default, a rest parameter, and a com
 <section aria-labelledby="ledger-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§1</span>
-<h2 id="ledger-h" data-id="Keadaan saat ini, dalam angka"
-data-en="Where it stands, in numbers">Where it stands, in numbers</h2></div>
+<h2 id="ledger-h" data-id="Rilis 1.7.3"
+data-en="Release 1.7.3">Release 1.7.3</h2></div>
 <div class="table-scroll">
 <table class="ledger">
 <caption data-id="Angka dari rilis 1.7.3 dan skrip pemeriksa di repositori."
@@ -356,11 +356,11 @@ data-en="Size of a --release executable for a small program. Programs that use m
 <a id="language-anchor"></a><section id="language" aria-labelledby="language-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§2</span>
-<h2 id="language-h" data-id="Bahasa ini isinya apa"
-data-en="What is in the language">What is in the language</h2></div>
+<h2 id="language-h" data-id="Bahasa"
+data-en="Language">Language</h2></div>
 <p class="sec-intro"
-data-id="Daftar ini mengikuti README repositori. Yang tidak ada di daftar ini memang belum ada, dan batasnya ditulis di bagian status."
-data-en="This list follows the repository README. What is not on it does not exist yet, and the limits are written down in the status section.">This list follows the repository README. What is not on it does not exist yet, and the limits are written down in the status section.</p>
+data-id="Daftar ini mengikuti README repositori. Batas saat ini tercantum di bagian Batas saat ini."
+data-en="This list follows the repository README. Current limitations are listed under Current limits.">This list follows the repository README. Current limitations are listed under Current limits.</p>
 <div class="defs">
 <div class="def">
 <h3 data-id="Tipe" data-en="Types">Types</h3>
@@ -385,8 +385,8 @@ data-en="functions as values, and lambdas that capture variables by reference.">
 <span data-id="memindahkan nilai; pemakaian sesudahnya error kompilasi"
 data-en="transfers a value; using it afterwards is a compile error">transfers a value; using it afterwards is a compile error</span>
 <code>E231</code>. <code>borrow xs</code>
-<span data-id="membaca tanpa memindahkan. Pemeriksaannya definite-move saja, tanpa lifetime, dan batas itu diakui apa adanya."
-data-en="reads without moving. The checking is definite-move only, with no lifetimes, and that limit is stated plainly.">reads without moving. The checking is definite-move only, with no lifetimes, and that limit is stated plainly.</span></p>
+<span data-id="membaca tanpa memindahkan. Pemeriksaannya definite-move saja, tanpa lifetime, tanpa analisis lifetime."
+data-en="reads without moving. The checking is definite-move only, with no lifetimes, without lifetime analysis.">reads without moving. The checking is definite-move only, with no lifetimes, without lifetime analysis.</span></p>
 </div>
 <div class="def">
 <h3 data-id="Error satu baris" data-en="One-line errors">One-line errors</h3>
@@ -430,11 +430,11 @@ data-en="manifest and a SHA-256 lockfile, and package code never runs at install
 <section id="selfhost" aria-labelledby="selfhost-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§3</span>
-<h2 id="selfhost-h" data-id="Menulis compiler-nya sendiri, sejauh ini"
-data-en="Writing its own compiler, so far">Writing its own compiler, so far</h2></div>
+<h2 id="selfhost-h" data-id="Pengembangan compiler"
+data-en="Compiler development">Compiler development</h2></div>
 <p class="sec-intro"
-data-id="Folder selfhost/ berisi lexer, parser, checker, dan emitter C yang ditulis dalam Gwejh Code, dipecah jadi modul pendek. Compiler Rust masih bootstrap tahap 1; emitter-nya mencapai titik tetap mengompilasi dirinya sendiri. Tabel ini keadaan sebenarnya, bukan target."
-data-en="The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code, split into short modules. The Rust compiler is still the stage-1 bootstrap; the emitter reaches a fixed point compiling itself. This table is the actual state, not a target.">The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code, split into short modules. The Rust compiler is still the stage-1 bootstrap; the emitter reaches a fixed point compiling itself. This table is the actual state, not a target.</p>
+data-id="Folder selfhost/ berisi lexer, parser, checker, dan emitter C yang ditulis dalam Gwejh Code, dipecah jadi modul pendek. Compiler Rust masih bootstrap tahap 1; emitter-nya mencapai titik tetap mengompilasi dirinya sendiri. Tabel di bawah mencatat cakupan saat ini."
+data-en="The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code, split into short modules. The Rust compiler is still the stage-1 bootstrap; the emitter reaches a fixed point compiling itself. The table below records the current coverage.">The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code, split into short modules. The Rust compiler is still the stage-1 bootstrap; the emitter reaches a fixed point compiling itself. The table below records the current coverage.</p>
 <div class="table-scroll">
 <table>
 <thead><tr>
@@ -476,11 +476,11 @@ data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + c
 <section id="benchmark" aria-labelledby="bench-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§4</span>
-<h2 id="bench-h" data-id="Benchmark, termasuk yang kalah"
-data-en="Benchmarks, including the losses">Benchmarks, including the losses</h2></div>
+<h2 id="bench-h" data-id="Performa"
+data-en="Performance">Performance</h2></div>
 <p class="sec-intro"
 data-id="Lima beban yang sama di beberapa bahasa, checksum keluaran diverifikasi sama. Angka di bawah dari pengukuran 1.7.2, build --release. PHP dan Blood tidak terpasang di mesin lab, jadi dilewati."
-data-en="The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.7.2 measurement, --release build. PHP and Blood were not installed on the lab machine and were skipped.">The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.6.7 measurement, --release build.</p>
+data-en="The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.7.2 measurement, --release build. PHP and Blood were not installed on the lab machine and were skipped.">The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.7.2 measurement, --release build.</p>
 <div class="table-scroll">
 <table>
 <caption data-id="Median 15 kali jalan proses utuh termasuk startup, milidetik, di VPS lab yang sedang berbeban. Lebih kecil lebih baik. Tanda — berarti tidak diukur pada beban itu."
@@ -492,26 +492,26 @@ data-en="Median of 15 whole-process runs including startup, milliseconds, on a l
 </tr></thead>
 <tbody>
 <tr><td>fib(32) <span data-id="rekursif" data-en="recursive">recursive</span></td>
-<td class="num"><span class="win">13,4</span></td><td class="num">34,9</td>
-<td class="num">750,7</td><td class="num">354,3</td><td class="num"><span class="win">13,4</span></td></tr>
-<tr><td>append 500rb int + sum</td>
-<td class="num"><span class="win">8,9</span></td><td class="num">36,1</td>
-<td class="num">134,9</td><td class="num">337,7</td><td class="num">10,1</td></tr>
-<tr><td>concat 100rb × 10 char</td>
-<td class="num"><span class="win">4,8</span></td><td class="num">20,9</td>
-<td class="num">54,5</td><td class="num">281,3</td><td class="num">6,0</td></tr>
+<td class="num"><span class="win">13.4</span></td><td class="num">34.9</td>
+<td class="num">750.7</td><td class="num">354.3</td><td class="num"><span class="win">13.4</span></td></tr>
+<tr><td>append 500k integers + sum</td>
+<td class="num"><span class="win">8.9</span></td><td class="num">36.1</td>
+<td class="num">134.9</td><td class="num">337.7</td><td class="num">10.1</td></tr>
+<tr><td>concatenate 100k × 10 characters</td>
+<td class="num"><span class="win">4.8</span></td><td class="num">20.9</td>
+<td class="num">54.5</td><td class="num">281.3</td><td class="num">6.0</td></tr>
 <tr><td>regex find-all 63 KB × 30</td>
-<td class="num"><span class="win">53,4</span></td><td class="num">358,2</td>
-<td class="num">209,2</td><td class="num">334,5</td><td class="num lose">—</td></tr>
-<tr><td>map 100rb insert + lookup</td>
-<td class="num"><span class="win">56,4</span></td><td class="num">125,1</td>
-<td class="num">219,0</td><td class="num">411,1</td><td class="num">147,9</td></tr>
+<td class="num"><span class="win">53.4</span></td><td class="num">358.2</td>
+<td class="num">209.2</td><td class="num">334.5</td><td class="num lose">—</td></tr>
+<tr><td>map: 100k inserts + lookups</td>
+<td class="num"><span class="win">56.4</span></td><td class="num">125.1</td>
+<td class="num">219.0</td><td class="num">411.1</td><td class="num">147.9</td></tr>
 </tbody>
 </table>
 </div>
 <div class="note">
-<p data-id="Bacaan jujurnya: pada pengukuran 1.7.2 ini gw --release di depan Go, Python, dan Node di semua beban terukur, seri dengan Rust di fib, dan di depan Rust di append/concat/map pada jalan ini. PHP dan Blood tidak terpasang jadi tidak diukur. Itu saja klaimnya."
-data-en="The honest reading: in this 1.7.2 measurement gw --release is ahead of Go, Python, and Node on every measured workload, ties Rust on fib, and is ahead of Rust on append/concat/map in this run. PHP and Blood were not installed and were not measured. That is the whole claim.">The honest reading: in this 1.7.2 measurement gw --release is ahead of Go, Python, and Node on every measured workload, ties Rust on fib, and is ahead of Rust on append/concat/map in this run. PHP and Blood were not installed and were not measured. That is the whole claim.</p>
+<p data-id="Pada pengukuran ini, gw --release lebih cepat dari Go, Python, dan Node di kelima beban, seri dengan Rust di fib(32), dan lebih cepat dari Rust pada append, concat, dan operasi map. PHP dan Blood tidak terpasang di mesin lab, jadi tidak diukur."
+data-en="In this run, gw --release was faster than Go, Python, and Node on all five workloads, tied Rust on fib(32), and was faster than Rust on append, concatenation, and map operations. PHP and Blood were not installed on the lab machine, so they were not measured.">In this run, gw --release was faster than Go, Python, and Node on all five workloads, tied Rust on fib(32), and was faster than Rust on append, concatenation, and map operations. PHP and Blood were not installed on the lab machine, so they were not measured.</p>
 <p><span data-id="Mesin lab dipakai bersama, jadi angka absolut bergeser antarjalan. Ulangi di mesinmu:"
 data-en="The lab machine is shared, so absolute numbers shift between runs. Repeat it on your machine:">The lab machine is shared, so absolute numbers shift between runs. Repeat it on your machine:</span>
 <code>python3 benchmark/perf.py --runs 15</code></p>
@@ -522,8 +522,8 @@ data-en="The lab machine is shared, so absolute numbers shift between runs. Repe
 <a id="instalasi"></a><section id="installation" aria-labelledby="installation-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§5</span>
-<h2 id="installation-h" data-id="Instalasi: build dari sumber"
-data-en="Install: build from source">Install: build from source</h2></div>
+<h2 id="installation-h" data-id="Instalasi"
+data-en="Installation">Installation</h2></div>
 <p class="sec-intro"
 data-id="Belum ada unduhan siap pakai. Perlu Linux x86-64, Rust/Cargo 1.77 atau lebih baru, GCC, binutils, dan GNU Make. TinyCC dan sumber musl sudah terbundel di vendor/, dan compiler tidak punya dependensi crate eksternal."
 data-en="There is no prebuilt download yet. You need Linux x86-64, Rust/Cargo 1.77 or newer, GCC, binutils, and GNU Make. TinyCC and the musl sources are vendored under vendor/, and the compiler has no external crate dependencies.">There is no prebuilt download yet. You need Linux x86-64, Rust/Cargo 1.77 or newer, GCC, binutils, and GNU Make. TinyCC and the musl sources are vendored under vendor/, and the compiler has no external crate dependencies.</p>
@@ -546,8 +546,8 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 <section id="status" aria-labelledby="status-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§6</span>
-<h2 id="status-h" data-id="Batas yang masih berlaku"
-data-en="Limits that still apply">Limits that still apply</h2></div>
+<h2 id="status-h" data-id="Batas saat ini"
+data-en="Current limits">Current limits</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
 <span data-id="1.7.3 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows hanya frontend."
@@ -605,7 +605,7 @@ data-en="Use, modify, and distribute, including commercially, with the license n
 <section id="faq" aria-labelledby="faq-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§8</span>
-<h2 id="faq-h" data-id="Pertanyaan yang wajar" data-en="Fair questions">Fair questions</h2></div>
+<h2 id="faq-h" data-id="Pertanyaan" data-en="Questions">Questions</h2></div>
 <details>
 <summary data-id="Kenapa sintaksnya dibuat sempit?"
 data-en="Why keep the syntax narrow?">Why keep the syntax narrow?</summary>
@@ -621,8 +621,8 @@ data-en="No. gw run and gw eval execute the code you give them and are not a san
 <details>
 <summary data-id="Sudah bisa dipakai untuk program sungguhan?"
 data-en="Can it be used for real programs yet?">Can it be used for real programs yet?</summary>
-<p data-id="Untuk program CLI kecil di Linux x86-64, ya, dengan batas yang ditulis di bagian status. Ini rilis awal: belum ada unduhan siap pakai, platform lain belum didukung, dan compiler belum mengompilasi dirinya sendiri."
-data-en="For small CLI programs on Linux x86-64, yes, within the limits written in the status section. This is an early release: no prebuilt download, no other platforms yet, and the compiler does not compile itself yet.">For small CLI programs on Linux x86-64, yes, within the limits written in the status section. This is an early release: no prebuilt download, no other platforms yet, and the compiler does not compile itself yet.</p>
+<p data-id="Ya, untuk program CLI kecil, terutama di Linux x86-64. macOS bisa membangun dan menjalankan program lewat compiler C sistem; Windows saat ini hanya mendukung perintah frontend. Belum ada unduhan siap pakai. Compiler self-hosted gwc membangun dirinya sampai titik tetap sesudah bootstrap Rust pertama, tetapi cakupannya subset bahasa dan belum menggantikan gw."
+data-en="Yes, for small CLI programs, primarily on Linux x86-64. macOS can build and run programs through the system C compiler; Windows currently supports frontend commands only. There is no prebuilt download yet. The self-hosted compiler, gwc, builds itself to a fixed point after the initial Rust bootstrap, but it covers a subset of the language and does not yet replace gw.">Yes, for small CLI programs, primarily on Linux x86-64. macOS can build and run programs through the system C compiler; Windows currently supports frontend commands only. There is no prebuilt download yet. The self-hosted compiler, gwc, builds itself to a fixed point after the initial Rust bootstrap, but it covers a subset of the language and does not yet replace gw.</p>
 </details>
 <details>
 <summary data-id="Bagaimana AI memakai bahasa ini?"
@@ -637,8 +637,8 @@ data-en="prints a runnable syntax summary that works as context. One-line errors
 <section id="project" aria-labelledby="project-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§9</span>
-<h2 id="project-h" data-id="Proyek ini, angka langsung dari GitHub"
-data-en="This project, live from GitHub">This project, live from GitHub</h2></div>
+<h2 id="project-h" data-id="Proyek"
+data-en="Project">Project</h2></div>
 <p class="sec-intro" data-id="Bintang, bahasa, dan tim diambil langsung dari API publik GitHub saat halaman dibuka. Angka cadangan di bawah adalah potret terverifikasi 30 Des 2026 kalau API tidak terjangkau."
 data-en="Stars, languages, and the team are fetched live from the public GitHub API when this page opens. The fallback figures below are a verified snapshot from 30 Dec 2026 if the API is unreachable.">Stars, languages, and the team are fetched live from the public GitHub API when this page opens. The fallback figures below are a verified snapshot from 30 Dec 2026 if the API is unreachable.</p>
 <div class="st-grid">
@@ -681,8 +681,8 @@ data-en="Public contributors GitHub records for this repository. Organization me
 <div class="foot-grid">
 <div>
 <a class="wordmark" href="#home">gwejh<b>Code</b></a>
-<p data-id="Bahasa bertipe statis untuk program CLI Linux x86-64, sedang menulis compiler-nya sendiri."
-data-en="A statically typed language for Linux x86-64 CLI programs, writing its own compiler.">A statically typed language for Linux x86-64 CLI programs, writing its own compiler.</p>
+<p data-id="Bahasa bertipe statis untuk program CLI. Build Linux x86-64 menghasilkan satu executable statis."
+data-en="A statically typed language for CLI programs. Linux x86-64 builds produce one static executable.">A statically typed language for CLI programs. Linux x86-64 builds produce one static executable.</p>
 </div>
 <div>
 <h3 data-id="Halaman" data-en="Pages">Pages</h3>
@@ -724,8 +724,8 @@ document.querySelectorAll('[data-id]').forEach(function(el){
 el.textContent=(l==='en'&&el.dataset.en)?el.dataset.en:el.dataset.id;
 });
 document.title=(l==='en')
-?'Gwejh Code — a small language writing its own compiler'
-:'Gwejh Code — bahasa kecil yang sedang menulis compiler-nya sendiri';
+?'Gwejh Code — a statically typed language with one static executable'
+:'Gwejh Code — bahasa bertipe statis dengan satu executable statis';
 }
 function copyInstall(){
 var t=document.getElementById('installcode').textContent;
