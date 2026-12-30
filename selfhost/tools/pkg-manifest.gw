@@ -1,0 +1,397 @@
+// Part of the self-hosted tools: package manifest parsing
+// and rendering, mirroring src/pkg.rs parse_manifest,
+// render_manifest, and the lockfile rendering. Split from
+// pkg.gw along declaration boundaries so each file stays
+// short to read and edit; gwc.gw imports both. Not
+// standalone.
+
+record GwcManifest {
+    name: str,
+    version: str,
+    dep_versions: {str: str},
+    dep_sources: {str: str},
+    error: str
+}
+
+record GwcLocked {
+    versions: {str: str},
+    sources: {str: str},
+    hashes: {str: str},
+    files: {str: int},
+    error: str
+}
+
+record GwcJsonScan {
+    text: str,
+    i: int,
+    error: str
+}
+
+fn gwc_pkg_valid_name(name: str) -> bool {
+    if name == "" || len(name) > 64 { return false }
+    let allowed = "abcdefghijklmnopqrstuvwxyz"
+        + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+    let first = substr(name, 0, 1)
+    if index_of("abcdefghijklmnopqrstuvwxyz"
+        + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", first) < 0 {
+        return false
+    }
+    let i = 0
+    while i < len(name) {
+        if index_of(allowed, substr(name, i, i + 1)) < 0 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn gwc_pkg_valid_version(version: str) -> bool {
+    let allowed = "abcdefghijklmnopqrstuvwxyz"
+        + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.+-"
+    let i = 0
+    while i < len(version) {
+        if index_of(allowed, substr(version, i, i + 1)) < 0 {
+            return false
+        }
+        i += 1
+    }
+    let core = version
+    let dash = index_of(core, "-")
+    if dash >= 0 { core = substr(core, 0, dash) }
+    let plus = index_of(core, "+")
+    if plus >= 0 { core = substr(core, 0, plus) }
+    let parts = split(core, ".")
+    if len(parts) != 3 { return false }
+    for part in parts {
+        if part == "" { return false }
+        let j = 0
+        while j < len(part) {
+            if index_of("0123456789",
+                substr(part, j, j + 1)) < 0 {
+                return false
+            }
+            j += 1
+        }
+    }
+    return true
+}
+
+fn gwc_pkg_scan_ws(scan: GwcJsonScan) -> void {
+    while scan.i < len(scan.text) {
+        let ch = substr(scan.text, scan.i, scan.i + 1)
+        if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
+            scan.i += 1
+        } else {
+            break
+        }
+    }
+}
+
+fn gwc_pkg_scan_peek(scan: GwcJsonScan) -> str {
+    gwc_pkg_scan_ws(scan)
+    if scan.i >= len(scan.text) { return "" }
+    return substr(scan.text, scan.i, scan.i + 1)
+}
+
+fn gwc_pkg_scan_expect(scan: GwcJsonScan, want: str) -> bool {
+    if gwc_pkg_scan_peek(scan) == want {
+        scan.i += 1
+        return true
+    }
+    scan.error = "E_PKG manifest: expected '" + want + "'"
+    return false
+}
+
+// Next JSON string as [value], or [] with scan.error set.
+fn gwc_pkg_scan_string(scan: GwcJsonScan) -> [str] {
+    let empty: [str] = []
+    gwc_pkg_scan_ws(scan)
+    let parsed = gwc_json_read_string(scan.text, scan.i)
+    if len(parsed) == 0 {
+        if scan.i >= len(scan.text)
+            || substr(scan.text, scan.i, scan.i + 1) != "\"" {
+            scan.error = "E_PKG manifest: expected '\"'"
+        } else {
+            scan.error = "E_PKG manifest: unterminated string"
+        }
+        return empty
+    }
+    let next = parse_int_try(parsed[1])
+    scan.i = next[0]
+    return [parsed[0]]
+}
+
+fn gwc_pkg_scan_skip(scan: GwcJsonScan) -> bool {
+    let ch = gwc_pkg_scan_peek(scan)
+    if ch == "" {
+        scan.error = "E_PKG manifest: unexpected end"
+        return false
+    }
+    if ch == "\"" {
+        return len(gwc_pkg_scan_string(scan)) == 1
+    }
+    if ch == "{" {
+        scan.i += 1
+        if gwc_pkg_scan_peek(scan) == "}" {
+            scan.i += 1
+            return true
+        }
+        while true {
+            if len(gwc_pkg_scan_string(scan)) == 0 {
+                return false
+            }
+            if !gwc_pkg_scan_expect(scan, ":") { return false }
+            if !gwc_pkg_scan_skip(scan) { return false }
+            if gwc_pkg_scan_peek(scan) == "," {
+                scan.i += 1
+            } else {
+                return gwc_pkg_scan_expect(scan, "}")
+            }
+        }
+    }
+    if ch == "[" {
+        scan.i += 1
+        if gwc_pkg_scan_peek(scan) == "]" {
+            scan.i += 1
+            return true
+        }
+        while true {
+            if !gwc_pkg_scan_skip(scan) { return false }
+            if gwc_pkg_scan_peek(scan) == "," {
+                scan.i += 1
+            } else {
+                return gwc_pkg_scan_expect(scan, "]")
+            }
+        }
+    }
+    while scan.i < len(scan.text) {
+        let cur = substr(scan.text, scan.i, scan.i + 1)
+        if cur == "," || cur == "}" || cur == "]" { break }
+        scan.i += 1
+    }
+    return true
+}
+
+// Parse a manifest, mirroring parse_manifest: defaults
+// app/0.1.0, dependencies as a string source or an object
+// with version/source, unknown keys ignored, names and
+// versions validated. On failure error holds the message.
+fn gwc_pkg_parse_manifest(text: str) -> GwcManifest {
+    let dep_versions: {str: str} = {}
+    let dep_sources: {str: str} = {}
+    let manifest = GwcManifest{name: "app", version: "0.1.0",
+        dep_versions: dep_versions, dep_sources: dep_sources,
+        error: ""}
+    let scan = GwcJsonScan{text: text, i: 0, error: ""}
+    if !gwc_pkg_scan_expect(scan, "{") {
+        manifest.error = scan.error
+        return manifest
+    }
+    if gwc_pkg_scan_peek(scan) == "}" {
+        scan.i += 1
+    } else {
+        while true {
+            let key = gwc_pkg_scan_string(scan)
+            if len(key) == 0 {
+                manifest.error = scan.error
+                return manifest
+            }
+            if !gwc_pkg_scan_expect(scan, ":") {
+                manifest.error = scan.error
+                return manifest
+            }
+            if key[0] == "name" || key[0] == "version" {
+                if gwc_pkg_scan_peek(scan) == "\"" {
+                    let value = gwc_pkg_scan_string(scan)
+                    if len(value) == 0 {
+                        manifest.error = scan.error
+                        return manifest
+                    }
+                    if key[0] == "name" {
+                        manifest.name = value[0]
+                    } else {
+                        manifest.version = value[0]
+                    }
+                } else if !gwc_pkg_scan_skip(scan) {
+                    manifest.error = scan.error
+                    return manifest
+                }
+            } else if key[0] == "dependencies"
+                && gwc_pkg_scan_peek(scan) == "{" {
+                scan.i += 1
+                if gwc_pkg_scan_peek(scan) == "}" {
+                    scan.i += 1
+                } else {
+                    while true {
+                        let dep_name = gwc_pkg_scan_string(scan)
+                        if len(dep_name) == 0 {
+                            manifest.error = scan.error
+                            return manifest
+                        }
+                        if !gwc_pkg_valid_name(dep_name[0]) {
+                            manifest.error = "E_PKG bad package name '"
+                                + dep_name[0] + "'"
+                            return manifest
+                        }
+                        if !gwc_pkg_scan_expect(scan, ":") {
+                            manifest.error = scan.error
+                            return manifest
+                        }
+                        let dep_version = "*"
+                        let dep_source = ""
+                        let dep_peek = gwc_pkg_scan_peek(scan)
+                        if dep_peek == "\"" {
+                            let dep_value = gwc_pkg_scan_string(scan)
+                            if len(dep_value) == 0 {
+                                manifest.error = scan.error
+                                return manifest
+                            }
+                            dep_source = dep_value[0]
+                        } else if dep_peek == "{" {
+                            scan.i += 1
+                            if gwc_pkg_scan_peek(scan) == "}" {
+                                scan.i += 1
+                            } else {
+                                while true {
+                                    let field = gwc_pkg_scan_string(scan)
+                                    if len(field) == 0 {
+                                        manifest.error = scan.error
+                                        return manifest
+                                    }
+                                    if !gwc_pkg_scan_expect(scan, ":") {
+                                        manifest.error = scan.error
+                                        return manifest
+                                    }
+                                    if gwc_pkg_scan_peek(scan) == "\"" {
+                                        let field_value =
+                                            gwc_pkg_scan_string(scan)
+                                        if len(field_value) == 0 {
+                                            manifest.error = scan.error
+                                            return manifest
+                                        }
+                                        if field[0] == "version" {
+                                            dep_version = field_value[0]
+                                        }
+                                        if field[0] == "source" {
+                                            dep_source = field_value[0]
+                                        }
+                                    } else if !gwc_pkg_scan_skip(scan) {
+                                        manifest.error = scan.error
+                                        return manifest
+                                    }
+                                    if gwc_pkg_scan_peek(scan) == "," {
+                                        scan.i += 1
+                                    } else {
+                                        break
+                                    }
+                                }
+                                if !gwc_pkg_scan_expect(scan, "}") {
+                                    manifest.error = scan.error
+                                    return manifest
+                                }
+                            }
+                        } else {
+                            manifest.error = "E_PKG dependency '"
+                                + dep_name[0]
+                                + "' must be a string or object"
+                            return manifest
+                        }
+                        if dep_source == "" {
+                            manifest.error = "E_PKG dependency '"
+                                + dep_name[0] + "' has no source"
+                            return manifest
+                        }
+                        if dep_version != "*"
+                            && !gwc_pkg_valid_version(dep_version) {
+                            manifest.error = "E_PKG dependency '"
+                                + dep_name[0] + "' bad version '"
+                                + dep_version + "'"
+                            return manifest
+                        }
+                        manifest.dep_versions[dep_name[0]] = dep_version
+                        manifest.dep_sources[dep_name[0]] = dep_source
+                        if gwc_pkg_scan_peek(scan) == "," {
+                            scan.i += 1
+                        } else {
+                            break
+                        }
+                    }
+                    if !gwc_pkg_scan_expect(scan, "}") {
+                        manifest.error = scan.error
+                        return manifest
+                    }
+                }
+            } else if !gwc_pkg_scan_skip(scan) {
+                manifest.error = scan.error
+                return manifest
+            }
+            if gwc_pkg_scan_peek(scan) == "," {
+                scan.i += 1
+            } else {
+                break
+            }
+        }
+        if !gwc_pkg_scan_expect(scan, "}") {
+            manifest.error = scan.error
+            return manifest
+        }
+    }
+    if !gwc_pkg_valid_name(manifest.name) {
+        manifest.error = "E_PKG bad package name '"
+            + manifest.name + "'"
+        return manifest
+    }
+    if !gwc_pkg_valid_version(manifest.version) {
+        manifest.error = "E_PKG bad version '"
+            + manifest.version + "'"
+        return manifest
+    }
+    return manifest
+}
+
+fn gwc_pkg_esc(text: str) -> str {
+    return replace(replace(text, "\\", "\\\\"), "\"", "\\\"")
+}
+
+fn gwc_pkg_render_manifest(manifest: GwcManifest) -> str {
+    let out = "{\n  \"name\": \"" + gwc_pkg_esc(manifest.name)
+        + "\",\n  \"version\": \""
+        + gwc_pkg_esc(manifest.version)
+        + "\",\n  \"dependencies\": {"
+    let names = sort(map_keys(manifest.dep_sources))
+    let i = 0
+    for dep_name in names {
+        if i > 0 { out = out + "," }
+        out = out + "\n    \"" + gwc_pkg_esc(dep_name)
+            + "\": { \"version\": \""
+            + gwc_pkg_esc(manifest.dep_versions[dep_name])
+            + "\", \"source\": \""
+            + gwc_pkg_esc(manifest.dep_sources[dep_name])
+            + "\" }"
+        i += 1
+    }
+    if len(names) > 0 { out = out + "\n" }
+    return out + "  }\n}\n"
+}
+
+fn gwc_pkg_render_lock(locked: GwcLocked) -> str {
+    let out = "{\n  \"lockfile\": 1,\n  \"packages\": {"
+    let names = sort(map_keys(locked.hashes))
+    let i = 0
+    for pkg_name in names {
+        if i > 0 { out = out + "," }
+        out = out + "\n    \"" + gwc_pkg_esc(pkg_name)
+            + "\": { \"version\": \""
+            + gwc_pkg_esc(locked.versions[pkg_name])
+            + "\", \"source\": \""
+            + gwc_pkg_esc(locked.sources[pkg_name])
+            + "\", \"sha256\": \"" + locked.hashes[pkg_name]
+            + "\", \"files\": " + str(locked.files[pkg_name])
+            + " }"
+        i += 1
+    }
+    if len(names) > 0 { out = out + "\n" }
+    return out + "  }\n}\n"
+}
+

@@ -1,0 +1,229 @@
+// Part of the self-hosted tools (fmt, pkg, lsp): shared JSON
+// string helpers. Split along declaration boundaries so each
+// file stays short to read and edit; gwc.gw imports every module
+// in order. Not standalone: gwc_write_err lives in gwc.gw.
+//
+// The JSON helpers mirror the Rust tools' deliberately small
+// reader: find a "key", then read the string after its colon.
+// They are not a general JSON parser.
+
+// Escape a string for inclusion inside a JSON string literal,
+// mirroring tools.rs json_escape.
+fn gwc_json_escape(text: str) -> str {
+    let out = ""
+    let i = 0
+    while i < len(text) {
+        let ch = substr(text, i, i + 1)
+        let code = ord(ch)
+        if ch == "\"" {
+            out = out + "\\\""
+        } else if ch == "\\" {
+            out = out + "\\\\"
+        } else if ch == "\n" {
+            out = out + "\\n"
+        } else if ch == "\r" {
+            out = out + "\\r"
+        } else if ch == "\t" {
+            out = out + "\\t"
+        } else if code < 32 {
+            out = out + "\\u00" + gwc_hex2(code)
+        } else {
+            out = out + ch
+        }
+        i += 1
+    }
+    return out
+}
+
+// Two lowercase hex digits for a byte value.
+fn gwc_hex2(value: int) -> str {
+    let digits = "0123456789abcdef"
+    let hi = value / 16
+    let lo = value % 16
+    return substr(digits, hi, hi + 1) + substr(digits, lo, lo + 1)
+}
+
+// Value of one hex digit, or -1.
+fn gwc_hex_digit(ch: str) -> int {
+    let digits = "0123456789abcdef"
+    let found_at = index_of(digits, lower(ch))
+    return found_at
+}
+
+// Parse the four hex digits at text[start..start+4]; -1 if bad.
+fn gwc_hex4(text: str, start: int) -> int {
+    if start + 4 > len(text) { return -1 }
+    let value = 0
+    let i = 0
+    while i < 4 {
+        let digit = gwc_hex_digit(substr(text, start + i,
+            start + i + 1))
+        if digit < 0 { return -1 }
+        value = value * 16 + digit
+        i += 1
+    }
+    return value
+}
+
+// Read a JSON string whose opening quote is at text[start].
+// Returns [value, index-after-closing-quote-as-text], or []
+// when the string is malformed. The index rides as text
+// because this subset has no (str, int) tuple return helper.
+fn gwc_json_read_string(text: str, start: int) -> [str] {
+    let empty: [str] = []
+    if start >= len(text) || substr(text, start, start + 1) != "\"" {
+        return empty
+    }
+    let out = ""
+    let i = start + 1
+    while i < len(text) {
+        let ch = substr(text, i, i + 1)
+        if ch == "\"" {
+            return [out, str(i + 1)]
+        }
+        if ch == "\\" {
+            if i + 1 >= len(text) { return empty }
+            let esc = substr(text, i + 1, i + 2)
+            if esc == "n" {
+                out = out + "\n"
+                i += 2
+            } else if esc == "t" {
+                out = out + "\t"
+                i += 2
+            } else if esc == "r" {
+                out = out + "\r"
+                i += 2
+            } else if esc == "\"" {
+                out = out + "\""
+                i += 2
+            } else if esc == "\\" {
+                out = out + "\\"
+                i += 2
+            } else if esc == "/" {
+                out = out + "/"
+                i += 2
+            } else if esc == "b" {
+                out = out + chr(8)
+                i += 2
+            } else if esc == "f" {
+                out = out + chr(12)
+                i += 2
+            } else if esc == "u" {
+                let code = gwc_hex4(text, i + 2)
+                if code < 0 { return empty }
+                i += 6
+                // Surrogate pair: combine a following \uXXXX low.
+                if code >= 55296 && code < 56320
+                    && substr(text, i, i + 2) == "\\u" {
+                    let low = gwc_hex4(text, i + 2)
+                    if low >= 56320 && low < 57344 {
+                        code = 65536 + (code - 55296) * 1024
+                            + (low - 56320)
+                        i += 6
+                    }
+                }
+                if code >= 55296 && code < 57344 {
+                    out = out + chr(65533)
+                } else {
+                    out = out + chr(code)
+                }
+            } else {
+                return empty
+            }
+        } else {
+            out = out + ch
+            i += 1
+        }
+    }
+    return empty
+}
+
+// First "key": "value" string in text, as [value], or [] when
+// the key is absent or its value is not a string. Mirrors the
+// Rust tools' json_string (first match wins).
+fn gwc_json_string(text: str, key: str) -> [str] {
+    let empty: [str] = []
+    let pat = "\"" + key + "\""
+    let found_at = index_of(text, pat)
+    if found_at < 0 { return empty }
+    let i = found_at + len(pat)
+    while i < len(text) {
+        let ch = substr(text, i, i + 1)
+        if ch == ":" || ch == " " || ch == "\t" || ch == "\n"
+            || ch == "\r" {
+            i += 1
+        } else {
+            break
+        }
+    }
+    let parsed = gwc_json_read_string(text, i)
+    if len(parsed) == 0 { return empty }
+    return [parsed[0]]
+}
+
+// First "key": number in text, or 0. Mirrors json_num.
+fn gwc_json_num(text: str, key: str) -> int {
+    let pat = "\"" + key + "\""
+    let found_at = index_of(text, pat)
+    if found_at < 0 { return 0 }
+    let i = found_at + len(pat)
+    while i < len(text) {
+        let ch = substr(text, i, i + 1)
+        if ch == ":" || ch == " " || ch == "\t" {
+            i += 1
+        } else {
+            break
+        }
+    }
+    let digits = ""
+    while i < len(text) {
+        let ch = substr(text, i, i + 1)
+        if index_of("0123456789", ch) < 0 { break }
+        digits = digits + ch
+        i += 1
+    }
+    let parsed = parse_int_try(digits)
+    if len(parsed) == 1 { return parsed[0] }
+    return 0
+}
+
+// UTF-8 byte length of a string (Content-Length counts bytes,
+// len() counts codepoints).
+fn gwc_utf8_len(text: str) -> int {
+    let byte_total = 0
+    let i = 0
+    while i < len(text) {
+        let code = ord(substr(text, i, i + 1))
+        if code < 128 {
+            byte_total += 1
+        } else if code < 2048 {
+            byte_total += 2
+        } else if code < 65536 {
+            byte_total += 3
+        } else {
+            byte_total += 4
+        }
+        i += 1
+    }
+    return byte_total
+}
+
+// Line and column (both 0-based, column in codepoints) of a
+// codepoint offset into text, as [line, column].
+fn gwc_line_col(text: str, offset: int) -> [int] {
+    let line = 0
+    let col = 0
+    let i = 0
+    let limit = offset
+    if limit > len(text) { limit = len(text) }
+    while i < limit {
+        if substr(text, i, i + 1) == "\n" {
+            line += 1
+            col = 0
+        } else {
+            col += 1
+        }
+        i += 1
+    }
+    return [line, col]
+}

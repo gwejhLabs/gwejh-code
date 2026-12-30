@@ -14,8 +14,9 @@ below). Built once through the Rust bootstrap, the `gwc` binary
 checks, emits, builds, and runs subset programs -- including
 `gwc.gw` itself, to a fixed point -- with no Rust compiler in
 its path. It does not replace `gw`: the subsets below are still
-subsets, and the native/Wasm backends, package commands,
-formatter, and language server have no `.gw` counterpart.
+subsets, and the native/Wasm backends have no `.gw` counterpart.
+The formatter, the local package commands, and a basic language
+server do, in `tools/*.gw` (see "The unified compiler").
 
 ## Components
 
@@ -27,6 +28,7 @@ formatter, and language server have no `.gw` counterpart.
 | `parser.gw` | 19 | Command-line front end for `parselib.gw`. Prints the AST text for one file. | `gw ast`, byte for byte |
 | `checker.gw` + `checker/*.gw` | 85 + 2,933 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; prints the error and exits nonzero otherwise. | `gw check`, accept/reject plus core message |
 | `emit.gw` + `emit/*.gw` | 78 + 11,284 | C emitter over the `parselib.gw` tree, in 31 short modules under `emit/` (most under 500 lines), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
+| `tools/*.gw` | 1,750 | Formatter, local package commands, and basic language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list` for local folder sources, and `lsp` initialize/diagnostics/formatting over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
 | `check.sh` | 423 | The parity script. Runs all four stages against the Rust compiler and stops at the first mismatch. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
 | `cases/` | — | Ten programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
@@ -99,14 +101,14 @@ counts as passing after its emitted binary also matches `gw run`
 on a safe fixture argument. Since 1.7.1 all four pass: the
 emitter supports `run_cmd` / `run_cmd_input`, so the driver
 itself is emitted and runs. The native backend, the Wasm
-backend, the runtime, the standard library, the package commands,
-the formatter, and the language server have no counterpart in this
-directory.
+backend, the runtime, and the standard library have no
+counterpart in this directory.
 
 ## The unified compiler
 
-`gwc.gw` imports `parselib.gw`, every `checker/*.gw` module, and
-every `emit/*.gw` module into a single program and adds the
+`gwc.gw` imports `parselib.gw`, every `checker/*.gw` module,
+every `emit/*.gw` module, and every `tools/*.gw` module into a
+single program and adds the
 driver logic in-process: `check`, `emit`, `ast`, and `lex` call
 the stages directly, and `build`/`run` chain check + emit + `cc`
 (+ execute) without dispatching to a subprocess `gw` -- `cc` and
@@ -132,9 +134,27 @@ cc -O1 -o gwc gwc.c -lm
 ./gwc check file.gw
 ./gwc build file.gw file
 ./gwc run file.gw -- program-args...
+./gwc fmt file.gw [--check]
+./gwc pkg add NAME ../local-package
+./gwc lsp                           # language server, stdio
 ./gwc build selfhost/gwc.gw gwc-b   # gwc builds itself
 sh selfhost/check-gwc.sh            # full proof, bounded
+sh selfhost/check-tools.sh          # fmt/pkg/lsp vs gw, bounded
 ```
+
+The tools mirror the Rust commands where they cover them:
+`fmt` re-indents on brace depth and refuses unparseable files;
+`pkg` installs local folder sources (transitively) into
+`.gw-packages/`, writes the same manifest and lockfile, and
+hashes packages with a pure-Gwejh SHA-256, while git and
+registry sources are refused; `lsp` answers initialize (only
+the implemented capabilities), publishDiagnostics on
+didOpen/didChange, formatting, and shutdown/exit. A parse
+diagnostic matches the Rust server exactly; a type-error
+diagnostic carries the checker subset's message at line 0
+with code `E_CHECK`, where Rust reports the precise range
+and code. Hover, completion, definition, references, rename,
+document symbols, and semantic tokens are not implemented.
 
 `check-gwc.sh` proves the chain end to end: stage 0 (Rust) builds
 compiler A; A checks `gwc.gw` and builds it into B (check + emit
@@ -390,8 +410,9 @@ of the C string representation.
 What is not self-hosted: the Rust compiler remains the stage-1
 bootstrap that produces the first compiler A (after that, `gwc`
 rebuilds itself), and the native backend, Wasm backend, runtime,
-standard library, package commands, formatter, and language
-server have no counterpart in this directory. The emitted compiler is also
+standard library have no counterpart in this directory, and
+the tools below cover only part of their Rust commands. The
+emitted compiler is also
 slow — roughly a minute to emit itself, against a few seconds
 under the Rust runtime — because its string building is
 quadratic; the GC keeps it near 100 MB while it does so.

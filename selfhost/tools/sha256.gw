@@ -1,0 +1,209 @@
+// Part of the self-hosted tools: SHA-256 in pure Gwejh Code,
+// mirroring src/pkg.rs sha256 (the package hash). The emit
+// subset has no bitwise or shift operators, so AND/XOR are
+// built bit by bit and shifts/rotates are division and
+// multiplication by powers of two. Values stay in
+// 0..4294967295, well inside int. Not standalone.
+
+// 2^n for n in 0..32.
+fn gwc_sha_pow2(n: int) -> int {
+    let value = 1
+    let i = 0
+    while i < n {
+        value = value * 2
+        i += 1
+    }
+    return value
+}
+
+fn gwc_sha_and(a: int, b: int) -> int {
+    let out = 0
+    let place = 1
+    let left = a
+    let right = b
+    let i = 0
+    while i < 32 {
+        if left % 2 == 1 && right % 2 == 1 {
+            out = out + place
+        }
+        left = left / 2
+        right = right / 2
+        place = place * 2
+        i += 1
+    }
+    return out
+}
+
+fn gwc_sha_xor(a: int, b: int) -> int {
+    let out = 0
+    let place = 1
+    let left = a
+    let right = b
+    let i = 0
+    while i < 32 {
+        if left % 2 != right % 2 {
+            out = out + place
+        }
+        left = left / 2
+        right = right / 2
+        place = place * 2
+        i += 1
+    }
+    return out
+}
+
+// Rotate right within 32 bits.
+fn gwc_sha_rotr(x: int, n: int) -> int {
+    let low_place = gwc_sha_pow2(n)
+    let high_place = gwc_sha_pow2(32 - n)
+    return x / low_place + (x % low_place) * high_place
+}
+
+fn gwc_sha_add(a: int, b: int) -> int {
+    return (a + b) % 4294967296
+}
+
+// UTF-8 bytes of a string, as byte values 0..255.
+fn gwc_utf8_bytes(text: str) -> [int] {
+    let out: [int] = []
+    let i = 0
+    while i < len(text) {
+        let code = ord(substr(text, i, i + 1))
+        if code < 128 {
+            out = append(out, code)
+        } else if code < 2048 {
+            out = append(out, 192 + code / 64)
+            out = append(out, 128 + code % 64)
+        } else if code < 65536 {
+            out = append(out, 224 + code / 4096)
+            out = append(out, 128 + (code / 64) % 64)
+            out = append(out, 128 + code % 64)
+        } else {
+            out = append(out, 240 + code / 262144)
+            out = append(out, 128 + (code / 4096) % 64)
+            out = append(out, 128 + (code / 64) % 64)
+            out = append(out, 128 + code % 64)
+        }
+        i += 1
+    }
+    return out
+}
+
+// Lowercase hex SHA-256 of a byte list.
+fn gwc_sha256_hex(data: [int]) -> str {
+    let k = [
+        1116352408, 1899447441, 3049323471, 3921009573,
+        961987163, 1508970993, 2453635748, 2870763221,
+        3624381080, 310598401, 607225278, 1426881987,
+        1925078388, 2162078206, 2614888103, 3248222580,
+        3835390401, 4022224774, 264347078, 604807628,
+        770255983, 1249150122, 1555081692, 1996064986,
+        2554220882, 2821834349, 2952996808, 3210313671,
+        3336571891, 3584528711, 113926993, 338241895,
+        666307205, 773529912, 1294757372, 1396182291,
+        1695183700, 1986661051, 2177026350, 2456956037,
+        2730485921, 2820302411, 3259730800, 3345764771,
+        3516065817, 3600352804, 4094571909, 275423344,
+        430227734, 506948616, 659060556, 883997877,
+        958139571, 1322822218, 1537002063, 1747873779,
+        1955562222, 2024104815, 2227730452, 2361852424,
+        2428436474, 2756734187, 3204031479, 3329325298]
+    let h = [
+        1779033703, 3144134277, 1013904242, 2773480762,
+        1359893119, 2600822924, 528734635, 1541459225]
+    // Padding: 0x80, zeros to 56 mod 64, bit length big-endian.
+    let msg: [int] = []
+    for byte in data {
+        msg = append(msg, byte)
+    }
+    let bit_len = len(data) * 8
+    msg = append(msg, 128)
+    while len(msg) % 64 != 56 {
+        msg = append(msg, 0)
+    }
+    let len_place = 72057594037927936
+    let len_i = 0
+    while len_i < 8 {
+        msg = append(msg, (bit_len / len_place) % 256)
+        len_place = len_place / 256
+        len_i += 1
+    }
+    let block = 0
+    while block < len(msg) {
+        let w: [int] = []
+        let t = 0
+        while t < 16 {
+            let found_at = block + t * 4
+            w = append(w, msg[found_at] * 16777216
+                + msg[found_at + 1] * 65536 + msg[found_at + 2] * 256
+                + msg[found_at + 3])
+            t += 1
+        }
+        while t < 64 {
+            let x = w[t - 15]
+            let s0 = gwc_sha_xor(gwc_sha_xor(
+                gwc_sha_rotr(x, 7), gwc_sha_rotr(x, 18)),
+                x / 8)
+            let y = w[t - 2]
+            let s1 = gwc_sha_xor(gwc_sha_xor(
+                gwc_sha_rotr(y, 17), gwc_sha_rotr(y, 19)),
+                y / 1024)
+            w = append(w, gwc_sha_add(gwc_sha_add(
+                gwc_sha_add(w[t - 16], s0), w[t - 7]), s1))
+            t += 1
+        }
+        let a = h[0]
+        let b = h[1]
+        let c = h[2]
+        let d = h[3]
+        let e = h[4]
+        let f = h[5]
+        let g = h[6]
+        let hh = h[7]
+        let round = 0
+        while round < 64 {
+            let big_s1 = gwc_sha_xor(gwc_sha_xor(
+                gwc_sha_rotr(e, 6), gwc_sha_rotr(e, 11)),
+                gwc_sha_rotr(e, 25))
+            let ch = gwc_sha_xor(gwc_sha_and(e, f),
+                gwc_sha_and(4294967295 - e, g))
+            let temp1 = gwc_sha_add(gwc_sha_add(gwc_sha_add(
+                gwc_sha_add(hh, big_s1), ch), k[round]),
+                w[round])
+            let big_s0 = gwc_sha_xor(gwc_sha_xor(
+                gwc_sha_rotr(a, 2), gwc_sha_rotr(a, 13)),
+                gwc_sha_rotr(a, 22))
+            let maj = gwc_sha_xor(gwc_sha_xor(
+                gwc_sha_and(a, b), gwc_sha_and(a, c)),
+                gwc_sha_and(b, c))
+            let temp2 = gwc_sha_add(big_s0, maj)
+            hh = g
+            g = f
+            f = e
+            e = gwc_sha_add(d, temp1)
+            d = c
+            c = b
+            b = a
+            a = gwc_sha_add(temp1, temp2)
+            round += 1
+        }
+        h = [gwc_sha_add(h[0], a), gwc_sha_add(h[1], b),
+            gwc_sha_add(h[2], c), gwc_sha_add(h[3], d),
+            gwc_sha_add(h[4], e), gwc_sha_add(h[5], f),
+            gwc_sha_add(h[6], g), gwc_sha_add(h[7], hh)]
+        block += 64
+    }
+    let out = ""
+    for word in h {
+        let place = 268435456
+        let digit_i = 0
+        while digit_i < 8 {
+            let digit = (word / place) % 16
+            out = out + substr("0123456789abcdef", digit,
+                digit + 1)
+            place = place / 16
+            digit_i += 1
+        }
+    }
+    return out
+}
