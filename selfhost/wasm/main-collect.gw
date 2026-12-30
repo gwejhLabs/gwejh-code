@@ -56,7 +56,7 @@ fn wasm_collect_record(ctx: WasmCtx, node: Node) -> void {
             defaults = append(defaults, kid.kids[0].kids[0])
             has_default = append(has_default, true)
         } else {
-            defaults = append(defaults, nd("none", "none"))
+            defaults = append(defaults, nd_at(0, "none", "none"))
             has_default = append(has_default, false)
         }
     }
@@ -120,7 +120,7 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
     let defaults: [Node] = []
     let has_default: [bool] = []
     let ret = ""
-    let body = nd("body", "body")
+    let body = nd_at(0, "body", "body")
     for kid in node.kids {
         if kid.kind == "param" {
             let rest = wasm_rest(kid)
@@ -146,7 +146,7 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
                 defaults = append(defaults, kid.kids[0].kids[0])
                 has_default = append(has_default, true)
             } else {
-                defaults = append(defaults, nd("none", "none"))
+                defaults = append(defaults, nd_at(0, "none", "none"))
                 has_default = append(has_default, false)
             }
         } else if kid.kind == "returns" {

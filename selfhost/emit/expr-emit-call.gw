@@ -120,7 +120,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     let name = node_rest(node)
     if map_has(ctx.var_types, name) && ctx.var_types[name] != "" {
         if is_fn_type(ctx.var_types[name]) {
-            return emit_fn_value_call(nd("var", "var " + name),
+            return emit_fn_value_call(nd_at(0, "var", "var " + name),
                 node.kids, ctx, want)
         }
         return emit_fail("call of a non-function variable " + name)
@@ -893,7 +893,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     }
     if map_has(ctx.var_types, name) &&
         is_fn_type(ctx.var_types[name]) {
-        return emit_fn_value_call(nd("var", "var " + name), node.kids,
+        return emit_fn_value_call(nd_at(0, "var", "var " + name), node.kids,
             ctx, want)
     }
     if index_of(name, "[") >= 0 {

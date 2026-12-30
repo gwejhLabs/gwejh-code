@@ -16,7 +16,7 @@ including `gwc.gw` itself, to a fixed point -- with no Rust
 compiler in its path. It does not replace `gw`: the subsets below
 are still subsets, and the native backend has no `.gw`
 counterpart. The formatter, the local package commands, and a
-basic language server do, in `tools/*.gw`, and the Wasm backend
+language server do, in `tools/*.gw`, and the Wasm backend
 has the `wasm.gw` subset counterpart (see "The unified
 compiler" and "The Wasm backend").
 
@@ -26,15 +26,15 @@ compiler" and "The Wasm backend").
 |---|---:|---|---|
 | `lexlib.gw` | 142 | Tokenizer library. `lex_tokens(src)` returns `[Token]`, where a `Token` carries `kind`, `text`, `value`, `pos`, and `line`. A lexical error becomes one token of kind `error`; the caller stops there. | `fixture-tokens.txt`, plus the examples |
 | `lexer.gw` | 24 | Command-line front end for `lexlib.gw`. Prints one `kind:text` line per token, without the end token. | Same fixture, byte for byte |
-| `parselib.gw` | 1,359 | Parser library over `lexlib.gw` tokens. Builds a tree of `Node` records (`kind`, `text`, `kids`); the `text` of each node is the header line `gw ast` prints for that node, and `dump_ast` renders the tree back to that text. | `gw ast`, byte for byte |
+| `parselib.gw` | 1,442 | Parser library over `lexlib.gw` tokens. Builds a tree of `Node` records (`kind`, `text`, `kids`, `raw`, `pos`); the `text` of each node is the header line `gw ast` prints for that node, `dump_ast` renders the tree back to that text, and `pos` is the byte offset of the node's token, mirroring the Rust AST positions. | `gw ast`, byte for byte |
 | `parser.gw` | 19 | Command-line front end for `parselib.gw`. Prints the AST text for one file. | `gw ast`, byte for byte |
-| `checker.gw` + `checker/*.gw` | 85 + 2,933 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; prints the error and exits nonzero otherwise. | `gw check`, accept/reject plus core message |
+| `checker.gw` + `checker/*.gw` | 81 + 3,710 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
 | `emit.gw` + `emit/*.gw` | 78 + 11,284 | C emitter over the `parselib.gw` tree, in 31 short modules under `emit/` (most under 500 lines), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
-| `tools/*.gw` | 1,750 | Formatter, local package commands, and basic language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list` for local folder sources, and `lsp` initialize/diagnostics/formatting over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
+| `tools/*.gw` | 2,330 | Formatter, local package commands, and language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list` for local folder sources, and `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
 | `wasm.gw` + `wasm/*.gw` | 66 + 6,360 | Wasm emitter over the `parselib.gw` tree, in 21 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
 | `check.sh` | 492 | The parity script. Runs all stages against the Rust compiler and stops at the first mismatch. | — |
 | `check-wasm.sh` + `wat-run.py` | 121 + 714 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
-| `check-tools.sh` | 268 | The tools parity script: `gwc fmt`/`pkg`/`lsp` against the Rust commands. | — |
+| `check-tools.sh` | 309 | The tools parity script: `gwc fmt`/`pkg`/`lsp` against the Rust commands. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
 | `cases/` | — | 120 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
 
@@ -153,14 +153,20 @@ The tools mirror the Rust commands where they cover them:
 `pkg` installs local folder sources (transitively) into
 `.gw-packages/`, writes the same manifest and lockfile, and
 hashes packages with a pure-Gwejh SHA-256, while git and
-registry sources are refused; `lsp` answers initialize (only
-the implemented capabilities), publishDiagnostics on
-didOpen/didChange, formatting, and shutdown/exit. A parse
-diagnostic matches the Rust server exactly; a type-error
-diagnostic carries the checker subset's message at line 0
-with code `E_CHECK`, where Rust reports the precise range
-and code. Hover, completion, definition, references, rename,
-document symbols, and semantic tokens are not implemented.
+registry sources are refused; `lsp` answers initialize with
+the Rust server's capabilities, publishDiagnostics on
+didOpen/didChange, formatting, hover, completion, definition,
+references, rename, document symbols, semantic tokens, and
+shutdown/exit, mirroring the Rust text scans (occurrences
+skip strings and comments; positions count codepoints). Parse
+and type diagnostics carry the Rust range, code, and message:
+the checker reports `error: CODE@byte: message` and the
+server converts the byte offset to a line and codepoint
+column. Measured against the Rust server over the 120
+`cases/*.gw` documents, 117 diagnostics match exactly; the
+other three are `std:` import collisions that `gwc` reports
+because it follows imports when checking a document, where
+the Rust server checks the single document only.
 
 `check-gwc.sh` proves the chain end to end: stage 0 (Rust) builds
 compiler A; A checks `gwc.gw` and builds it into B (check + emit

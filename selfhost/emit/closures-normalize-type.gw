@@ -468,7 +468,7 @@ fn find_fn_node(fn_nodes: [Node], name: str) -> Node {
     for node in fn_nodes {
         if node_rest(node) == name { return node }
     }
-    return nd("missing", "missing")
+    return nd_at(0, "missing", "missing")
 }
 
 fn fn_param_names(node: Node) -> [str] {

@@ -8,6 +8,7 @@ import "../parselib.gw"
 
 // Inferensi tipe ekspresi; "unknown" berarti di luar subset.
 fn infer(c: Checker, node: Node) -> str {
+    c.err_pos = node.pos
     let kind = node.kind
     let expected = c.expected
     c.expected = ""
@@ -34,7 +35,7 @@ fn infer(c: Checker, node: Node) -> str {
         let ty = env_lookup(c, name)
         if ty != "" || map_has(c.globals, name) {
             if name in c.moved {
-                check_fail("'" + name + "' was moved and cannot be "
+                check_fail(c, "'" + name + "' was moved and cannot be "
                     + "used again; assign a new value to '" + name
                     + "' first")
             }
@@ -43,7 +44,7 @@ fn infer(c: Checker, node: Node) -> str {
         }
         if map_has(c.consts, name) { return c.consts[name] }
         if name == "none" {
-            check_fail("none needs an optional type, as in "
+            check_fail(c, "none needs an optional type, as in "
                 + "let x: int? = none")
             return "none"
         }
@@ -65,12 +66,12 @@ fn infer(c: Checker, node: Node) -> str {
             let ret = sig[0] == "" ? "unknown" : sig[0]
             return "fn(" + join(params, ", ") + ") -> " + ret
         }
-        check_fail("unknown variable '" + name + "'")
+        check_fail(c, "unknown variable '" + name + "'")
         return "unknown"
     }
     if kind == "array" {
         if len(node.kids) == 0 && !is_array_ty(expected) {
-            check_fail("cannot infer the type of an empty array; "
+            check_fail(c, "cannot infer the type of an empty array; "
                 + "annotate it, as in let xs: [int] = []")
         }
         if is_array_ty(expected) {
@@ -132,11 +133,11 @@ fn infer(c: Checker, node: Node) -> str {
             }
         }
         if elem == "[unknown]" {
-            check_fail("cannot infer the type of an empty array; "
+            check_fail(c, "cannot infer the type of an empty array; "
                 + "annotate it, as in let xs: [int] = []")
         }
         if elem == "{str:unknown}" {
-            check_fail("cannot infer the type of an empty map; "
+            check_fail(c, "cannot infer the type of an empty map; "
                 + "annotate it, as in let m: {str:int} = {}")
         }
         return "[" + elem + "]"
@@ -157,7 +158,7 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "map" {
         if len(node.kids) == 0 && !is_map_ty(expected) {
-            check_fail("cannot infer the type of an empty map; "
+            check_fail(c, "cannot infer the type of an empty map; "
                 + "annotate it, as in let m: {str:int} = {}")
         }
         if is_map_ty(expected) {
@@ -198,11 +199,11 @@ fn infer(c: Checker, node: Node) -> str {
             }
         }
         if value == "[unknown]" {
-            check_fail("cannot infer the map value type; "
+            check_fail(c, "cannot infer the map value type; "
                 + "annotate it, as in let m: {str:[int]} = {}")
         }
         if value == "{str:unknown}" {
-            check_fail("cannot infer the map value type; "
+            check_fail(c, "cannot infer the map value type; "
                 + "annotate it, as in let m: {str:{str:int}} = {}")
         }
         return "{str:" + value + "}"
@@ -211,14 +212,14 @@ fn infer(c: Checker, node: Node) -> str {
         let name = header_rest(node)
         let base_name = strip_generic(name)
         if !map_has(c.records, base_name) {
-            check_fail("unknown record '" + base_name
+            check_fail(c, "unknown record '" + base_name
                 + "'; declare it with `record " + base_name
                 + " { ... }`")
         }
         if map_has(c.record_params, base_name)
             && type_params_of(name) == type_params_of(base_name)
             && index_of(name, "[") < 0 {
-            check_fail("record '" + base_name + "' is generic; write "
+            check_fail(c, "record '" + base_name + "' is generic; write "
                 + base_name + "["
                 + replace(c.record_params[base_name], " ", ",")
                 + "]{...}")
@@ -227,13 +228,15 @@ fn infer(c: Checker, node: Node) -> str {
         for field in node.kids {
             let field_name = header_rest(field)
             if field_name in given {
-                check_fail("record '" + name + "' field '"
+                c.err_pos = node.pos
+                check_fail(c, "record '" + name + "' field '"
                     + field_name + "' given twice")
             }
             given = append(given, field_name)
             let want = record_field_ty(c, name, field_name)
             if want == "" {
-                check_fail("record '" + name + "' has no field '"
+                c.err_pos = node.pos
+                check_fail(c, "record '" + name + "' has no field '"
                     + field_name + "'")
             }
             let ty = infer_expect(c, field.kids[0], want)
@@ -261,7 +264,8 @@ fn infer(c: Checker, node: Node) -> str {
             }
         }
         if len(missing) > 0 {
-            check_fail("record '" + name + "' is missing field(s): "
+            c.err_pos = node.pos
+            check_fail(c, "record '" + name + "' is missing field(s): "
                 + join(missing, ", "))
         }
         return name
@@ -281,14 +285,14 @@ fn infer(c: Checker, node: Node) -> str {
         if base == "bytes" { return "int" }
         if starts_with(base, "(") && ends_with(base, ")") {
             if node.kids[1].kind != "int" {
-                check_fail("tuple index must be a literal, as in "
+                check_fail(c, "tuple index must be a literal, as in "
                     + "pair[0]")
             }
             let items = check_split_top(
                 substr(base, 1, len(base) - 1))
             let idx = int(header_rest(node.kids[1]))
             if idx < 0 || idx >= len(items) {
-                check_fail("tuple has " + str(len(items))
+                check_fail(c, "tuple has " + str(len(items))
                     + " values, index " + str(idx)
                     + " is out of range")
             }
@@ -307,7 +311,10 @@ fn infer(c: Checker, node: Node) -> str {
         let base = infer(c, node.kids[0])
         if map_has(c.enums, base) {
             if field in split(c.enums[base], " ") { return base }
-            check_fail("enum '" + base + "' has no variant '" + field + "'")
+            c.err_pos = node.pos
+            check_fail(c, "enum '" + base + "' has no variant '"
+                + field + "' (variants: "
+                + replace(c.enums[base], " ", ", ") + ")")
         }
         let record = is_optional_ty(base) ? substr(base, 0, len(base) - 1) : base
         let ty = record_field_ty(c, record, field)
@@ -315,7 +322,9 @@ fn infer(c: Checker, node: Node) -> str {
             return kind == "opt-field" ? ty + "?" : ty
         }
         if map_has(c.records, strip_generic(record)) {
-            check_fail("record '" + record + "' has no field '" + field + "'")
+            c.err_pos = node.pos
+            check_fail(c, "record '" + record + "' has no field '"
+                + field + "'")
         }
         return "unknown"
     }
@@ -324,18 +333,18 @@ fn infer(c: Checker, node: Node) -> str {
         let ty = infer(c, node.kids[0])
         if op == "!" {
             if known(ty) && ty != "bool" {
-                check_fail("cannot apply '!' to " + ty)
+                check_fail(c, "cannot apply '!' to " + ty)
             }
             return "bool"
         }
         if op == "~" {
             if known(ty) && ty != "int" {
-                check_fail("cannot apply '~' to " + ty)
+                check_fail(c, "cannot apply '~' to " + ty)
             }
             return "int"
         }
         if known(ty) && ty != "int" && ty != "float" {
-            check_fail("cannot apply '-' to " + ty)
+            check_fail(c, "cannot apply '-' to " + ty)
         }
         return ty
     }
@@ -388,7 +397,7 @@ fn infer(c: Checker, node: Node) -> str {
         merge_moved(c, before_moved, [yes_moved, no_moved],
             [yes_maybe, no_maybe])
         if yes == "void" || no == "void" {
-            check_fail("cannot use void as a value")
+            check_fail(c, "cannot use void as a value")
         }
         if expected != "" {
             expect_ty(c, "ternary branches", expected, yes)
@@ -424,7 +433,7 @@ fn infer(c: Checker, node: Node) -> str {
             let elem = substr(base, 8, len(base) - 1)
             if method == "send" {
                 if len(node.kids) != 2 {
-                    check_fail("send expects 1 argument")
+                    check_fail(c, "send expects 1 argument")
                 }
                 let ty = infer_expect(c, node.kids[1], elem)
                 expect_ty(c, "send", elem, ty)
@@ -467,7 +476,7 @@ fn infer(c: Checker, node: Node) -> str {
             }
             let arg_types = infer_args(c, node, 1, wants)
             let ret = check_sig_args(c, target, c.fns[target],
-                arg_types, true, gen_params, gen_args)
+                arg_types, true, gen_params, gen_args, node, 1)
             if (kind == "opt-method"
                 || word_at(node.text, 2) == "optional")
                 && known(ret) && !is_optional_ty(ret) {
@@ -488,13 +497,13 @@ fn infer(c: Checker, node: Node) -> str {
             return substr(ty, 7, len(ty) - 1)
         }
         if known(ty) {
-            check_fail("await needs a Future[T], got " + ty)
+            check_fail(c, "await needs a Future[T], got " + ty)
         }
         return "unknown"
     }
     if kind == "move" {
         if node.kids[0].kind != "var" {
-            check_fail("move needs a variable, as in move xs")
+            check_fail(c, "move needs a variable, as in move xs")
         }
         let name = header_rest(node.kids[0])
         let ty = infer(c, node.kids[0])
@@ -508,13 +517,13 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "borrow" {
         if node.kids[0].kind != "var" {
-            check_fail("borrow needs a variable, as in borrow xs")
+            check_fail(c, "borrow needs a variable, as in borrow xs")
         }
         let name = header_rest(node.kids[0])
         if env_lookup(c, name) == ""
             && !map_has(c.globals, name)
             && (map_has(c.consts, name) || map_has(c.fns, name)) {
-            check_fail("borrow needs a local variable, as in borrow "
+            check_fail(c, "borrow needs a local variable, as in borrow "
                 + name)
         }
         return infer(c, node.kids[0])
@@ -536,7 +545,10 @@ fn infer(c: Checker, node: Node) -> str {
             : word_at(node.text, 2)
         let source = infer(c, node.kids[1])
         let mark = env_mark(c)
+        let saved_bind_pos = c.bind_pos
+        c.bind_pos = node.pos
         bind_local(c, variable, is_array_ty(source) ? elem_ty(source) : "unknown")
+        c.bind_pos = saved_bind_pos
         let proj_want = kind == "comprehension"
             && is_array_ty(expected) ? elem_ty(expected) : expected
         let proj = infer_expect(c, node.kids[0], proj_want)

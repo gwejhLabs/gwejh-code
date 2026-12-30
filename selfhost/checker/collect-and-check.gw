@@ -82,7 +82,7 @@ fn collect_and_check(loader: Loader) -> void {
         fn_effects: empty_effects, cur_fn: "main", cur_effects: "",
         has_effects: false, provided: empty_provided,
         record_params: empty_params, fn_params: empty_params,
-        field_defaults: empty_defaults}
+        field_defaults: empty_defaults, err_pos: 0, bind_pos: 0}
     // Fungsi modul std yang diimpor: signature penuh (nama
     // parameter, tipe argumen, tipe hasil) dari deklarasi std di
     // compiler, jadi argumen std dicek sama seperti fungsi
@@ -119,7 +119,7 @@ fn collect_and_check(loader: Loader) -> void {
     let enum_nodes: [Node] = []
     let const_nodes: [Node] = []
     let extern_nodes: [Node] = []
-    let toplevel = nd("toplevel", "toplevel")
+    let toplevel = nd_at(0, "toplevel", "toplevel")
     let has_toplevel = false
     let module_index = 0
     while module_index < len(loader.modules) {
@@ -127,6 +127,7 @@ fn collect_and_check(loader: Loader) -> void {
     let is_entry = loader.entry_flags[module_index]
     module_index += 1
     for node in module.kids {
+        c.err_pos = node.pos
         if node.kind == "import" {
             // Sudah diikuti loader; deklarasinya ada di modules.
         } else if node.kind == "record" || node.kind == "interface"
@@ -140,14 +141,14 @@ fn collect_and_check(loader: Loader) -> void {
             extern_nodes = append(extern_nodes, node)
         } else if node.kind == "fn" {
             if !is_entry && check_fn_name_of(node) == "main" {
-                check_fail("imported file may only declare functions, "
+                check_fail(c, "imported file may only declare functions, "
                     + "records, consts and externs, not top-level "
                     + "statements or main")
             }
             functions = append(functions, node)
         } else if node.kind == "toplevel" {
             if !is_entry {
-                check_fail("imported file may only declare functions, "
+                check_fail(c, "imported file may only declare functions, "
                     + "records, consts and externs, not top-level "
                     + "statements or main")
             }
@@ -158,11 +159,12 @@ fn collect_and_check(loader: Loader) -> void {
     }
     // Fase record/interface/trait.
     for node in record_nodes {
+        c.err_pos = node.pos
         let record_name = strip_generic(word_at(node.text, 1))
         if is_decl_builtin(record_name) || record_name in ["int",
             "float", "bool", "str", "bytes", "void", "main", "record"]
             || map_has(c.records, record_name) {
-            check_fail("record '" + record_name
+            check_fail(c, "record '" + record_name
                 + "' already exists or is reserved")
         }
         let record_params = type_params_of(word_at(node.text, 1))
@@ -221,19 +223,20 @@ fn collect_and_check(loader: Loader) -> void {
     }
     // Fase enum, termasuk varian berulang.
     for node in enum_nodes {
+        c.err_pos = node.pos
         let enum_name = word_at(node.text, 1)
         if is_decl_builtin(enum_name) || enum_name in ["int",
             "float", "bool", "str", "bytes", "void", "main",
             "record", "enum"] || map_has(c.records, enum_name)
             || map_has(c.enums, enum_name) {
-            check_fail("enum '" + enum_name
+            check_fail(c, "enum '" + enum_name
                 + "' already exists or is reserved")
         }
         let seen_variants: [str] = []
         for variant in split(after_words(node.text, 1), " ") {
             if variant != "" {
                 if variant in seen_variants {
-                    check_fail("enum '" + enum_name
+                    check_fail(c, "enum '" + enum_name
                         + "' repeats variant '" + variant + "'")
                 }
                 seen_variants = append(seen_variants, variant)
@@ -243,18 +246,19 @@ fn collect_and_check(loader: Loader) -> void {
     }
     // Field berulang, field void, dan field warisan berulang.
     for node in record_nodes {
+        c.err_pos = node.pos
         let record_name = strip_generic(word_at(node.text, 1))
         let seen_fields: [str] = []
         for kid in node.kids {
             if kid.kind == "field" {
                 let field_name = word_at(kid.text, 1)
                 if field_name in seen_fields {
-                    check_fail("record '" + record_name
+                    check_fail(c, "record '" + record_name
                         + "' repeats field '" + field_name + "'")
                 }
                 seen_fields = append(seen_fields, field_name)
                 if after_words(kid.text, 1) == "void" {
-                    check_fail("field '" + field_name
+                    check_fail(c, "field '" + field_name
                         + "' cannot be void")
                 }
             }
@@ -264,7 +268,7 @@ fn collect_and_check(loader: Loader) -> void {
                 for part in split(c.records[sup], ";") {
                     let eq = index_of(part, "=")
                     if eq > 0 && substr(part, 0, eq) in seen_fields {
-                        check_fail("record '" + record_name
+                        check_fail(c, "record '" + record_name
                             + "' repeats inherited field '"
                             + substr(part, 0, eq) + "'")
                     }
@@ -276,13 +280,14 @@ fn collect_and_check(loader: Loader) -> void {
     // literal int/float/bool/str (boleh dinegasi) atau rujukan
     // const lain tanpa siklus, dan cocok dengan anotasinya.
     for node in const_nodes {
+        c.err_pos = node.pos
         let const_name = word_at(node.text, 1)
         if is_decl_builtin(const_name) || const_name in ["int",
             "float", "bool", "str", "bytes", "void", "main",
             "record", "const"] || map_has(c.records, const_name)
             || map_has(c.enums, const_name)
             || map_has(c.consts, const_name) {
-            check_fail("const '" + const_name
+            check_fail(c, "const '" + const_name
                 + "' already exists or is reserved")
         }
         let annotation = after_words(node.text, 1)
@@ -290,6 +295,7 @@ fn collect_and_check(loader: Loader) -> void {
             : annotation
     }
     for node in const_nodes {
+        c.err_pos = node.pos
         let const_name = word_at(node.text, 1)
         let current = node
         let seen_consts: [str] = []
@@ -297,7 +303,7 @@ fn collect_and_check(loader: Loader) -> void {
         while value_ty == "" {
             let cur_name = word_at(current.text, 1)
             if cur_name in seen_consts {
-                check_fail("const '" + cur_name + "' refers to itself")
+                check_fail(c, "const '" + cur_name + "' refers to itself")
             }
             seen_consts = append(seen_consts, cur_name)
             let init = current.kids[0]
@@ -310,7 +316,8 @@ fn collect_and_check(loader: Loader) -> void {
                     }
                 }
                 if len(found) == 0 {
-                    check_fail("const '" + cur_name
+                    c.err_pos = init.pos
+                    check_fail(c, "const '" + cur_name
                         + "' refers to unknown const '" + target + "'")
                 }
                 current = found[0]
@@ -330,17 +337,17 @@ fn collect_and_check(loader: Loader) -> void {
                 } else if operand.kind == "float" {
                     value_ty = "float"
                 } else {
-                    check_fail("const '" + cur_name
+                    check_fail(c, "const '" + cur_name
                         + "' must be a literal")
                 }
             } else {
-                check_fail("const '" + cur_name + "' must be an int, "
+                check_fail(c, "const '" + cur_name + "' must be an int, "
                     + "float, bool or str literal")
             }
         }
         let annotation = after_words(node.text, 1)
         if annotation != "" && annotation != value_ty {
-            check_fail("const '" + const_name + "': expected "
+            check_fail(c, "const '" + const_name + "': expected "
                 + annotation + ", got " + value_ty)
         }
         if annotation == "" {
@@ -350,6 +357,7 @@ fn collect_and_check(loader: Loader) -> void {
     // Fase extern: nama builtin hanya boleh untuk fungsi math C,
     // awalan gc_/gw_ terlarang, parameter tidak boleh berulang.
     for node in extern_nodes {
+        c.err_pos = node.pos
         let name = word_at(node.text, len(split(node.text, " ")) - 1)
         let math_extern = name in ["sqrt", "pow", "floor", "ceil",
             "round", "trunc", "log", "exp", "sin", "cos", "tan",
@@ -360,7 +368,7 @@ fn collect_and_check(loader: Loader) -> void {
             || starts_with(name, "gc_") || starts_with(name, "gw_")
             || map_has(c.records, name) || map_has(c.enums, name)
             || map_has(c.consts, name) || map_has(c.externs, name) {
-            check_fail("extern '" + name
+            check_fail(c, "extern '" + name
                 + "' already exists or is reserved")
         }
         let seen_params: [str] = []
@@ -376,7 +384,7 @@ fn collect_and_check(loader: Loader) -> void {
                 let variadic = starts_with(param_name, "...")
                 if !(variadic && param_index + 1 == param_total) {
                     if param_name != "_" && param_name in seen_params {
-                        check_fail("extern '" + name
+                        check_fail(c, "extern '" + name
                             + "' repeats parameter '" + param_name
                             + "'")
                     }
@@ -389,7 +397,7 @@ fn collect_and_check(loader: Loader) -> void {
                 if !variadic {
                     let no_seen: [str] = []
                     if !ffi_ty_ok(c, param_ty, no_seen, false) {
-                        check_fail("extern '" + name
+                        check_fail(c, "extern '" + name
                             + "' parameter '" + param_name
                             + "': FFI supports int, float, bool, "
                             + "str, ptr, record structs, and fn "
@@ -403,7 +411,7 @@ fn collect_and_check(loader: Loader) -> void {
             if kid.kind == "returns" {
                 let no_seen: [str] = []
                 if !ffi_ty_ok(c, header_rest(kid), no_seen, true) {
-                    check_fail("extern '" + name + "' return: FFI "
+                    check_fail(c, "extern '" + name + "' return: FFI "
                         + "supports int, float, bool, str, ptr, "
                         + "record structs, void, got "
                         + header_rest(kid))
@@ -420,6 +428,7 @@ fn collect_and_check(loader: Loader) -> void {
     // parameter void, urutan default, dan generic tanpa return
     // juga dicek di sini seperti compiler.
     for node in functions {
+        c.err_pos = node.pos
         let raw_name = check_fn_name_of(node)
         let name = strip_generic(raw_name)
         let is_lambda = starts_with(name, "__lambda_")
@@ -427,7 +436,7 @@ fn collect_and_check(loader: Loader) -> void {
             || map_has(c.records, name) || map_has(c.enums, name)
             || map_has(c.consts, name) || map_has(c.externs, name)
             || map_has(c.fns, name)) {
-            check_fail("function '" + name + "' already exists")
+            check_fail(c, "function '" + name + "' already exists")
         }
         let fn_params = type_params_of(raw_name)
         if len(fn_params) > 0 {
@@ -447,7 +456,7 @@ fn collect_and_check(loader: Loader) -> void {
         }
         if name == "main" && (param_total > 0
             || (sig != "" && sig != "void")) {
-            check_fail("main must take no arguments and return void")
+            check_fail(c, "main must take no arguments and return void")
         }
         let seen_default = false
         let param_index = 0
@@ -457,7 +466,7 @@ fn collect_and_check(loader: Loader) -> void {
                     "...", "")
                 let ty = after_words(kid.text, 1)
                 if ty == "void" {
-                    check_fail("parameter '" + param_name
+                    check_fail(c, "parameter '" + param_name
                         + "' cannot be void")
                 }
                 let has_default = len(kid.kids) > 0
@@ -465,7 +474,7 @@ fn collect_and_check(loader: Loader) -> void {
                 let variadic = starts_with(word_at(kid.text, 1), "...")
                 if seen_default && !has_default
                     && !(variadic && param_index + 1 == param_total) {
-                    check_fail("parameter '" + param_name
+                    check_fail(c, "parameter '" + param_name
                         + "' without a default cannot follow a "
                         + "default parameter")
                 }
@@ -473,7 +482,7 @@ fn collect_and_check(loader: Loader) -> void {
             }
         }
         if index_of(raw_name, "[") > 0 && sig == "" {
-            check_fail("generic function '" + name
+            check_fail(c, "generic function '" + name
                 + "' needs an explicit return type")
         }
         if starts_with(node.text, "async fn ") && sig != "" {
@@ -493,6 +502,7 @@ fn collect_and_check(loader: Loader) -> void {
         c.fns[name] = sig
     }
     for node in record_nodes {
+        c.err_pos = node.pos
         if node.kind != "record" { continue }
         let record_name = strip_generic(word_at(node.text, 1))
         let words = split(node.text, " ")
@@ -501,7 +511,7 @@ fn collect_and_check(loader: Loader) -> void {
             if words[wi] == "extends" && wi + 1 < len(words) {
                 let sup = strip_generic(words[wi + 1])
                 if !map_has(c.records, sup) {
-                    check_fail("record '" + record_name
+                    check_fail(c, "record '" + record_name
                         + "' extends unknown record '" + sup + "'")
                 }
                 wi += 1
@@ -515,7 +525,7 @@ fn collect_and_check(loader: Loader) -> void {
                         if map_has(c.interfaces, iface) {
                             continue
                         }
-                        check_fail("record '" + record_name
+                        check_fail(c, "record '" + record_name
                             + "' implements unknown interface '"
                             + iface + "'")
                     }
@@ -548,7 +558,7 @@ fn collect_and_check(loader: Loader) -> void {
                                 }
                             }
                             if has_default { continue }
-                            check_fail("record '" + record_name
+                            check_fail(c, "record '" + record_name
                                 + "' implements '" + iface
                                 + "' but has no method '" + method
                                 + "'")
@@ -560,7 +570,7 @@ fn collect_and_check(loader: Loader) -> void {
                         let got_norm = replace(got_sig,
                             "self\t" + found, "self\tSELF")
                         if want_norm != got_norm {
-                            check_fail("method '" + record_name
+                            check_fail(c, "method '" + record_name
                                 + "." + method
                                 + "' does not match interface '"
                                 + iface + "'")
@@ -700,7 +710,7 @@ fn collect_and_check(loader: Loader) -> void {
 // gwc.gw calls this in-process before emitting.
 fn check_program(path: str) -> void {
     if !is_file(path) {
-        check_fail("cannot read '" + path
+        check_fail_plain("cannot read '" + path
             + "': No such file or directory (os error 2)")
     }
     let empty_stack: [str] = []

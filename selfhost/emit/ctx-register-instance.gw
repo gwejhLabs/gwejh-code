@@ -283,7 +283,7 @@ fn find_generic_fn(fns: [Node], base: str) -> Node {
             return kid
         }
     }
-    return nd("missing", "missing")
+    return nd_at(0, "missing", "missing")
 }
 
 fn find_method_fn(fns: [Node], key_name: str) -> Node {
@@ -294,7 +294,7 @@ fn find_method_fn(fns: [Node], key_name: str) -> Node {
             return kid
         }
     }
-    return nd("missing", "missing")
+    return nd_at(0, "missing", "missing")
 }
 
 fn find_record_node(records: [Node], base: str) -> Node {
@@ -304,7 +304,7 @@ fn find_record_node(records: [Node], base: str) -> Node {
             return kid
         }
     }
-    return nd("missing", "missing")
+    return nd_at(0, "missing", "missing")
 }
 
 fn print_field_code(expr: str, ty: str, ctx: EmitCtx) -> str {

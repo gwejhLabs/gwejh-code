@@ -43,7 +43,7 @@ fn wasm_first_return(node: Node) -> Node {
             return found
         }
     }
-    return nd("", "")
+    return nd_at(0, "", "")
 }
 
 // Whether every user call in the tree already has a known
@@ -256,7 +256,7 @@ fn wasm_program(entry_path: str) -> str {
         }
     }
     if has_toplevel || wasm_find_fn(ctx, "main") < 0 {
-        let body = nd("body", "body")
+        let body = nd_at(0, "body", "body")
         for stmt in toplevel {
             add(body, stmt)
         }

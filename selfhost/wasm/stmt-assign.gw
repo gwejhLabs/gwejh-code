@@ -37,8 +37,8 @@ current: str, value: Node) -> str {
     let fake_name = "__wasm_cur_" + str(wasm_fresh(ctx))
     let saved = len(ctx.scope_names)
     wasm_scope_push(ctx, fake_name, ty, tmp)
-    let fake = nd("binary", "binary " + op)
-    add(fake, nd("var", "var " + fake_name))
+    let fake = nd_at(value.pos, "binary", "binary " + op)
+    add(fake, nd_at(value.pos, "var", "var " + fake_name))
     add(fake, value)
     let got = wasm_infer(ctx, fake, "")
     if got != ty {

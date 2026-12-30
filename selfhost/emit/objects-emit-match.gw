@@ -174,7 +174,7 @@ fn emit_try(node: Node, ctx: EmitCtx) -> str {
     }
     let catch_node = node.kids[catch_at]
     let finally_node = has_finally ? node.kids[total - 1] :
-        nd("finally", "finally")
+        nd_at(0, "finally", "finally")
     let parts = split(node_rest(catch_node), " ")
     let catch_name = parts[0]
     let catch_ty = len(parts) > 1 ? parts[1] : ""

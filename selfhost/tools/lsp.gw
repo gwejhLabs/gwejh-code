@@ -1,17 +1,19 @@
-// Part of the self-hosted tools: a basic language server
-// over stdio, mirroring src/tools.rs lsp for initialize,
+// Part of the self-hosted tools: a language server over
+// stdio, mirroring src/tools.rs lsp for initialize,
 // diagnostics (didOpen/didChange/didClose), formatting,
-// shutdown, and exit. Hover, completion, definition,
-// references, rename, document symbols, and semantic tokens
-// are not implemented and are not advertised in the
-// initialize capabilities. Diagnostics: a parse error is
+// hover, completion, definition, references, rename,
+// document symbols, semantic tokens (lsp-advanced.gw and
+// lsp-symbols.gw), shutdown, and exit. Diagnostics: a
+// parse error is
 // reported exactly as the Rust server reports it (range,
 // E_PARSE, message); a type error is found by running this
-// same binary's check command on a temporary copy, so the
-// message is the checker subset's message, at line 0 with
-// code E_CHECK, where the Rust server reports the precise
-// range and code. Stdin is read byte by byte through the
-// libc getchar extern because the emit subset has no input
+// same binary's check command on a temporary copy, whose
+// "error: CODE@byte: message" line carries the Rust error
+// code and the byte offset of the node being checked, so
+// the range and code match the Rust server on the measured
+// cases (see check-tools.sh). Stdin is read byte by byte
+// through the libc getchar extern because the emit subset
+// has no input
 // builtin; bodies are decoded as UTF-8. Not standalone.
 
 extern fn getchar() -> int
@@ -176,7 +178,7 @@ fn gwc_lsp_diagnostics(uri: str, text: str) -> str {
     }
     // A Rust bootstrap binary reports "path:line:col CODE
     // message" on stderr; the gwc checker reports
-    // "error: message" on stdout.
+    // "error: CODE@byte: message" on stdout.
     let err_line = split(result[2], "\n")[0]
     let prefix = tmp + ":"
     if starts_with(err_line, prefix) {
@@ -203,6 +205,24 @@ fn gwc_lsp_diagnostics(uri: str, text: str) -> str {
         }
     }
     let out_line = split(result[1], "\n")[0]
+    // The gwc checker reports "error: CODE@byte: message":
+    // the Rust code and the byte offset of the checked node.
+    if starts_with(out_line, "error: ") {
+        let tail = substr(out_line, 7, len(out_line))
+        let at_sign = index_of(tail, "@")
+        let colon = index_of(tail, ": ")
+        if at_sign > 0 && colon > at_sign {
+            let byte_parsed = parse_int_try(
+                substr(tail, at_sign + 1, colon))
+            if len(byte_parsed) == 1 {
+                let pos = gwc_line_col(text, byte_parsed[0])
+                return gwc_lsp_publish(uri,
+                    gwc_lsp_diagnostic_item(pos[0], pos[1],
+                        substr(tail, 0, at_sign),
+                        substr(tail, colon + 2, len(tail))))
+            }
+        }
+    }
     let message = out_line
     if starts_with(out_line, "error: ") {
         message = substr(out_line, 7, len(out_line))
@@ -261,7 +281,19 @@ fn gwc_cmd_lsp() -> void {
         let notify = ""
         if method == "initialize" {
             reply = "{\"capabilities\":{\"textDocumentSync\":1,"
-                + "\"documentFormattingProvider\":true},"
+                + "\"hoverProvider\":true,"
+                + "\"completionProvider\":"
+                + "{\"triggerCharacters\":[\".\"]},"
+                + "\"documentFormattingProvider\":true,"
+                + "\"definitionProvider\":true,"
+                + "\"referencesProvider\":true,"
+                + "\"renameProvider\":true,"
+                + "\"documentSymbolProvider\":true,"
+                + "\"semanticTokensProvider\":{\"legend\":"
+                + "{\"tokenTypes\":[\"keyword\",\"function\","
+                + "\"variable\",\"type\",\"string\","
+                + "\"number\",\"comment\",\"parameter\"],"
+                + "\"tokenModifiers\":[]},\"full\":true}},"
                 + "\"serverInfo\":{\"name\":\"gwejh-code\","
                 + "\"version\":\"1.7.3\"}}"
             has_reply = true
@@ -305,6 +337,49 @@ fn gwc_cmd_lsp() -> void {
                 + str(line_count + 1)
                 + ",\"character\":0}},\"newText\":\""
                 + gwc_json_escape(formatted) + "\"}]"
+            has_reply = true
+        } else if method == "textDocument/hover"
+            || method == "textDocument/completion"
+            || method == "textDocument/definition"
+            || method == "textDocument/references"
+            || method == "textDocument/rename"
+            || method == "textDocument/documentSymbol"
+            || method == "textDocument/semanticTokens/full" {
+            let uri_found = gwc_json_string(msg, "uri")
+            let uri = ""
+            let doc_text = ""
+            if len(uri_found) == 1 {
+                uri = uri_found[0]
+                if map_has(docs, uri) { doc_text = docs[uri] }
+            }
+            let at_line = gwc_json_num(msg, "line")
+            let at_char = gwc_json_num(msg, "character")
+            if method == "textDocument/hover" {
+                reply = gwc_lsp_hover(doc_text, at_line,
+                    at_char)
+            } else if method == "textDocument/completion" {
+                reply = gwc_lsp_completion(doc_text)
+            } else if method == "textDocument/definition" {
+                reply = gwc_lsp_definition(doc_text, uri,
+                    at_line, at_char)
+            } else if method == "textDocument/references" {
+                reply = gwc_lsp_references(doc_text, uri,
+                    at_line, at_char)
+            } else if method == "textDocument/rename" {
+                let name_found = gwc_json_string(msg,
+                    "newName")
+                let new_name = ""
+                if len(name_found) == 1 {
+                    new_name = name_found[0]
+                }
+                reply = gwc_lsp_rename(doc_text, uri,
+                    at_line, at_char, new_name)
+            } else if method
+                == "textDocument/documentSymbol" {
+                reply = gwc_lsp_document_symbols(doc_text)
+            } else {
+                reply = gwc_lsp_semantic_tokens(doc_text)
+            }
             has_reply = true
         } else if id != "" {
             reply = "null"

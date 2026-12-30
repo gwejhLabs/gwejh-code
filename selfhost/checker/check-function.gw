@@ -22,13 +22,15 @@ fn check_return_paths(c: Checker, body: Node) -> void {
     }
     if c.ret_type != "" && c.ret_type != "void"
         && !block_returns(body) {
-        check_fail("'" + c.cur_fn + "' must return " + c.ret_type
+        check_fail(c, "'" + c.cur_fn + "' must return " + c.ret_type
             + " on every path")
     }
 }
 
 // Cek satu fungsi biasa: parameter terikat, ret_type dari sig.
 fn check_function(c: Checker, function: Node) -> void {
+    c.err_pos = function.pos
+    c.bind_pos = function.pos
     // Lingkungan bersih per fungsi: let tingkat atas milik main,
     // jadi lokal fungsi boleh memakai nama yang sama dengannya.
     let saved_names = c.env_names
@@ -82,6 +84,7 @@ fn check_function(c: Checker, function: Node) -> void {
     }
     let body = function.kids[len(function.kids) - 1]
     for stmt in body.kids { check_stmt(c, stmt) }
+    c.err_pos = function.pos
     check_return_paths(c, body)
     c.env_names = saved_names
     c.env_types = saved_types
@@ -96,6 +99,8 @@ fn check_function(c: Checker, function: Node) -> void {
 // Cek lambda terangkat dengan snapshot tangkapannya; return
 // tanpa anotasi ditebak dulu dari badan dengan tangkapan itu.
 fn check_lambda(c: Checker, function: Node) -> void {
+    c.err_pos = function.pos
+    c.bind_pos = function.pos
     let name = check_fn_name_of(function)
     let saved_names = c.env_names
     let saved_types = c.env_types
@@ -154,6 +159,7 @@ fn check_lambda(c: Checker, function: Node) -> void {
     c.ret_type = split(sig, ";")[0]
     let body = function.kids[len(function.kids) - 1]
     for stmt in body.kids { check_stmt(c, stmt) }
+    c.err_pos = function.pos
     check_return_paths(c, body)
     c.env_names = saved_names
     c.env_types = saved_types
