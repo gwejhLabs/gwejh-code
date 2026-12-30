@@ -100,12 +100,13 @@ fn emit_field_assign(node: Node, ctx: EmitCtx) -> str {
 }
 
 
-// Sumber .gw modul std: that didukung, disalin exactly from konstanta
-// STD_* in src/main.rs (satu-satunya sumber modul std: in repo;
-// not exists file stdlib/*.gw). Diparse parselib and function-
-// fungsinya diconcat to program, so semantiknya mengikuti sumber
-// native, not tafsiran ulang. std:queue not in-inline because
-// record+method outside the subset; ia runtime C GwQueue over.
+// Inline std: module sources, copied exactly from the STD_*
+// constants in src/main.rs (the only std: source in the repo;
+// there is no stdlib/*.gw). Parsed by parselib and merged into
+// the program, so semantics follow the native source, not a
+// reinterpretation. std:queue is not inlined: it is the C
+// runtime GwQueue type. The wider module set lives in
+// emit/std-sources.gw; math/path/text/color/xml stay here.
 
 fn std_source_math() -> str {
     return "// Statistics and number helpers over [float] / [int].\n" +
@@ -341,8 +342,23 @@ fn std_source_xml() -> str {
         "}\n"
 }
 
-// All modul std: that known native (std_module in
-// src/main.rs); outside that didukung rejected clearly.
+// Base name of a record/const/enum/interface/trait declaration
+// node: first token of its rest, generic parameters stripped.
+fn decl_base_name(node: Node) -> str {
+    let name = split(node_rest(node), " ")[0]
+    let bracket = index_of(name, "[")
+    return bracket >= 0 ? substr(name, 0, bracket) : name
+}
+
+// Name of an extern declaration node: its rest is the plain
+// name, or a quoted library plus the name.
+fn extern_name_of(node: Node) -> str {
+    let parts = split(node_rest(node), " ")
+    return parts[len(parts) - 1]
+}
+
+// Every std: module known natively (std_module in
+// src/main.rs); unsupported ones reject clearly.
 fn known_std_module(path: str) -> bool {
     let known_list = ["std:queue", "std:set", "std:http", "std:db", "std:https", "std:task", "std:csv", "std:config", "std:log", "std:xml", "std:ws", "std:sql", "std:ui", "std:ai", "std:image", "std:audio", "std:math", "std:path", "std:text", "std:time", "std:uuid", "std:base32", "std:jsonpath", "std:retry", "std:validate", "std:money", "std:geo", "std:semver", "std:units", "std:cache", "std:ratelimit", "std:diff", "std:heap", "std:bloom", "std:trie", "std:hash", "std:color", "std:fuzzy", "std:glob", "std:stack", "std:graph", "std:unionfind", "std:deque", "std:bitset", "std:dotenv", "std:roman"]
     for name in known_list {
@@ -357,6 +373,36 @@ fn std_source_for(path: str) -> str {
     if path == "std:text" { return std_source_text() }
     if path == "std:color" { return std_source_color() }
     if path == "std:xml" { return std_source_xml() }
+    if path == "std:set" { return std_source_set() }
+    if path == "std:csv" { return std_source_csv() }
+    if path == "std:hash" { return std_source_hash() }
+    if path == "std:fuzzy" { return std_source_fuzzy() }
+    if path == "std:stack" { return std_source_stack() }
+    if path == "std:deque" { return std_source_deque() }
+    if path == "std:dotenv" { return std_source_dotenv() }
+    if path == "std:retry" { return std_source_retry() }
+    if path == "std:validate" { return std_source_validate() }
+    if path == "std:semver" { return std_source_semver() }
+    if path == "std:cache" { return std_source_cache() }
+    if path == "std:heap" { return std_source_heap() }
+    if path == "std:sql" { return std_source_sql() }
+    if path == "std:config" { return std_source_config() }
+    if path == "std:log" { return std_source_log() }
+    if path == "std:ui" { return std_source_ui() }
+    if path == "std:image" { return std_source_image() }
+    if path == "std:audio" { return std_source_audio() }
+    if path == "std:glob" { return std_source_glob() }
+    if path == "std:graph" { return std_source_graph() }
+    if path == "std:unionfind" { return std_source_unionfind() }
+    if path == "std:bitset" { return std_source_bitset() }
+    if path == "std:roman" { return std_source_roman() }
+    if path == "std:money" { return std_source_money() }
+    if path == "std:geo" { return std_source_geo() }
+    if path == "std:units" { return std_source_units() }
+    if path == "std:ratelimit" { return std_source_ratelimit() }
+    if path == "std:diff" { return std_source_diff() }
+    if path == "std:bloom" { return std_source_bloom() }
+    if path == "std:trie" { return std_source_trie() }
     return ""
 }
 

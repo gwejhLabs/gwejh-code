@@ -318,7 +318,14 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
     fn_params[name] = join(param_types, ";")
     externs[name] = variadic ? "variadic" : "fixed"
     let out = ""
-    if lib != "" && lib != "c" && lib != "m" {
+    // std:sql links the system libsqlite3. The runtime soname
+    // (libsqlite3.so.0) is present wherever SQLite runs, but
+    // the -lsqlite3 linker symlink needs the -dev package, so
+    // sqlite3 externs resolve through dlopen below instead of
+    // a gw-link marker (the native TinyCC route also resolves
+    // the soname). Other libraries keep the marker.
+    let dlopen_sqlite = lib == "sqlite3" && !variadic
+    if lib != "" && lib != "c" && lib != "m" && !dlopen_sqlite {
         out = out + "/* gw-link: " + lib + " */\n"
     }
     for ty in param_types {
@@ -338,8 +345,38 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
     if variadic { abi_params = append(abi_params, "...") }
     let proto_params = len(abi_params) == 0 ? "void" :
         join(abi_params, ", ")
-    out = out + "extern " + abi_type(ret, true, ctx) + " gw_ffi_" +
-        name + "(" + proto_params + ") __asm__(\"" + name + "\");\n"
+    if dlopen_sqlite {
+        let shim_params: [str] = []
+        let shim_args: [str] = []
+        for i in range(len(param_types)) {
+            shim_params = append(shim_params,
+                abi_decl(param_types[i], "gw_p" + str(i), ctx))
+            shim_args = append(shim_args, "gw_p" + str(i))
+        }
+        let shim_sig = len(shim_params) == 0 ? "void" :
+            join(shim_params, ", ")
+        let fn_ptr = abi_type(ret, true, ctx) + " (*)(" +
+            proto_params + ")"
+        out = out + "static __attribute__((unused)) " +
+            abi_type(ret, true, ctx) + " gw_ffi_" + name + "(" +
+            shim_sig + ") {\n" +
+            "    static " + abi_type(ret, true, ctx) +
+            " (*real)(" + proto_params + ") = NULL;\n" +
+            "    if (!real) {\n" +
+            "        void *h = dlopen(\"libsqlite3.so.0\", RTLD_NOW);\n" +
+            "        if (!h) h = dlopen(\"libsqlite3.so\", RTLD_NOW);\n" +
+            "        if (h) real = (" + fn_ptr + ")dlsym(h, \"" +
+            name + "\");\n" +
+            "        if (!real) { fprintf(stderr, \"cannot load " +
+            "libsqlite3\\n\"); exit(1); }\n" +
+            "    }\n" +
+            (ret == "void" ? "    real(" : "    return real(") +
+            join(shim_args, ", ") + ");\n}\n"
+    } else {
+        out = out + "extern " + abi_type(ret, true, ctx) +
+            " gw_ffi_" + name + "(" + proto_params +
+            ") __asm__(\"" + name + "\");\n"
+    }
     if variadic { return out }
     let wrapper_params: [str] = []
     for i in range(len(param_types)) {
@@ -406,8 +443,9 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
     return out + "}\n"
 }
 
-// Name from import std: not may ditimpa let/parameter/variable
-// for (native E204); function user bertabrakan rejected in main.
+// A name from a std: import may not be shadowed by a
+// let/parameter/variable (native E204); a colliding user
+// function is rejected in main.
 fn check_std_shadow(ctx: EmitCtx, name: str) {
     if map_has(ctx.std_fns, name) {
         emit_fail("name " + name + " already in use from a std import")

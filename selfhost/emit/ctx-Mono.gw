@@ -312,6 +312,29 @@ fn subst_type(ty: str, subst: {str: str}) -> str {
         }
         return bracket_base(ty) + "[" + join(args, ",") + "]"
     }
+    if is_fn_type(ty) {
+        let params: [str] = []
+        for param in fn_param_types(ty) {
+            params = append(params, subst_type(param, subst))
+        }
+        return "fn(" + join(params, ", ") + ") -> " +
+            subst_type(fn_return_type(ty), subst)
+    }
+    if is_result_type(ty) {
+        // (T, E)! keeps both sides; T! is ok T, str error.
+        return subst_type(substr(ty, 0, len(ty) - 1), subst) + "!"
+    }
+    if is_map_type(ty) {
+        return "{str:" +
+            subst_type(map_value_type(ty), subst) + "}"
+    }
+    if is_tuple_type(ty) {
+        let elems: [str] = []
+        for elem in tuple_elems(ty) {
+            elems = append(elems, subst_type(elem, subst))
+        }
+        return "(" + join(elems, ", ") + ")"
+    }
     if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
         return subst_type(substr(ty, 0, len(ty) - 1), subst) + "?"
     }

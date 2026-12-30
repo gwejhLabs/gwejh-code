@@ -44,12 +44,33 @@ fn emit_program(entry_path: str) -> str {
         emit_fail("declarations " + loader.others[0].kind)
     }
     // std: imports: queue is a C runtime type, the source
-    // modules merge their functions in, the rest reject clearly.
+    // modules merge their declarations in (functions, records,
+    // consts, enums, interfaces/traits, externs), the rest
+    // reject clearly. A std name colliding with a user
+    // declaration or an earlier std module rejects clearly too,
+    // never silently shadows.
     let queue_ok = false
     let std_fns: {str: bool} = {}
+    let std_decls: {str: bool} = {}
     let user_fn_names: {str: bool} = {}
     for kid in loader.fns {
         user_fn_names[fn_name_of(kid)] = true
+    }
+    let user_decl_names: {str: bool} = {}
+    for kid in loader.records {
+        user_decl_names[decl_base_name(kid)] = true
+    }
+    for kid in loader.consts {
+        user_decl_names[decl_base_name(kid)] = true
+    }
+    for kid in loader.enums {
+        user_decl_names[decl_base_name(kid)] = true
+    }
+    for kid in loader.ifaces {
+        user_decl_names[decl_base_name(kid)] = true
+    }
+    for kid in loader.externs {
+        user_decl_names[extern_name_of(kid)] = true
     }
     let seen_std: {str: bool} = {}
     for path in loader.std_imports {
@@ -58,6 +79,9 @@ fn emit_program(entry_path: str) -> str {
         if path == "std:queue" {
             if map_has(user_fn_names, "queue_new") {
                 emit_fail("duplicate function queue_new from " + path)
+            }
+            if map_has(user_decl_names, "Queue") {
+                emit_fail("duplicate record Queue from " + path)
             }
             queue_ok = true
             std_fns["queue_new"] = true
@@ -79,12 +103,39 @@ fn emit_program(entry_path: str) -> str {
                 if part.kind == "fn" {
                     let name = node_rest(part)
                     if map_has(user_fn_names, name) ||
-                        map_has(std_fns, name) {
+                        map_has(std_fns, name) ||
+                        map_has(user_decl_names, name) ||
+                        map_has(std_decls, name) {
                         emit_fail("duplicate function " + name +
                             " from " + path)
                     }
                     std_fns[name] = true
                     loader.fns = append(loader.fns, part)
+                } else if part.kind == "record" ||
+                    part.kind == "const" || part.kind == "enum" ||
+                    part.kind == "interface" ||
+                    part.kind == "trait" || part.kind == "extern" {
+                    let name = part.kind == "extern" ?
+                        extern_name_of(part) : decl_base_name(part)
+                    if map_has(user_decl_names, name) ||
+                        map_has(std_decls, name) ||
+                        map_has(user_fn_names, name) ||
+                        map_has(std_fns, name) {
+                        emit_fail("duplicate declaration " + name +
+                            " from " + path)
+                    }
+                    std_decls[name] = true
+                    if part.kind == "record" {
+                        loader.records = append(loader.records, part)
+                    } else if part.kind == "const" {
+                        loader.consts = append(loader.consts, part)
+                    } else if part.kind == "enum" {
+                        loader.enums = append(loader.enums, part)
+                    } else if part.kind == "extern" {
+                        loader.externs = append(loader.externs, part)
+                    } else {
+                        loader.ifaces = append(loader.ifaces, part)
+                    }
                 } else if part.kind != "toplevel" {
                     emit_fail("internal std source " + path +
                         " declaration " + part.kind)

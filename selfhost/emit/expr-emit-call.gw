@@ -7,6 +7,115 @@
 
 import "../parselib.gw"
 
+
+// regex_match subset: only a literal pattern that POSIX ERE
+// (regex.h) matches with the same meaning as the native
+// Thompson NFA, plus literal "i"/"m" flags. Anything else
+// (dynamic pattern, \d-style classes, lazy quantifiers, a
+// bare "." or a negated class, which are codepoint-wise
+// natively but byte-wise in POSIX, the "s" flag) rejects
+// clearly instead of silently diverging. An invalid pattern
+// inside the subset is false at runtime, like native.
+fn regex_subset_ok(pat: str) -> bool {
+    let data = bytes(pat)
+    let i = 0
+    while i < len(data) {
+        let b = data[i]
+        if b < 32 && b != 9 { return false }
+        if b > 126 { return false }
+        if b == 92 {
+            // Escape: punctuation only, never \d / \w / \1.
+            if i + 1 >= len(data) { return false }
+            let next = data[i + 1]
+            let alnum = (next >= 48 && next <= 57) ||
+                (next >= 65 && next <= 90) ||
+                (next >= 97 && next <= 122)
+            if alnum { return false }
+            i += 2
+            continue
+        }
+        if b == 46 { return false }
+        if b == 91 {
+            // Character class: no negation, no escapes, no
+            // POSIX [:class:] (native meaning differs).
+            let j = i + 1
+            if j < len(data) && data[j] == 94 { return false }
+            let closed = false
+            while j < len(data) {
+                if data[j] == 92 { return false }
+                if data[j] == 91 && j + 1 < len(data) &&
+                    data[j + 1] == 58 { return false }
+                if data[j] == 93 && j > i + 1 {
+                    closed = true
+                    break
+                }
+                j += 1
+            }
+            if !closed { return false }
+            i = j + 1
+            continue
+        }
+        if b == 40 && i + 1 < len(data) && data[i + 1] == 63 {
+            return false
+        }
+        if (b == 42 || b == 43 || b == 63) &&
+            i + 1 < len(data) && data[i + 1] == 63 {
+            return false
+        }
+        if b == 123 {
+            // {n} / {n,} / {n,m} only.
+            let j = i + 1
+            let digits = 0
+            while j < len(data) && data[j] >= 48 &&
+                data[j] <= 57 {
+                j += 1
+                digits += 1
+            }
+            if digits == 0 { return false }
+            if j < len(data) && data[j] == 44 {
+                j += 1
+                while j < len(data) && data[j] >= 48 &&
+                    data[j] <= 57 { j += 1 }
+            }
+            if j >= len(data) || data[j] != 125 { return false }
+            if j + 1 < len(data) && data[j + 1] == 63 {
+                return false
+            }
+            i = j + 1
+            continue
+        }
+        i += 1
+    }
+    return true
+}
+
+// Decode a quoted str literal node text to its value for the
+// subset check; "" plus ok=false on an escape outside the
+// subset. Returns [value, "1"] or ["", ""].
+fn regex_literal_value(text: str) -> [str] {
+    let inner = substr(text, 1, len(text) - 1)
+    let data = bytes(inner)
+    let out = ""
+    let i = 0
+    while i < len(data) {
+        if data[i] == 92 {
+            if i + 1 >= len(data) { return ["", ""] }
+            let next = substr(inner, i + 1, i + 2)
+            if next == "n" { out += "\n" }
+            else if next == "t" { out += "\t" }
+            else if next == "r" { out += "\r" }
+            else if next == "\\" { out += "\\" }
+            else if next == "\"" { out += "\"" }
+            else { return ["", ""] }
+            i += 2
+        } else {
+            out += substr(inner, i, i + 1)
+            i += 1
+        }
+    }
+    return [out, "1"]
+}
+
 fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     let name = node_rest(node)
     if map_has(ctx.var_types, name) && ctx.var_types[name] != "" {
@@ -154,9 +263,28 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         return emit_fail("len for type " + ty)
     }
-    if (name == "hex" || name == "unhex") &&
-        !map_has(ctx.fn_rets, name) {
-        return emit_fail(name + "() is outside the bytes emit subset")
+    if name == "sha256" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "bytes" {
+            return emit_fail("sha256 needs bytes")
+        }
+        return "gw_sha256(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "hex" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "bytes" {
+            return emit_fail("hex needs bytes")
+        }
+        return "gw_bytes_hex(" +
+            emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "unhex" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("unhex needs str")
+        }
+        return "gw_bytes_unhex(" +
+            emit_expr(node.kids[0], ctx) + ")"
     }
     if name == "bytes" {
         need_args(name, node, 1)
@@ -167,6 +295,17 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if node.kids[0].kind == "str" {
             return "gw_bytes_lit(" + node_rest(node.kids[0]) + ", " +
                 str(literal_byte_len(node_rest(node.kids[0]))) + "LL)"
+        }
+        // bytes(chr(n)): a C string cannot hold chr(0), so the
+        // composition lowers directly to the UTF-8 bytes of
+        // the codepoint, exactly like native bytes(chr(n)).
+        if node.kids[0].kind == "call" &&
+            node_rest(node.kids[0]) == "chr" &&
+            len(node.kids[0].kids) == 1 &&
+            !map_has(ctx.fn_rets, "chr") &&
+            node_type(node.kids[0].kids[0], ctx) == "int" {
+            return "gw_bytes_chr(" +
+                emit_expr(node.kids[0].kids[0], ctx) + ")"
         }
         return "gw_bytes_from_str(" +
             emit_expr(node.kids[0], ctx) + ")"
@@ -508,10 +647,6 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return emit_call2(helper, node.kids[0], "str", node.kids[1],
             "str", ctx)
     }
-    if (name == "hex" || name == "unhex") &&
-        !map_has(ctx.fn_rets, name) {
-        return emit_fail(name + "() is outside the bytes emit subset")
-    }
     if name == "bytes" && !map_has(ctx.fn_rets, name) {
         need_args(name, node, 1)
         if node_type(node.kids[0], ctx) != "str" {
@@ -535,6 +670,114 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail("split_ws needs str")
         }
         return "gw_split_ws(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name in ["floor", "ceil", "round", "trunc", "log",
+        "log10", "exp", "sin", "cos", "tan", "asin", "acos",
+        "atan"] && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "float" {
+            return emit_fail(name + " needs float")
+        }
+        // libm directly, like the native gc_* wrappers.
+        return name + "(" + emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name in ["pow", "atan2", "hypot"] &&
+        !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "float" ||
+            node_type(node.kids[1], ctx) != "float" {
+            return emit_fail(name + " needs float and float")
+        }
+        return emit_call2(name, node.kids[0], "float",
+            node.kids[1], "float", ctx)
+    }
+    if (name == "pi" || name == "e") &&
+        !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 0)
+        return name == "pi" ? "3.141592653589793" :
+            "2.718281828459045"
+    }
+    if (name == "pad_start" || name == "pad_end") &&
+        !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 3)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "int" ||
+            node_type(node.kids[2], ctx) != "str" {
+            return emit_fail(name + " needs str, int, str")
+        }
+        return emit_call3("gw_" + name, node.kids[0], "str",
+            node.kids[1], "int", node.kids[2], "str", ctx)
+    }
+    if name == "input" && !map_has(ctx.fn_rets, name) {
+        if len(node.kids) == 0 { return "gw_input()" }
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("input needs str prompt")
+        }
+        return "gw_input_prompt(" +
+            emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "write_bytes" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "bytes" {
+            return emit_fail("write_bytes needs str and bytes")
+        }
+        return emit_call2("gw_write_bytes", node.kids[0], "str",
+            node.kids[1], "bytes", ctx)
+    }
+    if name == "read_bytes" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("read_bytes needs str")
+        }
+        return "gw_read_bytes(" +
+            emit_expr(node.kids[0], ctx) + ")"
+    }
+    if name == "regex_match" && !map_has(ctx.fn_rets, name) {
+        if len(node.kids) < 2 || len(node.kids) > 3 {
+            return emit_fail("regex_match needs 2 or 3 argument")
+        }
+        if node.kids[0].kind != "str" {
+            return emit_fail("regex_match pattern must be a " +
+                "str literal in the emit subset")
+        }
+        let decoded = regex_literal_value(
+            node_rest(node.kids[0]))
+        if decoded[1] == "" || !regex_subset_ok(decoded[0]) {
+            return emit_fail("regex_match pattern outside " +
+                "the emit subset: " + node_rest(node.kids[0]))
+        }
+        if node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("regex_match needs str text")
+        }
+        let flags = 0
+        if len(node.kids) == 3 {
+            if node.kids[2].kind != "str" {
+                return emit_fail("regex_match flags must be " +
+                    "a str literal in the emit subset")
+            }
+            let flag_text = regex_literal_value(
+                node_rest(node.kids[2]))
+            if flag_text[1] == "" {
+                return emit_fail("regex_match flags outside " +
+                    "the emit subset")
+            }
+            for i in range(len(flag_text[0])) {
+                let flag = substr(flag_text[0], i, i + 1)
+                if flag == "i" { flags += 1 }
+                else if flag == "m" { flags += 2 }
+                else {
+                    return emit_fail("regex_match flag " + flag +
+                        " outside the emit subset")
+                }
+            }
+        }
+        let text_tmp = fresh(ctx, "t")
+        return "({ const char *" + text_tmp + " = " +
+            emit_expr(node.kids[1], ctx) + "; gw_regex_match(" +
+            node_rest(node.kids[0]) + ", " + text_tmp + ", " +
+            str(flags) + "); })"
     }
     if name == "sqrt" && !map_has(ctx.fn_rets, name) {
         need_args(name, node, 1)
@@ -865,7 +1108,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return emit_process_builtin(node, ctx, name)
     }
     if name in ["bytes",
-        "input", "list_dir", "file_size",
+        "list_dir", "file_size",
         "make_dir", "copy_file",
         "home_dir", "temp_dir", "env_set", "env_has", "assert",
         "assert_eq", "type_name", "format",
@@ -874,8 +1117,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return emit_fail("builtin " + name +
             " not supported yet in subset emit")
     }
-    // Function user: must be known, jumlah and type argument dicek
-    // so that value outside the subset not silently go into.
+    // User function: must be known, with argument count and
+    // types checked so out-of-subset values never slip through.
     if is_record_type(name, ctx) {
         return emit_fail("konstruktor record pakai " + name + "{...}")
     }

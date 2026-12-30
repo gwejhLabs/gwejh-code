@@ -406,7 +406,12 @@ use: scalar, array, map, plain and generic records, enums,
 interpolation, tuples, optionals, results, closures with
 captures, exceptions, generics, async/spawn/channel, file and
 `pkg:` imports, `std:` imports (math, path, text, color, xml,
-queue), FFI with `ptr`, bytes, effects (`needs`/`provide`),
+queue, plus the inline source modules in `emit/std-sources.gw`:
+set, csv, hash, fuzzy, stack, deque, dotenv, retry, validate,
+semver, cache, heap, sql, and their sibling modules config, log,
+ui, image, audio, glob, graph, unionfind, bitset, roman, money,
+geo, units, ratelimit, diff, bloom, trie), FFI with `ptr`,
+bytes, effects (`needs`/`provide`),
 inheritance/interface/trait records, maps of scalar or
 optional-scalar arrays, maps of optional/result scalars and
 enums, arrays of optionals/results, boxed results of containers,
@@ -417,7 +422,15 @@ function named like a C keyword (`double`) is emitted under a
 prefixed C name. FFI libraries beyond libc/libm are recorded in
 the emitted C as `/* gw-link: NAME */` markers; `gwc`, the
 driver, and the check scripts add the matching `-lNAME` flag,
-while a manual `cc` invocation must add it itself. The exact
+while a manual `cc` invocation must add it itself. The one
+exception is `std:sql`: its sqlite3 externs resolve through
+`dlopen` on the runtime soname (`libsqlite3.so.0`, falling back
+to `libsqlite3.so`), because the `-lsqlite3` linker symlink
+needs the `-dev` package while the soname is present wherever
+SQLite runs. `regex_match` is supported only for a literal
+pattern in the POSIX-ERE-compatible subset (no `\d`-style
+classes, lazy quantifiers, bare `.`, or negated classes) with
+literal `i`/`m` flags; anything else rejects clearly. The exact
 boundary is the corpus: `emit-cases/` for what works,
 `emit-cases/reject/` and `emit-cases/reject-invalid/` for what
 is refused with a clear `error: emit subset:` message.

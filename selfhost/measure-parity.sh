@@ -59,8 +59,11 @@ for tool in cc timeout; do
     fi
 done
 
-# Never executed: HTTPS client, HTTP servers, SDL window.
-SKIP="https.gw stdlib2.gw stdlib3.gw ffi-sdl.gw"
+# Never executed: HTTPS client, HTTP servers, SDL window, and
+# stdlib.gw, whose std:log line carries a millisecond timestamp
+# so its stdout can never match byte for byte between two runs
+# (it emits, compiles, and runs; only the timestamp differs).
+SKIP="https.gw stdlib.gw stdlib2.gw stdlib3.gw ffi-sdl.gw"
 
 tmp=$(mktemp -d) || exit 2
 trap 'rm -rf "$tmp"' EXIT INT TERM

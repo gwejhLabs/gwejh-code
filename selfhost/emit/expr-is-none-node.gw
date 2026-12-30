@@ -325,7 +325,14 @@ if map_has(ctx.externs, name) {
         if name == "hex" { return "str" }
         if name == "queue_new" && ctx.queue_ok { return "Queue" }
         if name == "split_ws" { return "[str]" }
-        if name == "sqrt" { return "float" }
+        if name in ["sqrt", "floor", "ceil", "round", "trunc",
+            "log", "log10", "exp", "sin", "cos", "tan", "asin",
+            "acos", "atan", "pow", "atan2", "hypot", "pi", "e"] {
+            return "float"
+        }
+        if name == "read_bytes" || name == "sha256" {
+            return "bytes"
+        }
         if name == "now" || name == "now_ms" ||
             name == "wall_ms" { return "int" }
         if name == "range" { return "[int]" }
@@ -370,7 +377,8 @@ if map_has(ctx.externs, name) {
             name == "is_dir" || name == "exists" ||
             name == "write_file" || name == "append_file" ||
             name == "delete_file" || name == "rename_file" ||
-            name == "path_is_absolute" {
+            name == "path_is_absolute" ||
+            name == "write_bytes" || name == "regex_match" {
             return "bool"
         }
         if name == "map_keys" { return "[str]" }
@@ -423,7 +431,9 @@ if map_has(ctx.externs, name) {
             name == "repeat" || name == "read_file" || name == "env" ||
             name == "env_get" || name == "cwd" ||
             name == "path_join" || name == "path_dirname" ||
-            name == "path_basename" || name == "path_clean" {
+            name == "path_basename" || name == "path_clean" ||
+            name == "pad_start" || name == "pad_end" ||
+            name == "input" {
             return "str"
         }
         if name == "split" || name == "args" { return "[str]" }
