@@ -3707,6 +3707,169 @@ fn bitset_from(size: int, indices: [int]) -> BitSet {
 }
 "##;
 
+const STD_DOTENV: &str = r##"
+// .env text: KEY=value lines, blank lines and # comments
+// skipped, an optional "export " prefix allowed, and the last
+// value wins on duplicate keys. Keys must match
+// [A-Za-z_][A-Za-z0-9_]* (at most 128 chars); lines without
+// "=" or with an invalid key are skipped, so a stray line
+// cannot abort the whole parse. Single-quoted values are
+// literal; double-quoted values expand \n, \t, \r, \\, \",
+// and \$ (any other escape keeps the escaped character), and
+// text after the closing quote is ignored. In unquoted
+// values a " #" starts an inline comment and a leading "#"
+// makes the value empty. Input over 1 MiB parses as {}.
+// dotenv_format writes keys in insertion order, skipping
+// invalid keys, quoting only values that need it, so
+// dotenv_parse(dotenv_format(env)) returns env.
+fn dotenv_valid_key(key: str) -> bool {
+    if len(key) == 0 || len(key) > 128 { return false }
+    let first = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+    let rest = first + "0123456789"
+    if index_of(first, substr(key, 0, 1)) < 0 { return false }
+    let i = 1
+    while i < len(key) {
+        if index_of(rest, substr(key, i, i + 1)) < 0 { return false }
+        i += 1
+    }
+    return true
+}
+fn dotenv_unquote(value: str) -> str {
+    if starts_with(value, "'") {
+        let end = index_of(substr(value, 1, len(value)), "'")
+        if end < 0 { return substr(value, 1, len(value)) }
+        return substr(value, 1, 1 + end)
+    }
+    if starts_with(value, "\"") {
+        let out = ""
+        let i = 1
+        while i < len(value) {
+            let ch = substr(value, i, i + 1)
+            if ch == "\"" { return out }
+            if ch == "\\" && i + 1 < len(value) {
+                let esc = substr(value, i + 1, i + 2)
+                if esc == "n" { out += "\n" }
+                else if esc == "t" { out += "\t" }
+                else if esc == "r" { out += "\r" }
+                else { out += esc }
+                i += 2
+            } else {
+                out += ch
+                i += 1
+            }
+        }
+        return out
+    }
+    if starts_with(value, "#") { return "" }
+    let cut = index_of(value, " #")
+    if cut >= 0 { value = substr(value, 0, cut) }
+    return trim(value)
+}
+fn dotenv_parse(text: str) -> {str: str} {
+    let out: {str: str} = {}
+    if len(text) > 1048576 { return out }
+    for raw in split(text, "\n") {
+        let line = trim(raw)
+        if line == "" || starts_with(line, "#") { continue }
+        if starts_with(line, "export ") {
+            line = trim(substr(line, 7, len(line)))
+        }
+        let eq = index_of(line, "=")
+        if eq < 0 { continue }
+        let key = trim(substr(line, 0, eq))
+        if !dotenv_valid_key(key) { continue }
+        let value = trim(substr(line, eq + 1, len(line)))
+        out[key] = dotenv_unquote(value)
+    }
+    return out
+}
+fn dotenv_get(env: {str: str}, key: str, fallback: str) -> str {
+    return map_get(env, key, fallback)
+}
+fn dotenv_quote(value: str) -> str {
+    let needs = value != trim(value) || contains(value, " ") ||
+        contains(value, "#") || contains(value, "\"") ||
+        contains(value, "'") || contains(value, "$") ||
+        contains(value, "\n") || contains(value, "\t") ||
+        contains(value, "\r") || contains(value, "\\")
+    if !needs { return value }
+    let out = replace(value, "\\", "\\\\")
+    out = replace(out, "\"", "\\\"")
+    out = replace(out, "\n", "\\n")
+    out = replace(out, "\t", "\\t")
+    out = replace(out, "\r", "\\r")
+    return "\"" + out + "\""
+}
+// One KEY=value line per valid key, in insertion order, with
+// a trailing newline; "" for an empty (or all-invalid) map.
+fn dotenv_format(env: {str: str}) -> str {
+    let lines: [str] = []
+    for key in map_keys(env) {
+        if dotenv_valid_key(key) {
+            lines = append(lines, key + "=" + dotenv_quote(env[key]))
+        }
+    }
+    if len(lines) == 0 { return "" }
+    return join(lines, "\n") + "\n"
+}
+"##;
+
+const STD_ROMAN: &str = r##"
+// Roman numerals for 1..3999 in canonical subtractive form
+// (IV, IX, XL, XC, CD, CM), for chapter, volume, and regnal
+// numbers. roman_encode returns "" outside 1..3999.
+// roman_decode is strict: uppercase canonical text only, so
+// "IIII", "IC", "VV", lowercase, and padded text all return
+// [] instead of a guessed value; valid input returns [value].
+fn roman_digit_value(ch: str) -> int {
+    if ch == "I" { return 1 }
+    if ch == "V" { return 5 }
+    if ch == "X" { return 10 }
+    if ch == "L" { return 50 }
+    if ch == "C" { return 100 }
+    if ch == "D" { return 500 }
+    if ch == "M" { return 1000 }
+    return 0
+}
+fn roman_encode(value: int) -> str {
+    if value < 1 || value > 3999 { return "" }
+    let amounts = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    let symbols = ["M", "CM", "D", "CD", "C", "XC", "L", "XL",
+        "X", "IX", "V", "IV", "I"]
+    let out = ""
+    let rest = value
+    let i = 0
+    while i < len(amounts) {
+        while rest >= amounts[i] {
+            out += symbols[i]
+            rest -= amounts[i]
+        }
+        i += 1
+    }
+    return out
+}
+fn roman_decode(text: str) -> [int] {
+    let empty: [int] = []
+    if len(text) == 0 || len(text) > 15 { return empty }
+    let total = 0
+    let i = 0
+    while i < len(text) {
+        let here = roman_digit_value(substr(text, i, i + 1))
+        if here == 0 { return empty }
+        let next = 0
+        if i + 1 < len(text) {
+            next = roman_digit_value(substr(text, i + 1, i + 2))
+        }
+        if next > here { total -= here } else { total += here }
+        i += 1
+    }
+    // Canonical check: re-encoding must reproduce the input.
+    if roman_encode(total) != text { return empty }
+    return [total]
+}
+fn roman_valid(text: str) -> bool = len(roman_decode(text)) == 1
+"##;
+
 fn std_module(path: &str) -> Option<&'static str> {
     match path {
         "std:queue" => Some(STD_QUEUE),
@@ -3753,6 +3916,8 @@ fn std_module(path: &str) -> Option<&'static str> {
         "std:unionfind" => Some(STD_UNIONFIND),
         "std:deque" => Some(STD_DEQUE),
         "std:bitset" => Some(STD_BITSET),
+        "std:dotenv" => Some(STD_DOTENV),
+        "std:roman" => Some(STD_ROMAN),
         _ => None,
     }
 }
@@ -3860,7 +4025,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie, std:hash, std:color, std:fuzzy, std:glob, std:stack, std:graph, std:unionfind, std:deque, std:bitset", import.path),
+                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie, std:hash, std:color, std:fuzzy, std:glob, std:stack, std:graph, std:unionfind, std:deque, std:bitset, std:dotenv, std:roman", import.path),
                     ),
                 ));
             }

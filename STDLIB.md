@@ -887,3 +887,37 @@ bitset as wide as the wider operand (missing bits count as
 false) without changing either operand, and
 `equals(other) -> bool` compares width and bits. See
 `examples/stdlib13.gw`.
+
+## Built-in modules (dotenv, roman)
+
+### `std:dotenv`
+
+`.env` text as a `{str: str}` map: `dotenv_parse(text) ->
+{str: str}` skips blank lines and `#` comments, allows an
+optional `export ` prefix, and lets the last value win on
+duplicate keys. Keys must match `[A-Za-z_][A-Za-z0-9_]*` (at
+most 128 characters); lines without `=` or with an invalid
+key are skipped instead of aborting the parse, and input over
+1 MiB parses as `{}`. Single-quoted values are literal;
+double-quoted values expand `\n`, `\t`, `\r`, `\\`, `\"`,
+and `\$` (any other escape keeps the escaped character), and
+text after the closing quote is ignored. In unquoted values
+a ` #` starts an inline comment and a leading `#` makes the
+value empty. `dotenv_get(env, key, fallback) -> str` reads one
+key, `dotenv_valid_key(key) -> bool` checks a key, and
+`dotenv_format(env) -> str` writes one `KEY=value` line per
+valid key in insertion order (trailing newline, `""` when
+empty), quoting only values that need it, so
+`dotenv_parse(dotenv_format(env))` returns `env`. See
+`examples/stdlib14.gw`.
+
+### `std:roman`
+
+Roman numerals for 1..3999 in canonical subtractive form
+(`IV`, `IX`, `XL`, `XC`, `CD`, `CM`), for chapter, volume,
+and regnal numbers. `roman_encode(value) -> str` returns `""`
+outside 1..3999. `roman_decode(text) -> [int]` is strict:
+uppercase canonical text only, so `IIII`, `IC`, `VV`,
+lowercase, and padded text return `[]` instead of a guessed
+value; valid input returns `[value]`. `roman_valid(text) ->
+bool` is the boolean form. See `examples/stdlib14.gw`.

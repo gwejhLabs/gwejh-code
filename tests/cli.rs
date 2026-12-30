@@ -2410,6 +2410,58 @@ fn stdlib_deque_and_bitset() {
 }
 
 #[test]
+fn stdlib_dotenv_and_roman() {
+    let out = run(
+        "import \"std:dotenv\"\nimport \"std:roman\"\n\
+         let env = dotenv_parse(\"# app\\nHOST=localhost\\n\
+         PORT=8080 # dev\\nexport NAME=\\\"my app\\\"\\n\
+         TOKEN='a$b #c'\\nBAD-KEY=x\\nnoequals\\nEMPTY=\\n\
+         HOST=example.org\\nESC=\\\"a\\\\nb\\\"\\nHASH=#gone\\n\")\n\
+         print(dotenv_get(env, \"HOST\", \"?\"), \
+         dotenv_get(env, \"PORT\", \"?\"), len(env))\n\
+         print(dotenv_get(env, \"NAME\", \"?\"), \
+         dotenv_get(env, \"TOKEN\", \"?\"))\n\
+         print(dotenv_get(env, \"MISSING\", \"fallback\"), \
+         dotenv_get(env, \"HASH\", \"?\"))\n\
+         print(dotenv_valid_key(\"A_1\"), dotenv_valid_key(\"1A\"), \
+         dotenv_valid_key(\"\"))\n\
+         let text = dotenv_format(env)\n\
+         print(dotenv_parse(text) == env, len(dotenv_format({})))\n\
+         print(roman_encode(1), roman_encode(4), roman_encode(49))\n\
+         print(roman_encode(2026), roman_encode(3999), \
+         roman_encode(0), roman_encode(4000))\n\
+         print(roman_decode(\"MMXXVI\"), roman_decode(\"XLIX\"), \
+         roman_decode(\"MMMCMXCIX\"))\n\
+         print(roman_decode(\"IIII\"), roman_decode(\"IC\"), \
+         roman_decode(\"xiv\"), roman_decode(\"\"))\n\
+         print(roman_valid(\"XIV\"), roman_valid(\"VV\"), \
+         roman_valid(\"\"))",
+    );
+    for needle in [
+        "example.org 8080 7",
+        "my app a$b #c",
+        "fallback ",
+        "true false false",
+        "true 0",
+        "I IV XLIX",
+        "MMXXVI MMMCMXCIX",
+        "[2026] [49] [3999]",
+        "[] [] [] []",
+        "true false false",
+    ] {
+        assert!(out.contains(needle), "missing {needle}: {out}");
+    }
+    // Unknown std module names list the new modules too.
+    let bad = Project::new("import \"std:nope\"\nprint(1)");
+    let out = execute(&mut bad.gw("check"), false);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("std:dotenv") && err.contains("std:roman"),
+        "{err}"
+    );
+}
+
+#[test]
 fn run_cmd_large_input_is_fed_while_output_is_drained() {
     // Regression: stdin used to be written before stdout/stderr were
     // read, so a child echoing more than a pipe buffer deadlocked and

@@ -73,7 +73,7 @@ examples/ownership.gw examples/recap.gw examples/sqlite.gw
 examples/stdlib.gw examples/stdlib2.gw examples/stdlib3.gw
 examples/stdlib4.gw examples/stdlib5.gw examples/stdlib6.gw
 examples/stdlib7.gw examples/stdlib8.gw examples/stdlib9.gw examples/stdlib10.gw
-examples/stdlib11.gw examples/stdlib12.gw examples/stdlib13.gw
+examples/stdlib11.gw examples/stdlib12.gw examples/stdlib13.gw examples/stdlib14.gw
 examples/stock.gw
 examples/voucher.gw examples/wasm.gw examples/wasm2.gw
 examples/wasm3.gw examples/wasm4.gw examples/wasm5.gw
@@ -349,6 +349,29 @@ printf 'import "std:deque"\nlet d = deque_new()\nd.push_back(1)\n' > /tmp/gw-che
 printf 'import "std:bitset"\nlet b = bitset_new(4)\nprint(b.set("x"))\n' > /tmp/gw-check-import/std13-bitset.gw
 for spec in "std13-deque.gw|argument 'text': expected str, got int" \
     "std13-bitset.gw|argument 'at': expected int, got str"; do
+    file=${spec%%|*}; want=${spec#*|}
+    if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
+        echo "gw check must reject $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-rust.txt
+    if ./gw run selfhost/checker.gw -- "/tmp/gw-check-import/$file" > /tmp/gw-check-gw.txt 2>&1; then
+        echo "checker.gw must reject $file" >&2; exit 1
+    fi
+    grep -qF "$want" /tmp/gw-check-gw.txt
+    count=$((count + 1))
+done
+
+# std dotenv/roman modules: correct use accepted by both;
+# wrong arguments on each module rejected by both.
+printf 'import "std:dotenv"\nimport "std:roman"\nlet env = dotenv_parse("A=1")\nprint(dotenv_get(env, "A", "?"), roman_encode(14))\n' > /tmp/gw-check-import/std14-ok.gw
+./gw check /tmp/gw-check-import/std14-ok.gw
+./gw run selfhost/checker.gw -- /tmp/gw-check-import/std14-ok.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+count=$((count + 1))
+printf 'import "std:dotenv"\nprint(dotenv_parse(1))\n' > /tmp/gw-check-import/std14-dotenv.gw
+printf 'import "std:roman"\nprint(roman_encode("x"))\n' > /tmp/gw-check-import/std14-roman.gw
+for spec in "std14-dotenv.gw|argument 'text': expected str, got int" \
+    "std14-roman.gw|argument 'value': expected int, got str"; do
     file=${spec%%|*}; want=${spec#*|}
     if ./gw check "/tmp/gw-check-import/$file" > /tmp/gw-check-rust.txt 2>&1; then
         echo "gw check must reject $file" >&2; exit 1
