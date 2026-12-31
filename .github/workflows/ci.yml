@@ -42,6 +42,47 @@ jobs:
           sh selfhost/seed-build.sh ./gwc --payload
           sh selfhost/check-payload.sh ./gwc
 
+  # Seed on macOS: the same Rust-free fixed-point proof as
+  # the Linux seed job, through the system cc (clang). The
+  # emitted GC runtime's stack/data root scans are guarded
+  # per platform (pthread_get_stackaddr_np + getsectdata on
+  # macOS), and seed-build.sh no longer requires GNU
+  # timeout, which stock macOS lacks. Added before any
+  # macOS runner had verified it; the first run of this job
+  # is the verification, and no macOS seed artifact is
+  # published until it passes.
+  seed-macos:
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build gwc from the C seed (cc only, no Rust)
+        run: make seed-check
+      - name: Probe the macOS GC root scan from the seed
+        run: sh selfhost/check-seed-xplat.sh apple
+
+  # Seed on Windows, honestly scoped: a full seed build is
+  # NOT claimed. The emitted runtime body is still POSIX
+  # (fork, poll, BSD sockets, dlopen), so neither MSVC nor
+  # MinGW can build the whole seed yet; that port is the
+  # remaining work. What this job proves is the part that
+  # used to be Linux-only inside the GC: the _WIN32 root
+  # scan (GetCurrentThreadStackLimits + writable PE
+  # sections), extracted verbatim from the checked-in seed
+  # and compiled, linked, and run with the runner's MinGW
+  # gcc and real windows.h/winpthreads. Added before any
+  # Windows runner had verified it.
+  seed-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe the Windows GC root scan from the seed
+        shell: bash
+        env:
+          CC: gcc
+        run: sh selfhost/check-seed-xplat.sh win32
+
   # Portable hosts: macOS compiles and runs programs through the
   # system cc; Windows is frontend-only and must report E_BUILD for
   # run/build (tools/smoke.py --mode frontend asserts exactly that).

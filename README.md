@@ -63,7 +63,10 @@ self-hosted `gwc` needs no Rust at all: the repository carries a
 checked-in C seed (`selfhost/seed/`, the C that `gwc` emits for
 its own source, with SHA-256 sums), and `cc` plus `gzip` build
 it, after which it rebuilds itself and must re-emit the seed
-byte-identically. That path is proven on Linux; `gwc` is not a
+byte-identically. That path is proven on Linux; a macOS
+seed CI job runs the same proof and a Windows job probes
+the guarded GC root scan, neither yet verified on a
+runner (see `selfhost/seed/README.md`). `gwc` is not a
 drop-in `gw` (subset checker/emitter; `emit`/`emit-wasm`
 command names), and the release page publishes it as the
 `linux-x86_64-gwc-seed` archive next to the `gw` archives.

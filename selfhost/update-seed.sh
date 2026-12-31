@@ -58,7 +58,19 @@ esac
 cc=${CC:-cc}
 command -v "$cc" > /dev/null 2>&1 || fail "cc '$cc' not found on PATH (set CC)"
 command -v gzip > /dev/null 2>&1 || fail "gzip not found on PATH"
-command -v timeout > /dev/null 2>&1 || fail "timeout not found on PATH"
+# GNU timeout bounds every command where it exists (Linux,
+# Git Bash); stock macOS has none, so gtimeout (coreutils)
+# is accepted and, failing both, commands run under nice
+# only with a loud warning instead of not running at all.
+timeout_cmd=""
+if command -v timeout > /dev/null 2>&1; then
+    timeout_cmd=timeout
+elif command -v gtimeout > /dev/null 2>&1; then
+    timeout_cmd=gtimeout
+else
+    echo "warning: no timeout/gtimeout on PATH; commands" >&2
+    echo "  run unbounded under nice (stock macOS)" >&2
+fi
 
 sha256_of() {
     if command -v sha256sum > /dev/null 2>&1; then
@@ -81,7 +93,13 @@ fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/gw-seed-update.XXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
-run_bounded() { timeout -k 5 "$timeout_s" nice -n 10 "$@"; }
+run_bounded() {
+    if [ -n "$timeout_cmd" ]; then
+        "$timeout_cmd" -k 5 "$timeout_s" nice -n 10 "$@"
+    else
+        nice -n 10 "$@"
+    fi
+}
 
 # In gwc mode, prove no Rust sneaks in, like seed-build.sh.
 if [ "$mode" = gwc ]; then
