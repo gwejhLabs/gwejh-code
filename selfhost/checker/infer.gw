@@ -653,6 +653,12 @@ fn infer(c: Checker, node: Node) -> str {
         let record = is_optional_ty(base) ? substr(base, 0, len(base) - 1) : base
         if starts_with(base, "Channel[") {
             c.err_pos = node.pos
+            if (kind == "opt-method"
+                || word_at(node.text, 2) == "optional")
+                && !is_optional_ty(base) {
+                check_fail(c, "?." + method
+                    + " needs an optional record, got " + base)
+            }
             let elem = substr(base, 8, len(base) - 1)
             if method == "send" {
                 if len(node.kids) != 2 {
@@ -700,8 +706,11 @@ fn infer(c: Checker, node: Node) -> str {
         }
         if starts_with(base, "Future[") {
             c.err_pos = node.pos
-            if method == "await" {
-                return substr(base, 7, len(base) - 1)
+            if (kind == "opt-method"
+                || word_at(node.text, 2) == "optional")
+                && !is_optional_ty(base) {
+                check_fail(c, "?." + method
+                    + " needs an optional record, got " + base)
             }
             // Non-blocking scheduler surface: poll or
             // bounded-wait instead of blocking in await.
@@ -722,6 +731,11 @@ fn infer(c: Checker, node: Node) -> str {
             }
             check_fail(c, "Future has no method '" + method +
                 "' (methods: ready, wait; use await for the value)")
+        }
+        if method == "await" && starts_with(record, "Future[") {
+            c.err_pos = node.pos
+            check_fail(c, "Future has no method  + method +
+                 (methods: ready, wait; use await for the value)")
         }
         let optional_call = kind == "opt-method"
             || word_at(node.text, 2) == "optional"
@@ -874,10 +888,17 @@ fn infer(c: Checker, node: Node) -> str {
         let variable = kind == "comprehension" ? header_rest(node)
             : word_at(node.text, 2)
         let source = infer(c, node.kids[1])
+        if known(source) && !is_array_ty(source)
+            && !is_map_ty(source) && !has_type_var_c(c, source) {
+            c.err_pos = node.kids[1].pos
+            check_fail(c, "expected an array or map, got " + source)
+        }
         let mark = env_mark(c)
         let saved_bind_pos = c.bind_pos
         c.bind_pos = node.pos
-        bind_local(c, variable, is_array_ty(source) ? elem_ty(source) : "unknown")
+        bind_local(c, variable, is_array_ty(source)
+            ? elem_ty(source)
+            : is_map_ty(source) ? "str" : "unknown")
         c.bind_pos = saved_bind_pos
         let proj_want = kind == "comprehension"
             && is_array_ty(expected) ? elem_ty(expected) : expected

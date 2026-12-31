@@ -1,0 +1,5 @@
+import "std:http"
+fn handle(a: str, b: str, c: str, d: str) -> HttpReply { return http_reply(200, "x") }
+let serve: fn(int, fn(str, str, str, str) -> HttpReply, int, bool) -> int = http_sched_serve
+let conn: HttpSchedConn? = none
+print(conn?.fd)

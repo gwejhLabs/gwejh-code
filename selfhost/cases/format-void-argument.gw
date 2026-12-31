@@ -1,0 +1,2 @@
+fn g() { print(1) }
+print(format("{0}", g()))
