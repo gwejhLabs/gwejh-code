@@ -1,5 +1,34 @@
 # Self-hosting parity inventory
 
+Measured 2027-01-01 on the 1.9.4 tree (the 1.9.3 release
+5322cc7 plus two lanes cherry-picked clean: gw195-docs
+7066db6 as 35f7b98 and gw195-wasm2 674b072 as dbae31b,
+plus the integration commit 4517349): the release suites
+pass on the merged tree, run one at a time. make test
+passes 158 tests and the release gw reports 1.9.4.
+sh selfhost/check.sh passes (lexer, parser, checker, emit
+corpus, emitter fixed point). sh selfhost/check-wasm.sh
+passes (14 positive cases match gw wasm byte for byte, 57
+superset cases match gw run, up from 52 with the new
+NUL-string, extern-record, and nested/bare Json cases,
+2 host-throw cases caught in-module, 1 std stub case,
+6 host exit/assert/int/float cases, 1 https stub case,
+2 negative cases rejected clearly: the extern-callback
+rejects replacing the retired NUL-string and extern-record
+rejects). sh selfhost/check-driver.sh passes (29 cases).
+GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh
+measures all 49 examples: emitter pass=49 reject=0
+wrong=0 skip=0, checker agree=49 disagree=0.
+sh selfhost/check-gwc.sh reaches the unified gwc fixed
+point. The seed was refreshed once from the merged tree
+through the Rust stage-0 route; its provenance commit is
+the integration commit 4517349, seed C is 6,045,239
+bytes, 937,777 gzipped, and the candidate re-emits itself
+byte-identically. make seed-check, sh
+selfhost/check-seed-xplat.sh, and make seed-no-cc-check
+all pass. Suites not rerun for this release keep their
+earlier measurements below.
+
 Measured 2027-01-01 on the 1.9.3 tree (the 1.9.2 release
 `3aedbac` plus six queued lanes based on the 1.9.1 release
 `6cd69c9`: gw194-seedci `182a20e` merged clean as
