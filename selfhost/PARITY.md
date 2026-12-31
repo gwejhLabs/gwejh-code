@@ -1,5 +1,64 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the merged 1.8.3 tree (the 1.8.2
+release `3228306` plus lane gw183-a emitter `14f25e1` and
+lane gw183-b Wasm `8e0e09a`, both based on 1.8.1, merged
+cleanly, plus the 1.8.3 version bump, one integration fix
+renaming three `opt_ty` locals in the emitter that shadowed
+the checker's `opt_ty` function in the unified gwc.gw, and
+one seed refresh in the same commit as the source changes
+it embeds, so the seed provenance commit recorded in
+`selfhost/seed/README.md` is the merge parent `023feeb`):
+all nine suites pass in parallel in separate clones.
+`make test` passes 140 tests. `sh selfhost/check.sh`
+passes (lexer ok; parser 151 files byte-identical to
+`gw ast`, 5 broken files rejected the same; checker 315
+cases agree with `gw check`; emit corpus 122 positive
+cases match `gw run` byte for byte, 33 negative cases
+rejected clearly; emitter fixed point stage2.c ==
+stage3.c at 2,528,047 bytes, stage1.c matching as well,
+stage-3 probes 4/4). `sh selfhost/check-wasm.sh` passes
+(14 cases match `gw wasm` byte for byte, 33 superset
+cases match `gw run`, 1 host-throw case caught in-module,
+3 rejected clearly: `args`, `env_has`, printing a `ptr`).
+`sh selfhost/check-tools.sh` passes (fmt/pkg corpora, LSP
+diagnostics 191/191). `sh selfhost/check-driver.sh`
+passes (26 cases). `sh selfhost/check-gwc.sh` reaches the
+unified fixed point (4,603,839 bytes). `sh
+selfhost/check-payload.sh` passes on a seed-built gwc:
+one embedded gwc file alone in an empty directory runs,
+builds, and `--static`-builds the fixture at 12503 with
+failing cc shims (embedded file 4,502,847 bytes:
+1,870,408 base + 2,632,375 gzipped payload archive +
+64-byte footer; static, no PT_INTERP, concurrent first
+extractions included), and the companion/named/cc
+fallbacks, `GW_NO_PAYLOAD`, explicit-CC, and
+extern-library cases behave as documented; re-embedding
+is byte-identical. `make seed-check` passes (seed C
+4,603,839 bytes, 731,042 gzipped, fixed point,
+self-build, fixture 12503, no Rust invoked).
+`GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh`
+measures emitter pass=44 reject=0 wrong=0 skip=5 of 44
+measured examples and checker agree=49 disagree=0. The
+three emitter rejects named in 1.8.2 are closed
+(non-scalar spawn returns, non-scalar channel elements,
+optional-function map values), and Wasm takes async and
+defaulted functions as values, `env_get` as a host
+import, and host builtins inside lambdas. Still a subset,
+not 100% self-hosting: async generic functions, futures
+and channels nested in record fields or containers, and
+`channel[void]` reject clearly in the emitter; the
+embedded payload is an appended archive extracted to a
+cache, not a compiler linked into gwc like the Rust `gw`
+payload; a plain gwc still needs a companion payload or a
+system cc; payload builds get no optimization, section
+garbage collection, or stripping; the extraction cache
+is trusted like the build cache; the seed/payload path
+is proven on Linux x86-64 only; a serve+client pair in
+one Wasm program needs a second thread (shared-memory
+redesign). The 1.8.2 measurement and the lane records
+that fed this merge follow.
+
 Measured 2026-12-31 on the merged 1.8.2 tree (the 1.8.1
 release `9b6a41a` plus lane gw181-c embedded payload
 `aef6abb`, merged with the gwc.gw usage line combining the

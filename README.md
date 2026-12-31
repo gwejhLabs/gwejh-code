@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.8.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.8.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -104,7 +104,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.8.2
+./gw --version  # Gwejh Code 1.8.3
 ```
 
 ## Quick start
@@ -218,7 +218,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.8.2 is an early release aimed at small CLI programs, with
+Version 1.8.3 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -296,6 +296,37 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.8.3** — emitter and Wasm parity. The self-hosted
+  emitter now emits spawn closures, named functions, and
+  async functions returning any supported type, channels
+  of any supported element type (non-scalar values ride
+  boxed, unwrapped at the await/recv site), and maps
+  whose value type is an optional function, closing the
+  three emitter rejects named in 1.8.2. The self-hosted
+  Wasm backend takes async functions and functions with
+  parameter defaults as values (a call through the value
+  runs the body at once, as natively), answers `env_get`
+  through the `env.env_get` host import, and accepts host
+  builtins inside lambdas, with a user function of the
+  same name still shadowing the builtin. Measured on
+  the merged tree, nine suites in parallel in separate
+  clones: `make test` 140 tests, `check.sh` (151 parser
+  files byte-identical to `gw ast`, 5 broken files
+  rejected the same, 315 checker cases, emit corpus 122
+  positive cases matching `gw run` byte for byte and 33
+  rejected clearly, emitter fixed point 2,528,047
+  bytes), `check-wasm.sh` (14 cases match `gw wasm` byte
+  for byte, 33 superset cases match `gw run`, 1
+  host-throw case caught in-module, 3 rejected clearly),
+  `check-tools.sh` (LSP diagnostics 191/191),
+  `check-driver.sh` (26 cases), `check-gwc.sh` (unified
+  fixed point 4,603,839 bytes), `check-payload.sh` (one
+  embedded gwc file alone, 4,502,847 bytes, builds and
+  runs with failing cc shims), `make seed-check` (seed C
+  4,603,839 bytes, 731,042 gzipped), and
+  `measure-parity.sh` (emitter pass=44 reject=0 wrong=0
+  skip=5, checker agree=49 disagree=0). Seed refreshed
+  once in this release.
 - **1.8.2** — embedded payload. The single seed-built
   `gwc` file now carries the TinyCC/musl payload embedded
   in it (`seed-build.sh --payload` appends the payload

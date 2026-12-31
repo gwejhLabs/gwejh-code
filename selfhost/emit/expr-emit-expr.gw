@@ -426,16 +426,16 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
                 emit_expr_want(node.kids[0], ctx, base) + ")", ctx)
         }
         if sfx == "box" && method == "try_recv" {
-            let opt_ty = opt_type_of(elem)
-            collect_signature(ctx, opt_ty)
+            let elem_opt_ty = opt_type_of(elem)
+            collect_signature(ctx, elem_opt_ty)
             let box_tmp = fresh(ctx, "box")
             return "({ void *" + box_tmp +
                 " = gw_chan_try_recv_box(" +
                 emit_expr_want(node.kids[0], ctx, base) + "); " +
                 box_tmp + " ? " +
-                wrap_optional_code(opt_ty,
+                wrap_optional_code(elem_opt_ty,
                     unbox_code(elem, box_tmp, ctx), ctx) +
-                " : " + none_code(opt_ty, ctx) + "; })"
+                " : " + none_code(elem_opt_ty, ctx) + "; })"
         }
         return "gw_chan_" + method + "_" + sfx + "(" +
             emit_expr_want(node.kids[0], ctx, base) + ")"
@@ -451,8 +451,8 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
             return emit_call2("gw_chan_recv_timeout_" + sfx,
                 node.kids[0], base, node.kids[1], "int", ctx)
         }
-        let opt_ty = opt_type_of(elem)
-        collect_signature(ctx, opt_ty)
+        let elem_opt_ty = opt_type_of(elem)
+        collect_signature(ctx, elem_opt_ty)
         let chan_tmp = fresh(ctx, "ch")
         let ms_tmp = fresh(ctx, "ms")
         let box_tmp = fresh(ctx, "box")
@@ -462,9 +462,9 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
             emit_expr_want(node.kids[1], ctx, "int") +
             "; void *" + box_tmp + " = gw_chan_recv_timeout_box(" +
             chan_tmp + ", " + ms_tmp + "); " + box_tmp + " ? " +
-            wrap_optional_code(opt_ty,
+            wrap_optional_code(elem_opt_ty,
                 unbox_code(elem, box_tmp, ctx), ctx) +
-            " : " + none_code(opt_ty, ctx) + "; })"
+            " : " + none_code(elem_opt_ty, ctx) + "; })"
     }
     return emit_fail("channel method " + method +
         " (methods: send, recv, try_recv, recv_timeout, len, close)")
@@ -572,8 +572,8 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
         return emit_fail("select_recv timeout_ms needs int")
     }
     let elem = inner_type(base)
-    let opt_ty = opt_type_of(elem)
-    let tuple_ty = "(int, " + opt_ty + ")"
+    let elem_opt_ty = opt_type_of(elem)
+    let tuple_ty = "(int, " + elem_opt_ty + ")"
     register_type(ctx, tuple_ty)
     collect_signature(ctx, base)
     let chans = fresh(ctx, "sel")
@@ -596,11 +596,11 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
             emit_expr_want(node.kids[count], ctx, "int") + ", &" +
             out_tmp + "); if (" + index + " == -2) " +
             "gw_throw_str(\"recv on closed channel\"); " +
-            decl_of(opt_ty, opt_tmp, ctx) + " = " + index +
+            decl_of(elem_opt_ty, opt_tmp, ctx) + " = " + index +
             " >= 0 ? " +
-            wrap_optional_code(opt_ty,
+            wrap_optional_code(elem_opt_ty,
                 unbox_code(elem, out_tmp, ctx), ctx) +
-            " : " + none_code(opt_ty, ctx) + "; "
+            " : " + none_code(elem_opt_ty, ctx) + "; "
         return code + "(" + tuple_c_name(tuple_ty) + "){" + index +
             ", " + opt_tmp + "}; })"
     }
@@ -615,7 +615,7 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
         code = code + "const char *" + opt_tmp + " = " + index +
             " >= 0 ? " + out_tmp + " : NULL; "
     } else {
-        code = code + decl_of(opt_ty, opt_tmp, ctx) + "; " +
+        code = code + decl_of(elem_opt_ty, opt_tmp, ctx) + "; " +
             opt_tmp + ".has = " + index + " >= 0; " + opt_tmp +
             ".val = " + out_tmp + "; "
     }

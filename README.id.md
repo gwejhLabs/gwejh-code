@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.8.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.8.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -108,7 +108,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.8.2
+./gw --version  # Gwejh Code 1.8.3
 ```
 
 ## Langsung coba
@@ -222,7 +222,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.8.2 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.8.3 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -288,6 +288,38 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.8.3** — paritas emitter dan Wasm. Emitter
+  self-hosted kini meng-emit closure spawn, fungsi
+  bernama, dan fungsi async yang mengembalikan tipe apa
+  pun yang didukung, channel bertipe elemen apa pun yang
+  didukung (nilai non-skalar dibawa terbungkus, dibuka
+  di titik await/recv), dan map yang tipe nilainya
+  fungsi opsional, menutup tiga penolakan emitter yang
+  disebut di 1.8.2. Backend Wasm self-hosted menerima
+  fungsi async dan fungsi berparameter default sebagai
+  nilai (panggilan lewat nilai menjalankan badannya
+  langsung, seperti native), menjawab `env_get` lewat
+  host import `env.env_get`, dan menerima builtin host
+  di dalam lambda, dengan fungsi pengguna bernama sama
+  tetap membayangi builtin-nya. Diukur pada pohon
+  gabungan, sembilan suite paralel di clone terpisah:
+  `make test` 140 tes, `check.sh` (151 berkas parser
+  identik byte-per-byte dengan `gw ast`, 5 berkas rusak
+  ditolak sama, 315 kasus checker, korpus emit 122 kasus
+  positif cocok `gw run` byte-per-byte dan 33 ditolak
+  jelas, titik tetap emitter 2.528.047 byte),
+  `check-wasm.sh` (14 kasus cocok `gw wasm`
+  byte-per-byte, 33 kasus superset cocok `gw run`, 1
+  kasus host-throw tertangkap di modul, 3 ditolak
+  jelas), `check-tools.sh` (diagnostik LSP 191/191),
+  `check-driver.sh` (26 kasus), `check-gwc.sh` (titik
+  tetap terpadu 4.603.839 byte), `check-payload.sh`
+  (satu berkas gwc tertanam saja, 4.502.847 byte,
+  membangun dan jalan dengan shim cc yang gagal),
+  `make seed-check` (seed C 4.603.839 byte, 731.042
+  ter-gzip), dan `measure-parity.sh` (emitter pass=44
+  reject=0 wrong=0 skip=5, checker agree=49
+  disagree=0). Seed diperbarui sekali di rilis ini.
 - **1.8.2** — payload tertanam. Satu berkas `gwc` hasil
   seed kini membawa payload TinyCC/musl tertanam di
   dalamnya (`seed-build.sh --payload` menempelkan arsip
