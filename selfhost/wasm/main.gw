@@ -183,6 +183,7 @@ fn wasm_program(entry_path: str) -> str {
     for decl in float_src.kids {
         loader.imported = append(loader.imported, decl)
     }
+    wasm_inject_prelude(loader)
     let decls: [Node] = []
     for decl in wasm_kept_imports(loader) {
         decls = append(decls, decl)

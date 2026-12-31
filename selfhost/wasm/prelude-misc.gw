@@ -1,0 +1,209 @@
+// Part of the self-hosting Wasm backend (prelude group):
+// base64/sha1/chr and the https_request stub, inlined as
+// ordinary .gw source text into a program that uses them
+// (std:ws needs base64_encode and sha1, std:https and
+// std:ai run their validation in front of the stub).
+// Not a standalone program.
+fn wasm_prelude_misc_source() -> str {
+    let out = ""
+    out += "// Builtins the Wasm backend inlines as ordinary\n" +
+        "// declarations (see wasm/import.gw): base64, sha1, and chr\n" +
+        "// are pure, and https_request is the clear stub the\n" +
+        "// std:https and std:ai validation runs in front of, since\n" +
+        "// the Wasm host has no TLS service.\n" +
+        "fn base64_encode(data: bytes) -> str {\n" +
+        "    let alphabet =\n" +
+        "        \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\"\n" +
+        "    let out = \"\"\n" +
+        "    let i = 0\n" +
+        "    while i < len(data) {\n" +
+        "        let a = data[i]\n" +
+        "        let b = i + 1 < len(data) ? data[i + 1] : 0\n" +
+        "        let c = i + 2 < len(data) ? data[i + 2] : 0\n" +
+        "        out += substr(alphabet, a / 4, a / 4 + 1)\n" +
+        "        let second = (a % 4) * 16 + b / 16\n" +
+        "        out += substr(alphabet, second, second + 1)\n" +
+        "        if i + 1 < len(data) {\n" +
+        "            let third = (b % 16) * 4 + c / 64\n" +
+        "            out += substr(alphabet, third, third + 1)\n" +
+        "        } else {\n" +
+        "            out += \"=\"\n" +
+        "        }\n" +
+        "        if i + 2 < len(data) {\n" +
+        "            out += substr(alphabet, c % 64, c % 64 + 1)\n" +
+        "        } else {\n" +
+        "            out += \"=\"\n" +
+        "        }\n" +
+        "        i += 3\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_base64_value(c: int) -> int {\n" +
+        "    if c >= 65 && c <= 90 { return c - 65 }\n" +
+        "    if c >= 97 && c <= 122 { return c - 71 }\n" +
+        "    if c >= 48 && c <= 57 { return c + 4 }\n" +
+        "    if c == 43 { return 62 }\n" +
+        "    if c == 47 { return 63 }\n" +
+        "    return -1\n"
+    out += "}\n" +
+        "\n" +
+        "fn base64_decode(text: str) -> [bytes] {\n" +
+        "    let data = bytes(text)\n" +
+        "    let values: [int] = []\n" +
+        "    let i = 0\n" +
+        "    while i < len(data) {\n" +
+        "        let c = data[i]\n" +
+        "        if c == 61 { break }\n" +
+        "        if c == 32 || c == 9 || c == 10 || c == 13 {\n" +
+        "            i += 1\n" +
+        "            continue\n" +
+        "        }\n" +
+        "        let value = __gw_base64_value(c)\n" +
+        "        if value < 0 { return [] }\n" +
+        "        values = append(values, value)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    if len(values) % 4 == 1 { return [] }\n" +
+        "    let out = bytes(\"\")\n" +
+        "    i = 0\n" +
+        "    while i < len(values) {\n" +
+        "        let a = values[i]\n" +
+        "        let b = i + 1 < len(values) ? values[i + 1] : 0\n" +
+        "        out = out + __gw_byte_bytes(a * 4 + b / 16)\n" +
+        "        if i + 2 < len(values) {\n" +
+        "            let c = values[i + 2]\n" +
+        "            out = out + __gw_byte_bytes(\n" +
+        "                (b % 16) * 16 + c / 4)\n" +
+        "            if i + 3 < len(values) {\n" +
+        "                out = out + __gw_byte_bytes(\n" +
+        "                    (c % 4) * 64 + values[i + 3])\n" +
+        "            }\n" +
+        "        }\n" +
+        "        i += 4\n" +
+        "    }\n" +
+        "    if len(out) == 0 { return [] }\n" +
+        "    return [out]\n" +
+        "}\n" +
+        "\n"
+    out += "fn __gw_byte_bytes(value: int) -> bytes {\n" +
+        "    let digits = \"0123456789abcdef\"\n" +
+        "    let v = value % 256\n" +
+        "    return unhex(substr(digits, v / 16, v / 16 + 1) +\n" +
+        "        substr(digits, v % 16, v % 16 + 1))\n" +
+        "}\n" +
+        "\n" +
+        "fn chr(cp: int) -> str {\n" +
+        "    if cp < 128 { return str(__gw_byte_bytes(cp)) }\n" +
+        "    if cp < 2048 {\n" +
+        "        return str(__gw_byte_bytes(192 + cp / 64) +\n" +
+        "            __gw_byte_bytes(128 + cp % 64))\n" +
+        "    }\n" +
+        "    if cp < 65536 {\n" +
+        "        return str(__gw_byte_bytes(224 + cp / 4096) +\n" +
+        "            __gw_byte_bytes(128 + (cp / 64) % 64) +\n" +
+        "            __gw_byte_bytes(128 + cp % 64))\n" +
+        "    }\n" +
+        "    return str(__gw_byte_bytes(240 + cp / 262144) +\n" +
+        "        __gw_byte_bytes(128 + (cp / 4096) % 64) +\n" +
+        "        __gw_byte_bytes(128 + (cp / 64) % 64) +\n" +
+        "        __gw_byte_bytes(128 + cp % 64))\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_sha1_rotl(value: int, shift: int) -> int {\n" +
+        "    return ((value << shift) |\n" +
+        "        (value >> (32 - shift))) & 4294967295\n" +
+        "}\n" +
+        "\n" +
+        "fn sha1(data: bytes) -> str {\n" +
+        "    let msg = data + __gw_byte_bytes(128)\n" +
+        "    while len(msg) % 64 != 56 {\n" +
+        "        msg = msg + __gw_byte_bytes(0)\n" +
+        "    }\n" +
+        "    let bit_len = len(data) * 8\n" +
+        "    let shift = 56\n" +
+        "    while shift >= 0 {\n" +
+        "        msg = msg + __gw_byte_bytes(\n" +
+        "            (bit_len >> shift) & 255)\n" +
+        "        shift -= 8\n"
+    out += "    }\n" +
+        "    let h0 = 1732584193\n" +
+        "    let h1 = 4023233417\n" +
+        "    let h2 = 2562383102\n" +
+        "    let h3 = 271733878\n" +
+        "    let h4 = 3285377520\n" +
+        "    let chunk = 0\n" +
+        "    while chunk < len(msg) {\n" +
+        "        let w: [int] = []\n" +
+        "        let i = 0\n" +
+        "        while i < 16 {\n" +
+        "            let at = chunk + i * 4\n" +
+        "            w = append(w, msg[at] * 16777216 +\n" +
+        "                msg[at + 1] * 65536 + msg[at + 2] * 256 +\n" +
+        "                msg[at + 3])\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        while i < 80 {\n" +
+        "            w = append(w, __gw_sha1_rotl(\n" +
+        "                w[i - 3] ^ w[i - 8] ^ w[i - 14] ^\n" +
+        "                w[i - 16], 1))\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        let a = h0\n" +
+        "        let b = h1\n" +
+        "        let c = h2\n" +
+        "        let d = h3\n" +
+        "        let e = h4\n" +
+        "        i = 0\n" +
+        "        while i < 80 {\n" +
+        "            let f = 0\n" +
+        "            let k = 0\n" +
+        "            if i < 20 {\n" +
+        "                f = (b & c) | ((b ^ 4294967295) & d)\n" +
+        "                k = 1518500249\n" +
+        "            } else if i < 40 {\n" +
+        "                f = b ^ c ^ d\n" +
+        "                k = 1859775393\n" +
+        "            } else if i < 60 {\n" +
+        "                f = (b & c) | (b & d) | (c & d)\n"
+    out += "                k = 2400959708\n" +
+        "            } else {\n" +
+        "                f = b ^ c ^ d\n" +
+        "                k = 3395469782\n" +
+        "            }\n" +
+        "            let temp = (__gw_sha1_rotl(a, 5) + f + e + k +\n" +
+        "                w[i]) & 4294967295\n" +
+        "            e = d\n" +
+        "            d = c\n" +
+        "            c = __gw_sha1_rotl(b, 30)\n" +
+        "            b = a\n" +
+        "            a = temp\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        h0 = (h0 + a) & 4294967295\n" +
+        "        h1 = (h1 + b) & 4294967295\n" +
+        "        h2 = (h2 + c) & 4294967295\n" +
+        "        h3 = (h3 + d) & 4294967295\n" +
+        "        h4 = (h4 + e) & 4294967295\n" +
+        "        chunk += 64\n" +
+        "    }\n" +
+        "    let digits = \"0123456789abcdef\"\n" +
+        "    let out = \"\"\n" +
+        "    for word in [h0, h1, h2, h3, h4] {\n" +
+        "        let nibble_shift = 28\n" +
+        "        while nibble_shift >= 0 {\n" +
+        "            let nibble = (word >> nibble_shift) & 15\n" +
+        "            out += substr(digits, nibble, nibble + 1)\n" +
+        "            nibble_shift -= 4\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "\n" +
+        "fn https_request(method: str, url: str, headers: str,\n" +
+        "body: str, timeout_ms: int, max_bytes: int) -> str! {\n" +
+        "    return err(\"https is not available in the Wasm host\")\n" +
+        "}\n" +
+        "\n"
+    return out
+}

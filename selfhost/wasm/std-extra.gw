@@ -677,24 +677,3 @@ fn wasm_std_source_jsonpath() -> str {
     return out
 }
 
-fn wasm_std_source_https() -> str {
-    let out =         "// std:https for the Wasm backend: the native validation\n" +
-        "// exactly (scheme, timeout, max_bytes), then a clear err,\n" +
-        "// since the Wasm host has no TLS service. A program that\n" +
-        "// only checks its inputs behaves as natively; a real\n" +
-        "// request fails with this message instead of a network\n" +
-        "// error.\n" +
-        "fn https_get(url: str, timeout_ms: int, max_bytes: int) -> str! {\n" +
-        "    if !starts_with(url, \"https://\") { return err(\"url must start with https://\") }\n" +
-        "    if timeout_ms < 1 || timeout_ms > 120000 { return err(\"bad timeout\") }\n" +
-        "    if max_bytes < 1 || max_bytes > 67108864 { return err(\"bad max_bytes\") }\n" +
-        "    return err(\"https is not available in the Wasm host\")\n" +
-        "}\n" +
-        "fn https_post(url: str, body: str, content_type: str, timeout_ms: int, max_bytes: int) -> str! {\n" +
-        "    if !starts_with(url, \"https://\") { return err(\"url must start with https://\") }\n" +
-        "    if timeout_ms < 1 || timeout_ms > 120000 { return err(\"bad timeout\") }\n" +
-        "    if max_bytes < 1 || max_bytes > 67108864 { return err(\"bad max_bytes\") }\n" +
-        "    return err(\"https is not available in the Wasm host\")\n" +
-        "}\n"
-    return out
-}

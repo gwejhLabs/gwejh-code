@@ -444,7 +444,20 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
                     "    call $print_i64\n"
             } else {
                 let tmp = wasm_temp(ctx, "i32")
-                out += code + wasm_str_of_code(ctx, ty) +
+                let bare_text = wasm_json_bare_field_text(
+                    ctx, arg, true)
+                let str_code = wasm_str_of_code(ctx, ty)
+                if bare_text != "" &&
+                    wasm_find_fn(ctx, bare_text) >= 0 {
+                    str_code = "    call " +
+                        wasm_fn_wat_name(bare_text) + "\n"
+                } else if ty == "Json" &&
+                    wasm_find_fn(ctx, "__gw_json_repr") >= 0 {
+                    str_code = "    call " +
+                        wasm_fn_wat_name("__gw_json_repr") +
+                        "\n"
+                }
+                out += code + str_code +
                     "    local.tee " + tmp + "\n" +
                     "    i32.const 4\n" +
                     "    i32.add\n" +
@@ -536,6 +549,20 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         let ty = wasm_infer(ctx, args[0], "")
         if ty == "bytes" {
             return wasm_expr(ctx, args[0], "")
+        }
+        let bare_text = wasm_json_bare_field_text(ctx,
+            args[0], true)
+        if bare_text != "" &&
+            wasm_find_fn(ctx, bare_text) >= 0 {
+            return wasm_expr(ctx, args[0], "") +
+                "    call " + wasm_fn_wat_name(bare_text) +
+                "\n"
+        }
+        if ty == "Json" &&
+            wasm_find_fn(ctx, "__gw_json_repr") >= 0 {
+            return wasm_expr(ctx, args[0], "") +
+                "    call " +
+                wasm_fn_wat_name("__gw_json_repr") + "\n"
         }
         return wasm_expr(ctx, args[0], "") +
             wasm_str_of_code(ctx, ty)
@@ -1383,6 +1410,34 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         wasm_need_helper(ctx, "str_extra")
         return wasm_expr(ctx, args[0], "") +
             "    call $gw_" + name + "\n"
+    }
+    if (name == "json_stringify" ||
+        name == "__gw_json_stringify_nested" ||
+        name == "__gw_json_float_raw") &&
+        wasm_find_fn(ctx, name) < 0 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if name == "__gw_json_float_raw" || ty == "float" {
+            wasm_need_helper(ctx, "f64_json")
+            return wasm_expr(ctx, args[0], "float") +
+                "    call $gw_f64_to_json\n"
+        }
+        let bare = wasm_json_bare_field(ctx, args[0])
+        let json_target = bare != "" ? bare :
+            wasm_json_stringify_target(ctx, ty,
+                name == "__gw_json_stringify_nested")
+        let json_func = ctx.fns[wasm_find_fn(ctx,
+            json_target)]
+        if wasm_find_enum(ctx, ty) >= 0 {
+            return wasm_exc_check(ctx, "str",
+                wasm_expr(ctx, args[0], "") +
+                "    i64.extend_i32_u\n" +
+                "    call " +
+                wasm_fn_wat_name(json_target) + "\n")
+        }
+        return wasm_exc_check(ctx, json_func.ret,
+            wasm_pack_args(ctx, json_func, args, 0) +
+            "    call " + wasm_fn_wat_name(json_target) +
+            "\n")
     }
     let target = wasm_generic_call_target(ctx, node)
     if target == "" { target = name }

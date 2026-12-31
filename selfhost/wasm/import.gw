@@ -20,6 +20,10 @@ import "../emit/std-sources.gw"
 import "../emit/std-http.gw"
 import "float-parse.gw"
 import "std-extra.gw"
+import "prelude-json.gw"
+import "prelude-json-parse.gw"
+import "prelude-misc.gw"
+import "std-inline.gw"
 
 record WasmLoader {
     seen: [str],
@@ -91,10 +95,14 @@ source: str) -> void {
 }
 
 // The inline source of a std: module, or "" when the module
-// is not inlined (db/task/ws/ai and the rest need runtime
-// services the Wasm host does not provide). std:https keeps
-// the native validation and then returns a clear err (see
-// std-extra.gw).
+// is not inlined. std:time/uuid/base32/jsonpath inline
+// from std-extra.gw (jsonpath over the Json record and
+// parser it carries); std:db and std:task run locally
+// (db over the fs host imports and the inlined json
+// builtins), std:ws runs over the tcp host imports with
+// the inlined base64/sha1 prelude, and std:https/std:ai
+// validate as natively in front of the https_request
+// stub, since the host has no TLS service.
 fn wasm_std_source(path: str) -> str {
     if path == "std:queue" {
         return "record Queue {\n" +
@@ -143,7 +151,7 @@ fn wasm_std_source(path: str) -> str {
     if path == "std:semver" { return std_source_semver() }
     if path == "std:cache" { return std_source_cache() }
     if path == "std:heap" { return std_source_heap() }
-    if path == "std:sql" { return std_source_sql() }
+    if path == "std:sql" { return wasm_std_source_sql() }
     if path == "std:config" { return std_source_config() }
     if path == "std:log" { return std_source_log() }
     if path == "std:ui" { return std_source_ui() }
@@ -165,7 +173,86 @@ fn wasm_std_source(path: str) -> str {
     if path == "std:diff" { return std_source_diff() }
     if path == "std:bloom" { return std_source_bloom() }
     if path == "std:trie" { return std_source_trie() }
+    if path == "std:db" { return wasm_std_source_db() }
+    if path == "std:task" { return wasm_std_source_task() }
+    if path == "std:ai" { return wasm_std_source_ai() }
+    if path == "std:ws" { return std_source_ws() }
     return ""
+}
+
+// The declaration name of one loaded declaration, for the
+// prelude collision check: a user or imported declaration
+// of the same name shadows the prelude one, as a user
+// function shadows a native builtin.
+fn wasm_decl_name(decl: Node) -> str {
+    let name = wasm_generic_name_part(wasm_rest(decl))
+    let space = index_of(name, " ")
+    if space >= 0 {
+        name = substr(name, 0, space)
+    }
+    return name
+}
+
+// Whether a referenced name is one the prelude provides:
+// the Json record and json_* builtins, base64/sha1/chr,
+// and the https_request stub.
+fn wasm_prelude_name(name: str) -> bool {
+    if starts_with(name, "json_") ||
+        starts_with(name, "__gw_json") ||
+        starts_with(name, "__gw_base64") ||
+        starts_with(name, "__gw_sha1") {
+        return true
+    }
+    let names = ["Json", "__GwJsonParser",
+        "base64_encode", "base64_decode", "sha1", "chr",
+        "https_request", "__gw_byte_bytes"]
+    return wasm_list_has(names, name)
+}
+
+// Inline the prelude declarations (prelude-json.gw,
+// prelude-json-parse.gw, prelude-misc.gw) when the loaded
+// program references one of their names, so a program
+// that uses none of them pays nothing. The declarations
+// join the imported pool: the reachability filter in
+// wasm_kept_imports keeps only the ones actually used,
+// and a name the program already declares is skipped.
+fn wasm_inject_prelude(loader: WasmLoader) -> void {
+    let refs: [str] = []
+    let defined: [str] = []
+    for decl in loader.entry {
+        refs = wasm_collect_refs(decl, refs)
+        defined = append(defined, wasm_decl_name(decl))
+    }
+    for decl in loader.imported {
+        refs = wasm_collect_refs(decl, refs)
+        defined = append(defined, wasm_decl_name(decl))
+    }
+    let wanted = false
+    for name in refs {
+        if wasm_prelude_name(name) &&
+            !wasm_list_has(defined, name) {
+            wanted = true
+        }
+    }
+    if !wanted { return }
+    let source = wasm_prelude_json_source() +
+        wasm_prelude_json_parse_source() +
+        wasm_prelude_misc_source()
+    let sub = parse_module_text(source)
+    if sub.kind == "error" {
+        print("prelude: " + sub.text)
+        exit(1)
+    }
+    for decl in sub.kids {
+        if decl.kind == "import" ||
+            decl.kind == "toplevel" {
+            continue
+        }
+        if wasm_list_has(defined, wasm_decl_name(decl)) {
+            continue
+        }
+        loader.imported = append(loader.imported, decl)
+    }
 }
 
 // The path of an import node: import "path" with escapes.
@@ -373,6 +460,35 @@ fn wasm_collect_refs(node: Node, refs: [str]) -> [str] {
         let name = wasm_generic_name_part(wasm_rest(node))
         if !wasm_list_has(refs, name) {
             refs = append(refs, name)
+        }
+        if kind == "call" && name == "json_stringify" {
+            // The emitter dispatches json_stringify by
+            // argument type to these prelude helpers, so
+            // they are reachable from the call even though
+            // no source text names them.
+            let helpers = ["__gw_json_stringify_json",
+                "__gw_json_stringify_int",
+                "__gw_json_stringify_bool",
+                "__gw_json_stringify_str",
+                "__gw_json_stringify_arr",
+                "__gw_json_stringify_map",
+                "__gw_json_stringify_opt",
+                "__gw_json_stringify_result",
+                "__gw_json_stringify_other",
+                "__gw_json_stringify_null",
+                "__gw_json_stringify_quoted_null",
+                "__gw_json_stringify_json_repr",
+                "__gw_json_stringify_bare_arr",
+                "__gw_json_stringify_bare_map",
+                "__gw_json_bare_arr_text",
+                "__gw_json_bare_map_text",
+                "__gw_json_repr",
+                "json_escape"]
+            for helper in helpers {
+                if !wasm_list_has(refs, helper) {
+                    refs = append(refs, helper)
+                }
+            }
         }
     } else if kind == "method" || kind == "field" ||
         kind == "opt-field" {

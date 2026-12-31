@@ -1399,9 +1399,16 @@ function tcpSharedDir() {
   return Buffer.from(mem().subarray(20, 20 + len))
     .toString("utf8");
 }
-function tcpLockCell(idx) {
+function tcpLockCell(idx, stash) {
   if (!sharedMemory) return () => {};
   for (;;) {
+    // A thread waiting for the response-read lock must
+    // keep checking its stash: the lock holder may have
+    // read this thread's response and stashed it, then
+    // reacquired the lock for its own next response,
+    // which can block for seconds (a recv timeout)
+    // while this thread starves beside its ready stash.
+    if (stash && fs.existsSync(stash)) return null;
     if (Atomics.compareExchange(i32view(), idx, 0, 1)
         === 0) {
       break;
@@ -1469,7 +1476,8 @@ function tcpCall(req) {
       try { fs.unlinkSync(stash); } catch (err) {}
       return JSON.parse(text);
     }
-    const unlockRead = tcpLockCell(1);
+    const unlockRead = tcpLockCell(1, stash);
+    if (!unlockRead) continue;
     try {
       if (fs.existsSync(stash)) continue;
       const byte = Buffer.alloc(1);
@@ -1671,6 +1679,24 @@ function runCmdHost(argvPtr, stdinPtr, timeoutMs, maxOutput) {
 function fsBool(fn) {
   try { fn(); return 1; } catch (err) { return 0; }
 }
+// write_file_atomic/write_bytes_atomic host: write a
+// sibling temp file with the requested mode, then rename
+// over the target, so a reader never sees a partial file
+// (std:db relies on the 0600 mode). False on any failure,
+// with the temp file removed.
+function writeAtomic(path, data, mode) {
+  const tmp = path + ".tmp-" + process.pid + "-" +
+    Math.floor(Math.random() * 1e9);
+  try {
+    fs.writeFileSync(tmp, data, { mode: Number(mode) });
+    fs.chmodSync(tmp, Number(mode));
+    fs.renameSync(tmp, path);
+    return 1;
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch (ignored) {}
+    return 0;
+  }
+}
 function statOrNull(ptr) {
   try { return fs.statSync(readStr(ptr)); }
   catch (err) { return null; }
@@ -1802,6 +1828,10 @@ const env = {
     fs.appendFileSync(readStr(ptr), readBuf(data))),
   write_bytes: (ptr, data) => fsBool(() =>
     fs.writeFileSync(readStr(ptr), readBuf(data))),
+  write_file_atomic: (ptr, data, mode) =>
+    writeAtomic(readStr(ptr), readBuf(data), mode),
+  write_bytes_atomic: (ptr, data, mode) =>
+    writeAtomic(readStr(ptr), readBuf(data), mode),
   exists: (ptr) => fs.existsSync(readStr(ptr)) ? 1 : 0,
   is_dir: (ptr) => {
     const st = statOrNull(ptr);
@@ -1820,6 +1850,10 @@ const env = {
   file_size: (ptr) => {
     const st = statOrNull(ptr);
     return st ? BigInt(st.size) : -1n;
+  },
+  file_mode: (ptr) => {
+    const st = statOrNull(ptr);
+    return st ? BigInt(st.mode & 0o7777) : -1n;
   },
   list_dir: (ptr) => {
     try {

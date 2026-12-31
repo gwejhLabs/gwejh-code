@@ -87,6 +87,7 @@ fn wasm_builtin_name(name: str) -> bool {
         "write_file", "append_file", "read_bytes",
         "write_bytes", "exists", "is_dir", "is_file",
         "delete_file", "make_dir", "rename_file", "copy_file",
+        "file_mode",
         "file_size", "list_dir", "cwd", "home_dir", "temp_dir",
         "env_get", "env", "env_has", "env_set", "args",
         "rand_int", "rand_float", "rand_bytes", "choice",
@@ -98,7 +99,18 @@ fn wasm_builtin_name(name: str) -> bool {
         "tcp_set_nonblocking", "tcp_port", "tcp_reactor_new",
         "tcp_reactor_add", "tcp_reactor_mod", "tcp_reactor_del",
         "tcp_reactor_wait", "tcp_reactor_close", "tcp_recv_nb",
-        "fd_poll", "fd_poll_write"]
+        "fd_poll", "fd_poll_write",
+        "write_file_atomic", "write_bytes_atomic",
+        "json_parse", "json_valid", "json_keys", "json_len",
+        "json_get_str", "json_get_int", "json_get_float",
+        "json_get_bool", "json_stringify", "json_escape",
+        "json_null", "json_bool", "json_int", "json_float",
+        "json_str", "json_array", "json_object", "json_push",
+        "json_set", "json_kind", "json_get", "json_at",
+        "json_as_str_or", "json_as_int_or",
+        "json_as_float_or", "json_as_bool_or",
+        "base64_encode", "base64_decode", "sha1", "chr",
+        "https_request", "__gw_json_float_raw"]
     return wasm_list_has(builtins, name)
 }
 

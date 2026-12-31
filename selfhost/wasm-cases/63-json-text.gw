@@ -1,0 +1,109 @@
+// The json text builtins and the Json value family,
+// inlined by the backend as ordinary declarations (no
+// JSON host service). Superset case: `gw wasm` refuses
+// them, so output compares against `gw run`; prints are
+// single-argument, bools through str(...).
+print(json_get_str("{\"name\":\"Rina\",\"age\":20}", "name", "-"))
+print(json_get_str("{\"name\":\"Rina\"}", "missing", "-"))
+print(json_get_int("{\"age\":20}", "age", -1))
+print(json_get_int("{\"age\":20.9}", "age", -1))
+print(json_get_int("{\"age\":\"20\"}", "age", -1))
+print(json_get_float("{\"score\":2}", "score", -1.0))
+print(json_get_float("{\"score\":2.5}", "score", -1.0))
+print(str(json_get_bool("{\"on\":true}", "on", false)))
+print(str(json_get_bool("{\"on\":1}", "on", false)))
+print(json_keys("{\"b\":1,\"a\":2}"))
+print(json_keys("[1,2]"))
+print(json_len("[1,2,3]"))
+print(json_len("{\"a\":1,\"b\":2}"))
+print(json_len("42"))
+print(json_len("{"))
+print(str(json_valid("{}")) + " " + str(json_valid("{")) +
+    " " + str(json_valid("  [1, 2] ")) + " " +
+    str(json_valid("01")) + " " + str(json_valid("1e999")) +
+    " " + str(json_valid("\"\\ud83d\\ude00\"")) + " " +
+    str(json_valid("\"\\ud83d\"")) + " " +
+    str(json_valid("[1,]")) + " " +
+    str(json_valid("{\"a\":1} extra")))
+print(json_escape("a\"b\\c\nd"))
+print(json_stringify(json_parse(
+    "{\"a\":[1,2.5,\"x\",true,null],\"b\":{\"c\":[]}}")[0]))
+print(json_stringify(json_parse(
+    "\"\\ud83d\\ude00\"")[0]))
+print(json_stringify(json_parse(
+    "{\"a\":1,\"a\":2}")[0]))
+print(json_stringify(json_parse(
+    "12345678901234567890123")[0]))
+print(json_stringify(json_parse("-0.0")[0]))
+let doc = json_parse("[1,2,3]")[0]
+print(json_stringify(doc))
+let arr = json_array()
+print(str(json_push(arr, json_int(1))) + " " +
+    json_stringify(arr))
+print(str(json_push(json_object(), json_int(1))))
+let obj = json_object()
+print(str(json_set(obj, "a", json_int(1))) + " " +
+    json_stringify(obj))
+print(str(json_set(json_array(), "a", json_int(1))))
+print(json_kind(json_str("x")))
+print(json_as_str_or(json_str("x"), "-"))
+print(json_as_int_or(json_float(2.9), -1))
+print(json_as_float_or(json_int(3), -1.0))
+print(str(json_as_bool_or(json_bool(true), false)))
+print(json_as_str_or(json_int(1), "-"))
+let nested = json_parse("{\"a\":{\"b\":[10,20]}}")[0]
+print(json_stringify(json_get(nested, "a")[0]))
+print(json_stringify(json_at(
+    json_get(json_get(nested, "a")[0], "b")[0], 1)[0]))
+print(len(json_get(nested, "missing")))
+print(len(json_at(doc, 9)))
+let aliased = json_parse("{\"a\":1}")[0]
+let obj_view = aliased.obj
+obj_view["c"] = json_int(3)
+print(json_stringify(aliased))
+print(str(json_set(aliased, "d", json_int(4))) + " " +
+    str(len(obj_view)) + " " + json_stringify(aliased))
+let first_arr = json_array()
+let second_arr = json_array()
+json_push(first_arr, json_int(1))
+print(str(len(first_arr.arr)) + " " +
+    str(len(second_arr.arr)))
+print(json_stringify({"a": 1, "b": 2}))
+print(json_stringify({"a": [1, 2]}))
+print(json_stringify([1, 2, 3]))
+print(json_stringify(["x", "y"]))
+print(json_stringify([[1], [2, 3]]))
+print(json_stringify([json_int(1), json_str("x")]))
+print(json_stringify({"a": json_int(1)}))
+print(json_stringify(42))
+print(json_stringify(true))
+print(json_stringify("x"))
+print(json_stringify(0.1))
+print(json_stringify(1.0))
+print(json_stringify(json_float(1.0)))
+print(json_stringify(1e17))
+print(json_stringify(0.00001))
+let inf = 1.0 / 0.0
+print(json_stringify(inf))
+print(json_stringify(inf - inf))
+print(json_stringify(json_float(inf)))
+enum Color { Red, Green }
+print(json_stringify(Color.Green))
+record Pt { x: int, y: int }
+print(json_stringify(Pt{x: 1, y: 2}))
+let maybe: int? = 5
+print(json_stringify(maybe))
+let empty_maybe: int? = none
+print(json_stringify(empty_maybe))
+print(json_stringify(ok(5)))
+print(json_stringify(err("boom")))
+print(json_stringify(bytes("ab")))
+let bare_doc = json_parse("{\"a\":[1,2]}")[0]
+print(bare_doc)
+print(str(bare_doc))
+print(bare_doc.obj)
+print(bare_doc.arr)
+print(json_stringify(bare_doc.obj))
+let child_doc = json_parse("[1]")[0]
+print(json_stringify(child_doc.arr))
+print(json_stringify([child_doc]))
