@@ -217,14 +217,15 @@ fn wasm_gen_record_template(ctx: WasmCtx, base: str) -> int {
 }
 
 // Convergence guard, same shared limits and E216 message
-// as the checker and the C emitter (parselib.gw): cap the
+// as the checker and the C emitter (parselib.gw), except
+// the tighter Wasm type depth documented there: cap the
 // nested type depth, the instantiation count, and the
 // total registry bytes before instantiating another one.
 fn wasm_gen_cap(ctx: WasmCtx, what: str) -> void {
     ctx.gen_count += 1
     ctx.gen_bytes += len(what)
     if generic_type_depth(what) >
-            generic_emit_type_depth_limit()
+            generic_wasm_type_depth_limit()
         || contains(what, "??")
         || ctx.gen_count >
             generic_instantiation_count_limit()

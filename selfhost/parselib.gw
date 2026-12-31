@@ -35,14 +35,21 @@ record Node { kind: str, text: str, kids: [Node], raw: str, pos: int }
 // 64 (the Rust monomorphizer rounds in src/check.rs) and
 // the nested type depth at 48 (the Rust parser depth
 // limit, MAX_DEPTH in src/syntax.rs); the emitters cap the
-// nested type depth of one instantiation at 20, the
-// instantiation count at 128, and the total registry
-// key/name bytes at 16384. The emitter depth is tighter
-// than the checker's because per-level helper generation
-// makes deep types far more expensive to emit than to
-// check: at depth 48 an expanding generic allocated
-// hundreds of megabytes before refusing, at 20 it refuses
-// in well under a second. A recursively growing generic
+// nested type depth of one instantiation at the same 48,
+// the instantiation count at 128, one registry key at 1024
+// bytes, and the total registry key/name bytes at 16384.
+// Depth parity with the checker is safe because depth is
+// not the only bound: a growing generic registers one
+// instantiation per level, so at depth 48 it has at most
+// 48 registrations, each key at most 1024 bytes, and the
+// registry total at most 16384 bytes before E216; a
+// branching generic (two growing calls per level) hits
+// the count or registry bound within a few levels, and a
+// doubling type text hits the key bound. Per-level helper
+// text is linear in the type text, so total emit work
+// stays bounded by those byte caps, while a finite type
+// nested 21 to 48 deep emits like the native compiler
+// instead of refusing. A recursively growing generic
 // (wrap[T](x) calling wrap([x])) hits one of these and
 // refuses with the E216 message below instead of expanding
 // until memory runs out.
@@ -50,7 +57,18 @@ fn generic_instantiation_limit() -> int { return 64 }
 
 fn generic_type_depth_limit() -> int { return 48 }
 
-fn generic_emit_type_depth_limit() -> int { return 20 }
+fn generic_emit_type_depth_limit() -> int { return 48 }
+
+// The Wasm emitter keeps the tighter depth: its generic
+// call inference re-infers nested arguments per level, so
+// deep generic nesting is exponential there today
+// (measured: depth 12 seconds, depth 16 past a 15 s cap,
+// before this cap is even reached on a finite nested
+// call). Raising it would only let expanding generics
+// run longer before E216. Native gw wasm rejects generic
+// functions outright, so this is not a parity gap
+// against it.
+fn generic_wasm_type_depth_limit() -> int { return 20 }
 
 fn generic_instantiation_count_limit() -> int { return 128 }
 
