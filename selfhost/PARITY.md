@@ -1,5 +1,43 @@
 # Self-hosting parity inventory
 
+Measured 2027-01-01 on the 1.9.5 tree (the 1.9.4 release
+caaaca0 plus runtime 49d26ce and payload 0eb5dcc
+cherry-picked, the integration commit fcd718f, and the
+driver -w fix f03109b): the release suites pass on the
+merged tree, run one at a time. cargo check passes and
+cargo test passes 158 tests; the release gw and the
+seed-built gwc both report 1.9.5. sh selfhost/check.sh
+passes (lexer, parser, checker, emit corpus, emitter
+fixed point 2,884,102 bytes). sh selfhost/check-wasm.sh
+passes (14 positive cases match gw wasm byte for byte, 57
+superset cases match gw run, 2 host-throw cases caught
+in-module, 1 std stub case, 6 host exit/assert/int/float
+cases, 1 https stub case, 2 negative cases rejected
+clearly). It first failed on the extern-record and
+NUL-string superset cases: on a cache-miss compile, cc
+builtin-mismatch warnings for the extern redeclarations
+leaked into gw run stderr and broke the byte comparison;
+the driver now passes -w to cc like gwc.gw, verified
+silent with GW_NO_CACHE=1, and the suite then passes.
+sh selfhost/check-driver.sh passes (29 cases).
+GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh
+measures all 49 examples: emitter pass=49 reject=0
+wrong=0 skip=0, checker agree=49 disagree=0.
+sh selfhost/check-gwc.sh reaches the unified gwc fixed
+point. The seed was refreshed once from the merged tree
+through the Rust stage-0 route; its provenance commit is
+f03109b, seed C is 6,077,941 bytes, 944,386 gzipped, and
+the candidate re-emits itself byte-identically.
+make seed-check, sh selfhost/check-seed-xplat.sh, and
+make seed-no-cc-check all pass. The default make seed
+now embeds the TinyCC/musl payload on Linux x86-64: the
+embedded gwc is 5,096,137 bytes, reports 1.9.5, and
+sh selfhost/check-payload.sh ./gwc passes (embedded,
+companion, corrupt-archive and tampered-cache fallbacks,
+manifest refusal, opt-outs, deterministic re-embed).
+Suites not rerun for this release keep their earlier
+measurements below.
+
 Measured 2027-01-01 on the 1.9.4 tree (the 1.9.3 release
 5322cc7 plus two lanes cherry-picked clean: gw195-docs
 7066db6 as 35f7b98 and gw195-wasm2 674b072 as dbae31b,
