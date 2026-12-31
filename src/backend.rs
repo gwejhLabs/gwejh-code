@@ -167,6 +167,7 @@ impl Scratch {
                 let status = Command::new(&cc)
                     .args([
                         "-std=c99",
+                        "-w",
                         "-O3",
                         "-fno-pie",
                         "-fno-stack-protector",
@@ -205,8 +206,15 @@ impl Scratch {
         fs::write(self.0.join("gw.h"), RUNTIME_H).map_err(io_error)?;
         let cc = env::var_os("CC").unwrap_or_else(|| "cc".into());
         let mut cmd = Command::new(&cc);
+        // -w: generated C redeclares libc builtins for extern
+        // records (puts/strlen/... with struct types), so cc
+        // warns about builtin mismatches on every cache-miss
+        // compile; those warnings are not program output and
+        // must not leak into gw run stderr. gwc.gw passes -w
+        // for the same reason. Errors still surface.
         cmd.args([
             "-std=c99",
+            "-w",
             if release { "-O3" } else { "-O2" },
             "-ffunction-sections",
             "-fdata-sections",
@@ -468,7 +476,7 @@ pub fn build_aarch64(source: &str, input: &Path, output: &Path, libs: &[String])
     } else {
         return Err("E_BUILD no aarch64 toolchain found; install zig (https://ziglang.org/download) or set GW_AARCH64_CC / GW_ZIG".into());
     }
-    cmd.args(["-std=c99", "-O2", "-fno-pie", "-fno-stack-protector",
+    cmd.args(["-std=c99", "-w", "-O2", "-fno-pie", "-fno-stack-protector",
                "-ffunction-sections", "-fdata-sections",
                "-Wl,--gc-sections", "-static", "-s"])
         .arg(format!("-I{}", dir.0.display()))
