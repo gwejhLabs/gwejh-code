@@ -467,6 +467,7 @@ if map_has(ctx.externs, name) {
             name == "map_clear" || name == "is_file" ||
             name == "is_dir" || name == "exists" ||
             name == "write_file" || name == "append_file" ||
+            name == "write_file_atomic" ||
             name == "delete_file" || name == "rename_file" ||
             name == "path_is_absolute" ||
             name == "write_bytes" || name == "regex_match" ||
@@ -561,6 +562,7 @@ if map_has(ctx.externs, name) {
         if name == "crc32" { return "int" }
         if name == "date_parts" { return "[int]" }
         if name == "parse_date" { return "int?" }
+        if name == "https_request" { return "str!" }
         if name == "tcp_connect" || name == "tcp_connect_timeout" ||
             name == "tcp_listen" || name == "tcp_accept" ||
             name == "tcp_send" || name == "tcp_poll" ||

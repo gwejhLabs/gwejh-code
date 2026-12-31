@@ -692,6 +692,25 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return "gw_read_bytes(" +
             emit_expr(node.kids[0], ctx) + ")"
     }
+    if name == "https_request" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 6)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" ||
+            node_type(node.kids[2], ctx) != "str" ||
+            node_type(node.kids[3], ctx) != "str" ||
+            node_type(node.kids[4], ctx) != "int" ||
+            node_type(node.kids[5], ctx) != "int" {
+            return emit_fail("https_request needs str, str, str, " +
+                "str, int, int")
+        }
+        return "gw_https_request(" +
+            emit_expr_want(node.kids[0], ctx, "str") + ", " +
+            emit_expr_want(node.kids[1], ctx, "str") + ", " +
+            emit_expr_want(node.kids[2], ctx, "str") + ", " +
+            emit_expr_want(node.kids[3], ctx, "str") + ", " +
+            emit_expr_want(node.kids[4], ctx, "int") + ", " +
+            emit_expr_want(node.kids[5], ctx, "int") + ")"
+    }
     if starts_with(name, "tcp_") &&
         !map_has(ctx.fn_rets, name) {
         if name == "tcp_connect_timeout" {
@@ -1290,6 +1309,17 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         return emit_call2("gw_" + name, node.kids[0], "str",
             node.kids[1], "str", ctx)
+    }
+    if name == "write_file_atomic" &&
+        !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 3)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" ||
+            node_type(node.kids[2], ctx) != "int" {
+            return emit_fail("write_file_atomic needs str, str, int")
+        }
+        return emit_call3("gw_write_file_atomic", node.kids[0],
+            "str", node.kids[1], "str", node.kids[2], "int", ctx)
     }
     if name == "args" {
         need_args(name, node, 0)

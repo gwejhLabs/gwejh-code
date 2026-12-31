@@ -1,0 +1,30 @@
+// std:db inline source in the emitter: JSON key-value file
+// written through the write_file_atomic builtin. The file is
+// removed first and last, so gw run and the emitted C binary
+// see the same starting state in the shared working directory.
+import "std:db"
+
+let path = "emit-case-std-db.json"
+delete_file(path)
+print(db_load(path), db_get(path, "name", "none"), db_keys(path))
+print(db_set(path, "name", "ada"), db_set(path, "city", "jakarta"))
+print(db_get(path, "name", "?"), sort(db_keys(path)), read_file(path))
+print(db_del(path, "name"), db_get(path, "name", "gone"),
+      sort(db_keys(path)), read_file(path))
+print(write_file(path, "not json"), db_load(path),
+      db_get(path, "name", "fallback"))
+print(db_set(path, "fresh", "1"), read_file(path))
+
+// write_file_atomic itself: bad mode, empty path, and a missing
+// parent directory all fail without touching the target.
+print(write_file_atomic(path, "atomic", 384), read_file(path))
+print(write_file_atomic(path, "x", -1),
+      write_file_atomic("", "x", 384),
+      write_file_atomic("emit-case-no-dir/f.json", "x", 384),
+      read_file(path))
+let write_it = fn() -> bool {
+    return write_file_atomic(path, "from closure", 384)
+}
+print(write_it(), read_file(path))
+delete_file(path)
+print(exists(path))

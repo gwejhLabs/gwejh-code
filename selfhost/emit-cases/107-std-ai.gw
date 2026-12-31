@@ -1,0 +1,29 @@
+// std:ai inline source in the emitter, with its transitive
+// std:https import queued and merged by emit/main.gw (the
+// explicit std:https import below must deduplicate, not
+// collide). Deterministic only: every call fails validation
+// before any network use; the live TLS path behind
+// https_request is the dlopened OpenSSL runtime.
+import "std:ai"
+import "std:https"
+
+let missing = ai_chat("https://localhost", "model",
+                      "GW_EMIT_CASE_AI_KEY_MISSING", "hi")
+if ok text = missing { print("unexpected", text) } else { print(missing) }
+
+let bad_url = https_get("http://localhost/", 1000, 1000)
+if ok text = bad_url { print("unexpected", text) } else { print(bad_url) }
+let bad_timeout = https_post("https://localhost/", "x", "text/plain", 0, 1000)
+if ok text = bad_timeout { print("unexpected", text) } else { print(bad_timeout) }
+let bad_max = https_get("https://localhost/", 1000, 0)
+if ok text = bad_max { print("unexpected", text) } else { print(bad_max) }
+
+// The https_request builtin itself, also inside a closure
+// (a builtin name must not be read as a closure capture).
+let direct = https_request("GET", "http://localhost/", "", "", 1000, 1000)
+if ok text = direct { print("unexpected", text) } else { print(direct) }
+let ask = fn() -> str! {
+    return https_request("GET", "ftp://localhost/", "", "", 1000, 1000)
+}
+let via_closure = ask()
+if ok text = via_closure { print("unexpected", text) } else { print(via_closure) }

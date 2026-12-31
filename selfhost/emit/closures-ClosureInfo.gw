@@ -583,6 +583,7 @@ fn is_builtin_name(name: str) -> bool {
         name == "run_cmd_input" || name == "split_ws" ||
         name == "trim_start" || name == "trim_end" ||
         name == "write_str" || name == "sqrt" || name == "hex" ||
+        name == "write_file_atomic" || name == "https_request" ||
         name == "unhex" || name == "queue_new" ||
         name == "arena_mark" || name == "arena_reset" ||
         name == "arena_used" || name == "gc_collect" ||
