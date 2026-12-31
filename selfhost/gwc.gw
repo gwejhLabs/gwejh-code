@@ -63,8 +63,19 @@
 // adds -static through $GW_MUSL_CC, a probed musl-gcc, $CC,
 // or plain cc, in that order -- so a static binary is a musl
 // binary only when a musl cc is actually present, and a
-// static glibc binary otherwise; there is no embedded
-// TinyCC/musl payload like the Rust gw on Linux x86-64.
+// static glibc binary otherwise. There is no embedded
+// TinyCC/musl payload like the Rust gw on Linux x86-64, but
+// there is a companion one: a gwc-payload/ directory beside
+// the gwc executable (or at $GW_GWC_PAYLOAD; built by
+// selfhost/payload-build.sh from vendor/) makes build/run
+// compile the emitted C with its TinyCC against its musl,
+// always a static musl binary and no system cc at use time.
+// An explicit $CC/$GW_MUSL_CC wins over the payload beside
+// the executable, $GW_NO_PAYLOAD=1 disables it, and a
+// program linking a non-libc extern library falls back to
+// the system cc with a note, because the payload cannot
+// provide that library. Payload builds get no -O3, section
+// garbage collection, or stripping: TinyCC has none.
 // build/run share a cache keyed by SHA-256 over the entry
 // source plus every transitively imported file (relative and
 // pkg: resolved like the loader, std: by name), the check/
@@ -222,12 +233,13 @@ fn gwc_env_positive(name: str, fallback: int) -> int {
     return fallback
 }
 
-// ---- native backend: cc pathway, cache, runtime marker ----
+// ---- native backend: payload/cc pathway, cache, marker ----
 
-// The cc for a build. $CC always wins for a plain build. For
-// --static, $GW_MUSL_CC wins, then a probed musl-gcc (the
-// musl pathway), then $CC, then plain cc -static (static
-// glibc where its archives exist). Probing runs the candidate
+// The cc for a build, when the payload pathway below is not
+// used. $CC always wins for a plain build. For --static,
+// $GW_MUSL_CC wins, then a probed musl-gcc (the musl
+// pathway), then $CC, then plain cc -static (static glibc
+// where its archives exist). Probing runs the candidate
 // with --version; a missing candidate exits nonzero.
 fn gwc_cc_name(static_link: bool) -> str {
     if static_link && env("GW_MUSL_CC") != "" {
@@ -242,6 +254,130 @@ fn gwc_cc_name(static_link: bool) -> str {
     }
     if env("CC") != "" { return env("CC") }
     return "cc"
+}
+
+// A usable companion payload (selfhost/payload-build.sh):
+// TinyCC, the compat header, the musl crt/libc, and
+// libtcc1.a, all present. Anything less is not a payload,
+// so a half-copied directory falls back to the system cc
+// instead of failing inside tcc with a missing-file error.
+fn gwc_payload_valid(dir: str) -> bool {
+    return is_dir(dir)
+        && is_file(path_join(path_join(dir, "bin"), "tcc"))
+        && is_file(path_join(path_join(dir, "include"),
+            "gw-tcc-compat.h"))
+        && is_file(path_join(path_join(dir, "lib"), "crt1.o"))
+        && is_file(path_join(path_join(dir, "lib"), "crti.o"))
+        && is_file(path_join(path_join(dir, "lib"), "crtn.o"))
+        && is_file(path_join(path_join(dir, "lib"), "libc.a"))
+        && is_file(path_join(path_join(path_join(dir, "lib"),
+            "tcc"), "libtcc1.a"))
+}
+
+// The payload beside this executable, or "". There is no
+// exe-path builtin, so the lookup is readlink on
+// /proc/<own pid>/exe (Linux, like the rest of the native
+// backend; /proc/self/exe would name the readlink binary
+// itself, not gwc). Without a readlink the payload is
+// simply not found and build/run use the system cc, unless
+// $GW_GWC_PAYLOAD names it.
+extern fn getpid() -> int
+
+fn gwc_exe_payload() -> str {
+    let self_exe = "/proc/" + str(getpid()) + "/exe"
+    for cand in ["readlink", "/usr/bin/readlink",
+        "/bin/readlink"] {
+        let probe = run_cmd([cand, self_exe], 5000, 65536)
+        if probe[0] == 0 {
+            let exe = probe[1]
+            while ends_with(exe, "\n") {
+                exe = substr(exe, 0, len(exe) - 1)
+            }
+            if exe == "" || ends_with(exe, " (deleted)") {
+                return ""
+            }
+            let dir = path_join(path_dirname(exe),
+                "gwc-payload")
+            if gwc_payload_valid(dir) { return dir }
+            return ""
+        }
+    }
+    return ""
+}
+
+// Which native backend a build uses. payload is the payload
+// directory or "" for the system cc in cc; key_id is the
+// cache identity of the backend (the cc name, or the
+// payload path plus the SHA-256 of its tcc, so swapping the
+// payload cannot serve a binary the old one built). An
+// explicit $GW_GWC_PAYLOAD that is not a usable payload is
+// payload "!" + the value: a hard error at build time, not
+// a silent fallback, because the user named it.
+record GwcBackend {
+    payload: str,
+    cc: str,
+    key_id: str
+}
+
+fn gwc_payload_backend(dir: str) -> GwcBackend {
+    let tcc = path_join(path_join(dir, "bin"), "tcc")
+    return GwcBackend{payload: dir, cc: "",
+        key_id: "payload:" + dir + ":"
+            + hex(sha256(read_bytes(tcc)))}
+}
+
+fn gwc_cc_backend(static_link: bool) -> GwcBackend {
+    let cc = gwc_cc_name(static_link)
+    return GwcBackend{payload: "", cc: cc, key_id: cc}
+}
+
+fn gwc_backend(static_link: bool) -> GwcBackend {
+    if env("GW_NO_PAYLOAD") == "" {
+        let named = env("GW_GWC_PAYLOAD")
+        if named != "" {
+            if gwc_payload_valid(named) {
+                return gwc_payload_backend(named)
+            }
+            return GwcBackend{payload: "!" + named, cc: "",
+                key_id: ""}
+        }
+        // An explicit cc wins over the payload that merely
+        // sits beside the executable.
+        let explicit_cc = env("CC") != ""
+            || (static_link && env("GW_MUSL_CC") != "")
+        if !explicit_cc {
+            let beside = gwc_exe_payload()
+            if beside != "" {
+                return gwc_payload_backend(beside)
+            }
+        }
+    }
+    return gwc_cc_backend(static_link)
+}
+
+// What the payload cannot provide for this program, or "".
+// The musl stubs (libm/libpthread/libdl/...) are empty
+// archives over libc, so those link; any other -lNAME is an
+// extern library the payload does not carry. The sqlite3
+// extern route dlopens libsqlite3 at runtime, which also
+// cannot work in a static musl binary, so it falls back
+// too instead of building a program that fails at runtime.
+// The marker is split so this file's own emitted C, which
+// carries the literal, does not match itself.
+fn gwc_payload_unsupported_lib(flags: [str],
+c_text: str) -> str {
+    for flag in flags {
+        if !(flag in ["-lm", "-lpthread", "-ldl", "-lrt",
+            "-lcrypt", "-lresolv", "-lutil", "-lxnet",
+            "-lc"]) {
+            return flag
+        }
+    }
+    if count_substr(c_text,
+        "dlopen(\"" + "libsqlite3.so") > 0 {
+        return "-lsqlite3 via dlopen"
+    }
+    return ""
 }
 
 fn gwc_cache_dir() -> str {
@@ -395,22 +531,37 @@ fn gwc_verify_runtime(c_text: str) -> bool {
     return hex(sha256(bytes(header))) == want
 }
 
-// Cache lookup first (a hit skips check, emit, and cc, like
-// the gw CLI cache); otherwise check (unless skipped), emit
-// in-process, verify the embedded-runtime marker, write the
-// C to c_path, and let cc build bin_path. Returns 0 on a
-// fresh build, -2 on a cache hit; on cc failure reports to
-// stderr, removes both temporaries, and returns cc's exit
-// code (124 on timeout). A check/emit refusal exits the
-// process directly with that stage's message, before any
-// temporary is written.
+// Cache lookup first (a hit skips check, emit, and the
+// backend, like the gw CLI cache); otherwise check (unless
+// skipped), emit in-process, verify the embedded-runtime
+// marker, write the C to c_path, and let the backend (the
+// companion payload's TinyCC/musl when found, else the
+// system cc) build bin_path. Returns 0 on a fresh cc build,
+// -3 on a fresh payload build, -2/-4 on a cache hit for
+// either; on backend failure reports to stderr, removes
+// both temporaries, and returns the backend's exit code
+// (124 on timeout). A check/emit refusal exits the process
+// directly with that stage's message, before any temporary
+// is written.
 fn gwc_emit_cc(src: str, c_path: str, bin_path: str,
 label: str, do_check: bool, release: bool,
 static_link: bool) -> int {
-    let cc = gwc_cc_name(static_link)
+    let backend = gwc_backend(static_link)
+    if starts_with(backend.payload, "!") {
+        gwc_write_err("error: gwc " + label
+        + ": GW_GWC_PAYLOAD='" + substr(backend.payload, 1,
+            len(backend.payload))
+        + "' is not a usable gwc-payload directory (need "
+        + "bin/tcc, include/gw-tcc-compat.h, lib/crt1.o, "
+        + "lib/libc.a, lib/tcc/libtcc1.a); fix it, unset it, "
+        + "or set GW_NO_PAYLOAD=1 to use a system cc\n")
+        return 1
+    }
     let key = gwc_cache_key(src, do_check, release,
-        static_link, cc)
-    if gwc_cache_fetch(key, bin_path) { return -2 }
+        static_link, backend.key_id)
+    if gwc_cache_fetch(key, bin_path) {
+        return backend.payload != "" ? -4 : -2
+    }
     if do_check { check_program(src) }
     let c_text = emit_program(src)
     if !gwc_verify_runtime(c_text) {
@@ -429,46 +580,127 @@ static_link: bool) -> int {
         120000)
     let max_output = gwc_env_positive("GW_DRIVER_MAX_OUTPUT",
         67108864)
-    // Native flags, mirroring gw: the cc pathway in
-    // src/backend.rs compiles -O2 by default and -O3 for
-    // --release; release also garbage-collects sections and
-    // strips, like the gw --release link. --static is the
-    // only addition, and it is not -nostdlib: the emitted C
-    // needs the libc of whichever cc gwc_cc_name picked.
-    let cc_args = [cc, "-std=c99",
-        release ? "-O3" : "-O2",
-        "-ffunction-sections", "-fdata-sections"]
-    if release {
-        cc_args = append(cc_args, "-Wl,--gc-sections")
-        cc_args = append(cc_args, "-s")
+    let flags = gw_link_flags(c_text)
+    if backend.payload != "" {
+        let unsupported = gwc_payload_unsupported_lib(
+            flags, c_text)
+        if unsupported != "" {
+            // The payload cannot provide this extern
+            // library; fall back to the system cc, say so,
+            // and store under the cc cache identity, not
+            // the payload one the lookup used.
+            backend = gwc_cc_backend(static_link)
+            key = gwc_cache_key(src, do_check, release,
+                static_link, backend.key_id)
+            gwc_write_err("note: gwc " + label
+            + ": the gwc-payload cannot provide '" + unsupported
+            + "'; falling back to the system cc ('"
+            + backend.cc + "')\n")
+        }
     }
-    if static_link {
-        cc_args = append(cc_args, "-static")
+    let cc = backend.cc
+    let cc_args: [str] = []
+    if backend.payload != "" {
+        // Payload pathway: TinyCC against the payload musl,
+        // -nostdinc/-nostdlib/-static, always a static musl
+        // binary (so --static is already satisfied). The
+        // compat header bridges the emitted runtime to tcc
+        // (overflow builtins, the sqrtsd asm guard); see
+        // selfhost/payload-build.sh. No -O/section/strip
+        // flags: tcc has none of them.
+        if release {
+            gwc_write_err("note: gwc " + label
+            + ": payload TinyCC does not optimize or strip; "
+            + "--release flags are ignored (set CC for a "
+            + "system-cc release build)\n")
+        }
+        let pay = backend.payload
+        cc_args = [path_join(path_join(pay, "bin"), "tcc"),
+            "-B" + path_join(path_join(pay, "lib"), "tcc"),
+            "-nostdinc",
+            "-I" + path_join(path_join(pay, "lib"),
+                path_join("tcc", "include")),
+            "-I" + path_join(pay, "include"),
+            "-include",
+            path_join(path_join(pay, "include"),
+                "gw-tcc-compat.h"),
+            "-nostdlib", "-static",
+            "-o", bin_path,
+            path_join(path_join(pay, "lib"), "crt1.o"),
+            path_join(path_join(pay, "lib"), "crti.o"),
+            c_path,
+            "-L" + path_join(pay, "lib"), "-lc"]
+        for flag in flags {
+            cc_args = append(cc_args, flag)
+        }
+        cc_args = append(cc_args,
+            path_join(path_join(pay, "lib"), "crtn.o"))
+    } else {
+        // Native flags, mirroring gw: the cc pathway in
+        // src/backend.rs compiles -O2 by default and -O3
+        // for --release; release also garbage-collects
+        // sections and strips, like the gw --release link.
+        // --static is the only addition, and it is not
+        // -nostdlib: the emitted C needs the libc of
+        // whichever cc gwc_cc_name picked.
+        cc_args = [cc, "-std=c99",
+            release ? "-O3" : "-O2",
+            "-ffunction-sections", "-fdata-sections"]
+        if release {
+            cc_args = append(cc_args, "-Wl,--gc-sections")
+            cc_args = append(cc_args, "-s")
+        }
+        if static_link {
+            cc_args = append(cc_args, "-static")
+        }
+        cc_args = append(cc_args, "-o")
+        cc_args = append(cc_args, bin_path)
+        cc_args = append(cc_args, c_path)
+        for flag in flags {
+            cc_args = append(cc_args, flag)
+        }
     }
-    cc_args = append(cc_args, "-o")
-    cc_args = append(cc_args, bin_path)
-    cc_args = append(cc_args, c_path)
-    for flag in gw_link_flags(c_text) {
-        cc_args = append(cc_args, flag)
-    }
+    let tool = backend.payload != ""
+        ? "payload tcc ('" + cc_args[0] + "')"
+        : "cc ('" + cc + "')"
     let built = run_cmd(cc_args, timeout_ms, max_output)
     delete_file(c_path)
     if built[0] != 0 {
         delete_file(bin_path)
         if built[0] == -1 {
-            gwc_write_err("error: gwc " + label + ": cc ('" + cc
-            + "') timed out building '" + src + "'\n")
+            gwc_write_err("error: gwc " + label + ": " + tool
+            + " timed out building '" + src + "'\n")
             gwc_write_err(built[1])
             gwc_write_err(built[2])
             return 124
         }
-        gwc_write_err("error: gwc " + label + ": cc ('" + cc
-        + "') failed building '" + src + "' (exit "
+        gwc_write_err("error: gwc " + label + ": " + tool
+        + " failed building '" + src + "' (exit "
         + str(built[0]) + ")\n")
-        if static_link {
+        if backend.payload != "" {
             gwc_write_err("error: gwc " + label
-            + ": --static needs a static libc for '" + cc
-            + "' (install musl-gcc, or set GW_MUSL_CC/CC)\n")
+            + ": the payload at '" + backend.payload
+            + "' could not build this program; set "
+            + "GW_NO_PAYLOAD=1 or CC to use a system cc\n")
+        } else {
+            if static_link {
+                gwc_write_err("error: gwc " + label
+                + ": --static needs a static libc for '" + cc
+                + "' (install musl-gcc, set GW_MUSL_CC/CC, or "
+                + "place a gwc-payload beside gwc)\n")
+            }
+            if env("GW_NO_PAYLOAD") != "" {
+                gwc_write_err("note: gwc " + label
+                + ": GW_NO_PAYLOAD is set, so a system cc is "
+                + "required (unset it to use a gwc-payload "
+                + "beside gwc)\n")
+            } else if env("GW_GWC_PAYLOAD") == "" {
+                gwc_write_err("note: gwc " + label
+                + ": no gwc-payload was found beside the gwc "
+                + "executable, so a system cc is required "
+                + "(build one with selfhost/payload-build.sh, "
+                + "or set GW_GWC_PAYLOAD)\n")
+            }
         }
         gwc_write_err(built[1])
         gwc_write_err(built[2])
@@ -478,7 +710,7 @@ static_link: bool) -> int {
     gwc_write_err(built[1])
     gwc_write_err(built[2])
     gwc_cache_store(key, bin_path)
-    return 0
+    return backend.payload != "" ? -3 : 0
 }
 
 fn gwc_build(src: str, out: str, do_check: bool,
@@ -503,7 +735,9 @@ release: bool, static_link: bool) -> void {
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "build",
         do_check, release, static_link)
-    if code != 0 && code != -2 { exit(code) }
+    if code != 0 && code != -2 && code != -3 && code != -4 {
+        exit(code)
+    }
     if !rename_file(bin_path, out) {
         delete_file(bin_path)
         gwc_write_err("error: gwc build: cannot move '"
@@ -511,7 +745,9 @@ release: bool, static_link: bool) -> void {
         exit(1)
     }
     write_str("build ok: " + out
-    + (code == -2 ? " (cached)" : "") + "\n")
+    + (code == -2 ? " (cached)"
+        : code == -3 ? " (payload)"
+        : code == -4 ? " (payload, cached)" : "") + "\n")
 }
 
 // Compile and run one program, forwarding its stdout,
@@ -531,7 +767,9 @@ static_link: bool) -> int {
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "run",
         do_check, false, static_link)
-    if code != 0 && code != -2 { return code }
+    if code != 0 && code != -2 && code != -3 && code != -4 {
+        return code
+    }
     let exec_path = bin_path
     if count_substr(bin_path, "/") == 0 {
         exec_path = "./" + bin_path

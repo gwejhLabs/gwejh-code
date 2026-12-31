@@ -7,7 +7,13 @@
 #                   selfhost/seed/README.md. gwc is not the
 #                   Rust gw (no embedded TinyCC/musl payload,
 #                   subset checker/emitter, different command
-#                   names), and its build/run need a system cc.
+#                   names); its build/run use the companion
+#                   gwc-payload/ beside it when present (make
+#                   payload), else a system cc.
+#   make payload    Build ./gwc-payload (TinyCC + musl from
+#                   vendor/, offline) beside ./gwc, so gwc
+#                   build/run need no system cc. Linux
+#                   x86-64; needs cc/make/tar once.
 #   make build      The Rust gw (target/release/gw), with the
 #                   embedded TinyCC/musl payload on Linux
 #                   x86-64. Needs Cargo; use the lab's existing
@@ -21,9 +27,17 @@ export PATH := $(CARGO_HOME)/bin:$(PATH)
 endif
 endif
 
-.PHONY: seed seed-check build test portable bench
+.PHONY: seed seed-check payload payload-check build test portable bench
 seed:
 	sh selfhost/seed-build.sh ./gwc
+
+payload:
+	sh selfhost/payload-build.sh ./gwc-payload
+
+# Proof: payload beside a gwc, cc shims failing (see
+# selfhost/check-payload.sh). Needs ./gwc (make seed).
+payload-check:
+	sh selfhost/check-payload.sh ./gwc
 
 # Same proof as `make seed`, but the built gwc goes to a
 # temporary file: for CI and for checking that the seed still

@@ -7,10 +7,14 @@ name: Release
 # Windows frontend), and the seed-built `gwc` job, which uses
 # no Rust at all -- cc builds the checked-in C seed in
 # selfhost/seed/, and the result must re-emit that seed
-# byte-identically before it is packaged. gwc is not a drop-in
-# gw (no embedded TinyCC/musl payload, so its build/run need a
-# system cc; subset checker/emitter; different command names),
-# which is why both paths publish until those gaps close.
+# byte-identically before it is packaged. The gwc-seed
+# archive also carries the companion gwc-payload/ directory
+# (TinyCC + musl built offline from vendor/ by
+# selfhost/payload-build.sh, via seed-build.sh --payload),
+# so its build/run need no system cc at use time. gwc is
+# still not a drop-in gw (no embedded payload, subset
+# checker/emitter, different command names), which is why
+# both paths publish until those gaps close.
 on:
   push:
     tags: ["v*"]
@@ -120,13 +124,23 @@ jobs:
         run: |
           set -eu
           mkdir -p build-seed
-          sh selfhost/seed-build.sh build-seed/gwc
-      - name: Smoke (seed-built gwc)
+          sh selfhost/seed-build.sh build-seed/gwc --payload
+      - name: Smoke (seed-built gwc, payload, no system cc)
         run: |
           set -eu
           ./build-seed/gwc --help
           ./build-seed/gwc check selfhost/fixture.gw
-          test "$(./build-seed/gwc run selfhost/fixture.gw)" = "12503"
+          # Failing cc shims first on PATH: run/build must go
+          # through the gwc-payload beside gwc, not a system cc.
+          mkdir -p cc-shim
+          for tool in cc gcc clang musl-gcc; do
+            printf '#!/bin/sh\necho "smoke FAIL: %s invoked" >&2\nexit 99\n' "$tool" > "cc-shim/$tool"
+            chmod +x "cc-shim/$tool"
+          done
+          test "$(env -u CC -u GW_MUSL_CC PATH="$PWD/cc-shim:$PATH" GW_NO_CACHE=1 ./build-seed/gwc run selfhost/fixture.gw)" = "12503"
+          env -u CC -u GW_MUSL_CC PATH="$PWD/cc-shim:$PATH" GW_NO_CACHE=1 ./build-seed/gwc build --static selfhost/fixture.gw -o build-seed/fixture-bin
+          test "$(./build-seed/fixture-bin)" = "12503"
+          rm -rf cc-shim build-seed/fixture-bin
       - name: Package
         shell: bash
         run: |
@@ -134,6 +148,7 @@ jobs:
           pkg="gwejh-code-$GITHUB_REF_NAME-linux-x86_64-gwc-seed"
           mkdir -p "dist/$pkg"
           cp build-seed/gwc "dist/$pkg/"
+          cp -r build-seed/gwc-payload "dist/$pkg/"
           cp selfhost/seed/gwc-seed.c.gz \
              selfhost/seed/gwc-seed.c.gz.sha256 \
              selfhost/seed/gwc-seed.c.sha256 "dist/$pkg/"
@@ -180,18 +195,23 @@ jobs:
           at all, from the checked-in C seed in `selfhost/seed/`
           (cc only, fixed point verified in CI). `gwc` is not a
           drop-in `gw`: it has no embedded TinyCC/musl payload,
-          so `gwc build`/`run` need a system `cc`, its checker
-          and emitter are the selfhost subsets, and its command
-          names differ (`emit`/`emit-wasm`, `check` prints
-          `ok`). The seed and its SHA-256 sums are included in
-          the archive so the binary can be rebuilt and audited.
+          its checker and emitter are the selfhost subsets, and
+          its command names differ (`emit`/`emit-wasm`, `check`
+          prints `ok`). The archive does carry the companion
+          `gwc-payload/` directory (TinyCC + musl, built offline
+          from the vendored sources, licences and sources
+          included inside it): keep it beside `gwc` and
+          `gwc build`/`run` need no system `cc`, producing
+          static musl executables. The seed and its SHA-256
+          sums are included in the archive so the binary can be
+          rebuilt and audited.
 
           | Platform | Archive | `gw run`/`gw build` |
           |---|---|---|
           | Linux x86-64 (static musl) | `linux-x86_64-musl.tar.gz` | Yes — embedded TinyCC, static executables |
           | macOS arm64 | `macos-arm64.tar.gz` | Yes — via the system `cc` (Xcode Command Line Tools); built programs are normal dynamic executables |
           | Windows x86-64 | `windows-x86_64-msvc.zip` | Not yet — `check`/`fmt`/`lsp`/`wasm`/`emit-c` work, `run`/`build` report `E_BUILD` |
-          | Linux x86-64, seed-built `gwc` (no Rust) | `linux-x86_64-gwc-seed.tar.gz` | Yes — via the system `cc`; no embedded TinyCC, subset checker/emitter |
+          | Linux x86-64, seed-built `gwc` (no Rust) | `linux-x86_64-gwc-seed.tar.gz` | Yes — via the bundled `gwc-payload/` TinyCC/musl beside `gwc` (static musl, no system `cc` needed), or a system `cc`; subset checker/emitter |
 
           Verify downloads against the matching `.sha256` file.
           EOF

@@ -1,7 +1,18 @@
 #!/bin/sh
 # Build gwc from the checked-in C seed, with no Rust anywhere.
 #
-# Usage: sh selfhost/seed-build.sh [OUTPUT]   (default: ./gwc)
+# Usage: sh selfhost/seed-build.sh [OUTPUT] [--payload]
+#        (default OUTPUT: ./gwc)
+#
+# With --payload, the companion TinyCC/musl payload is also
+# built (selfhost/payload-build.sh, from vendor/) into
+# gwc-payload/ beside OUTPUT, and the new gwc must then run
+# and --static-build the fixture with failing cc/gcc/clang
+# shims first on PATH: build/run through the payload need
+# no system cc at use time. Building the payload itself
+# needs cc, make, and tar once, here on the packager's
+# machine. The release workflow's gwc-seed archive is built
+# this way; without --payload nothing changes.
 #
 # The seed (selfhost/seed/gwc-seed.c.gz) is the C that gwc emits
 # for selfhost/gwc.gw, stored gzip-compressed with SHA-256 sums
@@ -36,9 +47,11 @@
 # untouched.
 #
 # What this does not give you: gwc is not the Rust `gw`. It
-# has no embedded TinyCC/musl payload, so its build/run need
-# a system cc at use time, not just at bootstrap time; its
-# checker/emitter/Wasm stages are the selfhost subsets; and
+# has no embedded TinyCC/musl payload, so without the
+# companion gwc-payload/ beside it (--payload above) its
+# build/run need a system cc at use time, not just at
+# bootstrap time; its checker/emitter/Wasm stages are the
+# selfhost subsets; and
 # its command names differ (emit, emit-wasm, check prints
 # ok, no --version/eval/test/signatures). The Rust gw stays
 # the release binary for the platforms that need those; the
@@ -62,6 +75,13 @@ set -eu
 cd "$(dirname "$0")/.."
 
 out=${1:-./gwc}
+want_payload=0
+case ${2:-} in
+    '') ;;
+    --payload) want_payload=1 ;;
+    *) echo "seed-build FAIL: unknown argument '$2' (want --payload)" >&2; exit 2 ;;
+esac
+[ $# -le 2 ] || { echo "seed-build FAIL: too many arguments" >&2; exit 2; }
 case $out in
     /*) ;;
     *) out=$(pwd)/$out ;;
@@ -188,3 +208,41 @@ chmod 755 "$out.seed-tmp.$$"
 mv "$out.seed-tmp.$$" "$out"
 echo "seed-build ok: $out built from the C seed with cc only;" \
      "fixed point and fixture verified, no Rust invoked"
+
+if [ "$want_payload" = 1 ]; then
+    payload_dir=$(dirname "$out")/gwc-payload
+    echo "== payload: build companion payload beside $out"
+    run_bounded sh selfhost/payload-build.sh "$payload_dir" \
+        || fail "payload-build.sh failed"
+    # Proof the payload really replaces the system cc at use
+    # time: failing cc shims first on PATH, no cc overrides,
+    # no cache. readlink (the exe-relative lookup) stays.
+    mkdir -p "$work/cc-shim"
+    for tool in cc gcc clang musl-gcc x86_64-linux-musl-gcc \
+            aarch64-linux-musl-gcc; do
+        printf '#!/bin/sh\necho "seed-build FAIL: %s invoked; the payload path must not need a system cc" >&2\nexit 99\n' \
+            "$tool" > "$work/cc-shim/$tool"
+        chmod +x "$work/cc-shim/$tool"
+    done
+    got=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+        PATH="$work/cc-shim:$PATH" GW_NO_CACHE=1 \
+        timeout -k 5 "$timeout_s" nice -n 10 \
+        "$out" run selfhost/fixture.gw) \
+        || fail "gwc run fixture.gw failed through the payload"
+    [ "$got" = "12503" ] \
+        || fail "payload gwc run fixture printed '$got', want 12503"
+    env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+        PATH="$work/cc-shim:$PATH" GW_NO_CACHE=1 \
+        timeout -k 5 "$timeout_s" nice -n 10 \
+        "$out" build --static selfhost/fixture.gw \
+            -o "$work/fixture-payload" > "$work/payload-build.out" \
+        || fail "gwc build --static failed through the payload"
+    grep -q "(payload)" "$work/payload-build.out" \
+        || { cat "$work/payload-build.out" >&2; fail "payload build did not report (payload)"; }
+    got=$(run_bounded "$work/fixture-payload") \
+        || fail "payload-built fixture exited non-zero"
+    [ "$got" = "12503" ] \
+        || fail "payload-built fixture printed '$got', want 12503"
+    echo "payload ok: $payload_dir beside $out; run and"
+    echo "  --static build print 12503 with cc shims failing"
+fi

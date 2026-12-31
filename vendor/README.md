@@ -15,6 +15,17 @@ directory. Nothing is downloaded during `cargo build --offline`.
   runtime needs go into app executables. Include the musl notice when
   distributing the result.
 
+The same archives also build the companion `gwc-payload/`
+for the self-hosted `gwc`: `selfhost/payload-build.sh`
+verifies the sums, builds musl and a static TinyCC offline,
+applies one documented patch to the extracted TinyCC (a
+`__data_start` linker symbol in `tccelf.c`; the archive
+itself stays unmodified), and assembles the payload with
+the licence texts and the unmodified archives inside it,
+so a distributed payload carries its sources. `gwc` finds
+the payload beside its executable (or at `$GW_GWC_PAYLOAD`)
+and then needs no system cc for `build`/`run`.
+
 `gw --licenses` prints those licence texts. When distributing the
 compiler, also include the sources, the notices, and instructions to
 rebuild or relink with a modified libtcc as LGPL 2.1 §6 requires. To

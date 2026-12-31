@@ -64,12 +64,15 @@ checked-in C seed (`selfhost/seed/`, the C that `gwc` emits for
 its own source, with SHA-256 sums), and `cc` plus `gzip` build
 it, after which it rebuilds itself and must re-emit the seed
 byte-identically. That path is proven on Linux; `gwc` is not a
-drop-in `gw` (no embedded TinyCC/musl payload, so its
-`build`/`run` need a system `cc`; subset checker/emitter;
-`emit`/`emit-wasm` command names), and the release page
-publishes it as the `linux-x86_64-gwc-seed` archive next to the
-`gw` archives. See `selfhost/seed/README.md` for provenance and
-the remaining dependencies.
+drop-in `gw` (no embedded TinyCC/musl payload; subset
+checker/emitter; `emit`/`emit-wasm` command names), and the
+release page publishes it as the `linux-x86_64-gwc-seed`
+archive next to the `gw` archives, carrying the companion
+`gwc-payload/` directory (TinyCC + musl from `vendor/`)
+beside `gwc`, so its `build`/`run` need no system `cc` and
+produce static musl executables; without the payload they
+fall back to a system `cc`. See `selfhost/seed/README.md`
+for provenance and the remaining dependencies.
 
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
@@ -326,8 +329,9 @@ stated plainly so you can decide whether the language fits your program.
   5 skipped, checker agree 49/49), and `check-gwc.sh`
   reaches the unified fixed point at 4,346,136 bytes with
   stage1.c matching too. Still a subset, not 100%
-  self-hosting: `gwc` build/run need a system cc (no
-  embedded TinyCC/musl payload), the Wasm rejects above
+  self-hosting: `gwc` has no embedded TinyCC/musl payload
+  (the companion `gwc-payload/` beside it, or a system cc,
+  serves build/run), the Wasm rejects above
   stand plus `future.ready()`/`wait(ms)` there, a
   serve+client pair in one Wasm program needs a second
   thread, `spawn` of an unknown-typed closure still types
