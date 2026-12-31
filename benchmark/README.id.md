@@ -137,7 +137,30 @@ python3 benchmark/perf.py            # median 7 kali jalan
 python3 benchmark/perf.py --runs 9 --only fib,map
 ```
 
-Hasil 1.5.3 di mesin lab (Xeon E5-2687W v4, Go 1.22, Python 3.12,
+Terakhir diukur: 1.7.2, build `--release`, median 15 kali jalan proses
+utuh termasuk startup, milidetik, di VPS lab bersama yang sedang
+berbeban, checksum keluaran diverifikasi sama. Lebih kecil lebih baik;
+tanda - berarti tidak diukur pada beban itu. PHP dan Blood tidak
+terpasang di mesin lab, jadi dilewati. Angka ini belum diukur ulang
+untuk rilis sesudahnya, termasuk 1.9.3 saat ini, jadi kecepatan saat
+ini belum terukur dan tidak ada klaim tercepat.
+
+| Beban | gw --release | Go | Python | Node | Rust |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fib(32) rekursif | 13,4 | 34,9 | 750,7 | 354,3 | 13,4 |
+| append 500rb int + sum | 8,9 | 36,1 | 134,9 | 337,7 | 10,1 |
+| concat 100rb x 10 char | 4,8 | 20,9 | 54,5 | 281,3 | 6,0 |
+| regex find-all 63 KB x 30 | 53,4 | 358,2 | 209,2 | 334,5 | - |
+| map 100rb insert + lookup | 56,4 | 125,1 | 219,0 | 411,1 | 147,9 |
+
+Pada pengukuran 1.7.2 itu, `gw --release` lebih cepat dari Go, Python,
+dan Node di kelima beban, seri dengan Rust di fib(32), dan lebih cepat
+dari Rust pada append, concat, dan operasi map. Itu hanya
+menggambarkan pengukuran 1.7.2.
+
+Historis, digantikan pengukuran 1.7.2 di atas dan disimpan hanya
+sebagai riwayat; jangan dikutip sebagai keadaan saat ini: hasil 1.5.3
+di mesin lab (Xeon E5-2687W v4, Go 1.22, Python 3.12,
 Node 18, rustc 1.97 `-O`, median 9 kali jalan, milidetik):
 
 | Beban | gw | gw --release | Go | Python | Node | Rust |
@@ -148,7 +171,7 @@ Node 18, rustc 1.97 `-O`, median 9 kali jalan, milidetik):
 | regex find-all 63 KB x 30 | 244 | 182 | 338 | 215 | 388 | - |
 | map 100rb insert + lookup | 195 | 154 | 192 | 288 | 527 | 121 |
 
-Baca apa adanya:
+Membaca tabel historis 1.5.3 apa adanya saat itu:
 
 - Build `--release` mengalahkan Go di append, concat, dan regex,
   kurang lebih seri di map, dan kalah jauh di fib rekursif
@@ -161,6 +184,6 @@ Baca apa adanya:
   bebannya.
 - Rust tidak punya regex di std, jadi kolom regex-nya kosong
   daripada mengarang matcher tangan. PHP dan Blood tidak terpasang
-  di mesin lab, jadi belum diukur.
+  di mesin lab, jadi tidak diukur di kedua pengukuran.
 - Mesin lab dipakai bersama; angka absolut bergeser antarjalan.
   Jalankan ulang di mesinmu sebelum mengutipnya.

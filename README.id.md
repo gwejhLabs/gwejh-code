@@ -107,7 +107,7 @@ dependensi crate eksternal.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 128 tes
+make test       # 158 tes
 make build      # target/release/gw
 ```
 
@@ -302,6 +302,30 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.9.3** — race thread runtime, paritas perbandingan dan
+  concat array emitter, inferensi generik Wasm termemoisasi
+  dan inlining json/std, diagnostik checker, CI seed.
+  Diukur pada pohon gabungan (`selfhost/PARITY.md`):
+  `cargo test` 158 tes, parser 165 berkas identik
+  byte-per-byte dengan `gw ast`, checker 421 kasus paritas,
+  korpus emit 151 kasus positif cocok `gw run`
+  byte-per-byte dan 42 ditolak jelas, contoh 49/49, Wasm 14
+  kasus cocok `gw wasm` byte-per-byte ditambah 52 kasus
+  superset cocok `gw run`, driver 29 kasus, titik tetap
+  emitter 2.851.864 byte, seed C 5.997.168 byte (930.443
+  ter-gzip). Seed diperbarui sekali di rilis ini.
+- **1.9.2** — state exception per-thread dengan throw worker
+  di await, `float(str)` Wasm dan sisa std, emitter
+  std:db/task/ai, paritas kedalaman generik 48. Seed
+  diperbarui.
+- **1.9.1** — record generik sebagai pointer heap, pemangkasan
+  payload dan strip `--release`, bootstrap seed tanpa cc
+  sistem, paritas contoh 49/49, batas ekspansi E216. Seed
+  diperbarui.
+- **1.9.0** — residual parser, lubang builtin unknown checker,
+  permukaan driver strict-effects, residual data-race E233.
+  Seed diperbarui sekali.
 
 - **1.8.3** — paritas emitter dan Wasm. Emitter
   self-hosted kini meng-emit closure spawn, fungsi

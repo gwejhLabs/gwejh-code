@@ -148,8 +148,30 @@ python3 benchmark/perf.py            # median of 7 runs
 python3 benchmark/perf.py --runs 9 --only fib,map
 ```
 
-1.5.3 results on the lab machine (Xeon E5-2687W v4, Go 1.22, Python
-3.12, Node 18, rustc 1.97 `-O`, median of 9 runs, milliseconds):
+Last measured: 1.7.2, `--release` build, median of 15 whole-process
+runs including startup, milliseconds, on a shared lab VPS under load,
+output checksums verified identical. Lower is better; a dash means not
+measured on that workload. PHP and Blood were not installed on the lab
+machine and were skipped. These figures have not been remeasured for
+any later release, including the current 1.9.3, so current speed is
+unmeasured and no fastest claim is made.
+
+| Workload | gw --release | Go | Python | Node | Rust |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| recursive fib(32) | 13.4 | 34.9 | 750.7 | 354.3 | 13.4 |
+| append 500k integers + sum | 8.9 | 36.1 | 134.9 | 337.7 | 10.1 |
+| concatenate 100k x 10 characters | 4.8 | 20.9 | 54.5 | 281.3 | 6.0 |
+| regex find-all 63 KB x 30 | 53.4 | 358.2 | 209.2 | 334.5 | - |
+| map: 100k inserts + lookups | 56.4 | 125.1 | 219.0 | 411.1 | 147.9 |
+
+In that 1.7.2 run, `gw --release` was faster than Go, Python, and Node
+on all five workloads, tied Rust on fib(32), and was faster than Rust
+on append, concatenation, and map operations. That describes the 1.7.2
+measurement only.
+
+Historical, superseded by the 1.7.2 measurement above and kept for
+history only; do not quote as current: 1.5.3 results on the lab
+machine (Xeon E5-2687W v4, Go 1.22, Python 3.12, Node 18, rustc 1.97 `-O`, median of 9 runs, milliseconds):
 
 | Workload | gw | gw --release | Go | Python | Node | Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -159,7 +181,7 @@ python3 benchmark/perf.py --runs 9 --only fib,map
 | regex find-all 63 KB x 30 | 244 | 182 | 338 | 215 | 388 | - |
 | map 100k insert + lookup | 195 | 154 | 192 | 288 | 527 | 121 |
 
-Read it as it is:
+Reading the historical 1.5.3 table as it was:
 
 - The `--release` build beats Go at append, concat, and regex, roughly
   ties on map, and loses badly at recursive fib (about 4x Go, 6x
@@ -171,7 +193,7 @@ Read it as it is:
   of startup, so the Node column shows start cost more than workload
   speed.
 - Rust has no regex in std, so its regex column is empty rather than
-  a hand-written matcher. PHP and Blood are not installed on the lab
-  machine, so they are not measured yet.
+  a hand-written matcher. PHP and Blood were not installed on the lab
+  machine, so they were not measured in either run.
 - The lab machine is shared; absolute numbers shift between runs.
   Rerun on your own machine before quoting them.

@@ -109,7 +109,7 @@ with Cargo alone. The compiler has no external crate dependencies.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 140 tests
+make test       # 158 tests
 make build      # target/release/gw
 ```
 
@@ -360,6 +360,29 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.9.3** — runtime thread races, emitter comparison and
+  array-concat parity, Wasm memoized generic inference and
+  json/std inlining, checker diagnostics, seed CI. Measured
+  on the merged tree (`selfhost/PARITY.md`): `cargo test`
+  158 tests, parser 165 files byte-identical to `gw ast`,
+  checker 421 parity cases, emit corpus 151 positive cases
+  matching `gw run` byte for byte and 42 rejected clearly,
+  examples 49/49, Wasm 14 cases matching `gw wasm` byte for
+  byte plus 52 superset cases matching `gw run`, driver 29
+  cases, emitter fixed point 2,851,864 bytes, seed C
+  5,997,168 bytes (930,443 gzipped). Seed refreshed once in
+  this release.
+- **1.9.2** — per-thread exception state with worker throw
+  at await, Wasm `float(str)` and std leftovers, emitter
+  std:db/task/ai, generic depth parity 48. Seed refreshed.
+- **1.9.1** — generic records as heap pointers, payload
+  pruning and `--release` strip, seed bootstrap without a
+  system cc, example parity 49/49, E216 expansion bounds.
+  Seed refreshed.
+- **1.9.0** — parser residuals, checker unknown-builtin
+  holes, strict-effects driver surface, E233 data-race
+  residuals. Seed refreshed once.
 
 - **1.8.3** — emitter and Wasm parity. The self-hosted
   emitter now emits spawn closures, named functions, and
