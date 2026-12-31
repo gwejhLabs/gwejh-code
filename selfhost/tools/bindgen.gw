@@ -1,0 +1,1276 @@
+// Part of the self-hosted tools: WIT bindgen, mirroring
+// src/wit.rs parse_wit and emit_gw. `gwc bindgen FILE.wit`
+// turns a WIT interface/world into Gwejh Code declarations:
+// records, enums, flags, and payload variants become
+// records/enums, and every function becomes a stub that
+// throws `bindgen stub: ...` until the host binding is
+// filled in. The component WAT emitter, the structural
+// validator, and the CLI live in bindgen-component.gw.
+// Supported WIT subset, as in the Rust stage: `package`,
+// `interface`, `world`, `record`, `enum`, `variant`,
+// `flags`, `resource` (handle record plus method stubs),
+// type aliases, `use ... .{...}` (names registered as
+// opaque types), external interface import/export such as
+// `import wasi:io/poll@0.2.0;`, and functions over bool,
+// s8..s64, u8..u64, f32, f64, char, string, list<T>,
+// option<T>, result<T, E> (either side may be `_`),
+// tuple<...> and named types. Anything else is a clear
+// `E_WIT` error with the Rust message, never a guess.
+// Not standalone: gwc_write_err lives in gwc.gw.
+
+record GwcWitTy {
+    kind: str,
+    name: str,
+    kids: [GwcWitTy]
+}
+
+record GwcWitFunc {
+    name: str,
+    param_names: [str],
+    param_tys: [GwcWitTy],
+    has_result: bool,
+    result: GwcWitTy
+}
+
+record GwcWitDecl {
+    name: str,
+    kind: str,
+    field_names: [str],
+    field_tys: [GwcWitTy],
+    cases: [str],
+    case_has: [bool],
+    case_tys: [GwcWitTy],
+    alias: GwcWitTy,
+    methods: [GwcWitFunc]
+}
+
+record GwcWitIface {
+    name: str,
+    types: [GwcWitDecl],
+    funcs: [GwcWitFunc]
+}
+
+record GwcWitWorldItem {
+    kind: str,
+    export: bool,
+    name: str,
+    iface: GwcWitIface,
+    func: GwcWitFunc
+}
+
+record GwcWitWorld {
+    name: str,
+    items: [GwcWitWorldItem]
+}
+
+record GwcWit {
+    package: str,
+    has_package: bool,
+    interfaces: [GwcWitIface],
+    worlds: [GwcWitWorld],
+    loose_types: [GwcWitDecl],
+    loose_funcs: [GwcWitFunc],
+    error: str
+}
+
+record GwcWitParser {
+    toks: [str],
+    kinds: [str],
+    i: int,
+    error: str
+}
+
+// Accumulated emitter output plus the first error, and the
+// type names already emitted for the .gw form.
+record GwcBindgen {
+    text: str,
+    error: str,
+    seen: [str]
+}
+
+fn gwc_wit_new_ty(kind: str, name: str) -> GwcWitTy {
+    let kids: [GwcWitTy] = []
+    return GwcWitTy{kind: kind, name: name, kids: kids}
+}
+
+fn gwc_wit_unit() -> GwcWitTy {
+    return gwc_wit_new_ty("unit", "")
+}
+
+fn gwc_wit_new_func(name: str) -> GwcWitFunc {
+    let param_names: [str] = []
+    let param_tys: [GwcWitTy] = []
+    return GwcWitFunc{name: name, param_names: param_names,
+        param_tys: param_tys, has_result: false,
+        result: gwc_wit_unit()}
+}
+
+fn gwc_wit_new_decl(name: str, kind: str) -> GwcWitDecl {
+    let field_names: [str] = []
+    let field_tys: [GwcWitTy] = []
+    let cases: [str] = []
+    let case_has: [bool] = []
+    let case_tys: [GwcWitTy] = []
+    let methods: [GwcWitFunc] = []
+    return GwcWitDecl{name: name, kind: kind,
+        field_names: field_names, field_tys: field_tys,
+        cases: cases, case_has: case_has, case_tys: case_tys,
+        alias: gwc_wit_unit(), methods: methods}
+}
+
+fn gwc_wit_new_iface(name: str) -> GwcWitIface {
+    let types: [GwcWitDecl] = []
+    let funcs: [GwcWitFunc] = []
+    return GwcWitIface{name: name, types: types, funcs: funcs}
+}
+
+fn gwc_wit_new_parser() -> GwcWitParser {
+    let toks: [str] = []
+    let kinds: [str] = []
+    return GwcWitParser{toks: toks, kinds: kinds, i: 0,
+        error: ""}
+}
+
+fn gwc_wit_is_alpha(ch: str) -> bool {
+    let code = ord(ch)
+    return (code >= 65 && code <= 90)
+        || (code >= 97 && code <= 122)
+}
+
+fn gwc_wit_is_digit(ch: str) -> bool {
+    let code = ord(ch)
+    return code >= 48 && code <= 57
+}
+
+fn gwc_wit_is_alnum(ch: str) -> bool {
+    return gwc_wit_is_alpha(ch) || gwc_wit_is_digit(ch)
+}
+
+// The character the Rust tokenizer names for a non-ASCII
+// codepoint: it scans bytes, so the first UTF-8 byte read
+// as a Latin-1 character is what its error prints.
+fn gwc_wit_byte_char(code: int) -> str {
+    if code < 128 { return chr(code) }
+    if code < 2048 { return chr(192 + code / 64) }
+    if code < 65536 { return chr(224 + code / 4096) }
+    return chr(240 + code / 262144)
+}
+
+// Whether text[pos..pos+2] is the given pair; substr
+// refuses an end past the string, so the bound is here.
+fn gwc_pair_at(text: str, pos: int, pair: str) -> bool {
+    return pos + 1 < len(text)
+        && substr(text, pos, pos + 2) == pair
+}
+
+// Tokenize the whole source first, as the Rust stage does,
+// so a lexical error anywhere beats a parse error earlier
+// in the file. Token kinds: ident (raw text, a leading %
+// kept), sym, arrow, version (@... as one token).
+fn gwc_wit_tokenize(src: str) -> GwcWitParser {
+    let parser = gwc_wit_new_parser()
+    let i = 0
+    while i < len(src) {
+        let ch = substr(src, i, i + 1)
+        let code = ord(ch)
+        if ch == " " || ch == "\t" || ch == "\n" || ch == "\r"
+            || code == 11 || code == 12 {
+            i += 1
+        } else if gwc_pair_at(src, i, "//") {
+            while i < len(src)
+                && substr(src, i, i + 1) != "\n" {
+                i += 1
+            }
+        } else if gwc_pair_at(src, i, "/*") {
+            let depth = 1
+            i += 2
+            while i < len(src) && depth > 0 {
+                if gwc_pair_at(src, i, "/*") {
+                    depth += 1
+                    i += 2
+                } else if gwc_pair_at(src, i, "*/") {
+                    depth -= 1
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+            if depth > 0 {
+                parser.error = "E_WIT unterminated"
+                    + " block comment"
+                return parser
+            }
+        } else if gwc_pair_at(src, i, "->") {
+            parser.toks = append(parser.toks, "->")
+            parser.kinds = append(parser.kinds, "arrow")
+            i += 2
+        } else if ch == "@" {
+            let start = i
+            i += 1
+            while i < len(src) {
+                let cur = substr(src, i, i + 1)
+                if gwc_wit_is_alnum(cur) || cur == "."
+                    || cur == "-" || cur == "+" {
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            parser.toks = append(parser.toks,
+                substr(src, start, i))
+            parser.kinds = append(parser.kinds, "version")
+        } else if gwc_wit_is_alpha(ch) || ch == "_"
+            || ch == "%" {
+            let start = i
+            if ch == "%" { i += 1 }
+            while i < len(src) {
+                let cur = substr(src, i, i + 1)
+                if gwc_wit_is_alnum(cur) || cur == "-"
+                    || cur == "_" {
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            parser.toks = append(parser.toks,
+                substr(src, start, i))
+            parser.kinds = append(parser.kinds, "ident")
+        } else if contains("{}()<>,:;=/." , ch) {
+            parser.toks = append(parser.toks, ch)
+            parser.kinds = append(parser.kinds, "sym")
+            i += 1
+        } else {
+            parser.error = "E_WIT unexpected character '"
+                + gwc_wit_byte_char(code) + "'"
+            return parser
+        }
+    }
+    return parser
+}
+
+// One token in the Rust Debug shape its errors print:
+// None at the end, else Some(Ident("x")), Some(Sym('{')),
+// Some(Arrow), or Some(Version("@0.2.0")).
+fn gwc_wit_tok_debug(parser: GwcWitParser, pos: int) -> str {
+    if pos >= len(parser.toks) { return "None" }
+    let kind = parser.kinds[pos]
+    let text = parser.toks[pos]
+    if kind == "ident" {
+        return "Some(Ident(\"" + text + "\"))"
+    }
+    if kind == "sym" {
+        return "Some(Sym('" + text + "'))"
+    }
+    if kind == "version" {
+        return "Some(Version(\"" + text + "\"))"
+    }
+    return "Some(Arrow)"
+}
+
+fn gwc_wit_peek_debug(parser: GwcWitParser) -> str {
+    return gwc_wit_tok_debug(parser, parser.i)
+}
+
+// The next name with any leading % stripped, or "" with
+// parser.error set. A bare % is a name too: it strips to
+// the empty string and only fails later, as in Rust.
+fn gwc_wit_ident(parser: GwcWitParser) -> str {
+    if parser.i < len(parser.toks)
+        && parser.kinds[parser.i] == "ident" {
+        let name = parser.toks[parser.i]
+        parser.i += 1
+        while starts_with(name, "%") {
+            name = substr(name, 1, len(name))
+        }
+        return name
+    }
+    parser.error = "E_WIT expected a name, got "
+        + gwc_wit_peek_debug(parser)
+    return ""
+}
+
+fn gwc_wit_eat_sym(parser: GwcWitParser, want: str) -> bool {
+    if parser.i < len(parser.toks)
+        && parser.kinds[parser.i] == "sym"
+        && parser.toks[parser.i] == want {
+        parser.i += 1
+        return true
+    }
+    return false
+}
+
+fn gwc_wit_expect_sym(parser: GwcWitParser,
+want: str) -> bool {
+    if gwc_wit_eat_sym(parser, want) { return true }
+    parser.error = "E_WIT expected '" + want + "', got "
+        + gwc_wit_peek_debug(parser)
+    return false
+}
+
+fn gwc_wit_at_kw(parser: GwcWitParser, kw: str) -> bool {
+    return parser.i < len(parser.toks)
+        && parser.kinds[parser.i] == "ident"
+        && parser.toks[parser.i] == kw
+}
+
+fn gwc_wit_eat_kw(parser: GwcWitParser, kw: str) -> bool {
+    if gwc_wit_at_kw(parser, kw) {
+        parser.i += 1
+        return true
+    }
+    return false
+}
+
+fn gwc_wit_at_decl_kw(parser: GwcWitParser) -> bool {
+    return gwc_wit_at_kw(parser, "record")
+        || gwc_wit_at_kw(parser, "enum")
+        || gwc_wit_at_kw(parser, "variant")
+        || gwc_wit_at_kw(parser, "flags")
+        || gwc_wit_at_kw(parser, "resource")
+        || gwc_wit_at_kw(parser, "type")
+}
+
+// One WIT type. On failure parser.error holds the Rust
+// message and the returned type is a unit dummy; callers
+// stop at the first error, as the Rust `?` chain does.
+fn gwc_wit_ty(parser: GwcWitParser) -> GwcWitTy {
+    if gwc_wit_at_kw(parser, "_") {
+        parser.i += 1
+        return gwc_wit_unit()
+    }
+    let name = gwc_wit_ident(parser)
+    if parser.error != "" { return gwc_wit_unit() }
+    if name == "bool" || name == "s8" || name == "s16"
+        || name == "s32" || name == "s64" || name == "u8"
+        || name == "u16" || name == "u32" || name == "u64"
+        || name == "f32" || name == "f64" || name == "char"
+        || name == "string" {
+        return gwc_wit_new_ty("prim", name)
+    }
+    if name == "list" || name == "option" {
+        if !gwc_wit_expect_sym(parser, "<") {
+            return gwc_wit_unit()
+        }
+        let inner = gwc_wit_ty(parser)
+        if parser.error != "" { return gwc_wit_unit() }
+        if !gwc_wit_expect_sym(parser, ">") {
+            return gwc_wit_unit()
+        }
+        let ty = gwc_wit_new_ty(name, "")
+        ty.kids = append(ty.kids, inner)
+        return ty
+    }
+    if name == "result" {
+        let ty = gwc_wit_new_ty("result", "")
+        if !gwc_wit_eat_sym(parser, "<") {
+            ty.kids = append(ty.kids, gwc_wit_unit())
+            ty.kids = append(ty.kids, gwc_wit_unit())
+            return ty
+        }
+        let ok = gwc_wit_ty(parser)
+        if parser.error != "" { return gwc_wit_unit() }
+        let err = gwc_wit_unit()
+        if gwc_wit_eat_sym(parser, ",") {
+            err = gwc_wit_ty(parser)
+            if parser.error != "" { return gwc_wit_unit() }
+        }
+        if !gwc_wit_expect_sym(parser, ">") {
+            return gwc_wit_unit()
+        }
+        ty.kids = append(ty.kids, ok)
+        ty.kids = append(ty.kids, err)
+        return ty
+    }
+    if name == "tuple" {
+        if !gwc_wit_expect_sym(parser, "<") {
+            return gwc_wit_unit()
+        }
+        let ty = gwc_wit_new_ty("tuple", "")
+        let first = gwc_wit_ty(parser)
+        if parser.error != "" { return gwc_wit_unit() }
+        ty.kids = append(ty.kids, first)
+        while gwc_wit_eat_sym(parser, ",") {
+            let item = gwc_wit_ty(parser)
+            if parser.error != "" { return gwc_wit_unit() }
+            ty.kids = append(ty.kids, item)
+        }
+        if !gwc_wit_expect_sym(parser, ">") {
+            return gwc_wit_unit()
+        }
+        return ty
+    }
+    if name == "future" || name == "stream"
+        || name == "error-context" {
+        parser.error = "E_WIT type '" + name
+            + "' is not supported yet"
+        return gwc_wit_unit()
+    }
+    return gwc_wit_new_ty("named", name)
+}
+
+// `name: func(a: t, ...) -> t` with the name already read.
+fn gwc_wit_func_rest(parser: GwcWitParser,
+name: str) -> GwcWitFunc {
+    let func = gwc_wit_new_func(name)
+    if !gwc_wit_expect_sym(parser, ":") { return func }
+    if !gwc_wit_eat_kw(parser, "func") {
+        parser.error = "E_WIT '" + name + "' is not a func"
+        return func
+    }
+    if !gwc_wit_expect_sym(parser, "(") { return func }
+    if !gwc_wit_eat_sym(parser, ")") {
+        while true {
+            let pname = gwc_wit_ident(parser)
+            if parser.error != "" { return func }
+            if !gwc_wit_expect_sym(parser, ":") {
+                return func
+            }
+            let pty = gwc_wit_ty(parser)
+            if parser.error != "" { return func }
+            func.param_names = append(func.param_names, pname)
+            func.param_tys = append(func.param_tys, pty)
+            if gwc_wit_eat_sym(parser, ",") {
+                if gwc_wit_eat_sym(parser, ")") { break }
+            } else {
+                if !gwc_wit_expect_sym(parser, ")") {
+                    return func
+                }
+                break
+            }
+        }
+    }
+    if parser.i < len(parser.toks)
+        && parser.kinds[parser.i] == "arrow" {
+        parser.i += 1
+        func.has_result = true
+        if gwc_wit_eat_sym(parser, "(") {
+            // Named results: one is the result, more would
+            // need a generated record, which this stage
+            // refuses to invent.
+            let named: [GwcWitTy] = []
+            while true {
+                let result_name = gwc_wit_ident(parser)
+                if parser.error != "" { return func }
+                if !gwc_wit_expect_sym(parser, ":") {
+                    return func
+                }
+                let result_ty = gwc_wit_ty(parser)
+                if parser.error != "" { return func }
+                named = append(named, result_ty)
+                if !gwc_wit_eat_sym(parser, ",") { break }
+            }
+            if !gwc_wit_expect_sym(parser, ")") {
+                return func
+            }
+            if len(named) != 1 {
+                parser.error = "E_WIT multiple named"
+                    + " results are not supported yet"
+                return func
+            }
+            func.result = named[0]
+        } else {
+            func.result = gwc_wit_ty(parser)
+        }
+    }
+    return func
+}
+
+fn gwc_wit_type_decl(parser: GwcWitParser,
+kw: str) -> GwcWitDecl {
+    let name = gwc_wit_ident(parser)
+    let decl = gwc_wit_new_decl(name, kw)
+    if parser.error != "" { return decl }
+    if kw == "record" {
+        if !gwc_wit_expect_sym(parser, "{") { return decl }
+        while !gwc_wit_eat_sym(parser, "}") {
+            let fname = gwc_wit_ident(parser)
+            if parser.error != "" { return decl }
+            if !gwc_wit_expect_sym(parser, ":") {
+                return decl
+            }
+            let fty = gwc_wit_ty(parser)
+            if parser.error != "" { return decl }
+            decl.field_names = append(decl.field_names, fname)
+            decl.field_tys = append(decl.field_tys, fty)
+            gwc_wit_eat_sym(parser, ",")
+        }
+        return decl
+    }
+    if kw == "enum" || kw == "flags" {
+        if !gwc_wit_expect_sym(parser, "{") { return decl }
+        while !gwc_wit_eat_sym(parser, "}") {
+            let case_name = gwc_wit_ident(parser)
+            if parser.error != "" { return decl }
+            decl.cases = append(decl.cases, case_name)
+            gwc_wit_eat_sym(parser, ",")
+        }
+        return decl
+    }
+    if kw == "variant" {
+        if !gwc_wit_expect_sym(parser, "{") { return decl }
+        while !gwc_wit_eat_sym(parser, "}") {
+            let case_name = gwc_wit_ident(parser)
+            if parser.error != "" { return decl }
+            let payload = gwc_wit_unit()
+            let has_payload = false
+            if gwc_wit_eat_sym(parser, "(") {
+                payload = gwc_wit_ty(parser)
+                if parser.error != "" { return decl }
+                if !gwc_wit_expect_sym(parser, ")") {
+                    return decl
+                }
+                has_payload = true
+            }
+            decl.cases = append(decl.cases, case_name)
+            decl.case_has = append(decl.case_has, has_payload)
+            decl.case_tys = append(decl.case_tys, payload)
+            gwc_wit_eat_sym(parser, ",")
+        }
+        return decl
+    }
+    if kw == "resource" {
+        if gwc_wit_eat_sym(parser, "{") {
+            while !gwc_wit_eat_sym(parser, "}") {
+                let method = gwc_wit_new_func("")
+                if gwc_wit_eat_kw(parser, "constructor") {
+                    // Reuse func_rest by faking the
+                    // `constructor: func` head, as Rust does.
+                    let head_toks: [str] = [":", "func"]
+                    let head_kinds: [str] = ["sym", "ident"]
+                    parser.toks = concat(
+                        concat(slice(parser.toks, 0, parser.i),
+                            head_toks),
+                        slice(parser.toks, parser.i,
+                            len(parser.toks)))
+                    parser.kinds = concat(
+                        concat(slice(parser.kinds, 0, parser.i),
+                            head_kinds),
+                        slice(parser.kinds, parser.i,
+                            len(parser.kinds)))
+                    method = gwc_wit_func_rest(parser,
+                        "constructor")
+                    if parser.error != "" { return decl }
+                    method.has_result = true
+                    method.result = gwc_wit_new_ty("named", name)
+                } else {
+                    gwc_wit_eat_kw(parser, "static")
+                    let mname = gwc_wit_ident(parser)
+                    if parser.error != "" { return decl }
+                    method = gwc_wit_func_rest(parser, mname)
+                    if parser.error != "" { return decl }
+                }
+                if !gwc_wit_expect_sym(parser, ";") {
+                    return decl
+                }
+                decl.methods = append(decl.methods, method)
+            }
+        } else if !gwc_wit_expect_sym(parser, ";") {
+            return decl
+        }
+        return decl
+    }
+    if kw == "type" {
+        decl.kind = "alias"
+        if !gwc_wit_expect_sym(parser, "=") { return decl }
+        decl.alias = gwc_wit_ty(parser)
+        if parser.error != "" { return decl }
+        gwc_wit_expect_sym(parser, ";")
+        return decl
+    }
+    parser.error = "E_WIT unsupported declaration '"
+        + kw + "'"
+    return decl
+}
+
+// `use pkg:iface.{a, b as c};` registers opaque named
+// types in the given list, without duplicates by name.
+fn gwc_wit_use_decl(parser: GwcWitParser,
+types: [GwcWitDecl]) -> [GwcWitDecl] {
+    let out = types
+    while true {
+        if parser.i >= len(parser.toks) {
+            parser.error = "E_WIT bad use path near None"
+            return out
+        }
+        let kind = parser.kinds[parser.i]
+        let text = parser.toks[parser.i]
+        let pos = parser.i
+        parser.i += 1
+        if kind == "sym" && text == "." { break }
+        if kind == "ident" || kind == "version"
+            || (kind == "sym"
+                && (text == ":" || text == "/")) {
+            continue
+        }
+        parser.error = "E_WIT bad use path near "
+            + gwc_wit_tok_debug(parser, pos)
+        return out
+    }
+    if !gwc_wit_expect_sym(parser, "{") { return out }
+    while !gwc_wit_eat_sym(parser, "}") {
+        let name = gwc_wit_ident(parser)
+        if parser.error != "" { return out }
+        if gwc_wit_eat_kw(parser, "as") {
+            name = gwc_wit_ident(parser)
+            if parser.error != "" { return out }
+        }
+        let seen_name = false
+        for decl in out {
+            if decl.name == name { seen_name = true }
+        }
+        if !seen_name {
+            out = append(out,
+                gwc_wit_new_decl(name, "opaque"))
+        }
+        gwc_wit_eat_sym(parser, ",")
+    }
+    gwc_wit_expect_sym(parser, ";")
+    return out
+}
+
+fn gwc_wit_interface_body(parser: GwcWitParser,
+name: str) -> GwcWitIface {
+    let iface = gwc_wit_new_iface(name)
+    if !gwc_wit_expect_sym(parser, "{") { return iface }
+    while !gwc_wit_eat_sym(parser, "}") {
+        if gwc_wit_eat_kw(parser, "use") {
+            iface.types = gwc_wit_use_decl(parser,
+                iface.types)
+        } else if gwc_wit_at_decl_kw(parser) {
+            let kw = gwc_wit_ident(parser)
+            let decl = gwc_wit_type_decl(parser, kw)
+            if parser.error != "" { return iface }
+            iface.types = append(iface.types, decl)
+        } else {
+            let fname = gwc_wit_ident(parser)
+            if parser.error != "" { return iface }
+            let func = gwc_wit_func_rest(parser, fname)
+            if parser.error != "" { return iface }
+            if !gwc_wit_expect_sym(parser, ";") {
+                return iface
+            }
+            iface.funcs = append(iface.funcs, func)
+        }
+        if parser.error != "" { return iface }
+    }
+    return iface
+}
+
+// A dotted/slashed external path such as
+// wasi:io/poll@0.2.0, as [path], or [] when the lookahead
+// is not a path (it contains no ':' or '/'), rewound.
+fn gwc_wit_external_path(parser: GwcWitParser) -> [str] {
+    let empty: [str] = []
+    let pos = parser.i
+    let parts = ""
+    let saw_sep = false
+    while pos < len(parser.toks) {
+        let kind = parser.kinds[pos]
+        let text = parser.toks[pos]
+        if kind == "ident" {
+            parts = parts + text
+            pos += 1
+        } else if kind == "sym"
+            && (text == ":" || text == "/") {
+            // `name: func` / `name: interface` is not a path.
+            if text == ":" && pos + 1 < len(parser.toks)
+                && parser.kinds[pos + 1] == "ident"
+                && (parser.toks[pos + 1] == "func"
+                    || parser.toks[pos + 1] == "interface") {
+                break
+            }
+            saw_sep = true
+            parts = parts + text
+            pos += 1
+        } else if kind == "version" {
+            parts = parts + text
+            pos += 1
+            break
+        } else {
+            break
+        }
+    }
+    if saw_sep {
+        parser.i = pos
+        return [parts]
+    }
+    return empty
+}
+
+fn gwc_wit_world_body(parser: GwcWitParser)
+-> [GwcWitWorldItem] {
+    let items: [GwcWitWorldItem] = []
+    if !gwc_wit_expect_sym(parser, "{") { return items }
+    while !gwc_wit_eat_sym(parser, "}") {
+        let export = false
+        if gwc_wit_eat_kw(parser, "export") {
+            export = true
+        } else if gwc_wit_eat_kw(parser, "import") {
+            export = false
+        } else if gwc_wit_eat_kw(parser, "include") {
+            parser.error = "E_WIT world include is not"
+                + " supported yet"
+            return items
+        } else {
+            parser.error = "E_WIT expected import/export"
+                + " in world, got "
+                + gwc_wit_peek_debug(parser)
+            return items
+        }
+        let external = gwc_wit_external_path(parser)
+        let item = GwcWitWorldItem{kind: "", export: export,
+            name: "", iface: gwc_wit_new_iface(""),
+            func: gwc_wit_new_func("")}
+        if len(external) == 1 {
+            if !gwc_wit_expect_sym(parser, ";") {
+                return items
+            }
+            item.kind = "external"
+            item.name = external[0]
+            items = append(items, item)
+            continue
+        }
+        let name = gwc_wit_ident(parser)
+        if parser.error != "" { return items }
+        item.name = name
+        if gwc_wit_eat_sym(parser, ";") {
+            item.kind = "local"
+            items = append(items, item)
+        } else if parser.i < len(parser.toks)
+            && parser.kinds[parser.i] == "sym"
+            && parser.toks[parser.i] == ":" {
+            if parser.i + 1 < len(parser.toks)
+                && parser.kinds[parser.i + 1] == "ident"
+                && parser.toks[parser.i + 1] == "interface" {
+                parser.i += 2
+                item.kind = "inline"
+                item.iface = gwc_wit_interface_body(parser,
+                    name)
+                if parser.error != "" { return items }
+                items = append(items, item)
+            } else {
+                item.kind = "func"
+                item.func = gwc_wit_func_rest(parser, name)
+                if parser.error != "" { return items }
+                if !gwc_wit_expect_sym(parser, ";") {
+                    return items
+                }
+                items = append(items, item)
+            }
+        } else {
+            parser.error = "E_WIT bad world item after '"
+                + name + "'"
+            return items
+        }
+    }
+    return items
+}
+
+fn gwc_wit_parse(src: str) -> GwcWit {
+    let interfaces: [GwcWitIface] = []
+    let worlds: [GwcWitWorld] = []
+    let loose_types: [GwcWitDecl] = []
+    let loose_funcs: [GwcWitFunc] = []
+    let wit = GwcWit{package: "", has_package: false,
+        interfaces: interfaces, worlds: worlds,
+        loose_types: loose_types, loose_funcs: loose_funcs,
+        error: ""}
+    let parser = gwc_wit_tokenize(src)
+    if parser.error != "" {
+        wit.error = parser.error
+        return wit
+    }
+    while parser.i < len(parser.toks) {
+        if gwc_wit_eat_kw(parser, "package") {
+            let ns = gwc_wit_ident(parser)
+            if parser.error != "" { break }
+            if !gwc_wit_expect_sym(parser, ":") { break }
+            let name = gwc_wit_ident(parser)
+            if parser.error != "" { break }
+            let version = ""
+            if parser.i < len(parser.toks)
+                && parser.kinds[parser.i] == "version" {
+                version = parser.toks[parser.i]
+                parser.i += 1
+                if !gwc_wit_expect_sym(parser, ";") { break }
+            } else if gwc_wit_eat_sym(parser, ";") {
+                version = ""
+            } else {
+                let pos = parser.i
+                if pos < len(parser.toks) { parser.i += 1 }
+                parser.error = "E_WIT bad package line near "
+                    + gwc_wit_tok_debug(parser, pos)
+                break
+            }
+            wit.package = ns + ":" + name + version
+            wit.has_package = true
+        } else if gwc_wit_eat_kw(parser, "interface") {
+            let name = gwc_wit_ident(parser)
+            if parser.error != "" { break }
+            let iface = gwc_wit_interface_body(parser, name)
+            if parser.error != "" { break }
+            wit.interfaces = append(wit.interfaces, iface)
+        } else if gwc_wit_eat_kw(parser, "world") {
+            let name = gwc_wit_ident(parser)
+            if parser.error != "" { break }
+            let items = gwc_wit_world_body(parser)
+            if parser.error != "" { break }
+            wit.worlds = append(wit.worlds,
+                GwcWitWorld{name: name, items: items})
+        } else if gwc_wit_eat_kw(parser, "use") {
+            wit.loose_types = gwc_wit_use_decl(parser,
+                wit.loose_types)
+            if parser.error != "" { break }
+        } else if gwc_wit_at_decl_kw(parser) {
+            let kw = gwc_wit_ident(parser)
+            let decl = gwc_wit_type_decl(parser, kw)
+            if parser.error != "" { break }
+            wit.loose_types = append(wit.loose_types, decl)
+        } else {
+            let name = gwc_wit_ident(parser)
+            if parser.error != "" { break }
+            let func = gwc_wit_func_rest(parser, name)
+            if parser.error != "" { break }
+            if !gwc_wit_expect_sym(parser, ";") { break }
+            wit.loose_funcs = append(wit.loose_funcs, func)
+        }
+    }
+    if parser.error != "" {
+        wit.error = parser.error
+        return wit
+    }
+    if len(wit.interfaces) == 0 && len(wit.worlds) == 0
+        && len(wit.loose_funcs) == 0 {
+        wit.error = "E_WIT no interface, world, or"
+            + " function found"
+    }
+    return wit
+}
+
+// ---- name mapping ----
+
+fn gwc_wit_snake(name: str) -> str {
+    return replace(name, "-", "_")
+}
+
+fn gwc_wit_pascal(name: str) -> str {
+    let out = ""
+    let segment = ""
+    let i = 0
+    while i <= len(name) {
+        let ch = ""
+        if i < len(name) { ch = substr(name, i, i + 1) }
+        if i == len(name) || ch == "-" || ch == "_" {
+            if segment != "" {
+                out = out + upper(substr(segment, 0, 1))
+                    + substr(segment, 1, len(segment))
+                segment = ""
+            }
+        } else {
+            segment = segment + ch
+        }
+        i += 1
+    }
+    return out
+}
+
+// Gwejh Code keywords a generated identifier must not
+// collide with; a leading digit is escaped the same way.
+fn gwc_wit_gw_ident(name: str) -> str {
+    let ident = gwc_wit_snake(name)
+    let keywords = ["fn", "let", "mut", "const", "record",
+        "enum", "if", "else", "for", "while", "return",
+        "match", "import", "extern", "throw", "try",
+        "catch", "type", "in", "none", "true", "false",
+        "self", "async", "await", "spawn", "needs",
+        "interface", "trait", "extends", "implements",
+        "break", "continue", "defer", "finally"]
+    if ident in keywords {
+        return ident + "_"
+    }
+    if ident != ""
+        && gwc_wit_is_digit(substr(ident, 0, 1)) {
+        return ident + "_"
+    }
+    return ident
+}
+
+record GwcWitAliases {
+    names: [str],
+    tys: [GwcWitTy]
+}
+
+fn gwc_wit_alias_add(aliases: GwcWitAliases,
+types: [GwcWitDecl]) -> void {
+    for decl in types {
+        if decl.kind == "alias" {
+            aliases.names = append(aliases.names, decl.name)
+            aliases.tys = append(aliases.tys, decl.alias)
+        }
+    }
+}
+
+// All named types visible to a scope, for alias
+// resolution: loose types, then every interface, then the
+// scope's own interface, later entries winning.
+fn gwc_wit_alias_map(wit: GwcWit, iface: GwcWitIface,
+has_iface: bool) -> GwcWitAliases {
+    let names: [str] = []
+    let tys: [GwcWitTy] = []
+    let aliases = GwcWitAliases{names: names, tys: tys}
+    gwc_wit_alias_add(aliases, wit.loose_types)
+    for other in wit.interfaces {
+        gwc_wit_alias_add(aliases, other.types)
+    }
+    if has_iface {
+        gwc_wit_alias_add(aliases, iface.types)
+    }
+    return aliases
+}
+
+fn gwc_wit_alias_lookup(aliases: GwcWitAliases,
+name: str) -> [GwcWitTy] {
+    let empty: [GwcWitTy] = []
+    let i = len(aliases.names) - 1
+    while i >= 0 {
+        if aliases.names[i] == name {
+            return [aliases.tys[i]]
+        }
+        i -= 1
+    }
+    return empty
+}
+
+// One WIT type as Gwejh Code type text. Aliases inline
+// at use sites; nesting deeper than the Rust bound is the
+// alias-cycle error there and here.
+fn gwc_wit_gw_ty(ty: GwcWitTy, aliases: GwcWitAliases,
+depth: int, out: GwcBindgen) -> str {
+    if depth > 32 {
+        out.error = "E_WIT type alias cycle"
+        return ""
+    }
+    if ty.kind == "prim" {
+        if ty.name == "bool" { return "bool" }
+        if ty.name == "f32" || ty.name == "f64" {
+            return "float"
+        }
+        if ty.name == "char" || ty.name == "string" {
+            return "str"
+        }
+        return "int"
+    }
+    if ty.kind == "named" {
+        let inner = gwc_wit_alias_lookup(aliases, ty.name)
+        if len(inner) == 1 {
+            return gwc_wit_gw_ty(inner[0], aliases,
+                depth + 1, out)
+        }
+        return gwc_wit_pascal(ty.name)
+    }
+    if ty.kind == "list" {
+        let inner = gwc_wit_gw_ty(ty.kids[0], aliases,
+            depth + 1, out)
+        if out.error != "" { return "" }
+        return "[" + inner + "]"
+    }
+    if ty.kind == "option" {
+        let inner = gwc_wit_gw_ty(ty.kids[0], aliases,
+            depth + 1, out)
+        if out.error != "" { return "" }
+        // Suffix ? binds to the last type atom; parenthesize
+        // compound inners such as (int, str) or int!.
+        if ty.kids[0].kind == "tuple"
+            || ty.kids[0].kind == "result" {
+            return "(" + inner + ")?"
+        }
+        return inner + "?"
+    }
+    if ty.kind == "result" {
+        let ok = ty.kids[0]
+        let err = ty.kids[1]
+        if ok.kind == "unit" && err.kind == "unit" {
+            return "bool"
+        }
+        if err.kind == "unit" {
+            let ok_text = gwc_wit_gw_ty(ok, aliases,
+                depth + 1, out)
+            if out.error != "" { return "" }
+            return ok_text + "!"
+        }
+        if ok.kind == "unit" {
+            let err_text = gwc_wit_gw_ty(err, aliases,
+                depth + 1, out)
+            if out.error != "" { return "" }
+            return "(bool, " + err_text + ")!"
+        }
+        let ok_text = gwc_wit_gw_ty(ok, aliases, depth + 1,
+            out)
+        if out.error != "" { return "" }
+        let err_text = gwc_wit_gw_ty(err, aliases,
+            depth + 1, out)
+        if out.error != "" { return "" }
+        return "(" + ok_text + ", " + err_text + ")!"
+    }
+    if ty.kind == "tuple" {
+        let parts: [str] = []
+        for kid in ty.kids {
+            let part = gwc_wit_gw_ty(kid, aliases,
+                depth + 1, out)
+            if out.error != "" { return "" }
+            parts = append(parts, part)
+        }
+        return "(" + join(parts, ", ") + ")"
+    }
+    return "bool"
+}
+
+fn gwc_wit_emit_gw_types(out: GwcBindgen,
+types: [GwcWitDecl], aliases: GwcWitAliases) -> void {
+    for decl in types {
+        if out.error != "" { return }
+        let gname = gwc_wit_pascal(decl.name)
+        if decl.kind == "alias" {
+            let expanded = gwc_wit_gw_ty(
+                gwc_wit_new_ty("named", decl.name), aliases, 0,
+                out)
+            if out.error != "" { return }
+            out.text = out.text + "// type " + decl.name
+                + " = " + expanded
+                + " (inlined at use sites)\n"
+        } else if decl.kind == "opaque" {
+            if !(gname in out.seen) {
+                out.seen = append(out.seen, gname)
+                out.text = out.text + "// " + decl.name
+                    + ": opaque type from another package;"
+                    + " handle only\nrecord " + gname
+                    + " { handle: int }\n"
+            }
+        } else if decl.kind == "record" {
+            if gname in out.seen { continue }
+            out.seen = append(out.seen, gname)
+            if len(decl.field_names) == 0 {
+                out.text = out.text + "record " + gname
+                    + " { present: bool = true }\n"
+            } else {
+                let parts: [str] = []
+                let i = 0
+                while i < len(decl.field_names) {
+                    let fty = gwc_wit_gw_ty(
+                        decl.field_tys[i], aliases, 0, out)
+                    if out.error != "" { return }
+                    parts = append(parts,
+                        gwc_wit_gw_ident(decl.field_names[i])
+                        + ": " + fty)
+                    i += 1
+                }
+                out.text = out.text + "record " + gname
+                    + " { " + join(parts, ", ") + " }\n"
+            }
+        } else if decl.kind == "enum" {
+            if gname in out.seen { continue }
+            out.seen = append(out.seen, gname)
+            let parts: [str] = []
+            for case_name in decl.cases {
+                parts = append(parts,
+                    gwc_wit_pascal(case_name))
+            }
+            out.text = out.text + "enum " + gname + " { "
+                + join(parts, ", ") + " }\n"
+        } else if decl.kind == "flags" {
+            if gname in out.seen { continue }
+            out.seen = append(out.seen, gname)
+            let parts: [str] = []
+            for case_name in decl.cases {
+                parts = append(parts,
+                    gwc_wit_gw_ident(case_name)
+                    + ": bool = false")
+            }
+            out.text = out.text + "record " + gname + " { "
+                + join(parts, ", ") + " }\n"
+        } else if decl.kind == "variant" {
+            if gname in out.seen { continue }
+            out.seen = append(out.seen, gname)
+            let any_payload = false
+            for has in decl.case_has {
+                if has { any_payload = true }
+            }
+            if !any_payload {
+                let parts: [str] = []
+                for case_name in decl.cases {
+                    parts = append(parts,
+                        gwc_wit_pascal(case_name))
+                }
+                out.text = out.text + "enum " + gname
+                    + " { " + join(parts, ", ") + " }\n"
+            } else {
+                // Payload variant: tag plus one optional
+                // field per payload case, so no payload
+                // type is dropped.
+                let parts: [str] = ["kind: str"]
+                let i = 0
+                while i < len(decl.cases) {
+                    if decl.case_has[i] {
+                        let inner = gwc_wit_gw_ty(
+                            decl.case_tys[i], aliases, 0, out)
+                        if out.error != "" { return }
+                        if ends_with(inner, "!") {
+                            inner = "(" + inner + ")"
+                        }
+                        parts = append(parts,
+                            gwc_wit_gw_ident(decl.cases[i])
+                            + ": " + inner + "? = none")
+                    }
+                    i += 1
+                }
+                out.text = out.text + "// variant "
+                    + decl.name + ": kind is one of "
+                    + join(decl.cases, ", ") + "\nrecord "
+                    + gname + " { " + join(parts, ", ")
+                    + " }\n"
+            }
+        } else if decl.kind == "resource" {
+            if !(gname in out.seen) {
+                out.seen = append(out.seen, gname)
+                out.text = out.text + "record " + gname
+                    + " { handle: int }\n"
+            }
+            for method in decl.methods {
+                let fname = gwc_wit_gw_ident(decl.name)
+                    + "_" + gwc_wit_gw_ident(method.name)
+                if method.name == "constructor" {
+                    fname = gwc_wit_gw_ident(decl.name)
+                        + "_new"
+                }
+                let params: [str] = []
+                if method.name != "constructor" {
+                    params = append(params,
+                        "self: " + gname)
+                }
+                let i = 0
+                while i < len(method.param_names) {
+                    let pty = gwc_wit_gw_ty(
+                        method.param_tys[i], aliases, 0, out)
+                    if out.error != "" { return }
+                    params = append(params,
+                        gwc_wit_gw_ident(method.param_names[i])
+                        + ": " + pty)
+                    i += 1
+                }
+                let ret = ""
+                if method.has_result {
+                    let rty = gwc_wit_gw_ty(method.result,
+                        aliases, 0, out)
+                    if out.error != "" { return }
+                    ret = " -> " + rty
+                }
+                out.text = out.text + "fn " + fname + "("
+                    + join(params, ", ") + ")" + ret
+                    + " { throw \"bindgen stub: "
+                    + decl.name + "." + method.name
+                    + " not implemented\" }\n"
+            }
+        }
+    }
+}
+
+fn gwc_wit_emit_gw_func(out: GwcBindgen, prefix: str,
+func: GwcWitFunc, aliases: GwcWitAliases) -> void {
+    let params: [str] = []
+    let i = 0
+    while i < len(func.param_names) {
+        let pty = gwc_wit_gw_ty(func.param_tys[i], aliases,
+            0, out)
+        if out.error != "" { return }
+        params = append(params,
+            gwc_wit_gw_ident(func.param_names[i]) + ": "
+            + pty)
+        i += 1
+    }
+    let ret = ""
+    if func.has_result {
+        let rty = gwc_wit_gw_ty(func.result, aliases, 0, out)
+        if out.error != "" { return }
+        ret = " -> " + rty
+    }
+    out.text = out.text + "fn " + prefix
+        + gwc_wit_gw_ident(func.name) + "("
+        + join(params, ", ") + ")" + ret
+        + " { throw \"bindgen stub: " + prefix
+        + gwc_wit_snake(func.name)
+        + " not implemented\" }\n"
+}
+
+fn gwc_wit_emit_gw(wit: GwcWit) -> GwcBindgen {
+    let seen: [str] = []
+    let out = GwcBindgen{
+        text: "// Generated by gw bindgen from WIT."
+            + " Stubs throw until the\n// host binding is"
+            + " filled in; types are ready to use.\n",
+        error: "", seen: seen}
+    if wit.has_package {
+        out.text = out.text + "// package " + wit.package
+            + "\n"
+    }
+    let base_aliases = gwc_wit_alias_map(wit,
+        gwc_wit_new_iface(""), false)
+    gwc_wit_emit_gw_types(out, wit.loose_types,
+        base_aliases)
+    for iface in wit.interfaces {
+        if out.error != "" { return out }
+        let aliases = gwc_wit_alias_map(wit, iface, true)
+        out.text = out.text + "\n// interface " + iface.name
+            + "\n"
+        gwc_wit_emit_gw_types(out, iface.types, aliases)
+        let prefix = gwc_wit_gw_ident(iface.name) + "_"
+        for func in iface.funcs {
+            if out.error != "" { return out }
+            gwc_wit_emit_gw_func(out, prefix, func, aliases)
+        }
+    }
+    for func in wit.loose_funcs {
+        if out.error != "" { return out }
+        gwc_wit_emit_gw_func(out, "", func, base_aliases)
+    }
+    for world in wit.worlds {
+        if out.error != "" { return out }
+        out.text = out.text + "\n// world " + world.name
+            + "\n"
+        for item in world.items {
+            if out.error != "" { return out }
+            let direction = "import"
+            if item.export { direction = "export" }
+            if item.kind == "local" {
+                out.text = out.text + "// " + direction
+                    + " interface " + item.name
+                    + " (stubs above, prefixed "
+                    + gwc_wit_gw_ident(item.name) + "_)\n"
+            } else if item.kind == "inline" {
+                let aliases = gwc_wit_alias_map(wit,
+                    item.iface, true)
+                out.text = out.text + "// " + direction
+                    + " interface " + item.iface.name + "\n"
+                gwc_wit_emit_gw_types(out, item.iface.types,
+                    aliases)
+                let prefix = gwc_wit_gw_ident(
+                    item.iface.name) + "_"
+                for func in item.iface.funcs {
+                    if out.error != "" { return out }
+                    gwc_wit_emit_gw_func(out, prefix, func,
+                        aliases)
+                }
+            } else if item.kind == "func" {
+                out.text = out.text + "// " + direction
+                    + " func " + item.func.name + "\n"
+                gwc_wit_emit_gw_func(out, "", item.func,
+                    base_aliases)
+            } else if item.kind == "external" {
+                out.text = out.text + "// " + direction
+                    + " external interface " + item.name
+                    + " (no local stubs; provided by the"
+                    + " host)\n"
+            }
+        }
+    }
+    return out
+}

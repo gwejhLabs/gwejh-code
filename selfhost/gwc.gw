@@ -3,7 +3,8 @@
 // This file merges every selfhost stage into a single program:
 // lexlib/parselib (lexer + parser), checker/*.gw (type checker),
 // emit/*.gw (C emitter), wasm/*.gw (Wasm emitter),
-// tools/*.gw (fmt/pkg/lsp), and the driver logic below. Nothing is
+// tools/*.gw (fmt/pkg/bindgen/lsp), and the driver logic
+// below. Nothing is
 // dispatched to a subprocess `gw`: check and emit run in this
 // process, and the only external program build/run invoke is cc
 // (plus the built program itself for run). Built once from the
@@ -47,7 +48,9 @@
 //             build from stdin needs an output, as in gw)
 //   gwc fmt file.gw [--check]         format in place, or check
 //   gwc pkg init|search [QUERY]|add NAME [SOURCE [VERSION]]
-//       |install|verify|list
+//       |install|verify|list|publish [DIR] --registry PATH
+//   gwc bindgen [--component] FILE.wit [-o OUT]
+//   gwc bindgen --validate FILE.wat
 //   gwc lsp                           language server over stdio
 //
 // build/run check first (the checker subset), then emit (the
@@ -71,7 +74,9 @@
 // but a source or text file cannot. The subsets and their limits
 // are the ones README.md lists for checker.gw, emit.gw, and
 // wasm.gw; gwc adds no language coverage of its own. fmt, the
-// package commands (local, git, and registry sources), and
+// package commands (local, git, and registry sources,
+// plus publish to a local registry), bindgen (WIT to .gw
+// stubs, component WAT, and its structural validator), and
 // a language server (initialize, diagnostics, formatting,
 // hover, completion, definition, references, rename,
 // document symbols, and semantic tokens) live in
@@ -198,6 +203,9 @@ import "tools/format.gw"
 import "tools/sha256.gw"
 import "tools/pkg-manifest.gw"
 import "tools/pkg.gw"
+import "tools/pkg-publish.gw"
+import "tools/bindgen.gw"
+import "tools/bindgen-component.gw"
 import "tools/lsp-advanced.gw"
 import "tools/lsp-symbols.gw"
 import "tools/lsp.gw"
@@ -241,6 +249,8 @@ fn gwc_usage() -> str {
     + "       gwc test file.gw [-- program-args...]\n"
     + "       gwc eval 'snippet' [-- program-args...]\n"
     + "       gwc fmt file.gw [--check] | gwc pkg ... | gwc lsp\n"
+    + "       gwc bindgen [--component] file.wit [-o out]"
+    + " | gwc bindgen --validate file.wat\n"
     + "       gwc guide [--mini] | gwc --licenses | gwc --version\n"
     + "  check  type-check the subset, silent or the diagnostic"
     + " on stderr (--json diagnostic, --lib no main needed,"
@@ -257,12 +267,15 @@ fn gwc_usage() -> str {
     + "  test   run a test file, print ok FILE on success\n"
     + "  eval   run a snippet, print its last value\n"
     + "  fmt    format a file in place (or --check)\n"
-    + "  pkg    init|search [QUERY]|add NAME [SOURCE [VERSION]]|install|verify|list\n"
+    + "  pkg    init|search [QUERY]|add NAME [SOURCE [VERSION]]"
+    + "|install|verify|list|publish [DIR] --registry PATH\n"
+    + "  bindgen  [--component] FILE.wit [-o OUT] WIT to .gw"
+    + " stubs or component WAT; --validate FILE.wat check\n"
     + "  lsp    language server over stdio\n"
     + "  guide  runnable syntax guide (--mini for the short form)\n"
     + "  --licenses  TinyCC and musl notices\n"
     + "  --version  print the version (-V)\n"
-    + "Use - for stdin where a file is read.\n"
+    + "Use - for stdin where a file is read (not bindgen).\n"
 }
 
 // No stderr builtin; appending to /dev/stderr writes to fd 2.
@@ -2325,6 +2338,10 @@ fn main() {
     }
     if len(argv) >= 1 && argv[0] == "pkg" {
         gwc_cmd_pkg(argv)
+        return
+    }
+    if len(argv) >= 1 && argv[0] == "bindgen" {
+        gwc_cmd_bindgen(argv)
         return
     }
     if len(argv) >= 1 && argv[0] == "lsp" {

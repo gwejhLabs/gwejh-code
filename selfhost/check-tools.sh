@@ -1,5 +1,5 @@
 #!/bin/sh
-# Self-hosted tools proof (fmt, local pkg, lsp).
+# Self-hosted tools proof (fmt, local pkg, bindgen, lsp).
 #
 # Stage 0 is the only Rust step: ./gw runs emit.gw on gwc.gw and
 # cc builds the gwc binary under test. ./gw then serves only as
@@ -16,7 +16,11 @@
 # (a local file:// repository with a #rev:subdir fragment),
 # and the registry (search, add by name, hash mismatch)
 # through a file:// GW_REGISTRY index, twin-directory
-# compared like the local cases.
+# compared like the local cases. Bindgen covers WIT to
+# .gw stubs, component WAT, and --validate; pkg publish
+# covers a fresh local registry (the twin paths in its
+# output and index are normalized before comparing),
+# republish, immutable versions, and registry errors.
 #
 # Every command is bounded (timeout + ulimit + nice), like
 # check-gwc.sh; bounds via GW_TOOLS_TIMEOUT_S / GW_TOOLS_CPU_S /
@@ -241,6 +245,177 @@ compare_case "pkg git clone failure" \
     "$work/bad-rust" "$work/bad-gwc"
 unset GW_REGISTRY
 
+echo "== bindgen: WIT to .gw, component WAT, --validate"
+mkdir -p "$work/bind-rust" "$work/bind-gwc"
+for d in "$work/bind-rust" "$work/bind-gwc"; do
+    cat > "$d/sample.wit" <<'EOF'
+package example:calculator@0.1.0;
+
+interface math {
+    record point { x: s32, y: s32 }
+    enum mode { fast, precise }
+    variant outcome { value(s32), failed(string), empty }
+    flags perms { read, write }
+    type names = list<string>;
+    add: func(a: s32, b: s32) -> s32;
+    divide: func(a: f64, b: f64) -> result<f64, string>;
+    maybe: func(n: option<s32>) -> option<string>;
+}
+
+world calculator {
+    import wasi:io/poll@0.2.0;
+    export math;
+    export run: func() -> s32;
+    export greet: func(name: string) -> string;
+}
+EOF
+    cat > "$d/res.wit" <<'EOF'
+interface files {
+    use wasi:io/streams.{input-stream};
+    resource handle {
+        constructor(path: string);
+        read: func(n: u32) -> list<u8>;
+        static open: func(p: string) -> handle;
+    }
+}
+EOF
+    printf 'interface x { f: func() -> future<s32>; }\n' \
+        > "$d/bad.wit"
+    printf '(component (export "a" (func $f))\n' \
+        > "$d/broken.wat"
+done
+run_case "$work/bind-rust" "$GW" bindgen sample.wit
+run_case "$work/bind-gwc" "$GWC" bindgen sample.wit
+compare_case "bindgen sample" "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen --component sample.wit
+run_case "$work/bind-gwc" "$GWC" bindgen --component sample.wit
+compare_case "bindgen component" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen res.wit
+run_case "$work/bind-gwc" "$GWC" bindgen res.wit
+compare_case "bindgen resource" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen sample.wit -o stubs.gw
+run_case "$work/bind-gwc" "$GWC" bindgen sample.wit -o stubs.gw
+compare_case "bindgen -o stubs" \
+    "$work/bind-rust" "$work/bind-gwc"
+cmp -s "$work/bind-rust/stubs.gw" "$work/bind-gwc/stubs.gw" \
+    || fail "bindgen stubs file differs"
+run_case "$work/bind-rust" "$GW" check --lib stubs.gw
+run_case "$work/bind-gwc" "$GWC" check --lib stubs.gw
+compare_case "bindgen stubs check" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen --component \
+    sample.wit -o comp.wat
+run_case "$work/bind-gwc" "$GWC" bindgen --component \
+    sample.wit -o comp.wat
+compare_case "bindgen -o component" \
+    "$work/bind-rust" "$work/bind-gwc"
+cmp -s "$work/bind-rust/comp.wat" "$work/bind-gwc/comp.wat" \
+    || fail "bindgen component file differs"
+run_case "$work/bind-rust" "$GW" bindgen --validate comp.wat
+run_case "$work/bind-gwc" "$GWC" bindgen --validate comp.wat
+compare_case "bindgen validate" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen --validate broken.wat
+run_case "$work/bind-gwc" "$GWC" bindgen --validate broken.wat
+compare_case "bindgen validate broken" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen bad.wit
+run_case "$work/bind-gwc" "$GWC" bindgen bad.wit
+compare_case "bindgen unsupported" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen missing.wit
+run_case "$work/bind-gwc" "$GWC" bindgen missing.wit
+compare_case "bindgen missing" "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen
+run_case "$work/bind-gwc" "$GWC" bindgen
+compare_case "bindgen no input" \
+    "$work/bind-rust" "$work/bind-gwc"
+
+echo "== pkg publish: fresh registry, republish, immutable"
+mkdir -p "$work/pub-rust/pkg/sub" "$work/pub-rust/pkg/a" \
+    "$work/pub-gwc/pkg/sub" "$work/pub-gwc/pkg/a"
+for d in "$work/pub-rust" "$work/pub-gwc"; do
+    printf '{"name":"mathx","version":"0.2.0","dependencies":{}}\n' \
+        > "$d/pkg/gwejh.json"
+    printf 'fn double(x: int) -> int = x * 2\n' \
+        > "$d/pkg/mathx.gw"
+    printf 'fn deep() -> int = 7\n' > "$d/pkg/sub/deep.gw"
+    printf 'fn ab() -> int = 1\n' > "$d/pkg/a-b.gw"
+    printf 'fn ab2() -> int = 2\n' > "$d/pkg/a/b.gw"
+    printf 'fn hidden() -> int = 3\n' > "$d/pkg/.gw"
+done
+# Publish output and the index source name the canonical
+# twin path; normalize it before comparing either.
+normalize_pub() {
+    sed -i "s|$1|REG|g" "$1/.out" "$1/.err"
+    if [ -f "$1/reg/registry.json" ]; then
+        sed -i "s|$1|REG|g" "$1/reg/registry.json"
+    fi
+    if [ -f "$1/custom.json" ]; then
+        sed -i "s|$1|REG|g" "$1/custom.json"
+    fi
+}
+pub_case() {
+    label=$1; shift
+    run_case "$work/pub-rust" "$GW" "$@"
+    run_case "$work/pub-gwc" "$GWC" "$@"
+    normalize_pub "$work/pub-rust"
+    normalize_pub "$work/pub-gwc"
+    compare_case "$label" "$work/pub-rust" "$work/pub-gwc"
+}
+pub_tree() {
+    diff -r --exclude=.out --exclude=.err --exclude=.rc \
+        "$work/pub-rust" "$work/pub-gwc" > /dev/null \
+        || fail "pkg publish tree/index differs: $1"
+    echo "ok pkg publish tree $1"
+}
+pub_case "pkg publish fresh" pkg publish pkg --registry reg \
+    --description-en 'Math helpers' \
+    --description-id 'Bantuan matematika'
+pub_tree fresh
+pub_case "pkg publish republish" pkg publish pkg --registry reg
+pub_tree republish
+for d in "$work/pub-rust" "$work/pub-gwc"; do
+    printf 'fn double(x: int) -> int = x * 3\n' \
+        > "$d/pkg/mathx.gw"
+done
+pub_case "pkg publish immutable" pkg publish pkg --registry reg
+for d in "$work/pub-rust" "$work/pub-gwc"; do
+    printf 'fn double(x: int) -> int = x * 2\n' \
+        > "$d/pkg/mathx.gw"
+    printf '{"name":"mathx","version":"0.10.0","dependencies":{}}\n' \
+        > "$d/pkg/gwejh.json"
+done
+pub_case "pkg publish newer version" pkg publish pkg \
+    --registry reg
+pub_tree newer-version
+pub_case "pkg publish custom index" pkg publish pkg \
+    --registry custom.json
+pub_tree custom-index
+pub_case "pkg publish overlap" pkg publish pkg \
+    --registry pkg/reg
+pub_case "pkg publish remote" pkg publish pkg \
+    --registry https://example.com/reg
+pub_case "pkg publish no registry" pkg publish pkg
+pub_case "pkg publish missing" pkg publish nope \
+    --registry reg
+for d in "$work/pub-rust" "$work/pub-gwc"; do
+    mkdir -p "$d/empty" "$d/regbad" \
+        "$d/regdiff/packages/mathx/0.10.0"
+    printf '{"name":"empty","version":"1.0.0"}\n' \
+        > "$d/empty/gwejh.json"
+    printf 'not json' > "$d/regbad/registry.json"
+    printf 'fn other() -> int = 1\n' \
+        > "$d/regdiff/packages/mathx/0.10.0/other.gw"
+done
+pub_case "pkg publish empty" pkg publish empty --registry reg
+pub_case "pkg publish bad index" pkg publish pkg \
+    --registry regbad
+pub_case "pkg publish dest differs" pkg publish pkg \
+    --registry regdiff
+
 echo "== lsp: initialize, diagnostics, hover, completion,"
 echo "   definition, references, rename, symbols, semantic"
 echo "   tokens, formatting, shutdown"
@@ -382,4 +557,4 @@ PY
 run_bounded python3 "$work/lsp.py" "$GW" "$GWC" \
     || fail "lsp comparison failed"
 
-echo "check-tools ok: gwc fmt/pkg/lsp match gw on the measured cases"
+echo "check-tools ok: gwc fmt/pkg/bindgen/lsp match gw on the measured cases"

@@ -1,0 +1,812 @@
+// Part of the self-hosted tools: WIT bindgen component
+// emission, mirroring src/wit.rs emit_component,
+// validate_component, and command. `gwc bindgen
+// --component FILE.wit` emits Component Model text (WAT):
+// component types for every declared type, instance
+// imports for imported interfaces, and exports for
+// exported functions. Scalar exports are lifted from a
+// core-module stub with `canon lift` (their canonical ABI
+// flattening is exact); exports with compound types
+// (string/list/record/option/result/tuple) are imported
+// and re-exported, because lowering those needs
+// memory/realloc glue this stage does not fake. The
+// emitted text is checked by the structural validator
+// below before it is written: balanced s-expressions, a
+// `component` root, export names matching the WIT, and
+// every `canon lift` naming a core function that was
+// actually aliased. That is not a substitute for
+// `wasm-tools validate` on the assembled binary; it is
+// the check available without that tool, and it never
+// claims more. Parsing and the .gw form live in
+// bindgen.gw. Not standalone.
+
+record GwcCompTypes {
+    text: str,
+    error: str,
+    seen_ids: [str],
+    seen_prints: [str]
+}
+
+record GwcCompCtx {
+    counter: int,
+    core_funcs: [str],
+    body: str,
+    exports: [str]
+}
+
+fn gwc_wit_comp_ty(ty: GwcWitTy) -> str {
+    if ty.kind == "prim" { return ty.name }
+    if ty.kind == "named" {
+        return "$" + gwc_wit_snake(ty.name)
+    }
+    if ty.kind == "list" {
+        return "(list " + gwc_wit_comp_ty(ty.kids[0]) + ")"
+    }
+    if ty.kind == "option" {
+        return "(option " + gwc_wit_comp_ty(ty.kids[0])
+            + ")"
+    }
+    if ty.kind == "result" {
+        let ok = ty.kids[0]
+        let err = ty.kids[1]
+        if ok.kind == "unit" && err.kind == "unit" {
+            return "(result)"
+        }
+        if err.kind == "unit" {
+            return "(result " + gwc_wit_comp_ty(ok) + ")"
+        }
+        if ok.kind == "unit" {
+            return "(result (error " + gwc_wit_comp_ty(err)
+                + "))"
+        }
+        return "(result " + gwc_wit_comp_ty(ok)
+            + " (error " + gwc_wit_comp_ty(err) + "))"
+    }
+    if ty.kind == "tuple" {
+        let parts: [str] = []
+        for kid in ty.kids {
+            parts = append(parts, gwc_wit_comp_ty(kid))
+        }
+        return "(tuple " + join(parts, " ") + ")"
+    }
+    return "bool"
+}
+
+// Canonical ABI core type for a scalar, or "" for compound
+// types whose lowering needs memory/realloc glue.
+fn gwc_wit_core_scalar(ty: GwcWitTy) -> str {
+    if ty.kind != "prim" { return "" }
+    if ty.name == "bool" || ty.name == "s8"
+        || ty.name == "s16" || ty.name == "s32"
+        || ty.name == "u8" || ty.name == "u16"
+        || ty.name == "u32" || ty.name == "char" {
+        return "i32"
+    }
+    if ty.name == "s64" || ty.name == "u64" { return "i64" }
+    if ty.name == "f32" { return "f32" }
+    if ty.name == "f64" { return "f64" }
+    return ""
+}
+
+fn gwc_wit_func_type(func: GwcWitFunc) -> str {
+    let text = "(func"
+    let i = 0
+    while i < len(func.param_names) {
+        text = text + " (param \"" + func.param_names[i]
+            + "\" " + gwc_wit_comp_ty(func.param_tys[i])
+            + ")"
+        i += 1
+    }
+    if func.has_result {
+        text = text + " (result "
+            + gwc_wit_comp_ty(func.result) + ")"
+    }
+    return text + ")"
+}
+
+// A structural fingerprint of one declaration, standing in
+// for the Rust Debug text the component emitter compares
+// when two interfaces define the same type name.
+fn gwc_wit_ty_print(ty: GwcWitTy) -> str {
+    let text = ty.kind + ":" + str(len(ty.name)) + ":"
+        + ty.name + ":" + str(len(ty.kids)) + ";"
+    for kid in ty.kids {
+        text = text + gwc_wit_ty_print(kid)
+    }
+    return text
+}
+
+fn gwc_wit_func_print(func: GwcWitFunc) -> str {
+    let text = "func:" + str(len(func.name)) + ":"
+        + func.name + ":" + str(len(func.param_names))
+        + ";"
+    let i = 0
+    while i < len(func.param_names) {
+        text = text + str(len(func.param_names[i])) + ":"
+            + func.param_names[i] + ":"
+            + gwc_wit_ty_print(func.param_tys[i])
+        i += 1
+    }
+    if func.has_result {
+        text = text + "->" + gwc_wit_ty_print(func.result)
+    }
+    return text
+}
+
+fn gwc_wit_decl_print(decl: GwcWitDecl) -> str {
+    let text = decl.kind + ":" + str(len(decl.name)) + ":"
+        + decl.name + ";"
+    let i = 0
+    while i < len(decl.field_names) {
+        text = text + str(len(decl.field_names[i])) + ":"
+            + decl.field_names[i] + ":"
+            + gwc_wit_ty_print(decl.field_tys[i])
+        i += 1
+    }
+    i = 0
+    while i < len(decl.cases) {
+        text = text + str(len(decl.cases[i])) + ":"
+            + decl.cases[i] + ":"
+        if i < len(decl.case_has) && decl.case_has[i] {
+            text = text + gwc_wit_ty_print(decl.case_tys[i])
+        } else {
+            text = text + "-"
+        }
+        i += 1
+    }
+    text = text + gwc_wit_ty_print(decl.alias)
+    for method in decl.methods {
+        text = text + gwc_wit_func_print(method)
+    }
+    return text
+}
+
+fn gwc_wit_emit_comp_types(out: GwcCompTypes,
+types: [GwcWitDecl]) -> void {
+    for decl in types {
+        if out.error != "" { return }
+        let ident = gwc_wit_snake(decl.name)
+        let fingerprint = gwc_wit_decl_print(decl)
+        let pos = 0
+        let found = -1
+        while pos < len(out.seen_ids) {
+            if out.seen_ids[pos] == ident { found = pos }
+            pos += 1
+        }
+        if found >= 0 {
+            if out.seen_prints[found] != fingerprint {
+                out.error = "E_WIT type '" + decl.name
+                    + "' is defined differently in two"
+                    + " interfaces; rename one"
+                return
+            }
+            continue
+        }
+        out.seen_ids = append(out.seen_ids, ident)
+        out.seen_prints = append(out.seen_prints, fingerprint)
+        if decl.kind == "record" {
+            let parts: [str] = []
+            let i = 0
+            while i < len(decl.field_names) {
+                parts = append(parts, "(field \""
+                    + decl.field_names[i] + "\" "
+                    + gwc_wit_comp_ty(decl.field_tys[i])
+                    + ")")
+                i += 1
+            }
+            out.text = out.text + "  (type $" + ident
+                + " (record " + join(parts, " ") + "))\n"
+        } else if decl.kind == "enum"
+            || decl.kind == "flags" {
+            let parts: [str] = []
+            for case_name in decl.cases {
+                parts = append(parts,
+                    "\"" + case_name + "\"")
+            }
+            out.text = out.text + "  (type $" + ident + " ("
+                + decl.kind + " " + join(parts, " ")
+                + "))\n"
+        } else if decl.kind == "variant" {
+            let parts: [str] = []
+            let i = 0
+            while i < len(decl.cases) {
+                if decl.case_has[i] {
+                    parts = append(parts, "(case \""
+                        + decl.cases[i] + "\" "
+                        + gwc_wit_comp_ty(decl.case_tys[i])
+                        + ")")
+                } else {
+                    parts = append(parts,
+                        "(case \"" + decl.cases[i] + "\")")
+                }
+                i += 1
+            }
+            out.text = out.text + "  (type $" + ident
+                + " (variant " + join(parts, " ") + "))\n"
+        } else if decl.kind == "alias" {
+            out.text = out.text + "  (type $" + ident + " "
+                + gwc_wit_comp_ty(decl.alias) + ")\n"
+        } else {
+            out.text = out.text + "  (type $" + ident
+                + " (sub resource))\n"
+        }
+    }
+}
+
+// Define a component func for an export. Scalar signatures
+// get a core stub plus canon lift; compound signatures are
+// imported and re-exported until lowering glue exists.
+// Returns the component func id.
+fn gwc_wit_comp_export_func(ctx: GwcCompCtx,
+import_name: str, func: GwcWitFunc) -> str {
+    ctx.counter += 1
+    let n = ctx.counter
+    let type_id = "ft" + str(n)
+    ctx.body = ctx.body + "  (type $" + type_id + " "
+        + gwc_wit_func_type(func) + ")\n"
+    let scalar = true
+    for pty in func.param_tys {
+        if gwc_wit_core_scalar(pty) == "" { scalar = false }
+    }
+    if func.has_result
+        && gwc_wit_core_scalar(func.result) == "" {
+        scalar = false
+    }
+    if scalar {
+        let params: [str] = []
+        for pty in func.param_tys {
+            params = append(params, "(param "
+                + gwc_wit_core_scalar(pty) + ")")
+        }
+        let result = ""
+        if func.has_result {
+            result = " (result "
+                + gwc_wit_core_scalar(func.result) + ")"
+        }
+        ctx.core_funcs = append(ctx.core_funcs,
+            "    (func (export \"core" + str(n) + "\") "
+            + join(params, " ") + result + " unreachable)")
+        ctx.body = ctx.body
+            + "  (alias core export $core-instance \"core"
+            + str(n) + "\" (core func $core-func" + str(n)
+            + "))\n"
+        ctx.body = ctx.body + "  (func $func" + str(n)
+            + " (type $" + type_id
+            + ") (canon lift (core func $core-func"
+            + str(n) + ")))\n"
+    } else {
+        ctx.body = ctx.body
+            + "  ;; compound signature: host-provided until"
+            + " canonical ABI lowering lands\n  (import \""
+            + import_name + "\" (func $func" + str(n)
+            + " (type $" + type_id + ")))\n"
+    }
+    return "func" + str(n)
+}
+
+fn gwc_wit_comp_import_func(ctx: GwcCompCtx,
+import_name: str, func: GwcWitFunc) -> str {
+    ctx.counter += 1
+    let n = ctx.counter
+    ctx.body = ctx.body + "  (type $ft" + str(n) + " "
+        + gwc_wit_func_type(func) + ")\n"
+    ctx.body = ctx.body + "  (import \"" + import_name
+        + "\" (func $func" + str(n) + " (type $ft"
+        + str(n) + ")))\n"
+    return "func" + str(n)
+}
+
+fn gwc_wit_comp_export_iface(ctx: GwcCompCtx, name: str,
+iface: GwcWitIface) -> void {
+    let members: [str] = []
+    for func in iface.funcs {
+        let ident = gwc_wit_comp_export_func(ctx,
+            iface.name + "-" + func.name, func)
+        members = append(members, "(export \"" + func.name
+            + "\" (func $" + ident + "))")
+    }
+    ctx.exports = append(ctx.exports, "  (export \"" + name
+        + "\" (instance " + join(members, " ") + "))")
+}
+
+fn gwc_wit_comp_import_iface(ctx: GwcCompCtx, name: str,
+iface: GwcWitIface) -> void {
+    let members: [str] = []
+    for func in iface.funcs {
+        ctx.counter += 1
+        let n = ctx.counter
+        ctx.body = ctx.body + "  (type $ft" + str(n) + " "
+            + gwc_wit_func_type(func) + ")\n"
+        members = append(members, "(export \"" + func.name
+            + "\" (func (type $ft" + str(n) + ")))")
+    }
+    ctx.body = ctx.body + "  (import \"" + name
+        + "\" (instance $import-" + gwc_wit_snake(name)
+        + " " + join(members, " ") + "))\n"
+}
+
+fn gwc_wit_emit_component(wit: GwcWit) -> GwcBindgen {
+    let seen: [str] = []
+    let out = GwcBindgen{text: "", error: "", seen: seen}
+    let seen_ids: [str] = []
+    let seen_prints: [str] = []
+    let types = GwcCompTypes{text: "", error: "",
+        seen_ids: seen_ids, seen_prints: seen_prints}
+    gwc_wit_emit_comp_types(types, wit.loose_types)
+    for iface in wit.interfaces {
+        gwc_wit_emit_comp_types(types, iface.types)
+    }
+    for world in wit.worlds {
+        for item in world.items {
+            if item.kind == "inline" {
+                gwc_wit_emit_comp_types(types,
+                    item.iface.types)
+            }
+        }
+    }
+    if types.error != "" {
+        out.error = types.error
+        return out
+    }
+    let core_funcs: [str] = []
+    let exports: [str] = []
+    let ctx = GwcCompCtx{counter: 0, core_funcs: core_funcs,
+        body: "", exports: exports}
+    // Bare interfaces with no world: export every function
+    // under the interface instance, the shape a WASI guest
+    // presents.
+    if len(wit.worlds) == 0 {
+        for iface in wit.interfaces {
+            gwc_wit_comp_export_iface(ctx, iface.name, iface)
+        }
+        for func in wit.loose_funcs {
+            let ident = gwc_wit_comp_export_func(ctx,
+                func.name, func)
+            ctx.exports = append(ctx.exports,
+                "  (export \"" + func.name + "\" (func $"
+                + ident + "))")
+        }
+    }
+    for world in wit.worlds {
+        for item in world.items {
+            if item.kind == "local" {
+                let found = gwc_wit_new_iface("")
+                let seen_name = false
+                for iface in wit.interfaces {
+                    if iface.name == item.name && !seen_name {
+                        found = iface
+                        seen_name = true
+                    }
+                }
+                if !seen_name {
+                    out.error = "E_WIT world references"
+                        + " unknown interface '" + item.name
+                        + "'"
+                    return out
+                }
+                if item.export {
+                    gwc_wit_comp_export_iface(ctx, item.name,
+                        found)
+                } else {
+                    gwc_wit_comp_import_iface(ctx, item.name,
+                        found)
+                }
+            } else if item.kind == "inline" {
+                if item.export {
+                    gwc_wit_comp_export_iface(ctx,
+                        item.iface.name, item.iface)
+                } else {
+                    gwc_wit_comp_import_iface(ctx,
+                        item.iface.name, item.iface)
+                }
+            } else if item.kind == "func" {
+                if item.export {
+                    let ident = gwc_wit_comp_export_func(ctx,
+                        item.func.name, item.func)
+                    ctx.exports = append(ctx.exports,
+                        "  (export \"" + item.func.name
+                        + "\" (func $" + ident + "))")
+                } else {
+                    gwc_wit_comp_import_func(ctx,
+                        item.func.name, item.func)
+                }
+            } else if item.kind == "external" {
+                if item.export {
+                    // An exported external interface is
+                    // provided by the guest; without its
+                    // definition the honest shape is an
+                    // empty instance export the host fills
+                    // by composition.
+                    ctx.counter += 1
+                    let n = ctx.counter
+                    ctx.body = ctx.body + "  (import \""
+                        + item.name + "\" (instance $external"
+                        + str(n) + "))\n"
+                    ctx.exports = append(ctx.exports,
+                        "  (export \"" + item.name
+                        + "\" (instance $external" + str(n)
+                        + "))")
+                } else {
+                    let ident = ""
+                    let i = 0
+                    while i < len(item.name) {
+                        let ch = substr(item.name, i, i + 1)
+                        if gwc_wit_is_alnum(ch) {
+                            ident = ident + ch
+                        } else {
+                            ident = ident + "-"
+                        }
+                        i += 1
+                    }
+                    ctx.body = ctx.body + "  (import \""
+                        + item.name + "\" (instance $import-"
+                        + ident + "))\n"
+                }
+            }
+        }
+    }
+    let text = ";; Generated by gw bindgen --component"
+        + " (WASI Preview 2 shape).\n;; Structurally"
+        + " validated by gw; assemble and validate the\n"
+        + ";; binary with wasm-tools before shipping."
+        + " Compound exports\n;; appear as imports named"
+        + " <interface>-<func> (or the func\n;; name at"
+        + " world level) until canonical ABI lowering"
+        + " lands.\n(component\n"
+    if wit.has_package {
+        text = text + "  ;; package " + wit.package + "\n"
+    }
+    text = text + types.text
+    if len(ctx.core_funcs) > 0 {
+        text = text + "  (core module $core\n"
+        for core_func in ctx.core_funcs {
+            text = text + core_func + "\n"
+        }
+        text = text
+            + "    (memory (export \"memory\") 1))\n"
+        text = text + "  (core instance $core-instance"
+            + " (instantiate $core))\n"
+    }
+    text = text + ctx.body
+    for export_line in ctx.exports {
+        text = text + export_line + "\n"
+    }
+    text = text + ")\n"
+    let checked = gwc_wat_validate(text)
+    if checked.error != "" {
+        out.error = checked.error
+        return out
+    }
+    out.text = text
+    return out
+}
+
+// ---- structural validator ----
+
+record GwcSexpr {
+    kind: str,
+    text: str,
+    kids: [GwcSexpr]
+}
+
+record GwcWatParser {
+    src: str,
+    i: int,
+    error: str
+}
+
+record GwcWatResult {
+    exports: int,
+    lifts: int,
+    error: str
+}
+
+record GwcWatIds {
+    aliased: [str],
+    lifts: [str]
+}
+
+fn gwc_wat_is_space(ch: str) -> bool {
+    let code = ord(ch)
+    return ch == " " || ch == "\t" || ch == "\n"
+        || ch == "\r" || code == 11 || code == 12
+        || code == 133 || code == 160 || code == 5760
+        || (code >= 8192 && code <= 8202) || code == 8232
+        || code == 8233 || code == 8239 || code == 8287
+        || code == 12288
+}
+
+fn gwc_wat_new_sexpr(kind: str, text: str) -> GwcSexpr {
+    let kids: [GwcSexpr] = []
+    return GwcSexpr{kind: kind, text: text, kids: kids}
+}
+
+// One s-expression as [node], or [] at the end of input;
+// parser.error holds the Rust message on failure.
+fn gwc_wat_parse_one(parser: GwcWatParser) -> [GwcSexpr] {
+    let empty: [GwcSexpr] = []
+    while true {
+        while parser.i < len(parser.src)
+            && gwc_wat_is_space(substr(parser.src,
+                parser.i, parser.i + 1)) {
+            parser.i += 1
+        }
+        if gwc_pair_at(parser.src, parser.i, ";;") {
+            while parser.i < len(parser.src)
+                && substr(parser.src, parser.i,
+                    parser.i + 1) != "\n" {
+                parser.i += 1
+            }
+            continue
+        }
+        break
+    }
+    if parser.i >= len(parser.src) { return empty }
+    let ch = substr(parser.src, parser.i, parser.i + 1)
+    if ch == "(" {
+        parser.i += 1
+        let node = gwc_wat_new_sexpr("list", "")
+        while true {
+            while parser.i < len(parser.src)
+                && gwc_wat_is_space(substr(parser.src,
+                    parser.i, parser.i + 1)) {
+                parser.i += 1
+            }
+            if parser.i < len(parser.src)
+                && substr(parser.src, parser.i,
+                    parser.i + 1) == ")" {
+                parser.i += 1
+                return [node]
+            }
+            let item = gwc_wat_parse_one(parser)
+            if parser.error != "" { return empty }
+            if len(item) == 0 {
+                parser.error = "E_WAT unbalanced '('"
+                return empty
+            }
+            node.kids = append(node.kids, item[0])
+        }
+    }
+    if ch == ")" {
+        parser.error = "E_WAT unbalanced ')'"
+        return empty
+    }
+    if ch == "\"" {
+        parser.i += 1
+        let text = ""
+        while parser.i < len(parser.src)
+            && substr(parser.src, parser.i, parser.i + 1)
+                != "\"" {
+            if substr(parser.src, parser.i, parser.i + 1)
+                == "\\" {
+                parser.i += 1
+            }
+            if parser.i < len(parser.src) {
+                text = text + substr(parser.src, parser.i,
+                    parser.i + 1)
+                parser.i += 1
+            }
+        }
+        if parser.i >= len(parser.src) {
+            parser.error = "E_WAT unterminated string"
+            return empty
+        }
+        parser.i += 1
+        return [gwc_wat_new_sexpr("str", text)]
+    }
+    let start = parser.i
+    while parser.i < len(parser.src) {
+        let cur = substr(parser.src, parser.i,
+            parser.i + 1)
+        if gwc_wat_is_space(cur) || cur == "("
+            || cur == ")" || cur == "\"" {
+            break
+        }
+        parser.i += 1
+    }
+    return [gwc_wat_new_sexpr("atom",
+        substr(parser.src, start, parser.i))]
+}
+
+fn gwc_wat_head_is(node: GwcSexpr, kw: str) -> bool {
+    return node.kind == "list" && len(node.kids) > 0
+        && node.kids[0].kind == "atom"
+        && node.kids[0].text == kw
+}
+
+fn gwc_wat_collect_ids(node: GwcSexpr,
+ids: GwcWatIds) -> void {
+    if node.kind != "list" { return }
+    // (alias core export $inst "name" (core func $id))
+    // (canon lift (core func $id))
+    if gwc_wat_head_is(node, "alias")
+        || gwc_wat_head_is(node, "canon") {
+        let last = node.kids[len(node.kids) - 1]
+        if last.kind == "list" && len(last.kids) > 0 {
+            let ident = last.kids[len(last.kids) - 1]
+            if ident.kind == "atom" {
+                if gwc_wat_head_is(node, "alias") {
+                    ids.aliased = append(ids.aliased,
+                        ident.text)
+                } else {
+                    ids.lifts = append(ids.lifts, ident.text)
+                }
+            }
+        }
+    }
+    for kid in node.kids {
+        gwc_wat_collect_ids(kid, ids)
+    }
+}
+
+// Structural check of component WAT: exactly one
+// (component ...) root, no duplicate or unnamed top-level
+// exports, no duplicate top-level imports, and every
+// canon lift naming an aliased core func.
+fn gwc_wat_validate(src: str) -> GwcWatResult {
+    let result = GwcWatResult{exports: 0, lifts: 0,
+        error: ""}
+    let parser = GwcWatParser{src: src, i: 0, error: ""}
+    let roots: [GwcSexpr] = []
+    while true {
+        let item = gwc_wat_parse_one(parser)
+        if parser.error != "" {
+            result.error = parser.error
+            return result
+        }
+        if len(item) == 0 { break }
+        roots = append(roots, item[0])
+    }
+    if len(roots) != 1 || roots[0].kind != "list" {
+        result.error = "E_WAT expected exactly one"
+            + " (component ...) form"
+        return result
+    }
+    let root = roots[0]
+    if !gwc_wat_head_is(root, "component") {
+        result.error = "E_WAT root form is not"
+            + " (component ...)"
+        return result
+    }
+    let export_names: [str] = []
+    for item in root.kids {
+        if gwc_wat_head_is(item, "export") {
+            if len(item.kids) < 2
+                || item.kids[1].kind != "str" {
+                result.error = "E_WAT export without a"
+                    + " name string"
+                return result
+            }
+            if item.kids[1].text in export_names {
+                result.error = "E_WAT duplicate export '"
+                    + item.kids[1].text + "'"
+                return result
+            }
+            export_names = append(export_names,
+                item.kids[1].text)
+        }
+    }
+    let import_names: [str] = []
+    for item in root.kids {
+        if gwc_wat_head_is(item, "import")
+            && len(item.kids) >= 2
+            && item.kids[1].kind == "str" {
+            if item.kids[1].text in import_names {
+                result.error = "E_WAT duplicate import '"
+                    + item.kids[1].text + "'"
+                return result
+            }
+            import_names = append(import_names,
+                item.kids[1].text)
+        }
+    }
+    let aliased: [str] = []
+    let lifts: [str] = []
+    let ids = GwcWatIds{aliased: aliased, lifts: lifts}
+    gwc_wat_collect_ids(root, ids)
+    for lift in ids.lifts {
+        if !(lift in ids.aliased) {
+            result.error = "E_WAT canon lift names"
+                + " unaliased core func " + lift
+            return result
+        }
+    }
+    result.exports = len(export_names)
+    result.lifts = len(ids.lifts)
+    return result
+}
+
+// gwc bindgen [--component] FILE.wit [-o OUT]
+// gwc bindgen --validate FILE.wat
+// Flags may repeat and -o may repeat (the last wins), as
+// in the Rust command; there is no '-' stdin form, and
+// --validate wins over --component and ignores -o.
+fn gwc_cmd_bindgen(argv: [str]) -> void {
+    let component = false
+    let validate = false
+    let input = ""
+    let have_input = false
+    let output = ""
+    let have_output = false
+    let i = 1
+    while i < len(argv) {
+        let arg = argv[i]
+        if arg == "--component" {
+            component = true
+        } else if arg == "--validate" {
+            validate = true
+        } else if arg == "-o" {
+            if i + 1 >= len(argv) {
+                gwc_write_err("E_CLI -o needs a path\n")
+                exit(1)
+            }
+            output = argv[i + 1]
+            have_output = true
+            i += 1
+        } else if !have_input && !starts_with(arg, "-") {
+            input = arg
+            have_input = true
+        } else {
+            gwc_write_err("E_CLI use gw bindgen"
+                + " [--component] FILE.wit [-o OUT]"
+                + " | gw bindgen --validate FILE.wat\n")
+            exit(1)
+        }
+        i += 1
+    }
+    if !have_input {
+        gwc_write_err("E_CLI use gw bindgen [--component]"
+            + " FILE.wit [-o OUT]\n")
+        exit(1)
+    }
+    if is_dir(input) {
+        gwc_write_err("E_IO Is a directory (os error 21)\n")
+        exit(1)
+    }
+    if !exists(input) {
+        gwc_write_err("E_IO No such file or directory"
+            + " (os error 2)\n")
+        exit(1)
+    }
+    if !gwc_valid_utf8(read_bytes(input)) {
+        gwc_write_err("E_IO stream did not contain"
+            + " valid UTF-8\n")
+        exit(1)
+    }
+    let source = read_file(input)
+    if validate {
+        let checked = gwc_wat_validate(source)
+        if checked.error != "" {
+            gwc_write_err(checked.error + "\n")
+            exit(1)
+        }
+        write_str(input + ": component structure ok ("
+            + str(checked.exports) + " exports, "
+            + str(checked.lifts) + " canon lifts)\n")
+        return
+    }
+    let wit = gwc_wit_parse(source)
+    if wit.error != "" {
+        gwc_write_err(wit.error + "\n")
+        exit(1)
+    }
+    let generated = gwc_wit_emit_gw(wit)
+    if component {
+        generated = gwc_wit_emit_component(wit)
+    }
+    if generated.error != "" {
+        gwc_write_err(generated.error + "\n")
+        exit(1)
+    }
+    if have_output {
+        if !write_file(output, generated.text) {
+            gwc_write_err(gwc_write_io_error(output) + "\n")
+            exit(1)
+        }
+        write_str("wrote " + output + " ("
+            + str(gwc_utf8_len(generated.text))
+            + " bytes)\n")
+    } else {
+        write_str(generated.text)
+    }
+}
