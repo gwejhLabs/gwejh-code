@@ -414,6 +414,24 @@ want: str) -> str {
             i += 1
         }
         args = wasm_expand_args(ctx, args)
+        if wasm_is_future(record_ty) && !optional {
+            // Async/spawn ran eagerly, so the future is
+            // already done (value or captured throw alike):
+            // ready() and wait(ms) answer true at once, for
+            // any timeout, exactly as natively once the
+            // thread has finished. Neither rethrows; await
+            // does. The receiver, then the timeout, are
+            // still evaluated once, in that order.
+            let out = wasm_expr(ctx, node.kids[0], "") +
+                "    drop\n"
+            if mname == "wait" {
+                out += wasm_expr(ctx, args[0], "int") +
+                    "    drop\n"
+            } else if mname != "ready" {
+                return wasm_fail("future method " + mname)
+            }
+            return out + "    i32.const 1\n"
+        }
         if wasm_is_channel(record_ty) && !optional {
             let elem = wasm_channel_inner(record_ty)
             wasm_need_helper(ctx, "arr")

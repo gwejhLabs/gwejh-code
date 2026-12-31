@@ -66,7 +66,11 @@ fn wasm_builtin_name(name: str) -> bool {
         "ends_with", "index_of", "replace", "split", "join",
         "trim", "upper", "lower", "sort", "slice", "sleep_ms",
         "spawn", "url_decode", "split_ws", "parse_int_try",
-        "ord", "bytes"]
+        "ord", "bytes", "ptr_null", "ptr_alloc", "ptr_free",
+        "ptr_from_int", "ptr_to_int", "ptr_is_null",
+        "ptr_read_int", "ptr_write_int", "ptr_read_byte",
+        "ptr_write_byte", "ptr_read_float", "ptr_write_float",
+        "ptr_read_ptr", "ptr_write_ptr", "str_ptr", "ptr_str"]
     return wasm_list_has(builtins, name)
 }
 

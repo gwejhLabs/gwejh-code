@@ -301,6 +301,26 @@ want: str) -> str {
             i += 1
         }
         args = wasm_expand_args(ctx, args)
+        if wasm_is_future(record_ty) {
+            if optional {
+                return wasm_fail("future method " + mname +
+                    " on an optional future")
+            }
+            // The non-blocking scheduler surface, as
+            // natively: ready()/wait(ms) answer bool and
+            // never throw, even for a failed future (await
+            // is what rethrows).
+            if mname == "ready" && len(args) == 0 {
+                return "bool"
+            }
+            if mname == "wait" && len(args) == 1 {
+                if wasm_infer(ctx, args[0], "int") != "int" {
+                    return wasm_fail("future wait needs int")
+                }
+                return "bool"
+            }
+            return wasm_fail("future method " + mname)
+        }
         if wasm_is_channel(record_ty) {
             if optional {
                 return wasm_fail("channel method " + mname +

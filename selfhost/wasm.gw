@@ -18,8 +18,11 @@
 // split / join / trim / upper / lower / sort / slice
 // builtins, plus rest parameters (fn, method, and generic,
 // with literal and non-literal spread), async fn / spawn /
-// await / channel[T] (run eagerly on the single Wasm thread;
-// channel try_recv/recv_timeout/len and select_recv keep the
+// await / channel[T] (run eagerly on the single Wasm thread,
+// so future.ready()/wait(ms) answer true at once and never
+// throw, even for a failed future -- await rethrows, as
+// natively; channel try_recv/recv_timeout/len and
+// select_recv keep the
 // native timeout, index, and closed-and-drained-throw
 // semantics, a positive timeout sleeps through the host, and
 // a wait only another thread could fill traps instead of
@@ -27,7 +30,14 @@
 // (puts, strlen, labs, abs, atol), std:queue, and the pure
 // std:http helpers and router (url_decode, split_ws,
 // parse_int_try, and ord
-// included). Network std:http entry points, other externs,
+// included), and the ptr builtins over linear memory
+// (ptr_alloc/ptr_free/ptr_null/ptr_from_int/ptr_to_int/
+// ptr_is_null, ptr_read_int/byte/float/ptr and the matching
+// writes at ptr + offset, str_ptr/ptr_str through a
+// NUL-terminated copy; ptr_alloc is the native calloc over
+// the bump heap, ptr_free a no-op, and printing a ptr is
+// refused, since natively that is an address). Network
+// std:http entry points, other externs,
 // rest/async/extern functions as values, bytes values, the
 // remaining non-inlined std: modules, and everything else
 // outside the subset are refused by name with

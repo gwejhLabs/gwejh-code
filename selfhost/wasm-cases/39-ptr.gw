@@ -1,0 +1,68 @@
+// The ptr builtins over linear memory: ptr_alloc is the
+// native calloc (zeroed, one byte for a size of zero or
+// less), reads and writes are the native memcpy widths at
+// ptr + offset, and str_ptr/ptr_str cross through a
+// NUL-terminated copy. Prints are single-argument, bools
+// through str(...) (see check-wasm.sh); a ptr itself never
+// prints, since natively that is an address.
+let p = ptr_alloc(32)
+print(str(ptr_is_null(p)))
+print(ptr_read_int(p, 0))
+print(ptr_read_byte(p, 31))
+print(ptr_read_float(p, 16))
+ptr_write_int(p, 0, -5)
+ptr_write_byte(p, 8, 300)
+ptr_write_float(p, 16, 1.5)
+print(ptr_read_int(p, 0))
+print(ptr_read_byte(p, 8))
+print(ptr_read_float(p, 16))
+let u = ptr_alloc(16)
+ptr_write_int(u, 3, 123456789)
+print(ptr_read_int(u, 3))
+ptr_free(u)
+ptr_write_byte(p, 24, 1)
+ptr_write_byte(p, 25, 2)
+print(ptr_read_int(p, 24))
+let q = ptr_alloc(8)
+ptr_write_ptr(q, 0, p)
+print(ptr_read_int(ptr_read_ptr(q, 0), 0))
+print(str(ptr_read_ptr(q, 0) == p))
+print(str(p != q))
+print(str(ptr_is_null(ptr_null())))
+print(ptr_to_int(ptr_null()))
+print(str(ptr_is_null(ptr_from_int(0))))
+print(ptr_to_int(ptr_from_int(-1)))
+let z = ptr_alloc(0)
+print(str(ptr_is_null(z)))
+ptr_write_byte(z, 0, 65)
+print(ptr_read_byte(z, 0))
+print(str(ptr_is_null(ptr_alloc(-3))))
+let s = str_ptr("hi")
+print(ptr_read_byte(s, 0))
+print(ptr_read_byte(s, 2))
+print(ptr_str(s))
+ptr_write_byte(s, 0, 72)
+print(ptr_str(s))
+fn idp(v: ptr) -> ptr { return v }
+print(ptr_read_int(idp(p), 0))
+let read0 = fn(v: ptr) -> int { return ptr_read_int(v, 0) }
+print(read0(p))
+record Holder { p: ptr }
+let holder = Holder{p: p}
+print(ptr_read_int(holder.p, 0))
+let ptrs: [ptr] = [p, ptr_null()]
+print(str(ptr_is_null(ptrs[1])))
+print(type_name(p))
+let maybe: ptr? = p
+print(ptr_read_int(maybe ?? ptr_null(), 0))
+let xs = ptr_alloc(8 * 5)
+for i in range(5) { ptr_write_int(xs, i * 8, 5 - i) }
+let total = 0
+for i in range(5) { total += ptr_read_int(xs, i * 8) }
+print(total)
+ptr_free(p)
+ptr_free(q)
+ptr_free(s)
+ptr_free(xs)
+ptr_free(ptr_null())
+print("done")

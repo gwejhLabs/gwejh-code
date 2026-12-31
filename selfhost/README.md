@@ -339,13 +339,20 @@ Channel `try_recv`/`recv_timeout`/`len` and `select_recv`
 keep the native timeout, index, and closed-and-drained-throw
 semantics on the eager single thread (a positive timeout
 sleeps through the host, then reports none; a wait only
-another thread could fill traps), and a failed host
+another thread could fill traps), `future.ready()`/`wait(ms)`
+answer true at once on that thread and never throw (await
+rethrows a failed future, as natively), and a failed host
 `read_file`/`read_bytes` throws a catchable gw exception
 (`R007 cannot read file`) in the module, where native aborts
-with that R007 line. Rest/async/extern functions as values,
-`ptr_alloc`, `run_cmd`, and everything else outside the
-subset are refused by name, with `error: wasm subset: ...`
-and exit 1.
+with that R007 line. The `ptr` builtins run over linear
+memory: `ptr_alloc` is the native `calloc` over the bump
+heap, `ptr_free` a no-op, the `ptr_read_*`/`ptr_write_*`
+family moves the native widths at `ptr + offset`, and
+`str_ptr`/`ptr_str` cross through a NUL-terminated copy;
+printing a `ptr` is refused, since natively that is an
+address. Rest/async/extern functions as values, `run_cmd`,
+and everything else outside the subset are refused by name,
+with `error: wasm subset: ...` and exit 1.
 The module shape and host interface match the Rust backend:
 imports `env.print_i64` / `env.print_str` (each `print`
 argument is one host call), an exported memory, exported
