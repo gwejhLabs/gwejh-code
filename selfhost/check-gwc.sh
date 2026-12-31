@@ -65,7 +65,7 @@ echo "== stage 1: A checks and builds gwc.gw itself (no Rust)"
 run_bounded "$work/gwc-a" check selfhost/gwc.gw \
     > "$work/check-self.out" 2>&1 \
     || { cat "$work/check-self.out" >&2; fail "A rejects gwc.gw"; }
-grep -qx ok "$work/check-self.out" || fail "A check gwc.gw did not print ok"
+[ ! -s "$work/check-self.out" ] || fail "A check gwc.gw was not silent on success"
 run_bounded "$work/gwc-a" build selfhost/gwc.gw "$work/gwc-b" \
     || fail "A build gwc.gw failed"
 [ -x "$work/gwc-b" ] || fail "compiler B missing after A build"
@@ -93,12 +93,13 @@ echo "== stage 3: B command surface (no Rust in B's path)"
 B="$work/gwc-b"
 run_bounded "$B" check selfhost/fixture.gw > "$work/o.txt" 2>&1 \
     || fail "B check fixture failed"
-grep -qx ok "$work/o.txt" || fail "B check fixture did not print ok"
+[ ! -s "$work/o.txt" ] || fail "B check fixture was not silent on success"
 printf 'fn main() { let x: int = "s" }\n' > "$work/bad.gw"
 if run_bounded "$B" check "$work/bad.gw" > "$work/o.txt" 2>&1; then
     fail "B check accepted a type error"
 fi
-grep -q 'error:' "$work/o.txt" || fail "B check rejection has no error message"
+grep -Eq 'bad\.gw:1:26 E211 ' "$work/o.txt" \
+    || fail "B check rejection is not a file:line:column diagnostic"
 run_bounded "$B" lex selfhost/fixture.gw > "$work/o.txt" 2>&1 \
     || fail "B lex fixture failed"
 cmp -s "$work/o.txt" selfhost/fixture-tokens.txt \

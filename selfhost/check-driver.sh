@@ -1,8 +1,10 @@
 #!/bin/sh
 # Tests for selfhost/driver.gw and for the unified gwc
-# driver commands that mirror gw (check --json/--lib,
-# eval, test, fuzz, signatures, guide, --licenses, the
-# emit-c/wasm aliases, '-' stdin), above all the `run`
+# driver commands that mirror gw (plain check and
+# check --json/--lib, eval, test, fuzz, signatures,
+# guide, --licenses, --version, the emit-c/wasm
+# aliases, '-' stdin for run/build too, and
+# build --target aarch64), above all the `run`
 # command that
 # chains emit.gw -> cc -> execute through run_cmd (no shell,
 # stdout/stderr/exit code captured and forwarded). Run from the
@@ -236,17 +238,19 @@ same_cmd "check --json stdin" stdin-bad.txt check --json -
 same_cmd "check --json misuse" empty-stdin.txt check --json --bogus ok.gw
 same_cmd "check --json missing input" empty-stdin.txt check --json
 ok "check --json diagnostics match gw (ok, type, parse, io, lib, stdin, misuse)"
-timeout 60 nice -n 10 "$gwc" check --lib lib.gw > got-out.txt
-grep -qx ok got-out.txt
-set +e
-timeout 60 nice -n 10 "$gwc" check lib.gw > got-out.txt 2> got-err.txt
-rc=$?
-set -e
-[ "$rc" -eq 1 ] || fail "check without main exit $rc, want 1"
-grep -q 'E200' got-out.txt
-printf 'print(2)\n' | timeout 60 nice -n 10 "$gwc" check - > got-out.txt
-grep -qx ok got-out.txt
-ok "check --lib accepts functions only; plain check needs main; stdin checks"
+mkdir dir.gw
+same_cmd "check ok" empty-stdin.txt check ok.gw
+same_cmd "check bad" empty-stdin.txt check bad.gw
+same_cmd "check parse error" empty-stdin.txt check parsebad.gw
+same_cmd "check missing" empty-stdin.txt check missing.gw
+same_cmd "check directory" empty-stdin.txt check dir.gw
+same_cmd "check no main" empty-stdin.txt check lib.gw
+same_cmd "check --lib" empty-stdin.txt check --lib lib.gw
+same_cmd "check stdin ok" stdin-src.txt check -
+same_cmd "check stdin bad" stdin-bad.txt check -
+same_cmd "check misuse" empty-stdin.txt check --bogus ok.gw
+same_cmd "check missing input" empty-stdin.txt check
+ok "plain check matches gw (silent ok, file:line:column diagnostic on stderr)"
 same_cmd "ast stdin" stdin-src.txt ast -
 same_cmd "ast parse error" empty-stdin.txt ast parsebad.gw
 printf 'print(2)\n' | timeout 60 nice -n 10 "$gwc" lex - > got-out.txt
@@ -324,6 +328,98 @@ grep -qx 'E_CLI unknown command `frobnicate`; see gw --help' got-err.txt
 timeout 60 nice -n 10 "$gwc" > got-out.txt
 grep -q 'gwc eval' got-out.txt
 ok "gwc unknown command and bare usage match the gw shape"
+same_cmd "--version" empty-stdin.txt --version
+same_cmd "-V" empty-stdin.txt -V
+same_cmd "--version extra" empty-stdin.txt --version extra
+same_cmd "-V extra" empty-stdin.txt -V extra
+ok "--version and -V match gw byte for byte"
+printf 'print(args())\n' > stdin-args.txt
+same_cmd "run stdin" stdin-args.txt run - -- x y
+printf 'print(2)\n' | timeout 120 nice -n 10 "$gwc" run - \
+    > got-out.txt 2> got-err.txt
+grep -qx 2 got-out.txt
+set +e
+printf 'fn main() { let x: int = "s" }\n' \
+    | timeout 120 nice -n 10 "$gwc" run - \
+    > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "run stdin of a type error exited 0"
+[ ! -e '<stdin>' ] && [ ! -e '<stdin>.gw-run.c' ] \
+    && [ ! -e '<stdin>.gw-run-bin' ] \
+    || fail "run stdin temporary left behind"
+ok "run reads stdin, forwards program args, cleans up on refusal"
+printf 'print(3)\n' | timeout 120 nice -n 10 "$gwc" \
+    build - -o stdin-prog > got-out.txt 2> got-err.txt
+grep -qx 'build ok: stdin-prog' got-out.txt
+./stdin-prog > got-out.txt
+grep -qx 3 got-out.txt
+printf 'print(4)\n' | timeout 120 nice -n 10 "$gwc" \
+    build - stdin-prog2 > got-out.txt 2> got-err.txt
+./stdin-prog2 > got-out.txt
+grep -qx 4 got-out.txt
+same_cmd "build stdin no -o" stdin-src.txt build -
+same_cmd "build stdin no -o bad" stdin-bad.txt build -
+printf 'previous\n' > keep-stdin-bin
+set +e
+printf 'fn main() { let x: int = "s" }\n' \
+    | timeout 120 nice -n 10 "$gwc" build - -o keep-stdin-bin \
+    > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "build stdin of a type error exited 0"
+grep -qx previous keep-stdin-bin
+[ ! -e '<stdin>' ] && [ ! -e keep-stdin-bin.gw-build.c ] \
+    && [ ! -e keep-stdin-bin.gw-build-bin ] \
+    || fail "build stdin temporary left behind"
+ok "build reads stdin (-o and positional); missing -o matches gw; refusal preserves output"
+is_aarch64_elf() {
+    [ "$(od -An -tu1 -j 18 -N 2 "$1" | tr -d ' \n')" = 1830 ]
+}
+timeout 180 nice -n 10 "$gwc" build ok.gw \
+    --target aarch64 -o prog-arm > got-out.txt 2> got-err.txt
+grep -qx 'build ok: prog-arm' got-out.txt
+is_aarch64_elf prog-arm || fail "prog-arm is not an AArch64 ELF"
+timeout 180 nice -n 10 "$gwc" build ok.gw \
+    --target aarch64 -o prog-arm > got-out.txt 2> got-err.txt
+grep -qx 'build ok: prog-arm' got-out.txt \
+    || fail "target build used the cache"
+timeout 180 nice -n 10 "$gwc" build --target aarch64 \
+    --release ok.gw -o prog-arm3 > got-out.txt 2> got-err.txt
+is_aarch64_elf prog-arm3 || fail "prog-arm3 is not an AArch64 ELF"
+printf 'print(8)\n' | timeout 180 nice -n 10 "$gwc" \
+    build - --target aarch64 -o stdin-arm \
+    > got-out.txt 2> got-err.txt
+is_aarch64_elf stdin-arm || fail "stdin-arm is not an AArch64 ELF"
+same_cmd "target missing value" empty-stdin.txt \
+    build ok.gw --target
+same_cmd "target unknown" empty-stdin.txt \
+    build ok.gw --target bogus -o arm-bad
+same_cmd "target duplicate" empty-stdin.txt \
+    build ok.gw --target aarch64 --target aarch64 -o arm-bad
+export GW_AARCH64_CC=/bin/false
+same_cmd "target compiler fails" empty-stdin.txt \
+    build ok.gw --target aarch64 -o arm-bad
+export GW_AARCH64_CC=' '
+same_cmd "target compiler empty" empty-stdin.txt \
+    build ok.gw --target aarch64 -o arm-bad
+export GW_AARCH64_CC=/nonexistent-cc-xyz
+same_cmd "target compiler missing" empty-stdin.txt \
+    build ok.gw --target aarch64 -o arm-bad
+unset GW_AARCH64_CC
+printf 'previous\n' > keep-arm
+set +e
+GW_AARCH64_CC=cc timeout 180 nice -n 10 "$gwc" build ok.gw \
+    --target aarch64 -o keep-arm > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "host-cc target build exit $rc, want 1"
+grep -qx 'E_BUILD compiler did not produce an AArch64 ELF' \
+    got-err.txt
+grep -qx previous keep-arm
+[ ! -e keep-arm.gw-build.c ] && [ ! -e keep-arm.gw-build-bin ] \
+    || fail "target build temporary left behind"
+ok "build --target aarch64 makes an AArch64 ELF (no cache); target and toolchain errors match gw"
 
 echo "selfhost driver ok ($count cases; run = emit -> cc -> execute; gwc surface matches gw)"
 

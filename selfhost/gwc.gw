@@ -16,10 +16,14 @@
 // emits byte-identical C for gwc.gw).
 //
 //   gwc check file.gw [--json] [--lib]
-//                                     print ok, or the check error;
-//                                     --json prints the Rust JSON
+//                                     silent on success, or the
+//                                     "file:line:column CODE
+//                                     message" diagnostic on
+//                                     stderr, like gw; --json
+//                                     prints the Rust JSON
 //                                     diagnostic, --lib checks
 //                                     functions without a main
+//   gwc --version                     print the version, like gw
 //   gwc emit file.gw                  print C (no check first)
 //   gwc emit-c file.gw [-o path]      check, then print C
 //   gwc emit-wasm file.gw             print WAT (no check first)
@@ -33,8 +37,10 @@
 //   gwc guide [--mini]                runnable syntax guide
 //   gwc --licenses                    TinyCC and musl notices
 //   gwc build [--no-check] [--release] [--static]
-//             file.gw [-o output | output]
+//             [--target aarch64] file.gw [-o output | output]
 //   gwc run [--no-check] [--static] file.gw [-- program-args...]
+//             ('-' reads the program from stdin for both;
+//             build from stdin needs an output, as in gw)
 //   gwc fmt file.gw [--check]         format in place, or check
 //   gwc pkg init|search [QUERY]|add NAME [SOURCE [VERSION]]
 //       |install|verify|list
@@ -54,9 +60,10 @@
 // tools/*.gw and mirror the Rust tools; the driver
 // commands in tools/driver-*.gw mirror src/main.rs
 // (check --json/--lib, eval, test, fuzz, signatures,
-// guide, --licenses, the emit-c/wasm aliases, and '-'
-// stdin input for check/emit/emit-c/wasm/ast/lex/
-// signatures/fuzz/test). The native backend
+// guide, --licenses, --version, the emit-c/wasm
+// aliases, and '-' stdin input for check/emit/emit-c/
+// wasm/ast/lex/signatures/fuzz/test/run/build). The
+// native backend
 // is the cc pathway below: default builds use
 // -std=c99 -O2 with function/data sections, --release adds
 // -O3, -Wl,--gc-sections, and stripping (-s), and --static
@@ -65,6 +72,15 @@
 // binary only when a musl cc is actually present, and a
 // static glibc binary otherwise; there is no embedded
 // TinyCC/musl payload like the Rust gw on Linux x86-64.
+// build --target aarch64 mirrors gw: the toolchain is
+// $GW_AARCH64_CC (a command, may contain spaces), else zig
+// ($GW_ZIG, PATH, ~/.cache/gwejh-code/toolchains/zig/zig,
+// /root/lab/toolchains/zig/zig) as `zig cc -target
+// aarch64-linux-musl`, else aarch64-linux-musl-gcc, else
+// aarch64-linux-gnu-gcc; the link is static and stripped
+// (-O2, sections, gc-sections) and the result is verified
+// to be an AArch64 ELF before it is published, with the
+// same E_BUILD errors as gw and no build cache.
 // build/run share a cache keyed by SHA-256 over the entry
 // source plus every transitively imported file (relative and
 // pkg: resolved like the loader, std: by name), the check/
@@ -181,14 +197,14 @@ fn gwc_usage() -> str {
     return "usage: gwc <check|emit|emit-c|emit-wasm|wasm|ast|lex"
     + "|signatures|fuzz> file.gw\n"
     + "       gwc check file.gw [--json] [--lib]\n"
-    + "       gwc build [--no-check] [--release] [--static] file.gw [-o output | output]\n"
+    + "       gwc build [--no-check] [--release] [--static] [--target aarch64] file.gw [-o output | output]\n"
     + "       gwc run [--no-check] [--static] file.gw [-- program-args...]\n"
     + "       gwc test file.gw [-- program-args...]\n"
     + "       gwc eval 'snippet' [-- program-args...]\n"
     + "       gwc fmt file.gw [--check] | gwc pkg ... | gwc lsp\n"
-    + "       gwc guide [--mini] | gwc --licenses\n"
-    + "  check  type-check the subset, print ok or the error"
-    + " (--json diagnostic, --lib no main needed)\n"
+    + "       gwc guide [--mini] | gwc --licenses | gwc --version\n"
+    + "  check  type-check the subset, silent or the diagnostic"
+    + " on stderr (--json diagnostic, --lib no main needed)\n"
     + "  emit   print the subset C to stdout (no check first)\n"
     + "  emit-c  check, then print the subset C (-o path writes it)\n"
     + "  emit-wasm/wasm  print the subset WAT to stdout (no check first)\n"
@@ -196,7 +212,7 @@ fn gwc_usage() -> str {
     + "  lex    print one token per line\n"
     + "  signatures  print function signatures as JSON lines\n"
     + "  fuzz   deterministic parse mutations, count parsed/rejected\n"
-    + "  build  check, emit, then cc (-O2; --release -O3+gc+strip, --static)\n"
+    + "  build  check, emit, then cc (-O2; --release -O3+gc+strip, --static, --target aarch64)\n"
     + "  run    check, emit, cc, then execute the program\n"
     + "  test   run a test file, print ok FILE on success\n"
     + "  eval   run a snippet, print its last value\n"
@@ -205,6 +221,7 @@ fn gwc_usage() -> str {
     + "  lsp    language server over stdio\n"
     + "  guide  runnable syntax guide (--mini for the short form)\n"
     + "  --licenses  TinyCC and musl notices\n"
+    + "  --version  print the version (-V)\n"
     + "Use - for stdin where a file is read.\n"
 }
 
@@ -395,6 +412,81 @@ fn gwc_verify_runtime(c_text: str) -> bool {
     return hex(sha256(bytes(header))) == want
 }
 
+// Split a compiler command on spaces and tabs, like the
+// Rust backend splits $GW_AARCH64_CC on whitespace.
+fn gwc_split_command(text: str) -> [str] {
+    let parts: [str] = []
+    let cur = ""
+    let i = 0
+    while i < len(text) {
+        let ch = substr(text, i, i + 1)
+        if ch == " " || ch == "\t" || ch == "\n" {
+            if cur != "" {
+                parts = append(parts, cur)
+                cur = ""
+            }
+        } else {
+            cur += ch
+        }
+        i += 1
+    }
+    if cur != "" { parts = append(parts, cur) }
+    return parts
+}
+
+// The aarch64 compiler command prefix, in the Rust
+// backend's search order: $GW_AARCH64_CC, zig ($GW_ZIG,
+// PATH, the toolchain cache, the lab toolchain) as
+// `zig cc -target aarch64-linux-musl`, then
+// aarch64-linux-musl-gcc, then aarch64-linux-gnu-gcc.
+// [] means no toolchain (or a whitespace-only
+// $GW_AARCH64_CC; the caller tells the two apart).
+// Probing runs the candidate; a missing candidate
+// exits nonzero through run_cmd.
+fn gwc_aarch64_cc() -> [str] {
+    if env("GW_AARCH64_CC") != "" {
+        return gwc_split_command(env("GW_AARCH64_CC"))
+    }
+    let zig_cands: [str] = []
+    if env("GW_ZIG") != "" {
+        zig_cands = append(zig_cands, env("GW_ZIG"))
+    }
+    zig_cands = append(zig_cands, "zig")
+    if env("HOME") != "" {
+        zig_cands = append(zig_cands, path_join(
+            path_join(env("HOME"), ".cache"),
+            "gwejh-code/toolchains/zig/zig"))
+    }
+    zig_cands = append(zig_cands,
+        "/root/lab/toolchains/zig/zig")
+    for cand in zig_cands {
+        let probe = run_cmd([cand, "version"], 5000, 65536)
+        if probe[0] == 0 {
+            return [cand, "cc", "-target",
+                "aarch64-linux-musl"]
+        }
+    }
+    for cand in ["aarch64-linux-musl-gcc",
+        "aarch64-linux-gnu-gcc"] {
+        let probe = run_cmd([cand, "--version"],
+            5000, 65536)
+        if probe[0] == 0 { return [cand] }
+    }
+    let empty: [str] = []
+    return empty
+}
+
+// Is this file an AArch64 ELF (e_machine 183, little
+// endian), as the Rust backend verifies before
+// publishing a --target aarch64 build?
+fn gwc_is_aarch64_elf(path: str) -> bool {
+    if !is_file(path) { return false }
+    let data = read_bytes(path)
+    return len(data) > 20 && data[0] == 127
+        && data[1] == 69 && data[2] == 76 && data[3] == 70
+        && data[18] == 183 && data[19] == 0
+}
+
 // Cache lookup first (a hit skips check, emit, and cc, like
 // the gw CLI cache); otherwise check (unless skipped), emit
 // in-process, verify the embedded-runtime marker, write the
@@ -406,10 +498,12 @@ fn gwc_verify_runtime(c_text: str) -> bool {
 // temporary is written.
 fn gwc_emit_cc(src: str, c_path: str, bin_path: str,
 label: str, do_check: bool, release: bool,
-static_link: bool) -> int {
+static_link: bool, target: str,
+have_target: bool) -> int {
     let cc = gwc_cc_name(static_link)
-    let key = gwc_cache_key(src, do_check, release,
-        static_link, cc)
+    // A --target build never uses the cache, like gw.
+    let key = !have_target ? gwc_cache_key(src, do_check,
+        release, static_link, cc) : ""
     if gwc_cache_fetch(key, bin_path) { return -2 }
     if do_check { check_program(src) }
     let c_text = emit_program(src)
@@ -417,6 +511,13 @@ static_link: bool) -> int {
         gwc_write_err("error: gwc " + label
         + ": embedded runtime marker does not verify for '"
         + src + "'; refusing to compile\n")
+        return 1
+    }
+    // An unknown target is reported only after check and
+    // emit, exactly where gw reports it.
+    if have_target && target != "aarch64" {
+        gwc_write_err("E_CLI unknown target '" + target
+            + "'; supported: aarch64\n")
         return 1
     }
     if !write_file(c_path, c_text) {
@@ -435,20 +536,57 @@ static_link: bool) -> int {
     // strips, like the gw --release link. --static is the
     // only addition, and it is not -nostdlib: the emitted C
     // needs the libc of whichever cc gwc_cc_name picked.
-    let cc_args = [cc, "-std=c99",
-        release ? "-O3" : "-O2",
-        "-ffunction-sections", "-fdata-sections"]
-    if release {
-        cc_args = append(cc_args, "-Wl,--gc-sections")
-        cc_args = append(cc_args, "-s")
-    }
-    if static_link {
-        cc_args = append(cc_args, "-static")
+    let cc_args: [str] = []
+    if target == "aarch64" {
+        // The gw aarch64 link: static, stripped, -O2 with
+        // section garbage collection, whatever --release
+        // or --static said. No toolchain is the gw E_BUILD
+        // error; the temporary C is removed again.
+        let prefix = gwc_aarch64_cc()
+        if len(prefix) == 0 {
+            if env("GW_AARCH64_CC") != "" {
+                gwc_write_err(
+                    "E_BUILD GW_AARCH64_CC is empty\n")
+            } else {
+                gwc_write_err("E_BUILD no aarch64 "
+                    + "toolchain found; install zig "
+                    + "(https://ziglang.org/download) or "
+                    + "set GW_AARCH64_CC / GW_ZIG\n")
+            }
+            delete_file(c_path)
+            return 1
+        }
+        cc = prefix[0]
+        cc_args = prefix
+        for flag in ["-std=c99", "-O2", "-fno-pie",
+            "-fno-stack-protector", "-ffunction-sections",
+            "-fdata-sections", "-Wl,--gc-sections",
+            "-static", "-s"] {
+            cc_args = append(cc_args, flag)
+        }
+    } else {
+        cc_args = [cc, "-std=c99",
+            release ? "-O3" : "-O2",
+            "-ffunction-sections", "-fdata-sections"]
+        if release {
+            cc_args = append(cc_args, "-Wl,--gc-sections")
+            cc_args = append(cc_args, "-s")
+        }
+        if static_link {
+            cc_args = append(cc_args, "-static")
+        }
     }
     cc_args = append(cc_args, "-o")
     cc_args = append(cc_args, bin_path)
     cc_args = append(cc_args, c_path)
-    for flag in gw_link_flags(c_text) {
+    let link_flags = gw_link_flags(c_text)
+    if target == "aarch64" {
+        // gw links named libraries first and -lm last;
+        // gw_link_flags puts -lm first, so rotate it.
+        link_flags = append(
+            slice(link_flags, 1, len(link_flags)), "-lm")
+    }
+    for flag in link_flags {
         cc_args = append(cc_args, flag)
     }
     let built = run_cmd(cc_args, timeout_ms, max_output)
@@ -461,6 +599,22 @@ static_link: bool) -> int {
             gwc_write_err(built[1])
             gwc_write_err(built[2])
             return 124
+        }
+        if target == "aarch64" {
+            // gw inherits the compiler's stdout/stderr and
+            // reports only the E_BUILD line; run_cmd
+            // reports a compiler that cannot start as 127.
+            write_str(built[1])
+            gwc_write_err(built[2])
+            if built[0] == 127 {
+                gwc_write_err("E_BUILD aarch64 compiler "
+                    + "failed to start: No such file or "
+                    + "directory (os error 2)\n")
+            } else {
+                gwc_write_err("E_BUILD aarch64 "
+                    + "compilation failed\n")
+            }
+            return 1
         }
         gwc_write_err("error: gwc " + label + ": cc ('" + cc
         + "') failed building '" + src + "' (exit "
@@ -475,6 +629,17 @@ static_link: bool) -> int {
         if built[0] < 0 { return 1 }
         return built[0]
     }
+    if target == "aarch64" {
+        write_str(built[1])
+        gwc_write_err(built[2])
+        if !gwc_is_aarch64_elf(bin_path) {
+            delete_file(bin_path)
+            gwc_write_err("E_BUILD compiler did not "
+                + "produce an AArch64 ELF\n")
+            return 1
+        }
+        return 0
+    }
     gwc_write_err(built[1])
     gwc_write_err(built[2])
     gwc_cache_store(key, bin_path)
@@ -482,7 +647,8 @@ static_link: bool) -> int {
 }
 
 fn gwc_build(src: str, out: str, do_check: bool,
-release: bool, static_link: bool) -> void {
+release: bool, static_link: bool, target: str,
+have_target: bool) -> void {
     if src == out {
         gwc_write_err("error: gwc build: output is the source '"
         + src + "'; refusing to overwrite it\n")
@@ -502,7 +668,8 @@ release: bool, static_link: bool) -> void {
         exit(1)
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "build",
-        do_check, release, static_link)
+        do_check, release, static_link, target,
+        have_target)
     if code != 0 && code != -2 { exit(code) }
     if !rename_file(bin_path, out) {
         delete_file(bin_path)
@@ -530,7 +697,7 @@ static_link: bool) -> int {
         exit(1)
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "run",
-        do_check, false, static_link)
+        do_check, false, static_link, "", false)
     if code != 0 && code != -2 { return code }
     let exec_path = bin_path
     if count_substr(bin_path, "/") == 0 {
@@ -568,6 +735,86 @@ static_link: bool) -> void {
         static_link))
 }
 
+// gwc run - [-- program-args...]: the program comes
+// from stdin, like gw. It is written to a temporary
+// "<stdin>" file in the current directory (imports
+// resolve there, diagnostics and the runtime name say
+// <stdin>) and run by this binary in a subprocess, so
+// the temporary is removed even when the checker or
+// emitter refuses; stdout, stderr, and the exit code
+// are forwarded exactly.
+fn gwc_run_stdin(prog_args: [str], do_check: bool,
+static_link: bool) -> void {
+    let path = gwc_temp_source("<stdin>",
+        gwc_read_stdin_text())
+    let sub_argv = ["/proc/self/exe", "run"]
+    if !do_check {
+        sub_argv = append(sub_argv, "--no-check")
+    }
+    if static_link {
+        sub_argv = append(sub_argv, "--static")
+    }
+    sub_argv = append(sub_argv, path)
+    sub_argv = append(sub_argv, "--")
+    for prog_arg in prog_args {
+        sub_argv = append(sub_argv, prog_arg)
+    }
+    let result = gwc_subprocess(sub_argv)
+    delete_file(path)
+    gwc_forward_exit(result)
+}
+
+// gwc build - -o output (or build - output): stdin
+// source through the same temporary-file subprocess
+// path as run. Without an output, gw checks the
+// program first and only then reports that build from
+// stdin needs -o PATH; the plain check subprocess
+// gives the same diagnostic and order here.
+fn gwc_build_stdin(out: str, do_check: bool,
+release: bool, static_link: bool, target: str,
+have_target: bool) -> void {
+    let path = gwc_temp_source("<stdin>",
+        gwc_read_stdin_text())
+    if out == "" {
+        if do_check {
+            let timeout_ms = gwc_env_positive(
+                "GW_DRIVER_TIMEOUT_MS", 120000)
+            let max_output = gwc_env_positive(
+                "GW_DRIVER_MAX_OUTPUT", 67108864)
+            let checked = run_cmd(
+                ["/proc/self/exe", "check", path],
+                timeout_ms, max_output)
+            delete_file(path)
+            if checked[0] != 0 {
+                gwc_forward_exit(checked)
+            }
+        } else {
+            delete_file(path)
+        }
+        gwc_cli_error("build from stdin needs -o PATH")
+    }
+    let sub_argv = ["/proc/self/exe", "build"]
+    if !do_check {
+        sub_argv = append(sub_argv, "--no-check")
+    }
+    if release {
+        sub_argv = append(sub_argv, "--release")
+    }
+    if static_link {
+        sub_argv = append(sub_argv, "--static")
+    }
+    if have_target {
+        sub_argv = append(sub_argv, "--target")
+        sub_argv = append(sub_argv, target)
+    }
+    sub_argv = append(sub_argv, path)
+    sub_argv = append(sub_argv, "-o")
+    sub_argv = append(sub_argv, out)
+    let result = gwc_subprocess(sub_argv)
+    delete_file(path)
+    gwc_forward_exit(result)
+}
+
 fn main() {
     let argv = args()
     if len(argv) == 0 {
@@ -601,8 +848,24 @@ fn main() {
             + gwc_licenses_musl_text() + "\n")
         return
     }
+    if argv[0] == "--version" || argv[0] == "-V" {
+        if len(argv) != 1 {
+            gwc_cli_unexpected(argv[1])
+        }
+        // Keep in step with Cargo.toml (and the LSP
+        // version in tools/lsp.gw) at each release, so
+        // this matches `gw --version` byte for byte.
+        write_str("Gwejh Code 1.7.9\n")
+        return
+    }
     if argv[0] == "check" {
         gwc_cmd_check(argv)
+        return
+    }
+    if argv[0] == "check-internal" {
+        // Internal raw check for gwc_cmd_check; not in
+        // the usage text, like check-document.
+        gwc_cmd_check_internal(argv)
         return
     }
     if argv[0] == "signatures" {
@@ -647,9 +910,14 @@ fn main() {
         let release = false
         let static_link = false
         let out_flag = ""
+        let target = ""
+        let have_target = false
         let first = 1
+        // Flags before the file; '-' alone is the stdin
+        // file, not a flag, and stops the scan.
         while first < len(argv)
             && starts_with(argv[first], "-")
+            && argv[first] != "-"
             && argv[first] != "--" {
             if argv[first] == "--no-check" {
                 do_check = false
@@ -658,6 +926,18 @@ fn main() {
                 release = true
             } else if argv[first] == "--static" {
                 static_link = true
+            } else if argv[first] == "--target"
+                && argv[0] == "build" {
+                if have_target {
+                    gwc_cli_unexpected("--target")
+                }
+                if first + 1 >= len(argv) {
+                    gwc_cli_error("--target needs a "
+                        + "value (aarch64)")
+                }
+                target = argv[first + 1]
+                have_target = true
+                first += 1
             } else if argv[first] == "-o"
                 && argv[0] == "build" && out_flag == ""
                 && first + 1 < len(argv) {
@@ -682,11 +962,23 @@ fn main() {
                     release = true
                 } else if argv[scan] == "--static" {
                     static_link = true
+                } else if argv[scan] == "--target" {
+                    if have_target {
+                        gwc_cli_unexpected("--target")
+                    }
+                    if scan + 1 >= len(argv) {
+                        gwc_cli_error("--target needs a "
+                            + "value (aarch64)")
+                    }
+                    target = argv[scan + 1]
+                    have_target = true
+                    scan += 1
                 } else if argv[scan] == "-o" && out_flag == ""
                     && scan + 1 < len(argv) {
                     out_flag = argv[scan + 1]
                     scan += 1
-                } else if starts_with(argv[scan], "-") {
+                } else if starts_with(argv[scan], "-")
+                    && argv[scan] != "-" {
                     gwc_write_err(gwc_usage())
                     exit(2)
                 } else {
@@ -695,13 +987,33 @@ fn main() {
                 scan += 1
             }
             if out_flag != "" && len(positional) == 1 {
-                gwc_build(positional[0], out_flag, do_check,
-                    release, static_link)
+                if positional[0] == "-" {
+                    gwc_build_stdin(out_flag, do_check,
+                        release, static_link, target,
+                        have_target)
+                } else {
+                    gwc_build(positional[0], out_flag,
+                        do_check, release, static_link,
+                        target, have_target)
+                }
                 return
             }
             if out_flag == "" && len(positional) == 2 {
-                gwc_build(positional[0], positional[1],
-                    do_check, release, static_link)
+                if positional[0] == "-" {
+                    gwc_build_stdin(positional[1],
+                        do_check, release, static_link,
+                        target, have_target)
+                } else {
+                    gwc_build(positional[0], positional[1],
+                        do_check, release, static_link,
+                        target, have_target)
+                }
+                return
+            }
+            if out_flag == "" && len(positional) == 1
+                && positional[0] == "-" {
+                gwc_build_stdin("", do_check, release,
+                    static_link, target, have_target)
                 return
             }
             gwc_write_err(gwc_usage())
@@ -718,7 +1030,13 @@ fn main() {
             prog_args = append(prog_args, argv[i])
             i += 1
         }
-        gwc_run(argv[first], prog_args, do_check, static_link)
+        if argv[first] == "-" {
+            gwc_run_stdin(prog_args, do_check,
+                static_link)
+        } else {
+            gwc_run(argv[first], prog_args, do_check,
+                static_link)
+        }
         return
     }
     if len(argv) >= 1 && argv[0] == "fmt" {

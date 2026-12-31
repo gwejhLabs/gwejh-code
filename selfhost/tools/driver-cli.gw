@@ -9,13 +9,15 @@
 // and gwc_env_positive live in gwc.gw, parse_module_text in
 // parselib.gw, getchar and gwc_lsp_decode in tools/lsp.gw.
 //
-// Error shapes mirror src/main.rs where the command is new
-// to gwc: E_CLI misuse, E_IO/E_PARSE diagnostics as
-// "file:line:column CODE message" on stderr, and the
-// check --json diagnostic object. Plain `gwc check` keeps
-// the established gwc shape ("ok", or the checker subset's
-// "error: CODE@byte: message" on stdout); --json converts
-// that same checker report into the Rust JSON diagnostic.
+// Error shapes mirror src/main.rs: E_CLI misuse, and
+// diagnostics as "file:line:column CODE message" on
+// stderr, silent on success, with --json printing the
+// Rust JSON diagnostic object instead. The checker
+// subset itself still reports "error: CODE@byte: message"
+// on stdout and exits; plain and --json check both run it
+// through the internal check-internal command in a
+// subprocess and convert that report, so neither shape
+// leaks into the public check command.
 
 // E_CLI misuse, exactly as the Rust CLI reports it.
 fn gwc_cli_error(message: str) -> void {
@@ -154,11 +156,14 @@ fn gwc_module_has_main(module: Node) -> bool {
     return false
 }
 
-// The plain check of one file in this process: the
+// The raw check of one file in this process: the
 // missing-main rule the checker subset does not enforce
 // (unless --lib), then the checker itself, which prints
 // its own rejection and exits 1. A parse error is left
 // for the checker to report in its established shape.
+// Only the internal check-internal command and emit-c
+// call this directly; the public check command converts
+// the report (see gwc_cmd_check).
 fn gwc_check_file(path: str, library: bool) -> void {
     if !library && is_file(path) {
         let module = parse_module_text(
@@ -204,19 +209,22 @@ code: str, message: str) -> str {
         + gwc_diag_quote(message) + "}"
 }
 
-// One check failure as the Rust --json diagnostic, from
-// the plain checker report of a subprocess run: either
-// "error: CODE@byte: message" (a type error, an import
-// error, or the missing-main rule) or "path: parse error
-// at_pos byte N: message". The byte offset is in the entry
+// One check failure as [file, line, column, code,
+// message] (line/column as text), from the raw checker
+// report of a subprocess run: either "error:
+// CODE@byte: message" (a type error, an import error,
+// or the missing-main rule) or "path: parse error at
+// byte N: message". The byte offset is in the entry
 // source for type errors; the checker subset does not
 // say which imported file a type error came from, so the
 // entry label and source are used there, while a parse
 // error names its file exactly. The entry cannot-read
 // report becomes E_IO with the bare OS message, as in
-// the Rust CLI.
-fn gwc_check_json_error(label: str, source: str,
-temp_path: str, report: str) -> str {
+// the Rust CLI. Plain check renders the parts as
+// "file:line:column CODE message"; --json renders the
+// Rust JSON diagnostic object from the same parts.
+fn gwc_check_diag_parts(label: str, source: str,
+temp_path: str, report: str) -> [str] {
     let line = split(report, "\n")[0]
     if starts_with(line, "error: ") {
         let rest = substr(line, 7, len(line))
@@ -237,8 +245,8 @@ temp_path: str, report: str) -> str {
                 }
                 let pos = gwc_diag_line_col(source,
                     parse_int_try(digits)[0])
-                return gwc_diag_json(label, pos[0], pos[1],
-                    code, message)
+                return [label, str(pos[0]), str(pos[1]),
+                    code, message]
             }
         }
     }
@@ -257,22 +265,63 @@ temp_path: str, report: str) -> str {
             }
             let pos = gwc_diag_line_col(file_source,
                 parse_int_try(parts[0])[0])
-            return gwc_diag_json(file, pos[0], pos[1],
-                "E_PARSE", parts[1])
+            return [file, str(pos[0]), str(pos[1]),
+                "E_PARSE", parts[1]]
         }
     }
-    return gwc_diag_json(label, 1, 1, "E_CLI",
-        trim(report))
+    return [label, "1", "1", "E_CLI", trim(report)]
+}
+
+fn gwc_check_json_error(label: str, source: str,
+temp_path: str, report: str) -> str {
+    let parts = gwc_check_diag_parts(label, source,
+        temp_path, report)
+    return gwc_diag_json(parts[0],
+        parse_int_try(parts[1])[0],
+        parse_int_try(parts[2])[0], parts[3], parts[4])
+}
+
+fn gwc_check_plain_error(label: str, source: str,
+temp_path: str, report: str) -> str {
+    let parts = gwc_check_diag_parts(label, source,
+        temp_path, report)
+    return parts[0] + ":" + parts[1] + ":" + parts[2]
+        + " " + parts[3] + " " + parts[4]
+}
+
+// The internal raw check: check-internal [--lib] FILE
+// prints "ok" or the checker subset's own rejection on
+// stdout. Not a public command (not in the usage text);
+// gwc_cmd_check runs it in a subprocess because the
+// checker exits on the first error, so its report
+// cannot be captured in-process for conversion.
+fn gwc_cmd_check_internal(argv: [str]) -> void {
+    let library = false
+    let input = ""
+    let i = 1
+    while i < len(argv) {
+        if argv[i] == "--lib" {
+            library = true
+        } else {
+            input = argv[i]
+        }
+        i += 1
+    }
+    gwc_check_file(input, library)
+    print("ok")
 }
 
 // gwc check FILE [--json] [--lib], flags in any order,
-// '-' for stdin. Plain file check runs in-process; --json
-// and stdin run this binary's plain check as a subprocess
-// (the checker exits on the first error, so its report
-// cannot be captured in-process) and convert or forward
-// the result. CLI misuse in --json mode is itself one
-// JSON diagnostic, with the file named when one was
-// already given, mirroring src/main.rs.
+// '-' for stdin. Plain check is silent on success and
+// reports "file:line:column CODE message" on stderr,
+// exactly like gw; --json prints {"ok":true} or the
+// JSON diagnostic on stderr. Both run this binary's
+// internal raw check as a subprocess (the checker exits
+// on the first error, so its report cannot be captured
+// in-process) and convert the result. CLI misuse in
+// --json mode is itself one JSON diagnostic, with the
+// file named when one was already given, mirroring
+// src/main.rs.
 fn gwc_cmd_check(argv: [str]) -> void {
     let json = false
     let json_requested = false
@@ -316,15 +365,16 @@ fn gwc_cmd_check(argv: [str]) -> void {
         gwc_cli_error("missing input; see gw --help")
     }
     let label = input == "-" ? "<stdin>" : input
-    if json && is_dir(input) {
-        gwc_write_err(gwc_diag_json(label, 1, 1, "E_IO",
-            "Is a directory (os error 21)") + "\n")
+    if is_dir(input) {
+        if json {
+            gwc_write_err(gwc_diag_json(label, 1, 1,
+                "E_IO", "Is a directory (os error 21)")
+                + "\n")
+        } else {
+            gwc_write_err(label + ":1:1 E_IO Is a "
+                + "directory (os error 21)\n")
+        }
         exit(1)
-    }
-    if !json && input != "-" {
-        gwc_check_file(input, library)
-        print("ok")
-        return
     }
     let source = ""
     let path = input
@@ -336,7 +386,7 @@ fn gwc_cmd_check(argv: [str]) -> void {
     } else if is_file(input) {
         source = gwc_strip_bom(read_file(input))
     }
-    let sub_argv = ["/proc/self/exe", "check"]
+    let sub_argv = ["/proc/self/exe", "check-internal"]
     if library { sub_argv = append(sub_argv, "--lib") }
     sub_argv = append(sub_argv, path)
     let timeout_ms = gwc_env_positive(
@@ -348,21 +398,17 @@ fn gwc_cmd_check(argv: [str]) -> void {
     if result[0] == 0 {
         if json {
             write_str("{\"ok\":true}\n")
-        } else {
-            write_str(result[1])
-            gwc_write_err(result[2])
         }
         return
     }
-    if !json {
-        write_str(result[1])
-        gwc_write_err(result[2])
-        if result[0] < 0 { exit(1) }
-        exit(result[0])
-    }
     let report = result[1]
     if trim(report) == "" { report = result[2] }
-    gwc_write_err(gwc_check_json_error(label, source,
-        temp_path, report) + "\n")
+    if json {
+        gwc_write_err(gwc_check_json_error(label, source,
+            temp_path, report) + "\n")
+    } else {
+        gwc_write_err(gwc_check_plain_error(label, source,
+            temp_path, report) + "\n")
+    }
     exit(1)
 }
