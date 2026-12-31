@@ -419,7 +419,8 @@ fn gwc_pkg_new_registry() -> GwcRegistry {
 // Parse a registry index, mirroring parse_registry: the
 // "packages" array of objects with name/version/source/
 // sha256/description_en/description_id string fields;
-// non-object items are skipped, every kept entry needs a
+// non-object items are skipped, a repeated field keeps
+// its first value, every kept entry needs a
 // valid name, a valid version, a source, and a 64-hex
 // sha256. On failure error holds the message.
 fn gwc_pkg_parse_registry(text: str) -> GwcRegistry {
@@ -463,6 +464,7 @@ fn gwc_pkg_parse_registry(text: str) -> GwcRegistry {
             let reg_id = ""
             let entry_field = ""
             let entry_value = ""
+            let entry_seen: [str] = []
             if gwc_pkg_scan_peek(scan) == "]" {
                 scan.i += 1
             } else {
@@ -480,6 +482,7 @@ fn gwc_pkg_parse_registry(text: str) -> GwcRegistry {
                         reg_hash = ""
                         reg_en = ""
                         reg_id = ""
+                        entry_seen = []
                         if gwc_pkg_scan_peek(scan) == "}" {
                             scan.i += 1
                         } else {
@@ -504,28 +507,41 @@ fn gwc_pkg_parse_registry(text: str) -> GwcRegistry {
                                             scan.error
                                         return registry
                                     }
-                                    if field_found[0] == "name" {
-                                        reg_name = value[0]
-                                    } else if field_found[0]
-                                        == "version" {
-                                        reg_version = value[0]
-                                    } else if field_found[0]
-                                        == "source" {
-                                        reg_source = value[0]
-                                    } else if field_found[0]
-                                        == "sha256" {
-                                        reg_hash = value[0]
-                                    } else if field_found[0]
-                                        == "description_en" {
-                                        reg_en = value[0]
-                                    } else if field_found[0]
-                                        == "description_id" {
-                                        reg_id = value[0]
+                                    if !(field_found[0]
+                                        in entry_seen) {
+                                        entry_seen = append(
+                                            entry_seen,
+                                            field_found[0])
+                                        if field_found[0]
+                                            == "name" {
+                                            reg_name = value[0]
+                                        } else if field_found[0]
+                                            == "version" {
+                                            reg_version =
+                                                value[0]
+                                        } else if field_found[0]
+                                            == "source" {
+                                            reg_source = value[0]
+                                        } else if field_found[0]
+                                            == "sha256" {
+                                            reg_hash = value[0]
+                                        } else if field_found[0]
+                                            == "description_en" {
+                                            reg_en = value[0]
+                                        } else if field_found[0]
+                                            == "description_id" {
+                                            reg_id = value[0]
+                                        }
                                     }
                                 } else if !gwc_pkg_scan_skip(
                                     scan) {
                                     registry.error = scan.error
                                     return registry
+                                } else if !(field_found[0]
+                                    in entry_seen) {
+                                    entry_seen = append(
+                                        entry_seen,
+                                        field_found[0])
                                 }
                                 if gwc_pkg_scan_peek(scan)
                                     == "," {
@@ -600,4 +616,103 @@ fn gwc_pkg_parse_registry(text: str) -> GwcRegistry {
         registry.error = scan.error
     }
     return registry
+}
+
+// Lexicographic string order by codepoint, which is the
+// Rust byte order for UTF-8 text; the subset has no
+// string comparison operator of its own.
+fn gwc_pkg_str_cmp(a: str, b: str) -> int {
+    let shared = len(a)
+    if len(b) < shared { shared = len(b) }
+    let i = 0
+    while i < shared {
+        let left = ord(substr(a, i, i + 1))
+        let right = ord(substr(b, i, i + 1))
+        if left != right {
+            if left < right { return -1 }
+            return 1
+        }
+        i += 1
+    }
+    if len(a) == len(b) { return 0 }
+    if len(a) < len(b) { return -1 }
+    return 1
+}
+
+// Version order by numeric core parts, mirroring the Rust
+// version_key: the part before any '-' or '+' suffix,
+// split on '.', non-numeric parts counting as 0, compared
+// part by part and then by part count.
+fn gwc_pkg_version_cmp(a: str, b: str) -> int {
+    let a_core = a
+    let a_dash = index_of(a_core, "-")
+    if a_dash >= 0 { a_core = substr(a_core, 0, a_dash) }
+    let a_plus = index_of(a_core, "+")
+    if a_plus >= 0 { a_core = substr(a_core, 0, a_plus) }
+    let b_core = b
+    let b_dash = index_of(b_core, "-")
+    if b_dash >= 0 { b_core = substr(b_core, 0, b_dash) }
+    let b_plus = index_of(b_core, "+")
+    if b_plus >= 0 { b_core = substr(b_core, 0, b_plus) }
+    let a_parts = split(a_core, ".")
+    if a_core == "" { a_parts = [""] }
+    let b_parts = split(b_core, ".")
+    if b_core == "" { b_parts = [""] }
+    let shared = len(a_parts)
+    if len(b_parts) < shared { shared = len(b_parts) }
+    let i = 0
+    while i < shared {
+        let a_value = 0
+        let a_parsed = parse_int_try(a_parts[i])
+        if len(a_parsed) == 1 { a_value = a_parsed[0] }
+        let b_value = 0
+        let b_parsed = parse_int_try(b_parts[i])
+        if len(b_parsed) == 1 { b_value = b_parsed[0] }
+        if a_value != b_value {
+            if a_value < b_value { return -1 }
+            return 1
+        }
+        i += 1
+    }
+    if len(a_parts) == len(b_parts) { return 0 }
+    if len(a_parts) < len(b_parts) { return -1 }
+    return 1
+}
+
+// Render a registry index, mirroring render_registry:
+// the static format `gw pkg search`/`add` read back, with
+// the schema block that documents each field.
+fn gwc_pkg_render_registry(registry: GwcRegistry) -> str {
+    let out = "{\n  \"registry\": 1,\n  \"packages\": ["
+    let i = 0
+    while i < len(registry.names) {
+        if i > 0 { out = out + "," }
+        out = out + "\n    {\n      \"name\": \""
+            + gwc_pkg_esc(registry.names[i])
+            + "\",\n      \"version\": \""
+            + gwc_pkg_esc(registry.versions[i])
+            + "\",\n      \"source\": \""
+            + gwc_pkg_esc(registry.sources[i])
+            + "\",\n      \"sha256\": \""
+            + registry.hashes[i]
+            + "\",\n      \"description_en\": \""
+            + gwc_pkg_esc(registry.desc_en[i])
+            + "\",\n      \"description_id\": \""
+            + gwc_pkg_esc(registry.desc_id[i])
+            + "\"\n    }"
+        i += 1
+    }
+    if len(registry.names) > 0 { out = out + "\n  " }
+    out = out + "],\n  \"schema\": {\n"
+        + "    \"name\": \"package name\",\n"
+        + "    \"version\": \"semver\",\n"
+        + "    \"source\": \"git+https://...#tag[:subdir]"
+        + " or local path\",\n"
+        + "    \"sha256\": \"package hash verified at"
+        + " install; mismatch is refused\",\n"
+        + "    \"description_en\": \"English"
+        + " description\",\n"
+        + "    \"description_id\": \"Deskripsi Indonesia\""
+        + "\n  }\n}\n"
+    return out
 }

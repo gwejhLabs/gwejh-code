@@ -5,7 +5,9 @@
 # missing main, the default build output name, silent
 # build success, build/run CLI misuse and output guard,
 # eval, test, fuzz, signatures,
-# guide, --licenses, --version, the emit-c/wasm
+# guide, --licenses, --version, bindgen (WIT to .gw
+# stubs, component WAT, --validate), pkg publish to a
+# local registry, the emit-c/wasm
 # aliases, '-' stdin for run/build too, and
 # build --target aarch64), above all the `run`
 # command that
@@ -475,6 +477,113 @@ grep -qx previous keep-stdin-bin
     && [ ! -e keep-stdin-bin.gw-build-bin ] \
     || fail "build stdin temporary left behind"
 ok "build reads stdin (-o and positional); missing -o matches gw; refusal preserves output"
+# bindgen: WIT to .gw stubs and component WAT, the
+# structural validator, and the CLI/parse/IO errors.
+# same_cmd runs gw first, so -o outputs already exist
+# when gwc rewrites them with the same message.
+cat > sample.wit <<'EOF'
+package example:calculator@0.1.0;
+
+interface math {
+    record point { x: s32, y: s32 }
+    enum mode { fast, precise }
+    variant outcome { value(s32), failed(string), empty }
+    flags perms { read, write }
+    type names = list<string>;
+    add: func(a: s32, b: s32) -> s32;
+    label: func(p: point, m: mode) -> string;
+    divide: func(a: f64, b: f64) -> result<f64, string>;
+    maybe: func(n: option<s32>) -> option<string>;
+}
+
+world calculator {
+    import wasi:io/poll@0.2.0;
+    export math;
+    export run: func() -> s32;
+    export greet: func(name: string) -> string;
+}
+EOF
+cat > res.wit <<'EOF'
+interface files {
+    use wasi:io/streams.{input-stream};
+    resource handle {
+        constructor(path: string);
+        read: func(n: u32) -> list<u8>;
+        static open: func(p: string) -> handle;
+    }
+}
+EOF
+printf 'interface x { f: func() -> future<s32>; }\n' > bad.wit
+printf '(component (export "a" (func $f)) (export "a" (func $g)))\n' \
+    > dup.wat
+printf '(component (func $f (canon lift (core func $nope))))\n' \
+    > lift.wat
+same_cmd "bindgen gw" empty-stdin.txt bindgen sample.wit
+same_cmd "bindgen component" empty-stdin.txt \
+    bindgen --component sample.wit
+same_cmd "bindgen resource" empty-stdin.txt bindgen res.wit
+same_cmd "bindgen resource component" empty-stdin.txt \
+    bindgen --component res.wit
+same_cmd "bindgen -o stubs" empty-stdin.txt \
+    bindgen sample.wit -o stubs.gw
+same_cmd "bindgen stubs check" empty-stdin.txt \
+    check --lib stubs.gw
+same_cmd "bindgen -o component" empty-stdin.txt \
+    bindgen --component sample.wit -o comp.wat
+same_cmd "bindgen validate" empty-stdin.txt \
+    bindgen --validate comp.wat
+same_cmd "bindgen validate duplicate" empty-stdin.txt \
+    bindgen --validate dup.wat
+same_cmd "bindgen validate lift" empty-stdin.txt \
+    bindgen --validate lift.wat
+same_cmd "bindgen no input" empty-stdin.txt bindgen
+same_cmd "bindgen bogus flag" empty-stdin.txt \
+    bindgen --bogus sample.wit
+same_cmd "bindgen stdin refused" empty-stdin.txt bindgen -
+same_cmd "bindgen missing" empty-stdin.txt \
+    bindgen missing.wit
+same_cmd "bindgen unsupported type" empty-stdin.txt \
+    bindgen bad.wit
+same_cmd "bindgen extra input" empty-stdin.txt \
+    bindgen sample.wit res.wit
+same_cmd "bindgen -o no value" empty-stdin.txt \
+    bindgen sample.wit -o
+same_cmd "bindgen -o missing dir" empty-stdin.txt \
+    bindgen sample.wit -o no/dir/out.gw
+ok "bindgen matches gw (.gw stubs, component WAT, --validate, errors)"
+# pkg publish: gw publishes fresh, gwc republishes the
+# same registry (descriptions inherited, index rewritten
+# identically), then both refuse changed content for the
+# published version and the same CLI/registry errors.
+mkdir -p pubpkg/sub
+printf '{"name":"mathx","version":"0.2.0","dependencies":{}}\n' \
+    > pubpkg/gwejh.json
+printf 'fn double(x: int) -> int = x * 2\n' > pubpkg/mathx.gw
+printf 'fn deep() -> int = 7\n' > pubpkg/sub/deep.gw
+same_cmd "pkg publish" empty-stdin.txt pkg publish pubpkg \
+    --registry pubreg --description-en 'Math helpers' \
+    --description-id 'Bantuan matematika'
+grep -q '"description_en": "Math helpers"' \
+    pubreg/registry.json || fail "publish lost description_en"
+[ -f pubreg/packages/mathx/0.2.0/sub/deep.gw ] \
+    || fail "publish did not copy nested .gw files"
+same_cmd "pkg publish republish" empty-stdin.txt \
+    pkg publish pubpkg --registry pubreg
+printf 'fn double(x: int) -> int = x * 3\n' > pubpkg/mathx.gw
+same_cmd "pkg publish immutable" empty-stdin.txt \
+    pkg publish pubpkg --registry pubreg
+printf 'fn double(x: int) -> int = x * 2\n' > pubpkg/mathx.gw
+same_cmd "pkg publish remote refused" empty-stdin.txt \
+    pkg publish pubpkg --registry https://example.com/reg
+same_cmd "pkg publish no registry" empty-stdin.txt \
+    pkg publish pubpkg
+same_cmd "pkg publish missing package" empty-stdin.txt \
+    pkg publish nope --registry pubreg
+same_cmd "pkg publish overlap" empty-stdin.txt \
+    pkg publish pubpkg --registry pubpkg/reg
+same_cmd "pkg publish bogus flag" empty-stdin.txt \
+    pkg publish pubpkg --bogus --registry pubreg
+ok "pkg publish matches gw (fresh, republish, immutable, errors)"
 is_aarch64_elf() {
     [ "$(od -An -tu1 -j 18 -N 2 "$1" | tr -d ' \n')" = 1830 ]
 }

@@ -65,6 +65,45 @@ builds get no optimization, section garbage collection,
 or stripping. The lane records that fed earlier merges
 follow.
 
+Lane gw189-gwc record (2026-12-31, base `ea29320`, the
+merged 1.8.6 tree plus the gw188 parser lane; not merged,
+not released, seed not refreshed): gwc gains the two
+Rust commands it still lacked. `gwc bindgen` mirrors
+src/wit.rs whole: WIT to .gw stubs (records, enums,
+flags, payload variants, resources with constructor and
+static methods, aliases inlined at use sites, `use`
+opaque types, inline/local/external world items),
+`--component` Component Model WAT (scalar exports lifted
+from a core stub with canon lift, compound exports
+imported and re-exported), and `--validate` structural
+checking, with the Rust CLI shape (repeated flags and
+-o last-wins, no stdin form, --validate winning over
+--component) and its E_WIT/E_WAT/E_CLI/E_IO messages,
+Debug-shaped token errors included. `gwc pkg publish`
+mirrors src/pkg.rs publish: a package folder copied
+under packages/<name>/<version>/ beside a local registry
+index (folder or .json path), canonicalized root and
+package paths with the overlap refusal, immutable
+name+version (identical republish inherits descriptions,
+different content refused), entries sorted by name and
+numeric version, and the index written through a
+pid temporary and rename. The package hash now reads raw
+file bytes in component-wise path order, as the Rust
+package_hash does, and a repeated registry field keeps
+its first value. A differential probe against `gw`
+matches stdout, stderr, and exit code on 111 bindgen
+cases (sample, resource, alias cycle and override,
+keyword and %-names, empty declarations, duplicate
+types/exports/imports, validator refusals) and on 42
+publish steps in twin directories (fresh, republish,
+immutable, version sorting, custom index, overlap,
+symlinked registry, invalid UTF-8 package/manifest/
+index, dest and index refusals), trees and indexes
+included. `sh selfhost/check-tools.sh` passes (bindgen
+and publish twin cases included, LSP diagnostics
+235/235) and `sh selfhost/check-driver.sh` passes (28
+cases, bindgen and publish included).
+
 Lane gw188-parser record (2026-12-31, base `36fd26e`, the
 1.8.5 tree; not merged, not released, seed not refreshed):
 checker.gw parse failures print the Rust diagnostic line

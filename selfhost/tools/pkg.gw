@@ -10,7 +10,8 @@
 // run_cmd git, and the registry index is fetched through
 // run_cmd curl (or read from a file:// / plain path
 // GW_REGISTRY); parsing, rendering, copying, and the
-// SHA-256 package hash are Gwejh Code. Not standalone.
+// SHA-256 package hash (raw file bytes) are Gwejh Code.
+// Not standalone.
 
 // Run a helper without a shell; returns [code, stdout, stderr]
 // with the code as text.
@@ -52,11 +53,55 @@ fn gwc_pkg_collect_gw(dir: str) -> [str] {
         let prefix = root + "/"
         if root == "/" { prefix = "/" }
         if starts_with(found, prefix) {
-            rels = append(rels,
-                substr(found, len(prefix), len(found)))
+            let rel = substr(found, len(prefix), len(found))
+            // A file named exactly .gw has no extension in
+            // the Rust collect_gw, so it is not a package
+            // file even though the find pattern matches it.
+            if path_basename(rel) != ".gw" {
+                rels = append(rels, rel)
+            }
         }
     }
-    return sort(rels)
+    return gwc_pkg_sort_paths(rels)
+}
+
+// Relative paths in the Rust PathBuf order collect_gw
+// sorts by: component by component, so a/b.gw comes
+// before a-b.gw where a plain string sort reverses them.
+// The package hash blob follows this order.
+fn gwc_pkg_path_cmp(a: str, b: str) -> int {
+    let a_parts = split(a, "/")
+    let b_parts = split(b, "/")
+    let shared = len(a_parts)
+    if len(b_parts) < shared { shared = len(b_parts) }
+    let i = 0
+    while i < shared {
+        let order = gwc_pkg_str_cmp(a_parts[i], b_parts[i])
+        if order != 0 { return order }
+        i += 1
+    }
+    if len(a_parts) == len(b_parts) { return 0 }
+    if len(a_parts) < len(b_parts) { return -1 }
+    return 1
+}
+
+fn gwc_pkg_sort_paths(rels: [str]) -> [str] {
+    let sorted: [str] = []
+    for rel in rels {
+        let placed: [str] = []
+        let done = false
+        for other in sorted {
+            if !done
+                && gwc_pkg_path_cmp(rel, other) < 0 {
+                placed = append(placed, rel)
+                done = true
+            }
+            placed = append(placed, other)
+        }
+        if !done { placed = append(placed, rel) }
+        sorted = placed
+    }
+    return sorted
 }
 
 // Package hash as [sha256, file-count-as-text], or [] when
@@ -66,19 +111,27 @@ fn gwc_pkg_hash(dir: str) -> [str] {
     let empty: [str] = []
     if !is_dir(dir) { return empty }
     let rels = gwc_pkg_collect_gw(dir)
-    let blob: [int] = []
+    let blob = bytes("")
     for rel in rels {
-        for byte in gwc_utf8_bytes(rel) {
-            blob = append(blob, byte)
+        let rel_bytes = bytes(rel)
+        let i = 0
+        while i < len(rel_bytes) {
+            blob = append(blob, rel_bytes[i])
+            i += 1
         }
         blob = append(blob, 0)
-        let content = read_file(dir + "/" + rel)
-        for content_byte in gwc_utf8_bytes(content) {
-            blob = append(blob, content_byte)
+        // Raw bytes, as the Rust package_hash reads them:
+        // a .gw file that is not valid UTF-8 hashes the
+        // same here as there.
+        let content = read_bytes(dir + "/" + rel)
+        let j = 0
+        while j < len(content) {
+            blob = append(blob, content[j])
+            j += 1
         }
         blob = append(blob, 0)
     }
-    return [gwc_sha256_hex(blob), str(len(rels))]
+    return [hex(sha256(blob)), str(len(rels))]
 }
 
 fn gwc_pkg_is_git_source(source: str) -> bool {
@@ -625,7 +678,7 @@ fn gwc_cmd_pkg_verify() -> void {
 }
 
 // gwc pkg init|search [QUERY]|add NAME [SOURCE [VERSION]]
-// |install|verify|list
+// |install|verify|list|publish [DIR] --registry PATH
 // Extra arguments to init/install/verify/list are ignored,
 // as in the Rust command.
 fn gwc_cmd_pkg(argv: [str]) -> void {
@@ -643,6 +696,8 @@ fn gwc_cmd_pkg(argv: [str]) -> void {
         gwc_cmd_pkg_list()
     } else if sub == "search" {
         gwc_cmd_pkg_search(argv)
+    } else if sub == "publish" {
+        gwc_cmd_pkg_publish(argv)
     } else {
         gwc_pkg_fail("E_CLI use gw pkg init|search [QUERY]|add"
             + " NAME [SOURCE [VERSION]]|install|verify|list"

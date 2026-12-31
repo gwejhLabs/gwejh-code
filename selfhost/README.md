@@ -39,11 +39,11 @@ compiler" and "The Wasm backend").
 | `parser.gw` | 19 | Command-line front end for `parselib.gw`. Prints the AST text for one file. | `gw ast`, byte for byte |
 | `checker.gw` + `checker/*.gw` | 85 + 3,784 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
 | `emit.gw` + `emit/*.gw` | 116 + 21,767 | C emitter over the `parselib.gw` tree, in 38 modules under `emit/` (most under 500 lines; `emit/std-sources.gw` is the one large inline-std module), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
-| `tools/*.gw` | 4,684 | Formatter, package commands, language server, and driver commands for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list/search` for local, git, and registry sources, `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio, plus `check --json/--lib`, `eval`, `test`, `fuzz`, `signatures`, `guide`, `--licenses`, the `emit-c`/`wasm` aliases, and `-` stdin input (`tools/driver-*.gw`, guide/license texts embedded in `tools/guide-text.gw` and `tools/licenses-*.gw`). | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh`; driver commands vs `gw` via `check-driver.sh` |
+| `tools/*.gw` | 7,456 | Formatter, package commands, WIT bindgen, language server, and driver commands for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list/search/publish` for local, git, and registry sources (publish writes a local registry index and package copies, versions immutable), `bindgen` WIT to `.gw` stubs, component WAT, and `--validate`, `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio, plus `check --json/--lib`, `eval`, `test`, `fuzz`, `signatures`, `guide`, `--licenses`, the `emit-c`/`wasm` aliases, and `-` stdin input (`tools/driver-*.gw`, guide/license texts embedded in `tools/guide-text.gw` and `tools/licenses-*.gw`). | `gw fmt` / `gw pkg` / `gw bindgen` / `gw lsp` via `check-tools.sh`; driver commands vs `gw` via `check-driver.sh` |
 | `wasm.gw` + `wasm/*.gw` | 119 + 13,074 | Wasm emitter over the `parselib.gw` tree, in 24 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
 | `check.sh` | 492 | The parity script. Runs all stages against the Rust compiler and stops at the first mismatch. | — |
 | `check-wasm.sh` + `wat-run.py` | 184 + 1,388 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
-| `check-tools.sh` | 385 | The tools parity script: `gwc fmt`/`pkg`/`lsp` against the Rust commands. | — |
+| `check-tools.sh` | 560 | The tools parity script: `gwc fmt`/`pkg`/`bindgen`/`lsp` against the Rust commands. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
 | `cases/` | — | 181 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
 
@@ -159,10 +159,13 @@ sh selfhost/seed-build.sh ./gwc   # seed C + cc, no Rust
 ./gwc run file.gw -- program-args...
 ./gwc fmt file.gw [--check]
 ./gwc pkg add NAME ../local-package
+./gwc pkg publish ../local-package --registry ../registry
+./gwc bindgen [--component] file.wit [-o out]
+./gwc bindgen --validate file.wat
 ./gwc lsp                           # language server, stdio
 ./gwc build selfhost/gwc.gw gwc-b   # gwc builds itself
 sh selfhost/check-gwc.sh            # full proof, bounded
-sh selfhost/check-tools.sh          # fmt/pkg/lsp vs gw, bounded
+sh selfhost/check-tools.sh          # fmt/pkg/bindgen/lsp vs gw, bounded
 ```
 
 The tools mirror the Rust commands where they cover them:
@@ -171,8 +174,13 @@ The tools mirror the Rust commands where they cover them:
 cloned shallow through `git`), and registry sources
 (`search`, `add NAME` against the `GW_REGISTRY` index, hash
 checked) transitively into `.gw-packages/`, writes the same
-manifest and lockfile, and hashes packages with a
-pure-Gwejh SHA-256; `lsp` answers initialize with
+manifest and lockfile, hashes packages over their raw file
+bytes, and publishes to a local registry folder or
+`registry.json` (`publish`, immutable name+version,
+descriptions inherited on republish); `bindgen` turns WIT
+into `.gw` stubs or component WAT and structurally
+validates component WAT, with the Rust `E_WIT`/`E_WAT`
+messages; `lsp` answers initialize with
 the Rust server's capabilities, publishDiagnostics on
 didOpen/didChange, formatting, hover, completion, definition,
 references, rename, document symbols, semantic tokens, and

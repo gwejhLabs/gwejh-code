@@ -1,0 +1,354 @@
+// Part of the self-hosted tools: package publishing,
+// mirroring src/pkg.rs publish. `gwc pkg publish [DIR]
+// --registry PATH` copies a package folder's .gw files
+// and manifest under packages/<name>/<version>/ beside a
+// local registry index and records the package hash in
+// registry.json. A name+version already in the index is
+// immutable: republishing identical content is a no-op
+// (descriptions are inherited when not given again),
+// different content is refused, so a hash a consumer
+// pinned can never change under it. The index is the same
+// static format `gw pkg search`/`add` already read, so a
+// local registry works through GW_REGISTRY=file://...
+// today and can be hosted as-is without a server. Remote
+// registries are refused: publishing there is a hosting
+// step, not something to fake locally. The registry root
+// and the package folder are canonicalized (symlinks
+// resolved through realpath, as the Rust stage resolves
+// them) before the overlap refusal and before the source
+// path recorded in the index is formed. Not standalone.
+
+// The canonical form of an existing path, or the lexical
+// absolute form when no realpath is available.
+fn gwc_pkg_canonical(path: str) -> str {
+    for cand in ["realpath", "/usr/bin/realpath",
+        "/bin/realpath"] {
+        let probe = run_cmd([cand, "--", path], 5000, 65536)
+        if probe[0] == 0 {
+            let resolved = probe[1]
+            if ends_with(resolved, "\n") {
+                resolved = substr(resolved, 0,
+                    len(resolved) - 1)
+            }
+            if resolved != "" { return resolved }
+        }
+    }
+    return canon_path(path)
+}
+
+// Component-wise containment of canonical paths, as the
+// Rust Path::starts_with reads it.
+fn gwc_pkg_within(path: str, base: str) -> bool {
+    if base == "/" { return starts_with(path, "/") }
+    return path == base || starts_with(path, base + "/")
+}
+
+fn gwc_pkg_join_canonical(base: str, name: str) -> str {
+    if base == "/" { return "/" + name }
+    return base + "/" + name
+}
+
+// Create a directory and its parents, returning "" or the
+// Rust E_IO line for the failure: an existing file where
+// the directory belongs, a file among its parents, or a
+// plain permission refusal for the rest.
+fn gwc_pkg_ensure_dir(path: str) -> str {
+    if is_dir(path) { return "" }
+    if gwc_pkg_mkdir_p(path) { return "" }
+    if exists(path) {
+        return "E_IO File exists (os error 17)"
+    }
+    let parent = path_dirname(path)
+    while parent != "." && parent != "/" {
+        if exists(parent) && !is_dir(parent) {
+            return "E_IO Not a directory (os error 20)"
+        }
+        let next = path_dirname(parent)
+        if next == parent { break }
+        parent = next
+    }
+    if exists(parent) && !is_dir(parent) {
+        return "E_IO Not a directory (os error 20)"
+    }
+    return "E_IO Permission denied (os error 13)"
+}
+
+// Registry entries in the Rust publish order: by name,
+// then by numeric version, stable for equal keys.
+fn gwc_pkg_sort_registry(registry: GwcRegistry) -> void {
+    let order: [int] = []
+    let i = 0
+    while i < len(registry.names) {
+        let placed: [int] = []
+        let done = false
+        for other in order {
+            if !done {
+                let by_name = gwc_pkg_str_cmp(
+                    registry.names[i], registry.names[other])
+                let before = by_name < 0
+                if by_name == 0
+                    && gwc_pkg_version_cmp(
+                        registry.versions[i],
+                        registry.versions[other]) < 0 {
+                    before = true
+                }
+                if before {
+                    placed = append(placed, i)
+                    done = true
+                }
+            }
+            placed = append(placed, other)
+        }
+        if !done { placed = append(placed, i) }
+        order = placed
+        i += 1
+    }
+    let names: [str] = []
+    let versions: [str] = []
+    let sources: [str] = []
+    let hashes: [str] = []
+    let desc_en: [str] = []
+    let desc_id: [str] = []
+    for idx in order {
+        names = append(names, registry.names[idx])
+        versions = append(versions, registry.versions[idx])
+        sources = append(sources, registry.sources[idx])
+        hashes = append(hashes, registry.hashes[idx])
+        desc_en = append(desc_en, registry.desc_en[idx])
+        desc_id = append(desc_id, registry.desc_id[idx])
+    }
+    registry.names = names
+    registry.versions = versions
+    registry.sources = sources
+    registry.hashes = hashes
+    registry.desc_en = desc_en
+    registry.desc_id = desc_id
+}
+
+fn gwc_cmd_pkg_publish(argv: [str]) -> void {
+    // argv is the full command line: pkg publish [DIR]
+    // --registry PATH [--description-en TEXT]
+    // [--description-id TEXT]. Repeated flags and repeated
+    // positionals keep the last value, as in Rust, and a
+    // flag value is taken even when it starts with '-'.
+    let dir = "."
+    let registry_path = ""
+    let have_registry = false
+    let description_en = ""
+    let description_id = ""
+    let i = 2
+    while i < len(argv) {
+        let arg = argv[i]
+        if arg == "--registry" {
+            if i + 1 >= len(argv) {
+                gwc_pkg_fail("E_CLI --registry needs a path")
+            }
+            registry_path = argv[i + 1]
+            have_registry = true
+            i += 1
+        } else if arg == "--description-en" {
+            if i + 1 >= len(argv) {
+                gwc_pkg_fail("E_CLI --description-en"
+                    + " needs text")
+            }
+            description_en = argv[i + 1]
+            i += 1
+        } else if arg == "--description-id" {
+            if i + 1 >= len(argv) {
+                gwc_pkg_fail("E_CLI --description-id"
+                    + " needs text")
+            }
+            description_id = argv[i + 1]
+            i += 1
+        } else if !starts_with(arg, "-") {
+            dir = arg
+        } else {
+            gwc_pkg_fail("E_CLI use gw pkg publish [DIR]"
+                + " --registry PATH"
+                + " [--description-en TEXT]"
+                + " [--description-id TEXT]")
+        }
+        i += 1
+    }
+    if !have_registry {
+        gwc_pkg_fail("E_CLI gw pkg publish needs"
+            + " --registry PATH (a local folder or"
+            + " registry.json)")
+    }
+    if contains(registry_path, "://") {
+        gwc_pkg_fail("E_PKG publish target must be a local"
+            + " registry folder or registry.json; host that"
+            + " folder to publish remotely")
+    }
+    let manifest_path = dir + "/gwejh.json"
+    if dir == "" { manifest_path = "gwejh.json" }
+    let manifest_ok = is_file(manifest_path)
+    if manifest_ok
+        && !gwc_valid_utf8(read_bytes(manifest_path)) {
+        manifest_ok = false
+    }
+    if !manifest_ok {
+        gwc_pkg_fail("E_PKG no gwejh.json in " + dir
+            + "; nothing to publish")
+    }
+    let manifest = gwc_pkg_parse_manifest(
+        read_file(manifest_path))
+    if manifest.error != "" {
+        gwc_pkg_fail(manifest.error)
+    }
+    if dir == "" {
+        // The empty folder collects nothing in Rust: its
+        // read_dir fails before the no-files refusal.
+        gwc_pkg_fail("E_IO No such file or directory"
+            + " (os error 2)")
+    }
+    let files = gwc_pkg_collect_gw(dir)
+    if len(files) == 0 {
+        gwc_pkg_fail("E_PKG '" + manifest.name
+            + "' has no .gw files; nothing to publish")
+    }
+    let hashed = gwc_pkg_hash(dir)
+    if len(hashed) == 0 {
+        gwc_pkg_fail("E_IO cannot hash '" + dir + "'")
+    }
+    let hash = hashed[0]
+    let count = len(files)
+    let index_name = "registry.json"
+    let root = registry_path
+    let base_name = path_basename(registry_path)
+    if ends_with(base_name, ".json")
+        && base_name != ".json" {
+        index_name = base_name
+        root = path_dirname(registry_path)
+    }
+    let root_error = gwc_pkg_ensure_dir(root)
+    if root_error != "" { gwc_pkg_fail(root_error) }
+    let root_canon = gwc_pkg_canonical(root)
+    let index = gwc_pkg_join_canonical(root_canon,
+        index_name)
+    let package_dir = gwc_pkg_canonical(dir)
+    let dest = gwc_pkg_join_canonical(
+        gwc_pkg_join_canonical(
+            gwc_pkg_join_canonical(root_canon, "packages"),
+            manifest.name),
+        manifest.version)
+    if gwc_pkg_within(dest, package_dir)
+        || gwc_pkg_within(package_dir, dest) {
+        gwc_pkg_fail("E_PKG registry must not be inside"
+            + " the package folder (or the other way round)")
+    }
+    let entries = gwc_pkg_new_registry()
+    if is_dir(index) {
+        gwc_pkg_fail("E_IO Is a directory (os error 21)")
+    }
+    if is_file(index) {
+        if !gwc_valid_utf8(read_bytes(index)) {
+            gwc_pkg_fail("E_IO stream did not contain"
+                + " valid UTF-8")
+        }
+        entries = gwc_pkg_parse_registry(read_file(index))
+        if entries.error != "" {
+            gwc_pkg_fail(entries.error)
+        }
+    }
+    let old_at = -1
+    let idx = 0
+    while idx < len(entries.names) {
+        if entries.names[idx] == manifest.name
+            && entries.versions[idx] == manifest.version
+            && old_at < 0 {
+            old_at = idx
+        }
+        idx += 1
+    }
+    if old_at >= 0 {
+        if entries.hashes[old_at] != hash {
+            gwc_pkg_fail("E_PKG " + manifest.name + " "
+                + manifest.version
+                + " is already published with sha256 "
+                + substr(entries.hashes[old_at], 0, 16)
+                + "; versions are immutable,"
+                + " bump the version")
+        }
+        if description_en == "" {
+            description_en = entries.desc_en[old_at]
+        }
+        if description_id == "" {
+            description_id = entries.desc_id[old_at]
+        }
+    }
+    if exists(dest) {
+        if !is_dir(dest) {
+            gwc_pkg_fail("E_IO Not a directory"
+                + " (os error 20)")
+        }
+        let existing = gwc_pkg_hash(dest)
+        if len(existing) == 0 || existing[0] != hash {
+            gwc_pkg_fail("E_PKG " + dest
+                + " already holds different content for "
+                + manifest.name + " " + manifest.version
+                + "; refusing to overwrite")
+        }
+    } else {
+        for rel in files {
+            let target = dest + "/" + rel
+            let parent_error = gwc_pkg_ensure_dir(
+                gwc_pkg_dirname(target))
+            if parent_error != "" {
+                gwc_pkg_fail(parent_error)
+            }
+            if !copy_file(dir + "/" + rel, target) {
+                gwc_pkg_fail(gwc_write_io_error(target))
+            }
+        }
+        if !copy_file(manifest_path,
+            dest + "/gwejh.json") {
+            gwc_pkg_fail(gwc_write_io_error(
+                dest + "/gwejh.json"))
+        }
+        let copied = gwc_pkg_hash(dest)
+        if len(copied) == 0 || copied[0] != hash {
+            gwc_pkg_fail("E_PKG published copy hash"
+                + " mismatch; registry left untouched")
+        }
+    }
+    let kept = gwc_pkg_new_registry()
+    idx = 0
+    while idx < len(entries.names) {
+        if entries.names[idx] != manifest.name
+            || entries.versions[idx] != manifest.version {
+            kept.names = append(kept.names,
+                entries.names[idx])
+            kept.versions = append(kept.versions,
+                entries.versions[idx])
+            kept.sources = append(kept.sources,
+                entries.sources[idx])
+            kept.hashes = append(kept.hashes,
+                entries.hashes[idx])
+            kept.desc_en = append(kept.desc_en,
+                entries.desc_en[idx])
+            kept.desc_id = append(kept.desc_id,
+                entries.desc_id[idx])
+        }
+        idx += 1
+    }
+    kept.names = append(kept.names, manifest.name)
+    kept.versions = append(kept.versions, manifest.version)
+    kept.sources = append(kept.sources, dest)
+    kept.hashes = append(kept.hashes, hash)
+    kept.desc_en = append(kept.desc_en, description_en)
+    kept.desc_id = append(kept.desc_id, description_id)
+    gwc_pkg_sort_registry(kept)
+    let tmp = gwc_pkg_join_canonical(root_canon,
+        ".registry.json.tmp-" + str(getpid()))
+    if !write_file(tmp, gwc_pkg_render_registry(kept)) {
+        gwc_pkg_fail(gwc_write_io_error(tmp))
+    }
+    if !rename_file(tmp, index) {
+        gwc_pkg_fail(gwc_write_io_error(index))
+    }
+    write_str("published " + manifest.name + " "
+        + manifest.version + " (" + str(count)
+        + " files, sha256 " + substr(hash, 0, 16)
+        + ") -> " + index + "\n")
+}
