@@ -125,6 +125,12 @@ pub fn emit(
     c.out.push('\n');
     c.open("int main(int argc, char **argv)");
     c.line("gc_init(argc, argv);");
+    if ffi {
+        // An extern may spawn a foreign thread that re-enters
+        // through a callback; keep allocation locked from the
+        // start, before any extern call can create one.
+        c.line("gc_require_locked_alloc();");
+    }
     if single_thread {
         c.line("gw_f_main(0, gc_depth_limit);");
     } else {
@@ -989,6 +995,10 @@ impl<'a> Emitter<'a> {
                         param_list.join(", ")
                     }
                 ));
+                // A foreign FFI thread may enter here before any
+                // spawn: note it before conversion allocates, so
+                // collection stays off (its stack is not scanned).
+                self.line("gc_note_foreign_thread();");
                 let mut call_args = vec![format!("{base}_closure")];
                 for (j, param) in params.iter().enumerate() {
                     call_args.push(match param {

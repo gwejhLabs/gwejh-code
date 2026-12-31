@@ -312,7 +312,7 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
         out = out + "task->" + param_names[i] + " = " +
             param_cnames[i] + "; "
     }
-    out = out + "gw_gc_threads = 1; " +
+    out = out + "gw_gc_disable_collect(); " +
         "if (pthread_create(&future->thread, NULL, " +
         "gw_thread_async_" + c_name + ", task) != 0) { " +
         "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +

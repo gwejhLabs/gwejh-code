@@ -25,9 +25,13 @@
 # float match, throw/catch of any supported payload type
 # (boxed included), generic tuple/fn-type/
 # method-type/default/optional-record patterns, maps of optional
-# records, and the GC/arena builtins (58-gc-arena.gw asserts only
+# records, the GC/arena builtins (58-gc-arena.gw asserts only
 # portable facts, since arena byte counts are
-# implementation-defined).
+# implementation-defined), concurrent await of one future with
+# tuple identities built on several threads
+# (111-concurrent-await.gw), and a foreign FFI thread entering
+# through a callback before any spawn, which disables
+# collection (112-ffi-foreign-thread.gw).
 # Every gw/cc/binary run is bounded (timeout, virtual-memory
 # ulimit, nice, as in bootstrap.sh) so a hanging case fails
 # instead of eating the machine. emit.gw output is compiled

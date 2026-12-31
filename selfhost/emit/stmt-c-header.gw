@@ -27,14 +27,27 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "#include <windows.h>\n#endif\n" +
         "#ifndef MSG_NOSIGNAL\n#define MSG_NOSIGNAL 0\n#endif\n"
     out = out + gc_runtime()
+    // Tuple identity ids are handed out on any thread, so the
+    // counter is mutex-guarded; a plain ++ raced and could give
+    // two tuples one identity. A mutex, not an atomic builtin,
+    // because the TinyCC payload has no atomic builtins.
     out = out + "static long long gw_tuple_id = 0;\n" +
+        "static pthread_mutex_t gw_tuple_mutex = " +
+        "PTHREAD_MUTEX_INITIALIZER;\n" +
+        "static __attribute__((unused)) long long " +
+        "gw_next_tuple_id(void) {\n" +
+        "    pthread_mutex_lock(&gw_tuple_mutex);\n" +
+        "    long long id = ++gw_tuple_id;\n" +
+        "    pthread_mutex_unlock(&gw_tuple_mutex);\n" +
+        "    return id;\n}\n" +
         "static int gw_argc = 0;\n" +
         "static char **gw_argv = NULL;\n"
     out = out + "typedef struct { long long *data; long long len; } GwArrI;\n"
     // GC/arena builtins over the mark-sweep runtime above.
     // arena_used is the tracked heap bytes (live plus not yet
     // collected garbage); gc_collect returns bytes freed, or -1
-    // once a thread has been spawned (other stacks are not
+    // once a thread has been spawned or a foreign FFI thread
+    // has entered (other stacks are not
     // scanned, so collection stays disabled, as for the
     // automatic collector); gc_stats is [objects, live bytes,
     // garbage bytes, blocks] from the last collection's marks,
@@ -43,26 +56,42 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // ones. arena_mark/arena_reset free every block allocated
     // after the mark by sequence number, so a collection in
     // between does not lose the boundary; resetting spends
-    // that mark and every newer one, and refuses while threads
-    // have been spawned, like the native worker refusal.
+    // that mark and every newer one, and refuses once threads
+    // have been spawned or a foreign thread has entered, like
+    // the native worker refusal. Every builtin here takes the
+    // GC mutex, so it cannot walk the block list while another
+    // thread allocates.
     out = out + "static __attribute__((unused)) long long " +
-        "gw_arena_used(void) { return (long long)gw_gc_live_bytes; }\n" +
+        "gw_arena_used(void) {\n" +
+        "    gw_gc_note_thread();\n" +
+        "    pthread_mutex_lock(&gw_gc_mutex);\n" +
+        "    long long used = (long long)gw_gc_live_bytes;\n" +
+        "    pthread_mutex_unlock(&gw_gc_mutex);\n" +
+        "    return used;\n}\n" +
         "static __attribute__((unused)) long long " +
         "gw_gc_collect_builtin(void) {\n" +
-        "    if (gw_gc_threads) return -1;\n" +
+        "    gw_gc_note_thread();\n" +
+        "    pthread_mutex_lock(&gw_gc_mutex);\n" +
+        "    if (gw_gc_threads || !gw_gc_is_main()) {\n" +
+        "        pthread_mutex_unlock(&gw_gc_mutex);\n" +
+        "        return -1;\n" +
+        "    }\n" +
         "    size_t before = gw_gc_live_bytes;\n" +
-        "    gw_gc_collect();\n" +
-        "    return before > gw_gc_live_bytes ?\n" +
-        "        (long long)(before - gw_gc_live_bytes) : 0;\n}\n" +
+        "    gw_gc_collect_locked();\n" +
+        "    long long freed = before > gw_gc_live_bytes ?\n" +
+        "        (long long)(before - gw_gc_live_bytes) : 0;\n" +
+        "    pthread_mutex_unlock(&gw_gc_mutex);\n" +
+        "    return freed;\n}\n" +
         "static __attribute__((unused)) GwArrI gw_gc_stats(void) {\n" +
+        "    gw_gc_note_thread();\n" +
         "    long long objects = 0, live = 0, garbage = 0;\n" +
-        "    if (gw_gc_threads) pthread_mutex_lock(&gw_gc_mutex);\n" +
+        "    pthread_mutex_lock(&gw_gc_mutex);\n" +
         "    for (GwGcBlock *b = gw_gc_blocks; b; b = b->next) {\n" +
         "        objects++;\n" +
         "        if (b->mark) live += (long long)b->size;\n" +
         "        else garbage += (long long)b->size;\n" +
         "    }\n" +
-        "    if (gw_gc_threads) pthread_mutex_unlock(&gw_gc_mutex);\n" +
+        "    pthread_mutex_unlock(&gw_gc_mutex);\n" +
         "    GwArrI r; r.len = 4;\n" +
         "    r.data = malloc(sizeof(long long) * 4);\n" +
         "    r.data[0] = objects; r.data[1] = live;\n" +
@@ -70,28 +99,45 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    return r;\n}\n" +
         "static __attribute__((unused)) void " +
         "gw_gc_set_threshold(long long n) {\n" +
+        "    gw_gc_note_thread();\n" +
+        "    pthread_mutex_lock(&gw_gc_mutex);\n" +
         "    gw_gc_threshold_explicit = 1;\n" +
-        "    gw_gc_next_collect = n <= 0 ? (size_t)-1 : (size_t)n;\n}\n" +
+        "    gw_gc_next_collect = n <= 0 ? (size_t)-1 : (size_t)n;\n" +
+        "    pthread_mutex_unlock(&gw_gc_mutex);\n}\n" +
         "typedef struct { long long id; size_t seq; } GwArenaMark;\n" +
         "static GwArenaMark gw_arena_marks[1024];\n" +
         "static long long gw_arena_marks_len = 0;\n" +
         "static long long gw_arena_next_id = 1;\n" +
         "static __attribute__((unused)) long long " +
         "gw_arena_mark(void) {\n" +
-        "    if (gw_arena_marks_len >= 1024) return -1;\n" +
+        "    gw_gc_note_thread();\n" +
+        "    pthread_mutex_lock(&gw_gc_mutex);\n" +
+        "    if (gw_arena_marks_len >= 1024) {\n" +
+        "        pthread_mutex_unlock(&gw_gc_mutex);\n" +
+        "        return -1;\n" +
+        "    }\n" +
         "    long long id = gw_arena_next_id++;\n" +
         "    gw_arena_marks[gw_arena_marks_len].id = id;\n" +
         "    gw_arena_marks[gw_arena_marks_len].seq = gw_gc_seq;\n" +
         "    gw_arena_marks_len++;\n" +
+        "    pthread_mutex_unlock(&gw_gc_mutex);\n" +
         "    return id;\n}\n" +
         "#undef free\n" +
         "static __attribute__((unused)) int " +
         "gw_arena_reset(long long id) {\n" +
-        "    if (gw_gc_threads) return 0;\n" +
+        "    gw_gc_note_thread();\n" +
+        "    pthread_mutex_lock(&gw_gc_mutex);\n" +
+        "    if (gw_gc_threads || !gw_gc_is_main()) {\n" +
+        "        pthread_mutex_unlock(&gw_gc_mutex);\n" +
+        "        return 0;\n" +
+        "    }\n" +
         "    long long at = -1;\n" +
         "    for (long long i = gw_arena_marks_len - 1; i >= 0; i--)\n" +
         "        if (gw_arena_marks[i].id == id) { at = i; break; }\n" +
-        "    if (at < 0) return 0;\n" +
+        "    if (at < 0) {\n" +
+        "        pthread_mutex_unlock(&gw_gc_mutex);\n" +
+        "        return 0;\n" +
+        "    }\n" +
         "    size_t seq = gw_arena_marks[at].seq;\n" +
         "    GwGcBlock **link = &gw_gc_blocks;\n" +
         "    while (*link) {\n" +
@@ -103,6 +149,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "        } else link = &b->next;\n" +
         "    }\n" +
         "    gw_arena_marks_len = at;\n" +
+        "    pthread_mutex_unlock(&gw_gc_mutex);\n" +
         "    return 1;\n}\n" +
         "#define free gw_gc_free\n"
     out = out + "typedef struct { const char **data; long long len; } GwArrS;\n"

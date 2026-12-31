@@ -186,7 +186,9 @@ fn ffi_structs_for(ty: str, ctx: EmitCtx) -> str {
 // trampoline converts ABI arguments back to Gwejh values and the
 // result back to the ABI. The single slot means a callback is
 // not reentrant across nested calls to the same extern, the same
-// limit the native compiler documents.
+// limit the native compiler documents. The trampoline notes the
+// calling thread first: a foreign FFI thread disables GC
+// collection before any conversion allocates.
 fn ffi_callback_code(name: str, index: int, ty: str,
     ctx: EmitCtx) -> str {
     collect_signature(ctx, ty)
@@ -202,7 +204,8 @@ fn ffi_callback_code(name: str, index: int, ty: str,
     }
     out = out + "static __attribute__((unused)) " +
         abi_type(ret, true, ctx) + " " + base + "(" +
-        (len(decls) == 0 ? "void" : join(decls, ", ")) + ") {\n"
+        (len(decls) == 0 ? "void" : join(decls, ", ")) + ") {\n" +
+        "    gw_gc_note_thread();\n"
     let args: [str] = []
     for i in range(len(params)) {
         let value = "gw_a" + str(i)

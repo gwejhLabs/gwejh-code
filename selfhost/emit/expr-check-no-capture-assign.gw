@@ -199,7 +199,7 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
                 code = code + "task->" + name + " = " + name + "; "
             }
         }
-        code = code + "gw_gc_threads = 1; " +
+        code = code + "gw_gc_disable_collect(); " +
             "if (pthread_create(&future->thread, NULL, " +
             "gw_thread_" + inst + ", task) != 0) { " +
             "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
@@ -263,7 +263,7 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             substr(c_type(future_ty, ctx), 0, len(c_type(future_ty, ctx)) - 2) +
             ")); gw_future_init(future); " + task_ty +
             " *task = malloc(sizeof(" + task_ty +
-            ")); task->future = future; gw_gc_threads = 1; " +
+            ")); task->future = future; gw_gc_disable_collect(); " +
             "if (pthread_create(&future->thread, NULL, " +
             "gw_thread_fn_" + target + ", task) != 0) { " +
             "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
