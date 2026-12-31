@@ -14,11 +14,15 @@ fn emit_expr(node: Node, ctx: EmitCtx) -> str {
 // Operator group for a left-deep binary chain that can be
 // emitted iteratively: same-precedence left-associative
 // operators only, so the flattened C keeps the tree's
-// meaning. Shifts (masked per node), equality (eq_code),
-// in, and ?? stay on the recursive path.
+// meaning. Shifts mask the count per node and equality
+// compares the first pair at its own type and the rest as
+// bool; both nest per operator below. in and ?? stay on
+// the recursive path.
 fn binary_chain_group(op: str) -> str {
     if op == "+" || op == "-" { return "add" }
     if op == "*" || op == "/" || op == "%" { return "mul" }
+    if op == "<<" || op == ">>" { return "shift" }
+    if op == "==" || op == "!=" { return "eq" }
     if op == "&&" || op == "||" || op == "<" || op == ">"
         || op == "<=" || op == ">=" || op == "&"
         || op == "|" || op == "^" {
@@ -27,7 +31,11 @@ fn binary_chain_group(op: str) -> str {
     return ""
 }
 
-fn binary_chain_fn(op: str, ty: str) -> str {
+// Helper call for one chain operator, or "" for the raw C
+// operator form. A chain may mix both (float * with %):
+// the nested construction below wraps each level in its
+// own form instead of falling back to recursion.
+fn binary_chain_fn(op: str, ty: str, ctx: EmitCtx) -> str {
     if ty == "int" {
         if op == "+" { return "gw_iadd" }
         if op == "-" { return "gw_isub" }
@@ -38,7 +46,30 @@ fn binary_chain_fn(op: str, ty: str) -> str {
     if ty == "float" && op == "%" { return "gw_fmod" }
     if ty == "str" && op == "+" { return "gw_concat" }
     if ty == "bytes" && op == "+" { return "gw_bytes_concat" }
+    if op == "+" && is_array_type(ty) {
+        return "gw_arr_concat_" + arr_helper_suffix(ty, ctx)
+    }
     return ""
+}
+
+// Append a left-nested chain to parts: every operator
+// contributes a prefix before the accumulated value and a
+// suffix after its own operand, so prefixes go out in
+// reverse operator order and suffixes in operator order.
+// Each operand text appears exactly once, so the joined C
+// is linear in the chain length however the per-operator
+// forms (helper call, raw operator, shift mask, equality)
+// are mixed.
+fn append_chain_nested(parts: [str], prefixes: [str],
+first: str, suffixes: [str]) -> [str] {
+    let j = len(prefixes) - 1
+    while j >= 0 {
+        parts = append(parts, prefixes[j])
+        j -= 1
+    }
+    parts = append(parts, first)
+    for suffix in suffixes { parts = append(parts, suffix) }
+    return parts
 }
 
 // Emit a long left-deep scalar binary chain (1 + 1 + ...)
@@ -88,12 +119,61 @@ want: str) -> str {
         || group == "<=" || group == ">="
     let bitwise = group == "&" || group == "|"
         || group == "^"
+    let shift = group == "shift"
+    let equality = group == "eq"
+    // Array concatenation: every operator is +, and the
+    // element type comes from want or the first operand
+    // that is not an empty array literal, as in
+    // emit_binary_inner.
+    let array_concat = group == "add"
+        && (is_array_type(ty) || ty == "[]")
+    if array_concat {
+        for op in fwd_ops {
+            if op != "+" { return "" }
+        }
+        if ty == "[]" {
+            ty = is_array_type(want) ? want : ""
+            for operand in fwd_operands {
+                let oty = node_type(operand, ctx)
+                if ty == "" && is_array_type(oty) { ty = oty }
+            }
+            if ty == "" { return "" }
+        }
+        if !supported_type(ty, ctx) { return "" }
+    }
     if logical && ty != "bool" { return "" }
+    if logical {
+        // Sequencing call operands into temporaries would
+        // evaluate past a short-circuit; the recursive path
+        // keeps C's own && / || order.
+        for operand in fwd_operands {
+            if contains_call(operand) { return "" }
+        }
+    }
     if comparison && ty != "int" && ty != "float" {
         return ""
     }
     if bitwise && ty != "int" { return "" }
-    if !logical && !comparison && !bitwise
+    if shift && ty != "int" { return "" }
+    if equality {
+        // The first pair compares at ty, every later
+        // operand is bool. Types whose eq_code repeats an
+        // operand (fn, optional, result, tuple) would
+        // duplicate the accumulated expression per level,
+        // so they keep the recursive path.
+        if ty == "" || ty == "void" || ty == "none"
+            || ty == "ok" || ty == "err" || ty == "[]"
+            || ty == "void?" || ty == "str?"
+            || is_fn_type(ty)
+            || is_any_optional_type(ty, ctx)
+            || is_result_type(ty) || is_tuple_type(ty)
+            || !supported_type(ty, ctx) {
+            return ""
+        }
+        register_type(ctx, ty)
+    }
+    if !logical && !comparison && !bitwise && !shift
+        && !equality && !array_concat
         && ty != "int" && ty != "float" && ty != "str"
         && ty != "bytes" {
         return ""
@@ -101,63 +181,145 @@ want: str) -> str {
     if (ty == "str" || ty == "bytes") && group != "add" {
         return ""
     }
-    let result_ty = logical || comparison ? "bool" : ty
+    let result_ty = logical || comparison || equality
+        ? "bool" : ty
     if want != "" && want != result_ty { return "" }
     let codes: [str] = []
+    let code_tys: [str] = []
     let any_call = false
-    for operand in fwd_operands {
+    for idx in range(len(fwd_operands)) {
+        let operand = fwd_operands[idx]
         let oty = node_type(operand, ctx)
-        if oty != ty {
+        let want_ty = equality && idx >= 2 ? "bool" : ty
+        let fits = oty == want_ty
+            || (array_concat && kind_fits(ty, operand, ctx))
+            || (equality && idx < 2 && oty == "[]"
+                && is_array_type(ty))
+        if !fits {
+            if equality || array_concat { return "" }
             return emit_fail("operator " + fwd_ops[0]
                 + " for " + ty + " and " + oty)
         }
         if contains_call(operand) { any_call = true }
-        codes = append(codes, emit_expr_want(operand, ctx, ty))
-    }
-    // All-call form (gw_iadd(gw_iadd(a, b), c)) or all-raw
-    // form ((a + b + c)); a mix (float * with %) keeps the
-    // recursive path.
-    let call_form = binary_chain_fn(fwd_ops[0], ty) != ""
-    for op in fwd_ops {
-        if (binary_chain_fn(op, ty) != "") != call_form {
-            return ""
-        }
+        code_tys = append(code_tys, want_ty)
+        codes = append(codes,
+            emit_expr_want(operand, ctx, want_ty))
     }
     let parts: [str] = []
     let values: [str] = []
     if any_call {
         parts = append(parts, "({ ")
-        for code in codes {
+        for idx in range(len(codes)) {
             let tmp = fresh(ctx, "a")
-            parts = append(parts, decl_of(ty, tmp, ctx)
-                + " = " + code + "; ")
+            parts = append(parts,
+                decl_of(code_tys[idx], tmp, ctx)
+                + " = " + codes[idx] + "; ")
             values = append(values, tmp)
         }
     } else {
         values = codes
     }
-    if call_form {
-        let j = len(fwd_ops) - 1
-        while j >= 0 {
-            parts = append(parts,
-                binary_chain_fn(fwd_ops[j], ty) + "(")
-            j -= 1
-        }
-        parts = append(parts, values[0])
+    if equality || shift {
+        // Per-operator nested form. Equality splits the
+        // first pair's eq_code around a fresh marker name:
+        // every type admitted above puts its left operand
+        // first and exactly once, so the split is the
+        // prefix/suffix pair for the accumulated value.
+        let prefixes: [str] = []
+        let suffixes: [str] = []
         for k in range(len(fwd_ops)) {
-            parts = append(parts, ", " + values[k + 1] + ")")
-        }
-    } else {
-        parts = append(parts, "(")
-        for k in range(len(values)) {
-            if k > 0 {
-                parts = append(parts, " " + fwd_ops[k - 1]
-                    + " ")
+            let op = fwd_ops[k]
+            let v = values[k + 1]
+            if shift && op == "<<" {
+                prefixes = append(prefixes,
+                    "((long long)((unsigned long long)(")
+                suffixes = append(suffixes,
+                    ") << ((" + v + ") & 63LL)))")
+            } else if shift {
+                prefixes = append(prefixes, "((")
+                suffixes = append(suffixes,
+                    ") >> ((" + v + ") & 63LL))")
+            } else if k == 0 {
+                let mark = fresh(ctx, "eqmark")
+                let code = eq_code(ty, mark, v, ctx)
+                let mark_at = index_of(code, mark)
+                if mark_at < 0 { return "" }
+                let pre = substr(code, 0, mark_at)
+                let suf = substr(code, mark_at + len(mark),
+                    len(code))
+                if op == "!=" {
+                    pre = "(!" + pre
+                    suf = suf + ")"
+                }
+                prefixes = append(prefixes, pre)
+                suffixes = append(suffixes, suf)
+            } else {
+                prefixes = append(prefixes,
+                    op == "!=" ? "(!(" : "(")
+                suffixes = append(suffixes, " == " + v
+                    + (op == "!=" ? "))" : ")"))
             }
-            parts = append(parts, bitwise
-                ? "(" + values[k] + ")" : values[k])
         }
-        parts = append(parts, ")")
+        parts = append_chain_nested(parts, prefixes,
+            values[0], suffixes)
+    } else {
+        // All-call form (gw_iadd(gw_iadd(a, b), c)), all-raw
+        // form ((a + b + c)), or a mix of both (float *
+        // with %): the mix nests per operator, each level
+        // in its own form.
+        let any_fn = false
+        let any_raw = false
+        for op in fwd_ops {
+            if binary_chain_fn(op, ty, ctx) != "" {
+                any_fn = true
+            } else {
+                any_raw = true
+            }
+        }
+        if any_fn && any_raw {
+            let prefixes: [str] = []
+            let suffixes: [str] = []
+            for k in range(len(fwd_ops)) {
+                let fn_name = binary_chain_fn(fwd_ops[k],
+                    ty, ctx)
+                if fn_name != "" {
+                    prefixes = append(prefixes,
+                        fn_name + "(")
+                    suffixes = append(suffixes,
+                        ", " + values[k + 1] + ")")
+                } else {
+                    prefixes = append(prefixes, "(")
+                    suffixes = append(suffixes,
+                        " " + fwd_ops[k] + " "
+                        + values[k + 1] + ")")
+                }
+            }
+            parts = append_chain_nested(parts, prefixes,
+                values[0], suffixes)
+        } else if any_fn {
+            let prefixes: [str] = []
+            let suffixes: [str] = []
+            for k in range(len(fwd_ops)) {
+                prefixes = append(prefixes,
+                    binary_chain_fn(fwd_ops[k], ty, ctx)
+                    + "(")
+                suffixes = append(suffixes,
+                    ", " + values[k + 1] + ")")
+            }
+            parts = append_chain_nested(parts, prefixes,
+                values[0], suffixes)
+        } else {
+            parts = append(parts, "(")
+            for k in range(len(values)) {
+                if k > 0 {
+                    parts = append(parts,
+                        " " + fwd_ops[k - 1] + " ")
+                }
+                parts = append(parts, bitwise
+                    ? "(" + values[k] + ")" : values[k])
+            }
+            parts = append(parts, ")")
+        }
     }
     if any_call { parts = append(parts, "; })") }
     return join(parts, "")
