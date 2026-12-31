@@ -1,0 +1,96 @@
+// FFI callback pools: nested and repeated calls to the same
+// extern claim separate closure slots, two foreign threads
+// entered through the same extern keep their own captures, and
+// a retained handler closure is a GC root before its first
+// callback, so collection cannot free it and arena_reset
+// refuses while it is pinned.
+extern fn qsort(base: ptr, count: int, size: int,
+    cmp: fn(ptr, ptr) -> int, ...args: ptr)
+extern fn atexit(handler: fn() -> void) -> int
+extern "pthread" fn pthread_create(thread: ptr, attr: ptr,
+    start: fn(ptr) -> ptr, arg: ptr) -> int
+extern "pthread" fn pthread_join(thread: int, retval: ptr) -> int
+
+fn sort_inner() {
+    let ys = ptr_alloc(32)
+    for i in range(4) { ptr_write_int(ys, i * 8, 4 - i) }
+    qsort(ys, 4, 8, fn(a: ptr, b: ptr) -> int {
+        return ptr_read_int(a, 0) - ptr_read_int(b, 0)
+    })
+    print("inner", ptr_read_int(ys, 0), ptr_read_int(ys, 24))
+    ptr_free(ys)
+}
+
+let xs = ptr_alloc(64)
+for i in range(8) { ptr_write_int(xs, i * 8, i + 1) }
+let nested = 0
+qsort(xs, 8, 8, fn(a: ptr, b: ptr) -> int {
+    if nested == 0 {
+        nested = 1
+        sort_inner()
+    }
+    return ptr_read_int(b, 0) - ptr_read_int(a, 0)
+})
+for i in range(8) { print(ptr_read_int(xs, i * 8)) }
+
+// Synchronous slots are freed on release, so more calls than
+// pool slots keep working.
+for round in range(40) {
+    ptr_write_int(xs, 0, 2)
+    ptr_write_int(xs, 8, 1)
+    qsort(xs, 2, 8, fn(a: ptr, b: ptr) -> int {
+        return ptr_read_int(a, 0) - ptr_read_int(b, 0)
+    })
+}
+print("repeat", ptr_read_int(xs, 0), ptr_read_int(xs, 8))
+ptr_free(xs)
+
+// Retained handlers: both registrations stay distinct, their
+// captures survive collection, and arena_reset refuses while
+// the closures are pinned in the pool.
+let mark = arena_mark()
+fn register(tag: str) {
+    let big = tag
+    for i in range(14) { big = big + big }
+    print(atexit(fn() -> void {
+        print("handler", len(big), big[0])
+    }))
+}
+register("first-")
+register("second")
+print("collect", gc_collect() >= 0)
+print("reset", arena_reset(mark))
+// Two foreign threads through the same extern, each with its
+// own captured tag.
+fn start_worker(tag: str, slot: ptr) -> ptr {
+    let tid = ptr_alloc(8)
+    let big = tag
+    for i in range(10) { big = big + big }
+    print(pthread_create(tid, ptr_null(),
+        fn(arg: ptr) -> ptr {
+            sleep_ms(20)
+            ptr_write_int(arg, 0, len(big))
+            ptr_write_int(arg, 8, ord(big[0]))
+            return ptr_null()
+        }, slot))
+    return tid
+}
+let slot_a = ptr_alloc(16)
+let slot_b = ptr_alloc(16)
+let tid_a = start_worker("alpha-", slot_a)
+let tid_b = start_worker("beta--", slot_b)
+print(pthread_join(ptr_read_int(tid_a, 0), ptr_null()))
+print(pthread_join(ptr_read_int(tid_b, 0), ptr_null()))
+print("worker", ptr_read_int(slot_a, 0), ptr_read_int(slot_a, 8))
+print("worker", ptr_read_int(slot_b, 0), ptr_read_int(slot_b, 8))
+ptr_free(tid_a)
+ptr_free(tid_b)
+ptr_free(slot_a)
+ptr_free(slot_b)
+
+let total = 0
+for i in range(3000) {
+    let s = "churn-" + str(i) + "-xxxxxxxxxxxxxxxxxxxx"
+    total += len(s)
+}
+print("main done", total)

@@ -58,7 +58,10 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // between does not lose the boundary; resetting spends
     // that mark and every newer one, and refuses once threads
     // have been spawned or a foreign thread has entered, like
-    // the native worker refusal. Every builtin here takes the
+    // the native worker refusal, and while a callback closure
+    // is claimed or pinned in a trampoline pool (it has escaped
+    // to foreign code and may be entered after the reset).
+    // Every builtin here takes the
     // GC mutex, so it cannot walk the block list while another
     // thread allocates.
     out = out + "static __attribute__((unused)) long long " +
@@ -127,7 +130,8 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "gw_arena_reset(long long id) {\n" +
         "    gw_gc_note_thread();\n" +
         "    pthread_mutex_lock(&gw_gc_mutex);\n" +
-        "    if (gw_gc_threads || !gw_gc_is_main()) {\n" +
+        "    if (gw_gc_threads || !gw_gc_is_main() ||\n" +
+        "        gw_cb_any_claimed()) {\n" +
         "        pthread_mutex_unlock(&gw_gc_mutex);\n" +
         "        return 0;\n" +
         "    }\n" +

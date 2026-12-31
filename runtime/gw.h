@@ -65,11 +65,55 @@ void gc_init(int, char **);
 /* FFI thread guard: callback trampolines call
  * gc_note_foreign_thread first, so a foreign thread disables
  * collection (its stack is never scanned) before it allocates.
- * Generated main calls gc_require_locked_alloc when the program
- * has reachable externs, keeping allocation on the locked path
- * before any extern can spawn such a thread. */
+ * Allocation stays on the lock-free path until the first extern
+ * call (gc_note_extern_call, emitted in every extern wrapper and
+ * at variadic call sites): before that call no foreign thread
+ * can exist, because only an extern can create one, and the
+ * transition happens while no worker or foreign thread runs.
+ * From the first extern call on, allocation is locked, so a
+ * foreign thread spawned by that call cannot race the inline
+ * bump allocator before its first callback. */
 void gc_note_foreign_thread(void);
-void gc_require_locked_alloc(void);
+void gc_note_extern_call(void);
+/* Callback closure pools: one pool per extern callback
+ * parameter, with GW_CB_SLOTS distinct trampolines, so nested
+ * or concurrent calls to the same extern each claim their own
+ * slot instead of overwriting one shared closure. The wrapper
+ * claims a slot before the extern call and releases it after:
+ * a callback that entered and finished during the call is
+ * treated as synchronous and its slot is freed; a callback
+ * that never entered (atexit, a thread start routine that has
+ * not run yet) or is still in flight when the call returns is
+ * pinned, so a later foreign-thread entry still finds its
+ * closure. Pinned slots are reused round-robin only when no
+ * free slot remains, so at most GW_CB_SLOTS retained callbacks
+ * per parameter stay distinct. Claimed and pinned closures are
+ * GC roots (the pool registers itself on first claim), so
+ * collection before the first callback cannot free a closure
+ * that has escaped to foreign code; arena_reset refuses while
+ * any slot is claimed or pinned. A callback that entered and
+ * finished during the registering call and is also retained
+ * for later calls is the residual case: it looks synchronous,
+ * so its slot may be reused. */
+#define GW_CB_SLOTS 32
+typedef struct {
+    gc_rec closures[GW_CB_SLOTS];
+    int state[GW_CB_SLOTS]; /* 0 free, 1 in call, 2 pinned */
+    int entered[GW_CB_SLOTS];
+    int in_flight[GW_CB_SLOTS];
+    int next;
+    int registered;
+} gc_cb_pool;
+int gc_cb_claim(gc_cb_pool *, gc_rec);
+void gc_cb_release(gc_cb_pool *, int);
+gc_rec gc_cb_enter(gc_cb_pool *, int);
+void gc_cb_leave(gc_cb_pool *, int);
+/* Pin a str copy handed to an extern that also takes a
+ * callback: the foreign side may retain the pointer and read
+ * it on another thread after the wrapper returns, so freeing
+ * it at return is a use-after-free. Pinned copies live in a
+ * bounded ring; the oldest is freed when the ring wraps. */
+void gc_cstr_pin(char *);
 void gc_enter(gc_int);
 void gc_too_deep(gc_int);
 void gc_leave(void);

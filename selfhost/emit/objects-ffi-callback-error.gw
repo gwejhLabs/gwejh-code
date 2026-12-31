@@ -161,6 +161,21 @@ fn ffi_struct_code(ty: str, ctx: EmitCtx) -> str {
                 "(gw_s.f_" + entry_name(entry) + ");\n"
         }
     }
+    out = out + "}\n"
+    // Pin instead of free when the extern also takes a callback:
+    // the foreign side may retain the str copies and read them
+    // on another thread after the wrapper returns.
+    out = out + "static __attribute__((unused)) void gw_ffi_pin_" +
+        name + "(GwFfi_" + name + " gw_s) {\n"
+    for entry in fields {
+        if entry_type(entry) == "str" {
+            out = out + "    gw_pin_ptr((void *)gw_s.f_" +
+                entry_name(entry) + ");\n"
+        } else if is_ffi_record(entry_type(entry), ctx) {
+            out = out + "    gw_ffi_pin_" + ffi_name(entry_type(entry)) +
+                "(gw_s.f_" + entry_name(entry) + ");\n"
+        }
+    }
     return out + "}\n"
 }
 
@@ -181,31 +196,34 @@ fn ffi_structs_for(ty: str, ctx: EmitCtx) -> str {
     return ""
 }
 
-// One trampoline per callback parameter: the wrapper stores the
-// closure in a static slot, C calls the trampoline, and the
-// trampoline converts ABI arguments back to Gwejh values and the
-// result back to the ABI. The single slot means a callback is
-// not reentrant across nested calls to the same extern, the same
-// limit the native compiler documents. The trampoline notes the
-// calling thread first: a foreign FFI thread disables GC
-// collection before any conversion allocates.
+// A trampoline pool per callback parameter: GW_CB_SLOTS
+// distinct trampolines over one shared implementation, so
+// nested or concurrent calls to the same extern claim separate
+// closure slots (gw_cb_claim) instead of overwriting one shared
+// slot, matching the native compiler. Claimed/pinned closures
+// are GC roots through the data segment, so a closure that
+// escaped to foreign code survives collection before its first
+// callback. The trampoline notes the calling thread first
+// (gw_cb_enter): a foreign FFI thread disables GC collection
+// before any conversion allocates.
 fn ffi_callback_code(name: str, index: int, ty: str,
     ctx: EmitCtx) -> str {
     collect_signature(ctx, ty)
     let base = "gw_cb_" + name + "_" + str(index)
     let ret = fn_return_type(ty)
     let params = fn_param_types(ty)
-    let out = "static " + closure_type_name(ty) + " " + base +
-        "_closure;\n"
+    let out = "static GwCbPool " + base + "_pool;\n"
     let decls: [str] = []
     for i in range(len(params)) {
         decls = append(decls,
             abi_decl(params[i], "gw_a" + str(i), ctx))
     }
     out = out + "static __attribute__((unused)) " +
-        abi_type(ret, true, ctx) + " " + base + "(" +
-        (len(decls) == 0 ? "void" : join(decls, ", ")) + ") {\n" +
-        "    gw_gc_note_thread();\n"
+        abi_type(ret, true, ctx) + " " + base + "_impl(int gw_slot" +
+        (len(decls) == 0 ? "" : ", " + join(decls, ", ")) + ") {\n" +
+        "    void *gw_env; void *gw_fn;\n" +
+        "    gw_cb_enter(&" + base +
+        "_pool, gw_slot, &gw_env, &gw_fn);\n"
     let args: [str] = []
     for i in range(len(params)) {
         let value = "gw_a" + str(i)
@@ -218,26 +236,59 @@ fn ffi_callback_code(name: str, index: int, ty: str,
         }
         args = append(args, value)
     }
-    let call = base + "_closure.fn(" + base + "_closure.env" +
+    let fn_params: [str] = ["void *"]
+    for param in params {
+        fn_params = append(fn_params, c_type(param, ctx))
+    }
+    let call = "((" + c_type(ret, ctx) + " (*)(" +
+        join(fn_params, ", ") + "))gw_fn)(gw_env" +
         (len(args) == 0 ? "" : ", " + join(args, ", ")) + ")"
+    let leave = "    gw_cb_leave(&" + base + "_pool, gw_slot);\n"
     if ret == "void" {
-        return out + "    " + call + ";\n}\n"
+        out = out + "    " + call + ";\n" + leave + "}\n"
+    } else if ret == "str" {
+        out = out + "    const char *gw_r = " + call + ";\n" +
+            "    const char *gw_out = " +
+            "gw_concat(gw_r ? gw_r : \"\", \"\");\n" + leave +
+            "    return gw_out;\n}\n"
+    } else if ret == "bool" {
+        out = out + "    int gw_out = (" + call + " ? 1 : 0);\n" +
+            leave + "    return gw_out;\n}\n"
+    } else if ret == "int" {
+        out = out + "    int gw_out = (int)(" + call + ");\n" +
+            leave + "    return gw_out;\n}\n"
+    } else if is_ffi_record(ret, ctx) {
+        out = out + "    GwFfi_" + ffi_name(ret) + " gw_out = " +
+            "gw_to_ffi_" + ffi_name(ret) + "(" + call + ");\n" +
+            leave + "    return gw_out;\n}\n"
+    } else {
+        out = out + "    " + abi_type(ret, true, ctx) +
+            " gw_out = " + call + ";\n" + leave +
+            "    return gw_out;\n}\n"
     }
-    if ret == "str" {
-        return out + "    const char *gw_r = " + call + ";\n" +
-            "    return gw_concat(gw_r ? gw_r : \"\", \"\");\n}\n"
+    let stub_params = len(decls) == 0 ? "void" : join(decls, ", ")
+    let stub_args: [str] = []
+    for i in range(len(params)) {
+        stub_args = append(stub_args, "gw_a" + str(i))
     }
-    if ret == "bool" {
-        return out + "    return (" + call + " ? 1 : 0);\n}\n"
+    let table: [str] = []
+    for slot in range(32) {
+        let call_args = str(slot) +
+            (len(stub_args) == 0 ? "" : ", " + join(stub_args, ", "))
+        if ret == "void" {
+            out = out + "static __attribute__((unused)) void " +
+                base + "_" + str(slot) + "(" + stub_params +
+                ") { " + base + "_impl(" + call_args + "); }\n"
+        } else {
+            out = out + "static __attribute__((unused)) " +
+                abi_type(ret, true, ctx) + " " + base + "_" +
+                str(slot) + "(" + stub_params + ") { return " +
+                base + "_impl(" + call_args + "); }\n"
+        }
+        table = append(table, "(void *)" + base + "_" + str(slot))
     }
-    if ret == "int" {
-        return out + "    return (int)(" + call + ");\n}\n"
-    }
-    if is_ffi_record(ret, ctx) {
-        return out + "    return gw_to_ffi_" + ffi_name(ret) + "(" + call +
-            ");\n}\n"
-    }
-    return out + "    return " + call + ";\n}\n"
+    return out + "static void *" + base +
+        "_table[GW_CB_SLOTS] = { " + join(table, ", ") + " };\n"
 }
 
 // An extern declaration becomes an asm-label prototype
@@ -246,8 +297,10 @@ fn ffi_callback_code(name: str, index: int, ty: str,
 // wrapper gw_extern_<name> for a fixed signature: str arguments
 // are copied and freed, bool arguments normalised, a record
 // argument converted to its GwFfi_ twin and its str copies freed
-// after the call, a callback argument stored in its trampoline
-// slot, and a bool/str/record result converted back (str NULL
+// after the call (pinned instead when the signature also
+// takes a callback, which the foreign side may retain), a
+// callback argument claimed into its trampoline pool, and a
+// bool/str/record result converted back (str NULL
 // becomes "", copied before the argument copies are freed). A
 // variadic extern has no wrapper and is called directly by
 // emit_checked_call, which converts its fixed record/callback
@@ -425,8 +478,14 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
     let decl = c_type(ret, ctx)
     let sep = substr(decl, len(decl) - 1, len(decl)) == "*" ? "" : " "
     out = out + "static __attribute__((unused)) " + decl + sep +
-        "gw_extern_" + name + "(" + wrapper_sig + ") {\n"
+        "gw_extern_" + name + "(" + wrapper_sig + ") {\n" +
+        "    gw_gc_note_extern();\n"
+    let has_callback = false
+    for ty in param_types {
+        if is_fn_type(ty) { has_callback = true }
+    }
     let call_args: [str] = []
+    let releases: [str] = []
     for i in range(len(param_types)) {
         let arg = "gw_a" + str(i)
         if param_types[i] == "str" {
@@ -441,9 +500,15 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
                 arg + ");\n"
             arg = "gw_t" + str(i)
         } else if is_fn_type(param_types[i]) {
-            out = out + "    gw_cb_" + name + "_" + str(i) +
-                "_closure = " + arg + ";\n"
-            arg = "gw_cb_" + name + "_" + str(i)
+            out = out + "    int gw_slot" + str(i) +
+                " = gw_cb_claim(&gw_cb_" + name + "_" + str(i) +
+                "_pool, " + arg + ".env, (void *)" + arg + ".fn);\n"
+            releases = append(releases,
+                "    gw_cb_release(&gw_cb_" + name + "_" + str(i) +
+                "_pool, gw_slot" + str(i) + ");\n")
+            arg = "((" + abi_type(param_types[i], false, ctx) +
+                ")gw_cb_" + name + "_" + str(i) + "_table[gw_slot" +
+                str(i) + "])"
         }
         call_args = append(call_args, arg)
     }
@@ -461,11 +526,21 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
                 "gw_from_ffi_" + ffi_name(ret) + "(gw_r);\n"
         }
     }
+    for release in releases {
+        out = out + release
+    }
+    // With a callback in the signature the foreign side may
+    // retain a str copy and read it on another thread after
+    // this wrapper returns, so pin copies instead of freeing
+    // them; without a callback the call is the only reader.
     for i in range(len(param_types)) {
         if param_types[i] == "str" {
-            out = out + "    free(gw_s" + str(i) + ");\n"
+            out = out + (has_callback ?
+                "    gw_pin_ptr(gw_s" + str(i) + ");\n" :
+                "    free(gw_s" + str(i) + ");\n")
         } else if is_ffi_record(param_types[i], ctx) {
-            out = out + "    gw_ffi_free_" + ffi_name(param_types[i]) +
+            out = out + "    " + (has_callback ? "gw_ffi_pin_" :
+                "gw_ffi_free_") + ffi_name(param_types[i]) +
                 "(gw_t" + str(i) + ");\n"
         }
     }

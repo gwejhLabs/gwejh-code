@@ -319,6 +319,15 @@ fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
     }
     let parts: [str] = []
     let prefix = ""
+    let releases: [str] = []
+    let pins: [str] = []
+    let has_callback = false
+    if variadic {
+        prefix = "gw_gc_note_extern(); "
+        for i in range(len(wants)) {
+            if is_fn_type(wants[i]) { has_callback = true }
+        }
+    }
     for i in range(len(node.kids)) {
         let emitted = emit_expr_want(node.kids[i], ctx, arg_types[i])
         if variadic && arg_types[i] == "str" {
@@ -329,10 +338,19 @@ fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
         }
         // A variadic extern has no wrapper, so a fixed record or
         // callback argument converts at the call site: the record
-        // to its GwFfi_ twin, the closure into its trampoline
-        // slot, in argument order.
+        // to its GwFfi_ twin, the closure claimed into its
+        // trampoline pool, in argument order. With a callback in
+        // the signature a str copy is staged and pinned after
+        // the call, like the fixed wrapper, because the foreign
+        // side may retain it.
         let fixed_ffi = variadic && i < len(wants)
-        if any_call && len(node.kids) > 1 {
+        if variadic && has_callback && arg_types[i] == "str" {
+            let tmp = fresh(ctx, "s")
+            prefix = prefix + "const char *" + tmp + " = " +
+                emitted + "; "
+            pins = append(pins, "gw_pin_ptr((void *)" + tmp + "); ")
+            parts = append(parts, tmp)
+        } else if any_call && len(node.kids) > 1 {
             let tmp = fresh(ctx, "a")
             let tmp_type = variadic && arg_types[i] == "bool" ?
                 "int" : arg_types[i]
@@ -342,9 +360,18 @@ fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
                 parts = append(parts,
                     "gw_to_ffi_" + ffi_name(arg_types[i]) + "(" + tmp + ")")
             } else if fixed_ffi && is_fn_type(arg_types[i]) {
-                prefix = prefix + "gw_cb_" + name + "_" + str(i) +
-                    "_closure = " + tmp + "; "
-                parts = append(parts, "gw_cb_" + name + "_" + str(i))
+                let slot = fresh(ctx, "slot")
+                prefix = prefix + "int " + slot +
+                    " = gw_cb_claim(&gw_cb_" + name + "_" + str(i) +
+                    "_pool, " + tmp + ".env, (void *)" + tmp +
+                    ".fn); "
+                releases = append(releases,
+                    "gw_cb_release(&gw_cb_" + name + "_" + str(i) +
+                    "_pool, " + slot + "); ")
+                parts = append(parts,
+                    "((" + abi_type(arg_types[i], false, ctx) +
+                    ")gw_cb_" + name + "_" + str(i) + "_table[" +
+                    slot + "])")
             } else {
                 parts = append(parts, tmp)
             }
@@ -352,15 +379,35 @@ fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
             parts = append(parts,
                 "gw_to_ffi_" + ffi_name(arg_types[i]) + "(" + emitted + ")")
         } else if fixed_ffi && is_fn_type(arg_types[i]) {
-            prefix = prefix + "gw_cb_" + name + "_" + str(i) +
-                "_closure = " + emitted + "; "
-            parts = append(parts, "gw_cb_" + name + "_" + str(i))
+            let tmp = fresh(ctx, "cb")
+            let slot = fresh(ctx, "slot")
+            prefix = prefix + decl_of(arg_types[i], tmp, ctx) +
+                " = " + emitted + "; int " + slot +
+                " = gw_cb_claim(&gw_cb_" + name + "_" + str(i) +
+                "_pool, " + tmp + ".env, (void *)" + tmp + ".fn); "
+            releases = append(releases,
+                "gw_cb_release(&gw_cb_" + name + "_" + str(i) +
+                "_pool, " + slot + "); ")
+            parts = append(parts,
+                "((" + abi_type(arg_types[i], false, ctx) +
+                ")gw_cb_" + name + "_" + str(i) + "_table[" +
+                slot + "])")
         } else {
             parts = append(parts, emitted)
         }
     }
     let call = callee + "(" + join(parts, ", ") + ")"
-    if prefix != "" {
+    if len(releases) > 0 || len(pins) > 0 {
+        let suffix = join(releases, "") + join(pins, "")
+        if ctx.fn_rets[name] == "void" {
+            call = "({ " + prefix + call + "; " + suffix + " })"
+        } else {
+            let tmp = fresh(ctx, "r")
+            call = "({ " + prefix +
+                abi_decl(ctx.fn_rets[name], tmp, ctx) + " = " +
+                call + "; " + suffix + tmp + "; })"
+        }
+    } else if prefix != "" {
         call = "({ " + prefix + call + "; })"
     }
     if variadic && ctx.fn_rets[name] == "bool" {

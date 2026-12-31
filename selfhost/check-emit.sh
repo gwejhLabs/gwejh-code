@@ -31,7 +31,11 @@
 # tuple identities built on several threads
 # (111-concurrent-await.gw), and a foreign FFI thread entering
 # through a callback before any spawn, which disables
-# collection (112-ffi-foreign-thread.gw).
+# collection (112-ffi-foreign-thread.gw), and FFI callback
+# pools: nested/repeated calls to one extern, two foreign
+# threads through one extern, and a retained handler closure
+# rooted before its first callback (113-ffi-callback-
+# reentrant.gw).
 # Every gw/cc/binary run is bounded (timeout, virtual-memory
 # ulimit, nice, as in bootstrap.sh) so a hanging case fails
 # instead of eating the machine. emit.gw output is compiled

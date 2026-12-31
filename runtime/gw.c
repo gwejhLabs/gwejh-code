@@ -121,18 +121,25 @@ static _Atomic int gc_workers_active;
 /* A foreign FFI thread (entered through a callback, or calling
  * the runtime directly) is not a counted worker and its stack is
  * never scanned, so once one is noted collection stays disabled
- * and allocation stays on the locked path for good. Programs
- * with reachable externs also allocate locked-only from the
- * start: an extern may spawn such a thread at any call, and the
- * lock-free inline bump in generated code cannot be made safe
- * against a first foreign allocation after the fact. Collection
+ * and allocation stays on the locked path for good. Allocation
+ * also switches to locked-only at the first extern call
+ * (gc_note_extern_call): before it, no foreign thread can exist
+ * and the lock-free inline bump is safe; after it, a thread the
+ * extern spawned may allocate through a callback at any time,
+ * and the inline bump cannot be made safe against that after
+ * the fact. The switch is race-free because it can only happen
+ * while no worker or foreign thread is running (either would
+ * already hold allocation on the locked path). Collection
  * itself still runs in an extern program until a foreign thread
- * actually enters. */
+ * actually enters; callback closures that escaped to foreign
+ * code are roots until then (gc_cb_pool below). */
 static _Atomic int gc_foreign_active;
 static _Atomic int gc_locked_alloc_only;
 int gc_workers_active_flag;
 static int gc_is_main(void);
 static int gc_thread_is_worker(void);
+static int gc_thread_foreign_noted(void);
+static void gc_thread_mark_foreign(void);
 static void gc_workers_publish(void);
 char *gc_arena_top;
 char *gc_arena_limit;
@@ -235,22 +242,128 @@ static void *allocate_locked(size_t bytes) {
  * main nor a counted worker as foreign: collection and the
  * lock-free allocation paths stay off from then on. */
 static void gc_note_foreign_locked(void) {
-    if (!gc_is_main() && !gc_thread_is_worker() &&
-        !gc_foreign_active) {
+    if (gc_foreign_active) return;
+    if (!gc_is_main() && !gc_thread_is_worker()) {
         gc_foreign_active = 1;
         gc_workers_publish();
     }
 }
 void gc_note_foreign_thread(void) {
     if (gc_is_main() || gc_thread_is_worker()) return;
+    /* A foreign thread enters through a trampoline on every
+     * callback (a comparator on a library thread, say), so
+     * after the first note this thread skips the arena mutex:
+     * the per-thread flag is the proof it was already noted. */
+    if (gc_thread_foreign_noted()) return;
     pthread_mutex_lock(&gc_arena_mutex);
     gc_note_foreign_locked();
     pthread_mutex_unlock(&gc_arena_mutex);
+    gc_thread_mark_foreign();
 }
-void gc_require_locked_alloc(void) {
+void gc_note_extern_call(void) {
+    if (atomic_load_explicit(&gc_locked_alloc_only,
+                             memory_order_acquire))
+        return;
     pthread_mutex_lock(&gc_arena_mutex);
+    gc_note_foreign_locked();
     gc_locked_alloc_only = 1;
     gc_workers_publish();
+    pthread_mutex_unlock(&gc_arena_mutex);
+}
+
+/* Callback closure pools (see gw.h). The registry of pools is
+ * a GC root set: a claimed or pinned closure may be reachable
+ * only from foreign code (a registered atexit handler, a
+ * thread start routine that has not run), so collection scans
+ * every pool slot. Claim and release take the arena mutex,
+ * which is also what publishes the closure pointer to the
+ * collector and to a foreign thread entering later; enter and
+ * leave only touch the atomic counters, so a comparator called
+ * in a tight loop pays no lock. */
+typedef struct CbPoolNode {
+    gc_cb_pool *pool;
+    struct CbPoolNode *next;
+} CbPoolNode;
+static CbPoolNode *gc_cb_pools;
+int gc_cb_claim(gc_cb_pool *pool, gc_rec closure) {
+    gc_note_extern_call();
+    pthread_mutex_lock(&gc_arena_mutex);
+    if (!pool->registered) {
+        CbPoolNode *node = malloc(sizeof(CbPoolNode));
+        if (!node) fail(0, "R004 out of memory");
+        node->pool = pool;
+        node->next = gc_cb_pools;
+        gc_cb_pools = node;
+        pool->registered = 1;
+    }
+    int slot = -1;
+    for (int pass = 0; pass < 2 && slot < 0; pass++) {
+        for (int i = 0; i < GW_CB_SLOTS; i++) {
+            int at = (pool->next + i) % GW_CB_SLOTS;
+            int state = __atomic_load_n(&pool->state[at],
+                                        __ATOMIC_ACQUIRE);
+            int in_flight = __atomic_load_n(
+                &pool->in_flight[at], __ATOMIC_ACQUIRE);
+            if ((pass == 0 && state == 0) ||
+                (pass == 1 && state == 2 && in_flight == 0)) {
+                slot = at;
+                break;
+            }
+        }
+    }
+    if (slot < 0) {
+        pthread_mutex_unlock(&gc_arena_mutex);
+        fail(0, "R007 too many concurrent FFI callbacks");
+    }
+    pool->closures[slot] = closure;
+    __atomic_store_n(&pool->entered[slot], 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&pool->in_flight[slot], 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&pool->state[slot], 1, __ATOMIC_RELEASE);
+    pool->next = (slot + 1) % GW_CB_SLOTS;
+    pthread_mutex_unlock(&gc_arena_mutex);
+    return slot;
+}
+void gc_cb_release(gc_cb_pool *pool, int slot) {
+    pthread_mutex_lock(&gc_arena_mutex);
+    int entered = __atomic_load_n(&pool->entered[slot],
+                                  __ATOMIC_ACQUIRE);
+    int in_flight = __atomic_load_n(&pool->in_flight[slot],
+                                    __ATOMIC_ACQUIRE);
+    if (entered && in_flight == 0) {
+        pool->closures[slot] = NULL;
+        __atomic_store_n(&pool->state[slot], 0, __ATOMIC_RELEASE);
+    } else {
+        __atomic_store_n(&pool->state[slot], 2, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&gc_arena_mutex);
+}
+gc_rec gc_cb_enter(gc_cb_pool *pool, int slot) {
+    gc_note_foreign_thread();
+    /* in_flight first, then entered: gc_cb_release frees only
+     * on entered && in_flight == 0, so an entry in progress
+     * must already count as in flight before it can look
+     * entered, or release could free the closure mid-entry. */
+    __atomic_fetch_add(&pool->in_flight[slot], 1,
+                       __ATOMIC_ACQ_REL);
+    __atomic_store_n(&pool->entered[slot], 1, __ATOMIC_RELEASE);
+    gc_rec closure = pool->closures[slot];
+    if (!closure) fail(0, "R007 stale FFI callback");
+    return closure;
+}
+void gc_cb_leave(gc_cb_pool *pool, int slot) {
+    __atomic_fetch_sub(&pool->in_flight[slot], 1,
+                       __ATOMIC_ACQ_REL);
+}
+/* Bounded ring of pinned str copies (see gw.h). */
+#define GW_CSTR_PINS 64
+static char *gc_cstr_pins[GW_CSTR_PINS];
+static int gc_cstr_pin_next;
+void gc_cstr_pin(char *copy) {
+    if (!copy) return;
+    pthread_mutex_lock(&gc_arena_mutex);
+    free(gc_cstr_pins[gc_cstr_pin_next]);
+    gc_cstr_pins[gc_cstr_pin_next] = copy;
+    gc_cstr_pin_next = (gc_cstr_pin_next + 1) % GW_CSTR_PINS;
     pthread_mutex_unlock(&gc_arena_mutex);
 }
 static void *allocate(size_t bytes) {
@@ -476,6 +589,17 @@ gc_bool gc_arena_reset(gc_int id) {
         pthread_mutex_unlock(&gc_arena_mutex);
         return 0;
     }
+    /* A claimed or pinned callback closure has escaped to
+     * foreign code and may be entered after the reset, before
+     * any foreign thread is noted; freeing its arena block
+     * would leave the trampoline a dangling closure. */
+    for (CbPoolNode *node = gc_cb_pools; node; node = node->next)
+        for (int i = 0; i < GW_CB_SLOTS; i++)
+            if (__atomic_load_n(&node->pool->state[i],
+                                __ATOMIC_ACQUIRE) != 0) {
+                pthread_mutex_unlock(&gc_arena_mutex);
+                return 0;
+            }
     gc_arena_sync();
     gc_int at = -1;
     for (gc_int i = marks_len - 1; i >= 0; --i)
@@ -833,6 +957,17 @@ GW_HOT static gc_int gc_collect_locked(void) {
                          &work, &work_len, &work_cap);
         pthread_mutex_unlock(&channel->mutex);
     }
+    /* Callback pool roots: a claimed or pinned closure may be
+     * reachable only from foreign code that has not called it
+     * yet (collection still runs until a foreign thread
+     * actually enters), so every slot closure is a root. The
+     * pool registry and slot pointers are published under this
+     * same arena mutex in gc_cb_claim. */
+    for (CbPoolNode *node = gc_cb_pools; node; node = node->next)
+        for (int i = 0; i < GW_CB_SLOTS; i++)
+            if (node->pool->closures[i])
+                gc_mark_word((uintptr_t)node->pool->closures[i],
+                             &work, &work_len, &work_cap);
     while (work_len) {
         GcObject *object = &gc_objects[work[--work_len]];
         uintptr_t at = (uintptr_t)object->ptr;
@@ -953,6 +1088,7 @@ typedef struct {
     int str_depth;
     int eq_depth;
     int is_worker; /* a counted spawn worker, not a foreign thread */
+    int foreign_noted; /* gc_note_foreign_thread already ran here */
 } GcThreadState;
 /* gc_enter/gc_leave run per user call, so the main thread (where
  * almost every program lives) keeps its state in a plain global
@@ -984,6 +1120,12 @@ static int gc_is_main(void) {
 }
 static int gc_thread_is_worker(void) {
     return !gc_is_main() && gc_state()->is_worker;
+}
+static int gc_thread_foreign_noted(void) {
+    return gc_state()->foreign_noted;
+}
+static void gc_thread_mark_foreign(void) {
+    gc_state()->foreign_noted = 1;
 }
 void gc_enter(gc_int loc) {
     if (gc_is_main()) {

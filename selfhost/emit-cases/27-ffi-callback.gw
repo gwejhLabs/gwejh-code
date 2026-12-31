@@ -1,6 +1,6 @@
 // FFI callbacks: a capturing lambda, a named function, and a
-// void handler cross to libc as C function pointers through one
-// closure slot per extern parameter.
+// void handler cross to libc as C function pointers through a
+// trampoline pool per extern parameter.
 // qsort is declared variadic on purpose: a fixed callback
 // argument of a variadic extern converts at the call site,
 // while bsearch below goes through the fixed wrapper.

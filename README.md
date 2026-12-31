@@ -308,13 +308,27 @@ stated plainly so you can decide whether the language fits your program.
   loop iterations.
 - `std:http` is plain HTTP. `std:https` is a native OpenSSL client;
   programs using it link `libssl.so.3`, other programs stay static.
-- FFI callbacks capture through one closure slot per extern
-  parameter, so a callback is not reentrant across nested calls to
-  the same extern. A callback may run on a foreign thread created
-  by the library, before any spawn: allocation then takes the
-  synchronized path and `gc_collect` / `arena_reset` refuse from
-  then on, because that thread's stack is never scanned for
-  roots.
+- FFI callbacks capture through a pool of 32 trampoline slots
+  per extern parameter, so nested or concurrent calls to the
+  same extern each keep their own closure. A callback that
+  entered and finished during the call is treated as synchronous
+  and its slot is freed; one that never entered (`atexit`, a
+  thread start routine that has not run) or is still in flight
+  when the call returns is pinned as a GC root, so collection
+  before its first callback cannot free it and `arena_reset`
+  refuses while it is pinned. Pinned slots are reused
+  round-robin only when no free slot remains, so at most 32
+  retained callbacks per parameter stay distinct; a callback
+  that entered and finished during the registering call and is
+  also retained for later calls looks synchronous, so its slot
+  may be reused. A `str` copy handed to an extern that also
+  takes a callback is pinned in a bounded ring instead of freed
+  at return, because the foreign side may retain it. Allocation
+  stays lock-free until the first extern call, then takes the
+  synchronized path. A callback may run on a foreign thread
+  created by the library, before any spawn: `gc_collect` /
+  `arena_reset` refuse from then on, because that thread's stack
+  is never scanned for roots.
 - The self-hosting checker is a subset: it follows relative `.gw` imports,
   `pkg:` imports resolve through `.gw-packages` searched upward
   like the compiler, known `std:` modules register full

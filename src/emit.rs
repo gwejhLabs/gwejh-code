@@ -125,12 +125,11 @@ pub fn emit(
     c.out.push('\n');
     c.open("int main(int argc, char **argv)");
     c.line("gc_init(argc, argv);");
-    if ffi {
-        // An extern may spawn a foreign thread that re-enters
-        // through a callback; keep allocation locked from the
-        // start, before any extern call can create one.
-        c.line("gc_require_locked_alloc();");
-    }
+    // Allocation switches to the locked path at the first
+    // extern call (gc_note_extern_call in every wrapper and at
+    // variadic call sites), not here: before that call no
+    // foreign thread can exist, so the lock-free bump is safe
+    // and an extern program pays no mutex until it uses FFI.
     if single_thread {
         c.line("gw_f_main(0, gc_depth_limit);");
     } else {
@@ -974,11 +973,17 @@ impl<'a> Emitter<'a> {
         } else {
             decl.args.len()
         };
-        // Callback trampolines + closure storage.
+        // Callback trampoline pool: GW_CB_SLOTS distinct
+        // trampolines over one shared implementation, so nested
+        // or concurrent calls to the same extern claim separate
+        // closure slots (gc_cb_claim) instead of overwriting one
+        // shared slot. Claimed/pinned closures are GC roots, so
+        // a closure that escaped to foreign code survives
+        // collection before its first callback.
         for (i, (_, ty)) in decl.args.iter().take(fixed).enumerate() {
             if let Type::Func(params, ret) = ty {
                 let base = format!("gw_cb_{}_{i}", symbol("", &decl.name));
-                self.line(format!("static gc_rec {base}_closure;"));
+                self.line(format!("static gc_cb_pool {base}_pool;"));
                 let param_list: Vec<String> = params
                     .iter()
                     .enumerate()
@@ -986,20 +991,23 @@ impl<'a> Emitter<'a> {
                         format!("{} gw_a{j}", self.c_abi_type(param))
                     })
                     .collect();
+                let impl_params = if param_list.is_empty() {
+                    "int gw_slot".to_string()
+                } else {
+                    format!("int gw_slot, {}", param_list.join(", "))
+                };
                 self.open(format!(
-                    "static {} {base}({})",
-                    self.c_abi_type(ret),
-                    if param_list.is_empty() {
-                        "void".to_string()
-                    } else {
-                        param_list.join(", ")
-                    }
+                    "static {} {base}_impl({impl_params})",
+                    self.c_abi_type(ret)
                 ));
                 // A foreign FFI thread may enter here before any
-                // spawn: note it before conversion allocates, so
-                // collection stays off (its stack is not scanned).
-                self.line("gc_note_foreign_thread();");
-                let mut call_args = vec![format!("{base}_closure")];
+                // spawn: gc_cb_enter notes it before conversion
+                // allocates, so collection stays off (its stack
+                // is not scanned).
+                self.line(format!(
+                    "gc_rec gw_closure = gc_cb_enter(&{base}_pool, gw_slot);"
+                ));
+                let mut call_args = vec!["gw_closure".to_string()];
                 for (j, param) in params.iter().enumerate() {
                     call_args.push(match param {
                         Type::Str => format!("gc_from_cstr(gw_a{j})"),
@@ -1013,13 +1021,16 @@ impl<'a> Emitter<'a> {
                 let mut param_types = vec!["void *".to_string()];
                 param_types.extend(params.iter().map(|param| c_type(param).to_string()));
                 let call = format!(
-                    "(({} (*)({})) {base}_closure[0].p)({})",
+                    "(({} (*)({})) gw_closure[0].p)({})",
                     c_type(ret),
                     param_types.join(", "),
                     call_args.join(", ")
                 );
                 if **ret == Type::Void {
                     self.line(format!("{call};"));
+                    self.line(format!(
+                        "gc_cb_leave(&{base}_pool, gw_slot);"
+                    ));
                 } else {
                     let converted = match &**ret {
                         Type::Str => format!("gc_cstr_alloc({call})"),
@@ -1030,9 +1041,47 @@ impl<'a> Emitter<'a> {
                         Type::Bool => format!("({call} ? 1 : 0)"),
                         _ => call,
                     };
-                    self.line(format!("return {converted};"));
+                    self.line(format!(
+                        "{} gw_ret = {converted};",
+                        self.c_abi_type(ret)
+                    ));
+                    self.line(format!(
+                        "gc_cb_leave(&{base}_pool, gw_slot);"
+                    ));
+                    self.line("return gw_ret;".to_string());
                 }
                 self.close();
+                let stub_params = if param_list.is_empty() {
+                    "void".to_string()
+                } else {
+                    param_list.join(", ")
+                };
+                let stub_args: Vec<String> = (0..params.len())
+                    .map(|j| format!("gw_a{j}"))
+                    .collect();
+                let mut table = Vec::new();
+                for slot in 0..32 {
+                    let args = if stub_args.is_empty() {
+                        format!("{slot}")
+                    } else {
+                        format!("{slot}, {}", stub_args.join(", "))
+                    };
+                    if **ret == Type::Void {
+                        self.line(format!(
+                            "static void {base}_{slot}({stub_params}) {{ {base}_impl({args}); }}"
+                        ));
+                    } else {
+                        self.line(format!(
+                            "static {} {base}_{slot}({stub_params}) {{ return {base}_impl({args}); }}",
+                            self.c_abi_type(ret)
+                        ));
+                    }
+                    table.push(format!("(void *){base}_{slot}"));
+                }
+                self.line(format!(
+                    "static void *{base}_table[GW_CB_SLOTS] = {{ {} }};",
+                    table.join(", ")
+                ));
             }
         }
         let mut params: Vec<String> = decl
@@ -1083,8 +1132,14 @@ impl<'a> Emitter<'a> {
             symbol("gw_x_", &decl.name),
             wrapper_args
         ));
+        self.line("gc_note_extern_call();".to_string());
+        let has_callback = decl
+            .args
+            .iter()
+            .any(|(_, ty)| matches!(ty, Type::Func(..)));
         let mut call_args = Vec::new();
         let mut frees = Vec::new();
+        let mut releases = Vec::new();
         for (i, (name, ty)) in decl.args.iter().enumerate() {
             let var = if name == "_" {
                 format!("gw_v__discard{i}")
@@ -1105,35 +1160,63 @@ impl<'a> Emitter<'a> {
                 )),
                 Type::Func(..) => {
                     let base = format!("gw_cb_{}_{i}", symbol("", &decl.name));
-                    self.line(format!("{base}_closure = {var};"));
-                    call_args.push(base);
+                    let slot = format!("{base}_slot");
+                    self.line(format!(
+                        "int {slot} = gc_cb_claim(&{base}_pool, {var});"
+                    ));
+                    releases.push(format!(
+                        "gc_cb_release(&{base}_pool, {slot});"
+                    ));
+                    call_args.push(format!(
+                        "(({}) {base}_table[{slot}])",
+                        self.c_abi_type(ty)
+                    ));
                 }
                 _ => call_args.push(var),
             }
         }
+        // With a callback in the signature the foreign side may
+        // retain a str copy and read it on another thread after
+        // this wrapper returns, so pin copies instead of freeing
+        // them; without a callback the call is the only reader.
+        let dispose = |free: &String| {
+            if has_callback {
+                format!("gc_cstr_pin({free});")
+            } else {
+                format!("gc_cstr_free({free});")
+            }
+        };
         let call = format!("{}({})", decl.name, call_args.join(", "));
         if decl.ret == Type::Void {
             self.line(format!("{call};"));
+            for release in &releases {
+                self.line(release.clone());
+            }
             for free in &frees {
-                self.line(format!("gc_cstr_free({free});"));
+                self.line(dispose(free));
             }
             self.close();
             return;
         }
         let tmp = self.fresh();
         self.line(format!("{} {tmp} = {call};", self.c_abi_ret(&decl.ret)));
-        for free in &frees {
-            self.line(format!("gc_cstr_free({free});"));
-        }
         let converted = match &decl.ret {
             Type::Str => format!("gc_from_cstr({tmp})"),
             Type::Bool => format!("{tmp} != 0"),
             Type::Record(name) => {
                 format!("gw_from_struct_{}({tmp})", symbol("", name))
             }
-            _ => tmp,
+            _ => tmp.clone(),
         };
-        self.line(format!("return {converted};"));
+        let out = self.fresh();
+        self.line(format!("{} {out} = {converted};", c_type(&decl.ret)));
+        for release in &releases {
+            self.line(release.clone());
+        }
+        for free in &frees {
+            self.line(dispose(free));
+        }
+        self.line(format!("return {out};"));
         self.close();
     }
 
@@ -2686,7 +2769,13 @@ impl<'a> Emitter<'a> {
                 // record/callback arguments convert here, at the
                 // call site, exactly as the fixed wrapper would.
                 let fixed = decl.args.len().saturating_sub(1);
+                self.line("gc_note_extern_call();".to_string());
+                let has_callback = decl.args[..fixed]
+                    .iter()
+                    .any(|(_, ty)| matches!(ty, Type::Func(..)));
                 let mut call_args = Vec::new();
+                let mut releases = Vec::new();
+                let mut pins = Vec::new();
                 for (i, (arg, value)) in args.iter().zip(&values).enumerate() {
                     let ty = if i < fixed {
                         decl.args[i].1.clone()
@@ -2694,6 +2783,17 @@ impl<'a> Emitter<'a> {
                         self.ty(arg).clone()
                     };
                     call_args.push(match ty {
+                        Type::Str if has_callback => {
+                            // Pin the copy after the call, like
+                            // the fixed wrapper: the foreign side
+                            // may retain it past this call.
+                            let tmp = self.fresh();
+                            self.line(format!(
+                                "char *{tmp} = gc_cstr_alloc({value});"
+                            ));
+                            pins.push(tmp.clone());
+                            tmp
+                        }
                         Type::Str => format!("gc_cstr_alloc({value})"),
                         Type::Bool => format!("({value} ? 1 : 0)"),
                         Type::Record(record) => format!(
@@ -2703,8 +2803,17 @@ impl<'a> Emitter<'a> {
                         Type::Func(..) => {
                             let base =
                                 format!("gw_cb_{}_{i}", symbol("", &decl.name));
-                            self.line(format!("{base}_closure = {value};"));
-                            base
+                            let slot = self.fresh();
+                            self.line(format!(
+                                "int {slot} = gc_cb_claim(&{base}_pool, {value});"
+                            ));
+                            releases.push(format!(
+                                "gc_cb_release(&{base}_pool, {slot});"
+                            ));
+                            format!(
+                                "(({}) {base}_table[{slot}])",
+                                self.c_abi_type(&ty)
+                            )
                         }
                         _ => value.clone(),
                     });
@@ -2712,6 +2821,12 @@ impl<'a> Emitter<'a> {
                 let call = format!("{}({})", decl.name, call_args.join(", "));
                 if decl.ret == Type::Void {
                     self.line(format!("{call};"));
+                    for release in &releases {
+                        self.line(release.clone());
+                    }
+                    for pin in &pins {
+                        self.line(format!("gc_cstr_pin({pin});"));
+                    }
                     return "0".into();
                 }
                 let tmp = self.fresh();
@@ -2719,15 +2834,27 @@ impl<'a> Emitter<'a> {
                     "{} {tmp} = {call};",
                     self.c_abi_ret(&decl.ret)
                 ));
-                return match &decl.ret {
+                let converted = match &decl.ret {
                     Type::Str => format!("gc_from_cstr({tmp})"),
                     Type::Bool => format!("({tmp} != 0)"),
                     Type::Record(record) => format!(
                         "gw_from_struct_{}({tmp})",
                         symbol("", record)
                     ),
-                    _ => tmp,
+                    _ => tmp.clone(),
                 };
+                let out = self.fresh();
+                self.line(format!(
+                    "{} {out} = {converted};",
+                    c_type(&decl.ret)
+                ));
+                for release in &releases {
+                    self.line(release.clone());
+                }
+                for pin in &pins {
+                    self.line(format!("gc_cstr_pin({pin});"));
+                }
+                return out;
             }
             let mut all = vec!["0".to_string()];
             all.extend(values);

@@ -261,13 +261,28 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 - `std:http` hanya HTTP polos. `std:https` klien OpenSSL native;
   program yang memakainya menautkan `libssl.so.3`, program lain
   tetap statis.
-- Callback FFI menangkap lewat satu slot closure per parameter
-  extern, jadi callback tidak reentrant untuk panggilan bersarang
-  ke extern yang sama. Callback bisa berjalan di thread asing
-  buatan library, sebelum spawn apa pun: alokasi lalu memakai
-  jalur tersinkronisasi dan `gc_collect` / `arena_reset` menolak
-  sejak itu, karena stack thread itu tidak pernah dipindai
-  sebagai root.
+- Callback FFI menangkap lewat pool 32 slot trampoline per
+  parameter extern, jadi panggilan bersarang atau bersamaan ke
+  extern yang sama masing-masing menjaga closure-nya sendiri.
+  Callback yang masuk dan selesai selama panggilan dianggap
+  sinkron dan slotnya dibebaskan; yang belum pernah masuk
+  (`atexit`, start routine thread yang belum jalan) atau masih
+  berjalan saat panggilan kembali dipin sebagai root GC, jadi
+  koleksi sebelum callback pertamanya tidak bisa membebaskannya
+  dan `arena_reset` menolak selama ia terpin. Slot terpin
+  dipakai ulang round-robin hanya bila tidak ada slot bebas,
+  jadi paling banyak 32 callback tertahan per parameter yang
+  tetap berbeda; callback yang masuk dan selesai selama
+  panggilan pendaftaran dan juga ditahan untuk panggilan
+  berikutnya tampak sinkron, jadi slotnya bisa dipakai ulang.
+  Salinan `str` yang diberikan ke extern yang juga mengambil
+  callback dipin di ring terbatas, bukan dibebaskan saat
+  kembali, karena sisi asing bisa menahannya. Alokasi tetap
+  tanpa kunci sampai panggilan extern pertama, lalu memakai
+  jalur tersinkronisasi. Callback bisa berjalan di thread asing
+  buatan library, sebelum spawn apa pun: `gc_collect` /
+  `arena_reset` menolak sejak itu, karena stack thread itu
+  tidak pernah dipindai sebagai root.
 - Checker self-hosting adalah subset: import relatif `.gw` diikuti
   transitif, import `pkg:` dicari lewat `.gw-packages` ke atas
   seperti compiler, modul `std:` yang dikenal mendaftarkan

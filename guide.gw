@@ -52,7 +52,9 @@ print(args())
 // extern fn strcmp(a, b: str) -> int (no lib name = libc). Types: int/float/bool/str/ptr, plain
 // record structs by value, fn callbacks, varargs (...args: ptr); return also +void/record.
 // int return = C int; str = NUL-terminated copy, return copied (NULL->""). A callback captures
-// through one closure slot per extern parameter, so it is not reentrant on the same extern.
+// through a pool of 32 trampoline slots per extern parameter, so nested or concurrent
+// calls to the same extern each keep their own closure; a retained callback (atexit,
+// thread start) is pinned as a GC root until its slot is reused round-robin.
 // ptr_alloc/ptr_read_int/ptr_write_byte/ptr_is_null/str_ptr/ptr_str and friends move raw memory.
 // Programs that CALL extern functions are built with the system cc + its library (dynamic, not static standalone).
 print(len("héllo🌏")) // len(str) O(1): codepoint count cached in the string struct
