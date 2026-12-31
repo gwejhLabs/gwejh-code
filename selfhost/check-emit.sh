@@ -6,8 +6,9 @@
 # maps of scalar/optional-scalar arrays, arrays of maps
 # ([{str: int}]), optional/result containers, ?. access, pkg:
 # imports, FFI link markers, effects, str? and Record?
-# some/none/??/is_none, async/spawn returning int/str/bool/void
-# (spawn closures may assign captures), bool/float channels,
+# some/none/??/is_none, async/spawn returning any supported type
+# (spawn closures may assign captures), channels of any
+# supported element type, maps of optional functions,
 # float match, throw/catch of float/bool, generic tuple/fn-type/
 # method-type/default/optional-record patterns, maps of optional
 # records, and the GC/arena builtins (58-gc-arena.gw asserts only

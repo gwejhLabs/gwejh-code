@@ -207,12 +207,11 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
             }
             register_record_type(mono, ctx.ret_type)
             collect_signature(ctx, ctx.ret_type)
-            if async && ctx.ret_type != "int" &&
-                ctx.ret_type != "str" && ctx.ret_type != "bool" &&
-                ctx.ret_type != "void" {
+            if async && ctx.ret_type != "void" &&
+                !supported_type(ctx.ret_type, ctx) {
                 return emit_fail("async fn " + name +
-                    " must return int, str, bool, or void, not " +
-                    ctx.ret_type)
+                    " return type " + display_type(ctx.ret_type) +
+                    " is outside the emit subset")
             }
         } else if kid.kind == "needs" {
             continue
@@ -283,9 +282,14 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
         "(void *p) { " + task_ty + " *task = (" + task_ty +
         " *)p; " + decl_of(future_ty, "future", ctx) +
         " = task->future; " + unpack + "free(task); " +
-        (ctx.ret_type == "void" ? "" : "future->value = ") +
-        impl_name + "(" +
-        join(param_cnames, ", ") + "); " +
+        (ctx.ret_type == "void" ?
+            impl_name + "(" + join(param_cnames, ", ") + "); " :
+            future_suffix(future_ty) == "box" ?
+            "future->value = " + box_code(ctx.ret_type,
+                impl_name + "(" + join(param_cnames, ", ") + ")",
+                ctx) + "; " :
+            "future->value = " + impl_name + "(" +
+            join(param_cnames, ", ") + "); ") +
         "gw_future_finish(future); return NULL; }\n"
     out = out + decl_of(future_ty, c_name, ctx) + "(" +
         (len(params) == 0 ? "void" : join(params, ", ")) +

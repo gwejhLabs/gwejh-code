@@ -169,9 +169,17 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
     if is_scalar_type(ty) || ty == "str?" || ty == "void" ||
         ty == "ptr" || ty == "Queue" || ty == "bytes" ||
         ty == "Json" ||
-        ty == "" || is_enum_type(ty) || is_future_type(ty) ||
-        is_channel_type(ty) {
+        ty == "" || is_enum_type(ty) {
         return true
+    }
+    if is_future_type(ty) {
+        let inner = inner_type(ty)
+        return inner == "void" || supported_type(inner, ctx)
+    }
+    if is_channel_type(ty) {
+        let inner = inner_type(ty)
+        return inner != "void" && inner != "" &&
+            supported_type(inner, ctx)
     }
     if is_any_optional_type(ty, ctx) { return true }
     if is_result_type(ty) {
@@ -222,6 +230,8 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
             is_optional_type(value) || is_optional_enum_type(value) ||
             is_optional_record_type(value, ctx) ||
             is_optional_generic_record_type(value, ctx) ||
+            (is_optional_fn_type(value) &&
+                supported_type(value, ctx)) ||
             is_scalar_result_type(value)
     }
     if is_tuple_type(ty) {
@@ -362,10 +372,14 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
         supported_type(gw_type, ctx) {
         return c_record_name(gw_type)
     }
-    if gw_type == "Future[int]" { return "GwFutureI *" }
-    if gw_type == "Future[str]" { return "GwFutureS *" }
-    if gw_type == "Future[bool]" { return "GwFutureB *" }
-    if gw_type == "Future[void]" { return "GwFutureV *" }
+    if is_future_type(gw_type) && supported_type(gw_type, ctx) {
+        let inner = inner_type(gw_type)
+        if inner == "int" { return "GwFutureI *" }
+        if inner == "str" { return "GwFutureS *" }
+        if inner == "bool" { return "GwFutureB *" }
+        if inner == "void" { return "GwFutureV *" }
+        return "GwFutureBox *"
+    }
     if is_optional_record_type(gw_type, ctx) {
         return "GwRec_" + optional_base(gw_type) + " *"
     }
@@ -376,14 +390,21 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
     if is_optional_fn_type(gw_type) {
         return "GwOptFn_" + type_mangle(optional_base(gw_type))
     }
+    if is_boxed_optional_type(gw_type, ctx) {
+        return "GwOpt_" + type_mangle(gw_type)
+    }
     if is_ptr_optional_type(gw_type, ctx) ||
         is_len_optional_type(gw_type, ctx) {
         return c_type(optional_base(gw_type), ctx)
     }
-    if gw_type == "Channel[int]" { return "GwChanI *" }
-    if gw_type == "Channel[str]" { return "GwChanS *" }
-    if gw_type == "Channel[bool]" { return "GwChanB *" }
-    if gw_type == "Channel[float]" { return "GwChanF *" }
+    if is_channel_type(gw_type) && supported_type(gw_type, ctx) {
+        let inner = inner_type(gw_type)
+        if inner == "int" { return "GwChanI *" }
+        if inner == "str" { return "GwChanS *" }
+        if inner == "bool" { return "GwChanB *" }
+        if inner == "float" { return "GwChanF *" }
+        return "GwChanBox *"
+    }
     if is_object_record_type(gw_type, ctx) {
         return "GwObj_" + gw_type + " *"
     }
@@ -434,6 +455,10 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
         if is_optional_generic_record_type(mvalue, ctx) {
             return "GwMapOptRec_" +
                 mangle_type(optional_base(mvalue))
+        }
+        if is_optional_fn_type(mvalue) {
+            return "GwMapOptFn_" +
+                type_mangle(optional_base(mvalue))
         }
         if is_optional_type(mvalue) {
             return "GwMapOpt" +

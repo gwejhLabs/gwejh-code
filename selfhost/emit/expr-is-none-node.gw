@@ -417,26 +417,33 @@ if map_has(ctx.externs, name) {
         if name == "sleep_ms" || name == "yield_now" {
             return "void"
         }
-        if name == "channel[int]" { return "Channel[int]" }
-        if name == "channel[str]" { return "Channel[str]" }
-        if name == "channel[bool]" { return "Channel[bool]" }
-        if name == "channel[float]" { return "Channel[float]" }
+        if starts_with(name, "channel[") && ends_with(name, "]") {
+            let elem = subst_type(normalize_type(
+                substr(name, 8, len(name) - 1), ctx.enums),
+                ctx.subst)
+            return "Channel[" + elem + "]"
+        }
         if name == "select_recv" {
             if len(node.kids) < 2 { return "" }
             let base = node_type(node.kids[0], ctx)
             if !is_channel_type(base) { return "" }
-            return "(int, " + inner_type(base) + "?)"
+            return "(int, " + opt_type_of(inner_type(base)) + ")"
         }
         if name == "spawn" {
             if len(node.kids) != 1 || node.kids[0].kind != "var" {
                 return ""
             }
             let target = node_rest(node.kids[0])
+            if is_lambda_name(target) &&
+                map_has(ctx.info.lambda_types, target) {
+                return "Future[" +
+                    fn_return_type(ctx.info.lambda_types[target]) +
+                    "]"
+            }
             if !map_has(ctx.fn_rets, target) { return "" }
             let ret = ctx.fn_rets[target]
             if is_future_type(ret) { return ret }
-            if ret == "int" || ret == "str" || ret == "bool" ||
-                ret == "void" {
+            if ret == "void" || supported_type(ret, ctx) {
                 return "Future[" + ret + "]"
             }
             return ""

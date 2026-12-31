@@ -381,20 +381,34 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
         return emit_fail("future method " + method +
             " (methods: ready, wait; use await for the value)")
     }
-    if !is_channel_type(base) {
+    if !is_channel_type(base) || !supported_type(base, ctx) {
         return emit_fail("method " + method +
-            " only supports Channel[int]/[str]/[bool]/[float], not " + base)
+            " needs a supported Channel[T], not " +
+            display_type(base))
     }
-    let sfx = async_suffix(base)
+    let sfx = channel_suffix(base)
+    let elem = inner_type(base)
+    collect_signature(ctx, base)
     if method == "send" {
         if len(node.kids) != 2 {
             return emit_fail("channel send needs one argument")
         }
-        if !kind_fits(inner_type(base), node.kids[1], ctx) {
-            return emit_fail("channel send needs " + inner_type(base))
+        if !kind_fits(elem, node.kids[1], ctx) {
+            return emit_fail("channel send needs " +
+                display_type(elem))
         }
-        return emit_call2("gw_chan_send_" + sfx, node.kids[0], base,
-            node.kids[1], inner_type(base), ctx)
+        if sfx != "box" {
+            return emit_call2("gw_chan_send_" + sfx, node.kids[0],
+                base, node.kids[1], elem, ctx)
+        }
+        let chan_tmp = fresh(ctx, "ch")
+        let val_tmp = fresh(ctx, "v")
+        return "({ " + decl_of(base, chan_tmp, ctx) + " = " +
+            emit_expr_want(node.kids[0], ctx, base) + "; " +
+            decl_of(elem, val_tmp, ctx) + " = " +
+            emit_expr_want(node.kids[1], ctx, elem) +
+            "; gw_chan_send_box(" + chan_tmp + ", " +
+            box_code(elem, val_tmp, ctx) + "); })"
     }
     if method == "close" {
         // The checker and native runtime accept and ignore
@@ -407,6 +421,22 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
         if len(node.kids) != 1 {
             return emit_fail("channel " + method + " takes no argument")
         }
+        if sfx == "box" && method == "recv" {
+            return unbox_code(elem, "gw_chan_recv_box(" +
+                emit_expr_want(node.kids[0], ctx, base) + ")", ctx)
+        }
+        if sfx == "box" && method == "try_recv" {
+            let opt_ty = opt_type_of(elem)
+            collect_signature(ctx, opt_ty)
+            let box_tmp = fresh(ctx, "box")
+            return "({ void *" + box_tmp +
+                " = gw_chan_try_recv_box(" +
+                emit_expr_want(node.kids[0], ctx, base) + "); " +
+                box_tmp + " ? " +
+                wrap_optional_code(opt_ty,
+                    unbox_code(elem, box_tmp, ctx), ctx) +
+                " : " + none_code(opt_ty, ctx) + "; })"
+        }
         return "gw_chan_" + method + "_" + sfx + "(" +
             emit_expr_want(node.kids[0], ctx, base) + ")"
     }
@@ -417,8 +447,24 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
         if node_type(node.kids[1], ctx) != "int" {
             return emit_fail("channel recv_timeout needs int")
         }
-        return emit_call2("gw_chan_recv_timeout_" + sfx,
-            node.kids[0], base, node.kids[1], "int", ctx)
+        if sfx != "box" {
+            return emit_call2("gw_chan_recv_timeout_" + sfx,
+                node.kids[0], base, node.kids[1], "int", ctx)
+        }
+        let opt_ty = opt_type_of(elem)
+        collect_signature(ctx, opt_ty)
+        let chan_tmp = fresh(ctx, "ch")
+        let ms_tmp = fresh(ctx, "ms")
+        let box_tmp = fresh(ctx, "box")
+        return "({ " + decl_of(base, chan_tmp, ctx) + " = " +
+            emit_expr_want(node.kids[0], ctx, base) +
+            "; long long " + ms_tmp + " = " +
+            emit_expr_want(node.kids[1], ctx, "int") +
+            "; void *" + box_tmp + " = gw_chan_recv_timeout_box(" +
+            chan_tmp + ", " + ms_tmp + "); " + box_tmp + " ? " +
+            wrap_optional_code(opt_ty,
+                unbox_code(elem, box_tmp, ctx), ctx) +
+            " : " + none_code(opt_ty, ctx) + "; })"
     }
     return emit_fail("channel method " + method +
         " (methods: send, recv, try_recv, recv_timeout, len, close)")
@@ -485,7 +531,8 @@ fn collect_used(node: Node, ctx: EmitCtx, excluded: [str],
             return out
         }
         if name != "none" && !name_list_has(excluded, name) &&
-            !map_has(ctx.fn_rets, name) && !map_has(seen, name) {
+            !map_has(ctx.fn_rets, name) &&
+            !map_has(ctx.enums, name) && !map_has(seen, name) {
             seen[name] = "1"
             out = append(out, name)
         }
@@ -507,9 +554,9 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
             "and a timeout_ms")
     }
     let base = node_type(node.kids[0], ctx)
-    if !is_channel_type(base) {
-        return emit_fail("select_recv only supports " +
-            "Channel[int]/[str]/[bool]/[float], not " + base)
+    if !is_channel_type(base) || !supported_type(base, ctx) {
+        return emit_fail("select_recv needs supported " +
+            "Channel[T] channels, not " + display_type(base))
     }
     let count = len(node.kids) - 1
     let i = 1
@@ -525,8 +572,10 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
         return emit_fail("select_recv timeout_ms needs int")
     }
     let elem = inner_type(base)
-    let tuple_ty = "(int, " + elem + "?)"
+    let opt_ty = opt_type_of(elem)
+    let tuple_ty = "(int, " + opt_ty + ")"
     register_type(ctx, tuple_ty)
+    collect_signature(ctx, base)
     let chans = fresh(ctx, "sel")
     let out_tmp = fresh(ctx, "v")
     let index = fresh(ctx, "i")
@@ -540,9 +589,24 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
         code = code + emit_expr_want(node.kids[i], ctx, base)
         i += 1
     }
+    if channel_suffix(base) == "box" {
+        code = code + "}; void *" + out_tmp + " = NULL; long long " +
+            index + " = gw_chan_select_box(" + chans + ", " +
+            str(count) + "LL, " +
+            emit_expr_want(node.kids[count], ctx, "int") + ", &" +
+            out_tmp + "); if (" + index + " == -2) " +
+            "gw_throw_str(\"recv on closed channel\"); " +
+            decl_of(opt_ty, opt_tmp, ctx) + " = " + index +
+            " >= 0 ? " +
+            wrap_optional_code(opt_ty,
+                unbox_code(elem, out_tmp, ctx), ctx) +
+            " : " + none_code(opt_ty, ctx) + "; "
+        return code + "(" + tuple_c_name(tuple_ty) + "){" + index +
+            ", " + opt_tmp + "}; })"
+    }
     code = code + "}; " + decl_of(elem, out_tmp, ctx) + " = " +
         (elem == "str" ? "NULL" : "0") + "; long long " + index +
-        " = gw_chan_select_" + async_suffix(base) + "(" + chans +
+        " = gw_chan_select_" + channel_suffix(base) + "(" + chans +
         ", " + str(count) + "LL, " +
         emit_expr_want(node.kids[count], ctx, "int") + ", &" +
         out_tmp + "); if (" + index + " == -2) " +
@@ -551,7 +615,7 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
         code = code + "const char *" + opt_tmp + " = " + index +
             " >= 0 ? " + out_tmp + " : NULL; "
     } else {
-        code = code + decl_of(opt_type_of(elem), opt_tmp, ctx) + "; " +
+        code = code + decl_of(opt_ty, opt_tmp, ctx) + "; " +
             opt_tmp + ".has = " + index + " >= 0; " + opt_tmp +
             ".val = " + out_tmp + "; "
     }

@@ -7,7 +7,10 @@
 
 import "../parselib.gw"
 
-// Futures (int/str/bool/void) and channels for subset async:
+// Futures and channels for subset async: scalar element types
+// keep dedicated structs, every other element type rides boxed
+// in a void* heap copy (GwFutureBox / GwChanBox), unwrapped at
+// the await/recv site where the element C type is known:
 // thread and result; await join once saja. Every future also
 // carries a mutex/cond/done head (same layout in all four
 // structs, so the head helpers take GwFutureHead *) so
@@ -39,6 +42,9 @@ fn async_helpers() -> str {
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
         "int value; } GwFutureV;\n"
+    out = out + "typedef struct { pthread_t thread; int joined; " +
+        "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
+        "void *value; } GwFutureBox;\n"
     out = out + "static __attribute__((unused)) void " +
         "gw_future_init(void *p) { GwFutureHead *f = " +
         "(GwFutureHead *)p; f->joined = 0; f->done = 0; " +
@@ -113,6 +119,12 @@ fn async_helpers() -> str {
         "pthread_join(f->thread, NULL); }
 }
 "
+    out = out + "static __attribute__((unused)) void *gw_await_box(GwFutureBox *f) {\n" +
+        "    if (!f) { fflush(stdout); fprintf(stderr, " +
+        "\"await of completed future\\n\"); exit(1); }\n" +
+        "    if (!f->joined) { f->joined = 1; " +
+        "pthread_join(f->thread, NULL); }\n" +
+        "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) void gw_sleep_ms(long long ms) {\n" +
         "    if (ms <= 0) return;\n" +
         "    struct timespec ts; ts.tv_sec = ms / 1000;\n" +
@@ -137,17 +149,22 @@ fn async_helpers() -> str {
         "GwOptB", "0")
     out = out + chan_helpers("f", "GwChanF", "double",
         "GwOptF", "0")
+    out = out + chan_helpers("box", "GwChanBox", "void *",
+        "void *", "NULL")
     return out
 }
 
 fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
     zero: str) -> str {
     // The optional result: GwOptI/B/F {has, val}, or a bare
-    // pointer for str? (NULL is none), matching c_type.
-    let wrap = sfx == "s" ?
+    // pointer for str? (NULL is none), matching c_type. The
+    // boxed channel returns the bare box pointer (NULL is none;
+    // a real box is a malloc copy, never NULL) and the call site
+    // wraps the unwrapped value in the element optional type.
+    let wrap = sfx == "s" || sfx == "box" ?
         "return v;" :
         opt + " r; r.has = 1; r.val = v; return r;"
-    let none_ret = sfx == "s" ?
+    let none_ret = sfx == "s" || sfx == "box" ?
         "return NULL;" :
         opt + " r; r.has = 0; r.val = " + zero + "; return r;"
     let out = "typedef struct { pthread_mutex_t mutex; " +

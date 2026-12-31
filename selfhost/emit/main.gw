@@ -907,10 +907,12 @@ fn emit_program(entry_path: str) -> str {
     for name in fn_names {
         if is_lambda_name(name) { continue }
         if map_has(ctx.fn_async, name) {
-            if !is_future_type(ctx.fn_rets[name]) {
+            if !is_future_type(ctx.fn_rets[name]) ||
+                !supported_type(ctx.fn_rets[name], ctx) {
                 emit_fail("async fn " + name +
-                    " must return int, str, bool, or void, not " +
-                    inner_type(ctx.fn_rets[name]))
+                    " return type " +
+                    display_type(inner_type(ctx.fn_rets[name])) +
+                    " is outside the emit subset")
             }
             let types: [str] = []
             if ctx.fn_params[name] != "" {

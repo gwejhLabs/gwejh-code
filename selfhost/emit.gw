@@ -7,12 +7,15 @@
 // generics (tuple, fn-type, map, optional, and result type
 // patterns, method type parameters, default parameters, optional
 // generic records), optional function values (??, is_none,
-// if-let, unwrap_or, len, equality, in arrays, tuples, and
-// generic record fields), match over float, GC/arena builtins
-// (arena_mark/reset/used, gc_collect/stats/set_threshold over the
+// if-let, unwrap_or, len, equality, in arrays, tuples, generic
+// record fields, and as map values), match over float, GC/arena
+// builtins (arena_mark/reset/used, gc_collect/stats/set_threshold
+// over the
 // emitted mark-sweep heap; byte counts are implementation-defined),
-// async/spawn/channel (int, str, bool, and float channels; spawn
-// closures may assign captured variables through shared cells),
+// async/spawn/channel over any supported element or return type
+// (scalar forms keep dedicated structs, other values ride boxed
+// in a heap copy; spawn closures may assign captured variables
+// through shared cells),
 // comprehensions and
 // sum/min/max reductions, move/borrow markers, cumsum/range and
 // clock builtins, inferred return types for functions declared
@@ -53,10 +56,8 @@
 // header, before the generic record typedefs), nested optionals
 // through ?. on an already-optional field or result, FFI
 // generic records as a direct return, generic records with
-// non-scalar fields, recursive records, interfaces, a fn
-// returned from C, spawn closures returning anything but int,
-// str, bool, or void, channels of non-scalar element types, and
-// maps whose value type is an optional function. After a thread has been spawned, gc_collect
+// non-scalar fields, recursive records, interfaces, and a fn
+// returned from C. After a thread has been spawned, gc_collect
 // returns -1 and arena_reset refuses, because the emitted heap
 // cannot scan other threads' stacks. See the reject/ and
 // reject-invalid/ case folders for the exact boundary.

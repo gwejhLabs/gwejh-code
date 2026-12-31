@@ -1,0 +1,51 @@
+// Maps whose value type is an optional function, arising from
+// first_opt over a function array and from none. Lookup, call
+// through ?? and if-let, mutation, merge, values, equality by
+// closure identity, and nesting in maps, arrays, and tuples.
+fn seven() -> int = 7
+let m = {"a": first_opt([fn() -> int = 7]), "b": none}
+print(len(m), is_none(m["b"]))
+let f = m["a"]
+print((f ?? fn() -> int = 0)())
+if let g = m["a"] { print(g()) }
+print((m["b"] ?? seven)())
+m["c"] = first_opt([fn() -> int = 8])
+print(len(m), (m["c"] ?? seven)())
+for k in m { print(k) }
+print(map_has(m, "a"), map_has(m, "z"))
+let fallback = first_opt([fn() -> int = 1])
+print((map_get(m, "z", fallback) ?? seven)())
+let values = map_values(m)
+print(len(values), is_none(values[1]))
+let merged = map_merge(m, {"d": first_opt([fn() -> int = 9])})
+print(len(merged), (merged["d"] ?? seven)())
+print(map_del(merged, "d"), len(merged))
+let same = m
+print(m == same)
+let other = {"a": first_opt([fn() -> int = 7]), "b": none,
+    "c": first_opt([fn() -> int = 8])}
+print(m == other)
+let empty = {"a": first_opt([fn() -> int = 0]), "b": none}
+print(empty == empty)
+let none_map = {"x": first_opt([fn() -> int = 1])}
+none_map["x"] = none
+print(none_map)
+print(str(none_map))
+let nested = {"outer": m}
+print((nested["outer"]["a"] ?? seven)())
+let listed = [m, none_map]
+print(len(listed), is_none(listed[1]["x"]))
+fn make_handlers() {
+    return {"a": first_opt([fn() -> int = 10])}
+}
+print((make_handlers()["a"] ?? seven)())
+let pair = (m, 1)
+print((pair[0]["a"] ?? seven)(), pair[1])
+fn pick[T](handlers: {str: T}, key: str) -> T {
+    return handlers[key]
+}
+print((pick(m, "a") ?? seven)())
+let makers = {"a": first_opt([fn(n: int) -> [int] {
+    return [n, n + 1]
+}])}
+print((makers["a"] ?? fn(n: int) -> [int] { return [0] })(5))

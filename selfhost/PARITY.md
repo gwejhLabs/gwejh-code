@@ -37,12 +37,35 @@ agree=49 disagree=0. Still a subset, not 100% self-hosting:
 the payload is a companion directory, not embedded in
 `gwc`, and payload builds get no optimization or stripping;
 a serve+client pair in one Wasm program needs a second
-thread (shared-memory redesign); the emitter rejects
-clearly spawn closures returning anything but int, str,
-bool, or void, channels of non-scalar element types, and
-maps whose value type is an optional function. The lane
+thread (shared-memory redesign). The lane
 records below fed this merge; the 1.8.0 measurement follows
 them.
+
+Lane gw183-a record (2026-12-31, base `9b6a41a`, the 1.8.1
+tree; not merged, not released, seed not refreshed): the three
+emitter rejects named above are closed. Spawn closures, named
+functions, and async functions may return any supported type,
+and channels may carry any supported element type: scalar forms
+keep their dedicated C structs, other values ride boxed in a
+heap copy (`GwFutureBox`/`GwChanBox`) unwrapped at the
+await/recv site, with try_recv/recv_timeout/select_recv wrapping
+the element optional type (a boxed `{has, val}` optional covers
+bases with no dedicated representation, such as tuples and
+another optional). Generic `Future[T]`/`Channel[T]` patterns
+unify, substitute, and check like other containers. Maps whose
+value type is an optional function get their own helper set
+(lookup, put, merge, values, identity equality, `[<fn>]`/`[]`
+container print), including nested maps, arrays of such maps,
+and functions returning arrays. A fn type returning an array is
+no longer misread as a generic record. Cases
+81-spawn-non-scalar, 82-channel-non-scalar, and
+83-map-optional-fn cover the three; `sh selfhost/check-emit.sh`
+passes (122 positive cases match `gw run` byte for byte, 33
+negative cases rejected clearly), and the emitter still emits
+itself to C that passes `cc -fsyntax-only`. Remaining known
+gaps, rejected clearly: async generic functions, futures and
+channels nested in record fields or containers, and
+`channel[void]`.
 
 Lane gw181-d record (2026-12-31, base `32f82f5`, the merged
 1.8.0 tree; not merged, not released, seed not refreshed --
