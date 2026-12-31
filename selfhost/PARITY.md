@@ -1,5 +1,57 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the 1.9.1 tree (the 1.9.0 release
+`97cf38e` plus five queued lanes: gw190-emit `ef11780`
+merged as `cc6af33` with its emit cases renumbered
+101-103 and the heap-pointer optional-generic handling
+superseding the by-value GwOptRec form, gw190-payload
+`d1045be` merged clean as `702fc2a`, gw191-seed
+`b707ff6` merged clean as `c030fd4`, gw191-examples
+`e8958d8` merged as `5778fd1` with its PARITY record
+unioned and its emit case renumbered 104, and
+gw192-expansion `2b1c17b` merged as `80733a4` with
+the two expanding-generic guards unified at the stricter
+E216 limits (emit type depth 20, registry key 1024
+bytes, instantiation count 128, registry 16384 bytes, one
+shared message), plus two integration fixes: `52c125e`
+the generic-record alias case sends a fresh box through
+channel/spawn, since E233 forbids using a sent alias, and
+`c630bbe` payload runtime pruning survives the https
+dlsym loader, refusing only when a string literal names
+a runtime function): the related suites pass on the
+merged tree, run one at a time. `cargo test` passes 158
+tests. `sh selfhost/check.sh` passes (lexer ok; parser
+157 files byte-identical to `gw ast`, 5 broken files
+rejected the same; checker parse diagnostics and parser
+residuals match; checker 412 cases agree; emit corpus
+143 positive cases match `gw run` exactly, 39 negative
+cases rejected clearly; emitter fixed point stage2.c ==
+stage3.c at 2,811,118 bytes, stage1.c matching as well),
+and `sh selfhost/check-emit.sh` passes the same corpus
+standalone. `sh selfhost/check-driver.sh` passes (29
+cases). `GW_PARITY_TIMEOUT=30 sh
+selfhost/measure-parity.sh` measures all 49 examples:
+emitter pass=49 reject=0 wrong=0 skip=0, checker
+agree=49 disagree=0. `sh selfhost/check-gwc.sh`
+reaches the unified gwc fixed point (B checks, builds,
+and runs without Rust). `sh selfhost/check-payload.sh
+./gwc` passes on the seed-built gwc: one embedded file
+alone builds and runs with no system cc, the fixture
+payload build is 52,708 bytes pruned and 36,612 bytes
+stripped on --release, and the companion/named/cc
+fallbacks and static musl results behave as documented.
+The seed was refreshed from the merged tree, so its
+provenance commit is the integration fix `c630bbe`;
+seed C is 5,787,544 bytes, 894,586 gzipped, the
+candidate re-emits itself byte-identically, `make
+seed-check` passes (fixed point, self-build, and
+fixture verified, no Rust invoked), and `make
+seed-no-cc-check` passes (the payload TinyCC compiles
+the seed and the result self-builds through the payload
+with no cc, gzip, tar, make, or Rust on PATH). Suites
+not rerun for this release keep their earlier
+measurements below.
+
 Measured 2026-12-31 on the 1.9.0 tree (the 1.8.9 release
 `161776e` plus four lanes based on 1.8.7 `0c1c7ba`:
 gw190-parser `a93252d` merged clean as `4a0cfb8`,
