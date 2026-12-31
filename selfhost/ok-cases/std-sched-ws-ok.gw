@@ -1,0 +1,4 @@
+import "std:ws"
+print(ws_sched_frame(1, bytes("x")), ws_byte(65))
+let conn: WsSchedConn? = none
+print(conn?.fd)

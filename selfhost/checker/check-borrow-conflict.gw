@@ -339,6 +339,15 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if kind == "if-ok" && is_result_ty(source) {
             bound = result_ok_ty(source)
         }
+        if known(source) && !has_type_var_c(c, source)
+            && bound == "unknown" {
+            c.err_pos = node.kids[0].pos
+            if kind == "if-let" {
+                check_fail(c, "if let needs an optional T?, got "
+                    + source)
+            }
+            check_fail(c, "if ok needs a result T!, got " + source)
+        }
         let before_moved = c.moved
         let before_maybe = c.maybe_moved
         let before_aliases = c.aliases

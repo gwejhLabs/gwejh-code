@@ -1,0 +1,2 @@
+fn g() { print(1) }
+assert_eq(g(), g())

@@ -55,6 +55,22 @@ and the candidate re-emits itself byte-identically.
 Suites not rerun for this release keep their earlier
 measurements below.
 
+Checker unknown-builtin lane (based on 1.8.7 `0c1c7ba`):
+every Rust builtin name is in the self-hosted table or
+special-cased (spawn/channel/select_recv/append/unwrap_or),
+and a 3,705-probe differential sweep over builtin arity and
+argument shapes found no verdict differences. The holes
+closed were unknown-typed paths around the table:
+comprehension/reduce sources are now checked as array-or-map
+with map keys bound as `str`, `Future.await()` and `?.` on a
+non-optional Channel/Future are rejected like Rust,
+`assert_eq`/`format` reject void values, `if let`/`if ok`
+reject non-optional/non-result sources, and the std:http /
+std:ws scheduler functions and records
+(http_sched_*/ws_sched_*/HttpSchedConn/WsSchedConn) joined
+the std signature table. Ten reject cases and four ok cases
+cover these in `cases/` and `ok-cases/`.
+
 Measured 2026-12-31 on the 1.8.7 tree (the 1.8.6 release
 `662aa61` plus lane gw188-parser `9881df1`, based on the
 1.8.5 tree, merged clean as `ea29320`): the related suites
