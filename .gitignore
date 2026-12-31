@@ -12,3 +12,5 @@ whatsmeow/
 *.bak-*
 
 /gwc
+/gwc-payload/
+/gwc-embedded

@@ -61,9 +61,15 @@ but Linux x86-64 remains the reference platform.
 There are two ways to build a compiler from source. The
 self-hosted `gwc` needs no Rust at all: the repository carries a
 checked-in C seed (`selfhost/seed/`, the C that `gwc` emits for
-its own source, with SHA-256 sums), and `cc` plus `gzip` build
-it, after which it rebuilds itself and must re-emit the seed
-byte-identically. That path is proven on Linux; a macOS
+its own source, with SHA-256 sums), and a system `cc` builds
+it (`gzip` is optional; `python3` or `perl` decompress the
+seed without it), after which it rebuilds itself and must
+re-emit the seed byte-identically. With a TinyCC/musl payload
+already at hand -- built once with a `cc`, or extracted from a
+release `gwc` -- `seed-build.sh --no-cc` bootstraps with no
+system `cc` at all: the payload TinyCC compiles the seed and
+`gwc` self-builds through it (`make seed-no-cc-check` proves
+it in a `PATH` with no `cc`/`gzip`/`tar` present). That path is proven on Linux; a macOS
 seed CI job runs the same proof and a Windows job probes
 the guarded GC root scan, neither yet verified on a
 runner (see `selfhost/seed/README.md`). `gwc` is not a
@@ -88,7 +94,7 @@ remaining dependencies.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make seed       # ./gwc, built from the C seed with cc only
+make seed       # ./gwc, built from the C seed (cc, or --no-cc via a payload)
 ./gwc check examples/stock.gw
 ./gwc run examples/stock.gw
 ```
