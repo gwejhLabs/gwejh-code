@@ -1,0 +1,4 @@
+let total = 0
+let f = spawn(fn() -> int { sleep_ms(50); return total })
+total = 41
+print(await f)

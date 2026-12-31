@@ -1,0 +1,7 @@
+import "std:http"
+record Counter { n: int }
+let counter = Counter{n: 0}
+print(http_serve(18931, fn(method: str, path: str) -> str {
+    counter.n += 1
+    return method + path
+}, 1))

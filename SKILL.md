@@ -103,9 +103,13 @@ print(user.greet(), total([1, 2, 3]))
   See `examples/ownership.gw`.
 - Concurrency: `async fn` returns `Future[T]`, `await` waits;
   `spawn(closure)` and `channel[T]()` run worker threads.
-  Writing a variable captured by a spawn closure, or passing a
-  local to an async function that writes it, is a compile-time
-  data-race error (E233); return results or use a channel.
+  Writing a variable captured by a spawn closure, writing it
+  in the enclosing thread before awaiting the spawn/async
+  reader, spawning or calling a stored handler that writes a
+  capture on another thread, using a value after sending it
+  through a channel, or passing a local to an async function
+  that writes it, is a compile-time data-race error (E233);
+  await first, return results, or send a copy/fresh value.
 - Memory: arena allocation plus a tracing collector
   (`gc_collect()`, `gc_stats()`); `arena_mark`/`arena_reset` for
   loop iterations.

@@ -396,7 +396,14 @@ variable inside it — directly, through an alias, or through a
 function or method that writes its parameter — is rejected.
 Passing a local variable to an async function that writes it
 is rejected too, as is spawning a function value whose
-captures cannot be checked. Send results through a channel or
+captures cannot be checked. The enclosing thread must also
+await a spawn/async reader before writing a variable it may
+still be reading, a handler stored in a record, array, map,
+or tuple is checked the same way when it is spawned or called
+on another thread, and a value sent through a channel belongs
+to the receiver: using it again in the sender is rejected
+(rebinding the variable to a fresh value is fine). Send
+results through a channel or
 return them from the closure/async function instead; each
 worker counting into its own local and sending the partial
 total gives an exact sum where a shared counter would race.

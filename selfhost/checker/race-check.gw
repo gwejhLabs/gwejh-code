@@ -9,9 +9,21 @@
 // async function that writes it is rejected too, as is spawning
 // a function value whose captures cannot be checked.
 //
+// A whole-body pass (mode "body", run after ordinary body
+// checking) closes three residual holes, mirroring
+// src/check.rs: the enclosing thread writing a variable
+// while a spawn/async reader may still run (captures stay
+// live until the holding future is awaited), a handler
+// stored in a container or HTTP router and later called or
+// spawned (closure bindings are tracked by path), and a
+// shareable value used after being sent through a channel.
+//
 // Summaries are a may-analysis over every function node: which
-// parameters it may write through and which function parameters
-// it may call, computed to a fixpoint before body checking.
+// parameters it may write through, which function parameters
+// it may call, which parameters escape to another thread or
+// are sent through a channel, and which function parameters
+// it may call on another thread, computed to a fixpoint
+// before body checking.
 // Std functions have no node here; they are treated as reading
 // their arguments but possibly calling a function argument.
 // Std record methods are treated as writing self unless listed
@@ -28,7 +40,16 @@ record RaceWalk {
     params: [str],
     marked_mutated: [str],
     marked_calls: [str],
-    visiting: [str]
+    marked_escaped: [str],
+    marked_sent: [str],
+    marked_spawned: [str],
+    visiting: [str],
+    live: {str: str},
+    holds: {str: str},
+    next_id: int,
+    in_spawn: int,
+    loop_depth: int,
+    pending: [str]
 }
 
 fn race_fail(c: Checker, pos: int, msg: str) -> void {
@@ -47,10 +68,93 @@ fn race_report(c: Checker, w: RaceWalk, pos: int,
         }
         return
     }
-    race_fail(c, pos, "data race: '" + origin
+    race_fail(c, pos, "data race: '" + race_label(origin)
         + "' is captured by spawn and written inside it; send "
         + "the value through a channel or return it from the "
         + "spawn closure instead")
+}
+
+fn race_label(identity: str) -> str {
+    let hash = index_of(identity, "#")
+    if hash > 0 {
+        let rest = substr(identity, hash + 1, len(identity))
+        let digits = true
+        let data = bytes(rest)
+        let bi = 0
+        while bi < len(data) {
+            if data[bi] < 48 || data[bi] > 57 {
+                digits = false
+            }
+            bi += 1
+        }
+        if digits && rest != "" {
+            return substr(identity, 0, hash)
+        }
+    }
+    return identity
+}
+
+fn race_report_live(c: Checker, w: RaceWalk, pos: int,
+    identity: str) -> void {
+    let name = race_label(identity)
+    let kind = map_has(w.live, identity) ? w.live[identity] : ""
+    if kind == "sent" {
+        race_fail(c, pos, "data race: '" + name
+            + "' is used here after it was sent through a "
+            + "channel; the receiving thread may be reading "
+            + "or writing it, so send a copy or a fresh value "
+            + "instead")
+    } else if kind == "async" {
+        race_fail(c, pos, "data race: '" + name
+            + "' is written here while an async function "
+            + "that received it may still be reading it; "
+            + "await the async future before writing '" + name
+            + "', or send the value through a channel instead")
+    } else if kind == "handler" {
+        race_fail(c, pos, "data race: '" + name
+            + "' is written here while a handler that "
+            + "captured it may still be running on another "
+            + "thread; send the value through a channel or "
+            + "return it from the handler instead")
+    } else if kind == "escape" {
+        race_fail(c, pos, "data race: '" + name
+            + "' is written here while another thread that "
+            + "received it may still be reading it; await "
+            + "the future before writing '" + name
+            + "', or send the value through a channel instead")
+    } else {
+        race_fail(c, pos, "data race: '" + name
+            + "' is written here while a spawn closure that "
+            + "captured it may still be reading it; await "
+            + "the spawn future before writing '" + name
+            + "', or send the value through a channel instead")
+    }
+}
+
+fn race_mark_live(w: RaceWalk, identity: str,
+    kind: str) -> void {
+    if w.mode == "summary" {
+        if starts_with(identity, "#") {
+            let index = substr(identity, 1, len(identity))
+            if kind == "sent" {
+                if !(index in w.marked_sent) {
+                    w.marked_sent = append(w.marked_sent, index)
+                }
+            } else if !(index in w.marked_escaped) {
+                w.marked_escaped = append(w.marked_escaped, index)
+            }
+        }
+        return
+    }
+    if w.mode != "body" { return }
+    if !map_has(w.live, identity) || w.live[identity] == ""
+        || kind == "sent" {
+        w.live[identity] = kind
+    }
+    if kind != "sent" && kind != "handler"
+        && !(identity in w.pending) {
+        w.pending = append(w.pending, identity)
+    }
 }
 
 fn race_report_unknown_fn(c: Checker, w: RaceWalk, pos: int,
@@ -58,12 +162,28 @@ fn race_report_unknown_fn(c: Checker, w: RaceWalk, pos: int,
     if w.mode == "summary" {
         let i = 0
         while i < len(w.params) {
-            if w.params[i] == name
-                && !(str(i) in w.marked_calls) {
-                w.marked_calls = append(w.marked_calls, str(i))
+            if w.params[i] == name {
+                if !(str(i) in w.marked_calls) {
+                    w.marked_calls = append(w.marked_calls, str(i))
+                }
+                if w.in_spawn > 0
+                    && !(str(i) in w.marked_spawned) {
+                    w.marked_spawned = append(w.marked_spawned,
+                        str(i))
+                }
             }
             i += 1
         }
+        return
+    }
+    if w.mode == "body" {
+        if len(map_keys(w.live)) == 0 { return }
+        race_fail(c, pos, "data race: '" + name
+            + "' is a function value of unknown origin "
+            + "called while another thread may still be "
+            + "running; its captures cannot be checked, so "
+            + "await the spawn future first or call a closure "
+            + "defined here instead")
         return
     }
     race_fail(c, pos, "data race: '" + name
@@ -172,17 +292,170 @@ fn race_type_of_path(c: Checker, w: RaceWalk, path: str) -> str {
 }
 
 fn race_type_guess(c: Checker, w: RaceWalk, node: Node) -> str {
+    if node.kind == "int" { return "int" }
+    if node.kind == "float" { return "float" }
+    if node.kind == "bool" { return "bool" }
+    if node.kind == "str" || node.kind == "template" {
+        return "str"
+    }
+    if node.kind == "binary" {
+        let op = header_rest(node)
+        if op in ["==", "!=", "<", "<=", ">", ">=", "&&",
+                "||"] {
+            return "bool"
+        }
+        if len(node.kids) > 0 {
+            return race_type_guess(c, w, node.kids[0])
+        }
+        return ""
+    }
+    if node.kind == "unary" {
+        if header_rest(node) == "!" { return "bool" }
+        if len(node.kids) > 0 {
+            return race_type_guess(c, w, node.kids[0])
+        }
+        return ""
+    }
     if node.kind == "record-lit" { return header_rest(node) }
+    if node.kind == "array" && len(node.kids) > 0 {
+        let elem = race_type_guess(c, w, node.kids[0])
+        if elem != "" { return "[" + elem + "]" }
+        return ""
+    }
+    if node.kind == "map" && len(node.kids) > 0
+        && len(node.kids[0].kids) > 1 {
+        let value = race_type_guess(c, w, node.kids[0].kids[1])
+        if value != "" { return "{str: " + value + "}" }
+        return ""
+    }
+    if node.kind == "tuple" {
+        let parts: [str] = []
+        for kid in node.kids {
+            let ty = race_type_guess(c, w, kid)
+            if ty == "" { return "" }
+            parts = append(parts, ty)
+        }
+        return "(" + join(parts, ", ") + ")"
+    }
     if node.kind == "call" {
         let name = header_rest(node)
         if starts_with(name, "channel[") && ends_with(name, "]") {
             return "Channel[" + substr(name, 8, len(name) - 1) + "]"
         }
         if name == "spawn" { return "Future[int]" }
+        if map_has(c.fns, name) {
+            let ret = split(c.fns[name], ";")[0]
+            if map_has(c.fn_async, name)
+                && !starts_with(ret, "Future[") {
+                return "Future[" + ret + "]"
+            }
+            return ret
+        }
+        return ""
+    }
+    if node.kind == "method" || node.kind == "opt-method" {
+        let method = word_at(node.text, 1)
+        if len(node.kids) > 0 {
+            let receiver = race_type_guess(c, w, node.kids[0])
+            if starts_with(receiver, "Channel[")
+                && (method == "recv" || method == "try_recv") {
+                return substr(receiver, 8, len(receiver) - 1)
+            }
+            if starts_with(receiver, "Future[")
+                && (method == "wait" || method == "ready") {
+                return "bool"
+            }
+        }
+        return ""
+    }
+    if node.kind == "await" && len(node.kids) > 0 {
+        let inner = race_type_guess(c, w, node.kids[0])
+        if starts_with(inner, "Future[") {
+            return substr(inner, 7, len(inner) - 1)
+        }
+        return ""
+    }
+    if node.kind == "var"
+        && starts_with(header_rest(node), "__lambda_") {
+        return "fn() -> void"
+    }
+    if (node.kind == "move" || node.kind == "borrow"
+        || node.kind == "choose") && len(node.kids) > 0 {
+        let kid_at = node.kind == "choose" && len(node.kids) > 1
+            ? 1 : 0
+        return race_type_guess(c, w, node.kids[kid_at])
     }
     let path = race_path(node)
     if path != "" { return race_type_of_path(c, w, path) }
     return ""
+}
+
+fn race_identity_of_expr(c: Checker, w: RaceWalk,
+    node: Node) -> str {
+    let path = race_path(node)
+    if path != "" {
+        let ty = race_type_of_path(c, w, path)
+        if ty == "" { ty = race_type_guess(c, w, node) }
+        if starts_with(ty, "Channel[")
+            || starts_with(ty, "Future[") {
+            return ""
+        }
+        if ty != "" && !race_type_may_share(ty) { return "" }
+        if ty == "" {
+            let root = race_root(path)
+            if !(root in w.bound)
+                && !map_has(w.taint, path)
+                && !map_has(w.taint, root) {
+                return ""
+            }
+        }
+        let origin = race_taint_of_path(w, path)
+        if origin != "" { return origin }
+        return race_root(path)
+    }
+    if node.kind == "record-lit" || node.kind == "array"
+        || node.kind == "tuple" {
+        for kid in node.kids {
+            let value = kid
+            if node.kind == "record-lit" && len(kid.kids) > 0 {
+                value = kid.kids[0]
+            }
+            let origin = race_identity_of_expr(c, w, value)
+            if origin != "" { return origin }
+        }
+    }
+    if node.kind == "map" {
+        for entry in node.kids {
+            for kid in entry.kids {
+                let origin = race_identity_of_expr(c, w, kid)
+                if origin != "" { return origin }
+            }
+        }
+    }
+    if node.kind == "move" || node.kind == "borrow" {
+        return race_identity_of_expr(c, w, node.kids[0])
+    }
+    return ""
+}
+
+fn race_check_read(c: Checker, w: RaceWalk, pos: int,
+    node: Node) -> void {
+    if w.mode != "body" { return }
+    let identity = race_identity_of_expr(c, w, node)
+    if identity != "" && map_has(w.live, identity)
+        && w.live[identity] == "sent" {
+        race_report_live(c, w, pos, identity)
+    }
+}
+
+fn race_check_write_path(c: Checker, w: RaceWalk, pos: int,
+    path: str) -> void {
+    if w.mode != "body" { return }
+    let identity = race_taint_of_path(w, path)
+    if identity == "" { identity = race_root(path) }
+    if map_has(w.live, identity) {
+        race_report_live(c, w, pos, identity)
+    }
 }
 
 fn race_binding_of(c: Checker, w: RaceWalk, node: Node) -> str {
@@ -194,19 +467,90 @@ fn race_binding_of(c: Checker, w: RaceWalk, node: Node) -> str {
             return name
         }
         if map_has(w.closures, name) { return w.closures[name] }
+        return "?"
+    }
+    let path = race_path(node)
+    if path != "" && map_has(w.closures, path) {
+        return w.closures[path]
     }
     return "?"
+}
+
+fn race_store_binding(w: RaceWalk, path: str,
+    binding: str) -> void {
+    for item in split(binding, ";") {
+        if item == "" { continue }
+        if map_has(w.closures, path) && w.closures[path] != "" {
+            if !(item in split(w.closures[path], ";")) {
+                w.closures[path] = w.closures[path] + ";" + item
+            }
+        } else {
+            w.closures[path] = item
+        }
+    }
+}
+
+fn race_store_container(c: Checker, w: RaceWalk, path: str,
+    node: Node) -> void {
+    if node.kind == "record-lit" {
+        for kid in node.kids {
+            if len(kid.kids) > 0 {
+                race_store_value(c, w,
+                    path + "." + header_rest(kid), kid.kids[0])
+            }
+        }
+    } else if node.kind == "array" || node.kind == "tuple" {
+        for kid in node.kids {
+            race_store_value(c, w, path + ".*", kid)
+        }
+    } else if node.kind == "map" {
+        for entry in node.kids {
+            if len(entry.kids) > 1 {
+                race_store_value(c, w, path + ".*",
+                    entry.kids[1])
+            }
+        }
+    }
+}
+
+fn race_store_value(c: Checker, w: RaceWalk, path: str,
+    node: Node) -> void {
+    let ty = race_type_guess(c, w, node)
+    let stored_path = race_path(node)
+    if starts_with(ty, "fn(")
+        || (node.kind == "var"
+            && starts_with(header_rest(node), "__lambda_"))
+        || (stored_path != ""
+            && map_has(w.closures, stored_path)) {
+        race_store_binding(w, path,
+            race_binding_of(c, w, node))
+    }
+    if w.mode == "body" {
+        let identity = race_identity_of_expr(c, w, node)
+        if identity != "" { w.taint[path] = identity }
+    }
+    race_store_container(c, w, path, node)
 }
 
 fn race_bind(w: RaceWalk, name: str, ty: str) -> void {
     if name == "_" { return }
     w.bound = append(w.bound, name)
     if map_has(w.taint, name) { map_del(w.taint, name) }
-    if map_has(w.closures, name) { map_del(w.closures, name) }
+    let kept_closures: {str: str} = {}
+    for path in map_keys(w.closures) {
+        if race_root(path) != name {
+            kept_closures[path] = w.closures[path]
+        }
+    }
+    w.closures = kept_closures
     if ty != "" {
         w.types[name] = ty
     } else if map_has(w.types, name) {
         map_del(w.types, name)
+    }
+    if w.mode == "body" {
+        w.next_id += 1
+        w.taint[name] = name + "#" + str(w.next_id)
     }
 }
 
@@ -222,7 +566,13 @@ fn race_scope_restore(w: RaceWalk, mark: int) -> void {
         }
         w.taint = kept
         if map_has(w.types, name) { map_del(w.types, name) }
-        if map_has(w.closures, name) { map_del(w.closures, name) }
+        let kept_closures: {str: str} = {}
+        for path in map_keys(w.closures) {
+            if race_root(path) != name {
+                kept_closures[path] = w.closures[path]
+            }
+        }
+        w.closures = kept_closures
     }
 }
 
@@ -241,6 +591,9 @@ fn race_walk_lambda(c: Checker, w: RaceWalk, name: str,
     let saved_bound = slice(w.bound, 0, len(w.bound))
     let saved_types = race_copy_map(w.types)
     let saved_closures = race_copy_map(w.closures)
+    let saved_pending = w.pending
+    let empty_pending: [str] = []
+    w.pending = empty_pending
     w.visiting = append(w.visiting, name)
     // Captures of a lambda defined outside this walk are shared
     // with the enclosing thread.
@@ -274,10 +627,22 @@ fn race_walk_lambda(c: Checker, w: RaceWalk, name: str,
     for kid in function.kids {
         if kid.kind == "param" {
             let param = replace(word_at(kid.text, 1), "...", "")
-            race_bind(w, param, after_words(kid.text, 1))
+            let param_ty = after_words(kid.text, 1)
+            let origin = ""
             if has_args && param_index < len(args) {
-                let origin = race_taint_of_expr(w, args[param_index])
-                if origin != "" { w.taint[param] = origin }
+                if w.mode == "body" {
+                    origin = race_identity_of_expr(c, w,
+                        args[param_index])
+                } else {
+                    origin = race_taint_of_expr(w,
+                        args[param_index])
+                }
+            }
+            race_bind(w, param, param_ty)
+            if origin != "" { w.taint[param] = origin }
+            if starts_with(param_ty, "fn(")
+                && !map_has(w.closures, param) {
+                w.closures[param] = "?"
             }
             param_index += 1
         }
@@ -289,6 +654,7 @@ fn race_walk_lambda(c: Checker, w: RaceWalk, name: str,
     w.bound = saved_bound
     w.types = saved_types
     w.closures = saved_closures
+    w.pending = saved_pending
 }
 
 fn race_escape_fn_var(c: Checker, w: RaceWalk, name: str,
@@ -301,7 +667,7 @@ fn race_escape_fn_var(c: Checker, w: RaceWalk, name: str,
         if starts_with(binding, "__lambda_") {
             race_walk_lambda(c, w, binding, pos, args, has_args)
         } else if binding == "?" || binding == "" {
-            race_report_unknown_fn(c, w, pos, name)
+            race_report_unknown_fn(c, w, pos, race_root(name))
         } else if has_args {
             race_check_call_args(c, w, pos,
                 race_summary(c, binding), args, 0)
@@ -309,7 +675,112 @@ fn race_escape_fn_var(c: Checker, w: RaceWalk, name: str,
     }
 }
 
-// Summary spelling "mutated indices|calls indices", "" unknown.
+fn race_escape_fn_expr(c: Checker, w: RaceWalk, node: Node,
+    pos: int, args: [Node], has_args: bool) -> void {
+    if node.kind == "var" {
+        let name = header_rest(node)
+        if starts_with(name, "__lambda_") {
+            race_walk_lambda(c, w, name, pos, args, has_args)
+        } else {
+            race_escape_fn_var(c, w, name, pos, args, has_args)
+        }
+        return
+    }
+    let path = race_path(node)
+    for binding in split(race_binding_of(c, w, node), ";") {
+        if starts_with(binding, "__lambda_") {
+            race_walk_lambda(c, w, binding, pos, args, has_args)
+        } else if binding == "?" || binding == "" {
+            race_report_unknown_fn(c, w, pos,
+                path == "" ? "handler" : race_root(path))
+        } else if has_args {
+            race_check_call_args(c, w, pos,
+                race_summary(c, binding), args, 0)
+        }
+    }
+}
+
+fn race_spawned_handler(c: Checker, w: RaceWalk, node: Node,
+    pos: int) -> void {
+    race_spawned_handler_kind(c, w, node, pos, "handler")
+}
+
+fn race_spawned_handler_kind(c: Checker, w: RaceWalk,
+    node: Node, pos: int, kind: str) -> void {
+    for binding in split(race_binding_of(c, w, node), ";") {
+        if starts_with(binding, "__lambda_") {
+            if map_has(c.captures, binding)
+                && c.captures[binding] != "" {
+                for entry in split(c.captures[binding], ";") {
+                    let tab = index_of(entry, "\t")
+                    if tab > 0 {
+                        let capture = substr(entry, 0, tab)
+                        let ty = substr(entry, tab + 1,
+                            len(entry))
+                        if !starts_with(ty, "Channel[")
+                            && !starts_with(ty, "Future[")
+                            && kind != "serve" {
+                            let identity = capture
+                            if map_has(w.taint, capture) {
+                                identity = w.taint[capture]
+                            }
+                            race_mark_live(w, identity, kind)
+                        }
+                    }
+                }
+            }
+            let saved_mode = w.mode
+            w.mode = "spawn"
+            let no_args: [Node] = []
+            race_walk_lambda(c, w, binding, pos, no_args, false)
+            w.mode = saved_mode
+        } else if binding == "?" || binding == "" {
+            if w.mode == "summary" {
+                let path = race_path(node)
+                if path != "" {
+                    let root = race_root(path)
+                    let i = 0
+                    while i < len(w.params) {
+                        if w.params[i] == root {
+                            if !(str(i) in w.marked_spawned) {
+                                w.marked_spawned = append(
+                                    w.marked_spawned, str(i))
+                            }
+                            if !(str(i) in w.marked_calls) {
+                                w.marked_calls = append(
+                                    w.marked_calls, str(i))
+                            }
+                        }
+                        i += 1
+                    }
+                }
+            } else {
+                race_fail(c, pos, "data race: spawn cannot "
+                    + "check the captures of this function "
+                    + "value; spawn a closure or named function "
+                    + "defined here, or use an async function")
+            }
+        }
+    }
+}
+
+fn race_spawned_stored(c: Checker, w: RaceWalk, root: str,
+    pos: int) -> void {
+    for path in map_keys(w.closures) {
+        if starts_with(path, root + ".") {
+            for binding in split(w.closures[path], ";") {
+                if starts_with(binding, "__lambda_") {
+                    let var = nd_at(pos, "var",
+                        "var " + binding)
+                    race_spawned_handler(c, w, var, pos)
+                }
+            }
+        }
+    }
+}
+
+// Summary spelling "mutated|calls|escaped|sent|spawned"
+// index lists, "" unknown.
 fn race_summary(c: Checker, name: str) -> str {
     if map_has(c.race_summaries, name) {
         return c.race_summaries[name]
@@ -322,7 +793,7 @@ fn race_summary(c: Checker, name: str) -> str {
 }
 
 fn race_summary_has(summary: str, part: int, index: int) -> bool {
-    if summary == "" { return true }
+    if summary == "" { return part < 2 }
     let parts = split(summary, "|")
     if part >= len(parts) { return false }
     return str(index) in split_names(parts[part])
@@ -382,31 +853,27 @@ fn race_method_summary(c: Checker, receiver_ty: str,
     return race_any_method_summary(c, method)
 }
 
+fn race_merge_part(old: str, new: str) -> [str] {
+    let out = split_names(old)
+    for index in split_names(new) {
+        if !(index in out) { out = append(out, index) }
+    }
+    return out
+}
+
 fn race_any_method_summary(c: Checker, method: str) -> str {
-    let mutated: [str] = []
-    let calls: [str] = []
+    let merged = "||||"
     let found = false
     for name in map_keys(c.race_summaries) {
         let dot = race_last_dot(name)
         if dot > 0 && substr(name, dot + 1, len(name)) == method {
             found = true
-            let parts = split(c.race_summaries[name], "|")
-            for index in split_names(parts[0]) {
-                if !(index in mutated) {
-                    mutated = append(mutated, index)
-                }
-            }
-            if len(parts) > 1 {
-                for index in split_names(parts[1]) {
-                    if !(index in calls) {
-                        calls = append(calls, index)
-                    }
-                }
-            }
+            merged = race_merge_summary(merged,
+                c.race_summaries[name])
         }
     }
     if !found { return "|" }
-    return join(mutated, " ") + "|" + join(calls, " ")
+    return merged
 }
 
 fn race_check_call_args(c: Checker, w: RaceWalk, pos: int,
@@ -414,71 +881,280 @@ fn race_check_call_args(c: Checker, w: RaceWalk, pos: int,
     let i = 0
     while i < len(args) {
         let arg = args[i]
-        let origin = race_taint_of_expr(w, arg)
-        if origin != ""
-            && race_summary_has(summary, 0, i + offset) {
-            race_report(c, w, pos, origin)
+        let index = i + offset
+        let origin = race_identity_of_expr(c, w, arg)
+        if origin == "" && w.mode != "body" {
+            origin = race_taint_of_expr(w, arg)
         }
-        if arg.kind == "var" {
-            let name = header_rest(arg)
-            let is_fn = map_has(w.closures, name)
-                || (map_has(w.types, name)
-                    && starts_with(w.types[name], "fn("))
-            if is_fn && !starts_with(name, "__lambda_")
-                && race_summary_has(summary, 1, i + offset) {
-                let no_args: [Node] = []
-                race_escape_fn_var(c, w, name, arg.pos,
-                    no_args, false)
+        if origin != ""
+            && race_summary_has(summary, 0, index) {
+            if w.mode == "body" {
+                if map_has(w.live, origin) {
+                    race_report_live(c, w, pos, origin)
+                }
+            } else {
+                race_report(c, w, pos, origin)
             }
+        }
+        let ty = race_type_guess(c, w, arg)
+        let arg_path = race_path(arg)
+        let is_fn = starts_with(ty, "fn(")
+            || (arg_path != "" && map_has(w.closures, arg_path))
+            || (arg.kind == "var"
+                && starts_with(header_rest(arg), "__lambda_"))
+        let root = arg_path == "" ? "" : race_root(arg_path)
+        if race_summary_has(summary, 3, index)
+            && summary != "" {
+            if origin != "" {
+                race_mark_live(w, origin, "sent")
+            }
+            if is_fn {
+                race_spawned_handler(c, w, arg, arg.pos)
+            } else if root != "" {
+                race_spawned_stored(c, w, root, pos)
+            }
+            i += 1
+            continue
+        }
+        if summary != ""
+            && (race_summary_has(summary, 4, index)
+                || race_summary_has(summary, 2, index)) {
+            if origin != "" && !is_fn {
+                race_mark_live(w, origin, "escape")
+            }
+            if is_fn {
+                race_spawned_handler_kind(c, w, arg, arg.pos,
+                    "escape")
+            } else if root != "" {
+                race_spawned_stored(c, w, root, pos)
+            }
+            i += 1
+            continue
+        }
+        if is_fn
+            && !(arg.kind == "var"
+                && starts_with(header_rest(arg), "__lambda_"))
+            && race_summary_has(summary, 1, index) {
+            let no_args: [Node] = []
+            race_escape_fn_expr(c, w, arg, arg.pos, no_args,
+                false)
         }
         i += 1
     }
 }
 
+record RaceSnapshot {
+    taint: {str: str},
+    types: {str: str},
+    closures: {str: str},
+    live: {str: str},
+    holds: {str: str}
+}
+
+fn race_snapshot(w: RaceWalk) -> RaceSnapshot {
+    return RaceSnapshot{taint: race_copy_map(w.taint),
+        types: race_copy_map(w.types),
+        closures: race_copy_map(w.closures),
+        live: race_copy_map(w.live),
+        holds: race_copy_map(w.holds)}
+}
+
+fn race_restore(w: RaceWalk, snap: RaceSnapshot) -> void {
+    w.taint = race_copy_map(snap.taint)
+    w.types = race_copy_map(snap.types)
+    w.closures = race_copy_map(snap.closures)
+    w.live = race_copy_map(snap.live)
+    w.holds = race_copy_map(snap.holds)
+}
+
+fn race_merge(w: RaceWalk, snap: RaceSnapshot) -> void {
+    for key in map_keys(snap.taint) {
+        if !map_has(w.taint, key) {
+            w.taint[key] = snap.taint[key]
+        }
+    }
+    for key in map_keys(snap.types) {
+        if !map_has(w.types, key) {
+            w.types[key] = snap.types[key]
+        }
+    }
+    for key in map_keys(snap.closures) {
+        race_store_binding(w, key, snap.closures[key])
+    }
+    for key in map_keys(snap.live) {
+        if !map_has(w.live, key) || w.live[key] == ""
+            || snap.live[key] == "sent" {
+            w.live[key] = snap.live[key]
+        }
+    }
+    for key in map_keys(snap.holds) {
+        for identity in split_names(snap.holds[key]) {
+            let held = map_has(w.holds, key)
+                ? split_names(w.holds[key]) : []
+            if !(identity in held) {
+                held = append(held, identity)
+                w.holds[key] = join(held, " ")
+            }
+        }
+    }
+}
+
+fn race_take_pending(w: RaceWalk, identity: str) -> void {
+    if w.mode != "body" || len(w.pending) == 0 { return }
+    let held = map_has(w.holds, identity)
+        ? split_names(w.holds[identity]) : []
+    for item in w.pending {
+        if !(item in held) { held = append(held, item) }
+    }
+    w.holds[identity] = join(held, " ")
+    let empty: [str] = []
+    w.pending = empty
+}
+
 fn race_block(c: Checker, w: RaceWalk, stmts: [Node]) -> void {
     let mark = len(w.bound)
-    for stmt in stmts { race_stmt(c, w, stmt) }
+    race_block_inner(c, w, stmts)
     race_scope_restore(w, mark)
+}
+
+fn race_block_inner(c: Checker, w: RaceWalk,
+    stmts: [Node]) -> void {
+    for stmt in stmts {
+        let empty: [str] = []
+        w.pending = empty
+        race_stmt(c, w, stmt)
+    }
+    let empty: [str] = []
+    w.pending = empty
+}
+
+fn race_copy_subclosures(w: RaceWalk, node: Node,
+    name: str) -> void {
+    let path = race_path(node)
+    if path == "" { return }
+    for key in map_keys(w.closures) {
+        if starts_with(key, path + ".") {
+            race_store_binding(w,
+                name + substr(key, len(path), len(key)),
+                w.closures[key])
+        }
+    }
 }
 
 fn race_stmt(c: Checker, w: RaceWalk, node: Node) -> void {
     let kind = node.kind
     if kind == "let" {
+        let binding = race_binding_of(c, w, node.kids[0])
+        let identity = w.mode == "body"
+            ? race_identity_of_expr(c, w, node.kids[0]) : ""
         race_expr_bindable(c, w, node.kids[0])
         let name = word_at(node.text, 1)
         let annotation = after_words(node.text, 1)
         let ty = annotation != "" ? annotation
             : race_type_guess(c, w, node.kids[0])
-        race_bind(w, name, ty)
-        let origin = race_taint_of_expr(w, node.kids[0])
-        if origin != "" {
-            w.taint[name] = origin
-            race_copy_subtaint(w, node.kids[0], name)
-        }
-        if starts_with(ty, "fn(")
+        let value_path = race_path(node.kids[0])
+        let is_fn = starts_with(ty, "fn(")
             || (node.kids[0].kind == "var"
                 && starts_with(header_rest(node.kids[0]),
-                    "__lambda_")) {
-            w.closures[name] = race_binding_of(c, w, node.kids[0])
+                    "__lambda_"))
+            || (value_path != ""
+                && map_has(w.closures, value_path))
+        race_bind(w, name, ty)
+        if w.mode == "body" {
+            if identity != "" { w.taint[name] = identity }
+            race_copy_subtaint(w, node.kids[0], name)
+            race_copy_subclosures(w, node.kids[0], name)
+        } else {
+            let origin = race_taint_of_expr(w, node.kids[0])
+            if origin != "" {
+                w.taint[name] = origin
+                race_copy_subtaint(w, node.kids[0], name)
+                race_copy_subclosures(w, node.kids[0], name)
+            }
         }
+        if is_fn { w.closures[name] = binding }
+        race_store_container(c, w, name, node.kids[0])
+        let bound_identity = map_has(w.taint, name)
+            ? w.taint[name] : name
+        race_take_pending(w, bound_identity)
         return
     }
     if kind == "let-pattern" {
         race_expr(c, w, node.kids[0])
-        let origin = race_taint_of_expr(w, node.kids[0])
+        let origin = w.mode == "body"
+            ? race_identity_of_expr(c, w, node.kids[0])
+            : race_taint_of_expr(w, node.kids[0])
+        let source_path = race_path(node.kids[0])
+        let stored = ""
+        if source_path != ""
+            && map_has(w.closures, source_path + ".*") {
+            stored = w.closures[source_path + ".*"]
+        }
         for name in split(after_words(node.text, 1), " ") {
             race_bind(w, name, "")
             if origin != "" { w.taint[name] = origin }
+            if stored != "" { w.closures[name] = stored }
         }
         return
     }
     if kind == "assign" {
+        let binding = race_binding_of(c, w, node.kids[1])
+        let identity = w.mode == "body"
+            ? race_identity_of_expr(c, w, node.kids[1]) : ""
         race_expr_bindable(c, w, node.kids[1])
         race_expr_target(c, w, node.kids[0])
         let path = race_path(node.kids[0])
         if path == "" { return }
         let root = race_root(path)
+        let op = header_rest(node)
         if path == root && root in w.bound {
+            if w.mode == "body" {
+                let old = map_has(w.taint, root)
+                    ? w.taint[root] : root
+                if op != "" {
+                    if map_has(w.live, old) {
+                        race_report_live(c, w, node.pos, old)
+                    }
+                    race_store_container(c, w, root,
+                        node.kids[1])
+                    return
+                }
+                if map_has(w.live, old)
+                    && w.live[old] != "sent" {
+                    race_report_live(c, w, node.pos, old)
+                }
+                let kept: {str: str} = {}
+                for p in map_keys(w.taint) {
+                    if race_root(p) != root {
+                        kept[p] = w.taint[p]
+                    }
+                }
+                w.taint = kept
+                let kept_closures: {str: str} = {}
+                for p in map_keys(w.closures) {
+                    if race_root(p) != root {
+                        kept_closures[p] = w.closures[p]
+                    }
+                }
+                w.closures = kept_closures
+                w.next_id += 1
+                let fresh_id = root + "#" + str(w.next_id)
+                w.taint[root] = fresh_id
+                if identity != "" { w.taint[root] = identity }
+                race_copy_subtaint(w, node.kids[1], root)
+                race_copy_subclosures(w, node.kids[1], root)
+                let ty = race_type_guess(c, w, node.kids[1])
+                if ty != "" { w.types[root] = ty }
+                if map_has(w.types, root)
+                    && starts_with(w.types[root], "fn(") {
+                    race_store_binding(w, root, binding)
+                }
+                race_store_container(c, w, root, node.kids[1])
+                let bound_identity = map_has(w.taint, root)
+                    ? w.taint[root] : fresh_id
+                race_take_pending(w, bound_identity)
+                return
+            }
             let kept: {str: str} = {}
             for p in map_keys(w.taint) {
                 if race_root(p) != root { kept[p] = w.taint[p] }
@@ -489,30 +1165,28 @@ fn race_stmt(c: Checker, w: RaceWalk, node: Node) -> void {
                 w.taint[root] = origin
                 race_copy_subtaint(w, node.kids[1], root)
             }
+            race_copy_subclosures(w, node.kids[1], root)
             let ty = race_type_guess(c, w, node.kids[1])
             if ty != "" { w.types[root] = ty }
             if (map_has(w.types, root)
                     && starts_with(w.types[root], "fn("))
                 || map_has(w.closures, root) {
-                let binding = race_binding_of(c, w, node.kids[1])
-                if map_has(w.closures, root)
-                    && w.closures[root] != "" {
-                    if !(binding in split(w.closures[root], ";")) {
-                        w.closures[root] = w.closures[root]
-                            + ";" + binding
-                    }
-                } else {
-                    w.closures[root] = binding
-                }
+                race_store_binding(w, root, binding)
             }
+            race_store_container(c, w, root, node.kids[1])
             return
         }
-        let origin = race_taint_of_path(w, path)
-        if origin != "" {
-            race_report(c, w, node.pos, origin)
-            return
+        if w.mode == "body" {
+            race_check_write_path(c, w, node.pos, path)
+        } else {
+            let origin = race_taint_of_path(w, path)
+            if origin != "" {
+                race_report(c, w, node.pos, origin)
+                return
+            }
         }
-        if path != root {
+        race_store_value(c, w, path, node.kids[1])
+        if w.mode != "body" {
             let stored = race_taint_of_expr(w, node.kids[1])
             if stored != "" { w.taint[path] = stored }
         }
@@ -520,41 +1194,105 @@ fn race_stmt(c: Checker, w: RaceWalk, node: Node) -> void {
     }
     if kind == "if" {
         race_expr(c, w, node.kids[0])
+        if w.mode != "body" {
+            race_block(c, w, node.kids[1].kids)
+            race_block(c, w, node.kids[2].kids)
+            return
+        }
+        let before = race_snapshot(w)
         race_block(c, w, node.kids[1].kids)
+        let yes_state = race_snapshot(w)
+        race_restore(w, before)
         race_block(c, w, node.kids[2].kids)
+        let no_state = race_snapshot(w)
+        race_restore(w, before)
+        race_merge(w, yes_state)
+        race_merge(w, no_state)
         return
     }
     if kind == "while" {
-        race_expr(c, w, node.kids[0])
-        race_block(c, w, node.kids[1].kids)
+        let passes = w.mode == "body" && w.loop_depth < 2
+            ? 2 : 1
+        w.loop_depth += 1
+        let pass = 0
+        while pass < passes {
+            race_expr(c, w, node.kids[0])
+            race_block(c, w, node.kids[1].kids)
+            pass += 1
+        }
+        w.loop_depth -= 1
         return
     }
     if kind == "for" {
         race_expr(c, w, node.kids[0])
-        let origin = race_taint_of_expr(w, node.kids[0])
-        let mark = len(w.bound)
-        race_bind(w, header_rest(node), "")
-        if origin != "" { w.taint[header_rest(node)] = origin }
-        for stmt in node.kids[1].kids { race_stmt(c, w, stmt) }
-        race_scope_restore(w, mark)
+        let origin = w.mode == "body"
+            ? race_identity_of_expr(c, w, node.kids[0])
+            : race_taint_of_expr(w, node.kids[0])
+        let passes = w.mode == "body" && w.loop_depth < 2
+            ? 2 : 1
+        w.loop_depth += 1
+        let pass = 0
+        while pass < passes {
+            let mark = len(w.bound)
+            race_bind(w, header_rest(node), "")
+            if origin != "" {
+                w.taint[header_rest(node)] = origin
+            }
+            race_block_inner(c, w, node.kids[1].kids)
+            race_scope_restore(w, mark)
+            pass += 1
+        }
+        w.loop_depth -= 1
         return
     }
     if kind == "for-pair" {
         race_expr(c, w, node.kids[0])
-        let origin = race_taint_of_expr(w, node.kids[0])
-        let mark = len(w.bound)
-        race_bind(w, word_at(node.text, 1), "int")
-        race_bind(w, word_at(node.text, 2), "")
-        if origin != "" { w.taint[word_at(node.text, 2)] = origin }
-        for stmt in node.kids[1].kids { race_stmt(c, w, stmt) }
-        race_scope_restore(w, mark)
+        let origin = w.mode == "body"
+            ? race_identity_of_expr(c, w, node.kids[0])
+            : race_taint_of_expr(w, node.kids[0])
+        let passes = w.mode == "body" && w.loop_depth < 2
+            ? 2 : 1
+        w.loop_depth += 1
+        let pass = 0
+        while pass < passes {
+            let mark = len(w.bound)
+            race_bind(w, word_at(node.text, 1), "int")
+            race_bind(w, word_at(node.text, 2), "")
+            if origin != "" {
+                w.taint[word_at(node.text, 2)] = origin
+            }
+            race_block_inner(c, w, node.kids[1].kids)
+            race_scope_restore(w, mark)
+            pass += 1
+        }
+        w.loop_depth -= 1
         return
     }
     if kind == "match" {
         race_expr(c, w, node.kids[0])
+        if w.mode != "body" {
+            let i = 1
+            while i < len(node.kids) {
+                let part = node.kids[i]
+                if part.kind == "case" {
+                    if len(part.kids) > 0 {
+                        race_expr(c, w, part.kids[0])
+                        race_block(c, w,
+                            slice(part.kids, 1, len(part.kids)))
+                    }
+                } else {
+                    race_block(c, w, part.kids)
+                }
+                i += 1
+            }
+            return
+        }
+        let before = race_snapshot(w)
+        let states: [RaceSnapshot] = []
         let i = 1
         while i < len(node.kids) {
             let part = node.kids[i]
+            race_restore(w, before)
             if part.kind == "case" {
                 if len(part.kids) > 0 {
                     race_expr(c, w, part.kids[0])
@@ -564,19 +1302,40 @@ fn race_stmt(c: Checker, w: RaceWalk, node: Node) -> void {
             } else {
                 race_block(c, w, part.kids)
             }
+            states = append(states, race_snapshot(w))
             i += 1
         }
+        race_restore(w, before)
+        for state in states { race_merge(w, state) }
         return
     }
     if kind == "if-let" || kind == "if-ok" {
         race_expr(c, w, node.kids[0])
-        let origin = race_taint_of_expr(w, node.kids[0])
+        let origin = w.mode == "body"
+            ? race_identity_of_expr(c, w, node.kids[0])
+            : race_taint_of_expr(w, node.kids[0])
+        if w.mode != "body" {
+            let mark = len(w.bound)
+            race_bind(w, header_rest(node), "")
+            if origin != "" { w.taint[header_rest(node)] = origin }
+            race_block_inner(c, w, node.kids[1].kids)
+            race_scope_restore(w, mark)
+            race_block(c, w, node.kids[2].kids)
+            return
+        }
+        let before = race_snapshot(w)
         let mark = len(w.bound)
         race_bind(w, header_rest(node), "")
         if origin != "" { w.taint[header_rest(node)] = origin }
-        for stmt in node.kids[1].kids { race_stmt(c, w, stmt) }
+        race_block_inner(c, w, node.kids[1].kids)
         race_scope_restore(w, mark)
+        let yes_state = race_snapshot(w)
+        race_restore(w, before)
         race_block(c, w, node.kids[2].kids)
+        let no_state = race_snapshot(w)
+        race_restore(w, before)
+        race_merge(w, yes_state)
+        race_merge(w, no_state)
         return
     }
     if kind == "return" {
@@ -590,18 +1349,47 @@ fn race_stmt(c: Checker, w: RaceWalk, node: Node) -> void {
         return
     }
     if kind == "try" {
+        if w.mode != "body" {
+            for kid in node.kids {
+                if kid.kind == "catch" {
+                    let mark = len(w.bound)
+                    race_bind(w, word_at(kid.text, 1),
+                        after_words(kid.text, 1))
+                    race_block_inner(c, w, kid.kids)
+                    race_scope_restore(w, mark)
+                } else if kid.kind == "finally" {
+                    race_block(c, w, kid.kids)
+                } else {
+                    race_stmt(c, w, kid)
+                }
+            }
+            return
+        }
+        let before = race_snapshot(w)
+        let try_state = before
+        let catch_state = before
+        let finally_kids: [Node] = []
         for kid in node.kids {
             if kid.kind == "catch" {
+                race_restore(w, before)
                 let mark = len(w.bound)
                 race_bind(w, word_at(kid.text, 1),
                     after_words(kid.text, 1))
-                for stmt in kid.kids { race_stmt(c, w, stmt) }
+                race_block_inner(c, w, kid.kids)
                 race_scope_restore(w, mark)
+                catch_state = race_snapshot(w)
             } else if kid.kind == "finally" {
-                race_block(c, w, kid.kids)
+                finally_kids = kid.kids
             } else {
                 race_stmt(c, w, kid)
+                try_state = race_snapshot(w)
             }
+        }
+        race_restore(w, before)
+        race_merge(w, try_state)
+        race_merge(w, catch_state)
+        if len(finally_kids) > 0 {
+            race_block(c, w, finally_kids)
         }
         return
     }
@@ -613,8 +1401,6 @@ fn race_stmt(c: Checker, w: RaceWalk, node: Node) -> void {
         race_expr(c, w, node.kids[0])
         return
     }
-    // break/continue and anything else: walk children as
-    // statements where they look like statements.
     for kid in node.kids {
         if kid.kind == "body" || kid.kind == "then"
             || kid.kind == "else" {
@@ -637,10 +1423,13 @@ fn race_copy_subtaint(w: RaceWalk, node: Node, name: str) -> void {
 fn race_expr_bindable(c: Checker, w: RaceWalk, node: Node) -> void {
     if node.kind == "var" {
         let name = header_rest(node)
-        if starts_with(name, "__lambda_")
-            || map_has(w.closures, name)
+        if starts_with(name, "__lambda_") {
+            return
+        }
+        if map_has(w.closures, name)
             || (map_has(w.types, name)
                 && starts_with(w.types[name], "fn(")) {
+            race_check_read(c, w, node.pos, node)
             return
         }
     }
@@ -656,6 +1445,38 @@ fn race_expr_target(c: Checker, w: RaceWalk, node: Node) -> void {
     }
 }
 
+fn race_await_join(w: RaceWalk, node: Node) -> void {
+    if w.mode != "body" { return }
+    let joined = w.pending
+    let empty: [str] = []
+    w.pending = empty
+    let path = race_path(node)
+    if path != "" {
+        let identity = race_taint_of_path(w, path)
+        if identity == "" { identity = race_root(path) }
+        if map_has(w.holds, identity) {
+            for held in split_names(w.holds[identity]) {
+                if !(held in joined) {
+                    joined = append(joined, held)
+                }
+            }
+            map_del(w.holds, identity)
+        }
+    }
+    for identity in joined {
+        let still_held = false
+        for key in map_keys(w.holds) {
+            if identity in split_names(w.holds[key]) {
+                still_held = true
+            }
+        }
+        if !still_held && map_has(w.live, identity)
+            && w.live[identity] != "sent" {
+            map_del(w.live, identity)
+        }
+    }
+}
+
 fn race_expr(c: Checker, w: RaceWalk, node: Node) -> void {
     let kind = node.kind
     if kind == "var" {
@@ -663,11 +1484,29 @@ fn race_expr(c: Checker, w: RaceWalk, node: Node) -> void {
         if starts_with(name, "__lambda_") {
             let no_args: [Node] = []
             race_walk_lambda(c, w, name, node.pos, no_args, false)
+            return
         }
+        if w.mode == "summary" && w.in_spawn > 0
+            && map_has(w.taint, name)
+            && starts_with(w.taint[name], "#") {
+            let index = substr(w.taint[name], 1,
+                len(w.taint[name]))
+            if !(index in w.marked_escaped) {
+                w.marked_escaped = append(w.marked_escaped, index)
+            }
+        }
+        race_check_read(c, w, node.pos, node)
         return
     }
     if kind == "call" {
         race_call(c, w, node)
+        return
+    }
+    if kind == "await" {
+        if len(node.kids) > 0 {
+            race_expr(c, w, node.kids[0])
+            race_await_join(w, node.kids[0])
+        }
         return
     }
     if kind == "call-expr" {
@@ -679,43 +1518,46 @@ fn race_expr(c: Checker, w: RaceWalk, node: Node) -> void {
             if starts_with(name, "__lambda_") {
                 race_walk_lambda(c, w, name, node.pos, args, true)
             } else {
-                race_escape_fn_var(c, w, name, node.pos, args, true)
+                race_escape_fn_var(c, w, name, node.pos, args,
+                    true)
             }
             return
         }
         race_expr(c, w, callee)
-        if w.mode == "spawn" {
+        let callee_path = race_path(callee)
+        let handler_known = callee_path != ""
+            && map_has(w.closures, callee_path)
+        if handler_known {
+            race_escape_fn_expr(c, w, callee, node.pos, args,
+                true)
+        } else if w.mode == "spawn" {
             let origin = race_taint_of_expr(w, callee)
-            if origin != "" { race_report(c, w, node.pos, origin) }
+            if origin != "" {
+                race_report(c, w, node.pos, origin)
+            } else {
+                race_report_unknown_fn(c, w, node.pos,
+                    callee_path == "" ? "handler"
+                        : race_root(callee_path))
+            }
+        } else if w.mode == "body" {
+            race_report_unknown_fn(c, w, node.pos,
+                callee_path == "" ? "handler"
+                    : race_root(callee_path))
         }
         race_check_call_args(c, w, node.pos, "", args, 0)
         return
     }
     if kind == "method" || kind == "opt-method" {
-        let method = word_at(node.text, 1)
-        let object = node.kids[0]
-        let args = slice(node.kids, 1, len(node.kids))
-        race_expr(c, w, object)
-        for arg in args { race_expr(c, w, arg) }
-        let receiver_ty = race_type_guess(c, w, object)
-        let summary = race_method_summary(c, receiver_ty, method)
-        let origin = race_taint_of_expr(w, object)
-        if origin != ""
-            && !starts_with(receiver_ty, "Channel[")
-            && !starts_with(receiver_ty, "Future[")
-            && race_summary_has(summary, 0, 0) {
-            race_report(c, w, node.pos, origin)
-        }
-        race_check_call_args(c, w, node.pos, summary, args, 1)
+        race_method_call(c, w, node)
         return
     }
     if kind == "comprehension" || kind == "reduce" {
-        // Kids: projection, source, optional predicate. The
-        // bound name is in the header (reduce: word 2).
         let name = kind == "comprehension" ? header_rest(node)
             : word_at(node.text, 2)
         race_expr(c, w, node.kids[1])
-        let origin = race_taint_of_expr(w, node.kids[1])
+        let origin = w.mode == "body"
+            ? race_identity_of_expr(c, w, node.kids[1])
+            : race_taint_of_expr(w, node.kids[1])
         let mark = len(w.bound)
         race_bind(w, name, "")
         if origin != "" { w.taint[name] = origin }
@@ -735,26 +1577,164 @@ fn race_expr(c: Checker, w: RaceWalk, node: Node) -> void {
     }
 }
 
+fn race_method_call(c: Checker, w: RaceWalk, node: Node) -> void {
+    let method = word_at(node.text, 1)
+    let object = node.kids[0]
+    let args = slice(node.kids, 1, len(node.kids))
+    let receiver_ty = race_type_guess(c, w, object)
+    race_expr(c, w, object)
+    for arg in args { race_expr(c, w, arg) }
+    if starts_with(receiver_ty, "Channel[")
+        && method == "send" && len(args) > 0 {
+        let arg = args[0]
+        let ty = race_type_guess(c, w, arg)
+        let arg_path = race_path(arg)
+        let is_fn = starts_with(ty, "fn(")
+            || (arg_path != "" && map_has(w.closures, arg_path))
+            || (arg.kind == "var"
+                && starts_with(header_rest(arg), "__lambda_"))
+        if is_fn {
+            race_spawned_handler(c, w, arg, arg.pos)
+        } else {
+            let identity = race_identity_of_expr(c, w, arg)
+            if identity != "" {
+                race_mark_live(w, identity, "sent")
+            } else if w.mode == "summary" {
+                let origin = race_taint_of_expr(w, arg)
+                if origin != "" {
+                    race_mark_live(w, origin, "sent")
+                }
+            }
+            if arg_path != "" {
+                race_spawned_stored(c, w, race_root(arg_path),
+                    node.pos)
+            }
+        }
+        return
+    }
+    let record = is_optional_ty(receiver_ty)
+        ? opt_inner(receiver_ty) : receiver_ty
+    let base = strip_generic(record)
+    let object_path = race_path(object)
+    let root = object_path == "" ? "" : race_root(object_path)
+    if base == "HttpRouter" && method == "add" {
+        if root != "" && len(args) > 0 {
+            race_store_binding(w, root + ".*",
+                race_binding_of(c, w, args[len(args) - 1]))
+        }
+        return
+    }
+    if base == "HttpRouter"
+        && (method == "serve" || method == "dispatch") {
+        for path in map_keys(w.closures) {
+            if starts_with(path, root + ".") {
+                for binding in split(w.closures[path], ";") {
+                    if starts_with(binding, "__lambda_") {
+                        if method == "serve" {
+                            let var = nd_at(node.pos, "var",
+                                "var " + binding)
+                            race_spawned_handler_kind(c, w, var,
+                                node.pos, "serve")
+                        } else {
+                            let no_args: [Node] = []
+                            race_walk_lambda(c, w, binding,
+                                node.pos, no_args, false)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    let summary = race_method_summary(c, receiver_ty, method)
+    let origin = race_identity_of_expr(c, w, object)
+    if origin == "" && w.mode != "body" {
+        origin = race_taint_of_expr(w, object)
+    }
+    if origin != ""
+        && !starts_with(receiver_ty, "Channel[")
+        && !starts_with(receiver_ty, "Future[") {
+        if race_summary_has(summary, 0, 0) {
+            if w.mode == "body" {
+                if map_has(w.live, origin) {
+                    race_report_live(c, w, node.pos, origin)
+                }
+            } else {
+                race_report(c, w, node.pos, origin)
+            }
+        }
+        if summary != "" && race_summary_has(summary, 3, 0) {
+            race_mark_live(w, origin, "sent")
+            if root != "" {
+                race_spawned_stored(c, w, root, node.pos)
+            }
+        } else if summary != ""
+            && (race_summary_has(summary, 2, 0)
+                || race_summary_has(summary, 4, 0)) {
+            race_mark_live(w, origin, "escape")
+            if root != "" {
+                race_spawned_stored(c, w, root, node.pos)
+            }
+        }
+    }
+    race_check_call_args(c, w, node.pos, summary, args, 1)
+}
+
+fn race_spawn_call(c: Checker, w: RaceWalk, node: Node) -> void {
+    if len(node.kids) == 0 { return }
+    let arg = node.kids[0]
+    if w.mode == "spawn" { return }
+    race_check_read(c, w, arg.pos, arg)
+    for binding in split(race_binding_of(c, w, arg), ";") {
+        if starts_with(binding, "__lambda_") {
+            if map_has(c.captures, binding)
+                && c.captures[binding] != "" {
+                for entry in split(c.captures[binding], ";") {
+                    let tab = index_of(entry, "\t")
+                    if tab > 0 {
+                        let capture = substr(entry, 0, tab)
+                        let ty = substr(entry, tab + 1,
+                            len(entry))
+                        if !starts_with(ty, "Channel[")
+                            && !starts_with(ty, "Future[") {
+                            let identity = capture
+                            if map_has(w.taint, capture) {
+                                identity = w.taint[capture]
+                            }
+                            race_mark_live(w, identity, "spawn")
+                            race_spawned_stored(c, w, capture,
+                                node.pos)
+                        }
+                    }
+                }
+            }
+            if w.mode == "summary" {
+                w.in_spawn += 1
+                let no_args: [Node] = []
+                race_walk_lambda(c, w, binding, node.pos,
+                    no_args, false)
+                w.in_spawn -= 1
+            }
+        } else if binding == "?" || binding == "" {
+            if w.mode == "summary" {
+                race_spawned_handler(c, w, arg, arg.pos)
+            } else {
+                race_fail(c, arg.pos, "data race: spawn cannot "
+                    + "check the captures of this function "
+                    + "value; spawn a closure or named function "
+                    + "defined here, or use an async function")
+            }
+        }
+    }
+}
+
 fn race_call(c: Checker, w: RaceWalk, node: Node) -> void {
     let name = header_rest(node)
     let args = node.kids
     let is_local_fn = name in w.bound || map_has(w.taint, name)
         || map_has(w.closures, name)
     if name == "spawn" && !is_local_fn {
-        if w.mode == "summary" && len(args) > 0 {
-            let arg = args[0]
-            if arg.kind == "var" {
-                let fname = header_rest(arg)
-                let no_args: [Node] = []
-                if starts_with(fname, "__lambda_") {
-                    race_walk_lambda(c, w, fname, node.pos,
-                        no_args, false)
-                } else {
-                    race_escape_fn_var(c, w, fname, node.pos,
-                        no_args, false)
-                }
-            }
-        }
+        race_spawn_call(c, w, node)
         return
     }
     if is_local_fn
@@ -763,10 +1743,59 @@ fn race_call(c: Checker, w: RaceWalk, node: Node) -> void {
         race_escape_fn_var(c, w, name, node.pos, args, true)
         return
     }
+    if (name == "http_serve" || name == "ws_serve")
+        && len(args) > 1 {
+        for arg in args { race_expr(c, w, arg) }
+        race_spawned_handler_kind(c, w, args[1], args[1].pos,
+            "serve")
+        // Std serve entry points have no user summary; the
+        // unknown summary would claim every argument is
+        // written, including the handler lambda itself.
+        let serve_summary = race_summary(c, name)
+        if serve_summary == "" { serve_summary = "|1" }
+        race_check_call_args(c, w, node.pos, serve_summary,
+            args, 0)
+        return
+    }
     let summary = race_summary(c, name)
     if summary != "" {
         for arg in args { race_expr(c, w, arg) }
         race_check_call_args(c, w, node.pos, summary, args, 0)
+        if map_has(c.fn_async, name) {
+            let i = 0
+            while i < len(args) {
+                let arg = args[i]
+                let ty = race_type_guess(c, w, arg)
+                let arg_path = race_path(arg)
+                let is_fn = starts_with(ty, "fn(")
+                    || (arg_path != ""
+                        && map_has(w.closures, arg_path))
+                    || (arg.kind == "var"
+                        && starts_with(header_rest(arg),
+                            "__lambda_"))
+                if is_fn
+                    && race_summary_has(summary, 1, i) {
+                    race_spawned_handler_kind(c, w, arg,
+                        arg.pos, "async")
+                } else {
+                    let identity =
+                        race_identity_of_expr(c, w, arg)
+                    if identity != "" {
+                        race_mark_live(w, identity, "async")
+                        if arg_path != "" {
+                            race_spawned_stored(c, w,
+                                race_root(arg_path), node.pos)
+                        }
+                    } else if w.mode == "summary" {
+                        let origin = race_taint_of_expr(w, arg)
+                        if origin != "" {
+                            race_mark_live(w, origin, "async")
+                        }
+                    }
+                }
+                i += 1
+            }
+        }
         return
     }
     if is_builtin(name) || map_has(c.fns, name) {
@@ -775,8 +1804,19 @@ fn race_call(c: Checker, w: RaceWalk, node: Node) -> void {
                 "json_set", "test_check", "ptr_write_int",
                 "ptr_write_byte", "ptr_write_ptr",
                 "ptr_write_float"] && len(args) > 0 {
-            let origin = race_taint_of_expr(w, args[0])
-            if origin != "" { race_report(c, w, node.pos, origin) }
+            let origin = race_identity_of_expr(c, w, args[0])
+            if origin == "" && w.mode != "body" {
+                origin = race_taint_of_expr(w, args[0])
+            }
+            if origin != "" {
+                if w.mode == "body" {
+                    if map_has(w.live, origin) {
+                        race_report_live(c, w, node.pos, origin)
+                    }
+                } else {
+                    race_report(c, w, node.pos, origin)
+                }
+            }
         }
         let calls: [str] = []
         let i = 0
@@ -815,15 +1855,21 @@ fn race_type_may_share(ty: str) -> bool {
 }
 
 fn race_new_walk(mode: str) -> RaceWalk {
+    // Maps are references: each field needs its own map.
     let empty_taint: {str: str} = {}
     let empty_types: {str: str} = {}
     let empty_closures: {str: str} = {}
+    let empty_live: {str: str} = {}
+    let empty_holds: {str: str} = {}
     let empty_list: [str] = []
     return RaceWalk{mode: mode, taint: empty_taint,
         bound: empty_list, types: empty_types,
         closures: empty_closures, params: empty_list,
         marked_mutated: empty_list, marked_calls: empty_list,
-        visiting: empty_list}
+        marked_escaped: empty_list, marked_sent: empty_list,
+        marked_spawned: empty_list, visiting: empty_list,
+        live: empty_live, holds: empty_holds, next_id: 0,
+        in_spawn: 0, loop_depth: 0, pending: empty_list}
 }
 
 fn race_compute_summaries(c: Checker, functions: [Node]) -> void {
@@ -859,7 +1905,10 @@ fn race_compute_summaries(c: Checker, functions: [Node]) -> void {
             let body = function.kids[len(function.kids) - 1]
             race_block(c, w, body.kids)
             let summary = join(w.marked_mutated, " ") + "|"
-                + join(w.marked_calls, " ")
+                + join(w.marked_calls, " ") + "|"
+                + join(w.marked_escaped, " ") + "|"
+                + join(w.marked_sent, " ") + "|"
+                + join(w.marked_spawned, " ")
             let merged = race_merge_summary(
                 c.race_summaries[name], summary)
             if merged != c.race_summaries[name] {
@@ -875,55 +1924,62 @@ fn race_compute_summaries(c: Checker, functions: [Node]) -> void {
 fn race_merge_summary(old: str, new: str) -> str {
     let old_parts = split(old, "|")
     let new_parts = split(new, "|")
-    let mutated = split_names(old_parts[0])
-    for index in split_names(new_parts[0]) {
-        if !(index in mutated) { mutated = append(mutated, index) }
+    let out: [str] = []
+    let part = 0
+    while part < 5 {
+        let old_part = part < len(old_parts)
+            ? old_parts[part] : ""
+        let new_part = part < len(new_parts)
+            ? new_parts[part] : ""
+        out = append(out,
+            join(race_merge_part(old_part, new_part), " "))
+        part += 1
     }
-    let calls: [str] = []
-    if len(old_parts) > 1 {
-        for index in split_names(old_parts[1]) {
-            if !(index in calls) { calls = append(calls, index) }
-        }
-    }
-    if len(new_parts) > 1 {
-        for index in split_names(new_parts[1]) {
-            if !(index in calls) { calls = append(calls, index) }
-        }
-    }
-    return join(mutated, " ") + "|" + join(calls, " ")
+    return join(out, "|")
 }
 
 // Spawn site, called from infer_call once the argument is a
 // proven fn() -> T.
 fn race_check_spawn(c: Checker, arg: Node) -> void {
-    if arg.kind != "var" {
-        race_fail(c, arg.pos, "data race: spawn cannot check "
-            + "the captures of this function value; spawn a "
-            + "closure or named function defined here, or use "
-            + "an async function")
-        return
+    if arg.kind == "var" {
+        let name = header_rest(arg)
+        if starts_with(name, "__lambda_") {
+            race_check_spawn_lambda(c, name)
+            return
+        }
+        let binding = race_env_closure(c, name)
+        if binding != "" {
+            for fname in split(binding, ";") {
+                if starts_with(fname, "__lambda_") {
+                    race_check_spawn_lambda(c, fname)
+                } else if fname == "?" {
+                    race_fail(c, arg.pos, "data race: spawn "
+                        + "cannot check the captures of this "
+                        + "function value; spawn a closure or "
+                        + "named function defined here, or use "
+                        + "an async function")
+                }
+            }
+            return
+        }
+        if env_lookup(c, name) == ""
+            && map_has(c.fns, name) {
+            return
+        }
     }
-    let name = header_rest(arg)
-    if starts_with(name, "__lambda_") {
-        race_check_spawn_lambda(c, name)
-        return
-    }
-    let binding = race_env_closure(c, name)
-    if binding != "" {
-        for fname in split(binding, ";") {
+    // A handler stored in a container, tracked by path.
+    let path = race_path(arg)
+    if path != "" && map_has(c.path_closures, path) {
+        for fname in split(c.path_closures[path], ";") {
             if starts_with(fname, "__lambda_") {
                 race_check_spawn_lambda(c, fname)
-            } else if fname == "?" {
+            } else if fname == "?" || fname == "" {
                 race_fail(c, arg.pos, "data race: spawn cannot "
                     + "check the captures of this function "
                     + "value; spawn a closure or named function "
                     + "defined here, or use an async function")
             }
         }
-        return
-    }
-    if env_lookup(c, name) == ""
-        && map_has(c.fns, name) {
         return
     }
     race_fail(c, arg.pos, "data race: spawn cannot check the "
@@ -981,6 +2037,11 @@ fn race_check_spawn_lambda(c: Checker, name: str) -> void {
             }
         }
     }
+    for path in map_keys(c.path_closures) {
+        if !map_has(w.closures, path) {
+            w.closures[path] = c.path_closures[path]
+        }
+    }
     w.visiting = append(w.visiting, name)
     for kid in function.kids {
         if kid.kind == "param" {
@@ -990,6 +2051,70 @@ fn race_check_spawn_lambda(c: Checker, name: str) -> void {
     }
     let body = function.kids[len(function.kids) - 1]
     race_block(c, w, body.kids)
+}
+
+// Whole-body pass, after ordinary checking: enclosing
+// writes while a spawn/async reader may run, stored
+// handlers, and use after channel send. Generic templates
+// are walked only when instantiated, matching the Rust
+// clone check.
+fn race_body_check(c: Checker, functions: [Node],
+    toplevel: Node, has_toplevel: bool) -> void {
+    if has_toplevel {
+        let w = race_new_walk("body")
+        race_block_inner(c, w, toplevel.kids)
+    }
+    for function in functions {
+        let name = check_fn_name_of(function)
+        let bare = strip_generic(name)
+        if map_has(c.fn_params, bare) {
+            let instantiated = false
+            for key in map_keys(c.inst_done) {
+                if starts_with(key, bare + "\t") {
+                    instantiated = true
+                }
+            }
+            if !instantiated { continue }
+        }
+        let w = race_new_walk("body")
+        if map_has(c.captures, name) && c.captures[name] != "" {
+            for entry in split(c.captures[name], ";") {
+                let tab = index_of(entry, "\t")
+                if tab > 0 {
+                    let capture = substr(entry, 0, tab)
+                    w.taint[capture] = capture
+                    w.types[capture] = substr(entry, tab + 1,
+                        len(entry))
+                }
+            }
+        }
+        if map_has(c.closure_env, name)
+            && c.closure_env[name] != "" {
+            for entry in split(c.closure_env[name], "\n") {
+                let tab = index_of(entry, "\t")
+                if tab > 0 {
+                    w.closures[substr(entry, 0, tab)] =
+                        substr(entry, tab + 1, len(entry))
+                }
+            }
+        }
+        for kid in function.kids {
+            if kid.kind == "param" {
+                let param = replace(word_at(kid.text, 1),
+                    "...", "")
+                let ty = after_words(kid.text, 1)
+                if starts_with(word_at(kid.text, 1), "...") {
+                    ty = "[" + ty + "]"
+                }
+                race_bind(w, param, ty)
+                if starts_with(ty, "fn(") {
+                    w.closures[param] = "?"
+                }
+            }
+        }
+        let body = function.kids[len(function.kids) - 1]
+        race_block(c, w, body.kids)
+    }
 }
 
 // Async call site: passing a local the async function writes

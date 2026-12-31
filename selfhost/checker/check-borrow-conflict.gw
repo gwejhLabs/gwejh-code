@@ -170,6 +170,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
             env_set_closure(c, name,
                 fn_binding_of(c, node.kids[0]), false)
         }
+        path_closure_store_value(c, name, node.kids[0])
         return
     }
     if kind == "let-pattern" {
@@ -267,6 +268,8 @@ fn check_stmt(c: Checker, node: Node) -> void {
             if source != "" && !is_copy_ty(c, target_ty) {
                 add_alias(c, target_name, source)
             }
+            path_closure_store_value(c, target_name,
+                node.kids[1])
             return
         }
         let target_ty = infer(c, node.kids[0])
@@ -283,6 +286,11 @@ fn check_stmt(c: Checker, node: Node) -> void {
                 && env_lookup(c, source) != ""
                 && !is_copy_ty(c, target_ty) {
                 add_alias(c, root, source)
+            }
+            let target_path = race_path(node.kids[0])
+            if target_path != "" {
+                path_closure_store_value(c, target_path,
+                    node.kids[1])
             }
         } else {
             let value_ty = infer(c, node.kids[1])

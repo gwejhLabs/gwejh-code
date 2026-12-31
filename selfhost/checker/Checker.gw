@@ -118,7 +118,10 @@ record Checker {
     fn_nodes_all: {str: Node},
     race_summaries: {str: str},
     env_closures: [str],
-    closure_env: {str: str}
+    closure_env: {str: str},
+    // Stored-handler bindings by path (jobs.*, h.cb),
+    // for spawn and whole-body data-race checks.
+    path_closures: {str: str}
 }
 
 // A rejection prints "error: CODE@byte: message" and exits 1.

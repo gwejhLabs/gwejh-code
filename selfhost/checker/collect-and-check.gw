@@ -83,6 +83,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     let empty_report_pos: {str: str} = {}
     let empty_race_summaries: {str: str} = {}
     let empty_closure_env: {str: str} = {}
+    let empty_path_closures: {str: str} = {}
     let c = Checker{fns: empty_fns, records: empty_records,
         enums: empty_enums, consts: empty_consts,
         supers: empty_supers, interfaces: empty_interfaces,
@@ -111,7 +112,8 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         fn_nodes_all: empty_fn_nodes,
         race_summaries: empty_race_summaries,
         env_closures: empty_inst_queue,
-        closure_env: empty_closure_env}
+        closure_env: empty_closure_env,
+        path_closures: empty_path_closures}
     // Fungsi modul std yang diimpor: signature penuh (nama
     // parameter, tipe argumen, tipe hasil) dari deklarasi std di
     // compiler, jadi argumen std dicek sama seperti fungsi
@@ -942,6 +944,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         }
     }
     c.ret_type = ""
+    race_body_check(c, functions, toplevel, has_toplevel)
     // Strict effects: a declared effect the body never uses,
     // directly or through a call, is an error. Missing effects
     // were already rejected at their use site.

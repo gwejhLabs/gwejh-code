@@ -113,6 +113,10 @@ fn infer(c: Checker, node: Node) -> str {
                 }
                 ei += 1
             }
+            for path in map_keys(c.path_closures) {
+                closure_parts = append(closure_parts,
+                    path + "\t" + c.path_closures[path])
+            }
             c.closure_env[name] = join(closure_parts, "\n")
         }
         let ty = env_lookup(c, name)
@@ -795,6 +799,16 @@ fn infer(c: Checker, node: Node) -> str {
             let ret = check_sig_args(c, target, c.fns[target],
                 arg_types, true, gen_params, gen_args,
                 call_node, 1)
+            if target == "HttpRouter.add"
+                && len(node.kids) > 3 {
+                let router_path = race_path(node.kids[0])
+                if router_path != "" {
+                    path_closure_store(c,
+                        race_root(router_path) + ".*",
+                        fn_binding_of(c,
+                            node.kids[len(node.kids) - 1]))
+                }
+            }
             if (kind == "opt-method"
                 || word_at(node.text, 2) == "optional")
                 && known(ret) && !is_optional_ty(ret) {

@@ -37,6 +37,7 @@ fn check_function(c: Checker, function: Node) -> void {
     let saved_types = c.env_types
     let saved_flags = c.env_flags
     let saved_closures = c.env_closures
+    let saved_path_closures = c.path_closures
     let empty_names: [str] = []
     let empty_types: [str] = []
     let empty_flags: [bool] = []
@@ -45,6 +46,8 @@ fn check_function(c: Checker, function: Node) -> void {
     c.env_types = empty_types
     c.env_flags = empty_flags
     c.env_closures = empty_closures
+    let empty_path_closures: {str: str} = {}
+    c.path_closures = empty_path_closures
     for kid in function.kids {
         if kid.kind == "param" {
             let param_name = replace(word_at(kid.text, 1),
@@ -152,6 +155,7 @@ fn check_function(c: Checker, function: Node) -> void {
     c.env_types = saved_types
     c.env_flags = saved_flags
     c.env_closures = saved_closures
+    c.path_closures = saved_path_closures
     c.cur_fn = saved_fn
     c.cur_effects = saved_effects
     c.has_effects = saved_has_effects
@@ -172,6 +176,7 @@ fn check_lambda(c: Checker, function: Node) -> void {
     let saved_types = c.env_types
     let saved_flags = c.env_flags
     let saved_closures = c.env_closures
+    let saved_path_closures = c.path_closures
     let empty_names: [str] = []
     let empty_types: [str] = []
     let empty_flags: [bool] = []
@@ -180,6 +185,8 @@ fn check_lambda(c: Checker, function: Node) -> void {
     c.env_types = empty_types
     c.env_flags = empty_flags
     c.env_closures = empty_closures
+    let empty_path_closures: {str: str} = {}
+    c.path_closures = empty_path_closures
     if map_has(c.captures, name) && c.captures[name] != "" {
         for entry in split(c.captures[name], ";") {
             let tab = index_of(entry, "\t")
@@ -193,8 +200,14 @@ fn check_lambda(c: Checker, function: Node) -> void {
         for entry in split(c.closure_env[name], "\n") {
             let tab = index_of(entry, "\t")
             if tab > 0 {
-                env_set_closure(c, substr(entry, 0, tab),
-                    substr(entry, tab + 1, len(entry)), false)
+                let key = substr(entry, 0, tab)
+                if index_of(key, ".") >= 0 {
+                    c.path_closures[key] =
+                        substr(entry, tab + 1, len(entry))
+                } else {
+                    env_set_closure(c, key,
+                        substr(entry, tab + 1, len(entry)), false)
+                }
             }
         }
     }
@@ -255,6 +268,7 @@ fn check_lambda(c: Checker, function: Node) -> void {
     c.env_types = saved_types
     c.env_flags = saved_flags
     c.env_closures = saved_closures
+    c.path_closures = saved_path_closures
     c.cur_fn = saved_fn
     c.cur_effects = saved_effects
     c.has_effects = saved_has_effects
