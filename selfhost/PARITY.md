@@ -198,6 +198,34 @@ types as unknown in the self-hosted checker, and the seed
 path is proven on Linux only. The lane records below fed
 this merge; the 1.7.8 measurement follows them.
 
+Lane gw183-b (base 1.8.1 `9b6a41a`): the self-hosted Wasm
+backend gains async functions and functions with parameter
+defaults as values, `env_get`, and host builtins inside a
+lambda. An async or defaulted function as a value has the
+plain `fn(params) -> ret` type, exactly as natively: a call
+through the value runs the body at once (no `Future` is
+built, a throw propagates to the caller) and supplies every
+argument, defaults included, while a direct call still
+builds the `Future` or fills the defaults; the closure
+dispatcher already called the function that way, so the
+change is the inference refusal lifted (extern functions as
+values stay refused, as natively they are not values).
+`env_get(name, fallback)` joins the host-builtin table as
+the `env.env_get` import (the variable when set, an empty
+value staying empty, else the fallback), with the
+`wat-run.py` host answering from its own environment. A
+host builtin called inside a lambda was refused as a
+closure capture not in scope: the capture collector's
+builtin list now covers every host builtin (tcp/clock/fs/
+env, `http_get`/`http_post`, `select_recv`, plus
+`hex`/`unhex`/`type_name`) and a `channel[T]()` construction,
+while a user function of the same name still shadows the
+builtin. Measured on the lane: `sh selfhost/check-wasm.sh`
+passes (14 cases match `gw wasm` byte for byte, 33 superset
+cases match `gw run`, 1 host-throw case caught in-module,
+3 rejected clearly: `args`, `env_has`, printing a `ptr`).
+The 1.8.1 measurement above predates this lane.
+
 Lane gw181-b (base 1.8.0 `32f82f5`): the self-hosted Wasm
 backend gains rest functions as values and
 `run_cmd`/`run_cmd_input`. A rest function or lambda as a

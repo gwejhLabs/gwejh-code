@@ -1,0 +1,39 @@
+// A function with parameter defaults as a value: the
+// value has the plain type fn(params) -> ret and a call
+// through it must supply every argument, defaults
+// included, exactly as natively. A direct call still
+// fills the defaults. Prints are single-argument (see
+// check-wasm.sh).
+fn greet(name: str = "bob", punct: str = "!") -> str {
+    return "hi " + name + punct
+}
+print(greet())
+print(greet("ann"))
+let f = greet
+print(f("cat", "?"))
+print(type_name(f))
+print(str(f))
+fn apply(g: fn(str, str) -> str) -> str = g("dan", ".")
+print(apply(greet))
+let fs = [greet]
+print(fs[0]("eve", "!"))
+let annotated: fn(str, str) -> str = greet
+print(annotated("fay", "?"))
+const SEVEN = 7
+fn with_const(n: int = SEVEN) -> int = n * 2
+print(with_const())
+let wf = with_const
+print(wf(9))
+let lam = fn(n: int = 7) -> int = n * 2
+print(lam(9))
+let base = 100
+let capturing = fn(n: int = 7) -> int = base + n
+base = 200
+print(capturing(1))
+fn total(base: int = 100, ...nums: int) -> int {
+    return base + sum(nums)
+}
+print(total())
+print(total(1, 2))
+let tf = total
+print(tf(1, [2, 3]))

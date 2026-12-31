@@ -1,0 +1,24 @@
+// env_get(name, fallback) through the env.env_get host
+// import: the variable when set, the fallback when not,
+// with the native signature. The names here are unset in
+// any test environment, so the fallbacks print; HOME and
+// PATH only prove a set variable crosses. Prints are
+// single-argument (see check-wasm.sh).
+print(env_get("GW_WASM_MISSING_XYZ", "fallback"))
+let key = "GW_WASM_" + "MISSING_XYZ"
+print(env_get(key, "computed-fallback"))
+print(env_get("", "empty-name-fallback"))
+print(str(len(env_get("HOME", "no-home")) > 0))
+print(str(env_get("PATH", "one") ==
+env_get("PATH", "two")))
+print(str(len(env_get("PATH", "")) > 0))
+fn lookup(name: str) -> str {
+    return env_get(name, "fn-fallback")
+}
+print(lookup("GW_WASM_MISSING_XYZ"))
+let get = fn(name: str) -> str {
+    return env_get(name, "lambda-fallback")
+}
+print(get("GW_WASM_MISSING_XYZ"))
+print(env_get("GW_WASM_MISSING_XYZ",
+"expr-" + str(1 + 2)))

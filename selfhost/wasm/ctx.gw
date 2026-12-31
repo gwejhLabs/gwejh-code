@@ -33,8 +33,11 @@
 // hex, unhex, and type_name, rest
 // parameters with spread (a rest function/lambda as a value
 // is fn(fixed..., [T]) -> ret, called with the tail array),
-// async fn/await/channel[T] run
-// eagerly on the single thread (future.ready()/wait(ms)
+// async functions and functions with parameter defaults as
+// values (the plain fn(params) -> ret type, called with
+// every argument and no Future built, as natively), host
+// builtins inside a lambda (never captures), and async
+// fn/await/channel[T] run eagerly on the single thread (future.ready()/wait(ms)
 // answer true at once and never throw, await rethrows a
 // failed future as natively; channel try_recv/recv_timeout/
 // len and select_recv included; a wait that could only be
@@ -49,9 +52,9 @@
 // an address), std:queue, and std:http (pure
 // helpers/router
 // inlined, http_get/http_post host imports, http_serve
-// in-module over the tcp host). The tcp/clock/fs builtins
-// in wasm_host_builtin are env.<name> host imports with the
-// native signatures and failure values (-1 fd, empty bytes,
+// in-module over the tcp host). The tcp/clock/fs/env
+// builtins in wasm_host_builtin (env_get included) are
+// env.<name> host imports with the native signatures and failure values (-1 fd, empty bytes,
 // false, and a null pointer from read_file/read_bytes, which
 // the emitter turns into a catchable gw throw of
 // "R007 cannot read file"): the host performs

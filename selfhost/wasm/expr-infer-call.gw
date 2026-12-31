@@ -128,7 +128,7 @@ rest: bool) -> str {
     return ""
 }
 
-// The tcp/clock/fs host builtins: "param;param|ret" with the
+// The tcp/clock/fs/env host builtins: "param;param|ret" with the
 // native signature, or "" when name is not one. Each becomes
 // an env.<name> host import; int travels as i64, bool as i32,
 // str/bytes/[str] as a pointer to the usual length-prefixed
@@ -171,6 +171,7 @@ fn wasm_host_builtin(name: str) -> str {
         "rename_file|str;str;bool\ncopy_file|str;str;bool\n" +
         "file_size|str;int?\nlist_dir|str;[str]\n" +
         "cwd|str\nhome_dir|str\ntemp_dir|str\n" +
+        "env_get|str;str;str\n" +
         "tcp_connect|str;int;int\n" +
         "tcp_connect_timeout|str;int;int;int\n" +
         "tcp_listen|int;int\ntcp_accept|int;int\n" +
