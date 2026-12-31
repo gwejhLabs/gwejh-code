@@ -27,13 +27,17 @@ record WasmLoader {
     entry_file: str
 }
 
-// The native assertion location prefix for one assert call:
-// the entry file basename (the native gc_file, whatever file
-// the assert itself sits in), then the line and code-point
-// column of the call in its own source, then the R011 code.
-fn wasm_assert_prefix(loader: WasmLoader, source: str,
-pos: int) -> str {
-    if loader.entry_file == "" { return "R011 " }
+// The native location prefix for one call whose failure
+// line the module must reproduce exactly (an assert, an
+// int(str) conversion): the entry file basename (the native
+// gc_file, whatever file the call itself sits in), then the
+// line and code-point column of the call in its own source,
+// then the given code ("R011 " for an assert, "" for int,
+// whose R008/R001 code the emitter appends). With no entry
+// file the prefix is the code alone.
+fn wasm_loc_prefix(loader: WasmLoader, source: str,
+pos: int, code: str) -> str {
+    if loader.entry_file == "" { return code }
     let data = bytes(source)
     let upto = pos < len(data) ? pos : len(data)
     let line = 1
@@ -56,10 +60,12 @@ pos: int) -> str {
         i += 1
     }
     return loader.entry_file + ":" + str(line) + ":" +
-        str(column) + " R011 "
+        str(column) + " " + code
 }
 
-// Stamp every assert/assert_eq call in a freshly parsed
+// Stamp every assert/assert_eq call (with its R011 code)
+// and every int call (code appended by the emitter, which
+// alone knows the argument is a str) in a freshly parsed
 // module with its location prefix in the node raw field
 // (only numeric literals use raw, and generic cloning copies
 // it), so the emitter can print the native message exactly
@@ -69,7 +75,12 @@ source: str) -> void {
     if node.kind == "call" &&
         (wasm_rest(node) == "assert" ||
         wasm_rest(node) == "assert_eq") {
-        node.raw = wasm_assert_prefix(loader, source, node.pos)
+        node.raw = wasm_loc_prefix(loader, source, node.pos,
+            "R011 ")
+    }
+    if node.kind == "call" && wasm_rest(node) == "int" {
+        node.raw = wasm_loc_prefix(loader, source, node.pos,
+            "")
     }
     for kid in node.kids {
         wasm_annotate_asserts(loader, kid, source)

@@ -1,0 +1,51 @@
+// int(str) with the native gc_parse_int semantics (an
+// optional "-" then digits only) and the native ptr/fn
+// print forms: a ptr is "ptr:0"/"ptr:0x.." at the top level
+// (print, str, template) and its signed decimal address in
+// a container slot or payload, a closure is "<fn>" at the
+// top level. Only deterministic ptrs print here
+// (ptr_null/ptr_from_int), so the output matches gw run
+// byte for byte; an allocated ptr or a closure in a
+// container prints its linear-memory offset in the same
+// decimal form, which no run can match against a native
+// address. Invalid int(str) input and overflow abort with
+// the exact native R008/R001 line: host/int-invalid.gw and
+// host/int-overflow.gw in check-wasm.sh. Prints are
+// single-argument, bools through str(...).
+print(int("42"))
+print(int("-7"))
+print(int("007"))
+print(int("-0"))
+print(int("9223372036854775807"))
+print(int("-9223372036854775808"))
+print(int("12") + int("-2"))
+fn conv(s: str) -> int { return int(s) }
+print(conv("123"))
+let twice = fn(s: str) -> int { return int(s) * 2 }
+print(twice("21"))
+print(int(str(99)))
+print(ptr_null())
+print(ptr_from_int(255))
+print(ptr_from_int(16))
+print(str(ptr_null()))
+print(str(ptr_from_int(4096)))
+print([ptr_null(), ptr_from_int(255), ptr_from_int(-1)])
+record Holder { p: ptr }
+print(Holder{p: ptr_from_int(255)})
+print((ptr_from_int(255), 1))
+let maybe: ptr? = ptr_from_int(255)
+print(maybe)
+print([maybe])
+let empty: ptr? = none
+print(empty)
+print(ok(ptr_from_int(255)))
+print({"a": ptr_from_int(255)})
+print("p=${ptr_from_int(255)}")
+try { throw ptr_from_int(255) } catch (e) { print(e) }
+fn foo(x: int) -> int { return x + 1 }
+print(foo)
+print(str(foo))
+print("f=${foo}")
+print(foo(41))
+assert_eq(ptr_from_int(255), ptr_from_int(255))
+print("done")

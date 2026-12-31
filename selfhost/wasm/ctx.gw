@@ -74,8 +74,15 @@
 // (ptr_alloc is the native calloc over the bump heap,
 // ptr_free a no-op, reads/writes at ptr + offset in the
 // native widths, str_ptr/ptr_str through a NUL-terminated
-// copy; printing a ptr is refused, since natively that is
-// an address), std:queue, and std:http (pure
+// copy; a ptr prints in the native forms, "ptr:0"/"ptr:0x.."
+// at the top level and its signed decimal address in a
+// container slot, an assert_eq line, or a thrown message,
+// as a closure does there, "<fn>" at the top level), int(str)
+// with the native gc_parse_int semantics (an optional "-"
+// then digits only, no whitespace or "+", invalid input and
+// overflow aborting uncatchably with the exact native
+// file:line:column R008/R001 line through env.assert_fail),
+// std:queue, and std:http (pure
 // helpers/router
 // inlined, http_get/http_post host imports, http_serve
 // in-module over the tcp host). The tcp/clock/fs/env

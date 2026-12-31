@@ -472,9 +472,15 @@ with that R007 line. The `ptr` builtins run over linear
 memory: `ptr_alloc` is the native `calloc` over the bump
 heap, `ptr_free` a no-op, the `ptr_read_*`/`ptr_write_*`
 family moves the native widths at `ptr + offset`, and
-`str_ptr`/`ptr_str` cross through a NUL-terminated copy;
-printing a `ptr` is refused, since natively that is an
-address. `run_cmd`/`run_cmd_input` cross as the one
+`str_ptr`/`ptr_str` cross through a NUL-terminated copy,
+and a `ptr` prints in the native forms (`ptr:0`/`ptr:0x..`
+at the top level, its signed decimal address in a container
+slot, an `assert_eq` line, or a thrown message, as a closure
+does there, `<fn>` at the top level). `int(str)` follows the
+native `gc_parse_int` exactly (an optional `-` then digits
+only, no whitespace or `+`; invalid input and overflow abort
+uncatchably with the exact native `file:line:column`
+`R008`/`R001` line). `run_cmd`/`run_cmd_input` cross as the one
 `env.run_cmd` host import (argv, stdin, timeout, output
 cap) returning the `(int, str, str)` tuple; the `wat-run.py`
 host runs the child without a shell in its own session,

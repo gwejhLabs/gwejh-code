@@ -65,6 +65,45 @@ builds get no optimization, section garbage collection,
 or stripping. The lane records that fed earlier merges
 follow.
 
+Lane gw190-wasm record (2026-12-31, base `39f8994`, the
+gw189-wasm lane; not merged, not released, seed not
+refreshed): the last two Wasm reject cases close.
+`int(str)` is the native `gc_parse_int` exactly: an
+optional `-` then one or more digits and nothing else (no
+whitespace, no `+`, no trailing junk; empty and a bare `-`
+are invalid), accumulated negatively so
+`-9223372036854775808` parses and `9223372036854775808`
+overflows. Invalid input and overflow abort uncatchably
+(a surrounding try does not catch them, as natively) with
+the exact native line, entry file, line, and code-point
+column plus `R008 invalid integer`/`R001 integer
+overflow`, through `env.assert_fail`, the location prefix
+stamped into the call node at load time like an assert's
+(host cases int-invalid/int-overflow). A `ptr` prints in
+the native forms: `ptr:0`/`ptr:0x..` (lowercase hex, no
+leading zeros) at the top level (print, `str`, template)
+and its signed decimal address in a container slot, an
+optional/result payload, an `assert_eq` failure line, and
+a thrown value's message; a closure is `<fn>` at the top
+level and its decimal address in those slot forms, which
+also aligns the `assert_eq`/throw formatting of enums
+(ordinal) and optionals (`[41]`) with the native slot form
+(case 56, deterministic ptrs only, so it matches `gw run`
+byte for byte; an allocated ptr or a container of closures
+prints its linear-memory offset in the same decimal form,
+which cannot match a native address, and `ptr_from_int(-1)`
+reads `ptr:0xffffffff` for the 32-bit address where native
+reads sixteen f digits, the same truncation `ptr_to_int`
+already had). Measured on the lane:
+`sh selfhost/check-wasm.sh` passes (14 cases match
+`gw wasm` byte for byte, 42 superset cases match `gw run`,
+2 host-throw cases caught in-module, 4 host
+exit/assert/int cases match `gw run` exit codes and stderr,
+2 rejected clearly: `float(str)` conversion and printing a
+Future). Still open: everything the 1.8.6 measurement above
+lists besides the Wasm lines the gw189/gw190 lanes close,
+and the seed/payload refresh for these sources.
+
 Lane gw189-wasm record (2026-12-31, base `ea29320`, the
 merged 1.8.6 tree; not merged, not released, seed not
 refreshed): the last three Wasm gaps close. `fd_poll` and
