@@ -10,3 +10,5 @@ benchmark/results-*/
 game/
 whatsmeow/
 *.bak-*
+
+/gwc

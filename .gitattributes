@@ -16,3 +16,6 @@ benchmark/batch2/results.json linguist-generated=true
 
 # Third-party vendored components.
 vendor/** linguist-vendored
+
+# Checked-in bootstrap seed: generated C, kept compressed.
+selfhost/seed/*.gz binary linguist-generated=true
