@@ -1015,6 +1015,20 @@ function statOrNull(ptr) {
   try { return fs.statSync(readStr(ptr)); }
   catch (err) { return null; }
 }
+function readFileOrNull(ptr) {
+  try { return allocBytes(fs.readFileSync(readStr(ptr))); }
+  catch (err) {
+    // A directory reads as empty natively (fopen succeeds,
+    // fread yields nothing); anything else unreadable is the
+    // null pointer the module turns into a catchable gw
+    // throw of "R007 cannot read file".
+    const st = statOrNull(ptr);
+    if (st && st.isDirectory()) {
+      return allocBytes(Buffer.alloc(0));
+    }
+    return 0;
+  }
+}
 const env = {
   print_i64: (v) => process.stdout.write(v.toString() + "\n"),
   print_str: (ptr, len) => {
@@ -1043,10 +1057,12 @@ const env = {
   yield_now: () => {},
   // Fs host, native failure values: write/append/delete and
   // friends answer false, file_size -1 (none), list_dir []
-  // on error; read_file/read_bytes throw like native R007
-  // (the host cannot raise a catchable gw exception).
-  read_file: (ptr) => allocBytes(fs.readFileSync(readStr(ptr))),
-  read_bytes: (ptr) => allocBytes(fs.readFileSync(readStr(ptr))),
+  // on error; read_file/read_bytes answer a null pointer on
+  // error, which the module throws as a catchable gw
+  // exception "R007 cannot read file" (native aborts with
+  // that R007 line instead of throwing).
+  read_file: readFileOrNull,
+  read_bytes: readFileOrNull,
   write_file: (ptr, data) => fsBool(() =>
     fs.writeFileSync(readStr(ptr), readBuf(data))),
   append_file: (ptr, data) => fsBool(() =>

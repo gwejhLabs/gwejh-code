@@ -443,35 +443,85 @@ want: str) -> str {
             if mname == "recv" {
                 // Eager spawn/async means a producer that can
                 // fill the channel has already run; an empty
-                // recv would block natively, so trap clearly
-                // (unreachable) instead of inventing a value.
-                let q_tmp = wasm_temp(ctx, "i32")
-                let h_tmp = wasm_temp(ctx, "i64")
+                // open recv would block natively, so trap
+                // clearly (unreachable) instead of inventing a
+                // value, while a closed, drained channel
+                // throws as natively. See the channel note in
+                // expr-call.gw.
                 return setup_ch +
-                    "    local.get " + ch_tmp + "\n" +
-                    "    i32.const 4\n    i32.add\n" +
-                    wasm_slot_load("[int]") +
-                    "    local.set " + q_tmp + "\n" +
-                    "    local.get " + ch_tmp + "\n" +
-                    "    i32.const 12\n    i32.add\n" +
-                    "    i64.load\n" +
-                    "    local.set " + h_tmp + "\n" +
-                    "    local.get " + h_tmp + "\n" +
-                    "    local.get " + q_tmp + "\n" +
-                    "    i32.load\n    i64.extend_i32_u\n" +
-                    "    i64.ge_u\n" +
-                    "    if\n      unreachable\n    end\n" +
-                    "    local.get " + ch_tmp + "\n" +
-                    "    i32.const 12\n    i32.add\n" +
-                    "    local.get " + h_tmp + "\n" +
-                    "    i64.const 1\n    i64.add\n" +
-                    "    i64.store\n" +
-                    "    local.get " + q_tmp + "\n" +
-                    "    i32.const 4\n    i32.add\n" +
-                    "    local.get " + h_tmp + "\n" +
-                    "    i32.wrap_i64\n" +
-                    "    i32.const 8\n    i32.mul\n" +
-                    "    i32.add\n" + wasm_slot_load(elem)
+                    wasm_chan_queued(ctx, ch_tmp) +
+                    "    i64.eqz\n" +
+                    "    if\n" +
+                    wasm_chan_closed(ch_tmp) +
+                    "      i64.const 0\n      i64.ne\n" +
+                    "      if\n" +
+                    wasm_throw_str(ctx,
+                        "recv on closed channel") +
+                    "      else\n" +
+                    "        unreachable\n" +
+                    "      end\n" +
+                    "    end\n" +
+                    wasm_chan_pop(ctx, ch_tmp, elem)
+            }
+            if mname == "try_recv" {
+                // some(head) when queued, none when empty,
+                // closed or not, as natively.
+                let res_tmp = wasm_temp(ctx, "i32")
+                return setup_ch +
+                    wasm_chan_queued(ctx, ch_tmp) +
+                    "    i64.const 0\n    i64.gt_s\n" +
+                    "    if\n" +
+                    wasm_chan_pop_opt(ctx, ch_tmp, elem) +
+                    "      local.set " + res_tmp + "\n" +
+                    "    else\n" +
+                    "      i32.const 0\n" +
+                    "      local.set " + res_tmp + "\n" +
+                    "    end\n" +
+                    "    local.get " + res_tmp + "\n"
+            }
+            if mname == "recv_timeout" {
+                // The timeout is evaluated after the channel,
+                // before the queue is checked, as natively.
+                // Queued: some(head). Closed and drained:
+                // throw, whatever the timeout. Empty and
+                // open: none on a zero timeout, sleep through
+                // the host then none on a positive one, and
+                // trap on a negative one (it would wait for
+                // another thread).
+                let timeout = wasm_temp(ctx, "i64")
+                let res_tmp = wasm_temp(ctx, "i32")
+                return setup_ch +
+                    wasm_expr(ctx, args[0], "int") +
+                    "    local.set " + timeout + "\n" +
+                    wasm_chan_queued(ctx, ch_tmp) +
+                    "    i64.const 0\n    i64.gt_s\n" +
+                    "    if\n" +
+                    wasm_chan_pop_opt(ctx, ch_tmp, elem) +
+                    "      local.set " + res_tmp + "\n" +
+                    "    else\n" +
+                    wasm_chan_closed(ch_tmp) +
+                    "      i64.const 0\n      i64.ne\n" +
+                    "      if\n" +
+                    wasm_throw_str(ctx,
+                        "recv on closed channel") +
+                    "      else\n" +
+                    "        local.get " + timeout + "\n" +
+                    "        i64.const 0\n" +
+                    "        i64.lt_s\n" +
+                    "        if\n" +
+                    "          unreachable\n" +
+                    "        else\n" +
+                    wasm_chan_sleep(ctx, timeout) +
+                    "          i32.const 0\n" +
+                    "          local.set " + res_tmp + "\n" +
+                    "        end\n" +
+                    "      end\n" +
+                    "    end\n" +
+                    "    local.get " + res_tmp + "\n"
+            }
+            if mname == "len" {
+                return setup_ch +
+                    wasm_chan_queued(ctx, ch_tmp)
             }
             return wasm_fail("channel method " + mname)
         }

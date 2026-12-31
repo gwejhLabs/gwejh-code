@@ -19,10 +19,14 @@
 // builtins, plus rest parameters (fn, method, and generic,
 // with literal and non-literal spread), async fn / spawn /
 // await / channel[T] (run eagerly on the single Wasm thread;
-// a recv that would block traps instead of inventing a
-// value), sleep_ms, a libc extern whitelist (puts, strlen,
-// labs, abs, atol), std:queue, and the pure std:http helpers
-// and router (url_decode, split_ws, parse_int_try, and ord
+// channel try_recv/recv_timeout/len and select_recv keep the
+// native timeout, index, and closed-and-drained-throw
+// semantics, a positive timeout sleeps through the host, and
+// a wait only another thread could fill traps instead of
+// inventing a value), sleep_ms, a libc extern whitelist
+// (puts, strlen, labs, abs, atol), std:queue, and the pure
+// std:http helpers and router (url_decode, split_ws,
+// parse_int_try, and ord
 // included). Network std:http entry points, other externs,
 // rest/async/extern functions as values, bytes values, the
 // remaining non-inlined std: modules, and everything else
@@ -36,7 +40,10 @@
 // through the host, each print argument is one host call),
 // plus env.<name> for general externs and the http client
 // (str/bytes cross as length-prefixed pointers; a host
-// returning one allocates it with the exported gw_alloc), an
+// returning one allocates it with the exported gw_alloc, and
+// env.read_file/env.read_bytes return a null pointer on
+// failure, which the module throws as a catchable gw
+// exception "R007 cannot read file"), an
 // exported memory, exported functions, and an exported main,
 // with the same string/array linear-memory layout. Float
 // printing is the native %.15g form, computed exactly.

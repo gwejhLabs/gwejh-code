@@ -301,10 +301,17 @@ imports, `std:http` through host imports (`http_serve`
 in-module over the tcp host), and the tcp/clock/fs
 builtins as `env.<name>` host imports with native
 signatures and failure values are also covered.
-Rest/async/extern functions as values, `ptr_alloc`,
-`run_cmd`, `select_recv`, channel `try_recv`, and
-everything else outside the subset are refused by name,
-with `error: wasm subset: ...` and exit 1.
+Channel `try_recv`/`recv_timeout`/`len` and `select_recv`
+keep the native timeout, index, and closed-and-drained-throw
+semantics on the eager single thread (a positive timeout
+sleeps through the host, then reports none; a wait only
+another thread could fill traps), and a failed host
+`read_file`/`read_bytes` throws a catchable gw exception
+(`R007 cannot read file`) in the module, where native aborts
+with that R007 line. Rest/async/extern functions as values,
+`ptr_alloc`, `run_cmd`, and everything else outside the
+subset are refused by name, with `error: wasm subset: ...`
+and exit 1.
 The module shape and host interface match the Rust backend:
 imports `env.print_i64` / `env.print_str` (each `print`
 argument is one host call), an exported memory, exported

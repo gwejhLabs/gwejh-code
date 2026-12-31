@@ -32,14 +32,20 @@
 // spawn, url_decode, split_ws, parse_int_try, ord, bytes,
 // hex, unhex, and type_name, rest
 // parameters with spread, async fn/await/channel[T] run
-// eagerly on the single thread, throw/catch/finally, extern
-// functions (libc whitelist emulated, others host imports
-// env.<name>), std:queue, and std:http (pure helpers/router
+// eagerly on the single thread (channel try_recv/recv_timeout/
+// len and select_recv included; a wait that could only be
+// filled by another thread traps, a positive timeout sleeps
+// through the host and then reports none), throw/catch/finally,
+// extern functions (libc whitelist emulated, others host
+// imports env.<name>), std:queue, and std:http (pure
+// helpers/router
 // inlined, http_get/http_post host imports, http_serve
 // in-module over the tcp host). The tcp/clock/fs builtins
 // in wasm_host_builtin are env.<name> host imports with the
 // native signatures and failure values (-1 fd, empty bytes,
-// false, empty str on a missing file): the host performs
+// false, and a null pointer from read_file/read_bytes, which
+// the emitter turns into a catchable gw throw of
+// "R007 cannot read file"): the host performs
 // the blocking operation and returns the same value the
 // native runtime would, allocating str/bytes/[str] results
 // through the exported gw_alloc in the usual layout.
@@ -399,6 +405,26 @@ fn wasm_exc_escape(ctx: WasmCtx) -> str {
             "    unreachable\n"
     }
     return wasm_dummy_code(ctx.ret_type) + "    return\n"
+}
+
+// Throw a str value, as `throw "..."` does: set the exception
+// globals (kind is the str tag, so a typed str catch and an
+// untyped catch both see it) and escape to the innermost
+// catch, the caller, or the uncaught line in main. Used for
+// the runtime throws the subset raises itself: recv on a
+// closed, drained channel and a failed host read_file.
+fn wasm_throw_str(ctx: WasmCtx, msg: str) -> str {
+    let addr = wasm_literal(ctx, msg)
+    return "    i32.const 1\n" +
+        "    global.set $gw_exc_active\n" +
+        "    i32.const " + str(wasm_exc_tag(ctx, "str")) +
+        "\n    global.set $gw_exc_kind\n" +
+        "    i32.const " + str(addr) + "\n" +
+        "    i64.extend_i32_u\n" +
+        "    global.set $gw_exc_val\n" +
+        "    i32.const " + str(addr) + "\n" +
+        "    global.set $gw_exc_msg\n" +
+        wasm_exc_escape(ctx)
 }
 
 // Wrap code leaving a value of type ty: if it threw, escape

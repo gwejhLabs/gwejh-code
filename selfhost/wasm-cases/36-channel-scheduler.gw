@@ -1,0 +1,59 @@
+// Channel scheduler methods on the eager single thread:
+// try_recv/recv_timeout yield none on empty/timeout, len is
+// the queued count, and a closed, drained channel throws
+// from recv_timeout/recv while try_recv stays none, exactly
+// as natively. Prints are single-argument (see check-wasm.sh).
+let ch = channel[int]()
+print(ch.try_recv())
+print(ch.len())
+print(ch.recv_timeout(0))
+print(ch.recv_timeout(5))
+ch.send(7)
+ch.send(8)
+print(ch.len())
+print(ch.try_recv())
+print(ch.len())
+print(ch.recv_timeout(0))
+print(ch.len())
+print(ch.try_recv())
+let words = channel[str]()
+words.send("hi")
+print(words.recv_timeout(-1))
+words.close()
+print(words.try_recv())
+try { print(words.recv_timeout(0)) } catch (e) {
+    print("caught: " + e)
+}
+try { print(words.recv()) } catch (e) {
+    print("caught: " + e)
+} finally { print("finally") }
+let floats = channel[float]()
+floats.send(1.5)
+print(floats.try_recv())
+let flags = channel[bool]()
+flags.send(true)
+print(flags.try_recv())
+fn poll(c: Channel[str]) -> str? {
+    return c.recv_timeout(0)
+}
+let inbox = channel[str]()
+inbox.send("x")
+print(poll(inbox))
+print(poll(inbox))
+inbox.close()
+try { print(poll(inbox)) } catch (e) {
+    print("caught: " + e)
+}
+let produced = channel[int]()
+let producer = spawn(fn() -> int {
+    produced.send(42)
+    produced.close()
+    return 99
+})
+print(await producer)
+print(produced.len())
+print(produced.recv_timeout(1000))
+print(produced.try_recv())
+let pairs = channel[(int, str)]()
+pairs.send((4, "s"))
+print(pairs.try_recv())

@@ -1,0 +1,48 @@
+// select_recv over several same-element channels: the first
+// channel with a queued value wins and is named by index,
+// (-1, none) is a timeout, and every channel closed and
+// drained throws, exactly as natively. Prints are
+// single-argument (see check-wasm.sh).
+let a = channel[int]()
+let b = channel[int]()
+print(select_recv(a, b, 0))
+print(select_recv(a, b, 5))
+b.send(2)
+print(select_recv(a, b, 0))
+a.send(1)
+b.send(3)
+print(select_recv(a, b, 0))
+print(select_recv(a, b, -1))
+let c = channel[int]()
+c.send(9)
+let (which, value) = select_recv(a, b, c, 0)
+print(which)
+print(value)
+print(value ?? -1)
+let left = channel[str]()
+let right = channel[str]()
+right.send("hi")
+print(select_recv(left, right, 0))
+left.close()
+print(select_recv(left, right, 0))
+right.close()
+try { print(select_recv(left, right, 0)) } catch (e) {
+    print("caught: " + e)
+} finally { print("finally") }
+let queued = channel[int]()
+let drained = channel[int]()
+queued.send(9)
+queued.close()
+drained.close()
+print(select_recv(queued, drained, 0))
+try { print(select_recv(queued, drained, 5)) } catch (e) {
+    print("caught: " + e)
+}
+fn pick(x: Channel[int], y: Channel[int]) -> (int, int?) {
+    return select_recv(x, y, 0)
+}
+let p = channel[int]()
+let q = channel[int]()
+q.send(4)
+print(pick(p, q))
+print(pick(p, q))
