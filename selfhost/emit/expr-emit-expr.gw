@@ -602,7 +602,7 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
                 unbox_code(elem, out_tmp, ctx), ctx) +
             " : " + none_code(elem_opt_ty, ctx) + "; "
         return code + "(" + tuple_c_name(tuple_ty) + "){" + index +
-            ", " + opt_tmp + "}; })"
+            ", " + opt_tmp + ", ++gw_tuple_id}; })"
     }
     code = code + "}; " + decl_of(elem, out_tmp, ctx) + " = " +
         (elem == "str" ? "NULL" : "0") + "; long long " + index +
@@ -620,5 +620,5 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
             ".val = " + out_tmp + "; "
     }
     return code + "(" + tuple_c_name(tuple_ty) + "){" + index +
-        ", " + opt_tmp + "}; })"
+        ", " + opt_tmp + ", ++gw_tuple_id}; })"
 }

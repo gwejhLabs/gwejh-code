@@ -59,6 +59,16 @@ fn map_suffix(ty: str, ctx: EmitCtx) -> str {
     if is_optional_fn_type(value) {
         return "optfn_" + type_mangle(optional_base(value))
     }
+    if is_tuple_type(value) {
+        return "tup_" + tuple_c_name(value)
+    }
+    if is_fn_type(value) {
+        return "fn_" + type_mangle(value)
+    }
+    if is_boxed_optional_type(value, ctx) &&
+        is_tuple_type(optional_base(value)) {
+        return "boxtup_" + tuple_c_name(optional_base(value))
+    }
     if is_optional_type(value) {
         let base = optional_base(value)
         if base == "int" { return "opt_i" }

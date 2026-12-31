@@ -201,10 +201,15 @@ fn str_expr_code_in(ty: str, expr: str, in_container: bool,
                 "(" + expr + ")"
         }
         if !in_container {
+            // some(v): a tuple/result/optional v prints in
+            // container form (some(record), some([3])); other
+            // bases keep their top-level form (some(Color.Green)).
             return "((" + optional_has_code(ty, expr, ctx) +
                 ") ? gw_concat(\"some(\", gw_concat(" +
                 str_expr_code_in(optional_base(ty),
                     optional_val_code(ty, expr, ctx),
+                    is_tuple_type(optional_base(ty)) ||
+                    is_result_type(optional_base(ty)) ||
                     is_any_optional_type(optional_base(ty), ctx),
                     ctx) +
                 ", \")\")) : \"none\")"
@@ -217,11 +222,13 @@ fn str_expr_code_in(ty: str, expr: str, in_container: bool,
             ", \"]\")) : \"[]\")"
     }
     if is_result_type(ty) {
+        // ok(v)/err(v) and the container [v]/[e, e] both print
+        // v in container form: ok(record), ok(1) for an enum.
         let ok_text = str_expr_code_in(result_ok_type(ty),
-            result_val_code(ty, expr, false, ctx), in_container,
+            result_val_code(ty, expr, false, ctx), true,
             ctx)
         let err_text = str_expr_code_in(result_err_type(ty),
-            result_val_code(ty, expr, true, ctx), in_container,
+            result_val_code(ty, expr, true, ctx), true,
             ctx)
         if in_container {
             return "((" + result_ok_code(ty, expr) +
@@ -251,6 +258,10 @@ fn str_expr_code_in(ty: str, expr: str, in_container: bool,
         return "gw_str_arr_" + arr_suffix(ty, ctx) + "(" + expr + ")"
     }
     if is_tuple_type(ty) && supported_type(ty, ctx) {
+        // Native stores a tuple as a record, so inside any
+        // container it prints as the bare word record; only a
+        // top-level tuple expands to (a, b).
+        if in_container { return "\"record\"" }
         return "gw_str_" + tuple_c_name(ty) + "(" + expr + ")"
     }
     return emit_fail("teks for type " + display_type(ty))
@@ -304,6 +315,8 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
         }
         return "if (" + has + ") { printf(\"some(\"); " +
             print_code_in(optional_base(ty), val,
+                is_tuple_type(optional_base(ty)) ||
+                is_result_type(optional_base(ty)) ||
                 is_any_optional_type(optional_base(ty), ctx), ctx) +
             "printf(\")\"); } else { printf(\"none\"); } "
     }
@@ -326,11 +339,11 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
         }
         return "if (" + result_ok_code(ty, expr) +
             ") { printf(\"ok(\"); " +
-            print_code(result_ok_type(ty),
-                result_val_code(ty, expr, false, ctx), ctx) +
+            print_code_in(result_ok_type(ty),
+                result_val_code(ty, expr, false, ctx), true, ctx) +
             "printf(\")\"); } else { printf(\"err(\"); " +
-            print_code(result_err_type(ty),
-                result_val_code(ty, expr, true, ctx), ctx) +
+            print_code_in(result_err_type(ty),
+                result_val_code(ty, expr, true, ctx), true, ctx) +
             "printf(\")\"); } "
     }
     if ty == "Queue" {
@@ -371,6 +384,9 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
         return "gw_print_" + arr_suffix(ty, ctx) + "(" + expr + "); "
     }
     if is_tuple_type(ty) && supported_type(ty, ctx) {
+        if in_container {
+            return "(void)" + expr + "; printf(\"record\"); "
+        }
         let out = "printf(\"(\"); "
         let elems = tuple_elems(ty)
         for i in range(len(elems)) {
@@ -385,6 +401,15 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
 
 // C equality expression for two side-effect-free value expressions.
 fn eq_code(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
+    return eq_code_in(ty, a, b, false, ctx)
+}
+
+// in_container: a tuple compares by identity, as native does
+// for a tuple reached through an array, map, record field,
+// optional, result, or another tuple; only a direct tuple
+// equality compares the elements.
+fn eq_code_in(ty: str, a: str, b: str, in_container: bool,
+    ctx: EmitCtx) -> str {
     if is_fn_type(ty) {
         return "(" + a + ".fn == " + b + ".fn && " + a +
             ".env == " + b + ".env)"
@@ -415,21 +440,21 @@ fn eq_code(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
         return "((" + optional_has_code(ty, a, ctx) + ") == (" +
             optional_has_code(ty, b, ctx) + ") && (!(" +
             optional_has_code(ty, a, ctx) + ") || " +
-            eq_code(optional_base(ty),
+            eq_code_in(optional_base(ty),
                 optional_val_code(ty, a, ctx),
-                optional_val_code(ty, b, ctx), ctx) + "))"
+                optional_val_code(ty, b, ctx), true, ctx) + "))"
     }
     if is_result_type(ty) {
         return "((" + result_ok_code(ty, a) + ") == (" +
             result_ok_code(ty, b) + ") && ((" +
             result_ok_code(ty, a) + ") ? " +
-            eq_code(result_ok_type(ty),
+            eq_code_in(result_ok_type(ty),
                 result_val_code(ty, a, false, ctx),
-                result_val_code(ty, b, false, ctx), ctx) +
+                result_val_code(ty, b, false, ctx), true, ctx) +
             " : " +
-            eq_code(result_err_type(ty),
+            eq_code_in(result_err_type(ty),
                 result_val_code(ty, a, true, ctx),
-                result_val_code(ty, b, true, ctx), ctx) +
+                result_val_code(ty, b, true, ctx), true, ctx) +
             "))"
     }
     if is_record_type(ty, ctx) || is_generic_record_type(ty) ||
@@ -441,11 +466,14 @@ fn eq_code(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
         return "gw_eq_" + arr_suffix(ty, ctx) + "(" + a + ", " + b + ")"
     }
     if is_tuple_type(ty) && supported_type(ty, ctx) {
+        if in_container {
+            return "(" + a + "._gw_id == " + b + "._gw_id)"
+        }
         let parts: [str] = []
         let elems = tuple_elems(ty)
         for i in range(len(elems)) {
-            parts = append(parts, eq_code(elems[i],
-                a + ".f" + str(i), b + ".f" + str(i), ctx))
+            parts = append(parts, eq_code_in(elems[i],
+                a + ".f" + str(i), b + ".f" + str(i), true, ctx))
         }
         return "(" + join(parts, " && ") + ")"
     }

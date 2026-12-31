@@ -229,6 +229,7 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
     out = out + nested_map_protos(ctx, record_names)
     // Tuple structs registered while emitting, plus their text form.
     for ty in ctx.info.tuple_types {
+        out = out + nested_helper_protos(ty, ctx)
         let elems = tuple_elems(ty)
         out = out + "static __attribute__((unused)) const char *gw_str_" +
             tuple_c_name(ty) + "(" + tuple_c_name(ty) + " v) {\n" +
@@ -242,6 +243,10 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
                 ");\n"
         }
         out = out + "    return gw_concat(out, \")\");\n}\n"
+        out = out + "static __attribute__((unused)) int gw_eq_" +
+            tuple_c_name(ty) + "(" + tuple_c_name(ty) + " a, " +
+            tuple_c_name(ty) + " b) { return " +
+            eq_code_in(ty, "a", "b", true, ctx) + "; }\n"
     }
     return out
 }

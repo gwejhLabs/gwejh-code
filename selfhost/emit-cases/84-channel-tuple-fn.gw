@@ -1,0 +1,71 @@
+// Channel try_recv/recv_timeout/select_recv over tuple and
+// function elements: the optional tuple prints some(record)
+// (a tuple inside any container is the bare word record, as
+// natively), the optional function is called through if-let
+// and ??, and tuples print as record in arrays, maps, record
+// fields, nested tuples, and str() of those containers.
+record Holder { pair: (int, str) }
+let pairs = channel[(int, str)]()
+print(pairs.try_recv())
+pairs.send((2, "b"))
+print(pairs.try_recv())
+pairs.send((3, "c"))
+print(pairs.recv_timeout(0), pairs.recv_timeout(0))
+let a = channel[(int, str)]()
+let b = channel[(int, str)]()
+print(select_recv(a, b, 0))
+b.send((4, "d"))
+print(select_recv(a, b, 0))
+print(str(select_recv(a, b, 0)))
+let fns = channel[fn() -> int]()
+print(is_none(fns.try_recv()), is_none(fns.recv_timeout(0)))
+fns.send(fn() -> int = 6)
+let got = fns.try_recv()
+print(is_none(got), len(got))
+if let h = got { print(h()) }
+fns.send(fn() -> int = 7)
+print((fns.recv_timeout(0) ?? fn() -> int = 0)())
+let fa = channel[fn() -> int]()
+let fb = channel[fn() -> int]()
+let (fi, fv) = select_recv(fa, fb, 0)
+print(fi, is_none(fv))
+fb.send(fn() -> int = 9)
+let (fi2, fv2) = select_recv(fa, fb, 0)
+print(fi2, (fv2 ?? fn() -> int = 0)())
+let mixed = channel[(int, fn() -> int)]()
+mixed.send((5, fn() -> int = 10))
+print(mixed.try_recv())
+mixed.send((6, fn() -> int = 11))
+let mp = mixed.recv_timeout(0)
+if let mv = mp { print(mv[0], mv[1]()) }
+print((1, "a"), [(1, "a"), (2, "b")], {"k": (1, "a")})
+print(((1, "a"), 3), (1, (2, "b")), Holder{pair: (1, "a")})
+print(str([(1, "a")]), str({"k": (1, "a")}),
+    str(Holder{pair: (1, "a")}))
+print([[(1, "a")]], [{"k": (1, "a")}])
+let nested = ((1, "a"), 3)
+print(nested[0][0], nested[0][1], nested[1])
+let by_name = {"k": (1, "a")}
+print(by_name["k"][0], by_name == {"k": (1, "a")},
+    by_name == {"k": (2, "a")})
+print(map_values(by_name))
+by_name["z"] = (9, "z")
+print(by_name, len(by_name))
+let handlers = {"k": fn() -> int = 12}
+print(handlers["k"](), len(handlers))
+handlers["z"] = fn() -> int = 13
+print(handlers["z"](), map_has(handlers, "k"))
+let fn_pair = (fn() -> int = 14, 1)
+print(fn_pair[0](), fn_pair[1])
+pairs.send((8, "h"))
+print([pairs.try_recv(), pairs.try_recv()])
+pairs.send((9, "i"))
+print({"k": pairs.try_recv()})
+let results = channel[int!]()
+results.send(ok(3))
+print(results.try_recv())
+let one_pair = (1, "a")
+print(one_pair == (1, "a"), [one_pair] == [one_pair],
+    [one_pair] == [(1, "a")],
+    array_contains([one_pair], one_pair),
+    array_contains([one_pair], (1, "a")))

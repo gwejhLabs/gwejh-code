@@ -232,6 +232,10 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
             is_optional_generic_record_type(value, ctx) ||
             (is_optional_fn_type(value) &&
                 supported_type(value, ctx)) ||
+            (is_tuple_type(value) && supported_type(value, ctx)) ||
+            (is_fn_type(value) && supported_type(value, ctx)) ||
+            (is_boxed_optional_type(value, ctx) &&
+                is_tuple_type(optional_base(value))) ||
             is_scalar_result_type(value)
     }
     if is_tuple_type(ty) {
@@ -242,7 +246,9 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
                 !is_result_type(elem) && !is_enum_type(elem) &&
                 !is_record_type(elem, ctx) &&
                 !(is_array_type(elem) && supported_type(elem, ctx)) &&
-                !(is_map_type(elem) && supported_type(elem, ctx)) {
+                !(is_map_type(elem) && supported_type(elem, ctx)) &&
+                !(is_tuple_type(elem) && supported_type(elem, ctx)) &&
+                !(is_fn_type(elem) && supported_type(elem, ctx)) {
                 return false
             }
         }
@@ -304,6 +310,10 @@ fn nested_array_elem_ok(elem: str, ctx: EmitCtx) -> bool {
             is_scalar_array_type(value) ||
             is_opt_scalar_array_type(value) ||
             is_optional_type(value) || is_optional_enum_type(value) ||
+            (is_tuple_type(value) && supported_type(value, ctx)) ||
+            (is_fn_type(value) && supported_type(value, ctx)) ||
+            (is_boxed_optional_type(value, ctx) &&
+                is_tuple_type(optional_base(value))) ||
             is_scalar_result_type(value)
     }
     if is_tuple_type(elem) {
@@ -315,7 +325,9 @@ fn nested_array_elem_ok(elem: str, ctx: EmitCtx) -> bool {
                 }
             } else if !is_scalar_type(part) &&
                 !is_optional_type(part) &&
-                !is_result_type(part) && !is_enum_type(part) {
+                !is_result_type(part) && !is_enum_type(part) &&
+                !(is_fn_type(part) && supported_type(part, ctx)) &&
+                !is_any_optional_type(part, ctx) {
                 return false
             }
         }
@@ -459,6 +471,16 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
         if is_optional_fn_type(mvalue) {
             return "GwMapOptFn_" +
                 type_mangle(optional_base(mvalue))
+        }
+        if is_tuple_type(mvalue) {
+            return "GwMapTup_" + type_mangle(mvalue)
+        }
+        if is_fn_type(mvalue) {
+            return "GwMapFn_" + type_mangle(mvalue)
+        }
+        if is_boxed_optional_type(mvalue, ctx) &&
+            is_tuple_type(optional_base(mvalue)) {
+            return "GwMapBoxTup_" + type_mangle(mvalue)
         }
         if is_optional_type(mvalue) {
             return "GwMapOpt" +

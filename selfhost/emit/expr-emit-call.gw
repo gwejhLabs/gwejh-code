@@ -1486,8 +1486,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                 "int " + seen_tmp + " = 0; for (long long " +
                 j_tmp + " = 0; " + j_tmp + " < " + res_tmp +
                 ".len; " + j_tmp + "++) if (" +
-                eq_code(elem, res_tmp + ".data[" + j_tmp + "]",
-                    arr_tmp + ".data[" + idx_tmp + "]", ctx) +
+                eq_code_in(elem, res_tmp + ".data[" + j_tmp + "]",
+                    arr_tmp + ".data[" + idx_tmp + "]", true, ctx) +
                 ") { " + seen_tmp + " = 1; break; } if (!" +
                 seen_tmp + ") " + res_tmp + " = gw_append_" +
                 arr_helper_suffix(ty, ctx) + "(" + res_tmp + ", " +
@@ -1508,8 +1508,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                 "; int " + found_tmp + " = 0; for (long long " +
                 idx_tmp + " = 0; " + idx_tmp + " < " + arr_tmp +
                 ".len; " + idx_tmp + "++) if (" +
-                eq_code(elem, arr_tmp + ".data[" + idx_tmp + "]",
-                    val_tmp, ctx) + ") { " + found_tmp +
+                eq_code_in(elem, arr_tmp + ".data[" + idx_tmp + "]",
+                    val_tmp, true, ctx) + ") { " + found_tmp +
                 " = 1; break; } " + found_tmp + "; })"
         }
         if name == "first_opt" || name == "last_opt" {
