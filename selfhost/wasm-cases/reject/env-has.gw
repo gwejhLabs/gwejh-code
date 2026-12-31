@@ -1,1 +1,0 @@
-print(str(env_has("HOME")))

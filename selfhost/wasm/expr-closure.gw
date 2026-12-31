@@ -86,7 +86,8 @@ fn wasm_builtin_name(name: str) -> bool {
         "write_bytes", "exists", "is_dir", "is_file",
         "delete_file", "make_dir", "rename_file", "copy_file",
         "file_size", "list_dir", "cwd", "home_dir", "temp_dir",
-        "env_get", "tcp_connect", "tcp_connect_timeout",
+        "args", "env", "env_get",
+        "env_has", "env_set", "tcp_connect", "tcp_connect_timeout",
         "tcp_listen", "tcp_accept", "tcp_send", "tcp_send_nb",
         "tcp_recv", "tcp_recv_timeout", "tcp_close", "tcp_poll",
         "tcp_set_nonblocking", "tcp_port"]

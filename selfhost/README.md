@@ -40,9 +40,9 @@ compiler" and "The Wasm backend").
 | `checker.gw` + `checker/*.gw` | 85 + 3,784 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
 | `emit.gw` + `emit/*.gw` | 116 + 21,767 | C emitter over the `parselib.gw` tree, in 38 modules under `emit/` (most under 500 lines; `emit/std-sources.gw` is the one large inline-std module), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
 | `tools/*.gw` | 4,684 | Formatter, package commands, language server, and driver commands for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list/search` for local, git, and registry sources, `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio, plus `check --json/--lib`, `eval`, `test`, `fuzz`, `signatures`, `guide`, `--licenses`, the `emit-c`/`wasm` aliases, and `-` stdin input (`tools/driver-*.gw`, guide/license texts embedded in `tools/guide-text.gw` and `tools/licenses-*.gw`). | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh`; driver commands vs `gw` via `check-driver.sh` |
-| `wasm.gw` + `wasm/*.gw` | 115 + 13,044 | Wasm emitter over the `parselib.gw` tree, in 24 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
+| `wasm.gw` + `wasm/*.gw` | 119 + 13,074 | Wasm emitter over the `parselib.gw` tree, in 24 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
 | `check.sh` | 492 | The parity script. Runs all stages against the Rust compiler and stops at the first mismatch. | — |
-| `check-wasm.sh` + `wat-run.py` | 164 + 1,337 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
+| `check-wasm.sh` + `wat-run.py` | 184 + 1,388 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
 | `check-tools.sh` | 385 | The tools parity script: `gwc fmt`/`pkg`/`lsp` against the Rust commands. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
 | `cases/` | — | 181 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
@@ -458,15 +458,23 @@ parameter defaults as a value has the plain
 value runs the body at once (no `Future` is built, a throw
 propagates to the caller) and supplies every argument,
 defaults included, while a direct call still builds the
-`Future` or fills the defaults. `env_get` crosses as the
-`env.env_get` host import (the variable when set, an empty
-value staying empty, else the fallback), and host builtins
+`Future` or fills the defaults. `args` and
+`env`/`env_get`/`env_has`/`env_set` cross as `env.<name>`
+host imports answered from the host program arguments
+(`wat-run.py FILE.wat -- args...`, mirroring
+`gw run file.gw -- args...`) and process environment, with
+the native rules: `env_get` falls back only when the
+variable is unset (set but empty stays empty), `env_set`
+writes the host environment so `run_cmd` children inherit
+it and refuses an empty name or one holding `=` or a NUL,
+and names and set values truncate at a NUL. Host builtins
 called inside a lambda resolve there exactly as at top
 level -- they name no variable, so they are never captures,
-while a user function of the same name still shadows them.
-Extern functions as values and everything else outside the
-subset are refused by name, with
-`error: wasm subset: ...` and exit 1. A
+while a user function of the same name still shadows them
+and a host/ptr builtin call wins over a local or parameter
+of the same name, as natively. Extern functions as values
+and everything else outside the subset are refused by
+name, with `error: wasm subset: ...` and exit 1. A
 serve+client pair in one program still needs a second
 thread: spawn is eager, the module memory is not shared,
 the heap/exception state lives in instance globals, there

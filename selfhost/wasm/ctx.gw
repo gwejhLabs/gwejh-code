@@ -64,7 +64,13 @@
 // run_cmd/run_cmd_input share the env.run_cmd host import
 // (argv, stdin, timeout_ms, max_output) returning the
 // (int, str, str) tuple object the host allocated, with
-// the native bounded-subprocess semantics.
+// the native bounded-subprocess semantics. args and
+// env/env_get/env_has/env_set are env.<name> host imports
+// too: the host answers args from the program arguments it
+// was started with and the env family from its own process
+// environment, with the native unset-versus-empty and
+// env_set refusal rules, so a variable env_set writes is
+// inherited by run_cmd children exactly as natively.
 // Non-inlined std: modules and everything else
 // outside the subset are refused by name
 // with "error: wasm subset: ..." and exit 1, never silently

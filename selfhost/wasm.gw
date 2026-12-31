@@ -49,11 +49,14 @@
 // as values (the plain fn(params) -> ret type: a call
 // through the value runs the body at once, supplies every
 // argument, and lets a throw propagate, as natively),
-// env_get as the env.env_get host import (the variable
-// when set, an empty value staying empty, else the
-// fallback), and host builtins called inside a lambda
-// (they name no variable, so they are never captures; a
-// user function of the same name still shadows them).
+// args plus env/env_get/env_has/env_set as env.<name> host
+// imports answered from the host program arguments and
+// process environment with the native unset-versus-empty
+// and env_set refusal rules, and host builtins called
+// inside a lambda (they name no variable, so they are
+// never captures; a user function of the same name still
+// shadows them, while a host/ptr builtin call wins over
+// a local or parameter of the same name, as natively).
 // Network std:http entry points, other externs, extern
 // functions as values, the remaining non-inlined std:
 // modules, and everything else outside the subset are

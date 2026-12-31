@@ -10,14 +10,17 @@ and the exported `main` is called. That is the host interface the
 Rust WAT documents, so running both modules here compares their
 behaviour, not their text. The self-hosted backend additionally
 imports the tcp/clock/fs/env host builtins (env.tcp_*,
-env.now_ms, env.read_file, env.env_get, ... with native
-signatures and failure values), env.http_get/http_post, and
-env.run_cmd (the run_cmd and
-run_cmd_input subprocess builtins); this host implements them
+env.now_ms, env.read_file, ... with native signatures and
+failure values), env.http_get/http_post, env.run_cmd (the
+run_cmd and run_cmd_input subprocess builtins), and
+env.args plus env.env/env_get/env_has/env_set; this host
+implements them
 for real (fs/clock synchronously, tcp through a Python socket
 daemon, run_cmd through a bounded Python subprocess helper
-with the native timeout/output semantics), so http_serve runs
-in-module over env.tcp_*.
+with the native timeout/output semantics, args from the
+program arguments after -- below and the env family from
+this process environment), so http_serve runs in-module
+over env.tcp_*.
 
 This is a deliberately small assembler, not a WAT implementation:
 it covers the module fields and instruction vocabulary the two
@@ -27,7 +30,10 @@ functions, and labels) and fails loudly on anything else. Node's
 WebAssembly.Module validates the assembled binary, so an encoding
 mistake here is a loud failure, never a silent pass.
 
-Usage: wat-run.py FILE.wat   (program output on stdout)
+Usage: wat-run.py FILE.wat [-- program args...]
+(program output on stdout; the args after -- are what the
+module args() host import answers, mirroring
+`gw run file.gw -- args...`)
 """
 
 import json
@@ -682,6 +688,7 @@ const fs = require("fs");
 const { spawnSync } = require("child_process");
 const bytes = fs.readFileSync(process.argv[1]);
 const imports = JSON.parse(process.argv[2] || "[]");
+const programArgs = JSON.parse(process.argv[3] || "[]");
 let instance = null;
 function mem() {
   return new Uint8Array(instance.exports.memory.buffer);
@@ -691,6 +698,13 @@ function readStr(ptr) {
   const len = new DataView(m.buffer).getInt32(ptr, true);
   return Buffer.from(m.subarray(ptr + 4, ptr + 4 + len))
     .toString("utf8");
+}
+// The native env builtins pass names and set values through
+// C strings, so both truncate at the first NUL byte.
+function readCStr(ptr) {
+  const text = readStr(ptr);
+  const nul = text.indexOf("\0");
+  return nul < 0 ? text : text.slice(0, nul);
 }
 function allocBytes(buf) {
   const ptr = instance.exports.gw_alloc(4 + buf.length);
@@ -1241,13 +1255,43 @@ const env = {
     }
   },
   cwd: () => allocStr(process.cwd()),
-  // env_get(name, fallback): the variable when set (an
-  // empty value stays empty), else the fallback, as
-  // natively.
-  env_get: (name, fallback) => allocStr(
-    process.env[readStr(name)] ?? readStr(fallback)),
   home_dir: () => allocStr(require("os").homedir()),
   temp_dir: () => allocStr(require("os").tmpdir()),
+  // Args/env host, native semantics: args is the program
+  // argument list after --, a fresh [str] on every call;
+  // env_get answers the fallback only when the variable is
+  // unset (set but empty stays empty, as getenv does) and
+  // env answers "" then; env_has tests presence; env_set
+  // writes this process environment, so run_cmd children
+  // inherit it, and refuses an empty name or one holding
+  // "=" or a NUL, exactly as the native runtime.
+  args: () => allocStrArray(programArgs),
+  env: (ptr) => {
+    const key = readCStr(ptr);
+    return allocStr(Object.prototype.hasOwnProperty.call(
+      process.env, key) ? process.env[key] : "");
+  },
+  env_get: (ptr, fallback) => {
+    const key = readCStr(ptr);
+    return allocStr(Object.prototype.hasOwnProperty.call(
+      process.env, key) ? process.env[key]
+      : readStr(fallback));
+  },
+  env_has: (ptr) => Object.prototype.hasOwnProperty.call(
+    process.env, readCStr(ptr)) ? 1 : 0,
+  env_set: (ptr, value) => {
+    const key = readStr(ptr);
+    if (key === "" || key.includes("=") ||
+        key.includes("\0")) {
+      return 0;
+    }
+    try {
+      process.env[key] = readCStr(value);
+      return 1;
+    } catch (err) {
+      return 0;
+    }
+  },
   // Tcp host through the daemon above.
   tcp_connect: (host, port) => BigInt(tcpCall(
     ["connect", readStr(host), Number(port), null])),
@@ -1303,9 +1347,11 @@ WebAssembly.instantiate(bytes, { env }).then(({ instance: inst }) => {
 
 
 def main(argv):
-    if len(argv) != 2:
-        sys.stderr.write("usage: wat-run.py FILE.wat\n")
+    if len(argv) < 2 or (len(argv) > 2 and argv[2] != "--"):
+        sys.stderr.write(
+            "usage: wat-run.py FILE.wat [-- program args...]\n")
         return 2
+    program_args = argv[3:] if len(argv) > 2 else []
     with open(argv[1], "r", encoding="utf-8") as handle:
         text = handle.read()
     try:
@@ -1332,7 +1378,7 @@ def main(argv):
             })
         proc = subprocess.run(
             ["node", "-e", HOST_JS, tmp.name,
-             json.dumps(found)],
+             json.dumps(found), json.dumps(program_args)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     sys.stdout.buffer.write(proc.stdout)
     sys.stderr.buffer.write(proc.stderr)

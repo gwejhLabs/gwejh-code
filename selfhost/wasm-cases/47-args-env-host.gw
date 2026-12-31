@@ -1,0 +1,60 @@
+// args/env host imports, native semantics: check-wasm.sh
+// runs this case on both sides with the program arguments
+// alpha, "beta gamma", "", --dash, and a non-ASCII word
+// after --, plus GW_WASM_ENV=halo and GW_WASM_EMPTY set but
+// empty in the environment. env_get falls back only when
+// the variable is unset, env_set writes the process
+// environment (a run_cmd child inherits it) and refuses an
+// empty name or one holding "=" or a NUL, and env names
+// and set values truncate at a NUL, as the native C
+// strings do. Prints are single-argument (see
+// check-wasm.sh).
+print(len(args()))
+print(args())
+for a in args() { print("[" + a + "]") }
+print(args()[1])
+let grown = append(args(), "extra")
+print(len(grown))
+print(len(args()))
+print(str(env_has("GW_WASM_ENV")))
+print(env_get("GW_WASM_ENV", "fallback"))
+print(env("GW_WASM_ENV"))
+print(str(env_has("GW_WASM_EMPTY")))
+print(len(env_get("GW_WASM_EMPTY", "fallback")))
+print(str(env_has("GW_WASM_MISSING_XYZ")))
+print(env_get("GW_WASM_MISSING_XYZ", "fallback"))
+print("[" + env("GW_WASM_MISSING_XYZ") + "]")
+print(str(env_set("GW_WASM_SET_XYZ", "set value")))
+print(str(env_has("GW_WASM_SET_XYZ")))
+print(env_get("GW_WASM_SET_XYZ", "fallback"))
+print(run_cmd(["/bin/sh", "-c",
+"printf %s \"$GW_WASM_SET_XYZ\""], 5000, 1024)[1])
+print(str(env_set("GW_WASM_SET_XYZ", "")))
+print(str(env_has("GW_WASM_SET_XYZ")))
+print(len(env("GW_WASM_SET_XYZ")))
+print(str(env_set("A=B", "x")))
+print(str(env_set("", "x")))
+print(str(env_set(str(unhex("410042")), "x")))
+print(env_get("A=B", "fallback"))
+print(str(env_has("")))
+print(env_get("", "fallback"))
+print(env_get(str(unhex(
+"47575f5741534d5f454e56006a756e6b")), "fallback"))
+print(str(env_set("GW_WASM_NUL_XYZ",
+str(unhex("610062")))))
+print(env_get("GW_WASM_NUL_XYZ", "fallback"))
+fn arg_count() -> int { return len(args()) }
+print(arg_count())
+let read_env = fn() -> str {
+    return env_get("GW_WASM_ENV", "fallback")
+}
+print(read_env())
+let count_args = fn() -> int { return len(args()) }
+print(count_args())
+let env_has = fn(name: str) -> bool { return true }
+print(str(env_has("GW_WASM_MISSING_XYZ")))
+print(str(env_has("GW_WASM_ENV")))
+fn probe(env_has: fn(str) -> bool) -> bool {
+    return env_has("GW_WASM_MISSING_XYZ")
+}
+print(str(probe(fn(name: str) -> bool { return true })))
