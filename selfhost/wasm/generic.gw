@@ -216,11 +216,20 @@ fn wasm_gen_record_template(ctx: WasmCtx, base: str) -> int {
     return -1
 }
 
+// Convergence guard, same shared limits and E216 message
+// as the checker and the C emitter (parselib.gw): cap the
+// nested type depth, the instantiation count, and the
+// total registry bytes before instantiating another one.
 fn wasm_gen_cap(ctx: WasmCtx, what: str) -> void {
     ctx.gen_count += 1
-    if ctx.gen_count > 128 {
-        wasm_fail("generic instantiation of " + what +
-            " (too many instantiations)")
+    ctx.gen_bytes += len(what)
+    if generic_type_depth(what) >
+            generic_emit_type_depth_limit()
+        || contains(what, "??")
+        || ctx.gen_count >
+            generic_instantiation_count_limit()
+        || ctx.gen_bytes > generic_registry_byte_limit() {
+        wasm_fail("E216 " + generic_convergence_message())
     }
 }
 
@@ -362,7 +371,7 @@ args: [str]) -> str {
     }
     let concrete = name_part + "__" + join(tags, "__")
     if wasm_find_fn(ctx, concrete) >= 0 { return concrete }
-    wasm_gen_cap(ctx, name_part)
+    wasm_gen_cap(ctx, name_part + "[" + join(args, ",") + "]")
     let cloned = wasm_clone_subst(template, params, args)
     cloned.text = (starts_with(template.text, "async ") ?
         "async fn " : "fn ") + concrete

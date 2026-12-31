@@ -25,9 +25,11 @@
 //                                     diagnostic, --lib checks
 //                                     functions without a main
 //   gwc --version                     print the version, like gw
-//   gwc emit file.gw                  print C (no check first)
+//   gwc emit file.gw                  print C (generic
+//                                     convergence check only)
 //   gwc emit-c file.gw [-o path]      check, then print C
-//   gwc emit-wasm file.gw             print WAT (no check first)
+//   gwc emit-wasm file.gw             print WAT (generic
+//                                     convergence check only)
 //   gwc wasm file.gw                  same, under the gw name
 //   gwc ast file.gw                   print AST text
 //   gwc lex file.gw                   print one token per line
@@ -71,7 +73,14 @@
 // does not; --strict-effects (build/run/test/eval, as in
 // gw) always runs the checker in strict mode, so it wins
 // over --no-check rather than being silently dropped.
-// CLI misuse in build/run is the gw shape too:
+// The generic instantiation convergence check is the one
+// exception --no-check cannot skip: emit, emit-wasm/wasm,
+// and --no-check build/run still refuse a recursively
+// growing generic with the checker's E216 diagnostic, and
+// the emitters cap type depth, instantiation count, key
+// bytes, and registry bytes as a backstop (see
+// parselib.gw), so no path expands a generic until memory
+// runs out. CLI misuse in build/run is the gw shape too:
 // "E_CLI ..." on stderr, exit 1, no usage text; the gwc-only
 // --no-check/--static flags and the positional output form
 // are the remaining extensions. A build whose output already
@@ -269,9 +278,9 @@ fn gwc_usage() -> str {
     + "  check  type-check the subset, silent or the diagnostic"
     + " on stderr (--json diagnostic, --lib no main needed,"
     + " --strict-effects exact needs declarations)\n"
-    + "  emit   print the subset C to stdout (no check first)\n"
+    + "  emit   print the subset C to stdout (convergence check only)\n"
     + "  emit-c  check, then print the subset C (-o path writes it)\n"
-    + "  emit-wasm/wasm  print the subset WAT to stdout (no check first)\n"
+    + "  emit-wasm/wasm  print the subset WAT to stdout (convergence check only)\n"
     + "  ast    print the AST text\n"
     + "  lex    print one token per line\n"
     + "  signatures  print function signatures as JSON lines\n"
@@ -2168,6 +2177,33 @@ fn gwc_check_or_exit(src: str, strict: bool) -> void {
     }
 }
 
+// The generic convergence check for the paths that skip
+// the full checker (emit, emit-wasm/wasm, --no-check
+// build/run): run the same check command, but forward
+// only its E216 did-not-converge diagnostic. Every other
+// checker refusal is ignored, so a program the emitter
+// accepts but the checker subset does not still emits,
+// exactly as --no-check promises; a recursively growing
+// generic is refused here, before the emitter starts
+// expanding it, with the checker's own diagnostic. The
+// budget is capped at 30 s: on timeout the emitter's own
+// depth/count/byte guard (parselib.gw) is the backstop.
+fn gwc_convergence_check_or_exit(src: str) -> void {
+    let timeout_ms = gwc_env_positive(
+        "GW_DRIVER_TIMEOUT_MS", 120000)
+    if timeout_ms > 30000 { timeout_ms = 30000 }
+    let max_output = gwc_env_positive(
+        "GW_DRIVER_MAX_OUTPUT", 67108864)
+    let result = run_cmd(["/proc/self/exe", "check", src],
+        timeout_ms, max_output)
+    if result[0] != 0
+        && contains(result[2], "E216")
+        && contains(result[2], generic_convergence_message()) {
+        gwc_write_err(result[2])
+        exit(1)
+    }
+}
+
 // The gw default build output: the input file name without
 // its extension, in the current directory (sub/prog.gw
 // builds ./prog, a.b.gw builds ./a.b, .hidden.gw builds
@@ -2257,6 +2293,10 @@ have_target: bool, out: str, strict: bool) -> int {
         + "or set GW_NO_PAYLOAD=1 to use a system cc\n")
         return 1
     }
+    // --no-check still runs the convergence check, before
+    // the cache lookup, so a cached binary can never serve
+    // a recursively growing generic either.
+    if !do_check { gwc_convergence_check_or_exit(src) }
     let key = !have_target ? gwc_cache_key(src, do_check,
         release, static_link, backend.key_id, strict) : ""
     if gwc_cache_fetch(key, bin_path) {

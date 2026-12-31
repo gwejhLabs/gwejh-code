@@ -24,7 +24,8 @@ record Mono {
     seen: {str: str},
     queue: [str],
     used: {str: str},
-    user_names: {str: str}
+    user_names: {str: str},
+    registry_bytes: int
 }
 
 record Infer {

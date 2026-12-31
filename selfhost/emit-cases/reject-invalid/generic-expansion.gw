@@ -1,0 +1,2 @@
+fn wrap[T](x: T) -> void { wrap([x]) }
+wrap(1)

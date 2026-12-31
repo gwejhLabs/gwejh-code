@@ -190,6 +190,7 @@ record WasmCtx {
     gen_fns: [Node],
     gen_records: [Node],
     gen_count: int,
+    gen_bytes: int,
     local_decls: [str],
     counter: int,
     ret_type: str,

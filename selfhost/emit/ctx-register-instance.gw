@@ -15,39 +15,25 @@ import "../parselib.gw"
 // every queued function/method exactly once.
 fn register_instance(mono: Mono, key: str, preferred: str) -> str {
     if map_has(mono.seen, key) { return mono.seen[key] }
-    // Expanding generic recursion (wrap[T](x) calling
-    // wrap([x])) mints a deeper type at every step and never
-    // converges; the checker rejects it (E216), and the
-    // emitter must reject it just as clearly instead of
-    // expanding until memory runs out. This registry is the
-    // single choke point for function, method, and record
-    // instantiations, so bound the key bytes and the type
-    // nesting depth here, far below any real program and far
-    // above the depth where expansion is already hopeless.
-    if len(key) > 1024 {
-        return emit_fail("generic instantiation type too large " +
-            "(expanding generic recursion?): " +
-            substr(key, 0, len(key) > 80 ? 80 : len(key)) + "...")
+    // Convergence guard, the emitter side of the checker
+    // E216 bound (shared limits and message in parselib.gw):
+    // a recursively growing generic registers ever deeper
+    // and longer types, so cap the nested type depth, the
+    // instantiation count, and the total registry bytes
+    // before queueing another one. This is the chokepoint
+    // every emit path passes through, checked or not.
+    if generic_type_depth(key) >
+            generic_emit_type_depth_limit()
+        || len(key) > generic_emit_key_byte_limit()
+        || contains(key, "??")
+        || len(mono.queue) >=
+            generic_instantiation_count_limit()
+        || mono.registry_bytes + len(key) + len(preferred) >
+            generic_registry_byte_limit() {
+        return emit_fail("E216 " +
+            generic_convergence_message())
     }
-    let depth = 0
-    let max_depth = 0
-    for i in range(len(key)) {
-        let ch = substr(key, i, i + 1)
-        if ch == "[" || ch == "(" || ch == "{" {
-            depth += 1
-            if depth > max_depth { max_depth = depth }
-        } else if ch == "]" || ch == ")" || ch == "}" {
-            depth -= 1
-        }
-    }
-    if max_depth > 24 {
-        return emit_fail("generic instantiation nested too deep " +
-            "(expanding generic recursion?): " +
-            substr(key, 0, len(key) > 80 ? 80 : len(key)) + "...")
-    }
-    if len(mono.queue) >= 128 {
-        return emit_fail("too many generic instantiations (limit 128)")
-    }
+    mono.registry_bytes += len(key) + len(preferred)
     let name = preferred
     while map_has(mono.used, name) { name = name + "_x" }
     mono.used[name] = "1"

@@ -145,7 +145,7 @@ fn emit_program(entry_path: str) -> str {
     }
     let mono = Mono{plain: {}, fn_sigs: {}, method_sigs: {},
         record_sigs: {}, seen: {}, queue: [], used: {},
-        user_names: {}}
+        user_names: {}, registry_bytes: 0}
     let empty_subst: {str: str} = {}
     let empty_sigs: [str] = []
     let empty_arrays: [str] = []
@@ -161,7 +161,8 @@ fn emit_program(entry_path: str) -> str {
         nested_map_types: empty_nested,
         map_array_types: empty_map_arrays,
         opt_fn_types: empty_opt_fns, enums: {},
-        named_value_fns: empty_named, pending: false}
+        named_value_fns: empty_named, pending: false,
+        collected_types: {}}
     let empty_blocks: [Node] = []
     let empty_scopes: [[{str: str}]] = []
     let empty_loops: [[int]] = []

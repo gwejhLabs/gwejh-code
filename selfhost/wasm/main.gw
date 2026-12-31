@@ -190,7 +190,7 @@ fn wasm_program(entry_path: str) -> str {
         scope_names: empty_strs, scope_types: empty_strs,
         scope_wat: empty_strs, scope_cells: empty_bools,
         cell_names: empty_strs, gen_fns: empty_nodes,
-        gen_records: empty_nodes, gen_count: 0,
+        gen_records: empty_nodes, gen_count: 0, gen_bytes: 0,
         local_decls: empty_strs,
         counter: 0, ret_type: "void", loop_break: empty_strs,
         loop_cont: empty_strs, data_texts: empty_strs,

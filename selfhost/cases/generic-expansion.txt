@@ -1,0 +1,1 @@
+generic instantiation did not converge (recursive generic call with growing types?)

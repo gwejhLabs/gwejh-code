@@ -32,7 +32,8 @@ record ClosureInfo {
     opt_fn_types: [str],
     enums: {str: str},
     named_value_fns: [str],
-    pending: bool
+    pending: bool,
+    collected_types: {str: bool}
 }
 
 fn is_enum_type(ty: str) -> bool {
@@ -631,6 +632,13 @@ fn closure_type_name(ty: str) -> str {
 // a contained type string is always shorter than its container.
 fn collect_signature(ctx: EmitCtx, ty: str) -> void {
     let info = ctx.info
+    // Memoized by type text: collecting the same type again
+    // registers nothing new, and without this a tuple type
+    // with repeated elements ((T, T), then ((T, T), (T, T)))
+    // recurses into both copies at every level, which is
+    // exponential in the nesting depth.
+    if map_has(info.collected_types, ty) { return }
+    info.collected_types[ty] = true
     if is_fn_type(ty) {
         // A generic pattern such as fn(T) -> U is not a C type;
         // only its concrete instantiations get a closure struct.

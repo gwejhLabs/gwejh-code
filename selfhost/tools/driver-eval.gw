@@ -385,9 +385,10 @@ fn gwc_cmd_emit_c(argv: [str]) -> void {
 }
 
 // gwc wasm FILE: the emit-wasm subset under the gw name,
-// WAT to stdout, parse only (no check first), '-' for
-// stdin. A missing file is reported as in gw; a subset
-// refusal keeps the wasm subset's own message.
+// WAT to stdout, generic convergence check only (no full
+// check first), '-' for stdin. A missing file is reported
+// as in gw; a subset refusal keeps the wasm subset's own
+// message.
 fn gwc_cmd_wasm(argv: [str]) -> void {
     let input = gwc_single_input(argv)
     let path = input
@@ -414,13 +415,17 @@ fn gwc_cmd_wasm(argv: [str]) -> void {
     let source = gwc_strip_bom(read_file(input))
     gwc_report_parse_error(input, source,
         parse_module_text(source))
+    gwc_convergence_check_or_exit(path)
     write_str(wasm_program(path))
 }
 
 // gwc emit FILE and gwc emit-wasm FILE: print the subset
-// C or WAT without checking first. '-' reads stdin
-// through a temporary "<stdin>" file in a subprocess, so
-// the temporary is removed even on a subset refusal.
+// C or WAT with only the generic convergence check first
+// (a recursively growing generic is the checker's E216,
+// never an emitter expansion). '-' reads stdin through a
+// temporary "<stdin>" file in a subprocess, so the
+// temporary is removed even on a subset refusal; the
+// subprocess runs the same convergence check.
 fn gwc_cmd_emit(argv: [str], wasm: bool) -> void {
     let input = gwc_single_input(argv)
     if input == "-" {
@@ -431,6 +436,7 @@ fn gwc_cmd_emit(argv: [str], wasm: bool) -> void {
         delete_file(path)
         gwc_forward_exit(result)
     }
+    gwc_convergence_check_or_exit(input)
     if wasm {
         write_str(wasm_program(input))
     } else {

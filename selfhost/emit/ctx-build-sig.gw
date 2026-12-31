@@ -186,7 +186,14 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
     if is_fn_type(ty) {
         let ret = fn_return_type(ty)
         if ret == "" || !supported_type(ret, ctx) { return false }
+        // Repeated element texts are checked once: a tuple
+        // or fn type built by doubling ((T, T), then
+        // ((T, T), (T, T))) otherwise recurses into both
+        // copies at every level, exponential in depth.
+        let seen_params: {str: bool} = {}
         for param in fn_param_types(ty) {
+            if map_has(seen_params, param) { continue }
+            seen_params[param] = true
             if param == "void" || param == "" ||
                 !supported_type(param, ctx) {
                 return false
@@ -249,7 +256,10 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
             is_scalar_result_type(value)
     }
     if is_tuple_type(ty) {
+        let seen_elems: {str: bool} = {}
         for elem in tuple_elems(ty) {
+            if map_has(seen_elems, elem) { continue }
+            seen_elems[elem] = true
             if !is_scalar_type(elem) && elem != "void?" &&
                 elem != "bytes" && elem != "Json" &&
                 !is_future_type(elem) && !is_channel_type(elem) &&
@@ -273,7 +283,10 @@ fn supported_type(ty: str, ctx: EmitCtx) -> bool {
         return true
     }
     if is_generic_record_type(ty) {
+        let seen_args: {str: bool} = {}
         for arg in bracket_args(ty) {
+            if map_has(seen_args, arg) { continue }
+            seen_args[arg] = true
             if !supported_type(arg, ctx) { return false }
         }
         return true
