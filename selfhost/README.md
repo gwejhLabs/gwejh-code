@@ -275,8 +275,16 @@ against the importer, `pkg:` searched upward through
 is embedded in the `gwc` binary), the check/release/static
 mode, and the backend identity (the cc name, or the
 payload path plus the SHA-256 of its `tcc`). A hit skips
-check, emit, and the backend, and `build` says so:
-`build ok: OUT (cached)`, or `(payload, cached)`. Entries live in
+check, emit, and the backend. `build` is silent on
+success, like `gw` -- a plain or cached build prints
+nothing, and without `-o` it writes the input file name
+without its extension in the current directory, also
+like `gw`. The one exception is a payload build, which
+still says `build ok: OUT (payload)` (or
+`(payload, cached)`): the `gw` payload is embedded and
+needs no announcement, but the companion directory is
+worth proving, and `check-payload.sh` relies on the note.
+Entries live in
 `$GW_CACHE_DIR`, else `$XDG_CACHE_HOME/gwejh-code-gwc`, else
 `~/.cache/gwejh-code-gwc`; `GW_NO_CACHE=1` disables the
 cache. An entry is trusted only when it is over 4 KiB with

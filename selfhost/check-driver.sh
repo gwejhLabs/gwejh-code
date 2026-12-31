@@ -1,7 +1,10 @@
 #!/bin/sh
 # Tests for selfhost/driver.gw and for the unified gwc
 # driver commands that mirror gw (plain check and
-# check --json/--lib, eval, test, fuzz, signatures,
+# check --json/--lib, build/run check diagnostics and
+# missing main, the default build output name, silent
+# build success, build/run CLI misuse and output guard,
+# eval, test, fuzz, signatures,
 # guide, --licenses, --version, the emit-c/wasm
 # aliases, '-' stdin for run/build too, and
 # build --target aarch64), above all the `run`
@@ -251,6 +254,98 @@ same_cmd "check stdin bad" stdin-bad.txt check -
 same_cmd "check misuse" empty-stdin.txt check --bogus ok.gw
 same_cmd "check missing input" empty-stdin.txt check
 ok "plain check matches gw (silent ok, file:line:column diagnostic on stderr)"
+# build/run: the check diagnostic (type, parse, missing
+# file, directory, missing main) is gw's file:line:column
+# form on stderr, build success is silent, and a build
+# without -o writes the file name without its extension
+# in the current directory. same_cmd runs gw first, so a
+# default/-o output already exists (executable) when gwc
+# replaces it; the run of ./ok and ./prog below proves
+# the default names.
+mkdir sub
+printf 'print(7)\n' > sub/prog.gw
+printf 'print(9)\n' > a.b.gw
+same_cmd "build ok -o" empty-stdin.txt build ok.gw -o out-same
+./out-same > got-out.txt
+grep -qx 1 got-out.txt
+same_cmd "build ok default output" empty-stdin.txt build ok.gw
+./ok > got-out.txt
+grep -qx 1 got-out.txt
+same_cmd "build subdir default output" empty-stdin.txt \
+    build sub/prog.gw
+./prog > got-out.txt
+grep -qx 7 got-out.txt
+same_cmd "build dotted default output" empty-stdin.txt \
+    build a.b.gw
+./a.b > got-out.txt
+grep -qx 9 got-out.txt
+same_cmd "build bad" empty-stdin.txt build bad.gw -o out-bad
+same_cmd "build parse error" empty-stdin.txt \
+    build parsebad.gw -o out-parsebad
+same_cmd "build no main" empty-stdin.txt build lib.gw -o out-lib
+same_cmd "build missing" empty-stdin.txt \
+    build missing.gw -o out-missing
+same_cmd "build directory" empty-stdin.txt \
+    build dir.gw -o out-dir
+same_cmd "run ok" empty-stdin.txt run ok.gw
+same_cmd "run bad" empty-stdin.txt run bad.gw
+same_cmd "run parse error" empty-stdin.txt run parsebad.gw
+same_cmd "run no main" empty-stdin.txt run lib.gw
+same_cmd "run missing" empty-stdin.txt run missing.gw
+same_cmd "run directory" empty-stdin.txt run dir.gw
+printf 'fn add(a: int) -> int { return a }\n' > stdin-lib.txt
+same_cmd "run stdin no main" stdin-lib.txt run -
+same_cmd "run stdin bad" stdin-bad.txt run -
+same_cmd "build stdin no main" stdin-lib.txt build -
+same_cmd "build stdin no main -o" stdin-lib.txt \
+    build - -o out-stdin-lib
+same_cmd "build stdin ok -o" stdin-src.txt \
+    build - -o out-stdin-ok
+ok "build/run match gw (silent build, default output, check diagnostic, missing main)"
+# build/run CLI misuse is E_CLI on stderr, exit 1, no
+# usage text; the output guard refuses a directory, the
+# source itself, and a non-executable existing file.
+same_cmd "build no input" empty-stdin.txt build
+same_cmd "run no input" empty-stdin.txt run
+same_cmd "build bogus flag" empty-stdin.txt \
+    build --bogus ok.gw
+same_cmd "build bogus flag after file" empty-stdin.txt \
+    build ok.gw --bogus
+same_cmd "run bogus flag" empty-stdin.txt run --bogus ok.gw
+same_cmd "run bare extra arg" empty-stdin.txt run ok.gw extra
+same_cmd "run --release" empty-stdin.txt run --release ok.gw
+same_cmd "run -- before input" empty-stdin.txt run -- ok.gw
+same_cmd "build -- before input" empty-stdin.txt build -- ok.gw
+same_cmd "build -o no value" empty-stdin.txt build ok.gw -o
+same_cmd "build -o twice" empty-stdin.txt \
+    build ok.gw -o out-x -o out-y
+same_cmd "build --release twice" empty-stdin.txt \
+    build ok.gw --release --release -o out-x
+same_cmd "build -o then extra" empty-stdin.txt \
+    build ok.gw -o out-x extra
+same_cmd "build --target=x" empty-stdin.txt \
+    build ok.gw --target=aarch64
+same_cmd "build output is source" empty-stdin.txt \
+    build ok.gw -o ok.gw
+same_cmd "build output is ./source" empty-stdin.txt \
+    build ok.gw -o ./ok.gw
+same_cmd "build bad output is source" empty-stdin.txt \
+    build bad.gw -o bad.gw
+same_cmd "build output is directory" empty-stdin.txt \
+    build ok.gw -o dir.gw
+printf 'previous\n' > keep-text
+same_cmd "build output is text file" empty-stdin.txt \
+    build ok.gw -o keep-text
+grep -qx previous keep-text
+grep -qx 'print(1)' ok.gw
+ok "build/run misuse and output guard match gw (E_CLI/E_IO, exit 1)"
+same_cmd "test no main" empty-stdin.txt test lib.gw
+same_cmd "test bad" empty-stdin.txt test bad.gw
+same_cmd "eval no main" empty-stdin.txt \
+    eval 'fn f() -> int { return 1 }'
+same_cmd "eval type error" empty-stdin.txt \
+    eval 'let x: int = "s"'
+ok "test/eval check diagnostics match gw"
 same_cmd "ast stdin" stdin-src.txt ast -
 same_cmd "ast parse error" empty-stdin.txt ast parsebad.gw
 printf 'print(2)\n' | timeout 60 nice -n 10 "$gwc" lex - > got-out.txt
@@ -315,7 +410,7 @@ timeout 120 nice -n 10 "$gwc" eval 'fn f() -> int { return 1 }' \
 rc=$?
 set -e
 [ "$rc" -eq 1 ] || fail "eval without main exit $rc, want 1"
-grep -q 'E200' got-out.txt
+grep -qx '<eval>:1:1 E200 missing main function' got-err.txt
 [ ! -e '<eval>' ] && [ ! -e '<stdin>' ] \
     || fail "eval/stdin temporary left behind"
 ok "eval prints the last value, forwards args, reports errors"
@@ -351,7 +446,8 @@ set -e
 ok "run reads stdin, forwards program args, cleans up on refusal"
 printf 'print(3)\n' | timeout 120 nice -n 10 "$gwc" \
     build - -o stdin-prog > got-out.txt 2> got-err.txt
-grep -qx 'build ok: stdin-prog' got-out.txt
+[ ! -s got-out.txt ] && [ ! -s got-err.txt ] \
+    || fail "build stdin -o was not silent"
 ./stdin-prog > got-out.txt
 grep -qx 3 got-out.txt
 printf 'print(4)\n' | timeout 120 nice -n 10 "$gwc" \
@@ -378,12 +474,13 @@ is_aarch64_elf() {
 }
 timeout 180 nice -n 10 "$gwc" build ok.gw \
     --target aarch64 -o prog-arm > got-out.txt 2> got-err.txt
-grep -qx 'build ok: prog-arm' got-out.txt
+[ ! -s got-out.txt ] && [ ! -s got-err.txt ] \
+    || fail "target build was not silent"
 is_aarch64_elf prog-arm || fail "prog-arm is not an AArch64 ELF"
 timeout 180 nice -n 10 "$gwc" build ok.gw \
     --target aarch64 -o prog-arm > got-out.txt 2> got-err.txt
-grep -qx 'build ok: prog-arm' got-out.txt \
-    || fail "target build used the cache"
+[ ! -s got-out.txt ] && [ ! -s got-err.txt ] \
+    || fail "repeat target build was not silent"
 timeout 180 nice -n 10 "$gwc" build --target aarch64 \
     --release ok.gw -o prog-arm3 > got-out.txt 2> got-err.txt
 is_aarch64_elf prog-arm3 || fail "prog-arm3 is not an AArch64 ELF"

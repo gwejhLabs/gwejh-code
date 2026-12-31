@@ -79,8 +79,12 @@ fn gwc_source_has_main(source: str) -> bool {
     return gwc_module_has_main(module)
 }
 
-fn gwc_missing_main() -> void {
-    print("error: E200@0: missing main function")
+// The gw missing-main diagnostic for test/eval, whose
+// entry source is known here before any subprocess runs:
+// "label:1:1 E200 missing main function" on stderr.
+fn gwc_missing_main(label: str) -> void {
+    gwc_write_err(label
+        + ":1:1 E200 missing main function\n")
     exit(1)
 }
 
@@ -168,7 +172,7 @@ fn gwc_cmd_test(argv: [str]) -> void {
         gwc_report_parse_error(label, source,
             parse_module_text(source))
         if !gwc_source_has_main(source) {
-            gwc_missing_main()
+            gwc_missing_main(label)
         }
         path = gwc_temp_source("<stdin>", source)
         temp_path = path
@@ -177,7 +181,7 @@ fn gwc_cmd_test(argv: [str]) -> void {
         gwc_report_parse_error(label, source,
             parse_module_text(source))
         if !gwc_source_has_main(source) {
-            gwc_missing_main()
+            gwc_missing_main(label)
         }
     }
     let code = 0
@@ -240,7 +244,7 @@ fn gwc_cmd_eval(argv: [str]) -> void {
     gwc_report_parse_error("<eval>", snippet,
         parse_module_text(snippet))
     if !gwc_source_has_main(snippet) {
-        gwc_missing_main()
+        gwc_missing_main("<eval>")
     }
     let wrapped = gwc_eval_source(snippet)
     let path = gwc_temp_source("<eval>", wrapped)

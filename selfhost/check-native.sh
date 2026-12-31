@@ -99,8 +99,8 @@ before=$(cc_calls)
 run_bounded "$work/gwc-new" build "$work/proj/main.gw" --release \
     -o "$work/proj/prog" > "$work/build.out" 2>&1 \
     || fail "cached build failed"
-grep -q '(cached)' "$work/build.out" \
-    || fail "repeat build was not served from cache: $(cat "$work/build.out")"
+[ ! -s "$work/build.out" ] \
+    || fail "cached build was not silent: $(cat "$work/build.out")"
 [ "$(cc_calls)" = "$before" ] || fail "cached build still invoked cc"
 printf 'fn answer() -> int { return 44 }\n' > "$work/proj/lib.gw"
 run_bounded "$work/gwc-new" build "$work/proj/main.gw" --release \
