@@ -1,0 +1,6 @@
+// An extern taking a record has no Wasm host equivalent:
+// gw run accepts the declaration, the Wasm backend refuses
+// it by name.
+record P { x: int }
+extern fn f(p: P) -> int
+print(1)

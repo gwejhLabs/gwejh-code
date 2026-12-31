@@ -1,5 +1,55 @@
 # Self-hosting parity inventory
 
+Measured 2027-01-01 on the 1.9.3 tree (the 1.9.2 release
+`3aedbac` plus six queued lanes based on the 1.9.1 release
+`6cd69c9`: gw194-seedci `182a20e` merged clean as
+`db6a7d5`; gw194-diag `0623688` merged clean as `2216551`;
+gw194-cmp `129949c` merged as `a240e5b`, keeping the 1.9.2
+shift/equality chain groups while dropping comparison
+flattening per the lane, its emit case renumbered 105 to
+110; gw194-rtrace `6b9f000` merged as `18f34d3`, combining
+the lane gw_future_join claim with the 1.9.2 failed/error
+rethrow on every await variant, the gc stats lock
+unconditional, the gc runtime taken from the lane, and its
+emit cases renumbered 105/106 to 111/112; gw194-wasmgen
+`e1bcc06` merged as `2254836` with the check-wasm superset
+unioned and its wasm case renumbered 57 to 62; and
+gw194-wasmstd `2bb2ebc` merged as `6220d06` with its wasm
+cases renumbered 57-60 to 63-66, the superset unioned with
+57-62, the duplicate wasm_std_source_https dropped from
+wasm/std-extra.gw in favour of the wasm/std-inline.gw
+https_request stub copy, and float-parse plus prelude
+injection both kept; plus one integration fix retiring the
+wasm reject cases for json_stringify and std:db, which the
+wasmstd lane now implements, replaced by NUL-string and
+extern-record reject cases): the related suites pass on
+the merged tree, run one at a time. `cargo test --jobs 1`
+passes 158 tests and the release `gw` reports 1.9.3.
+`sh selfhost/check.sh` passes (lexer ok; parser 165 files
+byte-identical to `gw ast`, 5 broken files rejected the
+same; checker parse diagnostics and parser residuals
+match; checker 421 cases agree; emit corpus 151 positive
+cases match `gw run` exactly, 42 negative cases rejected
+clearly; emitter fixed point stage2.c == stage3.c at
+2,851,864 bytes, stage1.c matching as well), and
+`sh selfhost/check-emit.sh` passes the same corpus
+standalone. `sh selfhost/check-wasm.sh` passes (14
+positive cases match `gw wasm` byte for byte, 52 superset
+cases match `gw run`, 2 host-throw cases caught in-module,
+1 std stub case, 6 host exit/assert/int/float cases match
+`gw run` exit codes, 1 https stub case, 2 negative cases
+rejected clearly). `sh selfhost/check-driver.sh` passes
+(29 cases). `GW_PARITY_TIMEOUT=30 sh
+selfhost/measure-parity.sh` measures all 49 examples:
+emitter pass=49 reject=0 wrong=0 skip=0, checker
+agree=49 disagree=0 (at the default 10s step timeout five
+reference runs timed out under load and measured wrong;
+the 30s rerun is clean). `sh selfhost/check-gwc.sh`
+reaches the unified gwc fixed point (compiler A from
+5,997,168 bytes of C; B checks, builds, and runs without
+Rust). Suites not rerun for this release keep their
+earlier measurements below.
+
 Measured 2026-12-31 on the 1.9.2 tree (the 1.9.1 release
 `6cd69c9` plus four queued lanes: gw193-async `6ce2014`
 merged as `d318208` with its PARITY record unioned and its
