@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.9.5-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.9.6-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -122,7 +122,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.9.5
+./gw --version  # Gwejh Code 1.9.6
 ```
 
 ## Quick start
@@ -275,7 +275,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.9.5 is an early release aimed at small CLI programs, with
+Version 1.9.6 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -378,6 +378,21 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.9.6** — checker parity for builtin and call argument
+  order, optional Channel/Future methods, generic
+  instantiation diagnostics, recursive return types, void
+  bases, index assignment, and empty literals (corpus exact
+  on 303 reject, 45 ok, and 8 strict cases); Wasm extern
+  callbacks through a function-pointer table and host
+  bridge (superset cases 57 to 59, atexit/qsort/bsearch over
+  the table with distinct handlers last-registered first,
+  record parameters and returns flattened to leaf fields);
+  and the
+  parser expression-height limit removed, so long flat
+  chains parse, check, and emit linearly in Rust and .gw
+  while true nesting still rejects at depth 48. Seed
+  refreshed once in this release.
 
 - **1.9.5** — reentrant FFI callback pools (32 slots per
   extern callback parameter), foreign-thread GC roots,
