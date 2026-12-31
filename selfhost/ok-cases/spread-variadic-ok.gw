@@ -1,0 +1,4 @@
+fn total(...nums: int) -> int = sum(nums)
+let xs = [3, 1, 2]
+print(total(...xs))
+print([0, ...xs, 9])

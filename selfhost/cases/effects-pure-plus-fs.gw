@@ -1,0 +1,2 @@
+fn f() needs pure, fs -> str = read_file("x")
+provide fs { print(f()) }

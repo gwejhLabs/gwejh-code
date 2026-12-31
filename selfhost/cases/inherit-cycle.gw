@@ -1,0 +1,3 @@
+record A extends B { x: int }
+record B extends A { y: int }
+print(1)

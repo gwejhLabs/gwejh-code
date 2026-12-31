@@ -82,7 +82,10 @@ fn check_function(c: Checker, function: Node) -> void {
         if kid.kind == "needs" {
             c.has_effects = true
             let needs = replace(header_rest(kid), ",", " ")
-            c.cur_effects = needs == "pure" ? "" : needs
+            // pure anywhere in the list means no effects, even
+            // when other effects are named beside it.
+            c.cur_effects = "pure" in split(needs, " ")
+                ? "" : needs
         }
     }
     let fresh_moved: [str] = []

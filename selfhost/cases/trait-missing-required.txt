@@ -1,0 +1,1 @@
+record 'D' implements 'G' but has no method 'name'

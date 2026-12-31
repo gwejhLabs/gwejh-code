@@ -63,6 +63,15 @@
 // concatenation and Future[T]/Channel[T] annotations match the
 // source spelling, inferred returns track locals, and std
 // record field defaults (Queue.head and friends) are honoured.
+// Spread arguments and elements, exact function types (no
+// variance inside fn types or array element types), trait
+// contracts and override signatures, inheritance cycles,
+// top-level lets being invisible inside functions and before
+// their own let, loop break/continue ownership states,
+// pure-plus-other effects, FFI variadic argument types, and
+// Future[void] from spawning a void closure are checked too,
+// pinned by the differential cases in selfhost/cases/ and
+// selfhost/ok-cases/.
 //
 // The checker body lives in selfhost/checker/*.gw, split along
 // declaration boundaries into short modules so each file is cheap

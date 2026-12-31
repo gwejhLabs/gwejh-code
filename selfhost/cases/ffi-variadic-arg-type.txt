@@ -1,0 +1,1 @@
+variadic FFI argument must be int, float, bool, str, or ptr, got [int]

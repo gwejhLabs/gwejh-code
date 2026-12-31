@@ -161,6 +161,16 @@ fn check_sig_args(c: Checker, name: str, sig: str,
             want = substr(want, 0, len(want) - 1)
         }
         c.err_pos = node.kids[start + j].pos
+        if variadic && map_has(c.externs, name)
+            && j >= len(params) - 1
+            && known(arg_types[j])
+            && !has_type_var_c(c, arg_types[j])
+            && !(arg_types[j] in ["int", "float", "bool",
+                "str", "ptr"]) {
+            check_fail(c, "variadic FFI argument must be int, "
+                + "float, bool, str, or ptr, got "
+                + arg_types[j])
+        }
         let want_sub = subst_map(want, subst)
         if len(gen_params) > 0 && known(want_sub)
             && known(arg_types[j]) && want_sub != arg_types[j]
@@ -336,11 +346,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
     let no_wants: [str] = []
     let name = header_rest(node)
     // Variabel berisi fungsi mengalahkan builtin/fungsi global.
-    let local = env_lookup(c, name)
-    let local_ty = local
-    if local_ty == "" && map_has(c.globals, name) {
-        local_ty = c.globals[name]
-    }
+    let local_ty = env_lookup(c, name)
     if local_ty != "" {
         if starts_with(local_ty, "fn(") {
             return check_fn_value_call(c, name, local_ty, node, 0)
@@ -360,6 +366,17 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
                 + str(len(arg_types)))
         }
         let arg = len(arg_types) > 0 ? arg_types[0] : "unknown"
+        if arg == "fn() -> unknown" && len(node.kids) > 0
+            && node.kids[0].kind == "var"
+            && map_has(c.fn_nodes, header_rest(node.kids[0])) {
+            // An unannotated closure with no value return is
+            // fn() -> void, so spawn gives Future[void].
+            let lambda = c.fn_nodes[header_rest(node.kids[0])]
+            let body = lambda.kids[len(lambda.kids) - 1]
+            if !node_has_value_return(body) {
+                return "Future[void]"
+            }
+        }
         if starts_with(arg, "fn() -> ") {
             return "Future[" + substr(arg, 8, len(arg)) + "]"
         }
@@ -519,12 +536,23 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         for want in sig_param_tys(c.fns[bare], false) {
             wants = append(wants, subst_ty(want, gen_params, gen_args))
         }
-        let arg_types = infer_args(c, node, 0, wants)
+        let call_node = expand_call_spreads(c, node, 0, bare,
+            c.fns[bare], false, map_has(c.fn_params, bare))
+        let arg_types = infer_args(c, call_node, 0, wants)
         return check_sig_args(c, bare, c.fns[bare], arg_types,
-            false, gen_params, gen_args, node, 0)
+            false, gen_params, gen_args, call_node, 0)
     }
     if is_builtin(name) {
         check_effect(c, builtin_effect(name), name)
+        let si = 0
+        while si < len(node.kids) {
+            if node.kids[si].kind == "spread" {
+                c.err_pos = node.kids[si].pos
+                check_fail(c, "spread ... only inside an array "
+                    + "literal or a call")
+            }
+            si += 1
+        }
         if name == "format" {
             return check_format_call(c, node)
         }

@@ -1,0 +1,2 @@
+extern fn printf(fmt: str, ...args: ptr) -> int
+printf("%d", [1])

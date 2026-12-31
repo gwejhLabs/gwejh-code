@@ -1,0 +1,1 @@
+method 'B.sum' override must keep the parent signature

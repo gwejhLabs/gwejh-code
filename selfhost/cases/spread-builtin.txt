@@ -1,0 +1,1 @@
+spread ... only inside an array literal or a call

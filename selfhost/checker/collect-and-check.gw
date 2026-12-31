@@ -61,7 +61,6 @@ fn collect_and_check(loader: Loader) -> void {
     let empty_consts: {str: str} = {}
     let empty_names: [str] = []
     let empty_types: [str] = []
-    let empty_globals: {str: str} = {}
     let empty_supers: {str: str} = {}
     let empty_interfaces: {str: str} = {}
     let empty_captures: {str: str} = {}
@@ -77,7 +76,7 @@ fn collect_and_check(loader: Loader) -> void {
     let empty_inst_done: {str: str} = {}
     let empty_fn_async: {str: str} = {}
     let c = Checker{fns: empty_fns, records: empty_records,
-        enums: empty_enums, consts: empty_consts, globals: empty_globals,
+        enums: empty_enums, consts: empty_consts,
         supers: empty_supers, interfaces: empty_interfaces,
         captures: empty_captures,
         env_names: empty_names, env_types: empty_types,
@@ -91,7 +90,8 @@ fn collect_and_check(loader: Loader) -> void {
         inst_done: empty_inst_done, subst_params: empty_names,
         subst_args: empty_types, inst_depth: 0, inst_label: "",
         fn_async: empty_fn_async,
-        throw_frames: empty_inst_queue}
+        throw_frames: empty_inst_queue,
+        loop_frames: empty_inst_queue}
     // Fungsi modul std yang diimpor: signature penuh (nama
     // parameter, tipe argumen, tipe hasil) dari deklarasi std di
     // compiler, jadi argumen std dicek sama seperti fungsi
@@ -107,7 +107,10 @@ fn collect_and_check(loader: Loader) -> void {
                 let rest = substr(row, first + 1, len(row))
                 let second = index_of(rest, "|")
                 let fname = substr(rest, 0, second)
-                let sig = substr(rest, second + 1, len(rest))
+                // Map types are spelled {str:str} in Rust
+                // diagnostics; the table above writes {str: str}.
+                let sig = replace(substr(rest, second + 1,
+                    len(rest)), "{str: ", "{str:")
                 if starts_with(fname, "record:") {
                     let rname = substr(fname, 7, len(fname))
                     if !map_has(c.records, rname) {
@@ -257,6 +260,42 @@ fn collect_and_check(loader: Loader) -> void {
             }
         }
         c.enums[enum_name] = after_words(node.text, 1)
+    }
+    // Inheritance cycles are rejected before any field or
+    // method expansion, like the Rust depth walk: following
+    // extends links from each record in declaration order, the
+    // record whose parent is already on the chain is reported.
+    for node in record_nodes {
+        c.err_pos = node.pos
+        let chain: [str] = [strip_generic(word_at(node.text, 1))]
+        let current = node
+        let walking = true
+        while walking {
+            walking = false
+            let words = split(current.text, " ")
+            let wi = 2
+            while wi < len(words) {
+                if words[wi] == "extends" && wi + 1 < len(words) {
+                    let sup = strip_generic(words[wi + 1])
+                    if sup in chain {
+                        check_fail(c, "record '"
+                            + chain[len(chain) - 1]
+                            + "' inheritance cycle through '"
+                            + sup + "'")
+                    }
+                    for cand in record_nodes {
+                        if strip_generic(word_at(cand.text, 1))
+                            == sup {
+                            chain = append(chain, sup)
+                            current = cand
+                            walking = true
+                        }
+                    }
+                    wi = len(words)
+                }
+                wi += 1
+            }
+        }
     }
     // Field berulang, field void, dan field warisan berulang.
     for node in record_nodes {
@@ -459,6 +498,9 @@ fn collect_and_check(loader: Loader) -> void {
             || map_has(c.fns, name)) {
             check_fail(c, "function '" + name + "' already exists")
         }
+        if is_lambda {
+            c.fn_nodes[name] = node
+        }
         let fn_params = type_params_of(raw_name)
         if len(fn_params) > 0 {
             c.fn_params[name] = join(fn_params, " ")
@@ -537,27 +579,64 @@ fn collect_and_check(loader: Loader) -> void {
         while wi < len(words) {
             if words[wi] == "extends" && wi + 1 < len(words) {
                 let sup = strip_generic(words[wi + 1])
+                if map_has(c.interfaces, sup) {
+                    check_fail(c, "record '" + record_name
+                        + "' cannot extend interface '" + sup
+                        + "'")
+                }
                 if !map_has(c.records, sup) {
                     check_fail(c, "record '" + record_name
                         + "' extends unknown record '" + sup + "'")
+                }
+                // An override must keep the parent signature
+                // (the parent chain, since parents expand first
+                // in the Rust checker).
+                for kid in node.kids {
+                    if kid.kind != "method" { continue }
+                    let method = header_rest(kid)
+                    let owner = ""
+                    for cand in super_closure(c, record_name) {
+                        if owner == ""
+                            && !map_has(c.interfaces, cand)
+                            && map_has(c.fns,
+                                cand + "." + method) {
+                            owner = cand
+                        }
+                    }
+                    if owner != "" {
+                        let want_norm = replace(
+                            c.fns[owner + "." + method],
+                            "self\t" + owner, "self\tSELF")
+                        let got_norm = replace(
+                            c.fns[record_name + "." + method],
+                            "self\t" + record_name, "self\tSELF")
+                        if want_norm != got_norm {
+                            check_fail(c, "method '"
+                                + record_name + "." + method
+                                + "' override must keep the "
+                                + "parent signature")
+                        }
+                    }
                 }
                 wi += 1
             } else if words[wi] == "implements"
                 && wi + 1 < len(words) {
                 for sup in split(words[wi + 1], ",") {
                     let iface = strip_generic(sup)
-                    if !map_has(c.interfaces, iface)
-                        || !starts_with(c.interfaces[iface],
-                            "interface:") {
-                        if map_has(c.interfaces, iface) {
-                            continue
+                    if !map_has(c.interfaces, iface) {
+                        if map_has(c.records, iface) {
+                            check_fail(c, "'" + iface
+                                + "' is a record, not an "
+                                + "interface")
                         }
                         check_fail(c, "record '" + record_name
                             + "' implements unknown interface '"
                             + iface + "'")
                     }
+                    let prefix = index_of(
+                        c.interfaces[iface], ":") + 1
                     let methods = split(substr(
-                        c.interfaces[iface], 10,
+                        c.interfaces[iface], prefix,
                         len(c.interfaces[iface])), " ")
                     for method in methods {
                         if method == "" { continue }
@@ -572,8 +651,9 @@ fn collect_and_check(loader: Loader) -> void {
                             }
                         }
                         if found == "" {
-                            // A default body on the interface
-                            // method itself satisfies implements.
+                            // A default body on the trait
+                            // method itself satisfies
+                            // implements.
                             let has_default = false
                             for cand in functions {
                                 if check_fn_name_of(cand)
@@ -585,10 +665,11 @@ fn collect_and_check(loader: Loader) -> void {
                                 }
                             }
                             if has_default { continue }
-                            check_fail(c, "record '" + record_name
+                            check_fail(c, "record '"
+                                + record_name
                                 + "' implements '" + iface
-                                + "' but has no method '" + method
-                                + "'")
+                                + "' but has no method '"
+                                + method + "'")
                         }
                         let want_sig = c.fns[iface + "." + method]
                         let got_sig = c.fns[found + "." + method]
@@ -597,8 +678,8 @@ fn collect_and_check(loader: Loader) -> void {
                         let got_norm = replace(got_sig,
                             "self\t" + found, "self\tSELF")
                         if want_norm != got_norm {
-                            check_fail(c, "method '" + record_name
-                                + "." + method
+                            check_fail(c, "method '"
+                                + record_name + "." + method
                                 + "' does not match interface '"
                                 + iface + "'")
                         }
@@ -607,54 +688,6 @@ fn collect_and_check(loader: Loader) -> void {
                 wi += 1
             }
             wi += 1
-        }
-    }
-    // Ikat let tingkat atas dulu: badan lambda terangkat
-    // menangkapnya, dan lambda dicek sebagai fungsi biasa.
-    // Inferensi di sini hanya untuk tipe tangkapan; galat di
-    // nilai awal tetap dilaporkan saat toplevel dicek di bawah,
-    // jadi nilai yang gagal diinferensi diikat unknown.
-    if has_toplevel {
-        for stmt in toplevel.kids {
-            if stmt.kind == "let" {
-                let annotation = after_words(stmt.text, 1)
-                c.globals[word_at(stmt.text, 1)] = annotation == ""
-                    ? "unknown" : annotation
-            }
-        }
-        // Putaran kedua mengisi tipe dari nilai awal yang
-        // sederhana (literal, panggilan fungsi/std dikenal).
-        for stmt in toplevel.kids {
-            if stmt.kind == "let"
-                && c.globals[word_at(stmt.text, 1)] == "unknown" {
-                let kid = stmt.kids[0]
-                if kid.kind == "int" {
-                    c.globals[word_at(stmt.text, 1)] = "int"
-                } else if kid.kind == "str" || kid.kind == "template" {
-                    c.globals[word_at(stmt.text, 1)] = "str"
-                } else if kid.kind == "float" {
-                    c.globals[word_at(stmt.text, 1)] = "float"
-                } else if kid.kind == "bool" {
-                    c.globals[word_at(stmt.text, 1)] = "bool"
-                } else if kid.kind == "call"
-                    && map_has(c.fns, strip_generic(header_rest(kid))) {
-                    c.globals[word_at(stmt.text, 1)] =
-                        split(c.fns[strip_generic(header_rest(kid))],
-                            ";")[0]
-                } else if kid.kind == "call"
-                    && header_rest(kid) == "spawn" {
-                    c.globals[word_at(stmt.text, 1)] = "unknown"
-                } else if kid.kind == "var"
-                    && starts_with(header_rest(kid), "__lambda_")
-                    && map_has(c.fns, header_rest(kid)) {
-                    let sig = split(c.fns[header_rest(kid)], ";")
-                    let params = sig_param_tys(
-                        c.fns[header_rest(kid)], false)
-                    let ret = sig[0] == "" ? "unknown" : sig[0]
-                    c.globals[word_at(stmt.text, 1)] = "fn("
-                        + join(params, ", ") + ") -> " + ret
-                }
-            }
         }
     }
     // Fungsi tanpa anotasi return: tebak dari return-nya supaya

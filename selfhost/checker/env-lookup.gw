@@ -353,14 +353,39 @@ fn infer_args(c: Checker, node: Node, start: int,
     let i = start
     while i < len(node.kids) {
         let want = i - start < len(wants) ? wants[i - start] : ""
-        if want != "" && has_type_var_c(c, want) { want = "" }
         let kid = node.kids[i]
+        if kid.kind == "spread" && want == ""
+            && len(wants) > 0 {
+            // A rest spread past the written wants still takes
+            // the rest element type.
+            want = wants[len(wants) - 1]
+        }
+        if want != "" && has_type_var_c(c, want) { want = "" }
+        if kid.kind == "spread" {
+            if want == "" {
+                c.err_pos = kid.pos
+                check_fail(c, "spread ... only inside an array "
+                    + "literal or a call")
+            }
+            let raw = infer_expect(c, kid.kids[0],
+                "[" + want + "]")
+            if raw == "void" {
+                check_fail(c, "cannot use void as a value")
+            }
+            if known(raw) && !has_type_var_c(c, raw)
+                && raw != "[unknown]" {
+                c.err_pos = kid.kids[0].pos
+                expect_ty(c, "spread argument",
+                    "[" + want + "]", raw)
+            }
+            out = append(out,
+                is_array_ty(raw) ? elem_ty(raw) : raw)
+            i += 1
+            continue
+        }
         let ty = infer_expect(c, kid, want)
         if ty == "void" {
             check_fail(c, "cannot use void as a value")
-        }
-        if kid.kind == "spread" && is_array_ty(ty) {
-            ty = elem_ty(ty)
         }
         out = append(out, ty)
         i += 1
@@ -378,16 +403,32 @@ fn check_fn_value_call(c: Checker, label: str, fn_ty: str,
         let empty: [str] = []
         params = empty
     }
-    let arg_types = infer_args(c, node, start, params)
+    // Arity first, like Rust: argument expressions are not
+    // inferred when the count is wrong.
     c.err_pos = node.pos
-    if len(arg_types) != len(params) {
+    if len(node.kids) - start != len(params) {
         let noun = len(params) == 1 && label != "function value"
             ? "argument" : "arguments"
         let shown = label == "function value" ? label
             : "'" + label + "'"
         check_fail(c, shown + " expects " + str(len(params))
-            + " " + noun + ", got " + str(len(arg_types)))
+            + " " + noun + ", got "
+            + str(len(node.kids) - start))
     }
+    let si = start
+    while si < len(node.kids) {
+        if node.kids[si].kind == "spread" {
+            c.err_pos = node.kids[si].pos
+            if label == "function value" {
+                check_fail(c, "spread is not supported when "
+                    + "calling a function value")
+            }
+            check_fail(c, "spread ... only inside an array "
+                + "literal or a call")
+        }
+        si += 1
+    }
+    let arg_types = infer_args(c, node, start, params)
     let i = 0
     while i < len(params) {
         c.err_pos = node.kids[start + i].pos
@@ -395,4 +436,147 @@ fn check_fn_value_call(c: Checker, label: str, fn_ty: str,
         i += 1
     }
     return substr(fn_ty, arrow + 4, len(fn_ty))
+}
+
+// Expand spread arguments of a user/std/method call the way
+// the Rust checker does, returning a cloned call node:
+// a literal spread expands to its items, a non-literal spread
+// needs the rest position of a variadic function (it stays a
+// spread kid for infer_args to validate), and anything else
+// is rejected with the Rust message.
+fn expand_call_spreads(c: Checker, node: Node, start: int,
+    name: str, sig: str, skip_self: bool,
+    is_generic: bool) -> Node {
+    let has_spread = false
+    let i = start
+    while i < len(node.kids) {
+        if node.kids[i].kind == "spread" { has_spread = true }
+        i += 1
+    }
+    if !has_spread { return node }
+    i = start
+    while i < len(node.kids) {
+        if node.kids[i].kind == "spread" {
+            c.err_pos = node.kids[i].pos
+            if is_generic {
+                check_fail(c, "spread is not supported in a "
+                    + "generic call; pass arguments one by one")
+            }
+            if map_has(c.externs, name) {
+                check_fail(c, "spread ... only inside an array "
+                    + "literal or a call")
+            }
+        }
+        i += 1
+    }
+    let parts = split(sig, ";")
+    let params: [str] = []
+    let pi = skip_self ? 2 : 1
+    while pi < len(parts) {
+        let entry = parts[pi]
+        let tab = index_of(entry, "\t")
+        params = append(params, tab >= 0
+            ? substr(entry, tab + 1, len(entry)) : entry)
+        pi += 1
+    }
+    let variadic = len(params) > 0
+        && starts_with(params[len(params) - 1], "...")
+    let fixed = len(params) - (variadic ? 1 : 0)
+    if !variadic {
+        let expanded = 0
+        i = start
+        while i < len(node.kids) {
+            let kid = node.kids[i]
+            if kid.kind == "spread"
+                && kid.kids[0].kind == "array" {
+                expanded += len(kid.kids[0].kids)
+            } else if kid.kind == "spread" {
+                expanded += 1000000
+            } else {
+                expanded += 1
+            }
+            i += 1
+        }
+        if expanded > len(params) {
+            c.err_pos = node.pos
+            check_fail(c, "'" + name + "' expects at most "
+                + str(len(params)) + " arguments; spread of a "
+                + "non-literal array needs a rest parameter "
+                + "...args")
+        }
+    }
+    let out = nd_at(node.pos, node.kind, node.text)
+    i = 0
+    while i < start {
+        add(out, node.kids[i])
+        i += 1
+    }
+    let param_index = 0
+    i = start
+    while i < len(node.kids) {
+        let kid = node.kids[i]
+        if kid.kind != "spread" {
+            add(out, kid)
+            param_index += 1
+        } else if kid.kids[0].kind == "array" {
+            let items = kid.kids[0].kids
+            let j = 0
+            if variadic && param_index < fixed
+                && param_index + len(items) > fixed {
+                // A literal spread crossing into the rest
+                // position: Rust checks the crossing item
+                // against the whole rest array type, and any
+                // item after it is too many arguments.
+                while param_index < fixed {
+                    add(out, items[j])
+                    param_index += 1
+                    j += 1
+                }
+                if len(items) - j > 1 {
+                    let rest_ty = substr(
+                        params[len(params) - 1], 3,
+                        len(params[len(params) - 1]))
+                    let crossing_ty = infer(c, items[j])
+                    c.err_pos = items[j].pos
+                    expect_ty(c, "argument", rest_ty,
+                        crossing_ty)
+                    c.err_pos = items[j + 1].pos
+                    check_fail(c, "too many arguments for '"
+                        + name + "'")
+                }
+                let wrap = nd_at(kid.pos, "spread", kid.text)
+                add(wrap, items[j])
+                add(out, wrap)
+                param_index += 1
+            } else {
+                while j < len(items) {
+                    add(out, items[j])
+                    param_index += 1
+                    j += 1
+                }
+            }
+        } else {
+            if param_index < fixed {
+                c.err_pos = kid.pos
+                check_fail(c, "spread of a non-literal array "
+                    + "needs a rest parameter ...args")
+            }
+            add(out, kid)
+            param_index += 1
+        }
+        i += 1
+    }
+    return out
+}
+
+// True when a statement tree contains a return with a value
+// (nested lambdas are hoisted out, so they never appear here).
+fn node_has_value_return(node: Node) -> bool {
+    if node.kind == "return" && len(node.kids) > 0 {
+        return true
+    }
+    for kid in node.kids {
+        if node_has_value_return(kid) { return true }
+    }
+    return false
 }

@@ -1,0 +1,3 @@
+let p: Future[void] = spawn(fn() { print(1) })
+await p
+print(2)

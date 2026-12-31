@@ -1,0 +1,3 @@
+fn f(x: int = 1) -> int = x
+let g: fn() -> int = f
+print(g())

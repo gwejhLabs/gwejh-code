@@ -1,0 +1,4 @@
+let a = [1]
+while true { let b = move a
+    break }
+print(a)
