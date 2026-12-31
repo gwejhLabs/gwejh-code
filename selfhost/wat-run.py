@@ -45,7 +45,13 @@ pointer; the module exports its function-pointer table as
 gw_cb_table (one entry per callable, in the closure slot 0
 index order) plus per-signature gw_cb_<tag> call_indirect
 bridges, and this host implements atexit/qsort/bsearch by
-calling the table entry for the closure it was handed, with
+calling the table entry for the closure it was handed. A
+record parameter or return of a callback crosses flattened
+to its leaf fields (a record result as multiple results),
+as a record parameter or return of an extern itself does;
+the host_* entries below are host-provided symbols of
+that shape for the record-callback host case, each calling
+the callback once with the leaves it was handed, with
 the native one-slot-per-extern-parameter semantics (the
 last atexit handler registered runs for every registration,
 a nested qsort replaces the comparator the outer sort then
@@ -1869,6 +1875,10 @@ function callCallback(closure, args) {
   }
   return entry(closure, ...args);
 }
+function applyCb(closure, leaves, zero) {
+  const out = callCallback(closure, leaves);
+  return cbUncaught() !== 0 ? zero : out;
+}
 function cbUncaught() {
   const peek = instance.exports.gw_cb_uncaught;
   return typeof peek === "function" ? peek() : 0;
@@ -2338,6 +2348,30 @@ const KNOWN_EXTERN = {
   },
   bsearch: (key, base, count, size, cmp) => [
     bsearchHost(key, base, count, size, cmp)],
+  // Host-provided record-callback symbols (see the head
+  // note): each calls the callback once through the table
+  // with the flattened leaves it was handed and answers
+  // with the callback result leaves. A callback throw
+  // answers zero leaves so the exception propagates at the
+  // extern call site in-module, as natively.
+  host_apply_pair: (f, x, y) => [applyCb(f, [x, y], 0n)],
+  host_make_pair: (f, x) => applyCb(f, [x], [0n, 0n]),
+  host_swap_pair: (f, x, y) =>
+    applyCb(f, [x, y], [0n, 0n]),
+  host_apply_wrapped: (f, x, y) =>
+    [applyCb(f, [x, y], 0n)],
+  host_apply_complex: (f, re, im) =>
+    [applyCb(f, [re, im], 0)],
+  host_apply_message: (f, text) =>
+    [applyCb(f, [text], 0)],
+  host_make_message: (f, x) => [applyCb(f, [x], 0)],
+  host_apply_flag: (f, value) =>
+    [applyCb(f, [value], 0n)],
+  host_apply_boxed: (f, p) => [applyCb(f, [p], 0n)],
+  host_apply_single: (f, v) => [applyCb(f, [v], 0n)],
+  host_apply_box: (f, v, w) => [applyCb(f, [v, w], 0n)],
+  host_apply_inherited: (f, x, y) =>
+    [applyCb(f, [x, y], 0n)],
 };
 // Any other env import (a general extern) gets a stub of the
 // right shape: a known libc/libm name computes, anything

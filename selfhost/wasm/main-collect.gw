@@ -288,10 +288,13 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
 // refused at the call site, as natively); the host
 // calls back through the function-pointer table and the
 // per-signature bridges of runtime-callback.gw, with the
-// scalar parameter/return set wasm_extern_callback_ok
-// names. Types outside that set (an interface, a recursive
-// record, a record inside a callback, an array field, and
-// so on) are refused by name.
+// scalar/record parameter and return set
+// wasm_extern_callback_ok names (a record inside a callback
+// flattens to its leaves, as a record parameter of the
+// extern itself does). Types outside that set (an
+// interface, a recursive record, an array field, an array
+// or optional inside a callback, and so on) are refused by
+// name.
 fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
     let rest = wasm_rest(node)
     let parts = split(rest, " ")
@@ -338,7 +341,7 @@ fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
             pty = wasm_elem_type(pty)
         }
         if !wasm_extern_type_ok(ctx, pty, empty_seen, true) &&
-            !wasm_extern_callback_ok(pty) {
+            !wasm_extern_callback_ok(ctx, pty) {
             host_ok = false
         }
         pi += 1

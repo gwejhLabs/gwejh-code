@@ -565,24 +565,42 @@ fn wasm_extern_leaf_count(ctx: WasmCtx, ty: str) -> int {
 
 // Whether a callback fn type crosses to an extern host: the
 // closure pointer itself crosses (see runtime-callback.gw),
-// and the host calls it back with scalar arguments, so each
-// parameter and the return must be one of the scalar set
-// (int, float, bool, str, bytes, ptr; void as a return).
-// A record, array, optional, result, tuple, enum, future,
+// and the host calls it back with the native FFI set: each
+// parameter and the return is a scalar (int, float, bool,
+// str, ptr; void as a return) or a plain/generic/inherited
+// record flattened to its leaf fields, exactly as a record
+// parameter or return of the extern itself crosses. An
+// array, optional, result, tuple, enum, bytes, future,
 // channel, or nested fn parameter or return has no host
-// callback equivalent and is refused by name, even though
-// the native FFI accepts a record there.
-fn wasm_extern_callback_ok(ty: str) -> bool {
+// callback equivalent and is refused by name, matching the
+// native E220 set.
+fn wasm_extern_callback_leaf_ok(ctx: WasmCtx,
+ty: str) -> bool {
+    if ty == "int" || ty == "float" || ty == "bool" ||
+        ty == "str" || ty == "ptr" {
+        return true
+    }
+    // Only a plain or generic record name reaches the record
+    // check; a container spelling is refused here so the
+    // caller names the whole extern, not the container.
+    if wasm_is_array(ty) || wasm_is_map(ty) ||
+        wasm_is_optional(ty) || wasm_is_result(ty) ||
+        wasm_is_tuple(ty) || wasm_is_fn_type(ty) ||
+        wasm_is_future(ty) || wasm_is_channel(ty) {
+        return false
+    }
+    let empty_seen: [str] = []
+    return wasm_extern_type_ok(ctx, ty, empty_seen, false)
+}
+
+fn wasm_extern_callback_ok(ctx: WasmCtx, ty: str) -> bool {
     if !wasm_is_fn_type(ty) { return false }
     for param in wasm_fn_param_types(ty) {
-        if param != "int" && param != "float" &&
-            param != "bool" && param != "str" &&
-            param != "bytes" && param != "ptr" {
+        if !wasm_extern_callback_leaf_ok(ctx, param) {
             return false
         }
     }
     let ret = wasm_fn_ret_type(ty)
-    return ret == "void" || ret == "int" ||
-        ret == "float" || ret == "bool" || ret == "str" ||
-        ret == "bytes" || ret == "ptr"
+    return ret == "void" ||
+        wasm_extern_callback_leaf_ok(ctx, ret)
 }

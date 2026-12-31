@@ -38,7 +38,8 @@
 // and record returns as one result per leaf, rebuilt as a
 // fresh record graph (generic and inherited records
 // included, a single-field record like its field), extern
-// callbacks over scalar/ptr parameters and returns (the
+// callbacks over scalar/ptr and record parameters and
+// returns, a record flattened to its leaves (the
 // closure pointer crosses to the host, which calls back
 // through the exported gw_cb_table function-pointer table
 // or the per-signature gw_cb_<tag> call_indirect bridge;

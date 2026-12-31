@@ -6,24 +6,31 @@
 // lambda, a named function, and a fn-typed variable all
 // cross the same way. When any extern call passes one, the
 // module grows a function-pointer table with one entry per
-// registered callable, in callable-index order: a lambda
-// entry is the lambda function itself (its first parameter
-// is already the closure), a named function gets a wrapper
-// that drops the closure and forwards the arguments. The
-// table is exported as gw_cb_table, so the host bridge
-// reads the callable index out of the closure, takes that
-// table entry, and calls it with (closure, arguments...);
-// each callback signature also gets an exported
-// gw_cb_<tag> bridge doing the same dispatch in-module
-// through call_indirect, for a host that would rather call
-// one named entry than hold the table. gw_cb_uncaught
-// peeks at a pending gw exception (the message pointer, -1
-// when active without one, 0 when none) without clearing
-// it, and gw_cb_exc_clear clears it: the host uses the pair
-// to stop a qsort/bsearch whose comparator threw (the
-// exception then propagates at the extern call site, as
-// natively) and to report an atexit handler throw as the
-// native uncaught line. Not a standalone program (no main).
+// registered callable, in callable-index order: a scalar
+// lambda entry is the lambda function itself (its first
+// parameter is already the closure), and every other entry
+// is a wrapper adapting the host shape to the callable. The
+// host shape flattens a record parameter or return to its
+// leaf fields, exactly as a record parameter or return of
+// the extern itself crosses (one host value per leaf, a
+// record return as multiple results), so a wrapper rebuilds
+// a fresh record graph from the leaf arguments before the
+// call and loads the leaves back out of a record result; a
+// named-function wrapper also drops the closure. The table
+// is exported as gw_cb_table, so the host bridge reads the
+// callable index out of the closure, takes that table entry,
+// and calls it with (closure, leaf arguments...); each
+// callback signature also gets an exported gw_cb_<tag>
+// bridge doing the same dispatch in-module through
+// call_indirect, for a host that would rather call one named
+// entry than hold the table. gw_cb_uncaught peeks at a
+// pending gw exception (the message pointer, -1 when active
+// without one, 0 when none) without clearing it, and
+// gw_cb_exc_clear clears it: the host uses the pair to stop
+// a qsort/bsearch whose comparator threw (the exception then
+// propagates at the extern call site, as natively) and to
+// report an atexit handler throw as the native uncaught
+// line. Not a standalone program (no main).
 
 import "../parselib.gw"
 import "ctx.gw"
@@ -46,58 +53,126 @@ fn wasm_register_callback(ctx: WasmCtx, ty: str) -> void {
     }
 }
 
+// The flattened leaf types of the callback parameters, in
+// order: a scalar is its own leaf, a record is its fields
+// leaves depth-first, as for an extern parameter.
+fn wasm_callback_leaf_types(ctx: WasmCtx,
+ty: str) -> [str] {
+    let out: [str] = []
+    for param in wasm_fn_param_types(ty) {
+        out = wasm_extern_leaf_types(ctx, param, out)
+    }
+    return out
+}
+
+// The flattened leaf types of the callback return, or the
+// empty list for void.
+fn wasm_callback_ret_leaf_types(ctx: WasmCtx,
+ty: str) -> [str] {
+    let out: [str] = []
+    let ret = wasm_fn_ret_type(ty)
+    if ret == "void" { return out }
+    return wasm_extern_leaf_types(ctx, ret, out)
+}
+
+// Whether the host shape of this callback signature differs
+// from the callable shape, so its table entry needs the
+// adapting wrapper instead of the lambda itself: any record
+// parameter or a record return.
+fn wasm_callback_needs_adapter(ctx: WasmCtx,
+ty: str) -> bool {
+    for param in wasm_fn_param_types(ty) {
+        if wasm_find_record(ctx, param) >= 0 { return true }
+    }
+    return wasm_find_record(ctx, wasm_fn_ret_type(ty)) >= 0
+}
+
 // The WAT parameter list of a callback bridge/table entry:
-// the closure first, then one parameter per callback
-// argument.
-fn wasm_callback_params(ty: str) -> str {
+// the closure first, then one parameter per leaf argument.
+fn wasm_callback_params(ctx: WasmCtx, ty: str) -> str {
     let out = " (param $c i32)"
     let i = 0
-    for param in wasm_fn_param_types(ty) {
+    for leaf in wasm_callback_leaf_types(ctx, ty) {
         out += " (param $a" + str(i) + " " +
-            wasm_wat_type(param) + ")"
+            wasm_wat_type(leaf) + ")"
         i += 1
     }
     return out
 }
 
-fn wasm_callback_result(ty: str) -> str {
-    let ret = wasm_fn_ret_type(ty)
-    if ret == "void" { return "" }
-    return " (result " + wasm_wat_type(ret) + ")"
+fn wasm_callback_result(ctx: WasmCtx, ty: str) -> str {
+    let leaves = wasm_callback_ret_leaf_types(ctx, ty)
+    if len(leaves) == 0 { return "" }
+    let wats: [str] = []
+    for leaf in leaves {
+        wats = append(wats, wasm_wat_type(leaf))
+    }
+    return " (result " + join(wats, " ") + ")"
 }
 
-// The wrapper adapting a named function (no closure
-// parameter) to the table-entry shape.
+// The wrapper adapting one callable to the table-entry
+// shape: a named function drops the closure, a record
+// parameter is rebuilt fresh from its leaf arguments, and a
+// record result is loaded back out leaf by leaf. The leaf
+// arguments are the $a locals in flattened order, the same
+// order wasm_callback_params declares them.
 fn wasm_callback_wrapper(ctx: WasmCtx, index: int,
 name: str) -> str {
     let func = ctx.fns[wasm_find_fn(ctx, name)]
     let ty = "fn(" + join(func.param_types, ", ") +
         ") -> " + func.ret
-    let out = "  (func $gw_cb_wrap_" + str(index) +
-        wasm_callback_params(ty) +
-        wasm_callback_result(ty) + "\n"
-    let i = 0
-    while i < len(func.param_types) {
-        out += "    local.get $a" + str(i) + "\n"
-        i += 1
+    let saved = ctx.local_decls
+    ctx.local_decls = []
+    let body = ""
+    if starts_with(name, "__lambda_") {
+        body += "    local.get $c\n"
     }
-    return out + "    call $fn_" +
-        replace(name, ".", "_") + "\n  )\n"
+    let leaf_at = 0
+    for param in func.param_types {
+        if wasm_find_record(ctx, param) >= 0 {
+            let temps: [str] = []
+            let n = wasm_extern_leaf_count(ctx, param)
+            let j = 0
+            while j < n {
+                temps = append(temps,
+                    "$a" + str(leaf_at + j))
+                j += 1
+            }
+            body += wasm_extern_build_record(ctx, param,
+                temps, 0)
+            leaf_at += n
+        } else {
+            body += "    local.get $a" + str(leaf_at) + "\n"
+            leaf_at += 1
+        }
+    }
+    body += "    call $fn_" + replace(name, ".", "_") + "\n"
+    if wasm_find_record(ctx, func.ret) >= 0 {
+        let tmp = wasm_temp(ctx, "i32")
+        body += "    local.set " + tmp + "\n" +
+            wasm_extern_load_leaves(ctx, tmp, func.ret)
+    }
+    let decls = join(ctx.local_decls, "")
+    ctx.local_decls = saved
+    return "  (func $gw_cb_wrap_" + str(index) +
+        wasm_callback_params(ctx, ty) +
+        wasm_callback_result(ctx, ty) + decls + "\n" +
+        body + "  )\n"
 }
 
 // The exported bridge for one callback signature: push the
-// closure and arguments, then the callable index read out
-// of the closure, and call_indirect through the table. The
-// type check is the signature's own, so a closure of another
-// signature traps instead of misdispatching.
-fn wasm_callback_bridge(ty: str) -> str {
+// closure and leaf arguments, then the callable index read
+// out of the closure, and call_indirect through the table.
+// The type check is the signature's own, so a closure of
+// another signature traps instead of misdispatching.
+fn wasm_callback_bridge(ctx: WasmCtx, ty: str) -> str {
     let tag = wasm_type_tag(ty)
     let out = "  (func $gw_cb_" + tag + " (export \"gw_cb_" +
-        tag + "\")" + wasm_callback_params(ty) +
-        wasm_callback_result(ty) + "\n" +
+        tag + "\")" + wasm_callback_params(ctx, ty) +
+        wasm_callback_result(ctx, ty) + "\n" +
         "    local.get $c\n"
     let i = 0
-    for param in wasm_fn_param_types(ty) {
+    for leaf in wasm_callback_leaf_types(ctx, ty) {
         out += "    local.get $a" + str(i) + "\n"
         i += 1
     }
@@ -117,13 +192,17 @@ fn wasm_callback_runtime(ctx: WasmCtx) -> str {
     for ty in ctx.cb_types {
         out += "  (type $gw_cb_type_" + wasm_type_tag(ty) +
             " (func (param i32"
-        for param in wasm_fn_param_types(ty) {
-            out += " " + wasm_wat_type(param)
+        for leaf in wasm_callback_leaf_types(ctx, ty) {
+            out += " " + wasm_wat_type(leaf)
         }
         out += ")"
-        let ret = wasm_fn_ret_type(ty)
-        if ret != "void" {
-            out += " (result " + wasm_wat_type(ret) + ")"
+        let ret_leaves = wasm_callback_ret_leaf_types(ctx, ty)
+        if len(ret_leaves) > 0 {
+            out += " (result"
+            for leaf in ret_leaves {
+                out += " " + wasm_wat_type(leaf)
+            }
+            out += ")"
         }
         out += "))\n"
     }
@@ -135,7 +214,9 @@ fn wasm_callback_runtime(ctx: WasmCtx) -> str {
         let i = 0
         while i < len(ctx.callable_names) {
             let name = ctx.callable_names[i]
-            if starts_with(name, "__lambda_") {
+            if starts_with(name, "__lambda_") &&
+                !wasm_callback_needs_adapter(ctx,
+                    wasm_callable_sig(ctx, name)) {
                 out += " $fn_" + name
             } else {
                 out += " $gw_cb_wrap_" + str(i)
@@ -147,13 +228,15 @@ fn wasm_callback_runtime(ctx: WasmCtx) -> str {
     let i = 0
     while i < len(ctx.callable_names) {
         let name = ctx.callable_names[i]
-        if !starts_with(name, "__lambda_") {
+        if !starts_with(name, "__lambda_") ||
+            wasm_callback_needs_adapter(ctx,
+                wasm_callable_sig(ctx, name)) {
             out += wasm_callback_wrapper(ctx, i, name)
         }
         i += 1
     }
     for ty in ctx.cb_types {
-        out += wasm_callback_bridge(ty)
+        out += wasm_callback_bridge(ctx, ty)
     }
     out += "  (func $gw_cb_uncaught " +
         "(export \"gw_cb_uncaught\") (result i32)\n" +

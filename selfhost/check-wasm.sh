@@ -56,8 +56,8 @@
 # host newline and 1/0 forms match `gw run` byte for byte.
 #
 # Valid programs outside the subset live in wasm-cases/reject/
-# (extern callbacks over a record): gw run must accept
-# them, and the
+# (an effects needs clause, an ownership move): gw run must
+# accept them, and the
 # self-hosted backend must reject them with an
 # "error: wasm subset: ..." message, never silently wrong
 # WAT.
@@ -84,6 +84,10 @@
 # output directly: a validated std:https request returns
 # a clear err in-module (no TLS in the host), where
 # gw run would try the network.
+# host/extern-callback-record.gw is checked against its
+# expected output directly: its host_* externs are
+# host-provided symbols calling a record callback back with
+# flattened leaves, which gw run cannot link.
 # host/atexit-throw.gw, host/atexit-exit.gw, and
 # host/atexit-assert.gw end the process through the atexit
 # handlers, so their stdout, stderr, and exit codes are
@@ -189,6 +193,25 @@ cmp -s "$work/rand.expected" "$work/rand.ours.out" \
     || { diff -u "$work/rand.expected" "$work/rand.ours.out" >&2
          fail "host rand throw output differs for $rand_f"; }
 echo "ok $rand_f (bounds throws caught in-module; gw run aborts R010)"
+
+# Record callbacks: the host calls back with flattened
+# leaves (see the header note).
+rec_f="selfhost/wasm-cases/host/extern-callback-record.gw"
+timeout 120 ./gw run selfhost/wasm.gw -- "$rec_f" \
+    > "$work/rec.ours.wat" 2> "$work/rec.err" \
+    || { cat "$work/rec.err" >&2; fail "wasm.gw rejects $rec_f"; }
+timeout 60 python3 selfhost/wat-run.py "$work/rec.ours.wat" \
+    > "$work/rec.ours.out" 2> "$work/rec-run.err" \
+    || { cat "$work/rec-run.err" >&2
+         fail "self-hosted WAT for $rec_f does not assemble/run"; }
+printf '%s\n' '142' '42' '18' '41 42' '9 3' '175' '13.0' \
+    'halo!' 'n=42' '1' '0' '77' '42' '42' '42' '11' '11' \
+    'caught pair boom' 'main done' \
+    > "$work/rec.expected"
+cmp -s "$work/rec.expected" "$work/rec.ours.out" \
+    || { diff -u "$work/rec.expected" "$work/rec.ours.out" >&2
+         fail "record callback output differs for $rec_f"; }
+echo "ok $rec_f (record callback leaves through the host)"
 
 # The std stub paths: sql/https/ai answer their native
 # error forms in-module (see the header note).
@@ -406,4 +429,4 @@ if [ "$neg" -lt 2 ]; then
     fail "only $neg negative cases, minimum 2"
 fi
 
-echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 1 std stub case matches its expected error forms, 6 host exit/assert/int/float cases match gw run exit codes, 1 https stub case, 3 atexit host cases match gw run stdout/stderr/exit, $neg negative cases rejected clearly"
+echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 1 std stub case matches its expected error forms, 6 host exit/assert/int/float cases match gw run exit codes, 1 https stub case, 1 record-callback host case, 3 atexit host cases match gw run stdout/stderr/exit, $neg negative cases rejected clearly"

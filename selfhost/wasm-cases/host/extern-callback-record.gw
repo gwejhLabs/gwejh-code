@@ -1,0 +1,112 @@
+// Extern callbacks over records: the host calls back with
+// the record flattened to its leaf fields and takes a record
+// result back as one value per leaf, exactly as a record
+// parameter or return of an extern itself crosses. The
+// host_* symbols are provided by the wat-run host (a real
+// host provides its own, as a native program links a real C
+// function of the same signature); gw run cannot link them,
+// so this case is checked against its expected output below
+// in check-wasm.sh. Prints are single-argument, bools
+// through str(...).
+record Pair { x: int, y: int }
+record Div { quot: int, rem: int }
+record Wrapped { inner: Div }
+record Complex { re: float, im: float }
+record Message { text: str }
+record Flag { value: bool }
+record Boxed { p: ptr }
+record Single { v: int }
+record Box[T] { v: T, w: T }
+record Base { x: int }
+record InheritedPair extends Base { y: int }
+extern fn host_apply_pair(f: fn(Pair) -> int,
+    x: int, y: int) -> int
+extern fn host_make_pair(f: fn(int) -> Pair,
+    x: int) -> Pair
+extern fn host_swap_pair(f: fn(Pair) -> Pair,
+    x: int, y: int) -> Pair
+extern fn host_apply_wrapped(f: fn(Wrapped) -> int,
+    x: int, y: int) -> int
+extern fn host_apply_complex(f: fn(Complex) -> float,
+    re: float, im: float) -> float
+extern fn host_apply_message(f: fn(Message) -> str,
+    text: str) -> str
+extern fn host_make_message(f: fn(int) -> Message,
+    x: int) -> Message
+extern fn host_apply_flag(f: fn(Flag) -> int,
+    value: bool) -> int
+extern fn host_apply_boxed(f: fn(Boxed) -> int,
+    p: ptr) -> int
+extern fn host_apply_single(f: fn(Single) -> int,
+    v: int) -> int
+extern fn host_apply_box(f: fn(Box[int]) -> int,
+    v: int, w: int) -> int
+extern fn host_apply_inherited(
+    f: fn(InheritedPair) -> int, x: int, y: int) -> int
+
+fn sum_pair(p: Pair) -> int { return p.x + p.y }
+fn apply_through(f: fn(Pair) -> int) -> int {
+    return host_apply_pair(f, 30, 12)
+}
+
+let base = 100
+print(host_apply_pair(
+    fn(p: Pair) -> int { return base + p.x * p.y }, 6, 7))
+print(host_apply_pair(sum_pair, 20, 22))
+let diff = fn(p: Pair) -> int { return p.x - p.y }
+print(apply_through(diff))
+let made = host_make_pair(
+    fn(n: int) -> Pair { return Pair{x: n + 1, y: n + 2} },
+    40)
+print(str(made.x) + " " + str(made.y))
+let swapped = host_swap_pair(
+    fn(p: Pair) -> Pair { return Pair{x: p.y, y: p.x} },
+    3, 9)
+print(str(swapped.x) + " " + str(swapped.y))
+print(host_apply_wrapped(
+    fn(w: Wrapped) -> int {
+        return w.inner.quot * 10 + w.inner.rem
+    }, 17, 5))
+print(host_apply_complex(
+    fn(z: Complex) -> float { return z.re * z.re + z.im },
+    3.0, 4.0))
+print(host_apply_message(
+    fn(m: Message) -> str { return m.text + "!" }, "halo"))
+print(host_make_message(
+    fn(n: int) -> Message {
+        return Message{text: "n=" + str(n)}
+    }, 42).text)
+print(host_apply_flag(
+    fn(f: Flag) -> int { return f.value ? 1 : 0 }, true))
+print(host_apply_flag(
+    fn(f: Flag) -> int { return f.value ? 1 : 0 }, false))
+let cell = ptr_alloc(8)
+ptr_write_int(cell, 0, 77)
+print(host_apply_boxed(
+    fn(b: Boxed) -> int { return ptr_read_int(b.p, 0) },
+    cell))
+ptr_free(cell)
+print(host_apply_single(
+    fn(s: Single) -> int { return s.v * 2 }, 21))
+print(host_apply_box(
+    fn(b: Box[int]) -> int { return b.v - b.w }, 50, 8))
+print(host_apply_inherited(
+    fn(p: InheritedPair) -> int { return p.x * 10 + p.y },
+    4, 2))
+// Each host call rebuilds the record fresh from the leaves:
+// mutating it inside the callback does not leak into the
+// next call with the same leaves.
+let mutate = fn(p: Pair) -> int {
+    p.x += 1
+    return p.x
+}
+print(host_apply_pair(mutate, 10, 0))
+print(host_apply_pair(mutate, 10, 0))
+try {
+    print(host_apply_pair(
+        fn(p: Pair) -> int { throw "pair boom" }, 1, 2))
+    print("no throw")
+} catch (e) {
+    print("caught " + e)
+}
+print("main done")
