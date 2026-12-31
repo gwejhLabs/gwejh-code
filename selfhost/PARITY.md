@@ -83,6 +83,39 @@ builds get no optimization, section garbage collection,
 or stripping. The lane records that fed earlier merges
 follow.
 
+Lane gw189-wasm record (2026-12-31, base `ea29320`, the
+merged 1.8.6 tree; not merged, not released, seed not
+refreshed): the last three Wasm gaps close. `fd_poll` and
+`fd_poll_write` cross as `env.fd_poll`/`env.fd_poll_write`
+host imports over the wat-run tcp daemon with the native
+per-fd flags (1 ready, 0 not ready, -1 unknown, closed, or
+out of range, a huge fd never truncating, duplicates
+answered per entry, an empty or all-invalid list sleeping
+out its timeout; case 54, including a lambda call).
+Async fn calls are non-eager as natively: arguments are
+evaluated on the calling thread and parked in a slot
+object, the body runs on the second host thread through
+the same `gw_spawn_run` dispatcher (direct, generic, and
+method/dispatch entries), the Future comes back pending
+so `ready()`/`wait(0)` answer false while the body runs,
+and a throw is captured for `await` to rethrow (case 55;
+async generic templates, refused before by a name-part
+miss, instantiate now). `assert`/`assert_eq` print the
+exact native line -- entry file, line, code-point column,
+`R011` prefix, an empty message printing no colon or
+parentheses, and the `assert_eq` note argument supported
+-- stamped into the call node at load time before files
+merge (host assert-fail stderr now matches `gw run` byte
+for byte; case 53). Measured on the lane:
+`sh selfhost/check-wasm.sh` passes (14 cases match
+`gw wasm` byte for byte, 41 superset cases match
+`gw run`, 2 host-throw cases caught in-module, 2 host
+exit/assert cases match `gw run` exit codes, 2 rejected
+clearly: `int(str)` conversion and printing a `ptr`).
+Still open: everything the 1.8.6 measurement above lists
+besides the Wasm async/assert lines, and the seed/payload
+refresh for these sources.
+
 Lane gw188-parser record (2026-12-31, base `36fd26e`, the
 1.8.5 tree; merged and released in 1.8.7, seed refreshed once at release):
 checker.gw parse failures print the Rust diagnostic line

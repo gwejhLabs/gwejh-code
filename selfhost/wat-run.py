@@ -995,6 +995,23 @@ function readBuf(ptr) {
   const len = new DataView(m.buffer).getInt32(ptr, true);
   return Buffer.from(m.subarray(ptr + 4, ptr + 4 + len));
 }
+function readIntArray(ptr) {
+  const view = new DataView(mem().buffer);
+  const len = view.getInt32(ptr, true);
+  const out = [];
+  for (let i = 0; i < len; i++) {
+    const v = view.getBigInt64(ptr + 4 + 8 * i, true);
+    // A huge fd must not truncate to a real one: anything
+    // outside the native valid-fd range crosses as -2, which
+    // the daemon answers -1 for, as natively.
+    out.push(v >= 0n && v <= 2147483647n ? Number(v) : -2);
+  }
+  return out;
+}
+function pollTimeout(timeout) {
+  if (timeout < 0n) return -1;
+  return timeout > 2147483647n ? 2147483647 : Number(timeout);
+}
 function allocIntArray(items) {
   const ptr = instance.exports.gw_alloc(4 + 8 * items.length);
   const view = new DataView(mem().buffer);
@@ -1251,6 +1268,33 @@ const TCP_DAEMON = [
   "            registry[fd] = bool(req[3]); return 1",
   "        if fd not in registry: return 0",
   "        del registry[fd]; return 1",
+  "    if op == 'fd_poll':",
+  "        fds, timeout, write = req[1], req[2], req[3]",
+  "        wait = None if timeout < 0 else timeout / 1000.0",
+  "        if not fds:",
+  "            if wait: select.select([], [], [], wait)",
+  "            return []",
+  "        with state_lock:",
+  "            known = [(i, socks[f]) for i, f in",
+  "                     enumerate(fds) if f in socks]",
+  "        flags_out = [-1] * len(fds)",
+  "        if not known:",
+  "            # Native poll ignores -1 entries and still",
+  "            # waits out the timeout.",
+  "            select.select([], [], [], wait)",
+  "            return flags_out",
+  "        uniq = []",
+  "        for _, sock in known:",
+  "            if sock not in uniq: uniq.append(sock)",
+  "        readable, writable, exceptional = select.select(",
+  "            [] if write else uniq,",
+  "            uniq if write else [], uniq, wait)",
+  "        ready = writable if write else readable",
+  "        for i, sock in known:",
+  "            if sock in exceptional: flags_out[i] = -1",
+  "            elif sock in ready: flags_out[i] = 1",
+  "            else: flags_out[i] = 0",
+  "        return flags_out",
   "    fd = req[1]",
   "    with state_lock:",
   "        sock = socks.get(fd)",
@@ -1894,6 +1938,10 @@ const env = {
   tcp_close: (fd) => { tcpCall(["close", Number(fd)]); },
   tcp_poll: (fd, timeout) => BigInt(tcpCall(
     ["poll", Number(fd), Number(timeout)])),
+  fd_poll: (ptr, timeout) => allocIntArray(tcpCall(
+    ["fd_poll", readIntArray(ptr), pollTimeout(timeout), 0])),
+  fd_poll_write: (ptr, timeout) => allocIntArray(tcpCall(
+    ["fd_poll", readIntArray(ptr), pollTimeout(timeout), 1])),
   tcp_set_nonblocking: (fd, on) => tcpCall(
     ["nonblocking", Number(fd), on ? 1 : 0]) > 0 ? 1 : 0,
   tcp_port: (fd) => BigInt(tcpCall(["port", Number(fd)])),

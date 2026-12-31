@@ -80,49 +80,69 @@ callee: str, args: [Node], check: bool) -> str {
         wasm_fn_ret_type(ty), code) : code
 }
 
-// Wrap a completed value as a Future[T] slot object. Async
-// calls run eagerly on the calling thread; spawn runs on a
-// second host thread and completes the same slot layout
-// from gw_spawn_run (see runtime-call.gw). Await waits for
-// the state slot, then reads the stored result.
-fn wasm_wrap_future(ctx: WasmCtx, ty: str, code: str) -> str {
-    // Slots: value, exc_active, exc_kind, exc_msg, state
-    // (0 pending, 1 done; a spawn Future starts pending in
-    // fresh zeroed memory). An eager async body that throws
-    // is captured here (the creation itself does not throw,
-    // as natively) and await rethrows it, every time.
-    wasm_need_helper(ctx, "arr")
-    let tmp = wasm_temp(ctx, "i32")
-    let out = "    i32.const 5\n" +
-        "    call $gw_arr_alloc\n" +
-        "    local.set " + tmp + "\n"
-    if ty != "void" {
-        out += "    local.get " + tmp + "\n" +
-            "    i32.const 4\n" +
-            "    i32.add\n" + code +
-            wasm_slot_encode(ty) +
-            "    i64.store\n"
-    } else {
-        out += code
+// A Future[T] is a 5-slot object: value, exc_active,
+// exc_kind, exc_msg, state (0 pending in fresh zeroed
+// memory, 1 done). Spawn and async calls hand a pending
+// one to the second host thread, which completes it in
+// gw_spawn_run (see runtime-call.gw); await waits for the
+// state slot, then reads the stored result or rethrows the
+// captured exception, every time.
+
+// Register one gw_spawn_run dispatch entry and return its
+// id. Entries are fn types for spawn closures, "async:<fn>"
+// for a direct async call, and "asyncdispatch:<fn>|<tag>:
+// <fn>|..." for an async method whose concrete target the
+// self tag picks (see runtime-call.gw).
+fn wasm_spawn_entry(ctx: WasmCtx, entry: str) -> int {
+    if !wasm_list_has(ctx.spawn_types, entry) {
+        ctx.spawn_types = append(ctx.spawn_types, entry)
     }
-    out += "    local.get " + tmp + "\n" +
-        "    i32.const 12\n    i32.add\n" +
-        "    global.get $gw_exc_active\n" +
-        "    i64.extend_i32_u\n    i64.store\n" +
-        "    local.get " + tmp + "\n" +
-        "    i32.const 20\n    i32.add\n" +
-        "    global.get $gw_exc_kind\n" +
-        "    i64.extend_i32_u\n    i64.store\n" +
-        "    local.get " + tmp + "\n" +
-        "    i32.const 28\n    i32.add\n" +
-        "    global.get $gw_exc_msg\n" +
-        "    i64.extend_i32_u\n    i64.store\n" +
-        "    i32.const 0\n" +
-        "    global.set $gw_exc_active\n" +
-        "    local.get " + tmp + "\n" +
-        "    i32.const 36\n    i32.add\n" +
-        "    i64.const 1\n    i64.store\n"
-    return out + "    local.get " + tmp + "\n"
+    let id = 0
+    while ctx.spawn_types[id] != entry {
+        id += 1
+    }
+    return id
+}
+
+// An async call on the second host thread, exactly as spawn
+// runs its closure: the arguments are evaluated here, in
+// order (a throw while evaluating one propagates at once,
+// as natively), parked in a slot object, and handed with a
+// pending Future to env.spawn_thread; gw_spawn_run unpacks
+// them, calls the target on that thread, and completes the
+// Future, capturing a throw for await to rethrow. The
+// Future is therefore pending when the call returns, so
+// ready()/wait(0) answer false while the body still runs.
+fn wasm_async_future(ctx: WasmCtx, entry: str,
+arg_types: [str], arg_codes: [str]) -> str {
+    wasm_need_helper(ctx, "arr")
+    let host = wasm_host_import(ctx, "spawn_thread",
+        "i32 i32 i32", "i32")
+    let args_tmp = wasm_temp(ctx, "i32")
+    let future_tmp = wasm_temp(ctx, "i32")
+    let out = "    i32.const " + str(1 + len(arg_types)) +
+        "\n    call $gw_arr_alloc\n" +
+        "    local.set " + args_tmp + "\n"
+    let i = 0
+    while i < len(arg_types) {
+        out += "    local.get " + args_tmp + "\n" +
+            "    i32.const " + str(12 + 8 * i) +
+            "\n    i32.add\n" + arg_codes[i] +
+            wasm_slot_encode(arg_types[i]) +
+            "    i64.store\n"
+        i += 1
+    }
+    return out +
+        "    i32.const 5\n" +
+        "    call $gw_arr_alloc\n" +
+        "    local.set " + future_tmp + "\n" +
+        "    i32.const " + str(wasm_spawn_entry(ctx, entry)) +
+        "\n    local.get " + args_tmp + "\n" +
+        "    local.get " + future_tmp + "\n" +
+        "    call " + host + "\n" +
+        "    i32.eqz\n" +
+        "    if\n      unreachable\n    end\n" +
+        "    local.get " + future_tmp + "\n"
 }
 
 // ---- channels ----
@@ -345,21 +365,23 @@ fn wasm_expr_select(ctx: WasmCtx, args: [Node]) -> str {
         "    local.get " + tuple_tmp + "\n"
 }
 
-// Argument code for params from skip on, packing a rest tail
-// into one array (spread nodes included).
-fn wasm_pack_args(ctx: WasmCtx, func: WasmFn, args: [Node],
-skip: int) -> str {
-    let out = ""
+// Argument code per param from skip on, packing a rest tail
+// into one array (spread nodes included). Defaults fill the
+// params the call omits, evaluated at the call site.
+fn wasm_arg_codes(ctx: WasmCtx, func: WasmFn, args: [Node],
+skip: int) -> [str] {
+    let codes: [str] = []
     let fixed = func.rest ? len(func.param_types) - 1 :
         len(func.param_types)
     let i = skip
     while i < fixed {
         let ai = i - skip
         if ai < len(args) {
-            out += wasm_expr(ctx, args[ai], func.param_types[i])
+            codes = append(codes,
+                wasm_expr(ctx, args[ai], func.param_types[i]))
         } else {
-            out += wasm_expr(ctx, func.defaults[i],
-                func.param_types[i])
+            codes = append(codes, wasm_expr(ctx,
+                func.defaults[i], func.param_types[i]))
         }
         i += 1
     }
@@ -370,9 +392,15 @@ skip: int) -> str {
             add(arr, args[ai])
             ai += 1
         }
-        out += wasm_expr(ctx, arr, func.param_types[fixed])
+        codes = append(codes,
+            wasm_expr(ctx, arr, func.param_types[fixed]))
     }
-    return out
+    return codes
+}
+
+fn wasm_pack_args(ctx: WasmCtx, func: WasmFn, args: [Node],
+skip: int) -> str {
+    return join(wasm_arg_codes(ctx, func, args, skip), "")
 }
 
 // WAT text for the address of slot idx (a WAT local) in the
@@ -891,14 +919,16 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     if (name == "assert" || name == "assert_eq" ||
         name == "exit") && wasm_find_fn(ctx, name) < 0 {
         // assert/assert_eq/exit through the host: the
-        // condition and message (or both compared values)
-        // are evaluated once, in order, as natively, and a
-        // failure hands the native assertion message (the
-        // file:line R011 prefix the interpreter prints is
-        // not reproduced; the C emitter omits it too) to
-        // env.assert_fail, which writes it to stderr and
-        // exits 1. exit(code) is env.exit and never
-        // returns, from any thread, as natively.
+        // condition and message (or both compared values and
+        // the optional message) are evaluated once, in order,
+        // as natively, and a failure hands the exact native
+        // assertion line -- the entry-file:line:column R011
+        // prefix the loader stamped into the node raw field
+        // (see wasm_annotate_asserts), an empty message
+        // printing no colon or parentheses, as natively --
+        // to env.assert_fail, which writes it to stderr and
+        // exits 1. exit(code) is env.exit and never returns,
+        // from any thread, as natively.
         if name == "exit" {
             let host = wasm_host_import(ctx, "exit", "i64",
                 "")
@@ -909,23 +939,30 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         let fail_host = wasm_host_import(ctx, "assert_fail",
             "i32", "")
         wasm_need_helper(ctx, "str_concat")
+        let prefix = node.raw == "" ? "R011 " : node.raw
         if name == "assert" {
             let cond = wasm_temp(ctx, "i32")
             let out = wasm_expr(ctx, args[0], "bool") +
                 "    local.set " + cond + "\n"
             let msg = wasm_temp(ctx, "i32")
+            out += "    i32.const " +
+                str(wasm_literal(ctx,
+                    prefix + "assertion failed")) + "\n" +
+                "    local.set " + msg + "\n"
             if len(args) == 2 {
-                out += "    i32.const " +
+                let raw_msg = wasm_temp(ctx, "i32")
+                out += wasm_expr(ctx, args[1], "str") +
+                    "    local.set " + raw_msg + "\n" +
+                    "    local.get " + raw_msg + "\n" +
+                    "    i32.load\n" +
+                    "    if\n" +
+                    "      i32.const " +
                     str(wasm_literal(ctx,
-                        "assertion failed: ")) + "\n" +
-                    wasm_expr(ctx, args[1], "str") +
-                    "    call $gw_str_concat\n" +
-                    "    local.set " + msg + "\n"
-            } else {
-                out += "    i32.const " +
-                    str(wasm_literal(ctx,
-                        "assertion failed")) + "\n" +
-                    "    local.set " + msg + "\n"
+                        prefix + "assertion failed: ")) +
+                    "\n      local.get " + raw_msg + "\n" +
+                    "      call $gw_str_concat\n" +
+                    "      local.set " + msg + "\n" +
+                    "    end\n"
             }
             return out +
                 "    local.get " + cond + "\n" +
@@ -943,19 +980,26 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         let wat = wasm_wat_type(ty)
         let left = wasm_temp(ctx, wat)
         let right = wasm_temp(ctx, wat)
-        return wasm_expr(ctx, args[0], ty) +
+        let msg = wasm_temp(ctx, "i32")
+        let out = wasm_expr(ctx, args[0], ty) +
             "    local.set " + left + "\n" +
             wasm_expr(ctx, args[1], ty) +
-            "    local.set " + right + "\n" +
-            "    local.get " + left + "\n" +
+            "    local.set " + right + "\n"
+        let raw_msg = ""
+        if len(args) == 3 {
+            raw_msg = wasm_temp(ctx, "i32")
+            out += wasm_expr(ctx, args[2], "str") +
+                "    local.set " + raw_msg + "\n"
+        }
+        out += "    local.get " + left + "\n" +
             "    local.get " + right + "\n" +
             wasm_eq_code(ctx, ty) +
             "    i32.eqz\n" +
             "    if\n" +
             "      i32.const " +
-            str(wasm_literal(ctx, "assertion failed: ")) +
-            "\n" +
-            "      local.get " + left + "\n" +
+            str(wasm_literal(ctx,
+                prefix + "assertion failed: ")) +
+            "\n      local.get " + left + "\n" +
             wasm_str_of_code(ctx, ty) +
             "      call $gw_str_concat\n" +
             "      i32.const " +
@@ -964,6 +1008,25 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
             "      local.get " + right + "\n" +
             wasm_str_of_code(ctx, ty) +
             "      call $gw_str_concat\n" +
+            "      local.set " + msg + "\n"
+        if len(args) == 3 {
+            out += "      local.get " + raw_msg + "\n" +
+                "      i32.load\n" +
+                "      if\n" +
+                "        local.get " + msg + "\n" +
+                "        i32.const " +
+                str(wasm_literal(ctx, " (")) + "\n" +
+                "        call $gw_str_concat\n" +
+                "        local.get " + raw_msg + "\n" +
+                "        call $gw_str_concat\n" +
+                "        i32.const " +
+                str(wasm_literal(ctx, ")")) + "\n" +
+                "        call $gw_str_concat\n" +
+                "        local.set " + msg + "\n" +
+                "      end\n"
+        }
+        return out +
+            "      local.get " + msg + "\n" +
             "      call " + fail_host + "\n" +
             "      unreachable\n" +
             "    end\n"
@@ -1213,16 +1276,10 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         // answers 0 and the spawn traps instead of leaving
         // a Future that would never complete.
         let ty = wasm_infer(ctx, args[0], "")
-        if !wasm_list_has(ctx.spawn_types, ty) {
-            ctx.spawn_types = append(ctx.spawn_types, ty)
-        }
         if !wasm_list_has(ctx.call_types, ty) {
             ctx.call_types = append(ctx.call_types, ty)
         }
-        let dispatch_id = 0
-        while ctx.spawn_types[dispatch_id] != ty {
-            dispatch_id += 1
-        }
+        let dispatch_id = wasm_spawn_entry(ctx, ty)
         wasm_need_helper(ctx, "arr")
         let host = wasm_host_import(ctx, "spawn_thread",
             "i32 i32 i32", "i32")
@@ -1362,12 +1419,12 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         return code + "    call " + host + "\n"
     }
     if func.is_async {
-        // No post-call check: wrap_future captures a throw
-        // from the body. Argument evaluation above the call
-        // still checks and propagates immediately.
-        let code = wasm_pack_args(ctx, func, args, 0) +
-            "    call " + wasm_fn_wat_name(target) + "\n"
-        return wasm_wrap_future(ctx, func.ret, code)
+        // Non-eager, as natively: the body runs on the
+        // second host thread and the Future comes back
+        // pending (see wasm_async_future).
+        return wasm_async_future(ctx, "async:" + target,
+            func.param_types,
+            wasm_arg_codes(ctx, func, args, 0))
     }
     return wasm_exc_check(ctx, func.ret,
         wasm_pack_args(ctx, func, args, 0) +

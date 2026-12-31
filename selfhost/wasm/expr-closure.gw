@@ -96,7 +96,8 @@ fn wasm_builtin_name(name: str) -> bool {
         "tcp_recv", "tcp_recv_timeout", "tcp_close", "tcp_poll",
         "tcp_set_nonblocking", "tcp_port", "tcp_reactor_new",
         "tcp_reactor_add", "tcp_reactor_mod", "tcp_reactor_del",
-        "tcp_reactor_wait", "tcp_reactor_close", "tcp_recv_nb"]
+        "tcp_reactor_wait", "tcp_reactor_close", "tcp_recv_nb",
+        "fd_poll", "fd_poll_write"]
     return wasm_list_has(builtins, name)
 }
 

@@ -580,7 +580,7 @@ fn wasm_finalize_hierarchy(ctx: WasmCtx) -> void {
                 }
                 for node in gen_snapshot {
                     let name_part = wasm_generic_name_part(
-                        wasm_rest(node))
+                        wasm_template_rest(node))
                     if !starts_with(name_part,
                         source_name + ".") {
                         continue
@@ -604,8 +604,10 @@ fn wasm_finalize_hierarchy(ctx: WasmCtx) -> void {
                         cloned.kids[0].text =
                             "param self " + record.name
                     }
-                    cloned.text = "fn " + record.name + "." +
-                        mname + "[" + join(params, ",") + "]"
+                    cloned.text = (starts_with(node.text,
+                        "async ") ? "async fn " : "fn ") +
+                        record.name + "." + mname + "[" +
+                        join(params, ",") + "]"
                     ctx.gen_fns = append(ctx.gen_fns, cloned)
                 }
             }

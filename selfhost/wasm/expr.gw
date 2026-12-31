@@ -649,12 +649,20 @@ want: str) -> str {
             }
         }
         if !dispatch && !optional {
+            if func.is_async {
+                // Non-eager like a direct async call: self
+                // and the arguments ride to the second
+                // thread in the slot object.
+                let codes = [wasm_expr(ctx, node.kids[0], "")]
+                for code in wasm_arg_codes(ctx, func, args, 1) {
+                    codes = append(codes, code)
+                }
+                return wasm_async_future(ctx, "async:" + target,
+                    func.param_types, codes)
+            }
             let code = wasm_expr(ctx, node.kids[0], "") +
                 wasm_pack_args(ctx, func, args, 1) +
                 "    call " + wasm_fn_wat_name(target) + "\n"
-            if func.is_async {
-                return wasm_wrap_future(ctx, func.ret, code)
-            }
             return wasm_exc_check(ctx, func.ret, code)
         }
         // Park self and arguments in temps so each is
@@ -704,6 +712,7 @@ want: str) -> str {
             call_args += "    local.get " + arg_tmp + "\n"
         }
         let present = ""
+        let concrete_entries: [str] = []
         if dispatch {
             let first = true
             for other in ctx.records {
@@ -718,6 +727,9 @@ want: str) -> str {
                     return wasm_fail("method " + mname +
                         " on " + other.name)
                 }
+                concrete_entries = append(concrete_entries,
+                    str(wasm_find_record(ctx, other.name)) +
+                    ":" + concrete)
                 if !first {
                     present += "    else\n"
                 }
@@ -756,7 +768,21 @@ want: str) -> str {
                 wasm_fn_wat_name(target) + "\n"
         }
         if func.is_async {
-            present = wasm_wrap_future(ctx, func.ret, present)
+            // Non-eager: the parked self and arguments go
+            // to the second thread, which picks the
+            // concrete target by the self tag when this
+            // call dispatches (see wasm_spawn_dispatcher).
+            let codes = ["    local.get " + self_tmp + "\n"]
+            for arg_tmp in arg_tmps {
+                codes = append(codes,
+                    "    local.get " + arg_tmp + "\n")
+            }
+            let entry = dispatch ?
+                "asyncdispatch:" + target + "|" +
+                    join(concrete_entries, "|") :
+                "async:" + target
+            present = wasm_async_future(ctx, entry,
+                func.param_types, codes)
         } else {
             present = wasm_exc_check(ctx, func.ret, present)
         }

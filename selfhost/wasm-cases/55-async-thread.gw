@@ -1,0 +1,89 @@
+// Async fn calls are non-eager: the body runs on the
+// second host thread like spawn, so the call returns a
+// pending Future at once (ready and wait(0) answer false
+// while the body sleeps), a throw is captured for await
+// to rethrow, arguments of every shape ride over, and a
+// nested async call plus a channel producer complete as
+// natively. Prints are single-argument, bools through
+// str(...) (see check-wasm.sh); every ordering below is
+// fixed by a sleep in the body against the prints after
+// the call, or by an await/recv, never by thread timing.
+async fn slow(n: int) -> int {
+    sleep_ms(200)
+    print("slow body")
+    return n * 2
+}
+let f = slow(6)
+print("after call")
+print(str(f.ready()))
+print(str(f.wait(0)))
+print(str(f.wait(5000)))
+print(str(f.ready()))
+print(await f)
+async fn boom(n: int) -> int {
+    sleep_ms(50)
+    throw "bang " + str(n)
+}
+let bf = boom(3)
+print("after boom call")
+try { print(await bf) } catch (e) {
+    print("caught " + e)
+}
+try { print(await bf) } catch (e) {
+    print("caught again " + e)
+}
+async fn mix(a: int, b: str, c: float, d: bool) -> str {
+    sleep_ms(20)
+    return b + str(a) + str(c) + str(d)
+}
+print(await mix(7, "x", 1.5, true))
+async fn total(...nums: int) -> int {
+    sleep_ms(20)
+    return sum(nums)
+}
+print(await total(1, 2, 3))
+async fn scaled(n: int = 7) -> int {
+    sleep_ms(20)
+    return n * 2
+}
+print(await scaled())
+async fn quiet(label: str) {
+    sleep_ms(20)
+    print("quiet " + label)
+}
+let q = quiet("void")
+print("after quiet call")
+await q
+async fn inner(n: int) -> int {
+    sleep_ms(30)
+    return n + 1
+}
+async fn outer(n: int) -> int {
+    let pending = inner(n)
+    return await pending + 1
+}
+print(await outer(40))
+let inbox = channel[int]()
+async fn produce(ch: Channel[int]) -> int {
+    sleep_ms(50)
+    ch.send(42)
+    ch.close()
+    return 99
+}
+let produced = produce(inbox)
+print(inbox.recv())
+print(await produced)
+async fn words() -> [str] {
+    sleep_ms(20)
+    return ["x", "y"]
+}
+print(await words())
+async fn ident[T](x: T) -> T {
+    sleep_ms(30)
+    return x
+}
+let pending = ident(41)
+print(str(pending.ready()))
+print(await pending + 1)
+print(await ident("hi"))
+print("async ok")

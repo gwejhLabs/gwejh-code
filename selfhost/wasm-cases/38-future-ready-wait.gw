@@ -1,9 +1,8 @@
-// Future ready()/wait(ms): an async future is done at
-// once (eager on the calling thread), a spawn future
-// completes on the second host thread, and wait(10000)
+// Future ready()/wait(ms): async and spawn futures both
+// complete on the second host thread, and wait(10000)
 // first below keeps both runs deterministic. Neither
 // throws for a failed future; await rethrows, every time.
-// The pending-state forms are case 48. Prints are
+// The pending-state forms are cases 52 and 55. Prints are
 // single-argument, bools through str(...) (see
 // check-wasm.sh).
 async fn work(n: int) -> int { sleep_ms(1) return n * n }

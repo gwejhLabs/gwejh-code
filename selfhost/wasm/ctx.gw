@@ -38,10 +38,13 @@
 // every argument and no Future built, as natively), host
 // builtins inside a lambda (never captures), assert/
 // assert_eq/exit through the env.assert_fail/env.exit host
-// imports (the native assertion message without the
-// file:line R011 prefix, exit code as natively), and
+// imports (the exact native assertion line, entry
+// file:line:column R011 prefix included, exit code as
+// natively), fd_poll/fd_poll_write as env.fd_poll host
+// imports over the tcp sockets (native 1/0/-1 flags), and
 // spawn/await/channel[T] on a real second host thread: a
-// program that spawns imports a shared env.memory (the
+// program that spawns or calls an async function imports
+// a shared env.memory (the
 // heap pointer moves to the shared cell at address 0 and
 // gw_alloc bumps it through env.alloc_bump, the exception
 // globals stay per-instance so each thread has its own),
@@ -59,9 +62,13 @@
 // env.chan_lock/env.chan_unlock, and a recv with nothing
 // queued waits for a producer thread (a positive
 // recv_timeout/select timeout reports none at its
-// deadline), as natively. Async fn calls still run
-// eagerly on the calling thread, so their Future is done
-// at once. throw/catch/finally,
+// deadline), as natively. Async fn calls are non-eager,
+// as natively: the arguments are evaluated on the calling
+// thread, parked in a slot object, and the body runs on
+// the second host thread through the same gw_spawn_run
+// dispatcher, so the Future comes back pending and a
+// throw is captured for await to rethrow. throw/catch/
+// finally,
 // extern functions (libc whitelist emulated, others host
 // imports env.<name>), the ptr builtins over linear memory
 // (ptr_alloc is the native calloc over the bump heap,
