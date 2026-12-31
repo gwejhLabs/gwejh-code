@@ -1,0 +1,83 @@
+// Random/clock-format/env/args host imports: native
+// signatures and semantics through env.rand_int/... .
+// Randomness itself is checked by bounds and invariants
+// only (range, membership, permutation, length), never by
+// value, so the output is deterministic. Prints are
+// single-argument (see check-wasm.sh).
+print(rand_int(5, 5))
+print(rand_int(-3, -3))
+let bad = 0
+let i = 0
+while i < 200 {
+    let r = rand_int(1, 6)
+    if r < 1 || r > 6 { bad += 1 }
+    let s = rand_int(-10, -5)
+    if s < -10 || s > -5 { bad += 1 }
+    let f = rand_float()
+    if f < 0.0 || f >= 1.0 { bad += 1 }
+    i += 1
+}
+print(bad)
+print(str(rand_int(-9223372036854775808,
+    9223372036854775807) >= -9223372036854775808))
+print(len(rand_bytes(0)))
+print(len(rand_bytes(16)))
+print(choice([42]))
+print(choice(["only"]))
+print(str(choice([true])))
+print(choice([1.5]))
+bad = 0
+i = 0
+while i < 100 {
+    let c = choice([10, 20, 30])
+    if c != 10 && c != 20 && c != 30 { bad += 1 }
+    i += 1
+}
+print(bad)
+print(shuffle([7]))
+print(sort(shuffle([3, 1, 2, 5, 4])))
+print(sort(shuffle(["b", "a", "c"])))
+let a = [1, 2, 3]
+let b = shuffle(a)
+print(a)
+print(sum(b))
+print(len(b))
+print(args())
+print(len(args()))
+print(env("GW_WASM_MISSING_XYZ"))
+print(str(env_has("GW_WASM_MISSING_XYZ")))
+print(str(env_set("GW_WASM_SET_X", "value1")))
+print(env("GW_WASM_SET_X"))
+print(env_get("GW_WASM_SET_X", "fallback"))
+print(str(env_has("GW_WASM_SET_X")))
+print(str(env_set("A=B", "v")))
+print(str(env_set("", "v")))
+print(format_wib(0))
+print(format_utc7(0))
+print(format_wib(-25200000))
+print(date_parts(0))
+print(date_parts(-25200000))
+print(unwrap_or(parse_date("1970-01-01 07:00:00"), -1))
+print(unwrap_or(parse_date("2026-02-29"), -1))
+print(unwrap_or(parse_date("2024-02-29 12:30:15"), -1))
+print(unwrap_or(parse_date("1960-01-01"), -1))
+print(unwrap_or(parse_date("junk"), -1))
+print(duration_str(0))
+print(duration_str(61))
+print(duration_str(90061))
+print(duration_str(-61))
+print(iso8601(0, 420))
+print(iso8601(0, -300))
+print(iso8601(0, 900))
+print(epoch_from_parts(1970, 1, 1, 7, 0, 0, 420))
+print(epoch_from_parts(2026, 2, 29, 0, 0, 0, 420))
+print(epoch_from_parts(2026, 13, 1, 0, 0, 0, 420))
+fn draw() -> int {
+    return rand_int(9, 9) + len(args())
+}
+print(draw())
+let get = fn() -> str {
+    return env_get("GW_WASM_SET_X", "lambda-fallback") +
+        str(choice([2])) + str(len(shuffle([1, 2])))
+}
+print(get())

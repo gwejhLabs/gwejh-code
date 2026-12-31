@@ -367,6 +367,33 @@ types as unknown in the self-hosted checker, and the seed
 path is proven on Linux only. The lane records below fed
 this merge; the 1.7.8 measurement follows them.
 
+Lane gw185-b (base 1.8.3 `f015150`): the self-hosted Wasm
+backend gains the rest of the random/clock/env/args
+family. `rand_int`, `rand_float`, `rand_bytes`, `env`,
+`env_has`, `env_set`, `args`, `format_wib`/`format_utc7`,
+`date_parts`, `parse_date`, `duration_str`, `iso8601`, and
+`epoch_from_parts` join the host-builtin table as
+`env.<name>` imports with the native signatures and
+semantics (the `wat-run.py` host answers with crypto
+randomness -- `rand_int` uniform on the inclusive range
+over the full i64 span, `rand_float` in `[0, 1)` -- its
+own environment, no program arguments for `args`, and
+BigInt civil-date arithmetic matching the C runtime,
+`parse_date` returning the `int?` object itself since any
+millisecond count is a valid some); `choice`/`shuffle`
+are emitted in-module over `env.rand_int` through the
+8-byte element slot, shuffle Fisher-Yates on a copy.
+Bounds failures (`rand_int` `lo > hi`, `choice` of empty,
+negative `rand_bytes`) throw the catchable form of the
+native `R010`/`R008` aborts. The `args`/`env_has` reject
+cases move into the corpus; `exit`/`assert` take their
+place as named rejects. Measured on the lane: `sh
+selfhost/check-wasm.sh` passes (14 cases match `gw wasm`
+byte for byte, 34 superset cases match `gw run`, 2
+host-throw cases caught in-module, 3 rejected clearly:
+`assert`, `exit`, printing a `ptr`). The 1.8.3
+measurement above predates this lane.
+
 Lane gw183-b (base 1.8.1 `9b6a41a`): the self-hosted Wasm
 backend gains async functions and functions with parameter
 defaults as values, `env_get`, and host builtins inside a

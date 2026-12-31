@@ -332,6 +332,16 @@ skip: int) -> str {
     return out
 }
 
+// WAT text for the address of slot idx (a WAT local) in the
+// array whose pointer is in the WAT local arr_tmp.
+fn wasm_arr_slot_addr(arr_tmp: str, idx: str) -> str {
+    return "    local.get " + arr_tmp + "\n" +
+        "    i32.const 4\n    i32.add\n" +
+        "    local.get " + idx + "\n" +
+        "    i32.const 8\n    i32.mul\n" +
+        "    i32.add\n"
+}
+
 fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     let name = wasm_rest(node)
     let args = wasm_expand_args(ctx, node.kids)
@@ -732,6 +742,105 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         return wasm_expr(ctx, args[0], ty) +
             "    call $gw_arr_sort_" + elem + "\n"
     }
+    if (name == "choice" || name == "shuffle") &&
+        wasm_find_fn(ctx, name) < 0 {
+        // In-module over the env.rand_int host import, so
+        // every element type works through its 8-byte slot:
+        // choice picks a uniform index (empty throws the
+        // catchable form of the native R010 abort), shuffle
+        // Fisher-Yates swaps a copy, leaving the input
+        // untouched, exactly as natively.
+        let ty = wasm_infer(ctx, args[0], want)
+        let elem = wasm_elem_type(ty)
+        let host = wasm_host_import(ctx, "rand_int",
+            "i64 i64", "i64")
+        let arr_tmp = wasm_temp(ctx, "i32")
+        let n_tmp = wasm_temp(ctx, "i32")
+        let head = wasm_expr(ctx, args[0], ty) +
+            "    local.set " + arr_tmp + "\n" +
+            "    local.get " + arr_tmp + "\n" +
+            "    i32.load\n" +
+            "    local.set " + n_tmp + "\n"
+        if name == "choice" {
+            return head +
+                "    local.get " + n_tmp + "\n" +
+                "    i32.eqz\n" +
+                "    if\n" +
+                wasm_throw_str(ctx,
+                    "R010 choice from empty array") +
+                "    end\n" +
+                "    local.get " + arr_tmp + "\n" +
+                "    i32.const 4\n    i32.add\n" +
+                "    i64.const 0\n" +
+                "    local.get " + n_tmp + "\n" +
+                "    i64.extend_i32_u\n" +
+                "    i64.const 1\n    i64.sub\n" +
+                "    call " + host + "\n" +
+                "    i32.wrap_i64\n" +
+                "    i32.const 8\n    i32.mul\n" +
+                "    i32.add\n" +
+                wasm_slot_load(elem)
+        }
+        wasm_need_helper(ctx, "arr")
+        let out_tmp = wasm_temp(ctx, "i32")
+        let i_tmp = wasm_temp(ctx, "i32")
+        let j_tmp = wasm_temp(ctx, "i32")
+        let swap_tmp = wasm_temp(ctx, "i64")
+        let tag = str(wasm_fresh(ctx))
+        return head +
+            "    local.get " + n_tmp + "\n" +
+            "    call $gw_arr_alloc\n" +
+            "    local.set " + out_tmp + "\n" +
+            "    i32.const 0\n" +
+            "    local.set " + i_tmp + "\n" +
+            "    block $copy_done" + tag + "\n" +
+            "      loop $copy_each" + tag + "\n" +
+            "        local.get " + i_tmp + "\n" +
+            "        local.get " + n_tmp + "\n" +
+            "        i32.ge_u\n" +
+            "        br_if $copy_done" + tag + "\n" +
+            wasm_arr_slot_addr(out_tmp, i_tmp) +
+            "        local.get " + arr_tmp + "\n" +
+            "        i32.const 4\n    i32.add\n" +
+            "        local.get " + i_tmp + "\n" +
+            "        i32.const 8\n    i32.mul\n" +
+            "        i32.add\n" +
+            "        i64.load\n    i64.store\n" +
+            "        local.get " + i_tmp + "\n" +
+            "        i32.const 1\n    i32.add\n" +
+            "        local.set " + i_tmp + "\n" +
+            "        br $copy_each" + tag + "\n" +
+            "      end\n    end\n" +
+            "    local.get " + n_tmp + "\n" +
+            "    i32.const 1\n    i32.sub\n" +
+            "    local.set " + i_tmp + "\n" +
+            "    block $shuf_done" + tag + "\n" +
+            "      loop $shuf_each" + tag + "\n" +
+            "        local.get " + i_tmp + "\n" +
+            "        i32.const 0\n    i32.le_s\n" +
+            "        br_if $shuf_done" + tag + "\n" +
+            "        i64.const 0\n" +
+            "        local.get " + i_tmp + "\n" +
+            "        i64.extend_i32_s\n" +
+            "        call " + host + "\n" +
+            "        i32.wrap_i64\n" +
+            "        local.set " + j_tmp + "\n" +
+            wasm_arr_slot_addr(out_tmp, i_tmp) +
+            "        i64.load\n" +
+            "        local.set " + swap_tmp + "\n" +
+            wasm_arr_slot_addr(out_tmp, i_tmp) +
+            wasm_arr_slot_addr(out_tmp, j_tmp) +
+            "        i64.load\n    i64.store\n" +
+            wasm_arr_slot_addr(out_tmp, j_tmp) +
+            "        local.get " + swap_tmp + "\n" +
+            "        i64.store\n" +
+            "        local.get " + i_tmp + "\n" +
+            "        i32.const 1\n    i32.sub\n" +
+            "        local.set " + i_tmp + "\n" +
+            "        br $shuf_each" + tag + "\n" +
+            "      end\n    end\n" +
+            "    local.get " + out_tmp + "\n"
+    }
     if wasm_find_fn(ctx, name) < 0 &&
         wasm_ptr_builtin(name) != "" {
         // A ptr is a raw linear-memory address. ptr_alloc
@@ -837,7 +946,7 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
             i += 1
         }
         if ret == "str" || ret == "bytes" || ret == "[str]" ||
-            ret == "int?" {
+            ret == "[int]" || ret == "int?" {
             wasm_need_helper(ctx, "alloc")
         }
         if name == "read_file" || name == "read_bytes" {
@@ -858,6 +967,52 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
                     "R007 cannot read file") +
                 "    end\n" +
                 "    local.get " + val_tmp + "\n"
+        }
+        if name == "rand_int" || name == "rand_bytes" {
+            // Bounds failures throw the catchable form of
+            // the native R010/R008 aborts, checked here
+            // because no host return value is free to signal
+            // them (every i64 is a valid draw). An absurd
+            // rand_bytes size throws R004 like the native
+            // allocation failure instead of wrapping.
+            let host = wasm_host_import(ctx, name,
+                join(params, " "), wasm_wat_type(ret))
+            if name == "rand_bytes" {
+                let n_tmp = wasm_temp(ctx, "i64")
+                return wasm_expr(ctx, args[0], "int") +
+                    "    local.set " + n_tmp + "\n" +
+                    "    local.get " + n_tmp + "\n" +
+                    "    i64.const 0\n    i64.lt_s\n" +
+                    "    if\n" +
+                    wasm_throw_str(ctx,
+                        "R008 negative length") +
+                    "    end\n" +
+                    "    local.get " + n_tmp + "\n" +
+                    "    i64.const 1073741823\n" +
+                    "    i64.gt_s\n" +
+                    "    if\n" +
+                    wasm_throw_str(ctx,
+                        "R004 allocation too large") +
+                    "    end\n" +
+                    "    local.get " + n_tmp + "\n" +
+                    "    call " + host + "\n"
+            }
+            let lo_tmp = wasm_temp(ctx, "i64")
+            let hi_tmp = wasm_temp(ctx, "i64")
+            return wasm_expr(ctx, args[0], "int") +
+                "    local.set " + lo_tmp + "\n" +
+                wasm_expr(ctx, args[1], "int") +
+                "    local.set " + hi_tmp + "\n" +
+                "    local.get " + lo_tmp + "\n" +
+                "    local.get " + hi_tmp + "\n" +
+                "    i64.gt_s\n" +
+                "    if\n" +
+                wasm_throw_str(ctx,
+                    "R010 rand_int needs lo <= hi") +
+                "    end\n" +
+                "    local.get " + lo_tmp + "\n" +
+                "    local.get " + hi_tmp + "\n" +
+                "    call " + host + "\n"
         }
         if name == "run_cmd" || name == "run_cmd_input" {
             // One host import for both: env.run_cmd(argv,
@@ -882,8 +1037,11 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
             }
             return rcode + "    call " + host + "\n"
         }
-        if ret == "int?" {
+        if ret == "int?" && name != "parse_date" {
             // Host returns i64, -1 for none; wrap some/none.
+            // parse_date falls through instead: its host
+            // returns the int? object pointer directly (see
+            // wasm_host_builtin).
             wasm_need_helper(ctx, "arr")
             let host = wasm_host_import(ctx, name,
                 join(params, " "), "i64")

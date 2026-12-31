@@ -20,8 +20,11 @@
 # future.ready()/wait(ms), the ptr builtins, rest functions
 # as values, run_cmd/run_cmd_input over the env.run_cmd
 # host import, async functions and functions with defaults
-# as values, env_get over the env.env_get host import, and
-# host builtins called inside a lambda)
+# as values, env_get over the env.env_get host import, the
+# random/clock-format/env/args host imports (rand_int,
+# choice/shuffle in-module over it, env/env_has/env_set,
+# args, format_wib/date_parts/parse_date/...), and host
+# builtins called inside a lambda)
 # are refused by `gw wasm`, so they are compared against
 # `gw run` instead, and the script fails if `gw wasm` starts
 # accepting one (fold it into the main corpus then). Their
@@ -33,13 +36,15 @@
 # reject them with an "error: wasm subset: ..." message, never
 # silently wrong WAT.
 #
-# One case cannot compare against gw run at all:
+# Two cases cannot compare against gw run at all:
 # wasm-cases/host/read-file-throw.gw catches the host
 # read_file failure as a gw exception in the Wasm module,
-# while gw run aborts with the native R007 line. It is checked
-# against its expected output below, and the script fails if
-# gw run starts catching it too (fold it into the superset
-# corpus then).
+# while gw run aborts with the native R007 line, and
+# wasm-cases/host/rand-throw.gw catches the rand_int/
+# choice/rand_bytes bounds failures gw run aborts on with
+# R010. They are checked against their expected output
+# below, and the script fails if gw run starts catching
+# them too (fold them into the superset corpus then).
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -55,7 +60,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-random-env-args-host"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.
@@ -116,6 +121,32 @@ cmp -s "$work/host.expected" "$work/host.ours.out" \
          fail "host read_file throw output differs for $host_f"; }
 echo "ok $host_f (host throw caught in-module; gw run aborts R007)"
 
+# The random bounds throws: caught in-module, gw run
+# aborts with R010 (see the header note).
+rand_f="selfhost/wasm-cases/host/rand-throw.gw"
+if timeout 60 ./gw run "$rand_f" > "$work/rand.native" \
+    2> "$work/rand.native.err"; then
+    fail "gw run now catches rand bounds; fold $rand_f into the superset corpus"
+fi
+grep -qF 'R010 rand_int needs lo <= hi' "$work/rand.native.err" \
+    || { cat "$work/rand.native.err" >&2
+         fail "gw run failure for $rand_f is not the R010 abort"; }
+timeout 120 ./gw run selfhost/wasm.gw -- "$rand_f" \
+    > "$work/rand.ours.wat" 2> "$work/rand.err" \
+    || { cat "$work/rand.err" >&2; fail "wasm.gw rejects $rand_f"; }
+timeout 60 python3 selfhost/wat-run.py "$work/rand.ours.wat" \
+    > "$work/rand.ours.out" 2> "$work/rand-run.err" \
+    || { cat "$work/rand-run.err" >&2
+         fail "self-hosted WAT for $rand_f does not assemble/run"; }
+printf '%s\n' 'caught: R010 rand_int needs lo <= hi' \
+    'caught: R010 choice from empty array' \
+    'caught: R008 negative length' 'after' \
+    > "$work/rand.expected"
+cmp -s "$work/rand.expected" "$work/rand.ours.out" \
+    || { diff -u "$work/rand.expected" "$work/rand.ours.out" >&2
+         fail "host rand throw output differs for $rand_f"; }
+echo "ok $rand_f (bounds throws caught in-module; gw run aborts R010)"
+
 # The superset cases: output must match gw run (each print is
 # a single str/int argument or a bool through str(...), so the
 # host newline and 1/0 forms match).
@@ -163,4 +194,4 @@ if [ "$neg" -lt 3 ]; then
     fail "only $neg negative cases, minimum 3"
 fi
 
-echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 1 host-throw case caught in-module, $neg negative cases rejected clearly"
+echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, $neg negative cases rejected clearly"
