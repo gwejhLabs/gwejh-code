@@ -1,0 +1,16 @@
+import "std:https"
+import "std:ai"
+// std:https and std:ai inlined verbatim: the validation
+// and the missing-env check run exactly as natively, in
+// front of the https_request stub (the Wasm host has no
+// TLS service, so a request that passes validation
+// answers the stub err instead of reaching a network).
+// Only the paths that never touch a network compare
+// against `gw run` here. Prints are single-argument.
+print(https_get("http://example.com", 1000, 100))
+print(https_get("https://example.com", 0, 100))
+print(https_get("https://example.com", 1000, 0))
+print(https_post("ftp://example.com", "x", "text/plain",
+    1000, 100))
+print(ai_chat("https://example.com/v1", "model",
+    "GW_WASM_MISSING_KEY_XYZ", "hello"))

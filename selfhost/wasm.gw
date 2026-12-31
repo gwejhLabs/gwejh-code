@@ -67,6 +67,25 @@
 // never captures; a user function of the same name still
 // shadows them, while a host/ptr builtin call wins over
 // a local or parameter of the same name, as natively).
+// The json text builtins (json_valid/keys/len/get_str/
+// get_int/get_float/get_bool/escape) and the Json value
+// family (json_parse, the constructors, json_push/set/
+// kind/get/at/as_*_or, and json_stringify dispatched by
+// argument type, a bare float in the exact %.17g form
+// and a Json float keeping its trailing .0) are inlined
+// as ordinary declarations, as are base64_encode/decode,
+// sha1, and chr; std:task is inlined verbatim, std:db
+// verbatim over the fs host imports and the
+// env.write_file_atomic host import (atomic rename with
+// the requested mode, file_mode beside it), and std:ws
+// verbatim over the tcp host imports. std:https and
+// std:ai validate exactly as natively (URL, timeout,
+// size, missing key env) in front of an https_request
+// stub answering err("https is not available in the
+// Wasm host"), and std:sql is a stub with the native
+// error forms (sql_open err("sqlite open failed"), the
+// SqlDb methods their failure values), since the host
+// has no TLS or sqlite3 service.
 // Network std:http entry points, other externs, extern
 // functions as values, the remaining non-inlined std:
 // modules, and everything else outside the subset are

@@ -1,0 +1,33 @@
+import "std:task"
+import "std:db"
+// std:task inlined verbatim (pure), std:db inlined
+// verbatim over the fs host imports, the inlined json
+// builtins, and env.write_file_atomic (mode 0600).
+// Superset case: prints are single-argument.
+let queue = task_queue_new()
+queue.push("first")
+queue.push("second")
+print(queue.pending())
+print(queue.next() ?? "-")
+print(queue.next() ?? "-")
+print(queue.next() ?? "-")
+print(queue.pending())
+let path = "gw-wasm-db-test.json"
+print(str(delete_file(path)))
+print(db_load(path))
+print(db_get(path, "name", "-"))
+print(str(db_set(path, "name", "Rina")))
+print(str(db_set(path, "city", "Jakarta")))
+print(db_get(path, "name", "-"))
+print(db_keys(path))
+print(file_mode(path))
+print(str(db_del(path, "name")))
+print(db_get(path, "name", "-"))
+print(db_keys(path))
+print(db_load(path))
+print(str(write_file(path, "not json")))
+print(db_load(path))
+print(str(db_set(path, "fresh", "yes")))
+print(db_get(path, "fresh", "-"))
+print(str(delete_file(path)))
+print(str(exists(path)))

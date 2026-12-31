@@ -1,0 +1,432 @@
+// Part of the self-hosting Wasm backend (prelude group):
+// the JSON parser and the json text builtins
+// (json_parse/valid/keys/len/get_*) inlined as ordinary
+// .gw source text; see prelude-json.gw. Not a standalone
+// program.
+fn wasm_prelude_json_parse_source() -> str {
+    let out = ""
+    out += "fn __gw_json_ws(p: __GwJsonParser) {\n" +
+        "    while p.pos < len(p.data) {\n" +
+        "        let c = p.data[p.pos]\n" +
+        "        if c == 32 || c == 9 || c == 10 || c == 13 {\n" +
+        "            p.pos += 1\n" +
+        "        } else {\n" +
+        "            return\n" +
+        "        }\n" +
+        "    }\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_hex4(p: __GwJsonParser) -> int {\n" +
+        "    if p.pos + 4 > len(p.data) {\n" +
+        "        p.ok = false\n" +
+        "        return 0\n" +
+        "    }\n" +
+        "    let value = 0\n" +
+        "    let i = 0\n" +
+        "    while i < 4 {\n" +
+        "        let c = p.data[p.pos + i]\n" +
+        "        let digit = -1\n" +
+        "        if c >= 48 && c <= 57 { digit = c - 48 }\n" +
+        "        else if c >= 97 && c <= 102 { digit = c - 87 }\n" +
+        "        else if c >= 65 && c <= 70 { digit = c - 55 }\n" +
+        "        if digit < 0 {\n" +
+        "            p.ok = false\n" +
+        "            return 0\n" +
+        "        }\n" +
+        "        value = value * 16 + digit\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    p.pos += 4\n" +
+        "    return value\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_parse_string(p: __GwJsonParser) -> str {\n" +
+        "    if p.pos >= len(p.data) || p.data[p.pos] != 34 {\n" +
+        "        p.ok = false\n" +
+        "        return \"\"\n" +
+        "    }\n"
+    out += "    p.pos += 1\n" +
+        "    let out = \"\"\n" +
+        "    while true {\n" +
+        "        if p.pos >= len(p.data) {\n" +
+        "            p.ok = false\n" +
+        "            return \"\"\n" +
+        "        }\n" +
+        "        let c = p.data[p.pos]\n" +
+        "        if c == 34 {\n" +
+        "            p.pos += 1\n" +
+        "            return out\n" +
+        "        }\n" +
+        "        if c < 32 {\n" +
+        "            p.ok = false\n" +
+        "            return \"\"\n" +
+        "        }\n" +
+        "        if c != 92 {\n" +
+        "            out += __gw_json_byte_str(c)\n" +
+        "            p.pos += 1\n" +
+        "            continue\n" +
+        "        }\n" +
+        "        p.pos += 1\n" +
+        "        if p.pos >= len(p.data) {\n" +
+        "            p.ok = false\n" +
+        "            return \"\"\n" +
+        "        }\n" +
+        "        let e = p.data[p.pos]\n" +
+        "        p.pos += 1\n" +
+        "        if e == 34 || e == 92 || e == 47 {\n" +
+        "            out += __gw_json_byte_str(e)\n" +
+        "        } else if e == 98 {\n" +
+        "            out += __gw_json_byte_str(8)\n" +
+        "        } else if e == 102 {\n" +
+        "            out += __gw_json_byte_str(12)\n" +
+        "        } else if e == 110 {\n" +
+        "            out += \"\\n\"\n" +
+        "        } else if e == 114 {\n" +
+        "            out += \"\\r\"\n" +
+        "        } else if e == 116 {\n" +
+        "            out += \"\\t\"\n"
+    out += "        } else if e == 117 {\n" +
+        "            let cp = __gw_json_hex4(p)\n" +
+        "            if !p.ok { return \"\" }\n" +
+        "            if cp >= 55296 && cp <= 56319 {\n" +
+        "                if p.pos + 1 < len(p.data) &&\n" +
+        "                    p.data[p.pos] == 92 &&\n" +
+        "                    p.data[p.pos + 1] == 117 {\n" +
+        "                    p.pos += 2\n" +
+        "                    let lo = __gw_json_hex4(p)\n" +
+        "                    if !p.ok || lo < 56320 || lo > 57343 {\n" +
+        "                        p.ok = false\n" +
+        "                        return \"\"\n" +
+        "                    }\n" +
+        "                    cp = 65536 + (cp - 55296) * 1024 +\n" +
+        "                        (lo - 56320)\n" +
+        "                } else {\n" +
+        "                    p.ok = false\n" +
+        "                    return \"\"\n" +
+        "                }\n" +
+        "            } else if cp >= 56320 && cp <= 57343 {\n" +
+        "                p.ok = false\n" +
+        "                return \"\"\n" +
+        "            }\n" +
+        "            out += __gw_json_chr(cp)\n" +
+        "        } else {\n" +
+        "            p.ok = false\n" +
+        "            return \"\"\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_literal(p: __GwJsonParser, word: str) -> bool {\n" +
+        "    let data = bytes(word)\n" +
+        "    if p.pos + len(data) > len(p.data) { return false }\n" +
+        "    let i = 0\n" +
+        "    while i < len(data) {\n" +
+        "        if p.data[p.pos + i] != data[i] { return false }\n" +
+        "        i += 1\n" +
+        "    }\n"
+    out += "    p.pos += len(data)\n" +
+        "    return true\n" +
+        "}\n" +
+        "\n" +
+        "// Scale a float mantissa by 10^exp in exact chunks: a\n" +
+        "// single multiply or divide by an exactly representable\n" +
+        "// power of ten (up to 10^22) is correctly rounded, so a\n" +
+        "// mantissa under 2^53 parses exactly as natively.\n" +
+        "fn __gw_json_scale(value: float, exp: int) -> float {\n" +
+        "    let out = value\n" +
+        "    let left = exp\n" +
+        "    while left > 0 {\n" +
+        "        let step = left > 22 ? 22 : left\n" +
+        "        let factor = 1.0\n" +
+        "        let i = 0\n" +
+        "        while i < step {\n" +
+        "            factor *= 10.0\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        out *= factor\n" +
+        "        left -= step\n" +
+        "    }\n" +
+        "    while left < 0 {\n" +
+        "        let step = left < -22 ? 22 : -left\n" +
+        "        let factor = 1.0\n" +
+        "        let i = 0\n" +
+        "        while i < step {\n" +
+        "            factor *= 10.0\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        out /= factor\n" +
+        "        left += step\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_parse_number(p: __GwJsonParser) -> Json {\n" +
+        "    let negative = false\n" +
+        "    if p.data[p.pos] == 45 {\n" +
+        "        negative = true\n"
+    out += "        p.pos += 1\n" +
+        "    }\n" +
+        "    if p.pos >= len(p.data) {\n" +
+        "        p.ok = false\n" +
+        "        return json_null()\n" +
+        "    }\n" +
+        "    let int_start = p.pos\n" +
+        "    if p.data[p.pos] == 48 {\n" +
+        "        p.pos += 1\n" +
+        "    } else if p.data[p.pos] >= 49 && p.data[p.pos] <= 57 {\n" +
+        "        while p.pos < len(p.data) &&\n" +
+        "            p.data[p.pos] >= 48 && p.data[p.pos] <= 57 {\n" +
+        "            p.pos += 1\n" +
+        "        }\n" +
+        "    } else {\n" +
+        "        p.ok = false\n" +
+        "        return json_null()\n" +
+        "    }\n" +
+        "    let int_end = p.pos\n" +
+        "    let frac_start = -1\n" +
+        "    let frac_end = -1\n" +
+        "    let is_float = false\n" +
+        "    if p.pos < len(p.data) && p.data[p.pos] == 46 {\n" +
+        "        is_float = true\n" +
+        "        p.pos += 1\n" +
+        "        frac_start = p.pos\n" +
+        "        if p.pos >= len(p.data) || p.data[p.pos] < 48 ||\n" +
+        "            p.data[p.pos] > 57 {\n" +
+        "            p.ok = false\n" +
+        "            return json_null()\n" +
+        "        }\n" +
+        "        while p.pos < len(p.data) &&\n" +
+        "            p.data[p.pos] >= 48 && p.data[p.pos] <= 57 {\n" +
+        "            p.pos += 1\n" +
+        "        }\n" +
+        "        frac_end = p.pos\n" +
+        "    }\n" +
+        "    let exp = 0\n" +
+        "    if p.pos < len(p.data) &&\n" +
+        "        (p.data[p.pos] == 101 || p.data[p.pos] == 69) {\n"
+    out += "        is_float = true\n" +
+        "        p.pos += 1\n" +
+        "        let exp_negative = false\n" +
+        "        if p.pos < len(p.data) &&\n" +
+        "            (p.data[p.pos] == 43 || p.data[p.pos] == 45) {\n" +
+        "            exp_negative = p.data[p.pos] == 45\n" +
+        "            p.pos += 1\n" +
+        "        }\n" +
+        "        if p.pos >= len(p.data) || p.data[p.pos] < 48 ||\n" +
+        "            p.data[p.pos] > 57 {\n" +
+        "            p.ok = false\n" +
+        "            return json_null()\n" +
+        "        }\n" +
+        "        while p.pos < len(p.data) &&\n" +
+        "            p.data[p.pos] >= 48 && p.data[p.pos] <= 57 {\n" +
+        "            if exp < 100000 {\n" +
+        "                exp = exp * 10 + (p.data[p.pos] - 48)\n" +
+        "            }\n" +
+        "            p.pos += 1\n" +
+        "        }\n" +
+        "        if exp_negative { exp = -exp }\n" +
+        "    }\n" +
+        "    if !is_float {\n" +
+        "        // An integer that fits i64 stays an int; a larger\n" +
+        "        // one reads as float, as natively.\n" +
+        "        let value = 0\n" +
+        "        let overflow = false\n" +
+        "        let i = int_start\n" +
+        "        while i < int_end {\n" +
+        "            let digit = p.data[i] - 48\n" +
+        "            if value > 922337203685477580 ||\n" +
+        "                (value == 922337203685477580 &&\n" +
+        "                digit > (negative ? 8 : 7)) {\n" +
+        "                overflow = true\n" +
+        "            }\n" +
+        "            if !overflow {\n" +
+        "                value = value * 10 + digit\n" +
+        "            }\n" +
+        "            i += 1\n" +
+        "        }\n"
+    out += "        if !overflow {\n" +
+        "            return json_int(negative ? -value : value)\n" +
+        "        }\n" +
+        "    }\n" +
+        "    let mantissa = 0.0\n" +
+        "    let i = int_start\n" +
+        "    while i < int_end {\n" +
+        "        mantissa = mantissa * 10.0 +\n" +
+        "            float(p.data[i] - 48)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    if frac_start >= 0 {\n" +
+        "        i = frac_start\n" +
+        "        while i < frac_end {\n" +
+        "            mantissa = mantissa * 10.0 +\n" +
+        "                float(p.data[i] - 48)\n" +
+        "                exp -= 1\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "    }\n" +
+        "    let value = __gw_json_scale(mantissa, exp)\n" +
+        "    if negative { value = -value }\n" +
+        "    if value != value || value == 1.0 / 0.0 ||\n" +
+        "        value == -1.0 / 0.0 {\n" +
+        "        p.ok = false\n" +
+        "        return json_null()\n" +
+        "    }\n" +
+        "    return json_float(value)\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_parse_value(p: __GwJsonParser) -> Json {\n" +
+        "    __gw_json_ws(p)\n" +
+        "    if p.pos >= len(p.data) {\n" +
+        "        p.ok = false\n" +
+        "        return json_null()\n" +
+        "    }\n" +
+        "    let c = p.data[p.pos]\n" +
+        "    if c == 123 {\n" +
+        "        p.pos += 1\n" +
+        "        let doc = json_object()\n"
+    out += "        __gw_json_ws(p)\n" +
+        "        if p.pos < len(p.data) && p.data[p.pos] == 125 {\n" +
+        "            p.pos += 1\n" +
+        "            return doc\n" +
+        "        }\n" +
+        "        while true {\n" +
+        "            __gw_json_ws(p)\n" +
+        "            let key = __gw_json_parse_string(p)\n" +
+        "            if !p.ok { return json_null() }\n" +
+        "            __gw_json_ws(p)\n" +
+        "            if p.pos >= len(p.data) || p.data[p.pos] != 58 {\n" +
+        "                p.ok = false\n" +
+        "                return json_null()\n" +
+        "            }\n" +
+        "            p.pos += 1\n" +
+        "            let value = __gw_json_parse_value(p)\n" +
+        "            if !p.ok { return json_null() }\n" +
+        "            json_set(doc, key, value)\n" +
+        "            __gw_json_ws(p)\n" +
+        "            if p.pos < len(p.data) && p.data[p.pos] == 44 {\n" +
+        "                p.pos += 1\n" +
+        "                continue\n" +
+        "            }\n" +
+        "            if p.pos < len(p.data) &&\n" +
+        "                p.data[p.pos] == 125 {\n" +
+        "                p.pos += 1\n" +
+        "                return doc\n" +
+        "            }\n" +
+        "            p.ok = false\n" +
+        "            return json_null()\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if c == 91 {\n" +
+        "        p.pos += 1\n" +
+        "        let doc = json_array()\n" +
+        "        __gw_json_ws(p)\n" +
+        "        if p.pos < len(p.data) && p.data[p.pos] == 93 {\n" +
+        "            p.pos += 1\n" +
+        "            return doc\n" +
+        "        }\n"
+    out += "        while true {\n" +
+        "            let value = __gw_json_parse_value(p)\n" +
+        "            if !p.ok { return json_null() }\n" +
+        "            json_push(doc, value)\n" +
+        "            __gw_json_ws(p)\n" +
+        "            if p.pos < len(p.data) && p.data[p.pos] == 44 {\n" +
+        "                p.pos += 1\n" +
+        "                continue\n" +
+        "            }\n" +
+        "            if p.pos < len(p.data) && p.data[p.pos] == 93 {\n" +
+        "                p.pos += 1\n" +
+        "                return doc\n" +
+        "            }\n" +
+        "            p.ok = false\n" +
+        "            return json_null()\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if c == 34 {\n" +
+        "        let text = __gw_json_parse_string(p)\n" +
+        "        if !p.ok { return json_null() }\n" +
+        "        return json_str(text)\n" +
+        "    }\n" +
+        "    if __gw_json_literal(p, \"true\") {\n" +
+        "        return json_bool(true)\n" +
+        "    }\n" +
+        "    if __gw_json_literal(p, \"false\") {\n" +
+        "        return json_bool(false)\n" +
+        "    }\n" +
+        "    if __gw_json_literal(p, \"null\") {\n" +
+        "        return json_null()\n" +
+        "    }\n" +
+        "    if c == 45 || (c >= 48 && c <= 57) {\n" +
+        "        return __gw_json_parse_number(p)\n" +
+        "    }\n" +
+        "    p.ok = false\n" +
+        "    return json_null()\n" +
+        "}\n" +
+        "\n" +
+        "fn json_parse(text: str) -> [Json] {\n" +
+        "    let p = __GwJsonParser{data: bytes(text)}\n"
+    out += "    let value = __gw_json_parse_value(p)\n" +
+        "    if !p.ok { return [] }\n" +
+        "    __gw_json_ws(p)\n" +
+        "    if p.pos != len(p.data) { return [] }\n" +
+        "    return [value]\n" +
+        "}\n" +
+        "\n" +
+        "fn json_valid(text: str) -> bool {\n" +
+        "    return len(json_parse(text)) == 1\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_find(text: str, key: str) -> [Json] {\n" +
+        "    let doc = json_parse(text)\n" +
+        "    if len(doc) == 0 { return [] }\n" +
+        "    return json_get(doc[0], key)\n" +
+        "}\n" +
+        "\n" +
+        "fn json_get_str(text: str, key: str,\n" +
+        "fallback: str) -> str {\n" +
+        "    let found = __gw_json_find(text, key)\n" +
+        "    if len(found) == 0 { return fallback }\n" +
+        "    return json_as_str_or(found[0], fallback)\n" +
+        "}\n" +
+        "\n" +
+        "fn json_get_int(text: str, key: str,\n" +
+        "fallback: int) -> int {\n" +
+        "    let found = __gw_json_find(text, key)\n" +
+        "    if len(found) == 0 { return fallback }\n" +
+        "    return json_as_int_or(found[0], fallback)\n" +
+        "}\n" +
+        "\n" +
+        "fn json_get_float(text: str, key: str,\n" +
+        "fallback: float) -> float {\n" +
+        "    let found = __gw_json_find(text, key)\n" +
+        "    if len(found) == 0 { return fallback }\n" +
+        "    return json_as_float_or(found[0], fallback)\n" +
+        "}\n" +
+        "\n" +
+        "fn json_get_bool(text: str, key: str,\n" +
+        "fallback: bool) -> bool {\n"
+    out += "    let found = __gw_json_find(text, key)\n" +
+        "    if len(found) == 0 { return fallback }\n" +
+        "    return json_as_bool_or(found[0], fallback)\n" +
+        "}\n" +
+        "\n" +
+        "fn json_keys(text: str) -> [str] {\n" +
+        "    let doc = json_parse(text)\n" +
+        "    let out: [str] = []\n" +
+        "    if len(doc) == 0 || doc[0].kind != 6 { return out }\n" +
+        "    for key in doc[0].obj {\n" +
+        "        out = append(out, key)\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "\n" +
+        "fn json_len(text: str) -> int {\n" +
+        "    let doc = json_parse(text)\n" +
+        "    if len(doc) == 0 { return -1 }\n" +
+        "    if doc[0].kind == 5 { return len(doc[0].arr) }\n" +
+        "    if doc[0].kind == 6 { return len(doc[0].obj) }\n" +
+        "    return -1\n" +
+        "}\n" +
+        "\n"
+    return out
+}

@@ -1,0 +1,370 @@
+// Part of the self-hosting Wasm backend (prelude group):
+// the Json record and json_* builtin declarations the
+// backend inlines into a program that uses them, as
+// ordinary .gw source text (the parser half is in
+// prelude-json-parse.gw). Kept as text so the inlined
+// semantics are the language's own, exactly like the
+// std: module sources. Not a standalone program.
+fn wasm_prelude_json_source() -> str {
+    let out = ""
+    out += "// JSON value type and the json_* builtins, inlined by the\n" +
+        "// Wasm backend as ordinary declarations (see wasm/import.gw)\n" +
+        "// so the module needs no JSON host service. Kind codes match\n" +
+        "// native: 0 null, 1 bool, 2 int, 3 float, 4 str, 5 array,\n" +
+        "// 6 object. The parser follows the native one: strict\n" +
+        "// numbers (an integer too large for i64 reads as float, a\n" +
+        "// float that overflows to infinity is invalid), string\n" +
+        "// escapes with surrogate pairs, duplicate object keys keep\n" +
+        "// the last value at the first position, and trailing\n" +
+        "// non-whitespace is invalid.\n" +
+        "record Json {\n" +
+        "    kind: int,\n" +
+        "    b: bool = false,\n" +
+        "    i: int = 0,\n" +
+        "    f: float = 0.0,\n" +
+        "    s: str = \"\",\n" +
+        "    arr: [Json] = [],\n" +
+        "    obj: {str: Json} = {}\n" +
+        "}\n" +
+        "\n" +
+        "record __GwJsonParser {\n" +
+        "    data: bytes,\n" +
+        "    pos: int = 0,\n" +
+        "    ok: bool = true\n" +
+        "}\n" +
+        "\n" +
+        "fn json_null() -> Json { return Json{kind: 0} }\n" +
+        "fn json_bool(value: bool) -> Json {\n" +
+        "    return Json{kind: 1, b: value}\n" +
+        "}\n" +
+        "fn json_int(value: int) -> Json {\n" +
+        "    return Json{kind: 2, i: value}\n" +
+        "}\n" +
+        "fn json_float(value: float) -> Json {\n" +
+        "    return Json{kind: 3, f: value}\n" +
+        "}\n" +
+        "fn json_str(value: str) -> Json {\n" +
+        "    return Json{kind: 4, s: value}\n" +
+        "}\n" +
+        "fn json_array() -> Json { return Json{kind: 5} }\n"
+    out += "fn json_object() -> Json { return Json{kind: 6} }\n" +
+        "\n" +
+        "fn json_push(doc: Json, value: Json) -> bool {\n" +
+        "    if doc.kind != 5 { return false }\n" +
+        "    doc.arr = append(doc.arr, value)\n" +
+        "    return true\n" +
+        "}\n" +
+        "\n" +
+        "fn json_set(doc: Json, key: str, value: Json) -> bool {\n" +
+        "    if doc.kind != 6 { return false }\n" +
+        "    doc.obj[key] = value\n" +
+        "    return true\n" +
+        "}\n" +
+        "\n" +
+        "fn json_kind(doc: Json) -> int { return doc.kind }\n" +
+        "\n" +
+        "fn json_get(doc: Json, key: str) -> [Json] {\n" +
+        "    if doc.kind == 6 && map_has(doc.obj, key) {\n" +
+        "        return [doc.obj[key]]\n" +
+        "    }\n" +
+        "    return []\n" +
+        "}\n" +
+        "\n" +
+        "fn json_at(doc: Json, index: int) -> [Json] {\n" +
+        "    if doc.kind == 5 && index >= 0 &&\n" +
+        "        index < len(doc.arr) {\n" +
+        "        return [doc.arr[index]]\n" +
+        "    }\n" +
+        "    return []\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_float_to_int(value: float,\n" +
+        "fallback: int) -> int {\n" +
+        "    if value >= -9223372036854775808.0 &&\n" +
+        "        value < 9223372036854775808.0 {\n" +
+        "        return int(value)\n" +
+        "    }\n" +
+        "    return fallback\n" +
+        "}\n" +
+        "\n"
+    out += "fn json_as_str_or(doc: Json, fallback: str) -> str {\n" +
+        "    return doc.kind == 4 ? doc.s : fallback\n" +
+        "}\n" +
+        "\n" +
+        "fn json_as_int_or(doc: Json, fallback: int) -> int {\n" +
+        "    if doc.kind == 2 { return doc.i }\n" +
+        "    if doc.kind == 3 {\n" +
+        "        return __gw_json_float_to_int(doc.f, fallback)\n" +
+        "    }\n" +
+        "    return fallback\n" +
+        "}\n" +
+        "\n" +
+        "fn json_as_float_or(doc: Json, fallback: float) -> float {\n" +
+        "    if doc.kind == 3 { return doc.f }\n" +
+        "    if doc.kind == 2 { return float(doc.i) }\n" +
+        "    return fallback\n" +
+        "}\n" +
+        "\n" +
+        "fn json_as_bool_or(doc: Json, fallback: bool) -> bool {\n" +
+        "    return doc.kind == 1 ? doc.b : fallback\n" +
+        "}\n" +
+        "\n" +
+        "// One raw byte as a one-byte string. Building strings byte\n" +
+        "// by byte keeps UTF-8 sequences intact without chr, which\n" +
+        "// the Wasm subset does not carry.\n" +
+        "fn __gw_json_byte_str(value: int) -> str {\n" +
+        "    let digits = \"0123456789abcdef\"\n" +
+        "    let v = value % 256\n" +
+        "    return str(unhex(substr(digits, v / 16, v / 16 + 1) +\n" +
+        "        substr(digits, v % 16, v % 16 + 1)))\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_chr(cp: int) -> str {\n" +
+        "    if cp < 128 { return __gw_json_byte_str(cp) }\n" +
+        "    if cp < 2048 {\n" +
+        "        return __gw_json_byte_str(192 + cp / 64) +\n" +
+        "            __gw_json_byte_str(128 + cp % 64)\n" +
+        "    }\n" +
+        "    if cp < 65536 {\n" +
+        "        return __gw_json_byte_str(224 + cp / 4096) +\n"
+    out += "            __gw_json_byte_str(128 + (cp / 64) % 64) +\n" +
+        "            __gw_json_byte_str(128 + cp % 64)\n" +
+        "    }\n" +
+        "    return __gw_json_byte_str(240 + cp / 262144) +\n" +
+        "        __gw_json_byte_str(128 + (cp / 4096) % 64) +\n" +
+        "        __gw_json_byte_str(128 + (cp / 64) % 64) +\n" +
+        "        __gw_json_byte_str(128 + cp % 64)\n" +
+        "}\n" +
+        "\n" +
+        "fn json_escape(text: str) -> str {\n" +
+        "    let data = bytes(text)\n" +
+        "    let out = \"\\\"\"\n" +
+        "    let i = 0\n" +
+        "    while i < len(data) {\n" +
+        "        let c = data[i]\n" +
+        "        if c == 34 { out += \"\\\\\\\"\" }\n" +
+        "        else if c == 92 { out += \"\\\\\\\\\" }\n" +
+        "        else if c == 10 { out += \"\\\\n\" }\n" +
+        "        else if c == 13 { out += \"\\\\r\" }\n" +
+        "        else if c == 9 { out += \"\\\\t\" }\n" +
+        "        else if c == 8 { out += \"\\\\b\" }\n" +
+        "        else if c == 12 { out += \"\\\\f\" }\n" +
+        "        else if c < 32 {\n" +
+        "            let digits = \"0123456789abcdef\"\n" +
+        "            out += \"\\\\u00\" +\n" +
+        "                substr(digits, c / 16, c / 16 + 1) +\n" +
+        "                substr(digits, c % 16, c % 16 + 1)\n" +
+        "        } else {\n" +
+        "            out += __gw_json_byte_str(c)\n" +
+        "        }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return out + \"\\\"\"\n" +
+        "}\n" +
+        "\n" +
+        "// The exact %.17g float text the native json_stringify\n" +
+        "// uses (the emitter dispatches this name to the WAT float\n" +
+        "// formatter; it is never a user function). A Json float\n" +
+        "// keeps a trailing .0 on a bare integer, as natively;\n" +
+        "// infinity and NaN read as null.\n"
+    out += "fn __gw_json_float_text(value: float) -> str {\n" +
+        "    let text = __gw_json_float_raw(value)\n" +
+        "    if contains(text, \".\") || contains(text, \"e\") ||\n" +
+        "        text == \"null\" {\n" +
+        "        return text\n" +
+        "    }\n" +
+        "    return text + \".0\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_json(doc: Json) -> str {\n" +
+        "    if doc.kind == 0 { return \"null\" }\n" +
+        "    if doc.kind == 1 { return doc.b ? \"true\" : \"false\" }\n" +
+        "    if doc.kind == 2 { return str(doc.i) }\n" +
+        "    if doc.kind == 3 {\n" +
+        "        return __gw_json_float_text(doc.f)\n" +
+        "    }\n" +
+        "    if doc.kind == 4 { return json_escape(doc.s) }\n" +
+        "    if doc.kind == 5 {\n" +
+        "        let out = \"[\"\n" +
+        "        let i = 0\n" +
+        "        while i < len(doc.arr) {\n" +
+        "            if i > 0 { out += \",\" }\n" +
+        "            out += __gw_json_stringify_json(doc.arr[i])\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        return out + \"]\"\n" +
+        "    }\n" +
+        "    let out = \"{\"\n" +
+        "    let first = true\n" +
+        "    for key in doc.obj {\n" +
+        "        if !first { out += \",\" }\n" +
+        "        first = false\n" +
+        "        out += json_escape(key) + \":\" +\n" +
+        "            __gw_json_stringify_json(doc.obj[key])\n" +
+        "    }\n" +
+        "    return out + \"}\"\n" +
+        "}\n" +
+        "\n" +
+        "\n" +
+        "// The native record repr of a Json value: arr and obj\n"
+    out += "// elements print as the bare placeholder \"record\", the\n" +
+        "// float keeps a trailing .0 on a bare integer, and the\n" +
+        "// string field prints raw.\n" +
+        "fn __gw_json_repr(doc: Json) -> str {\n" +
+        "    let f_text = str(doc.f)\n" +
+        "    if !contains(f_text, \".\") && !contains(f_text, \"e\") &&\n" +
+        "        !contains(f_text, \"n\") {\n" +
+        "        f_text += \".0\"\n" +
+        "    }\n" +
+        "    let arr_text = \"[\"\n" +
+        "    let i = 0\n" +
+        "    while i < len(doc.arr) {\n" +
+        "        if i > 0 { arr_text += \", \" }\n" +
+        "        arr_text += \"record\"\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    arr_text += \"]\"\n" +
+        "    let obj_text = \"{\"\n" +
+        "    let first = true\n" +
+        "    for key in doc.obj {\n" +
+        "        if !first { obj_text += \", \" }\n" +
+        "        first = false\n" +
+        "        obj_text += key + \": record\"\n" +
+        "    }\n" +
+        "    obj_text += \"}\"\n" +
+        "    return \"Json{kind: \" + str(doc.kind) + \", b: \" +\n" +
+        "        str(doc.b) + \", i: \" + str(doc.i) + \", f: \" +\n" +
+        "        f_text + \", s: \" + doc.s + \", arr: \" + arr_text +\n" +
+        "        \", obj: \" + obj_text + \"}\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_json_repr(doc: Json) -> str {\n" +
+        "    return json_escape(__gw_json_repr(doc))\n" +
+        "}\n" +
+        "\n" +
+        "// A Json value's own arr/obj container is bare natively:\n" +
+        "// its elements stringify as the quoted \"null\" and print\n" +
+        "// as the \"record\" placeholder, unlike a user container\n" +
+        "// of Json values. The emitter dispatches a direct\n" +
+        "// doc.arr/doc.obj argument to these helpers.\n"
+    out += "fn __gw_json_stringify_bare_arr(xs: [Json]) -> str {\n" +
+        "    let out = \"[\"\n" +
+        "    let i = 0\n" +
+        "    while i < len(xs) {\n" +
+        "        if i > 0 { out += \",\" }\n" +
+        "        out += \"\\\"null\\\"\"\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return out + \"]\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_bare_map(values: {str: Json}) -> str {\n" +
+        "    let out = \"{\"\n" +
+        "    let first = true\n" +
+        "    for key in values {\n" +
+        "        if !first { out += \",\" }\n" +
+        "        first = false\n" +
+        "        out += json_escape(key) + \":\\\"null\\\"\"\n" +
+        "    }\n" +
+        "    return out + \"}\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_bare_arr_text(xs: [Json]) -> str {\n" +
+        "    let out = \"[\"\n" +
+        "    let i = 0\n" +
+        "    while i < len(xs) {\n" +
+        "        if i > 0 { out += \", \" }\n" +
+        "        out += \"record\"\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return out + \"]\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_bare_map_text(values: {str: Json}) -> str {\n" +
+        "    let out = \"{\"\n" +
+        "    let first = true\n" +
+        "    for key in values {\n" +
+        "        if !first { out += \", \" }\n" +
+        "        first = false\n" +
+        "        out += key + \": record\"\n"
+    out += "    }\n" +
+        "    return out + \"}\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_nested[T](value: T) -> str {\n" +
+        "    return json_stringify(value)\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_int(value: int) -> str {\n" +
+        "    return str(value)\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_bool(value: bool) -> str {\n" +
+        "    return value ? \"true\" : \"false\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_str(value: str) -> str {\n" +
+        "    return json_escape(value)\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_arr[T](xs: [T]) -> str {\n" +
+        "    let out = \"[\"\n" +
+        "    let i = 0\n" +
+        "    while i < len(xs) {\n" +
+        "        if i > 0 { out += \",\" }\n" +
+        "        out += __gw_json_stringify_nested(xs[i])\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return out + \"]\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_map[V](values: {str: V}) -> str {\n" +
+        "    let out = \"{\"\n" +
+        "    let first = true\n" +
+        "    for key in values {\n" +
+        "        if !first { out += \",\" }\n" +
+        "        first = false\n" +
+        "        out += json_escape(key) + \":\" +\n" +
+        "            __gw_json_stringify_nested(values[key])\n" +
+        "    }\n"
+    out += "    return out + \"}\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_opt[T](value: T?) -> str {\n" +
+        "    if let inner = value {\n" +
+        "        return \"[\" + __gw_json_stringify_nested(inner) + \"]\"\n" +
+        "    }\n" +
+        "    return \"[]\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_result_text[T](value: T!) -> str! {\n" +
+        "    let inner = try value\n" +
+        "    return ok(\"[\" + __gw_json_stringify_nested(inner) + \"]\")\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_result[T](value: T!) -> str {\n" +
+        "    let result = __gw_json_result_text(value)\n" +
+        "    if ok text = result { return text }\n" +
+        "    // An err payload has no accessor; its str form is\n" +
+        "    // err(<message>), and the native stringify of an err\n" +
+        "    // result is the message twice, as a two-element array.\n" +
+        "    let shown = str(result)\n" +
+        "    let message = substr(shown, 4, len(shown) - 1)\n" +
+        "    return \"[\" + json_escape(message) + \",\" +\n" +
+        "        json_escape(message) + \"]\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_null[T](value: T) -> str {\n" +
+        "    return \"null\"\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_quoted_null[T](value: T) -> str {\n" +
+        "    return json_escape(\"null\")\n" +
+        "}\n" +
+        "\n" +
+        "fn __gw_json_stringify_other[T](value: T) -> str {\n" +
+        "    return json_escape(str(value))\n" +
+        "}\n" +
+        "\n"
+    return out
+}

@@ -1,0 +1,27 @@
+import "std:sql"
+import "std:https"
+import "std:ai"
+// The host-stub paths: std:sql has no sqlite3 service in
+// the Wasm host and https has no TLS service, so both
+// answer their native error forms. Checked against the
+// expected output in check-wasm.sh (gw run would open a
+// real database and reach a real network).
+// Prints are single-argument.
+print(sql_open(":memory:"))
+let db = SqlDb{handle: ptr_null()}
+print(str(db.exec("create table t (x)")))
+print(db.query("select 1"))
+print(str(db.exec_params("insert into t values (?)",
+    ["x"])))
+print(db.query_params("select ?", ["x"]))
+print(str(db.begin()))
+print(str(db.tx(fn(other: SqlDb) -> bool {
+    return true
+})))
+print(db.last_insert_id())
+db.close()
+print("closed")
+print(https_get("https://example.com", 1000, 100))
+print(str(env_set("GW_WASM_STUB_KEY", "secret")))
+print(ai_chat("https://example.com/v1", "model",
+    "GW_WASM_STUB_KEY", "hello"))

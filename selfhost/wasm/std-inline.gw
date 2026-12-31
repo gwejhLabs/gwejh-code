@@ -1,0 +1,152 @@
+// Part of the self-hosting Wasm backend (prelude group):
+// the std:db, std:task, std:https, and std:ai module
+// sources, verbatim from the native module texts
+// (STD_DB/STD_TASK/STD_HTTPS/STD_AI in src/main.rs), so
+// their validation and local semantics match natively.
+// std:db runs over the fs host imports plus the inlined
+// json builtins and the env.write_file_atomic host
+// import; std:ai imports std:https, whose entry points
+// validate exactly as natively and then reach the
+// https_request stub (prelude-misc.gw), since the Wasm
+// host has no TLS service. Not a standalone program.
+
+fn wasm_std_source_db() -> str {
+    let out = ""
+    out += "\n" +
+        "// Small persistent key-value database: one JSON object file, written\n" +
+        "// atomically with mode 0600. Values are strings; encode numbers/JSON\n" +
+        "// yourself when needed. Single writer at a time.\n" +
+        "fn db_load(path: str) -> str {\n" +
+        "    if !exists(path) { return \"{}\" }\n" +
+        "    let text = read_file(path)\n" +
+        "    return json_valid(text) ? text : \"{}\"\n" +
+        "}\n" +
+        "fn db_get(path: str, key: str, fallback: str) -> str {\n" +
+        "    return json_get_str(db_load(path), key, fallback)\n" +
+        "}\n" +
+        "fn db_set(path: str, key: str, value: str) -> bool {\n" +
+        "    let doc = json_parse(db_load(path))\n" +
+        "    if len(doc) == 0 { return false }\n" +
+        "    json_set(doc[0], key, json_str(value))\n" +
+        "    return write_file_atomic(path, json_stringify(doc[0]), 384)\n" +
+        "}\n" +
+        "fn db_del(path: str, key: str) -> bool {\n" +
+        "    let doc = json_parse(db_load(path))\n" +
+        "    if len(doc) == 0 { return false }\n" +
+        "    json_set(doc[0], key, json_null())\n" +
+        "    return write_file_atomic(path, json_stringify(doc[0]), 384)\n" +
+        "}\n" +
+        "fn db_keys(path: str) -> [str] { return json_keys(db_load(path)) }\n"
+    return out
+}
+
+fn wasm_std_source_task() -> str {
+    let out = ""
+    out += "\n" +
+        "// Cooperative task queue: named steps run one at a time in FIFO\n" +
+        "// order. No threads, no data races; long work should yield by\n" +
+        "// splitting into steps. State travels in a record you own.\n" +
+        "record TaskQueue {\n" +
+        "    names: [str],\n" +
+        "    head: int = 0,\n" +
+        "    fn push(name: str) { self.names = append(self.names, name) }\n" +
+        "    fn next() -> str? {\n" +
+        "        if self.head >= len(self.names) { return none }\n" +
+        "        let name = self.names[self.head]\n" +
+        "        self.head += 1\n" +
+        "        return name\n" +
+        "    }\n" +
+        "    fn pending() -> int = len(self.names) - self.head\n" +
+        "}\n" +
+        "fn task_queue_new() -> TaskQueue = TaskQueue{names: []}\n"
+    return out
+}
+
+fn wasm_std_source_https() -> str {
+    let out = ""
+    out += "\n" +
+        "// Native HTTPS client (OpenSSL linked into programs that use it).\n" +
+        "// Certificate and hostname verification are always on; there is\n" +
+        "// deliberately no insecure option.\n" +
+        "fn https_get(url: str, timeout_ms: int, max_bytes: int) -> str! {\n" +
+        "    if !starts_with(url, \"https://\") { return err(\"url must start with https://\") }\n" +
+        "    if timeout_ms < 1 || timeout_ms > 120000 { return err(\"bad timeout\") }\n" +
+        "    if max_bytes < 1 || max_bytes > 67108864 { return err(\"bad max_bytes\") }\n" +
+        "    return https_request(\"GET\", url, \"\", \"\", timeout_ms, max_bytes)\n" +
+        "}\n" +
+        "fn https_post(url: str, body: str, content_type: str, timeout_ms: int, max_bytes: int) -> str! {\n" +
+        "    if !starts_with(url, \"https://\") { return err(\"url must start with https://\") }\n" +
+        "    if timeout_ms < 1 || timeout_ms > 120000 { return err(\"bad timeout\") }\n" +
+        "    if max_bytes < 1 || max_bytes > 67108864 { return err(\"bad max_bytes\") }\n" +
+        "    let headers = \"Content-Type: \" + content_type + \"\\r\\n\"\n" +
+        "    return https_request(\"POST\", url, headers, body, timeout_ms, max_bytes)\n" +
+        "}\n"
+    return out
+}
+
+fn wasm_std_source_ai() -> str {
+    let out = ""
+    out += "\n" +
+        "// AI chat over any OpenAI-compatible HTTPS endpoint. The API key is\n" +
+        "// read from the environment variable you name; it is never logged.\n" +
+        "import \"std:https\"\n" +
+        "fn ai_chat(base_url: str, model: str, key_env: str, prompt: str) -> str! {\n" +
+        "    let key = env_get(key_env, \"\")\n" +
+        "    if key == \"\" { return err(\"missing env \" + key_env) }\n" +
+        "    let body = \"{\\\"model\\\":\\\"\" + model + \"\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"\"\n" +
+        "        + json_escape(prompt) + \"\\\"}]}\"\n" +
+        "    let headers = \"Content-Type: application/json\\r\\nAuthorization: Bearer \" + key + \"\\r\\n\"\n" +
+        "    let response = https_request(\"POST\", base_url + \"/chat/completions\", headers, body, 60000, 1048576)\n" +
+        "    if ok text = response {\n" +
+        "        let parsed = json_parse(text)\n" +
+        "        if len(parsed) == 0 { return err(\"bad json from ai endpoint\") }\n" +
+        "        let choices = json_get(parsed[0], \"choices\")\n" +
+        "        if len(choices) == 0 { return err(\"no choices in ai response\") }\n" +
+        "        let first = json_at(choices[0], 0)\n" +
+        "        if len(first) == 0 { return err(\"no choices in ai response\") }\n" +
+        "        let message = json_get(first[0], \"message\")\n" +
+        "        if len(message) == 0 { return err(\"no message in ai response\") }\n" +
+        "        let content = json_get(message[0], \"content\")\n" +
+        "        if len(content) == 0 { return err(\"no content in ai response\") }\n" +
+        "        return ok(json_as_str_or(content[0], \"\"))\n" +
+        "    }\n" +
+        "    return response\n" +
+        "}\n"
+    return out
+}
+
+// The std:sql stub source: same record and signatures
+// as native, native failure values throughout.
+fn wasm_std_source_sql() -> str {
+    let out = ""
+    out += "\n" +
+        "// SQLite is not available in the Wasm host: sql_open\n" +
+        "// answers the native open-failure err and every\n" +
+        "// method its native failure value.\n" +
+        "record SqlDb {\n" +
+        "    handle: ptr,\n" +
+        "    fn exec(sql: str) -> bool { return false }\n" +
+        "    fn query(sql: str) -> [[str]] { return [] }\n" +
+        "    fn prepare_params(sql: str, params: [str]) -> ptr {\n" +
+        "        return ptr_null()\n" +
+        "    }\n" +
+        "    fn exec_params(sql: str, params: [str]) -> bool {\n" +
+        "        return false\n" +
+        "    }\n" +
+        "    fn query_params(sql: str, params: [str]) -> [[str]] {\n" +
+        "        return []\n" +
+        "    }\n" +
+        "    fn begin() -> bool { return false }\n" +
+        "    fn commit() -> bool { return false }\n" +
+        "    fn rollback() -> bool { return false }\n" +
+        "    fn tx(handler: fn(SqlDb) -> bool) -> bool {\n" +
+        "        return false\n" +
+        "    }\n" +
+        "    fn last_insert_id() -> int { return 0 }\n" +
+        "    fn close() { }\n" +
+        "}\n" +
+        "fn sql_open(path: str) -> SqlDb! {\n" +
+        "    return err(\"sqlite open failed\")\n" +
+        "}\n"
+    return out
+}

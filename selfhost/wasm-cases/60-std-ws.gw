@@ -1,0 +1,32 @@
+import "std:ws"
+// std:ws inlined verbatim over the tcp host imports,
+// with base64_encode and sha1 from the inlined prelude:
+// serve and client in one program, the server in a spawn
+// closure on the second host thread, exactly as
+// natively. The connect retries until the serve thread
+// is listening, so thread startup cannot flake the case.
+// Prints are single-argument.
+let server = spawn(fn() -> int {
+    return ws_serve(18932, fn(message: str) -> str {
+        return "echo:" + message
+    }, 2)
+})
+sleep_ms(200)
+let attempts = 0
+let done = false
+while !done && attempts < 100 {
+    let attempt = ws_connect("127.0.0.1", 18932, "/chat")
+    if ok conn = attempt {
+        print(str(conn.send_text("hello")))
+        print(conn.recv_text(5000))
+        print(str(conn.send_text("again")))
+        print(conn.recv_text(5000))
+        conn.close()
+        done = true
+    } else {
+        sleep_ms(100)
+        attempts += 1
+    }
+}
+print(str(done))
+print(await server)

@@ -29,8 +29,14 @@
 # thread over the shared memory, assert/assert_eq with
 # the exact native file:line:column R011 line,
 # fd_poll/fd_poll_write over the tcp host, async fn
-# calls running non-eagerly on the second host thread, and
-# int(str) plus the native ptr/fn print forms)
+# calls running non-eagerly on the second host thread,
+# int(str) plus the native ptr/fn print forms, the json
+# text builtins and Json family inlined as declarations,
+# std:task and std:db inlined verbatim (db over the fs
+# host and env.write_file_atomic), std:https/std:ai
+# validation in front of the https stub, and std:ws
+# serve+client over the tcp host with inlined
+# base64/sha1)
 # are refused by `gw wasm`, so they are compared against
 # `gw run` instead, and the script fails if `gw wasm` starts
 # accepting one (fold it into the main corpus then). Their
@@ -51,6 +57,11 @@
 # R010; they are checked against their expected output
 # below, and the script fails if gw run starts catching
 # them too (fold them into the superset corpus then).
+# host/std-stub.gw covers the stub paths (std:sql with
+# no sqlite3 service, https/ai with no TLS service)
+# against their expected native error forms; gw run
+# would open a real database and reach a network, so it
+# is not run there.
 # host/exit.gw, host/assert-fail.gw, host/int-invalid.gw,
 # and host/int-overflow.gw end the process, so their exit
 # codes and stderr are checked below as well.
@@ -69,7 +80,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread 56-int-str-ptr-print"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread 56-int-str-ptr-print 57-json-text 58-std-task-db 59-std-ai-https 60-std-ws"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.
@@ -155,6 +166,28 @@ cmp -s "$work/rand.expected" "$work/rand.ours.out" \
     || { diff -u "$work/rand.expected" "$work/rand.ours.out" >&2
          fail "host rand throw output differs for $rand_f"; }
 echo "ok $rand_f (bounds throws caught in-module; gw run aborts R010)"
+
+# The std stub paths: sql/https/ai answer their native
+# error forms in-module (see the header note).
+stub_f="selfhost/wasm-cases/host/std-stub.gw"
+timeout 120 ./gw run selfhost/wasm.gw -- "$stub_f" \
+    > "$work/stub.ours.wat" 2> "$work/stub.err" \
+    || { cat "$work/stub.err" >&2; fail "wasm.gw rejects $stub_f"; }
+timeout 60 python3 selfhost/wat-run.py \
+    "$work/stub.ours.wat" \
+    > "$work/stub.ours.out" 2> "$work/stub-run.err" \
+    || { cat "$work/stub-run.err" >&2
+         fail "self-hosted WAT for $stub_f does not assemble/run"; }
+printf '%s\n' 'err(sqlite open failed)' 'false' '[]' \
+    'false' '[]' 'false' 'false' '0' 'closed' \
+    'err(https is not available in the Wasm host)' \
+    'true' \
+    'err(https is not available in the Wasm host)' \
+    > "$work/stub.expected"
+cmp -s "$work/stub.expected" "$work/stub.ours.out" \
+    || { diff -u "$work/stub.expected" "$work/stub.ours.out" >&2
+         fail "std stub output differs for $stub_f"; }
+echo "ok $stub_f (sql/https/ai stub error forms)"
 # exit(code), a failing assert_eq, and int(str) on invalid
 # or overflowing input end the process: stdout stops at
 # "before", the exit codes match gw run, and the failure
@@ -284,4 +317,4 @@ if [ "$neg" -lt 2 ]; then
     fail "only $neg negative cases, minimum 2"
 fi
 
-echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 4 host exit/assert/int cases match gw run exit codes, $neg negative cases rejected clearly"
+echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 1 std stub case matches its expected error forms, 4 host exit/assert/int cases match gw run exit codes, $neg negative cases rejected clearly"

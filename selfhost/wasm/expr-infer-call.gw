@@ -182,10 +182,13 @@ fn wasm_host_builtin(name: str) -> str {
         "read_file|str;str\nwrite_file|str;str;bool\n" +
         "append_file|str;str;bool\nread_bytes|str;bytes\n" +
         "write_bytes|str;bytes;bool\nexists|str;bool\n" +
+        "write_file_atomic|str;str;int;bool\n" +
+        "write_bytes_atomic|str;bytes;int;bool\n" +
         "is_dir|str;bool\nis_file|str;bool\n" +
         "delete_file|str;bool\nmake_dir|str;bool\n" +
         "rename_file|str;str;bool\ncopy_file|str;str;bool\n" +
         "file_size|str;int?\nlist_dir|str;[str]\n" +
+        "file_mode|str;int\n" +
         "cwd|str\nhome_dir|str\ntemp_dir|str\n" +
         "env_get|str;str;str\n" +
         "env|str;str\nenv_has|str;bool\n" +
@@ -249,6 +252,95 @@ fn wasm_ptr_builtin(name: str) -> str {
         }
     }
     return ""
+}
+
+
+// The prelude helper a json_stringify call dispatches to
+// for one argument type, instantiating the generic
+// helpers on first use. A float argument answers the
+// __gw_json_float_raw marker: the emitter calls the exact
+// %.17g WAT formatter directly, with no .0 append, as
+// natively for a bare float (a Json float keeps the .0,
+// in the prelude). An enum reads as its ordinal, an
+// optional or result as the one-element array the native
+// value form stringifies to, and a tuple, channel, or
+// future as the quoted "null" and a function or ptr as
+// null, matching the native forms.
+fn wasm_json_stringify_target(ctx: WasmCtx, ty: str,
+nested: bool) -> str {
+    if ty == "Json" {
+        // A Json inside a user container stringifies as
+        // its quoted record repr, not structurally.
+        return nested ? "__gw_json_stringify_json_repr" :
+            "__gw_json_stringify_json"
+    }
+    if ty == "int" || wasm_find_enum(ctx, ty) >= 0 {
+        return "__gw_json_stringify_int"
+    }
+    if ty == "bool" {
+        return "__gw_json_stringify_bool"
+    }
+    if ty == "str" {
+        return "__gw_json_stringify_str"
+    }
+    if ty == "float" {
+        return "__gw_json_float_raw"
+    }
+    let helper = "__gw_json_stringify_other"
+    let arg = ty
+    if wasm_is_array(ty) {
+        helper = "__gw_json_stringify_arr"
+        arg = wasm_elem_type(ty)
+    } else if wasm_is_map(ty) {
+        helper = "__gw_json_stringify_map"
+        arg = wasm_map_value_type(ty)
+    } else if wasm_is_optional(ty) {
+        helper = "__gw_json_stringify_opt"
+        arg = wasm_optional_inner(ty)
+    } else if wasm_is_result(ty) &&
+        wasm_result_err_type(ty) == "str" {
+        helper = "__gw_json_stringify_result"
+        arg = wasm_result_ok_type(ty)
+    } else if wasm_is_tuple(ty) || wasm_is_channel(ty) ||
+        wasm_is_future(ty) {
+        helper = "__gw_json_stringify_quoted_null"
+    } else if wasm_is_fn_type(ty) || ty == "ptr" {
+        helper = "__gw_json_stringify_null"
+    }
+    let template_at = wasm_gen_template(ctx, helper)
+    if template_at < 0 {
+        return wasm_fail("json_stringify of " + ty)
+    }
+    return wasm_instantiate_fn(ctx,
+        ctx.gen_fns[template_at], [arg])
+}
+
+// The bare-container helper for a direct doc.arr or
+// doc.obj argument (a Json value's own container is bare
+// natively), or "" for any other argument shape. With
+// text true the print/str placeholder form is answered.
+fn wasm_json_bare_field(ctx: WasmCtx, node: Node) -> str {
+    return wasm_json_bare_field_text(ctx, node, false)
+}
+
+fn wasm_json_bare_field_text(ctx: WasmCtx, node: Node,
+text: bool) -> str {
+    if node.kind != "field" || len(node.kids) != 1 {
+        return ""
+    }
+    let field = wasm_rest(node)
+    if field != "arr" && field != "obj" {
+        return ""
+    }
+    if wasm_infer(ctx, node.kids[0], "") != "Json" {
+        return ""
+    }
+    if field == "arr" {
+        return text ? "__gw_json_bare_arr_text" :
+            "__gw_json_stringify_bare_arr"
+    }
+    return text ? "__gw_json_bare_map_text" :
+        "__gw_json_stringify_bare_map"
 }
 
 fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
@@ -777,6 +869,35 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
         let ty = wasm_infer(ctx, args[0], "")
         if ty == "void" || !wasm_supported_type(ctx, ty) {
             return wasm_fail("type_name of " + ty)
+        }
+        return "str"
+    }
+    if (name == "json_stringify" ||
+        name == "__gw_json_stringify_nested" ||
+        name == "__gw_json_float_raw") &&
+        wasm_find_fn(ctx, name) < 0 {
+        // json_stringify dispatches by argument type to a
+        // prelude helper (see wasm_json_stringify_target);
+        // __gw_json_float_raw is the prelude's own call to
+        // the exact %.17g WAT formatter. A user function
+        // named json_stringify shadows the builtin.
+        if len(args) != 1 {
+            return wasm_fail("'" + name + "' expects 1 " +
+                "arguments, got " + str(len(args)))
+        }
+        let ty = wasm_infer(ctx, args[0], "")
+        if name == "__gw_json_float_raw" {
+            if ty != "float" {
+                return wasm_fail(name + " needs float")
+            }
+            return "str"
+        }
+        if ty == "void" || !wasm_supported_type(ctx, ty) {
+            return wasm_fail("json_stringify of " + ty)
+        }
+        if wasm_json_bare_field(ctx, args[0]) == "" {
+            wasm_json_stringify_target(ctx, ty,
+                name == "__gw_json_stringify_nested")
         }
         return "str"
     }

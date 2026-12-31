@@ -85,7 +85,12 @@
 // std:queue, and std:http (pure
 // helpers/router
 // inlined, http_get/http_post host imports, http_serve
-// in-module over the tcp host). The tcp/clock/fs/env
+// in-module over the tcp host), the json text builtins
+// and Json family, base64/sha1/chr, std:task, std:db
+// (fs host plus env.write_file_atomic/file_mode), and
+// std:ws, all inlined as declarations, with std:https/
+// std:ai validation in front of the https stub and
+// std:sql as a stub with the native error forms. The tcp/clock/fs/env
 // builtins in wasm_host_builtin (env_get included) are
 // env.<name> host imports with the native signatures and failure values (-1 fd, empty bytes,
 // false, and a null pointer from read_file/read_bytes, which

@@ -245,7 +245,8 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
     if len(ctx.spawn_types) > 0 {
         wasm_host_import(ctx, "alloc_bump", "i32", "i32")
     }
-    if wasm_list_has(ctx.helpers, "f64_to_str") {
+    if wasm_list_has(ctx.helpers, "f64_to_str") ||
+        wasm_list_has(ctx.helpers, "f64_json") {
         wasm_need_helper(ctx, "buf")
         wasm_need_helper(ctx, "big_mul")
         wasm_need_helper(ctx, "alloc")
@@ -338,6 +339,9 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
     }
     if wasm_list_has(ctx.helpers, "f64_to_str") {
         out += wasm_helper_f64_to_str()
+    }
+    if wasm_list_has(ctx.helpers, "f64_json") {
+        out += wasm_helper_f64_to_json()
     }
     if wasm_list_has(ctx.helpers, "arr") {
         out += wasm_helper_arr()

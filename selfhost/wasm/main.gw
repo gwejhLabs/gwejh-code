@@ -172,6 +172,7 @@ fn wasm_program(entry_path: str) -> str {
         entry: empty_nodes, imported: empty_nodes, counter: 0,
         entry_file: ""}
     wasm_load_file(loader, entry_path, true)
+    wasm_inject_prelude(loader)
     let decls: [Node] = []
     for decl in wasm_kept_imports(loader) {
         decls = append(decls, decl)
