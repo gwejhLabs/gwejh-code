@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.8.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.8.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -110,7 +110,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.8.8
+./gw --version  # Gwejh Code 1.8.9
 ```
 
 ## Quick start
@@ -261,7 +261,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.8.8 is an early release aimed at small CLI programs, with
+Version 1.8.9 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -329,8 +329,11 @@ stated plainly so you can decide whether the language fits your program.
   `read_file` throw, `future.ready()`/`wait(ms)`, and
   the `ptr` builtins over linear memory;
   rest-function values and `run_cmd`/`run_cmd_input`
-  as the `env.run_cmd` host import; printing a `ptr`
-  and `env_get` reject clearly there.
+  as the `env.run_cmd` host import, `env_get`,
+  `int(str)` conversion with the native `R008`/`R001`
+  abort lines, and printing a `ptr` or a closure in the
+  native top-level and container-slot forms; converting
+  `float(str)` and printing a Future reject clearly there.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as

@@ -1,5 +1,34 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the 1.8.9 tree (the 1.8.8 release
+`8311e1a` plus lane gw189-gwc `8dc85bb`, based on `ea29320`,
+merged as `4f00cf6` with its PARITY record unioned beside
+the gw189-wasm record, plus lane gw190-wasm `b52b341`,
+based on `39f8994`, merged clean as `bfdf8dd`, plus an
+integration fix `9686ffe`: forward typedefs completed
+without C11 typedef redefinition, a weak `__data_start`
+so GC-using programs link under musl aarch64, and silent
+zig cc target builds): the related suites pass on the
+merged tree, run one at a time. `cargo test` passes 157
+tests. `sh selfhost/check-wasm.sh` passes (14 cases match
+`gw wasm` byte for byte, 42 superset cases match `gw run`,
+2 host-throw cases caught in-module, 4 host
+exit/assert/int cases match `gw run` exit codes and
+stderr, 2 rejected clearly; `int(str)` conversion and
+native `ptr`/closure print forms included).
+`sh selfhost/check-driver.sh` passes (28 cases, bindgen
+and pkg publish included) and
+`sh selfhost/check-tools.sh` passes (fmt/pkg/bindgen
+corpora, LSP diagnostics 235/235).
+`sh selfhost/check-gwc.sh` passes (unified gwc fixed
+point at 5,648,628 bytes; B checks, builds, and runs
+without Rust). The seed was refreshed once from the
+merged tree, so its provenance commit is the integration
+fix `9686ffe`; seed C is 5,648,628 bytes, 869,524
+gzipped, and the candidate re-emits itself
+byte-identically. Suites not rerun for this release keep
+their earlier measurements below.
+
 Measured 2026-12-31 on the 1.8.8 tree (the 1.8.7 release
 `0c1c7ba` plus lane gw188-emit `be2bd12`, based on the
 1.8.5 tree, merged as `299fedc` with its emit cases
@@ -110,8 +139,8 @@ or stripping. The lane records that fed earlier merges
 follow.
 
 Lane gw190-wasm record (2026-12-31, base `39f8994`, the
-gw189-wasm lane; not merged, not released, seed not
-refreshed): the last two Wasm reject cases close.
+gw189-wasm lane; merged and released in 1.8.9, seed
+refreshed once at release): the last two Wasm reject cases close.
 `int(str)` is the native `gc_parse_int` exactly: an
 optional `-` then one or more digits and nothing else (no
 whitespace, no `+`, no trailing junk; empty and a bare `-`
