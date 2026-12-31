@@ -1,0 +1,3 @@
+extern fn abs(x: int) -> int
+let f = abs
+print(f)

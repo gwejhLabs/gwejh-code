@@ -1,0 +1,4 @@
+let f = first_opt([fn() -> int = 1])
+print(is_none(f))
+let g = f ?? fn() -> int = 0
+print(g())

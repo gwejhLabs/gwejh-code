@@ -1,0 +1,1 @@
+print(spawn(first_opt([fn() -> int = 1])))

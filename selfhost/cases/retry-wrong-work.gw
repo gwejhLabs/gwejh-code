@@ -1,0 +1,2 @@
+import "std:retry"
+print(retry(1, 0, 0, fn() -> int = 1))

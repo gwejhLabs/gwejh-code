@@ -1,0 +1,5 @@
+print(format("{{}} }} {+0} {01}", 1, 2))
+print(format("\"{}\"", 3))
+print(format("\\{}", 4))
+print(format("{}{0}", 5))
+print(format("\0{}", 6))

@@ -2677,7 +2677,17 @@ impl<'a> Body<'a, '_> {
                 }
             }
         }
-        let decl = self.records[record];
+        let Some(decl) = self.records.get(record) else {
+            // Channel[T]/Future[T] and other builtin record-like
+            // types have methods, not fields; match the self-hosted
+            // checker's clean rejection instead of panicking.
+            return Err(Error::new(
+                pos,
+                "E217",
+                format!("cannot access field '.{field}' on {record}"),
+            ));
+        };
+        let decl = *decl;
         let (_, ty) = decl.fields.iter().find(|(n, _)| n == field).ok_or_else(|| {
             Error::new(pos, "E217", format!(
                 "record '{record}' has no field '{field}' (fields: {})",
@@ -3552,7 +3562,15 @@ impl<'a> Body<'a, '_> {
                 let object_ty = self.value(object)?;
                 match &object_ty {
                     Optional(inner) => match &**inner {
-                        Record(record) => Optional(Box::new(self.field_type(&record.clone(), field, e.pos)?)),
+                        Record(record) => Optional(Box::new(
+                            self.field_type(&record.clone(), field, e.pos)
+                                .map_err(|mut err| {
+                                    if err.msg.starts_with("cannot access field") {
+                                        err.msg.push('?');
+                                    }
+                                    err
+                                })?,
+                        )),
                         ty => return Err(Error::new(e.pos, "E217", format!("cannot access field '.{field}' on {ty}?"))),
                     },
                     ty => return Err(Error::new(e.pos, "E217", format!("?. needs an optional record, got {ty}"))),
@@ -4499,7 +4517,7 @@ impl<'a> Body<'a, '_> {
                             format!("format placeholder '{{{inside}}}' must be {{}} or {{0}}, {{1}}, ..."),
                         ))?
                     };
-                    if index + 1 >= args.len() {
+                    if index >= args.len() - 1 {
                         return Err(Error::new(args[0].pos, "E211", format!("format placeholder {index} has no argument")));
                     }
                     rest = &rest[open + close + 1..];
