@@ -1457,9 +1457,12 @@ c_text: str) -> str {
 //   not root the function it declares, and any parse
 //   surprise returns the original C unchanged, so pruning
 //   can only shrink a build, never break one it cannot
-//   prove. Token pasting, dlsym-by-name, and constructor
-//   attributes would defeat textual reachability, so a
-//   runtime containing any of them is not pruned.
+//   prove. Token pasting and constructor attributes
+//   would defeat textual reachability, so a runtime
+//   containing either is not pruned; dlsym defeats it
+//   only when a string literal names a runtime function
+//   (the https loader dlsyms OpenSSL symbols, which are
+//   not runtime functions and stay prunable).
 //
 //   gwc_strip_payload_elf is the -s equivalent for
 //   --release payload builds: it zeroes the section
@@ -1784,7 +1787,6 @@ fn gwc_prune_runtime(c_text: str) -> str {
     let program = substr(c_text, header_start + runtime_len,
         len(c_text))
     if count_substr(runtime, "##") > 0
-        || count_substr(runtime, "dlsym") > 0
         || count_substr(runtime, "constructor") > 0 {
         return c_text
     }
@@ -1803,6 +1805,13 @@ fn gwc_prune_runtime(c_text: str) -> str {
         if name != "" { fn_names[name] = true }
     }
     if len(map_keys(fn_names)) == 0 { return c_text }
+    if count_substr(runtime, "dlsym") > 0 {
+        for name in map_keys(fn_names) {
+            if contains(runtime, "\"" + name + "\"") {
+                return c_text
+            }
+        }
+    }
     // Roots: identifiers in non-function chunks (a
     // prototype does not root what it declares) plus
     // every identifier in the program part.
@@ -2805,7 +2814,7 @@ fn main() {
         // Keep in step with Cargo.toml (and the LSP
         // version in tools/lsp.gw) at each release, so
         // this matches `gw --version` byte for byte.
-        write_str("Gwejh Code 1.9.0\n")
+        write_str("Gwejh Code 1.9.1\n")
         return
     }
     if argv[0] == "check" {
