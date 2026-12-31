@@ -203,6 +203,8 @@ fn wasm_host_builtin(name: str) -> str {
         "tcp_recv|int;int;bytes\n" +
         "tcp_recv_timeout|int;int;int;bytes\n" +
         "tcp_close|int;void\ntcp_poll|int;int;int\n" +
+        "fd_poll|[int];int;[int]\n" +
+        "fd_poll_write|[int];int;[int]\n" +
         "tcp_set_nonblocking|int;bool;bool\ntcp_port|int;int\n" +
         "tcp_reactor_new|int\n" +
         "tcp_reactor_add|int;int;bool;bool\n" +
@@ -700,8 +702,7 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
         }
         return "(int, " + elem + "?)"
     }
-    if starts_with(name, "tcp_") || starts_with(name, "udp_") ||
-        name == "fd_poll" || name == "fd_poll_write" {
+    if starts_with(name, "tcp_") || starts_with(name, "udp_") {
         return wasm_fail("builtin " + name +
             " (no Wasm host service)")
     }
@@ -758,14 +759,19 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
             }
             return "void"
         }
-        if len(args) != 2 {
-            return wasm_fail("assert_eq needs two values")
+        if len(args) < 2 || len(args) > 3 {
+            return wasm_fail("assert_eq needs two values" +
+                " and an optional str message")
         }
         let ty = wasm_infer(ctx, args[0], "")
         if ty == "void" || !wasm_supported_type(ctx, ty) ||
             wasm_infer(ctx, args[1], ty) != ty {
             return wasm_fail("assert_eq needs two values" +
                 " of one supported type, got " + ty)
+        }
+        if len(args) == 3 &&
+            wasm_infer(ctx, args[2], "str") != "str" {
+            return wasm_fail("assert_eq message needs str")
         }
         return "void"
     }

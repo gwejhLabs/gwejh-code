@@ -21,15 +21,18 @@
 // lambda as a value has type fn(fixed..., [T]) -> ret and a
 // call through the value passes the tail as one array, as
 // natively), async fn / spawn /
-// await / channel[T] (run eagerly on the single Wasm thread,
-// so future.ready()/wait(ms) answer true at once and never
-// throw, even for a failed future -- await rethrows, as
-// natively; channel try_recv/recv_timeout/len and
-// select_recv keep the
+// await / channel[T] (spawn and async calls run on a second
+// host thread over shared memory, so an async Future comes
+// back pending as natively; future.ready()/wait(ms) read
+// and block on its state slot and never throw, even for a
+// failed future -- await rethrows, as natively; channel
+// try_recv/recv_timeout/len and select_recv keep the
 // native timeout, index, and closed-and-drained-throw
-// semantics, a positive timeout sleeps through the host, and
-// a wait only another thread could fill traps instead of
-// inventing a value), sleep_ms, a libc extern whitelist
+// semantics under the channel lock, a recv waiting for a
+// producer thread), fd_poll/fd_poll_write over the tcp host
+// (native 1/0/-1 flags), assert/assert_eq with the exact
+// native file:line:column R011 line, sleep_ms, a libc
+// extern whitelist
 // (puts, strlen, labs, abs, atol), std:queue, and the pure
 // std:http helpers and router (url_decode, split_ws,
 // parse_int_try, and ord

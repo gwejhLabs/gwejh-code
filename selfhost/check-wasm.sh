@@ -26,7 +26,10 @@
 # args, format_wib/date_parts/parse_date/...), host
 # builtins called inside a lambda, a serve+client pair in
 # one program and spawn/channel waits on the second host
-# thread over the shared memory, and assert/assert_eq)
+# thread over the shared memory, assert/assert_eq with
+# the exact native file:line:column R011 line,
+# fd_poll/fd_poll_write over the tcp host, and async fn
+# calls running non-eagerly on the second host thread)
 # are refused by `gw wasm`, so they are compared against
 # `gw run` instead, and the script fails if `gw wasm` starts
 # accepting one (fold it into the main corpus then). Their
@@ -64,7 +67,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.
@@ -152,8 +155,8 @@ cmp -s "$work/rand.expected" "$work/rand.ours.out" \
 echo "ok $rand_f (bounds throws caught in-module; gw run aborts R010)"
 # exit(code) and a failing assert_eq end the process: stdout
 # stops at "before", the exit codes match gw run, and the
-# assertion message reaches stderr (gw run prefixes its
-# file:line R011 location, the module does not).
+# assertion line on stderr matches gw run byte for byte,
+# file:line:column R011 prefix included.
 for spec in "exit 3" "assert-fail 1"; do
     set -- $spec
     host_name=$1
@@ -189,12 +192,14 @@ for spec in "exit 3" "assert-fail 1"; do
         "$work/host-$host_name.out" \
         || fail "Wasm stdout for $host_f is not just before"
     if [ "$host_name" = "assert-fail" ]; then
-        grep -qF 'assertion failed: 1 != 2' \
-            "$work/host-$host_name.native.err" \
-            || fail "gw run stderr for $host_f lacks the assertion"
-        printf '%s\n' 'assertion failed: 1 != 2' \
+        printf '%s\n' \
+            'assert-fail.gw:6:1 R011 assertion failed: 1 != 2' \
             > "$work/host-$host_name.stderr.expected"
         cmp -s "$work/host-$host_name.stderr.expected" \
+            "$work/host-$host_name.native.err" \
+            || { cat "$work/host-$host_name.native.err" >&2
+                 fail "gw run stderr for $host_f differs"; }
+        cmp -s "$work/host-$host_name.native.err" \
             "$work/host-$host_name-run.err" \
             || { cat "$work/host-$host_name-run.err" >&2
                  fail "Wasm stderr for $host_f differs"; }

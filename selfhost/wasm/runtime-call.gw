@@ -82,16 +82,39 @@ fn wasm_dispatcher(ctx: WasmCtx, ty: str) -> str {
     return out + "    unreachable)\n"
 }
 
+// Code calling one async target with the arguments parked
+// in the slot object $c from slot 1 on (see
+// wasm_async_future), leaving the result on the stack.
+fn wasm_async_unpack_call(ctx: WasmCtx, target: str) -> str {
+    let func = ctx.fns[wasm_find_fn(ctx, target)]
+    let out = ""
+    let i = 0
+    while i < len(func.param_types) {
+        out += "      local.get $c\n" +
+            "      i32.const " + str(12 + 8 * i) +
+            "\n      i32.add\n" +
+            wasm_slot_load(func.param_types[i])
+        i += 1
+    }
+    return out + "      call " +
+        wasm_fn_wat_name(target) + "\n"
+}
+
 // The exported spawn entry the host thread calls:
 // gw_spawn_run(dispatch id, closure, future) runs the
 // closure through its signature dispatcher on this
 // instance (its own exception globals, the shared heap),
 // stores the value and the captured exception into the
-// Future slots exactly as the eager async wrap does, then
-// marks the state slot done and notifies waiters. The id
-// indexes ctx.spawn_types in registration order; the
-// spawn emission registered each type in call_types too,
-// so its dispatcher exists above.
+// Future slots, then marks the state slot done and
+// notifies waiters. The id indexes ctx.spawn_types in
+// registration order; a spawn entry is the closure fn type
+// (registered in call_types too, so its dispatcher exists
+// above), an "async:<fn>" entry is a direct async call
+// whose arguments ride in the slot object, and an
+// "asyncdispatch:<fn>|<tag>:<fn>|..." entry picks the
+// concrete async method by the self tag in slot 0 of the
+// self object parked in slot 1, falling back to the static
+// target, exactly as the in-thread dispatch does.
 fn wasm_spawn_dispatcher(ctx: WasmCtx) -> str {
     if len(ctx.spawn_types) == 0 { return "" }
     let notify = wasm_host_import(ctx, "future_notify",
@@ -102,7 +125,49 @@ fn wasm_spawn_dispatcher(ctx: WasmCtx) -> str {
     let i = 0
     while i < len(ctx.spawn_types) {
         let ty = ctx.spawn_types[i]
-        let ret = wasm_fn_ret_type(ty)
+        let ret = ""
+        let call_code = ""
+        if starts_with(ty, "async:") {
+            let target = substr(ty, 6, len(ty))
+            ret = ctx.fns[wasm_find_fn(ctx, target)].ret
+            call_code = wasm_async_unpack_call(ctx, target)
+        } else if starts_with(ty, "asyncdispatch:") {
+            let parts = split(substr(ty, 14, len(ty)), "|")
+            let target = parts[0]
+            ret = ctx.fns[wasm_find_fn(ctx, target)].ret
+            let j = 1
+            while j < len(parts) {
+                let colon = index_of(parts[j], ":")
+                let tag = substr(parts[j], 0, colon)
+                let concrete = substr(parts[j], colon + 1,
+                    len(parts[j]))
+                call_code += "      local.get $c\n" +
+                    "      i32.const 12\n      i32.add\n" +
+                    "      i64.load\n      i32.wrap_i64\n" +
+                    "      i32.const 4\n      i32.add\n" +
+                    "      i64.load\n" +
+                    "      i64.const " + tag + "\n" +
+                    "      i64.eq\n" +
+                    "      if" +
+                    (ret == "void" ? "\n" :
+                        " (result " + wasm_wat_type(ret) +
+                        ")\n") +
+                    wasm_async_unpack_call(ctx, concrete) +
+                    "      else\n"
+                j += 1
+            }
+            call_code += wasm_async_unpack_call(ctx, target)
+            j = 1
+            while j < len(parts) {
+                call_code += "      end\n"
+                j += 1
+            }
+        } else {
+            ret = wasm_fn_ret_type(ty)
+            call_code = "      local.get $c\n" +
+                "      call $gw_call_" +
+                wasm_type_tag(ty) + "\n"
+        }
         out += "    local.get $id\n" +
             "    i32.const " + str(i) + "\n" +
             "    i32.eq\n" +
@@ -110,15 +175,11 @@ fn wasm_spawn_dispatcher(ctx: WasmCtx) -> str {
         if ret != "void" {
             out += "      local.get $f\n" +
                 "      i32.const 4\n      i32.add\n" +
-                "      local.get $c\n" +
-                "      call $gw_call_" +
-                wasm_type_tag(ty) + "\n" +
+                call_code +
                 wasm_slot_encode(ret) +
                 "      i64.store\n"
         } else {
-            out += "      local.get $c\n" +
-                "      call $gw_call_" +
-                wasm_type_tag(ty) + "\n"
+            out += call_code
         }
         out += "      local.get $f\n" +
             "      i32.const 12\n      i32.add\n" +

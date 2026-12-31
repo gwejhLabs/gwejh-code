@@ -181,11 +181,22 @@ fn wasm_generic_params(rest: str) -> [str] {
     return wasm_split_top(inner)
 }
 
+// The name-and-params rest of a generic fn template node:
+// an async template text is "async fn name[T]", whose rest
+// still carries the fn keyword.
+fn wasm_template_rest(node: Node) -> str {
+    let rest = wasm_rest(node)
+    if starts_with(rest, "fn ") {
+        return substr(rest, 3, len(rest))
+    }
+    return rest
+}
+
 fn wasm_gen_template(ctx: WasmCtx, base: str) -> int {
     let i = 0
     while i < len(ctx.gen_fns) {
-        if wasm_generic_name_part(wasm_rest(ctx.gen_fns[i])) ==
-            base {
+        if wasm_generic_name_part(
+            wasm_template_rest(ctx.gen_fns[i])) == base {
             return i
         }
         i += 1
@@ -295,7 +306,7 @@ fn wasm_instantiate_record(ctx: WasmCtx, ty: str) -> str {
         templates = append(templates, node)
     }
     for node in templates {
-        let nrest = wasm_rest(node)
+        let nrest = wasm_template_rest(node)
         let name_part = wasm_generic_name_part(nrest)
         if !starts_with(name_part, base + ".") { continue }
         let mname = substr(name_part, len(base) + 1,
@@ -322,7 +333,8 @@ fn wasm_instantiate_record(ctx: WasmCtx, ty: str) -> str {
                 wasm_collect_fn(ctx, cloned)
             }
         } else {
-            cloned.text = "fn " + mangled + "." + mname +
+            cloned.text = (starts_with(node.text, "async ") ?
+                "async fn " : "fn ") + mangled + "." + mname +
                 "[" + join(extra, ",") + "]"
             if wasm_gen_template(ctx,
                 mangled + "." + mname) < 0 {
@@ -337,7 +349,7 @@ fn wasm_instantiate_record(ctx: WasmCtx, ty: str) -> str {
 // concrete function name.
 fn wasm_instantiate_fn(ctx: WasmCtx, template: Node,
 args: [str]) -> str {
-    let rest = wasm_rest(template)
+    let rest = wasm_template_rest(template)
     let name_part = wasm_generic_name_part(rest)
     let params = wasm_generic_params(rest)
     if len(args) != len(params) {

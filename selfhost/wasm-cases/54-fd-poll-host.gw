@@ -1,0 +1,37 @@
+// fd_poll/fd_poll_write through the env.fd_poll host
+// imports over the tcp daemon sockets, native flags:
+// 1 ready, 0 not ready, -1 for an unknown, closed, or
+// out-of-range fd (a huge fd never truncates to a real
+// one), duplicates answered per entry, and an empty list
+// that still sleeps out its timeout. A host builtin
+// inside a lambda resolves there too. Prints are
+// single-argument (see check-wasm.sh).
+let listener = tcp_listen(0)
+let port = tcp_port(listener)
+print(fd_poll([listener], 0))
+let client = tcp_connect("127.0.0.1", port)
+print(fd_poll([listener], 1000))
+let server = tcp_accept(listener)
+print(fd_poll([server, listener, -1, 4294967297], 0))
+print(fd_poll_write([server, client], 0))
+print(fd_poll([], 0))
+let t0 = now_ms()
+print(fd_poll([], 50))
+print(str(now_ms() - t0 >= 40))
+print(fd_poll([server, server], 30))
+print(tcp_send(client, bytes("ping")))
+print(fd_poll([server, listener], 1000))
+print(str(tcp_recv_timeout(server, 64, 0)))
+let poller = fn(fd: int) -> [int] = fd_poll([fd], 0)
+print(poller(server))
+tcp_close(client)
+sleep_ms(50)
+print(fd_poll([server], 1000))
+print(fd_poll_write([server], 0))
+print(len(tcp_recv_timeout(server, 64, 0)))
+print(fd_poll([server], 0))
+tcp_close(server)
+print(fd_poll([server], 0))
+print(fd_poll_write([server], 0))
+tcp_close(listener)
+print("fd poll ok")

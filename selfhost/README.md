@@ -527,12 +527,24 @@ per-instance, and `env.spawn_thread` runs the exported
 `gw_spawn_run` dispatcher on a second host instance over
 the same memory, so a serve+client pair in one program
 (spawn `http_serve`, then `http_get` it) runs as natively;
-programs without spawn keep the plain defined memory.
-Async function calls still run eagerly on the calling
-thread. `assert`/`assert_eq` cross as `env.assert_fail`
-(the native message without the file:line R011 prefix,
-stderr, exit 1) and `exit(code)` as `env.exit`, from any
-thread.
+programs without spawn or an async call keep the plain
+defined memory. Async function calls are non-eager, as
+natively: the arguments are evaluated on the calling
+thread and parked in a slot object, the body runs on the
+second host thread through the same `gw_spawn_run`
+dispatcher, the `Future` comes back pending
+(`ready()`/`wait(0)` answer false while the body runs),
+and a throw is captured for `await` to rethrow.
+`fd_poll`/`fd_poll_write` cross as `env.fd_poll`/
+`env.fd_poll_write` host imports over the tcp daemon
+sockets with the native per-fd flags (`1` ready, `0` not
+ready, `-1` unknown, closed, or out of range, duplicates
+answered per entry, an empty list sleeping out its
+timeout). `assert`/`assert_eq` cross as
+`env.assert_fail` with the exact native assertion line
+(entry file, line, column, `R011` prefix, an empty
+message printing no colon or parentheses; stderr, exit
+1) and `exit(code)` as `env.exit`, from any thread.
 The module shape and host interface match the Rust backend:
 imports `env.print_i64` / `env.print_str` (each `print`
 argument is one host call), an exported memory, exported

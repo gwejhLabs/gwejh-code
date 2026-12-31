@@ -23,7 +23,57 @@ record WasmLoader {
     seen: [str],
     entry: [Node],
     imported: [Node],
-    counter: int
+    counter: int,
+    entry_file: str
+}
+
+// The native assertion location prefix for one assert call:
+// the entry file basename (the native gc_file, whatever file
+// the assert itself sits in), then the line and code-point
+// column of the call in its own source, then the R011 code.
+fn wasm_assert_prefix(loader: WasmLoader, source: str,
+pos: int) -> str {
+    if loader.entry_file == "" { return "R011 " }
+    let data = bytes(source)
+    let upto = pos < len(data) ? pos : len(data)
+    let line = 1
+    let line_start = 0
+    let i = 0
+    while i < upto {
+        if data[i] == 10 {
+            line += 1
+            line_start = i + 1
+        }
+        i += 1
+    }
+    let column = 1
+    i = line_start
+    while i < upto {
+        // Count code points: skip UTF-8 continuation bytes.
+        if data[i] < 128 || data[i] >= 192 {
+            column += 1
+        }
+        i += 1
+    }
+    return loader.entry_file + ":" + str(line) + ":" +
+        str(column) + " R011 "
+}
+
+// Stamp every assert/assert_eq call in a freshly parsed
+// module with its location prefix in the node raw field
+// (only numeric literals use raw, and generic cloning copies
+// it), so the emitter can print the native message exactly
+// after the files merge and positions lose their source.
+fn wasm_annotate_asserts(loader: WasmLoader, node: Node,
+source: str) -> void {
+    if node.kind == "call" &&
+        (wasm_rest(node) == "assert" ||
+        wasm_rest(node) == "assert_eq") {
+        node.raw = wasm_assert_prefix(loader, source, node.pos)
+    }
+    for kid in node.kids {
+        wasm_annotate_asserts(loader, kid, source)
+    }
 }
 
 // The inline source of a std: module, or "" when the module
@@ -157,7 +207,8 @@ news: [str]) -> void {
 }
 
 fn wasm_load_module(loader: WasmLoader, module: Node,
-is_entry: bool, label: str, dir: str) -> void {
+is_entry: bool, label: str, dir: str, src_text: str) -> void {
+    wasm_annotate_asserts(loader, module, src_text)
     let decls: [Node] = []
     for kid in module.kids {
         if kid.kind == "import" {
@@ -178,7 +229,7 @@ is_entry: bool, label: str, dir: str) -> void {
                     print(imp + ": " + sub.text)
                     exit(1)
                 }
-                wasm_load_module(loader, sub, false, imp, dir)
+                wasm_load_module(loader, sub, false, imp, dir, source)
                 continue
             }
             let target = path_join(dir, imp)
@@ -245,13 +296,17 @@ is_entry: bool) -> void {
         print("error: cannot read '" + path + "'")
         exit(1)
     }
-    let module = parse_module_text(read_file(path))
+    if is_entry {
+        loader.entry_file = path_basename(path)
+    }
+    let source = read_file(path)
+    let module = parse_module_text(source)
     if module.kind == "error" {
         print(path + ": " + module.text)
         exit(1)
     }
     wasm_load_module(loader, module, is_entry, path,
-        path_dirname(path))
+        path_dirname(path), source)
 }
 
 // Identifier tokens of a text.
