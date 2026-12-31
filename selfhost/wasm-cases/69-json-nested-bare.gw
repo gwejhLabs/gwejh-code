@@ -1,0 +1,68 @@
+// Json printing nested and bare-container aliases, as
+// natively: a Json inside a user container, record field,
+// optional, template, or thrown value prints as its record
+// repr with bare arr/obj elements as the "record"
+// placeholder, while an alias of a Json value own arr/obj
+// (and append/slice/spread/map_values/map_merge/
+// json_get/json_at derivatives) keeps the bare identity
+// through print and json_stringify. A user container
+// assigned into arr/obj prints its elements in full.
+// Superset case: `gw wasm` refuses it, so output compares
+// against `gw run`; prints are single-argument.
+let doc = json_parse("{\"a\":[1,2],\"b\":\"x\"}")[0]
+print(doc)
+print([doc])
+print({"k": doc})
+record Wrap { doc: Json }
+print(Wrap{doc: doc})
+let maybe: Json? = doc
+print(maybe)
+print([maybe])
+let alias = doc
+print(alias)
+print([alias])
+print(doc.obj)
+let obj_alias = doc.obj
+print(obj_alias)
+print(json_stringify(obj_alias))
+let child = json_parse("[1,2]")[0]
+print(child.arr)
+let arr_alias = child.arr
+print(arr_alias)
+print(str(arr_alias))
+print(json_stringify(arr_alias))
+print(append(arr_alias, json_int(3)))
+print(slice(arr_alias, 0, 1))
+print(arr_alias[0:1])
+print([...arr_alias])
+print([x for x in arr_alias])
+print(arr_alias + [json_int(3)])
+print(map_values(obj_alias))
+print(json_stringify(map_values(obj_alias)))
+print(map_merge(obj_alias, {"c": json_int(3)}))
+print(json_get(doc, "a"))
+print(json_stringify(json_get(doc, "a")))
+print(json_at(child, 0))
+print(append(json_get(doc, "missing"), json_int(2)))
+let bare: Json = json_int(7)
+print(bare)
+print([bare])
+let docs: [Json] = [doc, bare]
+print(docs)
+fn show(value: Json) -> str { return str(value) }
+print(show(doc))
+print("${doc}")
+print("${[doc]}")
+try { throw doc } catch (e: Json) { print(e) }
+try { throw [doc] } catch (e: [Json]) { print(e) }
+let assigned = json_array()
+json_push(assigned, json_int(1))
+print(assigned.arr)
+assigned.arr = [json_int(5)]
+print(assigned.arr)
+print(assigned)
+print(json_stringify(assigned.arr))
+let direct = Json{kind: 5, b: false, i: 0, f: 0.0,
+    s: "", arr: [json_int(7)], obj: {}}
+print(direct)
+print(direct.arr)

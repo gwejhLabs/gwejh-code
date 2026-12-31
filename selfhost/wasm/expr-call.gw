@@ -413,6 +413,74 @@ fn wasm_arr_slot_addr(arr_tmp: str, idx: str) -> str {
         "    i32.add\n"
 }
 
+// WAT fragment leaving the flattened leaf values of the
+// record in base_tmp on the stack, depth-first in field
+// order, for an extern host import.
+fn wasm_extern_load_leaves(ctx: WasmCtx, base_tmp: str,
+ty: str) -> str {
+    let record = ctx.records[wasm_find_record(ctx, ty)]
+    let out = ""
+    let i = 0
+    while i < len(record.field_names) {
+        let field_ty = record.field_types[i]
+        let load = "    local.get " + base_tmp + "\n" +
+            "    i32.const " +
+            str(4 + 8 * wasm_field_slot(ctx, record, i)) +
+            "\n    i32.add\n" + wasm_slot_load(field_ty)
+        if wasm_find_record(ctx, field_ty) >= 0 {
+            let inner_tmp = wasm_temp(ctx, "i32")
+            out += load +
+                "    local.set " + inner_tmp + "\n" +
+                wasm_extern_load_leaves(ctx, inner_tmp,
+                    field_ty)
+        } else {
+            out += load
+        }
+        i += 1
+    }
+    return out
+}
+
+// WAT fragment building a fresh record graph of type ty
+// from the leaf temps starting at index start, leaving the
+// record pointer on the stack: the extern record return
+// crossing back, hierarchy tag included, exactly as a
+// record literal builds it.
+fn wasm_extern_build_record(ctx: WasmCtx, ty: str,
+leaf_temps: [str], start: int) -> str {
+    let record = ctx.records[wasm_find_record(ctx, ty)]
+    wasm_need_helper(ctx, "arr")
+    let tmp = wasm_temp(ctx, "i32")
+    let slots = len(record.field_names) +
+        (record.hierarchy ? 1 : 0)
+    let out = "    i32.const " + str(slots) + "\n" +
+        "    call $gw_arr_alloc\n" +
+        "    local.set " + tmp + "\n"
+    if record.hierarchy {
+        out += wasm_store_slot(ctx, tmp, 0, "int",
+            "    i64.const " +
+            str(wasm_find_record(ctx, record.name)) + "\n")
+    }
+    let index = start
+    let i = 0
+    while i < len(record.field_names) {
+        let field_ty = record.field_types[i]
+        if wasm_find_record(ctx, field_ty) >= 0 {
+            out += wasm_store_slot(ctx, tmp,
+                wasm_field_slot(ctx, record, i), field_ty,
+                wasm_extern_build_record(ctx, field_ty,
+                    leaf_temps, index))
+        } else {
+            out += wasm_store_slot(ctx, tmp,
+                wasm_field_slot(ctx, record, i), field_ty,
+                "    local.get " + leaf_temps[index] + "\n")
+        }
+        index += wasm_extern_leaf_count(ctx, field_ty)
+        i += 1
+    }
+    return out + "    local.get " + tmp + "\n"
+}
+
 fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     let name = wasm_rest(node)
     let args = wasm_expand_args(ctx, node.kids)
@@ -444,20 +512,7 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
                     "    call $print_i64\n"
             } else {
                 let tmp = wasm_temp(ctx, "i32")
-                let bare_text = wasm_json_bare_field_text(
-                    ctx, arg, true)
-                let str_code = wasm_str_of_code(ctx, ty)
-                if bare_text != "" &&
-                    wasm_find_fn(ctx, bare_text) >= 0 {
-                    str_code = "    call " +
-                        wasm_fn_wat_name(bare_text) + "\n"
-                } else if ty == "Json" &&
-                    wasm_find_fn(ctx, "__gw_json_repr") >= 0 {
-                    str_code = "    call " +
-                        wasm_fn_wat_name("__gw_json_repr") +
-                        "\n"
-                }
-                out += code + str_code +
+                out += code + wasm_str_of_code(ctx, ty) +
                     "    local.tee " + tmp + "\n" +
                     "    i32.const 4\n" +
                     "    i32.add\n" +
@@ -540,6 +595,17 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         let ty = wasm_infer(ctx, node, want)
         let elem = wasm_elem_type(ty)
         wasm_need_helper(ctx, "arr")
+        if wasm_is_bare_container_type(ctx, ty) {
+            let src_tmp = wasm_temp(ctx, "i32")
+            let out_tmp = wasm_temp(ctx, "i32")
+            return wasm_expr(ctx, args[0], ty) +
+                "    local.tee " + src_tmp + "\n" +
+                wasm_expr(ctx, args[1], elem) +
+                wasm_slot_encode(elem) +
+                "    call $gw_arr_append\n" +
+                "    local.set " + out_tmp + "\n" +
+                wasm_bare_preserve(ctx, src_tmp, out_tmp)
+        }
         return wasm_expr(ctx, args[0], ty) +
             wasm_expr(ctx, args[1], elem) +
             wasm_slot_encode(elem) +
@@ -549,20 +615,6 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         let ty = wasm_infer(ctx, args[0], "")
         if ty == "bytes" {
             return wasm_expr(ctx, args[0], "")
-        }
-        let bare_text = wasm_json_bare_field_text(ctx,
-            args[0], true)
-        if bare_text != "" &&
-            wasm_find_fn(ctx, bare_text) >= 0 {
-            return wasm_expr(ctx, args[0], "") +
-                "    call " + wasm_fn_wat_name(bare_text) +
-                "\n"
-        }
-        if ty == "Json" &&
-            wasm_find_fn(ctx, "__gw_json_repr") >= 0 {
-            return wasm_expr(ctx, args[0], "") +
-                "    call " +
-                wasm_fn_wat_name("__gw_json_repr") + "\n"
         }
         return wasm_expr(ctx, args[0], "") +
             wasm_str_of_code(ctx, ty)
@@ -756,12 +808,34 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     }
     if name == "map_values" {
         wasm_need_helper(ctx, "map")
+        if wasm_is_bare_container_type(ctx,
+            wasm_infer(ctx, args[0], "")) {
+            let src_tmp = wasm_temp(ctx, "i32")
+            let out_tmp = wasm_temp(ctx, "i32")
+            return wasm_expr(ctx, args[0], "") +
+                "    local.tee " + src_tmp + "\n" +
+                "    call $gw_map_values\n" +
+                "    local.set " + out_tmp + "\n" +
+                wasm_bare_preserve(ctx, src_tmp, out_tmp)
+        }
         return wasm_expr(ctx, args[0], "") +
             "    call $gw_map_values\n"
     }
     if name == "map_merge" {
         let ty = wasm_infer(ctx, node, want)
         wasm_need_helper(ctx, "map")
+        if wasm_is_bare_container_type(ctx, ty) {
+            // The merged map keeps the first map identity,
+            // as natively.
+            let src_tmp = wasm_temp(ctx, "i32")
+            let out_tmp = wasm_temp(ctx, "i32")
+            return wasm_expr(ctx, args[0], ty) +
+                "    local.tee " + src_tmp + "\n" +
+                wasm_expr(ctx, args[1], ty) +
+                "    call $gw_map_merge\n" +
+                "    local.set " + out_tmp + "\n" +
+                wasm_bare_preserve(ctx, src_tmp, out_tmp)
+        }
         return wasm_expr(ctx, args[0], ty) +
             wasm_expr(ctx, args[1], ty) +
             "    call $gw_map_merge\n"
@@ -787,6 +861,18 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
                 "    call $gw_bytes_slice\n"
         }
         wasm_need_helper(ctx, "arr_slice")
+        if wasm_is_bare_container_type(ctx,
+            wasm_infer(ctx, args[0], "")) {
+            let src_tmp = wasm_temp(ctx, "i32")
+            let out_tmp = wasm_temp(ctx, "i32")
+            return wasm_expr(ctx, args[0], "") +
+                "    local.tee " + src_tmp + "\n" +
+                wasm_expr(ctx, args[1], "") +
+                wasm_expr(ctx, args[2], "") +
+                "    call $gw_arr_slice\n" +
+                "    local.set " + out_tmp + "\n" +
+                wasm_bare_preserve(ctx, src_tmp, out_tmp)
+        }
         return wasm_expr(ctx, args[0], "") +
             wasm_expr(ctx, args[1], "") +
             wasm_expr(ctx, args[2], "") +
@@ -1411,6 +1497,25 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         return wasm_expr(ctx, args[0], "") +
             "    call $gw_" + name + "\n"
     }
+    if (name == "__gw_json_bare_arr" ||
+        name == "__gw_json_bare_map" ||
+        name == "__gw_json_is_bare_arr" ||
+        name == "__gw_json_is_bare_map") &&
+        wasm_find_fn(ctx, name) < 0 {
+        // The prelude marks a Json value own arr/obj (and
+        // json_get/json_at results) bare in the registry,
+        // and asks the registry back when printing or
+        // stringifying. These names are never user
+        // functions; a user function of the same name
+        // shadows the intercept, as with json_stringify.
+        wasm_need_helper(ctx, "bare")
+        let helper = starts_with(name, "__gw_json_is_") ?
+            "$gw_bare_has" : "$gw_bare_mark"
+        let want_ty = ends_with(name, "_arr") ? "[Json]" :
+            "{str:Json}"
+        return wasm_expr(ctx, args[0], want_ty) +
+            "    call " + helper + "\n"
+    }
     if (name == "json_stringify" ||
         name == "__gw_json_stringify_nested" ||
         name == "__gw_json_float_raw") &&
@@ -1421,10 +1526,8 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
             return wasm_expr(ctx, args[0], "float") +
                 "    call $gw_f64_to_json\n"
         }
-        let bare = wasm_json_bare_field(ctx, args[0])
-        let json_target = bare != "" ? bare :
-            wasm_json_stringify_target(ctx, ty,
-                name == "__gw_json_stringify_nested")
+        let json_target = wasm_json_stringify_target(ctx,
+            ty, name == "__gw_json_stringify_nested")
         let json_func = ctx.fns[wasm_find_fn(ctx,
             json_target)]
         if wasm_find_enum(ctx, ty) >= 0 {
@@ -1445,24 +1548,31 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     if func.is_extern {
         if name == "puts" && len(func.param_types) == 1 &&
             func.param_types[0] == "str" && func.ret == "int" {
+            // The native char* crossing truncates at a NUL:
+            // puts prints up to it and answers that length
+            // plus the newline.
+            wasm_need_helper(ctx, "str_c_len")
             let tmp = wasm_temp(ctx, "i32")
+            let len_tmp = wasm_temp(ctx, "i32")
             return wasm_expr(ctx, args[0], "str") +
                 "    local.tee " + tmp + "\n" +
                 "    i32.const 4\n" +
                 "    i32.add\n" +
                 "    local.get " + tmp + "\n" +
-                "    i32.load\n" +
+                "    call $gw_str_c_len\n" +
+                "    local.tee " + len_tmp + "\n" +
                 "    call $print_str\n" +
-                "    local.get " + tmp + "\n" +
-                "    i32.load\n" +
+                "    local.get " + len_tmp + "\n" +
                 "    i64.extend_i32_u\n" +
                 "    i64.const 1\n" +
                 "    i64.add\n"
         }
         if name == "strlen" && len(func.param_types) == 1 &&
             func.param_types[0] == "str" && func.ret == "int" {
+            wasm_need_helper(ctx, "str_c_len")
             return wasm_expr(ctx, args[0], "str") +
-                "    i32.load\n    i64.extend_i32_u\n"
+                "    call $gw_str_c_len\n" +
+                "    i64.extend_i32_u\n"
         }
         if name == "atol" && len(func.param_types) == 1 &&
             func.param_types[0] == "str" && func.ret == "int" {
@@ -1487,7 +1597,9 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         }
         // General extern: a host import env.<name>. The
         // whitelist above is emulated only at its exact
-        // signature; anything else goes to the host.
+        // signature; anything else goes to the host, record
+        // parameters flattened to their leaves and a record
+        // return crossing back as one result per leaf.
         let fixed = func.rest ?
             len(func.param_types) - 1 :
             len(func.param_types)
@@ -1497,19 +1609,52 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         while i < len(args) {
             let aty = i < fixed ? func.param_types[i] :
                 wasm_infer(ctx, args[i], "")
-            params = append(params, wasm_wat_type(aty))
-            code += wasm_expr(ctx, args[i], aty)
-            i += 1
-        }
-        while i < fixed {
-            params = append(params,
-                wasm_wat_type(func.param_types[i]))
-            code += wasm_expr(ctx, func.defaults[i],
-                func.param_types[i])
+            if wasm_find_record(ctx, aty) >= 0 {
+                let empty_leaves: [str] = []
+                for leaf in wasm_extern_leaf_types(ctx, aty,
+                    empty_leaves) {
+                    params = append(params,
+                        wasm_wat_type(leaf))
+                }
+                let arg_tmp = wasm_temp(ctx, "i32")
+                code += wasm_expr(ctx, args[i], aty) +
+                    "    local.set " + arg_tmp + "\n" +
+                    wasm_extern_load_leaves(ctx, arg_tmp, aty)
+            } else {
+                params = append(params, wasm_wat_type(aty))
+                code += wasm_expr(ctx, args[i], aty)
+            }
             i += 1
         }
         if func.ret == "str" || func.ret == "bytes" {
             wasm_need_helper(ctx, "alloc")
+        }
+        if wasm_find_record(ctx, func.ret) >= 0 {
+            let empty_ret: [str] = []
+            let leaf_types = wasm_extern_leaf_types(ctx,
+                func.ret, empty_ret)
+            let results: [str] = []
+            let leaf_temps: [str] = []
+            for leaf in leaf_types {
+                results = append(results,
+                    wasm_wat_type(leaf))
+                leaf_temps = append(leaf_temps,
+                    wasm_temp(ctx, wasm_wat_type(leaf)))
+                if leaf == "str" || leaf == "bytes" {
+                    wasm_need_helper(ctx, "alloc")
+                }
+            }
+            let host = wasm_host_import(ctx, name,
+                join(params, " "), join(results, " "))
+            code += "    call " + host + "\n"
+            let ri = len(leaf_temps) - 1
+            while ri >= 0 {
+                code += "    local.set " + leaf_temps[ri] +
+                    "\n"
+                ri -= 1
+            }
+            return code + wasm_extern_build_record(ctx,
+                func.ret, leaf_temps, 0)
         }
         let host = wasm_host_import(ctx, name,
             join(params, " "),

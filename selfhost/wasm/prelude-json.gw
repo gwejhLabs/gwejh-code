@@ -33,21 +33,41 @@ fn wasm_prelude_json_source() -> str {
         "    ok: bool = true\n" +
         "}\n" +
         "\n" +
-        "fn json_null() -> Json { return Json{kind: 0} }\n" +
+        "fn json_null() -> Json {\n" +
+        "    return Json{kind: 0,\n" +
+        "        arr: __gw_json_bare_arr([]),\n" +
+        "        obj: __gw_json_bare_map({})}\n" +
+        "}\n" +
         "fn json_bool(value: bool) -> Json {\n" +
-        "    return Json{kind: 1, b: value}\n" +
+        "    return Json{kind: 1, b: value,\n" +
+        "        arr: __gw_json_bare_arr([]),\n" +
+        "        obj: __gw_json_bare_map({})}\n" +
         "}\n" +
         "fn json_int(value: int) -> Json {\n" +
-        "    return Json{kind: 2, i: value}\n" +
+        "    return Json{kind: 2, i: value,\n" +
+        "        arr: __gw_json_bare_arr([]),\n" +
+        "        obj: __gw_json_bare_map({})}\n" +
         "}\n" +
         "fn json_float(value: float) -> Json {\n" +
-        "    return Json{kind: 3, f: value}\n" +
+        "    return Json{kind: 3, f: value,\n" +
+        "        arr: __gw_json_bare_arr([]),\n" +
+        "        obj: __gw_json_bare_map({})}\n" +
         "}\n" +
         "fn json_str(value: str) -> Json {\n" +
-        "    return Json{kind: 4, s: value}\n" +
+        "    return Json{kind: 4, s: value,\n" +
+        "        arr: __gw_json_bare_arr([]),\n" +
+        "        obj: __gw_json_bare_map({})}\n" +
         "}\n" +
-        "fn json_array() -> Json { return Json{kind: 5} }\n"
-    out += "fn json_object() -> Json { return Json{kind: 6} }\n" +
+        "fn json_array() -> Json {\n" +
+        "    return Json{kind: 5,\n" +
+        "        arr: __gw_json_bare_arr([]),\n" +
+        "        obj: __gw_json_bare_map({})}\n" +
+        "}\n"
+    out += "fn json_object() -> Json {\n" +
+        "    return Json{kind: 6,\n" +
+        "        arr: __gw_json_bare_arr([]),\n" +
+        "        obj: __gw_json_bare_map({})}\n" +
+        "}\n" +
         "\n" +
         "fn json_push(doc: Json, value: Json) -> bool {\n" +
         "    if doc.kind != 5 { return false }\n" +
@@ -65,17 +85,18 @@ fn wasm_prelude_json_source() -> str {
         "\n" +
         "fn json_get(doc: Json, key: str) -> [Json] {\n" +
         "    if doc.kind == 6 && map_has(doc.obj, key) {\n" +
-        "        return [doc.obj[key]]\n" +
+        "        return __gw_json_bare_arr([doc.obj[key]])\n" +
         "    }\n" +
-        "    return []\n" +
+        "    return __gw_json_bare_arr([])\n" +
         "}\n" +
         "\n" +
         "fn json_at(doc: Json, index: int) -> [Json] {\n" +
         "    if doc.kind == 5 && index >= 0 &&\n" +
         "        index < len(doc.arr) {\n" +
-        "        return [doc.arr[index]]\n" +
+        "        return __gw_json_bare_arr(\n" +
+        "            [doc.arr[index]])\n" +
         "    }\n" +
-        "    return []\n" +
+        "    return __gw_json_bare_arr([])\n" +
         "}\n" +
         "\n" +
         "fn __gw_json_float_to_int(value: float,\n" +
@@ -206,10 +227,11 @@ fn wasm_prelude_json_source() -> str {
         "}\n" +
         "\n" +
         "\n" +
-        "// The native record repr of a Json value: arr and obj\n"
-    out += "// elements print as the bare placeholder \"record\", the\n" +
-        "// float keeps a trailing .0 on a bare integer, and the\n" +
-        "// string field prints raw.\n" +
+        "// The native record repr of a Json value: elements of\n"
+    out += "// a bare arr/obj print as the placeholder \"record\",\n" +
+        "// elements of a user arr/obj assigned into the fields\n" +
+        "// print as full reprs, the float keeps a trailing .0\n" +
+        "// on a bare integer, and the string field prints raw.\n" +
         "fn __gw_json_repr(doc: Json) -> str {\n" +
         "    let f_text = str(doc.f)\n" +
         "    if !contains(f_text, \".\") && !contains(f_text, \"e\") &&\n" +
@@ -220,7 +242,8 @@ fn wasm_prelude_json_source() -> str {
         "    let i = 0\n" +
         "    while i < len(doc.arr) {\n" +
         "        if i > 0 { arr_text += \", \" }\n" +
-        "        arr_text += \"record\"\n" +
+        "        arr_text += __gw_json_is_bare_arr(doc.arr) ?\n" +
+        "            \"record\" : __gw_json_repr(doc.arr[i])\n" +
         "        i += 1\n" +
         "    }\n" +
         "    arr_text += \"]\"\n" +
@@ -229,7 +252,9 @@ fn wasm_prelude_json_source() -> str {
         "    for key in doc.obj {\n" +
         "        if !first { obj_text += \", \" }\n" +
         "        first = false\n" +
-        "        obj_text += key + \": record\"\n" +
+        "        obj_text += key + \": \" +\n" +
+        "            (__gw_json_is_bare_map(doc.obj) ?\n" +
+        "            \"record\" : __gw_json_repr(doc.obj[key]))\n" +
         "    }\n" +
         "    obj_text += \"}\"\n" +
         "    return \"Json{kind: \" + str(doc.kind) + \", b: \" +\n" +
@@ -242,12 +267,17 @@ fn wasm_prelude_json_source() -> str {
         "    return json_escape(__gw_json_repr(doc))\n" +
         "}\n" +
         "\n" +
-        "// A Json value's own arr/obj container is bare natively:\n" +
-        "// its elements stringify as the quoted \"null\" and print\n" +
-        "// as the \"record\" placeholder, unlike a user container\n" +
-        "// of Json values. The emitter dispatches a direct\n" +
-        "// doc.arr/doc.obj argument to these helpers.\n"
-    out += "fn __gw_json_stringify_bare_arr(xs: [Json]) -> str {\n" +
+        "// A bare Json container (a Json value own arr/obj, an\n" +
+        "// alias of one, or a derived container that kept the\n" +
+        "// identity) stringifies its elements as the quoted\n" +
+        "// \"null\"; a user container of Json values stringifies\n" +
+        "// them as quoted reprs. The emitter dispatches every\n" +
+        "// [Json] / {str: Json} argument here and the bare\n" +
+        "// registry decides, as natively.\n"
+    out += "fn __gw_json_stringify_arr_json(xs: [Json]) -> str {\n" +
+        "    if !__gw_json_is_bare_arr(xs) {\n" +
+        "        return __gw_json_stringify_arr(xs)\n" +
+        "    }\n" +
         "    let out = \"[\"\n" +
         "    let i = 0\n" +
         "    while i < len(xs) {\n" +
@@ -258,7 +288,11 @@ fn wasm_prelude_json_source() -> str {
         "    return out + \"]\"\n" +
         "}\n" +
         "\n" +
-        "fn __gw_json_stringify_bare_map(values: {str: Json}) -> str {\n" +
+        "fn __gw_json_stringify_map_json(\n" +
+        "values: {str: Json}) -> str {\n" +
+        "    if !__gw_json_is_bare_map(values) {\n" +
+        "        return __gw_json_stringify_map(values)\n" +
+        "    }\n" +
         "    let out = \"{\"\n" +
         "    let first = true\n" +
         "    for key in values {\n" +
@@ -266,28 +300,6 @@ fn wasm_prelude_json_source() -> str {
         "        first = false\n" +
         "        out += json_escape(key) + \":\\\"null\\\"\"\n" +
         "    }\n" +
-        "    return out + \"}\"\n" +
-        "}\n" +
-        "\n" +
-        "fn __gw_json_bare_arr_text(xs: [Json]) -> str {\n" +
-        "    let out = \"[\"\n" +
-        "    let i = 0\n" +
-        "    while i < len(xs) {\n" +
-        "        if i > 0 { out += \", \" }\n" +
-        "        out += \"record\"\n" +
-        "        i += 1\n" +
-        "    }\n" +
-        "    return out + \"]\"\n" +
-        "}\n" +
-        "\n" +
-        "fn __gw_json_bare_map_text(values: {str: Json}) -> str {\n" +
-        "    let out = \"{\"\n" +
-        "    let first = true\n" +
-        "    for key in values {\n" +
-        "        if !first { out += \", \" }\n" +
-        "        first = false\n" +
-        "        out += key + \": record\"\n"
-    out += "    }\n" +
         "    return out + \"}\"\n" +
         "}\n" +
         "\n" +

@@ -1,0 +1,35 @@
+// Extern records with generic and inherited shapes, as
+// natively: a concrete generic record crosses by its
+// substituted fields as an argument and as a fresh result,
+// and an inherited record crosses ancestor fields first
+// with no hierarchy tag. Superset case: `gw wasm` refuses
+// it, so output compares against `gw run`; prints are
+// single-argument, bools through str(...).
+record Box[T] { v: T, w: T }
+record Div { quot: int, rem: int }
+record Pair[A, B] { x: A, y: B }
+record Name[T] { text: T }
+record C[T] { re: T, im: T }
+record Holder { b: Box[int] }
+record Base { x: int }
+record InheritedPair extends Base { y: int }
+extern fn ldiv(p: Box[int]) -> Box[int]
+extern fn lldiv(p: Pair[int, int], ...args: ptr) -> Div
+extern fn atol(s: Name[str]) -> int
+extern fn cabs(z: C[float]) -> float
+let arg = Box[int]{v: 17, w: 5}
+let result = ldiv(arg)
+print(result)
+print(arg)
+result.v = 99
+print(result)
+print(arg)
+print(lldiv(Pair[int, int]{x: 17, y: 5}))
+print(str(atol(Name[str]{text: "42"})) + " " +
+    str(cabs(C[float]{re: 3.0, im: 4.0})))
+let holder = Holder{b: Box[int]{v: 17, w: 5}}
+print(holder)
+print(str(holder.b.v == 17))
+let inherited = InheritedPair{x: 17, y: 5}
+print(inherited)
+print(str(inherited.x) + " " + str(inherited.y))

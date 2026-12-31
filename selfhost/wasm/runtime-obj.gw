@@ -53,83 +53,127 @@ locals: str) -> str {
         "    (local $out i32)" + locals + "\n"
 }
 
+// The array formatter body over $p/$out/$n/$i. A bare Json
+// container prints each element as the "record" placeholder;
+// a user container prints the element slot form.
+fn wasm_str_array_body(ctx: WasmCtx, elem: str,
+bare: bool) -> str {
+    let value = bare ? wasm_out_lit(ctx, "record") :
+        wasm_out_value(ctx,
+            wasm_elem_addr() + wasm_slot_load(elem), elem, true)
+    return "    i32.const " + str(wasm_literal(ctx, "[")) +
+        "\n" +
+        "    local.set $out\n" +
+        "    i32.const 0\n" +
+        "    local.set $i\n" +
+        "    local.get $p\n" +
+        "    i32.load\n" +
+        "    local.set $n\n" +
+        "    block $done\n" +
+        "      loop $each\n" +
+        "        local.get $i\n" +
+        "        local.get $n\n" +
+        "        i32.ge_u\n" +
+        "        br_if $done\n" +
+        "        local.get $i\n" +
+        "        if\n" +
+        wasm_out_lit(ctx, ", ") +
+        "        end\n" +
+        value +
+        "        local.get $i\n" +
+        "        i32.const 1\n" +
+        "        i32.add\n" +
+        "        local.set $i\n" +
+        "        br $each\n" +
+        "      end\n" +
+        "    end\n" +
+        wasm_out_lit(ctx, "]")
+}
+
+// The map formatter body, with the same bare distinction on
+// the value side; keys always print raw.
+fn wasm_str_map_body(ctx: WasmCtx, value: str,
+bare: bool) -> str {
+    let entry = "        local.get $p\n" +
+        "        local.get $i\n" +
+        "        call $gw_map_entry\n"
+    let shown = bare ? wasm_out_lit(ctx, "record") :
+        wasm_out_value(ctx,
+            entry + "        i32.const 8\n" +
+                "        i32.add\n" + wasm_slot_load(value),
+            value, true)
+    return "    i32.const " + str(wasm_literal(ctx, "{")) +
+        "\n" +
+        "    local.set $out\n" +
+        "    i32.const 0\n" +
+        "    local.set $i\n" +
+        "    local.get $p\n" +
+        "    i32.load\n" +
+        "    local.set $n\n" +
+        "    block $done\n" +
+        "      loop $each\n" +
+        "        local.get $i\n" +
+        "        local.get $n\n" +
+        "        i32.ge_u\n" +
+        "        br_if $done\n" +
+        "        local.get $i\n" +
+        "        if\n" +
+        wasm_out_lit(ctx, ", ") +
+        "        end\n" +
+        wasm_out_value(ctx, entry + "        i32.load\n",
+            "str", true) +
+        wasm_out_lit(ctx, ": ") +
+        shown +
+        "        local.get $i\n" +
+        "        i32.const 1\n" +
+        "        i32.add\n" +
+        "        local.set $i\n" +
+        "        br $each\n" +
+        "      end\n" +
+        "    end\n" +
+        wasm_out_lit(ctx, "}")
+}
+
 // $gw_str_<ty> / $gw_slot_<ty>: the formatter for one type.
 fn wasm_str_helper(ctx: WasmCtx, ty: str, slot: bool) -> str {
     if wasm_is_array(ty) {
         let elem = wasm_elem_type(ty)
-        let out = wasm_str_helper_head(ctx, ty, slot,
-            " (local $n i32) (local $i i32)") +
-            "    i32.const " + str(wasm_literal(ctx, "[")) +
-            "\n" +
-            "    local.set $out\n" +
-            "    local.get $p\n" +
-            "    i32.load\n" +
-            "    local.set $n\n" +
-            "    block $done\n" +
-            "      loop $each\n" +
-            "        local.get $i\n" +
-            "        local.get $n\n" +
-            "        i32.ge_u\n" +
-            "        br_if $done\n" +
-            "        local.get $i\n" +
-            "        if\n" +
-            wasm_out_lit(ctx, ", ") +
-            "        end\n" +
-            wasm_out_value(ctx,
-                wasm_elem_addr() + wasm_slot_load(elem),
-                elem, true) +
-            "        local.get $i\n" +
-            "        i32.const 1\n" +
-            "        i32.add\n" +
-            "        local.set $i\n" +
-            "        br $each\n" +
-            "      end\n" +
-            "    end\n" +
-            wasm_out_lit(ctx, "]") +
+        let head = wasm_str_helper_head(ctx, ty, slot,
+            " (local $n i32) (local $i i32)")
+        if wasm_is_bare_container_type(ctx, ty) {
+            wasm_need_helper(ctx, "bare")
+            return head +
+                "    local.get $p\n" +
+                "    call $gw_bare_has\n" +
+                "    if\n" +
+                wasm_str_array_body(ctx, elem, true) +
+                "    else\n" +
+                wasm_str_array_body(ctx, elem, false) +
+                "    end\n" +
+                "    local.get $out)\n"
+        }
+        return head + wasm_str_array_body(ctx, elem, false) +
             "    local.get $out)\n"
-        return out
     }
     if wasm_is_map(ty) {
         let value = wasm_map_value_type(ty)
         wasm_need_helper(ctx, "map")
-        let entry = "        local.get $p\n" +
-            "        local.get $i\n" +
-            "        call $gw_map_entry\n"
-        let out = wasm_str_helper_head(ctx, ty, slot,
-            " (local $n i32) (local $i i32)") +
-            "    i32.const " + str(wasm_literal(ctx, "{")) +
-            "\n" +
-            "    local.set $out\n" +
-            "    local.get $p\n" +
-            "    i32.load\n" +
-            "    local.set $n\n" +
-            "    block $done\n" +
-            "      loop $each\n" +
-            "        local.get $i\n" +
-            "        local.get $n\n" +
-            "        i32.ge_u\n" +
-            "        br_if $done\n" +
-            "        local.get $i\n" +
-            "        if\n" +
-            wasm_out_lit(ctx, ", ") +
-            "        end\n" +
-            wasm_out_value(ctx, entry + "        i32.load\n",
-                "str", true) +
-            wasm_out_lit(ctx, ": ") +
-            wasm_out_value(ctx,
-                entry + "        i32.const 8\n" +
-                    "        i32.add\n" + wasm_slot_load(value),
-                value, true) +
-            "        local.get $i\n" +
-            "        i32.const 1\n" +
-            "        i32.add\n" +
-            "        local.set $i\n" +
-            "        br $each\n" +
-            "      end\n" +
-            "    end\n" +
-            wasm_out_lit(ctx, "}") +
+        let head = wasm_str_helper_head(ctx, ty, slot,
+            " (local $n i32) (local $i i32)")
+        if wasm_is_bare_container_type(ctx, ty) {
+            wasm_need_helper(ctx, "bare")
+            return head +
+                "    local.get $p\n" +
+                "    call $gw_bare_has\n" +
+                "    if\n" +
+                wasm_str_map_body(ctx, value, true) +
+                "    else\n" +
+                wasm_str_map_body(ctx, value, false) +
+                "    end\n" +
+                "    local.get $out)\n"
+        }
+        return head + wasm_str_map_body(ctx, value, false) +
             "    local.get $out)\n"
-        return out
     }
     let record_at = wasm_find_record(ctx, ty)
     if record_at >= 0 {

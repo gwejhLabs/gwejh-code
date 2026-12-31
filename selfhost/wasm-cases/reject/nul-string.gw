@@ -1,3 +1,0 @@
-// A NUL byte in a string literal: gw run accepts it, the
-// Wasm backend refuses it by name.
-print(len("a\0b"))

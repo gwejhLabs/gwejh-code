@@ -151,8 +151,10 @@ fn wasm_std_source_jsonpath() -> str {
         "    obj: {str: Json}\n" +
         "}\n" +
         "fn gw_json_new(kind: int) -> Json {\n" +
-        "    let empty_arr: [Json] = []\n" +
-        "    let empty_obj: {str: Json} = {}\n" +
+        "    let empty_arr: [Json] =\n" +
+        "        __gw_json_bare_arr([])\n" +
+        "    let empty_obj: {str: Json} =\n" +
+        "        __gw_json_bare_map({})\n" +
         "    return Json{kind: kind, b: false, i: 0, f: 0.0, s: \"\",\n" +
         "        arr: empty_arr, obj: empty_obj}\n" +
         "}\n" +
@@ -199,17 +201,16 @@ fn wasm_std_source_jsonpath() -> str {
         "}\n" +
         "fn json_get(obj: Json, key: str) -> [Json] {\n" +
         "    if obj.kind != 6 || !map_has(obj.obj, key) {\n" +
-        "        let empty: [Json] = []\n" +
-        "        return empty\n" +
+        "        return __gw_json_bare_arr([])\n" +
         "    }\n" +
-        "    return [map_get(obj.obj, key, gw_json_new(0))]\n" +
+        "    return __gw_json_bare_arr(\n" +
+        "        [map_get(obj.obj, key, gw_json_new(0))])\n" +
         "}\n" +
         "fn json_at(arr: Json, index: int) -> [Json] {\n" +
         "    if arr.kind != 5 || index < 0 || index >= len(arr.arr) {\n" +
-        "        let empty: [Json] = []\n" +
-        "        return empty\n" +
+        "        return __gw_json_bare_arr([])\n" +
         "    }\n" +
-        "    return [arr.arr[index]]\n" +
+        "    return __gw_json_bare_arr([arr.arr[index]])\n" +
         "}\n" +
         "fn json_as_str_or(j: Json, fallback: str) -> str {\n" +
         "    return j.kind == 4 ? j.s : fallback\n" +

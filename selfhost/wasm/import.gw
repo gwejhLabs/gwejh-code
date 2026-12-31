@@ -478,10 +478,8 @@ fn wasm_collect_refs(node: Node, refs: [str]) -> [str] {
                 "__gw_json_stringify_null",
                 "__gw_json_stringify_quoted_null",
                 "__gw_json_stringify_json_repr",
-                "__gw_json_stringify_bare_arr",
-                "__gw_json_stringify_bare_map",
-                "__gw_json_bare_arr_text",
-                "__gw_json_bare_map_text",
+                "__gw_json_stringify_arr_json",
+                "__gw_json_stringify_map_json",
                 "__gw_json_repr",
                 "json_escape"]
             for helper in helpers {
@@ -540,6 +538,51 @@ fn wasm_decl_referenced(decl: Node, refs: [str]) -> bool {
     return wasm_list_has(refs, name)
 }
 
+// Whether a Json record declaration in the loaded program
+// has the native/prelude shape (kind/b/i/f/s/arr/obj), as
+// opposed to a user record sharing the name. Printing a
+// native Json (nested included) runs __gw_json_repr, so
+// the reachable pass seeds it only for that shape.
+fn wasm_loader_json_shape(loader: WasmLoader) -> bool {
+    let decls: [Node] = []
+    for decl in loader.entry { decls = append(decls, decl) }
+    for decl in loader.imported {
+        decls = append(decls, decl)
+    }
+    for decl in decls {
+        if decl.kind != "record" ||
+            wasm_generic_name_part(wasm_rest(decl)) !=
+                "Json" {
+            continue
+        }
+        let names = ["kind", "b", "i", "f", "s", "arr",
+            "obj"]
+        let types = ["int", "bool", "int", "float", "str",
+            "[Json]", "{str: Json}"]
+        let fields: [Node] = []
+        for kid in decl.kids {
+            if kid.kind == "field" {
+                fields = append(fields, kid)
+            }
+        }
+        if len(fields) != len(names) { return false }
+        let i = 0
+        while i < len(names) {
+            let rest = wasm_rest(fields[i])
+            let space = index_of(rest, " ")
+            if space < 0 ||
+                substr(rest, 0, space) != names[i] ||
+                trim(substr(rest, space + 1,
+                    len(rest))) != types[i] {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+    return false
+}
+
 // The imported declarations reachable from the entry program.
 fn wasm_kept_imports(loader: WasmLoader) -> [Node] {
     let refs: [str] = []
@@ -562,6 +605,15 @@ fn wasm_kept_imports(loader: WasmLoader) -> [Node] {
         if wasm_list_has(refs, "parse_float_try") &&
             !wasm_list_has(refs, "gw_wasm_parse_float_try") {
             refs = append(refs, "gw_wasm_parse_float_try")
+            progress = true
+        }
+        // Printing a native Json value, nested in a user
+        // container included, runs the prelude repr; seed
+        // it whenever the Json record is in play.
+        if wasm_list_has(refs, "Json") &&
+            !wasm_list_has(refs, "__gw_json_repr") &&
+            wasm_loader_json_shape(loader) {
+            refs = append(refs, "__gw_json_repr")
             progress = true
         }
         let i = 0

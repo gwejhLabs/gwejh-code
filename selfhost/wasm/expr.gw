@@ -128,12 +128,30 @@ want: str) -> str {
             let out = "    i32.const 0\n" +
                 "    call $gw_arr_alloc\n" +
                 "    local.set " + tmp + "\n"
+            let single_spread = len(node.kids) == 1 &&
+                node.kids[0].kind == "spread" &&
+                wasm_is_bare_container_type(ctx, ty)
+            let src_tmp = single_spread ?
+                wasm_temp(ctx, "i32") : ""
             for kid in node.kids {
                 if kid.kind == "spread" {
-                    out += "    local.get " + tmp + "\n" +
-                        wasm_expr(ctx, kid.kids[0], ty) +
-                        "    call $gw_arr_concat\n" +
-                        "    local.set " + tmp + "\n"
+                    if single_spread {
+                        out += wasm_expr(ctx, kid.kids[0],
+                            ty) +
+                            "    local.set " + src_tmp +
+                            "\n" +
+                            "    local.get " + tmp + "\n" +
+                            "    local.get " + src_tmp +
+                            "\n" +
+                            "    call $gw_arr_concat\n" +
+                            "    local.set " + tmp + "\n"
+                    } else {
+                        out += "    local.get " + tmp +
+                            "\n" +
+                            wasm_expr(ctx, kid.kids[0], ty) +
+                            "    call $gw_arr_concat\n" +
+                            "    local.set " + tmp + "\n"
+                    }
                 } else {
                     out += "    local.get " + tmp + "\n" +
                         wasm_expr(ctx, kid, elem) +
@@ -141,6 +159,13 @@ want: str) -> str {
                         "    call $gw_arr_append\n" +
                         "    local.set " + tmp + "\n"
                 }
+            }
+            if single_spread {
+                // A lone spread keeps the source container
+                // identity, as natively; a mixed literal is
+                // a user container.
+                return out +
+                    wasm_bare_preserve(ctx, src_tmp, tmp)
             }
             return out + "    local.get " + tmp + "\n"
         }
@@ -173,13 +198,21 @@ want: str) -> str {
             } else {
                 wasm_need_helper(ctx, "arr_slice")
                 let tmp = wasm_temp(ctx, "i32")
-                return wasm_expr(ctx, node.kids[0], "") +
+                let out = wasm_expr(ctx, node.kids[0], "") +
                     "    local.set " + tmp + "\n" +
                     "    local.get " + tmp + "\n" + lo +
                     "    local.get " + tmp + "\n" +
                     "    i32.load\n" +
                     "    i64.extend_i32_u\n" +
                     "    call $gw_arr_slice\n"
+                if wasm_is_bare_container_type(ctx,
+                    base_ty) {
+                    let out_tmp = wasm_temp(ctx, "i32")
+                    return out +
+                        "    local.set " + out_tmp + "\n" +
+                        wasm_bare_preserve(ctx, tmp, out_tmp)
+                }
+                return out
             }
         } else {
             hi = wasm_expr(ctx, node.kids[2], "")
@@ -206,6 +239,15 @@ want: str) -> str {
                 "    call $gw_bytes_slice\n"
         }
         wasm_need_helper(ctx, "arr_slice")
+        if wasm_is_bare_container_type(ctx, base_ty) {
+            let src_tmp = wasm_temp(ctx, "i32")
+            let out_tmp = wasm_temp(ctx, "i32")
+            return wasm_expr(ctx, node.kids[0], "") +
+                "    local.tee " + src_tmp + "\n" + lo + hi +
+                "    call $gw_arr_slice\n" +
+                "    local.set " + out_tmp + "\n" +
+                wasm_bare_preserve(ctx, src_tmp, out_tmp)
+        }
         return wasm_expr(ctx, node.kids[0], "") + lo + hi +
             "    call $gw_arr_slice\n"
     }

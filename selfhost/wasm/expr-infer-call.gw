@@ -22,6 +22,11 @@ fn wasm_fn_wat_name(name: str) -> str {
 // is "T!", never "(T, str)!", so type equality is text
 // equality after canonicalising both sides once.
 fn wasm_canon_type(ty: str) -> str {
+    if starts_with(ty, "ptr[") && ends_with(ty, "]") {
+        // A typed pointer crosses and prints as the plain
+        // ptr, as natively at the FFI boundary.
+        return "ptr"
+    }
     if wasm_is_array(ty) {
         return "[" + wasm_canon_type(wasm_elem_type(ty)) + "]"
     }
@@ -269,11 +274,19 @@ fn wasm_ptr_builtin(name: str) -> str {
 // null, matching the native forms.
 fn wasm_json_stringify_target(ctx: WasmCtx, ty: str,
 nested: bool) -> str {
-    if ty == "Json" {
+    if ty == "Json" && wasm_is_json_record(ctx) {
         // A Json inside a user container stringifies as
         // its quoted record repr, not structurally.
         return nested ? "__gw_json_stringify_json_repr" :
             "__gw_json_stringify_json"
+    }
+    if wasm_is_bare_container_type(ctx, ty) {
+        // A bare Json container stringifies its elements
+        // as the quoted "null"; a user container as their
+        // quoted reprs. The helper asks the bare registry.
+        return ty == "[Json]" ?
+            "__gw_json_stringify_arr_json" :
+            "__gw_json_stringify_map_json"
     }
     if ty == "int" || wasm_find_enum(ctx, ty) >= 0 {
         return "__gw_json_stringify_int"
@@ -314,34 +327,6 @@ nested: bool) -> str {
     }
     return wasm_instantiate_fn(ctx,
         ctx.gen_fns[template_at], [arg])
-}
-
-// The bare-container helper for a direct doc.arr or
-// doc.obj argument (a Json value's own container is bare
-// natively), or "" for any other argument shape. With
-// text true the print/str placeholder form is answered.
-fn wasm_json_bare_field(ctx: WasmCtx, node: Node) -> str {
-    return wasm_json_bare_field_text(ctx, node, false)
-}
-
-fn wasm_json_bare_field_text(ctx: WasmCtx, node: Node,
-text: bool) -> str {
-    if node.kind != "field" || len(node.kids) != 1 {
-        return ""
-    }
-    let field = wasm_rest(node)
-    if field != "arr" && field != "obj" {
-        return ""
-    }
-    if wasm_infer(ctx, node.kids[0], "") != "Json" {
-        return ""
-    }
-    if field == "arr" {
-        return text ? "__gw_json_bare_arr_text" :
-            "__gw_json_stringify_bare_arr"
-    }
-    return text ? "__gw_json_bare_map_text" :
-        "__gw_json_stringify_bare_map"
 }
 
 fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
@@ -874,6 +859,27 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
         }
         return "str"
     }
+    if (name == "__gw_json_bare_arr" ||
+        name == "__gw_json_is_bare_arr") &&
+        wasm_find_fn(ctx, name) < 0 {
+        if len(args) != 1 ||
+            wasm_infer(ctx, args[0], "[Json]") != "[Json]" {
+            return wasm_fail(name + " needs [Json]")
+        }
+        return starts_with(name, "__gw_json_is_") ?
+            "bool" : "[Json]"
+    }
+    if (name == "__gw_json_bare_map" ||
+        name == "__gw_json_is_bare_map") &&
+        wasm_find_fn(ctx, name) < 0 {
+        if len(args) != 1 ||
+            wasm_infer(ctx, args[0], "{str:Json}") !=
+                "{str:Json}" {
+            return wasm_fail(name + " needs {str: Json}")
+        }
+        return starts_with(name, "__gw_json_is_") ?
+            "bool" : "{str:Json}"
+    }
     if (name == "json_stringify" ||
         name == "__gw_json_stringify_nested" ||
         name == "__gw_json_float_raw") &&
@@ -897,10 +903,8 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
         if ty == "void" || !wasm_supported_type(ctx, ty) {
             return wasm_fail("json_stringify of " + ty)
         }
-        if wasm_json_bare_field(ctx, args[0]) == "" {
-            wasm_json_stringify_target(ctx, ty,
-                name == "__gw_json_stringify_nested")
-        }
+        wasm_json_stringify_target(ctx, ty,
+            name == "__gw_json_stringify_nested")
         return "str"
     }
     let generic_target = wasm_generic_call_target(ctx, node)
@@ -935,7 +939,7 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
             let want_ty = i < fixed ? func.param_types[i] :
                 wasm_infer(ctx, args[i], "")
             let got = wasm_infer(ctx, args[i], want_ty)
-            if got != "int" && got != "float" &&
+            if i >= fixed && got != "int" && got != "float" &&
                 got != "bool" && got != "str" &&
                 got != "bytes" && got != "ptr" {
                 return wasm_fail("argument " + str(i + 1) +
@@ -947,12 +951,38 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
                     " of '" + name + "': expected " + want_ty +
                     ", got " + got)
             }
+            if i < fixed &&
+                wasm_find_record(ctx, want_ty) >= 0 &&
+                got != want_ty {
+                return wasm_fail("argument " + str(i + 1) +
+                    " of  + name + : expected exact " +
+                    want_ty + ", got " + got)
+            }
             i += 1
         }
         return func.ret
     }
     wasm_check_call_args_rest(ctx, name, args,
         func.param_types, func.has_default, func.rest)
+    if func.is_extern {
+        // A record argument crosses by its exact declared
+        // shape; a subtype object carries a hierarchy tag
+        // slot the flattened leaves do not expect.
+        let i = 0
+        while i < len(args) && i < len(func.param_types) {
+            let want_ty = func.param_types[i]
+            if wasm_find_record(ctx, want_ty) >= 0 {
+                let got = wasm_infer(ctx, args[i], want_ty)
+                if got != want_ty {
+                    return wasm_fail("argument " +
+                        str(i + 1) + " of  + name +
+                        : expected exact " + want_ty +
+                        ", got " + got)
+                }
+            }
+            i += 1
+        }
+    }
     if func.ret == "" {
         return wasm_fail("return type of '" + name +
             "' (annotate it)")

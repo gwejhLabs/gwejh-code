@@ -71,7 +71,13 @@
 // throw is captured for await to rethrow. throw/catch/
 // finally,
 // extern functions (libc whitelist emulated, others host
-// imports env.<name>), the ptr builtins over linear memory
+// imports env.<name> with record parameters flattened to
+// leaf fields and record returns as one result per leaf;
+// an extern callback is refused by name), length-prefixed
+// NUL str values with truncation only at the extern C
+// boundary, Json printing nested in containers with bare
+// arr/obj alias identity preserved, the ptr builtins over
+// linear memory
 // (ptr_alloc is the native calloc over the bump heap,
 // ptr_free a no-op, reads/writes at ptr + offset in the
 // native widths, str_ptr/ptr_str through a NUL-terminated
@@ -407,9 +413,12 @@ fn wasm_literal(ctx: WasmCtx, value: str) -> int {
 
 // The value of a str node: its text is the dump form
 // `str "..."` with the escapes escape_str wrote, so decode them
-// back to bytes. A NUL byte is refused: the C runtime this
-// compiler is itself emitted through cannot carry one in a str
-// reliably (the same known limit the C emitter documents).
+// back to bytes. A NUL byte decodes through chr(0): str values
+// are length-prefixed end to end (literal, const, template,
+// and runtime-built alike), and the data segment below writes
+// it as a hex escape, so the byte survives exactly as natively.
+// Only the extern C boundary truncates at it (puts/strlen and
+// the host getenv/printf), as the native char* crossing does.
 fn wasm_str_value(node: Node) -> str {
     let text = node.text
     if len(text) < 6 {
@@ -430,9 +439,8 @@ fn wasm_str_value(node: Node) -> str {
             else if e == 116 { out += "\t" }
             else if e == 34 { out += "\"" }
             else if e == 92 { out += "\\" }
-            else if e == 48 {
-                return wasm_fail("string literal with a NUL byte")
-            } else {
+            else if e == 48 { out += chr(0) }
+            else {
                 out += str(data[i + 1:i + 2])
             }
             i += 2
@@ -568,5 +576,11 @@ params: str, result: str) -> str {
     }
     let suffix = params == "" ? "" :
         "_" + replace(params, " ", "_")
+    if index_of(result, " ") >= 0 {
+        // A record-returning extern imports once per
+        // flattened result list; keep its WAT name apart
+        // from a scalar return of the same name/params.
+        suffix += "_to_" + replace(result, " ", "_")
+    }
     return "$host_" + name + suffix
 }

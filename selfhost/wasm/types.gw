@@ -501,3 +501,64 @@ fn wasm_type_tag(ty: str) -> str {
     return "named_" + ty
 }
 
+
+// Whether a type crosses an extern host import: the scalar
+// set, plus a plain/generic/inherited record whose fields
+// cross recursively (ancestor fields first, as natively).
+// An interface/trait, a recursive record, and any field
+// outside the scalar/record set (array, map, optional,
+// result, tuple, fn, enum, bytes, future, channel) have no
+// host equivalent. bytes crosses only as a top-level
+// parameter/return, as before, never as a record field.
+// Seen carries the records on the current path; the check
+// runs at collect time, before hierarchy flattening, so it
+// walks the parent chain itself.
+fn wasm_extern_type_ok(ctx: WasmCtx, ty: str,
+seen: [str], top: bool) -> bool {
+    if ty == "int" || ty == "float" || ty == "bool" ||
+        ty == "str" || ty == "ptr" {
+        return true
+    }
+    if top && ty == "bytes" { return true }
+    let pos_at = wasm_find_record(ctx, ty)
+    if pos_at < 0 { return false }
+    let record = ctx.records[pos_at]
+    if record.parent == "__iface__" { return false }
+    if wasm_list_has(seen, ty) { return false }
+    let next_seen = append(seen, ty)
+    if record.parent != "" {
+        if !wasm_extern_type_ok(ctx, record.parent,
+            next_seen, false) {
+            return false
+        }
+    }
+    for field_ty in record.field_types {
+        if !wasm_extern_type_ok(ctx, field_ty, next_seen,
+            false) {
+            return false
+        }
+    }
+    return true
+}
+
+// The flattened leaf types of an extern parameter/return
+// type, depth-first in field order (ancestor fields first
+// after hierarchy flattening, which has run by call time).
+// A scalar is its own one leaf; a record is its fields
+// leaves, so a single-field record crosses like its field,
+// as natively.
+fn wasm_extern_leaf_types(ctx: WasmCtx, ty: str,
+out: [str]) -> [str] {
+    let pos_at = wasm_find_record(ctx, ty)
+    if pos_at < 0 { return append(out, ty) }
+    let record = ctx.records[pos_at]
+    for field_ty in record.field_types {
+        out = wasm_extern_leaf_types(ctx, field_ty, out)
+    }
+    return out
+}
+
+fn wasm_extern_leaf_count(ctx: WasmCtx, ty: str) -> int {
+    let empty: [str] = []
+    return len(wasm_extern_leaf_types(ctx, ty, empty))
+}

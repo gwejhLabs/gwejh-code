@@ -276,9 +276,16 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
 // the symbol). The host ABI carries int as i64, float as
 // f64, and bool/str/bytes/ptr as i32 (str/bytes a pointer to
 // the length-prefixed layout, allocated with the exported
-// gw_alloc when the host returns one). A variadic extern
-// imports once per call-site arity. Types outside that set
-// are refused by name.
+// gw_alloc when the host returns one). A record parameter
+// flattens depth-first to its leaf fields in declaration
+// order (ancestor fields first, a single-field record like
+// its field), and a record return crosses back as one
+// result value per leaf, from which the caller builds a
+// fresh record graph, exactly the native by-value shape.
+// A variadic extern imports once per call-site arity.
+// Types outside that set (an interface, a recursive record,
+// a callback, an array field, and so on) are refused by
+// name.
 fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
     let rest = wasm_rest(node)
     let parts = split(rest, " ")
@@ -314,9 +321,9 @@ fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
     }
     if ret == "" { ret = "void" }
     let sig = join(param_types, ",") + "->" + ret
-    let host_ok = ret == "int" || ret == "float" ||
-        ret == "bool" || ret == "str" || ret == "bytes" ||
-        ret == "ptr" || ret == "void"
+    let empty_seen: [str] = []
+    let host_ok = ret == "void" ||
+        wasm_extern_type_ok(ctx, ret, empty_seen, true)
     let pi = 0
     while pi < len(param_types) {
         let pty = param_types[pi]
@@ -324,8 +331,7 @@ fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
             wasm_is_array(pty) {
             pty = wasm_elem_type(pty)
         }
-        if pty != "int" && pty != "float" && pty != "bool" &&
-            pty != "str" && pty != "bytes" && pty != "ptr" {
+        if !wasm_extern_type_ok(ctx, pty, empty_seen, true) {
             host_ok = false
         }
         pi += 1

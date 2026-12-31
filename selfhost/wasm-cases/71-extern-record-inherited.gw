@@ -1,0 +1,24 @@
+// Extern records with hierarchy shapes, as natively: an
+// inherited record crosses ancestor fields first with no
+// hierarchy tag, a concrete record implementing an
+// interface crosses by its fields, and a typed ptr
+// parameter crosses as the plain ptr. Superset case: `gw wasm`
+// refuses it, so output compares against `gw run`; prints
+// are single-argument.
+record Base { x: int }
+record Pair extends Base { y: int }
+record Div { quot: int, rem: int }
+interface Speaker { fn speak() -> str }
+record Dog implements Speaker {
+    name: str,
+    fn speak() -> str = "woof"
+}
+record Name { text: str }
+record Boxed { p: ptr }
+extern fn ldiv(p: Pair) -> Div
+extern fn atol(s: Name) -> int
+extern fn strlen(s: Boxed) -> int
+extern fn typed(p: ptr[int]) -> int
+print(ldiv(Pair{x: 17, y: 5}))
+print(atol(Name{text: Dog{name: "42"}.name}))
+print(strlen(Boxed{p: str_ptr("halo")}))

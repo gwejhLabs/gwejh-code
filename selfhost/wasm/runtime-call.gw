@@ -14,6 +14,7 @@ import "../parselib.gw"
 import "ctx.gw"
 import "types.gw"
 import "runtime.gw"
+import "runtime-bare.gw"
 import "runtime-float.gw"
 import "runtime-arr.gw"
 import "runtime-map.gw"
@@ -312,6 +313,7 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
     if wasm_list_has(ctx.helpers, "i64_to_str") ||
         wasm_list_has(ctx.helpers, "str_concat") ||
         wasm_list_has(ctx.helpers, "arr") ||
+        wasm_list_has(ctx.helpers, "bare") ||
         wasm_list_has(ctx.helpers, "map") {
         wasm_need_helper(ctx, "alloc")
     }
@@ -327,6 +329,12 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
     }
     if wasm_list_has(ctx.helpers, "str_contains") {
         out += wasm_helper_str_contains()
+    }
+    if wasm_list_has(ctx.helpers, "str_c_len") {
+        out += wasm_helper_str_c_len()
+    }
+    if wasm_list_has(ctx.helpers, "bare") {
+        out += wasm_helper_bare()
     }
     if wasm_list_has(ctx.helpers, "i64_to_str") {
         out += wasm_helper_i64_to_str()

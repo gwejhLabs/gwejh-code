@@ -952,7 +952,7 @@ function httpRequest(method, url, body, ctype, timeoutMs) {
   return ptr;
 }
 function printfHost(fmtPtr, ...args) {
-  const fmt = readStr(fmtPtr);
+  const fmt = readCStr(fmtPtr);
   let ai = 0;
   const out = fmt.replace(
     /%([-+ 0#]*)(\d+)?(?:\.(\d+))?(ll|l)?([difgsc%])/g,
@@ -960,7 +960,7 @@ function printfHost(fmtPtr, ...args) {
       if (conv === "%") return "%";
       const arg = args[ai++];
       let text;
-      if (conv === "s") text = readStr(arg);
+      if (conv === "s") text = readCStr(arg);
       else if (conv === "c") text = String.fromCharCode(
         Number(arg) & 0xff);
       else if (conv === "f") text = Number(arg).toFixed(
@@ -1722,7 +1722,7 @@ const env = {
     fs.writeSync(1,
       Buffer.from(m.subarray(ptr, ptr + len)).toString("utf8") + "\n");
   },
-  getenv: (ptr) => allocStr(process.env[readStr(ptr)] || ""),
+  getenv: (ptr) => allocStr(process.env[readCStr(ptr)] || ""),
   printf: printfHost,
   http_get: (url, timeout) =>
     httpRequest("GET", readStr(url), "", "", timeout),
@@ -1999,19 +1999,87 @@ const env = {
   // Subprocess host (see RUN_CMD_HELPER above).
   run_cmd: runCmdHost,
 };
+// Known libc externs at the flattened record ABI: a record
+// parameter arrives as its leaf values and a record return
+// leaves as one result per leaf, so ldiv/lldiv/div answer
+// [quot, rem], conj [re, -im], and strerror the message
+// pointer (a single-field record return is that one leaf).
+// Single-field record parameters arrive as the field itself:
+// atol over a str field, labs/abs over a bool/int field,
+// strlen over a ptr field (a raw NUL-terminated address),
+// puts over a str field (length-prefixed, truncated at a
+// NUL as the native char* crossing does).
+const STRERROR = {
+  0: "Success", 1: "Operation not permitted",
+  2: "No such file or directory", 3: "No such process",
+  4: "Interrupted system call", 5: "Input/output error",
+  9: "Bad file descriptor", 11: "Resource temporarily unavailable",
+  12: "Cannot allocate memory", 13: "Permission denied",
+  20: "Not a directory", 21: "Is a directory",
+  22: "Invalid argument", 24: "Too many open files",
+  28: "No space left on device", 32: "Broken pipe",
+  36: "File name too long", 39: "Directory not empty",
+  110: "Connection timed out", 111: "Connection refused",
+};
+const KNOWN_EXTERN = {
+  ldiv: (a, b) => [a / b, a % b],
+  lldiv: (a, b) => [a / b, a % b],
+  div: (a, b) => [a / b, a % b],
+  cabs: (re, im) => [Math.hypot(re, im)],
+  conj: (re, im) => [re, -im],
+  creal: (re, im) => [re],
+  cimag: (re, im) => [im],
+  strerror: (n) => [allocStr(
+    STRERROR[Number(n)] || "Unknown error " + n)],
+  atol: (ptr) => {
+    const match = /^\s*[+-]?\d+/.exec(readCStr(ptr));
+    return [match ? BigInt(match[0].trim()) : 0n];
+  },
+  labs: (v) => [typeof v === "bigint"
+    ? (v < 0n ? -v : v) : BigInt(Math.abs(Number(v)))],
+  abs: (v) => [typeof v === "bigint"
+    ? (v < 0n ? -v : v) : BigInt(Math.abs(Number(v)))],
+  strlen: (ptr) => {
+    const m = mem();
+    let n = 0;
+    while (ptr + n < m.length && m[ptr + n] !== 0) n++;
+    return [BigInt(n)];
+  },
+  puts: (ptr) => {
+    const text = readCStr(ptr);
+    fs.writeSync(1, text + "\n");
+    return [BigInt(Buffer.byteLength(text) + 1)];
+  },
+};
 // Any other env import (a general extern) gets a stub of the
-// right shape: a known libm name computes, anything else
-// returns zero. A real host provides the symbol; this host
-// only has to let the module run deterministically.
+// right shape: a known libc/libm name computes, anything
+// else returns zero per result leaf. A real host provides
+// the symbol; this host only has to let the module run
+// deterministically.
 if (sharedMemory) env.memory = sharedMemory;
 for (const imp of imports) {
   if (env[imp.name]) continue;
+  if (KNOWN_EXTERN[imp.name]) {
+    const known = KNOWN_EXTERN[imp.name];
+    env[imp.name] = (...args) => {
+      const out = known(...args);
+      if (imp.results.length === 0) return undefined;
+      if (imp.results.length === 1) return out[0];
+      return out;
+    };
+    continue;
+  }
   if (MATH[imp.name]) {
     env[imp.name] = MATH[imp.name];
     continue;
   }
-  const result = imp.results[0];
-  env[imp.name] = () => result === "i64" ? 0n : 0;
+  env[imp.name] = () => {
+    const out = imp.results.map(
+      (result) => result === "i64" ? 0n : 0);
+    if (out.length === 0) return undefined;
+    if (out.length === 1) return out[0];
+    return out;
+  };
 }
 WebAssembly.instantiate(bytes, { env })
   .then(async ({ instance: inst }) => {

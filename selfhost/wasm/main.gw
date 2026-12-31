@@ -355,6 +355,9 @@ fn wasm_program(entry_path: str) -> str {
         let parts = split(entry, "|")
         let suffix = parts[1] == "" ? "" :
             "_" + replace(parts[1], " ", "_")
+        if index_of(parts[2], " ") >= 0 {
+            suffix += "_to_" + replace(parts[2], " ", "_")
+        }
         imports += "  (import \"env\" \"" + parts[0] +
             "\" (func $host_" + parts[0] + suffix
         if parts[1] != "" {
