@@ -47,8 +47,9 @@
 # Json printing with bare arr/obj alias identity, and
 # extern callbacks crossing as the closure pointer through
 # the exported function-pointer table, the host running
-# qsort/bsearch/atexit over it with the native
-# one-slot-per-extern-parameter semantics)
+# qsort/bsearch/atexit over it with the native reentrant
+# semantics: distinct handlers, atexit last-registered
+# first)
 # are refused by `gw wasm`, so they are compared against
 # `gw run` instead, and the script fails if `gw wasm` starts
 # accepting one (fold it into the main corpus then). Their
@@ -324,7 +325,8 @@ cmp -s "$work/https-stub.expected" "$work/https-stub.out" \
 echo "ok $https_f (validated https returns the clear stub err)"
 
 # The atexit process endings: a throwing handler (the
-# native uncaught line once per registration, exit 1),
+# native uncaught line, earlier handlers still run in
+# last-registered-first order, exit 1),
 # exit(code) running the handlers and keeping its code,
 # and a failing assert running them after the R011 line.
 # Stdout, stderr, and exit code all match gw run.

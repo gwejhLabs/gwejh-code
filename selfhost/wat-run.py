@@ -52,10 +52,10 @@ as a record parameter or return of an extern itself does;
 the host_* entries below are host-provided symbols of
 that shape for the record-callback host case, each calling
 the callback once with the leaves it was handed, with
-the native one-slot-per-extern-parameter semantics (the
-last atexit handler registered runs for every registration,
-a nested qsort replaces the comparator the outer sort then
-keeps using). A comparator throw stops the sort/search and
+the native reentrant semantics (each atexit registration
+keeps its own handler and the handlers run last-registered
+first, as C atexit does; a nested qsort keeps its own
+comparator). A comparator throw stops the sort/search and
 propagates at the extern call site in-module; an atexit
 handler throw is the native uncaught line, exit 1, and the
 remaining registrations still run. Handlers also run on
@@ -1844,11 +1844,10 @@ function readFileOrNull(ptr) {
 // index into the exported gw_cb_table. Calling the table
 // entry with (closure, arguments...) runs the lambda (its
 // first parameter is the closure) or the named-function
-// wrapper. atexit/qsort/bsearch keep the native
-// one-closure-slot-per-extern-parameter semantics: the last
-// atexit handler registered runs once per registration, and
-// a nested qsort/bsearch replaces the comparator the outer
-// call keeps using. A comparator throw (gw_cb_uncaught
+// wrapper. atexit/qsort/bsearch keep the native reentrant
+// semantics: each atexit registration keeps its own handler
+// and the handlers run last-registered first (a stack), and
+// a nested qsort/bsearch keeps its own comparator. A comparator throw (gw_cb_uncaught
 // peeking nonzero) stops the sort/search at once so the
 // exception propagates at the extern call site in-module,
 // as natively; an atexit handler throw is reported as the
@@ -1856,11 +1855,8 @@ function readFileOrNull(ptr) {
 // still run. Handlers registered on a spawn Worker are not
 // run when the main thread ends the process (the registry
 // is per instance); that is the one atexit divergence.
-let atexitCount = 0;
-let atexitHandler = 0;
+const atexitHandlers = [];
 let atexitRunning = false;
-let qsortCmp = 0;
-let bsearchCmp = 0;
 function callCallback(closure, args) {
   const table = instance.exports.gw_cb_table;
   if (!table) {
@@ -1894,10 +1890,10 @@ function reportUncaught(msgPtr) {
 function runAtExitHandlers() {
   let threw = false;
   atexitRunning = true;
-  while (atexitCount > 0) {
-    atexitCount--;
+  while (atexitHandlers.length > 0) {
+    const handler = atexitHandlers.pop();
     try {
-      callCallback(atexitHandler, []);
+      callCallback(handler, []);
     } catch (err) {
       fs.writeSync(2,
         "uncaught exception: " + err.message + "\n");
@@ -1915,7 +1911,6 @@ function runAtExitHandlers() {
   return threw;
 }
 function qsortHost(base, count, size, cmp) {
-  qsortCmp = cmp;
   const n = Number(count);
   const sz = Number(size);
   if (n < 2 || sz <= 0) return;
@@ -1929,7 +1924,7 @@ function qsortHost(base, count, size, cmp) {
     m.set(tmp, b);
   };
   const cmpAt = (i, j) => Number(
-    callCallback(qsortCmp, [base + i * sz, base + j * sz]));
+    callCallback(cmp, [base + i * sz, base + j * sz]));
   const stack = [[0, n - 1]];
   while (stack.length) {
     let [lo, hi] = stack.pop();
@@ -1974,14 +1969,13 @@ function qsortHost(base, count, size, cmp) {
   }
 }
 function bsearchHost(key, base, count, size, cmp) {
-  bsearchCmp = cmp;
   const sz = Number(size);
   let lo = 0;
   let hi = Number(count);
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
     const elem = base + mid * sz;
-    const order = Number(callCallback(bsearchCmp,
+    const order = Number(callCallback(cmp,
       [key, elem]));
     if (cbUncaught() !== 0) return 0;
     if (order < 0) hi = mid;
@@ -2333,13 +2327,12 @@ const KNOWN_EXTERN = {
     return [BigInt(Buffer.byteLength(text) + 1)];
   },
   // Extern callbacks (see the bridge note above env):
-  // atexit registers into the one native slot and answers
-  // 0, qsort sorts the element bytes in place through the
+  // atexit pushes its handler onto the native stack and
+  // answers 0, qsort sorts the element bytes in place through the
   // comparator, bsearch answers the element pointer or the
   // null pointer.
   atexit: (handler) => {
-    atexitHandler = handler;
-    atexitCount++;
+    atexitHandlers.push(handler);
     return [0n];
   },
   qsort: (base, count, size, cmp) => {

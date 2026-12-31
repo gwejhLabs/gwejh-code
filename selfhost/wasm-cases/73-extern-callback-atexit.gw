@@ -1,11 +1,11 @@
 // Extern atexit callbacks, as natively: the handler
 // closure crosses to the host and runs after main, through
-// the exported function-pointer table. The native FFI keeps
-// one closure slot per extern parameter, so the last
-// handler registered runs once per registration (the
-// capturing handler below, reading the mutated variable by
-// reference, three times); the host bridge keeps that
-// exact slot semantics. Superset case: `gw wasm` refuses
+// the exported function-pointer table. The native FFI is
+// reentrant, so each registration keeps its own handler and
+// they run last-registered first (the capturing handler
+// below, reading the mutated variable by reference, then
+// second, then first); the host bridge keeps that exact
+// stack semantics. Superset case: `gw wasm` refuses
 // it, so output compares against `gw run`.
 extern fn atexit(handler: fn() -> void) -> int
 
