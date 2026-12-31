@@ -1,0 +1,7 @@
+// A std:https request that passes validation returns a
+// clear err in the Wasm module (no TLS service in the
+// host); gw run would try the network, so check-wasm.sh
+// checks this output directly instead of comparing.
+import "std:https"
+print(https_get("https://example.com", 1000, 100))
+print(https_post("https://example.com", "b", "text/plain", 1000, 100))

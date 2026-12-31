@@ -57,7 +57,12 @@ fn wasm_str_of_code(ctx: WasmCtx, ty: str) -> str {
         return "    call $gw_ptr_to_str\n"
     }
     if wasm_is_future(ty) || wasm_is_channel(ty) {
-        return wasm_fail("str of " + ty)
+        // A Future/Channel is the bare word "record" at the
+        // top level and in a container slot alike, as
+        // natively (an unnamed record value).
+        let text = wasm_literal(ctx, "record")
+        return "    drop\n    i32.const " +
+            str(text) + "\n"
     }
     if wasm_is_fn_type(ty) {
         let text = wasm_literal(ctx, "<fn>")
@@ -84,9 +89,11 @@ fn wasm_str_of_code(ctx: WasmCtx, ty: str) -> str {
 // as ptr_null or ptr_from_int(255) therefore matches gw run
 // byte for byte, an allocated one cannot).
 fn wasm_slot_str_of_code(ctx: WasmCtx, ty: str) -> str {
-    if wasm_is_tuple(ty) {
-        // A tuple inside a container prints as the bare word
-        // "record" natively, like an unnamed record value.
+    if wasm_is_tuple(ty) || wasm_is_future(ty) ||
+        wasm_is_channel(ty) {
+        // A tuple, Future, or Channel inside a container
+        // prints as the bare word "record" natively, like
+        // an unnamed record value.
         let text = wasm_literal(ctx, "record")
         return "    drop\n" +
             "    i32.const " + str(text) + "\n"

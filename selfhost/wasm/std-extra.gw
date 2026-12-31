@@ -1,0 +1,700 @@
+// Part of the self-hosting Wasm backend (import group):
+// inline sources for std:time, std:uuid, std:base32,
+// std:jsonpath, and std:https. time/uuid/base32/jsonpath
+// are the native STD_* texts from src/main.rs verbatim
+// (jsonpath preceded by the Json record and parser it
+// needs, following the native runtime), so semantics
+// follow the native source; https keeps the native
+// validation and then returns a clear err, since the Wasm
+// host has no TLS service. Embedded line by line like
+// emit/std-sources.gw. Not a standalone program (no main).
+
+fn wasm_std_source_time() -> str {
+    let out =         "// Calendar helpers on epoch milliseconds (WIB, matching core dates).\n" +
+        "fn time_add_days(ms: int, days: int) -> int { return ms + days * 86400000 }\n" +
+        "fn time_days_between(a_ms: int, b_ms: int) -> int {\n" +
+        "    let diff = b_ms - a_ms\n" +
+        "    return diff >= 0 ? diff / 86400000 : -((-diff) / 86400000)\n" +
+        "}\n" +
+        "fn time_is_weekend(ms: int) -> bool {\n" +
+        "    let weekday = date_parts(ms)[6]\n" +
+        "    return weekday == 0 || weekday == 6\n" +
+        "}\n" +
+        "fn time_ago(ms: int) -> str {\n" +
+        "    let seconds = (wall_ms() - ms) / 1000\n" +
+        "    if seconds < 60 { return \"just now\" }\n" +
+        "    if seconds < 3600 { return str(seconds / 60) + \" minutes ago\" }\n" +
+        "    if seconds < 86400 { return str(seconds / 3600) + \" hours ago\" }\n" +
+        "    return str(seconds / 86400) + \" days ago\"\n" +
+        "}\n"
+    return out
+}
+
+fn wasm_std_source_uuid() -> str {
+    let out =         "// UUID version 4 from cryptographic randomness (rand_bytes).\n" +
+        "fn uuid_new() -> str {\n" +
+        "    let raw = rand_bytes(16)\n" +
+        "    let fixed = bytes(\"\")\n" +
+        "    for i in range(16) {\n" +
+        "        let value = raw[i]\n" +
+        "        if i == 6 { value = (value % 16) + 64 }\n" +
+        "        if i == 8 { value = (value % 64) + 128 }\n" +
+        "        fixed = append(fixed, value)\n" +
+        "    }\n" +
+        "    let text = hex(fixed)\n" +
+        "    return substr(text, 0, 8) + \"-\" + substr(text, 8, 12) + \"-\"\n" +
+        "        + substr(text, 12, 16) + \"-\" + substr(text, 16, 20) + \"-\"\n" +
+        "        + substr(text, 20, 32)\n" +
+        "}\n" +
+        "fn uuid_nil() -> str { return \"00000000-0000-0000-0000-000000000000\" }\n" +
+        "fn uuid_valid(text: str) -> bool {\n" +
+        "    if len(text) != 36 { return false }\n" +
+        "    for i in range(36) {\n" +
+        "        let c = substr(text, i, i + 1)\n" +
+        "        if i == 8 || i == 13 || i == 18 || i == 23 {\n" +
+        "            if c != \"-\" { return false }\n" +
+        "        } else {\n" +
+        "            let code = ord(lower(c))\n" +
+        "            let hex_digit = (code >= 48 && code <= 57) || (code >= 97 && code <= 102)\n" +
+        "            if !hex_digit { return false }\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return true\n" +
+        "}\n"
+    return out
+}
+
+fn wasm_std_source_base32() -> str {
+    let out =         "// RFC 4648 base32 (A-Z2-7) with padding. Decoding is strict:\n" +
+        "// uppercase alphabet, correct padding, no whitespace. Invalid\n" +
+        "// input returns [] instead of aborting.\n" +
+        "fn base32_encode(data: bytes) -> str {\n" +
+        "    if len(data) > 16777216 { return \"\" }\n" +
+        "    let alphabet = \"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567\"\n" +
+        "    let out = \"\"\n" +
+        "    let i = 0\n" +
+        "    while i < len(data) {\n" +
+        "        let take = len(data) - i > 5 ? 5 : len(data) - i\n" +
+        "        let buffer = 0\n" +
+        "        for j in range(5) {\n" +
+        "            buffer = buffer * 256 + (j < take ? data[i + j] : 0)\n" +
+        "        }\n" +
+        "        let chars = take == 1 ? 2 : take == 2 ? 4 : take == 3 ? 5 : take == 4 ? 7 : 8\n" +
+        "        for k in range(8) {\n" +
+        "            if k < chars {\n" +
+        "                let shift = 35 - k * 5\n" +
+        "                let index = buffer / base32_pow(2, shift) % 32\n" +
+        "                out = out + substr(alphabet, index, index + 1)\n" +
+        "            } else {\n" +
+        "                out = out + \"=\"\n" +
+        "            }\n" +
+        "        }\n" +
+        "        i += 5\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn base32_pow(base: int, exp: int) -> int {\n" +
+        "    let out = 1\n"
+    out +=         "    for i in range(exp) { out = out * base }\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn base32_decode(text: str) -> [bytes] {\n" +
+        "    if len(text) % 8 != 0 || len(text) > 26843544 { return [] }\n" +
+        "    let alphabet = \"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567\"\n" +
+        "    let out = bytes(\"\")\n" +
+        "    let i = 0\n" +
+        "    while i < len(text) {\n" +
+        "        let group = substr(text, i, i + 8)\n" +
+        "        let padding = 0\n" +
+        "        while padding < 8 && substr(group, 7 - padding, 8 - padding) == \"=\" {\n" +
+        "            padding += 1\n" +
+        "        }\n" +
+        "        let valid_padding = padding == 0 || padding == 1 || padding == 3\n" +
+        "            || padding == 4 || padding == 6\n" +
+        "        if !valid_padding { return [] }\n" +
+        "        if i + 8 < len(text) && padding > 0 { return [] }\n" +
+        "        let buffer = 0\n" +
+        "        for k in range(8 - padding) {\n" +
+        "            let index = index_of(alphabet, substr(group, k, k + 1))\n" +
+        "            if index < 0 { return [] }\n" +
+        "            buffer = buffer * 32 + index\n" +
+        "        }\n" +
+        "        for k in range(padding) { buffer = buffer * 32 }\n" +
+        "        let take = padding == 6 ? 1 : padding == 4 ? 2 : padding == 3 ? 3\n" +
+        "            : padding == 1 ? 4 : 5\n" +
+        "        for j in range(take) {\n" +
+        "            let shift = 32 - j * 8\n" +
+        "            out = append(out, buffer / base32_pow(2, shift) % 256)\n"
+    out +=         "        }\n" +
+        "        i += 8\n" +
+        "    }\n" +
+        "    return [out]\n" +
+        "}\n"
+    return out
+}
+
+fn wasm_std_source_jsonpath() -> str {
+    let out =         "// The Json value record and parser behind std:jsonpath\n" +
+        "// for the Wasm backend, following the native runtime\n" +
+        "// (kind 0 null, 1 bool, 2 int, 3 float, 4 str, 5 array,\n" +
+        "// 6 object; input at most 4 MiB, depth at most 64, at most\n" +
+        "// 200000 nodes, one string at most 1 MiB, strict UTF-8,\n" +
+        "// duplicate keys overwrite, an integer too large for i64\n" +
+        "// falls back to float, a float out of range fails).\n" +
+        "record Json {\n" +
+        "    kind: int,\n" +
+        "    b: bool,\n" +
+        "    i: int,\n" +
+        "    f: float,\n" +
+        "    s: str,\n" +
+        "    arr: [Json],\n" +
+        "    obj: {str: Json}\n" +
+        "}\n" +
+        "fn gw_json_new(kind: int) -> Json {\n" +
+        "    let empty_arr: [Json] = []\n" +
+        "    let empty_obj: {str: Json} = {}\n" +
+        "    return Json{kind: kind, b: false, i: 0, f: 0.0, s: \"\",\n" +
+        "        arr: empty_arr, obj: empty_obj}\n" +
+        "}\n" +
+        "fn json_null() -> Json = gw_json_new(0)\n" +
+        "fn json_bool(value: bool) -> Json {\n" +
+        "    let j = gw_json_new(1)\n" +
+        "    j.b = value\n" +
+        "    return j\n" +
+        "}\n" +
+        "fn json_int(value: int) -> Json {\n" +
+        "    let j = gw_json_new(2)\n"
+    out +=         "    j.i = value\n" +
+        "    return j\n" +
+        "}\n" +
+        "fn json_float(value: float) -> Json {\n" +
+        "    let j = gw_json_new(3)\n" +
+        "    j.f = value\n" +
+        "    return j\n" +
+        "}\n" +
+        "fn json_str(value: str) -> Json {\n" +
+        "    let j = gw_json_new(4)\n" +
+        "    j.s = value\n" +
+        "    return j\n" +
+        "}\n" +
+        "fn json_array() -> Json = gw_json_new(5)\n" +
+        "fn json_object() -> Json = gw_json_new(6)\n" +
+        "fn json_kind(j: Json) -> int = j.kind\n" +
+        "fn json_push(arr: Json, value: Json) -> bool {\n" +
+        "    if arr.kind != 5 || len(arr.arr) >= 200000 {\n" +
+        "        return false\n" +
+        "    }\n" +
+        "    arr.arr = append(arr.arr, value)\n" +
+        "    return true\n" +
+        "}\n" +
+        "fn json_set(obj: Json, key: str, value: Json) -> bool {\n" +
+        "    if obj.kind != 6 || len(bytes(key)) > 1048576 {\n" +
+        "        return false\n" +
+        "    }\n" +
+        "    if !map_has(obj.obj, key) && len(obj.obj) >= 200000 {\n" +
+        "        return false\n" +
+        "    }\n"
+    out +=         "    obj.obj[key] = value\n" +
+        "    return true\n" +
+        "}\n" +
+        "fn json_get(obj: Json, key: str) -> [Json] {\n" +
+        "    if obj.kind != 6 || !map_has(obj.obj, key) {\n" +
+        "        let empty: [Json] = []\n" +
+        "        return empty\n" +
+        "    }\n" +
+        "    return [map_get(obj.obj, key, gw_json_new(0))]\n" +
+        "}\n" +
+        "fn json_at(arr: Json, index: int) -> [Json] {\n" +
+        "    if arr.kind != 5 || index < 0 || index >= len(arr.arr) {\n" +
+        "        let empty: [Json] = []\n" +
+        "        return empty\n" +
+        "    }\n" +
+        "    return [arr.arr[index]]\n" +
+        "}\n" +
+        "fn json_as_str_or(j: Json, fallback: str) -> str {\n" +
+        "    return j.kind == 4 ? j.s : fallback\n" +
+        "}\n" +
+        "fn json_as_int_or(j: Json, fallback: int) -> int {\n" +
+        "    if j.kind == 2 { return j.i }\n" +
+        "    if j.kind == 3 && j.f >= -9223372036854775808.0 &&\n" +
+        "        j.f < 9223372036854775808.0 {\n" +
+        "        return int(j.f)\n" +
+        "    }\n" +
+        "    return fallback\n" +
+        "}\n" +
+        "fn json_as_float_or(j: Json, fallback: float) -> float {\n" +
+        "    if j.kind == 3 { return j.f }\n"
+    out +=         "    if j.kind == 2 { return float(j.i) }\n" +
+        "    return fallback\n" +
+        "}\n" +
+        "fn json_as_bool_or(j: Json, fallback: bool) -> bool {\n" +
+        "    return j.kind == 1 ? j.b : fallback\n" +
+        "}\n" +
+        "record GwJsonParser {\n" +
+        "    data: bytes,\n" +
+        "    pos: int,\n" +
+        "    nodes: int,\n" +
+        "    failed: bool\n" +
+        "}\n" +
+        "fn gw_json_ws(p: GwJsonParser) {\n" +
+        "    while p.pos < len(p.data) {\n" +
+        "        let c = p.data[p.pos]\n" +
+        "        if c == 32 || c == 9 || c == 10 || c == 13 {\n" +
+        "            p.pos += 1\n" +
+        "        } else {\n" +
+        "            return\n" +
+        "        }\n" +
+        "    }\n" +
+        "}\n" +
+        "fn gw_json_hex4(p: GwJsonParser) -> int {\n" +
+        "    if p.pos + 4 > len(p.data) { return -1 }\n" +
+        "    let v = 0\n" +
+        "    let k = 0\n" +
+        "    while k < 4 {\n" +
+        "        let c = p.data[p.pos + k]\n" +
+        "        let d = -1\n" +
+        "        if c >= 48 && c <= 57 { d = c - 48 }\n"
+    out +=         "        if c >= 97 && c <= 102 { d = c - 87 }\n" +
+        "        if c >= 65 && c <= 70 { d = c - 55 }\n" +
+        "        if d < 0 { return -1 }\n" +
+        "        v = v * 16 + d\n" +
+        "        k += 1\n" +
+        "    }\n" +
+        "    p.pos += 4\n" +
+        "    return v\n" +
+        "}\n" +
+        "fn gw_json_utf8(cp: int) -> str {\n" +
+        "    let out = bytes(\"\")\n" +
+        "    if cp < 128 {\n" +
+        "        out = append(out, cp)\n" +
+        "    } else if cp < 2048 {\n" +
+        "        out = append(out, 192 + cp / 64)\n" +
+        "        out = append(out, 128 + cp % 64)\n" +
+        "    } else if cp < 65536 {\n" +
+        "        out = append(out, 224 + cp / 4096)\n" +
+        "        out = append(out, 128 + cp / 64 % 64)\n" +
+        "        out = append(out, 128 + cp % 64)\n" +
+        "    } else {\n" +
+        "        out = append(out, 240 + cp / 262144)\n" +
+        "        out = append(out, 128 + cp / 4096 % 64)\n" +
+        "        out = append(out, 128 + cp / 64 % 64)\n" +
+        "        out = append(out, 128 + cp % 64)\n" +
+        "    }\n" +
+        "    return str(out)\n" +
+        "}\n" +
+        "fn gw_json_utf8_valid(data: bytes) -> bool {\n" +
+        "    let i = 0\n"
+    out +=         "    while i < len(data) {\n" +
+        "        let c = data[i]\n" +
+        "        if c < 128 {\n" +
+        "            i += 1\n" +
+        "            continue\n" +
+        "        }\n" +
+        "        let cp = 0\n" +
+        "        let extra = 0\n" +
+        "        if c >= 192 && c < 224 {\n" +
+        "            cp = c % 32\n" +
+        "            extra = 1\n" +
+        "            if cp < 2 { return false }\n" +
+        "        } else if c >= 224 && c < 240 {\n" +
+        "            cp = c % 16\n" +
+        "            extra = 2\n" +
+        "        } else if c >= 240 && c < 248 {\n" +
+        "            cp = c % 8\n" +
+        "            extra = 3\n" +
+        "            if cp > 4 { return false }\n" +
+        "        } else {\n" +
+        "            return false\n" +
+        "        }\n" +
+        "        if i + extra >= len(data) { return false }\n" +
+        "        let k = 1\n" +
+        "        while k <= extra {\n" +
+        "            let d = data[i + k]\n" +
+        "            if d < 128 || d >= 192 { return false }\n" +
+        "            cp = cp * 64 + d % 64\n" +
+        "            k += 1\n" +
+        "        }\n"
+    out +=         "        if extra == 2 && cp < 2048 { return false }\n" +
+        "        if extra == 3 && cp < 65536 { return false }\n" +
+        "        if cp > 1114111 || (cp >= 55296 && cp <= 57343) {\n" +
+        "            return false\n" +
+        "        }\n" +
+        "        i += extra + 1\n" +
+        "    }\n" +
+        "    return true\n" +
+        "}\n" +
+        "fn gw_json_string(p: GwJsonParser) -> str {\n" +
+        "    p.pos += 1\n" +
+        "    let out = \"\"\n" +
+        "    while true {\n" +
+        "        if p.pos >= len(p.data) {\n" +
+        "            p.failed = true\n" +
+        "            return \"\"\n" +
+        "        }\n" +
+        "        let c = p.data[p.pos]\n" +
+        "        if c == 34 {\n" +
+        "            p.pos += 1\n" +
+        "            break\n" +
+        "        }\n" +
+        "        if c < 32 {\n" +
+        "            p.failed = true\n" +
+        "            return \"\"\n" +
+        "        }\n" +
+        "        if c != 92 {\n" +
+        "            let start = p.pos\n" +
+        "            while p.pos < len(p.data) {\n" +
+        "                let d = p.data[p.pos]\n"
+    out +=         "                if d == 34 || d == 92 || d < 32 { break }\n" +
+        "                p.pos += 1\n" +
+        "            }\n" +
+        "            out += str(slice(p.data, start, p.pos))\n" +
+        "            continue\n" +
+        "        }\n" +
+        "        p.pos += 1\n" +
+        "        if p.pos >= len(p.data) {\n" +
+        "            p.failed = true\n" +
+        "            return \"\"\n" +
+        "        }\n" +
+        "        let e = p.data[p.pos]\n" +
+        "        p.pos += 1\n" +
+        "        if e == 34 { out += \"\\\"\" }\n" +
+        "        else if e == 92 { out += str(unhex(\"5c\")) }\n" +
+        "        else if e == 47 { out += \"/\" }\n" +
+        "        else if e == 98 { out += str(unhex(\"08\")) }\n" +
+        "        else if e == 102 { out += str(unhex(\"0c\")) }\n" +
+        "        else if e == 110 { out += \"\\n\" }\n" +
+        "        else if e == 114 { out += \"\\r\" }\n" +
+        "        else if e == 116 { out += \"\\t\" }\n" +
+        "        else if e == 117 {\n" +
+        "            let cp = gw_json_hex4(p)\n" +
+        "            if cp < 0 {\n" +
+        "                p.failed = true\n" +
+        "                return \"\"\n" +
+        "            }\n" +
+        "            if cp >= 55296 && cp <= 56319 {\n" +
+        "                if p.pos + 2 > len(p.data) ||\n" +
+        "                    p.data[p.pos] != 92 ||\n"
+    out +=         "                    p.data[p.pos + 1] != 117 {\n" +
+        "                    p.failed = true\n" +
+        "                    return \"\"\n" +
+        "                }\n" +
+        "                p.pos += 2\n" +
+        "                let lo = gw_json_hex4(p)\n" +
+        "                if lo < 56320 || lo > 57343 {\n" +
+        "                    p.failed = true\n" +
+        "                    return \"\"\n" +
+        "                }\n" +
+        "                cp = 65536 + (cp - 55296) * 1024 + lo - 56320\n" +
+        "            } else if cp >= 56320 && cp <= 57343 {\n" +
+        "                p.failed = true\n" +
+        "                return \"\"\n" +
+        "            }\n" +
+        "            out += gw_json_utf8(cp)\n" +
+        "        } else {\n" +
+        "            p.failed = true\n" +
+        "            return \"\"\n" +
+        "        }\n" +
+        "        if len(bytes(out)) > 1048576 {\n" +
+        "            p.failed = true\n" +
+        "            return \"\"\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if len(bytes(out)) > 1048576 ||\n" +
+        "        !gw_json_utf8_valid(bytes(out)) {\n" +
+        "        p.failed = true\n" +
+        "        return \"\"\n" +
+        "    }\n"
+    out +=         "    return out\n" +
+        "}\n" +
+        "fn gw_json_number(p: GwJsonParser) -> Json {\n" +
+        "    let start = p.pos\n" +
+        "    if p.pos < len(p.data) && p.data[p.pos] == 45 {\n" +
+        "        p.pos += 1\n" +
+        "    }\n" +
+        "    if p.pos >= len(p.data) {\n" +
+        "        p.failed = true\n" +
+        "        return gw_json_new(0)\n" +
+        "    }\n" +
+        "    if p.data[p.pos] == 48 {\n" +
+        "        p.pos += 1\n" +
+        "    } else if p.data[p.pos] >= 49 && p.data[p.pos] <= 57 {\n" +
+        "        while p.pos < len(p.data) && p.data[p.pos] >= 48 &&\n" +
+        "            p.data[p.pos] <= 57 {\n" +
+        "            p.pos += 1\n" +
+        "        }\n" +
+        "    } else {\n" +
+        "        p.failed = true\n" +
+        "        return gw_json_new(0)\n" +
+        "    }\n" +
+        "    let is_float = false\n" +
+        "    if p.pos < len(p.data) && p.data[p.pos] == 46 {\n" +
+        "        is_float = true\n" +
+        "        p.pos += 1\n" +
+        "        if p.pos >= len(p.data) || p.data[p.pos] < 48 ||\n" +
+        "            p.data[p.pos] > 57 {\n" +
+        "            p.failed = true\n" +
+        "            return gw_json_new(0)\n"
+    out +=         "        }\n" +
+        "        while p.pos < len(p.data) && p.data[p.pos] >= 48 &&\n" +
+        "            p.data[p.pos] <= 57 {\n" +
+        "            p.pos += 1\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if p.pos < len(p.data) &&\n" +
+        "        (p.data[p.pos] == 101 || p.data[p.pos] == 69) {\n" +
+        "        is_float = true\n" +
+        "        p.pos += 1\n" +
+        "        if p.pos < len(p.data) &&\n" +
+        "            (p.data[p.pos] == 43 || p.data[p.pos] == 45) {\n" +
+        "            p.pos += 1\n" +
+        "        }\n" +
+        "        if p.pos >= len(p.data) || p.data[p.pos] < 48 ||\n" +
+        "            p.data[p.pos] > 57 {\n" +
+        "            p.failed = true\n" +
+        "            return gw_json_new(0)\n" +
+        "        }\n" +
+        "        while p.pos < len(p.data) && p.data[p.pos] >= 48 &&\n" +
+        "            p.data[p.pos] <= 57 {\n" +
+        "            p.pos += 1\n" +
+        "        }\n" +
+        "    }\n" +
+        "    let text = str(slice(p.data, start, p.pos))\n" +
+        "    if !is_float {\n" +
+        "        let v = parse_int_try(text)\n" +
+        "        if len(v) > 0 { return json_int(v[0]) }\n" +
+        "    }\n" +
+        "    let f = parse_float_try(text)\n"
+    out +=         "    if len(f) == 0 {\n" +
+        "        p.failed = true\n" +
+        "        return gw_json_new(0)\n" +
+        "    }\n" +
+        "    return json_float(f[0])\n" +
+        "}\n" +
+        "fn gw_json_value(p: GwJsonParser, depth: int) -> Json {\n" +
+        "    p.nodes += 1\n" +
+        "    if depth > 64 || p.nodes > 200000 {\n" +
+        "        p.failed = true\n" +
+        "        return gw_json_new(0)\n" +
+        "    }\n" +
+        "    gw_json_ws(p)\n" +
+        "    if p.pos >= len(p.data) {\n" +
+        "        p.failed = true\n" +
+        "        return gw_json_new(0)\n" +
+        "    }\n" +
+        "    let c = p.data[p.pos]\n" +
+        "    if c == 123 {\n" +
+        "        p.pos += 1\n" +
+        "        let obj = json_object()\n" +
+        "        gw_json_ws(p)\n" +
+        "        if p.pos < len(p.data) && p.data[p.pos] == 125 {\n" +
+        "            p.pos += 1\n" +
+        "            return obj\n" +
+        "        }\n" +
+        "        while true {\n" +
+        "            gw_json_ws(p)\n" +
+        "            if p.pos >= len(p.data) || p.data[p.pos] != 34 {\n" +
+        "                p.failed = true\n"
+    out +=         "                return gw_json_new(0)\n" +
+        "            }\n" +
+        "            let key = gw_json_string(p)\n" +
+        "            if p.failed { return gw_json_new(0) }\n" +
+        "            gw_json_ws(p)\n" +
+        "            if p.pos >= len(p.data) || p.data[p.pos] != 58 {\n" +
+        "                p.failed = true\n" +
+        "                return gw_json_new(0)\n" +
+        "            }\n" +
+        "            p.pos += 1\n" +
+        "            let value = gw_json_value(p, depth + 1)\n" +
+        "            if p.failed { return gw_json_new(0) }\n" +
+        "            if !json_set(obj, key, value) {\n" +
+        "                p.failed = true\n" +
+        "                return gw_json_new(0)\n" +
+        "            }\n" +
+        "            gw_json_ws(p)\n" +
+        "            if p.pos < len(p.data) && p.data[p.pos] == 44 {\n" +
+        "                p.pos += 1\n" +
+        "                continue\n" +
+        "            }\n" +
+        "            if p.pos < len(p.data) && p.data[p.pos] == 125 {\n" +
+        "                p.pos += 1\n" +
+        "                return obj\n" +
+        "            }\n" +
+        "            p.failed = true\n" +
+        "            return gw_json_new(0)\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if c == 91 {\n"
+    out +=         "        p.pos += 1\n" +
+        "        let arr = json_array()\n" +
+        "        gw_json_ws(p)\n" +
+        "        if p.pos < len(p.data) && p.data[p.pos] == 93 {\n" +
+        "            p.pos += 1\n" +
+        "            return arr\n" +
+        "        }\n" +
+        "        while true {\n" +
+        "            let value = gw_json_value(p, depth + 1)\n" +
+        "            if p.failed { return gw_json_new(0) }\n" +
+        "            if !json_push(arr, value) {\n" +
+        "                p.failed = true\n" +
+        "                return gw_json_new(0)\n" +
+        "            }\n" +
+        "            gw_json_ws(p)\n" +
+        "            if p.pos < len(p.data) && p.data[p.pos] == 44 {\n" +
+        "                p.pos += 1\n" +
+        "                continue\n" +
+        "            }\n" +
+        "            if p.pos < len(p.data) && p.data[p.pos] == 93 {\n" +
+        "                p.pos += 1\n" +
+        "                return arr\n" +
+        "            }\n" +
+        "            p.failed = true\n" +
+        "            return gw_json_new(0)\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if c == 34 {\n" +
+        "        let s = gw_json_string(p)\n" +
+        "        if p.failed { return gw_json_new(0) }\n"
+    out +=         "        return json_str(s)\n" +
+        "    }\n" +
+        "    if c == 45 || (c >= 48 && c <= 57) {\n" +
+        "        return gw_json_number(p)\n" +
+        "    }\n" +
+        "    let rest = str(slice(p.data, p.pos, len(p.data)))\n" +
+        "    if starts_with(rest, \"true\") {\n" +
+        "        p.pos += 4\n" +
+        "        return json_bool(true)\n" +
+        "    }\n" +
+        "    if starts_with(rest, \"false\") {\n" +
+        "        p.pos += 5\n" +
+        "        return json_bool(false)\n" +
+        "    }\n" +
+        "    if starts_with(rest, \"null\") {\n" +
+        "        p.pos += 4\n" +
+        "        return json_null()\n" +
+        "    }\n" +
+        "    p.failed = true\n" +
+        "    return gw_json_new(0)\n" +
+        "}\n" +
+        "fn json_parse(text: str) -> [Json] {\n" +
+        "    let data = bytes(text)\n" +
+        "    if len(data) > 4194304 {\n" +
+        "        let empty: [Json] = []\n" +
+        "        return empty\n" +
+        "    }\n" +
+        "    let p = GwJsonParser{data: data, pos: 0, nodes: 0,\n" +
+        "        failed: false}\n" +
+        "    let value = gw_json_value(p, 0)\n"
+    out +=         "    if p.failed {\n" +
+        "        let empty: [Json] = []\n" +
+        "        return empty\n" +
+        "    }\n" +
+        "    gw_json_ws(p)\n" +
+        "    if p.pos != len(data) {\n" +
+        "        let empty: [Json] = []\n" +
+        "        return empty\n" +
+        "    }\n" +
+        "    return [value]\n" +
+        "}\n" +
+        "// Small JSONPath subset: \"$\", \"$.name\", \"$.a[0].b\", and\n" +
+        "// \"$[\\\"key with spaces\\\"]\". No wildcards, filters, or recursion;\n" +
+        "// an unsupported or missing path returns [] / the fallback.\n" +
+        "// Paths are capped at 512 characters and 64 segments.\n" +
+        "fn jsonpath_get(text: str, path: str) -> [Json] {\n" +
+        "    if len(path) == 0 || len(path) > 512 { return [] }\n" +
+        "    if substr(path, 0, 1) != \"$\" { return [] }\n" +
+        "    let parsed = json_parse(text)\n" +
+        "    if len(parsed) == 0 { return [] }\n" +
+        "    let current = parsed[0]\n" +
+        "    let i = 1\n" +
+        "    let segments = 0\n" +
+        "    while i < len(path) {\n" +
+        "        segments += 1\n" +
+        "        if segments > 64 { return [] }\n" +
+        "        let c = substr(path, i, i + 1)\n" +
+        "        if c == \".\" {\n" +
+        "            i += 1\n" +
+        "            let start = i\n"
+    out +=         "            while i < len(path) {\n" +
+        "                let code = ord(substr(path, i, i + 1))\n" +
+        "                let ok_char = (code >= 97 && code <= 122) || (code >= 65 && code <= 90)\n" +
+        "                    || (code >= 48 && code <= 57) || code == 95\n" +
+        "                if !ok_char { break }\n" +
+        "                i += 1\n" +
+        "            }\n" +
+        "            if i == start { return [] }\n" +
+        "            let next = json_get(current, substr(path, start, i))\n" +
+        "            if len(next) == 0 { return [] }\n" +
+        "            current = next[0]\n" +
+        "        } else if c == \"[\" {\n" +
+        "            i += 1\n" +
+        "            if i < len(path) && substr(path, i, i + 1) == \"\\\"\" {\n" +
+        "                let rest = substr(path, i, len(path))\n" +
+        "                let close = index_of(substr(rest, 1, len(rest)), \"\\\"\")\n" +
+        "                if close < 0 { return [] }\n" +
+        "                let key = substr(rest, 1, close + 1)\n" +
+        "                i = i + close + 2\n" +
+        "                if i >= len(path) || substr(path, i, i + 1) != \"]\" { return [] }\n" +
+        "                i += 1\n" +
+        "                let next = json_get(current, key)\n" +
+        "                if len(next) == 0 { return [] }\n" +
+        "                current = next[0]\n" +
+        "            } else {\n" +
+        "                let start = i\n" +
+        "                while i < len(path) && substr(path, i, i + 1) != \"]\" { i += 1 }\n" +
+        "                if i >= len(path) { return [] }\n" +
+        "                let index = parse_int_try(substr(path, start, i))\n" +
+        "                i += 1\n"
+    out +=         "                if len(index) == 0 || index[0] < 0 { return [] }\n" +
+        "                let next = json_at(current, index[0])\n" +
+        "                if len(next) == 0 { return [] }\n" +
+        "                current = next[0]\n" +
+        "            }\n" +
+        "        } else {\n" +
+        "            return []\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return [current]\n" +
+        "}\n" +
+        "fn jsonpath_exists(text: str, path: str) -> bool {\n" +
+        "    return len(jsonpath_get(text, path)) > 0\n" +
+        "}\n" +
+        "fn jsonpath_str(text: str, path: str, fallback: str) -> str {\n" +
+        "    let found = jsonpath_get(text, path)\n" +
+        "    return len(found) == 0 ? fallback : json_as_str_or(found[0], fallback)\n" +
+        "}\n" +
+        "fn jsonpath_int(text: str, path: str, fallback: int) -> int {\n" +
+        "    let found = jsonpath_get(text, path)\n" +
+        "    return len(found) == 0 ? fallback : json_as_int_or(found[0], fallback)\n" +
+        "}\n" +
+        "fn jsonpath_float(text: str, path: str, fallback: float) -> float {\n" +
+        "    let found = jsonpath_get(text, path)\n" +
+        "    return len(found) == 0 ? fallback : json_as_float_or(found[0], fallback)\n" +
+        "}\n" +
+        "fn jsonpath_bool(text: str, path: str, fallback: bool) -> bool {\n" +
+        "    let found = jsonpath_get(text, path)\n" +
+        "    return len(found) == 0 ? fallback : json_as_bool_or(found[0], fallback)\n" +
+        "}\n"
+    return out
+}
+
+fn wasm_std_source_https() -> str {
+    let out =         "// std:https for the Wasm backend: the native validation\n" +
+        "// exactly (scheme, timeout, max_bytes), then a clear err,\n" +
+        "// since the Wasm host has no TLS service. A program that\n" +
+        "// only checks its inputs behaves as natively; a real\n" +
+        "// request fails with this message instead of a network\n" +
+        "// error.\n" +
+        "fn https_get(url: str, timeout_ms: int, max_bytes: int) -> str! {\n" +
+        "    if !starts_with(url, \"https://\") { return err(\"url must start with https://\") }\n" +
+        "    if timeout_ms < 1 || timeout_ms > 120000 { return err(\"bad timeout\") }\n" +
+        "    if max_bytes < 1 || max_bytes > 67108864 { return err(\"bad max_bytes\") }\n" +
+        "    return err(\"https is not available in the Wasm host\")\n" +
+        "}\n" +
+        "fn https_post(url: str, body: str, content_type: str, timeout_ms: int, max_bytes: int) -> str! {\n" +
+        "    if !starts_with(url, \"https://\") { return err(\"url must start with https://\") }\n" +
+        "    if timeout_ms < 1 || timeout_ms > 120000 { return err(\"bad timeout\") }\n" +
+        "    if max_bytes < 1 || max_bytes > 67108864 { return err(\"bad max_bytes\") }\n" +
+        "    return err(\"https is not available in the Wasm host\")\n" +
+        "}\n"
+    return out
+}

@@ -1,0 +1,25 @@
+// std:time and std:uuid inlined from the native sources:
+// calendar helpers over date_parts/wall_ms and UUID v4
+// over rand_bytes. Prints are single-argument, bools
+// through str(...) (see check-wasm.sh).
+import "std:time"
+import "std:uuid"
+print(time_add_days(0, 2))
+print(time_add_days(1000, -1))
+print(time_days_between(0, 172800000))
+print(time_days_between(172800000, 0))
+print(str(time_is_weekend(0)))
+print(str(time_is_weekend(147600000)))
+print(time_ago(wall_ms()))
+print(time_ago(wall_ms() - 120000))
+print(time_ago(wall_ms() - 7200000))
+print(time_ago(wall_ms() - 172800000))
+print(uuid_nil())
+print(str(uuid_valid(uuid_nil())))
+print(str(uuid_valid("not-a-uuid")))
+let u = uuid_new()
+print(len(u))
+print(str(uuid_valid(u)))
+print(substr(u, 14, 15))
+print(str(contains("89ab", substr(u, 19, 20))))
+print(str(uuid_new() != uuid_new()))

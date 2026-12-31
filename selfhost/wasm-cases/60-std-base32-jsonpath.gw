@@ -1,0 +1,41 @@
+// std:base32 and std:jsonpath inlined from the native
+// sources (jsonpath over the Json record and parser the
+// module carries). Prints are single-argument, bools
+// through str(...) (see check-wasm.sh).
+import "std:base32"
+import "std:jsonpath"
+print(base32_encode(bytes("")))
+print(base32_encode(bytes("f")))
+print(base32_encode(bytes("fo")))
+print(base32_encode(bytes("foo")))
+print(base32_encode(bytes("foob")))
+print(base32_encode(bytes("fooba")))
+print(base32_encode(bytes("foobar")))
+print(base32_decode("MY======"))
+print(base32_decode("MZXW6YTBOI======"))
+print(base32_decode("MZXW6YQ="))
+print(base32_decode("mzxw6==="))
+print(base32_decode("MY====="))
+print(base32_decode("MZXW6YTBOI====="))
+print(str(base32_decode(base32_encode(bytes("hello world")))[0] == bytes("hello world")))
+let doc = "{\"name\": \"Rina\", \"age\": 20, \"tags\": [\"a\", \"b\"], \"addr\": {\"city\": \"Jakarta\"}, \"score\": 9.5, \"admin\": true, \"nick\": null}"
+print(jsonpath_str(doc, "$.name", "-"))
+print(jsonpath_int(doc, "$.age", -1))
+print(jsonpath_str(doc, "$.tags[1]", "-"))
+print(jsonpath_str(doc, "$.addr.city", "-"))
+print(jsonpath_float(doc, "$.score", -1.0))
+print(jsonpath_int(doc, "$.score", -1))
+print(str(jsonpath_bool(doc, "$.admin", false)))
+print(str(jsonpath_exists(doc, "$.nick")))
+print(str(jsonpath_exists(doc, "$.missing")))
+print(jsonpath_str(doc, "$.missing", "fallback"))
+print(jsonpath_str(doc, "name", "fallback"))
+print(jsonpath_str("{bad}", "$.name", "fallback"))
+print(jsonpath_str("{\"a b\": 7}", "$[\"a b\"]", "fallback"))
+print(jsonpath_int("{\"a b\": 7}", "$[\"a b\"]", -1))
+print(len(jsonpath_get(doc, "$")))
+print(json_kind(jsonpath_get(doc, "$")[0]))
+print(json_kind(jsonpath_get(doc, "$.tags")[0]))
+print(jsonpath_get(doc, "$.age"))
+print(jsonpath_str("[\"\\u00e9\"]", "$[0]", "-"))
+print(jsonpath_str("[1e999]", "$[0]", "fallback"))

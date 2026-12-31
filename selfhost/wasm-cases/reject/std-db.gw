@@ -1,0 +1,2 @@
+import "std:db"
+print(db_get("/tmp/gw-wasm-reject-db.txt", "k", "fallback"))

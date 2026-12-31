@@ -1,0 +1,16 @@
+// std:https validation in-module: the native scheme,
+// timeout, and max_bytes checks answer exactly as
+// natively. A request that passes validation returns a
+// clear err instead of a network result (the Wasm host
+// has no TLS service); that line is checked in
+// wasm-cases/host/https-stub.gw, since gw run would try
+// the network. Prints are single-argument.
+import "std:https"
+print(https_get("http://example.com", 1000, 100))
+print(https_get("https://example.com", 0, 100))
+print(https_get("https://example.com", 120001, 100))
+print(https_get("https://example.com", 1000, 0))
+print(https_get("https://example.com", 1000, 67108865))
+print(https_post("ftp://example.com", "b", "text/plain", 1000, 100))
+print(https_post("https://example.com", "b", "text/plain", -1, 100))
+print(https_post("https://example.com", "b", "text/plain", 1000, -1))

@@ -74,6 +74,7 @@ fn wasm_builtin_name(name: str) -> bool {
         "ends_with", "index_of", "replace", "split", "join",
         "trim", "upper", "lower", "sort", "slice", "sleep_ms",
         "spawn", "url_decode", "split_ws", "parse_int_try",
+        "parse_float_try",
         "ord", "bytes", "ptr_null", "ptr_alloc", "ptr_free",
         "ptr_from_int", "ptr_to_int", "ptr_is_null",
         "ptr_read_int", "ptr_write_int", "ptr_read_byte",

@@ -361,10 +361,9 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
     }
     if name == "float" && len(args) == 1 {
         let ty = wasm_infer(ctx, args[0], "")
-        if ty == "str" {
-            return wasm_fail("float(str) conversion")
+        if ty == "float" || ty == "int" || ty == "str" {
+            return "float"
         }
-        if ty == "float" || ty == "int" { return "float" }
         return wasm_fail("float of " + ty)
     }
     if name == "abs" && len(args) == 1 {
@@ -705,13 +704,15 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
             " (no Wasm host service)")
     }
     if (name == "url_decode" || name == "split_ws" ||
-        name == "parse_int_try" || name == "ord") &&
+        name == "parse_int_try" ||
+        name == "parse_float_try" || name == "ord") &&
         len(args) == 1 {
         if wasm_infer(ctx, args[0], "") != "str" {
             return wasm_fail(name + " needs str")
         }
         if name == "split_ws" { return "[str]" }
         if name == "parse_int_try" { return "[int]" }
+        if name == "parse_float_try" { return "[float]" }
         if name == "ord" { return "int" }
         return "str"
     }

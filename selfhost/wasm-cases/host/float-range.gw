@@ -1,0 +1,6 @@
+// float(str) overflow aborts uncatchably with the exact
+// native R008 float out of range line (check-wasm.sh
+// compares stderr and the exit code against gw run).
+print("before")
+try { print(float("1e309")) } catch (e) { print(e) }
+print("after")

@@ -1,0 +1,7 @@
+// float(str) on invalid input aborts uncatchably with
+// the exact native line (check-wasm.sh compares stderr
+// and the exit code against gw run); a try does not
+// catch it, as natively. Whitespace is invalid too.
+print("before")
+try { print(float(" 1.5")) } catch (e) { print(e) }
+print("after")

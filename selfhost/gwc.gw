@@ -260,6 +260,8 @@ import "wasm/stmt-match.gw"
 import "wasm/stmt.gw"
 import "wasm/main-collect.gw"
 import "wasm/generic.gw"
+import "wasm/float-parse.gw"
+import "wasm/std-extra.gw"
 import "wasm/import.gw"
 import "wasm/main.gw"
 
