@@ -104,7 +104,11 @@
 // payloads, $GW_NO_PAYLOAD=1 disables both, and a
 // program linking a non-libc extern library falls back to
 // the system cc with a note, because the payload cannot
-// provide that library. Payload builds get no -O3, section
+// provide that library. The extraction cache is verified
+// against the payload MANIFEST.sha256 before every use
+// (see gwc_payload_manifest_ok for why the compiler is
+// extracted-and-verified rather than linked in). Payload
+// builds get no -O3, section
 // garbage collection, or stripping: TinyCC has none.
 // build --target aarch64 mirrors gw: the toolchain is
 // $GW_AARCH64_CC (a command, may contain spaces), else zig
@@ -341,7 +345,7 @@ fn gwc_exe_payload() -> str {
             }
             let dir = path_join(path_dirname(exe),
                 "gwc-payload")
-            if gwc_payload_valid(dir) { return dir }
+            if gwc_payload_usable(dir) { return dir }
             return ""
         }
     }
@@ -837,13 +841,99 @@ fn gwc_payload_cache_root() -> str {
         "gwejh-code-gwc-payload-" + str(getuid()))
 }
 
-// An extracted payload is trusted on reuse only when it is
-// a usable payload with its licences and sources and the
-// marker this extraction wrote naming the archive SHA-256.
-// The cache is trusted like the build cache: whoever can
-// write it can already write the build cache beside it.
+// Why the payload compiler is not linked into gwc, and
+// what stands in its place. libtcc (vendor/tcc.tar.bz2,
+// libtcc.h) can compile a source string in-process, but
+// every other input is a pathname: tcc_add_include_path,
+// tcc_add_library_path, tcc_add_file. There is no
+// in-memory filesystem or include callback (the only
+// callback is the error function), and the C this emitter
+// produces includes the musl headers and links crt1.o,
+// crti.o, libc.a, libtcc1.a, and crtn.o, so a linked
+// libtcc would still need include/ and lib/ extracted to
+// disk; measured with a libtcc probe, compile_string of a
+// stdio program fails without those files and succeeds
+// with them. Linking it in would also break the two
+// builds that must stay cc-only: gwc.gw calling tcc_*
+// externs makes the seed C reference tcc_new, so the
+// plain seed build fails to link, and gwc building
+// itself through the payload fails the same way (the
+// payload carries no libtcc.a, and adding one makes gwc
+// need libtcc to build gwc, in two libc variants). The
+// language has no weak extern or general dlopen to make
+// the reference optional. So the extracted cache is
+// verified instead, to the same trust a linked compiler
+// would have: payload-build.sh writes MANIFEST.sha256
+// listing every payload file, the embedded archive
+// SHA-256 in the footer covers that manifest, and gwc
+// re-hashes every listed file before the payload is used
+// -- on extraction, on every cache reuse, and for a
+// companion payload that carries a manifest. A cache
+// entry that fails is moved aside and re-extracted from
+// the verified archive, never executed as found.
+fn gwc_payload_manifest_ok(dir: str) -> bool {
+    let manifest = path_join(dir, "MANIFEST.sha256")
+    if !is_file(manifest) { return false }
+    let seen = "\n"
+    let critical = 0
+    let count = 0
+    for line in split(read_file(manifest), "\n") {
+        if line == "" { continue }
+        if len(line) < 67 || substr(line, 64, 66) != "  " {
+            return false
+        }
+        let want = substr(line, 0, 64)
+        let rel = substr(line, 66, len(line))
+        if rel == "MANIFEST.sha256"
+            || gwc_payload_rel_path(rel) != rel
+            || count_substr(seen, "\n" + rel + "\n") > 0 {
+            return false
+        }
+        seen = seen + rel + "\n"
+        let path = path_join(dir, rel)
+        if !is_file(path)
+            || hex(sha256(read_bytes(path))) != want {
+            return false
+        }
+        count += 1
+        if rel == "bin/tcc"
+            || rel == "include/gw-tcc-compat.h"
+            || rel == "lib/crt1.o" || rel == "lib/crti.o"
+            || rel == "lib/crtn.o" || rel == "lib/libc.a"
+            || rel == "lib/tcc/libtcc1.a" {
+            critical += 1
+        }
+    }
+    return count > 0 && critical == 7
+}
+
+// A companion payload is usable when it has the payload
+// shape and, if it carries a manifest (payloads built by
+// payload-build.sh do; older hand-copied ones may not),
+// every file in that manifest verifies. A manifest that
+// fails makes the directory not a payload at all, so a
+// tampered or half-copied companion is never executed.
+fn gwc_payload_usable(dir: str) -> bool {
+    if !gwc_payload_valid(dir) { return false }
+    if !is_file(path_join(dir, "MANIFEST.sha256")) {
+        return true
+    }
+    return gwc_payload_manifest_ok(dir)
+}
+
+// An extracted payload is trusted on reuse only when it
+// is a usable payload with its licences and sources, the
+// marker this extraction wrote naming the archive
+// SHA-256, and a manifest whose every file re-hashes to
+// the listed SHA-256 (see gwc_payload_manifest_ok). The
+// manifest itself is covered by the archive SHA-256 the
+// footer carries, so a tampered cache file -- the tcc
+// binary included -- fails here and the caller
+// re-extracts from the verified archive instead of
+// executing what it found.
 fn gwc_embedded_cache_ok(dir: str, sha_hex: str) -> bool {
     if !gwc_payload_valid(dir) { return false }
+    if !gwc_payload_manifest_ok(dir) { return false }
     if !is_file(path_join(path_join(dir, "licenses"),
             "TinyCC.COPYING"))
         || !is_file(path_join(path_join(dir, "licenses"),
@@ -1121,6 +1211,17 @@ fn gwc_embedded_payload() -> str {
             493)
         return dest
     }
+    if is_file(path_join(dest, ".gwc-payload-sha256")) {
+        // A previous extraction is there but does not
+        // verify against its manifest (tampered or
+        // damaged): say so, then re-extract from the
+        // archive whose SHA-256 just verified above. The
+        // failed entry is moved aside at publish time,
+        // never executed as found.
+        gwc_write_err("note: gwc: embedded payload cache '"
+            + dest + "' does not verify against its "
+            + "MANIFEST.sha256; re-extracting\n")
+    }
     let buf = gwc_inflate_gzip(data, gz_start, footer,
         tar_len)
     if ptr_is_null(buf) {
@@ -1213,7 +1314,7 @@ fn gwc_backend(static_link: bool) -> GwcBackend {
     if env("GW_NO_PAYLOAD") == "" {
         let named = env("GW_GWC_PAYLOAD")
         if named != "" {
-            if gwc_payload_valid(named) {
+            if gwc_payload_usable(named) {
                 return gwc_payload_backend(named)
             }
             return GwcBackend{payload: "!" + named, cc: "",

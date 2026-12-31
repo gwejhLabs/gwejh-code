@@ -44,7 +44,19 @@
 #      back to the system cc with a note naming the library
 #      (here the cc is a shim, so the build then fails --
 #      the note is the proof the fallback was taken).
-#   8. Re-embedding the same payload into the embedded gwc
+#   8. Verified cache: the extraction carries
+#      MANIFEST.sha256 and verifies against it; flipping a
+#      byte in the cached bin/tcc, then in the cached
+#      compat header, is caught on the next run, which
+#      notes the failed verification, re-extracts from the
+#      embedded archive, and still prints 12503 with the
+#      cache verifying again and the tampered entry moved
+#      aside -- the tampered compiler is never executed.
+#   9. A companion payload whose files no longer match its
+#      MANIFEST.sha256 is refused by payload-embed.sh and,
+#      named through $GW_GWC_PAYLOAD, is a hard error
+#      instead of being executed.
+#  10. Re-embedding the same payload into the embedded gwc
 #      reproduces it byte for byte (the old archive is
 #      stripped, the tar/gzip are deterministic), and
 #      --strip returns a plain gwc that needs a companion
@@ -117,6 +129,12 @@ marker=$(find "$work/payload-cache" -name .gwc-payload-sha256 \
     | head -n 1)
 [ -n "$marker" ] \
     || fail "embedded extraction left no SHA-256 marker in the cache"
+cache_dir=$(dirname "$marker")
+[ -f "$cache_dir/MANIFEST.sha256" ] \
+    || fail "embedded extraction left no MANIFEST.sha256 in the cache"
+(cd "$cache_dir" && run_bounded sha256sum -c MANIFEST.sha256 \
+        > /dev/null) \
+    || fail "embedded extraction does not verify against its MANIFEST.sha256"
 echo "run ok: fixture prints 12503, no system cc invoked,"
 echo "  extraction cached at $(dirname "$marker")"
 
@@ -279,6 +297,35 @@ echo "companion ok: beside-executable payload works, a"
 echo "  corrupt embedded archive falls back to it, and a"
 echo "  tampered one falls back to the system cc"
 
+echo "== embedded: tampered cache verifies, re-extracts, runs"
+# The cache entry is not trusted as found: flip one byte
+# in the cached compiler, then in a cached header. Each
+# next run must refuse that entry, note it, re-extract
+# from the embedded archive, and print 12503 with the
+# cache verifying against MANIFEST.sha256 again.
+for victim in bin/tcc include/gw-tcc-compat.h; do
+    flip_byte "$cache_dir/$victim" 100
+    if (cd "$cache_dir" && sha256sum -c MANIFEST.sha256 \
+            > /dev/null 2>&1); then
+        fail "tampered cache $victim still verifies; test is broken"
+    fi
+    got=$(alone_no_cc run selfhost/fixture.gw \
+        2> "$work/tampered-cache.err") \
+        || { cat "$work/tampered-cache.err" >&2; fail "tampered-cache ($victim) run failed"; }
+    [ "$got" = "12503" ] \
+        || fail "tampered-cache ($victim) run printed '$got'"
+    grep -q "does not verify against its MANIFEST.sha256; re-extracting" \
+        "$work/tampered-cache.err" \
+        || { cat "$work/tampered-cache.err" >&2; fail "tampered-cache ($victim) re-extract note missing"; }
+    (cd "$cache_dir" && run_bounded sha256sum -c \
+            MANIFEST.sha256 > /dev/null) \
+        || fail "re-extracted cache does not verify after $victim tamper"
+done
+ls -d "$work"/payload-cache/.stale-* > /dev/null 2>&1 \
+    || fail "tampered cache entry was not moved aside as .stale-*"
+echo "verified-cache ok: tampered tcc and header caught,"
+echo "  re-extracted from the embedded archive, 12503 kept"
+
 echo "== payload: GW_GWC_PAYLOAD override, good and bad"
 got=$(env -u CC -u GW_MUSL_CC \
     PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
@@ -300,6 +347,38 @@ fi
 grep -q "GW_GWC_PAYLOAD" "$work/bad.out" \
     || { cat "$work/bad.out" >&2; fail "bad payload error does not name GW_GWC_PAYLOAD"; }
 echo "override ok: named payload used, unusable one refused"
+
+echo "== companion: manifest mismatch refused, embed and named"
+flip_byte "$work/companion/gwc-payload/bin/tcc" 100
+if run_bounded sh selfhost/payload-embed.sh "$work/plain/gwc" \
+        "$work/companion/gwc-payload" "$work/tampered-embed-gwc" \
+        > "$work/tampered-embed.out" 2>&1; then
+    fail "payload-embed accepted a payload that fails its MANIFEST.sha256"
+fi
+grep -q "does not verify against its MANIFEST.sha256" \
+    "$work/tampered-embed.out" \
+    || { cat "$work/tampered-embed.out" >&2; fail "tampered embed refusal does not name MANIFEST.sha256"; }
+[ ! -e "$work/tampered-embed-gwc" ] \
+    || fail "refused embed left an output file behind"
+if env -u CC -u GW_MUSL_CC \
+        PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
+        GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+        GW_GWC_PAYLOAD="$work/companion/gwc-payload" \
+        timeout -k 5 "$timeout_s" nice -n 10 \
+        "$work/plain/gwc" run selfhost/fixture.gw \
+        > "$work/tampered-named.out" 2>&1; then
+    fail "tampered named payload was executed"
+fi
+grep -q "GW_GWC_PAYLOAD" "$work/tampered-named.out" \
+    || { cat "$work/tampered-named.out" >&2; fail "tampered named payload error does not name GW_GWC_PAYLOAD"; }
+# Restore the companion payload byte for byte; the
+# re-embed determinism proof below needs it intact.
+flip_byte "$work/companion/gwc-payload/bin/tcc" 100
+(cd "$work/companion/gwc-payload" && run_bounded \
+        sha256sum -c MANIFEST.sha256 > /dev/null) \
+    || fail "companion payload did not restore to a verifying state"
+echo "manifest-refusal ok: embed and named payload both"
+echo "  refuse a payload that fails MANIFEST.sha256"
 
 echo "== payload: GW_NO_PAYLOAD and explicit CC win over embedded"
 if env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \

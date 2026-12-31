@@ -265,6 +265,25 @@ archive SHA-256 with a `.gwc-payload-sha256` marker, so
 concurrent first builds and a crashed extraction never
 leave a half payload at the cache path, and a different
 embedded payload never reuses another's extraction. The
+cache is verified, not trusted: the payload carries
+`MANIFEST.sha256` listing every payload file (written by
+`payload-build.sh`, verified by `payload-embed.sh` before
+archiving, so the footer archive SHA-256 covers it), and
+gwc re-hashes every listed file on extraction, on every
+cache reuse, and for a companion payload carrying a
+manifest, before the payload compiler runs. A cache entry
+that fails is noted, moved aside, and re-extracted from
+the verified archive; a companion that fails its manifest
+is not a payload at all. This verified extraction stands
+in for a libtcc linked into gwc: libtcc compiles a source
+string in-process but takes every other input -- musl
+headers, crt objects, `libc.a`, `libtcc1.a` -- as a
+pathname, with no in-memory filesystem or include
+callback, so linking it would still extract `include/`
+and `lib/`, and `gwc.gw` calling `tcc_*` externs would
+break the cc-only seed build and gwc building itself
+through the payload (measured; see
+`gwc_payload_manifest_ok` in `gwc.gw`). The
 extraction cache root is `$GW_GWC_PAYLOAD_CACHE`, else
 `gwc-payload/` beside the build cache (`$GW_CACHE_DIR`,
 else `$XDG_CACHE_HOME/gwejh-code-gwc`, else
@@ -306,7 +325,10 @@ embedded gwc file alone in an empty directory runs,
 builds, and `--static`-builds the fixture (concurrent
 first extractions included), the companion and named
 payloads work, a corrupt embedded archive falls back to
-the companion and a tampered one to the system cc, and
+the companion and a tampered one to the system cc, a
+tampered extraction cache (compiler or header) is caught
+against `MANIFEST.sha256` and re-extracted, a companion
+failing its manifest is refused by embed and by name, and
 re-embedding is byte-identical.
 
 Builds and runs share a cache mirroring the `gw` CLI cache:

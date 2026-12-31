@@ -30,7 +30,25 @@
 #     licenses/                TinyCC.COPYING, musl.COPYRIGHT
 #     source/                  the vendored archives and
 #                              SHA256SUMS, unmodified
+#     MANIFEST.sha256          SHA-256 of every other file
+#                              in the payload, sorted by path
 #     README.md                layout, patch, rebuild notes
+#
+# MANIFEST.sha256 is the verified-cache contract: gwc
+# re-hashes every listed file before it executes or reads
+# the payload (on extraction, on every embedded-cache
+# reuse, and for a companion directory that carries one),
+# and payload-embed.sh verifies it before archiving, so
+# the archive SHA-256 in the embedded footer covers the
+# manifest and the manifest covers every payload byte. A
+# cache entry that fails is re-extracted from the verified
+# archive, never executed as found. This stands in for a
+# libtcc linked into gwc, which would still need include/
+# and lib/ as files on disk (libtcc takes pathnames for
+# headers, libraries, and objects; it has no in-memory
+# filesystem) and would break the cc-only seed build and
+# gwc building itself through the payload; see
+# gwc_payload_manifest_ok in selfhost/gwc.gw.
 #
 # Building the payload needs a system cc, make, and tar (with
 # gzip and bzip2) once, on the packager's machine; using it
@@ -88,7 +106,7 @@ esac
 if [ "$jobs" -gt 4 ]; then jobs=4; fi
 
 cc=${CC:-cc}
-for tool in "$cc" make tar gzip timeout sha256sum; do
+for tool in "$cc" make tar gzip timeout sha256sum find sort xargs; do
     command -v "$tool" > /dev/null 2>&1 \
         || fail "'$tool' not found on PATH"
 done
@@ -245,7 +263,15 @@ payload forms, and an explicit `$CC`/`$GW_MUSL_CC` also
 wins over both. Programs that link a non-libc extern library
 (`/* gw-link: NAME */` beyond the musl stubs) fall back to
 the system cc with a note on stderr, because the payload
-cannot provide that library.
+cannot provide that library. Before any of that, the
+payload is verified against `MANIFEST.sha256` in its
+root, which lists the SHA-256 of every other payload
+file: gwc re-hashes every listed file on extraction, on
+every embedded-cache reuse, and for a companion directory
+carrying a manifest, and an embedded cache entry that
+fails is moved aside and re-extracted from the archive
+whose SHA-256 the gwc footer carries, never executed as
+found.
 
 Payload builds are always static musl, with or without
 `--static`. TinyCC does not optimize or strip like a system
@@ -273,6 +299,10 @@ shared libraries is unavailable in payload-built programs.
   fallbacks, one asm guard); part of Gwejh Code.
 - `source/` -- the unmodified vendored archives and their
   SHA-256 sums, so the payload can be audited and rebuilt.
+- `MANIFEST.sha256` -- the SHA-256 of every other file
+  here, sorted by path; gwc verifies it before use (see
+  above), and `payload-embed.sh` verifies it before
+  archiving, so the embedded archive hash covers it.
 
 ## Rebuilding
 
@@ -291,6 +321,35 @@ a modified version, replace `vendor/tcc.tar.bz2`, refresh
 `vendor/SHA256SUMS`, and rebuild, as `vendor/README.md`
 describes for the Rust build.
 README_EOF
+
+echo "== payload: write MANIFEST.sha256 (every payload file)"
+# Sorted relative paths, sha256sum format ("<hash>  <path>"),
+# the manifest itself excluded. Paths with spaces or
+# backslashes would make the format ambiguous for the
+# reader in gwc.gw, so they fail the build instead of
+# producing a manifest gwc cannot verify exactly.
+(cd "$stage" && run_bounded find . -type f \
+        ! -name MANIFEST.sha256 -print) \
+    | LC_ALL=C sort > "$work/manifest-paths" \
+    || fail "cannot list payload files for MANIFEST.sha256"
+: > "$work/manifest-files"
+while IFS= read -r found; do
+    rel=${found#./}
+    case $rel in
+        ''|*' '*|*'\\'*)
+            fail "payload path '$rel' cannot go in MANIFEST.sha256" ;;
+    esac
+    printf '%s\n' "$rel" >> "$work/manifest-files"
+done < "$work/manifest-paths"
+[ -s "$work/manifest-files" ] \
+    || fail "no payload files to list in MANIFEST.sha256"
+(cd "$stage" && run_bounded xargs -a "$work/manifest-files" \
+        sha256sum) > "$stage/MANIFEST.sha256" \
+    || fail "cannot hash payload files for MANIFEST.sha256"
+(cd "$stage" && run_bounded sha256sum -c MANIFEST.sha256 \
+        > /dev/null) \
+    || fail "MANIFEST.sha256 does not verify against the payload"
+echo "manifest ok: $(wc -l < "$stage/MANIFEST.sha256" | tr -d ' ') files listed"
 
 mv "$stage" "$out"
 trap 'rm -rf "$work"' EXIT INT TERM

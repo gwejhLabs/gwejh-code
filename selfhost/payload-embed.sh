@@ -29,8 +29,12 @@
 # PAYLOAD_DIR is a directory built by
 # selfhost/payload-build.sh; it is archived as-is, licences
 # and unmodified source archives included, so the single
-# OUTPUT file carries its sources. The tar is ustar with
-# sorted names, zero owners, and epoch mtimes, and the gzip
+# OUTPUT file carries its sources. Its MANIFEST.sha256 is
+# verified before archiving, so the footer archive SHA-256
+# covers a manifest that covers every payload file; gwc
+# re-verifies that manifest on extraction and on every
+# cache reuse before executing the payload tcc. The tar
+# is ustar with sorted names, zero owners, and epoch mtimes, and the gzip
 # has no stored name or timestamp, so the same payload
 # directory always produces the same archive and footer.
 #
@@ -85,7 +89,7 @@ if [ "$strip_only" = 0 ]; then
     for f in bin/tcc include/gw-tcc-compat.h lib/crt1.o \
             lib/crti.o lib/crtn.o lib/libc.a lib/tcc/libtcc1.a \
             licenses/TinyCC.COPYING licenses/musl.COPYRIGHT \
-            source/SHA256SUMS; do
+            source/SHA256SUMS MANIFEST.sha256; do
         [ -f "$payload/$f" ] \
             || fail "payload '$payload' is missing $f (build it with selfhost/payload-build.sh)"
     done
@@ -161,6 +165,10 @@ if [ "$strip_only" = 1 ]; then
     exit 0
 fi
 
+echo "== payload-embed: verify $payload/MANIFEST.sha256"
+(cd "$payload" && run_bounded sha256sum -c \
+        MANIFEST.sha256 > /dev/null) \
+    || fail "payload '$payload' does not verify against its MANIFEST.sha256 (rebuild it with selfhost/payload-build.sh)"
 echo "== payload-embed: archive $payload (ustar + gzip -9)"
 run_bounded tar --sort=name --format=ustar --owner=0 \
     --group=0 --numeric-owner --mtime='@0' \

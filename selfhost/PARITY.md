@@ -50,10 +50,14 @@ and channels nested in record fields or containers, and
 `channel[void]` reject clearly in the emitter; the
 embedded payload is an appended archive extracted to a
 cache, not a compiler linked into gwc like the Rust `gw`
-payload; a plain gwc still needs a companion payload or a
+payload (libtcc would still need the musl headers and
+archives as files, and tcc_* externs would break the
+cc-only seed build and payload self-build; the extraction
+cache is instead verified against the payload
+MANIFEST.sha256 on every use and re-extracted when it
+fails); a plain gwc still needs a companion payload or a
 system cc; payload builds get no optimization, section
-garbage collection, or stripping; the extraction cache
-is trusted like the build cache; the seed/payload path
+garbage collection, or stripping; the seed/payload path
 is proven on Linux x86-64 only; a serve+client pair in
 one Wasm program needs a second thread (shared-memory
 redesign). The 1.8.2 measurement and the lane records
