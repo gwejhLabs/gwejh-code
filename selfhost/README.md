@@ -704,11 +704,21 @@ grouped parameters, defaults, and rest parameters, lambdas,
 template strings, comprehensions, `reduce`, pipes, `??`, `?.`,
 spread, slices, `match`, `if let` / `if ok`, and destructuring.
 Imports are recorded as nodes, not followed — the same behaviour
-as `gw ast`, which is the output being matched. Two limits remain:
-the nesting depth cap is 200 here against 48/128 in the Rust
-parser, so a deeply nested file can be accepted here and rejected
-there, and parse error wording does not always match the Rust
-wording.
+as `gw ast`, which is the output being matched. The Rust
+parser's limits are mirrored exactly: nesting depth 48 and
+expression height 128, counted at the same points, so a deeply
+nested or long-chained file is rejected at the same token with
+the same diagnostic (`too much nesting` / `expression too
+deep`). A template fragment is parsed by a sub-parser at offset
+zero, as in Rust: a fragment error keeps its fragment-relative
+position, while a successful fragment's nodes (and any lambda
+it declares, whose name keeps the fragment-relative position)
+are shifted to their file positions. Generic call and record
+speculation also falls back exactly as in Rust, so a generic
+record literal that fails partway, such as
+`Box[int]{v: 1, "w": 2}`, reads as a variable indexed by `int`
+followed by a map literal. Parse error wording does not always
+match the Rust wording outside the cases `check.sh` pins down.
 
 The tree itself is a plain structure: each `Node` is a kind string,
 a text string, a list of children, the raw token text, and the

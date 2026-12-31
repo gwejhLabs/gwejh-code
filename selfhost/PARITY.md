@@ -114,6 +114,36 @@ guard and lex error check/`--json` included), and
 `sh selfhost/check-tools.sh` passes (LSP diagnostics
 193/193).
 
+Lane gw190-parser record (2026-12-31, base `0c1c7ba`, the
+1.8.7 tree; not merged, not released, seed not refreshed):
+the three parser residuals left by lane gw188-parser are
+closed in `parselib.gw`. A template fragment is parsed by a
+sub-parser at offset zero, as in Rust, so a fragment lexical
+or parse error keeps its fragment-relative position (near
+1:1 in the file) instead of the file position, while a
+successful fragment's nodes and lambdas are shifted to their
+file positions and lambda names keep the fragment-relative
+position, matching `gw ast` byte for byte; comments inside a
+fragment are dropped, as the Rust lexer drops them. The
+nesting depth limit is the Rust 48 and the expression height
+limit the Rust 128, counted at the same points (nested
+types, block statements, `else if` links, prefixes, and
+sub-expressions for depth; grown postfix, pipe, binary,
+ternary, and assignment-target nodes for height, with the
+height reset per statement value), so both limits reject at
+the same token with the same diagnostic. Generic call and
+record speculation falls back on any failure, as in Rust, so
+`Box[int]{v: 1, "w": 2}` reads as a variable indexed by
+`int` followed by a map literal, a type error rather than a
+parse error, with height and lambdas from the failed attempt
+kept. `selfhost/check.sh` gains differential cases for all
+three (exact parse diagnostics, exact ASTs at the depth and
+height boundaries, and the generic-record fallback). The
+parser portion of `check.sh` passes (152 files byte-identical
+to `gw ast`, parse diagnostics exact, residuals exact),
+`checker.gw` checks itself and `gwc.gw`, and
+`sh selfhost/check-driver.sh` passes (26 cases).
+
 Lane gw185-a record (2026-12-31, base `f015150`, the 1.8.3
 tree; not merged, not released, seed not refreshed):
 channel `try_recv`/`recv_timeout`/`select_recv` over tuple

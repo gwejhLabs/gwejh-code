@@ -8,10 +8,14 @@
 // Coverage: the whole surface grammar of one file — import,
 // record+method, enum, const, extern, fn (grouped parameters, defaults,
 // rest), lambda, template strings, comprehension, reduce, pipe, ??, ?.,
-// spread, slice, match, if-let/if-ok, destructuring.
-// Not yet: the compiler's exact depth limits (200 here, 48/128 in Rust),
-// some error positions inside template fragments, and imports are
-// only recorded, not followed (same as `gw ast`).
+// spread, slice, match, if-let/if-ok, destructuring. The Rust
+// parser's limits are mirrored exactly: nesting depth 48 and
+// expression height 128, counted at the same points, with the
+// same diagnostics. Template fragment errors keep the Rust
+// parser's fragment-relative byte offset (its sub-parser error
+// is not shifted into the file), while successful fragment
+// nodes are shifted to their file positions. Imports are only
+// recorded, not followed (same as `gw ast`).
 
 import "lexlib.gw"
 
@@ -32,6 +36,7 @@ record Parser {
     lambda_count: int,
     pos_offset: int,
     depth: int,
+    height: int,
     err: str
 }
 
@@ -106,12 +111,79 @@ fn skip_comments(p: Parser) {
     while peek(p).kind == "comment" { p.i += 1 }
 }
 
+// The Rust parser's recursive-descent guard (MAX_DEPTH 48 in
+// src/syntax.rs): entering a nested type, statement, prefix, or
+// sub-expression fails at the current token once 48 levels are
+// already open. Callers decrement depth on every exit, error
+// included, exactly like the Rust `nested` wrapper.
+fn depth_enter(p: Parser) -> bool {
+    if p.depth >= 48 {
+        fail(p, "too much nesting")
+        return false
+    }
+    p.depth += 1
+    return true
+}
+
+// The Rust parser's expression-height guard (MAX_HEIGHT 128):
+// each node grown onto an expression counts once, so a long
+// left chain (a + a + ..., a.b.c...) is rejected at the token
+// that grew it past the limit. A recorded error stops growth,
+// as the Rust parser propagates the error before growing.
+fn grow_expr(p: Parser, pos: int) {
+    if p.err != "" { return }
+    if p.height >= 128 {
+        fail_at(p, pos, "expression too deep")
+        return
+    }
+    p.height += 1
+}
+
+// A sub-expression the Rust parser enters through `nested`
+// (index/slice parts, the right side of ??, `in`, a binary
+// operator, and both ternary branches) counts one depth level.
+fn parse_expr_nested(p: Parser, min_prec: int) -> Node {
+    if !depth_enter(p) { return nd(p, "error", "error") }
+    let node = parse_expr(p, min_prec)
+    p.depth -= 1
+    return node
+}
+
+// A statement inside a block, or an `else if` chain link,
+// counts one depth level, as in the Rust `block`.
+fn parse_statement_nested(p: Parser) -> Node {
+    if !depth_enter(p) { return nd(p, "error", "error") }
+    let node = parse_statement(p)
+    p.depth -= 1
+    return node
+}
+
+// A fresh height measurement per top-level expression value,
+// independent of prior statements (the Rust `value`). Parameter
+// and record-field defaults, list/map/record parts, and prefix
+// operands use parse_expr directly and keep the running height.
+fn parse_value(p: Parser) -> Node {
+    p.height = 0
+    return parse_expr(p, 0)
+}
+
 // ---- types: rendered directly like the compiler dump ----
+// A nested type (array element, map value, tuple item, fn
+// parameter/result, generic argument) counts one depth level,
+// as in the Rust `ty`.
+fn parse_type_nested(p: Parser) -> str {
+    if p.err != "" { return "" }
+    if !depth_enter(p) { return "" }
+    let ty = parse_type(p)
+    p.depth -= 1
+    return ty
+}
+
 fn parse_type(p: Parser) -> str {
     if p.err != "" { return "" }
     let base = ""
     if eat(p, "[") {
-        let inner = parse_type(p)
+        let inner = parse_type_nested(p)
         expect(p, "]")
         base = "[" + inner + "]"
     } else if eat(p, "{") {
@@ -121,7 +193,7 @@ fn parse_type(p: Parser) -> str {
         }
         p.i += 1
         expect(p, ":")
-        let inner = parse_type(p)
+        let inner = parse_type_nested(p)
         expect(p, "}")
         base = "{str:" + inner + "}"
     } else if eat(p, "(") {
@@ -131,7 +203,7 @@ fn parse_type(p: Parser) -> str {
                 fail(p, "expected `)`")
                 return ""
             }
-            items = append(items, parse_type(p))
+            items = append(items, parse_type_nested(p))
             if !eat(p, ",") {
                 expect(p, ")")
                 break
@@ -150,14 +222,14 @@ fn parse_type(p: Parser) -> str {
                 fail(p, "expected `)`")
                 return ""
             }
-            params = append(params, parse_type(p))
+            params = append(params, parse_type_nested(p))
             if !eat(p, ",") {
                 expect(p, ")")
                 break
             }
         }
         expect(p, "->")
-        let ret = parse_type(p)
+        let ret = parse_type_nested(p)
         base = "fn(" + join(params, ", ") + ") -> " + ret
     } else {
         let t = peek(p)
@@ -167,7 +239,7 @@ fn parse_type(p: Parser) -> str {
             if eat(p, "[") {
                 let args: [str] = []
                 while true {
-                    args = append(args, parse_type(p))
+                    args = append(args, parse_type_nested(p))
                     if !eat(p, ",") { expect(p, "]"); break }
                 }
                 base = base + "[" + join(args, ",") + "]"
@@ -371,7 +443,7 @@ fn parse_function(p: Parser, name_override: str) -> Node {
     let body = nd(p, "body", "body")
     if eat(p, "=") {
         let ret = nd(p, "return", "return")
-        add(ret, parse_expr(p, 0))
+        add(ret, parse_value(p))
         add(body, ret)
     } else {
         for stmt in parse_block(p) { add(body, stmt) }
@@ -401,7 +473,7 @@ fn parse_lambda(p: Parser, name: str) -> Node {
     let body = nd(p, "body", "body")
     if eat(p, "=") {
         let ret = nd(p, "return", "return")
-        add(ret, parse_expr(p, 0))
+        add(ret, parse_value(p))
         add(body, ret)
     } else {
         for stmt in parse_block(p) { add(body, stmt) }
@@ -420,7 +492,7 @@ fn parse_block(p: Parser) -> [Node] {
         }
         if p.err != "" { return body }
         if !eat(p, ";") {
-            body = append(body, parse_statement(p))
+            body = append(body, parse_statement_nested(p))
         }
     }
     return body
@@ -477,23 +549,28 @@ fn assignment_op(p: Parser) -> str {
 }
 
 fn parse_lvalue(p: Parser) -> Node {
+    // Like the Rust `lvalue`: a fresh height measurement, the
+    // index expression nested, and each step grown.
+    p.height = 0
     let target = nd_at(peek(p).pos + p.pos_offset, "var",
         "var " + parse_name(p))
     let done = false
-    while !done {
+    while !done && p.err == "" {
         if at(p, "[") {
             let op_pos = peek(p).pos + p.pos_offset
             p.i += 1
             let node = nd_at(op_pos, "index", "index")
             add(node, target)
-            add(node, parse_expr(p, 0))
+            add(node, parse_expr_nested(p, 0))
             expect(p, "]")
+            grow_expr(p, op_pos)
             target = node
         } else if at(p, ".") {
             let op_pos = peek(p).pos + p.pos_offset
             p.i += 1
             let node = nd_at(op_pos, "field",
                 "field " + parse_name(p))
+            grow_expr(p, op_pos)
             add(node, target)
             target = node
         } else {
@@ -523,7 +600,7 @@ fn parse_statement_inner(p: Parser) -> Node {
     if at_name(p, "throw") {
         p.i += 1
         let node = nd(p, "throw", "throw")
-        add(node, parse_expr(p, 0))
+        add(node, parse_value(p))
         return node
     }
     if at_name(p, "try") && peek_at(p, 1).text == "{" {
@@ -574,7 +651,7 @@ fn parse_statement_inner(p: Parser) -> Node {
             expect(p, "=")
             let node = nd(p, "let-pattern",
                 "let-pattern " + (record ? "record " : "seq ") + join(names, " "))
-            add(node, parse_expr(p, 0))
+            add(node, parse_value(p))
             return node
         }
         let name = parse_name(p)
@@ -583,7 +660,7 @@ fn parse_statement_inner(p: Parser) -> Node {
         expect(p, "=")
         let node = nd(p, "let", annotation == "" ? "let " + name
             : "let " + name + " " + annotation)
-        add(node, parse_expr(p, 0))
+        add(node, parse_value(p))
         return node
     }
     if eat(p, "if") {
@@ -596,7 +673,7 @@ fn parse_statement_inner(p: Parser) -> Node {
             expect(p, "=")
             let node = nd(p, is_ok ? "if-ok" : "if-let",
                 (is_ok ? "if-ok " : "if-let ") + name)
-            add(node, parse_expr(p, 0))
+            add(node, parse_value(p))
             add(node, block_node(p, "then"))
             let otherwise = nd(p, "else", "else")
             if eat(p, "else") {
@@ -606,12 +683,12 @@ fn parse_statement_inner(p: Parser) -> Node {
             return node
         }
         let node = nd(p, "if", "if")
-        add(node, parse_expr(p, 0))
+        add(node, parse_value(p))
         add(node, block_node(p, "then"))
         let otherwise = nd(p, "else", "else")
         if eat(p, "else") {
             if at(p, "if") {
-                add(otherwise, parse_statement(p))
+                add(otherwise, parse_statement_nested(p))
             } else {
                 for stmt in parse_block(p) { add(otherwise, stmt) }
             }
@@ -623,7 +700,7 @@ fn parse_statement_inner(p: Parser) -> Node {
         let match_pos = peek(p).pos + p.pos_offset
         p.i += 1
         let node = nd_at(match_pos, "match", "match")
-        add(node, parse_expr(p, 0))
+        add(node, parse_value(p))
         expect(p, "{")
         let cases = 0
         let otherwise = nd(p, "else", "else")
@@ -638,7 +715,7 @@ fn parse_statement_inner(p: Parser) -> Node {
                 expect(p, "case")
                 cases += 1
                 let case_node = nd(p, "case", "case")
-                add(case_node, parse_expr(p, 0))
+                add(case_node, parse_value(p))
                 for stmt in parse_block(p) { add(case_node, stmt) }
                 add(node, case_node)
             }
@@ -653,7 +730,7 @@ fn parse_statement_inner(p: Parser) -> Node {
     }
     if eat(p, "while") {
         let node = nd(p, "while", "while")
-        add(node, parse_expr(p, 0))
+        add(node, parse_value(p))
         add(node, block_node(p, "body"))
         return node
     }
@@ -663,13 +740,13 @@ fn parse_statement_inner(p: Parser) -> Node {
             let second = parse_name(p)
             expect(p, "in")
             let node = nd(p, "for-pair", "for-pair " + first + " " + second)
-            add(node, parse_expr(p, 0))
+            add(node, parse_value(p))
             add(node, block_node(p, "body"))
             return node
         }
         expect(p, "in")
         let node = nd(p, "for", "for " + first)
-        add(node, parse_expr(p, 0))
+        add(node, parse_value(p))
         add(node, block_node(p, "body"))
         return node
     }
@@ -680,7 +757,7 @@ fn parse_statement_inner(p: Parser) -> Node {
         let next = peek(p)
         let bare = next.kind == "end" || next.text == ";" || next.text == "}"
             || next.line != return_line
-        if !bare { add(node, parse_expr(p, 0)) }
+        if !bare { add(node, parse_value(p)) }
         return node
     }
     let op = assignment_op(p)
@@ -693,15 +770,23 @@ fn parse_statement_inner(p: Parser) -> Node {
         // <<= and >>=: the compound operator is << / >>, no extra =.
         if op == "<<" || op == ">>" { node.text = "assign " + op }
         add(node, target)
-        add(node, parse_expr(p, 0))
+        add(node, parse_value(p))
         return node
     }
     let node = nd(p, "expr", "expr")
-    add(node, parse_expr(p, 0))
+    add(node, parse_value(p))
     return node
 }
 
 // ---- expressions ----
+// Shift a fragment-relative node tree into the file, as the
+// Rust parser shifts a successful template fragment. Lambda
+// names keep their fragment-relative position, also like Rust.
+fn shift_node_pos(node: Node, base: int) -> void {
+    node.pos += base
+    for kid in node.kids { shift_node_pos(kid, base) }
+}
+
 fn parse_template(p: Parser, value: str, pos: int) -> Node {
     let node = nd_at(pos + p.pos_offset, "template", "template")
     let data = bytes(value)
@@ -740,12 +825,34 @@ fn parse_template(p: Parser, value: str, pos: int) -> Node {
                     "unterminated $" + "{...} in string")
             }
             let fragment = str(data[frag_start:j])
-            let sub = Parser{toks: lex_tokens(fragment), i: 0,
+            // The Rust parser lexes the fragment on its own and
+            // propagates a lexical or parse error with its
+            // fragment-relative offset unshifted, so the
+            // diagnostic lands near 1:1 in the file. Mirror it:
+            // the sub-parser works at offset zero, comments are
+            // dropped as the Rust lexer drops them, depth and
+            // height restart, and only a successful fragment is
+            // shifted to its file position below.
+            let raw_toks = lex_tokens(fragment)
+            for t in raw_toks {
+                if t.kind == "error" {
+                    p.err = "parse error at byte " + str(t.pos)
+                        + ": " + t.text
+                    return node
+                }
+            }
+            let empty_clean: [Token] = []
+            let empty_clean_all: [Token] = []
+            let clean_buf = TokBuf{all: empty_clean_all,
+                cur: empty_clean}
+            for t in raw_toks {
+                if t.kind != "comment" { tok_push(clean_buf, t) }
+            }
+            let lambda_base = len(p.lambdas)
+            let sub = Parser{toks: tok_finish(clean_buf), i: 0,
                 lambdas: p.lambdas, lambda_count: p.lambda_count,
-                pos_offset: pos + 1 + frag_start, depth: 0, err: ""}
-            skip_comments(sub)
+                pos_offset: 0, depth: 0, height: 0, err: ""}
             let inner = parse_expr(sub, 0)
-            skip_comments(sub)
             if sub.err != "" {
                 p.err = sub.err
                 return node
@@ -755,8 +862,15 @@ fn parse_template(p: Parser, value: str, pos: int) -> Node {
                     pos + 1 + frag_start + p.pos_offset,
                     "bad expression in $" + "{...}")
             }
+            let base = pos + 1 + frag_start + p.pos_offset
+            shift_node_pos(inner, base)
             p.lambda_count = sub.lambda_count
             p.lambdas = sub.lambdas
+            let lambda_i = lambda_base
+            while lambda_i < len(p.lambdas) {
+                shift_node_pos(p.lambdas[lambda_i], base)
+                lambda_i += 1
+            }
             add(node, inner)
             i = j + 1
             text_start = i
@@ -946,8 +1060,16 @@ fn parse_prefix(p: Parser) -> Node {
             return parse_list(p, t.text, true, t.pos + p.pos_offset)
         }
         if at(p, "[") {
-            // identity[int](5) / Box[int]{...}: type arguments, not an
-            // index. Speculative: failure falls back to a variable.
+            // identity[int](5) / Box[int]{...}: type arguments, not
+            // an index. Speculative, exactly as in the Rust
+            // parser: any failure in the type arguments, the call
+            // arguments, or the record fields restores the token
+            // position and falls back to a plain variable, so
+            // Box[int]{v: 1, "w": 2} reads as the variable Box
+            // indexed by int, followed by a map literal (a type
+            // error, not a parse error). Height and lambdas from
+            // the failed attempt stay, as they do in Rust; depth
+            // is balanced by the nested wrappers.
             let saved = p.i
             let saved_err = p.err
             p.i += 1
@@ -958,14 +1080,16 @@ fn parse_prefix(p: Parser) -> Node {
             }
             let mangled = t.text + "[" + join(args, ",") + "]"
             if p.err == "" && eat(p, "(") {
-                return parse_list(p, mangled, true, t.pos + p.pos_offset)
-            }
-            if p.err == "" && at(p, "{")
+                let node = parse_list(p, mangled, true,
+                    t.pos + p.pos_offset)
+                if p.err == "" { return node }
+            } else if p.err == "" && at(p, "{")
                 && ((peek_at(p, 1).kind == "ident"
                     && peek_at(p, 2).text == ":")
                     || peek_at(p, 1).text == "}") {
-                return parse_record_literal(p, mangled,
+                let node = parse_record_literal(p, mangled,
                     t.pos + p.pos_offset)
+                if p.err == "" { return node }
             }
             p.i = saved
             p.err = saved_err
@@ -1035,12 +1159,15 @@ fn binary_prec(op: str) -> int {
 
 fn parse_expr(p: Parser, min_prec: int) -> Node {
     if p.err != "" { return nd(p, "error", "error") }
-    p.depth += 1
-    if p.depth > 200 {
-        p.depth -= 1
-        return fail(p, "too much nesting")
-    }
+    // The Rust `expr`: the running height is set aside, the
+    // prefix counts one depth level, and the grown node counts
+    // one height level at its own position.
+    let sibling_height = p.height
+    p.height = 0
+    if !depth_enter(p) { return nd(p, "error", "error") }
     let left = parse_prefix(p)
+    p.depth -= 1
+    grow_expr(p, left.pos)
     // Postfix chain: index, slice, field, method, value call.
     let chaining = true
     while chaining && p.err == "" {
@@ -1054,25 +1181,28 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
                 if at(p, "]") {
                     add(node, nd(p, "missing", "missing"))
                 } else {
-                    add(node, parse_expr(p, 0))
+                    add(node, parse_expr_nested(p, 0))
                 }
                 expect(p, "]")
+                grow_expr(p, op_pos)
                 left = node
             } else {
-                let first = parse_expr(p, 0)
-                if eat(p, ":") {
+                let first = parse_expr_nested(p, 0)
+                if p.err == "" && eat(p, ":") {
                     let node = nd_at(op_pos, "slice", "slice")
                     add(node, left)
                     add(node, first)
                     if at(p, "]") {
                         add(node, nd(p, "missing", "missing"))
                     } else {
-                        add(node, parse_expr(p, 0))
+                        add(node, parse_expr_nested(p, 0))
                     }
                     expect(p, "]")
+                    grow_expr(p, op_pos)
                     left = node
                 } else {
                     expect(p, "]")
+                    grow_expr(p, op_pos)
                     let node = nd_at(op_pos, "index", "index")
                     add(node, left)
                     add(node, first)
@@ -1084,7 +1214,8 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
             let optional = eat(p, "?.")
             if !optional { expect(p, ".") }
             let field = parse_name(p)
-            if eat(p, "(") {
+            grow_expr(p, op_pos)
+            if p.err == "" && eat(p, "(") {
                 let args = parse_list(p, "", true, op_pos)
                 let node = nd_at(op_pos, "method",
                     "method " + field + (optional ? " optional" : ""))
@@ -1106,6 +1237,7 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
             let op_pos = peek(p).pos + p.pos_offset
             p.i += 1
             let args = parse_list(p, "", true, op_pos)
+            grow_expr(p, op_pos)
             let node = nd_at(op_pos, "call-expr", "call-expr")
             add(node, left)
             for arg in args.kids { add(node, arg) }
@@ -1121,7 +1253,10 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
             p.i += 1
             let name_pos = peek(p).pos + p.pos_offset
             let name = parse_name(p)
-            if at(p, ".") {
+            grow_expr(p, op_pos)
+            if p.err != "" {
+                looping = false
+            } else if at(p, ".") {
                 p.i += 1
                 let method = parse_name(p)
                 let node = nd_at(op_pos, "method",
@@ -1147,7 +1282,8 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
             p.i += 1
             let node = nd_at(op_pos, "binary", "binary ??")
             add(node, left)
-            add(node, parse_expr(p, 0))
+            add(node, parse_expr_nested(p, 0))
+            grow_expr(p, op_pos)
             left = node
         } else if at(p, "in") {
             if 7 < min_prec {
@@ -1157,7 +1293,8 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
                 p.i += 1
                 let node = nd_at(op_pos, "binary", "binary in")
                 add(node, left)
-                add(node, parse_expr(p, 8))
+                add(node, parse_expr_nested(p, 8))
+                grow_expr(p, op_pos)
                 left = node
             }
         } else {
@@ -1170,7 +1307,8 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
                 let node = nd_at(t.pos + p.pos_offset,
                     "binary", "binary " + t.text)
                 add(node, left)
-                add(node, parse_expr(p, prec + 1))
+                add(node, parse_expr_nested(p, prec + 1))
+                grow_expr(p, t.pos + p.pos_offset)
                 left = node
             }
         }
@@ -1180,12 +1318,15 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
         p.i += 1
         let node = nd_at(op_pos, "choose", "choose")
         add(node, left)
-        add(node, parse_expr(p, 0))
-        expect(p, ":")
-        add(node, parse_expr(p, 0))
+        add(node, parse_expr_nested(p, 0))
+        if p.err == "" { expect(p, ":") }
+        if p.err == "" { add(node, parse_expr_nested(p, 0)) }
+        grow_expr(p, op_pos)
         left = node
     }
-    p.depth -= 1
+    if p.err == "" && sibling_height > p.height {
+        p.height = sibling_height
+    }
     return left
 }
 
@@ -1218,7 +1359,7 @@ fn parse_module_text(src: str) -> Node {
     let clean = tok_finish(clean_buf)
     let empty_lambdas: [Node] = []
     let p = Parser{toks: clean, i: 0, lambdas: empty_lambdas,
-        lambda_count: 0, pos_offset: 0, depth: 0, err: ""}
+        lambda_count: 0, pos_offset: 0, depth: 0, height: 0, err: ""}
     let imports: [Node] = []
     let records: [Node] = []
     let enums: [Node] = []
@@ -1280,7 +1421,7 @@ fn parse_module_text(src: str) -> Node {
             let node = nd_at(decl_pos, "const",
                 annotation == "" ? "const " + name
                 : "const " + name + " " + annotation)
-            add(node, parse_expr(p, 0))
+            add(node, parse_value(p))
             consts = append(consts, node)
         } else if at_decl(p, "enum") {
             p.i += 1
@@ -1331,7 +1472,7 @@ fn parse_module_text(src: str) -> Node {
                 let body = nd(p, "body", "body")
                 if eat(p, "=") {
                     let ret = nd(p, "return", "return")
-                    add(ret, parse_expr(p, 0))
+                    add(ret, parse_value(p))
                     add(body, ret)
                 } else if at(p, "{") {
                     for stmt in parse_block(p) { add(body, stmt) }
