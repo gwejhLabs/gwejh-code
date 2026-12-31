@@ -3,6 +3,9 @@
 // element, field, tuple element, argument, method receiver,
 // closure capture, generic function, optional, map value,
 // channel, future) is visible through every other alias.
+// The channel and spawn segments use a fresh box: E233
+// rightly forbids using an alias after sending it to
+// another thread, so only the received alias is mutated.
 record Box[T] {
     value: T,
     fn bump() -> void { self.value += 1 }
@@ -51,17 +54,19 @@ let o = first_opt([b])
 if let u = o { u.value = 107 }
 print(b, o)
 let ch: Channel[Box[int]] = channel[Box[int]]()
-ch.send(b)
+ch.send(Box[int]{value: 107})
 let got = ch.recv()
 got.value = 108
-print(b.value)
+print(got.value)
 async fn ident[T](x: T) -> T { return x }
 let via = await ident(b)
 via.value = 109
 print(b.value)
-let spawned = await spawn(fn() -> Box[int] { return b })
+let spawned = await spawn(fn() -> Box[int] {
+    return Box[int]{value: 109}
+})
 spawned.value = 110
-print(b.value)
+print(spawned.value)
 let grid: [[Box[int]]] = [[b]]
 grid[0][0].value = 111
 print(b, grid)
