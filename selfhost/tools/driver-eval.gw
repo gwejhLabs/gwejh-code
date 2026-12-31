@@ -1,0 +1,391 @@
+// Part of the self-hosted tools: the running driver
+// commands mirroring the Rust gw CLI -- eval, test, and
+// the emit-c and wasm aliases. Not standalone: the shared
+// CLI helpers live in driver-cli.gw, gwc_run_code and
+// gwc_env_positive in gwc.gw, check_program and
+// emit_program/wasm_program in the checker/emitter/wasm
+// modules.
+//
+// eval and test compile through the same check + emit +
+// cc pathway as run; only the entry source differs. eval
+// writes the snippet to a temporary "<eval>" file in the
+// current directory (imports resolve there, as in the
+// Rust CLI) with the last top-level expression wrapped in
+// print(...), which is how the Rust emitter shows the
+// last value; test is run plus the "ok FILE" line on
+// success. emit-c checks first, then emits, like gw;
+// wasm is the emit-wasm subset under the gw name.
+
+// The snippet with its last top-level expression wrapped
+// in print(...), or the snippet unchanged when there is
+// no such expression (a declaration, a let, an assignment,
+// a print call is still wrapped -- the caller falls back
+// when the wrapped form does not check, which is the
+// void case the Rust emitter skips). The expression span
+// is found from the token stream: from the expression
+// node's first token to the last token before a top-level
+// separator or the next declaration.
+fn gwc_eval_source(snippet: str) -> str {
+    let module = parse_module_text(snippet)
+    if module.kind == "error" { return snippet }
+    let stmt = nd_at(0, "none", "none")
+    for kid in module.kids {
+        if kid.kind == "toplevel" && len(kid.kids) > 0 {
+            stmt = kid.kids[len(kid.kids) - 1]
+        }
+    }
+    if stmt.kind != "expr" { return snippet }
+    let start = stmt.pos
+    let decls = ["fn", "record", "enum", "const",
+        "import", "extern", "interface", "trait", "async"]
+    let depth = 0
+    let end = -1
+    let seen = 0
+    for token in lex_tokens(snippet) {
+        if token.pos < start || token.kind == "comment" {
+            continue
+        }
+        if token.kind == "end" || token.kind == "error" {
+            break
+        }
+        if depth == 0 && seen > 0
+            && (token.text == ";"
+                || token.text in decls) {
+            break
+        }
+        if token.text == "(" || token.text == "["
+            || token.text == "{" {
+            depth += 1
+        } else if token.text == ")" || token.text == "]"
+            || token.text == "}" {
+            depth -= 1
+        }
+        end = token.pos + len(bytes(token.text))
+        seen += 1
+    }
+    if end <= start { return snippet }
+    let data = bytes(snippet)
+    return str(data[0:start]) + "print("
+        + str(data[start:end]) + ")"
+        + str(data[end:len(data)])
+}
+
+// Does this source provide a main (see
+// gwc_module_has_main)? A parse error counts as yes, so
+// the checker reports the parse error itself.
+fn gwc_source_has_main(source: str) -> bool {
+    let module = parse_module_text(source)
+    if module.kind == "error" { return true }
+    return gwc_module_has_main(module)
+}
+
+fn gwc_missing_main() -> void {
+    print("error: E200@0: missing main function")
+    exit(1)
+}
+
+// Run this binary as a subprocess and return the run_cmd
+// result. eval, stdin test, and stdin emit go through a
+// subprocess so the temporary source file is deleted by
+// the parent even when the checker or emitter refuses
+// (those stages exit the process they run in). The
+// parent budget covers the child's compile and run
+// budgets plus slack; the child enforces its own.
+fn gwc_subprocess(argv: [str]) -> (int, str, str) {
+    let compile_ms = gwc_env_positive(
+        "GW_DRIVER_TIMEOUT_MS", 120000)
+    let run_ms = gwc_env_positive(
+        "GW_DRIVER_RUN_TIMEOUT_MS", compile_ms)
+    let max_output = gwc_env_positive(
+        "GW_DRIVER_MAX_OUTPUT", 67108864)
+    return run_cmd(argv, compile_ms + run_ms + 60000,
+        max_output)
+}
+
+// Forward a subprocess result and exit with its code.
+fn gwc_forward_exit(result: (int, str, str)) -> void {
+    write_str(result[1])
+    gwc_write_err(result[2])
+    if result[0] < 0 { exit(1) }
+    exit(result[0])
+}
+
+// The FILE [-- ARGS...] tail of test: program arguments
+// only after --, anything else unexpected, as in gw.
+// Returns [input] + program arguments, or [] when the
+// input is missing.
+fn gwc_input_and_args(argv: [str]) -> [str] {
+    let out: [str] = []
+    let have_input = false
+    let i = 1
+    while i < len(argv) {
+        let arg = argv[i]
+        if arg == "--" {
+            if !have_input {
+                let empty: [str] = []
+                return empty
+            }
+            i += 1
+            while i < len(argv) {
+                out = append(out, argv[i])
+                i += 1
+            }
+            return out
+        }
+        if !have_input
+            && (arg == "-" || !starts_with(arg, "-")) {
+            out = append(out, arg)
+            have_input = true
+        } else {
+            gwc_cli_unexpected(arg)
+        }
+        i += 1
+    }
+    if !have_input {
+        let empty: [str] = []
+        return empty
+    }
+    return out
+}
+
+// gwc test FILE [-- ARGS...]: compile and run like run,
+// then print "ok FILE" when the program exits 0. The
+// program's stdout, stderr, and exit code are forwarded
+// exactly; '-' reads the test from stdin and the ok line
+// names <stdin>, as in gw.
+fn gwc_cmd_test(argv: [str]) -> void {
+    let parsed = gwc_input_and_args(argv)
+    if len(parsed) == 0 {
+        gwc_cli_error("missing input; see gw --help")
+    }
+    let input = parsed[0]
+    let prog_args = slice(parsed, 1, len(parsed))
+    let label = input == "-" ? "<stdin>" : input
+    let path = input
+    let temp_path = ""
+    if input == "-" {
+        let source = gwc_read_stdin_text()
+        gwc_report_parse_error(label, source,
+            parse_module_text(source))
+        if !gwc_source_has_main(source) {
+            gwc_missing_main()
+        }
+        path = gwc_temp_source("<stdin>", source)
+        temp_path = path
+    } else if is_file(input) {
+        let source = gwc_strip_bom(read_file(input))
+        gwc_report_parse_error(label, source,
+            parse_module_text(source))
+        if !gwc_source_has_main(source) {
+            gwc_missing_main()
+        }
+    }
+    let code = 0
+    if temp_path != "" {
+        let sub_argv = ["/proc/self/exe", "run", path, "--"]
+        for prog_arg in prog_args {
+            sub_argv = append(sub_argv, prog_arg)
+        }
+        let result = gwc_subprocess(sub_argv)
+        delete_file(temp_path)
+        write_str(result[1])
+        gwc_write_err(result[2])
+        code = result[0] < 0 ? 1 : result[0]
+    } else {
+        code = gwc_run_code(path, prog_args, true, false)
+    }
+    if code == 0 {
+        write_str("ok " + label + "\n")
+    }
+    exit(code)
+}
+
+// gwc eval 'SNIPPET' [-- ARGS...]: run a snippet and
+// print its last value. The snippet is taken verbatim
+// even when it starts with '-' (gw eval has no stdin
+// form; '-' alone is a snippet, and a parse error).
+// When the print-wrapped form does not check but the
+// snippet itself does, the last expression was void
+// (an explicit print, say) and the snippet runs as
+// written; when neither checks, the snippet runs as
+// written so the reported error is the snippet's own.
+fn gwc_cmd_eval(argv: [str]) -> void {
+    let snippet = ""
+    let have_snippet = false
+    let prog_args: [str] = []
+    let i = 1
+    while i < len(argv) {
+        let arg = argv[i]
+        if arg == "--" {
+            if have_snippet {
+                i += 1
+                while i < len(argv) {
+                    prog_args = append(prog_args, argv[i])
+                    i += 1
+                }
+            }
+            break
+        }
+        if !have_snippet {
+            snippet = arg
+            have_snippet = true
+        } else {
+            gwc_cli_unexpected(arg)
+        }
+        i += 1
+    }
+    if !have_snippet {
+        gwc_cli_error("missing input; see gw --help")
+    }
+    gwc_report_parse_error("<eval>", snippet,
+        parse_module_text(snippet))
+    if !gwc_source_has_main(snippet) {
+        gwc_missing_main()
+    }
+    let wrapped = gwc_eval_source(snippet)
+    let path = gwc_temp_source("<eval>", wrapped)
+    if wrapped != snippet {
+        let timeout_ms = gwc_env_positive(
+            "GW_DRIVER_TIMEOUT_MS", 120000)
+        let max_output = gwc_env_positive(
+            "GW_DRIVER_MAX_OUTPUT", 67108864)
+        let checked = run_cmd(
+            ["/proc/self/exe", "check", path],
+            timeout_ms, max_output)
+        if checked[0] != 0 {
+            write_file(path, snippet)
+        }
+    }
+    let sub_argv = ["/proc/self/exe", "run", path, "--"]
+    for prog_arg in prog_args {
+        sub_argv = append(sub_argv, prog_arg)
+    }
+    let result = gwc_subprocess(sub_argv)
+    delete_file(path)
+    gwc_forward_exit(result)
+}
+
+// gwc emit-c FILE [-o PATH]: check, then emit the
+// generated C to stdout or to PATH, like gw emit-c.
+// '-' reads the program from stdin.
+fn gwc_cmd_emit_c(argv: [str]) -> void {
+    let input = ""
+    let have_input = false
+    let output = ""
+    let have_output = false
+    let i = 1
+    while i < len(argv) {
+        let arg = argv[i]
+        if arg == "-o" && !have_output {
+            if i + 1 >= len(argv) {
+                gwc_cli_error("-o needs a path")
+            }
+            output = argv[i + 1]
+            have_output = true
+            i += 1
+        } else if !have_input
+            && (arg == "-" || !starts_with(arg, "-")) {
+            input = arg
+            have_input = true
+        } else {
+            gwc_cli_unexpected(arg)
+        }
+        i += 1
+    }
+    if !have_input {
+        gwc_cli_error("missing input; see gw --help")
+    }
+    let path = input
+    let temp_path = ""
+    let c_text = ""
+    if input == "-" {
+        let source = gwc_read_stdin_text()
+        gwc_report_parse_error("<stdin>", source,
+            parse_module_text(source))
+        path = gwc_temp_source("<stdin>", source)
+        temp_path = path
+        let result = gwc_subprocess(
+            ["/proc/self/exe", "emit-c", path])
+        delete_file(temp_path)
+        if result[0] != 0 {
+            gwc_forward_exit(result)
+        }
+        c_text = result[1]
+        gwc_write_err(result[2])
+    } else {
+        if is_file(input) {
+            let source = gwc_strip_bom(read_file(input))
+            gwc_report_parse_error(input, source,
+                parse_module_text(source))
+        }
+        gwc_check_file(path, false)
+        c_text = emit_program(path)
+    }
+    if !have_output {
+        write_str(c_text)
+        return
+    }
+    if is_dir(output) {
+        gwc_write_err("E_IO Is a directory (os error 21)\n")
+        exit(1)
+    }
+    if !write_file(output, c_text) {
+        gwc_write_err("E_IO No such file or directory "
+            + "(os error 2)\n")
+        exit(1)
+    }
+}
+
+// gwc wasm FILE: the emit-wasm subset under the gw name,
+// WAT to stdout, parse only (no check first), '-' for
+// stdin. A missing file is reported as in gw; a subset
+// refusal keeps the wasm subset's own message.
+fn gwc_cmd_wasm(argv: [str]) -> void {
+    let input = gwc_single_input(argv)
+    let path = input
+    let temp_path = ""
+    if input == "-" {
+        let source = gwc_read_stdin_text()
+        gwc_report_parse_error("<stdin>", source,
+            parse_module_text(source))
+        path = gwc_temp_source("<stdin>", source)
+        temp_path = path
+        let result = gwc_subprocess(
+            ["/proc/self/exe", "wasm", path])
+        delete_file(temp_path)
+        gwc_forward_exit(result)
+    } else if is_dir(input) {
+        gwc_write_err(input + ":1:1 E_IO Is a directory "
+            + "(os error 21)\n")
+        exit(1)
+    } else if !is_file(input) {
+        gwc_write_err(input + ":1:1 E_IO No such file "
+            + "or directory (os error 2)\n")
+        exit(1)
+    }
+    let source = gwc_strip_bom(read_file(input))
+    gwc_report_parse_error(input, source,
+        parse_module_text(source))
+    write_str(wasm_program(path))
+}
+
+// gwc emit FILE and gwc emit-wasm FILE: print the subset
+// C or WAT without checking first. '-' reads stdin
+// through a temporary "<stdin>" file in a subprocess, so
+// the temporary is removed even on a subset refusal.
+fn gwc_cmd_emit(argv: [str], wasm: bool) -> void {
+    let input = gwc_single_input(argv)
+    if input == "-" {
+        let path = gwc_temp_source("<stdin>",
+            gwc_read_stdin_text())
+        let result = gwc_subprocess(["/proc/self/exe",
+            wasm ? "emit-wasm" : "emit", path])
+        delete_file(path)
+        gwc_forward_exit(result)
+    }
+    if wasm {
+        write_str(wasm_program(input))
+    } else {
+        write_str(emit_program(input))
+    }
+}

@@ -1,5 +1,9 @@
 #!/bin/sh
-# Tests for selfhost/driver.gw, above all the `run` command that
+# Tests for selfhost/driver.gw and for the unified gwc
+# driver commands that mirror gw (check --json/--lib,
+# eval, test, fuzz, signatures, guide, --licenses, the
+# emit-c/wasm aliases, '-' stdin), above all the `run`
+# command that
 # chains emit.gw -> cc -> execute through run_cmd (no shell,
 # stdout/stderr/exit code captured and forwarded). Run from the
 # repository root, or as `sh path/to/selfhost/check-driver.sh`;
@@ -150,4 +154,176 @@ set -e
 [ "$rc" -eq 2 ] || fail "unknown command exit $rc, want 2"
 ok "check dispatch and usage errors unchanged"
 
-echo "selfhost driver ok ($count cases; run = emit -> cc -> execute)"
+
+# 10. The unified gwc driver surface that mirrors gw:
+#     check --json/--lib, eval, test, fuzz, signatures,
+#     guide, --licenses, the emit-c/wasm aliases, and '-'
+#     stdin input. gwc is built the check-gwc.sh stage-0
+#     way (./gw runs emit.gw on gwc.gw, cc builds it);
+#     ./gw is only the expected-output oracle. Cases run
+#     in the scratch directory so eval/stdin temporaries
+#     ("<eval>", "<stdin>") never land in the repository,
+#     and the build cache is scratch-local too.
+timeout 600 nice -n 10 ./gw run selfhost/emit.gw -- \
+    selfhost/gwc.gw > "$work/gwc.c" 2> "$work/gwc.err" \
+    || { cat "$work/gwc.err" >&2; fail "emit.gw rejects gwc.gw"; }
+timeout 600 nice -n 10 cc -O1 -o "$work/gwc" "$work/gwc.c" -lm \
+    || fail "cc failed to build gwc"
+gwc="$work/gwc"
+gw="$PWD/gw"
+export GW_CACHE_DIR="$work/cache"
+cd "$work"
+printf 'print(1)\n' > ok.gw
+printf 'fn add(a: int, b: int = 2) -> int { return a + b }\n' > lib.gw
+printf 'fn main() { let x: int = "s" }\n' > bad.gw
+printf 'fn broken( {\n' > parsebad.gw
+printf 'assert_eq(1, 1)\nprint("t")\n' > t.gw
+printf 'assert_eq(1, 2)\n' > tfail.gw
+cat > sig.gw <<'EOF'
+async fn fetch(url: str, retries: int) needs net, fs -> str { return url }
+fn gen[T](xs: [T]) -> T? { return none }
+fn m(a: {str: int}, b: (int, str), ...rest: str) -> [int] { return [] }
+record Point { x: int, fn norm() -> int { return self.x } }
+print(fetch("u", 1))
+EOF
+# same_cmd LABEL STDIN_FILE COMMAND...: run COMMAND with
+# gw and with gwc (the command's first word is replaced),
+# require identical stdout, stderr, and exit code.
+same_cmd() {
+    label=$1; stdin_file=$2; shift 2
+    set +e
+    timeout 120 nice -n 10 "$gw" "$@" < "$stdin_file" \
+        > want-out.txt 2> want-err.txt
+    want_rc=$?
+    timeout 120 nice -n 10 "$gwc" "$@" < "$stdin_file" \
+        > got-out.txt 2> got-err.txt
+    got_rc=$?
+    set -e
+    [ "$got_rc" -eq "$want_rc" ] \
+        || fail "$label exit $got_rc, gw exit $want_rc"
+    cmp -s want-out.txt got-out.txt \
+        || fail "$label stdout differs from gw"
+    cmp -s want-err.txt got-err.txt \
+        || fail "$label stderr differs from gw"
+}
+printf '' > empty-stdin.txt
+printf 'print(2)\n' > stdin-src.txt
+printf 'fn main() { let x: int = "s" }\n' > stdin-bad.txt
+same_cmd "guide" empty-stdin.txt guide
+same_cmd "guide --mini" empty-stdin.txt guide --mini
+same_cmd "guide --bogus" empty-stdin.txt guide --bogus
+same_cmd "--licenses" empty-stdin.txt --licenses
+same_cmd "--licenses extra" empty-stdin.txt --licenses extra
+ok "guide, guide --mini, and --licenses match gw byte for byte"
+same_cmd "signatures" empty-stdin.txt signatures sig.gw
+same_cmd "signatures stdin" stdin-src.txt signatures -
+same_cmd "signatures missing" empty-stdin.txt signatures missing.gw
+same_cmd "signatures parse error" empty-stdin.txt signatures parsebad.gw
+ok "signatures matches gw (file, stdin, missing, parse error)"
+same_cmd "fuzz default" empty-stdin.txt fuzz ok.gw
+same_cmd "fuzz 50" empty-stdin.txt fuzz sig.gw 50
+same_cmd "fuzz stdin" stdin-src.txt fuzz - 10
+same_cmd "fuzz bad count" empty-stdin.txt fuzz ok.gw abc
+same_cmd "fuzz extra" empty-stdin.txt fuzz ok.gw 5 extra
+ok "fuzz counts match gw (default, N, stdin, bad N, extra arg)"
+same_cmd "check --json ok" empty-stdin.txt check --json ok.gw
+same_cmd "check --json bad" empty-stdin.txt check --json bad.gw
+same_cmd "check --json parse" empty-stdin.txt check --json parsebad.gw
+same_cmd "check --json missing" empty-stdin.txt check --json missing.gw
+same_cmd "check --json --lib" empty-stdin.txt check --json --lib lib.gw
+same_cmd "check --json no main" empty-stdin.txt check --json lib.gw
+same_cmd "check --json stdin" stdin-bad.txt check --json -
+same_cmd "check --json misuse" empty-stdin.txt check --json --bogus ok.gw
+same_cmd "check --json missing input" empty-stdin.txt check --json
+ok "check --json diagnostics match gw (ok, type, parse, io, lib, stdin, misuse)"
+timeout 60 nice -n 10 "$gwc" check --lib lib.gw > got-out.txt
+grep -qx ok got-out.txt
+set +e
+timeout 60 nice -n 10 "$gwc" check lib.gw > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "check without main exit $rc, want 1"
+grep -q 'E200' got-out.txt
+printf 'print(2)\n' | timeout 60 nice -n 10 "$gwc" check - > got-out.txt
+grep -qx ok got-out.txt
+ok "check --lib accepts functions only; plain check needs main; stdin checks"
+same_cmd "ast stdin" stdin-src.txt ast -
+same_cmd "ast parse error" empty-stdin.txt ast parsebad.gw
+printf 'print(2)\n' | timeout 60 nice -n 10 "$gwc" lex - > got-out.txt
+timeout 60 nice -n 10 "$gwc" lex ok.gw > want-out.txt
+printf 'print(1)\n' | timeout 60 nice -n 10 "$gwc" lex - > got-out.txt
+cmp -s want-out.txt got-out.txt || fail "lex stdin differs from lex file"
+printf 'print(2)\n' | timeout 120 nice -n 10 "$gwc" emit - > got-out.txt
+grep -q 'gw-runtime' got-out.txt
+ok "ast/lex/emit read stdin; ast errors match gw"
+timeout 120 nice -n 10 "$gwc" wasm ok.gw > got-out.txt
+timeout 120 nice -n 10 "$gwc" emit-wasm ok.gw > want-out.txt
+cmp -s want-out.txt got-out.txt || fail "wasm differs from emit-wasm"
+printf 'print(1)\n' | timeout 120 nice -n 10 "$gwc" wasm - > got-out.txt
+cmp -s want-out.txt got-out.txt || fail "wasm stdin differs from wasm file"
+timeout 120 nice -n 10 "$gwc" emit-c ok.gw > got-out.txt
+grep -q 'gw-runtime' got-out.txt
+timeout 120 nice -n 10 "$gwc" emit-c ok.gw -o emitted.c
+grep -q 'gw-runtime' emitted.c
+printf 'print(1)\n' | timeout 120 nice -n 10 "$gwc" emit-c - > got-out.txt
+grep -q 'gw-runtime' got-out.txt
+set +e
+timeout 120 nice -n 10 "$gwc" emit-c lib.gw > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "emit-c without main exit $rc, want 1"
+grep -q 'E200' got-out.txt
+ok "wasm alias and emit-c (stdout, -o, stdin, missing main)"
+same_cmd "test ok" empty-stdin.txt test t.gw
+set +e
+timeout 120 nice -n 10 "$gwc" test tfail.gw > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "test failure exit $rc, want 1"
+if grep -q '^ok ' got-out.txt; then
+    fail "test printed ok after an assertion failure"
+fi
+printf 'print(2)\n' | timeout 120 nice -n 10 "$gwc" test - > got-out.txt
+grep -qx 'ok <stdin>' got-out.txt
+ok "test matches gw on success, forwards failure, reads stdin"
+timeout 120 nice -n 10 "$gwc" eval '1 + 2' > got-out.txt
+grep -qx 3 got-out.txt
+timeout 120 nice -n 10 "$gwc" eval 'let x = 3
+x * 2' > got-out.txt
+grep -qx 6 got-out.txt
+timeout 120 nice -n 10 "$gwc" eval 'print(9)' > got-out.txt
+grep -qx 9 got-out.txt
+[ "$(wc -l < got-out.txt)" -eq 1 ] \
+    || fail "eval print(9) printed more than once"
+timeout 120 nice -n 10 "$gwc" eval '"hi"' > got-out.txt
+grep -qx hi got-out.txt
+timeout 120 nice -n 10 "$gwc" eval 'args()' -- x > got-out.txt
+grep -qx '\[x\]' got-out.txt
+set +e
+timeout 120 nice -n 10 "$gwc" eval 'let x: int = "s"' \
+    > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "eval type error exit $rc, want 1"
+set +e
+timeout 120 nice -n 10 "$gwc" eval 'fn f() -> int { return 1 }' \
+    > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "eval without main exit $rc, want 1"
+grep -q 'E200' got-out.txt
+[ ! -e '<eval>' ] && [ ! -e '<stdin>' ] \
+    || fail "eval/stdin temporary left behind"
+ok "eval prints the last value, forwards args, reports errors"
+set +e
+timeout 60 nice -n 10 "$gwc" frobnicate ok.gw > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "gwc unknown command exit $rc, want 1"
+grep -qx 'E_CLI unknown command `frobnicate`; see gw --help' got-err.txt
+timeout 60 nice -n 10 "$gwc" > got-out.txt
+grep -q 'gwc eval' got-out.txt
+ok "gwc unknown command and bare usage match the gw shape"
+
+echo "selfhost driver ok ($count cases; run = emit -> cc -> execute; gwc surface matches gw)"
+

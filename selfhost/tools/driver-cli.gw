@@ -1,0 +1,368 @@
+// Part of the self-hosted tools: the driver commands that
+// mirror the Rust gw CLI surface beyond check/emit/build/run/
+// fmt/pkg/lsp -- check --json/--lib, signatures, fuzz, guide,
+// --licenses, eval, test, the emit-c and wasm aliases, and
+// '-' stdin input. Split into driver-cli.gw (shared CLI
+// helpers and the check command), driver-inspect.gw
+// (signatures, fuzz, ast), and driver-eval.gw (eval, test,
+// emit-c, wasm). Not standalone: gwc_write_err, gwc_run_code,
+// and gwc_env_positive live in gwc.gw, parse_module_text in
+// parselib.gw, getchar and gwc_lsp_decode in tools/lsp.gw.
+//
+// Error shapes mirror src/main.rs where the command is new
+// to gwc: E_CLI misuse, E_IO/E_PARSE diagnostics as
+// "file:line:column CODE message" on stderr, and the
+// check --json diagnostic object. Plain `gwc check` keeps
+// the established gwc shape ("ok", or the checker subset's
+// "error: CODE@byte: message" on stdout); --json converts
+// that same checker report into the Rust JSON diagnostic.
+
+// E_CLI misuse, exactly as the Rust CLI reports it.
+fn gwc_cli_error(message: str) -> void {
+    gwc_write_err("E_CLI " + message + "\n")
+    exit(1)
+}
+
+fn gwc_cli_unexpected(arg: str) -> void {
+    gwc_cli_error("unexpected `" + arg + "`; see gw --help")
+}
+
+// All of stdin as text. Bytes are read through the getchar
+// extern (the emit subset has no input builtin) and decoded
+// as UTF-8 with U+FFFD for invalid sequences, like the
+// language server; the Rust CLI instead rejects invalid
+// UTF-8 stdin with E_IO. A UTF-8 BOM is stripped, as in
+// src/main.rs, so reported columns stay aligned.
+fn gwc_read_stdin_text() -> str {
+    let data: [int] = []
+    while true {
+        let byte = getchar()
+        if byte < 0 { break }
+        data = append(data, byte)
+    }
+    return gwc_strip_bom(gwc_lsp_decode(data))
+}
+
+fn gwc_strip_bom(text: str) -> str {
+    if len(text) > 0 && ord(substr(text, 0, 1)) == 65279 {
+        return substr(text, 1, len(text))
+    }
+    return text
+}
+
+// A temporary source file in the current directory holding
+// text, for the stages that take a path (checker, emitter).
+// The preferred name is the Rust diagnostic label itself
+// ("<stdin>" or "<eval>"), so parse errors, the emitted
+// runtime's file name, and import resolution relative to
+// the current directory all match the Rust CLI; when that
+// name is taken, a unique ".gw-..." name is used instead
+// and labels in converted diagnostics still say the label.
+// The caller deletes the file. An existing file is never
+// overwritten.
+fn gwc_temp_source(label: str, text: str) -> str {
+    let path = label
+    if exists(path) {
+        let counter = 0
+        path = ".gw-temp-" + str(now_ms()) + ".gw"
+        while exists(path) {
+            counter += 1
+            path = ".gw-temp-" + str(now_ms()) + "-"
+                + str(counter) + ".gw"
+        }
+    }
+    if !write_file(path, text) {
+        gwc_write_err("error: gwc: cannot write temporary '"
+            + path + "'\n")
+        exit(1)
+    }
+    return path
+}
+
+// Read an input file for a parse-only command, reporting
+// E_IO the way the Rust CLI does. A permission error is
+// indistinguishable from an empty file through read_file,
+// so only the missing and directory cases are exact.
+fn gwc_read_input(label: str) -> str {
+    if is_dir(label) {
+        gwc_write_err(label
+            + ":1:1 E_IO Is a directory (os error 21)\n")
+        exit(1)
+    }
+    if !is_file(label) {
+        gwc_write_err(label + ":1:1 E_IO No such file or "
+            + "directory (os error 2)\n")
+        exit(1)
+    }
+    return gwc_strip_bom(read_file(label))
+}
+
+// 1-based line and column of a byte offset, counting
+// Unicode code points in the column like
+// src/diagnostic.rs. Returns [line, column].
+fn gwc_diag_line_col(source: str, byte_pos: int) -> [int] {
+    let at_pos = gwc_line_col(source, byte_pos)
+    return [at_pos[0] + 1, at_pos[1] + 1]
+}
+
+// Split a parser error text "parse error at byte N: msg"
+// into [N-as-text, msg], or [] when it has another shape.
+fn gwc_parse_error_parts(text: str) -> [str] {
+    let empty: [str] = []
+    let prefix = "parse error at byte "
+    if !starts_with(text, prefix) { return empty }
+    let rest = substr(text, len(prefix), len(text))
+    let colon = index_of(rest, ": ")
+    if colon < 0 { return empty }
+    let digits = substr(rest, 0, colon)
+    if len(parse_int_try(digits)) != 1 { return empty }
+    return [digits, substr(rest, colon + 2, len(rest))]
+}
+
+// Report a parse error the way the Rust CLI does and exit
+// 1; returns normally when the module parsed.
+fn gwc_report_parse_error(label: str, source: str,
+module: Node) -> void {
+    if module.kind != "error" { return }
+    let parts = gwc_parse_error_parts(module.text)
+    if len(parts) != 2 {
+        gwc_write_err(label + ":1:1 E_PARSE "
+            + module.text + "\n")
+        exit(1)
+    }
+    let at_pos = gwc_diag_line_col(source, parse_int_try(parts[0])[0])
+    gwc_write_err(label + ":" + str(at_pos[0]) + ":"
+        + str(at_pos[1]) + " E_PARSE " + parts[1] + "\n")
+    exit(1)
+}
+
+// Does this module provide a main, either written or
+// synthesized from top-level statements (including the
+// empty program, whose toplevel node the parser adds when
+// there are no functions at_pos all)? Mirrors the Rust
+// missing-main rule: record/interface methods alone do
+// not count, because they land in the function list and
+// no toplevel node is synthesized for them.
+fn gwc_module_has_main(module: Node) -> bool {
+    for kid in module.kids {
+        if kid.kind == "toplevel" { return true }
+        if kid.kind == "fn"
+            && gwc_fn_name(kid) == "main" {
+            return true
+        }
+    }
+    return false
+}
+
+// The plain check of one file in this process: the
+// missing-main rule the checker subset does not enforce
+// (unless --lib), then the checker itself, which prints
+// its own rejection and exits 1. A parse error is left
+// for the checker to report in its established shape.
+fn gwc_check_file(path: str, library: bool) -> void {
+    if !library && is_file(path) {
+        let module = parse_module_text(
+            gwc_strip_bom(read_file(path)))
+        if module.kind != "error"
+            && !gwc_module_has_main(module) {
+            print("error: E200@0: missing main function")
+            exit(1)
+        }
+    }
+    check_program(path)
+}
+
+// JSON string quoting for diagnostics, mirroring
+// src/diagnostic.rs quote(): only the quote, the
+// backslash, and control characters (as \u00XX) escape.
+fn gwc_diag_quote(text: str) -> str {
+    let out = "\""
+    let i = 0
+    while i < len(text) {
+        let ch = substr(text, i, i + 1)
+        let code = ord(ch)
+        if ch == "\"" {
+            out += "\\\""
+        } else if ch == "\\" {
+            out += "\\\\"
+        } else if code < 32 {
+            out += "\\u00" + gwc_hex2(code)
+        } else {
+            out += ch
+        }
+        i += 1
+    }
+    return out + "\""
+}
+
+fn gwc_diag_json(file: str, line: int, column: int,
+code: str, message: str) -> str {
+    return "{\"file\":" + gwc_diag_quote(file)
+        + ",\"line\":" + str(line)
+        + ",\"column\":" + str(column)
+        + ",\"code\":\"" + code + "\",\"message\":"
+        + gwc_diag_quote(message) + "}"
+}
+
+// One check failure as the Rust --json diagnostic, from
+// the plain checker report of a subprocess run: either
+// "error: CODE@byte: message" (a type error, an import
+// error, or the missing-main rule) or "path: parse error
+// at_pos byte N: message". The byte offset is in the entry
+// source for type errors; the checker subset does not
+// say which imported file a type error came from, so the
+// entry label and source are used there, while a parse
+// error names its file exactly. The entry cannot-read
+// report becomes E_IO with the bare OS message, as in
+// the Rust CLI.
+fn gwc_check_json_error(label: str, source: str,
+temp_path: str, report: str) -> str {
+    let line = split(report, "\n")[0]
+    if starts_with(line, "error: ") {
+        let rest = substr(line, 7, len(line))
+        let at_pos = index_of(rest, "@")
+        let colon = index_of(rest, ": ")
+        if at_pos > 0 && colon > at_pos {
+            let code = substr(rest, 0, at_pos)
+            let digits = substr(rest, at_pos + 1, colon)
+            let message = substr(rest, colon + 2, len(rest))
+            if len(parse_int_try(digits)) == 1 {
+                if starts_with(message, "cannot read '") {
+                    let tail = index_of(message, "': ")
+                    if tail >= 0 {
+                        code = "E_IO"
+                        message = substr(message, tail + 3,
+                            len(message))
+                    }
+                }
+                let pos = gwc_diag_line_col(source,
+                    parse_int_try(digits)[0])
+                return gwc_diag_json(label, pos[0], pos[1],
+                    code, message)
+            }
+        }
+    }
+    let marker = ": parse error at byte "
+    let at_pos = index_of(line, marker)
+    if at_pos > 0 {
+        let file = substr(line, 0, at_pos)
+        let parts = gwc_parse_error_parts(
+            substr(line, at_pos + 2, len(line)))
+        if len(parts) == 2 {
+            let file_source = source
+            if file == temp_path {
+                file = label
+            } else if is_file(file) {
+                file_source = gwc_strip_bom(read_file(file))
+            }
+            let pos = gwc_diag_line_col(file_source,
+                parse_int_try(parts[0])[0])
+            return gwc_diag_json(file, pos[0], pos[1],
+                "E_PARSE", parts[1])
+        }
+    }
+    return gwc_diag_json(label, 1, 1, "E_CLI",
+        trim(report))
+}
+
+// gwc check FILE [--json] [--lib], flags in any order,
+// '-' for stdin. Plain file check runs in-process; --json
+// and stdin run this binary's plain check as a subprocess
+// (the checker exits on the first error, so its report
+// cannot be captured in-process) and convert or forward
+// the result. CLI misuse in --json mode is itself one
+// JSON diagnostic, with the file named when one was
+// already given, mirroring src/main.rs.
+fn gwc_cmd_check(argv: [str]) -> void {
+    let json = false
+    let json_requested = false
+    let library = false
+    for arg in argv {
+        if arg == "--json" { json_requested = true }
+    }
+    let input = ""
+    let have_input = false
+    let i = 1
+    while i < len(argv) {
+        let arg = argv[i]
+        if arg == "--json" && !json {
+            json = true
+        } else if arg == "--lib" && !library {
+            library = true
+        } else if !have_input
+            && (arg == "-" || !starts_with(arg, "-")) {
+            input = arg
+            have_input = true
+        } else if json_requested {
+            let file = have_input
+                ? (input == "-" ? "<stdin>" : input)
+                : "<cli>"
+            gwc_write_err(gwc_diag_json(file, 1, 1, "E_CLI",
+                "unexpected `" + arg
+                + "`; see gw --help") + "\n")
+            exit(1)
+        } else {
+            gwc_cli_unexpected(arg)
+        }
+        i += 1
+    }
+    if !have_input {
+        if json_requested {
+            gwc_write_err(gwc_diag_json("<cli>", 1, 1,
+                "E_CLI", "missing input; see gw --help")
+                + "\n")
+            exit(1)
+        }
+        gwc_cli_error("missing input; see gw --help")
+    }
+    let label = input == "-" ? "<stdin>" : input
+    if json && is_dir(input) {
+        gwc_write_err(gwc_diag_json(label, 1, 1, "E_IO",
+            "Is a directory (os error 21)") + "\n")
+        exit(1)
+    }
+    if !json && input != "-" {
+        gwc_check_file(input, library)
+        print("ok")
+        return
+    }
+    let source = ""
+    let path = input
+    let temp_path = ""
+    if input == "-" {
+        source = gwc_read_stdin_text()
+        path = gwc_temp_source("<stdin>", source)
+        temp_path = path
+    } else if is_file(input) {
+        source = gwc_strip_bom(read_file(input))
+    }
+    let sub_argv = ["/proc/self/exe", "check"]
+    if library { sub_argv = append(sub_argv, "--lib") }
+    sub_argv = append(sub_argv, path)
+    let timeout_ms = gwc_env_positive(
+        "GW_DRIVER_TIMEOUT_MS", 120000)
+    let max_output = gwc_env_positive(
+        "GW_DRIVER_MAX_OUTPUT", 67108864)
+    let result = run_cmd(sub_argv, timeout_ms, max_output)
+    if temp_path != "" { delete_file(temp_path) }
+    if result[0] == 0 {
+        if json {
+            write_str("{\"ok\":true}\n")
+        } else {
+            write_str(result[1])
+            gwc_write_err(result[2])
+        }
+        return
+    }
+    if !json {
+        write_str(result[1])
+        gwc_write_err(result[2])
+        if result[0] < 0 { exit(1) }
+        exit(result[0])
+    }
+    let report = result[1]
+    if trim(report) == "" { report = result[2] }
+    gwc_write_err(gwc_check_json_error(label, source,
+        temp_path, report) + "\n")
+    exit(1)
+}

@@ -13,11 +13,23 @@
 // file -- check-gwc.sh proves the fixed point (gwc built by gwc
 // emits byte-identical C for gwc.gw).
 //
-//   gwc check file.gw                 print ok, or the check error
+//   gwc check file.gw [--json] [--lib]
+//                                     print ok, or the check error;
+//                                     --json prints the Rust JSON
+//                                     diagnostic, --lib checks
+//                                     functions without a main
 //   gwc emit file.gw                  print C (no check first)
+//   gwc emit-c file.gw [-o path]      check, then print C
 //   gwc emit-wasm file.gw             print WAT (no check first)
+//   gwc wasm file.gw                  same, under the gw name
 //   gwc ast file.gw                   print AST text
 //   gwc lex file.gw                   print one token per line
+//   gwc signatures file.gw            function signatures, JSON lines
+//   gwc fuzz file.gw [N]              deterministic parse mutations
+//   gwc eval '1 + 2' [-- args...]     run a snippet, print last value
+//   gwc test file.gw [-- args...]     run a test file, ok on success
+//   gwc guide [--mini]                runnable syntax guide
+//   gwc --licenses                    TinyCC and musl notices
 //   gwc build [--no-check] [--release] [--static]
 //             file.gw [-o output | output]
 //   gwc run [--no-check] [--static] file.gw [-- program-args...]
@@ -37,7 +49,12 @@
 // a language server (initialize, diagnostics, formatting,
 // hover, completion, definition, references, rename,
 // document symbols, and semantic tokens) live in
-// tools/*.gw and mirror the Rust tools. The native backend
+// tools/*.gw and mirror the Rust tools; the driver
+// commands in tools/driver-*.gw mirror src/main.rs
+// (check --json/--lib, eval, test, fuzz, signatures,
+// guide, --licenses, the emit-c/wasm aliases, and '-'
+// stdin input for check/emit/emit-c/wasm/ast/lex/
+// signatures/fuzz/test). The native backend
 // is the cc pathway below: default builds use
 // -std=c99 -O2 with function/data sections, --release adds
 // -O3, -Wl,--gc-sections, and stripping (-s), and --static
@@ -127,6 +144,12 @@ import "tools/pkg.gw"
 import "tools/lsp-advanced.gw"
 import "tools/lsp-symbols.gw"
 import "tools/lsp.gw"
+import "tools/guide-text.gw"
+import "tools/licenses-tinycc.gw"
+import "tools/licenses-musl.gw"
+import "tools/driver-cli.gw"
+import "tools/driver-inspect.gw"
+import "tools/driver-eval.gw"
 import "wasm/ctx.gw"
 import "wasm/types.gw"
 import "wasm/runtime.gw"
@@ -153,20 +176,34 @@ import "wasm/import.gw"
 import "wasm/main.gw"
 
 fn gwc_usage() -> str {
-    return "usage: gwc <check|emit|emit-wasm|ast|lex> file.gw\n"
+    return "usage: gwc <check|emit|emit-c|emit-wasm|wasm|ast|lex"
+    + "|signatures|fuzz> file.gw\n"
+    + "       gwc check file.gw [--json] [--lib]\n"
     + "       gwc build [--no-check] [--release] [--static] file.gw [-o output | output]\n"
     + "       gwc run [--no-check] [--static] file.gw [-- program-args...]\n"
+    + "       gwc test file.gw [-- program-args...]\n"
+    + "       gwc eval 'snippet' [-- program-args...]\n"
     + "       gwc fmt file.gw [--check] | gwc pkg ... | gwc lsp\n"
-    + "  check  type-check the subset, print ok or the error\n"
+    + "       gwc guide [--mini] | gwc --licenses\n"
+    + "  check  type-check the subset, print ok or the error"
+    + " (--json diagnostic, --lib no main needed)\n"
     + "  emit   print the subset C to stdout (no check first)\n"
-    + "  emit-wasm  print the subset WAT to stdout (no check first)\n"
+    + "  emit-c  check, then print the subset C (-o path writes it)\n"
+    + "  emit-wasm/wasm  print the subset WAT to stdout (no check first)\n"
     + "  ast    print the AST text\n"
     + "  lex    print one token per line\n"
+    + "  signatures  print function signatures as JSON lines\n"
+    + "  fuzz   deterministic parse mutations, count parsed/rejected\n"
     + "  build  check, emit, then cc (-O2; --release -O3+gc+strip, --static)\n"
     + "  run    check, emit, cc, then execute the program\n"
+    + "  test   run a test file, print ok FILE on success\n"
+    + "  eval   run a snippet, print its last value\n"
     + "  fmt    format a file in place (or --check)\n"
     + "  pkg    init|search [QUERY]|add NAME [SOURCE [VERSION]]|install|verify|list\n"
     + "  lsp    language server over stdio\n"
+    + "  guide  runnable syntax guide (--mini for the short form)\n"
+    + "  --licenses  TinyCC and musl notices\n"
+    + "Use - for stdin where a file is read.\n"
 }
 
 // No stderr builtin; appending to /dev/stderr writes to fd 2.
@@ -475,8 +512,13 @@ release: bool, static_link: bool) -> void {
     + (code == -2 ? " (cached)" : "") + "\n")
 }
 
-fn gwc_run(src: str, prog_args: [str], do_check: bool,
-static_link: bool) -> void {
+// Compile and run one program, forwarding its stdout,
+// stderr, and exit code; returns the code instead of
+// exiting so test/eval can clean up and report. A check
+// or emit refusal still exits the process directly with
+// that stage's message, before anything runs.
+fn gwc_run_code(src: str, prog_args: [str], do_check: bool,
+static_link: bool) -> int {
     let c_path = src + ".gw-run.c"
     let bin_path = src + ".gw-run-bin"
     if exists(c_path) || exists(bin_path) {
@@ -487,7 +529,7 @@ static_link: bool) -> void {
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "run",
         do_check, false, static_link)
-    if code != 0 && code != -2 { exit(code) }
+    if code != 0 && code != -2 { return code }
     let exec_path = bin_path
     if count_substr(bin_path, "/") == 0 {
         exec_path = "./" + bin_path
@@ -510,20 +552,91 @@ static_link: bool) -> void {
         + "' timed out after " + str(timeout_ms) + " ms\n")
         write_str(result[1])
         gwc_write_err(result[2])
-        exit(124)
+        return 124
     }
     write_str(result[1])
     gwc_write_err(result[2])
-    if result[0] < 0 { exit(1) }
-    exit(result[0])
+    if result[0] < 0 { return 1 }
+    return result[0]
+}
+
+fn gwc_run(src: str, prog_args: [str], do_check: bool,
+static_link: bool) -> void {
+    exit(gwc_run_code(src, prog_args, do_check,
+        static_link))
 }
 
 fn main() {
     let argv = args()
-    if len(argv) == 1
-    && (argv[0] == "help" || argv[0] == "--help"
-        || argv[0] == "-h") {
+    if len(argv) == 0 {
         write_str(gwc_usage())
+        return
+    }
+    if argv[0] == "help" || argv[0] == "--help"
+        || argv[0] == "-h" {
+        if len(argv) != 1 {
+            gwc_cli_unexpected(argv[1])
+        }
+        write_str(gwc_usage())
+        return
+    }
+    if argv[0] == "guide" {
+        if len(argv) == 1 {
+            write_str(gwc_guide_text())
+        } else if len(argv) == 2 && argv[1] == "--mini" {
+            write_str(gwc_guide_mini_text())
+        } else {
+            gwc_cli_error("use gw guide [--mini]")
+        }
+        return
+    }
+    if argv[0] == "--licenses" {
+        if len(argv) != 1 {
+            gwc_cli_unexpected(argv[1])
+        }
+        write_str("TinyCC 0.9.27 (LGPL-2.1+)\n"
+            + gwc_licenses_tinycc_text() + "\nmusl\n"
+            + gwc_licenses_musl_text() + "\n")
+        return
+    }
+    if argv[0] == "check" {
+        gwc_cmd_check(argv)
+        return
+    }
+    if argv[0] == "signatures" {
+        gwc_cmd_signatures(argv)
+        return
+    }
+    if argv[0] == "fuzz" {
+        gwc_cmd_fuzz(argv)
+        return
+    }
+    if argv[0] == "ast" {
+        gwc_cmd_ast(argv)
+        return
+    }
+    if argv[0] == "eval" {
+        gwc_cmd_eval(argv)
+        return
+    }
+    if argv[0] == "test" {
+        gwc_cmd_test(argv)
+        return
+    }
+    if argv[0] == "emit-c" {
+        gwc_cmd_emit_c(argv)
+        return
+    }
+    if argv[0] == "wasm" {
+        gwc_cmd_wasm(argv)
+        return
+    }
+    if argv[0] == "emit" {
+        gwc_cmd_emit(argv, false)
+        return
+    }
+    if argv[0] == "emit-wasm" {
+        gwc_cmd_emit(argv, true)
         return
     }
     if len(argv) >= 2
@@ -616,49 +729,41 @@ fn main() {
     }
     if len(argv) >= 1 && argv[0] == "lsp" {
         if len(argv) != 1 {
-            gwc_write_err("E_CLI unexpected `" + argv[1]
-            + "`; see gw --help\n")
-            exit(1)
+            gwc_cli_unexpected(argv[1])
         }
         gwc_cmd_lsp()
         return
+    }
+    let cmd = argv[0]
+    if cmd != "check-document" && cmd != "lex"
+        && cmd != "build" && cmd != "run" {
+        gwc_write_err("E_CLI unknown command `" + cmd
+        + "`; see gw --help\n")
+        exit(1)
     }
     if len(argv) != 2 {
         gwc_write_err(gwc_usage())
         exit(2)
     }
-    let cmd = argv[0]
     let file = argv[1]
-    if cmd == "check" {
-        check_program(file)
-        print("ok")
-    } else if cmd == "check-document" {
+    if cmd == "check-document" {
         // Internal: single-document check for gwc lsp
         // diagnostics (imports not followed), mirroring
         // the Rust language server. Not in the usage text.
         check_document(file)
         print("ok")
-    } else if cmd == "emit" {
-        write_str(emit_program(file))
-    } else if cmd == "emit-wasm" {
-        write_str(wasm_program(file))
-    } else if cmd == "ast" {
-        if !is_file(file) {
-            print("error: cannot read '" + file + "'")
-            exit(1)
-        }
-        let module = parse_module_text(read_file(file))
-        if module.kind == "error" {
-            print(module.text)
-            exit(1)
-        }
-        write_str(dump_ast(module))
     } else if cmd == "lex" {
-        if !is_file(file) {
-            print("error: cannot read '" + file + "'")
-            exit(1)
+        let source = ""
+        if file == "-" {
+            source = gwc_read_stdin_text()
+        } else {
+            if !is_file(file) {
+                print("error: cannot read '" + file + "'")
+                exit(1)
+            }
+            source = read_file(file)
         }
-        let toks = lex_tokens(read_file(file))
+        let toks = lex_tokens(source)
         for t in toks {
             if t.kind == "error" {
                 print("error:" + t.text)
@@ -668,9 +773,5 @@ fn main() {
                 print(t.kind + ":" + t.text)
             }
         }
-    } else {
-        gwc_write_err("error: gwc: unknown command '" + cmd
-        + "'\n" + gwc_usage())
-        exit(2)
     }
 }

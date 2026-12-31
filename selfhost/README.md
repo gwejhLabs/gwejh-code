@@ -35,7 +35,7 @@ compiler" and "The Wasm backend").
 | `parser.gw` | 19 | Command-line front end for `parselib.gw`. Prints the AST text for one file. | `gw ast`, byte for byte |
 | `checker.gw` + `checker/*.gw` | 85 + 3,784 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
 | `emit.gw` + `emit/*.gw` | 116 + 21,767 | C emitter over the `parselib.gw` tree, in 38 modules under `emit/` (most under 500 lines; `emit/std-sources.gw` is the one large inline-std module), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
-| `tools/*.gw` | 2,816 | Formatter, package commands, and language server for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list/search` for local, git, and registry sources, and `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio. | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh` |
+| `tools/*.gw` | 4,684 | Formatter, package commands, language server, and driver commands for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list/search` for local, git, and registry sources, `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio, plus `check --json/--lib`, `eval`, `test`, `fuzz`, `signatures`, `guide`, `--licenses`, the `emit-c`/`wasm` aliases, and `-` stdin input (`tools/driver-*.gw`, guide/license texts embedded in `tools/guide-text.gw` and `tools/licenses-*.gw`). | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh`; driver commands vs `gw` via `check-driver.sh` |
 | `wasm.gw` + `wasm/*.gw` | 90 + 12,242 | Wasm emitter over the `parselib.gw` tree, in 24 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
 | `check.sh` | 492 | The parity script. Runs all stages against the Rust compiler and stops at the first mismatch. | — |
 | `check-wasm.sh` + `wat-run.py` | 127 + 902 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
@@ -142,7 +142,12 @@ any `main` without a return annotation;
 ```sh
 ./gw run selfhost/emit.gw -- selfhost/gwc.gw > gwc.c   # stage 0, Rust
 cc -O1 -o gwc gwc.c -lm
-./gwc check file.gw
+./gwc check file.gw [--json] [--lib]
+./gwc eval '1 + 2'
+./gwc test file.gw
+./gwc signatures file.gw
+./gwc fuzz file.gw
+./gwc guide [--mini]
 ./gwc emit-wasm file.gw > file.wat
 ./gwc build file.gw file
 ./gwc run file.gw -- program-args...

@@ -1,0 +1,268 @@
+// Part of the self-hosted tools: the parse-only driver
+// commands mirroring the Rust gw CLI -- signatures, fuzz,
+// and ast. Not standalone: the shared CLI helpers live in
+// driver-cli.gw, parse_module_text and dump_ast in
+// parselib.gw, lex_tokens in lexlib.gw.
+//
+// signatures and ast follow src/main.rs: one file, parse
+// only, imports listed but not followed, '-' for stdin,
+// E_IO/E_PARSE diagnostics on stderr with exit 1. fuzz is
+// the same deterministic xorshift64 mutation loop, so the
+// parsed/rejected counts match gw on the same input.
+
+// The function name from a fn node header ("fn name",
+// "async fn name", either with a "[T]" type-parameter
+// suffix the Rust signatures output omits).
+fn gwc_fn_name(node: Node) -> str {
+    let name = node.text
+    if starts_with(name, "async fn ") {
+        name = substr(name, 9, len(name))
+    } else if starts_with(name, "fn ") {
+        name = substr(name, 3, len(name))
+    }
+    let bracket = index_of(name, "[")
+    if bracket >= 0 {
+        name = substr(name, 0, bracket)
+    }
+    return name
+}
+
+// One signatures JSON line for a fn node. Parameter nodes
+// read "param name type" (a rest parameter "param ...name
+// [type]", already the array type the Rust output shows),
+// the needs node "needs a,b", the returns node "returns
+// type"; no returns node is void. Like the Rust code, the
+// fields are interpolated without JSON escaping: names
+// and types cannot contain a quote.
+fn gwc_signature_line(node: Node) -> str {
+    let params: [str] = []
+    let needs: [str] = []
+    let returns = "void"
+    for kid in node.kids {
+        if kid.kind == "param" {
+            let rest = substr(kid.text, 6, len(kid.text))
+            if starts_with(rest, "...") {
+                rest = substr(rest, 3, len(rest))
+            }
+            let space = index_of(rest, " ")
+            let name = space < 0 ? rest
+                : substr(rest, 0, space)
+            let ty = space < 0 ? ""
+                : substr(rest, space + 1, len(rest))
+            params = append(params, "{\"name\":\"" + name
+                + "\",\"type\":\"" + ty + "\"}")
+        } else if kid.kind == "needs" {
+            let effects = split(
+                substr(kid.text, 6, len(kid.text)), ",")
+            for effect in effects {
+                needs = append(needs, "\"" + effect + "\"")
+            }
+        } else if kid.kind == "returns" {
+            returns = substr(kid.text, 8, len(kid.text))
+        }
+    }
+    return "{\"name\":\"" + gwc_fn_name(node)
+        + "\",\"async\":"
+        + (starts_with(node.text, "async fn ")
+            ? "true" : "false")
+        + ",\"params\":[" + join(params, ",")
+        + "],\"returns\":\"" + returns
+        + "\",\"needs\":[" + join(needs, ",") + "]}\n"
+}
+
+// gwc signatures FILE: one JSON object per function in
+// the file, in module order -- declared functions and
+// record/interface methods, then the synthesized main
+// when top-level statements (or an empty program) provide
+// one, then lambdas. Externs are not functions here.
+fn gwc_cmd_signatures(argv: [str]) -> void {
+    let input = gwc_single_input(argv)
+    let label = input == "-" ? "<stdin>" : input
+    let source = input == "-" ? gwc_read_stdin_text()
+        : gwc_read_input(input)
+    let module = parse_module_text(source)
+    gwc_report_parse_error(label, source, module)
+    let out = ""
+    for kid in module.kids {
+        if kid.kind == "fn" {
+            out += gwc_signature_line(kid)
+        } else if kid.kind == "toplevel" {
+            out += "{\"name\":\"main\",\"async\":false,"
+                + "\"params\":[],\"returns\":\"void\","
+                + "\"needs\":[]}\n"
+        }
+    }
+    write_str(out)
+}
+
+// The single FILE argument of signatures/ast/wasm, with
+// the Rust CLI's misuse errors. argv[0] is the command.
+fn gwc_single_input(argv: [str]) -> str {
+    let input = ""
+    let have_input = false
+    let i = 1
+    while i < len(argv) {
+        let arg = argv[i]
+        if !have_input
+            && (arg == "-" || !starts_with(arg, "-")) {
+            input = arg
+            have_input = true
+        } else {
+            gwc_cli_unexpected(arg)
+        }
+        i += 1
+    }
+    if !have_input {
+        gwc_cli_error("missing input; see gw --help")
+    }
+    return input
+}
+
+// gwc ast FILE: the parsed AST as indented text, the
+// same dump the Rust gw prints (selfhost/check.sh diffs
+// the two on the fixture).
+fn gwc_cmd_ast(argv: [str]) -> void {
+    let input = gwc_single_input(argv)
+    let label = input == "-" ? "<stdin>" : input
+    let source = input == "-" ? gwc_read_stdin_text()
+        : gwc_read_input(input)
+    let module = parse_module_text(source)
+    gwc_report_parse_error(label, source, module)
+    write_str(dump_ast(module))
+}
+
+// Logical shift right of a 64-bit pattern held in a
+// signed int: the arithmetic shift sign-extends, the
+// mask clears the filled bits. Only the fuzz shifts
+// (7, 8, 17) are used, so the mask always fits.
+fn gwc_lshr(value: int, shift: int) -> int {
+    return (value >> shift) & ((1 << (64 - shift)) - 1)
+}
+
+// An unsigned 64-bit pattern modulo a small positive
+// modulus (a file length), from its signed holding.
+fn gwc_umod(value: int, modulus: int) -> int {
+    if value >= 0 { return value % modulus }
+    let two64 = ((1 << 62) % modulus) * 4 % modulus
+    let rest = value % modulus + two64
+    if rest < 0 { rest += modulus }
+    return rest % modulus
+}
+
+// The fuzz count argument as the Rust CLI parses it: a
+// plain unsigned decimal (a leading + is accepted, as
+// Rust's parse does); anything else, including a value
+// too large for a signed int, falls back to 200.
+fn gwc_fuzz_count(text: str) -> int {
+    let digits = text
+    if starts_with(digits, "+") {
+        digits = substr(digits, 1, len(digits))
+    }
+    if digits == "" { return 200 }
+    let value = 0
+    let i = 0
+    while i < len(digits) {
+        let code = ord(substr(digits, i, i + 1))
+        if code < 48 || code > 57 { return 200 }
+        if value > 922337203685477580 { return 200 }
+        value = value * 10 + code - 48
+        i += 1
+    }
+    return value
+}
+
+// gwc fuzz FILE [N]: N deterministic mutations of the
+// source (default 200), each replacing one byte with a
+// byte from a fixed alphabet under a xorshift64 stream
+// seeded exactly as src/main.rs seeds it, parsed and
+// counted. The mutated bytes are decoded as UTF-8 with
+// U+FFFD for invalid sequences; on ASCII sources (and
+// whenever a mutation keeps the text valid) the counts
+// match gw byte for byte.
+fn gwc_cmd_fuzz(argv: [str]) -> void {
+    let input = ""
+    let have_input = false
+    let count_text = ""
+    let have_count = false
+    let i = 1
+    while i < len(argv) {
+        let arg = argv[i]
+        if !have_input
+            && (arg == "-" || !starts_with(arg, "-")) {
+            input = arg
+            have_input = true
+        } else if have_input && !have_count {
+            count_text = arg
+            have_count = true
+        } else {
+            gwc_cli_unexpected(arg)
+        }
+        i += 1
+    }
+    if !have_input {
+        gwc_cli_error("missing input; see gw --help")
+    }
+    let n = have_count ? gwc_fuzz_count(count_text) : 200
+    let data: [int] = []
+    if input == "-" {
+        let raw = bytes(gwc_read_stdin_text())
+        let j = 0
+        while j < len(raw) {
+            data = append(data, raw[j])
+            j += 1
+        }
+    } else {
+        if is_dir(input) {
+            gwc_write_err(input + ":1:1 E_IO Is a "
+                + "directory (os error 21)\n")
+            exit(1)
+        }
+        if !is_file(input) {
+            gwc_write_err(input + ":1:1 E_IO No such "
+                + "file or directory (os error 2)\n")
+            exit(1)
+        }
+        let raw = read_bytes(input)
+        let j = 0
+        while j < len(raw) {
+            data = append(data, raw[j])
+            j += 1
+        }
+    }
+    // "{}()[];,=+-*/<>!?:.\n abcdef0123" as bytes.
+    let alphabet = [123, 125, 40, 41, 91, 93, 59, 44, 61,
+        43, 45, 42, 47, 60, 62, 33, 63, 58, 46, 10, 32,
+        97, 98, 99, 100, 101, 102, 48, 49, 50, 51]
+    let state = -7046029254386353131
+    let ok = 0
+    let rejected = 0
+    let round = 0
+    while round < n {
+        state = state ^ (state << 13)
+        state = state ^ gwc_lshr(state, 7)
+        state = state ^ (state << 17)
+        let mutated: [int] = []
+        for byte in data {
+            mutated = append(mutated, byte)
+        }
+        if len(mutated) > 0 {
+            let at_pos = gwc_umod(state, len(mutated))
+            mutated = concat(
+                slice(mutated, 0, at_pos),
+                concat([alphabet[gwc_lshr(state, 8) % 31]],
+                    slice(mutated, at_pos + 1,
+                        len(mutated))))
+        }
+        let module = parse_module_text(
+            gwc_lsp_decode(mutated))
+        if module.kind == "error" {
+            rejected += 1
+        } else {
+            ok += 1
+        }
+        round += 1
+    }
+    write_str("fuzz " + str(n) + " mutations: " + str(ok)
+        + " parsed, " + str(rejected)
+        + " rejected, 0 crashes\n")
+}
