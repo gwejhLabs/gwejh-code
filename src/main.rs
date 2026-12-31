@@ -67,8 +67,8 @@ const PLATFORM_NOTE: &str =
 const HELP: &str = "Gwejh Code
   gw check FILE [--json] [--lib] [--strict-effects]  check a program or functions only
   gw run FILE [--strict-effects] [-- ARGS...]  compile and run with program args
-  gw test FILE                          run a test file (assert failures exit nonzero)
-  gw eval '1 + 2'                       run a snippet, print its last value
+  gw test FILE [--strict-effects] [-- ARGS...]  run a test file (assert failures exit nonzero)
+  gw eval '1 + 2' [--strict-effects] [-- ARGS...]  run a snippet, print its last value
   gw build FILE [-o PATH] [--release] [--target aarch64] [--strict-effects]  build a standalone binary
   gw fmt FILE [--check]                 format a file in place (or check)
   gw lsp                                language server over stdio
@@ -262,7 +262,7 @@ fn cli() -> Result<u8, String> {
             Some("--json") if action == "check" && !json => json = true,
             Some("--lib") if action == "check" && !library => library = true,
             Some("--strict-effects")
-                if matches!(action.as_str(), "check" | "build" | "run")
+                if matches!(action.as_str(), "check" | "build" | "run" | "test" | "eval")
                     && !strict_effects =>
             {
                 strict_effects = true

@@ -36,8 +36,9 @@ record Checker {
     // and map literals, none, and ok/err their element/value type.
     expected: str,
     // Ownership: definitely / maybe moved local names, and
-    // direct alias pairs ("a=b") between locals: moving one
-    // member of an alias group moves the whole group.
+    // alias pairs ("a=b") between locals, direct or through
+    // a field/index read or store: moving one member of an
+    // alias group moves the whole group.
     moved: [str],
     maybe_moved: [str],
     aliases: [str],

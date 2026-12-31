@@ -114,17 +114,22 @@ fn gwc_forward_exit(result: (int, str, str)) -> void {
     exit(result[0])
 }
 
-// The FILE [-- ARGS...] tail of test: program arguments
-// only after --, anything else unexpected, as in gw.
-// Returns [input] + program arguments, or [] when the
-// input is missing.
+// The FILE [--strict-effects] [-- ARGS...] tail of test:
+// the strict flag in any position before -- (once only, a
+// repeat is unexpected), program arguments only after --,
+// anything else unexpected, as in gw. Returns
+// [strict as "1"/"0", input] + program arguments, or []
+// when the input is missing.
 fn gwc_input_and_args(argv: [str]) -> [str] {
     let out: [str] = []
+    let strict = false
     let have_input = false
     let i = 1
     while i < len(argv) {
         let arg = argv[i]
-        if arg == "--" {
+        if arg == "--strict-effects" && !strict {
+            strict = true
+        } else if arg == "--" {
             if !have_input {
                 let empty: [str] = []
                 return empty
@@ -134,9 +139,8 @@ fn gwc_input_and_args(argv: [str]) -> [str] {
                 out = append(out, argv[i])
                 i += 1
             }
-            return out
-        }
-        if !have_input
+            return [strict ? "1" : "0"] + out
+        } else if !have_input
             && (arg == "-" || !starts_with(arg, "-")) {
             out = append(out, arg)
             have_input = true
@@ -149,11 +153,12 @@ fn gwc_input_and_args(argv: [str]) -> [str] {
         let empty: [str] = []
         return empty
     }
-    return out
+    return [strict ? "1" : "0"] + out
 }
 
-// gwc test FILE [-- ARGS...]: compile and run like run,
-// then print "ok FILE" when the program exits 0. The
+// gwc test FILE [--strict-effects] [-- ARGS...]: compile
+// and run like run, then print "ok FILE" when the program
+// exits 0. The
 // program's stdout, stderr, and exit code are forwarded
 // exactly; '-' reads the test from stdin and the ok line
 // names <stdin>, as in gw.
@@ -162,8 +167,9 @@ fn gwc_cmd_test(argv: [str]) -> void {
     if len(parsed) == 0 {
         gwc_cli_error("missing input; see gw --help")
     }
-    let input = parsed[0]
-    let prog_args = slice(parsed, 1, len(parsed))
+    let strict = parsed[0] == "1"
+    let input = parsed[1]
+    let prog_args = slice(parsed, 2, len(parsed))
     let label = input == "-" ? "<stdin>" : input
     let path = input
     let temp_path = ""
@@ -186,7 +192,12 @@ fn gwc_cmd_test(argv: [str]) -> void {
     }
     let code = 0
     if temp_path != "" {
-        let sub_argv = ["/proc/self/exe", "run", path, "--"]
+        let sub_argv = ["/proc/self/exe", "run"]
+        if strict {
+            sub_argv = append(sub_argv, "--strict-effects")
+        }
+        sub_argv = append(sub_argv, path)
+        sub_argv = append(sub_argv, "--")
         for prog_arg in prog_args {
             sub_argv = append(sub_argv, prog_arg)
         }
@@ -196,7 +207,8 @@ fn gwc_cmd_test(argv: [str]) -> void {
         gwc_write_err(result[2])
         code = result[0] < 0 ? 1 : result[0]
     } else {
-        code = gwc_run_code(path, prog_args, true, false)
+        code = gwc_run_code(path, prog_args, true, false,
+            strict)
     }
     if code == 0 {
         write_str("ok " + label + "\n")
@@ -204,18 +216,27 @@ fn gwc_cmd_test(argv: [str]) -> void {
     exit(code)
 }
 
-// gwc eval 'SNIPPET' [-- ARGS...]: run a snippet and
-// print its last value. The snippet is taken verbatim
-// even when it starts with '-' (gw eval has no stdin
-// form; '-' alone is a snippet, and a parse error).
-// When the print-wrapped form does not check but the
-// snippet itself does, the last expression was void
-// (an explicit print, say) and the snippet runs as
-// written; when neither checks, the snippet runs as
-// written so the reported error is the snippet's own.
+// gwc eval 'SNIPPET' [--strict-effects] [-- ARGS...]:
+// run a snippet and print its last value. The snippet is
+// taken verbatim even when it starts with '-' (gw eval
+// has no stdin form; '-' alone is a snippet, and a parse
+// error), except that --strict-effects in any position
+// before -- is the flag, once only, exactly as in gw --
+// so that literal text cannot be a snippet. When the
+// print-wrapped form does not check but the snippet
+// itself does, the last expression was void (an explicit
+// print, say) and the snippet runs as written; when
+// neither checks, the snippet runs as written so the
+// reported error is the snippet's own. Under
+// --strict-effects the snippet itself is strict-checked
+// first and its diagnostic reported: the print wrapper
+// is this driver's, not the snippet's, so its io effect
+// must not be charged to the snippet (gw checks the
+// snippet, then its emitter prints the last value).
 fn gwc_cmd_eval(argv: [str]) -> void {
     let snippet = ""
     let have_snippet = false
+    let strict = false
     let prog_args: [str] = []
     let i = 1
     while i < len(argv) {
@@ -230,7 +251,9 @@ fn gwc_cmd_eval(argv: [str]) -> void {
             }
             break
         }
-        if !have_snippet {
+        if arg == "--strict-effects" && !strict {
+            strict = true
+        } else if !have_snippet {
             snippet = arg
             have_snippet = true
         } else {
@@ -248,6 +271,27 @@ fn gwc_cmd_eval(argv: [str]) -> void {
     }
     let wrapped = gwc_eval_source(snippet)
     let path = gwc_temp_source("<eval>", wrapped)
+    if strict {
+        // Strict-check the snippet as written; on refusal
+        // forward that diagnostic and exit 1, as gw does.
+        // The run below then needs no strict flag of its
+        // own (the print wrapper would fail it), and its
+        // plain check still guards the wrapped form.
+        write_file(path, snippet)
+        let timeout_ms = gwc_env_positive(
+            "GW_DRIVER_TIMEOUT_MS", 120000)
+        let max_output = gwc_env_positive(
+            "GW_DRIVER_MAX_OUTPUT", 67108864)
+        let checked = run_cmd(
+            ["/proc/self/exe", "check", "--strict-effects",
+                path],
+            timeout_ms, max_output)
+        if checked[0] != 0 {
+            delete_file(path)
+            gwc_forward_exit(checked)
+        }
+        write_file(path, wrapped)
+    }
     if wrapped != snippet {
         let timeout_ms = gwc_env_positive(
             "GW_DRIVER_TIMEOUT_MS", 120000)

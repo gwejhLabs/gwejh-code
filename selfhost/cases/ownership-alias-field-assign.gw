@@ -1,0 +1,7 @@
+record Box { items: [int] }
+fn consume(xs: [int]) -> int { return sum(xs) }
+let box = Box{items: []}
+let a = [1]
+box.items = a
+print(consume(move a))
+print(sum(box.items))

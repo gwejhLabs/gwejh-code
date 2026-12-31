@@ -273,6 +273,17 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if op == "" {
             let value_ty = infer_expect(c, node.kids[1], target_ty)
             expect_ty(c, "assignment", target_ty, value_ty)
+            // Storing a local (or a field/index of one) into
+            // a field/index of another local aliases the two
+            // roots, as in the Rust checker.
+            let root = root_var_name(node.kids[0])
+            let source = alias_source_of(node.kids[1])
+            if root != "" && source != "" && root != source
+                && env_lookup(c, root) != ""
+                && env_lookup(c, source) != ""
+                && !is_copy_ty(c, target_ty) {
+                add_alias(c, root, source)
+            }
         } else {
             let value_ty = infer(c, node.kids[1])
             if op == "+" && is_array_ty(target_ty)

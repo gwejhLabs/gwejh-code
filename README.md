@@ -145,7 +145,9 @@ execute the code you give them — they are not a sandbox.
   conflicts with a move or assignment of `xs` in the same statement
   (`E232`). Ownership is alias-aware: after `let b = a`, moving
   either name moves both, until a plain assignment gives one of
-  them a new value. A plain assignment revives a moved variable.
+  them a new value; a field/index read or store aliases the root
+  local the same way (`let b = box.items`, `box.items = a`).
+  A plain assignment revives a moved variable.
   Branches merge by fall-through path, and a loop body must reassign
   an outer variable it moves before the next iteration
   (`examples/ownership.gw`).
@@ -153,7 +155,7 @@ execute the code you give them — they are not a sandbox.
   (`fs net clock env process random io`, or `pure`; `time` and
   `subprocess` spell `clock` and `process`). By default only a
   written `needs` clause binds. With `--strict-effects`
-  (`gw check|build|run`, `gwc check`) every function, `main`
+  (`gw`/`gwc check|build|run|test|eval`) every function, `main`
   included, must declare exactly the effects it uses, transitively
   through calls: a missing effect is `E230`, an unused, unknown, or
   duplicated declaration is `E233`. `provide fs { ... }` satisfies
