@@ -44,8 +44,29 @@ fn check_function(c: Checker, function: Node) -> void {
     c.env_flags = empty_flags
     for kid in function.kids {
         if kid.kind == "param" {
-            bind_local(c, replace(word_at(kid.text, 1), "...", ""),
+            let param_name = replace(word_at(kid.text, 1),
+                "...", "")
+            let param_ty = cur_subst_ty(c,
                 after_words(kid.text, 1))
+            // The self parameter of a generic record method is
+            // spelled with the bare record name; in a clone it
+            // is the instantiated record, so self.value takes
+            // the substituted field type.
+            if param_name == "self"
+                && map_has(c.record_params, param_ty)
+                && len(c.subst_params) > 0 {
+                let owner_args: [str] = []
+                for owner_param in split(
+                    c.record_params[param_ty], " ") {
+                    let owner_at = array_index(c.subst_params,
+                        owner_param)
+                    owner_args = append(owner_args,
+                        owner_at >= 0 ? c.subst_args[owner_at] : owner_param)
+                }
+                param_ty = param_ty + "["
+                    + join(owner_args, ",") + "]"
+            }
+            bind_local(c, param_name, param_ty)
         }
     }
     let saved_fn = c.cur_fn
@@ -53,7 +74,8 @@ fn check_function(c: Checker, function: Node) -> void {
     let saved_has_effects = c.has_effects
     let saved_moved = c.moved
     let saved_maybe = c.maybe_moved
-    c.cur_fn = strip_generic(check_fn_name_of(function))
+    c.cur_fn = c.inst_label != "" ? c.inst_label
+        : strip_generic(check_fn_name_of(function))
     c.cur_effects = ""
     c.has_effects = false
     for kid in function.kids {
@@ -74,16 +96,17 @@ fn check_function(c: Checker, function: Node) -> void {
                 default_node = default_node.kids[0]
             }
             check_default_value(c, default_node,
-                after_words(kid.text, 1))
+                cur_subst_ty(c, after_words(kid.text, 1)))
         }
     }
-    c.ret_type = split(c.fns[strip_generic(check_fn_name_of(function))],
-        ";")[0]
+    c.ret_type = cur_subst_ty(c,
+        split(c.fns[strip_generic(check_fn_name_of(function))],
+        ";")[0])
     if starts_with(c.ret_type, "Future[") {
         c.ret_type = substr(c.ret_type, 7, len(c.ret_type) - 1)
     }
     let body = function.kids[len(function.kids) - 1]
-    for stmt in body.kids { check_stmt(c, stmt) }
+    check_stmts(c, body.kids)
     c.err_pos = function.pos
     check_return_paths(c, body)
     c.env_names = saved_names
@@ -158,7 +181,7 @@ fn check_lambda(c: Checker, function: Node) -> void {
     }
     c.ret_type = split(sig, ";")[0]
     let body = function.kids[len(function.kids) - 1]
-    for stmt in body.kids { check_stmt(c, stmt) }
+    check_stmts(c, body.kids)
     c.err_pos = function.pos
     check_return_paths(c, body)
     c.env_names = saved_names
@@ -169,4 +192,53 @@ fn check_lambda(c: Checker, function: Node) -> void {
     c.has_effects = saved_has_effects
     c.moved = saved_moved
     c.maybe_moved = saved_maybe
+}
+
+// Check every queued generic instantiation as a substituted
+// clone of its template, draining nested instantiations the
+// clones record, exactly as the Rust monomorphizer rounds do.
+// A chain deeper than the Rust round limit (64) is the
+// did-not-converge error, not an endless queue.
+fn check_instantiations(c: Checker) -> void {
+    while len(c.inst_queue) > 0 {
+        let entry = c.inst_queue[0]
+        c.inst_queue = slice(c.inst_queue, 1, len(c.inst_queue))
+        let parts = split(entry, "\t")
+        let name = parts[0]
+        let key = name
+        let params: [str] = []
+        let args: [str] = []
+        let i = 3
+        while i < len(parts) {
+            key += "\t" + parts[i]
+            let eq = index_of(parts[i], "=")
+            params = append(params, substr(parts[i], 0, eq))
+            args = append(args,
+                substr(parts[i], eq + 1, len(parts[i])))
+            i += 1
+        }
+        if map_has(c.inst_done, key) { continue }
+        c.inst_done[key] = "1"
+        if int(parts[2]) > 64 {
+            c.err_pos = 0
+            check_fail(c, "generic instantiation did not "
+                + "converge (recursive generic call with "
+                + "growing types?)")
+        }
+        let saved_params = c.subst_params
+        let saved_args = c.subst_args
+        let saved_depth = c.inst_depth
+        let saved_label = c.inst_label
+        let saved_ret = c.ret_type
+        c.subst_params = params
+        c.subst_args = args
+        c.inst_depth = int(parts[2])
+        c.inst_label = parts[1]
+        check_function(c, c.fn_nodes[name])
+        c.subst_params = saved_params
+        c.subst_args = saved_args
+        c.inst_depth = saved_depth
+        c.inst_label = saved_label
+        c.ret_type = saved_ret
+    }
 }

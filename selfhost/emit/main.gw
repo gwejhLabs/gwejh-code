@@ -154,13 +154,15 @@ fn emit_program(entry_path: str) -> str {
     let empty_nested: [str] = []
     let empty_map_arrays: [str] = []
     let empty_opt_records: [str] = []
+    let empty_opt_fns: [str] = []
     let info = ClosureInfo{lambda_types: {}, lambda_captures: {},
         boxed_scopes: {}, scope_returns: {},
         fn_signatures: empty_sigs, fn_array_types: empty_arrays,
         tuple_types: empty_tuples,
         nested_map_types: empty_nested,
         map_array_types: empty_map_arrays,
-        opt_record_types: empty_opt_records, enums: {},
+        opt_record_types: empty_opt_records,
+        opt_fn_types: empty_opt_fns, enums: {},
         named_value_fns: empty_named, pending: false}
     let empty_blocks: [Node] = []
     let empty_scopes: [[{str: str}]] = []

@@ -373,6 +373,9 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
         return "GwOptRec_" + mangle_type(optional_base(gw_type))
     }
     if is_optional_enum_type(gw_type) { return "GwOptI" }
+    if is_optional_fn_type(gw_type) {
+        return "GwOptFn_" + type_mangle(optional_base(gw_type))
+    }
     if is_ptr_optional_type(gw_type, ctx) ||
         is_len_optional_type(gw_type, ctx) {
         return c_type(optional_base(gw_type), ctx)

@@ -49,6 +49,9 @@ fn normalize_type(ty: str, enums: {str: str}) -> str {
 
 // Internal enum:Name types read as plain Name in error messages.
 fn display_type(ty: str) -> str {
+    if is_optional_fn_type(ty) {
+        return display_type(optional_base(ty)) + "?"
+    }
     if is_enum_type(ty) { return enum_name_of(ty) }
     if is_fn_type(ty) {
         let params: [str] = []

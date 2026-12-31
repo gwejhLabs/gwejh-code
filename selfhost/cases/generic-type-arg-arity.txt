@@ -1,0 +1,1 @@
+'go' takes 2 type argument(s), got 1

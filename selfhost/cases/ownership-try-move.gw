@@ -1,0 +1,3 @@
+let xs = [1]
+try { let ys = move xs
+ throw "e" } catch (e) { print(xs) }

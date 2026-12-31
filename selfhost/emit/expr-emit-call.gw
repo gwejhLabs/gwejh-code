@@ -1510,7 +1510,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                 " = 1; break; } " + found_tmp + "; })"
         }
         if name == "first_opt" || name == "last_opt" {
-            let res_ty = elem + "?"
+            let res_ty = opt_type_of(elem)
             if !supported_type(res_ty, ctx) {
                 return emit_fail(name + " result type " + res_ty)
             }

@@ -1,0 +1,3 @@
+fn go[T](v: T) -> int { let f = fn() -> int = v.x
+ return f() }
+print(go(3))

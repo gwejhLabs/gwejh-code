@@ -87,14 +87,17 @@ fn free_in_node(node: Node, bound: [str], base: EmitCtx,
             }
             return out
         }
-        if map_has(fn_rets, name) { return [] }
+        if map_has(fn_rets, name) ||
+            map_has(base.mono.fn_sigs, name) { return [] }
         return [name]
     }
     if node.kind == "call" {
         let name = node_rest(node)
         let out: [str] = []
         if !contains_str(bound, name) && !is_builtin_name(name) &&
-            !map_has(fn_rets, name) && !is_lambda_name(name) {
+            !map_has(fn_rets, name) &&
+            !map_has(base.mono.fn_sigs, name) &&
+            !is_lambda_name(name) {
             out = [name]
         }
         for kid in node.kids {
@@ -111,7 +114,8 @@ fn free_in_node(node: Node, bound: [str], base: EmitCtx,
         if target.kind == "var" {
             let name = node_rest(target)
             if !contains_str(bound, name) && !is_builtin_name(name) &&
-                !map_has(fn_rets, name) {
+                !map_has(fn_rets, name) &&
+                !map_has(base.mono.fn_sigs, name) {
                 out = [name]
             }
         } else {

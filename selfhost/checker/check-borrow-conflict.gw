@@ -89,9 +89,14 @@ fn check_stmt(c: Checker, node: Node) -> void {
     check_borrow_conflict(c, node)
     if kind == "let" {
         let name = word_at(node.text, 1)
-        let annotation = after_words(node.text, 1)
+        let annotation = cur_subst_ty(c,
+            after_words(node.text, 1))
         if annotation == "void" {
             check_fail(c, "variable '" + name + "' cannot be void")
+        }
+        if annotation != "" {
+            let no_allowed: [str] = []
+            check_known_ty(c, annotation, no_allowed)
         }
         let ty = infer_expect(c, node.kids[0], annotation)
         if ty == "void" {
@@ -212,7 +217,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let before_maybe = c.maybe_moved
         let mark = env_mark(c)
         bind_local(c, header_rest(node), bound)
-        for stmt in node.kids[1].kids { check_stmt(c, stmt) }
+        check_stmts(c, node.kids[1].kids)
         env_restore(c, mark)
         let then_moved = c.moved
         let then_maybe = c.maybe_moved
@@ -252,7 +257,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let base_maybe = c.maybe_moved
         let mark = env_mark(c)
         bind_local(c, header_rest(node), bound)
-        for stmt in node.kids[1].kids { check_stmt(c, stmt) }
+        check_stmts(c, node.kids[1].kids)
         env_restore(c, mark)
         if block_diverges(node.kids[1]) {
             c.moved = base_moved
@@ -287,7 +292,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let mark = env_mark(c)
         bind_local(c, word_at(node.text, 1), first)
         bind_local(c, word_at(node.text, 2), second)
-        for stmt in node.kids[1].kids { check_stmt(c, stmt) }
+        check_stmts(c, node.kids[1].kids)
         env_restore(c, mark)
         if block_diverges(node.kids[1]) {
             c.moved = base_moved
@@ -315,11 +320,8 @@ fn check_stmt(c: Checker, node: Node) -> void {
                     subject)
                 expect_ty(c, "match case", subject, pattern_ty)
                 let mark = env_mark(c)
-                let j = 1
-                while j < len(part.kids) {
-                    check_stmt(c, part.kids[j])
-                    j += 1
-                }
+                check_stmts(c, slice(part.kids, 1,
+                    len(part.kids)))
                 env_restore(c, mark)
                 let diverges = len(part.kids) > 1
                     && stmt_diverges(part.kids[len(part.kids) - 1])
@@ -374,66 +376,131 @@ fn check_stmt(c: Checker, node: Node) -> void {
                 c.provided = append(c.provided, effect)
             }
         }
-        for stmt in node.kids { check_stmt(c, stmt) }
+        check_stmts(c, node.kids)
         c.provided = saved_provided
         env_restore(c, mark)
         return
     }
     if kind == "try" {
-        // kids: pernyataan try..., lalu catch/finally bila ada.
-        // catch (e) mengikat pesan str; catch (e: int) tipe itu.
+        // Kids: try statements, then catch/finally nodes. The
+        // catch arm starts where a throw left the body:
+        // definitely moved only when every explicit throw moved
+        // it. With no explicit throw, an exception may arrive
+        // before any move, so the entry state is the state
+        // before the body. After the try, only fall-through
+        // arms merge; finally runs on that merged state.
         let before_moved = c.moved
         let before_maybe = c.maybe_moved
-        let try_moved: [str] = []
-        let try_maybe: [str] = []
+        let try_kids: [Node] = []
+        let catch_kid = node
+        let finally_kid = node
         let has_catch = false
-        let phase = 0
+        let has_finally = false
         for kid in node.kids {
             if kid.kind == "catch" {
-                if phase == 0 {
-                    try_moved = c.moved
-                    try_maybe = c.maybe_moved
-                    phase = 1
-                }
+                catch_kid = kid
                 has_catch = true
-                c.moved = before_moved
-                c.maybe_moved = before_maybe
-                let mark = env_mark(c)
-                let bound = word_at(kid.text, 1)
-                let bound_ty = after_words(kid.text, 1)
-                c.bind_pos = node.pos
-                if bound != "" {
-                    bind_local(c, bound, bound_ty == "" ? "str" : bound_ty)
-                }
-                for stmt in kid.kids { check_stmt(c, stmt) }
-                env_restore(c, mark)
-                merge_moved(c, before_moved, [try_moved, c.moved],
-                    [try_maybe, c.maybe_moved])
-                phase = 2
             } else if kid.kind == "finally" {
-                if phase == 0 {
-                    try_moved = c.moved
-                    try_maybe = c.maybe_moved
-                    merge_moved(c, before_moved,
-                        [try_moved, before_moved],
-                        [try_maybe, before_maybe])
-                    phase = 2
-                }
-                let mark = env_mark(c)
-                for stmt in kid.kids { check_stmt(c, stmt) }
-                env_restore(c, mark)
+                finally_kid = kid
+                has_finally = true
             } else {
-                check_stmt(c, kid)
+                try_kids = append(try_kids, kid)
             }
         }
-        if phase == 0 {
-            merge_moved(c, before_moved, [c.moved, before_moved],
-                [c.maybe_moved, before_maybe])
+        c.throw_frames = append(c.throw_frames, "")
+        check_stmts(c, try_kids)
+        let frame = c.throw_frames[len(c.throw_frames) - 1]
+        c.throw_frames = slice(c.throw_frames, 0,
+            len(c.throw_frames) - 1)
+        let try_moved = c.moved
+        let try_maybe = c.maybe_moved
+        let body_returns = len(try_kids) > 0
+            && stmt_returns(try_kids[len(try_kids) - 1])
+        let catch_moved = before_moved
+        let catch_maybe = before_maybe
+        let catch_returns = false
+        if has_catch {
+            if frame == "" {
+                c.moved = before_moved
+                c.maybe_moved = before_maybe
+            } else {
+                let throw_moved: [[str]] = []
+                let throw_maybe: [[str]] = []
+                for entry in split(frame, "\n") {
+                    let halves = split(entry, "|")
+                    throw_moved = append(throw_moved,
+                        split_names(halves[0]))
+                    throw_maybe = append(throw_maybe,
+                        split_names(len(halves) > 1
+                            ? halves[1] : ""))
+                }
+                merge_moved(c, before_moved, throw_moved,
+                    throw_maybe)
+            }
+            let mark = env_mark(c)
+            let bound = word_at(catch_kid.text, 1)
+            let bound_ty = cur_subst_ty(c,
+                after_words(catch_kid.text, 1))
+            if bound_ty != "" {
+                let catch_allowed: [str] = []
+                check_known_ty(c, bound_ty, catch_allowed)
+            }
+            c.bind_pos = node.pos
+            if bound != "" {
+                bind_local(c, bound,
+                    bound_ty == "" ? "str" : bound_ty)
+            }
+            check_stmts(c, catch_kid.kids)
+            env_restore(c, mark)
+            catch_moved = c.moved
+            catch_maybe = c.maybe_moved
+            catch_returns = len(catch_kid.kids) > 0
+                && stmt_returns(catch_kid.kids[
+                    len(catch_kid.kids) - 1])
+        }
+        let fall_moved: [[str]] = []
+        let fall_maybe: [[str]] = []
+        if !body_returns {
+            fall_moved = append(fall_moved, try_moved)
+            fall_maybe = append(fall_maybe, try_maybe)
+        }
+        if has_catch && !catch_returns {
+            fall_moved = append(fall_moved, catch_moved)
+            fall_maybe = append(fall_maybe, catch_maybe)
+        }
+        if len(fall_moved) == 0 {
+            fall_moved = append(fall_moved, try_moved)
+            fall_maybe = append(fall_maybe, try_maybe)
+            if has_catch {
+                fall_moved = append(fall_moved, catch_moved)
+                fall_maybe = append(fall_maybe, catch_maybe)
+            }
+        }
+        merge_moved(c, before_moved, fall_moved, fall_maybe)
+        if has_finally {
+            let mark = env_mark(c)
+            check_stmts(c, finally_kid.kids)
+            env_restore(c, mark)
         }
         return
     }
     if kind == "throw" {
-        if len(node.kids) > 0 { infer(c, node.kids[0]) }
+        if len(node.kids) > 0 {
+            let thrown = infer(c, node.kids[0])
+            if thrown == "void" {
+                c.err_pos = node.kids[0].pos
+                check_fail(c, "cannot throw void")
+            }
+        }
+        if len(c.throw_frames) > 0 {
+            let entry = join(c.moved, " ") + "|"
+                + join(c.maybe_moved, " ")
+            let top = len(c.throw_frames) - 1
+            let frame = c.throw_frames[top] == "" ? entry
+                : c.throw_frames[top] + "\n" + entry
+            c.throw_frames = append(slice(c.throw_frames, 0, top),
+                frame)
+        }
         return
     }
     // break/continue tidak membawa tipe.

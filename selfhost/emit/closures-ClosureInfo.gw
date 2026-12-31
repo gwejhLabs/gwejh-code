@@ -30,6 +30,7 @@ record ClosureInfo {
     nested_map_types: [str],
     map_array_types: [str],
     opt_record_types: [str],
+    opt_fn_types: [str],
     enums: {str: str},
     named_value_fns: [str],
     pending: bool
@@ -108,11 +109,28 @@ fn is_optional_generic_record_type(ty: str, ctx: EmitCtx) -> bool {
         supported_type(base, ctx)
 }
 
+// Optional function, spelled "(fn(...) -> R)?" inside the
+// emitter: plain "fn(...) -> R?" already means a function
+// returning R?. The C value is a {has, val} struct over the
+// closure struct, like the scalar optionals. No source
+// annotation spells it; it arises from first_opt/last_opt on
+// a function array, a generic T? instantiated with a function
+// type, ?. on a function field, and the like.
+fn is_optional_fn_type(ty: str) -> bool {
+    return starts_with(ty, "(fn(") && ends_with(ty, ")?")
+}
+
+fn opt_type_of(ty: str) -> str {
+    return is_fn_type(ty) ? "(" + ty + ")?" : ty + "?"
+}
+
 fn is_any_optional_type(ty: str, ctx: EmitCtx) -> bool {
     return is_optional_type(ty) || is_optional_enum_type(ty) ||
         is_ptr_optional_type(ty, ctx) ||
         is_len_optional_type(ty, ctx) ||
-        is_optional_generic_record_type(ty, ctx)
+        is_optional_generic_record_type(ty, ctx) ||
+        (is_optional_fn_type(ty) &&
+            supported_type(optional_base(ty), ctx))
 }
 
 // Whether a type mentions a generic record anywhere inside it.
@@ -173,6 +191,9 @@ fn optional_val_code(ty: str, expr: str, ctx: EmitCtx) -> str {
 }
 
 fn optional_base(ty: str) -> str {
+    if is_optional_fn_type(ty) {
+        return substr(ty, 1, len(ty) - 2)
+    }
     return substr(ty, 0, len(ty) - 1)
 }
 
@@ -483,6 +504,12 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
     } else if is_optional_generic_record_type(ty, ctx) {
         if !contains_str(info.opt_record_types, ty) {
             info.opt_record_types = append(info.opt_record_types, ty)
+        }
+        collect_signature(ctx, optional_base(ty))
+    } else if is_optional_fn_type(ty) {
+        if supported_type(ty, ctx) &&
+            !contains_str(info.opt_fn_types, ty) {
+            info.opt_fn_types = append(info.opt_fn_types, ty)
         }
         collect_signature(ctx, optional_base(ty))
     } else if is_generic_record_type(ty) && supported_type(ty, ctx) {

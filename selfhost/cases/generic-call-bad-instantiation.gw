@@ -1,0 +1,2 @@
+fn go[T](v: T) -> int = v()
+print(go(1))

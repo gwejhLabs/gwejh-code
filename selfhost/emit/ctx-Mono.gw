@@ -305,6 +305,9 @@ fn c_record_name(ty: str) -> str {
 
 fn subst_type(ty: str, subst: {str: str}) -> str {
     if map_has(subst, ty) { return subst[ty] }
+    if is_optional_fn_type(ty) {
+        return opt_type_of(subst_type(optional_base(ty), subst))
+    }
     if is_fn_type(ty) {
         let params: [str] = []
         for param in fn_param_types(ty) {
@@ -336,7 +339,7 @@ fn subst_type(ty: str, subst: {str: str}) -> str {
         return "[" + subst_type(elem_type(ty), subst) + "]"
     }
     if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
-        return subst_type(substr(ty, 0, len(ty) - 1), subst) + "?"
+        return opt_type_of(subst_type(substr(ty, 0, len(ty) - 1), subst))
     }
     if is_generic_record_type(ty) {
         let args: [str] = []
@@ -389,6 +392,7 @@ fn concrete_ok(ty: str, mono: Mono) -> bool {
         ty == "bytes" || ty == "Queue" || is_enum_type(ty) ||
         is_optional_type(ty) || is_result_type(ty) ||
         is_tuple_type(ty) || is_fn_type(ty) || is_map_type(ty) ||
+        is_optional_fn_type(ty) ||
         ty == "void" || is_future_type(ty) || is_channel_type(ty) ||
         is_generic_record_type(ty) || map_has(mono.plain, ty) ||
         (len(ty) > 0 && ord(substr(ty, 0, 1)) >= 65 &&
@@ -424,6 +428,9 @@ fn concrete_ok(ty: str, mono: Mono) -> bool {
     if is_result_type(ty) {
         return concrete_ok(result_ok_type(ty), mono) &&
             concrete_ok(result_err_type(ty), mono)
+    }
+    if is_optional_fn_type(ty) {
+        return concrete_ok(optional_base(ty), mono)
     }
     if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
         return concrete_ok(substr(ty, 0, len(ty) - 1), mono)

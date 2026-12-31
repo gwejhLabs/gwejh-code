@@ -323,8 +323,9 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    double v; memcpy(&v, (char *)p + off, sizeof(v)); return v;\n}\n"
     out = out + "static __attribute__((unused)) void gw_ptr_write_float(void *p, long long off, double v) {\n" +
         "    memcpy((char *)p + off, &v, sizeof(v));\n}\n"
-    // Same format as the native runtime: "ptr:%p" (glibc writes
-    // ptr:(nil) for null, the static musl build writes ptr:0).
+    // Same format as the native runtime: "ptr:%p". The null
+    // spelling follows the linked libc (glibc ptr:(nil), musl
+    // ptr:0), exactly as a native FFI build does.
     out = out + "static __attribute__((unused)) const char *gw_str_ptr(void *p) {\n" +
         "    char *out = (char *)malloc(32);\n" +
         "    snprintf(out, 32, \"ptr:%p\", p);\n" +
