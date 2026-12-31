@@ -185,21 +185,32 @@ this document should not pretend otherwise:
   platforms fall back to the main-parameter stack address
   with no data-segment scan. `MSG_NOSIGNAL` also gets a
   fallback define where the platform lacks it (macOS).
-  What is proven today: the Linux seed build end to end,
-  and each guarded branch compiled, linked, and run by
-  `selfhost/check-seed-xplat.sh`, which extracts the GC
-  block verbatim from this seed (simulated with stub APIs
-  on a non-matching host, native on a matching one). What
-  is not proven: any real macOS or Windows runner. CI
-  carries `seed-macos` (the full `make seed-check` through
-  the system cc) and `seed-windows` (the GC probe through
-  MinGW gcc; the emitted runtime body is still POSIX --
-  fork, poll, BSD sockets, dlopen -- so a full Windows
-  seed build remains blocked on that port, not on the GC
-  roots) jobs that had not run when they were added. The
-  release workflow therefore still publishes the
-  seed-built `gwc` for Linux x86-64 only; macOS and
-  Windows `gw` binaries still come from the Rust build.
+  What is proven today: the Linux x86-64 seed build end
+  to end, and each guarded branch compiled, linked, and
+  run by `selfhost/check-seed-xplat.sh`, which extracts
+  the GC block verbatim from this seed (simulated with
+  stub APIs on a non-matching host, native on a matching
+  one). What is not proven: any real macOS, Windows, or
+  Linux arm64 runner. CI carries `seed` (Linux x86-64 and
+  arm64; payload and no-cc steps x86-64 only, since the
+  payload is), `seed-macos` (the full seed build through
+  the system cc, fixed point and fixture included, then
+  the fixture again through the built `gwc`), and
+  `seed-windows` (the GC probe through MinGW gcc, plus
+  `selfhost/check-seed-windows-inventory.sh` counting the
+  POSIX sites -- fork, poll, BSD sockets, dlopen -- that
+  still block a full Windows seed build; that port, not
+  the GC roots, is the remaining work, and
+  `seed-build.sh` refuses native Windows early naming it
+  instead of failing inside the generated C). The
+  workflow can be dispatched manually
+  (`workflow_dispatch`) so those jobs can be verified on
+  real runners on demand; until a run is green, none of
+  them is claimed. The release workflow therefore still
+  publishes the seed-built `gwc` for Linux x86-64 only;
+  macOS and Windows `gw` binaries still come from the
+  Rust build, which remains the stage-0 bootstrap and
+  the release/CI binary source for those platforms.
 - `gwc` is not a drop-in `gw`: checker, emitter, and Wasm
   stages are the selfhost subsets, and the command surface
   differs (`emit`/`emit-wasm`, `check` prints `ok`, no

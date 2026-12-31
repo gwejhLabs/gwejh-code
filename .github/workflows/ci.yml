@@ -4,6 +4,16 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Manual dispatch exists so the seed jobs below can be
+  # verified on real macOS/Windows/arm64 runners on demand,
+  # without waiting for a push to main: until a dispatched
+  # (or pushed) run is green, those platforms are guarded
+  # and stub-tested only, not runner-proven.
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -28,15 +38,35 @@ jobs:
   # seed-build.sh also shims gw/cargo/rustc to fail loudly.
   # The payload step then proves one embedded gwc file
   # alone builds/runs with no system cc (cc shims fail),
-  # plus the companion and cc fallbacks.
+  # plus the companion and cc fallbacks. The matrix adds a
+  # Linux arm64 runner: the seed C itself is portable, only
+  # the TinyCC/musl payload is x86-64, so the payload and
+  # no-cc steps run on x86-64 only and arm64 proves the
+  # plain cc seed build (fixed point + fixture) there.
+  # Added before any arm64 runner had verified it.
   seed:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Toolchain evidence
+        run: |
+          uname -a
+          cc --version
       - name: Build gwc from the C seed (cc only, no Rust)
         run: make seed-check
+      - name: Probe guarded GC root scans (native + simulated)
+        run: |
+          set -eu
+          sh selfhost/check-seed-xplat.sh linux
+          sh selfhost/check-seed-xplat.sh apple
+          sh selfhost/check-seed-xplat.sh win32
       - name: Build gwc with embedded payload, prove no-cc use
+        if: matrix.os == 'ubuntu-latest'
         run: |
           set -eu
           sh selfhost/seed-build.sh ./gwc --payload
@@ -47,6 +77,7 @@ jobs:
       # payload once in a labelled setup phase (the one
       # step that may use a cc), then proves the rest.
       - name: Bootstrap seed with no cc/gzip on PATH
+        if: matrix.os == 'ubuntu-latest'
         run: sh selfhost/check-seed-no-cc.sh
 
   # Seed on macOS: the same Rust-free fixed-point proof as
@@ -63,8 +94,24 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Toolchain evidence
+        run: |
+          uname -a
+          cc --version
+      # seed-build.sh itself gates on the fixed point (the
+      # seed-built gwc re-emits the seed C byte-identically,
+      # twice) and on the fixture; building to a named file
+      # instead of make seed-check's temporary lets the next
+      # step re-prove the fixture through that exact binary
+      # and the system cc, the way a macOS user would run it.
+      # No payload: the TinyCC/musl payload is Linux x86-64.
       - name: Build gwc from the C seed (cc only, no Rust)
-        run: make seed-check
+        run: sh selfhost/seed-build.sh ./gwc
+      - name: Fixture through the seed-built gwc (system cc)
+        run: |
+          set -eu
+          ./gwc check selfhost/fixture.gw
+          test "$(GW_NO_CACHE=1 ./gwc run selfhost/fixture.gw)" = "12503"
       - name: Probe the macOS GC root scan from the seed
         run: sh selfhost/check-seed-xplat.sh apple
 
@@ -84,11 +131,24 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Toolchain evidence
+        shell: bash
+        run: |
+          uname -a
+          gcc --version
       - name: Probe the Windows GC root scan from the seed
         shell: bash
         env:
           CC: gcc
         run: sh selfhost/check-seed-xplat.sh win32
+      # The remaining port surface, counted from the seed C
+      # itself so the log shows exactly which POSIX calls a
+      # Windows runtime port still has to replace. This is
+      # an inventory, not a build claim: it passes while the
+      # blockers exist and shrinks as they are ported.
+      - name: Inventory POSIX blockers in the seed C
+        shell: bash
+        run: sh selfhost/check-seed-windows-inventory.sh
 
   # Portable hosts: macOS compiles and runs programs through the
   # system cc; Windows is frontend-only and must report E_BUILD for

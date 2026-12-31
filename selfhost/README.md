@@ -431,11 +431,14 @@ per platform (Linux `pthread_getattr_np` +
 `__data_start`/`_end`, macOS `pthread_get_stackaddr_np` +
 `getsectdata`, Windows `GetCurrentThreadStackLimits` +
 writable PE sections; `selfhost/check-seed-xplat.sh`
-probes each branch from the seed), and CI carries a
-macOS full seed-check job and a Windows GC-probe job.
-Neither has been verified on a runner yet, and the
-runtime body is still POSIX, so the seed path is proven
-on Linux only and the payload path stays Linux x86-64.
+probes each branch from the seed), and CI carries Linux
+arm64 and macOS full seed-build jobs and a Windows
+GC-probe plus POSIX-blocker inventory job, dispatchable
+manually for runner verification. None has been verified
+on a runner yet, and the runtime body is still POSIX, so
+the seed path is proven on Linux x86-64 only, Windows
+stays frontend-only, and the payload path stays Linux
+x86-64.
 
 Bootstrap without Rust, from an older `gwc` binary:
 
