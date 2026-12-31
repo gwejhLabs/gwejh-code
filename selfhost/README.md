@@ -255,9 +255,17 @@ forms: a companion beside the executable, and the archive
 ./gwc-embedded` appends after the ELF of a gwc copy
 (gzip of a deterministic ustar, plus a 64-byte footer:
 magic, gzip and tar lengths, and the archive SHA-256).
-`seed-build.sh --payload` (or `make seed-payload`) builds
-and embeds it in one step, and the release `gwc-seed`
-archive carries that single embedded `gwc` file. At
+The plain seed build embeds it by default on Linux
+x86-64: `sh selfhost/seed-build.sh ./gwc` (or `make seed`)
+builds the payload and embeds it in one step, so the
+result needs no companion and no system cc at use time.
+`--payload` (or `make seed-payload`) forces the embed,
+`--no-payload` (or `make seed-plain`) forces the plain
+gwc, and off Linux x86-64, with `GW_NO_PAYLOAD` set, or
+with a payload build tool missing, the default build
+names the reason and produces the plain gwc. The release
+`gwc-seed` archive carries that single embedded `gwc`
+file. At
 build/run time an embedded gwc reads its own executable
 (`/proc/self/exe`, no external program), verifies the
 footer and the archive SHA-256, inflates the gzip with a
@@ -401,10 +409,14 @@ with cc under failing `gw`/`cargo`/`rustc` shims, requires
 the result to check `gwc.gw` and re-emit the seed C
 byte-identically (so a stale seed fails loudly), then has it
 build `gwc.gw` itself and re-proves the fixed point and the
-fixture. CI runs it as `make seed-check`, and the release
-workflow publishes the result as the Linux x86-64
-`gwc-seed` archive, its single `gwc` file carrying the
-embedded payload (`seed-build.sh --payload`). The cc at
+fixture. CI runs the plain fixed-point proof as `make
+seed-check` (`--no-payload`, so the payload is not built
+twice) and the default build plus `check-payload.sh` for
+the embed; the release workflow publishes the result as
+the Linux x86-64 `gwc-seed` archive, its single `gwc`
+file carrying the embedded payload (forced there with
+`seed-build.sh --payload`, the same embed `make seed`
+now does by default on Linux x86-64). The cc at
 bootstrap time is now optional too: with a payload already
 at hand, `seed-build.sh --no-cc --payload-dir DIR` (or
 `--from-gwc GWC`, which extracts the payload embedded in an
@@ -422,9 +434,11 @@ What remains is the first payload: building one from
 `vendor/` needs a system C compiler once, on the packager's
 machine, or a release gwc to extract one from; every
 bootstrap after that, and `gwc build`/`run` through the
-embedded or companion payload, needs no cc. A plain gwc
-with no payload beside it still falls back to a system cc
-at use time. The
+embedded or companion payload, needs no cc. Only a plain
+gwc -- `--no-payload`, or a default build off Linux
+x86-64 / with `GW_NO_PAYLOAD` set / with a payload tool
+missing, each named in the build log -- with no payload
+beside it still falls back to a system cc at use time. The
 emitted GC runtime's stack/data root scans are guarded
 per platform (Linux `pthread_getattr_np` +
 `__data_start`/`_end`, macOS `pthread_get_stackaddr_np` +

@@ -1,10 +1,13 @@
 #!/bin/sh
 # Build gwc from the checked-in C seed, with no Rust anywhere.
 #
-# Usage: sh selfhost/seed-build.sh [OUTPUT] [--payload]
+# Usage: sh selfhost/seed-build.sh [OUTPUT]
+#            [--payload | --no-payload]
 #        sh selfhost/seed-build.sh [OUTPUT] --no-cc
-#            [--payload-dir DIR | --from-gwc GWC] [--payload]
-#        (default OUTPUT: ./gwc)
+#            [--payload-dir DIR | --from-gwc GWC]
+#            [--payload | --no-payload]
+#        (default OUTPUT: ./gwc; the payload is embedded
+#        by default where it can be, see below)
 #
 # Two bootstrap compilers, same proof either way:
 #
@@ -34,10 +37,12 @@
 #   the cc from every bootstrap after that first payload
 #   exists, it does not conjure a compiler from nothing.
 #
-# With --payload, the TinyCC/musl payload is also embedded
-# into OUTPUT itself (selfhost/payload-embed.sh appends the
-# payload archive after the ELF), and a lone copy of the
-# result in an empty directory must then run and
+# The TinyCC/musl payload is embedded into OUTPUT itself
+# by default (selfhost/payload-embed.sh appends the
+# payload archive after the ELF), so the plain seed build
+# no longer produces a gwc that needs a companion
+# gwc-payload/ or a system cc at use time. A lone copy of
+# the result in an empty directory must then run and
 # --static-build the fixture with failing cc/gcc/clang
 # shims first on PATH: build/run through the embedded
 # payload need no system cc and nothing beside gwc at use
@@ -45,9 +50,19 @@
 # (payload-build.sh; needs cc, make, and tar once, here on
 # the packager's machine); in --no-cc mode the payload that
 # bootstrapped the build is embedded as-is, so the whole
-# run needs no cc. Without --payload OUTPUT is the plain
-# gwc, which falls back to a companion gwc-payload/ beside
-# it, then a system cc.
+# run needs no cc. The default is automatic, not forced:
+# off Linux x86-64 (the payload's only proven platform),
+# with GW_NO_PAYLOAD set, or when a tool payload-build.sh
+# needs is missing in cc mode, the build says so and
+# produces the plain gwc, which falls back to a companion
+# gwc-payload/ beside it, then a system cc. --payload
+# forces the embed (and fails if it cannot), --no-payload
+# forces the plain gwc. Linking libtcc into gwc instead
+# would not remove the extracted files -- libtcc takes
+# headers, crt objects, and archives as pathnames -- and
+# would break this cc-only seed build, so the verified
+# appended archive plus manifest-checked cache extraction
+# stays the mechanism; only its default changed.
 #
 # gzip is optional too: the seed is decompressed with gzip
 # when present, else python3, else perl, and the result
@@ -88,21 +103,23 @@
 #      seed again.
 #   5. The new gwc checks, builds, and runs
 #      selfhost/fixture.gw (expected output 12503).
-#   6. With --payload only: the payload is embedded, and a
-#      lone copy in an empty directory runs and
-#      --static-builds the fixture through the embedded
-#      payload with failing cc shims.
+#   6. When the payload is embedded (the default on Linux
+#      x86-64, or --payload): a lone copy in an empty
+#      directory runs and --static-builds the fixture
+#      through the embedded payload with failing cc shims.
 #
 # Only then is OUTPUT replaced (copy to a sibling temporary,
 # then rename), so a failed run leaves a previous OUTPUT
 # untouched.
 #
 # What this does not give you: gwc is not the Rust `gw`.
-# Without --payload it carries no embedded TinyCC/musl
+# With --no-payload, or where the automatic embed cannot
+# run (off Linux x86-64, GW_NO_PAYLOAD set, payload tools
+# missing), OUTPUT carries no embedded TinyCC/musl
 # payload, so its build/run need a companion gwc-payload/
 # beside it or a system cc at use time, not just at
-# bootstrap time; with --payload the single OUTPUT file
-# needs neither. Its checker/emitter/Wasm stages are the
+# bootstrap time; embedded, the single OUTPUT file needs
+# neither. Its checker/emitter/Wasm stages are the
 # selfhost subsets. The Rust gw stays
 # the release binary for the platforms that need those; the
 # seed retires Rust from producing a first gwc, which is the
@@ -141,13 +158,23 @@ cd "$(dirname "$0")/.."
 fail() { echo "seed-build FAIL: $*" >&2; exit 1; }
 
 out=""
+payload_mode=auto
 want_payload=0
 no_cc=0
 payload_dir=""
 from_gwc=""
 while [ $# -gt 0 ]; do
     case $1 in
-        --payload) want_payload=1 ;;
+        --payload)
+            [ "$payload_mode" != no ] || fail \
+                "--payload and --no-payload cannot be combined"
+            payload_mode=yes
+            ;;
+        --no-payload)
+            [ "$payload_mode" != yes ] || fail \
+                "--payload and --no-payload cannot be combined"
+            payload_mode=no
+            ;;
         --no-cc) no_cc=1 ;;
         --payload-dir)
             [ $# -ge 2 ] || fail "--payload-dir needs a directory"
@@ -164,8 +191,8 @@ while [ $# -gt 0 ]; do
         -*)
             echo "seed-build FAIL: unknown argument '$1'" >&2
             echo "usage: sh selfhost/seed-build.sh [OUTPUT]" >&2
-            echo "  [--payload] [--no-cc] [--payload-dir DIR]" >&2
-            echo "  [--from-gwc GWC]" >&2
+            echo "  [--payload | --no-payload] [--no-cc]" >&2
+            echo "  [--payload-dir DIR] [--from-gwc GWC]" >&2
             exit 2
             ;;
         *)
@@ -205,6 +232,10 @@ fi
 if [ "$no_cc" = 1 ] && [ -n "${GW_NO_PAYLOAD:-}" ]; then
     fail "GW_NO_PAYLOAD is set but --no-cc bootstraps through" \
         "the payload; unset GW_NO_PAYLOAD"
+fi
+if [ "$payload_mode" = yes ] && [ -n "${GW_NO_PAYLOAD:-}" ]; then
+    fail "GW_NO_PAYLOAD is set but --payload embeds one;" \
+        "unset GW_NO_PAYLOAD or pass --no-payload"
 fi
 
 # Native Windows (MinGW/MSYS2 targeting Win32) cannot build
@@ -399,6 +430,71 @@ if [ "$use_payload" = 1 ] && [ -z "$from_gwc" ]; then
         *) payload=$(pwd)/$payload ;;
     esac
     validate_payload "$payload"
+fi
+
+# Embed decision. --payload forces it, --no-payload forces
+# the plain gwc, and the default embeds wherever the
+# payload is proven and buildable: Linux x86-64, and in cc
+# mode every tool payload-build.sh needs (its own list,
+# plus bzip2 for the vendored TinyCC archive). Anything
+# else is a plain build with the reason named, never a
+# silent one, so `make seed` on macOS or arm64 still works
+# and a Linux x86-64 build that came out plain says why.
+case $payload_mode in
+    yes) want_payload=1 ;;
+    no) want_payload=0 ;;
+    auto)
+        want_payload=1
+        if [ -n "${GW_NO_PAYLOAD:-}" ]; then
+            want_payload=0
+            echo "note: GW_NO_PAYLOAD is set; building the"
+            echo "  plain gwc (companion gwc-payload/ or a"
+            echo "  system cc at use time)"
+        elif [ "$(uname -s 2>/dev/null || echo unknown)" != Linux ] \
+                || { [ "$(uname -m 2>/dev/null || echo unknown)" != x86_64 ] \
+                    && [ "$(uname -m 2>/dev/null || echo unknown)" != amd64 ]; }; then
+            want_payload=0
+            echo "note: the TinyCC/musl payload is Linux"
+            echo "  x86-64 only; building the plain gwc"
+            echo "  (companion gwc-payload/ or a system cc"
+            echo "  at use time)"
+        elif [ "$use_payload" = 1 ]; then
+            # The bootstrap payload is embedded as-is; only
+            # the archiver payload-embed.sh needs can be
+            # missing (GNU tar + gzip, else python3).
+            if ! { command -v python3 > /dev/null 2>&1 \
+                    || { command -v tar > /dev/null 2>&1 \
+                        && command -v gzip > /dev/null 2>&1; }; }; then
+                want_payload=0
+                echo "note: no python3 and no tar+gzip to"
+                echo "  archive the payload with; building"
+                echo "  the plain gwc"
+            fi
+        else
+            missing=""
+            for tool in make tar gzip bzip2 timeout \
+                    sha256sum find sort xargs; do
+                command -v "$tool" > /dev/null 2>&1 \
+                    || missing="$missing $tool"
+            done
+            if [ -n "$missing" ]; then
+                want_payload=0
+                echo "note: payload build tool(s) missing:"
+                echo "  $missing; building the plain gwc"
+                echo "  (companion gwc-payload/ or a system"
+                echo "  cc at use time; --payload forces it)"
+            elif [ ! -f vendor/tcc.tar.bz2 ] \
+                    || [ ! -f vendor/musl.tar.gz ]; then
+                want_payload=0
+                echo "note: vendored payload archives missing"
+                echo "  under vendor/; building the plain gwc"
+            fi
+        fi
+        ;;
+esac
+if [ "$want_payload" = 1 ] && [ "$payload_mode" = auto ]; then
+    echo "payload: embedding by default (Linux x86-64;"
+    echo "  --no-payload builds the plain gwc instead)"
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/gw-seed.XXXXXX")
@@ -621,14 +717,14 @@ if [ "$want_payload" = 1 ]; then
             "$tool" > "$work/cc-shim/$tool"
         chmod +x "$work/cc-shim/$tool"
     done
-    got=$( (unset CC GW_MUSL_CC GW_GWC_PAYLOAD
+    got=$( (unset CC GW_MUSL_CC GW_GWC_PAYLOAD GW_NO_PAYLOAD
         PATH="$work/cc-shim:$PATH" GW_NO_CACHE=1 \
         GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
         run_bounded "$work/alone/gwc" run selfhost/fixture.gw) ) \
         || fail "lone gwc run fixture.gw failed through the embedded payload"
     [ "$got" = "12503" ] \
         || fail "embedded-payload gwc run fixture printed '$got', want 12503"
-    (unset CC GW_MUSL_CC GW_GWC_PAYLOAD
+    (unset CC GW_MUSL_CC GW_GWC_PAYLOAD GW_NO_PAYLOAD
         PATH="$work/cc-shim:$PATH" GW_NO_CACHE=1 \
         GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
         run_bounded "$work/alone/gwc" build --static \

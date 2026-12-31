@@ -8,17 +8,25 @@
 #                   seed-built gwc artifact; see
 #                   selfhost/seed/README.md. gwc is not the
 #                   Rust gw (subset checker/emitter,
-#                   different command names); the plain
-#                   seed-built ./gwc carries no embedded
-#                   payload, so its build/run use a companion
-#                   gwc-payload/ beside it when present (make
-#                   payload), else a system cc.
+#                   different command names). On Linux
+#                   x86-64 the TinyCC/musl payload is built
+#                   and embedded into ./gwc by default, so
+#                   the one file builds/runs with no system
+#                   cc and nothing beside it; elsewhere (or
+#                   with GW_NO_PAYLOAD set, or a payload
+#                   build tool missing) the plain ./gwc is
+#                   built with the reason named, and its
+#                   build/run use a companion gwc-payload/
+#                   beside it when present (make payload),
+#                   else a system cc.
 #   make seed-payload
-#                   Like make seed, but the TinyCC/musl
-#                   payload is built and embedded into ./gwc
-#                   itself (seed-build.sh --payload), so the
-#                   one file builds/runs with no system cc
-#                   and nothing beside it.
+#                   Like make seed, but the embed is forced
+#                   (seed-build.sh --payload): fail rather
+#                   than fall back to the plain gwc.
+#   make seed-plain Like make seed, but the plain ./gwc is
+#                   forced (seed-build.sh --no-payload):
+#                   no embedded payload, so build/run use
+#                   a companion gwc-payload/ or a system cc.
 #   make seed-no-cc Bootstrap with no system cc at all: the
 #                   payload TinyCC compiles the seed and
 #                   gwc self-builds through it, then that
@@ -40,7 +48,9 @@
 #                   x86-64; needs cc/make/tar once.
 #   make payload-embed
 #                   Embed ./gwc-payload into a copy of ./gwc
-#                   as ./gwc-embedded (payload-embed.sh).
+#                   as ./gwc-embedded (payload-embed.sh);
+#                   rarely needed now that make seed embeds
+#                   by default on Linux x86-64.
 #   make build      The Rust gw (target/release/gw), with the
 #                   embedded TinyCC/musl payload on Linux
 #                   x86-64. Needs Cargo; use the lab's existing
@@ -56,12 +66,15 @@ endif
 
 GW_SEED_PAYLOAD ?= ./gwc-payload
 
-.PHONY: seed seed-payload seed-no-cc seed-no-cc-check seed-check payload payload-embed payload-check build test portable bench
+.PHONY: seed seed-payload seed-plain seed-no-cc seed-no-cc-check seed-check payload payload-embed payload-check build test portable bench
 seed:
 	sh selfhost/seed-build.sh ./gwc
 
 seed-payload:
 	sh selfhost/seed-build.sh ./gwc --payload
+
+seed-plain:
+	sh selfhost/seed-build.sh ./gwc --no-payload
 
 seed-no-cc:
 	sh selfhost/seed-build.sh ./gwc --no-cc --payload-dir "$(GW_SEED_PAYLOAD)" --payload
@@ -81,13 +94,16 @@ payload-embed:
 payload-check:
 	sh selfhost/check-payload.sh ./gwc
 
-# Same proof as `make seed`, but the built gwc goes to a
-# temporary file: for CI and for checking that the seed still
-# matches the .gw sources without touching ./gwc.
+# Fixed-point proof only: like `make seed`, but the built
+# gwc goes to a temporary file and the payload embed is off
+# (--no-payload), so CI checks that the seed still matches
+# the .gw sources without touching ./gwc or building the
+# payload twice; the default-embed path is proven by
+# `make seed` plus payload-check.
 seed-check:
 	@out=$$(mktemp "$${TMPDIR:-/tmp}/gw-seed-check.XXXXXX"); \
 	trap 'rm -f "$$out"' EXIT; \
-	sh selfhost/seed-build.sh "$$out"
+	sh selfhost/seed-build.sh "$$out" --no-payload
 
 build:
 	cargo build --release --locked --offline

@@ -29,6 +29,42 @@ selfhost/check-seed-xplat.sh, and make seed-no-cc-check
 all pass. Suites not rerun for this release keep their
 earlier measurements below.
 
+Lane gw195-payload2 (on the 1.9.3 tree, no `.gw` or seed
+change): the plain seed build now embeds the TinyCC/musl
+payload by default on Linux x86-64, so `make seed` /
+`seed-build.sh ./gwc` produce the single-file gwc that
+needs no companion `gwc-payload/` and no system cc at use
+time; `--payload` forces the embed, `--no-payload` (or
+`make seed-plain`) forces the plain gwc, and off Linux
+x86-64, with `GW_NO_PAYLOAD` set, or with a payload build
+tool missing, the default build names the reason and
+produces the plain gwc. The verified mechanism is
+unchanged -- appended gzip/ustar archive, footer SHA-256,
+pure-.gw inflate, atomic cache extraction, and
+`MANIFEST.sha256` re-verified on extraction and every
+cache reuse; linking libtcc in instead still needs
+headers/crt/archives as pathnames and would break the
+cc-only seed build. Measured on the lab VPS under load:
+plain gwc 2,419,472 bytes, embedded 5,062,740 bytes
+(payload gzip 2,643,204 bytes, tar 5,457,920 bytes,
+extracted cache 5.8 MB, 245 manifest files); `--version`
+median 4.6 ms plain vs 5.4 ms embedded and `check`
+fixture 19.2 ms vs 14.0 ms (no startup penalty outside
+noise; the archive is not read until build/run), and
+embedded `run fixture.gw` median 4,297 ms with a cold
+extraction cache vs 4,066 ms warm, both dominated by
+emit + manifest verification + TinyCC, not extraction.
+Verified: default `make seed` (embedded, lone-copy proof
+inside seed-build), `check-payload.sh ./gwc` (embedded,
+companion, corrupt-archive and tampered-cache fallbacks,
+manifest refusal, opt-outs, deterministic re-embed),
+`check-driver.sh` (29 cases), and `--no-payload`
+producing a plain gwc byte-identical to the stripped
+embedded one. Residuals: the payload is still extracted
+to a verified cache (not in-process libtcc), still Linux
+x86-64 only, and a default build elsewhere is still the
+plain gwc needing a companion or a system cc.
+
 Measured 2027-01-01 on the 1.9.3 tree (the 1.9.2 release
 `3aedbac` plus six queued lanes based on the 1.9.1 release
 `6cd69c9`: gw194-seedci `182a20e` merged clean as

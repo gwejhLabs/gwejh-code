@@ -36,13 +36,16 @@ jobs:
   # gwc.gw or its imports change without a seed refresh, this
   # job fails. No Rust toolchain is installed for it;
   # seed-build.sh also shims gw/cargo/rustc to fail loudly.
-  # The payload step then proves one embedded gwc file
-  # alone builds/runs with no system cc (cc shims fail),
-  # plus the companion and cc fallbacks. The matrix adds a
-  # Linux arm64 runner: the seed C itself is portable, only
-  # the TinyCC/musl payload is x86-64, so the payload and
-  # no-cc steps run on x86-64 only and arm64 proves the
-  # plain cc seed build (fixed point + fixture) there.
+  # seed-check is the plain fixed-point proof (--no-payload);
+  # the payload step then builds through the default path
+  # (make seed, which embeds on Linux x86-64) and proves one
+  # embedded gwc file alone builds/runs with no system cc
+  # (cc shims fail), plus the companion and cc fallbacks.
+  # The matrix adds a Linux arm64 runner: the seed C itself
+  # is portable, only the TinyCC/musl payload is x86-64, so
+  # the payload and no-cc steps run on x86-64 only and arm64
+  # proves the plain cc seed build (fixed point + fixture)
+  # there.
   # Added before any arm64 runner had verified it.
   seed:
     strategy:
@@ -65,11 +68,11 @@ jobs:
           sh selfhost/check-seed-xplat.sh linux
           sh selfhost/check-seed-xplat.sh apple
           sh selfhost/check-seed-xplat.sh win32
-      - name: Build gwc with embedded payload, prove no-cc use
+      - name: Build gwc (payload embedded by default), prove no-cc use
         if: matrix.os == 'ubuntu-latest'
         run: |
           set -eu
-          sh selfhost/seed-build.sh ./gwc --payload
+          make seed
           sh selfhost/check-payload.sh ./gwc
       # Bootstrap itself with no cc: the payload TinyCC
       # compiles the seed in a PATH with no cc/gzip/tar/
@@ -104,7 +107,9 @@ jobs:
       # instead of make seed-check's temporary lets the next
       # step re-prove the fixture through that exact binary
       # and the system cc, the way a macOS user would run it.
-      # No payload: the TinyCC/musl payload is Linux x86-64.
+      # No payload: the TinyCC/musl payload is Linux x86-64,
+      # so the default build here is the plain gwc, with the
+      # reason named -- this step proves that fallback too.
       - name: Build gwc from the C seed (cc only, no Rust)
         run: sh selfhost/seed-build.sh ./gwc
       - name: Fixture through the seed-built gwc (system cc)

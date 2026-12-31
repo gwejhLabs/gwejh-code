@@ -55,11 +55,18 @@ only when the `.gw` sources actually change the emission;
 ## Building from the seed
 
 ```sh
-sh selfhost/seed-build.sh          # writes ./gwc (system cc)
+sh selfhost/seed-build.sh          # writes ./gwc (system cc;
+                                   # payload embedded by
+                                   # default on Linux x86-64)
 make seed                          # same, via the Makefile
 sh selfhost/seed-build.sh ./gwc --payload
-                                   # also builds the payload and
-                                   # embeds it into ./gwc itself
+                                   # force the embed: build the
+                                   # payload and embed it into
+                                   # ./gwc itself, or fail
+sh selfhost/seed-build.sh ./gwc --no-payload
+                                   # force the plain ./gwc: no
+                                   # embedded payload (make
+                                   # seed-plain)
 sh selfhost/seed-build.sh ./gwc --no-cc --payload-dir ./gwc-payload --payload
                                    # no system cc: the payload
                                    # TinyCC compiles the seed,
@@ -75,7 +82,13 @@ make seed-no-cc-check              # proof in a cc-free PATH
 Requirements, system-cc route: `cc` (or `$CC`), `nice`,
 `timeout`/`gtimeout` where available (stock macOS has
 neither; commands then run under `nice` only, with a
-warning), and `sha256sum` or `shasum`. `gzip` is optional:
+warning), and `sha256sum` or `shasum`. On Linux x86-64
+the default embed additionally builds the payload, which
+needs `make`, `tar`, `gzip`, `bzip2`, `timeout`,
+`sha256sum`, `find`, `sort`, and `xargs` once; if one is
+missing the build names it and produces the plain gwc
+instead of failing, and `--no-payload` skips the embed
+(and those requirements) outright. `gzip` is optional:
 the seed decompresses with `gzip` when present, else
 `python3`, else `perl`, and must match the checked-in
 SHA-256 either way. No Rust, no Cargo, no `gw` binary, no
@@ -122,6 +135,10 @@ What it proves before installing the output:
    byte-identically again.
 5. The new `gwc` checks, builds, and runs
    `selfhost/fixture.gw`.
+6. When the payload is embedded (the Linux x86-64
+   default, or `--payload`), a lone copy in an empty
+   directory runs and `--static`-builds the fixture
+   through the embedded payload with failing cc shims.
 
 ## Trust model, honestly
 
@@ -161,9 +178,10 @@ this document should not pretend otherwise:
   by `selfhost/check-seed-no-cc.sh`. The remaining
   dependency is the first payload: it is built once from
   `vendor/` with a system cc, make, and tar on the
-  packager's machine (`seed-build.sh --payload` in cc mode
-  does this and embeds the result; the release `gwc-seed`
-  archive carries that single embedded `gwc`), or extracted
+  packager's machine (the default Linux x86-64 seed build
+  in cc mode does this and embeds the result, as
+  `--payload` forces; the release `gwc-seed` archive
+  carries that single embedded `gwc`), or extracted
   from such a `gwc` with `selfhost/payload-extract.sh`.
   After that, bootstrapping and `gwc build`/`run` through
   the embedded payload, a companion `gwc-payload/` beside

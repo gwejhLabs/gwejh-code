@@ -79,8 +79,12 @@ drop-in `gw` (subset checker/emitter; `emit`/`emit-wasm`
 command names), and the release page publishes it as the
 `linux-x86_64-gwc-seed` archive next to the `gw` archives.
 Its single `gwc` file carries the TinyCC/musl payload
-embedded in it (`seed-build.sh --payload` appends the
-payload archive after the ELF; gwc verifies its SHA-256,
+embedded in it (the seed build embeds it by default on
+Linux x86-64 -- `make seed`; `--payload` forces the embed
+and `--no-payload` forces the plain gwc, which is also
+what a default build off Linux x86-64 produces, with the
+reason named. The payload archive is appended after the
+ELF; gwc verifies its SHA-256,
 inflates it with a pure-Gwejh-Code inflate, extracts it
 atomically into a cache, and re-verifies every payload
 file against the payload `MANIFEST.sha256` before use,
@@ -96,7 +100,7 @@ remaining dependencies.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make seed       # ./gwc, built from the C seed (cc, or --no-cc via a payload)
+make seed       # ./gwc from the C seed (payload embedded by default on Linux x86-64)
 ./gwc check examples/stock.gw
 ./gwc run examples/stock.gw
 ```

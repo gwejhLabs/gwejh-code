@@ -79,8 +79,12 @@ itu terbukti di Linux; `gwc` bukan pengganti langsung `gw`
 halaman rilis menerbitkannya sebagai arsip
 `linux-x86_64-gwc-seed` di samping arsip `gw`. Satu berkas `gwc`
 itu membawa payload TinyCC/musl tertanam di dalamnya
-(`seed-build.sh --payload` menempelkan arsip payload sesudah
-ELF; gwc memverifikasi SHA-256-nya, meng-inflate-nya dengan
+(build seed menanamnya secara default di Linux x86-64 --
+`make seed`; `--payload` memaksa penanaman dan
+`--no-payload` memaksa gwc polos, yang juga hasil build
+default di luar Linux x86-64, dengan alasannya disebut.
+Arsip payload ditempel sesudah ELF; gwc memverifikasi
+SHA-256-nya, meng-inflate-nya dengan
 inflate murni Gwejh Code, dan mengekstraknya secara atomik ke
 cache), jadi `build`/`run`-nya tidak butuh `cc` sistem dan
 tidak butuh apa pun di samping `gwc`, menghasilkan executable
@@ -93,7 +97,7 @@ tersisa.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make seed       # ./gwc, dibangun dari seed C (cc, atau --no-cc via payload)
+make seed       # ./gwc dari seed C (payload tertanam default di Linux x86-64)
 ./gwc check examples/stock.gw
 ./gwc run examples/stock.gw
 ```
