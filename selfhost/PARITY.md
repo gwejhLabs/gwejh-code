@@ -36,8 +36,9 @@ measured examples and checker agree=49 disagree=0. `sh
 selfhost/check-gwc.sh` reaches the unified fixed point
 (stage2.c == stage3.c, 4,346,136 bytes, stage1.c matching
 as well) and B checks/builds/runs without Rust. Still a
-subset, not 100% self-hosting: `gwc` build/run need a
-system cc (no embedded TinyCC/musl payload), the Wasm
+subset, not 100% self-hosting: `gwc` has no embedded
+TinyCC/musl payload (build/run use the companion
+`gwc-payload/` beside it or a system cc), the Wasm
 rejects above stand plus `future.ready()`/`wait(ms)`
 there, a serve+client pair in one Wasm program needs a
 second thread, `spawn` of an unknown-typed closure still

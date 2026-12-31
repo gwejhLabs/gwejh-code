@@ -200,8 +200,10 @@ emitted compiler is still slow (quadratic string building).
 
 ## The native backend and runtime
 
-`gwc build` is the native backend counterpart of `gw build`,
-through the system `cc` rather than an embedded compiler:
+`gwc build` is the native backend counterpart of `gw build`.
+There is no embedded compiler, but there are two pathways:
+the companion `gwc-payload/` directory beside the `gwc`
+executable when one is present, else the system `cc`:
 
 ```sh
 ./gwc build file.gw output            # -std=c99 -O2, sections
@@ -221,14 +223,49 @@ through, in order, `$GW_MUSL_CC`, a probed `musl-gcc` /
 `$CC` is unset), `$CC`, or plain `cc`. A static binary is
 therefore a musl binary only when a musl cc is actually
 present, and a static glibc binary otherwise -- larger, and
-still needing that cc's static archives. There is no
-embedded TinyCC/musl payload and no `-nostdlib` link: the
-emitted C needs the chosen cc's libc, where `gw --release`
-links its pruned embedded musl runtime object. FFI programs
-link their `/* gw-link: NAME */` libraries dynamically
-either way, so `--static` can fail at the cc stage for them;
-the failure names the static-libc requirement and leaves a
-previous output untouched.
+still needing that cc's static archives. On the cc pathway
+there is no `-nostdlib` link: the emitted C needs the
+chosen cc's libc, where `gw --release` links its pruned
+embedded musl runtime object. FFI programs link their
+`/* gw-link: NAME */` libraries dynamically either way, so
+`--static` can fail at the cc stage for them; the failure
+names the static-libc requirement and leaves a previous
+output untouched.
+
+The payload pathway retires the system cc at use time.
+`sh selfhost/payload-build.sh ./gwc-payload` (or `make
+payload`, or `seed-build.sh --payload`) builds, offline
+from the vendored TinyCC/musl archives in `vendor/`, a
+`gwc-payload/` directory: a static-musl TinyCC binary, the
+musl headers and archives, a compat header, and the
+licence texts and unmodified source archives. The release
+`gwc-seed` archive carries one beside `gwc`. When
+`gwc build`/`run` finds a usable payload beside the
+executable (located through `readlink /proc/<pid>/exe`, so
+Linux) or at `$GW_GWC_PAYLOAD`, it compiles the emitted C
+with that TinyCC against that musl
+(`-nostdinc -nostdlib -static`), always producing a static
+musl executable, with or without `--static`, and `build`
+says so: `build ok: OUT (payload)`. An explicit
+`$CC`/`$GW_MUSL_CC` wins over the payload beside the
+executable, `$GW_NO_PAYLOAD=1` disables it, and an unusable
+`$GW_GWC_PAYLOAD` is a hard error naming the variable. A
+program linking a non-libc extern library, or one using
+the sqlite3 extern route (which dlopens libsqlite3 at
+runtime), falls back to the system cc with a note
+naming what the payload cannot provide, because a static
+musl binary cannot load it. TinyCC does not optimize or
+strip, so `--release` through the payload gets no
+`-O3`/section-GC/`-s` (noted on stderr); use `$CC` for a
+release build that needs those. Two compat pieces make the
+emitted runtime compile under TinyCC, both in the payload,
+not in the emitter: `include/gw-tcc-compat.h` implements
+the `__builtin_*_overflow` checks and guards the x86-64
+`sqrtsd` asm, and the payload's TinyCC is built with one
+patch defining the `__data_start` linker symbol the GC
+root scan needs (stock TinyCC defines only
+`_etext`/`_edata`/`_end`). `check-payload.sh /path/to/gwc`
+proves the pathway with failing cc/gcc/clang shims.
 
 Builds and runs share a cache mirroring the `gw` CLI cache:
 the key is the SHA-256 of the entry source plus every
@@ -236,8 +273,10 @@ transitively imported file (relative imports resolved
 against the importer, `pkg:` searched upward through
 `.gw-packages`, `std:` recorded by name because its source
 is embedded in the `gwc` binary), the check/release/static
-mode, and the cc name. A hit skips check, emit, and cc, and
-`build` says so: `build ok: OUT (cached)`. Entries live in
+mode, and the backend identity (the cc name, or the
+payload path plus the SHA-256 of its `tcc`). A hit skips
+check, emit, and the backend, and `build` says so:
+`build ok: OUT (cached)`, or `(payload, cached)`. Entries live in
 `$GW_CACHE_DIR`, else `$XDG_CACHE_HOME/gwejh-code-gwc`, else
 `~/.cache/gwejh-code-gwc`; `GW_NO_CACHE=1` disables the
 cache. An entry is trusted only when it is over 4 KiB with
@@ -276,12 +315,16 @@ byte-identically (so a stale seed fails loudly), then has it
 build `gwc.gw` itself and re-proves the fixed point and the
 fixture. CI runs it as `make seed-check`, and the release
 workflow publishes the result as the Linux x86-64
-`gwc-seed` archive. What remains is cc: there is no embedded
-TinyCC/musl payload in `gwc`, so building `gwc` and using
-`gwc build`/`run` both need a system C compiler, and the
-emitted runtime's Linux flavour (`pthread_getattr_np`,
-`__data_start`/`_end`) means the seed path is proven on
-Linux only.
+`gwc-seed` archive, with the companion `gwc-payload/`
+beside `gwc` (`seed-build.sh --payload`). What remains is
+cc at bootstrap time: there is no embedded TinyCC/musl
+payload in `gwc`, so building `gwc` (and building the
+payload) needs a system C compiler once, on the packager's
+machine; using `gwc build`/`run` needs one only when no
+payload sits beside `gwc`. The emitted runtime's Linux
+flavour (`pthread_getattr_np`, `__data_start`/`_end`)
+means the seed and payload paths are proven on Linux
+only.
 
 Bootstrap without Rust, from an older `gwc` binary:
 
@@ -673,8 +716,10 @@ programs get length-prefixed NUL semantics for literal,
 What is not self-hosted: the Rust compiler remains the stage-1
 bootstrap that produces the first compiler A (after that, `gwc`
 rebuilds itself, `check-native.sh`), the native backend is
-the cc pathway above rather than the embedded TinyCC/musl
-payload (static means musl only with a musl cc present), the
+the payload/cc pathway above rather than an embedded
+TinyCC/musl payload (the payload is a companion directory,
+and on the cc pathway static means musl only with a musl
+cc present), the
 runtime is the verified `emit/*.gw` template text rather
 than `runtime/gw.c`, the standard library has no counterpart
 directory, and the tools cover only part of their Rust

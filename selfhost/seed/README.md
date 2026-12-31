@@ -24,11 +24,11 @@ The two scripts that use it live one directory up:
 
 ## Provenance
 
-- Seed C bytes: 4346136
-- Seed C SHA-256: `b075b9b23d4c52a8562286d40f8693d01fa736725bab0c58a13ceacb95af1546`
-- Seed gzip bytes: 692749
-- Seed gzip SHA-256: `5a6ddb4ed09ce4c66a1886110fefaa50bb773cea3f3c07c18496fbae1a2725ec`
-- Source commit: `d97f7dd86d35e4775d1d8a9cf0b295c77d642f5d`
+- Seed C bytes: 4371890
+- Seed C SHA-256: `2ca429f9b6dbd8033d7ef5f1752327a6c9e5bdb054026904d22080b13aadc9d1`
+- Seed gzip bytes: 696194
+- Seed gzip SHA-256: `bd3a8c12af20595ffb038b4b6c090225146b1352b85d407551dbeaad602bc819`
+- Source commit: `1f23f84d914635ded8cf4bbe1268337b8d19e05f`
 
 The seed was produced from the sources at that commit by the
 chain the self-hosting proof already used: the Rust `gw` ran
@@ -55,6 +55,9 @@ only when the `.gw` sources actually change the emission;
 ```sh
 sh selfhost/seed-build.sh          # writes ./gwc
 make seed                          # same, via the Makefile
+sh selfhost/seed-build.sh ./gwc --payload
+                                   # also builds ./gwc-payload/
+                                   # beside ./gwc (see below)
 ```
 
 Requirements: `cc` (or `$CC`), `gzip`, `timeout`, `nice`,
@@ -109,9 +112,17 @@ this document should not pretend otherwise:
 
 - Building `gwc` needs a system C compiler. There is no
   embedded TinyCC/musl payload in `gwc` (that payload is in
-  the Rust `gw` on Linux x86-64), so `gwc build`/`run` also
-  need `cc` at use time, and `--static` needs a static libc
-  or a musl cc. Built programs are ordinary dynamic
+  the Rust `gw` on Linux x86-64). `gwc build`/`run` need
+  `cc` at use time only when no companion `gwc-payload/`
+  directory sits beside the `gwc` executable (or at
+  `$GW_GWC_PAYLOAD`): with one, they compile through its
+  TinyCC/musl and produce static musl executables with no
+  system cc. `seed-build.sh --payload` builds that
+  directory from `vendor/` (which needs cc, make, and tar
+  once, on the packager's machine) and proves it with
+  failing cc shims; the release `gwc-seed` archive carries
+  it. Without a payload, `--static` needs a static libc or
+  a musl cc, and built programs are ordinary dynamic
   executables unless `--static` succeeds.
 - The emitted runtime is Linux-flavoured (it uses
   `pthread_getattr_np` and the `__data_start`/`_end` linker

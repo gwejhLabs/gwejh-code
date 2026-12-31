@@ -1,0 +1,280 @@
+#!/bin/sh
+# Build the companion TinyCC/musl payload for gwc, offline,
+# from the vendored source archives in vendor/.
+#
+# Usage: sh selfhost/payload-build.sh [OUTPUT_DIR]
+#        (default: ./gwc-payload)
+#
+# gwc has no embedded TinyCC/musl payload like the Rust gw.
+# Instead it looks for a gwc-payload/ directory beside the
+# gwc executable (or at $GW_GWC_PAYLOAD) and, when one is
+# present, `gwc build`/`run` compile the emitted C with the
+# payload's TinyCC against the payload's musl, producing a
+# static musl executable with no system cc involved. This
+# script builds that directory:
+#
+#   gwc-payload/
+#     bin/tcc                  TinyCC, static musl binary
+#     include/                 musl headers
+#     include/gw-tcc-compat.h  overflow-builtin fallbacks and
+#                              the __x86_64__ asm guard the
+#                              emitted runtime needs under tcc
+#     lib/crt1.o crti.o crtn.o libc.a (+ empty stub archives
+#                              libm/libpthread/libdl/...)
+#     lib/tcc/libtcc1.a        TinyCC runtime support
+#     lib/tcc/include/         TinyCC's own headers
+#     licenses/                TinyCC.COPYING, musl.COPYRIGHT
+#     source/                  the vendored archives and
+#                              SHA256SUMS, unmodified
+#     README.md                layout, patch, rebuild notes
+#
+# Building the payload needs a system cc, make, and tar (with
+# gzip and bzip2) once, on the packager's machine; using it
+# needs none of those. Linux x86-64 only, like the seed path:
+# the emitted runtime is Linux-flavoured and the payload tcc
+# and musl are built for the host that runs this script, so
+# build it on the architecture it will run on.
+#
+# One patch is applied to the extracted TinyCC, and only
+# there (vendor/tcc.tar.bz2 stays unmodified; the patch is
+# the sed below and is recorded in the payload README):
+# tccelf.c gains a __data_start linker symbol at the start
+# of the data section. tcc already defines _etext/_edata/
+# _end, but the emitted runtime's GC scans roots from
+# __data_start to _end, and without the symbol the link
+# fails; with it the scan covers every writable global.
+#
+# The output directory must not exist yet; the payload is
+# assembled in a sibling temporary and renamed into place,
+# so a failed run leaves nothing behind. Bounds: every
+# command runs under timeout + nice; GW_PAYLOAD_TIMEOUT_S
+# bounds each command (default 900). NUM_JOBS caps make
+# parallelism (default 2, max 4), like tools/native.sh.
+set -eu
+cd "$(dirname "$0")/.."
+
+out=${1:-./gwc-payload}
+case $out in
+    /*) ;;
+    *) out=$(pwd)/$out ;;
+esac
+[ ! -e "$out" ] || {
+    echo "payload-build FAIL: output '$out' already exists" >&2
+    exit 1
+}
+[ -d "$(dirname "$out")" ] || {
+    echo "payload-build FAIL: output directory '$(dirname "$out")' does not exist" >&2
+    exit 1
+}
+
+fail() { echo "payload-build FAIL: $*" >&2; exit 1; }
+
+timeout_s=${GW_PAYLOAD_TIMEOUT_S:-900}
+case $timeout_s in
+    ''|*[!0-9]*) fail "GW_PAYLOAD_TIMEOUT_S must be a positive integer, got '$timeout_s'" ;;
+esac
+[ "$timeout_s" -gt 0 ] || fail "GW_PAYLOAD_TIMEOUT_S must be positive"
+
+jobs=${NUM_JOBS:-2}
+case $jobs in
+    ''|*[!0-9]*) fail "NUM_JOBS must be a positive integer, got '$jobs'" ;;
+esac
+[ "$jobs" -gt 0 ] || fail "NUM_JOBS must be positive"
+if [ "$jobs" -gt 4 ]; then jobs=4; fi
+
+cc=${CC:-cc}
+for tool in "$cc" make tar gzip timeout sha256sum; do
+    command -v "$tool" > /dev/null 2>&1 \
+        || fail "'$tool' not found on PATH"
+done
+[ -f vendor/tcc.tar.bz2 ] && [ -f vendor/musl.tar.gz ] \
+    || fail "vendored archives missing under vendor/"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/gw-payload.XXXXXX")
+stage=$(dirname "$out")/.gwc-payload.tmp.$$
+trap 'rm -rf "$work" "$stage"' EXIT INT TERM
+
+run_bounded() { timeout -k 5 "$timeout_s" nice -n 10 "$@"; }
+
+echo "== payload: verify vendored archives"
+(cd vendor && run_bounded sha256sum -c SHA256SUMS) \
+    || fail "vendor SHA256SUMS does not verify"
+
+mkdir -p "$work/musl" "$work/tcc" "$work/sysroot"
+run_bounded tar xzf vendor/musl.tar.gz --strip-components=1 \
+    -C "$work/musl" || fail "cannot extract vendor/musl.tar.gz"
+run_bounded tar xjf vendor/tcc.tar.bz2 -C "$work/tcc" \
+    || fail "cannot extract vendor/tcc.tar.bz2"
+
+echo "== payload: build musl (static, into a staging sysroot)"
+(
+    cd "$work/musl"
+    run_bounded ./configure --prefix="$work/sysroot" \
+        --disable-shared CC="$cc" \
+        CFLAGS='-Os -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables' \
+        > "$work/musl-configure.log" 2>&1 \
+        || { cat "$work/musl-configure.log" >&2; exit 1; }
+    run_bounded make -s -j"$jobs" install \
+        > "$work/musl-make.log" 2>&1 \
+        || { cat "$work/musl-make.log" >&2; exit 1; }
+) || fail "musl build failed (logs above)"
+
+echo "== payload: patch TinyCC (__data_start) and build it static"
+grep -q 'set_global_sym(s1, "_edata", data_section, -1);' \
+    "$work/tcc/tccelf.c" \
+    || fail "tccelf.c does not have the expected _edata line; patch anchor gone"
+sed -i 's|set_global_sym(s1, "_edata", data_section, -1);|set_global_sym(s1, "_edata", data_section, -1);\n    set_global_sym(s1, "__data_start", data_section, 0);|' \
+    "$work/tcc/tccelf.c"
+grep -q 'set_global_sym(s1, "__data_start", data_section, 0);' \
+    "$work/tcc/tccelf.c" || fail "TinyCC __data_start patch did not apply"
+(
+    cd "$work/tcc"
+    run_bounded ./configure --prefix=/gwc-payload \
+        --cc="$work/sysroot/bin/musl-gcc -static" \
+        --config-musl --extra-cflags='-Os' \
+        --config-bcheck=no --config-backtrace=no \
+        > "$work/tcc-configure.log" 2>&1 \
+        || { cat "$work/tcc-configure.log" >&2; exit 1; }
+    run_bounded make -s -j"$jobs" tcc libtcc1.a \
+        > "$work/tcc-make.log" 2>&1 \
+        || { cat "$work/tcc-make.log" >&2; exit 1; }
+) || fail "TinyCC build failed (logs above)"
+[ -x "$work/tcc/tcc" ] || fail "TinyCC build produced no tcc binary"
+
+echo "== payload: assemble $out"
+mkdir -p "$stage/bin" "$stage/lib/tcc/include" \
+    "$stage/licenses" "$stage/source"
+cp "$work/tcc/tcc" "$stage/bin/tcc"
+chmod 755 "$stage/bin/tcc"
+cp "$work/tcc/libtcc1.a" "$stage/lib/tcc/libtcc1.a"
+cp "$work"/tcc/include/*.h "$stage/lib/tcc/include/"
+cp -r "$work/sysroot/include" "$stage/include"
+for f in crt1.o crti.o crtn.o libc.a libm.a libpthread.a \
+        libdl.a librt.a libcrypt.a libresolv.a libutil.a \
+        libxnet.a; do
+    [ -f "$work/sysroot/lib/$f" ] \
+        || fail "musl install is missing lib/$f"
+    cp "$work/sysroot/lib/$f" "$stage/lib/$f"
+done
+cp vendor/TinyCC.COPYING vendor/musl.COPYRIGHT "$stage/licenses/"
+cp vendor/tcc.tar.bz2 vendor/musl.tar.gz vendor/SHA256SUMS \
+    "$stage/source/"
+
+# Compat header, force-included before the emitted C when
+# gwc compiles through the payload. Two gaps between the
+# emitted runtime and TinyCC: the __builtin_*_overflow
+# checks (implemented here for the long long the runtime
+# uses, with the same wrap-and-report contract), and the
+# x86-64 sqrtsd inline asm in gw_sqrt, whose "x" constraint
+# tcc does not know; undefining __x86_64__ selects the
+# runtime's portable Newton fallback for that one function
+# (it is the only __x86_64__ use in the emitted C; the musl
+# headers installed here do not key off it).
+cat > "$stage/include/gw-tcc-compat.h" <<'COMPAT_EOF'
+/* gw-tcc-compat.h: force-included by gwc when it compiles
+ * emitted C through the gwc-payload TinyCC. See
+ * selfhost/payload-build.sh for why each piece exists. */
+#ifndef GW_TCC_COMPAT_H
+#define GW_TCC_COMPAT_H
+static int gw_tcc_add_overflow(long long a, long long b,
+                               long long *r) {
+    *r = a + b;
+    if (b > 0 && a > 9223372036854775807LL - b) return 1;
+    if (b < 0 && a < (-9223372036854775807LL - 1LL) - b)
+        return 1;
+    return 0;
+}
+static int gw_tcc_sub_overflow(long long a, long long b,
+                               long long *r) {
+    *r = a - b;
+    if (b < 0 && a > 9223372036854775807LL + b) return 1;
+    if (b > 0 && a < (-9223372036854775807LL - 1LL) + b)
+        return 1;
+    return 0;
+}
+static int gw_tcc_mul_overflow(long long a, long long b,
+                               long long *r) {
+    *r = a * b;
+    if (a == 0 || b == 0) return 0;
+    if (a == -1 && b == (-9223372036854775807LL - 1LL))
+        return 1;
+    if (b == -1 && a == (-9223372036854775807LL - 1LL))
+        return 1;
+    return *r / a != b;
+}
+#define __builtin_add_overflow(a, b, r) \
+    gw_tcc_add_overflow((a), (b), (r))
+#define __builtin_sub_overflow(a, b, r) \
+    gw_tcc_sub_overflow((a), (b), (r))
+#define __builtin_mul_overflow(a, b, r) \
+    gw_tcc_mul_overflow((a), (b), (r))
+#undef __x86_64__
+#endif
+COMPAT_EOF
+
+cat > "$stage/README.md" <<'README_EOF'
+# gwc-payload: companion TinyCC/musl payload for gwc
+
+Keep this directory beside the `gwc` executable (or point
+`GW_GWC_PAYLOAD` at it). When `gwc build`/`run` finds it,
+the emitted C is compiled with `bin/tcc` against the musl
+headers and archives here, producing a static musl
+executable; no system `cc` is needed at use time. Without
+it, gwc falls back to a system `cc` (`$CC`, else `cc`;
+`--static` prefers `$GW_MUSL_CC` / a probed `musl-gcc`).
+`GW_NO_PAYLOAD=1` disables the payload, and an explicit
+`$CC`/`$GW_MUSL_CC` also wins over the payload beside the
+executable. Programs that link a non-libc extern library
+(`/* gw-link: NAME */` beyond the musl stubs) fall back to
+the system cc with a note on stderr, because the payload
+cannot provide that library.
+
+Payload builds are always static musl, with or without
+`--static`. TinyCC does not optimize or strip like a system
+cc, so `--release` through the payload does not get
+`-O3`/`-Wl,--gc-sections`/`-s`; use `$CC` for a release
+build that needs those. Static musl also means `dlopen` of
+shared libraries is unavailable in payload-built programs.
+
+## Contents and licences
+
+- `bin/tcc`, `lib/tcc/` -- TinyCC 0.9.27 (snapshot
+  62c30a4a), mostly LGPL-2.1-or-later; see
+  `licenses/TinyCC.COPYING`. Built as a static musl binary.
+  One patch was applied to the extracted source at payload
+  build time (the archive in `source/` is unmodified):
+  `tccelf.c` defines a `__data_start` linker symbol at the
+  start of the data section, which the emitted runtime's
+  GC root scan requires and stock TinyCC does not provide.
+- `include/`, `lib/*.o`, `lib/*.a` -- musl 1.2.6, MIT with
+  details in `licenses/musl.COPYRIGHT`. The parts a program
+  uses end up in the executables gwc builds; include the
+  musl notice when distributing those.
+- `include/gw-tcc-compat.h` -- small compatibility header
+  force-included before the emitted C (overflow-builtin
+  fallbacks, one asm guard); part of Gwejh Code.
+- `source/` -- the unmodified vendored archives and their
+  SHA-256 sums, so the payload can be audited and rebuilt.
+
+## Rebuilding
+
+From a Gwejh Code checkout, on Linux x86-64 with a system
+cc, make, and tar:
+
+```sh
+sh selfhost/payload-build.sh ./gwc-payload
+```
+
+That verifies `vendor/SHA256SUMS`, builds musl and TinyCC
+offline from `vendor/`, applies the `__data_start` patch
+above, and assembles this directory. To relink TinyCC with
+a modified version, replace `vendor/tcc.tar.bz2`, refresh
+`vendor/SHA256SUMS`, and rebuild, as `vendor/README.md`
+describes for the Rust build.
+README_EOF
+
+mv "$stage" "$out"
+trap 'rm -rf "$work"' EXIT INT TERM
+echo "payload-build ok: $out"
+du -sh "$out" | awk '{print "payload size: " $1 " (" $2 ")"}'
+ls -lh "$out/bin/tcc" "$out/lib/libc.a" | awk '{print "  " $5 " " $9}'
