@@ -47,8 +47,12 @@ reference runs timed out under load and measured wrong;
 the 30s rerun is clean). `sh selfhost/check-gwc.sh`
 reaches the unified gwc fixed point (compiler A from
 5,997,168 bytes of C; B checks, builds, and runs without
-Rust). Suites not rerun for this release keep their
-earlier measurements below.
+Rust). The seed was refreshed once from the merged tree
+through the Rust stage-0 route; its provenance commit is
+the integration commit `952f6c2`, seed C is 5,997,168
+bytes, 930,443 gzipped, and the candidate re-emits itself
+byte-identically. Suites not rerun for this release keep
+their earlier measurements below.
 
 Measured 2026-12-31 on the 1.9.2 tree (the 1.9.1 release
 `6cd69c9` plus four queued lanes: gw193-async `6ce2014`
