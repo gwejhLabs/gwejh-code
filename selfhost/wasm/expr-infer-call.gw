@@ -128,7 +128,7 @@ rest: bool) -> str {
     return ""
 }
 
-// The tcp/clock/fs host builtins: "param;param|ret" with the
+// The tcp/clock/fs/args/env host builtins: "param;param|ret" with the
 // native signature, or "" when name is not one. Each becomes
 // an env.<name> host import; int travels as i64, bool as i32,
 // str/bytes/[str] as a pointer to the usual length-prefixed
@@ -138,7 +138,14 @@ rest: bool) -> str {
 // native (int, str, str) tuple return; both emit as the one
 // env.run_cmd host import (argv, stdin, timeout_ms,
 // max_output) returning the tuple object the host allocated,
-// run_cmd passing an empty stdin. http_serve is not here:
+// run_cmd passing an empty stdin. args/env/env_get/env_has/
+// env_set are here too: the host answers from the program
+// arguments and environment it was started with, env_get
+// falling back only when the variable is unset (set but
+// empty stays empty), env_set writing the host process
+// environment so children inherit it and refusing an empty
+// name or one holding "=" or a NUL, as natively. http_serve
+// is not here:
 // its inlined std:http body runs in-module over these tcp
 // imports, so the handler closure never crosses the host
 // boundary.
@@ -171,6 +178,9 @@ fn wasm_host_builtin(name: str) -> str {
         "rename_file|str;str;bool\ncopy_file|str;str;bool\n" +
         "file_size|str;int?\nlist_dir|str;[str]\n" +
         "cwd|str\nhome_dir|str\ntemp_dir|str\n" +
+        "args|[str]\nenv|str;str\n" +
+        "env_get|str;str;str\nenv_has|str;bool\n" +
+        "env_set|str;str;bool\n" +
         "tcp_connect|str;int;int\n" +
         "tcp_connect_timeout|str;int;int;int\n" +
         "tcp_listen|int;int\ntcp_accept|int;int\n" +
@@ -220,9 +230,14 @@ fn wasm_ptr_builtin(name: str) -> str {
 fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
     let name = wasm_rest(node)
     let args = wasm_expand_args(ctx, node.kids)
-    // A local or const closure shadows every other meaning.
+    // A local closure shadows every other meaning, except a
+    // host/ptr builtin call: natively the builtin wins over
+    // a local or parameter of the same name, and only a user
+    // function declaration shadows the builtin.
     let bound = wasm_scope_lookup(ctx, name)
-    if bound != "" {
+    if bound != "" && !(wasm_find_fn(ctx, name) < 0 &&
+        (wasm_host_builtin(name) != "" ||
+        wasm_ptr_builtin(name) != "")) {
         let ty = wasm_bound_type(bound)
         if !wasm_is_fn_type(ty) {
             return wasm_fail("call of '" + name + "' of type " +

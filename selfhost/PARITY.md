@@ -1,5 +1,25 @@
 # Self-hosting parity inventory
 
+Lane gw184-b (unmerged, on the 1.8.2 base `3228306`):
+`args` and `env`/`env_get`/`env_has`/`env_set` join the
+Wasm host imports with native semantics (host program
+arguments after `--`, unset-versus-empty `env_get`,
+`env_set` writing the host environment for `run_cmd`
+children, empty/`=`/NUL name refusal, NUL truncation), and
+a host/ptr builtin call now wins over a local or parameter
+of the same name, as natively. `sh selfhost/check-wasm.sh`
+passes (14 cases match `gw wasm` byte for byte, 29
+superset cases match `gw run`, including the new
+42-args-env-host run with identical program arguments and
+environment on both sides, 1 host-throw case caught
+in-module, 3 rejected clearly: async-function value,
+printing a `ptr` -- natively an address no Wasm module can
+reproduce, so it stays refused rather than printing a
+linear-memory offset -- and `rand_int`, which replaces
+`env_get` in the reject corpus). No other suite was run
+for this lane; the 1.8.2 measurement below stands for the
+rest.
+
 Measured 2026-12-31 on the merged 1.8.2 tree (the 1.8.1
 release `9b6a41a` plus lane gw181-c embedded payload
 `aef6abb`, merged with the gwc.gw usage line combining the

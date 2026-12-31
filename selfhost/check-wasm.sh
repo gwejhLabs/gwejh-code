@@ -18,8 +18,9 @@
 # host imports and http_serve in-module over them, string
 # indexing/slicing, slice/spread/comprehension/concat,
 # future.ready()/wait(ms), the ptr builtins, rest functions
-# as values, and run_cmd/run_cmd_input over the env.run_cmd
-# host import)
+# as values, run_cmd/run_cmd_input over the env.run_cmd
+# host import, and args/env over their env.<name> host
+# imports)
 # are refused by `gw wasm`, so they are compared against
 # `gw run` instead, and the script fails if `gw wasm` starts
 # accepting one (fold it into the main corpus then). Their
@@ -53,7 +54,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-args-env-host"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.
@@ -120,18 +121,37 @@ echo "ok $host_f (host throw caught in-module; gw run aborts R007)"
 sup_count=0
 for name in $superset; do
     f="selfhost/wasm-cases/$name.gw"
-    timeout 60 ./gw run "$f" > "$work/$name.native" 2>&1 \
-        || fail "gw run rejects $f"
+    if [ "$name" = "42-args-env-host" ]; then
+        env -u GW_WASM_MISSING_XYZ GW_WASM_ENV=halo \
+            GW_WASM_EMPTY= timeout 60 ./gw run "$f" -- \
+            alpha "beta gamma" "" --dash "héllo" \
+            > "$work/$name.native" 2>&1 \
+            || fail "gw run rejects $f"
+    else
+        timeout 60 ./gw run "$f" > "$work/$name.native" 2>&1 \
+            || fail "gw run rejects $f"
+    fi
     if timeout 60 ./gw wasm "$f" > "$work/$name.rust.wat" 2>/dev/null; then
         fail "gw wasm now accepts $f; fold it into the main corpus"
     fi
     timeout 120 ./gw run selfhost/wasm.gw -- "$f" \
         > "$work/$name.ours.wat" 2> "$work/$name.err" \
         || { cat "$work/$name.err" >&2; fail "wasm.gw rejects $f"; }
-    timeout 60 python3 selfhost/wat-run.py "$work/$name.ours.wat" \
-        > "$work/$name.ours.out" 2> "$work/$name-run.err" \
-        || { cat "$work/$name-run.err" >&2
-             fail "self-hosted WAT for $f does not assemble/run"; }
+    if [ "$name" = "42-args-env-host" ]; then
+        env -u GW_WASM_MISSING_XYZ GW_WASM_ENV=halo \
+            GW_WASM_EMPTY= timeout 60 python3 \
+            selfhost/wat-run.py "$work/$name.ours.wat" -- \
+            alpha "beta gamma" "" --dash "héllo" \
+            > "$work/$name.ours.out" 2> "$work/$name-run.err" \
+            || { cat "$work/$name-run.err" >&2
+                 fail "self-hosted WAT for $f does not assemble/run"; }
+    else
+        timeout 60 python3 selfhost/wat-run.py \
+            "$work/$name.ours.wat" \
+            > "$work/$name.ours.out" 2> "$work/$name-run.err" \
+            || { cat "$work/$name-run.err" >&2
+                 fail "self-hosted WAT for $f does not assemble/run"; }
+    fi
     cmp -s "$work/$name.native" "$work/$name.ours.out" \
         || { diff -u "$work/$name.native" "$work/$name.ours.out" >&2
              fail "superset output differs from gw run for $f"; }

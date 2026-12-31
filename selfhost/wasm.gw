@@ -44,7 +44,11 @@
 // (argv, stdin, timeout_ms, max_output) returning the
 // (int, str, str) tuple object; the wat-run host runs the
 // child without a shell, bounded by the native timeout
-// (process-group kill, -1) and per-stream output cap.
+// (process-group kill, -1) and per-stream output cap, and
+// args plus env/env_get/env_has/env_set as env.<name> host
+// imports answered from the host program arguments and
+// process environment with the native unset-versus-empty
+// and env_set refusal rules.
 // Network std:http entry points, other externs,
 // async/extern functions as values, bytes values, the
 // remaining non-inlined std: modules, and everything else
