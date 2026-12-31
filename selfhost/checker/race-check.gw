@@ -392,6 +392,14 @@ fn race_type_guess(c: Checker, w: RaceWalk, node: Node) -> str {
 
 fn race_identity_of_expr(c: Checker, w: RaceWalk,
     node: Node) -> str {
+    // A closure literal itself is not shareable state: its
+    // captures are tracked separately when it escapes, so
+    // sending a capture-free closure in a container must not
+    // leave a live identity behind (Rust identity_of_expr).
+    if node.kind == "var"
+        && starts_with(header_rest(node), "__lambda_") {
+        return ""
+    }
     let path = race_path(node)
     if path != "" {
         let ty = race_type_of_path(c, w, path)
@@ -764,6 +772,48 @@ fn race_spawned_handler_kind(c: Checker, w: RaceWalk,
     }
 }
 
+// Handlers nested in a literal container that escapes to
+// another thread: each closure element is a spawned handler,
+// exactly like a bare function value in the same position.
+fn race_spawned_container_closures(c: Checker, w: RaceWalk,
+    node: Node, pos: int) -> void {
+    if node.kind == "array" || node.kind == "tuple" {
+        for kid in node.kids {
+            race_spawned_container_closures(c, w, kid, pos)
+        }
+        return
+    }
+    if node.kind == "record-lit" {
+        for kid in node.kids {
+            if len(kid.kids) > 0 {
+                race_spawned_container_closures(c, w,
+                    kid.kids[0], pos)
+            }
+        }
+        return
+    }
+    if node.kind == "map" {
+        for entry in node.kids {
+            for kid in entry.kids {
+                race_spawned_container_closures(c, w, kid, pos)
+            }
+        }
+        return
+    }
+    if node.kind == "move" || node.kind == "borrow" {
+        race_spawned_container_closures(c, w, node.kids[0], pos)
+        return
+    }
+    let ty = race_type_guess(c, w, node)
+    let path = race_path(node)
+    if starts_with(ty, "fn(")
+        || (path != "" && map_has(w.closures, path))
+        || (node.kind == "var"
+            && starts_with(header_rest(node), "__lambda_")) {
+        race_spawned_handler(c, w, node, node.pos)
+    }
+}
+
 fn race_spawned_stored(c: Checker, w: RaceWalk, root: str,
     pos: int) -> void {
     for path in map_keys(w.closures) {
@@ -910,8 +960,11 @@ fn race_check_call_args(c: Checker, w: RaceWalk, pos: int,
             }
             if is_fn {
                 race_spawned_handler(c, w, arg, arg.pos)
-            } else if root != "" {
-                race_spawned_stored(c, w, root, pos)
+            } else {
+                if root != "" {
+                    race_spawned_stored(c, w, root, pos)
+                }
+                race_spawned_container_closures(c, w, arg, pos)
             }
             i += 1
             continue
@@ -925,8 +978,11 @@ fn race_check_call_args(c: Checker, w: RaceWalk, pos: int,
             if is_fn {
                 race_spawned_handler_kind(c, w, arg, arg.pos,
                     "escape")
-            } else if root != "" {
-                race_spawned_stored(c, w, root, pos)
+            } else {
+                if root != "" {
+                    race_spawned_stored(c, w, root, pos)
+                }
+                race_spawned_container_closures(c, w, arg, pos)
             }
             i += 1
             continue
@@ -1609,6 +1665,7 @@ fn race_method_call(c: Checker, w: RaceWalk, node: Node) -> void {
                 race_spawned_stored(c, w, race_root(arg_path),
                     node.pos)
             }
+            race_spawned_container_closures(c, w, arg, node.pos)
         }
         return
     }

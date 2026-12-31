@@ -3037,6 +3037,16 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
     /// local or already tracked, so a received record whose
     /// type could not be guessed is still protected.
     fn identity_of_expr(&self, e: &Expr) -> Option<String> {
+        // A closure literal itself is not shareable state:
+        // its captures are tracked separately when it escapes
+        // (spawned_handler / spawned_stored), so sending a
+        // capture-free closure in a container must not leave a
+        // live identity behind.
+        if matches!(&e.kind, ExprKind::Var(name)
+            if name.starts_with("__lambda_"))
+        {
+            return None;
+        }
         if let Some(path) = Self::path_of(e) {
             let ty = self.type_of_path(&path)
                 .or_else(|| self.type_guess(e));
@@ -3488,6 +3498,56 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
         Ok(())
     }
 
+    /// Handlers nested in a literal container that escapes to
+    /// another thread (sent through a channel, or handed to a
+    /// callee whose summary sends/escapes the argument): each
+    /// closure element is a spawned handler, exactly like a
+    /// bare function value in the same position.
+    fn spawned_container_closures(
+        &mut self,
+        e: &Expr,
+        pos: usize,
+    ) -> Result<(), Error> {
+        match &e.kind {
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                for item in items {
+                    self.spawned_container_closures(item, pos)?;
+                }
+                Ok(())
+            }
+            ExprKind::Record(_, fields) => {
+                for (_, value) in fields {
+                    self.spawned_container_closures(value, pos)?;
+                }
+                Ok(())
+            }
+            ExprKind::Map(entries) => {
+                for (key, value) in entries {
+                    self.spawned_container_closures(key, pos)?;
+                    self.spawned_container_closures(value, pos)?;
+                }
+                Ok(())
+            }
+            ExprKind::Move(inner) | ExprKind::Borrow(inner) => {
+                self.spawned_container_closures(inner, pos)
+            }
+            _ => {
+                let is_fn = matches!(
+                    self.type_guess(e),
+                    Some(Type::Func(..))
+                ) || Self::path_of(e).is_some_and(|path| {
+                    self.closures.contains_key(&path)
+                }) || matches!(&e.kind, ExprKind::Var(n)
+                    if n.starts_with("__lambda_"));
+                if is_fn {
+                    self.spawned_handler(e, e.pos)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
     fn summary_of(&self, name: &str) -> Option<FnSummary> {
         if let Some(summary) = self.ctx.summaries.get(name) {
             return Some(summary.clone());
@@ -3614,8 +3674,11 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 }
                 if is_fn {
                     self.spawned_handler(arg, arg.pos)?;
-                } else if !root.is_empty() {
-                    self.spawned_stored(&root, pos)?;
+                } else {
+                    if !root.is_empty() {
+                        self.spawned_stored(&root, pos)?;
+                    }
+                    self.spawned_container_closures(arg, pos)?;
                 }
                 continue;
             }
@@ -3630,8 +3693,11 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 }
                 if is_fn {
                     self.spawned_handler_kind(arg, arg.pos, "escape")?;
-                } else if !root.is_empty() {
-                    self.spawned_stored(&root, pos)?;
+                } else {
+                    if !root.is_empty() {
+                        self.spawned_stored(&root, pos)?;
+                    }
+                    self.spawned_container_closures(arg, pos)?;
                 }
                 continue;
             }
@@ -4435,6 +4501,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                             path.split('.').next().unwrap_or("");
                         self.spawned_stored(root, pos)?;
                     }
+                    self.spawned_container_closures(arg, pos)?;
                 }
             }
             return Ok(());

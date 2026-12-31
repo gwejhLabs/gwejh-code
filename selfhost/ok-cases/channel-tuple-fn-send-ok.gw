@@ -1,0 +1,4 @@
+let mixed = channel[(int, fn() -> int)]()
+mixed.send((6, fn() -> int = 11))
+let mp = mixed.recv_timeout(0)
+if let mv = mp { print(mv[0], mv[1]()) }

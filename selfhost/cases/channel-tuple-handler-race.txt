@@ -1,0 +1,1 @@
+data race: 'counter' is written here while a handler that captured it may still be running on another thread; send the value through a channel or return it from the handler instead
