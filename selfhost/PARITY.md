@@ -1,5 +1,28 @@
 # Self-hosting parity inventory
 
+Lane gw179-c (base 1.7.8 `dbd3165`): the self-hosted Wasm
+backend gains the channel scheduler surface --
+`channel.try_recv()`/`recv_timeout(ms)`/`len()` and
+`select_recv(ch1, ch2, ..., timeout_ms) -> (int, T?)` -- on
+the eager single thread with the native semantics (first
+queued channel wins by index, (-1, none) / none on timeout,
+a positive timeout sleeps through the host first, a closed
+and drained channel throws "recv on closed channel" from
+recv/recv_timeout/select_recv while try_recv stays none,
+and a wait only another thread could fill traps), plus a
+catchable host `read_file`/`read_bytes` throw (the host
+answers a null pointer, the module throws the gw exception
+"R007 cannot read file"; native aborts with that R007 line,
+so that case checks against its expected output, not
+`gw run`). Measured on the lane: `sh selfhost/check-wasm.sh`
+passes (14 cases match `gw wasm` byte for byte, 24 superset
+cases match `gw run`, 1 host-throw case caught in-module,
+3 rejected clearly: rest-fn value, `ptr_alloc`, `run_cmd`).
+Still open: a serve+client pair in one Wasm program (needs
+a second thread), `future.ready()`/`wait(ms)` in Wasm, and
+the remaining rejects above. The 1.7.8 measurement below
+predates this lane.
+
 Measured 2026-12-31 on the merged 1.7.8 tree (lane
 gw178-z `7bbaa5e` on the 1.7.7 base `de2f897`, plus the
 `none_ret` rename so emit.gw emits itself and the

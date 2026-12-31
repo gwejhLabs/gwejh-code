@@ -302,6 +302,10 @@ want: str) -> str {
         }
         args = wasm_expand_args(ctx, args)
         if wasm_is_channel(record_ty) {
+            if optional {
+                return wasm_fail("channel method " + mname +
+                    " on an optional channel")
+            }
             let elem = wasm_channel_inner(record_ty)
             if mname == "send" && len(args) == 1 {
                 let got = wasm_infer(ctx, args[0], elem)
@@ -313,6 +317,33 @@ want: str) -> str {
             }
             if mname == "recv" && len(args) == 0 {
                 return elem
+            }
+            // The non-blocking scheduler surface, as natively:
+            // try_recv/recv_timeout yield elem? (none on
+            // empty/timeout; recv_timeout still throws on a
+            // closed, drained channel at run time), len is the
+            // queued count. A nested optional result
+            // (channel[T?]) is outside the subset.
+            if mname == "try_recv" && len(args) == 0 {
+                if wasm_is_optional(elem) {
+                    return wasm_fail("channel try_recv of " +
+                        elem)
+                }
+                return elem + "?"
+            }
+            if mname == "recv_timeout" && len(args) == 1 {
+                if wasm_is_optional(elem) {
+                    return wasm_fail(
+                        "channel recv_timeout of " + elem)
+                }
+                if wasm_infer(ctx, args[0], "int") != "int" {
+                    return wasm_fail(
+                        "channel recv_timeout needs int")
+                }
+                return elem + "?"
+            }
+            if mname == "len" && len(args) == 0 {
+                return "int"
             }
             if mname == "close" && len(args) == 0 {
                 return "void"

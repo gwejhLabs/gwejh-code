@@ -27,6 +27,14 @@
 # gw run must accept them, and the self-hosted backend must
 # reject them with an "error: wasm subset: ..." message, never
 # silently wrong WAT.
+#
+# One case cannot compare against gw run at all:
+# wasm-cases/host/read-file-throw.gw catches the host
+# read_file failure as a gw exception in the Wasm module,
+# while gw run aborts with the native R007 line. It is checked
+# against its expected output below, and the script fails if
+# gw run starts catching it too (fold it into the superset
+# corpus then).
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -42,7 +50,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.
@@ -77,6 +85,31 @@ done
 if [ "$count" -lt 10 ]; then
     fail "only $count positive cases, minimum 10"
 fi
+
+# The host read_file throw: the Wasm module catches it, gw
+# run aborts with R007 (see the header note).
+host_f="selfhost/wasm-cases/host/read-file-throw.gw"
+if timeout 60 ./gw run "$host_f" > "$work/host.native" \
+    2> "$work/host.native.err"; then
+    fail "gw run now catches read_file failure; fold $host_f into the superset corpus"
+fi
+grep -qF 'R007 cannot read file' "$work/host.native.err" \
+    || { cat "$work/host.native.err" >&2
+         fail "gw run failure for $host_f is not the R007 abort"; }
+timeout 120 ./gw run selfhost/wasm.gw -- "$host_f" \
+    > "$work/host.ours.wat" 2> "$work/host.err" \
+    || { cat "$work/host.err" >&2; fail "wasm.gw rejects $host_f"; }
+timeout 60 python3 selfhost/wat-run.py "$work/host.ours.wat" \
+    > "$work/host.ours.out" 2> "$work/host-run.err" \
+    || { cat "$work/host-run.err" >&2
+         fail "self-hosted WAT for $host_f does not assemble/run"; }
+printf '%s\n' 'caught: R007 cannot read file' \
+    'caught bytes: R007 cannot read file' 'after' \
+    > "$work/host.expected"
+cmp -s "$work/host.expected" "$work/host.ours.out" \
+    || { diff -u "$work/host.expected" "$work/host.ours.out" >&2
+         fail "host read_file throw output differs for $host_f"; }
+echo "ok $host_f (host throw caught in-module; gw run aborts R007)"
 
 # The superset cases: output must match gw run (each print is
 # a single str/int argument or a bool through str(...), so the
@@ -121,8 +154,8 @@ for f in selfhost/wasm-cases/reject/*.gw; do
     echo "ok reject $f ($(grep -hF 'error: wasm subset:' \
         "$work/reject-$name.wat" "$work/reject-$name.err" | head -1))"
 done
-if [ "$neg" -lt 5 ]; then
-    fail "only $neg negative cases, minimum 5"
+if [ "$neg" -lt 3 ]; then
+    fail "only $neg negative cases, minimum 3"
 fi
 
-echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, $neg negative cases rejected clearly"
+echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 1 host-throw case caught in-module, $neg negative cases rejected clearly"

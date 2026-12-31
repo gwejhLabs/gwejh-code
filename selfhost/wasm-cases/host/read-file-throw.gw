@@ -1,0 +1,15 @@
+// A failed host read_file/read_bytes throws a catchable gw
+// exception in the Wasm module. gw run aborts with the
+// native R007 line instead, so check-wasm.sh checks this
+// case against its expected output, not against gw run.
+try {
+    print(read_file("gw-wasm-host-missing.txt"))
+} catch (e) {
+    print("caught: " + e)
+}
+try {
+    print(str(read_bytes("gw-wasm-host-missing.txt")))
+} catch (e) {
+    print("caught bytes: " + e)
+}
+print("after")

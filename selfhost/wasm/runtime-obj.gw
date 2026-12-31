@@ -231,7 +231,12 @@ fn wasm_str_helper(ctx: WasmCtx, ty: str, slot: bool) -> str {
             "      i32.const " +
             str(wasm_literal(ctx, "some(")) + "\n" +
             "      local.set $out\n" +
-            wasm_out_value(ctx, load, inner, false) +
+            // A tuple payload prints in slot form
+            // (some(record)), as natively: an optional tuple
+            // only arises from channel[T].try_recv and
+            // friends, never from a written T? type.
+            wasm_out_value(ctx, load, inner,
+                wasm_is_tuple(inner)) +
             wasm_out_lit(ctx, ")") +
             "      local.get $out\n" +
             "    end)\n"
