@@ -252,7 +252,12 @@ fn infer_inner(c: Checker, node: Node) -> str {
             if sig[0] == "" && !starts_with(name, "__lambda_") {
                 return "unknown"
             }
-            let ret = sig[0] == "" ? "unknown" : sig[0]
+            // An unannotated lambda gets its return type from
+            // its body at this reference site, so the value
+            // never types as fn(...) -> unknown and a field
+            // or method on its call result is checked.
+            let ret = sig[0] == "" ? infer_lambda_ret(c, name)
+                : sig[0]
             if map_has(c.fn_async, name)
                 && starts_with(ret, "Future[")
                 && ends_with(ret, "]") {

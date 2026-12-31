@@ -1,0 +1,1 @@
+fn main() { let f = fn(x: int) { print(x) } print(f(1).foo) }

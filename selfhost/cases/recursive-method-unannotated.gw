@@ -1,0 +1,2 @@
+record R { v: int, fn a() = self.b(), fn b() = self.a() }
+fn main() { let r = R{v: 1} print(r.a().foo) }

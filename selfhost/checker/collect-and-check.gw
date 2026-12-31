@@ -55,163 +55,6 @@ fn ffi_ty_ok(c: Checker, ty: str, seen: [str],
 }
 
 
-// Call/var/method names a body mentions, for the
-// recursive-return check: a plain name links that
-// function, ".method" links every record method with
-// that name (the receiver type is unknown here), exactly
-// as the Rust call_order walk.
-fn collect_call_names(node: Node, out: [str]) -> [str] {
-    if node.kind == "call" {
-        out = add_name(out, strip_generic(header_rest(node)))
-    } else if node.kind == "var" {
-        out = add_name(out, header_rest(node))
-    } else if node.kind == "method"
-        || node.kind == "opt-method" {
-        out = add_name(out, "." + word_at(node.text, 1))
-    }
-    for kid in node.kids {
-        out = collect_call_names(kid, out)
-    }
-    return out
-}
-
-fn scc_set_bool(list: [bool], index: int,
-    value: bool) -> [bool] {
-    return concat(slice(list, 0, index),
-        concat([value], slice(list, index + 1, len(list))))
-}
-
-fn scc_set_str(list: [str], index: int,
-    value: str) -> [str] {
-    return concat(slice(list, 0, index),
-        concat([value], slice(list, index + 1, len(list))))
-}
-
-// One Kosaraju walk: postorder over edges from root,
-// marking seen; returns the visited indices in postorder.
-fn scc_walk(root: int, edges: [str],
-    seen: [bool]) -> [int] {
-    let out: [int] = []
-    let stack: [int] = [root]
-    let leaving: [bool] = [false]
-    while len(stack) > 0 {
-        let i = stack[len(stack) - 1]
-        let is_leaving = leaving[len(leaving) - 1]
-        stack = slice(stack, 0, len(stack) - 1)
-        leaving = slice(leaving, 0, len(leaving) - 1)
-        if is_leaving {
-            out = append(out, i)
-        } else if !seen[i] {
-            seen = scc_set_bool(seen, i, true)
-            stack = append(stack, i)
-            leaving = append(leaving, true)
-            let neighbours: [int] = []
-            for part in split(edges[i], " ") {
-                if part != "" {
-                    neighbours = append(neighbours, int(part))
-                }
-            }
-            let ni = len(neighbours) - 1
-            while ni >= 0 {
-                stack = append(stack, neighbours[ni])
-                leaving = append(leaving, false)
-                ni -= 1
-            }
-        }
-    }
-    return out
-}
-
-// A recursive (or mutually recursive) function needs an
-// annotated return type, like the Rust checker: without
-// one the return type cannot be inferred. Groups are
-// Kosaraju components in the Rust order, so the reported
-// function matches.
-fn check_recursive_returns(c: Checker,
-    functions: [Node]) -> void {
-    let names: [str] = []
-    let annotated: [bool] = []
-    for function in functions {
-        names = append(names,
-            strip_generic(check_fn_name_of(function)))
-        let has_return = false
-        for kid in function.kids {
-            if kid.kind == "returns" { has_return = true }
-        }
-        annotated = append(annotated, has_return)
-    }
-    let forward: [str] = []
-    let reverse: [str] = []
-    for name in names {
-        forward = append(forward, "")
-        reverse = append(reverse, "")
-    }
-    let i = 0
-    while i < len(functions) {
-        let body = functions[i].kids[
-            len(functions[i].kids) - 1]
-        let empty: [str] = []
-        for called in collect_call_names(body, empty) {
-            let j = 0
-            while j < len(names) {
-                let linked = called == names[j]
-                    || (starts_with(called, ".")
-                        && ends_with(names[j], called))
-                if linked {
-                    forward = scc_set_str(forward, i,
-                        forward[i] == "" ? str(j)
-                        : forward[i] + " " + str(j))
-                    reverse = scc_set_str(reverse, j,
-                        reverse[j] == "" ? str(i)
-                        : reverse[j] + " " + str(i))
-                }
-                j += 1
-            }
-        }
-        i += 1
-    }
-    let seen: [bool] = []
-    for name in names { seen = append(seen, false) }
-    let order: [int] = []
-    i = 0
-    while i < len(names) {
-        if !seen[i] {
-            for index in scc_walk(i, forward, seen) {
-                seen = scc_set_bool(seen, index, true)
-                order = append(order, index)
-            }
-        }
-        i += 1
-    }
-    seen = []
-    for name in names { seen = append(seen, false) }
-    let oi = len(order) - 1
-    while oi >= 0 {
-        let root = order[oi]
-        if !seen[root] {
-            let group = scc_walk(root, reverse, seen)
-            for index in group {
-                seen = scc_set_bool(seen, index, true)
-            }
-            let self_edge = false
-            for part in split(forward[root], " ") {
-                if part == str(root) { self_edge = true }
-            }
-            if len(group) > 1 || self_edge {
-                for j in group {
-                    if !annotated[j] {
-                        check_diag_node(c, functions[j])
-                        check_fail(c, "recursive function '"
-                            + names[j]
-                            + "' needs a return type")
-                    }
-                }
-            }
-        }
-        oi -= 1
-    }
-}
-
 fn collect_and_check(loader: Loader, strict: bool) -> void {
     let empty_fns: {str: str} = {}
     let empty_records: {str: str} = {}
@@ -1047,11 +890,26 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     // Data-race summaries over every function node, before
     // any body is checked (race-check.gw).
     race_compute_summaries(c, functions)
-    check_recursive_returns(c, functions)
+    // Recursive functions without a return annotation are
+    // E208 before any body is checked, like the Rust
+    // call_order (check-function.gw), over the Rust
+    // program order: entry module first (its top-level
+    // statements as the synthetic main, last), then the
+    // imported modules in first-encounter order.
+    let scc_functions: [Node] = []
+    for scc_module in loader.order {
+        for scc_node in scc_module.kids {
+            if scc_node.kind == "fn"
+                || scc_node.kind == "toplevel" {
+                scc_functions = append(scc_functions, scc_node)
+            }
+        }
+    }
+    check_recursive_returns(c, scc_functions)
     // Fungsi tanpa anotasi return: tebak dari return-nya supaya
-    // pemanggil tetap dicek. Lambda
-    // terangkat ditunda: return-nya bisa memakai variabel
-    // tangkapan yang baru dikenal sesudah snapshot di bawah.
+    // pemanggil tetap dicek. Lambda terangkat ditunda di sini:
+    // return-nya diinferensi di titik rujukannya, dengan
+    // tangkapan yang dikenal di sana (infer_lambda_ret).
     for function in functions {
         check_diag_node(c, function)
         let name = strip_generic(check_fn_name_of(function))
@@ -1066,7 +924,12 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
                 }
             }
             let body = function.kids[len(function.kids) - 1]
-            let ret = scan_return_ty(c, body)
+            // No value return: void without scanning, so a
+            // lambda defined in the body is not inferred
+            // (and its body errors not reported) before the
+            // enclosing body itself is checked in order.
+            let ret = node_has_value_return(body)
+                ? scan_return_ty(c, body) : ""
             env_restore(c, mark)
             if ret == "" { ret = "void" }
             if starts_with(function.text, "async fn ") {
@@ -1297,10 +1160,12 @@ fn check_program_mode(path: str, single: bool,
     let empty_modules: [Node] = []
     let empty_flags: [bool] = []
     let empty_positions: [int] = []
+    let empty_order: [Node] = []
     let loader = Loader{stack: empty_stack, done: empty_done,
         modules: empty_modules, entry_flags: empty_flags,
         import_positions: empty_positions,
-        std_imports: empty_done, single: single}
+        std_imports: empty_done, single: single,
+        order: empty_order}
     load_module(loader, path, true, 0)
     collect_and_check(loader, strict)
 }

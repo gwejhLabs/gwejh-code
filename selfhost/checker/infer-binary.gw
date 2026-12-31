@@ -599,6 +599,10 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
     }
     let bare = strip_generic(name)
     if map_has(c.fns, bare) {
+        // A directly called unannotated lambda: infer its
+        // return type first, like a lambda value reference.
+        let lambda_ret = starts_with(bare, "__lambda_")
+            ? infer_lambda_ret(c, bare) : ""
         check_fn_effects(c, bare)
         let gen_params: [str] = []
         let gen_args: [str] = []
@@ -623,9 +627,13 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         }
         let call_node = expand_call_spreads(c, node, 0, bare,
             c.fns[bare], false, map_has(c.fn_params, bare))
-        return check_sig_args(c, bare, bare, c.fns[bare],
+        let call_ret = check_sig_args(c, bare, bare, c.fns[bare],
             call_node, 0, false, gen_params, gen_args, wants,
             map_has(c.fn_async, bare) ? bare : "")
+        if call_ret == "unknown" && known(lambda_ret) {
+            return lambda_ret
+        }
+        return call_ret
     }
     if is_builtin(name) {
         check_effect(c, c.strict_effects

@@ -115,6 +115,37 @@ exit/assert/int/float, 1 https stub, 2 negative). The
 seed-built `gwc` keeps the old height limit until the
 seed is refreshed at integration.
 
+Checker unknown-return lane (based on 1.9.5 `2a9f409`):
+the two unknown-typed value sources that let a field or
+method access slip through unchecked are closed. A
+recursive function without a return annotation is now
+E208 before any body is checked, with the Rust
+call_order cycle grouping and report order (mutual
+recursion, record methods linked by name, lifted
+lambdas, the synthetic main, and imported modules in
+first-encounter order), and an unannotated lambda gets
+its return type inferred at its reference site, so its
+call result is concrete (void included: a field or
+method on a void value is E212 at the value, like
+Rust). Ten reject cases and two ok cases cover these in
+`cases/` and `ok-cases/`. A 351-probe differential sweep
+over field/method/optional access on unknown-typed
+values (generic, recursive, lambda, void, spawn,
+channel, and import shapes) found no remaining
+field/method-on-unknown verdict or diagnostic
+differences; the differences left in that sweep are
+pre-existing and outside this lane (spawn of a stored
+closure, the select_recv error code, a `some(...)`
+match pattern, and an annotated optional lambda
+returning a ternary with `none`). `sh selfhost/check.sh`
+passes on the lane (parser 166 files byte-identical to
+`gw ast`, checker 433 cases agree with `gw check`, emit
+corpus and emitter fixed point as in 1.9.5).
+`sh selfhost/check-tools.sh` stops at its hard-coded
+LSP document count (235, already stale against the 264
+cases at the base; 274 with this lane) before the LSP
+diagnostic comparison runs.
+
 Measured 2027-01-01 on the 1.9.4 tree (the 1.9.3 release
 5322cc7 plus two lanes cherry-picked clean: gw195-docs
 7066db6 as 35f7b98 and gw195-wasm2 674b072 as dbae31b,

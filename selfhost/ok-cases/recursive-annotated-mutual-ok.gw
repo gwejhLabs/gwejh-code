@@ -1,0 +1,3 @@
+fn f(n: int) -> int = n <= 0 ? 0 : g(n - 1)
+fn g(n: int) -> int = f(n)
+fn main() { let h = fn(x: int) = f(x) print(h(2)) }

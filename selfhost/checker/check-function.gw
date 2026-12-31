@@ -329,3 +329,257 @@ fn check_instantiations(c: Checker) -> void {
         c.ret_type = saved_ret
     }
 }
+
+// Call-graph walk state for the recursive-return check
+// below, mirroring call_order in the Rust checker.
+record CallWalk {
+    seen: {str: bool},
+    out: [int]
+}
+
+// Every name a body references, in the order the Rust
+// calls() walk visits them: a call by name, a method call
+// as ".method" (the receiver type is not known here, so
+// the graph links every record method with that name), and
+// a plain variable reference (taking a function or a
+// lifted lambda as a value is an edge too). Lambda bodies
+// are separate function nodes, reached through their
+// __lambda_ variable reference, never entered here.
+fn collect_call_refs(node: Node, refs: [str]) -> [str] {
+    if node.kind == "call" {
+        refs = append(refs, strip_generic(header_rest(node)))
+    } else if node.kind == "method"
+        || node.kind == "opt-method" {
+        refs = append(refs, "." + word_at(node.text, 1))
+    } else if node.kind == "var" {
+        refs = append(refs, header_rest(node))
+    }
+    if node.kind == "comprehension" || node.kind == "reduce" {
+        // The Rust walk visits source, predicate, then the
+        // projection; the AST kids are projection, source,
+        // predicate.
+        if len(node.kids) > 1 {
+            refs = collect_call_refs(node.kids[1], refs)
+        }
+        if len(node.kids) > 2
+            && node.kids[2].kind != "missing" {
+            refs = collect_call_refs(node.kids[2], refs)
+        }
+        if len(node.kids) > 0 {
+            refs = collect_call_refs(node.kids[0], refs)
+        }
+        return refs
+    }
+    for kid in node.kids {
+        refs = collect_call_refs(kid, refs)
+    }
+    return refs
+}
+
+fn call_walk(edges: {str: [int]}, root: int,
+walk: CallWalk) -> CallWalk {
+    let stack: [int] = [root]
+    let leaving: [bool] = [false]
+    while len(stack) > 0 {
+        let walk_at = stack[len(stack) - 1]
+        let leave = leaving[len(leaving) - 1]
+        stack = slice(stack, 0, len(stack) - 1)
+        leaving = slice(leaving, 0, len(leaving) - 1)
+        if leave {
+            walk.out = append(walk.out, walk_at)
+        } else if !map_has(walk.seen, str(walk_at)) {
+            walk.seen[str(walk_at)] = true
+            stack = append(stack, walk_at)
+            leaving = append(leaving, true)
+            for next in edges[str(walk_at)] {
+                stack = append(stack, next)
+                leaving = append(leaving, false)
+            }
+        }
+    }
+    return walk
+}
+
+// A recursive function (a cycle in the call graph, mutual
+// recursion and lifted lambdas included) without a return
+// annotation is E208, exactly as the Rust call_order
+// reports it: postorder over the forward graph, then the
+// reverse walk groups each cycle and the first
+// unannotated member in that group order is named. This
+// runs before any body is checked, so the result type of
+// a recursive call is never an unchecked unknown that a
+// field or method access could slip through.
+fn check_recursive_returns(c: Checker,
+functions: [Node]) -> void {
+    let names: [str] = []
+    let annotated: [bool] = []
+    let index_of_name: {str: int} = {}
+    for function in functions {
+        // Top-level statements are the synthetic main,
+        // unannotated in the Rust call graph.
+        let name = function.kind == "toplevel" ? "main"
+            : strip_generic(check_fn_name_of(function))
+        index_of_name[name] = len(names)
+        names = append(names, name)
+        let has_returns = false
+        for kid in function.kids {
+            if kid.kind == "returns" { has_returns = true }
+        }
+        annotated = append(annotated, has_returns)
+    }
+    let forward: {str: [int]} = {}
+    let reverse: {str: [int]} = {}
+    let edge_at = 0
+    while edge_at < len(names) {
+        let no_edges: [int] = []
+        forward[str(edge_at)] = no_edges
+        reverse[str(edge_at)] = no_edges
+        edge_at += 1
+    }
+    let i = 0
+    while i < len(functions) {
+        let function = functions[i]
+        let body = function.kind == "toplevel" ? function
+            : function.kids[len(function.kids) - 1]
+        let no_refs: [str] = []
+        for ref in collect_call_refs(body, no_refs) {
+            if starts_with(ref, ".") {
+                let method = substr(ref, 1, len(ref))
+                let j = 0
+                while j < len(names) {
+                    let dot = -1
+                    let dot_at = 0
+                    while dot_at < len(names[j]) {
+                        if substr(names[j], dot_at,
+                            dot_at + 1) == "." {
+                            dot = dot_at
+                        }
+                        dot_at += 1
+                    }
+                    if dot >= 0
+                        && substr(names[j], dot + 1,
+                            len(names[j])) == method {
+                        forward[str(i)] = append(
+                            forward[str(i)], j)
+                        reverse[str(j)] = append(
+                            reverse[str(j)], i)
+                    }
+                    j += 1
+                }
+            } else if map_has(index_of_name, ref) {
+                let j = index_of_name[ref]
+                forward[str(i)] = append(forward[str(i)], j)
+                reverse[str(j)] = append(reverse[str(j)], i)
+            }
+        }
+        i += 1
+    }
+    let seen: {str: bool} = {}
+    let no_out: [int] = []
+    let order = CallWalk{seen: seen, out: no_out}
+    i = 0
+    while i < len(functions) {
+        if !map_has(order.seen, str(i)) {
+            order = call_walk(forward, i, order)
+        }
+        i += 1
+    }
+    let group_seen: {str: bool} = {}
+    let order_at = len(order.out) - 1
+    while order_at >= 0 {
+        let root = order.out[order_at]
+        order_at -= 1
+        if map_has(group_seen, str(root)) { continue }
+        let no_group: [int] = []
+        let group = call_walk(reverse, root,
+            CallWalk{seen: group_seen, out: no_group})
+        group_seen = group.seen
+        let recursive = len(group.out) > 1
+            || root in forward[str(root)]
+        if recursive {
+            for member in group.out {
+                if !annotated[member] {
+                    check_diag_node(c, functions[member])
+                    if functions[member].kind == "toplevel"
+                        && len(functions[member].kids) > 0 {
+                        // The synthetic main sits at its
+                        // first top-level statement.
+                        c.err_pos = functions[member].kids[0].pos
+                    }
+                    check_fail(c, "recursive function '"
+                        + names[member]
+                        + "' needs a return type")
+                }
+            }
+        }
+    }
+}
+
+// The return type of an unannotated lifted lambda, inferred
+// at its reference site from the environment in scope
+// there (its captures), with its parameters bound, the
+// same scan check_lambda runs later. Without this the
+// lambda value types as fn(...) -> unknown while the
+// enclosing body is checked, so a field or method on the
+// call result slips through unchecked. The scan runs in a
+// restored environment: it must not move, alias, or charge
+// effects in the enclosing body. A concrete result is
+// cached in the signature table; an unknown or
+// type-variable result (a lambda inside a generic clone)
+// is used for this reference only and recomputed at the
+// next one.
+fn infer_lambda_ret(c: Checker, name: str) -> str {
+    if !map_has(c.fns, name) || !map_has(c.fn_nodes, name) {
+        return "unknown"
+    }
+    let sig = c.fns[name]
+    if sig != "" && !starts_with(sig, ";") {
+        return split(sig, ";")[0]
+    }
+    let function = c.fn_nodes[name]
+    let saved_err_pos = c.err_pos
+    let saved_err_file = c.err_file
+    let saved_err_source = c.err_source
+    let saved_expected = c.expected
+    let saved_moved = c.moved
+    let saved_maybe = c.maybe_moved
+    let saved_aliases = c.aliases
+    let saved_used = c.cur_used
+    let saved_paths: {str: str} = {}
+    for path in map_keys(c.path_closures) {
+        saved_paths[path] = c.path_closures[path]
+    }
+    // Guard against a reference back to this lambda inside
+    // its own return scan: it reads as unknown there, and
+    // the real signature is restored or cached below.
+    c.fns[name] = "unknown" + sig
+    check_diag_node(c, function)
+    let mark = env_mark(c)
+    for kid in function.kids {
+        if kid.kind == "param" {
+            env_bind(c,
+                replace(word_at(kid.text, 1), "...", ""),
+                cur_subst_ty(c, after_words(kid.text, 1)))
+        }
+    }
+    let body = function.kids[len(function.kids) - 1]
+    let ret = scan_return_ty(c, body)
+    env_restore(c, mark)
+    c.err_pos = saved_err_pos
+    c.err_file = saved_err_file
+    c.err_source = saved_err_source
+    c.expected = saved_expected
+    c.moved = saved_moved
+    c.maybe_moved = saved_maybe
+    c.aliases = saved_aliases
+    c.cur_used = saved_used
+    c.path_closures = saved_paths
+    if ret == "" { ret = "void" }
+    if known(ret) && c.inst_depth == 0
+        && !has_type_var_c(c, ret) {
+        c.fns[name] = ret + sig
+    } else {
+        c.fns[name] = sig
+    }
+    return ret
+}

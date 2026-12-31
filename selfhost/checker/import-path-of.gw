@@ -154,6 +154,7 @@ import_pos: int) -> void {
         check_report_parse_error(path, source, module)
     }
     check_stamp_node(module, path, source)
+    loader.order = append(loader.order, module)
     loader.stack = append(loader.stack, canon)
     for node in module.kids {
         if node.kind == "import" && !loader.single {

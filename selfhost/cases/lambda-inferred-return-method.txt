@@ -1,0 +1,1 @@
+record 'R' has no method 'foo' (methods: none)

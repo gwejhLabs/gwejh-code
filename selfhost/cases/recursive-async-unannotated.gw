@@ -1,0 +1,2 @@
+async fn f() = await f()
+fn main() { print((await f()).foo) }

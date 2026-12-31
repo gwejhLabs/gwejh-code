@@ -795,5 +795,11 @@ record Loader {
     // offset inside the imported file; mirror it exactly.
     import_positions: [int],
     std_imports: [str],
-    single: bool
+    single: bool,
+    // Modules in first-encounter (pre-order) sequence:
+    // entry first, then imports in the order the loader
+    // reaches them. The Rust program list is in this
+    // order, and the recursive-return check reports in
+    // an order derived from it.
+    order: [Node]
 }

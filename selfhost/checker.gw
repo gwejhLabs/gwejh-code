@@ -19,8 +19,7 @@
 // belum didukung dan ditolak sebagai unsupported.
 //
 // Di luar subset lain (disebut apa adanya, bukan diam-diam lulus):
-// metode pada tipe unknown tidak dicek (22 return "unknown"
-// sites remain in checker/*.gw), optional/result
+// optional/result
 // hanya dasar, tidak ada cek exhaustiveness match (compiler Rust
 // pun menerima match enum yang kurang varian). Builtin arity
 // rejects before argument inference, optional Channel/Future
@@ -55,6 +54,13 @@
 // trait dicek lewat rantai supertype (extends/implements), field
 // dan method warisan ikut dicari ke atas.
 //
+// A recursive function without a return annotation is
+// E208 before any body is checked (the Rust call_order
+// cycle grouping, mutual recursion, methods, and lifted
+// lambdas included), and an unannotated lambda gets its
+// return type inferred at its reference site, so a field
+// or method on either call result is checked against a
+// concrete type instead of slipping through as unknown.
 // Return-on-every-path for non-void functions (E209, including
 // a match without else falling through) is checked.
 // Expected-type context (array/map literals, none, ok/err),

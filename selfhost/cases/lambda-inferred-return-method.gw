@@ -1,0 +1,2 @@
+record R { v: int }
+fn main() { let f = fn(x: int) = R{v: x} print(f(1).foo()) }

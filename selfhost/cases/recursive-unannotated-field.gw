@@ -1,0 +1,2 @@
+fn f() = f()
+fn main() { print(f().foo) }
