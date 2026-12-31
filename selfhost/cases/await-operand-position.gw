@@ -1,0 +1,2 @@
+fn main() { let v = [1]
+    print(await v[0]) }

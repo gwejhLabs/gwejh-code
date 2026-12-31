@@ -1,0 +1,1 @@
+fn main() { print(map_has(1, 1)) }

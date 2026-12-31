@@ -1,0 +1,1 @@
+cannot infer the map value type; annotate it, as in let m: {str:{str:int}} = {}

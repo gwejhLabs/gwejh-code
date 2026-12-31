@@ -185,6 +185,7 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "array" {
         if len(node.kids) == 0 && !is_array_ty(expected) {
+            c.err_pos = node.pos
             check_fail(c, "cannot infer the type of an empty array; "
                 + "annotate it, as in let xs: [int] = []")
         }
@@ -282,13 +283,12 @@ fn infer(c: Checker, node: Node) -> str {
                 }
             }
         }
-        if elem == "[unknown]" {
+        if elem == "[unknown]" || elem == "{str:unknown}" {
+            // Every element is an empty literal: Rust reports
+            // the array itself, whatever the elements are.
+            c.err_pos = node.pos
             check_fail(c, "cannot infer the type of an empty array; "
                 + "annotate it, as in let xs: [int] = []")
-        }
-        if elem == "{str:unknown}" {
-            check_fail(c, "cannot infer the type of an empty map; "
-                + "annotate it, as in let m: {str:int} = {}")
         }
         return "[" + elem + "]"
     }
@@ -310,6 +310,7 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "map" {
         if len(node.kids) == 0 && !is_map_ty(expected) {
+            c.err_pos = node.pos
             check_fail(c, "cannot infer the type of an empty map; "
                 + "annotate it, as in let m: {str:int} = {}")
         }
@@ -358,11 +359,10 @@ fn infer(c: Checker, node: Node) -> str {
                 expect_ty(c, "map value", value, ty)
             }
         }
-        if value == "[unknown]" {
-            check_fail(c, "cannot infer the map value type; "
-                + "annotate it, as in let m: {str:[int]} = {}")
-        }
-        if value == "{str:unknown}" {
+        if value == "[unknown]" || value == "{str:unknown}" {
+            // Every value is an empty literal: Rust reports
+            // the map itself with the nested-map example.
+            c.err_pos = node.pos
             check_fail(c, "cannot infer the map value type; "
                 + "annotate it, as in let m: {str:{str:int}} = {}")
         }
@@ -474,26 +474,31 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "index" {
         let base = infer(c, node.kids[0])
+        reject_void(c, base, node.kids[0].pos)
         if is_array_ty(base) {
             let index = infer(c, node.kids[1])
+            reject_void(c, index, node.kids[1].pos)
             c.err_pos = node.kids[1].pos
             expect_ty(c, "array index", "int", index)
             return elem_ty(base)
         }
         if is_map_ty(base) {
             let index = infer(c, node.kids[1])
+            reject_void(c, index, node.kids[1].pos)
             c.err_pos = node.kids[1].pos
             expect_ty(c, "map key", "str", index)
             return map_value_ty(base)
         }
         if base == "str" {
             let index = infer(c, node.kids[1])
+            reject_void(c, index, node.kids[1].pos)
             c.err_pos = node.kids[1].pos
             expect_ty(c, "str index", "int", index)
             return "str"
         }
         if base == "bytes" {
             let index = infer(c, node.kids[1])
+            reject_void(c, index, node.kids[1].pos)
             c.err_pos = node.kids[1].pos
             expect_ty(c, "bytes index", "int", index)
             return "int"
@@ -524,6 +529,7 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "slice" {
         let base = infer(c, node.kids[0])
+        reject_void(c, base, node.kids[0].pos)
         if known(base) && !is_array_ty(base) && base != "str"
             && base != "bytes" && !has_type_var_c(c, base) {
             c.err_pos = node.kids[0].pos
@@ -532,11 +538,13 @@ fn infer(c: Checker, node: Node) -> str {
         }
         if node.kids[1].kind != "missing" {
             let start = infer(c, node.kids[1])
+            reject_void(c, start, node.kids[1].pos)
             c.err_pos = node.kids[1].pos
             expect_ty(c, "slice start", "int", start)
         }
         if node.kids[2].kind != "missing" {
             let stop = infer(c, node.kids[2])
+            reject_void(c, stop, node.kids[2].pos)
             c.err_pos = node.kids[2].pos
             expect_ty(c, "slice end", "int", stop)
         }
@@ -558,6 +566,7 @@ fn infer(c: Checker, node: Node) -> str {
                 + replace(c.enums[base], " ", ", ") + ")")
         }
         let base = infer(c, node.kids[0])
+        reject_void(c, base, node.kids[0].pos)
         let optional = is_optional_ty(base)
         let record = optional ? substr(base, 0, len(base) - 1) : base
         if kind == "opt-field" {
@@ -608,17 +617,20 @@ fn infer(c: Checker, node: Node) -> str {
         reject_void(c, ty, node.kids[0].pos)
         if op == "!" {
             if known(ty) && ty != "bool" {
+                c.err_pos = node.pos
                 check_fail(c, "cannot apply '!' to " + ty)
             }
             return "bool"
         }
         if op == "~" {
             if known(ty) && ty != "int" {
+                c.err_pos = node.pos
                 check_fail(c, "cannot apply '~' to " + ty)
             }
             return "int"
         }
         if known(ty) && ty != "int" && ty != "float" {
+            c.err_pos = node.pos
             check_fail(c, "cannot apply '-' to " + ty)
         }
         return ty
@@ -701,6 +713,7 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "call-expr" {
         let callee = infer(c, node.kids[0])
+        reject_void(c, callee, node.kids[0].pos)
         if starts_with(callee, "fn(") {
             return check_fn_value_call(c, "function value", callee,
                 node, 1)
@@ -720,6 +733,7 @@ fn infer(c: Checker, node: Node) -> str {
     if kind == "method" || kind == "opt-method" {
         let method = word_at(node.text, 1)
         let base = infer(c, node.kids[0])
+        reject_void(c, base, node.kids[0].pos)
         let record = is_optional_ty(base) ? substr(base, 0, len(base) - 1) : base
         let optional_call = kind == "opt-method"
             || word_at(node.text, 2) == "optional"
@@ -872,14 +886,14 @@ fn infer(c: Checker, node: Node) -> str {
             let call_node = expand_call_spreads(c, node, 1,
                 target, c.fns[target], true,
                 map_has(c.fn_params, target))
-            let arg_types = infer_args(c, call_node, 1, wants)
+
             // Arity names the concrete clone (Box[int].put,
             // Sub.get for an inherited method);
             // instantiation and cannot-infer keep Box.put.
             let display = record + "." + method
             let ret = check_sig_args(c, target, display,
-                c.fns[target], arg_types, true, gen_params,
-                gen_args, call_node, 1)
+                c.fns[target], call_node, 1, true, gen_params,
+                gen_args, wants, "")
             if target == "HttpRouter.add"
                 && len(node.kids) > 3 {
                 let router_path = race_path(node.kids[0])
@@ -932,10 +946,12 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "await" {
         let ty = infer(c, node.kids[0])
+        reject_void(c, ty, node.kids[0].pos)
         if starts_with(ty, "Future[") && ends_with(ty, "]") {
             return substr(ty, 7, len(ty) - 1)
         }
         if known(ty) {
+            c.err_pos = node.kids[0].pos
             check_fail(c, "await needs a Future[T], got " + ty)
         }
         return "unknown"
@@ -987,6 +1003,7 @@ fn infer(c: Checker, node: Node) -> str {
         let variable = kind == "comprehension" ? header_rest(node)
             : word_at(node.text, 2)
         let source = infer(c, node.kids[1])
+        reject_void(c, source, node.kids[1].pos)
         if known(source) && !is_array_ty(source)
             && !is_map_ty(source) && !has_type_var_c(c, source) {
             c.err_pos = node.kids[1].pos
@@ -999,12 +1016,30 @@ fn infer(c: Checker, node: Node) -> str {
             ? elem_ty(source)
             : is_map_ty(source) ? "str" : "unknown")
         c.bind_pos = saved_bind_pos
+        // Rust checks the filter before the projection.
+        if node.kids[2].kind != "missing" {
+            let filter_ty = infer(c, node.kids[2])
+            reject_void(c, filter_ty, node.kids[2].pos)
+            c.err_pos = node.kids[2].pos
+            expect_ty(c, kind == "comprehension" ? "comprehension filter"
+                : "reduction filter", "bool", filter_ty)
+        }
         let proj_want = kind == "comprehension"
             && is_array_ty(expected) ? elem_ty(expected) : expected
         let proj = infer_expect(c, node.kids[0], proj_want)
-        if node.kids[2].kind != "missing" {
-            expect_ty(c, kind == "comprehension" ? "comprehension filter"
-                : "reduction filter", "bool", infer(c, node.kids[2]))
+        reject_void(c, proj, node.kids[0].pos)
+        if kind == "comprehension" && starts_with(proj, "(")
+            && !has_type_var_c(c, proj) {
+            c.err_pos = node.kids[0].pos
+            check_fail(c, "comprehension cannot produce tuples; "
+                + "use a record")
+        }
+        if kind == "reduce" && known(proj)
+            && proj != "int" && proj != "float"
+            && !has_type_var_c(c, proj) {
+            c.err_pos = node.kids[0].pos
+            check_fail(c, "reduction value: expected int or "
+                + "float, got " + proj)
         }
         env_restore(c, mark)
         return kind == "comprehension" ? "[" + proj + "]" : proj

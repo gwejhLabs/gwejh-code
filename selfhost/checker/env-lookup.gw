@@ -806,11 +806,18 @@ fn check_fn_value_call(c: Checker, label: str, fn_ty: str,
         }
         si += 1
     }
-    let arg_types = infer_args(c, node, start, params)
+    // Infer and check left to right, like Rust.
     let i = 0
     while i < len(params) {
-        c.err_pos = node.kids[start + i].pos
-        expect_ty(c, "argument", params[i], arg_types[i])
+        let kid = node.kids[start + i]
+        let want = params[i]
+        if want != "" && has_type_var_c(c, want) { want = "" }
+        let arg_ty = infer_expect(c, kid, want)
+        if arg_ty == "void" {
+            check_fail(c, "cannot use void as a value")
+        }
+        c.err_pos = kid.pos
+        expect_ty(c, "argument", params[i], arg_ty)
         i += 1
     }
     return substr(fn_ty, arrow + 4, len(fn_ty))

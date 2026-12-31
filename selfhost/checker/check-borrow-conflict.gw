@@ -275,6 +275,20 @@ fn check_stmt(c: Checker, node: Node) -> void {
             return
         }
         let target_ty = infer(c, node.kids[0])
+        if node.kids[0].kind == "index" {
+            // Only a map entry can be assigned into; array,
+            // bytes, str and tuple elements are immutable.
+            // Judged after the target (container and index)
+            // and before the value, like Rust.
+            let container_ty = infer(c, node.kids[0].kids[0])
+            if known(container_ty) && !is_map_ty(container_ty)
+                && !has_type_var_c(c, container_ty) {
+                c.err_pos = node.kids[0].pos
+                check_fail(c, "cannot assign into " + container_ty
+                    + "; arrays and bytes are immutable, use "
+                    + "append and assign the result back")
+            }
+        }
         if op == "" {
             let value_ty = infer_expect(c, node.kids[1], target_ty)
             reject_void(c, value_ty, node.kids[1].pos)
@@ -413,6 +427,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
     }
     if kind == "for" {
         let source = infer(c, node.kids[0])
+        reject_void(c, source, node.kids[0].pos)
         let bound = "unknown"
         if is_array_ty(source) { bound = elem_ty(source) }
         if is_map_ty(source) { bound = "str" }
@@ -437,6 +452,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
     }
     if kind == "for-pair" {
         let source = infer(c, node.kids[0])
+        reject_void(c, source, node.kids[0].pos)
         let first = "unknown"
         let second = "unknown"
         if is_array_ty(source) {
