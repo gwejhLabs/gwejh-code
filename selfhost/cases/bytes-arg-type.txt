@@ -1,0 +1,1 @@
+'bytes' expects str, got int

@@ -1,0 +1,4 @@
+record P { x: int, fn get() -> int = self.x }
+let p: P? = P{x: 1}
+fn any[T](v: T) -> int = v.foo()
+print(p?.x, p?.get(), channel[int]())

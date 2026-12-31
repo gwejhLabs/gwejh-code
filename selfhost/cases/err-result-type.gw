@@ -1,0 +1,2 @@
+let x = err(1)
+print(x + 1)

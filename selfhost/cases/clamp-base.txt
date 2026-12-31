@@ -1,0 +1,1 @@
+clamp expects int or float, got str

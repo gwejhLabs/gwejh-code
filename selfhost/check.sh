@@ -6,7 +6,8 @@
 #    on the fixture, all examples, the guide, game, and selfhost files.
 # 3. checker.gw must agree with `gw check`: subset files pass,
 #    error cases in selfhost/cases/ are rejected by both with the
-#    same core message (first line of cases/<name>.txt), and relative
+#    same core message (first line of cases/<name>.txt), accepted
+#    cases in selfhost/ok-cases/ pass both, and relative
 #    multi-file imports are followed transitively; known std: and
 #    pkg: from .gw-packages are accepted, cycles load once like
 #    the Rust compiler, missing imports rejected.
@@ -115,6 +116,13 @@ for f in selfhost/cases/*.gw; do
         echo "checker.gw must reject $f" >&2; exit 1
     fi
     grep -qF "$want" /tmp/gw-check-gw.txt
+    count=$((count + 1))
+done
+
+for f in selfhost/ok-cases/*.gw; do
+    ./gw check "$f"
+    ./gw run selfhost/checker.gw -- "$f" > /tmp/gw-check-out.txt
+    grep -qx 'ok' /tmp/gw-check-out.txt
     count=$((count + 1))
 done
 

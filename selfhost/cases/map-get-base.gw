@@ -1,0 +1,1 @@
+print(map_get(1, "a", 2))
