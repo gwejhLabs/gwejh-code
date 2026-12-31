@@ -196,6 +196,7 @@ fn wasm_program(entry_path: str) -> str {
     let empty_enums: [WasmEnum] = []
     let empty_ints: [int] = []
     let empty_bools: [bool] = []
+    let empty_memo: {str: str} = {}
     let ctx = WasmCtx{fns: empty_fns, consts: empty_consts,
         records: empty_records, enums: empty_enums,
         scope_names: empty_strs, scope_types: empty_strs,
@@ -214,7 +215,9 @@ fn wasm_program(entry_path: str) -> str {
         fin_loops: empty_ints, fin_exc: empty_ints,
         exc_types: empty_strs,
         host_imports: empty_strs, cur_fn: "",
-        exc_suppress: 0, spawn_types: empty_strs}
+        exc_suppress: 0, spawn_types: empty_strs,
+        infer_memo: empty_memo, infer_scope_key: "",
+        infer_scope_dirty: true}
     let toplevel: [Node] = []
     let has_toplevel = false
     // Generic record templates first, so a field or parameter

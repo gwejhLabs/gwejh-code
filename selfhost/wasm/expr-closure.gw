@@ -343,6 +343,7 @@ fn wasm_resolve_lambda_ret(ctx: WasmCtx, func: WasmFn) -> void {
     ctx.scope_types = saved_types
     ctx.scope_wat = saved_wat
     ctx.scope_cells = saved_cells
+    ctx.infer_scope_dirty = true
 }
 
 // Names assigned anywhere in a tree, expanding nested

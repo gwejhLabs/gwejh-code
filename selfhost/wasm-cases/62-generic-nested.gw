@@ -1,0 +1,25 @@
+// Deeply nested generic calls: inference used to double its
+// work at every level (resolving the generic target infers
+// the argument, then checking the call infers it again), so
+// depth 14 already took seconds and depth 20 hung. Memoized
+// inference keeps this polynomial; the wrapped type stays
+// under the E216 emit depth limit of 20. Superset case:
+// `gw wasm` refuses generics, so check-wasm.sh compares
+// against `gw run`.
+fn identity[T](x: T) -> T = x
+
+record Box[T] {
+    value: T,
+    fn map[U](f: fn(T) -> U) -> Box[U] {
+        return Box[U]{value: f(self.value)}
+    }
+}
+
+fn wrap[T](x: T) -> Box[T] = Box[T]{value: x}
+
+print(identity(identity(identity(identity(identity(identity(identity(identity(identity(identity(identity(identity(identity(identity(identity(identity(identity(identity(identity(identity(1)))))))))))))))))))))
+print(identity(identity(identity(identity("hi")))))
+let boxed = wrap(wrap(wrap(wrap(wrap(wrap(wrap(wrap(wrap(wrap(wrap(wrap(wrap(wrap(wrap(wrap(2))))))))))))))))
+print(boxed.value.value.value.value.value.value.value.value.value.value.value.value.value.value.value.value)
+let b = Box[int]{value: 3}
+print(b.map(fn(x: int) -> int = x + 1).map(fn(x: int) -> int = x + 1).map(fn(x: int) -> int = x + 1).map(fn(x: int) -> int = x + 1).map(fn(x: int) -> int = x + 1).map(fn(x: int) -> int = x + 1).map(fn(x: int) -> int = x + 1).map(fn(x: int) -> int = x + 1).value)
