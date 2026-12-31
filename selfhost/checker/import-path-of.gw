@@ -31,14 +31,85 @@ fn check_canon_path(path: str) -> str {
     return path_clean(path_join(cwd(), path))
 }
 
+// 1-based line and column of a byte offset, counting Unicode
+// code points in the column like src/diagnostic.rs. Returns
+// [line, column].
+fn check_parse_line_col(source: str, byte_pos: int) -> [int] {
+    let line = 1
+    let col = 1
+    let i = 0
+    let byte_at = 0
+    while i < len(source) && byte_at < byte_pos {
+        let ch = substr(source, i, i + 1)
+        let code = ord(ch)
+        if code < 128 {
+            byte_at += 1
+        } else if code < 2048 {
+            byte_at += 2
+        } else if code < 65536 {
+            byte_at += 3
+        } else {
+            byte_at += 4
+        }
+        if ch == "\n" {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+        i += 1
+    }
+    return [line, col]
+}
+
+// The Rust code for a parser/lexer message: lexical failures
+// are E_LEX, mixing top-level statements with fn main is
+// E_MAIN, everything else from the parser is E_PARSE.
+fn check_parse_code(msg: str) -> str {
+    if starts_with(msg, "unterminated string")
+        || starts_with(msg, "unexpected character")
+        || starts_with(msg, "unknown escape") {
+        return "E_LEX"
+    }
+    if starts_with(msg, "use either top-level") {
+        return "E_MAIN"
+    }
+    return "E_PARSE"
+}
+
+// Report a parse failure exactly as the Rust CLI does:
+// "path:line:column CODE message". module.text carries
+// "parse error at byte N: message" from parselib.gw; the
+// byte offset becomes a code-point column here.
+fn check_report_parse_error(path: str, source: str,
+module: Node) -> void {
+    let marker = "parse error at byte "
+    let offset = 0
+    let message = module.text
+    if starts_with(module.text, marker) {
+        let tail = substr(module.text, len(marker),
+            len(module.text))
+        let colon = index_of(tail, ": ")
+        if colon > 0 {
+            let parsed = parse_int_try(substr(tail, 0, colon))
+            if len(parsed) == 1 { offset = parsed[0] }
+            message = substr(tail, colon + 2, len(tail))
+        }
+    }
+    let pos = check_parse_line_col(source, offset)
+    print(path + ":" + str(pos[0]) + ":" + str(pos[1]) + " "
+        + check_parse_code(message) + " " + message)
+    exit(1)
+}
+
 fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
     let canon = check_canon_path(path)
     if canon in loader.stack { return }
     if canon in loader.done { return }
-    let module = parse_module_text(read_file(path))
+    let source = read_file(path)
+    let module = parse_module_text(source)
     if module.kind == "error" {
-        print(path + ": " + module.text)
-        exit(1)
+        check_report_parse_error(path, source, module)
     }
     loader.stack = append(loader.stack, canon)
     for node in module.kids {

@@ -160,7 +160,7 @@ fn gwc_module_has_main(module: Node) -> bool {
 // missing-main rule the checker subset does not enforce
 // (unless --lib), then the checker itself, which prints
 // its own rejection and exits 1. A parse error is left
-// for the checker to report in its established shape.
+// for the checker to report in the Rust diagnostic shape.
 // Only the internal check-internal command and emit-c
 // call this directly; the public check command converts
 // the report (see gwc_cmd_check).
@@ -214,8 +214,9 @@ code: str, message: str) -> str {
 // message] (line/column as text), from the raw checker
 // report of a subprocess run: either "error:
 // CODE@byte: message" (a type error, an import error,
-// or the missing-main rule) or "path: parse error at
-// byte N: message". The byte offset is in the entry
+// or the missing-main rule) or the Rust-shaped parse
+// report "path:line:column E_PARSE message" (E_LEX and
+// E_MAIN likewise). The byte offset is in the entry
 // source for type errors; the checker subset does not
 // say which imported file a type error came from, so the
 // entry label and source are used there, while a parse
@@ -251,23 +252,38 @@ temp_path: str, report: str) -> [str] {
             }
         }
     }
-    let marker = ": parse error at byte "
-    let at_pos = index_of(line, marker)
-    if at_pos > 0 {
-        let file = substr(line, 0, at_pos)
-        let parts = gwc_parse_error_parts(
-            substr(line, at_pos + 2, len(line)))
-        if len(parts) == 2 {
-            let file_source = source
-            if file == temp_path {
-                file = label
-            } else if is_file(file) {
-                file_source = gwc_strip_bom(read_file(file))
+    // Parse report: "path:line:column CODE message", where
+    // CODE is E_PARSE, E_LEX, or E_MAIN. Split at the code,
+    // then take the last two colon-separated fields before
+    // it as line and column, so a path holding colons still
+    // parses. A temp entry path becomes the label.
+    for code in ["E_PARSE", "E_LEX", "E_MAIN"] {
+        let marker = " " + code + " "
+        let at_pos = index_of(line, marker)
+        if at_pos > 0 {
+            let head = substr(line, 0, at_pos)
+            let message = substr(line, at_pos + len(marker),
+                len(line))
+            let col_at = -1
+            let line_at = -1
+            let i = 0
+            while i < len(head) {
+                if substr(head, i, i + 1) == ":" {
+                    line_at = col_at
+                    col_at = i
+                }
+                i += 1
             }
-            let pos = gwc_diag_line_col(file_source,
-                parse_int_try(parts[0])[0])
-            return [file, str(pos[0]), str(pos[1]),
-                "E_PARSE", parts[1]]
+            if line_at > 0 && col_at > line_at + 1 {
+                let file = substr(head, 0, line_at)
+                let line_no = substr(head, line_at + 1, col_at)
+                let column = substr(head, col_at + 1, len(head))
+                if len(parse_int_try(line_no)) == 1
+                    && len(parse_int_try(column)) == 1 {
+                    if file == temp_path { file = label }
+                    return [file, line_no, column, code, message]
+                }
+            }
         }
     }
     return [label, "1", "1", "E_CLI", trim(report)]

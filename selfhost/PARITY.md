@@ -65,6 +65,37 @@ builds get no optimization, section garbage collection,
 or stripping. The lane records that fed earlier merges
 follow.
 
+Lane gw188-parser record (2026-12-31, base `36fd26e`, the
+1.8.5 tree; not merged, not released, seed not refreshed):
+checker.gw parse failures print the Rust diagnostic line
+exactly (`path:line:column E_PARSE message`, code-point
+columns; `E_LEX` for lexical failures and `E_MAIN` for
+top-level statements mixed with `fn main`), including an
+imported file naming itself, and the gwc check conversion
+reads that shape back for plain and `--json` output. The
+parser no longer loops on a match guard (`case 1 if ...`):
+the match, enum, interface, record-literal, and map loops
+stop once an error is recorded, as the block and list loops
+already did. Declaration-anchored errors (empty
+record/enum/interface, import and extern shape, a match
+without a case, top-level/`fn main`, integer and float
+literal range, template `${...}` bounds) report at the
+Rust position, and the expected-type, extern, try/catch,
+and unexpected-character messages match word for word. A
+differential probe of 82 broken programs against
+`gw check` matches the full line and exit code on 78; the
+rest are a template-fragment sub-error the Rust parser
+reports at 1:1, the parser depth limit (200 here, 48 in
+Rust), a record literal the Rust parser reads as a variable
+plus map (a type error, not a parse error), and one case
+both accept. `sh selfhost/check.sh` passes (parser 151
+files, parse diagnostics exact, checker 326 cases, emit
+corpus 127 positive and 33 negative, fixed point),
+`sh selfhost/check-driver.sh` passes (26 cases, match
+guard and lex error check/`--json` included), and
+`sh selfhost/check-tools.sh` passes (LSP diagnostics
+193/193).
+
 Lane gw185-a record (2026-12-31, base `f015150`, the 1.8.3
 tree; not merged, not released, seed not refreshed):
 channel `try_recv`/`recv_timeout`/`select_recv` over tuple

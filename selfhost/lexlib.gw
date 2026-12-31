@@ -100,6 +100,7 @@ fn lex_tokens(src: str) -> [Token] {
             let chunk = i
             let closed = false
             let bad_escape = ""
+            let bad_escape_pos = start
             while i < n && !closed {
                 let c = data[i]
                 if c == 34 {
@@ -118,7 +119,12 @@ fn lex_tokens(src: str) -> [Token] {
                         else if e == 48 { value += chr(0) }
                         else if e == 34 { value += "\"" }
                         else if e == 92 { value += "\\" }
-                        else { bad_escape = str(data[i + 1:i + 2]) }
+                        else {
+                            if bad_escape == "" {
+                                bad_escape = str(data[i + 1:i + 2])
+                                bad_escape_pos = i
+                            }
+                        }
                         i += 2
                     }
                     chunk = i
@@ -128,7 +134,7 @@ fn lex_tokens(src: str) -> [Token] {
                 }
             }
             if bad_escape != "" {
-                tok_push(toks, tok("error", "unknown escape `\\" + bad_escape + "`", start, tok_line))
+                tok_push(toks, tok("error", "unknown escape `\\" + bad_escape + "`", bad_escape_pos, tok_line))
                 return tok_finish(toks)
             }
             if !closed {
@@ -154,7 +160,7 @@ fn lex_tokens(src: str) -> [Token] {
                 tok_push(toks, tok("op", str(data[i:i + 1]), start, tok_line))
                 i += 1
             } else {
-                tok_push(toks, tok("error", "unexpected character", start, tok_line))
+                tok_push(toks, tok("error", "unexpected character `" + str(data[i:i + 1]) + "`", start, tok_line))
                 return tok_finish(toks)
             }
         }

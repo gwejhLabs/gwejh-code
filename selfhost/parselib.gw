@@ -10,7 +10,7 @@
 // rest), lambda, template strings, comprehension, reduce, pipe, ??, ?.,
 // spread, slice, match, if-let/if-ok, destructuring.
 // Not yet: the compiler's exact depth limits (200 here, 48/128 in Rust),
-// error messages do not always match word for word, and imports are
+// some error positions inside template fragments, and imports are
 // only recorded, not followed (same as `gw ast`).
 
 import "lexlib.gw"
@@ -78,6 +78,15 @@ fn fail(p: Parser, msg: str) -> Node {
         p.err = "parse error at byte " + str(peek(p).pos + p.pos_offset) + ": " + msg
     }
     return nd(p, "error", "error")
+}
+// Failure anchored at an earlier byte offset, where the Rust
+// parser reports a declaration-level error at the declaration
+// (or literal) start instead of the current token.
+fn fail_at(p: Parser, pos: int, msg: str) -> Node {
+    if p.err == "" {
+        p.err = "parse error at byte " + str(pos) + ": " + msg
+    }
+    return nd_at(pos, "error", "error")
 }
 fn expect(p: Parser, text: str) -> bool {
     if eat(p, text) { return true }
@@ -164,7 +173,7 @@ fn parse_type(p: Parser) -> str {
                 base = base + "[" + join(args, ",") + "]"
             }
         } else {
-            fail(p, "expected a type")
+            fail(p, "expected type: int, float, bool, str, bytes, [type], {str: type}, (type, type), fn(type) -> type, type?, a record/enum name or void")
             return ""
         }
     }
@@ -189,7 +198,7 @@ fn parse_type(p: Parser) -> str {
 // ---- literal ----
 fn strip_underscores(text: str) -> str = replace(text, "_", "")
 
-fn parse_int_text(p: Parser, text: str) -> int {
+fn parse_int_text(p: Parser, text: str, pos: int) -> int {
     let clean = strip_underscores(text)
     let data = bytes(clean)
     let radix = 10
@@ -210,11 +219,11 @@ fn parse_int_text(p: Parser, text: str) -> int {
         else if b >= 97 && b <= 102 { digit = b - 87 }
         else if b >= 65 && b <= 70 { digit = b - 55 }
         else {
-            fail(p, "invalid integer literal")
+            fail_at(p, pos, "invalid integer literal")
             return 0
         }
         if value > (9223372036854775807 - digit) / radix {
-            fail(p, "integer exceeds signed 64-bit range")
+            fail_at(p, pos, "integer exceeds signed 64-bit range")
             return 0
         }
         value = value * radix + digit
@@ -223,7 +232,7 @@ fn parse_int_text(p: Parser, text: str) -> int {
     return value
 }
 
-fn parse_float_text(p: Parser, text: str) -> float {
+fn parse_float_text(p: Parser, text: str, pos: int) -> float {
     let clean = strip_underscores(text)
     // Guard runtime float() from overflow: exponent above 308 is surely inf.
     let epos = index_of(clean, "e")
@@ -231,7 +240,7 @@ fn parse_float_text(p: Parser, text: str) -> float {
     if epos >= 0 {
         let exp = int(substr(clean, epos + 1, len(clean)))
         if exp > 308 {
-            fail(p, "float literal out of range")
+            fail_at(p, pos, "float literal out of range")
             return 0.0
         }
     }
@@ -522,7 +531,7 @@ fn parse_statement_inner(p: Parser) -> Node {
         let node = nd(p, "try", "try")
         for stmt in parse_block(p) { add(node, stmt) }
         if !at_name(p, "catch") {
-            return fail(p, "try block needs catch")
+            return fail(p, "try block needs `catch (e) { ... }`")
         }
         p.i += 1
         expect(p, "(")
@@ -610,13 +619,16 @@ fn parse_statement_inner(p: Parser) -> Node {
         add(node, otherwise)
         return node
     }
-    if eat(p, "match") {
-        let node = nd(p, "match", "match")
+    if at(p, "match") {
+        let match_pos = peek(p).pos + p.pos_offset
+        p.i += 1
+        let node = nd_at(match_pos, "match", "match")
         add(node, parse_expr(p, 0))
         expect(p, "{")
         let cases = 0
         let otherwise = nd(p, "else", "else")
         while !eat(p, "}") {
+            if p.err != "" { break }
             if peek(p).kind == "end" {
                 return fail(p, "expected `}` to close match")
             }
@@ -632,8 +644,9 @@ fn parse_statement_inner(p: Parser) -> Node {
             }
             eat(p, ",")
         }
-        if cases == 0 {
-            return fail(p, "match needs at least one case")
+        if cases == 0 && p.err == "" {
+            return fail_at(p, match_pos,
+                "match needs at least one case")
         }
         add(node, otherwise)
         return node
@@ -723,7 +736,8 @@ fn parse_template(p: Parser, value: str, pos: int) -> Node {
                 j += 1
             }
             if depth != 0 {
-                return fail(p, "unterminated $" + "{...} in string")
+                return fail_at(p, pos + 1 + i + p.pos_offset,
+                    "unterminated $" + "{...} in string")
             }
             let fragment = str(data[frag_start:j])
             let sub = Parser{toks: lex_tokens(fragment), i: 0,
@@ -737,7 +751,9 @@ fn parse_template(p: Parser, value: str, pos: int) -> Node {
                 return node
             }
             if peek(sub).kind != "end" {
-                return fail(p, "bad expression in $" + "{...}")
+                return fail_at(p,
+                    pos + 1 + frag_start + p.pos_offset,
+                    "bad expression in $" + "{...}")
             }
             p.lambda_count = sub.lambda_count
             p.lambdas = sub.lambdas
@@ -765,9 +781,6 @@ start_pos: int) -> Node {
     let items = 0
     while !eat(p, end) {
         if p.err != "" { return node }
-        if peek(p).kind == "end" {
-            return fail(p, "expected `" + end + "`")
-        }
         let spread_pos = peek(p).pos + p.pos_offset
         let spread = eat(p, "...")
         let item = parse_expr(p, 0)
@@ -828,6 +841,7 @@ start_pos: int) -> Node {
     let node = nd_at(start_pos, "record-lit",
         "record-lit " + name)
     while !eat(p, "}") {
+        if p.err != "" { return node }
         if peek(p).kind == "end" {
             return fail(p, "expected `}`")
         }
@@ -848,9 +862,7 @@ fn parse_map_literal(p: Parser, start_pos: int) -> Node {
     // `{` was already consumed by the caller.
     let node = nd_at(start_pos, "map", "map")
     while !eat(p, "}") {
-        if peek(p).kind == "end" {
-            return fail(p, "expected `}`")
-        }
+        if p.err != "" { return node }
         let entry = nd(p, "entry", "entry")
         add(entry, parse_expr(p, 0))
         expect(p, ":")
@@ -874,11 +886,11 @@ fn parse_prefix(p: Parser) -> Node {
     p.i += 1
     if t.kind == "int" {
         return nd_at(t.pos + p.pos_offset, "int",
-            "int " + str(parse_int_text(p, t.text)))
+            "int " + str(parse_int_text(p, t.text, t.pos + p.pos_offset)))
     }
     if t.kind == "float" {
         let node = nd_at(t.pos + p.pos_offset, "float",
-            "float " + str(parse_float_text(p, t.text)))
+            "float " + str(parse_float_text(p, t.text, t.pos + p.pos_offset)))
         node.raw = strip_underscores(t.text)
         return node
     }
@@ -1226,7 +1238,7 @@ fn parse_module_text(src: str) -> Node {
                 imports = append(imports, nd_at(decl_pos,
                     "import", "import " + escape_str(t.value)))
             } else {
-                fail(p, "import needs a string path")
+                fail_at(p, decl_pos, "import needs a string path")
             }
         } else if at(p, "extern") {
             p.i += 1
@@ -1236,7 +1248,7 @@ fn parse_module_text(src: str) -> Node {
                 p.i += 1
             }
             if !eat(p, "fn") {
-                fail(p, "extern needs `fn`")
+                fail_at(p, decl_pos, "extern needs `fn`, as in extern \"m\" fn sqrt(x: float) -> float")
             } else {
                 let name = parse_name(p)
                 let node = nd_at(decl_pos, "extern",
@@ -1251,7 +1263,8 @@ fn parse_module_text(src: str) -> Node {
                     add(node, param)
                 }
                 if has_default {
-                    fail(p, "extern functions cannot have defaults")
+                    fail_at(p, decl_pos,
+                        "extern functions cannot have defaults")
                 }
                 let ret = "void"
                 if eat(p, "->") { ret = parse_type(p) }
@@ -1275,6 +1288,7 @@ fn parse_module_text(src: str) -> Node {
             expect(p, "{")
             let variants: [str] = []
             while !eat(p, "}") {
+                if p.err != "" { break }
                 if peek(p).kind == "end" {
                     fail(p, "expected `}` to close enum")
                     break
@@ -1283,7 +1297,8 @@ fn parse_module_text(src: str) -> Node {
                 eat(p, ",")
             }
             if len(variants) == 0 && p.err == "" {
-                fail(p, "an enum needs at least one variant")
+                fail_at(p, decl_pos,
+                    "an enum needs at least one variant")
             }
             enums = append(enums, nd_at(decl_pos, "enum",
                 "enum " + name + " " + join(variants, " ")))
@@ -1295,6 +1310,7 @@ fn parse_module_text(src: str) -> Node {
             let node = nd_at(decl_pos, kind, kind + " " + name)
             let methods: [Node] = []
             while !eat(p, "}") {
+                if p.err != "" { break }
                 if peek(p).kind == "end" {
                     fail(p, "expected `}` to close interface")
                     break
@@ -1325,6 +1341,10 @@ fn parse_module_text(src: str) -> Node {
                 add(node, nd(p, "method", "method " + method_name))
                 eat(p, ",")
                 eat(p, ";")
+            }
+            if len(methods) == 0 && p.err == "" {
+                fail_at(p, decl_pos,
+                    "an interface needs at least one method")
             }
             records = append(records, node)
             for method in methods { functions = append(functions, method) }
@@ -1401,7 +1421,8 @@ fn parse_module_text(src: str) -> Node {
                 eat(p, ",")
             }
             if field_count == 0 && index_of(suffix, "extends") < 0 && p.err == "" {
-                fail(p, "a record needs at least one field")
+                fail_at(p, decl_pos,
+                    "a record needs at least one field")
             }
             records = append(records, node)
             for method in methods { functions = append(functions, method) }
@@ -1413,7 +1434,7 @@ fn parse_module_text(src: str) -> Node {
             top = append(top, parse_statement(p))
         }
         if has_main && len(top) > 0 && p.err == "" {
-            fail(p, "use either top-level statements or `fn main`, not both")
+            fail_at(p, decl_pos, "use either top-level statements or `fn main`, not both")
         }
     }
     if p.err != "" {
