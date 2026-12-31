@@ -173,6 +173,7 @@
 
 import "parselib.gw"
 import "checker/Checker.gw"
+import "checker/std-origins.gw"
 import "checker/env-lookup.gw"
 import "checker/infer.gw"
 import "checker/infer-binary.gw"
@@ -1966,7 +1967,7 @@ fn gwc_material_walk(mat: GwcMaterial, path: str) -> void {
     let content = read_file(path)
     mat.text = mat.text + chr(1) + "file" + chr(1) + canon
         + chr(1) + str(len(content)) + chr(1) + content
-    let module = parse_module_text(content)
+    let module = parse_module_text(lex_strip_bom(content))
     if module.kind == "error" { mat.ok = false; return }
     for kid in module.kids {
         if kid.kind != "import" { continue }
@@ -3010,7 +3011,7 @@ fn main() {
                 print("error: cannot read '" + file + "'")
                 exit(1)
             }
-            source = read_file(file)
+            source = lex_strip_bom(read_file(file))
         }
         let toks = lex_tokens(source)
         for t in toks {

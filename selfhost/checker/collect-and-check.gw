@@ -81,7 +81,11 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     let empty_report_declared: {str: str} = {}
     let empty_report_used: {str: str} = {}
     let empty_report_pos: {str: str} = {}
+    let empty_report_files: {str: str} = {}
+    let empty_report_sources: {str: str} = {}
     let empty_race_summaries: {str: str} = {}
+    let empty_std_origins: {str: str} = {}
+    let empty_std_origin_order: [str] = []
     let empty_closure_env: {str: str} = {}
     let empty_path_closures: {str: str} = {}
     let c = Checker{fns: empty_fns, records: empty_records,
@@ -100,9 +104,12 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         in_body: false, report_declared: empty_report_declared,
         report_used: empty_report_used,
         report_pos: empty_report_pos,
+        report_files: empty_report_files,
+        report_sources: empty_report_sources,
         walk_direct: empty_provided, walk_edges: empty_provided,
         record_params: empty_params, fn_params: empty_params,
-        field_defaults: empty_defaults, err_pos: 0, bind_pos: 0,
+        field_defaults: empty_defaults, err_pos: 0,
+        err_file: "", err_source: "", bind_pos: 0,
         fn_nodes: empty_fn_nodes, inst_queue: empty_inst_queue,
         inst_done: empty_inst_done, inst_bytes: 0,
         subst_params: empty_names,
@@ -111,6 +118,8 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         throw_frames: empty_inst_queue,
         loop_frames: empty_inst_queue,
         fn_nodes_all: empty_fn_nodes,
+        std_origins: empty_std_origins,
+        std_origin_order: empty_std_origin_order,
         race_summaries: empty_race_summaries,
         env_closures: empty_inst_queue,
         closure_env: empty_closure_env,
@@ -122,7 +131,28 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     // modul|record:Nama|field=tipe;... untuk record std beserta
     // method-nya (Nama.method). retry generik: parameter konkret
     // dicek, work dan hasil unknown.
-    let std_table = "std:queue|Queue.push|void;self\tQueue;text\tstr\nstd:queue|Queue.pop|str?;self\tQueue\nstd:queue|Queue.size|int;self\tQueue\nstd:queue|Queue.empty|bool;self\tQueue\nstd:queue|queue_new|Queue\nstd:set|StrSet.add|void;self\tStrSet;text\tstr\nstd:set|StrSet.has|bool;self\tStrSet;text\tstr\nstd:set|StrSet.del|bool;self\tStrSet;text\tstr\nstd:set|StrSet.size|int;self\tStrSet\nstd:set|set_new|StrSet\nstd:http|http_get|str!;url\tstr;timeout_ms\tint\nstd:http|http_post|str!;url\tstr;body\tstr;content_type\tstr;timeout_ms\tint\nstd:http|http_body|str;response\tstr\nstd:http|http_status|int;response\tstr\nstd:http|http_serve|int;port\tint;handler\tfn(str, str) -> str;max_requests\tint\nstd:http|http_reply|HttpReply;status\tint;body\tstr\nstd:http|http_json_reply|HttpReply;status\tint;body\tstr\nstd:http|http_path_only|str;target\tstr\nstd:http|http_query_parse|{str: str};target\tstr\nstd:http|http_header|str;raw\tstr;name\tstr\nstd:http|http_route_match|[{str: str}];pattern\tstr;path\tstr\nstd:http|HttpRouter.add|bool;self\tHttpRouter;method\tstr;pattern\tstr;handler\tfn({str: str}, {str: str}, str, str) -> HttpReply\nstd:http|HttpRouter.dispatch|HttpReply;self\tHttpRouter;method\tstr;target\tstr;body\tstr;headers\tstr\nstd:http|HttpRouter.serve|int;self\tHttpRouter;port\tint;max_requests\tint\nstd:http|http_router_new|HttpRouter\nstd:http|http_sched_response|str;reply\tHttpReply\nstd:http|http_sched_close|bool;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn}\nstd:http|http_sched_flush|int;reactor\tint;conn\tHttpSchedConn\nstd:http|http_sched_queue|int;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn};response\tstr;drain_after\tint\nstd:http|http_sched_dispatch|int;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn};dispatch\tfn(str, str, str, str) -> HttpReply\nstd:http|http_sched_head|int;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn};dispatch\tfn(str, str, str, str) -> HttpReply\nstd:http|http_sched_eof|int;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn};dispatch\tfn(str, str, str, str) -> HttpReply;empty_ok\tbool\nstd:http|http_sched_readable|int;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn};dispatch\tfn(str, str, str, str) -> HttpReply;empty_ok\tbool\nstd:http|http_sched_serve|int;port\tint;dispatch\tfn(str, str, str, str) -> HttpReply;max_requests\tint;empty_ok\tbool\nstd:http|record:HttpSchedConn|fd=int;buf=str;head=str\t;body=str\t;method=str\t;target=str\t;out=bytes;out_at=int\t;state=int\t;deadline=int\t;head_end=int\t;want_body=int\t;discard=int\t;drain_after=int\t;pending=str\t;want_write=bool\t;dead=bool\t\nstd:db|db_load|str;path\tstr\nstd:db|db_get|str;path\tstr;key\tstr;fallback\tstr\nstd:db|db_set|bool;path\tstr;key\tstr;value\tstr\nstd:db|db_del|bool;path\tstr;key\tstr\nstd:db|db_keys|[str];path\tstr\nstd:https|https_get|str!;url\tstr;timeout_ms\tint;max_bytes\tint\nstd:https|https_post|str!;url\tstr;body\tstr;content_type\tstr;timeout_ms\tint;max_bytes\tint\nstd:task|TaskQueue.push|void;self\tTaskQueue;name\tstr\nstd:task|TaskQueue.next|str?;self\tTaskQueue\nstd:task|TaskQueue.pending|int;self\tTaskQueue\nstd:task|task_queue_new|TaskQueue\nstd:csv|csv_parse|[[str]];text\tstr\nstd:csv|csv_format|str;rows\t[[str]]\nstd:config|config_parse|{str: str};text\tstr\nstd:config|config_get|str;cfg\t{str: str};key\tstr;fallback\tstr\nstd:log|log_line|void;level\tstr;message\tstr\nstd:log|log_info|void;message\tstr\nstd:log|log_warn|void;message\tstr\nstd:log|log_error|void;message\tstr\nstd:log|log_debug|void;message\tstr\nstd:xml|xml_escape|str;text\tstr\nstd:xml|xml_unescape|str;text\tstr\nstd:xml|xml_tag|str;name\tstr;text\tstr\nstd:xml|xml_text|str;xml\tstr;name\tstr\nstd:ws|WsClient.send_text|bool;self\tWsClient;text\tstr\nstd:ws|WsClient.recv_text|str;self\tWsClient;timeout_ms\tint\nstd:ws|WsClient.close|void;self\tWsClient\nstd:ws|ws_connect|WsClient!;host\tstr;port\tint;path\tstr\nstd:ws|ws_serve|int;port\tint;handler\tfn(str) -> str;max_messages\tint\nstd:ws|ws_byte|bytes;n\tint\nstd:ws|ws_sched_frame|bytes;opcode\tint;payload\tbytes\nstd:ws|ws_sched_header|str;raw\tstr;name\tstr\nstd:ws|ws_sched_close|bool;reactor\tint;conn\tWsSchedConn;by_fd\t{str: WsSchedConn}\nstd:ws|ws_sched_flush|int;reactor\tint;conn\tWsSchedConn\nstd:ws|ws_sched_queue|bool;reactor\tint;conn\tWsSchedConn;by_fd\t{str: WsSchedConn};data\tbytes\nstd:ws|ws_sched_fail|int;reactor\tint;conn\tWsSchedConn;by_fd\t{str: WsSchedConn};code\tint\nstd:ws|ws_sched_readable|int;reactor\tint;conn\tWsSchedConn;by_fd\t{str: WsSchedConn};handler\tfn(str) -> str;budget\tint\nstd:ws|record:WsSchedConn|fd=int;buf=bytes;out=bytes;out_at=int\t;state=int\t;deadline=int\t;frag=bytes;frag_op=int\t;close_after_write=bool\t;want_write=bool\t;dead=bool\t\nstd:sql|SqlDb.exec|bool;self\tSqlDb;sql\tstr\nstd:sql|SqlDb.query|[[str]];self\tSqlDb;sql\tstr\nstd:sql|SqlDb.prepare_params|ptr;self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.exec_params|bool;self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.query_params|[[str]];self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.begin|bool;self\tSqlDb\nstd:sql|SqlDb.commit|bool;self\tSqlDb\nstd:sql|SqlDb.rollback|bool;self\tSqlDb\nstd:sql|SqlDb.tx|bool;self\tSqlDb;handler\tfn(SqlDb) -> bool\nstd:sql|SqlDb.last_insert_id|int;self\tSqlDb\nstd:sql|SqlDb.close|void;self\tSqlDb\nstd:sql|sql_open|SqlDb!;path\tstr\nstd:ui|ui_color|str;text\tstr;code\tint\nstd:ui|ui_bold|str;text\tstr\nstd:ui|ui_red|str;text\tstr\nstd:ui|ui_green|str;text\tstr\nstd:ui|ui_yellow|str;text\tstr\nstd:ui|ui_blue|str;text\tstr\nstd:ui|ui_clear|void\nstd:ui|ui_progress|str;done\tint;total\tint;width\tint\nstd:ui|ui_box|str;title\tstr;lines\t[str]\nstd:ui|ui_spinner|str;frame\tint\nstd:ui|ui_table|str;headers\t[str];rows\t[[str]]\nstd:ui|ui_select_render|str;title\tstr;options\t[str];selected\tint\nstd:ui|ui_choose|int;title\tstr;options\t[str]\nstd:ui|ui_confirm|bool;prompt\tstr\nstd:ai|ai_chat|str!;base_url\tstr;model\tstr;key_env\tstr;prompt\tstr\nstd:image|image_write_ppm|bool;path\tstr;width\tint;height\tint;pixels\tbytes\nstd:image|image_solid|bytes;width\tint;height\tint;r\tint;g\tint;b\tint\nstd:audio|audio_wav_bytes|bytes;samples\t[int];sample_rate\tint\nstd:audio|audio_tone|[int];freq\tint;millis\tint;sample_rate\tint\nstd:math|math_mean|float;xs\t[float]\nstd:math|math_mean_int|float;xs\t[int]\nstd:math|math_median|float;xs\t[float]\nstd:math|math_variance|float;xs\t[float]\nstd:math|math_stddev|float;xs\t[float]\nstd:math|math_lerp|float;a\tfloat;b\tfloat;t\tfloat\nstd:math|math_is_prime|bool;n\tint\nstd:math|math_factorial|int;n\tint\nstd:path|path_join|str;a\tstr;b\tstr\nstd:path|path_base|str;path\tstr\nstd:path|path_dir|str;path\tstr\nstd:path|path_ext|str;path\tstr\nstd:path|path_stem|str;path\tstr\nstd:text|text_slug|str;text\tstr\nstd:text|text_title|str;text\tstr\nstd:text|text_truncate|str;text\tstr;width\tint\nstd:text|text_word_count|int;text\tstr\nstd:text|text_initials|str;name\tstr\nstd:time|time_add_days|int;ms\tint;days\tint\nstd:time|time_days_between|int;a_ms\tint;b_ms\tint\nstd:time|time_is_weekend|bool;ms\tint\nstd:time|time_ago|str;ms\tint\nstd:uuid|uuid_new|str\nstd:uuid|uuid_nil|str\nstd:uuid|uuid_valid|bool;text\tstr\nstd:base32|base32_encode|str;data\tbytes\nstd:base32|base32_pow|int;base\tint;exp\tint\nstd:base32|base32_decode|[bytes];text\tstr\nstd:jsonpath|jsonpath_get|[Json];text\tstr;path\tstr\nstd:jsonpath|jsonpath_exists|bool;text\tstr;path\tstr\nstd:jsonpath|jsonpath_str|str;text\tstr;path\tstr;fallback\tstr\nstd:jsonpath|jsonpath_int|int;text\tstr;path\tstr;fallback\tint\nstd:jsonpath|jsonpath_float|float;text\tstr;path\tstr;fallback\tfloat\nstd:jsonpath|jsonpath_bool|bool;text\tstr;path\tstr;fallback\tbool\nstd:retry|backoff_delay|int;attempt\tint;base_ms\tint;cap_ms\tint\nstd:retry|retry|T!;attempts\tint;base_ms\tint;cap_ms\tint;work\tfn() -> T!\nstd:validate|valid_email|bool;text\tstr\nstd:validate|valid_url|bool;text\tstr\nstd:validate|valid_ipv4|bool;text\tstr\nstd:validate|valid_slug|bool;text\tstr\nstd:validate|valid_hex_color|bool;text\tstr\nstd:validate|valid_username|bool;text\tstr\nstd:validate|phone_id_normalize|str!;text\tstr\nstd:validate|valid_phone_id|bool;text\tstr\nstd:money|money_group|str;amount\tint;separator\tstr\nstd:money|format_idr|str;amount\tint\nstd:money|parse_idr|int!;text\tstr\nstd:money|money_format|str;cents\tint;symbol\tstr\nstd:money|money_split|[int];amount\tint;people\tint\nstd:money|money_percent|int;amount\tint;percent\tint\nstd:geo|geo_radians|float;degrees\tfloat\nstd:geo|geo_valid|bool;lat\tfloat;lon\tfloat\nstd:geo|geo_distance_km|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_distance_m|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_bearing_deg|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_midpoint|(float, float);lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:semver|semver_number|int!;text\tstr\nstd:semver|semver_parse|Semver!;text\tstr\nstd:semver|semver_valid|bool;text\tstr\nstd:semver|semver_format|str;version\tSemver\nstd:semver|semver_text_compare|int;a\tstr;b\tstr\nstd:semver|semver_compare|int!;a\tstr;b\tstr\nstd:units|units_number|[int];text\tstr\nstd:units|units_scaled|int!;number\t[int];unit\tint\nstd:units|format_bytes|str;size\tint\nstd:units|parse_bytes|int!;text\tstr\nstd:units|format_duration_ms|str;ms\tint\nstd:units|parse_duration_ms|int!;text\tstr\nstd:cache|cache_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:cache|cache_put_int|[int];xs\t[int];at\tint;value\tint\nstd:cache|Cache.find|int;self\tCache;key\tstr\nstd:cache|Cache.drop_at|void;self\tCache;at\tint\nstd:cache|Cache.touch|void;self\tCache;at\tint\nstd:cache|Cache.get|str?;self\tCache;key\tstr;now_ms\tint\nstd:cache|Cache.set|void;self\tCache;key\tstr;value\tstr;now_ms\tint\nstd:cache|Cache.del|bool;self\tCache;key\tstr\nstd:cache|Cache.size|int;self\tCache\nstd:cache|Cache.clear|void;self\tCache\nstd:cache|cache_new|Cache;capacity\tint;ttl_ms\tint\nstd:ratelimit|rl_put_float|[float];xs\t[float];at\tint;value\tfloat\nstd:ratelimit|rl_put_int|[int];xs\t[int];at\tint;value\tint\nstd:ratelimit|RateLimit.find|int;self\tRateLimit;key\tstr\nstd:ratelimit|RateLimit.refill|void;self\tRateLimit;at\tint;now_ms\tint\nstd:ratelimit|RateLimit.ensure|int;self\tRateLimit;key\tstr;now_ms\tint\nstd:ratelimit|RateLimit.allow|bool;self\tRateLimit;key\tstr;now_ms\tint\nstd:ratelimit|RateLimit.remaining|float;self\tRateLimit;key\tstr;now_ms\tint\nstd:ratelimit|RateLimit.reset|bool;self\tRateLimit;key\tstr\nstd:ratelimit|ratelimit_new|RateLimit;capacity\tfloat;refill_per_sec\tfloat\nstd:diff|diff_lines|[str];before\tstr;after\tstr\nstd:diff|diff_changed|bool;before\tstr;after\tstr\nstd:diff|diff_count|int;before\tstr;after\tstr\nstd:heap|heap_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:heap|heap_put_int|[int];xs\t[int];at\tint;value\tint\nstd:heap|Heap.before|bool;self\tHeap;a\tint;b\tint\nstd:heap|Heap.swap|void;self\tHeap;a\tint;b\tint\nstd:heap|Heap.push|void;self\tHeap;value\tstr;priority\tint\nstd:heap|Heap.pop|str?;self\tHeap\nstd:heap|Heap.peek|str?;self\tHeap\nstd:heap|Heap.peek_priority|int?;self\tHeap\nstd:heap|Heap.size|int;self\tHeap\nstd:heap|Heap.empty|bool;self\tHeap\nstd:heap|Heap.clear|void;self\tHeap\nstd:heap|heap_new|Heap\nstd:bloom|bloom_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:bloom|bloom_blank|[bool];size_bits\tint\nstd:bloom|Bloom.positions|[int];self\tBloom;text\tstr\nstd:bloom|Bloom.add|void;self\tBloom;text\tstr\nstd:bloom|Bloom.has|bool;self\tBloom;text\tstr\nstd:bloom|Bloom.count|int;self\tBloom\nstd:bloom|Bloom.capacity|int;self\tBloom\nstd:bloom|Bloom.load|float;self\tBloom\nstd:bloom|Bloom.clear|void;self\tBloom\nstd:bloom|bloom_new|Bloom;size_bits\tint;hashes\tint\nstd:trie|trie_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:trie|trie_put_strs|[[str]];xs\t[[str]];at\tint;value\t[str]\nstd:trie|trie_put_ints|[[int]];xs\t[[int]];at\tint;value\t[int]\nstd:trie|Trie.child|int;self\tTrie;node\tint;ch\tstr\nstd:trie|Trie.walk|int;self\tTrie;text\tstr\nstd:trie|Trie.add|bool;self\tTrie;word\tstr\nstd:trie|Trie.has|bool;self\tTrie;word\tstr\nstd:trie|Trie.has_prefix|bool;self\tTrie;prefix\tstr\nstd:trie|Trie.collect|[str];self\tTrie;node\tint;prefix\tstr;out\t[str]\nstd:trie|Trie.complete|[str];self\tTrie;prefix\tstr;limit\tint\nstd:trie|Trie.del|bool;self\tTrie;word\tstr\nstd:trie|Trie.size|int;self\tTrie\nstd:trie|Trie.clear|void;self\tTrie\nstd:trie|trie_new|Trie\nstd:queue|record:Queue|items=[str];head=int\t\nstd:set|record:StrSet|items={str: bool}\nstd:http|record:HttpReply|status=int;body=str;content_type=str\t\nstd:http|record:HttpRouter|methods=[str];patterns=[str];handlers=[fn({str: str}, {str: str}, str, str) -> HttpReply]\nstd:task|record:TaskQueue|names=[str];head=int\t\nstd:ws|record:WsClient|fd=int\nstd:sql|record:SqlDb|handle=ptr\nstd:semver|record:Semver|major=int;minor=int;patch=int;prerelease=str\t\nstd:cache|record:Cache|keys=[str];vals=[str];expires=[int];capacity=int;ttl_ms=int\nstd:ratelimit|record:RateLimit|keys=[str];tokens=[float];updated=[int];capacity=float;refill_per_sec=float\nstd:heap|record:Heap|values=[str];priorities=[int];seqs=[int];next_seq=int\nstd:bloom|record:Bloom|bits=[bool];hashes=int;added=int\nstd:trie|record:Trie|chars=[[str]];nodes=[[int]];ends=[bool];total=int\nstd:hash|hash_fnv1a|int;text\tstr\nstd:hash|hash_djb2|int;text\tstr\nstd:hash|hash_hex|str;text\tstr\nstd:hash|hash_bucket|int;text\tstr;buckets\tint\nstd:color|color_clamp|int;value\tint\nstd:color|color_byte_hex|str;value\tint\nstd:color|color_hex|str;r\tint;g\tint;b\tint\nstd:color|color_digit|int;text\tstr;at\tint\nstd:color|color_parse|[int];text\tstr\nstd:color|color_mix|str;a\tstr;b\tstr;t\tfloat\nstd:color|color_brightness|float;r\tint;g\tint;b\tint\nstd:color|color_text_on|str;background\tstr\nstd:fuzzy|fuzzy_min3|int;a\tint;b\tint;c\tint\nstd:fuzzy|fuzzy_distance|int;a\tstr;b\tstr\nstd:fuzzy|fuzzy_similarity|float;a\tstr;b\tstr\nstd:fuzzy|fuzzy_closest|str?;word\tstr;candidates\t[str]\nstd:fuzzy|fuzzy_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:fuzzy|fuzzy_put_int|[int];xs\t[int];at\tint;value\tint\nstd:fuzzy|fuzzy_matches|[str];word\tstr;candidates\t[str];max_distance\tint\nstd:glob|glob_parse|GlobPat;pattern\tstr\nstd:glob|glob_str_le|bool;a\tstr;b\tstr\nstd:glob|glob_class_has|bool;body\tstr;ch\tstr\nstd:glob|glob_token_match|bool;pat\tGlobPat;at\tint;ch\tstr\nstd:glob|glob_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:glob|glob_match|bool;pattern\tstr;text\tstr\nstd:glob|glob_filter|[str];pattern\tstr;texts\t[str]\nstd:glob|glob_any|bool;patterns\t[str];text\tstr\nstd:glob|glob_escape|str;text\tstr\nstd:glob|record:GlobPat|kinds=[int];lits=[str];classes=[str];negs=[bool]\nstd:stack|Stack.push|void;self\tStack;text\tstr\nstd:stack|Stack.pop|str?;self\tStack\nstd:stack|Stack.peek|str?;self\tStack\nstd:stack|Stack.size|int;self\tStack\nstd:stack|Stack.empty|bool;self\tStack\nstd:stack|Stack.clear|void;self\tStack\nstd:stack|Stack.to_list|[str];self\tStack\nstd:stack|Stack.contains|bool;self\tStack;text\tstr\nstd:stack|stack_new|Stack\nstd:stack|stack_from|Stack;items\t[str]\nstd:graph|graph_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:graph|graph_put_int|[int];xs\t[int];at\tint;value\tint\nstd:graph|graph_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:graph|Graph.add_node|bool;self\tGraph;name\tstr\nstd:graph|Graph.has_node|bool;self\tGraph;name\tstr\nstd:graph|Graph.node_count|int;self\tGraph\nstd:graph|Graph.edge_count|int;self\tGraph\nstd:graph|Graph.add_edge|bool;self\tGraph;from_name\tstr;to_name\tstr;weight\tint\nstd:graph|Graph.link|bool;self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.has_edge|bool;self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.weight|int?;self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.neighbors|[str];self\tGraph;name\tstr\nstd:graph|Graph.bfs|[str];self\tGraph;start\tstr\nstd:graph|Graph.dfs|[str];self\tGraph;start\tstr\nstd:graph|Graph.reachable|bool;self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.shortest_path|[str];self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.distance|int?;self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.topo_sort|[str];self\tGraph\nstd:graph|Graph.has_cycle|bool;self\tGraph\nstd:graph|Graph.clear|void;self\tGraph\nstd:graph|graph_new|Graph\nstd:unionfind|UnionFind.add|bool;self\tUnionFind;name\tstr\nstd:unionfind|UnionFind.has|bool;self\tUnionFind;name\tstr\nstd:unionfind|UnionFind.find|str?;self\tUnionFind;name\tstr\nstd:unionfind|UnionFind.union|bool;self\tUnionFind;a\tstr;b\tstr\nstd:unionfind|UnionFind.connected|bool;self\tUnionFind;a\tstr;b\tstr\nstd:unionfind|UnionFind.components|int;self\tUnionFind\nstd:unionfind|UnionFind.size|int;self\tUnionFind\nstd:unionfind|UnionFind.members|[str];self\tUnionFind;name\tstr\nstd:unionfind|UnionFind.clear|void;self\tUnionFind\nstd:unionfind|unionfind_new|UnionFind\nstd:stack|record:Stack|items=[str]\nstd:graph|record:Graph|nodes=[str];froms=[str];tos=[str];weights=[int]\nstd:unionfind|record:UnionFind|parents={str: str};ranks={str: int};groups=int\nstd:deque|deque_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:deque|Deque.push_back|void;self\tDeque;text\tstr\nstd:deque|Deque.push_front|void;self\tDeque;text\tstr\nstd:deque|Deque.pop_front|str?;self\tDeque\nstd:deque|Deque.pop_back|str?;self\tDeque\nstd:deque|Deque.peek_front|str?;self\tDeque\nstd:deque|Deque.peek_back|str?;self\tDeque\nstd:deque|Deque.size|int;self\tDeque\nstd:deque|Deque.empty|bool;self\tDeque\nstd:deque|Deque.clear|void;self\tDeque\nstd:deque|Deque.to_list|[str];self\tDeque\nstd:deque|Deque.contains|bool;self\tDeque;text\tstr\nstd:deque|deque_new|Deque\nstd:deque|deque_from|Deque;items\t[str]\nstd:deque|record:Deque|items=[str];head=int\t\nstd:bitset|bitset_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:bitset|bitset_filled|[bool];size\tint;value\tbool\nstd:bitset|BitSet.set|bool;self\tBitSet;at\tint\nstd:bitset|BitSet.unset|bool;self\tBitSet;at\tint\nstd:bitset|BitSet.flip|bool;self\tBitSet;at\tint\nstd:bitset|BitSet.test|bool;self\tBitSet;at\tint\nstd:bitset|BitSet.count|int;self\tBitSet\nstd:bitset|BitSet.size|int;self\tBitSet\nstd:bitset|BitSet.any|bool;self\tBitSet\nstd:bitset|BitSet.all|bool;self\tBitSet\nstd:bitset|BitSet.none_set|bool;self\tBitSet\nstd:bitset|BitSet.clear|void;self\tBitSet\nstd:bitset|BitSet.fill|void;self\tBitSet;value\tbool\nstd:bitset|BitSet.indices|[int];self\tBitSet\nstd:bitset|BitSet.combine|BitSet;self\tBitSet;other\tBitSet;mode\tint\nstd:bitset|BitSet.and_with|BitSet;self\tBitSet;other\tBitSet\nstd:bitset|BitSet.or_with|BitSet;self\tBitSet;other\tBitSet\nstd:bitset|BitSet.xor_with|BitSet;self\tBitSet;other\tBitSet\nstd:bitset|BitSet.equals|bool;self\tBitSet;other\tBitSet\nstd:bitset|bitset_new|BitSet;size\tint\nstd:bitset|bitset_from|BitSet;size\tint;indices\t[int]\nstd:bitset|record:BitSet|bits=[bool]\nstd:dotenv|dotenv_valid_key|bool;key\tstr\nstd:dotenv|dotenv_unquote|str;value\tstr\nstd:dotenv|dotenv_parse|{str: str};text\tstr\nstd:dotenv|dotenv_get|str;env\t{str: str};key\tstr;fallback\tstr\nstd:dotenv|dotenv_quote|str;value\tstr\nstd:dotenv|dotenv_format|str;env\t{str: str}\nstd:roman|roman_digit_value|int;ch\tstr\nstd:roman|roman_encode|str;value\tint\nstd:roman|roman_decode|[int];text\tstr\nstd:roman|roman_valid|bool;text\tstr"
+    let std_table = "std:queue|Queue.push|void;self\tQueue;text\tstr\nstd:queue|Queue.pop|str?;self\tQueue\nstd:queue|Queue.size|int;self\tQueue\nstd:queue|Queue.empty|bool;self\tQueue\nstd:queue|queue_new|Queue\nstd:set|StrSet.add|void;self\tStrSet;text\tstr\nstd:set|StrSet.has|bool;self\tStrSet;text\tstr\nstd:set|StrSet.del|bool;self\tStrSet;text\tstr\nstd:set|StrSet.size|int;self\tStrSet\nstd:set|set_new|StrSet\nstd:http|http_get|str!;url\tstr;timeout_ms\tint\nstd:http|http_post|str!;url\tstr;body\tstr;content_type\tstr;timeout_ms\tint\nstd:http|http_body|str;response\tstr\nstd:http|http_status|int;response\tstr\nstd:http|http_serve|int;port\tint;handler\tfn(str, str) -> str;max_requests\tint\nstd:http|http_reply|HttpReply;status\tint;body\tstr\nstd:http|http_json_reply|HttpReply;status\tint;body\tstr\nstd:http|http_path_only|str;target\tstr\nstd:http|http_query_parse|{str: str};target\tstr\nstd:http|http_header|str;raw\tstr;name\tstr\nstd:http|http_route_match|[{str: str}];pattern\tstr;path\tstr\nstd:http|HttpRouter.add|bool;self\tHttpRouter;method\tstr;pattern\tstr;handler\tfn({str: str}, {str: str}, str, str) -> HttpReply\nstd:http|HttpRouter.dispatch|HttpReply;self\tHttpRouter;method\tstr;target\tstr;body\tstr;headers\tstr\nstd:http|HttpRouter.serve|int;self\tHttpRouter;port\tint;max_requests\tint\nstd:http|http_router_new|HttpRouter\nstd:http|http_sched_response|str;reply\tHttpReply\nstd:http|http_sched_close|bool;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn}\nstd:http|http_sched_flush|int;reactor\tint;conn\tHttpSchedConn\nstd:http|http_sched_queue|int;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn};response\tstr;drain_after\tint\nstd:http|http_sched_dispatch|int;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn};dispatch\tfn(str, str, str, str) -> HttpReply\nstd:http|http_sched_head|int;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn};dispatch\tfn(str, str, str, str) -> HttpReply\nstd:http|http_sched_eof|int;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn};dispatch\tfn(str, str, str, str) -> HttpReply;empty_ok\tbool\nstd:http|http_sched_readable|int;reactor\tint;conn\tHttpSchedConn;by_fd\t{str: HttpSchedConn};dispatch\tfn(str, str, str, str) -> HttpReply;empty_ok\tbool\nstd:http|http_sched_serve|int;port\tint;dispatch\tfn(str, str, str, str) -> HttpReply;max_requests\tint;empty_ok\tbool\nstd:http|record:HttpSchedConn|fd=int;buf=str;head=str\t;body=str\t;method=str\t;target=str\t;out=bytes;out_at=int\t;state=int\t;deadline=int\t;head_end=int\t;want_body=int\t;discard=int\t;drain_after=int\t;pending=str\t;want_write=bool\t;dead=bool\t\nstd:db|db_load|str;path\tstr\nstd:db|db_get|str;path\tstr;key\tstr;fallback\tstr\nstd:db|db_set|bool;path\tstr;key\tstr;value\tstr\nstd:db|db_del|bool;path\tstr;key\tstr\nstd:db|db_keys|[str];path\tstr\nstd:https|https_get|str!;url\tstr;timeout_ms\tint;max_bytes\tint\nstd:https|https_post|str!;url\tstr;body\tstr;content_type\tstr;timeout_ms\tint;max_bytes\tint\nstd:task|TaskQueue.push|void;self\tTaskQueue;name\tstr\nstd:task|TaskQueue.next|str?;self\tTaskQueue\nstd:task|TaskQueue.pending|int;self\tTaskQueue\nstd:task|task_queue_new|TaskQueue\nstd:csv|csv_parse|[[str]];text\tstr\nstd:csv|csv_format|str;rows\t[[str]]\nstd:config|config_parse|{str: str};text\tstr\nstd:config|config_get|str;cfg\t{str: str};key\tstr;fallback\tstr\nstd:log|log_line|void;level\tstr;message\tstr\nstd:log|log_info|void;message\tstr\nstd:log|log_warn|void;message\tstr\nstd:log|log_error|void;message\tstr\nstd:log|log_debug|void;message\tstr\nstd:xml|xml_escape|str;text\tstr\nstd:xml|xml_unescape|str;text\tstr\nstd:xml|xml_tag|str;name\tstr;text\tstr\nstd:xml|xml_text|str;xml\tstr;name\tstr\nstd:ws|WsClient.send_text|bool;self\tWsClient;text\tstr\nstd:ws|WsClient.recv_text|str;self\tWsClient;timeout_ms\tint\nstd:ws|WsClient.close|void;self\tWsClient\nstd:ws|ws_connect|WsClient!;host\tstr;port\tint;path\tstr\nstd:ws|ws_serve|int;port\tint;handler\tfn(str) -> str;max_messages\tint\nstd:ws|ws_byte|bytes;n\tint\nstd:ws|ws_sched_frame|bytes;opcode\tint;payload\tbytes\nstd:ws|ws_sched_header|str;raw\tstr;name\tstr\nstd:ws|ws_sched_close|bool;reactor\tint;conn\tWsSchedConn;by_fd\t{str: WsSchedConn}\nstd:ws|ws_sched_flush|int;reactor\tint;conn\tWsSchedConn\nstd:ws|ws_sched_queue|bool;reactor\tint;conn\tWsSchedConn;by_fd\t{str: WsSchedConn};data\tbytes\nstd:ws|ws_sched_fail|int;reactor\tint;conn\tWsSchedConn;by_fd\t{str: WsSchedConn};code\tint\nstd:ws|ws_sched_readable|int;reactor\tint;conn\tWsSchedConn;by_fd\t{str: WsSchedConn};handler\tfn(str) -> str;budget\tint\nstd:ws|record:WsSchedConn|fd=int;buf=bytes;out=bytes;out_at=int\t;state=int\t;deadline=int\t;frag=bytes;frag_op=int\t;close_after_write=bool\t;want_write=bool\t;dead=bool\t\nstd:sql|SqlDb.exec|bool;self\tSqlDb;sql\tstr\nstd:sql|SqlDb.query|[[str]];self\tSqlDb;sql\tstr\nstd:sql|SqlDb.prepare_params|ptr;self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.exec_params|bool;self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.query_params|[[str]];self\tSqlDb;sql\tstr;params\t[str]\nstd:sql|SqlDb.begin|bool;self\tSqlDb\nstd:sql|SqlDb.commit|bool;self\tSqlDb\nstd:sql|SqlDb.rollback|bool;self\tSqlDb\nstd:sql|SqlDb.tx|bool;self\tSqlDb;handler\tfn(SqlDb) -> bool\nstd:sql|SqlDb.last_insert_id|int;self\tSqlDb\nstd:sql|SqlDb.close|void;self\tSqlDb\nstd:sql|sql_open|SqlDb!;path\tstr\nstd:sql|sqlite3_open|int;filename\tstr;db\tptr\nstd:sql|sqlite3_exec|int;db\tptr;sql\tstr;callback\tptr;arg\tptr;errmsg\tptr\nstd:sql|sqlite3_close|int;db\tptr\nstd:sql|sqlite3_prepare_v2|int;db\tptr;sql\tstr;nbyte\tint;stmt\tptr;tail\tptr\nstd:sql|sqlite3_step|int;stmt\tptr\nstd:sql|sqlite3_column_count|int;stmt\tptr\nstd:sql|sqlite3_column_text|ptr;stmt\tptr;index\tint\nstd:sql|sqlite3_finalize|int;stmt\tptr\nstd:sql|sqlite3_bind_text|int;stmt\tptr;index\tint;text\tstr;n\tint;destructor\tptr\nstd:sql|sqlite3_bind_parameter_count|int;stmt\tptr\nstd:sql|sqlite3_last_insert_rowid|int;db\tptr\nstd:ui|ui_color|str;text\tstr;code\tint\nstd:ui|ui_bold|str;text\tstr\nstd:ui|ui_red|str;text\tstr\nstd:ui|ui_green|str;text\tstr\nstd:ui|ui_yellow|str;text\tstr\nstd:ui|ui_blue|str;text\tstr\nstd:ui|ui_clear|void\nstd:ui|ui_progress|str;done\tint;total\tint;width\tint\nstd:ui|ui_box|str;title\tstr;lines\t[str]\nstd:ui|ui_spinner|str;frame\tint\nstd:ui|ui_table|str;headers\t[str];rows\t[[str]]\nstd:ui|ui_select_render|str;title\tstr;options\t[str];selected\tint\nstd:ui|ui_choose|int;title\tstr;options\t[str]\nstd:ui|ui_confirm|bool;prompt\tstr\nstd:ai|ai_chat|str!;base_url\tstr;model\tstr;key_env\tstr;prompt\tstr\nstd:image|image_write_ppm|bool;path\tstr;width\tint;height\tint;pixels\tbytes\nstd:image|image_solid|bytes;width\tint;height\tint;r\tint;g\tint;b\tint\nstd:audio|audio_wav_bytes|bytes;samples\t[int];sample_rate\tint\nstd:audio|audio_tone|[int];freq\tint;millis\tint;sample_rate\tint\nstd:math|math_mean|float;xs\t[float]\nstd:math|math_mean_int|float;xs\t[int]\nstd:math|math_median|float;xs\t[float]\nstd:math|math_variance|float;xs\t[float]\nstd:math|math_stddev|float;xs\t[float]\nstd:math|math_lerp|float;a\tfloat;b\tfloat;t\tfloat\nstd:math|math_is_prime|bool;n\tint\nstd:math|math_factorial|int;n\tint\nstd:path|path_join|str;a\tstr;b\tstr\nstd:path|path_base|str;path\tstr\nstd:path|path_dir|str;path\tstr\nstd:path|path_ext|str;path\tstr\nstd:path|path_stem|str;path\tstr\nstd:text|text_slug|str;text\tstr\nstd:text|text_title|str;text\tstr\nstd:text|text_truncate|str;text\tstr;width\tint\nstd:text|text_word_count|int;text\tstr\nstd:text|text_initials|str;name\tstr\nstd:time|time_add_days|int;ms\tint;days\tint\nstd:time|time_days_between|int;a_ms\tint;b_ms\tint\nstd:time|time_is_weekend|bool;ms\tint\nstd:time|time_ago|str;ms\tint\nstd:uuid|uuid_new|str\nstd:uuid|uuid_nil|str\nstd:uuid|uuid_valid|bool;text\tstr\nstd:base32|base32_encode|str;data\tbytes\nstd:base32|base32_pow|int;base\tint;exp\tint\nstd:base32|base32_decode|[bytes];text\tstr\nstd:jsonpath|jsonpath_get|[Json];text\tstr;path\tstr\nstd:jsonpath|jsonpath_exists|bool;text\tstr;path\tstr\nstd:jsonpath|jsonpath_str|str;text\tstr;path\tstr;fallback\tstr\nstd:jsonpath|jsonpath_int|int;text\tstr;path\tstr;fallback\tint\nstd:jsonpath|jsonpath_float|float;text\tstr;path\tstr;fallback\tfloat\nstd:jsonpath|jsonpath_bool|bool;text\tstr;path\tstr;fallback\tbool\nstd:retry|backoff_delay|int;attempt\tint;base_ms\tint;cap_ms\tint\nstd:retry|retry|T!;attempts\tint;base_ms\tint;cap_ms\tint;work\tfn() -> T!\nstd:validate|valid_email|bool;text\tstr\nstd:validate|valid_url|bool;text\tstr\nstd:validate|valid_ipv4|bool;text\tstr\nstd:validate|valid_slug|bool;text\tstr\nstd:validate|valid_hex_color|bool;text\tstr\nstd:validate|valid_username|bool;text\tstr\nstd:validate|phone_id_normalize|str!;text\tstr\nstd:validate|valid_phone_id|bool;text\tstr\nstd:money|money_group|str;amount\tint;separator\tstr\nstd:money|format_idr|str;amount\tint\nstd:money|parse_idr|int!;text\tstr\nstd:money|money_format|str;cents\tint;symbol\tstr\nstd:money|money_split|[int];amount\tint;people\tint\nstd:money|money_percent|int;amount\tint;percent\tint\nstd:geo|geo_radians|float;degrees\tfloat\nstd:geo|geo_valid|bool;lat\tfloat;lon\tfloat\nstd:geo|geo_distance_km|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_distance_m|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_bearing_deg|float;lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:geo|geo_midpoint|(float, float);lat1\tfloat;lon1\tfloat;lat2\tfloat;lon2\tfloat\nstd:semver|semver_number|int!;text\tstr\nstd:semver|semver_parse|Semver!;text\tstr\nstd:semver|semver_valid|bool;text\tstr\nstd:semver|semver_format|str;version\tSemver\nstd:semver|semver_text_compare|int;a\tstr;b\tstr\nstd:semver|semver_compare|int!;a\tstr;b\tstr\nstd:units|units_number|[int];text\tstr\nstd:units|units_scaled|int!;number\t[int];unit\tint\nstd:units|format_bytes|str;size\tint\nstd:units|parse_bytes|int!;text\tstr\nstd:units|format_duration_ms|str;ms\tint\nstd:units|parse_duration_ms|int!;text\tstr\nstd:cache|cache_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:cache|cache_put_int|[int];xs\t[int];at\tint;value\tint\nstd:cache|Cache.find|int;self\tCache;key\tstr\nstd:cache|Cache.drop_at|void;self\tCache;at\tint\nstd:cache|Cache.touch|void;self\tCache;at\tint\nstd:cache|Cache.get|str?;self\tCache;key\tstr;now_ms\tint\nstd:cache|Cache.set|void;self\tCache;key\tstr;value\tstr;now_ms\tint\nstd:cache|Cache.del|bool;self\tCache;key\tstr\nstd:cache|Cache.size|int;self\tCache\nstd:cache|Cache.clear|void;self\tCache\nstd:cache|cache_new|Cache;capacity\tint;ttl_ms\tint\nstd:ratelimit|rl_put_float|[float];xs\t[float];at\tint;value\tfloat\nstd:ratelimit|rl_put_int|[int];xs\t[int];at\tint;value\tint\nstd:ratelimit|RateLimit.find|int;self\tRateLimit;key\tstr\nstd:ratelimit|RateLimit.refill|void;self\tRateLimit;at\tint;now_ms\tint\nstd:ratelimit|RateLimit.ensure|int;self\tRateLimit;key\tstr;now_ms\tint\nstd:ratelimit|RateLimit.allow|bool;self\tRateLimit;key\tstr;now_ms\tint\nstd:ratelimit|RateLimit.remaining|float;self\tRateLimit;key\tstr;now_ms\tint\nstd:ratelimit|RateLimit.reset|bool;self\tRateLimit;key\tstr\nstd:ratelimit|ratelimit_new|RateLimit;capacity\tfloat;refill_per_sec\tfloat\nstd:diff|diff_lines|[str];before\tstr;after\tstr\nstd:diff|diff_changed|bool;before\tstr;after\tstr\nstd:diff|diff_count|int;before\tstr;after\tstr\nstd:heap|heap_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:heap|heap_put_int|[int];xs\t[int];at\tint;value\tint\nstd:heap|Heap.before|bool;self\tHeap;a\tint;b\tint\nstd:heap|Heap.swap|void;self\tHeap;a\tint;b\tint\nstd:heap|Heap.push|void;self\tHeap;value\tstr;priority\tint\nstd:heap|Heap.pop|str?;self\tHeap\nstd:heap|Heap.peek|str?;self\tHeap\nstd:heap|Heap.peek_priority|int?;self\tHeap\nstd:heap|Heap.size|int;self\tHeap\nstd:heap|Heap.empty|bool;self\tHeap\nstd:heap|Heap.clear|void;self\tHeap\nstd:heap|heap_new|Heap\nstd:bloom|bloom_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:bloom|bloom_blank|[bool];size_bits\tint\nstd:bloom|Bloom.positions|[int];self\tBloom;text\tstr\nstd:bloom|Bloom.add|void;self\tBloom;text\tstr\nstd:bloom|Bloom.has|bool;self\tBloom;text\tstr\nstd:bloom|Bloom.count|int;self\tBloom\nstd:bloom|Bloom.capacity|int;self\tBloom\nstd:bloom|Bloom.load|float;self\tBloom\nstd:bloom|Bloom.clear|void;self\tBloom\nstd:bloom|bloom_new|Bloom;size_bits\tint;hashes\tint\nstd:trie|trie_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:trie|trie_put_strs|[[str]];xs\t[[str]];at\tint;value\t[str]\nstd:trie|trie_put_ints|[[int]];xs\t[[int]];at\tint;value\t[int]\nstd:trie|Trie.child|int;self\tTrie;node\tint;ch\tstr\nstd:trie|Trie.walk|int;self\tTrie;text\tstr\nstd:trie|Trie.add|bool;self\tTrie;word\tstr\nstd:trie|Trie.has|bool;self\tTrie;word\tstr\nstd:trie|Trie.has_prefix|bool;self\tTrie;prefix\tstr\nstd:trie|Trie.collect|[str];self\tTrie;node\tint;prefix\tstr;out\t[str]\nstd:trie|Trie.complete|[str];self\tTrie;prefix\tstr;limit\tint\nstd:trie|Trie.del|bool;self\tTrie;word\tstr\nstd:trie|Trie.size|int;self\tTrie\nstd:trie|Trie.clear|void;self\tTrie\nstd:trie|trie_new|Trie\nstd:queue|record:Queue|items=[str];head=int\t\nstd:set|record:StrSet|items={str: bool}\nstd:http|record:HttpReply|status=int;body=str;content_type=str\t\nstd:http|record:HttpRouter|methods=[str];patterns=[str];handlers=[fn({str: str}, {str: str}, str, str) -> HttpReply]\nstd:task|record:TaskQueue|names=[str];head=int\t\nstd:ws|record:WsClient|fd=int\nstd:sql|record:SqlDb|handle=ptr\nstd:semver|record:Semver|major=int;minor=int;patch=int;prerelease=str\t\nstd:cache|record:Cache|keys=[str];vals=[str];expires=[int];capacity=int;ttl_ms=int\nstd:ratelimit|record:RateLimit|keys=[str];tokens=[float];updated=[int];capacity=float;refill_per_sec=float\nstd:heap|record:Heap|values=[str];priorities=[int];seqs=[int];next_seq=int\nstd:bloom|record:Bloom|bits=[bool];hashes=int;added=int\nstd:trie|record:Trie|chars=[[str]];nodes=[[int]];ends=[bool];total=int\nstd:hash|hash_fnv1a|int;text\tstr\nstd:hash|hash_djb2|int;text\tstr\nstd:hash|hash_hex|str;text\tstr\nstd:hash|hash_bucket|int;text\tstr;buckets\tint\nstd:color|color_clamp|int;value\tint\nstd:color|color_byte_hex|str;value\tint\nstd:color|color_hex|str;r\tint;g\tint;b\tint\nstd:color|color_digit|int;text\tstr;at\tint\nstd:color|color_parse|[int];text\tstr\nstd:color|color_mix|str;a\tstr;b\tstr;t\tfloat\nstd:color|color_brightness|float;r\tint;g\tint;b\tint\nstd:color|color_text_on|str;background\tstr\nstd:fuzzy|fuzzy_min3|int;a\tint;b\tint;c\tint\nstd:fuzzy|fuzzy_distance|int;a\tstr;b\tstr\nstd:fuzzy|fuzzy_similarity|float;a\tstr;b\tstr\nstd:fuzzy|fuzzy_closest|str?;word\tstr;candidates\t[str]\nstd:fuzzy|fuzzy_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:fuzzy|fuzzy_put_int|[int];xs\t[int];at\tint;value\tint\nstd:fuzzy|fuzzy_matches|[str];word\tstr;candidates\t[str];max_distance\tint\nstd:glob|glob_parse|GlobPat;pattern\tstr\nstd:glob|glob_str_le|bool;a\tstr;b\tstr\nstd:glob|glob_class_has|bool;body\tstr;ch\tstr\nstd:glob|glob_token_match|bool;pat\tGlobPat;at\tint;ch\tstr\nstd:glob|glob_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:glob|glob_match|bool;pattern\tstr;text\tstr\nstd:glob|glob_filter|[str];pattern\tstr;texts\t[str]\nstd:glob|glob_any|bool;patterns\t[str];text\tstr\nstd:glob|glob_escape|str;text\tstr\nstd:glob|record:GlobPat|kinds=[int];lits=[str];classes=[str];negs=[bool]\nstd:stack|Stack.push|void;self\tStack;text\tstr\nstd:stack|Stack.pop|str?;self\tStack\nstd:stack|Stack.peek|str?;self\tStack\nstd:stack|Stack.size|int;self\tStack\nstd:stack|Stack.empty|bool;self\tStack\nstd:stack|Stack.clear|void;self\tStack\nstd:stack|Stack.to_list|[str];self\tStack\nstd:stack|Stack.contains|bool;self\tStack;text\tstr\nstd:stack|stack_new|Stack\nstd:stack|stack_from|Stack;items\t[str]\nstd:graph|graph_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:graph|graph_put_int|[int];xs\t[int];at\tint;value\tint\nstd:graph|graph_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:graph|Graph.add_node|bool;self\tGraph;name\tstr\nstd:graph|Graph.has_node|bool;self\tGraph;name\tstr\nstd:graph|Graph.node_count|int;self\tGraph\nstd:graph|Graph.edge_count|int;self\tGraph\nstd:graph|Graph.add_edge|bool;self\tGraph;from_name\tstr;to_name\tstr;weight\tint\nstd:graph|Graph.link|bool;self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.has_edge|bool;self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.weight|int?;self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.neighbors|[str];self\tGraph;name\tstr\nstd:graph|Graph.bfs|[str];self\tGraph;start\tstr\nstd:graph|Graph.dfs|[str];self\tGraph;start\tstr\nstd:graph|Graph.reachable|bool;self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.shortest_path|[str];self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.distance|int?;self\tGraph;from_name\tstr;to_name\tstr\nstd:graph|Graph.topo_sort|[str];self\tGraph\nstd:graph|Graph.has_cycle|bool;self\tGraph\nstd:graph|Graph.clear|void;self\tGraph\nstd:graph|graph_new|Graph\nstd:unionfind|UnionFind.add|bool;self\tUnionFind;name\tstr\nstd:unionfind|UnionFind.has|bool;self\tUnionFind;name\tstr\nstd:unionfind|UnionFind.find|str?;self\tUnionFind;name\tstr\nstd:unionfind|UnionFind.union|bool;self\tUnionFind;a\tstr;b\tstr\nstd:unionfind|UnionFind.connected|bool;self\tUnionFind;a\tstr;b\tstr\nstd:unionfind|UnionFind.components|int;self\tUnionFind\nstd:unionfind|UnionFind.size|int;self\tUnionFind\nstd:unionfind|UnionFind.members|[str];self\tUnionFind;name\tstr\nstd:unionfind|UnionFind.clear|void;self\tUnionFind\nstd:unionfind|unionfind_new|UnionFind\nstd:stack|record:Stack|items=[str]\nstd:graph|record:Graph|nodes=[str];froms=[str];tos=[str];weights=[int]\nstd:unionfind|record:UnionFind|parents={str: str};ranks={str: int};groups=int\nstd:deque|deque_put_str|[str];xs\t[str];at\tint;value\tstr\nstd:deque|Deque.push_back|void;self\tDeque;text\tstr\nstd:deque|Deque.push_front|void;self\tDeque;text\tstr\nstd:deque|Deque.pop_front|str?;self\tDeque\nstd:deque|Deque.pop_back|str?;self\tDeque\nstd:deque|Deque.peek_front|str?;self\tDeque\nstd:deque|Deque.peek_back|str?;self\tDeque\nstd:deque|Deque.size|int;self\tDeque\nstd:deque|Deque.empty|bool;self\tDeque\nstd:deque|Deque.clear|void;self\tDeque\nstd:deque|Deque.to_list|[str];self\tDeque\nstd:deque|Deque.contains|bool;self\tDeque;text\tstr\nstd:deque|deque_new|Deque\nstd:deque|deque_from|Deque;items\t[str]\nstd:deque|record:Deque|items=[str];head=int\t\nstd:bitset|bitset_put_bool|[bool];xs\t[bool];at\tint;value\tbool\nstd:bitset|bitset_filled|[bool];size\tint;value\tbool\nstd:bitset|BitSet.set|bool;self\tBitSet;at\tint\nstd:bitset|BitSet.unset|bool;self\tBitSet;at\tint\nstd:bitset|BitSet.flip|bool;self\tBitSet;at\tint\nstd:bitset|BitSet.test|bool;self\tBitSet;at\tint\nstd:bitset|BitSet.count|int;self\tBitSet\nstd:bitset|BitSet.size|int;self\tBitSet\nstd:bitset|BitSet.any|bool;self\tBitSet\nstd:bitset|BitSet.all|bool;self\tBitSet\nstd:bitset|BitSet.none_set|bool;self\tBitSet\nstd:bitset|BitSet.clear|void;self\tBitSet\nstd:bitset|BitSet.fill|void;self\tBitSet;value\tbool\nstd:bitset|BitSet.indices|[int];self\tBitSet\nstd:bitset|BitSet.combine|BitSet;self\tBitSet;other\tBitSet;mode\tint\nstd:bitset|BitSet.and_with|BitSet;self\tBitSet;other\tBitSet\nstd:bitset|BitSet.or_with|BitSet;self\tBitSet;other\tBitSet\nstd:bitset|BitSet.xor_with|BitSet;self\tBitSet;other\tBitSet\nstd:bitset|BitSet.equals|bool;self\tBitSet;other\tBitSet\nstd:bitset|bitset_new|BitSet;size\tint\nstd:bitset|bitset_from|BitSet;size\tint;indices\t[int]\nstd:bitset|record:BitSet|bits=[bool]\nstd:dotenv|dotenv_valid_key|bool;key\tstr\nstd:dotenv|dotenv_unquote|str;value\tstr\nstd:dotenv|dotenv_parse|{str: str};text\tstr\nstd:dotenv|dotenv_get|str;env\t{str: str};key\tstr;fallback\tstr\nstd:dotenv|dotenv_quote|str;value\tstr\nstd:dotenv|dotenv_format|str;env\t{str: str}\nstd:roman|roman_digit_value|int;ch\tstr\nstd:roman|roman_encode|str;value\tint\nstd:roman|roman_decode|[int];text\tstr\nstd:roman|roman_valid|bool;text\tstr"
+    // std: declaration origins (checker/std-origins.gw), in
+    // the order the Rust loader registers them: written
+    // import order, declaration order inside a module.
+    let origin_rows = split(std_origin_table(), "\n")
+    let imp_index = 0
+    while imp_index < len(loader.std_imports) {
+        let imp = loader.std_imports[imp_index]
+        for row in origin_rows {
+            let parts = split(row, "|")
+            if len(parts) == 4 && parts[0] == imp {
+                let key = parts[1] + "|" + parts[2]
+                if !map_has(c.std_origins, key) {
+                    c.std_origins[key] = parts[0] + "|"
+                        + parts[3]
+                    c.std_origin_order = append(
+                        c.std_origin_order, key)
+                }
+            }
+        }
+        imp_index += 1
+    }
     for imp in loader.std_imports {
         for row in split(std_table, "\n") {
             let first = index_of(row, "|")
@@ -154,11 +184,31 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             }
         }
     }
+    // std: externs register like user externs, so a user fn
+    // with the same name fails at the fn (E202) while a user
+    // record/const/enum/extern is reported at the std:
+    // extern declaration (E220) after the extern phase.
+    for key in c.std_origin_order {
+        if starts_with(key, "extern|") {
+            let name = substr(key, 7, len(key))
+            if map_has(c.fns, name) {
+                c.externs[name] = c.fns[name]
+            }
+        }
+    }
     // Deklarasi dikumpulkan dulu, lalu didaftarkan per fase
     // dengan urutan yang sama seperti compiler (record, enum,
     // field, const, extern, fungsi) supaya tabrakan nama
     // dilaporkan dengan pesan yang sama apa pun urutan sumbernya.
     let functions: [Node] = []
+    // User declarations colliding with a std: name, reported
+    // at the std: origin after their registration phase,
+    // because the entry file registers first in Rust.
+    let pending_std_records: [str] = []
+    let pending_std_fns: [str] = []
+    let pending_std_externs: [str] = []
+    let seen_user_externs: [str] = []
+    let seen_user_fns: [str] = []
     let record_nodes: [Node] = []
     let enum_nodes: [Node] = []
     let const_nodes: [Node] = []
@@ -169,9 +219,10 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     while module_index < len(loader.modules) {
     let module = loader.modules[module_index]
     let is_entry = loader.entry_flags[module_index]
+    let import_pos = loader.import_positions[module_index]
     module_index += 1
     for node in module.kids {
-        c.err_pos = node.pos
+        check_diag_node(c, node)
         if node.kind == "import" {
             // Sudah diikuti loader; deklarasinya ada di modules.
         } else if node.kind == "record" || node.kind == "interface"
@@ -185,6 +236,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             extern_nodes = append(extern_nodes, node)
         } else if node.kind == "fn" {
             if !is_entry && check_fn_name_of(node) == "main" {
+                c.err_pos = import_pos
                 check_fail(c, "imported file may only declare functions, "
                     + "records, consts and externs, not top-level "
                     + "statements or main")
@@ -192,6 +244,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             functions = append(functions, node)
         } else if node.kind == "toplevel" {
             if !is_entry {
+                c.err_pos = import_pos
                 check_fail(c, "imported file may only declare functions, "
                     + "records, consts and externs, not top-level "
                     + "statements or main")
@@ -203,13 +256,20 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     }
     // Fase record/interface/trait.
     for node in record_nodes {
-        c.err_pos = node.pos
+        check_diag_node(c, node)
         let record_name = strip_generic(word_at(node.text, 1))
         if is_decl_builtin(record_name) || record_name in ["int",
             "float", "bool", "str", "bytes", "void", "main", "record"]
-            || map_has(c.records, record_name) {
+            || record_name in pending_std_records
+            || (map_has(c.records, record_name)
+                && !map_has(c.std_origins,
+                    "record|" + record_name)) {
             check_fail(c, "record '" + record_name
                 + "' already exists or is reserved")
+        }
+        if map_has(c.std_origins, "record|" + record_name) {
+            pending_std_records = append(pending_std_records,
+                record_name)
         }
         let record_params = type_params_of(word_at(node.text, 1))
         if len(record_params) > 0 {
@@ -265,9 +325,18 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             c.supers[record_name] = join(sups, " ")
         }
     }
+    for key in c.std_origin_order {
+        if starts_with(key, "record|")
+            && substr(key, 7, len(key)) in pending_std_records {
+            let record_name = substr(key, 7, len(key))
+            check_fail_std_origin(c, "record", record_name,
+                "E216", "record '" + record_name
+                + "' already exists or is reserved")
+        }
+    }
     // Fase enum, termasuk varian berulang.
     for node in enum_nodes {
-        c.err_pos = node.pos
+        check_diag_node(c, node)
         let enum_name = word_at(node.text, 1)
         if is_decl_builtin(enum_name) || enum_name in ["int",
             "float", "bool", "str", "bytes", "void", "main",
@@ -293,7 +362,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     // extends links from each record in declaration order, the
     // record whose parent is already on the chain is reported.
     for node in record_nodes {
-        c.err_pos = node.pos
+        check_diag_node(c, node)
         let chain: [str] = [strip_generic(word_at(node.text, 1))]
         let current = node
         let walking = true
@@ -307,7 +376,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
                     if sup in chain {
                         // Rust reports the record whose parent
                         // closes the cycle, not the walk start.
-                        c.err_pos = current.pos
+                        check_diag_node(c, current)
                         check_fail(c, "record '"
                             + chain[len(chain) - 1]
                             + "' inheritance cycle through '"
@@ -329,7 +398,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     }
     // Field berulang, field void, dan field warisan berulang.
     for node in record_nodes {
-        c.err_pos = node.pos
+        check_diag_node(c, node)
         let record_name = strip_generic(word_at(node.text, 1))
         let seen_fields: [str] = []
         for kid in node.kids {
@@ -370,7 +439,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     // literal int/float/bool/str (boleh dinegasi) atau rujukan
     // const lain tanpa siklus, dan cocok dengan anotasinya.
     for node in const_nodes {
-        c.err_pos = node.pos
+        check_diag_node(c, node)
         let const_name = word_at(node.text, 1)
         if is_decl_builtin(const_name) || const_name in ["int",
             "float", "bool", "str", "bytes", "void", "main",
@@ -385,7 +454,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             : annotation
     }
     for node in const_nodes {
-        c.err_pos = node.pos
+        check_diag_node(c, node)
         let const_name = word_at(node.text, 1)
         let current = node
         let seen_consts: [str] = []
@@ -406,7 +475,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
                     }
                 }
                 if len(found) == 0 {
-                    c.err_pos = init.pos
+                    check_diag_node(c, init)
                     check_fail(c, "const '" + cur_name
                         + "' refers to unknown const '" + target + "'")
                 }
@@ -447,7 +516,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     // Fase extern: nama builtin hanya boleh untuk fungsi math C,
     // awalan gc_/gw_ terlarang, parameter tidak boleh berulang.
     for node in extern_nodes {
-        c.err_pos = node.pos
+        check_diag_node(c, node)
         let name = word_at(node.text, len(split(node.text, " ")) - 1)
         let math_extern = name in ["sqrt", "pow", "floor", "ceil",
             "round", "trunc", "log", "exp", "sin", "cos", "tan",
@@ -457,9 +526,17 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             "record", "const", "extern"]
             || starts_with(name, "gc_") || starts_with(name, "gw_")
             || map_has(c.records, name) || map_has(c.enums, name)
-            || map_has(c.consts, name) || map_has(c.externs, name) {
+            || map_has(c.consts, name)
+            || name in seen_user_externs
+            || (map_has(c.externs, name)
+                && !map_has(c.std_origins, "extern|" + name)) {
             check_fail(c, "extern '" + name
                 + "' already exists or is reserved")
+        }
+        seen_user_externs = append(seen_user_externs, name)
+        if map_has(c.std_origins, "extern|" + name) {
+            pending_std_externs = append(pending_std_externs,
+                name)
         }
         let seen_params: [str] = []
         let param_total = 0
@@ -512,21 +589,42 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         c.externs[name] = sig
         c.fns[name] = sig
     }
+    for key in c.std_origin_order {
+        if starts_with(key, "extern|") {
+            let name = substr(key, 7, len(key))
+            if name in pending_std_externs
+                || map_has(c.records, name)
+                || map_has(c.enums, name)
+                || map_has(c.consts, name) {
+                check_fail_std_origin(c, "extern", name,
+                    "E220", "extern '" + name
+                    + "' already exists or is reserved")
+            }
+        }
+    }
     // Fase fungsi (termasuk method Record.nama dan lambda
     // terangkat): tabrakan dengan builtin inti, record, enum,
     // const, extern, fungsi/std lain ditolak; tanda tangan main,
     // parameter void, urutan default, dan generic tanpa return
     // juga dicek di sini seperti compiler.
     for node in functions {
-        c.err_pos = node.pos
+        check_diag_node(c, node)
         let raw_name = check_fn_name_of(node)
         let name = strip_generic(raw_name)
         let is_lambda = starts_with(name, "__lambda_")
         if !is_lambda && (is_core_builtin(name) || name == "record"
             || map_has(c.records, name) || map_has(c.enums, name)
             || map_has(c.consts, name) || map_has(c.externs, name)
-            || map_has(c.fns, name)) {
+            || name in seen_user_fns
+            || (map_has(c.fns, name)
+                && !map_has(c.std_origins, "fn|" + name))) {
             check_fail(c, "function '" + name + "' already exists")
+        }
+        if !is_lambda {
+            seen_user_fns = append(seen_user_fns, name)
+            if map_has(c.std_origins, "fn|" + name) {
+                pending_std_fns = append(pending_std_fns, name)
+            }
         }
         c.fn_nodes_all[name] = node
         if is_lambda {
@@ -633,8 +731,21 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         }
         c.fns[name] = sig
     }
+    for key in c.std_origin_order {
+        if starts_with(key, "fn|") {
+            let name = substr(key, 3, len(key))
+            if name in pending_std_fns
+                || map_has(c.records, name)
+                || map_has(c.enums, name)
+                || map_has(c.consts, name)
+                || map_has(c.externs, name) {
+                check_fail_std_origin(c, "fn", name, "E202",
+                    "function '" + name + "' already exists")
+            }
+        }
+    }
     for node in record_nodes {
-        c.err_pos = node.pos
+        check_diag_node(c, node)
         if node.kind != "record" { continue }
         let record_name = strip_generic(word_at(node.text, 1))
         let words = split(node.text, " ")
@@ -674,8 +785,8 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
                             c.fns[record_name + "." + method],
                             "self\t" + record_name, "self\tSELF")
                         if want_norm != got_norm {
-                            c.err_pos = c.fn_nodes_all[
-                                record_name + "." + method].pos
+                            check_diag_node(c, c.fn_nodes_all[
+                                record_name + "." + method])
                             check_fail(c, "method '"
                                 + record_name + "." + method
                                 + "' override must keep the "
@@ -744,8 +855,8 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
                             "self\t" + found, "self\tSELF")
                         if want_norm != got_norm {
                             // Rust reports the method node.
-                            c.err_pos = c.fn_nodes_all[
-                                found + "." + method].pos
+                            check_diag_node(c, c.fn_nodes_all[
+                                found + "." + method])
                             check_fail(c, "method '"
                                 + record_name + "." + method
                                 + "' does not match interface '"
@@ -767,6 +878,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     // terangkat ditunda: return-nya bisa memakai variabel
     // tangkapan yang baru dikenal sesudah snapshot di bawah.
     for function in functions {
+        check_diag_node(c, function)
         let name = strip_generic(check_fn_name_of(function))
         if starts_with(name, "__lambda_") { continue }
         let sig = c.fns[name]
@@ -799,6 +911,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         let walk_directs: {str: str} = {}
         let walk_edges_map: {str: str} = {}
         for function in functions {
+            check_diag_node(c, function)
             let fname = strip_generic(
                 check_fn_name_of(function))
             let walk_empty: [str] = []
@@ -811,6 +924,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             walk_edges_map[fname] = join(c.walk_edges, "\n")
         }
         if has_toplevel {
+            check_diag_node(c, toplevel)
             let walk_empty: [str] = []
             c.walk_direct = walk_empty
             c.walk_edges = walk_empty
@@ -890,6 +1004,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     c.aliases = no_moved
     c.cur_used = no_moved
     if has_toplevel {
+        check_diag_node(c, toplevel)
         c.in_body = true
         check_stmts(c, toplevel.kids)
         c.in_body = false
@@ -897,6 +1012,8 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             c.report_declared["main"] = ""
             c.report_used["main"] = join(c.cur_used, " ")
             c.report_pos["main"] = str(toplevel.pos)
+            c.report_files["main"] = toplevel.file
+            c.report_sources["main"] = toplevel.source
         }
     }
     for function in functions {
@@ -955,6 +1072,8 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             for effect in split(c.report_declared[name], " ") {
                 if effect != "" && !(effect in used) {
                     c.err_pos = int(c.report_pos[name])
+                    c.err_file = c.report_files[name]
+                    c.err_source = c.report_sources[name]
                     check_fail(c, "'" + name + "' declares needs '"
                         + effect + "' but never uses it; remove '"
                         + effect + "' from the needs declaration")
@@ -966,8 +1085,9 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
 
 
 // Check one program (entry file plus its imports). Returns
-// normally when accepted; a rejection prints "error: ..." and
-// exits 1 through check_fail, exactly as checker.gw main did.
+// normally when accepted; a rejection prints the Rust
+// diagnostic line and exits 1 through check_fail, exactly
+// as checker.gw main did.
 // gwc.gw calls this in-process before emitting.
 fn check_program(path: str) -> void {
     check_program_mode(path, false, false)
@@ -989,17 +1109,23 @@ fn check_document(path: str) -> void {
 
 fn check_program_mode(path: str, single: bool,
     strict: bool) -> void {
+    if is_dir(path) {
+        check_fail_at(path, "", 0, "E_IO",
+            "Is a directory (os error 21)")
+    }
     if !is_file(path) {
-        check_fail_plain("cannot read '" + path
-            + "': No such file or directory (os error 2)")
+        check_fail_at(path, "", 0, "E_IO",
+            "No such file or directory (os error 2)")
     }
     let empty_stack: [str] = []
     let empty_done: [str] = []
     let empty_modules: [Node] = []
     let empty_flags: [bool] = []
+    let empty_positions: [int] = []
     let loader = Loader{stack: empty_stack, done: empty_done,
         modules: empty_modules, entry_flags: empty_flags,
+        import_positions: empty_positions,
         std_imports: empty_done, single: single}
-    load_module(loader, path, true)
+    load_module(loader, path, true, 0)
     collect_and_check(loader, strict)
 }

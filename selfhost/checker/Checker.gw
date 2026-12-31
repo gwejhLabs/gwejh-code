@@ -67,6 +67,8 @@ record Checker {
     report_declared: {str: str},
     report_used: {str: str},
     report_pos: {str: str},
+    report_files: {str: str},
+    report_sources: {str: str},
     walk_direct: [str],
     walk_edges: [str],
     // Generic type parameters per record / function ("T U"),
@@ -77,7 +79,13 @@ record Checker {
     // Byte offset of the node being checked, for diagnostics:
     // infer/check_stmt and the declaration phases keep it at
     // the current node, mirroring the Rust error positions.
+    // err_file/err_source name the file that node came from
+    // (stamped on the node by the loader), so the diagnostic
+    // renders the Rust "path:line:column CODE message" shape
+    // even when the error is in an imported file.
     err_pos: int,
+    err_file: str,
+    err_source: str,
     // Statement position for bind_local name-in-use errors,
     // which the Rust checker reports at the binding statement
     // (or the comprehension bracket), not the bound value.
@@ -117,6 +125,13 @@ record Checker {
     // bindings parallel to env_names, and the binding snapshot
     // at each lambda definition site.
     fn_nodes_all: {str: Node},
+    // std: declaration origins for collision diagnostics:
+    // "kind|name" -> "module|line", plus the keys in the
+    // order the Rust loader registers std: declarations
+    // (written import order, declaration order inside a
+    // module). See checker/std-origins.gw.
+    std_origins: {str: str},
+    std_origin_order: [str],
     race_summaries: {str: str},
     env_closures: [str],
     closure_env: {str: str},
@@ -125,22 +140,62 @@ record Checker {
     path_closures: {str: str}
 }
 
-// A rejection prints "error: CODE@byte: message" and exits 1.
-// CODE is the Rust checker's error code for the message (see
-// check_error_code) and byte is the offset of the node being
-// checked in its source file, so the language server can
-// report the same range and code as the Rust server. The
-// core message after the prefix is unchanged.
+// Point the diagnostic at a node: its byte offset and the
+// file/source the loader stamped on it. The declaration
+// phases and check_function/check_lambda call this at each
+// unit boundary; inside a unit only err_pos moves, because
+// every node there came from the same file. The exceptions
+// (a record field default, an interface method, a const
+// chain) re-point at the foreign node explicitly.
+fn check_diag_node(c: Checker, node: Node) -> void {
+    c.err_pos = node.pos
+    if node.file != "" {
+        c.err_file = node.file
+        c.err_source = node.source
+    }
+}
+
+// A rejection prints the Rust diagnostic line exactly,
+// "path:line:column CODE message", and exits 1. CODE is the
+// Rust checker's error code for the message (see
+// check_error_code); line/column come from err_pos in
+// err_source, counting Unicode code points in the column
+// like src/diagnostic.rs.
 fn check_fail(c: Checker, msg: str) -> void {
-    print("error: " + check_error_code(msg) + "@"
-        + str(c.err_pos) + ": " + msg)
-    exit(1)
+    check_fail_at(c.err_file, c.err_source, c.err_pos,
+        check_error_code(msg), msg)
+}
+
+// Reject at a std: declaration origin, when kind/name is a
+// std: record or function from an imported module. The
+// entry file registers first in the Rust compiler, so a
+// user declaration colliding with a std: name is reported
+// at the std: declaration, not at the user one. Returns
+// false (without rejecting) when there is no such origin.
+fn check_fail_std_origin(c: Checker, kind: str, name: str,
+code: str, msg: str) -> bool {
+    let key = kind + "|" + name
+    if !map_has(c.std_origins, key) { return false }
+    let parts = split(c.std_origins[key], "|")
+    let source = ""
+    let line = int(parts[1])
+    let i = 1
+    while i < line {
+        source += "\n"
+        i += 1
+    }
+    check_fail_at(parts[0], source, len(source), code, msg)
+    return true
 }
 
 // Rejection without a Checker (import loading, unreadable
-// entry file): no node position is known, byte 0.
-fn check_fail_plain(msg: str) -> void {
-    print("error: " + check_error_code(msg) + "@0: " + msg)
+// entry file), at an explicit file/source/byte offset.
+fn check_fail_at(file: str, source: str, pos: int,
+code: str, msg: str) -> void {
+    let line_col = check_parse_line_col(source, pos)
+    print(file + ":" + str(line_col[0]) + ":"
+        + str(line_col[1]) + " "
+        + code + " " + msg)
     exit(1)
 }
 

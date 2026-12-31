@@ -310,7 +310,13 @@ is_entry: bool) -> void {
     if is_entry {
         loader.entry_file = path_basename(path)
     }
-    let source = read_file(path)
+    let raw_source = read_file(path)
+    if !lex_utf8_valid(raw_source) {
+        print(path + ":1:1 E_IO stream did not contain "
+            + "valid UTF-8")
+        exit(1)
+    }
+    let source = lex_strip_bom(raw_source)
     let module = parse_module_text(source)
     if module.kind == "error" {
         print(path + ": " + module.text)

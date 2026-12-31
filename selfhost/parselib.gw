@@ -27,7 +27,14 @@ import "lexlib.gw"
 // statement starts at its first token, a call at its name, a
 // binary/postfix expression at its operator token. The AST
 // text dump ignores it; the checker reports it on errors.
-record Node { kind: str, text: str, kids: [Node], raw: str, pos: int }
+// file and source name the file the node was loaded from and
+// hold its (BOM-stripped) text, stamped by the checker loader
+// so a diagnostic can render "path:line:column" for the file
+// the node actually came from; they stay empty for a bare parse.
+record Node {
+    kind: str, text: str, kids: [Node], raw: str, pos: int,
+    file: str, source: str
+}
 
 // Generic instantiation convergence, shared by the checker
 // and both emitters so the bound and the diagnostic cannot
@@ -126,7 +133,7 @@ fn nd(p: Parser, kind: str, text: str) -> Node {
 fn nd_at(pos: int, kind: str, text: str) -> Node {
     let empty: [Node] = []
     return Node{kind: kind, text: text, kids: empty, raw: "",
-        pos: pos}
+        pos: pos, file: "", source: ""}
 }
 
 fn add(parent: Node, kid: Node) -> Node {

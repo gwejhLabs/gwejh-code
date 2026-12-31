@@ -1,0 +1,63 @@
+// Part of the self-hosting checker: where each std: record,
+// function and extern is declared in its module source (the STD_*
+// constants in src/main.rs), as "module|kind|name|line" rows
+// in declaration order. A user declaration colliding with a
+// std: name is reported by the Rust compiler at the std:
+// declaration (the entry file registers first), so the
+// checker needs these origins to render the same diagnostic.
+// Regenerate from src/main.rs when a std: source changes:
+// one row per top-level record, fn and extern (methods as
+// Record.method), line counted from the start of the
+// module source. Not standalone.
+
+import "../parselib.gw"
+
+fn std_origin_table() -> str {
+    return ""
+        + "\nstd:queue|record|Queue|2\nstd:queue|fn|Queue.push|5\nstd:queue|fn|Queue.pop|6\nstd:queue|fn|Queue.size|16\nstd:queue|fn|Queue.empty|17\nstd:queue|fn|queue_new|19"
+        + "\nstd:set|record|StrSet|2\nstd:set|fn|StrSet.add|4\nstd:set|fn|StrSet.has|5\nstd:set|fn|StrSet.del|6\nstd:set|fn|StrSet.size|7\nstd:set|fn|set_new|9"
+        + "\nstd:http|fn|http_get|4\nstd:http|fn|http_post|31\nstd:http|fn|http_body|60\nstd:http|fn|http_status|65\nstd:http|record|HttpSchedConn|92\nstd:http|fn|http_sched_response|111\nstd:http|fn|http_sched_close|127\nstd:http|fn|http_sched_flush|138\nstd:http|fn|http_sched_queue|172\nstd:http|fn|http_sched_dispatch|191\nstd:http|fn|http_sched_head|200\nstd:http|fn|http_sched_eof|236\nstd:http|fn|http_sched_readable|265\nstd:http|fn|http_sched_serve|325\nstd:http|fn|http_serve|467\nstd:http|record|HttpReply|479\nstd:http|fn|http_reply|484\nstd:http|fn|http_json_reply|488\nstd:http|fn|http_path_only|492\nstd:http|fn|http_query_parse|496\nstd:http|fn|http_header|515\nstd:http|fn|http_route_match|534\nstd:http|record|HttpRouter|570\nstd:http|fn|HttpRouter.add|574\nstd:http|fn|HttpRouter.dispatch|585\nstd:http|fn|HttpRouter.serve|601\nstd:http|fn|http_router_new|610"
+        + "\nstd:db|fn|db_load|5\nstd:db|fn|db_get|10\nstd:db|fn|db_set|13\nstd:db|fn|db_del|19\nstd:db|fn|db_keys|25"
+        + "\nstd:https|fn|https_get|5\nstd:https|fn|https_post|11"
+        + "\nstd:task|record|TaskQueue|5\nstd:task|fn|TaskQueue.push|8\nstd:task|fn|TaskQueue.next|9\nstd:task|fn|TaskQueue.pending|15\nstd:task|fn|task_queue_new|17"
+        + "\nstd:csv|fn|csv_parse|3\nstd:csv|fn|csv_format|43"
+        + "\nstd:config|fn|config_parse|4\nstd:config|fn|config_get|24"
+        + "\nstd:log|fn|log_line|3\nstd:log|fn|log_info|6\nstd:log|fn|log_warn|7\nstd:log|fn|log_error|8\nstd:log|fn|log_debug|9"
+        + "\nstd:xml|fn|xml_escape|4\nstd:xml|fn|xml_unescape|11\nstd:xml|fn|xml_tag|19\nstd:xml|fn|xml_text|22"
+        + "\nstd:ws|fn|ws_byte|9\nstd:ws|record|WsClient|15\nstd:ws|fn|WsClient.send_text|17\nstd:ws|fn|WsClient.recv_text|33\nstd:ws|fn|WsClient.close|61\nstd:ws|fn|ws_connect|63\nstd:ws|record|WsSchedConn|93\nstd:ws|fn|ws_sched_frame|106\nstd:ws|fn|ws_sched_header|124\nstd:ws|fn|ws_sched_close|138\nstd:ws|fn|ws_sched_flush|148\nstd:ws|fn|ws_sched_queue|182\nstd:ws|fn|ws_sched_fail|204\nstd:ws|fn|ws_sched_readable|216\nstd:ws|fn|ws_serve|359"
+        + "\nstd:sql|extern|sqlite3_open|4\nstd:sql|extern|sqlite3_exec|5\nstd:sql|extern|sqlite3_close|6\nstd:sql|extern|sqlite3_prepare_v2|7\nstd:sql|extern|sqlite3_step|8\nstd:sql|extern|sqlite3_column_count|9\nstd:sql|extern|sqlite3_column_text|10\nstd:sql|extern|sqlite3_finalize|11\nstd:sql|extern|sqlite3_bind_text|12\nstd:sql|extern|sqlite3_bind_parameter_count|13\nstd:sql|extern|sqlite3_last_insert_rowid|14\nstd:sql|record|SqlDb|15\nstd:sql|fn|SqlDb.exec|17\nstd:sql|fn|SqlDb.query|20\nstd:sql|fn|SqlDb.prepare_params|38\nstd:sql|fn|SqlDb.exec_params|61\nstd:sql|fn|SqlDb.query_params|68\nstd:sql|fn|SqlDb.begin|83\nstd:sql|fn|SqlDb.commit|84\nstd:sql|fn|SqlDb.rollback|85\nstd:sql|fn|SqlDb.tx|86\nstd:sql|fn|SqlDb.last_insert_id|92\nstd:sql|fn|SqlDb.close|93\nstd:sql|fn|sql_open|95"
+        + "\nstd:ui|fn|ui_color|4\nstd:ui|fn|ui_bold|7\nstd:ui|fn|ui_red|8\nstd:ui|fn|ui_green|9\nstd:ui|fn|ui_yellow|10\nstd:ui|fn|ui_blue|11\nstd:ui|fn|ui_clear|12\nstd:ui|fn|ui_progress|13\nstd:ui|fn|ui_box|20\nstd:ui|fn|ui_spinner|34\nstd:ui|fn|ui_table|39\nstd:ui|fn|ui_select_render|72\nstd:ui|fn|ui_choose|82\nstd:ui|fn|ui_confirm|91"
+        + "\nstd:ai|fn|ai_chat|5"
+        + "\nstd:image|fn|image_write_ppm|4\nstd:image|fn|image_solid|8"
+        + "\nstd:audio|fn|audio_wav_bytes|4\nstd:audio|fn|audio_tone|21"
+        + "\nstd:math|fn|math_mean|3\nstd:math|fn|math_mean_int|7\nstd:math|fn|math_median|11\nstd:math|fn|math_variance|18\nstd:math|fn|math_stddev|25\nstd:math|fn|math_lerp|26\nstd:math|fn|math_is_prime|27\nstd:math|fn|math_factorial|37"
+        + "\nstd:path|fn|path_join|3\nstd:path|fn|path_base|9\nstd:path|fn|path_dir|16\nstd:path|fn|path_ext|25\nstd:path|fn|path_stem|33"
+        + "\nstd:text|fn|text_slug|3\nstd:text|fn|text_title|20\nstd:text|fn|text_truncate|27\nstd:text|fn|text_word_count|32\nstd:text|fn|text_initials|33"
+        + "\nstd:time|fn|time_add_days|3\nstd:time|fn|time_days_between|4\nstd:time|fn|time_is_weekend|8\nstd:time|fn|time_ago|12"
+        + "\nstd:uuid|fn|uuid_new|3\nstd:uuid|fn|uuid_nil|17\nstd:uuid|fn|uuid_valid|18"
+        + "\nstd:base32|fn|base32_encode|5\nstd:base32|fn|base32_pow|30\nstd:base32|fn|base32_decode|35"
+        + "\nstd:jsonpath|fn|jsonpath_get|6\nstd:jsonpath|fn|jsonpath_exists|62\nstd:jsonpath|fn|jsonpath_str|65\nstd:jsonpath|fn|jsonpath_int|69\nstd:jsonpath|fn|jsonpath_float|73\nstd:jsonpath|fn|jsonpath_bool|77"
+        + "\nstd:retry|fn|backoff_delay|5\nstd:retry|fn|retry|16"
+        + "\nstd:validate|fn|valid_email|4\nstd:validate|fn|valid_url|26\nstd:validate|fn|valid_ipv4|47\nstd:validate|fn|valid_slug|58\nstd:validate|fn|valid_hex_color|62\nstd:validate|fn|valid_username|66\nstd:validate|fn|phone_id_normalize|71\nstd:validate|fn|valid_phone_id|84"
+        + "\nstd:money|fn|money_group|6\nstd:money|fn|format_idr|20\nstd:money|fn|parse_idr|24\nstd:money|fn|money_format|35\nstd:money|fn|money_split|44\nstd:money|fn|money_percent|60"
+        + "\nstd:geo|fn|geo_radians|5\nstd:geo|fn|geo_valid|6\nstd:geo|fn|geo_distance_km|9\nstd:geo|fn|geo_distance_m|19\nstd:geo|fn|geo_bearing_deg|23\nstd:geo|fn|geo_midpoint|32"
+        + "\nstd:semver|record|Semver|8\nstd:semver|fn|semver_number|14\nstd:semver|fn|semver_parse|22\nstd:semver|fn|semver_valid|66\nstd:semver|fn|semver_format|70\nstd:semver|fn|semver_text_compare|76\nstd:semver|fn|semver_compare|85"
+        + "\nstd:units|fn|units_number|10\nstd:units|fn|units_scaled|29\nstd:units|fn|format_bytes|38\nstd:units|fn|parse_bytes|63\nstd:units|fn|format_duration_ms|88\nstd:units|fn|parse_duration_ms|106"
+        + "\nstd:cache|fn|cache_put_str|7\nstd:cache|fn|cache_put_int|11\nstd:cache|record|Cache|15\nstd:cache|fn|Cache.find|21\nstd:cache|fn|Cache.drop_at|29\nstd:cache|fn|Cache.touch|37\nstd:cache|fn|Cache.get|46\nstd:cache|fn|Cache.set|57\nstd:cache|fn|Cache.del|73\nstd:cache|fn|Cache.size|79\nstd:cache|fn|Cache.clear|80\nstd:cache|fn|cache_new|86"
+        + "\nstd:ratelimit|fn|rl_put_float|6\nstd:ratelimit|fn|rl_put_int|10\nstd:ratelimit|record|RateLimit|14\nstd:ratelimit|fn|RateLimit.find|20\nstd:ratelimit|fn|RateLimit.refill|28\nstd:ratelimit|fn|RateLimit.ensure|38\nstd:ratelimit|fn|RateLimit.allow|46\nstd:ratelimit|fn|RateLimit.remaining|56\nstd:ratelimit|fn|RateLimit.reset|61\nstd:ratelimit|fn|ratelimit_new|73"
+        + "\nstd:diff|fn|diff_lines|6\nstd:diff|fn|diff_changed|56\nstd:diff|fn|diff_count|57"
+        + "\nstd:heap|fn|heap_put_str|6\nstd:heap|fn|heap_put_int|10\nstd:heap|record|Heap|14\nstd:heap|fn|Heap.before|19\nstd:heap|fn|Heap.swap|25\nstd:heap|fn|Heap.push|37\nstd:heap|fn|Heap.pop|50\nstd:heap|fn|Heap.peek|84\nstd:heap|fn|Heap.peek_priority|89\nstd:heap|fn|Heap.size|94\nstd:heap|fn|Heap.empty|95\nstd:heap|fn|Heap.clear|96\nstd:heap|fn|heap_new|102"
+        + "\nstd:bloom|fn|bloom_put_bool|10\nstd:bloom|fn|bloom_blank|14\nstd:bloom|record|Bloom|23\nstd:bloom|fn|Bloom.positions|27\nstd:bloom|fn|Bloom.add|54\nstd:bloom|fn|Bloom.has|60\nstd:bloom|fn|Bloom.count|67\nstd:bloom|fn|Bloom.capacity|68\nstd:bloom|fn|Bloom.load|69\nstd:bloom|fn|Bloom.clear|77\nstd:bloom|fn|bloom_new|82"
+        + "\nstd:trie|fn|trie_put_bool|8\nstd:trie|fn|trie_put_strs|12\nstd:trie|fn|trie_put_ints|16\nstd:trie|record|Trie|20\nstd:trie|fn|Trie.child|25\nstd:trie|fn|Trie.walk|35\nstd:trie|fn|Trie.add|45\nstd:trie|fn|Trie.has|72\nstd:trie|fn|Trie.has_prefix|77\nstd:trie|fn|Trie.collect|78\nstd:trie|fn|Trie.complete|88\nstd:trie|fn|Trie.del|98\nstd:trie|fn|Trie.size|106\nstd:trie|fn|Trie.clear|107\nstd:trie|fn|trie_new|116"
+        + "\nstd:hash|fn|hash_fnv1a|6\nstd:hash|fn|hash_djb2|14\nstd:hash|fn|hash_hex|24\nstd:hash|fn|hash_bucket|37"
+        + "\nstd:color|fn|color_clamp|5\nstd:color|fn|color_byte_hex|10\nstd:color|fn|color_hex|16\nstd:color|fn|color_digit|19\nstd:color|fn|color_parse|22\nstd:color|fn|color_mix|47\nstd:color|fn|color_brightness|62\nstd:color|fn|color_text_on|69"
+        + "\nstd:fuzzy|fn|fuzzy_min3|6\nstd:fuzzy|fn|fuzzy_distance|15\nstd:fuzzy|fn|fuzzy_similarity|34\nstd:fuzzy|fn|fuzzy_closest|42\nstd:fuzzy|fn|fuzzy_put_str|56\nstd:fuzzy|fn|fuzzy_put_int|67\nstd:fuzzy|fn|fuzzy_matches|81"
+        + "\nstd:glob|record|GlobPat|9\nstd:glob|fn|glob_parse|15\nstd:glob|fn|glob_str_le|87\nstd:glob|fn|glob_class_has|97\nstd:glob|fn|glob_token_match|121\nstd:glob|fn|glob_put_bool|130\nstd:glob|fn|glob_match|143\nstd:glob|fn|glob_filter|173\nstd:glob|fn|glob_any|183\nstd:glob|fn|glob_escape|190"
+        + "\nstd:stack|record|Stack|6\nstd:stack|fn|Stack.push|8\nstd:stack|fn|Stack.pop|9\nstd:stack|fn|Stack.peek|15\nstd:stack|fn|Stack.size|20\nstd:stack|fn|Stack.empty|21\nstd:stack|fn|Stack.clear|22\nstd:stack|fn|Stack.to_list|24\nstd:stack|fn|Stack.contains|25\nstd:stack|fn|stack_new|27\nstd:stack|fn|stack_from|29"
+        + "\nstd:graph|fn|graph_put_str|11\nstd:graph|fn|graph_put_int|15\nstd:graph|fn|graph_put_bool|19\nstd:graph|record|Graph|23\nstd:graph|fn|Graph.add_node|29\nstd:graph|fn|Graph.has_node|34\nstd:graph|fn|Graph.node_count|35\nstd:graph|fn|Graph.edge_count|36\nstd:graph|fn|Graph.add_edge|39\nstd:graph|fn|Graph.link|56\nstd:graph|fn|Graph.has_edge|59\nstd:graph|fn|Graph.weight|68\nstd:graph|fn|Graph.neighbors|78\nstd:graph|fn|Graph.bfs|88\nstd:graph|fn|Graph.dfs|104\nstd:graph|fn|Graph.reachable|128\nstd:graph|fn|Graph.shortest_path|134\nstd:graph|fn|Graph.distance|186\nstd:graph|fn|Graph.topo_sort|198\nstd:graph|fn|Graph.has_cycle|232\nstd:graph|fn|Graph.clear|233\nstd:graph|fn|graph_new|240"
+        + "\nstd:unionfind|record|UnionFind|7\nstd:unionfind|fn|UnionFind.add|12\nstd:unionfind|fn|UnionFind.has|19\nstd:unionfind|fn|UnionFind.find|21\nstd:unionfind|fn|UnionFind.union|37\nstd:unionfind|fn|UnionFind.connected|55\nstd:unionfind|fn|UnionFind.components|62\nstd:unionfind|fn|UnionFind.size|64\nstd:unionfind|fn|UnionFind.members|67\nstd:unionfind|fn|UnionFind.clear|76\nstd:unionfind|fn|unionfind_new|82"
+        + "\nstd:deque|fn|deque_put_str|8\nstd:deque|record|Deque|12\nstd:deque|fn|Deque.push_back|15\nstd:deque|fn|Deque.push_front|16\nstd:deque|fn|Deque.pop_front|24\nstd:deque|fn|Deque.pop_back|37\nstd:deque|fn|Deque.peek_front|47\nstd:deque|fn|Deque.peek_back|51\nstd:deque|fn|Deque.size|55\nstd:deque|fn|Deque.empty|56\nstd:deque|fn|Deque.clear|57\nstd:deque|fn|Deque.to_list|62\nstd:deque|fn|Deque.contains|63\nstd:deque|fn|deque_new|65\nstd:deque|fn|deque_from|68"
+        + "\nstd:bitset|fn|bitset_put_bool|11\nstd:bitset|fn|bitset_filled|15\nstd:bitset|record|BitSet|24\nstd:bitset|fn|BitSet.set|26\nstd:bitset|fn|BitSet.unset|31\nstd:bitset|fn|BitSet.flip|36\nstd:bitset|fn|BitSet.test|41\nstd:bitset|fn|BitSet.count|45\nstd:bitset|fn|BitSet.size|52\nstd:bitset|fn|BitSet.any|53\nstd:bitset|fn|BitSet.all|54\nstd:bitset|fn|BitSet.none_set|55\nstd:bitset|fn|BitSet.clear|56\nstd:bitset|fn|BitSet.fill|57\nstd:bitset|fn|BitSet.indices|59\nstd:bitset|fn|BitSet.combine|68\nstd:bitset|fn|BitSet.and_with|85\nstd:bitset|fn|BitSet.or_with|86\nstd:bitset|fn|BitSet.xor_with|87\nstd:bitset|fn|BitSet.equals|88\nstd:bitset|fn|bitset_new|98\nstd:bitset|fn|bitset_from|106"
+        + "\nstd:dotenv|fn|dotenv_valid_key|16\nstd:dotenv|fn|dotenv_unquote|28\nstd:dotenv|fn|dotenv_parse|59\nstd:dotenv|fn|dotenv_get|77\nstd:dotenv|fn|dotenv_quote|80\nstd:dotenv|fn|dotenv_format|96"
+        + "\nstd:roman|fn|roman_digit_value|8\nstd:roman|fn|roman_encode|18\nstd:roman|fn|roman_decode|35\nstd:roman|fn|roman_valid|54"
+}

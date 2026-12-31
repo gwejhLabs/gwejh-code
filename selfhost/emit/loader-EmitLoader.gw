@@ -93,7 +93,17 @@ fn load_emit_module(loader: EmitLoader, path: str, is_entry: bool) -> void {
     if !is_file(path) {
         emit_fail("file not found: " + path)
     }
-    let module = parse_module_text(read_file(path))
+    let source = read_file(path)
+    if !lex_utf8_valid(source) {
+        print(path + ":1:1 E_IO stream did not contain "
+            + "valid UTF-8")
+        exit(1)
+    }
+    // Entry double BOM: stripped by the Rust CLI and again
+    // by its loader, as in the checker loader.
+    let text = lex_strip_bom(source)
+    if is_entry { text = lex_strip_bom(text) }
+    let module = parse_module_text(text)
     if module.kind == "error" {
         print(path + ": " + module.text)
         exit(1)

@@ -1,0 +1,1 @@
+unknown record 'box[int]'; declare it with `record box[int] { ... }`
