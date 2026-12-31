@@ -129,33 +129,68 @@ fn wasm_resolve_type(ctx: WasmCtx, ty: str) -> str {
 // record literals, explicit generic calls).
 fn wasm_clone_subst(node: Node, params: [str],
 args: [str]) -> Node {
-    let text = node.text
-    let kind = node.kind
-    if kind == "param" || kind == "returns" ||
-        kind == "let" || kind == "const" || kind == "field" {
-        let rest = wasm_rest(node)
-        let space = index_of(rest, " ")
-        if kind == "returns" {
-            text = "returns " + wasm_subst_type(rest,
-                params, args)
-        } else if space >= 0 {
-            text = kind + " " + substr(rest, 0, space) + " " +
-                wasm_subst_type(substr(rest, space + 1,
-                    len(rest)), params, args)
+    // Postorder with an explicit stack. Cloned kids collect
+    // in a list slot per stack frame, and each frame records
+    // its parent frame index in the stack text slot:
+    // declaration kids (param, returns, body) share the
+    // function position, so a position key would collide.
+    let stack = node_stack_new()
+    let frame_kids: {str: [Node]} = {}
+    let result = nd_at(0, "", "")
+    node_stack_push(stack, node, 0)
+    stack.texts[str(stack.top)] = "-1"
+    while stack.top >= 0 {
+        let state = stack.depths[str(stack.top)]
+        let parent = int(stack.texts[str(stack.top)])
+        let frame = stack.top
+        let cur = node_stack_pop(stack)
+        if state == 0 {
+            node_stack_push(stack, cur, 1)
+            stack.texts[str(stack.top)] = str(parent)
+            let empty: [Node] = []
+            frame_kids[str(stack.top)] = empty
+            let index = len(cur.kids) - 1
+            while index >= 0 {
+                node_stack_push(stack, cur.kids[index], 0)
+                stack.texts[str(stack.top)] = str(frame)
+                index -= 1
+            }
+            continue
         }
-    } else if kind == "record-lit" {
-        text = "record-lit " + wasm_subst_type(wasm_rest(node),
-            params, args)
-    } else if kind == "call" {
-        text = "call " + wasm_subst_type(wasm_rest(node),
-            params, args)
+        let text = cur.text
+        let kind = cur.kind
+        if kind == "param" || kind == "returns" ||
+            kind == "let" || kind == "const" || kind == "field" {
+            let rest = wasm_rest(cur)
+            let space = index_of(rest, " ")
+            if kind == "returns" {
+                text = "returns " + wasm_subst_type(rest,
+                    params, args)
+            } else if space >= 0 {
+                text = kind + " " + substr(rest, 0, space) + " " +
+                    wasm_subst_type(substr(rest, space + 1,
+                        len(rest)), params, args)
+            }
+        } else if kind == "record-lit" {
+            text = "record-lit " + wasm_subst_type(wasm_rest(cur),
+                params, args)
+        } else if kind == "call" {
+            text = "call " + wasm_subst_type(wasm_rest(cur),
+                params, args)
+        }
+        let out = nd_at(cur.pos, kind, text)
+        out.raw = cur.raw
+        for kid in frame_kids[str(frame)] {
+            add(out, kid)
+        }
+        if parent < 0 {
+            result = out
+        } else {
+            frame_kids[str(parent)] =
+                append(frame_kids[str(parent)], out)
+        }
     }
-    let out = nd_at(node.pos, kind, text)
-    out.raw = node.raw
-    for kid in node.kids {
-        add(out, wasm_clone_subst(kid, params, args))
-    }
-    return out
+    return result
 }
 
 // The name part and parameter list of a generic declaration

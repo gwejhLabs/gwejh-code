@@ -746,80 +746,27 @@ fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
 }
 
 fn subst_expr(e: &mut Expr, map: &HashMap<String, Type>) {
-    match &mut e.kind {
-        ExprKind::Record(name, fields) => {
-            if let Type::Record(mangled) = subst_type(&Type::Record(name.clone()), map) {
-                *name = mangled;
+    // Explicit stack: a generic clone can hold a long flat chain.
+    let mut stack: Vec<&mut Expr> = vec![e];
+    while let Some(node) = stack.pop() {
+        match &mut node.kind {
+            ExprKind::Record(name, _) => {
+                if let Type::Record(mangled) =
+                    subst_type(&Type::Record(name.clone()), map)
+                {
+                    *name = mangled;
+                }
             }
-            for (_, value) in fields {
-                subst_expr(value, map);
+            ExprKind::Call(name, _) => {
+                if let Some((base, type_args)) = split_mangled(name) {
+                    let type_args: Vec<Type> =
+                        type_args.iter().map(|a| subst_type(a, map)).collect();
+                    *name = mangle(base, &type_args);
+                }
             }
+            _ => {}
         }
-        ExprKind::Call(name, args) => {
-            if let Some((base, type_args)) = split_mangled(name) {
-                let type_args: Vec<Type> =
-                    type_args.iter().map(|a| subst_type(a, map)).collect();
-                *name = mangle(base, &type_args);
-            }
-            for arg in args {
-                subst_expr(arg, map);
-            }
-        }
-        ExprKind::CallExpr(callee, args) => {
-            subst_expr(callee, map);
-            for arg in args {
-                subst_expr(arg, map);
-            }
-        }
-        ExprKind::MethodCall(object, _, args, _) => {
-            subst_expr(object, map);
-            for arg in args {
-                subst_expr(arg, map);
-            }
-        }
-        ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
-            for item in items {
-                subst_expr(item, map);
-            }
-        }
-        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
-            subst_expr(a, map);
-            subst_expr(b, map);
-        }
-        ExprKind::Choose(a, b, c) => {
-            subst_expr(a, map);
-            subst_expr(b, map);
-            subst_expr(c, map);
-        }
-        ExprKind::Unary(_, a)
-        | ExprKind::Field(a, _)
-        | ExprKind::OptField(a, _)
-        | ExprKind::Spread(a)
-        | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) | ExprKind::Borrow(a) => subst_expr(a, map),
-        ExprKind::Map(entries) => {
-            for (k, v) in entries {
-                subst_expr(k, map);
-                subst_expr(v, map);
-            }
-        }
-        ExprKind::Slice(a, b, c) => {
-            subst_expr(a, map);
-            if let Some(b) = b {
-                subst_expr(b, map);
-            }
-            if let Some(c) = c {
-                subst_expr(c, map);
-            }
-        }
-        ExprKind::Comprehension(proj, _, source, pred)
-        | ExprKind::Reduce(_, proj, _, source, pred) => {
-            subst_expr(proj, map);
-            subst_expr(source, map);
-            if let Some(pred) = pred {
-                subst_expr(pred, map);
-            }
-        }
-        _ => {}
+        expr_children_mut(node, &mut stack);
     }
 }
 
@@ -924,66 +871,13 @@ fn collect_type_names(ty: &Type, out: &mut Vec<String>) {
 }
 
 fn collect_expr_names(e: &Expr, out: &mut Vec<String>) {
-    match &e.kind {
-        ExprKind::Record(name, fields) => {
+    walk_expr_preorder(e, &mut |node| {
+        if let ExprKind::Record(name, _) = &node.kind {
             if name.contains('[') {
                 out.push(name.clone());
             }
-            for (_, value) in fields {
-                collect_expr_names(value, out);
-            }
         }
-        ExprKind::Call(_, args) => args.iter().for_each(|a| collect_expr_names(a, out)),
-        ExprKind::CallExpr(callee, args) => {
-            collect_expr_names(callee, out);
-            args.iter().for_each(|a| collect_expr_names(a, out));
-        }
-        ExprKind::MethodCall(object, _, args, _) => {
-            collect_expr_names(object, out);
-            args.iter().for_each(|a| collect_expr_names(a, out));
-        }
-        ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
-            items.iter().for_each(|i| collect_expr_names(i, out))
-        }
-        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
-            collect_expr_names(a, out);
-            collect_expr_names(b, out);
-        }
-        ExprKind::Choose(a, b, c) => {
-            collect_expr_names(a, out);
-            collect_expr_names(b, out);
-            collect_expr_names(c, out);
-        }
-        ExprKind::Unary(_, a)
-        | ExprKind::Field(a, _)
-        | ExprKind::OptField(a, _)
-        | ExprKind::Spread(a)
-        | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) | ExprKind::Borrow(a) => collect_expr_names(a, out),
-        ExprKind::Map(entries) => {
-            for (k, v) in entries {
-                collect_expr_names(k, out);
-                collect_expr_names(v, out);
-            }
-        }
-        ExprKind::Slice(a, b, c) => {
-            collect_expr_names(a, out);
-            if let Some(b) = b {
-                collect_expr_names(b, out);
-            }
-            if let Some(c) = c {
-                collect_expr_names(c, out);
-            }
-        }
-        ExprKind::Comprehension(proj, _, source, pred)
-        | ExprKind::Reduce(_, proj, _, source, pred) => {
-            collect_expr_names(proj, out);
-            collect_expr_names(source, out);
-            if let Some(pred) = pred {
-                collect_expr_names(pred, out);
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 fn collect_block_names(stmts: &[Stmt], out: &mut Vec<String>) {
@@ -1188,78 +1082,22 @@ fn expand_generic_records(
 
 fn rewrite_generic_calls(stmts: &mut [Stmt], function: &str, calls: &HashMap<(String, usize), String>) {
     fn expr(e: &mut Expr, function: &str, calls: &HashMap<(String, usize), String>) {
-        match &mut e.kind {
-            ExprKind::Call(name, args) => {
-                if let Some(mangled) = calls.get(&(function.to_string(), e.pos)) {
-                    *name = mangled.clone();
+        let mut stack: Vec<&mut Expr> = vec![e];
+        while let Some(node) = stack.pop() {
+            match &mut node.kind {
+                ExprKind::Call(name, _) => {
+                    if let Some(mangled) = calls.get(&(function.to_string(), node.pos)) {
+                        *name = mangled.clone();
+                    }
                 }
-                for arg in args {
-                    expr(arg, function, calls);
+                ExprKind::MethodCall(_, method, _, _) => {
+                    if let Some(mangled) = calls.get(&(function.to_string(), node.pos)) {
+                        *method = mangled.clone();
+                    }
                 }
+                _ => {}
             }
-            ExprKind::MethodCall(object, method, args, _) => {
-                if let Some(mangled) = calls.get(&(function.to_string(), e.pos)) {
-                    *method = mangled.clone();
-                }
-                expr(object, function, calls);
-                for arg in args {
-                    expr(arg, function, calls);
-                }
-            }
-            ExprKind::CallExpr(callee, args) => {
-                expr(callee, function, calls);
-                for arg in args {
-                    expr(arg, function, calls);
-                }
-            }
-            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
-                for item in items {
-                    expr(item, function, calls);
-                }
-            }
-            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
-                expr(a, function, calls);
-                expr(b, function, calls);
-            }
-            ExprKind::Choose(a, b, c) => {
-                expr(a, function, calls);
-                expr(b, function, calls);
-                expr(c, function, calls);
-            }
-            ExprKind::Unary(_, a)
-            | ExprKind::Field(a, _)
-            | ExprKind::OptField(a, _)
-            | ExprKind::Spread(a)
-            | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) | ExprKind::Borrow(a) => expr(a, function, calls),
-            ExprKind::Record(_, fields) => {
-                for (_, value) in fields {
-                    expr(value, function, calls);
-                }
-            }
-            ExprKind::Map(entries) => {
-                for (k, v) in entries {
-                    expr(k, function, calls);
-                    expr(v, function, calls);
-                }
-            }
-            ExprKind::Slice(a, b, c) => {
-                expr(a, function, calls);
-                if let Some(b) = b {
-                    expr(b, function, calls);
-                }
-                if let Some(c) = c {
-                    expr(c, function, calls);
-                }
-            }
-            ExprKind::Comprehension(proj, _, source, pred)
-            | ExprKind::Reduce(_, proj, _, source, pred) => {
-                expr(proj, function, calls);
-                expr(source, function, calls);
-                if let Some(pred) = pred {
-                    expr(pred, function, calls);
-                }
-            }
-            _ => {}
+            expr_children_mut(node, &mut stack);
         }
     }
     for stmt in stmts {
@@ -1726,8 +1564,8 @@ fn inferred_effects(
         direct: &mut Vec<(String, Site)>,
         edges: &mut Vec<(String, Site)>,
     ) {
-        match &e.kind {
-            ExprKind::Call(name, args) => {
+        walk_expr_preorder(e, &mut |node| match &node.kind {
+            ExprKind::Call(name, _) => {
                 let base = split_mangled(name).map(|(b, _)| b).unwrap_or(name.as_str());
                 if ids.contains_key(base) {
                     edges.push((base.to_string(), provided.clone()));
@@ -1736,11 +1574,8 @@ fn inferred_effects(
                 } else if let Some(effect) = builtin_effect_strict(name) {
                     direct.push((effect.to_string(), provided.clone()));
                 }
-                for arg in args {
-                    walk_expr(arg, current, provided, program, ids, externs, direct, edges);
-                }
             }
-            ExprKind::MethodCall(object, method, args, _) => {
+            ExprKind::MethodCall(object, method, _, _) => {
                 let mut targets: Vec<String> = Vec::new();
                 if let ExprKind::Var(name) = &object.kind {
                     if name == "self" {
@@ -1762,77 +1597,14 @@ fn inferred_effects(
                 for target in targets {
                     edges.push((target, provided.clone()));
                 }
-                walk_expr(object, current, provided, program, ids, externs, direct, edges);
-                for arg in args {
-                    walk_expr(arg, current, provided, program, ids, externs, direct, edges);
-                }
             }
             ExprKind::Var(name) => {
                 if ids.contains_key(name.as_str()) {
                     edges.push((name.clone(), provided.clone()));
                 }
             }
-            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
-                for item in items {
-                    walk_expr(item, current, provided, program, ids, externs, direct, edges);
-                }
-            }
-            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
-                walk_expr(a, current, provided, program, ids, externs, direct, edges);
-                walk_expr(b, current, provided, program, ids, externs, direct, edges);
-            }
-            ExprKind::Field(a, _)
-            | ExprKind::OptField(a, _)
-            | ExprKind::Await(a)
-            | ExprKind::Move(a)
-            | ExprKind::Borrow(a)
-            | ExprKind::Unary(_, a)
-            | ExprKind::Spread(a)
-            | ExprKind::Try(a) => {
-                walk_expr(a, current, provided, program, ids, externs, direct, edges);
-            }
-            ExprKind::Record(_, fields) => {
-                for (_, value) in fields {
-                    walk_expr(value, current, provided, program, ids, externs, direct, edges);
-                }
-            }
-            ExprKind::Map(entries) => {
-                for (key, value) in entries {
-                    walk_expr(key, current, provided, program, ids, externs, direct, edges);
-                    walk_expr(value, current, provided, program, ids, externs, direct, edges);
-                }
-            }
-            ExprKind::Choose(a, b, c) => {
-                for part in [a, b, c] {
-                    walk_expr(part, current, provided, program, ids, externs, direct, edges);
-                }
-            }
-            ExprKind::CallExpr(callee, args) => {
-                walk_expr(callee, current, provided, program, ids, externs, direct, edges);
-                for arg in args {
-                    walk_expr(arg, current, provided, program, ids, externs, direct, edges);
-                }
-            }
-            ExprKind::Slice(a, b, c) => {
-                walk_expr(a, current, provided, program, ids, externs, direct, edges);
-                for part in [b, c].into_iter().flatten() {
-                    walk_expr(part, current, provided, program, ids, externs, direct, edges);
-                }
-            }
-            ExprKind::Comprehension(projection, _, source, predicate)
-            | ExprKind::Reduce(_, projection, _, source, predicate) => {
-                walk_expr(projection, current, provided, program, ids, externs, direct, edges);
-                walk_expr(source, current, provided, program, ids, externs, direct, edges);
-                if let Some(predicate) = predicate {
-                    walk_expr(predicate, current, provided, program, ids, externs, direct, edges);
-                }
-            }
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Str(_)
-            | ExprKind::NoneLit => {}
-        }
+            _ => {}
+        });
     }
     fn walk_stmts(
         stmts: &[Stmt],
@@ -2407,6 +2179,8 @@ fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
         throw_stack: Vec::new(),
         closure_vars,
         summaries: ctx.summaries,
+        chain_types: HashMap::new(),
+        chain_level: false,
     };
     // Defaults: literal/const only (checked with no locals in scope).
     for (index, default) in f.defaults.iter().enumerate() {
@@ -2452,67 +2226,64 @@ fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
 // mirrors the checker (no shadowing, locals expire at block end).
 fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> Vec<String> {
     fn expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>, program: &[Function], ids: &HashMap<&str, usize>) {
-        let use_name = |name: &str, bound: &Vec<String>, out: &mut Vec<String>| {
-            if !bound.iter().any(|b| b == name) && !out.iter().any(|b| b == name) {
-                out.push(name.to_string());
-            }
-        };
-        match &e.kind {
-            ExprKind::Var(name) => {
-                if name.starts_with("__lambda_") {
-                    if let Some(&index) = ids.get(name.as_str()) {
-                        for free in free_vars(&program[index], program, ids) {
-                            use_name(&free, bound, out);
+        // Explicit stack: a lambda body can hold a long flat
+        // chain. Comprehension scope is an action on the stack:
+        // source first, then the bound name over proj/pred.
+        enum Act<'a> {
+            Expr(&'a Expr),
+            Bind(&'a str),
+            Unbind,
+        }
+        let mut stack = vec![Act::Expr(e)];
+        while let Some(act) = stack.pop() {
+            match act {
+                Act::Bind(name) => bound.push(name.to_string()),
+                Act::Unbind => {
+                    bound.pop();
+                }
+                Act::Expr(node) => match &node.kind {
+                    ExprKind::Var(name) => {
+                        if name.starts_with("__lambda_") {
+                            if let Some(&index) = ids.get(name.as_str()) {
+                                for free in free_vars(&program[index], program, ids) {
+                                    if !bound.iter().any(|b| b == &free)
+                                        && !out.iter().any(|b| b == &free)
+                                    {
+                                        out.push(free);
+                                    }
+                                }
+                            }
+                        } else if !bound.iter().any(|b| b == name)
+                            && !out.iter().any(|b| b == name)
+                        {
+                            out.push(name.clone());
                         }
                     }
-                } else {
-                    use_name(name, bound, out)
-                }
+                    ExprKind::Call(name, args) => {
+                        if !bound.iter().any(|b| b == name)
+                            && !out.iter().any(|b| b == name)
+                        {
+                            out.push(name.clone());
+                        }
+                        stack.extend(args.iter().rev().map(Act::Expr));
+                    }
+                    ExprKind::Comprehension(proj, name, source, pred)
+                    | ExprKind::Reduce(_, proj, name, source, pred) => {
+                        stack.push(Act::Unbind);
+                        if let Some(pred) = pred {
+                            stack.push(Act::Expr(pred));
+                        }
+                        stack.push(Act::Expr(proj));
+                        stack.push(Act::Bind(name));
+                        stack.push(Act::Expr(source));
+                    }
+                    _ => {
+                        let mut kids = Vec::new();
+                        expr_children(node, &mut kids);
+                        stack.extend(kids.into_iter().rev().map(Act::Expr));
+                    }
+                },
             }
-            ExprKind::Call(name, args) => {
-                use_name(name, bound, out);
-                for arg in args { expr(arg, bound, out, program, ids); }
-            }
-            ExprKind::CallExpr(callee, args) => {
-                expr(callee, bound, out, program, ids);
-                for arg in args { expr(arg, bound, out, program, ids); }
-            }
-            ExprKind::MethodCall(object, _, args, _) => {
-                expr(object, bound, out, program, ids);
-                for arg in args { expr(arg, bound, out, program, ids); }
-            }
-            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
-                for item in items { expr(item, bound, out, program, ids); }
-            }
-            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
-                expr(a, bound, out, program, ids); expr(b, bound, out, program, ids);
-            }
-            ExprKind::Choose(a, b, c) => {
-                expr(a, bound, out, program, ids); expr(b, bound, out, program, ids); expr(c, bound, out, program, ids);
-            }
-            ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
-            | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) | ExprKind::Borrow(a) => expr(a, bound, out, program, ids),
-            ExprKind::Record(_, fields) => {
-                for (_, value) in fields { expr(value, bound, out, program, ids); }
-            }
-            ExprKind::Map(entries) => {
-                for (k, v) in entries { expr(k, bound, out, program, ids); expr(v, bound, out, program, ids); }
-            }
-            ExprKind::Slice(a, b, c) => {
-                expr(a, bound, out, program, ids);
-                if let Some(b) = b { expr(b, bound, out, program, ids); }
-                if let Some(c) = c { expr(c, bound, out, program, ids); }
-            }
-            ExprKind::Comprehension(proj, name, source, pred)
-            | ExprKind::Reduce(_, proj, name, source, pred) => {
-                expr(source, bound, out, program, ids);
-                bound.push(name.clone());
-                expr(proj, bound, out, program, ids);
-                if let Some(pred) = pred { expr(pred, bound, out, program, ids); }
-                bound.pop();
-            }
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_)
-            | ExprKind::Str(_) | ExprKind::NoneLit => {}
         }
     }
     fn block(stmts: &[Stmt], bound: &mut Vec<String>, out: &mut Vec<String>, program: &[Function], ids: &HashMap<&str, usize>) {
@@ -2756,6 +2527,16 @@ struct RaceWalk<'a, 'b> {
     /// being evaluated, consumed by the let/assignment that
     /// binds its future.
     pending: Vec<String>,
+    /// Flat-chain fold: spine levels already walked, by node
+    /// position, so one level at a time can run the ordinary
+    /// recursive arm without re-walking the chain below it.
+    chain_visited: std::collections::HashSet<usize>,
+    chain_level: bool,
+    /// type_guess memo by node position: a method chain asks
+    /// for the receiver type at every level, and without the
+    /// memo each ask re-walks the chain below it (quadratic).
+    /// Cleared whenever the type environment changes.
+    guess_cache: HashMap<usize, Option<Type>>,
 }
 
 impl<'a, 'b> RaceWalk<'a, 'b> {
@@ -2780,6 +2561,9 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
             in_spawn: 0,
             loop_depth: 0,
             pending: Vec::new(),
+            chain_visited: Default::default(),
+            chain_level: false,
+            guess_cache: HashMap::new(),
         }
     }
 }
@@ -2911,28 +2695,50 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
     }
 
     fn path_of(e: &Expr) -> Option<String> {
-        match &e.kind {
-            ExprKind::Var(name) => Some(name.clone()),
-            ExprKind::Field(inner, field) | ExprKind::OptField(inner, field) => {
-                Self::path_of(inner).map(|p| format!("{p}.{field}"))
+        // Collect segments down the field/index spine and join
+        // once: formatting per level copies the growing path
+        // every time, which is quadratic in chain length.
+        let mut segments: Vec<&str> = Vec::new();
+        let mut cur = e;
+        loop {
+            match &cur.kind {
+                ExprKind::Var(name) => {
+                    segments.push(name.as_str());
+                    break;
+                }
+                ExprKind::Field(inner, field) | ExprKind::OptField(inner, field) => {
+                    segments.push(field.as_str());
+                    cur = inner;
+                }
+                ExprKind::Index(inner, _) => {
+                    segments.push("*");
+                    cur = inner;
+                }
+                ExprKind::Move(inner) | ExprKind::Borrow(inner) => cur = inner,
+                _ => return None,
             }
-            ExprKind::Index(inner, _) => Self::path_of(inner).map(|p| format!("{p}.*")),
-            ExprKind::Move(inner) | ExprKind::Borrow(inner) => Self::path_of(inner),
-            _ => None,
         }
+        segments.reverse();
+        Some(segments.join("."))
     }
 
     fn taint_of_path(&self, path: &str) -> Option<String> {
-        let mut current = path;
-        loop {
-            if let Some(origin) = self.taint.get(current) {
-                return Some(origin.clone());
-            }
-            match current.rfind('.') {
-                Some(at) => current = &current[..at],
-                None => return None,
+        // Longest tainted prefix of `path`. Scanning the keys
+        // (few) beats hashing every prefix of a long field
+        // chain, which is quadratic in the path length.
+        let mut best: Option<(&String, &String)> = None;
+        for (key, origin) in &self.taint {
+            let is_prefix = path == key
+                || (path.len() > key.len()
+                    && path.starts_with(key.as_str())
+                    && path.as_bytes()[key.len()] == b'.');
+            if is_prefix
+                && best.is_none_or(|(best_key, _)| key.len() > best_key.len())
+            {
+                best = Some((key, origin));
             }
         }
+        best.map(|(_, origin)| origin.clone())
     }
 
     /// Origin of shared state an expression value may carry: a
@@ -2999,101 +2805,175 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
         }
     }
 
-    fn type_guess(&self, e: &Expr) -> Option<Type> {
-        match &e.kind {
-            ExprKind::Int(_) => Some(Type::Int),
-            ExprKind::Float(_) => Some(Type::Float),
-            ExprKind::Bool(_) => Some(Type::Bool),
-            ExprKind::Str(_) | ExprKind::Template(_) => {
-                Some(Type::Str)
-            }
-            ExprKind::Binary(op, left, _) => match op.as_str() {
-                "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&"
-                | "||" => Some(Type::Bool),
-                _ => self.type_guess(left),
-            },
-            ExprKind::Unary(op, inner) => {
-                if op == "!" {
-                    Some(Type::Bool)
-                } else {
-                    self.type_guess(inner)
-                }
-            }
-            ExprKind::Record(name, _) => Some(Type::Record(name.clone())),
-            ExprKind::Call(name, _) if name.starts_with("channel[") => {
-                let inner = name.strip_prefix("channel[")?.strip_suffix(']')?;
-                parse_type_text(inner)
-                    .map(|(ty, _)| Type::Record(mangle("Channel", &[ty])))
-            }
-            ExprKind::Call(name, _) if name == "spawn" => {
-                Some(Type::Record(mangle("Future", &[Type::Int])))
-            }
-            ExprKind::Call(name, _) => {
-                let index = *self.ctx.ids.get(name.as_str())?;
-                let f = &self.ctx.program[index];
-                let ret = f.ret.clone()?;
-                if f.is_async {
-                    Some(Type::Record(mangle("Future", &[ret])))
-                } else {
-                    Some(ret)
-                }
-            }
-            ExprKind::MethodCall(object, method, _, _) => {
-                let receiver = self.type_guess(object)?;
-                let Type::Record(record) = &receiver else {
-                    return None;
-                };
-                let (base, args) = split_mangled(record)?;
-                match (base, method.as_str()) {
-                    ("Channel", "recv" | "try_recv") => {
-                        args.into_iter().next()
-                    }
-                    ("Future", "wait" | "ready") => Some(Type::Bool),
-                    _ => None,
-                }
-            }
-            ExprKind::Await(inner) => match self.type_guess(inner)? {
-                Type::Record(record) => {
-                    let (base, args) = split_mangled(&record)?;
-                    if base == "Future" {
-                        args.into_iter().next()
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            },
-            ExprKind::Array(items) => items
-                .first()
-                .and_then(|item| self.type_guess(item))
-                .map(|ty| Type::Array(Box::new(ty))),
-            ExprKind::Map(entries) => entries
-                .first()
-                .and_then(|(_, value)| self.type_guess(value))
-                .map(|ty| Type::Map(Box::new(ty))),
-            ExprKind::Tuple(items) => {
-                let mut tys = Vec::new();
-                for item in items {
-                    tys.push(self.type_guess(item)?);
-                }
-                Some(Type::Tuple(tys))
-            }
-            ExprKind::Var(name) if name.starts_with("__lambda_") => {
-                let index = *self.ctx.ids.get(name.as_str())?;
-                let f = &self.ctx.program[index];
-                let params = f.args.iter().map(|(_, ty)| ty.clone()).collect();
-                Some(Type::Func(
-                    params,
-                    Box::new(f.ret.clone().unwrap_or(Type::Void)),
-                ))
-            }
-            ExprKind::Var(name) => self.types.get(name).cloned(),
-            ExprKind::Move(inner) | ExprKind::Borrow(inner) => {
-                self.type_guess(inner)
-            }
-            ExprKind::Choose(_, yes, _) => self.type_guess(yes),
-            _ => Self::path_of(e).and_then(|p| self.type_of_path(&p)),
+    fn type_guess(&mut self, e: &Expr) -> Option<Type> {
+        if let Some(cached) = self.guess_cache.get(&e.pos) {
+            return cached.clone();
         }
+        let guessed = self.type_guess_inner(e);
+        self.guess_cache.insert(e.pos, guessed.clone());
+        guessed
+    }
+
+    fn type_guess_inner(&mut self, e: &Expr) -> Option<Type> {
+        // Iterative spine walk: binary/method chains guess
+        // from their leftmost operand, and recursing per link
+        // overflows on a long flat chain. Wrappers that
+        // transform the operand type (array/map literal,
+        // channel/future method, await) stack up and apply
+        // on the way back; the memo is consulted at each step
+        // so a method chain stays linear.
+        enum Wrap<'a> {
+            Array,
+            Map,
+            Method(&'a str),
+            Await,
+        }
+        let mut wraps: Vec<Wrap> = Vec::new();
+        let mut cur = e;
+        let mut base: Option<Type> = loop {
+            if cur.pos != e.pos {
+                if let Some(cached) = self.guess_cache.get(&cur.pos) {
+                    break cached.clone();
+                }
+            }
+            match &cur.kind {
+                ExprKind::Int(_) => break Some(Type::Int),
+                ExprKind::Float(_) => break Some(Type::Float),
+                ExprKind::Bool(_) => break Some(Type::Bool),
+                ExprKind::Str(_) | ExprKind::Template(_) => break Some(Type::Str),
+                ExprKind::Binary(op, left, _) => match op.as_str() {
+                    "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" => {
+                        break Some(Type::Bool)
+                    }
+                    _ => cur = left,
+                },
+                ExprKind::Unary(op, inner) => {
+                    if op == "!" {
+                        break Some(Type::Bool);
+                    }
+                    cur = inner;
+                }
+                ExprKind::Record(name, _) => {
+                    break Some(Type::Record(name.clone()))
+                }
+                ExprKind::Call(name, _) if name.starts_with("channel[") => {
+                    let Some(inner) = name
+                        .strip_prefix("channel[")
+                        .and_then(|rest| rest.strip_suffix(']'))
+                    else {
+                        break None;
+                    };
+                    break parse_type_text(inner)
+                        .map(|(ty, _)| Type::Record(mangle("Channel", &[ty])));
+                }
+                ExprKind::Call(name, _) if name == "spawn" => {
+                    break Some(Type::Record(mangle("Future", &[Type::Int])))
+                }
+                ExprKind::Call(name, _) => {
+                    let Some(&index) = self.ctx.ids.get(name.as_str()) else {
+                        break None;
+                    };
+                    let f = &self.ctx.program[index];
+                    let Some(ret) = f.ret.clone() else {
+                        break None;
+                    };
+                    break Some(if f.is_async {
+                        Type::Record(mangle("Future", &[ret]))
+                    } else {
+                        ret
+                    });
+                }
+                ExprKind::MethodCall(object, method, _, _) => {
+                    wraps.push(Wrap::Method(method.as_str()));
+                    cur = object;
+                }
+                ExprKind::Await(inner) => {
+                    wraps.push(Wrap::Await);
+                    cur = inner;
+                }
+                ExprKind::Array(items) => match items.first() {
+                    Some(item) => {
+                        wraps.push(Wrap::Array);
+                        cur = item;
+                    }
+                    None => break None,
+                },
+                ExprKind::Map(entries) => match entries.first() {
+                    Some((_, value)) => {
+                        wraps.push(Wrap::Map);
+                        cur = value;
+                    }
+                    None => break None,
+                },
+                ExprKind::Tuple(items) => {
+                    let mut tys = Vec::new();
+                    let mut complete = true;
+                    for item in items {
+                        match self.type_guess(item) {
+                            Some(ty) => tys.push(ty),
+                            None => {
+                                complete = false;
+                                break;
+                            }
+                        }
+                    }
+                    break complete.then_some(Type::Tuple(tys));
+                }
+                ExprKind::Var(name) if name.starts_with("__lambda_") => {
+                    let Some(&index) = self.ctx.ids.get(name.as_str()) else {
+                        break None;
+                    };
+                    let f = &self.ctx.program[index];
+                    let params =
+                        f.args.iter().map(|(_, ty)| ty.clone()).collect();
+                    break Some(Type::Func(
+                        params,
+                        Box::new(f.ret.clone().unwrap_or(Type::Void)),
+                    ));
+                }
+                ExprKind::Var(name) => break self.types.get(name).cloned(),
+                ExprKind::Move(inner) | ExprKind::Borrow(inner) => {
+                    cur = inner;
+                }
+                ExprKind::Choose(_, yes, _) => cur = yes,
+                _ => {
+                    break Self::path_of(cur)
+                        .and_then(|path| self.type_of_path(&path))
+                }
+            }
+        };
+        while let Some(wrap) = wraps.pop() {
+            let ty = base?;
+            base = match wrap {
+                Wrap::Array => Some(Type::Array(Box::new(ty))),
+                Wrap::Map => Some(Type::Map(Box::new(ty))),
+                Wrap::Method(method) => {
+                    let Type::Record(record) = &ty else {
+                        return None;
+                    };
+                    let (record_base, args) = split_mangled(record)?;
+                    match (record_base, method) {
+                        ("Channel", "recv" | "try_recv") => {
+                            args.into_iter().next()
+                        }
+                        ("Future", "wait" | "ready") => Some(Type::Bool),
+                        _ => None,
+                    }
+                }
+                Wrap::Await => match ty {
+                    Type::Record(record) => {
+                        let (record_base, args) = split_mangled(&record)?;
+                        if record_base == "Future" {
+                            args.into_iter().next()
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                },
+            };
+        }
+        base
     }
 
     /// Identity of the shareable value an expression may
@@ -3104,7 +2984,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
     /// is treated as shareable when the value is a bound
     /// local or already tracked, so a received record whose
     /// type could not be guessed is still protected.
-    fn identity_of_expr(&self, e: &Expr) -> Option<String> {
+    fn identity_of_expr(&mut self, e: &Expr) -> Option<String> {
         // A closure literal itself is not shareable state:
         // its captures are tracked separately when it escapes
         // (spawned_handler / spawned_stored), so sending a
@@ -3157,7 +3037,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
 
     /// Body mode: reading a sent value races with the
     /// receiver; reading a merely live value is fine.
-    fn check_read(&self, pos: usize, e: &Expr) -> Result<(), Error> {
+    fn check_read(&mut self, pos: usize, e: &Expr) -> Result<(), Error> {
         if self.mode != RaceMode::Body {
             return Ok(());
         }
@@ -3273,6 +3153,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
     }
 
     fn bind(&mut self, name: &str, ty: Option<Type>) {
+        self.guess_cache.clear();
         if name == "_" {
             return;
         }
@@ -3297,6 +3178,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
     }
 
     fn scope_restore(&mut self, mark: usize) {
+        self.guess_cache.clear();
         let removed: Vec<String> = self.bound.drain(mark..).collect();
         for name in removed {
             self.taint.retain(|path, _| {
@@ -3816,6 +3698,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
     }
 
     fn restore(&mut self, snap: &RaceSnapshot) {
+        self.guess_cache.clear();
         self.taint = snap.0.clone();
         self.types = snap.1.clone();
         self.closures = snap.2.clone();
@@ -4297,16 +4180,26 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
     }
 
     fn expr_target(&mut self, target: &Expr) -> Result<(), Error> {
-        match &target.kind {
-            ExprKind::Index(inner, index) => {
-                self.expr_target(inner)?;
-                self.expr(index)
+        // Index expressions along a long field/index target
+        // chain, innermost first, without recursing per link.
+        let mut indexes: Vec<&Expr> = Vec::new();
+        let mut cur = target;
+        loop {
+            match &cur.kind {
+                ExprKind::Index(inner, index) => {
+                    indexes.push(index);
+                    cur = inner;
+                }
+                ExprKind::Field(inner, _) | ExprKind::OptField(inner, _) => {
+                    cur = inner;
+                }
+                _ => break,
             }
-            ExprKind::Field(inner, _) | ExprKind::OptField(inner, _) => {
-                self.expr_target(inner)
-            }
-            _ => Ok(()),
         }
+        for index in indexes.into_iter().rev() {
+            self.expr(index)?;
+        }
+        Ok(())
     }
 
     fn await_join(&mut self, inner: &Expr) {
@@ -4341,6 +4234,61 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
     }
 
     fn expr(&mut self, e: &Expr) -> Result<(), Error> {
+        if self.chain_visited.contains(&e.pos) {
+            return Ok(());
+        }
+        if self.chain_level {
+            self.chain_level = false;
+            return self.expr_inner(e);
+        }
+        if let Some((levels, operands)) = coalesce_chain(e) {
+            if levels.len() >= CHAIN_FOLD_MIN {
+                // The binary arm only walks both sides, so a
+                // long ?? chain walks its operands in order
+                // instead of recursing down the right spine.
+                for operand in operands {
+                    self.expr(operand)?;
+                }
+                return Ok(());
+            }
+        }
+        let (levels, bottom) = chain_spine(e);
+        if levels.len() < CHAIN_FOLD_MIN {
+            return self.expr_inner(e);
+        }
+        // Fold a long flat chain bottom-up: walk the bottom
+        // operand, mark it visited, then run the ordinary arm
+        // for one level at a time. Each arm's walk of its left
+        // operand hits the visited mark instead of recursing
+        // down the whole chain; right operands and arguments
+        // are nested contexts and fold their own chains.
+        let result = (|| {
+            // A value-call callee that is a plain name is not
+            // read by the CallExpr arm (it escapes instead),
+            // so the bottom name is not walked either.
+            let skip_bottom = matches!(levels[0].kind, ExprKind::CallExpr(..))
+                && matches!(bottom.kind, ExprKind::Var(_));
+            if !skip_bottom {
+                self.expr(bottom)?;
+            }
+            self.chain_visited.insert(bottom.pos);
+            for level in &levels {
+                self.chain_level = true;
+                let walked = self.expr(level);
+                self.chain_level = false;
+                walked?;
+                self.chain_visited.insert(level.pos);
+            }
+            Ok(())
+        })();
+        self.chain_visited.remove(&bottom.pos);
+        for level in &levels {
+            self.chain_visited.remove(&level.pos);
+        }
+        result
+    }
+
+    fn expr_inner(&mut self, e: &Expr) -> Result<(), Error> {
         match &e.kind {
             ExprKind::Var(name) if name.starts_with("__lambda_") => {
                 // A lambda value escaping into a container, a
@@ -5023,53 +4971,37 @@ fn race_body_check(
 // Visit calls inside arguments, conditions and nested blocks as well as direct calls.
 fn calls(stmts: &[Stmt], visit: &mut impl FnMut(&str)) {
     fn expr(e: &Expr, visit: &mut impl FnMut(&str)) {
-        match &e.kind {
-            ExprKind::Call(name, args) => {
-                visit(name);
-                for arg in args { expr(arg, visit); }
+        // Explicit stack, same visit order as the recursive
+        // walk (comprehension: source, predicate, projection).
+        let mut stack: Vec<&Expr> = vec![e];
+        while let Some(node) = stack.pop() {
+            match &node.kind {
+                ExprKind::Call(name, args) => {
+                    visit(name);
+                    stack.extend(args.iter().rev());
+                }
+                ExprKind::MethodCall(object, method, args, _) => {
+                    // Record type unknown here: visit ".method" and let
+                    // call_order link every record method with that name.
+                    visit(&format!(".{method}"));
+                    stack.extend(args.iter().rev());
+                    stack.push(object);
+                }
+                ExprKind::Comprehension(projection, _, source, predicate)
+                | ExprKind::Reduce(_, projection, _, source, predicate) => {
+                    stack.push(projection);
+                    if let Some(test) = predicate {
+                        stack.push(test);
+                    }
+                    stack.push(source);
+                }
+                ExprKind::Var(name) => visit(name),
+                _ => {
+                    let mut kids = Vec::new();
+                    expr_children(node, &mut kids);
+                    stack.extend(kids.into_iter().rev());
+                }
             }
-            ExprKind::CallExpr(f, args) => {
-                expr(f, visit);
-                for arg in args { expr(arg, visit); }
-            }
-            ExprKind::MethodCall(object, method, args, _) => {
-                // Record type unknown here: visit ".method" and let
-                // call_order link every record method with that name.
-                visit(&format!(".{method}"));
-                expr(object, visit);
-                for arg in args { expr(arg, visit); }
-            }
-            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
-                for item in items { expr(item, visit); }
-            }
-            ExprKind::Field(object, _) | ExprKind::OptField(object, _) => expr(object, visit),
-            ExprKind::Record(_, fields) => {
-                for (_, value) in fields { expr(value, visit); }
-            }
-            ExprKind::Map(entries) => {
-                for (key, value) in entries { expr(key, visit); expr(value, visit); }
-            }
-            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
-                expr(a, visit); expr(b, visit);
-            }
-            ExprKind::Choose(cond, yes, no) => {
-                expr(cond, visit); expr(yes, visit); expr(no, visit);
-            }
-            ExprKind::Reduce(_, projection, _, source, predicate)
-            | ExprKind::Comprehension(projection, _, source, predicate) => {
-                expr(source, visit);
-                if let Some(test) = predicate { expr(test, visit); }
-                expr(projection, visit);
-            }
-            ExprKind::Slice(a, b, c) => {
-                expr(a, visit);
-                if let Some(b) = b { expr(b, visit); }
-                if let Some(c) = c { expr(c, visit); }
-            }
-            ExprKind::Unary(_, value) | ExprKind::Spread(value) | ExprKind::Try(value) | ExprKind::Await(value) | ExprKind::Move(value) | ExprKind::Borrow(value) => expr(value, visit),
-            ExprKind::Var(name) => visit(name),
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
-            | ExprKind::NoneLit => {}
         }
     }
     for stmt in stmts {
@@ -5203,84 +5135,48 @@ fn collect_borrow_move(
     borrows: &mut Vec<(String, usize)>,
     moves: &mut Vec<(String, usize)>,
 ) {
-    match &e.kind {
-        ExprKind::Borrow(inner) => {
-            if let ExprKind::Var(name) = &inner.kind {
-                borrows.push((name.clone(), e.pos));
+    // Explicit stack, same order as the recursive walk
+    // (comprehension: source, predicate, projection).
+    let mut stack: Vec<&Expr> = vec![e];
+    while let Some(node) = stack.pop() {
+        match &node.kind {
+            ExprKind::Borrow(inner) => {
+                if let ExprKind::Var(name) = &inner.kind {
+                    borrows.push((name.clone(), node.pos));
+                }
+                stack.push(inner);
             }
-            collect_borrow_move(inner, borrows, moves);
-        }
-        ExprKind::Move(inner) => {
-            if let ExprKind::Var(name) = &inner.kind {
-                moves.push((name.clone(), e.pos));
+            ExprKind::Move(inner) => {
+                if let ExprKind::Var(name) = &inner.kind {
+                    moves.push((name.clone(), node.pos));
+                }
+                stack.push(inner);
             }
-            collect_borrow_move(inner, borrows, moves);
-        }
-        ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
-            items.iter().for_each(|i| collect_borrow_move(i, borrows, moves));
-        }
-        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
-            collect_borrow_move(a, borrows, moves);
-            collect_borrow_move(b, borrows, moves);
-        }
-        ExprKind::Choose(a, b, c) => {
-            collect_borrow_move(a, borrows, moves);
-            collect_borrow_move(b, borrows, moves);
-            collect_borrow_move(c, borrows, moves);
-        }
-        ExprKind::Unary(_, a)
-        | ExprKind::Field(a, _)
-        | ExprKind::OptField(a, _)
-        | ExprKind::Spread(a)
-        | ExprKind::Try(a)
-        | ExprKind::Await(a) => collect_borrow_move(a, borrows, moves),
-        ExprKind::Call(_, args) => {
-            args.iter().for_each(|a| collect_borrow_move(a, borrows, moves));
-        }
-        ExprKind::CallExpr(f, args) | ExprKind::MethodCall(f, _, args, _) => {
-            collect_borrow_move(f, borrows, moves);
-            args.iter().for_each(|a| collect_borrow_move(a, borrows, moves));
-        }
-        ExprKind::Record(_, fields) => {
-            fields.iter().for_each(|(_, v)| collect_borrow_move(v, borrows, moves));
-        }
-        ExprKind::Map(entries) => {
-            for (k, v) in entries {
-                collect_borrow_move(k, borrows, moves);
-                collect_borrow_move(v, borrows, moves);
+            ExprKind::Comprehension(proj, _, source, pred)
+            | ExprKind::Reduce(_, proj, _, source, pred) => {
+                stack.push(proj);
+                if let Some(pred) = pred {
+                    stack.push(pred);
+                }
+                stack.push(source);
+            }
+            _ => {
+                let mut kids = Vec::new();
+                expr_children(node, &mut kids);
+                stack.extend(kids.into_iter().rev());
             }
         }
-        ExprKind::Slice(a, b, c) => {
-            collect_borrow_move(a, borrows, moves);
-            if let Some(b) = b {
-                collect_borrow_move(b, borrows, moves);
-            }
-            if let Some(c) = c {
-                collect_borrow_move(c, borrows, moves);
-            }
-        }
-        ExprKind::Reduce(_, proj, _, source, pred)
-        | ExprKind::Comprehension(proj, _, source, pred) => {
-            collect_borrow_move(source, borrows, moves);
-            if let Some(pred) = pred {
-                collect_borrow_move(pred, borrows, moves);
-            }
-            collect_borrow_move(proj, borrows, moves);
-        }
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::Var(_)
-        | ExprKind::NoneLit => {}
     }
 }
 
 fn root_var(e: &Expr) -> Option<&str> {
-    match &e.kind {
-        ExprKind::Var(name) => Some(name.as_str()),
-        ExprKind::Field(object, _) | ExprKind::Index(object, _) => root_var(object),
-        _ => None,
+    let mut cur = e;
+    loop {
+        match &cur.kind {
+            ExprKind::Var(name) => return Some(name.as_str()),
+            ExprKind::Field(object, _) | ExprKind::Index(object, _) => cur = object,
+            _ => return None,
+        }
     }
 }
 
@@ -5331,13 +5227,16 @@ fn is_copy_type(ty: &Type) -> bool {
 /// moves both. `move a` is a transfer, not an alias, and
 /// a call result roots nowhere.
 fn alias_source_of(e: &Expr) -> Option<&str> {
-    match &e.kind {
-        ExprKind::Var(name) => Some(name),
-        ExprKind::Borrow(inner)
-        | ExprKind::Field(inner, _)
-        | ExprKind::OptField(inner, _)
-        | ExprKind::Index(inner, _) => alias_source_of(inner),
-        _ => None,
+    let mut cur = e;
+    loop {
+        match &cur.kind {
+            ExprKind::Var(name) => return Some(name),
+            ExprKind::Borrow(inner)
+            | ExprKind::Field(inner, _)
+            | ExprKind::OptField(inner, _)
+            | ExprKind::Index(inner, _) => cur = inner,
+            _ => return None,
+        }
     }
 }
 
@@ -5442,6 +5341,11 @@ struct Body<'a, 'b> {
     /// data-race check (None = unknown origin).
     closure_vars: HashMap<String, Vec<Option<String>>>,
     summaries: &'b HashMap<String, FnSummary>,
+    /// Flat-chain fold: types of spine levels already checked,
+    /// by node position, so one level at a time can run the
+    /// ordinary arm without re-checking the chain below it.
+    chain_types: HashMap<usize, Type>,
+    chain_level: bool,
 }
 
 impl<'a> Body<'a, '_> {
@@ -6445,6 +6349,165 @@ impl<'a> Body<'a, '_> {
     }
 
     fn expr(&mut self, e: &'a Expr) -> Result<Type, Error> {
+        if let Some(ty) = self.chain_types.get(&e.pos) {
+            return Ok(ty.clone());
+        }
+        if self.chain_level {
+            self.chain_level = false;
+            return self.expr_inner(e);
+        }
+        // A long `a ?? b ?? c ...` chain is right-deep; fold it
+        // operand by operand instead of recursing per operand.
+        if matches!(&e.kind, ExprKind::Binary(op, ..) if op == "??") {
+            let mut levels: Vec<&'a Expr> = Vec::new();
+            let mut operands: Vec<&'a Expr> = Vec::new();
+            let mut cur = e;
+            while let ExprKind::Binary(op, left, right) = &cur.kind {
+                if op != "??" {
+                    break;
+                }
+                levels.push(cur);
+                operands.push(left);
+                cur = right;
+            }
+            if levels.len() >= CHAIN_FOLD_MIN {
+                operands.push(cur);
+                return self.expr_coalesce_chain(&levels, &operands);
+            }
+        }
+        let (levels, bottom) = chain_spine(e);
+        if levels.len() < CHAIN_FOLD_MIN {
+            return self.expr_inner(e);
+        }
+        // Fold a long flat chain bottom-up: check the bottom
+        // operand, record its type, then run the ordinary arm
+        // for one level at a time. Each arm's check of its left
+        // operand hits the recorded type instead of recursing
+        // down the whole chain; right operands, index
+        // expressions, and later arguments are nested contexts
+        // and fold their own chains. Diagnostics, ownership
+        // snapshots, and recorded expression types are the
+        // recursive path's, level by level.
+        let result = (|| {
+            let enum_bottom = match (&levels[0].kind, &bottom.kind) {
+                (ExprKind::Field(..), ExprKind::Var(name))
+                    if self.enums.contains_key(name.as_str()) =>
+                {
+                    Some(Type::Enum(name.clone()))
+                }
+                _ => None,
+            };
+            if let Some(ty) = enum_bottom {
+                // `Status.Done...`: the enum name is not a value;
+                // the field arm records it and judges the variant.
+                self.types
+                    .expr
+                    .insert((self.current_fn.to_string(), bottom.pos), ty.clone());
+                self.chain_types.insert(bottom.pos, ty);
+            } else if !empty_literal(bottom) && !is_none_expr(bottom) {
+                // An empty literal or `none` at the bottom takes
+                // its type from the first level's expectation
+                // (a pipe into a typed parameter), so it is
+                // checked by that level, not here.
+                let ty = self.value(bottom)?;
+                self.chain_types.insert(bottom.pos, ty);
+            }
+            let mut ty = Type::Void;
+            for (index, level) in levels.iter().enumerate() {
+                self.chain_level = true;
+                let checked = self.expr(level);
+                self.chain_level = false;
+                ty = checked?;
+                if index + 1 < levels.len() && ty == Type::Void {
+                    return Err(Error::new(
+                        level.pos,
+                        "E212",
+                        "cannot use void as a value",
+                    ));
+                }
+                self.chain_types.insert(level.pos, ty.clone());
+            }
+            Ok(ty)
+        })();
+        self.chain_types.remove(&bottom.pos);
+        for level in &levels {
+            self.chain_types.remove(&level.pos);
+        }
+        result
+    }
+
+    // `o0 ?? o1 ?? ... ?? on` with at least CHAIN_FOLD_MIN
+    // operators, checked operand by operand with the recursive
+    // arm's types, diagnostics, and ownership merges: each
+    // fallback runs only when every operand before it is none,
+    // so its moves merge with the skip path, innermost first.
+    fn expr_coalesce_chain(
+        &mut self,
+        levels: &[&'a Expr],
+        operands: &[&'a Expr],
+    ) -> Result<Type, Error> {
+        let mut inners: Vec<Type> = Vec::new();
+        let mut befores: Vec<MovedState> = Vec::new();
+        for operand in &operands[..operands.len() - 1] {
+            let a = self.value(operand)?;
+            let Type::Optional(inner) = &a else {
+                return Err(Error::new(
+                    operand.pos,
+                    "E213",
+                    format!("?? needs an optional on the left, got {a}"),
+                ));
+            };
+            inners.push((**inner).clone());
+            befores.push(self.snapshot_moved());
+        }
+        let last = operands[operands.len() - 1];
+        let last_inner = inners[inners.len() - 1].clone();
+        let mut got = if is_none_expr(last) {
+            let a = Type::Optional(Box::new(last_inner.clone()));
+            self.types
+                .expr
+                .insert((self.current_fn.to_string(), last.pos), a.clone());
+            a
+        } else {
+            self.value_expected(last, Some(&last_inner))?
+        };
+        // Unwind: each level's fallback type is the result of
+        // the level inside it, judged against that level's
+        // optional inner type, and its ownership state merges
+        // with the skip path taken before the fallback.
+        for index in (0..levels.len()).rev() {
+            let inner = &inners[index];
+            let a = Type::Optional(Box::new(inner.clone()));
+            let ty = if got == *inner {
+                inner.clone()
+            } else if got == a {
+                a
+            } else {
+                let right_pos = match &levels[index].kind {
+                    ExprKind::Binary(_, _, right) => right.pos,
+                    _ => levels[index].pos,
+                };
+                return Err(Error::new(
+                    right_pos,
+                    "E211",
+                    format!(
+                        "?? fallback: expected {inner} or {}, got {got}",
+                        Type::Optional(Box::new(inner.clone()))
+                    ),
+                ));
+            };
+            self.types
+                .expr
+                .insert((self.current_fn.to_string(), levels[index].pos), ty.clone());
+            let state = self.snapshot_moved();
+            let before = befores[index].clone();
+            self.merge_moved(&before, vec![(state, false)], Some(before.clone()));
+            got = ty;
+        }
+        Ok(got)
+    }
+
+    fn expr_inner(&mut self, e: &'a Expr) -> Result<Type, Error> {
         use Type::*;
         let ty = match &e.kind {
             ExprKind::Int(_) => Int,
@@ -8558,6 +8621,31 @@ mod tests {
             "fn wrap[T](x: T) -> [T] = [x] print(wrap(wrap(wrap(wrap(1)))))",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn long_flat_chains_check_and_report_deep_errors() {
+        // Flat chains have no length limit: binary, concat,
+        // pipe, and ?? chains far past the old height bound
+        // check, and a type error deep in a chain still
+        // reports at its own position.
+        let binary = format!("fn main() {{ print(1{}) }}", " + 1".repeat(4999));
+        checked(&binary).unwrap();
+        let concat = format!("fn main() {{ print(\"x\"{}) }}", " + \"x\"".repeat(4999));
+        checked(&concat).unwrap();
+        let pipe = format!(
+            "fn inc(n: int) -> int = n + 1 fn main() {{ print(0{}) }}",
+            " |> inc".repeat(4999)
+        );
+        checked(&pipe).unwrap();
+        let coalesce = format!(
+            "fn main() {{ let x: int? = none print(x{} ?? 7) }}",
+            " ?? x".repeat(4999)
+        );
+        checked(&coalesce).unwrap();
+        let bad = format!("fn main() {{ print(1{} + \"x\") }}", " + 1".repeat(4999));
+        let err = checked(&bad).expect_err("bad chain");
+        assert_eq!(err.pos, bad.rfind(" + \"x\"").unwrap() + 1, "{err:?}");
     }
 
     #[test]

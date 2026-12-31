@@ -286,12 +286,13 @@ fn alias_group(c: Checker, name: str) -> [str] {
 // one (let b = box.items, let b = rows[0]), whose value
 // lives inside the root, so the two share ownership.
 fn alias_source_of(node: Node) -> str {
-    if node.kind == "var" { return header_rest(node) }
-    if len(node.kids) > 0 && (node.kind == "borrow"
-        || node.kind == "field" || node.kind == "opt-field"
-        || node.kind == "index") {
-        return alias_source_of(node.kids[0])
+    let cur = node
+    while len(cur.kids) > 0 && (cur.kind == "borrow"
+        || cur.kind == "field" || cur.kind == "opt-field"
+        || cur.kind == "index") {
+        cur = cur.kids[0]
     }
+    if cur.kind == "var" { return header_rest(cur) }
     return ""
 }
 
@@ -641,66 +642,77 @@ fn std_effect_of(name: str) -> str {
 // "effect\tprovided..." / "callee\tprovided...".
 fn walk_effects(c: Checker, node: Node, provided: [str],
     current: str) -> void {
-    if node.kind == "provide" {
-        let inner = provided
-        for effect in parse_effects(header_rest(node)) {
-            inner = append(inner, effect)
-        }
-        for kid in node.kids {
-            walk_effects(c, kid, inner, current)
-        }
-        return
-    }
-    if node.kind == "call" {
-        let name = header_rest(node)
-        let bare = strip_generic(name)
-        if map_has(c.fns, bare) {
-            c.walk_edges = append(c.walk_edges,
-                bare + "\t" + join(provided, " "))
-        } else if map_has(c.externs, name) {
-            c.walk_direct = append(c.walk_direct,
-                "process\t" + join(provided, " "))
-        } else {
-            let effect = builtin_effect_strict(name)
-            if effect != "" {
+    // Preorder with an explicit stack: a long flat chain is a
+    // deep left-leaning tree. The provided-effects context
+    // rides in the stack text slot, space-joined.
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    stack.texts[str(stack.top)] = join(provided, " ")
+    while stack.top >= 0 {
+        let provided_text = stack.texts[str(stack.top)]
+        let cur = node_stack_pop(stack)
+        let inner_text = provided_text
+        if cur.kind == "provide" {
+            let inner = provided_text == "" ? []
+                : split(provided_text, " ")
+            for effect in parse_effects(header_rest(cur)) {
+                inner = append(inner, effect)
+            }
+            inner_text = join(inner, " ")
+        } else if cur.kind == "call" {
+            let name = header_rest(cur)
+            let bare = strip_generic(name)
+            if map_has(c.fns, bare) {
+                c.walk_edges = append(c.walk_edges,
+                    bare + "\t" + provided_text)
+            } else if map_has(c.externs, name) {
                 c.walk_direct = append(c.walk_direct,
-                    effect + "\t" + join(provided, " "))
-            }
-        }
-    } else if node.kind == "method" || node.kind == "opt-method" {
-        let method = word_at(node.text, 1)
-        let targets: [str] = []
-        if len(node.kids) > 0 && node.kids[0].kind == "var"
-            && header_rest(node.kids[0]) == "self" {
-            let dot = index_of(current, ".")
-            if dot > 0 {
-                let full = substr(current, 0, dot) + "."
-                    + method
-                if map_has(c.fns, full) {
-                    targets = append(targets, full)
+                    "process\t" + provided_text)
+            } else {
+                let effect = builtin_effect_strict(name)
+                if effect != "" {
+                    c.walk_direct = append(c.walk_direct,
+                        effect + "\t" + provided_text)
                 }
             }
-        }
-        if len(targets) == 0 {
-            for fname in map_keys(c.fns) {
-                if ends_with(fname, "." + method) {
-                    targets = append(targets, fname)
+        } else if cur.kind == "method" || cur.kind == "opt-method" {
+            let method = word_at(cur.text, 1)
+            let targets: [str] = []
+            if len(cur.kids) > 0 && cur.kids[0].kind == "var"
+                && header_rest(cur.kids[0]) == "self" {
+                let dot = index_of(current, ".")
+                if dot > 0 {
+                    let full = substr(current, 0, dot) + "."
+                        + method
+                    if map_has(c.fns, full) {
+                        targets = append(targets, full)
+                    }
                 }
             }
+            if len(targets) == 0 {
+                for fname in map_keys(c.fns) {
+                    if ends_with(fname, "." + method) {
+                        targets = append(targets, fname)
+                    }
+                }
+            }
+            for target in targets {
+                c.walk_edges = append(c.walk_edges,
+                    target + "\t" + provided_text)
+            }
+        } else if cur.kind == "var" {
+            let name = header_rest(cur)
+            if map_has(c.fns, name) {
+                c.walk_edges = append(c.walk_edges,
+                    name + "\t" + provided_text)
+            }
         }
-        for target in targets {
-            c.walk_edges = append(c.walk_edges,
-                target + "\t" + join(provided, " "))
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur.kids[index], 0)
+            stack.texts[str(stack.top)] = inner_text
+            index -= 1
         }
-    } else if node.kind == "var" {
-        let name = header_rest(node)
-        if map_has(c.fns, name) {
-            c.walk_edges = append(c.walk_edges,
-                name + "\t" + join(provided, " "))
-        }
-    }
-    for kid in node.kids {
-        walk_effects(c, kid, provided, current)
     }
 }
 

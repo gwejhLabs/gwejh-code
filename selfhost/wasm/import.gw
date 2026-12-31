@@ -78,19 +78,22 @@ pos: int, code: str) -> str {
 // after the files merge and positions lose their source.
 fn wasm_annotate_asserts(loader: WasmLoader, node: Node,
 source: str) -> void {
-    if node.kind == "call" &&
-        (wasm_rest(node) == "assert" ||
-        wasm_rest(node) == "assert_eq") {
-        node.raw = wasm_loc_prefix(loader, source, node.pos,
-            "R011 ")
-    }
-    if node.kind == "call" && (wasm_rest(node) == "int" ||
-        wasm_rest(node) == "float") {
-        node.raw = wasm_loc_prefix(loader, source, node.pos,
-            "")
-    }
-    for kid in node.kids {
-        wasm_annotate_asserts(loader, kid, source)
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "call" &&
+            (wasm_rest(cur) == "assert" ||
+            wasm_rest(cur) == "assert_eq") {
+            cur.raw = wasm_loc_prefix(loader, source, cur.pos,
+                "R011 ")
+        }
+        if cur.kind == "call" && (wasm_rest(cur) == "int" ||
+            wasm_rest(cur) == "float") {
+            cur.raw = wasm_loc_prefix(loader, source, cur.pos,
+                "")
+        }
+        for kid in cur.kids { node_stack_push(stack, kid, 0) }
     }
 }
 
@@ -302,18 +305,21 @@ decls: [Node]) -> void {
 
 fn wasm_rename_lambda_refs(node: Node, olds: [str],
 news: [str]) -> void {
-    if node.kind == "var" || node.kind == "fn" {
-        let rest = wasm_rest(node)
-        let i = 0
-        while i < len(olds) {
-            if rest == olds[i] {
-                node.text = node.kind + " " + news[i]
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "var" || cur.kind == "fn" {
+            let rest = wasm_rest(cur)
+            let i = 0
+            while i < len(olds) {
+                if rest == olds[i] {
+                    cur.text = cur.kind + " " + news[i]
+                }
+                i += 1
             }
-            i += 1
         }
-    }
-    for kid in node.kids {
-        wasm_rename_lambda_refs(kid, olds, news)
+        for kid in cur.kids { node_stack_push(stack, kid, 0) }
     }
 }
 
@@ -453,7 +459,11 @@ fn wasm_idents(text: str) -> [str] {
 }
 
 // Names a declaration tree references.
-fn wasm_collect_refs(node: Node, refs: [str]) -> [str] {
+fn wasm_collect_refs(root: Node, refs: [str]) -> [str] {
+    let stack = node_stack_new()
+    node_stack_push(stack, root, 0)
+    while stack.top >= 0 {
+    let node = node_stack_pop(stack)
     let kind = node.kind
     if kind == "call" || kind == "var" ||
         kind == "record-lit" {
@@ -507,8 +517,11 @@ fn wasm_collect_refs(node: Node, refs: [str]) -> [str] {
             }
         }
     }
-    for kid in node.kids {
-        refs = wasm_collect_refs(kid, refs)
+    let index = len(node.kids) - 1
+    while index >= 0 {
+        node_stack_push(stack, node.kids[index], 0)
+        index -= 1
+    }
     }
     return refs
 }

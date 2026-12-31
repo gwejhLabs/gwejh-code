@@ -24,7 +24,11 @@ import "expr-infer.gw"
 // anywhere in the body is treated as local; a capture-then-
 // shadow program is then refused as an unknown variable when
 // the lambda is emitted, never miscompiled.
-fn wasm_collect_bound(node: Node, bound: [str]) -> [str] {
+fn wasm_collect_bound(root: Node, bound: [str]) -> [str] {
+    let stack = node_stack_new()
+    node_stack_push(stack, root, 0)
+    while stack.top >= 0 {
+    let node = node_stack_pop(stack)
     let kind = node.kind
     if kind == "let" || kind == "if-let" || kind == "if-ok" {
         let rest = wasm_rest(node)
@@ -50,8 +54,11 @@ fn wasm_collect_bound(node: Node, bound: [str]) -> [str] {
             }
         }
     }
-    for kid in node.kids {
-        bound = wasm_collect_bound(kid, bound)
+    let index = len(node.kids) - 1
+    while index >= 0 {
+        node_stack_push(stack, node.kids[index], 0)
+        index -= 1
+    }
     }
     return bound
 }
@@ -118,47 +125,59 @@ fn wasm_builtin_name(name: str) -> bool {
 // their own free variables. visited guards recursive lambdas.
 fn wasm_collect_uses(ctx: WasmCtx, node: Node, uses: [str],
 visited: [str]) -> [str] {
-    if node.kind == "var" {
-        let name = wasm_rest(node)
-        if name == "none" || wasm_find_enum(ctx, name) >= 0 ||
-            wasm_find_record(ctx, name) >= 0 {
-            return uses
-        }
-        if starts_with(name, "__lambda_") {
-            if wasm_list_has(visited, name) { return uses }
-            visited = append(visited, name)
-            let pos_at = wasm_find_fn(ctx, name)
-            if pos_at >= 0 {
-                for free in wasm_lambda_free_vars(ctx,
-                    ctx.fns[pos_at], visited) {
-                    if !wasm_list_has(uses, free) {
-                        uses = append(uses, free)
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "var" {
+            let name = wasm_rest(cur)
+            if name == "none" || wasm_find_enum(ctx, name) >= 0 ||
+                wasm_find_record(ctx, name) >= 0 {
+                continue
+            }
+            if starts_with(name, "__lambda_") {
+                if wasm_list_has(visited, name) { continue }
+                visited = append(visited, name)
+                let pos_at = wasm_find_fn(ctx, name)
+                if pos_at >= 0 {
+                    // Expand the lambda body in place; its
+                    // bound names are filtered by the caller
+                    // through wasm_lambda_free_vars, exactly
+                    // as the recursive form did by returning
+                    // the free list. To keep that filter,
+                    // collect through the helper but with an
+                    // explicit stack here: push the body and
+                    // remember the bound set is applied by
+                    // the outer call, so instead expand via
+                    // the helper only for the free names.
+                    for free in wasm_lambda_free_vars(ctx,
+                        ctx.fns[pos_at], visited) {
+                        if !wasm_list_has(uses, free) {
+                            uses = append(uses, free)
+                        }
                     }
                 }
+                continue
             }
-            return uses
+            if !wasm_list_has(uses, name) {
+                uses = append(uses, name)
+            }
+            continue
         }
-        if !wasm_list_has(uses, name) {
-            uses = append(uses, name)
+        if cur.kind == "call" {
+            let name = wasm_rest(cur)
+            if !wasm_builtin_name(name) &&
+                !starts_with(name, "channel[") &&
+                wasm_find_fn(ctx, name) < 0 &&
+                !wasm_list_has(uses, name) {
+                uses = append(uses, name)
+            }
         }
-        return uses
-    }
-    if node.kind == "call" {
-        let name = wasm_rest(node)
-        // A builtin call (host builtins included) and a
-        // channel[T]() construction name no variable, so
-        // neither is a capture; a user function of the
-        // same name shadows the builtin and is found by
-        // wasm_find_fn instead.
-        if !wasm_builtin_name(name) &&
-            !starts_with(name, "channel[") &&
-            wasm_find_fn(ctx, name) < 0 &&
-            !wasm_list_has(uses, name) {
-            uses = append(uses, name)
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur.kids[index], 0)
+            index -= 1
         }
-    }
-    for kid in node.kids {
-        uses = wasm_collect_uses(ctx, kid, uses, visited)
     }
     return uses
 }
@@ -310,13 +329,17 @@ fn wasm_var_load(ctx: WasmCtx, bound: str) -> str {
 // The first return-with-value node in a statement tree, or an
 // empty node.
 fn wasm_first_return(node: Node) -> Node {
-    if node.kind == "return" && len(node.kids) > 0 {
-        return node
-    }
-    for kid in node.kids {
-        let found = wasm_first_return(kid)
-        if found.kind == "return" {
-            return found
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "return" && len(cur.kids) > 0 {
+            return cur
+        }
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur.kids[index], 0)
+            index -= 1
         }
     }
     return nd_at(0, "", "")
@@ -362,28 +385,34 @@ fn wasm_resolve_lambda_ret(ctx: WasmCtx, func: WasmFn) -> void {
 // lambdas to their bodies.
 fn wasm_collect_assigned(ctx: WasmCtx, node: Node,
 assigned: [str], visited: [str]) -> [str] {
-    if node.kind == "assign" && len(node.kids) > 0 &&
-        node.kids[0].kind == "var" {
-        let name = wasm_rest(node.kids[0])
-        if !wasm_list_has(assigned, name) {
-            assigned = append(assigned, name)
-        }
-    }
-    if node.kind == "var" &&
-        starts_with(wasm_rest(node), "__lambda_") {
-        let name = wasm_rest(node)
-        if !wasm_list_has(visited, name) {
-            visited = append(visited, name)
-            let pos_at = wasm_find_fn(ctx, name)
-            if pos_at >= 0 {
-                assigned = wasm_collect_assigned(ctx,
-                    ctx.fns[pos_at].body, assigned, visited)
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "assign" && len(cur.kids) > 0 &&
+            cur.kids[0].kind == "var" {
+            let name = wasm_rest(cur.kids[0])
+            if !wasm_list_has(assigned, name) {
+                assigned = append(assigned, name)
             }
         }
-    }
-    for kid in node.kids {
-        assigned = wasm_collect_assigned(ctx, kid, assigned,
-            visited)
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur.kids[index], 0)
+            index -= 1
+        }
+        if cur.kind == "var" &&
+            starts_with(wasm_rest(cur), "__lambda_") {
+            let name = wasm_rest(cur)
+            if !wasm_list_has(visited, name) {
+                visited = append(visited, name)
+                let pos_at = wasm_find_fn(ctx, name)
+                if pos_at >= 0 {
+                    node_stack_push(stack,
+                        ctx.fns[pos_at].body, 0)
+                }
+            }
+        }
     }
     return assigned
 }
@@ -426,15 +455,22 @@ fn wasm_cell_names(ctx: WasmCtx, func: WasmFn) -> [str] {
 // Lambda names referenced anywhere in a tree.
 fn wasm_lambda_refs(ctx: WasmCtx, node: Node,
 refs: [str]) -> [str] {
-    if node.kind == "var" &&
-        starts_with(wasm_rest(node), "__lambda_") {
-        let name = wasm_rest(node)
-        if !wasm_list_has(refs, name) {
-            refs = append(refs, name)
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "var" &&
+            starts_with(wasm_rest(cur), "__lambda_") {
+            let name = wasm_rest(cur)
+            if !wasm_list_has(refs, name) {
+                refs = append(refs, name)
+            }
         }
-    }
-    for kid in node.kids {
-        refs = wasm_lambda_refs(ctx, kid, refs)
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur.kids[index], 0)
+            index -= 1
+        }
     }
     return refs
 }

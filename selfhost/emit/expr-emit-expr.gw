@@ -89,6 +89,13 @@ first: str, suffixes: [str]) -> [str] {
 // its exact C shape.
 fn emit_binary_chain(node: Node, ctx: EmitCtx,
 want: str) -> str {
+    // A chain fold already staged the left value; collecting
+    // the subchain here would emit it a second time.
+    if len(node.kids) > 0
+        && map_has(ctx.chain_values, chain_key(node.kids[0]))
+        && ctx.chain_values[chain_key(node.kids[0])] != "" {
+        return ""
+    }
     let group = binary_chain_group(node_rest(node))
     if group == "" { return "" }
     let operands: [Node] = []
@@ -148,7 +155,7 @@ want: str) -> str {
         // evaluate past a short-circuit; the recursive path
         // keeps C's own && / || order.
         for operand in fwd_operands {
-            if contains_call(operand) { return "" }
+            if contains_call_ctx(operand, ctx) { return "" }
         }
     }
     if bitwise && ty != "int" { return "" }
@@ -197,7 +204,7 @@ want: str) -> str {
             return emit_fail("operator " + fwd_ops[0]
                 + " for " + ty + " and " + oty)
         }
-        if contains_call(operand) { any_call = true }
+        if contains_call_ctx(operand, ctx) { any_call = true }
         code_tys = append(code_tys, want_ty)
         codes = append(codes,
             emit_expr_want(operand, ctx, want_ty))
@@ -342,8 +349,8 @@ fn emit_binary(node: Node, ctx: EmitCtx, want: str) -> str {
     // (driver pattern: len(parsed) == 1 && parsed[0] > 0).
     if node_rest(node) == "??" || node_rest(node) == "&&" ||
         node_rest(node) == "||" ||
-        (!complex && !contains_call(left) &&
-            !contains_call(right)) {
+        (!complex && !contains_call_ctx(left, ctx) &&
+            !contains_call_ctx(right, ctx)) {
         return emit_binary_inner(node, ctx, want, "", "")
     }
     // Resolve the shared type for ok/err/none/empty-array operands
@@ -849,37 +856,47 @@ fn name_list_has(names: [str], name: str) -> bool {
 }
 
 fn collect_declared(node: Node, into: [str]) -> [str] {
-    if node.kind == "let" {
-        into = append(into, split(node_rest(node), " ")[0])
-    }
-    if node.kind == "for" {
-        into = append(into, node_rest(node))
-    }
-    if node.kind == "comprehension" {
-        into = append(into, split(node.text, " ")[1])
-    }
-    if node.kind == "reduce" {
-        into = append(into, split(node.text, " ")[2])
-    }
-    if node.kind == "param" {
-        into = append(into, split(node.text, " ")[1])
-    }
-    if node.kind == "catch" || node.kind == "if-let" ||
-        node.kind == "if-ok" {
-        into = append(into, split(node_rest(node), " ")[0])
-    }
-    for kid in node.kids {
-        into = collect_declared(kid, into)
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "let" {
+            into = append(into, split(node_rest(cur), " ")[0])
+        }
+        if cur.kind == "for" {
+            into = append(into, node_rest(cur))
+        }
+        if cur.kind == "comprehension" {
+            into = append(into, split(cur.text, " ")[1])
+        }
+        if cur.kind == "reduce" {
+            into = append(into, split(cur.text, " ")[2])
+        }
+        if cur.kind == "param" {
+            into = append(into, split(cur.text, " ")[1])
+        }
+        if cur.kind == "catch" || cur.kind == "if-let" ||
+            cur.kind == "if-ok" {
+            into = append(into, split(node_rest(cur), " ")[0])
+        }
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur.kids[index], 0)
+            index -= 1
+        }
     }
     return into
 }
 
 fn contains_var(node: Node, name: str) -> bool {
-    if node.kind == "var" && node_rest(node) == name {
-        return true
-    }
-    for kid in node.kids {
-        if contains_var(kid, name) { return true }
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "var" && node_rest(cur) == name {
+            return true
+        }
+        for kid in cur.kids { node_stack_push(stack, kid, 0) }
     }
     return false
 }
@@ -889,28 +906,48 @@ fn contains_var(node: Node, name: str) -> bool {
 // capture through an intermediate spawn closure keeps working.
 fn collect_used(node: Node, ctx: EmitCtx, excluded: [str],
     seen: {str: str}, out: [str]) -> [str] {
-    if node.kind == "var" {
-        let name = node_rest(node)
-        if is_lambda_name(name) && map_has(ctx.lambda_nodes, name) &&
-            !map_has(seen, "lambda:" + name) {
-            seen["lambda:" + name] = "1"
-            let inner = ctx.lambda_nodes[name]
-            let inner_excluded = collect_declared(inner, excluded)
-            for kid in inner.kids {
-                out = collect_used(kid, ctx, inner_excluded, seen, out)
+    // Preorder with an explicit stack; the excluded-names
+    // context rides in a slot map beside the stack.
+    let stack = node_stack_new()
+    let excluded_slots: {str: [str]} = {}
+    node_stack_push(stack, node, 0)
+    excluded_slots[str(stack.top)] = excluded
+    while stack.top >= 0 {
+        let cur_excluded = excluded_slots[str(stack.top)]
+        let cur = node_stack_pop(stack)
+        if cur.kind == "var" {
+            let name = node_rest(cur)
+            if is_lambda_name(name)
+                && map_has(ctx.lambda_nodes, name)
+                && !map_has(seen, "lambda:" + name) {
+                seen["lambda:" + name] = "1"
+                let inner = ctx.lambda_nodes[name]
+                let inner_excluded =
+                    collect_declared(inner, cur_excluded)
+                let index = len(inner.kids) - 1
+                while index >= 0 {
+                    node_stack_push(stack, inner.kids[index], 0)
+                    excluded_slots[str(stack.top)] = inner_excluded
+                    index -= 1
+                }
+                continue
             }
-            return out
+            if name != "none"
+                && !name_list_has(cur_excluded, name)
+                && !map_has(ctx.fn_rets, name)
+                && !map_has(ctx.enums, name)
+                && !map_has(seen, name) {
+                seen[name] = "1"
+                out = append(out, name)
+            }
+            continue
         }
-        if name != "none" && !name_list_has(excluded, name) &&
-            !map_has(ctx.fn_rets, name) &&
-            !map_has(ctx.enums, name) && !map_has(seen, name) {
-            seen[name] = "1"
-            out = append(out, name)
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur.kids[index], 0)
+            excluded_slots[str(stack.top)] = cur_excluded
+            index -= 1
         }
-        return out
-    }
-    for kid in node.kids {
-        out = collect_used(kid, ctx, excluded, seen, out)
     }
     return out
 }

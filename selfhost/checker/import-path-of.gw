@@ -106,10 +106,13 @@ module: Node) -> void {
 // file's text, so a checker diagnostic names the right file
 // even when declarations from several files are merged.
 fn check_stamp_node(node: Node, path: str, source: str) -> void {
-    node.file = path
-    node.source = source
-    for kid in node.kids {
-        check_stamp_node(kid, path, source)
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        cur.file = path
+        cur.source = source
+        for kid in cur.kids { node_stack_push(stack, kid, 0) }
     }
 }
 

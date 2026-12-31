@@ -90,14 +90,40 @@ fn strip_us(text: str) -> str {
 // Exists call in node this? Order evaluation C for argument and
 // operand not specified, native left-to-right, so expression
 // berpanggilan diurutkan lewat temporary.
-fn contains_call(node: Node) -> bool {
-    if node.kind == "call" || node.kind == "method" ||
-        node.kind == "record-lit" || node.kind == "await" ||
-        node.kind == "call-expr" {
-        return true
+// As contains_call, but a subtree a chain fold already
+// staged into a temporary counts as call-free: its effects
+// already ran, in order, before this level. Without the
+// prune, asking per level re-walks the whole left chain.
+fn contains_call_ctx(node: Node, ctx: EmitCtx) -> bool {
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if map_has(ctx.chain_values, chain_key(cur))
+            && ctx.chain_values[chain_key(cur)] != "" {
+            continue
+        }
+        if cur.kind == "call" || cur.kind == "method" ||
+            cur.kind == "record-lit" || cur.kind == "await" ||
+            cur.kind == "call-expr" {
+            return true
+        }
+        for kid in cur.kids { node_stack_push(stack, kid, 0) }
     }
-    for kid in node.kids {
-        if contains_call(kid) { return true }
+    return false
+}
+
+fn contains_call(node: Node) -> bool {
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "call" || cur.kind == "method" ||
+            cur.kind == "record-lit" || cur.kind == "await" ||
+            cur.kind == "call-expr" {
+            return true
+        }
+        for kid in cur.kids { node_stack_push(stack, kid, 0) }
     }
     return false
 }
@@ -133,7 +159,7 @@ fn emit_call2(helper: str, left: Node, lty: str, right: Node,
     rty: str, ctx: EmitCtx) -> str {
     let l = emit_expr_want(left, ctx, lty)
     let r = emit_expr_want(right, ctx, rty)
-    if !contains_call(left) && !contains_call(right) {
+    if !contains_call_ctx(left, ctx) && !contains_call_ctx(right, ctx) {
         return helper + "(" + l + ", " + r + ")"
     }
     let a = fresh(ctx, "a")

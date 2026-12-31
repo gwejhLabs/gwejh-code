@@ -56,6 +56,90 @@ fn literal_elem_type(kids: [Node], ctx: EmitCtx) -> str {
 }
 
 fn node_type(node: Node, ctx: EmitCtx) -> str {
+    let key = chain_key(node)
+    if map_has(ctx.chain_types, key)
+        && ctx.chain_types[key] != "" {
+        return ctx.chain_types[key]
+    }
+    if ctx.chain_level {
+        ctx.chain_level = false
+        return node_type_inner(node, ctx)
+    }
+    let coalesce = coalesce_levels(node)
+    if len(coalesce) >= chain_fold_min() {
+        let types = node_type_coalesce_chain(node, coalesce, ctx)
+        let result = types[0]
+        for operand in coalesce_operands(node) {
+            ctx.chain_types[chain_key(operand)] = ""
+        }
+        for level in coalesce {
+            ctx.chain_types[chain_key(level)] = ""
+        }
+        return result
+    }
+    let levels = chain_levels(node)
+    if len(levels) < chain_fold_min() {
+        return node_type_inner(node, ctx)
+    }
+    let types = node_type_chain(levels, chain_bottom(node), ctx)
+    let result = types[len(types) - 1]
+    ctx.chain_types[chain_key(chain_bottom(node))] = ""
+    for level in levels { ctx.chain_types[chain_key(level)] = "" }
+    return result
+}
+
+// Bottom-up level types for a long flat chain, recorded in
+// ctx.chain_types until the caller blanks them. Each level
+// runs the ordinary one-level arm with the left type
+// memoized, so typing a chain is linear, not a re-walk of
+// the left subtree per level.
+fn node_type_chain(levels: [Node], bottom: Node,
+    ctx: EmitCtx) -> [str] {
+    ctx.chain_types[chain_key(bottom)] =
+        node_type(bottom, ctx)
+    let types: [str] = []
+    for level in levels {
+        ctx.chain_level = true
+        let ty = node_type(level, ctx)
+        ctx.chain_level = false
+        ctx.chain_types[chain_key(level)] = ty
+        types = append(types, ty)
+    }
+    return types
+}
+
+fn node_type_coalesce_chain(node: Node, levels: [Node],
+    ctx: EmitCtx) -> [str] {
+    let operands = coalesce_operands(node)
+    let index = 0
+    while index < len(operands) - 1 {
+        ctx.chain_types[chain_key(operands[index])] =
+            node_type(operands[index], ctx)
+        index += 1
+    }
+    let types: [str] = []
+    for level in levels { types = append(types, "") }
+    index = len(levels) - 1
+    while index >= 0 {
+        ctx.chain_level = true
+        let ty = node_type(levels[index], ctx)
+        ctx.chain_level = false
+        ctx.chain_types[chain_key(levels[index])] = ty
+        types = append(types, ty)
+        index -= 1
+    }
+    // types holds len(levels) blanks then the level types
+    // innermost first; rebuild top-down.
+    let out: [str] = []
+    index = len(types) - 1
+    while index >= len(levels) {
+        out = append(out, types[index])
+        index -= 1
+    }
+    return out
+}
+
+fn node_type_inner(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "spread" && len(node.kids) == 1 {
         return node_type(node.kids[0], ctx)
     }

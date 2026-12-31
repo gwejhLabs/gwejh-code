@@ -789,11 +789,16 @@ template strings, comprehensions, `reduce`, pipes, `??`, `?.`,
 spread, slices, `match`, `if let` / `if ok`, and destructuring.
 Imports are recorded as nodes, not followed — the same behaviour
 as `gw ast`, which is the output being matched. The Rust
-parser's limits are mirrored exactly: nesting depth 48 and
-expression height 128, counted at the same points, so a deeply
-nested or long-chained file is rejected at the same token with
-the same diagnostic (`too much nesting` / `expression too
-deep`). A template fragment is parsed by a sub-parser at offset
+parser's limit is mirrored exactly: nesting depth 48, counted
+at the same points, so a deeply nested file is rejected at the
+same token with the same diagnostic (`too much nesting`). Flat
+chains (binary operators, calls, index, field, pipe, `??`,
+concatenation) have no length limit in either parser; the
+checker, C emitter, and Wasm backend walk a long chain's spine
+iteratively in both implementations, so memory grows linearly
+with the chain instead of with call-stack depth. The AST dump
+of a chain still indents one level per link, so its output
+grows quadratically by format definition. A template fragment is parsed by a sub-parser at offset
 zero, as in Rust: a fragment error keeps its fragment-relative
 position, while a successful fragment's nodes (and any lambda
 it declares, whose name keeps the fragment-relative position)

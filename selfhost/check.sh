@@ -96,10 +96,11 @@ echo "selfhost checker parse diagnostics match gw check exactly"
 # template fragment errors keep the Rust fragment-relative
 # position (the cases above), a generic record literal that
 # fails partway falls back to a variable plus a map literal,
-# and the nesting depth (48) and expression height (128)
-# limits reject at the same token with the same diagnostic,
-# while boundary cases just inside the limits still parse to
-# the same AST.
+# and the nesting depth (48) limit rejects at the same token
+# with the same diagnostic, while boundary cases just inside
+# the limit still parse to the same AST. Flat chains (binary,
+# field, pipe, ??) have no length limit in either parser: a
+# long chain parses to the same AST and checks in both.
 parse_diag_exact() {
     if ./gw check /tmp/gw-bad.gw > /tmp/gw-bad-rust.txt 2>&1; then
         echo "gw check must reject: $1" >&2; exit 1
@@ -169,17 +170,32 @@ printf 'fn main() { let x: %sint%s = [] print(1) }\n' \
     "$deep" "$close" > /tmp/gw-bad.gw
 parse_diag_exact "types nested past depth 48"
 chain=1; i=0
-while [ $i -lt 140 ]; do chain="$chain + 1"; i=$((i + 1)); done
+while [ $i -lt 499 ]; do chain="$chain + 1"; i=$((i + 1)); done
 printf 'fn main() { print(%s) }\n' "$chain" > /tmp/gw-bad.gw
-parse_diag_exact "binary chain past height 128"
-chain=1; i=0
-while [ $i -lt 126 ]; do chain="$chain + 1"; i=$((i + 1)); done
-printf 'fn main() { print(%s) }\n' "$chain" > /tmp/gw-bad.gw
-ast_exact "binary chain at the height boundary"
+ast_exact "long binary chain"
+./gw check /tmp/gw-bad.gw > /dev/null
+timeout 30 ./gw run selfhost/checker.gw -- /tmp/gw-bad.gw \
+    > /dev/null
 chain=a; i=0
-while [ $i -lt 140 ]; do chain="$chain.b"; i=$((i + 1)); done
+while [ $i -lt 499 ]; do chain="$chain.b"; i=$((i + 1)); done
 printf 'fn main() { print(%s) }\n' "$chain" > /tmp/gw-bad.gw
-parse_diag_exact "field chain past height 128"
+ast_exact "long field chain"
+chain='0'; i=0
+while [ $i -lt 499 ]; do chain="$chain |> inc"; i=$((i + 1)); done
+printf 'fn inc(n: int) -> int = n + 1\nfn main() { print(%s) }\n' \
+    "$chain" > /tmp/gw-bad.gw
+ast_exact "long pipe chain"
+./gw check /tmp/gw-bad.gw > /dev/null
+timeout 30 ./gw run selfhost/checker.gw -- /tmp/gw-bad.gw \
+    > /dev/null
+chain='x'; i=0
+while [ $i -lt 499 ]; do chain="$chain ?? x"; i=$((i + 1)); done
+printf 'fn main() { let x: int? = none print(%s ?? 7) }\n' \
+    "$chain" > /tmp/gw-bad.gw
+ast_exact "long coalesce chain"
+./gw check /tmp/gw-bad.gw > /dev/null
+timeout 30 ./gw run selfhost/checker.gw -- /tmp/gw-bad.gw \
+    > /dev/null
 echo "selfhost parser residuals match gw ast/check"
 
 # Checker diagnostics: type, import, and std: collision

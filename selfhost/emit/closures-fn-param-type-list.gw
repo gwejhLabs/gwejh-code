@@ -301,47 +301,65 @@ fn analyze_expr(node: Node, env: ScopeEnv, scope: str,
     let info = base.info
     let fn_rets = base.fn_rets
     let fn_params = base.fn_params
-    if node.kind == "var" {
-        let name = node_rest(node)
-        if is_lambda_name(name) {
-            record_lambda_ref(name, env, scope, base, fn_nodes)
-        } else if !env_has(env, name) && map_has(fn_rets, name) {
-            info.named_value_fns = add_unique(info.named_value_fns,
-                name)
-            collect_signature(base, fn_signature_type(name, fn_rets,
-                fn_params))
+    // Preorder with an explicit stack; the scope environment
+    // rides in a slot map beside the stack, since a
+    // comprehension binds its variable for projection/filter.
+    let stack = node_stack_new()
+    let env_slots: {str: ScopeEnv} = {}
+    node_stack_push(stack, node, 0)
+    env_slots[str(stack.top)] = env
+    while stack.top >= 0 {
+        let cur_env = env_slots[str(stack.top)]
+        let cur = node_stack_pop(stack)
+        if cur.kind == "var" {
+            let name = node_rest(cur)
+            if is_lambda_name(name) {
+                record_lambda_ref(name, cur_env, scope, base,
+                    fn_nodes)
+            } else if !env_has(cur_env, name)
+                && map_has(fn_rets, name) {
+                info.named_value_fns =
+                    add_unique(info.named_value_fns, name)
+                collect_signature(base,
+                    fn_signature_type(name, fn_rets, fn_params))
+            }
+            continue
         }
-        return
-    }
-    if node.kind == "comprehension" || node.kind == "reduce" {
-        analyze_expr(node.kids[1], env, scope, base, fn_nodes)
-        let parts = split(node.text, " ")
-        let variable = node.kind == "comprehension" ?
-            parts[1] : parts[2]
-        if env_has(env, variable) {
-            emit_fail("duplicate or shadowed name " + variable)
-            return
-        }
-        let ctx = ctx_from_env(env, base)
-        let source_ty = node_type(node.kids[1], ctx)
-        let elem = is_array_type(source_ty) ?
-            elem_type(source_ty) :
-            is_map_type(source_ty) ? "str" : ""
-        let inner = env_add(env, variable, elem, true)
-        analyze_expr(node.kids[0], inner, scope, base, fn_nodes)
-        if node.kids[2].kind != "missing" {
-            analyze_expr(node.kids[2], inner, scope, base,
+        if cur.kind == "comprehension" || cur.kind == "reduce" {
+            analyze_expr(cur.kids[1], cur_env, scope, base,
                 fn_nodes)
+            let parts = split(cur.text, " ")
+            let variable = cur.kind == "comprehension" ?
+                parts[1] : parts[2]
+            if env_has(cur_env, variable) {
+                emit_fail("duplicate or shadowed name " + variable)
+                continue
+            }
+            let ctx = ctx_from_env(cur_env, base)
+            let source_ty = node_type(cur.kids[1], ctx)
+            let elem = is_array_type(source_ty) ?
+                elem_type(source_ty) :
+                is_map_type(source_ty) ? "str" : ""
+            let inner = env_add(cur_env, variable, elem, true)
+            if cur.kids[2].kind != "missing" {
+                node_stack_push(stack, cur.kids[2], 0)
+                env_slots[str(stack.top)] = inner
+            }
+            node_stack_push(stack, cur.kids[0], 0)
+            env_slots[str(stack.top)] = inner
+            continue
         }
-        return
-    }
-    if node.kind == "field" && len(node.kids) == 1 &&
-        node.kids[0].kind == "var" &&
-        map_has(info.enums, node_rest(node.kids[0])) {
-        return
-    }
-    for kid in node.kids {
-        analyze_expr(kid, env, scope, base, fn_nodes)
+        if cur.kind == "field" && len(cur.kids) == 1 &&
+            cur.kids[0].kind == "var" &&
+            map_has(info.enums, node_rest(cur.kids[0])) {
+            continue
+        }
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur.kids[index], 0)
+            env_slots[str(stack.top)] = cur_env
+            index -= 1
+        }
     }
 }
 

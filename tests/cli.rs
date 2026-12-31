@@ -66,6 +66,35 @@ fn help_lists_wasm_and_signatures() {
 }
 
 #[test]
+fn long_flat_chains_run_emit_and_wasm() {
+    // No parser height limit on flat chains, and the checker,
+    // C emitter, and Wasm backend walk the spine iteratively.
+    let source = format!(
+        "fn inc(n: int) -> int = n + 1\n\
+         fn main() {{ let x: int? = none \
+         print(1{}) print(0{}) print(x{} ?? 7) \
+         print(len(\"x\"{}) ) }}\n",
+        " + 1".repeat(1999),
+        " |> inc".repeat(1999),
+        " ?? x".repeat(1999),
+        " + \"x\"".repeat(1999),
+    );
+    assert_eq!(run(&source), "2000\n1999\n7\n2000\n");
+    let project = Project::new(&source);
+    execute(&mut project.gw("check"), true);
+    for action in ["emit-c", "wasm"] {
+        let out = execute(&mut project.gw(action), true);
+        assert!(!out.stdout.is_empty(), "{action}");
+    }
+    // True nesting is still rejected clearly.
+    let deep = format!("fn main() {{ print({}1{}) }}", "(".repeat(60), ")".repeat(60));
+    let project = Project::new(&deep);
+    let out = execute(&mut project.gw("check"), false);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("too much nesting"), "{stderr}");
+}
+
+#[test]
 fn closed_stdout_pipe_exits_quietly() {
     let mut source = String::new();
     for n in 0..2000 {

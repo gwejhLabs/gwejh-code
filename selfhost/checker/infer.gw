@@ -79,6 +79,86 @@ fn is_record_ty(c: Checker, ty: str) -> bool {
 
 // Inferensi tipe ekspresi; "unknown" berarti di luar subset.
 fn infer(c: Checker, node: Node) -> str {
+    let key = chain_key(node)
+    if map_has(c.chain_types, key) && c.chain_types[key] != "" {
+        c.err_pos = node.pos
+        return c.chain_types[key]
+    }
+    if c.chain_level {
+        c.chain_level = false
+        return infer_inner(c, node)
+    }
+    let coalesce = coalesce_levels(node)
+    if len(coalesce) >= chain_fold_min() {
+        return infer_coalesce_chain(c, node, coalesce)
+    }
+    let levels = chain_levels(node)
+    if len(levels) < chain_fold_min() {
+        return infer_inner(c, node)
+    }
+    // Long flat chain: infer the bottom operand, then each
+    // level with the ordinary one-level arm, recording each
+    // level type so the arm's left-operand infer is a memo
+    // hit instead of a recursion per link. The expected
+    // context belongs to the top level only.
+    let expected = c.expected
+    c.expected = ""
+    let bottom = chain_bottom(node)
+    let bottom_needs_context = (bottom.kind == "array"
+        || bottom.kind == "map") && len(bottom.kids) == 0
+        || bottom.kind == "var" && header_rest(bottom) == "none"
+    if !bottom_needs_context {
+        c.chain_types[chain_key(bottom)] = infer(c, bottom)
+    }
+    let result = "unknown"
+    let index = 0
+    while index < len(levels) {
+        if index == len(levels) - 1 { c.expected = expected }
+        c.chain_level = true
+        result = infer(c, levels[index])
+        c.chain_level = false
+        c.chain_types[chain_key(levels[index])] = result
+        index += 1
+    }
+    c.chain_types[chain_key(bottom)] = ""
+    for level in levels { c.chain_types[chain_key(level)] = "" }
+    return result
+}
+
+// A long ?? chain: infer each operand left to right, then
+// judge the levels innermost first with the ordinary binary
+// arm, whose left and fallback infers hit the recorded
+// operand and level types. Evaluation order and diagnostics
+// match the recursive walk.
+fn infer_coalesce_chain(c: Checker, node: Node,
+    levels: [Node]) -> str {
+    let expected = c.expected
+    c.expected = ""
+    let operands = coalesce_operands(node)
+    let index = 0
+    while index < len(operands) - 1 {
+        c.chain_types[chain_key(operands[index])] =
+            infer(c, operands[index])
+        index += 1
+    }
+    let result = "unknown"
+    index = len(levels) - 1
+    while index >= 0 {
+        if index == 0 { c.expected = expected }
+        c.chain_level = true
+        result = infer(c, levels[index])
+        c.chain_level = false
+        c.chain_types[chain_key(levels[index])] = result
+        index -= 1
+    }
+    for operand in operands {
+        c.chain_types[chain_key(operand)] = ""
+    }
+    for level in levels { c.chain_types[chain_key(level)] = "" }
+    return result
+}
+
+fn infer_inner(c: Checker, node: Node) -> str {
     c.err_pos = node.pos
     let kind = node.kind
     let expected = c.expected

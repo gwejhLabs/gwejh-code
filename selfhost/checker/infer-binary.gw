@@ -1220,32 +1220,41 @@ fn stmt_returns(node: Node) -> bool {
 // Collect "borrows|moves" names in one statement's own
 // expressions; nested blocks are separate statements.
 fn collect_borrow_move(node: Node) -> str {
-    if node.kind == "borrow" && len(node.kids) > 0
-        && node.kids[0].kind == "var" {
-        return header_rest(node.kids[0]) + "|"
-    }
-    if node.kind == "move" && len(node.kids) > 0
-        && node.kids[0].kind == "var" {
-        return "|" + header_rest(node.kids[0])
-    }
+    // Preorder with an explicit stack, skipping nested
+    // blocks: a long flat chain is a deep left-leaning tree.
     let borrows: [str] = []
     let moves: [str] = []
-    for kid in node.kids {
-        if kid.kind == "body" || kid.kind == "block" { continue }
-        let found = collect_borrow_move(kid)
-        let bar = index_of(found, "|")
-        for name in split(substr(found, 0, bar), " ") {
-            if name != "" { borrows = add_name(borrows, name) }
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "borrow" && len(cur.kids) > 0
+            && cur.kids[0].kind == "var" {
+            borrows = add_name(borrows, header_rest(cur.kids[0]))
+            continue
         }
-        for name in split(substr(found, bar + 1, len(found)), " ") {
-            if name != "" { moves = add_name(moves, name) }
+        if cur.kind == "move" && len(cur.kids) > 0
+            && cur.kids[0].kind == "var" {
+            moves = add_name(moves, header_rest(cur.kids[0]))
+            continue
+        }
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            let kid = cur.kids[index]
+            if kid.kind != "body" && kid.kind != "block" {
+                node_stack_push(stack, kid, 0)
+            }
+            index -= 1
         }
     }
     return join(borrows, " ") + "|" + join(moves, " ")
 }
 
 fn root_var_name(node: Node) -> str {
-    if node.kind == "var" { return header_rest(node) }
-    if len(node.kids) > 0 { return root_var_name(node.kids[0]) }
+    let cur = node
+    while cur.kind != "var" && len(cur.kids) > 0 {
+        cur = cur.kids[0]
+    }
+    if cur.kind == "var" { return header_rest(cur) }
     return ""
 }

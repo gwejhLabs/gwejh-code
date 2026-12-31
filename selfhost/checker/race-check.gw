@@ -49,7 +49,12 @@ record RaceWalk {
     next_id: int,
     in_spawn: int,
     loop_depth: int,
-    pending: [str]
+    pending: [str],
+    // Long flat chain fold: visited level keys, the one-level
+    // guard, and memoized type guesses by chain_key.
+    chain_visited: {str: str},
+    chain_level: bool,
+    guess_cache: {str: str}
 }
 
 fn race_fail(c: Checker, pos: int, msg: str) -> void {
@@ -193,21 +198,35 @@ fn race_report_unknown_fn(c: Checker, w: RaceWalk, pos: int,
 }
 
 fn race_path(node: Node) -> str {
-    if node.kind == "var" { return header_rest(node) }
-    if node.kind == "field" || node.kind == "opt-field" {
-        let inner = race_path(node.kids[0])
-        if inner == "" { return "" }
-        return inner + "." + header_rest(node)
+    // Segments collected down the spine and joined once:
+    // building the path by concatenation per level is
+    // quadratic on a long field/index chain.
+    let segments: [str] = []
+    let cur = node
+    while true {
+        if cur.kind == "var" {
+            segments = append(segments, header_rest(cur))
+            break
+        }
+        if cur.kind == "field" || cur.kind == "opt-field" {
+            segments = append(segments, header_rest(cur))
+            cur = cur.kids[0]
+        } else if cur.kind == "index" {
+            segments = append(segments, "*")
+            cur = cur.kids[0]
+        } else if cur.kind == "move" || cur.kind == "borrow" {
+            cur = cur.kids[0]
+        } else {
+            return ""
+        }
     }
-    if node.kind == "index" {
-        let inner = race_path(node.kids[0])
-        if inner == "" { return "" }
-        return inner + ".*"
+    let out: [str] = []
+    let index = len(segments) - 1
+    while index >= 0 {
+        out = append(out, segments[index])
+        index -= 1
     }
-    if node.kind == "move" || node.kind == "borrow" {
-        return race_path(node.kids[0])
-    }
-    return ""
+    return join(out, ".")
 }
 
 fn race_root(path: str) -> str {
@@ -217,14 +236,18 @@ fn race_root(path: str) -> str {
 }
 
 fn race_taint_of_path(w: RaceWalk, path: str) -> str {
-    let current = path
-    while current != "" {
-        if map_has(w.taint, current) { return w.taint[current] }
-        let dot = race_last_dot(current)
-        if dot < 0 { return "" }
-        current = substr(current, 0, dot)
+    // Longest tainted prefix, scanning the (small) taint map:
+    // hashing every prefix of a long path is quadratic.
+    let best = ""
+    let best_len = -1
+    for key in map_keys(w.taint) {
+        if (key == path || starts_with(path, key + "."))
+            && len(key) > best_len {
+            best = w.taint[key]
+            best_len = len(key)
+        }
     }
-    return ""
+    return best
 }
 
 fn race_last_dot(text: str) -> int {
@@ -292,6 +315,106 @@ fn race_type_of_path(c: Checker, w: RaceWalk, path: str) -> str {
 }
 
 fn race_type_guess(c: Checker, w: RaceWalk, node: Node) -> str {
+    let key = chain_key(node)
+    if map_has(w.guess_cache, key) { return w.guess_cache[key] }
+    let guessed = race_type_guess_inner(c, w, node)
+    w.guess_cache[key] = guessed
+    return guessed
+}
+
+// Iterative spine walk: binary/method chains guess from
+// their leftmost operand, and recursing per link overflows
+// on a long flat chain. Array/map/method/await wrappers
+// stack up and apply on the way back; the memo is consulted
+// at each step so a method chain stays linear.
+fn race_type_guess_inner(c: Checker, w: RaceWalk,
+    node: Node) -> str {
+    let wraps: [str] = []
+    let cur = node
+    let base = ""
+    let done = false
+    while !done {
+        if chain_key(cur) != chain_key(node)
+            && map_has(w.guess_cache, chain_key(cur)) {
+            base = w.guess_cache[chain_key(cur)]
+            done = true
+        } else if cur.kind == "binary" {
+            let op = header_rest(cur)
+            if op in ["==", "!=", "<", "<=", ">", ">=", "&&",
+                    "||"] {
+                base = "bool"
+                done = true
+            } else if len(cur.kids) > 0 {
+                cur = cur.kids[0]
+            } else {
+                done = true
+            }
+        } else if cur.kind == "unary" {
+            if header_rest(cur) == "!" {
+                base = "bool"
+                done = true
+            } else if len(cur.kids) > 0 {
+                cur = cur.kids[0]
+            } else {
+                done = true
+            }
+        } else if cur.kind == "array" && len(cur.kids) > 0 {
+            wraps = append(wraps, "array")
+            cur = cur.kids[0]
+        } else if cur.kind == "map" && len(cur.kids) > 0
+            && len(cur.kids[0].kids) > 1 {
+            wraps = append(wraps, "map")
+            cur = cur.kids[0].kids[1]
+        } else if (cur.kind == "method"
+            || cur.kind == "opt-method") && len(cur.kids) > 0 {
+            wraps = append(wraps, "method:" + word_at(cur.text, 1))
+            cur = cur.kids[0]
+        } else if cur.kind == "await" && len(cur.kids) > 0 {
+            wraps = append(wraps, "await")
+            cur = cur.kids[0]
+        } else if (cur.kind == "move" || cur.kind == "borrow"
+            || cur.kind == "choose") && len(cur.kids) > 0 {
+            let kid_at = cur.kind == "choose"
+                && len(cur.kids) > 1 ? 1 : 0
+            cur = cur.kids[kid_at]
+        } else {
+            base = race_type_guess_leaf(c, w, cur)
+            done = true
+        }
+    }
+    let index = len(wraps) - 1
+    while index >= 0 {
+        let wrap = wraps[index]
+        if base == "" { return "" }
+        if wrap == "array" {
+            base = "[" + base + "]"
+        } else if wrap == "map" {
+            base = "{str: " + base + "}"
+        } else if wrap == "await" {
+            if starts_with(base, "Future[") {
+                base = substr(base, 7, len(base) - 1)
+            } else {
+                return ""
+            }
+        } else {
+            let method = substr(wrap, 7, len(wrap))
+            if starts_with(base, "Channel[")
+                && (method == "recv" || method == "try_recv") {
+                base = substr(base, 8, len(base) - 1)
+            } else if starts_with(base, "Future[")
+                && (method == "wait" || method == "ready") {
+                base = "bool"
+            } else {
+                return ""
+            }
+        }
+        index -= 1
+    }
+    return base
+}
+
+fn race_type_guess_leaf(c: Checker, w: RaceWalk,
+    node: Node) -> str {
     if node.kind == "int" { return "int" }
     if node.kind == "float" { return "float" }
     if node.kind == "bool" { return "bool" }
@@ -541,6 +664,8 @@ fn race_store_value(c: Checker, w: RaceWalk, path: str,
 }
 
 fn race_bind(w: RaceWalk, name: str, ty: str) -> void {
+    let cleared_guess: {str: str} = {}
+    w.guess_cache = cleared_guess
     if name == "_" { return }
     w.bound = append(w.bound, name)
     if map_has(w.taint, name) { map_del(w.taint, name) }
@@ -563,6 +688,8 @@ fn race_bind(w: RaceWalk, name: str, ty: str) -> void {
 }
 
 fn race_scope_restore(w: RaceWalk, mark: int) -> void {
+    let cleared_guess: {str: str} = {}
+    w.guess_cache = cleared_guess
     let removed = slice(w.bound, mark, len(w.bound))
     w.bound = slice(w.bound, 0, mark)
     for name in removed {
@@ -1016,6 +1143,8 @@ fn race_snapshot(w: RaceWalk) -> RaceSnapshot {
 }
 
 fn race_restore(w: RaceWalk, snap: RaceSnapshot) -> void {
+    let cleared_guess: {str: str} = {}
+    w.guess_cache = cleared_guess
     w.taint = race_copy_map(snap.taint)
     w.types = race_copy_map(snap.types)
     w.closures = race_copy_map(snap.closures)
@@ -1493,11 +1622,21 @@ fn race_expr_bindable(c: Checker, w: RaceWalk, node: Node) -> void {
 }
 
 fn race_expr_target(c: Checker, w: RaceWalk, node: Node) -> void {
-    if node.kind == "index" {
-        race_expr_target(c, w, node.kids[0])
-        race_expr(c, w, node.kids[1])
-    } else if node.kind == "field" || node.kind == "opt-field" {
-        race_expr_target(c, w, node.kids[0])
+    // Index expressions innermost first, collected down the
+    // target spine instead of recursing per link.
+    let indexes: [Node] = []
+    let cur = node
+    while cur.kind == "index" || cur.kind == "field"
+        || cur.kind == "opt-field" {
+        if cur.kind == "index" {
+            indexes = append(indexes, cur.kids[1])
+        }
+        cur = cur.kids[0]
+    }
+    let index = len(indexes) - 1
+    while index >= 0 {
+        race_expr(c, w, indexes[index])
+        index -= 1
     }
 }
 
@@ -1534,6 +1673,47 @@ fn race_await_join(w: RaceWalk, node: Node) -> void {
 }
 
 fn race_expr(c: Checker, w: RaceWalk, node: Node) -> void {
+    if map_has(w.chain_visited, chain_key(node))
+        && w.chain_visited[chain_key(node)] == "1" { return }
+    if w.chain_level {
+        w.chain_level = false
+        race_expr_inner(c, w, node)
+        return
+    }
+    let coalesce = coalesce_levels(node)
+    if len(coalesce) >= chain_fold_min() {
+        for operand in coalesce_operands(node) {
+            race_expr(c, w, operand)
+        }
+        return
+    }
+    let levels = chain_levels(node)
+    if len(levels) < chain_fold_min() {
+        race_expr_inner(c, w, node)
+        return
+    }
+    // Long flat chain: walk the bottom operand, then each
+    // level with the ordinary one-level arm, marking levels
+    // visited so the arm's left-operand walk is a no-op
+    // instead of a recursion per link.
+    let bottom = chain_bottom(node)
+    let skip_bottom = levels[0].kind == "call-expr"
+        && bottom.kind == "var"
+    if !skip_bottom { race_expr(c, w, bottom) }
+    w.chain_visited[chain_key(bottom)] = "1"
+    for level in levels {
+        w.chain_level = true
+        race_expr(c, w, level)
+        w.chain_level = false
+        w.chain_visited[chain_key(level)] = "1"
+    }
+    w.chain_visited[chain_key(bottom)] = ""
+    for level in levels {
+        w.chain_visited[chain_key(level)] = ""
+    }
+}
+
+fn race_expr_inner(c: Checker, w: RaceWalk, node: Node) -> void {
     let kind = node.kind
     if kind == "var" {
         let name = header_rest(node)
@@ -1918,6 +2098,8 @@ fn race_new_walk(mode: str) -> RaceWalk {
     let empty_closures: {str: str} = {}
     let empty_live: {str: str} = {}
     let empty_holds: {str: str} = {}
+    let empty_chain: {str: str} = {}
+    let empty_guess: {str: str} = {}
     let empty_list: [str] = []
     return RaceWalk{mode: mode, taint: empty_taint,
         bound: empty_list, types: empty_types,
@@ -1926,7 +2108,9 @@ fn race_new_walk(mode: str) -> RaceWalk {
         marked_escaped: empty_list, marked_sent: empty_list,
         marked_spawned: empty_list, visiting: empty_list,
         live: empty_live, holds: empty_holds, next_id: 0,
-        in_spawn: 0, loop_depth: 0, pending: empty_list}
+        in_spawn: 0, loop_depth: 0, pending: empty_list,
+        chain_visited: empty_chain, chain_level: false,
+        guess_cache: empty_guess}
 }
 
 fn race_compute_summaries(c: Checker, functions: [Node]) -> void {

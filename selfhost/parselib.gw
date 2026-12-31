@@ -9,9 +9,11 @@
 // record+method, enum, const, extern, fn (grouped parameters, defaults,
 // rest), lambda, template strings, comprehension, reduce, pipe, ??, ?.,
 // spread, slice, match, if-let/if-ok, destructuring. The Rust
-// parser's limits are mirrored exactly: nesting depth 48 and
-// expression height 128, counted at the same points, with the
-// same diagnostics. Template fragment errors keep the Rust
+// parser's limit is mirrored exactly: nesting depth 48,
+// counted at the same points, with the same diagnostics.
+// Flat chains (binary operators, postfix call/index/field,
+// pipes, ??) have no length limit in either parser; only
+// true nesting is bounded. Template fragment errors keep the Rust
 // parser's fragment-relative byte offset (its sub-parser error
 // is not shifted into the file), while successful fragment
 // nodes are shifted to their file positions. Imports are only
@@ -34,6 +36,123 @@ import "lexlib.gw"
 record Node {
     kind: str, text: str, kids: [Node], raw: str, pos: int,
     file: str, source: str
+}
+
+// Explicit node stack for walks over a long flat chain, which
+// is a deep left-leaning tree: recursion per link would
+// overflow the host stack. Arrays are immutable, so slots
+// live in maps keyed by stack index and are reused on push.
+record NodeStack {
+    slots: {str: Node}, depths: {str: int},
+    texts: {str: str}, top: int
+}
+
+fn node_stack_new() -> NodeStack {
+    let slots: {str: Node} = {}
+    let depths: {str: int} = {}
+    let texts: {str: str} = {}
+    return NodeStack{slots: slots, depths: depths,
+        texts: texts, top: -1}
+}
+
+fn node_stack_push(stack: NodeStack, node: Node, depth: int) {
+    stack.top += 1
+    stack.slots[str(stack.top)] = node
+    stack.depths[str(stack.top)] = depth
+    stack.texts[str(stack.top)] = ""
+}
+
+fn node_stack_pop(stack: NodeStack) -> Node {
+    let node = stack.slots[str(stack.top)]
+    stack.top -= 1
+    return node
+}
+
+// Spine length at which a pass folds a flat chain iteratively
+// instead of recursing one level at a time, matching
+// CHAIN_FOLD_MIN in src/syntax.rs. Short chains keep the
+// exact recursive path and diagnostics.
+fn chain_fold_min() -> int { return 32 }
+
+// Fold memo key: node positions are byte offsets, unique
+// within one file, so the file name separates a chain level
+// from a same-offset node loaded from another file (a
+// parameter default checked at a call site, for example).
+fn chain_key(node: Node) -> str {
+    return node.file + "|" + str(node.pos)
+}
+
+// The left operand of a flat-chain level, or the node itself
+// when it is not a chain level. A named call continues the
+// chain through its first argument (a pipe, or a call applied
+// to a chain result); right operands, index expressions, and
+// later arguments are nested contexts, bounded by the parser
+// depth limit, and each folds its own chain.
+fn chain_left(node: Node) -> Node {
+    if node.kind == "binary" || node.kind == "index"
+        || node.kind == "slice" || node.kind == "field"
+        || node.kind == "opt-field" || node.kind == "method"
+        || node.kind == "opt-method" || node.kind == "call-expr" {
+        return node.kids[0]
+    }
+    if node.kind == "call" && len(node.kids) > 0 {
+        return node.kids[0]
+    }
+    return node
+}
+
+fn chain_is_level(node: Node) -> bool {
+    if node.kind == "call" { return len(node.kids) > 0 }
+    return node.kind == "binary" || node.kind == "index"
+        || node.kind == "slice" || node.kind == "field"
+        || node.kind == "opt-field" || node.kind == "method"
+        || node.kind == "opt-method" || node.kind == "call-expr"
+}
+
+// Chain levels from the bottom up; the bottom operand is
+// chain_bottom(top). A ?? chain is right-deep instead: its
+// levels run top-down and its operands left to right.
+fn chain_levels(top: Node) -> [Node] {
+    let levels: [Node] = []
+    let cur = top
+    while chain_is_level(cur) {
+        levels = append(levels, cur)
+        cur = chain_left(cur)
+    }
+    let out: [Node] = []
+    let index = len(levels) - 1
+    while index >= 0 {
+        out = append(out, levels[index])
+        index -= 1
+    }
+    return out
+}
+
+fn chain_bottom(top: Node) -> Node {
+    let cur = top
+    while chain_is_level(cur) { cur = chain_left(cur) }
+    return cur
+}
+
+fn coalesce_levels(top: Node) -> [Node] {
+    let levels: [Node] = []
+    let cur = top
+    while cur.kind == "binary" && cur.text == "binary ??" {
+        levels = append(levels, cur)
+        cur = cur.kids[1]
+    }
+    return levels
+}
+
+fn coalesce_operands(top: Node) -> [Node] {
+    let operands: [Node] = []
+    let cur = top
+    while cur.kind == "binary" && cur.text == "binary ??" {
+        operands = append(operands, cur.kids[0])
+        cur = cur.kids[1]
+    }
+    operands = append(operands, cur)
+    return operands
 }
 
 // Generic instantiation convergence, shared by the checker
@@ -138,7 +257,6 @@ record Parser {
     lambda_count: int,
     pos_offset: int,
     depth: int,
-    height: int,
     err: str
 }
 
@@ -227,20 +345,6 @@ fn depth_enter(p: Parser) -> bool {
     return true
 }
 
-// The Rust parser's expression-height guard (MAX_HEIGHT 128):
-// each node grown onto an expression counts once, so a long
-// left chain (a + a + ..., a.b.c...) is rejected at the token
-// that grew it past the limit. A recorded error stops growth,
-// as the Rust parser propagates the error before growing.
-fn grow_expr(p: Parser, pos: int) {
-    if p.err != "" { return }
-    if p.height >= 128 {
-        fail_at(p, pos, "expression too deep")
-        return
-    }
-    p.height += 1
-}
-
 // A sub-expression the Rust parser enters through `nested`
 // (index/slice parts, the right side of ??, `in`, a binary
 // operator, and both ternary branches) counts one depth level.
@@ -260,12 +364,8 @@ fn parse_statement_nested(p: Parser) -> Node {
     return node
 }
 
-// A fresh height measurement per top-level expression value,
-// independent of prior statements (the Rust `value`). Parameter
-// and record-field defaults, list/map/record parts, and prefix
-// operands use parse_expr directly and keep the running height.
+// A top-level expression value (the Rust `value`).
 fn parse_value(p: Parser) -> Node {
-    p.height = 0
     return parse_expr(p, 0)
 }
 
@@ -651,9 +751,7 @@ fn assignment_op(p: Parser) -> str {
 }
 
 fn parse_lvalue(p: Parser) -> Node {
-    // Like the Rust `lvalue`: a fresh height measurement, the
-    // index expression nested, and each step grown.
-    p.height = 0
+    // Like the Rust `lvalue`: the index expression nested.
     let target = nd_at(peek(p).pos + p.pos_offset, "var",
         "var " + parse_name(p))
     let done = false
@@ -665,14 +763,12 @@ fn parse_lvalue(p: Parser) -> Node {
             add(node, target)
             add(node, parse_expr_nested(p, 0))
             expect(p, "]")
-            grow_expr(p, op_pos)
             target = node
         } else if at(p, ".") {
             let op_pos = peek(p).pos + p.pos_offset
             p.i += 1
             let node = nd_at(op_pos, "field",
                 "field " + parse_name(p))
-            grow_expr(p, op_pos)
             add(node, target)
             target = node
         } else {
@@ -885,8 +981,15 @@ fn parse_statement_inner(p: Parser) -> Node {
 // Rust parser shifts a successful template fragment. Lambda
 // names keep their fragment-relative position, also like Rust.
 fn shift_node_pos(node: Node, base: int) -> void {
-    node.pos += base
-    for kid in node.kids { shift_node_pos(kid, base) }
+    // Explicit stack: a template fragment can hold a long
+    // flat chain, which is a deep left-leaning tree.
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        cur.pos += base
+        for kid in cur.kids { node_stack_push(stack, kid, 0) }
+    }
 }
 
 fn parse_template(p: Parser, value: str, pos: int) -> Node {
@@ -932,8 +1035,8 @@ fn parse_template(p: Parser, value: str, pos: int) -> Node {
             // fragment-relative offset unshifted, so the
             // diagnostic lands near 1:1 in the file. Mirror it:
             // the sub-parser works at offset zero, comments are
-            // dropped as the Rust lexer drops them, depth and
-            // height restart, and only a successful fragment is
+            // dropped as the Rust lexer drops them, depth
+            // restarts, and only a successful fragment is
             // shifted to its file position below.
             let raw_toks = lex_tokens(fragment)
             for t in raw_toks {
@@ -953,7 +1056,7 @@ fn parse_template(p: Parser, value: str, pos: int) -> Node {
             let lambda_base = len(p.lambdas)
             let sub = Parser{toks: tok_finish(clean_buf), i: 0,
                 lambdas: p.lambdas, lambda_count: p.lambda_count,
-                pos_offset: 0, depth: 0, height: 0, err: ""}
+                pos_offset: 0, depth: 0, err: ""}
             let inner = parse_expr(sub, 0)
             if sub.err != "" {
                 p.err = sub.err
@@ -1260,16 +1363,21 @@ fn binary_prec(op: str) -> int {
 }
 
 fn parse_expr(p: Parser, min_prec: int) -> Node {
+    return parse_expr_coalesce(p, min_prec, true)
+}
+
+// `allow_coalesce` is false only for one operand of a `??`
+// chain being collected iteratively below: the operand may
+// still hold pipes, a ternary, and nested `??` inside
+// brackets or ternary branches, but a top-level `??` ends
+// the operand and continues the chain instead of recursing,
+// exactly as in the Rust parser.
+fn parse_expr_coalesce(p: Parser, min_prec: int,
+    allow_coalesce: bool) -> Node {
     if p.err != "" { return nd(p, "error", "error") }
-    // The Rust `expr`: the running height is set aside, the
-    // prefix counts one depth level, and the grown node counts
-    // one height level at its own position.
-    let sibling_height = p.height
-    p.height = 0
     if !depth_enter(p) { return nd(p, "error", "error") }
     let left = parse_prefix(p)
     p.depth -= 1
-    grow_expr(p, left.pos)
     // Postfix chain: index, slice, field, method, value call.
     let chaining = true
     while chaining && p.err == "" {
@@ -1286,7 +1394,6 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
                     add(node, parse_expr_nested(p, 0))
                 }
                 expect(p, "]")
-                grow_expr(p, op_pos)
                 left = node
             } else {
                 let first = parse_expr_nested(p, 0)
@@ -1300,11 +1407,9 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
                         add(node, parse_expr_nested(p, 0))
                     }
                     expect(p, "]")
-                    grow_expr(p, op_pos)
                     left = node
                 } else {
                     expect(p, "]")
-                    grow_expr(p, op_pos)
                     let node = nd_at(op_pos, "index", "index")
                     add(node, left)
                     add(node, first)
@@ -1316,7 +1421,6 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
             let optional = eat(p, "?.")
             if !optional { expect(p, ".") }
             let field = parse_name(p)
-            grow_expr(p, op_pos)
             if p.err == "" && eat(p, "(") {
                 let args = parse_list(p, "", true, op_pos)
                 let node = nd_at(op_pos, "method",
@@ -1339,7 +1443,6 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
             let op_pos = peek(p).pos + p.pos_offset
             p.i += 1
             let args = parse_list(p, "", true, op_pos)
-            grow_expr(p, op_pos)
             let node = nd_at(op_pos, "call-expr", "call-expr")
             add(node, left)
             for arg in args.kids { add(node, arg) }
@@ -1355,7 +1458,6 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
             p.i += 1
             let name_pos = peek(p).pos + p.pos_offset
             let name = parse_name(p)
-            grow_expr(p, op_pos)
             if p.err != "" {
                 looping = false
             } else if at(p, ".") {
@@ -1379,14 +1481,34 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
                 }
                 left = node
             }
-        } else if min_prec == 0 && at(p, "??") {
-            let op_pos = peek(p).pos + p.pos_offset
-            p.i += 1
-            let node = nd_at(op_pos, "binary", "binary ??")
-            add(node, left)
-            add(node, parse_expr_nested(p, 0))
-            grow_expr(p, op_pos)
-            left = node
+        } else if min_prec == 0 && allow_coalesce && at(p, "??") {
+            // `a ?? b ?? c ...` is right-associative, so a
+            // recursive parse would nest once per operand.
+            // Collect the operands iteratively (each one
+            // still counts one depth level, as the recursive
+            // right side did) and fold them right-deep.
+            let operands: [Node] = [left]
+            let positions: [int] = []
+            while at(p, "??") && p.err == "" {
+                positions = append(positions,
+                    peek(p).pos + p.pos_offset)
+                p.i += 1
+                if !depth_enter(p) { break }
+                let operand = parse_expr_coalesce(p, 0, false)
+                p.depth -= 1
+                operands = append(operands, operand)
+            }
+            let folded = operands[len(operands) - 1]
+            let index = len(operands) - 2
+            while index >= 0 {
+                let node = nd_at(positions[index], "binary",
+                    "binary ??")
+                add(node, operands[index])
+                add(node, folded)
+                folded = node
+                index -= 1
+            }
+            left = folded
         } else if at(p, "in") {
             if 7 < min_prec {
                 looping = false
@@ -1396,7 +1518,6 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
                 let node = nd_at(op_pos, "binary", "binary in")
                 add(node, left)
                 add(node, parse_expr_nested(p, 8))
-                grow_expr(p, op_pos)
                 left = node
             }
         } else {
@@ -1410,7 +1531,6 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
                     "binary", "binary " + t.text)
                 add(node, left)
                 add(node, parse_expr_nested(p, prec + 1))
-                grow_expr(p, t.pos + p.pos_offset)
                 left = node
             }
         }
@@ -1423,11 +1543,7 @@ fn parse_expr(p: Parser, min_prec: int) -> Node {
         add(node, parse_expr_nested(p, 0))
         if p.err == "" { expect(p, ":") }
         if p.err == "" { add(node, parse_expr_nested(p, 0)) }
-        grow_expr(p, op_pos)
         left = node
-    }
-    if p.err == "" && sibling_height > p.height {
-        p.height = sibling_height
     }
     return left
 }
@@ -1461,7 +1577,7 @@ fn parse_module_text(src: str) -> Node {
     let clean = tok_finish(clean_buf)
     let empty_lambdas: [Node] = []
     let p = Parser{toks: clean, i: 0, lambdas: empty_lambdas,
-        lambda_count: 0, pos_offset: 0, depth: 0, height: 0, err: ""}
+        lambda_count: 0, pos_offset: 0, depth: 0, err: ""}
     let imports: [Node] = []
     let records: [Node] = []
     let enums: [Node] = []
@@ -1700,11 +1816,26 @@ fn parse_module_text(src: str) -> Node {
 }
 
 fn dump_node(node: Node, depth: int) -> str {
-    let out = repeat("  ", depth) + node.text + "\n"
-    for kid in node.kids {
-        out += dump_node(kid, depth + 1)
+    // Explicit stack and a parts list: a long flat chain is a
+    // deep left-leaning tree, and appending to one string per
+    // node would copy the dump so far each time. The indent
+    // itself still grows one level per chain link, as the
+    // Rust dump format defines it.
+    let parts: [str] = []
+    let stack = node_stack_new()
+    node_stack_push(stack, node, depth)
+    while stack.top >= 0 {
+        let cur_depth = stack.depths[str(stack.top)]
+        let cur = node_stack_pop(stack)
+        parts = append(parts,
+            repeat("  ", cur_depth) + cur.text + "\n")
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur.kids[index], cur_depth + 1)
+            index -= 1
+        }
     }
-    return out
+    return join(parts, "")
 }
 
 fn dump_ast(module: Node) -> str = dump_node(module, 0)

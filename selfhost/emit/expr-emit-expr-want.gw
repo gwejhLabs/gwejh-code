@@ -116,6 +116,157 @@ fn emit_comprehension(node: Node, ctx: EmitCtx, want: str) -> str {
 }
 
 fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
+    let key = chain_key(node)
+    if map_has(ctx.chain_values, key)
+        && ctx.chain_values[key] != "" {
+        return ctx.chain_values[key]
+    }
+    if ctx.chain_level {
+        ctx.chain_level = false
+        return emit_expr_want_inner(node, ctx, want)
+    }
+    let coalesce = coalesce_levels(node)
+    if len(coalesce) >= chain_fold_min() {
+        return emit_coalesce_chain(node, coalesce, ctx, want)
+    }
+    let levels = chain_levels(node)
+    if len(levels) < chain_fold_min() {
+        return emit_expr_want_inner(node, ctx, want)
+    }
+    // Long flat chain: stage the bottom operand and each
+    // level into its own temporary inside one statement
+    // expression, in evaluation order. Each level runs the
+    // ordinary one-level arm with the staged left value, so
+    // neither this walk nor the C string copying grows with
+    // the chain. Level types are computed once, bottom up.
+    let bottom = chain_bottom(node)
+    let types = node_type_chain(levels, bottom, ctx)
+    let top_ty = types[len(types) - 1]
+    register_type(ctx, want)
+    register_type(ctx, top_ty)
+    let wrap_want = ""
+    let level_want = want
+    if is_any_optional_type(want, ctx)
+        && top_ty == optional_base(want) {
+        wrap_want = want
+        level_want = optional_base(want)
+    }
+    let parts: [str] = ["({ "]
+    let bottom_ty = ctx.chain_types[chain_key(bottom)]
+    let bottom_needs_context = (bottom.kind == "array"
+        || bottom.kind == "map") && len(bottom.kids) == 0
+        || bottom.kind == "var" && is_none_node(bottom)
+    let enum_bottom = levels[0].kind == "field"
+        && bottom.kind == "var"
+        && !map_has(ctx.var_types, node_rest(bottom))
+        && map_has(ctx.enums, node_rest(bottom))
+    if enum_bottom {
+        ctx.chain_values[chain_key(bottom)] = "0"
+    } else if !bottom_needs_context {
+        let code = emit_expr_want(bottom, ctx, bottom_ty)
+        let tmp = fresh(ctx, "a")
+        parts = append(parts,
+            decl_of(bottom_ty, tmp, ctx) + " = " + code + "; ")
+        ctx.chain_values[chain_key(bottom)] = tmp
+    }
+    let result = "0"
+    let index = 0
+    while index < len(levels) {
+        let level = levels[index]
+        let level_ty = types[index]
+        let want_here = index == len(levels) - 1
+            ? level_want : level_ty
+        ctx.chain_level = true
+        let code = emit_expr_want(level, ctx, want_here)
+        ctx.chain_level = false
+        if level_ty == "void" || level_ty == "" {
+            parts = append(parts, code + "; ")
+            ctx.chain_values[chain_key(level)] = "0"
+            result = "0"
+        } else {
+            let tmp = fresh(ctx, "a")
+            parts = append(parts,
+                decl_of(level_ty, tmp, ctx) + " = " + code
+                + "; ")
+            ctx.chain_values[chain_key(level)] = tmp
+            result = tmp
+        }
+        index += 1
+    }
+    parts = append(parts, result + "; })")
+    ctx.chain_values[chain_key(bottom)] = ""
+    ctx.chain_types[chain_key(bottom)] = ""
+    for level in levels {
+        ctx.chain_values[chain_key(level)] = ""
+        ctx.chain_types[chain_key(level)] = ""
+    }
+    let joined = join(parts, "")
+    if wrap_want != "" {
+        return wrap_optional_code(wrap_want, joined, ctx)
+    }
+    return joined
+}
+
+// A long ?? chain emitted flat: one result temporary, one
+// done flag, and a sequential block per operand, so neither
+// this walk nor the C nesting grows with the chain.
+fn emit_coalesce_chain(node: Node, levels: [Node],
+    ctx: EmitCtx, want: str) -> str {
+    let operands = coalesce_operands(node)
+    let types = node_type_coalesce_chain(node, levels, ctx)
+    let result_ty = types[0]
+    register_type(ctx, want)
+    register_type(ctx, result_ty)
+    let wrap_want = ""
+    if is_any_optional_type(want, ctx)
+        && result_ty == optional_base(want) {
+        wrap_want = want
+    }
+    let result = fresh(ctx, "v")
+    let done = fresh(ctx, "done")
+    let parts: [str] = ["({ " + decl_of(result_ty, result, ctx)
+        + "; int " + done + " = 0; "]
+    let index = 0
+    while index < len(operands) - 1 {
+        let operand = operands[index]
+        let operand_ty = ctx.chain_types[chain_key(operand)]
+        if !is_any_optional_type(operand_ty, ctx) {
+            emit_fail("?? only for optional, not " + operand_ty)
+        }
+        if index > 0 {
+            parts = append(parts, "if (!" + done + ") { ")
+        }
+        let tmp = fresh(ctx, "v")
+        let code = emit_expr_want(operand, ctx, operand_ty)
+        parts = append(parts,
+            decl_of(operand_ty, tmp, ctx) + " = " + code + "; ")
+        let value = result_ty == operand_ty ? tmp
+            : optional_val_code(operand_ty, tmp, ctx)
+        parts = append(parts,
+            "if (" + optional_has_code(operand_ty, tmp, ctx)
+            + ") { " + result + " = " + value + "; "
+            + done + " = 1; } ")
+        if index > 0 { parts = append(parts, "} ") }
+        index += 1
+    }
+    let last = operands[len(operands) - 1]
+    let last_code = emit_expr_want(last, ctx, result_ty)
+    parts = append(parts,
+        "if (!" + done + ") { " + result + " = " + last_code
+        + "; } " + result + "; })")
+    for operand in operands {
+        ctx.chain_types[chain_key(operand)] = ""
+    }
+    for level in levels { ctx.chain_types[chain_key(level)] = "" }
+    let joined = join(parts, "")
+    if wrap_want != "" {
+        return wrap_optional_code(wrap_want, joined, ctx)
+    }
+    return joined
+}
+
+fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
+    want: str) -> str {
     register_type(ctx, want)
     register_type(ctx, node_type(node, ctx))
     if is_any_optional_type(want, ctx) && node.kind != "var" &&
@@ -142,27 +293,44 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         return node_rest(node)
     }
     if node.kind == "template" {
-        // Parts evaluate left to right into temporaries, then join.
-        let out = "({ "
+        // Parts evaluate left to right into temporaries, then
+        // join. A long template accumulates into one staged
+        // temporary with a statement per part, joined once:
+        // nesting gw_concat calls copies the growing C text
+        // per part and nests the C expression just as deep.
+        let lines: [str] = ["({ "]
         let parts: [str] = []
         for kid in node.kids {
             let ty = node_type(kid, ctx)
             if ty == "ok" { ty = inferred_result_type(kid, ctx) }
-        if !supported_type(ty, ctx) || ty == "" || ty == "void" ||
-                ty == "none" || ty == "err" {
+            if !supported_type(ty, ctx) || ty == "" ||
+                ty == "void" || ty == "none" || ty == "err" {
                 return emit_fail("interpolation type " + ty)
             }
             let tmp = fresh(ctx, "p")
-            out = out + decl_of(ty, tmp, ctx) + " = " +
-                emit_expr_want(kid, ctx, ty) + "; "
+            lines = append(lines, decl_of(ty, tmp, ctx) + " = " +
+                emit_expr_want(kid, ctx, ty) + "; ")
             parts = append(parts, str_expr_code(ty, tmp, ctx))
         }
-        if len(parts) == 0 { return out + "\"\"; })" }
+        if len(parts) == 0 {
+            return join(lines, "") + "\"\"; })"
+        }
+        if len(parts) >= chain_fold_min() {
+            let acc = fresh(ctx, "s")
+            lines = append(lines, decl_of("str", acc, ctx) +
+                " = " + parts[0] + "; ")
+            for i in range(1, len(parts)) {
+                lines = append(lines, acc + " = gw_concat(" +
+                    acc + ", " + parts[i] + "); ")
+            }
+            lines = append(lines, acc + "; })")
+            return join(lines, "")
+        }
         let joined = parts[0]
         for i in range(1, len(parts)) {
             joined = "gw_concat(" + joined + ", " + parts[i] + ")"
         }
-        return out + joined + "; })"
+        return join(lines, "") + joined + "; })"
     }
     if node.kind == "tuple" {
         let ty = is_tuple_type(want) ? want : node_type(node, ctx)

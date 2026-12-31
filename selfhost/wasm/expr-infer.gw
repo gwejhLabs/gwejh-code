@@ -641,12 +641,31 @@ want: str) -> str {
 // the same structure under the same bindings and wanted type
 // always infer the same type.
 fn wasm_infer_node_key(node: Node) -> str {
-    let key = node.kind + " " + str(len(node.text)) + ":" +
-        node.text + "("
-    for kid in node.kids {
-        key += wasm_infer_node_key(kid) + ";"
+    let parts: [str] = []
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let state = stack.depths[str(stack.top)]
+        let cur = node_stack_pop(stack)
+        if state == 1 {
+            parts = append(parts, ")")
+            continue
+        }
+        if state == 2 {
+            parts = append(parts, ";")
+            continue
+        }
+        parts = append(parts, cur.kind + " " +
+            str(len(cur.text)) + ":" + cur.text + "(")
+        node_stack_push(stack, cur, 1)
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur, 2)
+            node_stack_push(stack, cur.kids[index], 0)
+            index -= 1
+        }
     }
-    return key + ")"
+    return join(parts, "")
 }
 
 // Memoized inference, keyed by the scope fingerprint, the
@@ -662,6 +681,25 @@ fn wasm_infer_node_key(node: Node) -> str {
 // not already make (instantiations dedupe by concrete name
 // and keep their E216 caps on every new one).
 fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
+    let chain_key_text = chain_key(node)
+    if map_has(ctx.chain_types, chain_key_text)
+        && ctx.chain_types[chain_key_text] != "" {
+        return ctx.chain_types[chain_key_text]
+    }
+    if ctx.chain_level {
+        ctx.chain_level = false
+        return wasm_infer_wanted(ctx, node,
+            wasm_resolve_type(ctx, want))
+    }
+    let coalesce = coalesce_levels(node)
+    if len(coalesce) >= chain_fold_min() {
+        return wasm_infer_coalesce_chain(ctx, node, coalesce,
+            want)
+    }
+    let levels = chain_levels(node)
+    if len(levels) >= chain_fold_min() {
+        return wasm_infer_chain(ctx, node, levels, want)
+    }
     let wanted = wasm_resolve_type(ctx, want)
     let key = wasm_scope_key(ctx) + "|" +
         str(len(ctx.ret_type)) + ":" + ctx.ret_type + "|" +
@@ -673,6 +711,78 @@ fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
     let got = wasm_infer_wanted(ctx, node, wanted)
     ctx.infer_memo[key] = got
     return got
+}
+
+// Bottom-up level types for a long flat chain, recorded in
+// ctx.chain_types until the caller blanks them. Each level
+// runs the ordinary one-level inference with the left type
+// memoized; the structural memo key would otherwise make
+// every level copy the whole left subtree.
+fn wasm_infer_chain_levels(ctx: WasmCtx, levels: [Node],
+    bottom: Node) -> [str] {
+    let needs_context = (bottom.kind == "array"
+        || bottom.kind == "map") && len(bottom.kids) == 0
+        || wasm_is_none_node(bottom)
+    let enum_bottom = levels[0].kind == "field"
+        && bottom.kind == "var"
+        && wasm_find_enum(ctx, wasm_rest(bottom)) >= 0
+        && wasm_scope_lookup(ctx, wasm_rest(bottom)) == ""
+    if enum_bottom {
+        ctx.chain_types[chain_key(bottom)] = wasm_rest(bottom)
+    } else if !needs_context {
+        ctx.chain_types[chain_key(bottom)] =
+            wasm_infer(ctx, bottom, "")
+    }
+    let types: [str] = []
+    let index = 0
+    while index < len(levels) - 1 {
+        ctx.chain_level = true
+        let ty = wasm_infer(ctx, levels[index], "")
+        ctx.chain_level = false
+        ctx.chain_types[chain_key(levels[index])] = ty
+        types = append(types, ty)
+        index += 1
+    }
+    return types
+}
+
+fn wasm_infer_chain(ctx: WasmCtx, node: Node, levels: [Node],
+    want: str) -> str {
+    let bottom = chain_bottom(node)
+    let types = wasm_infer_chain_levels(ctx, levels, bottom)
+    ctx.chain_level = true
+    let result = wasm_infer(ctx, node, want)
+    ctx.chain_level = false
+    ctx.chain_types[chain_key(bottom)] = ""
+    for level in levels { ctx.chain_types[chain_key(level)] = "" }
+    return result
+}
+
+fn wasm_infer_coalesce_chain(ctx: WasmCtx, node: Node,
+    levels: [Node], want: str) -> str {
+    let operands = coalesce_operands(node)
+    let index = 0
+    while index < len(operands) - 1 {
+        ctx.chain_types[chain_key(operands[index])] =
+            wasm_infer(ctx, operands[index], "")
+        index += 1
+    }
+    index = len(levels) - 1
+    while index >= 1 {
+        ctx.chain_level = true
+        let ty = wasm_infer(ctx, levels[index], "")
+        ctx.chain_level = false
+        ctx.chain_types[chain_key(levels[index])] = ty
+        index -= 1
+    }
+    ctx.chain_level = true
+    let result = wasm_infer(ctx, node, want)
+    ctx.chain_level = false
+    for operand in operands {
+        ctx.chain_types[chain_key(operand)] = ""
+    }
+    for level in levels { ctx.chain_types[chain_key(level)] = "" }
+    return result
 }
 
 fn wasm_infer_wanted(ctx: WasmCtx, node: Node,

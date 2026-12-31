@@ -75,7 +75,13 @@ record EmitCtx {
     decl_order: [str],
     method_order: [str],
     default_keys: [str],
-    default_nodes: [Node]
+    default_nodes: [Node],
+    // Long flat chain fold: staged level values and level
+    // types by chain_key (blanked after a fold; map_del is
+    // quadratic in the runtime map), plus the one-level guard.
+    chain_values: {str: str},
+    chain_types: {str: str},
+    chain_level: bool
 }
 
 // A fresh context sharing every registry of the base; callers
@@ -111,7 +117,10 @@ fn clone_ctx(base: EmitCtx) -> EmitCtx {
         decl_order: base.decl_order,
         method_order: base.method_order,
         default_keys: base.default_keys,
-        default_nodes: base.default_nodes}
+        default_nodes: base.default_nodes,
+        chain_values: base.chain_values,
+        chain_types: base.chain_types,
+        chain_level: base.chain_level}
 }
 
 fn fresh_fn_ctx(base: EmitCtx, scope: str) -> EmitCtx {

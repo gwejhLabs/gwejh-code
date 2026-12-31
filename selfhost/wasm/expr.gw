@@ -987,14 +987,184 @@ want: str) -> str {
 }
 
 fn wasm_expr(ctx: WasmCtx, node: Node, want: str) -> str {
+    let key = chain_key(node)
+    if map_has(ctx.chain_stack, key)
+        && ctx.chain_stack[key] == "1" {
+        // A chain fold already emitted this level; its value
+        // is on the Wasm stack.
+        return ""
+    }
+    if ctx.chain_level {
+        ctx.chain_level = false
+        return wasm_expr_wanted(ctx, node, want)
+    }
+    let coalesce = coalesce_levels(node)
+    if len(coalesce) >= chain_fold_min() {
+        return wasm_expr_coalesce_chain(ctx, node, coalesce,
+            want)
+    }
+    let levels = chain_levels(node)
+    if len(levels) >= chain_fold_min() {
+        return wasm_expr_chain(ctx, node, levels, want)
+    }
+    return wasm_expr_wanted(ctx, node, want)
+}
+
+// Long flat chain: emit the bottom operand and each level
+// once, bottom up, joining the parts once. Each level runs
+// the ordinary one-level arm with the left value already on
+// the stack, exactly where the recursive walk left it.
+fn wasm_expr_chain(ctx: WasmCtx, node: Node, levels: [Node],
+    want: str) -> str {
+    let bottom = chain_bottom(node)
+    let types = wasm_infer_chain_levels(ctx, levels, bottom)
+    let wanted = wasm_resolve_type(ctx, want)
+    let wrap_inner = ""
+    let top_want = wanted
+    if wanted != "" && wasm_is_optional(wanted)
+        && !wasm_is_none_node(node) && node.kind != "choose" {
+        let inner = wasm_optional_inner(wanted)
+        let got = wasm_infer(ctx, node, inner)
+        if wasm_type_fits(ctx, got, inner) {
+            wrap_inner = inner
+            top_want = inner
+        } else if !wasm_type_fits(ctx, got, wanted) {
+            return wasm_fail("expected " + wanted + ", got "
+                + got)
+        }
+    }
+    let parts: [str] = []
+    let needs_context = (bottom.kind == "array"
+        || bottom.kind == "map") && len(bottom.kids) == 0
+        || wasm_is_none_node(bottom)
+    let enum_bottom = levels[0].kind == "field"
+        && bottom.kind == "var"
+        && wasm_find_enum(ctx, wasm_rest(bottom)) >= 0
+        && wasm_scope_lookup(ctx, wasm_rest(bottom)) == ""
+    if enum_bottom {
+        ctx.chain_stack[chain_key(bottom)] = "1"
+    } else if !needs_context {
+        parts = append(parts,
+            wasm_expr(ctx, bottom,
+                ctx.chain_types[chain_key(bottom)]))
+        ctx.chain_stack[chain_key(bottom)] = "1"
+    }
+    let index = 0
+    while index < len(levels) {
+        let level_want = index == len(levels) - 1
+            ? top_want : ""
+        ctx.chain_level = true
+        parts = append(parts,
+            wasm_expr(ctx, levels[index], level_want))
+        ctx.chain_level = false
+        ctx.chain_stack[chain_key(levels[index])] = "1"
+        index += 1
+    }
+    ctx.chain_stack[chain_key(bottom)] = ""
+    ctx.chain_types[chain_key(bottom)] = ""
+    for level in levels {
+        ctx.chain_stack[chain_key(level)] = ""
+        ctx.chain_types[chain_key(level)] = ""
+    }
+    let joined = join(parts, "")
+    if wrap_inner != "" {
+        return wasm_wrap_optional(ctx, wrap_inner, joined)
+    }
+    return joined
+}
+
+// A long ?? chain emitted flat: one result local, one done
+// flag, and a sequential block per operand.
+fn wasm_expr_coalesce_chain(ctx: WasmCtx, node: Node,
+    levels: [Node], want: str) -> str {
+    let operands = coalesce_operands(node)
+    let result_ty = wasm_infer(ctx, node, "")
+    let wanted = wasm_resolve_type(ctx, want)
+    let wrap_inner = ""
+    if wanted != "" && wasm_is_optional(wanted)
+        && wasm_type_fits(ctx, result_ty,
+            wasm_optional_inner(wanted))
+        && !wasm_type_fits(ctx, result_ty, wanted) {
+        wrap_inner = wasm_optional_inner(wanted)
+    }
+    let result = wasm_temp(ctx, wasm_wat_type(result_ty))
+    let done = wasm_temp(ctx, "i32")
+    let parts: [str] = []
+    let index = 0
+    while index < len(operands) - 1 {
+        let operand = operands[index]
+        let operand_ty = wasm_infer(ctx, operand, "")
+        let inner = ""
+        if wasm_is_optional(operand_ty) {
+            inner = wasm_optional_inner(operand_ty)
+        } else if wasm_is_result(operand_ty) {
+            inner = wasm_result_ok_type(operand_ty)
+        } else {
+            return wasm_fail("operator '??' on " + operand_ty)
+        }
+        if index > 0 {
+            parts = append(parts,
+                "    local.get " + done + "\n"
+                + "    i32.eqz\n    if\n")
+        }
+        let tmp = wasm_temp(ctx, "i32")
+        parts = append(parts, wasm_expr(ctx, operand, ""))
+        parts = append(parts,
+            "    local.set " + tmp + "\n")
+        let missing = ""
+        let payload = ""
+        if wasm_is_optional(operand_ty) {
+            missing = "    local.get " + tmp + "\n"
+                + "    i32.eqz\n"
+            payload = "    local.get " + tmp + "\n"
+                + "    i32.const 4\n    i32.add\n"
+                + wasm_slot_load(inner)
+        } else {
+            missing = "    local.get " + tmp + "\n"
+                + "    i32.const 4\n    i32.add\n"
+                + "    i64.load\n    i64.eqz\n"
+            payload = "    local.get " + tmp + "\n"
+                + "    i32.const 12\n    i32.add\n"
+                + wasm_slot_load(inner)
+        }
+        if result_ty != inner {
+            if wasm_is_optional(result_ty) {
+                payload = wasm_wrap_optional(ctx, inner,
+                    payload)
+            } else {
+                payload = wasm_wrap_result(ctx, result_ty,
+                    true, payload)
+            }
+        }
+        parts = append(parts, missing + "    i32.eqz\n"
+            + "    if\n" + payload
+            + "    local.set " + result + "\n"
+            + "    i32.const 1\n"
+            + "    local.set " + done + "\n    end\n")
+        if index > 0 { parts = append(parts, "    end\n") }
+        index += 1
+    }
+    let last = operands[len(operands) - 1]
+    parts = append(parts,
+        "    local.get " + done + "\n    i32.eqz\n    if\n"
+        + wasm_expr(ctx, last, result_ty)
+        + "    local.set " + result + "\n    end\n"
+        + "    local.get " + result + "\n")
+    let joined = join(parts, "")
+    if wrap_inner != "" {
+        return wasm_wrap_optional(ctx, wrap_inner, joined)
+    }
+    return joined
+}
+
+fn wasm_expr_wanted(ctx: WasmCtx, node: Node,
+    want: str) -> str {
     let wanted = wasm_resolve_type(ctx, want)
     if wanted != "" && wasm_is_optional(wanted) {
         if wasm_is_none_node(node) {
             return "    i32.const 0\n"
         }
         if node.kind == "choose" {
-            // Each branch takes the optional type itself, so
-            // a none branch and a wrapped branch both work.
             return wasm_expr_inner(ctx, node, wanted)
         }
         let inner = wasm_optional_inner(wanted)

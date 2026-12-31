@@ -38,6 +38,41 @@ manifest refusal, opt-outs, deterministic re-embed).
 Suites not rerun for this release keep their earlier
 measurements below.
 
+Lane gw196-parser record (2027-01-01, base `caaaca0`, the
+1.9.4 release; lane commit only, not merged, not released,
+seed not refreshed): the parser expression-height limit
+(128) is removed in both parsers, so long flat chains --
+binary operators, concatenation, calls, index, slice,
+field, method, pipe, and right-associative `??` -- parse,
+check, and emit with memory linear in the chain instead of
+rejecting past about 120 terms. The checker (including the
+race walk), C emitter, and Wasm backend walk a chain spine
+iteratively in both the Rust authority and the `.gw`
+implementation, staging each level once; short chains keep
+the exact recursive path and diagnostics, and a type error
+deep in a chain still reports at its own operator. True
+nesting (parentheses, nested call arguments, blocks, types,
+unary prefixes, ternary branches, nested literals) still
+rejects at depth 48 with `too much nesting` in both. The
+AST dump of a chain still indents one level per link, so
+its output grows quadratically by format definition; the
+walk itself is iterative. Measured under hard caps
+(`ulimit -s 8192`, Rust `ulimit -v 1048576`, `.gw` binaries
+`ulimit -v 8388608`, timeout 120): a 20000-term binary
+chain checks in 0.71s/23 MB (Rust) and 2.36s/112 MB
+(checker.gw), emits C in 1.55s/28 MB and 3.51s/249 MB,
+and emits Wasm in 0.60s/16 MB and 4.82s/385 MB; a
+20000-term string concatenation is similar. 5000-link
+method, slice, pipe, `??`, `&&`/`||`, and 5000-part
+template chains also pass check/emit/Wasm in both.
+`cargo test` passes 161 tests, `sh selfhost/check.sh`
+passes (long-chain AST and checker parity cases added),
+and `sh selfhost/check-wasm.sh` passes (14 positive, 57
+superset, 2 host-throw, 1 std stub, 6 host
+exit/assert/int/float, 1 https stub, 2 negative). The
+seed-built `gwc` keeps the old height limit until the
+seed is refreshed at integration.
+
 Measured 2027-01-01 on the 1.9.4 tree (the 1.9.3 release
 5322cc7 plus two lanes cherry-picked clean: gw195-docs
 7066db6 as 35f7b98 and gw195-wasm2 674b072 as dbae31b,

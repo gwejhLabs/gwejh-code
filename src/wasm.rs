@@ -73,9 +73,10 @@
 //! way WebAssembly itself reports them.
 
 use crate::syntax::{
-    ConstDecl, EnumDecl, Expr, ExprKind, Function, Module, RecordDecl, Stmt, StmtKind, Type,
+    chain_spine, coalesce_chain, ConstDecl, EnumDecl, Expr, ExprKind, Function, Module, RecordDecl, Stmt, StmtKind, Type, CHAIN_FOLD_MIN,
 };
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 /// An element type an array literal/index/for can carry: every
 /// supported non-void type, because each one fits an 8-byte slot
@@ -218,6 +219,10 @@ struct Ctx<'a> {
     records: HashMap<&'a str, &'a RecordDecl>,
     enums: HashMap<&'a str, &'a EnumDecl>,
     consts: HashMap<&'a str, &'a ConstDecl>,
+    // Scoped memo for one long-chain fold: bottom and level
+    // types by node position, removed when the fold ends.
+    infer_cache: RefCell<HashMap<usize, Type>>,
+    infer_level: Cell<bool>,
 }
 
 impl Ctx<'_> {
@@ -362,6 +367,149 @@ impl Ctx<'_> {
     }
 
     fn infer(
+        &self,
+        e: &Expr,
+        locals: &HashMap<String, Type>,
+        depth: usize,
+    ) -> Result<Type, String> {
+        if let Some(ty) = self.infer_cache.borrow().get(&e.pos) {
+            return Ok(ty.clone());
+        }
+        if self.infer_level.get() {
+            self.infer_level.set(false);
+            return self.infer_inner(e, locals, depth);
+        }
+        if let Some((levels, operands)) = coalesce_chain(e) {
+            if levels.len() >= CHAIN_FOLD_MIN {
+                let types = self.infer_coalesce_chain(&levels, &operands, locals, depth)?;
+                return Ok(types[types.len() - 1].clone());
+            }
+        }
+        let (levels, bottom) = chain_spine(e);
+        if levels.len() >= CHAIN_FOLD_MIN {
+            let types = self.infer_chain(&levels, bottom, locals, depth)?;
+            return Ok(types[types.len() - 1].clone());
+        }
+        self.infer_inner(e, locals, depth)
+    }
+
+    // Bottom-up types for a long flat chain, one per level.
+    // Each level runs the ordinary one-level infer arm with
+    // the left operand type memoized, so neither recursion
+    // nor repeated left walks grow with the chain.
+    fn infer_chain(
+        &self,
+        levels: &[&Expr],
+        bottom: &Expr,
+        locals: &HashMap<String, Type>,
+        depth: usize,
+    ) -> Result<Vec<Type>, String> {
+        let enum_bottom = match (&levels[0].kind, &bottom.kind) {
+            (ExprKind::Field(_, _), ExprKind::Var(name))
+                if !locals.contains_key(name)
+                    && self.enums.contains_key(name.as_str()) =>
+            {
+                Some(Type::Enum(name.clone()))
+            }
+            _ => None,
+        };
+        // A bottom that needs a context (an empty literal, none)
+        // is left unmemoized: the first level arm retries it
+        // and handles or reports the error as before.
+        let bottom_ty = match enum_bottom {
+            Some(ty) => Some(ty),
+            None => self.infer(bottom, locals, depth).ok(),
+        };
+        if let Some(ty) = bottom_ty {
+            self.infer_cache.borrow_mut().insert(bottom.pos, ty);
+        }
+        let mut types = Vec::with_capacity(levels.len());
+        let mut result = Ok(());
+        for level in levels {
+            self.infer_level.set(true);
+            match self.infer(level, locals, depth) {
+                Ok(ty) => {
+                    self.infer_cache
+                        .borrow_mut()
+                        .insert(level.pos, ty.clone());
+                    types.push(ty);
+                }
+                Err(err) => {
+                    result = Err(err);
+                    break;
+                }
+            }
+        }
+        self.infer_level.set(false);
+        {
+            let mut cache = self.infer_cache.borrow_mut();
+            cache.remove(&bottom.pos);
+            for level in levels {
+                cache.remove(&level.pos);
+            }
+        }
+        result?;
+        Ok(types)
+    }
+
+    // Level types for a long ?? chain, innermost last in
+    // `levels` order (top-down): each operand must be
+    // optional, and the result follows the fallback type,
+    // mirroring the one-level arm.
+    fn infer_coalesce_chain(
+        &self,
+        levels: &[&Expr],
+        operands: &[&Expr],
+        locals: &HashMap<String, Type>,
+        depth: usize,
+    ) -> Result<Vec<Type>, String> {
+        let mut inners = Vec::with_capacity(levels.len());
+        for operand in &operands[..operands.len() - 1] {
+            let ty = self.infer(operand, locals, depth)?;
+            let Type::Optional(inner) = &ty else {
+                return Err(format!(
+                    "wasm subset: '??' needs an optional on the left, got {ty}"
+                ));
+            };
+            inners.push((ty.clone(), (**inner).clone()));
+        }
+        let last = operands[operands.len() - 1];
+        let none_shadowed = locals.contains_key("none")
+            || self.consts.contains_key("none");
+        // Result type of the innermost level, then outward.
+        let mut result = if is_none_expr(last, none_shadowed) {
+            inners[inners.len() - 1].0.clone()
+        } else {
+            match self.infer(last, locals, depth) {
+                Ok(ty) => ty,
+                // A fallback that needs the inner type as its
+                // context, as in `xs ?? [[]]`.
+                Err(_) => inners[inners.len() - 1].1.clone(),
+            }
+        };
+        let mut types = vec![Type::Void; levels.len()];
+        for index in (0..levels.len()).rev() {
+            let (left_ty, inner) = &inners[index];
+            let right_ty = result.clone();
+            result = if index == levels.len() - 1
+                && is_none_expr(last, none_shadowed)
+            {
+                left_ty.clone()
+            } else if right_ty == *inner {
+                inner.clone()
+            } else if right_ty == *left_ty {
+                left_ty.clone()
+            } else {
+                return Err(format!(
+                    "wasm subset: '??' fallback is {right_ty}, expected {inner} or {left_ty}"
+                ));
+            };
+            types[index] = result.clone();
+        }
+        Ok(types)
+    }
+
+    fn infer_inner(
         &self,
         e: &Expr,
         locals: &HashMap<String, Type>,
@@ -782,6 +930,9 @@ struct Emitter<'a> {
     loop_seq: usize,
     label_seq: usize,
     ret: Type,
+    chain_stack: HashSet<usize>,
+    chain_types: HashMap<usize, Type>,
+    chain_level: bool,
 }
 
 impl Emitter<'_> {
@@ -805,6 +956,9 @@ impl Emitter<'_> {
     }
 
     fn infer(&self, e: &Expr) -> Result<Type, String> {
+        if let Some(ty) = self.chain_types.get(&e.pos) {
+            return Ok(ty.clone());
+        }
         self.ctx.infer(e, &self.locals, 0)
     }
 
@@ -1829,6 +1983,133 @@ impl Emitter<'_> {
     }
 
     fn expr(&mut self, e: &Expr) -> Result<(), String> {
+        // A node already emitted by a chain fold: its value is
+        // on the stack, so the level arm that asks for it again
+        // is a no-op.
+        if self.chain_stack.contains(&e.pos) {
+            return Ok(());
+        }
+        if self.chain_level {
+            self.chain_level = false;
+            return self.expr_inner(e);
+        }
+        if let Some((levels, operands)) = coalesce_chain(e) {
+            if levels.len() >= CHAIN_FOLD_MIN {
+                return self.expr_coalesce_chain(&levels, &operands);
+            }
+        }
+        let (levels, bottom) = chain_spine(e);
+        if levels.len() < CHAIN_FOLD_MIN {
+            return self.expr_inner(e);
+        }
+        // Long flat chain: emit the bottom operand, then each
+        // level with the ordinary one-level arm. The left value
+        // stays on the stack between levels, exactly as the
+        // recursive walk leaves it, so the WAT is unchanged in
+        // shape and neither walk recurses per link.
+        let types = self
+            .ctx
+            .infer_chain(&levels, bottom, &self.locals.clone(), 0)?;
+        for (level, ty) in levels.iter().zip(&types) {
+            self.chain_types.insert(level.pos, ty.clone());
+        }
+        let enum_bottom = matches!(
+            (&levels[0].kind, &bottom.kind),
+            (ExprKind::Field(_, _), ExprKind::Var(name))
+                if !self.locals.contains_key(name)
+                    && self.ctx.enums.contains_key(name.as_str())
+        );
+        let mut result = if enum_bottom {
+            Ok(())
+        } else {
+            self.expr(bottom)
+        };
+        if result.is_ok() {
+            self.chain_stack.insert(bottom.pos);
+            for level in &levels {
+                self.chain_level = true;
+                result = self.expr(level);
+                self.chain_level = false;
+                if result.is_err() {
+                    break;
+                }
+                self.chain_stack.insert(level.pos);
+            }
+        }
+        self.chain_stack.remove(&bottom.pos);
+        for level in &levels {
+            self.chain_stack.remove(&level.pos);
+            self.chain_types.remove(&level.pos);
+        }
+        result
+    }
+
+    // A long ?? chain emitted flat: one result local, one done
+    // flag, and a sequential block per operand, so neither
+    // this walk nor the WAT nesting grows with the chain.
+    fn expr_coalesce_chain(
+        &mut self,
+        levels: &[&Expr],
+        operands: &[&Expr],
+    ) -> Result<(), String> {
+        let locals = self.locals.clone();
+        let types = self
+            .ctx
+            .infer_coalesce_chain(levels, operands, &locals, 0)?;
+        let result_ty = types[0].clone();
+        let result = self.fresh(wat_type(&result_ty, self.ctx)?);
+        let done = self.fresh("i32");
+        self.line("i32.const 0");
+        self.line(&format!("local.set ${done}"));
+        for (index, operand) in
+            operands[..operands.len() - 1].iter().enumerate()
+        {
+            let guarded = index > 0;
+            if guarded {
+                self.line(&format!("local.get ${done}"));
+                self.line("i32.eqz");
+                self.line("if");
+                self.depth += 1;
+            }
+            let tmp = self.fresh("i32");
+            self.expr(operand)?;
+            self.line(&format!("local.set ${tmp}"));
+            self.line(&format!("local.get ${tmp}"));
+            self.line("if");
+            self.depth += 1;
+            if matches!(result_ty, Type::Optional(_)) {
+                self.line(&format!("local.get ${tmp}"));
+            } else {
+                let inner = match self.infer(operand)? {
+                    Type::Optional(inner) => *inner,
+                    _ => unreachable!("checked coalesce operand"),
+                };
+                self.line(&format!("local.get ${tmp}"));
+                self.line(load_instr(&inner));
+            }
+            self.line(&format!("local.set ${result}"));
+            self.line("i32.const 1");
+            self.line(&format!("local.set ${done}"));
+            self.depth -= 1;
+            self.line("end");
+            if guarded {
+                self.depth -= 1;
+                self.line("end");
+            }
+        }
+        self.line(&format!("local.get ${done}"));
+        self.line("i32.eqz");
+        self.line("if");
+        self.depth += 1;
+        self.expr_expected(operands[operands.len() - 1], &result_ty)?;
+        self.line(&format!("local.set ${result}"));
+        self.depth -= 1;
+        self.line("end");
+        self.line(&format!("local.get ${result}"));
+        Ok(())
+    }
+
+    fn expr_inner(&mut self, e: &Expr) -> Result<(), String> {
         match &e.kind {
             ExprKind::Int(n) => self.line(&format!("i64.const {n}")),
             ExprKind::Float(x) => self.line(&format!("f64.const {x:?}")),
@@ -5068,6 +5349,8 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
             .iter()
             .map(|c| (c.name.as_str(), c))
             .collect(),
+        infer_cache: RefCell::new(HashMap::new()),
+        infer_level: Cell::new(false),
     };
     for record in &module.records {
         if record.is_interface || record.is_trait {
@@ -5150,6 +5433,9 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
             loop_seq: 0,
             label_seq: 0,
             ret: ret.clone(),
+            chain_stack: HashSet::new(),
+            chain_types: HashMap::new(),
+            chain_level: false,
         };
         emitter.block(&function.body)?;
         if ret != Type::Void {

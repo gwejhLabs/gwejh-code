@@ -166,13 +166,11 @@ pub enum StmtKind {
     Provide(Vec<String>, Vec<Stmt>),
 }
 
-#[derive(Clone, Debug)]
 pub struct Expr {
     pub kind: ExprKind,
     pub pos: usize,
 }
 
-#[derive(Clone, Debug)]
 pub enum ExprKind {
     Int(i64),
     Float(f64),
@@ -209,6 +207,444 @@ pub enum ExprKind {
     Comprehension(Box<Expr>, String, Box<Expr>, Option<Box<Expr>>),
     Try(Box<Expr>),
     Reduce(String, Box<Expr>, String, Box<Expr>, Option<Box<Expr>>),
+}
+
+// A flat chain (a + a + ..., a.b.c..., f()()()...) is a left-deep
+// tree whose depth is the chain length, not nesting. Clone, Debug,
+// and Drop therefore walk it with an explicit heap stack instead of
+// recursing, so a long chain costs linear heap and constant call
+// stack. Debug stays shallow for the same reason: printing a whole
+// chain tree would be quadratic in the chain length.
+impl std::fmt::Debug for Expr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Expr({:?}@{})", self.kind, self.pos)
+    }
+}
+
+impl std::fmt::Debug for ExprKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            ExprKind::Int(_) => "Int",
+            ExprKind::Float(_) => "Float",
+            ExprKind::Bool(_) => "Bool",
+            ExprKind::Str(_) => "Str",
+            ExprKind::Var(_) => "Var",
+            ExprKind::Array(_) => "Array",
+            ExprKind::Index(..) => "Index",
+            ExprKind::Field(..) => "Field",
+            ExprKind::Await(_) => "Await",
+            ExprKind::Move(_) => "Move",
+            ExprKind::Borrow(_) => "Borrow",
+            ExprKind::Record(..) => "Record",
+            ExprKind::Map(_) => "Map",
+            ExprKind::Unary(..) => "Unary",
+            ExprKind::Binary(..) => "Binary",
+            ExprKind::Choose(..) => "Choose",
+            ExprKind::Call(..) => "Call",
+            ExprKind::CallExpr(..) => "CallExpr",
+            ExprKind::MethodCall(..) => "MethodCall",
+            ExprKind::OptField(..) => "OptField",
+            ExprKind::Spread(_) => "Spread",
+            ExprKind::Slice(..) => "Slice",
+            ExprKind::Tuple(_) => "Tuple",
+            ExprKind::NoneLit => "NoneLit",
+            ExprKind::Template(_) => "Template",
+            ExprKind::Comprehension(..) => "Comprehension",
+            ExprKind::Try(_) => "Try",
+            ExprKind::Reduce(..) => "Reduce",
+        };
+        f.write_str(name)
+    }
+}
+
+/// Child expressions of `e`, in source order, appended to `out`.
+/// Shared by every pass that walks an expression tree with an
+/// explicit stack so flat chains do not recurse.
+pub fn expr_children<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+    match &e.kind {
+        ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
+            out.extend(items.iter());
+        }
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+            out.push(a);
+            out.push(b);
+        }
+        ExprKind::Choose(a, b, c) => {
+            out.push(a);
+            out.push(b);
+            out.push(c);
+        }
+        ExprKind::Unary(_, a)
+        | ExprKind::Field(a, _)
+        | ExprKind::OptField(a, _)
+        | ExprKind::Spread(a)
+        | ExprKind::Try(a)
+        | ExprKind::Await(a)
+        | ExprKind::Move(a)
+        | ExprKind::Borrow(a) => out.push(a),
+        ExprKind::Call(_, args) => out.extend(args.iter()),
+        ExprKind::CallExpr(f, args) | ExprKind::MethodCall(f, _, args, _) => {
+            out.push(f);
+            out.extend(args.iter());
+        }
+        ExprKind::Record(_, fields) => out.extend(fields.iter().map(|(_, v)| v)),
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                out.push(k);
+                out.push(v);
+            }
+        }
+        ExprKind::Slice(a, b, c) => {
+            out.push(a);
+            if let Some(b) = b {
+                out.push(b);
+            }
+            if let Some(c) = c {
+                out.push(c);
+            }
+        }
+        ExprKind::Reduce(_, proj, _, source, pred)
+        | ExprKind::Comprehension(proj, _, source, pred) => {
+            out.push(proj);
+            out.push(source);
+            if let Some(pred) = pred {
+                out.push(pred);
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Var(_)
+        | ExprKind::NoneLit => {}
+    }
+}
+
+/// Mutable child expressions of `e`, in source order.
+pub fn expr_children_mut<'a>(e: &'a mut Expr, out: &mut Vec<&'a mut Expr>) {
+    match &mut e.kind {
+        ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
+            out.extend(items.iter_mut());
+        }
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+            out.push(a);
+            out.push(b);
+        }
+        ExprKind::Choose(a, b, c) => {
+            out.push(a);
+            out.push(b);
+            out.push(c);
+        }
+        ExprKind::Unary(_, a)
+        | ExprKind::Field(a, _)
+        | ExprKind::OptField(a, _)
+        | ExprKind::Spread(a)
+        | ExprKind::Try(a)
+        | ExprKind::Await(a)
+        | ExprKind::Move(a)
+        | ExprKind::Borrow(a) => out.push(a),
+        ExprKind::Call(_, args) => out.extend(args.iter_mut()),
+        ExprKind::CallExpr(f, args) | ExprKind::MethodCall(f, _, args, _) => {
+            out.push(f);
+            out.extend(args.iter_mut());
+        }
+        ExprKind::Record(_, fields) => out.extend(fields.iter_mut().map(|(_, v)| v)),
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                out.push(k);
+                out.push(v);
+            }
+        }
+        ExprKind::Slice(a, b, c) => {
+            out.push(a);
+            if let Some(b) = b {
+                out.push(b);
+            }
+            if let Some(c) = c {
+                out.push(c);
+            }
+        }
+        ExprKind::Reduce(_, proj, _, source, pred)
+        | ExprKind::Comprehension(proj, _, source, pred) => {
+            out.push(proj);
+            out.push(source);
+            if let Some(pred) = pred {
+                out.push(pred);
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Var(_)
+        | ExprKind::NoneLit => {}
+    }
+}
+
+
+/// Preorder walk with an explicit stack, children in source
+/// order. Flat chains are left-deep trees, so no pass may walk
+/// an expression by recursion.
+pub fn walk_expr_preorder<'a>(root: &'a Expr, visit: &mut impl FnMut(&'a Expr)) {
+    let mut stack: Vec<&'a Expr> = vec![root];
+    let mut kids: Vec<&'a Expr> = Vec::new();
+    while let Some(node) = stack.pop() {
+        visit(node);
+        kids.clear();
+        expr_children(node, &mut kids);
+        stack.extend(kids.iter().rev());
+    }
+}
+
+/// Spine length at which a pass folds a flat chain iteratively
+/// instead of recursing one level at a time. Short chains keep
+/// the exact recursive path and diagnostics.
+pub const CHAIN_FOLD_MIN: usize = 32;
+
+/// A ?? chain is right-deep: levels top-down, operands left
+/// to right (one more than levels). None when top is not ??.
+pub fn coalesce_chain(top: &Expr) -> Option<(Vec<&Expr>, Vec<&Expr>)> {
+    if !matches!(&top.kind, ExprKind::Binary(op, _, _) if op == "??") {
+        return None;
+    }
+    let mut levels = Vec::new();
+    let mut operands = Vec::new();
+    let mut cur = top;
+    while let ExprKind::Binary(op, left, right) = &cur.kind {
+        if op != "??" {
+            break;
+        }
+        levels.push(cur);
+        operands.push(&**left);
+        cur = right;
+    }
+    operands.push(cur);
+    Some((levels, operands))
+}
+
+/// The left spine of a flat chain: binary operators, postfix
+/// index/slice/field/method/value-call, and a named call whose
+/// first argument continues the chain (a pipe, or a call applied
+/// to a chain result). Returns the levels from the bottom up
+/// plus the bottom operand, which is not itself a spine level.
+/// Right operands, index expressions, and later call arguments
+/// are not on the spine: they are nested contexts, bounded by
+/// the parser depth limit, and each folds its own chain.
+pub fn chain_spine<'a>(top: &'a Expr) -> (Vec<&'a Expr>, &'a Expr) {
+    let mut levels = Vec::new();
+    let mut cur = top;
+    loop {
+        let left = match &cur.kind {
+            ExprKind::Binary(_, left, _)
+            | ExprKind::Index(left, _)
+            | ExprKind::Slice(left, _, _)
+            | ExprKind::Field(left, _)
+            | ExprKind::OptField(left, _)
+            | ExprKind::MethodCall(left, _, _, _)
+            | ExprKind::CallExpr(left, _) => Some(&**left),
+            ExprKind::Call(_, args) if !args.is_empty() => Some(&args[0]),
+            _ => None,
+        };
+        match left {
+            Some(left) => {
+                levels.push(cur);
+                cur = left;
+            }
+            None => break,
+        }
+    }
+    levels.reverse();
+    (levels, cur)
+}
+
+impl Clone for Expr {
+    fn clone(&self) -> Expr {
+        // Postorder with an explicit stack: (node, children done).
+        // Cloned children collect on `done` in source order.
+        let mut stack: Vec<(&Expr, bool)> = vec![(self, false)];
+        let mut done: Vec<Expr> = Vec::new();
+        while let Some((node, expanded)) = stack.pop() {
+            if !expanded {
+                stack.push((node, true));
+                let mut kids = Vec::new();
+                expr_children(node, &mut kids);
+                for kid in kids.into_iter().rev() {
+                    stack.push((kid, false));
+                }
+                continue;
+            }
+            let mut kids = Vec::new();
+            expr_children(node, &mut kids);
+            let cloned: Vec<Expr> = done.split_off(done.len() - kids.len());
+            let mut cloned: std::collections::VecDeque<Expr> = cloned.into();
+            let take = |cloned: &mut std::collections::VecDeque<Expr>| {
+                Box::new(cloned.pop_front().expect("cloned child"))
+            };
+            let kind = match &node.kind {
+                ExprKind::Int(v) => ExprKind::Int(*v),
+                ExprKind::Float(v) => ExprKind::Float(*v),
+                ExprKind::Bool(v) => ExprKind::Bool(*v),
+                ExprKind::Str(v) => ExprKind::Str(v.clone()),
+                ExprKind::Var(v) => ExprKind::Var(v.clone()),
+                ExprKind::NoneLit => ExprKind::NoneLit,
+                ExprKind::Array(_) => ExprKind::Array(cloned.into()),
+                ExprKind::Tuple(_) => ExprKind::Tuple(cloned.into()),
+                ExprKind::Template(_) => ExprKind::Template(cloned.into()),
+                ExprKind::Index(..) => {
+                    let a = take(&mut cloned);
+                    ExprKind::Index(a, take(&mut cloned))
+                }
+                ExprKind::Binary(op, ..) => {
+                    let a = take(&mut cloned);
+                    ExprKind::Binary(op.clone(), a, take(&mut cloned))
+                }
+                ExprKind::Choose(..) => {
+                    let a = take(&mut cloned);
+                    let b = take(&mut cloned);
+                    ExprKind::Choose(a, b, take(&mut cloned))
+                }
+                ExprKind::Unary(op, _) => ExprKind::Unary(op.clone(), take(&mut cloned)),
+                ExprKind::Field(_, field) => {
+                    ExprKind::Field(take(&mut cloned), field.clone())
+                }
+                ExprKind::OptField(_, field) => {
+                    ExprKind::OptField(take(&mut cloned), field.clone())
+                }
+                ExprKind::Spread(_) => ExprKind::Spread(take(&mut cloned)),
+                ExprKind::Try(_) => ExprKind::Try(take(&mut cloned)),
+                ExprKind::Await(_) => ExprKind::Await(take(&mut cloned)),
+                ExprKind::Move(_) => ExprKind::Move(take(&mut cloned)),
+                ExprKind::Borrow(_) => ExprKind::Borrow(take(&mut cloned)),
+                ExprKind::Call(name, _) => ExprKind::Call(name.clone(), cloned.into()),
+                ExprKind::CallExpr(..) => {
+                    let f = take(&mut cloned);
+                    ExprKind::CallExpr(f, cloned.into())
+                }
+                ExprKind::MethodCall(_, method, _, optional) => {
+                    let f = take(&mut cloned);
+                    ExprKind::MethodCall(f, method.clone(), cloned.into(), *optional)
+                }
+                ExprKind::Record(name, fields) => ExprKind::Record(
+                    name.clone(),
+                    fields
+                        .iter()
+                        .map(|(field, _)| field.clone())
+                        .zip(cloned)
+                        .collect(),
+                ),
+                ExprKind::Map(_) => {
+                    let mut entries = Vec::with_capacity(cloned.len() / 2);
+                    let mut iter = cloned.into_iter();
+                    while let (Some(k), Some(v)) = (iter.next(), iter.next()) {
+                        entries.push((k, v));
+                    }
+                    ExprKind::Map(entries)
+                }
+                ExprKind::Slice(_, start, end) => {
+                    let a = take(&mut cloned);
+                    let start = start.as_ref().map(|_| take(&mut cloned));
+                    let end = end.as_ref().map(|_| take(&mut cloned));
+                    ExprKind::Slice(a, start, end)
+                }
+                ExprKind::Comprehension(_, var, _, pred) => {
+                    let proj = take(&mut cloned);
+                    let source = take(&mut cloned);
+                    let pred = pred.as_ref().map(|_| take(&mut cloned));
+                    ExprKind::Comprehension(proj, var.clone(), source, pred)
+                }
+                ExprKind::Reduce(name, _, var, _, pred) => {
+                    let proj = take(&mut cloned);
+                    let source = take(&mut cloned);
+                    let pred = pred.as_ref().map(|_| take(&mut cloned));
+                    ExprKind::Reduce(name.clone(), proj, var.clone(), source, pred)
+                }
+            };
+            done.push(Expr { kind, pos: node.pos });
+        }
+        done.pop().expect("clone of one expression")
+    }
+}
+
+impl Drop for Expr {
+    fn drop(&mut self) {
+        // Dismantle with a worklist: each child is detached (its
+        // kind replaced by a leaf) before it drops, so dropping a
+        // left-deep chain never recurses.
+        let mut work: Vec<ExprKind> =
+            vec![std::mem::replace(&mut self.kind, ExprKind::NoneLit)];
+        while let Some(kind) = work.pop() {
+            let detach = |work: &mut Vec<ExprKind>, mut child: Expr| {
+                work.push(std::mem::replace(&mut child.kind, ExprKind::NoneLit));
+            };
+            match kind {
+                ExprKind::Array(items)
+                | ExprKind::Tuple(items)
+                | ExprKind::Template(items)
+                | ExprKind::Call(_, items) => {
+                    for item in items {
+                        detach(&mut work, item);
+                    }
+                }
+                ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+                    detach(&mut work, *a);
+                    detach(&mut work, *b);
+                }
+                ExprKind::Choose(a, b, c) => {
+                    detach(&mut work, *a);
+                    detach(&mut work, *b);
+                    detach(&mut work, *c);
+                }
+                ExprKind::Unary(_, a)
+                | ExprKind::Field(a, _)
+                | ExprKind::OptField(a, _)
+                | ExprKind::Spread(a)
+                | ExprKind::Try(a)
+                | ExprKind::Await(a)
+                | ExprKind::Move(a)
+                | ExprKind::Borrow(a) => detach(&mut work, *a),
+                ExprKind::CallExpr(f, args) | ExprKind::MethodCall(f, _, args, _) => {
+                    detach(&mut work, *f);
+                    for arg in args {
+                        detach(&mut work, arg);
+                    }
+                }
+                ExprKind::Record(_, fields) => {
+                    for (_, value) in fields {
+                        detach(&mut work, value);
+                    }
+                }
+                ExprKind::Map(entries) => {
+                    for (k, v) in entries {
+                        detach(&mut work, k);
+                        detach(&mut work, v);
+                    }
+                }
+                ExprKind::Slice(a, b, c) => {
+                    detach(&mut work, *a);
+                    if let Some(b) = b {
+                        detach(&mut work, *b);
+                    }
+                    if let Some(c) = c {
+                        detach(&mut work, *c);
+                    }
+                }
+                ExprKind::Reduce(_, proj, _, source, pred)
+                | ExprKind::Comprehension(proj, _, source, pred) => {
+                    detach(&mut work, *proj);
+                    detach(&mut work, *source);
+                    if let Some(pred) = pred {
+                        detach(&mut work, *pred);
+                    }
+                }
+                ExprKind::Int(_)
+                | ExprKind::Float(_)
+                | ExprKind::Bool(_)
+                | ExprKind::Str(_)
+                | ExprKind::Var(_)
+                | ExprKind::NoneLit => {}
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -390,7 +826,6 @@ pub fn parse_module(source: &str) -> Result<Module, Error> {
         lambda_count: 0,
         tokens: lex(source)?,
         depth: 0,
-        height: 0,
     };
     let mut functions = Vec::new();
     let mut records = Vec::new();
@@ -463,7 +898,13 @@ pub fn parse_module(source: &str) -> Result<Module, Error> {
 }
 
 const MAX_DEPTH: usize = 48;
-const MAX_HEIGHT: usize = 128;
+// There is no expression-height limit: a flat chain (binary
+// operators, postfix call/index/field, string concatenation,
+// pipes) is parsed iteratively into a left-deep tree, and every
+// later pass walks that spine iteratively, so chain length costs
+// linear heap and constant call stack. MAX_DEPTH still bounds
+// true nesting (parentheses, nested call arguments, blocks,
+// types, unary/ternary nesting), which is recursive descent.
 
 struct Parser<'a> {
     source: &'a str,
@@ -472,45 +913,15 @@ struct Parser<'a> {
     // A trailing End token makes lookahead safe, even after a final identifier.
     tokens: VecDeque<Token<'a>>,
     depth: usize,
-    height: usize,
 }
 
 pub fn shift_expr_pos(e: &mut Expr, base: usize) {
-    e.pos += base;
-    match &mut e.kind {
-        ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
-            items.iter_mut().for_each(|i| shift_expr_pos(i, base))
-        }
-        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
-            shift_expr_pos(a, base); shift_expr_pos(b, base);
-        }
-        ExprKind::Choose(a, b, c) => {
-            shift_expr_pos(a, base); shift_expr_pos(b, base); shift_expr_pos(c, base);
-        }
-        ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
-        | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) | ExprKind::Borrow(a) => shift_expr_pos(a, base),
-        ExprKind::Call(_, args) => args.iter_mut().for_each(|i| shift_expr_pos(i, base)),
-        ExprKind::CallExpr(f, args) | ExprKind::MethodCall(f, _, args, _) => {
-            shift_expr_pos(f, base);
-            args.iter_mut().for_each(|i| shift_expr_pos(i, base));
-        }
-        ExprKind::Record(_, fields) => fields.iter_mut().for_each(|(_, v)| shift_expr_pos(v, base)),
-        ExprKind::Map(entries) => entries.iter_mut().for_each(|(k, v)| {
-            shift_expr_pos(k, base); shift_expr_pos(v, base);
-        }),
-        ExprKind::Slice(a, b, c) => {
-            shift_expr_pos(a, base);
-            if let Some(b) = b { shift_expr_pos(b, base); }
-            if let Some(c) = c { shift_expr_pos(c, base); }
-        }
-        ExprKind::Reduce(_, proj, _, source, pred)
-        | ExprKind::Comprehension(proj, _, source, pred) => {
-            shift_expr_pos(proj, base);
-            shift_expr_pos(source, base);
-            if let Some(pred) = pred { shift_expr_pos(pred, base); }
-        }
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
-        | ExprKind::Var(_) | ExprKind::NoneLit => {}
+    // Explicit stack: a template fragment can hold a long flat
+    // chain, whose tree is as deep as the chain is long.
+    let mut stack: Vec<&mut Expr> = vec![e];
+    while let Some(node) = stack.pop() {
+        node.pos += base;
+        expr_children_mut(node, &mut stack);
     }
 }
 
@@ -620,15 +1031,6 @@ impl<'a> Parser<'a> {
         let result = parse(self);
         self.depth -= 1;
         result
-    }
-
-    // Parsing a left chain is iterative, but later passes and drop walk its tree recursively.
-    fn grow_expr(&mut self, pos: usize) -> Result<(), Error> {
-        if self.height >= MAX_HEIGHT {
-            return Err(Error::new(pos, "E_PARSE", "expression too deep"));
-        }
-        self.height += 1;
-        Ok(())
     }
 
     fn ty(&mut self) -> Result<Type, Error> {
@@ -1070,9 +1472,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // A fresh height measurement per top-level expression, independent of prior statements.
     fn value(&mut self) -> Result<Expr, Error> {
-        self.height = 0;
         self.expr(0)
     }
 
@@ -1203,7 +1603,6 @@ impl<'a> Parser<'a> {
     // Parsing a full expression here would swallow `<<` in `x <<= 1`
     // as a shift operator.
     fn lvalue(&mut self) -> Result<Expr, Error> {
-        self.height = 0;
         let pos = self.pos();
         let name = self.name()?;
         let mut target = Expr {
@@ -1216,7 +1615,6 @@ impl<'a> Parser<'a> {
                 self.expect("[")?;
                 let index = self.nested(|p| p.expr(0))?;
                 self.expect("]")?;
-                self.grow_expr(pos)?;
                 target = Expr {
                     kind: ExprKind::Index(Box::new(target), Box::new(index)),
                     pos,
@@ -1225,7 +1623,6 @@ impl<'a> Parser<'a> {
                 let pos = self.pos();
                 self.expect(".")?;
                 let field = self.name()?;
-                self.grow_expr(pos)?;
                 target = Expr {
                     kind: ExprKind::Field(Box::new(target), field),
                     pos,
@@ -1309,9 +1706,17 @@ impl<'a> Parser<'a> {
 
     #[inline(never)]
     fn expr(&mut self, min_prec: u8) -> Result<Expr, Error> {
-        let sibling_height = std::mem::take(&mut self.height);
+        self.expr_coalesce(min_prec, true)
+    }
+
+    // `allow_coalesce` is false only for one operand of a `??`
+    // chain being collected iteratively below: the operand may
+    // still hold pipes, a ternary, and nested `??` inside
+    // brackets or ternary branches, but a top-level `??` ends
+    // the operand and continues the chain instead of recursing.
+    #[inline(never)]
+    fn expr_coalesce(&mut self, min_prec: u8, allow_coalesce: bool) -> Result<Expr, Error> {
         let mut left = self.nested(Self::prefix)?;
-        self.grow_expr(left.pos)?;
         loop {
             if self.at("[") {
                 let pos = self.pos();
@@ -1319,18 +1724,15 @@ impl<'a> Parser<'a> {
                 if self.eat(":") {
                     let end = if self.at("]") { None } else { Some(Box::new(self.nested(|p| p.expr(0))?)) };
                     self.expect("]")?;
-                    self.grow_expr(pos)?;
                     left = Expr { kind: ExprKind::Slice(Box::new(left), None, end), pos };
                 } else {
                     let first = self.nested(|p| p.expr(0))?;
                     if self.eat(":") {
                         let end = if self.at("]") { None } else { Some(Box::new(self.nested(|p| p.expr(0))?)) };
                         self.expect("]")?;
-                        self.grow_expr(pos)?;
                         left = Expr { kind: ExprKind::Slice(Box::new(left), Some(Box::new(first)), end), pos };
                     } else {
                         self.expect("]")?;
-                        self.grow_expr(pos)?;
                         left = Expr { kind: ExprKind::Index(Box::new(left), Box::new(first)), pos };
                     }
                 }
@@ -1339,7 +1741,6 @@ impl<'a> Parser<'a> {
                 let optional = self.eat("?.");
                 if !optional { self.expect(".")?; }
                 let field = self.name()?;
-                self.grow_expr(pos)?;
                 if self.eat("(") {
                     let args = self.call_args()?;
                     left = Expr { kind: ExprKind::MethodCall(Box::new(left), field, args, optional), pos };
@@ -1353,7 +1754,6 @@ impl<'a> Parser<'a> {
                 let pos = self.pos();
                 self.expect("(")?;
                 let args = self.call_args()?;
-                self.grow_expr(pos)?;
                 left = Expr { kind: ExprKind::CallExpr(Box::new(left), args), pos };
             } else {
                 break;
@@ -1366,7 +1766,6 @@ impl<'a> Parser<'a> {
                 self.tokens.pop_front();
                 let target_pos = self.pos();
                 let name = self.name()?;
-                self.grow_expr(pos)?;
                 if self.at(".") {
                     self.expect(".")?;
                     let method = self.name()?;
@@ -1380,12 +1779,33 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
-            if min_prec == 0 && self.at("??") {
-                let pos = self.pos();
-                self.tokens.pop_front();
-                let right = self.nested(|p| p.expr(0))?;
-                self.grow_expr(pos)?;
-                left = Expr { kind: ExprKind::Binary("??".into(), Box::new(left), Box::new(right)), pos };
+            if min_prec == 0 && allow_coalesce && self.at("??") {
+                // `a ?? b ?? c ...` is right-associative, so a
+                // recursive parse would nest once per operand.
+                // Collect the operands iteratively (each one
+                // still counts one depth level, as the recursive
+                // right side did) and fold them right-deep.
+                let mut operands = vec![left];
+                let mut positions = Vec::new();
+                while self.at("??") {
+                    positions.push(self.pos());
+                    self.tokens.pop_front();
+                    let operand = self.nested(|p| p.expr_coalesce(0, false))?;
+                    operands.push(operand);
+                }
+                let mut folded = operands.pop().expect("coalesce operand");
+                while let Some(operand) = operands.pop() {
+                    let pos = positions.pop().expect("coalesce position");
+                    folded = Expr {
+                        kind: ExprKind::Binary(
+                            "??".into(),
+                            Box::new(operand),
+                            Box::new(folded),
+                        ),
+                        pos,
+                    };
+                }
+                left = folded;
                 continue;
             }
             if self.at("in") {
@@ -1394,7 +1814,6 @@ impl<'a> Parser<'a> {
                 let pos = self.pos();
                 self.tokens.pop_front();
                 let right = self.nested(|p| p.expr(prec + 1))?;
-                self.grow_expr(pos)?;
                 left = Expr { kind: ExprKind::Binary("in".into(), Box::new(left), Box::new(right)), pos };
                 continue;
             }
@@ -1416,7 +1835,6 @@ impl<'a> Parser<'a> {
             let pos = self.pos();
             self.tokens.pop_front();
             let right = self.nested(|p| p.expr(prec + 1))?;
-            self.grow_expr(pos)?;
             left = Expr { kind: ExprKind::Binary(op.into(), Box::new(left), Box::new(right)), pos };
         }
         let pos = self.pos();
@@ -1425,10 +1843,8 @@ impl<'a> Parser<'a> {
             let yes = self.nested(|p| p.expr(0))?;
             self.expect(":")?;
             let no = self.nested(|p| p.expr(0))?;
-            self.grow_expr(pos)?;
             left = Expr { kind: ExprKind::Choose(Box::new(left), Box::new(yes), Box::new(no)), pos };
         }
-        self.height = self.height.max(sibling_height);
         Ok(left)
     }
 
@@ -1509,7 +1925,6 @@ impl<'a> Parser<'a> {
                     lambda_count: self.lambda_count,
                     tokens: lex(fragment)?,
                     depth: 0,
-                    height: 0,
                 };
                 let mut expr = sub.expr(0)?;
                 if !matches!(sub.tokens[0].kind, Kind::End) {
@@ -1807,146 +2222,150 @@ fn dump_line(out: &mut String, depth: usize, text: &str) {
 }
 
 fn dump_expr(out: &mut String, depth: usize, expr: &Expr) {
-    let line = |out: &mut String, text: String| dump_line(out, depth, &text);
-    match &expr.kind {
-        ExprKind::Int(v) => line(out, format!("int {v}")),
-        ExprKind::Float(v) => line(out, format!("float {}", dump_float(*v))),
-        ExprKind::Bool(v) => line(out, format!("bool {v}")),
-        ExprKind::Str(v) => line(out, format!("str {}", dump_str(v))),
-        ExprKind::Var(name) => line(out, format!("var {name}")),
-        ExprKind::NoneLit => line(out, "none".into()),
-        ExprKind::Array(items) => {
-            line(out, "array".into());
-            for item in items {
-                dump_expr(out, depth + 1, item);
+    // Explicit stack: a flat chain dumps one indent level per
+    // link, so the output itself is quadratic in chain length
+    // (that is the format), but the walk must not recurse.
+    enum Dump<'a> {
+        Expr(usize, &'a Expr),
+        Line(usize, String),
+    }
+    let mut stack = vec![Dump::Expr(depth, expr)];
+    while let Some(item) = stack.pop() {
+        let (depth, expr) = match item {
+            Dump::Line(depth, text) => {
+                dump_line(out, depth, &text);
+                continue;
             }
-        }
-        ExprKind::Tuple(items) => {
-            line(out, "tuple".into());
-            for item in items {
-                dump_expr(out, depth + 1, item);
+            Dump::Expr(depth, expr) => (depth, expr),
+        };
+        let mut children: Vec<Dump> = Vec::new();
+        let header = match &expr.kind {
+            ExprKind::Int(v) => format!("int {v}"),
+            ExprKind::Float(v) => format!("float {}", dump_float(*v)),
+            ExprKind::Bool(v) => format!("bool {v}"),
+            ExprKind::Str(v) => format!("str {}", dump_str(v)),
+            ExprKind::Var(name) => format!("var {name}"),
+            ExprKind::NoneLit => "none".into(),
+            ExprKind::Array(items) => {
+                children.extend(items.iter().map(|i| Dump::Expr(depth + 1, i)));
+                "array".into()
             }
-        }
-        ExprKind::Template(parts) => {
-            line(out, "template".into());
-            for part in parts {
-                dump_expr(out, depth + 1, part);
+            ExprKind::Tuple(items) => {
+                children.extend(items.iter().map(|i| Dump::Expr(depth + 1, i)));
+                "tuple".into()
             }
-        }
-        ExprKind::Map(entries) => {
-            line(out, "map".into());
-            for (key, value) in entries {
-                dump_line(out, depth + 1, "entry");
-                dump_expr(out, depth + 2, key);
-                dump_expr(out, depth + 2, value);
+            ExprKind::Template(parts) => {
+                children.extend(parts.iter().map(|i| Dump::Expr(depth + 1, i)));
+                "template".into()
             }
-        }
-        ExprKind::Record(name, fields) => {
-            line(out, format!("record-lit {name}"));
-            for (field, value) in fields {
-                dump_line(out, depth + 1, &format!("field {field}"));
-                dump_expr(out, depth + 2, value);
-            }
-        }
-        ExprKind::Index(base, index) => {
-            line(out, "index".into());
-            dump_expr(out, depth + 1, base);
-            dump_expr(out, depth + 1, index);
-        }
-        ExprKind::Slice(base, start, end) => {
-            line(out, "slice".into());
-            dump_expr(out, depth + 1, base);
-            for bound in [start, end] {
-                match bound {
-                    Some(bound) => dump_expr(out, depth + 1, bound),
-                    None => dump_line(out, depth + 1, "missing"),
+            ExprKind::Map(entries) => {
+                for (key, value) in entries {
+                    children.push(Dump::Line(depth + 1, "entry".into()));
+                    children.push(Dump::Expr(depth + 2, key));
+                    children.push(Dump::Expr(depth + 2, value));
                 }
+                "map".into()
             }
-        }
-        ExprKind::Field(base, field) => {
-            line(out, format!("field {field}"));
-            dump_expr(out, depth + 1, base);
-        }
-        ExprKind::OptField(base, field) => {
-            line(out, format!("opt-field {field}"));
-            dump_expr(out, depth + 1, base);
-        }
-        ExprKind::Unary(op, inner) => {
-            line(out, format!("unary {op}"));
-            dump_expr(out, depth + 1, inner);
-        }
-        ExprKind::Binary(op, left, right) => {
-            line(out, format!("binary {op}"));
-            dump_expr(out, depth + 1, left);
-            dump_expr(out, depth + 1, right);
-        }
-        ExprKind::Choose(cond, yes, no) => {
-            line(out, "choose".into());
-            dump_expr(out, depth + 1, cond);
-            dump_expr(out, depth + 1, yes);
-            dump_expr(out, depth + 1, no);
-        }
-        ExprKind::Call(name, args) => {
-            line(out, format!("call {name}"));
-            for arg in args {
-                dump_expr(out, depth + 1, arg);
+            ExprKind::Record(name, fields) => {
+                for (field, value) in fields {
+                    children.push(Dump::Line(depth + 1, format!("field {field}")));
+                    children.push(Dump::Expr(depth + 2, value));
+                }
+                format!("record-lit {name}")
             }
-        }
-        ExprKind::CallExpr(callee, args) => {
-            line(out, "call-expr".into());
-            dump_expr(out, depth + 1, callee);
-            for arg in args {
-                dump_expr(out, depth + 1, arg);
+            ExprKind::Index(base, index) => {
+                children.push(Dump::Expr(depth + 1, base));
+                children.push(Dump::Expr(depth + 1, index));
+                "index".into()
             }
-        }
-        ExprKind::MethodCall(base, method, args, optional) => {
-            line(
-                out,
-                format!("method {method}{}", if *optional { " optional" } else { "" }),
-            );
-            dump_expr(out, depth + 1, base);
-            for arg in args {
-                dump_expr(out, depth + 1, arg);
+            ExprKind::Slice(base, start, end) => {
+                children.push(Dump::Expr(depth + 1, base));
+                for bound in [start, end] {
+                    match bound {
+                        Some(bound) => children.push(Dump::Expr(depth + 1, bound)),
+                        None => children.push(Dump::Line(depth + 1, "missing".into())),
+                    }
+                }
+                "slice".into()
             }
-        }
-        ExprKind::Spread(inner) => {
-            line(out, "spread".into());
-            dump_expr(out, depth + 1, inner);
-        }
-        ExprKind::Move(inner) => {
-            line(out, "move".into());
-            dump_expr(out, depth + 1, inner);
-        }
-        ExprKind::Borrow(inner) => {
-            line(out, "borrow".into());
-            dump_expr(out, depth + 1, inner);
-        }
-        ExprKind::Await(inner) => {
-            line(out, "await".into());
-            dump_expr(out, depth + 1, inner);
-        }
-        ExprKind::Try(inner) => {
-            line(out, "try".into());
-            dump_expr(out, depth + 1, inner);
-        }
-        ExprKind::Comprehension(proj, var, source, pred) => {
-            line(out, format!("comprehension {var}"));
-            dump_expr(out, depth + 1, proj);
-            dump_expr(out, depth + 1, source);
-            match pred {
-                Some(pred) => dump_expr(out, depth + 1, pred),
-                None => dump_line(out, depth + 1, "missing"),
+            ExprKind::Field(base, field) => {
+                children.push(Dump::Expr(depth + 1, base));
+                format!("field {field}")
             }
-        }
-        ExprKind::Reduce(name, proj, var, source, pred) => {
-            line(out, format!("reduce {name} {var}"));
-            dump_expr(out, depth + 1, proj);
-            dump_expr(out, depth + 1, source);
-            match pred {
-                Some(pred) => dump_expr(out, depth + 1, pred),
-                None => dump_line(out, depth + 1, "missing"),
+            ExprKind::OptField(base, field) => {
+                children.push(Dump::Expr(depth + 1, base));
+                format!("opt-field {field}")
             }
-        }
+            ExprKind::Unary(op, inner) => {
+                children.push(Dump::Expr(depth + 1, inner));
+                format!("unary {op}")
+            }
+            ExprKind::Binary(op, left, right) => {
+                children.push(Dump::Expr(depth + 1, left));
+                children.push(Dump::Expr(depth + 1, right));
+                format!("binary {op}")
+            }
+            ExprKind::Choose(cond, yes, no) => {
+                children.push(Dump::Expr(depth + 1, cond));
+                children.push(Dump::Expr(depth + 1, yes));
+                children.push(Dump::Expr(depth + 1, no));
+                "choose".into()
+            }
+            ExprKind::Call(name, args) => {
+                children.extend(args.iter().map(|a| Dump::Expr(depth + 1, a)));
+                format!("call {name}")
+            }
+            ExprKind::CallExpr(callee, args) => {
+                children.push(Dump::Expr(depth + 1, callee));
+                children.extend(args.iter().map(|a| Dump::Expr(depth + 1, a)));
+                "call-expr".into()
+            }
+            ExprKind::MethodCall(base, method, args, optional) => {
+                children.push(Dump::Expr(depth + 1, base));
+                children.extend(args.iter().map(|a| Dump::Expr(depth + 1, a)));
+                format!("method {method}{}", if *optional { " optional" } else { "" })
+            }
+            ExprKind::Spread(inner) => {
+                children.push(Dump::Expr(depth + 1, inner));
+                "spread".into()
+            }
+            ExprKind::Move(inner) => {
+                children.push(Dump::Expr(depth + 1, inner));
+                "move".into()
+            }
+            ExprKind::Borrow(inner) => {
+                children.push(Dump::Expr(depth + 1, inner));
+                "borrow".into()
+            }
+            ExprKind::Await(inner) => {
+                children.push(Dump::Expr(depth + 1, inner));
+                "await".into()
+            }
+            ExprKind::Try(inner) => {
+                children.push(Dump::Expr(depth + 1, inner));
+                "try".into()
+            }
+            ExprKind::Comprehension(proj, var, source, pred) => {
+                children.push(Dump::Expr(depth + 1, proj));
+                children.push(Dump::Expr(depth + 1, source));
+                match pred {
+                    Some(pred) => children.push(Dump::Expr(depth + 1, pred)),
+                    None => children.push(Dump::Line(depth + 1, "missing".into())),
+                }
+                format!("comprehension {var}")
+            }
+            ExprKind::Reduce(name, proj, var, source, pred) => {
+                children.push(Dump::Expr(depth + 1, proj));
+                children.push(Dump::Expr(depth + 1, source));
+                match pred {
+                    Some(pred) => children.push(Dump::Expr(depth + 1, pred)),
+                    None => children.push(Dump::Line(depth + 1, "missing".into())),
+                }
+                format!("reduce {name} {var}")
+            }
+        };
+        dump_line(out, depth, &header);
+        stack.extend(children.into_iter().rev());
     }
 }
 
@@ -2537,21 +2956,40 @@ mod tests {
     }
 
     #[test]
-    fn bounds_left_chains_and_recursive_nesting_but_not_flat_lists() {
+    fn bounds_recursive_nesting_but_not_flat_chains_or_lists() {
+        // Flat chains parse at any length: binary, postfix index,
+        // and coalesce operands are collected iteratively.
         for source in [
-            format!("x{}", "+1".repeat(1000)),
-            format!("x{}", "[0]".repeat(1000)),
+            format!("x{}", "+1".repeat(5000)),
+            format!("x{}", "[0]".repeat(5000)),
+            format!("x{}", ".field".repeat(5000)),
+            format!("x{}", " ?? y".repeat(5000)),
+            format!("[{}]", "f(1+2),".repeat(1000)),
+        ] {
+            assert!(parse(&source).is_ok(), "flat chain must parse");
+        }
+        // True nesting still rejects with a clear parse error.
+        for source in [
             format!("{}x{}", "(".repeat(50), "+1+1+1)".repeat(50)),
             format!("{}0", "ok ? 1 : ".repeat(1000)),
             format!("{}0{}", "(".repeat(1000), ")".repeat(1000)),
             format!("{}0{}", "sum(".repeat(1000), " for x in arr)".repeat(1000)),
             format!("{}arr{}", "sum(x for x in ".repeat(1000), ")".repeat(1000)),
             format!("{}{}", "if true {".repeat(1000), "}".repeat(1000)),
+            format!("{}x", "!".repeat(1000)),
+            format!("{}x{}", "f(".repeat(1000), ")".repeat(1000)),
         ] {
             let error = parse(&source).unwrap_err();
             assert_eq!(error.code, "E_PARSE");
-            assert!(error.msg.contains("deep") || error.msg.contains("nesting"));
+            assert!(error.msg.contains("nesting"), "{}", error.msg);
         }
-        assert!(parse(&format!("[{}]", "f(1+2),".repeat(1000))).is_ok());
+    }
+
+    #[test]
+    fn long_chain_clone_and_drop_do_not_recurse() {
+        let program = parse(&format!("print(1{})", " + 1".repeat(20000))).unwrap();
+        let cloned = program.clone();
+        drop(cloned);
+        drop(program);
     }
 }

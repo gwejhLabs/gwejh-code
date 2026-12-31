@@ -242,7 +242,13 @@ record WasmCtx {
     cb_types: [str],
     infer_memo: {str: str},
     infer_scope_key: str,
-    infer_scope_dirty: bool
+    infer_scope_dirty: bool,
+    // Long flat chain fold: level types and already-emitted
+    // levels by chain_key (blanked after a fold; map_del is
+    // quadratic in the runtime map), plus the one-level guard.
+    chain_types: {str: str},
+    chain_stack: {str: str},
+    chain_level: bool
 }
 
 fn wasm_fail(msg: str) -> str {

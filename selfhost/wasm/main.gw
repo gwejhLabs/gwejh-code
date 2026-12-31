@@ -41,16 +41,17 @@ import "runtime-extra.gw"
 // return type, so inferring this return cannot fail on a
 // not-yet-resolved callee.
 fn wasm_return_ready(ctx: WasmCtx, node: Node) -> bool {
-    if node.kind == "call" {
-        let idx_at = wasm_find_fn(ctx, wasm_rest(node))
-        if idx_at >= 0 && ctx.fns[idx_at].ret == "" {
-            return false
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "call" {
+            let idx_at = wasm_find_fn(ctx, wasm_rest(cur))
+            if idx_at >= 0 && ctx.fns[idx_at].ret == "" {
+                return false
+            }
         }
-    }
-    for kid in node.kids {
-        if !wasm_return_ready(ctx, kid) {
-            return false
-        }
+        for kid in cur.kids { node_stack_push(stack, kid, 0) }
     }
     return true
 }
@@ -220,6 +221,7 @@ fn wasm_program(entry_path: str) -> str {
         exc_suppress: 0, spawn_types: empty_strs,
         cb_types: empty_strs,
         infer_memo: empty_memo, infer_scope_key: "",
+        chain_types: {}, chain_stack: {}, chain_level: false,
         infer_scope_dirty: true}
     let toplevel: [Node] = []
     let has_toplevel = false

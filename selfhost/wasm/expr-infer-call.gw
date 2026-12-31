@@ -170,14 +170,17 @@ rest: bool) -> str {
 // because they also use conversions outside the subset) from
 // a user function that happens to share the name.
 fn wasm_node_network(node: Node) -> bool {
-    if node.kind == "call" {
-        let name = wasm_rest(node)
-        if starts_with(name, "tcp_") || name == "now_ms" {
-            return true
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "call" {
+            let name = wasm_rest(cur)
+            if starts_with(name, "tcp_") || name == "now_ms" {
+                return true
+            }
         }
-    }
-    for kid in node.kids {
-        if wasm_node_network(kid) { return true }
+        for kid in cur.kids { node_stack_push(stack, kid, 0) }
     }
     return false
 }

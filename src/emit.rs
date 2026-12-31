@@ -41,6 +41,8 @@ pub fn emit(
         current_fn: String::new(),
         try_finally: Vec::new(),
         loop_try_depth: Vec::new(),
+        chain_values: HashMap::new(),
+        chain_level: false,
     };
     c.line(format!("\nconst char gc_file[] = {};", quoted_bytes(file)));
     c.record_helpers();
@@ -143,47 +145,16 @@ pub fn emit(
 
 fn reachable(program: &[Function]) -> std::collections::HashSet<String> {
     fn expr(e: &Expr, out: &mut Vec<String>) {
-        match &e.kind {
-            ExprKind::Call(name, args) => {
-                out.push(name.clone());
-                for arg in args { expr(arg, out); }
-            }
-            ExprKind::CallExpr(f, args) => {
-                expr(f, out);
-                for arg in args { expr(arg, out); }
-            }
-            ExprKind::MethodCall(object, method, args, _) => {
-                out.push(format!(".{method}"));
-                expr(object, out);
-                for arg in args { expr(arg, out); }
-            }
-            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
-                items.iter().for_each(|i| expr(i, out))
-            }
-            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => { expr(a, out); expr(b, out); }
-            ExprKind::Choose(a, b, c) => { expr(a, out); expr(b, out); expr(c, out); }
-            ExprKind::Unary(_, a) | ExprKind::Field(a, _) | ExprKind::OptField(a, _)
-            | ExprKind::Spread(a) | ExprKind::Try(a) | ExprKind::Await(a) | ExprKind::Move(a) | ExprKind::Borrow(a) => expr(a, out),
-            ExprKind::Record(name, fields) => {
-                // Field defaults may reference consts only, no calls.
-                let _ = name;
-                fields.iter().for_each(|(_, v)| expr(v, out))
-            }
-            ExprKind::Map(entries) => entries.iter().for_each(|(k, v)| { expr(k, out); expr(v, out); }),
-            ExprKind::Reduce(_, proj, _, source, pred)
-            | ExprKind::Comprehension(proj, _, source, pred) => {
-                expr(proj, out); expr(source, out);
-                if let Some(pred) = pred { expr(pred, out); }
-            }
-            ExprKind::Slice(a, b, c) => {
-                expr(a, out);
-                if let Some(b) = b { expr(b, out); }
-                if let Some(c) = c { expr(c, out); }
+        // Preorder, explicit stack: a long flat chain must not
+        // recurse here either.
+        walk_expr_preorder(e, &mut |node| match &node.kind {
+            ExprKind::Call(name, _) => out.push(name.clone()),
+            ExprKind::MethodCall(_, method, _, _) => {
+                out.push(format!(".{method}"))
             }
             ExprKind::Var(name) => out.push(name.clone()),
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
-            | ExprKind::NoneLit => {}
-        }
+            _ => {}
+        });
     }
     fn stmts(body: &[Stmt], out: &mut Vec<String>) {
         for stmt in body {
@@ -457,6 +428,8 @@ struct Emitter<'a> {
     current_fn: String,
     try_finally: Vec<Vec<Stmt>>,
     loop_try_depth: Vec<usize>,
+    chain_values: HashMap<usize, String>,
+    chain_level: bool,
 }
 
 impl<'a> Emitter<'a> {
@@ -488,19 +461,21 @@ impl<'a> Emitter<'a> {
     // No calls, no assignment: safe to stage before reading the
     // assignment target in the append-in-place pattern.
     fn is_pure(e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Str(_)
-            | ExprKind::Var(_) => true,
-            ExprKind::Unary(_, inner) => Self::is_pure(inner),
-            ExprKind::Binary(_, left, right) => {
-                Self::is_pure(left) && Self::is_pure(right)
-            }
-            ExprKind::Field(object, _) => Self::is_pure(object),
-            _ => false,
-        }
+        let mut pure = true;
+        walk_expr_preorder(e, &mut |node| {
+            pure &= matches!(
+                node.kind,
+                ExprKind::Int(_)
+                    | ExprKind::Float(_)
+                    | ExprKind::Bool(_)
+                    | ExprKind::Str(_)
+                    | ExprKind::Var(_)
+                    | ExprKind::Unary(_, _)
+                    | ExprKind::Binary(_, _, _)
+                    | ExprKind::Field(_, _)
+            );
+        });
+        pure
     }
 
     fn str_int_arg<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
@@ -1816,6 +1791,103 @@ impl<'a> Emitter<'a> {
 
     // Emit prerequisites and return a C expression to be consumed once.
     fn expr(&mut self, e: &Expr) -> String {
+        if let Some(value) = self.chain_values.get(&e.pos) {
+            return value.clone();
+        }
+        if self.chain_level {
+            self.chain_level = false;
+            return self.expr_wrapped(e);
+        }
+        if let Some((levels, operands)) = coalesce_chain(e) {
+            if levels.len() >= CHAIN_FOLD_MIN {
+                return self.expr_coalesce_chain(&levels, &operands);
+            }
+        }
+        let (levels, bottom) = chain_spine(e);
+        if levels.len() < CHAIN_FOLD_MIN {
+            return self.expr_wrapped(e);
+        }
+        // Long flat chain: emit the bottom operand, then each
+        // level with the ordinary one-level arm, staging the
+        // recorded left value instead of recursing into it.
+        // Statement order and temp numbering match the
+        // recursive walk, and the C stays flat because every
+        // level stages its left operand into a temp.
+        let enum_bottom = matches!(
+            (&levels[0].kind, &bottom.kind),
+            (ExprKind::Field(_, _), ExprKind::Var(name))
+                if self.enums.contains_key(name.as_str())
+        );
+        let mut value = if enum_bottom {
+            // The field arm returns the variant index without
+            // staging the enum name.
+            String::from("0")
+        } else {
+            self.expr(bottom)
+        };
+        self.chain_values.insert(bottom.pos, value.clone());
+        for level in &levels {
+            self.chain_level = true;
+            value = self.expr(level);
+            self.chain_level = false;
+            self.chain_values.insert(level.pos, value.clone());
+        }
+        self.chain_values.remove(&bottom.pos);
+        for level in &levels {
+            self.chain_values.remove(&level.pos);
+        }
+        value
+    }
+
+    // A long ?? chain emitted flat: one result temp, one done
+    // flag, and a sequential block per operand, so neither
+    // this walk nor the C nesting grows with the chain.
+    fn expr_coalesce_chain(
+        &mut self,
+        levels: &[&Expr],
+        operands: &[&Expr],
+    ) -> String {
+        let result_ty = self.ty(levels[levels.len() - 1]).clone();
+        let result = self.fresh();
+        self.line(format!("{} {result};", c_type(&result_ty)));
+        let done = self.fresh();
+        self.line(format!("gc_bool {done} = 0;"));
+        for (index, operand) in operands[..operands.len() - 1].iter().enumerate() {
+            let inner = match self.ty(operand) {
+                Type::Optional(inner) => (**inner).clone(),
+                _ => unreachable!("checked coalesce operand"),
+            };
+            let guarded = index > 0;
+            if guarded {
+                self.open(format!("if (!{done})"));
+            }
+            let staged = self.stage(operand);
+            self.open(format!("if ({staged}.len > 0)"));
+            let extracted = if inner == Type::Int {
+                format!("gc_get_int({staged}, 0)")
+            } else {
+                format!("(({} *){staged}.data)[0]", c_type(&inner))
+            };
+            let value = if matches!(result_ty, Type::Optional(_)) {
+                self.wrap_optional(extracted, &inner)
+            } else {
+                extracted
+            };
+            self.line(format!("{result} = {value};"));
+            self.line(format!("{done} = 1;"));
+            self.close();
+            if guarded {
+                self.close();
+            }
+        }
+        self.open(format!("if (!{done})"));
+        let fallback = self.expr(operands[operands.len() - 1]);
+        self.line(format!("{result} = {fallback};"));
+        self.close();
+        result
+    }
+
+    fn expr_wrapped(&mut self, e: &Expr) -> String {
         if let Some((from, to)) = self
             .types
             .coerce
@@ -1945,6 +2017,32 @@ impl<'a> Emitter<'a> {
                 tuple
             }
             ExprKind::Template(parts) => {
+                if parts.len() >= CHAIN_FOLD_MIN {
+                    // Accumulate into a staged temporary, one
+                    // line per part: nesting the concat calls
+                    // copies the growing C text per part and
+                    // nests the C expression just as deep.
+                    let acc = self.fresh();
+                    self.line(format!(
+                        "gc_str {acc} = gc_string({}, 0);",
+                        quoted("")
+                    ));
+                    for part in parts {
+                        let ty = self.ty(part).clone();
+                        let value = self.stage(part);
+                        if ty == Type::Int {
+                            self.line(format!(
+                                "{acc} = gc_concat_int_fast({acc}, {value});"
+                            ));
+                        } else {
+                            let text = self.value_to_str(&ty, value);
+                            self.line(format!(
+                                "{acc} = gc_concat_fast({acc}, {text});"
+                            ));
+                        }
+                    }
+                    return acc;
+                }
                 let mut out = format!("gc_string({}, 0)", quoted(""));
                 for part in parts {
                     let ty = self.ty(part).clone();

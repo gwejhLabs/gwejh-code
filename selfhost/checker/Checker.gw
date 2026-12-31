@@ -147,7 +147,11 @@ record Checker {
     closure_env: {str: str},
     // Stored-handler bindings by path (jobs.*, h.cb),
     // for spawn and whole-body data-race checks.
-    path_closures: {str: str}
+    path_closures: {str: str},
+    // Long flat chain fold: recorded level types by chain_key,
+    // and the one-level guard for the level being inferred.
+    chain_types: {str: str},
+    chain_level: bool
 }
 
 // Point the diagnostic at a node: its byte offset and the

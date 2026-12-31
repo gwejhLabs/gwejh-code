@@ -8,14 +8,20 @@ import "../parselib.gw"
 
 // Byte offset of the first `borrow name` under node, or -1.
 fn borrow_pos_of(node: Node, name: str) -> int {
-    if node.kind == "borrow" && len(node.kids) > 0
-        && node.kids[0].kind == "var"
-        && header_rest(node.kids[0]) == name {
-        return node.pos
-    }
-    for kid in node.kids {
-        let found = borrow_pos_of(kid, name)
-        if found >= 0 { return found }
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "borrow" && len(cur.kids) > 0
+            && cur.kids[0].kind == "var"
+            && header_rest(cur.kids[0]) == name {
+            return cur.pos
+        }
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur.kids[index], 0)
+            index -= 1
+        }
     }
     return -1
 }
@@ -734,34 +740,43 @@ fn check_stmt(c: Checker, node: Node) -> void {
 
 // Tipe return fungsi tanpa anotasi: dari pernyataan return-nya.
 fn scan_return_ty(c: Checker, node: Node) -> str {
-    if node.kind == "return" && len(node.kids) > 0 {
-        return infer(c, node.kids[0])
-    }
-    if node.kind == "let" && len(node.kids) > 0 {
-        let annotation = after_words(node.text, 1)
-        let ty = infer_expect(c, node.kids[0], annotation)
-        env_bind(c, word_at(node.text, 1),
-            annotation == "" ? ty : annotation)
-        return ""
-    }
-    if node.kind == "for" && len(node.kids) > 0 {
-        let source = infer(c, node.kids[0])
-        let bound = "unknown"
-        if is_array_ty(source) { bound = elem_ty(source) }
-        if is_map_ty(source) { bound = "str" }
-        env_bind(c, header_rest(node), bound)
-    }
-    if node.kind == "for-pair" && len(node.kids) > 0 {
-        let source = infer(c, node.kids[0])
-        let second = "unknown"
-        if is_array_ty(source) { second = elem_ty(source) }
-        if is_map_ty(source) { second = "str" }
-        env_bind(c, word_at(node.text, 1), "int")
-        env_bind(c, word_at(node.text, 2), second)
-    }
-    for kid in node.kids {
-        let ty = scan_return_ty(c, kid)
-        if ty != "" { return ty }
+    // Preorder with an explicit stack: statement nesting is
+    // depth-bounded, but the expressions under a statement
+    // can hold a long flat chain.
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "return" && len(cur.kids) > 0 {
+            return infer(c, cur.kids[0])
+        }
+        if cur.kind == "let" && len(cur.kids) > 0 {
+            let annotation = after_words(cur.text, 1)
+            let ty = infer_expect(c, cur.kids[0], annotation)
+            env_bind(c, word_at(cur.text, 1),
+                annotation == "" ? ty : annotation)
+            continue
+        }
+        if cur.kind == "for" && len(cur.kids) > 0 {
+            let source = infer(c, cur.kids[0])
+            let bound = "unknown"
+            if is_array_ty(source) { bound = elem_ty(source) }
+            if is_map_ty(source) { bound = "str" }
+            env_bind(c, header_rest(cur), bound)
+        }
+        if cur.kind == "for-pair" && len(cur.kids) > 0 {
+            let source = infer(c, cur.kids[0])
+            let second = "unknown"
+            if is_array_ty(source) { second = elem_ty(source) }
+            if is_map_ty(source) { second = "str" }
+            env_bind(c, word_at(cur.text, 1), "int")
+            env_bind(c, word_at(cur.text, 2), second)
+        }
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            node_stack_push(stack, cur.kids[index], 0)
+            index -= 1
+        }
     }
     return ""
 }

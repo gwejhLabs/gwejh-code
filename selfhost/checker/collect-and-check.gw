@@ -284,7 +284,8 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         race_summaries: empty_race_summaries,
         env_closures: empty_inst_queue,
         closure_env: empty_closure_env,
-        path_closures: empty_path_closures}
+        path_closures: empty_path_closures,
+        chain_types: empty_path_closures, chain_level: false}
     // Fungsi modul std yang diimpor: signature penuh (nama
     // parameter, tipe argumen, tipe hasil) dari deklarasi std di
     // compiler, jadi argumen std dicek sama seperti fungsi
