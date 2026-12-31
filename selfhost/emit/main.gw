@@ -489,10 +489,6 @@ fn emit_program(entry_path: str) -> str {
             }
         }
         if index_of(name, "[") >= 0 && dot < 0 {
-            if is_async_fn(kid) {
-                emit_fail("async generic function outside the " +
-                    "emit subset: " + name)
-            }
             let base = bracket_base(name)
             let params = bracket_args(name)
             if base == "main" {
@@ -520,6 +516,12 @@ fn emit_program(entry_path: str) -> str {
             }
             mono.fn_sigs[base] = build_sig(kid, params, mono,
                 false, base, ctx.enums)
+            if is_async_fn(kid) {
+                // An async generic call yields Future[ret] per
+                // instantiation; node_type and the prototype
+                // wrap the substituted return type.
+                ctx.fn_async[base] = "1"
+            }
             let didx = 0
             for part in kid.kids {
                 if part.kind == "param" {
@@ -883,9 +885,13 @@ fn emit_program(entry_path: str) -> str {
             let sig = mono.fn_sigs[parts[1]]
             let subst = zip_subst(sig_type_params(sig),
                 split(parts[2], ";"))
+            let proto_ret = subst_type(sig_ret(sig), subst)
+            if map_has(ctx.fn_async, parts[1]) {
+                proto_ret = "Future[" + proto_ret + "]"
+            }
             prototypes = append(prototypes, prototype_code(mono.seen[key],
                 subst_types(sig_param_types(sig), subst),
-                subst_type(sig_ret(sig), subst), ctx))
+                proto_ret, ctx))
         } else if parts[0] == "method" {
             let sig = mono.method_sigs[parts[1]]
             let subst = zip_subst(sig_type_params(sig),
@@ -907,10 +913,11 @@ fn emit_program(entry_path: str) -> str {
     for name in fn_names {
         if is_lambda_name(name) { continue }
         if map_has(ctx.fn_async, name) {
-            if !is_future_type(ctx.fn_rets[name]) {
+            if !is_future_type(ctx.fn_rets[name]) ||
+                !supported_type(ctx.fn_rets[name], ctx) {
                 emit_fail("async fn " + name +
-                    " must return int, str, bool, or void, not " +
-                    inner_type(ctx.fn_rets[name]))
+                    " return type " + inner_type(ctx.fn_rets[name]) +
+                    " is outside the emit subset")
             }
             let types: [str] = []
             if ctx.fn_params[name] != "" {

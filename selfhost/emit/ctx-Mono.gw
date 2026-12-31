@@ -153,21 +153,51 @@ fn is_lambda_name(name: str) -> bool {
     return starts_with(name, "__lambda_")
 }
 
-// Future[int]/[str]/[bool]/[void] and
-// Channel[int]/[str]/[bool]/[float] only.
+// Future[T] / Channel[T] for any supported element type T
+// (void included: a void future is awaited for its effect and
+// a void channel carries a dummy value, like native). Scalar
+// elements keep their typed structs; every other element rides
+// in the boxed GwFutureBox / GwChanBox form.
 fn is_future_type(ty: str) -> bool {
-    return ty == "Future[int]" || ty == "Future[str]" ||
-        ty == "Future[bool]" || ty == "Future[void]"
+    return starts_with(ty, "Future[") && ends_with(ty, "]") &&
+        len(ty) > 8
 }
 
 fn is_channel_type(ty: str) -> bool {
-    return ty == "Channel[int]" || ty == "Channel[str]" ||
-        ty == "Channel[bool]" || ty == "Channel[float]"
+    return starts_with(ty, "Channel[") && ends_with(ty, "]") &&
+        len(ty) > 9
+}
+
+fn is_boxed_future_type(ty: str) -> bool {
+    if !is_future_type(ty) { return false }
+    let inner = inner_type(ty)
+    return inner != "int" && inner != "str" && inner != "bool" &&
+        inner != "float" && inner != "void"
+}
+
+fn is_boxed_channel_type(ty: str) -> bool {
+    if !is_channel_type(ty) { return false }
+    let inner = inner_type(ty)
+    return inner != "int" && inner != "str" && inner != "bool" &&
+        inner != "float" && inner != "void"
 }
 
 fn inner_type(ty: str) -> str {
     let open = index_of(ty, "[")
     return substr(ty, open + 1, len(ty) - 1)
+}
+
+// C statements storing an async impl call's result into the
+// future: direct for scalar/void, a heap copy for boxed types.
+fn future_store_code(ret: str, call: str, ctx: EmitCtx) -> str {
+    if ret == "void" { return call + "; " }
+    if is_boxed_future_type("Future[" + ret + "]") {
+        let cty = c_type(ret, ctx)
+        return "void *_gw_box = malloc(sizeof(" + cty + ")); *(" +
+            cty + " *)_gw_box = " + call +
+            "; future->value = _gw_box; "
+    }
+    return "future->value = " + call + "; "
 }
 
 fn async_suffix(ty: str) -> str {
@@ -176,7 +206,8 @@ fn async_suffix(ty: str) -> str {
     if inner == "bool" { return "b" }
     if inner == "void" { return "v" }
     if inner == "float" { return "f" }
-    return "s"
+    if inner == "str" { return "s" }
+    return "box"
 }
 
 // Name user that colliding with keyword C rejected clearly,
@@ -341,6 +372,10 @@ fn subst_type(ty: str, subst: {str: str}) -> str {
     if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
         return opt_type_of(subst_type(substr(ty, 0, len(ty) - 1), subst))
     }
+    if is_future_type(ty) || is_channel_type(ty) {
+        return bracket_base(ty) + "[" +
+            subst_type(inner_type(ty), subst) + "]"
+    }
     if is_generic_record_type(ty) {
         let args: [str] = []
         for arg in bracket_args(ty) {
@@ -372,6 +407,11 @@ fn pattern_ok(ty: str, params: [str], mono: Mono,
         let elem = elem_type(ty)
         return pattern_ok(elem, params, mono, false)
     }
+    if is_future_type(ty) || is_channel_type(ty) {
+        let inner = inner_type(ty)
+        return inner == "void" ||
+            pattern_ok(inner, params, mono, false)
+    }
     if is_generic_record_type(ty) && map_has(mono.record_sigs, bracket_base(ty)) {
         let want = split(split(mono.record_sigs[bracket_base(ty)],
             "|")[0], ",")
@@ -399,6 +439,10 @@ fn concrete_ok(ty: str, mono: Mono) -> bool {
             ord(substr(ty, 0, 1)) <= 90 && index_of(ty, "[") < 0) ||
         (is_array_type(ty) && concrete_ok(elem_type(ty), mono))) {
         return false
+    }
+    if is_future_type(ty) || is_channel_type(ty) {
+        let inner = inner_type(ty)
+        return inner == "void" || concrete_ok(inner, mono)
     }
     if is_generic_record_type(ty) {
         if !map_has(mono.record_sigs, bracket_base(ty)) { return false }

@@ -117,6 +117,8 @@ fn fn_array_typedef(ty: str, ctx: EmitCtx) -> str {
     if is_array_type(elem_ty_text) || is_map_type(elem_ty_text) ||
         is_fn_type(elem_ty_text) ||
         is_tuple_type(elem_ty_text) ||
+        is_future_type(elem_ty_text) ||
+        is_channel_type(elem_ty_text) ||
         is_any_optional_type(elem_ty_text, ctx) ||
         is_result_type(elem_ty_text) {
         out = nested_helper_protos(elem_ty_text, ctx) + out

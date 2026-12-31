@@ -1,0 +1,30 @@
+// Channel[void]: send evaluates its argument for the effect
+// and queues a dummy value, recv discards it, and
+// try_recv / recv_timeout / select_recv yield the optional
+// dummy, exactly like native. Also inside containers.
+fn nothing() {
+    print("n")
+}
+record Holder { ch: Channel[void] }
+let ch = channel[void]()
+print(ch.try_recv())
+ch.send(nothing())
+print(ch.try_recv())
+ch.send(nothing())
+print(ch.recv_timeout(0))
+ch.send(nothing())
+let picked = select_recv(ch, 100)
+print(picked[0], picked[1])
+print(select_recv(ch, 0))
+ch.send(nothing())
+ch.recv()
+print("recv")
+print(ch.len())
+ch.close()
+let holder = Holder { ch: channel[void]() }
+holder.ch.send(nothing())
+holder.ch.recv()
+print(holder)
+let chans = [channel[void]()]
+chans[0].send(nothing())
+print(chans[0].try_recv())

@@ -417,10 +417,11 @@ if map_has(ctx.externs, name) {
         if name == "sleep_ms" || name == "yield_now" {
             return "void"
         }
-        if name == "channel[int]" { return "Channel[int]" }
-        if name == "channel[str]" { return "Channel[str]" }
-        if name == "channel[bool]" { return "Channel[bool]" }
-        if name == "channel[float]" { return "Channel[float]" }
+        if starts_with(name, "channel[") && ends_with(name, "]") {
+            let inner = subst_type(normalize_type(
+                substr(name, 8, len(name) - 1), ctx.enums), ctx.subst)
+            return "Channel[" + inner + "]"
+        }
         if name == "select_recv" {
             if len(node.kids) < 2 { return "" }
             let base = node_type(node.kids[0], ctx)
@@ -435,8 +436,7 @@ if map_has(ctx.externs, name) {
             if !map_has(ctx.fn_rets, target) { return "" }
             let ret = ctx.fn_rets[target]
             if is_future_type(ret) { return ret }
-            if ret == "int" || ret == "str" || ret == "bool" ||
-                ret == "void" {
+            if ret == "void" || supported_type(ret, ctx) {
                 return "Future[" + ret + "]"
             }
             return ""
@@ -446,8 +446,11 @@ if map_has(ctx.externs, name) {
             let inferred = infer_generic(generic_base,
                 call_explicit(name), node.kids, ctx)
             if inferred.error != "" { return "" }
-            return subst_type(sig_ret(ctx.mono.fn_sigs[generic_base]),
+            let generic_ret = subst_type(
+                sig_ret(ctx.mono.fn_sigs[generic_base]),
                 inferred.subst)
+            return map_has(ctx.fn_async, generic_base) ?
+                "Future[" + generic_ret + "]" : generic_ret
         }
         if index_of(name, "[") >= 0 { return "" }
         if name == "is_none" || name == "contains" ||

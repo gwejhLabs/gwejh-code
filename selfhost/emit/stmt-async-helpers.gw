@@ -39,6 +39,15 @@ fn async_helpers() -> str {
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
         "int value; } GwFutureV;\n"
+    out = out + "typedef struct { pthread_t thread; int joined; " +
+        "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
+        "double value; } GwFutureF;\n"
+    // Boxed future: any other element type rides as a heap copy
+    // behind void*, so Future[Box[int]], Future[[int]] and
+    // Future[Channel[int]] share one struct.
+    out = out + "typedef struct { pthread_t thread; int joined; " +
+        "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
+        "void *value; } GwFutureBox;\n"
     out = out + "static __attribute__((unused)) void " +
         "gw_future_init(void *p) { GwFutureHead *f = " +
         "(GwFutureHead *)p; f->joined = 0; f->done = 0; " +
@@ -113,6 +122,18 @@ fn async_helpers() -> str {
         "pthread_join(f->thread, NULL); }
 }
 "
+    out = out + "static __attribute__((unused)) double gw_await_f(GwFutureF *f) {\n" +
+        "    if (!f) { fflush(stdout); fprintf(stderr, " +
+        "\"await of completed future\\n\"); exit(1); }\n" +
+        "    if (!f->joined) { f->joined = 1; " +
+        "pthread_join(f->thread, NULL); }\n" +
+        "    return f->value;\n}\n"
+    out = out + "static __attribute__((unused)) void *gw_await_box(GwFutureBox *f) {\n" +
+        "    if (!f) { fflush(stdout); fprintf(stderr, " +
+        "\"await of completed future\\n\"); exit(1); }\n" +
+        "    if (!f->joined) { f->joined = 1; " +
+        "pthread_join(f->thread, NULL); }\n" +
+        "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) void gw_sleep_ms(long long ms) {\n" +
         "    if (ms <= 0) return;\n" +
         "    struct timespec ts; ts.tv_sec = ms / 1000;\n" +
@@ -137,6 +158,13 @@ fn async_helpers() -> str {
         "GwOptB", "0")
     out = out + chan_helpers("f", "GwChanF", "double",
         "GwOptF", "0")
+    // Void channel: a dummy int per message, like native.
+    out = out + chan_helpers("v", "GwChanV", "long long",
+        "GwOptI", "0")
+    // Boxed channel: heap copies behind void*; a queued copy
+    // pointer is never NULL, so try_recv's NULL means none.
+    out = out + chan_helpers("box", "GwChanBox", "void *",
+        "void *", "NULL")
     return out
 }
 
@@ -144,10 +172,10 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
     zero: str) -> str {
     // The optional result: GwOptI/B/F {has, val}, or a bare
     // pointer for str? (NULL is none), matching c_type.
-    let wrap = sfx == "s" ?
+    let wrap = sfx == "s" || sfx == "box" ?
         "return v;" :
         opt + " r; r.has = 1; r.val = v; return r;"
-    let none_ret = sfx == "s" ?
+    let none_ret = sfx == "s" || sfx == "box" ?
         "return NULL;" :
         opt + " r; r.has = 0; r.val = " + zero + "; return r;"
     let out = "typedef struct { pthread_mutex_t mutex; " +

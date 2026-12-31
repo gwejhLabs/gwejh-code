@@ -162,6 +162,16 @@ fn str_expr_code_in(ty: str, expr: str, in_container: bool,
         return in_container ? "gw_str_int(" + expr + ")" :
             "gw_enum_name_" + enum_name_of(ty) + "(" + expr + ")"
     }
+    if is_future_type(ty) || is_channel_type(ty) {
+        // Native prints a future/channel as the generic record
+        // form, at top level and inside containers alike.
+        return "\"record\""
+    }
+    if ty == "void?" {
+        return in_container ?
+            "((" + expr + ".has) ? \"[0]\" : \"[]\")" :
+            "((" + expr + ".has) ? \"some(0)\" : \"none\")"
+    }
     if ty == "bytes" { return "gw_bytes_hex(" + expr + ")" }
     if ty == "Json" { return "gw_json_repr(" + expr + ")" }
     if ty == "ptr" { return "gw_str_ptr(" + expr + ")" }
@@ -235,7 +245,10 @@ fn str_expr_code_in(ty: str, expr: str, in_container: bool,
         return "gw_str_arr_" + arr_suffix(ty, ctx) + "(" + expr + ")"
     }
     if is_tuple_type(ty) && supported_type(ty, ctx) {
-        return "gw_str_" + tuple_c_name(ty) + "(" + expr + ")"
+        // Inside a container native prints a tuple as the
+        // generic record form, like a future/channel.
+        return in_container ? "\"record\"" :
+            "gw_str_" + tuple_c_name(ty) + "(" + expr + ")"
     }
     return emit_fail("teks for type " + display_type(ty))
 }
@@ -257,6 +270,15 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
         }
         return "printf(\"%s\", gw_enum_name_" + enum_name_of(ty) +
             "(" + expr + ")); "
+    }
+    if is_future_type(ty) || is_channel_type(ty) {
+        return "(void)" + expr + "; printf(\"record\"); "
+    }
+    if ty == "void?" {
+        return in_container ?
+            "printf(\"%s\", " + expr + ".has ? \"[0]\" : \"[]\"); " :
+            "printf(\"%s\", " + expr +
+                ".has ? \"some(0)\" : \"none\"); "
     }
     if ty == "str" { return "gw_print_str(" + expr + "); " }
     if ty == "ptr" {
@@ -354,6 +376,9 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
         return "gw_print_" + arr_suffix(ty, ctx) + "(" + expr + "); "
     }
     if is_tuple_type(ty) && supported_type(ty, ctx) {
+        if in_container {
+            return "(void)" + expr + "; printf(\"record\"); "
+        }
         let out = "printf(\"(\"); "
         let elems = tuple_elems(ty)
         for i in range(len(elems)) {
@@ -371,6 +396,12 @@ fn eq_code(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
     if is_fn_type(ty) {
         return "(" + a + ".fn == " + b + ".fn && " + a +
             ".env == " + b + ".env)"
+    }
+    if is_future_type(ty) || is_channel_type(ty) {
+        return "(" + a + " == " + b + ")"
+    }
+    if ty == "void?" {
+        return "(" + a + ".has == " + b + ".has)"
     }
     if is_enum_type(ty) { return "(" + a + " == " + b + ")" }
     if ty == "str" { return "gw_str_eq(" + a + ", " + b + ")" }
@@ -436,7 +467,8 @@ fn eq_code(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
 }
 
 fn none_code(ty: str, ctx: EmitCtx) -> str {
-    if is_ptr_optional_type(ty, ctx) {
+    if is_ptr_optional_type(ty, ctx) || is_future_type(ty) ||
+        is_channel_type(ty) {
         return "NULL"
     }
     if is_len_optional_type(ty, ctx) {

@@ -33,6 +33,30 @@ fn map_suffix(ty: str, ctx: EmitCtx) -> str {
     if value == "float" { return "f" }
     if value == "bytes" { return "bytes" }
     if value == "Json" { return "json" }
+    if is_future_type(value) {
+        return "fut_" + (is_boxed_future_type(value) ?
+            type_mangle(value) : async_suffix(value))
+    }
+    if is_channel_type(value) {
+        return "chan_" + (is_boxed_channel_type(value) ?
+            type_mangle(value) : async_suffix(value))
+    }
+    if is_any_optional_type(value, ctx) &&
+        (is_future_type(optional_base(value)) ||
+         is_channel_type(optional_base(value))) {
+        return "optasync_" + type_mangle(value)
+    }
+    if is_array_type(value) &&
+        (is_future_type(elem_type(value)) ||
+         is_channel_type(elem_type(value))) {
+        return "arr_" + type_mangle(value)
+    }
+    if is_tuple_type(value) {
+        return "tup_" + type_mangle(value)
+    }
+    if is_result_type(value) && !is_scalar_result_type(value) {
+        return "resbox_" + type_mangle(value)
+    }
     if is_enum_type(value) { return "enum_" + enum_name_of(value) }
     if is_object_type(value, ctx) { return "obj_" + value }
     if is_record_type(value, ctx) { return "rec_" + value }
@@ -77,8 +101,7 @@ fn map_suffix(ty: str, ctx: EmitCtx) -> str {
 // or array scalar/[record]. Map, opsional, and array nested
 // outside the subset.
 fn field_supported_type(ty: str, ctx: EmitCtx) -> bool {
-    if ty == "void" || ty == "" ||
-        is_future_type(ty) || is_channel_type(ty) {
+    if ty == "void" || ty == "" {
         return false
     }
     return supported_type(ty, ctx)

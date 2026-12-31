@@ -35,6 +35,20 @@ fn nested_map_protos(ctx: EmitCtx, record_names: [str]) -> str {
             out = out + map_protos(map_suffix(ty, ctx),
                 c_type(ty, ctx), c_type(map_value_type(ty), ctx),
                 c_type("[" + map_value_type(ty) + "]", ctx))
+        } else if is_future_type(map_value_type(ty)) ||
+            is_channel_type(map_value_type(ty)) ||
+            (is_array_type(map_value_type(ty)) &&
+             (is_future_type(elem_type(map_value_type(ty))) ||
+              is_channel_type(elem_type(map_value_type(ty))))) ||
+            (is_any_optional_type(map_value_type(ty), ctx) &&
+             (is_future_type(optional_base(map_value_type(ty))) ||
+              is_channel_type(optional_base(map_value_type(ty))))) ||
+            is_tuple_type(map_value_type(ty)) ||
+            (is_result_type(map_value_type(ty)) &&
+             !is_scalar_result_type(map_value_type(ty))) {
+            out = out + map_protos(map_suffix(ty, ctx),
+                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
+                c_type("[" + map_value_type(ty) + "]", ctx))
         } else {
             out = out + map_protos(map_suffix(ty, ctx),
                 "GwMapNested", "void *", "GwArrMap")
@@ -91,6 +105,20 @@ fn nested_map_helpers(ctx: EmitCtx) -> str {
         } else if is_scalar_array_type(map_value_type(ty)) ||
             is_optional_enum_type(map_value_type(ty)) ||
             is_optional_record_type(map_value_type(ty), ctx) {
+            out = out + map_helpers(map_suffix(ty, ctx),
+                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
+                c_type("[" + map_value_type(ty) + "]", ctx))
+        } else if is_future_type(map_value_type(ty)) ||
+            is_channel_type(map_value_type(ty)) ||
+            (is_array_type(map_value_type(ty)) &&
+             (is_future_type(elem_type(map_value_type(ty))) ||
+              is_channel_type(elem_type(map_value_type(ty))))) ||
+            (is_any_optional_type(map_value_type(ty), ctx) &&
+             (is_future_type(optional_base(map_value_type(ty))) ||
+              is_channel_type(optional_base(map_value_type(ty))))) ||
+            is_tuple_type(map_value_type(ty)) ||
+            (is_result_type(map_value_type(ty)) &&
+             !is_scalar_result_type(map_value_type(ty))) {
             out = out + map_helpers(map_suffix(ty, ctx),
                 c_type(ty, ctx), c_type(map_value_type(ty), ctx),
                 c_type("[" + map_value_type(ty) + "]", ctx))

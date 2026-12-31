@@ -45,7 +45,7 @@ fn lambda_signature(node: Node) -> str {
         if kid.kind == "param" { params += 1 }
         if kid.kind == "returns" { ret = node_rest(kid) }
     }
-    return str(params) + "," + ret
+    return str(params) + "|" + ret
 }
 
 fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
@@ -60,16 +60,16 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             return emit_fail("spawn of unknown closure " + target)
         }
         let lambda = ctx.lambda_nodes[target]
-        let sig = split(lambda_signature(lambda), ",")
+        let sig = split(lambda_signature(lambda), "|")
         if sig[0] != "0" {
             return emit_fail("spawn closure must take no parameters")
         }
-        let ret = sig[1]
-        if ret != "int" && ret != "str" && ret != "bool" &&
-            ret != "void" {
-            return emit_fail("spawn closure must return int, str, " +
-                "bool, or void, not " + ret)
+        let ret = normalize_type(sig[1], ctx.enums)
+        if ret != "void" && !supported_type(ret, ctx) {
+            return emit_fail("spawn closure return type " + ret +
+                " is outside the emit subset")
         }
+        collect_signature(ctx, ret)
         let no_names: [str] = []
         let declared = collect_declared(lambda, no_names)
         let seen: {str: str} = {}
@@ -155,9 +155,9 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             task_ty + " *task = (" + task_ty + " *)p; " +
             decl_of(future_ty, "future", ctx) + " = task->future; " +
             unpack + "free(task); " +
-            (ret == "void" ? "" : "future->value = ") +
-            "gw_impl_" + inst +
-            "(" + join(call_args, ", ") + "); " +
+            future_store_code(ret,
+                "gw_impl_" + inst + "(" + join(call_args, ", ") + ")",
+                ctx) +
             "gw_future_finish(future); return NULL; }\n" +
             "static " + decl_of(future_ty, "gw_spawn_" + inst, ctx) + "(" +
             (len(params) == 0 ? "void" : join(params, ", ")) + ") { " +
@@ -199,15 +199,15 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
     if map_has(ctx.fn_async, target) {
         if !is_future_type(ret) {
             return emit_fail("spawn async function " + target +
-                " must return int, str, bool, or void")
+                " has unsupported return type " + ret)
         }
         return target + "()"
     }
-    if ret != "int" && ret != "str" && ret != "bool" &&
-        ret != "void" {
+    if ret != "void" && !supported_type(ret, ctx) {
         return emit_fail("spawn function " + target +
-            " must return int, str, bool, or void, not " + ret)
+            " return type " + ret + " is outside the emit subset")
     }
+    collect_signature(ctx, ret)
     let helper = "gw_spawn_fn_" + target
     if !map_has(ctx.extra, helper) {
         ctx.extra[helper] = "1"
@@ -220,8 +220,8 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             task_ty + " *task = (" + task_ty + " *)p; " +
             decl_of(future_ty, "future", ctx) + " = task->future; " +
             "free(task); " +
-            (ret == "void" ? "" : "future->value = ") + target +
-            "(); gw_future_finish(future); return NULL; }\n" +
+            future_store_code(ret, target + "()", ctx) +
+            "gw_future_finish(future); return NULL; }\n" +
             "static " + decl_of(future_ty, helper, ctx) + "(void) { " +
             decl_of(future_ty, "future", ctx) + " = malloc(sizeof(" +
             substr(c_type(future_ty, ctx), 0, len(c_type(future_ty, ctx)) - 2) +

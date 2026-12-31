@@ -11,7 +11,10 @@
 // generic record fields), match over float, GC/arena builtins
 // (arena_mark/reset/used, gc_collect/stats/set_threshold over the
 // emitted mark-sweep heap; byte counts are implementation-defined),
-// async/spawn/channel (int, str, bool, and float channels; spawn
+// async/spawn/channel (async generic functions, float and
+// boxed-element futures and channels, channel[void], and
+// futures/channels inside record fields, arrays, maps,
+// tuples, optionals, results, and nested containers; spawn
 // closures may assign captured variables through shared cells),
 // comprehensions and
 // sum/min/max reductions, move/borrow markers, cumsum/range and
@@ -54,9 +57,9 @@
 // through ?. on an already-optional field or result, FFI
 // generic records as a direct return, generic records with
 // non-scalar fields, recursive records, interfaces, a fn
-// returned from C, spawn closures returning anything but int,
-// str, bool, or void, channels of non-scalar element types, and
-// maps whose value type is an optional function. After a thread has been spawned, gc_collect
+// returned from C, try_recv/select_recv over a channel whose
+// optional element type has no representation (tuple and fn
+// elements), and maps whose value type is an optional function. After a thread has been spawned, gc_collect
 // returns -1 and arena_reset refuses, because the emitted heap
 // cannot scan other threads' stacks. See the reject/ and
 // reject-invalid/ case folders for the exact boundary.

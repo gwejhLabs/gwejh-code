@@ -926,9 +926,15 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail("await needs one future")
         }
         let base = node_type(node.kids[0], ctx)
-        if !is_future_type(base) {
-            return emit_fail("await only supports Future[int]/" +
-                "Future[str]/Future[bool]/Future[void], not " + base)
+        if !is_future_type(base) || !supported_type(base, ctx) {
+            return emit_fail("await only supports a future of a " +
+                "supported element type, not " + base)
+        }
+        collect_signature(ctx, base)
+        if is_boxed_future_type(base) {
+            return "(*(" + c_type(inner_type(base), ctx) +
+                " *)gw_await_box(" +
+                emit_expr_want(node.kids[0], ctx, base) + "))"
         }
         return "gw_await_" + async_suffix(base) + "(" +
             emit_expr_want(node.kids[0], ctx, base) + ")"

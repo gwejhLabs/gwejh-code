@@ -1,0 +1,34 @@
+// Boxed async elements: async and spawn returning float or
+// a record, and channels carrying records, arrays, and
+// futures, including try_recv and select_recv.
+record Box { v: int }
+async fn make_box() -> Box {
+    return Box { v: 1 }
+}
+async fn make_float() -> float {
+    return 1.5
+}
+print((await make_box()).v)
+print(await make_float())
+let spawned = spawn(fn() -> Box { return Box { v: 2 } })
+print((await spawned).v)
+let spawned_float = spawn(fn() -> float { return 2.5 })
+print(await spawned_float)
+let ch = channel[Box]()
+ch.send(Box { v: 3 })
+print(ch.recv().v)
+print(ch.try_recv())
+ch.send(Box { v: 4 })
+print(ch.try_recv() ?? Box { v: 0 })
+let arr_ch = channel[[int]]()
+arr_ch.send([5, 6])
+print(arr_ch.recv())
+let fut_ch = channel[Future[int]]()
+fut_ch.send(spawn(fn() -> int { return 7 }))
+print(await fut_ch.recv())
+let a = channel[Box]()
+let b = channel[Box]()
+b.send(Box { v: 8 })
+let picked = select_recv(a, b, 100)
+print(picked[0], picked[1] ?? Box { v: 0 })
+print(select_recv(a, 0))

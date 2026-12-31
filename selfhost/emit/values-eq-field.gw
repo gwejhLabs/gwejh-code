@@ -353,6 +353,14 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
             "(a->vals[i].has && !gw_eq_rec_" +
             substr(sfx, 7, len(sfx)) +
             "(a->vals[i].val, b->vals[j].val)))"
+    } else if starts_with(sfx, "optasync_") {
+        val_neq = "a->vals[i] != b->vals[j]"
+    } else if starts_with(sfx, "tup_") {
+        val_neq = "!gw_eq_GwTup" + substr(sfx, 4, len(sfx)) +
+            "(a->vals[i], b->vals[j])"
+    } else if starts_with(sfx, "resbox_") {
+        val_neq = "!gw_eq_resbox_" + substr(sfx, 7, len(sfx)) +
+            "(a->vals[i], b->vals[j])"
     } else if starts_with(sfx, "opt_") {
         if sfx == "opt_s" {
             val_neq = "((a->vals[i] == NULL) != " +
@@ -418,6 +426,22 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
         print_val = "GwPrint_" + substr(sfx, 4, len(sfx)) +
             "(m->vals[i]);"
         text_val = "\"" + substr(sfx, 4, len(sfx)) + "{}\""
+    } else if starts_with(sfx, "fut_") ||
+        starts_with(sfx, "chan_") {
+        print_val = "printf(\"record\");"
+        text_val = "\"record\""
+    } else if starts_with(sfx, "optasync_") {
+        print_val = "if (m->vals[i]) printf(\"[record]\"); " +
+            "else printf(\"[]\");"
+        text_val = "m->vals[i] ? \"[record]\" : \"[]\""
+    } else if starts_with(sfx, "tup_") {
+        print_val = "printf(\"record\");"
+        text_val = "\"record\""
+    } else if starts_with(sfx, "resbox_") {
+        print_val = "gw_print_resbox_" + substr(sfx, 7, len(sfx)) +
+            "(m->vals[i]);"
+        text_val = "gw_str_resbox_" + substr(sfx, 7, len(sfx)) +
+            "(m->vals[i])"
     } else if starts_with(sfx, "enum_") {
         print_val = "printf(\"%lld\", m->vals[i]);"
         text_val = "gw_str_int(m->vals[i])"

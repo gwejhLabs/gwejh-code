@@ -82,6 +82,8 @@ fn is_ptr_optional_type(ty: str, ctx: EmitCtx) -> bool {
     let base = substr(ty, 0, len(ty) - 1)
     return base == "str" || is_record_type(base, ctx) ||
         is_object_type(base, ctx) ||
+        ((is_future_type(base) || is_channel_type(base)) &&
+         supported_type(base, ctx)) ||
         (is_map_type(base) && supported_type(base, ctx))
 }
 
@@ -139,6 +141,9 @@ fn is_any_optional_type(ty: str, ctx: EmitCtx) -> bool {
 // a generic record cannot name its C type there and stays
 // outside the subset instead of emitting uncompilable C.
 fn contains_generic_record(ty: str, ctx: EmitCtx) -> bool {
+    // A future/channel is a pointer to a fixed struct whatever
+    // its element type, so it never needs the element typedef.
+    if is_future_type(ty) || is_channel_type(ty) { return false }
     if is_generic_record_type(ty) { return true }
     if is_optional_generic_record_type(ty, ctx) { return true }
     if is_fn_type(ty) {
@@ -476,7 +481,8 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
             !contains_str(info.map_array_types, ty) {
             info.map_array_types = append(info.map_array_types, ty)
         } else if (is_fn_type(elem) || is_array_type(elem) ||
-            is_tuple_type(elem) ||
+            is_tuple_type(elem) || is_future_type(elem) ||
+            is_channel_type(elem) ||
             is_any_optional_type(elem, ctx) ||
             is_result_type(elem)) &&
             supported_type(ty, ctx) &&
@@ -490,6 +496,17 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
         // own helper set; map_values of either is an array of the
         // value type, so register that array type too.
         if (is_map_type(map_value_type(ty)) ||
+            is_future_type(map_value_type(ty)) ||
+            is_channel_type(map_value_type(ty)) ||
+            (is_array_type(map_value_type(ty)) &&
+             (is_future_type(elem_type(map_value_type(ty))) ||
+              is_channel_type(elem_type(map_value_type(ty))))) ||
+            (is_any_optional_type(map_value_type(ty), ctx) &&
+             (is_future_type(optional_base(map_value_type(ty))) ||
+              is_channel_type(optional_base(map_value_type(ty))))) ||
+            is_tuple_type(map_value_type(ty)) ||
+            (is_result_type(map_value_type(ty)) &&
+             !is_scalar_result_type(map_value_type(ty))) ||
             is_scalar_array_type(map_value_type(ty)) ||
             is_optional_enum_type(map_value_type(ty)) ||
             is_optional_record_type(map_value_type(ty), ctx) ||
@@ -525,6 +542,12 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
     } else if is_result_type(ty) {
         collect_signature(ctx, result_ok_type(ty))
         collect_signature(ctx, result_err_type(ty))
+    } else if is_future_type(ty) || is_channel_type(ty) {
+        // The boxed element type may itself be a container whose
+        // typedef the await/recv cast names.
+        if inner_type(ty) != "void" {
+            collect_signature(ctx, inner_type(ty))
+        }
     }
 }
 
