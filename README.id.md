@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.9.4-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.9.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -120,7 +120,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.9.4
+./gw --version  # Gwejh Code 1.9.5
 ```
 
 ## Langsung coba
@@ -234,7 +234,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.9.4 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.9.5 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -321,6 +321,16 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.9.5** — pool callback FFI reentrant (32 slot per
+  parameter callback extern), root GC thread asing, dan
+  alokasi terkunci hanya sejak panggilan extern pertama;
+  build seed polos kini menyematkan payload TinyCC/musl
+  secara bawaan di Linux x86-64, jadi `make seed`
+  menghasilkan `gwc` satu berkas tanpa payload pendamping
+  dan tanpa cc sistem saat dipakai (`--no-payload` /
+  `make seed-plain` untuk menolak). Seed diperbarui sekali
+  di rilis ini.
 
 - **1.9.4** — string NUL Wasm, record extern (termasuk
   generik dan turunan), dan nilai `Json` bersarang dan

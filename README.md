@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.9.4-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.9.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -122,7 +122,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.9.4
+./gw --version  # Gwejh Code 1.9.5
 ```
 
 ## Quick start
@@ -275,7 +275,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.9.4 is an early release aimed at small CLI programs, with
+Version 1.9.5 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -378,6 +378,15 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.9.5** — reentrant FFI callback pools (32 slots per
+  extern callback parameter), foreign-thread GC roots,
+  and locked allocation only from the first extern call;
+  the plain seed build now embeds the TinyCC/musl payload
+  by default on Linux x86-64, so `make seed` produces the
+  single-file `gwc` needing no companion payload and no
+  system cc at use time (`--no-payload` / `make seed-plain`
+  opt out). Seed refreshed once in this release.
 
 - **1.9.4** — Wasm NUL strings, extern records (including
   generic and inherited), and nested and bare `Json` values;
