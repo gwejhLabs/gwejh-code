@@ -31,6 +31,8 @@ import "stmt-match.gw"
 import "stmt.gw"
 import "main-collect.gw"
 import "generic.gw"
+import "float-parse.gw"
+import "std-extra.gw"
 import "import.gw"
 import "runtime-extra.gw"
 
@@ -172,6 +174,15 @@ fn wasm_program(entry_path: str) -> str {
         entry: empty_nodes, imported: empty_nodes, counter: 0,
         entry_file: ""}
     wasm_load_file(loader, entry_path, true)
+    // The exact float(str) parser declarations ride along
+    // as imported declarations; the reachable-imports pass
+    // keeps them only when the program calls float or
+    // parse_float_try (see wasm_kept_imports).
+    let float_src = parse_module_text(
+        wasm_float_parse_source())
+    for decl in float_src.kids {
+        loader.imported = append(loader.imported, decl)
+    }
     let decls: [Node] = []
     for decl in wasm_kept_imports(loader) {
         decls = append(decls, decl)

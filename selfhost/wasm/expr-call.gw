@@ -575,6 +575,47 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         if ty == "int" {
             return code + "    f64.convert_i64_s\n"
         }
+        if ty == "str" {
+            // float(str) is the native gc_parse_float (see
+            // float-parse.gw): the merged exact parser
+            // returns (status, value), and a failure aborts
+            // uncatchably with the exact native line, the
+            // entry-file:line:column prefix stamped into the
+            // node raw field at load time (see
+            // wasm_annotate_asserts), through env.assert_fail.
+            let fail_host = wasm_host_import(ctx,
+                "assert_fail", "i32", "")
+            let tmp = wasm_temp(ctx, "i32")
+            let prefix = node.raw
+            return code +
+                "    call $fn_gw_wasm_parse_float\n" +
+                "    local.set " + tmp + "\n" +
+                "    local.get " + tmp + "\n" +
+                "    i32.const 4\n    i32.add\n" +
+                "    i64.load\n" +
+                "    i64.const 1\n    i64.eq\n" +
+                "    if\n" +
+                "      i32.const " +
+                str(wasm_literal(ctx,
+                    prefix + "R008 invalid float")) +
+                "\n      call " + fail_host + "\n" +
+                "      unreachable\n" +
+                "    end\n" +
+                "    local.get " + tmp + "\n" +
+                "    i32.const 4\n    i32.add\n" +
+                "    i64.load\n" +
+                "    i64.const 2\n    i64.eq\n" +
+                "    if\n" +
+                "      i32.const " +
+                str(wasm_literal(ctx,
+                    prefix + "R008 float out of range")) +
+                "\n      call " + fail_host + "\n" +
+                "      unreachable\n" +
+                "    end\n" +
+                "    local.get " + tmp + "\n" +
+                "    i32.const 12\n    i32.add\n" +
+                "    f64.load\n"
+        }
         return code
     }
     if name == "abs" {
@@ -995,8 +1036,7 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         // only on failure, in the container-slot form the
         // native line uses (an enum is its ordinal, an
         // optional "[41]", a ptr/closure its decimal
-        // address). A future/channel side is still refused
-        // by wasm_slot_str_of_code.
+        // address, a future/channel the word "record").
         let ty = wasm_infer(ctx, args[0], "")
         let wat = wasm_wat_type(ty)
         let left = wasm_temp(ctx, wat)
@@ -1333,6 +1373,10 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
             "    i64.extend_i32_u\n" +
             "    i64.store\n" +
             "    local.get " + tmp + "\n"
+    }
+    if name == "parse_float_try" {
+        return wasm_expr(ctx, args[0], "") +
+            "    call $fn_gw_wasm_parse_float_try\n"
     }
     if name == "url_decode" || name == "split_ws" ||
         name == "parse_int_try" || name == "ord" {

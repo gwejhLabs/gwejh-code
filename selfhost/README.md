@@ -40,7 +40,7 @@ compiler" and "The Wasm backend").
 | `checker.gw` + `checker/*.gw` | 85 + 3,784 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
 | `emit.gw` + `emit/*.gw` | 116 + 21,767 | C emitter over the `parselib.gw` tree, in 38 modules under `emit/` (most under 500 lines; `emit/std-sources.gw` is the one large inline-std module), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
 | `tools/*.gw` | 7,457 | Formatter, package commands, WIT bindgen, language server, and driver commands for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list/search/publish` for local, git, and registry sources (publish writes a local registry index and package copies, versions immutable), `bindgen` WIT to `.gw` stubs, component WAT, and `--validate`, `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio, plus `check --json/--lib`, `eval`, `test`, `fuzz`, `signatures`, `guide`, `--licenses`, the `emit-c`/`wasm` aliases, and `-` stdin input (`tools/driver-*.gw`, guide/license texts embedded in `tools/guide-text.gw` and `tools/licenses-*.gw`). | `gw fmt` / `gw pkg` / `gw bindgen` / `gw lsp` via `check-tools.sh`; driver commands vs `gw` via `check-driver.sh` |
-| `wasm.gw` + `wasm/*.gw` | 137 + 14,289 | Wasm emitter over the `parselib.gw` tree, in 24 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
+| `wasm.gw` + `wasm/*.gw` | 149 + 15,497 | Wasm emitter over the `parselib.gw` tree, in 26 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
 | `check.sh` | 492 | The parity script. Runs all stages against the Rust compiler and stops at the first mismatch. | — |
 | `check-wasm.sh` + `wat-run.py` | 287 + 2,108 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
 | `check-tools.sh` | 560 | The tools parity script: `gwc fmt`/`pkg`/`bindgen`/`lsp` against the Rust commands. | — |
@@ -488,7 +488,21 @@ does there, `<fn>` at the top level). `int(str)` follows the
 native `gc_parse_int` exactly (an optional `-` then digits
 only, no whitespace or `+`; invalid input and overflow abort
 uncatchably with the exact native `file:line:column`
-`R008`/`R001` line). `run_cmd`/`run_cmd_input` cross as the one
+`R008`/`R001` line), and `float(str)` follows the native
+`gc_parse_float` (strtod grammar -- decimal and hex floats,
+`inf`/`infinity`/`nan`, an optional sign, no whitespace or
+trailing junk -- converted exactly, round-to-nearest
+ties-to-even with subnormals, by the merged parser in
+`wasm/float-parse.gw`; invalid input and overflow abort
+with the exact native `R008` line, and `parse_float_try`
+is the recoverable form). A `Future`/`Channel` prints as
+the native bare word `record` at the top level and in a
+container slot. `std:time`, `std:uuid`, `std:base32`, and
+`std:jsonpath` are inlined from the native sources
+(jsonpath over the `Json` record and parser it carries,
+with the native limits), and `std:https` keeps the native
+validation and then returns a clear err, since the host
+has no TLS service. `run_cmd`/`run_cmd_input` cross as the one
 `env.run_cmd` host import (argv, stdin, timeout, output
 cap) returning the `(int, str, str)` tuple; the `wat-run.py`
 host runs the child without a shell in its own session,

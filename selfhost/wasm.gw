@@ -67,6 +67,16 @@
 // never captures; a user function of the same name still
 // shadows them, while a host/ptr builtin call wins over
 // a local or parameter of the same name, as natively).
+// float(str) with the native gc_parse_float semantics
+// (strtod grammar, exact round-to-nearest conversion,
+// invalid input and overflow aborting uncatchably with
+// the exact native R008 line), parse_float_try, a
+// Future/Channel printing as the native bare word
+// "record" at the top level and in a container slot, and
+// std:time/uuid/base32/jsonpath inlined from the native
+// sources (jsonpath over the Json record and parser it
+// carries) plus std:https with the native validation and
+// then a clear err, since the host has no TLS service.
 // Network std:http entry points, other externs, extern
 // functions as values, the remaining non-inlined std:
 // modules, and everything else outside the subset are
@@ -129,6 +139,8 @@ import "wasm/stmt-match.gw"
 import "wasm/stmt.gw"
 import "wasm/main-collect.gw"
 import "wasm/generic.gw"
+import "wasm/float-parse.gw"
+import "wasm/std-extra.gw"
 import "wasm/import.gw"
 import "wasm/main.gw"
 

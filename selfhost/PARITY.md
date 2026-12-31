@@ -189,6 +189,43 @@ builds get no optimization, section garbage collection,
 or stripping. The lane records that fed earlier merges
 follow.
 
+Lane gw193-wasm record (2026-12-31, base `97cf38e`, the
+1.9.0 release; seed kept, refreshed once at release): the
+Wasm leftovers close. `float(str)` runs the merged exact
+parser in `wasm/float-parse.gw` (strtod grammar: decimal
+and hex floats, `inf`/`infinity`/`nan`, an optional sign,
+no whitespace or trailing junk; 1200 significant digits
+plus a sticky bit into a base-1e9 big integer, 61 mantissa
+bits extracted by doubling, round-to-nearest ties-to-even
+with subnormals; invalid input and overflow abort
+uncatchably with the exact native `file:line:column`
+`R008` line through `env.assert_fail`, host cases
+float-invalid/float-range), and `parse_float_try` is the
+native recoverable form (case 57). A `Future`/`Channel`
+prints as the native bare word `record` at the top level
+and in a container slot, an optional/result payload, a
+record field, an `assert_eq` line, and a thrown message
+(case 58). `std:time`, `std:uuid`, `std:base32`, and
+`std:jsonpath` are inlined from the native sources
+(`wasm/std-extra.gw`; jsonpath over the `Json` record and
+parser it carries, with the native input/depth/node/string
+limits, strict UTF-8, and duplicate-key overwrite; cases
+59-60), and `std:https` keeps the native validation
+exactly and then returns a clear err, since the Wasm host
+has no TLS service (case 61 validation, host https-stub
+for a validated request). Still rejected clearly:
+`std:db` and the text-level JSON builtins such as
+`json_stringify` (the reject corpus), the remaining
+non-inlined std: modules, and everything else outside
+the subset. Measured on the lane:
+`sh selfhost/check-wasm.sh` passes (14 cases match
+`gw wasm` byte for byte, 47 superset cases match `gw run`,
+2 host-throw cases caught in-module, 6 host
+exit/assert/int/float cases match `gw run` exit codes and
+stderr, 1 https stub case, 2 rejected clearly), and
+`gw check` passes on `selfhost/wasm.gw` and
+`selfhost/gwc.gw`.
+
 Lane gw190-wasm record (2026-12-31, base `39f8994`, the
 gw189-wasm lane; merged and released in 1.8.9, seed
 refreshed once at release): the last two Wasm reject cases close.

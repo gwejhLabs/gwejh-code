@@ -29,7 +29,8 @@
 // map_merge, map_clear, concat, clamp, min, max, substr,
 // contains, starts_with, ends_with, index_of, replace,
 // split, join, trim, upper, lower, sort, slice, sleep_ms,
-// spawn, url_decode, split_ws, parse_int_try, ord, bytes,
+// spawn, url_decode, split_ws, parse_int_try,
+// parse_float_try, ord, bytes,
 // hex, unhex, and type_name, rest
 // parameters with spread (a rest function/lambda as a value
 // is fn(fixed..., [T]) -> ret, called with the tail array),
@@ -82,7 +83,15 @@
 // then digits only, no whitespace or "+", invalid input and
 // overflow aborting uncatchably with the exact native
 // file:line:column R008/R001 line through env.assert_fail),
-// std:queue, and std:http (pure
+// float(str) with the native gc_parse_float semantics
+// (the merged exact parser in float-parse.gw: strtod
+// grammar, round-to-nearest ties-to-even, subnormals,
+// invalid/overflow aborting with the exact native R008
+// line), a Future/Channel printing as the native bare
+// word "record" in every form, std:queue, std:time,
+// std:uuid, std:base32, and std:jsonpath inlined from the
+// native sources, std:https validation with a clear stub
+// err for a validated request, and std:http (pure
 // helpers/router
 // inlined, http_get/http_post host imports, http_serve
 // in-module over the tcp host). The tcp/clock/fs/env

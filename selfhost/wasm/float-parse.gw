@@ -1,0 +1,409 @@
+// Part of the self-hosting Wasm backend (float group): the
+// exact float(str) parser as Gwejh Code source text. The
+// loader merges these declarations into a program that
+// calls float(str) or parse_float_try (see import.gw), so
+// the conversion runs in-module with the native
+// gc_parse_float semantics and no host import. The text is
+// embedded line by line like the inline std: sources in
+// emit/std-sources.gw. Not a standalone program (no main).
+
+fn wasm_float_parse_source() -> str {
+    let out =         "// Exact float(str) for the Wasm backend: the native\n" +
+        "// gc_parse_float semantics (strtod grammar: decimal and hex\n" +
+        "// floats, inf/infinity/nan, an optional sign, no whitespace\n" +
+        "// anywhere, no trailing junk, a NUL byte invalid; overflow\n" +
+        "// to infinity is a range error unless the text spelled\n" +
+        "// inf/nan). Returns (status, value): 0 ok, 1 invalid,\n" +
+        "// 2 out of range. Decimal conversion is exact: the digits\n" +
+        "// (1200 significant digits kept, a sticky bit for the rest)\n" +
+        "// form a base-1e9 big integer, the value is that integer\n" +
+        "// over a power of ten (or times one), and 61 mantissa bits\n" +
+        "// plus a sticky bit are extracted by repeated doubling, so\n" +
+        "// rounding to f64 is round-to-nearest, ties to even, as\n" +
+        "// strtod does, subnormals included.\n" +
+        "fn gw_wasm_pf_trim(a: [int]) -> [int] {\n" +
+        "    let n = len(a)\n" +
+        "    while n > 1 && a[n - 1] == 0 { n -= 1 }\n" +
+        "    if n == len(a) { return a }\n" +
+        "    let out: [int] = []\n" +
+        "    let i = 0\n" +
+        "    while i < n {\n" +
+        "        out = append(out, a[i])\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn gw_wasm_pf_mul_small(a: [int], m: int) -> [int] {\n" +
+        "    let out: [int] = []\n" +
+        "    let carry = 0\n" +
+        "    for limb in a {\n" +
+        "        let v = limb * m + carry\n"
+    out +=         "        out = append(out, v % 1000000000)\n" +
+        "        carry = v / 1000000000\n" +
+        "    }\n" +
+        "    while carry > 0 {\n" +
+        "        out = append(out, carry % 1000000000)\n" +
+        "        carry /= 1000000000\n" +
+        "    }\n" +
+        "    return gw_wasm_pf_trim(out)\n" +
+        "}\n" +
+        "fn gw_wasm_pf_add_small(a: [int], d: int) -> [int] {\n" +
+        "    let out: [int] = []\n" +
+        "    let carry = d\n" +
+        "    for limb in a {\n" +
+        "        let v = limb + carry\n" +
+        "        out = append(out, v % 1000000000)\n" +
+        "        carry = v / 1000000000\n" +
+        "    }\n" +
+        "    while carry > 0 {\n" +
+        "        out = append(out, carry % 1000000000)\n" +
+        "        carry /= 1000000000\n" +
+        "    }\n" +
+        "    return gw_wasm_pf_trim(out)\n" +
+        "}\n" +
+        "fn gw_wasm_pf_cmp(a: [int], b: [int]) -> int {\n" +
+        "    if len(a) != len(b) { return len(a) > len(b) ? 1 : -1 }\n" +
+        "    let i = len(a) - 1\n" +
+        "    while i >= 0 {\n" +
+        "        if a[i] != b[i] { return a[i] > b[i] ? 1 : -1 }\n" +
+        "        i -= 1\n" +
+        "    }\n"
+    out +=         "    return 0\n" +
+        "}\n" +
+        "fn gw_wasm_pf_sub(a: [int], b: [int]) -> [int] {\n" +
+        "    let out: [int] = []\n" +
+        "    let take = 0\n" +
+        "    let i = 0\n" +
+        "    while i < len(a) {\n" +
+        "        let v = a[i] - take - (i < len(b) ? b[i] : 0)\n" +
+        "        if v < 0 {\n" +
+        "            v += 1000000000\n" +
+        "            take = 1\n" +
+        "        } else {\n" +
+        "            take = 0\n" +
+        "        }\n" +
+        "        out = append(out, v)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return gw_wasm_pf_trim(out)\n" +
+        "}\n" +
+        "fn gw_wasm_pf_is_zero(a: [int]) -> bool {\n" +
+        "    return len(a) == 1 && a[0] == 0\n" +
+        "}\n" +
+        "fn gw_wasm_pf_mul_pow10(a: [int], k: int) -> [int] {\n" +
+        "    let out = a\n" +
+        "    let left = k\n" +
+        "    while left >= 9 {\n" +
+        "        out = gw_wasm_pf_mul_small(out, 1000000000)\n" +
+        "        left -= 9\n" +
+        "    }\n" +
+        "    let m = 1\n"
+    out +=         "    while left > 0 {\n" +
+        "        m *= 10\n" +
+        "        left -= 1\n" +
+        "    }\n" +
+        "    if m > 1 { out = gw_wasm_pf_mul_small(out, m) }\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn gw_wasm_pf_mul_pow2(a: [int], k: int) -> [int] {\n" +
+        "    let out = a\n" +
+        "    let left = k\n" +
+        "    while left >= 29 {\n" +
+        "        out = gw_wasm_pf_mul_small(out, 536870912)\n" +
+        "        left -= 29\n" +
+        "    }\n" +
+        "    let m = 1\n" +
+        "    while left > 0 {\n" +
+        "        m *= 2\n" +
+        "        left -= 1\n" +
+        "    }\n" +
+        "    if m > 1 { out = gw_wasm_pf_mul_small(out, m) }\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn gw_wasm_pf_from_bits(bits: int) -> float {\n" +
+        "    let p = ptr_alloc(8)\n" +
+        "    ptr_write_int(p, 0, bits)\n" +
+        "    let value = ptr_read_float(p, 0)\n" +
+        "    ptr_free(p)\n" +
+        "    return value\n" +
+        "}\n" +
+        "// Round a 61-bit mantissa (bit 60 set, value in\n"
+    out +=         "// [2^e2, 2^(e2+1)) plus a sticky epsilon below the last\n" +
+        "// bit) to f64, round-to-nearest, ties to even.\n" +
+        "fn gw_wasm_pf_round(bits: int, e2: int, sticky: bool,\n" +
+        "sign: int) -> (int, float) {\n" +
+        "    let sign_bit = sign < 0 ? 1 << 63 : 0\n" +
+        "    if e2 > 1023 { return (2, 0.0) }\n" +
+        "    let p = e2 >= -1022 ? 53 : e2 + 1075\n" +
+        "    if p < 0 {\n" +
+        "        return (0, gw_wasm_pf_from_bits(sign_bit))\n" +
+        "    }\n" +
+        "    if p == 0 {\n" +
+        "        let up = bits > 1 << 60 || (bits == 1 << 60 && sticky)\n" +
+        "        return (0, gw_wasm_pf_from_bits(sign_bit +\n" +
+        "            (up ? 1 : 0)))\n" +
+        "    }\n" +
+        "    let shift = 61 - p\n" +
+        "    let kept = bits >> shift\n" +
+        "    let guard = bits >> (shift - 1) & 1\n" +
+        "    let rest = bits & ((1 << (shift - 1)) - 1)\n" +
+        "    if guard == 1 && (rest != 0 || sticky || kept % 2 == 1) {\n" +
+        "        kept += 1\n" +
+        "    }\n" +
+        "    if e2 >= -1022 {\n" +
+        "        if kept == 1 << 53 {\n" +
+        "            kept /= 2\n" +
+        "            e2 += 1\n" +
+        "            if e2 > 1023 { return (2, 0.0) }\n" +
+        "        }\n" +
+        "        let encoded = sign_bit + ((e2 + 1023) << 52) +\n" +
+        "            (kept - (1 << 52))\n"
+    out +=         "        return (0, gw_wasm_pf_from_bits(encoded))\n" +
+        "    }\n" +
+        "    return (0, gw_wasm_pf_from_bits(sign_bit + kept))\n" +
+        "}\n" +
+        "fn gw_wasm_pf_hex_value(c: int) -> int {\n" +
+        "    if c >= 48 && c <= 57 { return c - 48 }\n" +
+        "    if c >= 97 && c <= 102 { return c - 87 }\n" +
+        "    if c >= 65 && c <= 70 { return c - 55 }\n" +
+        "    return -1\n" +
+        "}\n" +
+        "fn gw_wasm_parse_float(text: str) -> (int, float) {\n" +
+        "    let data = bytes(text)\n" +
+        "    let n = len(data)\n" +
+        "    if n == 0 { return (1, 0.0) }\n" +
+        "    let scan = 0\n" +
+        "    while scan < n {\n" +
+        "        if data[scan] <= 32 || data[scan] >= 127 {\n" +
+        "            return (1, 0.0)\n" +
+        "        }\n" +
+        "        scan += 1\n" +
+        "    }\n" +
+        "    let i = 0\n" +
+        "    let sign = 1\n" +
+        "    if data[0] == 43 || data[0] == 45 {\n" +
+        "        sign = data[0] == 45 ? -1 : 1\n" +
+        "        i = 1\n" +
+        "        if i >= n { return (1, 0.0) }\n" +
+        "    }\n" +
+        "    let word = lower(substr(text, i, n))\n" +
+        "    let sign_bit = sign < 0 ? 1 << 63 : 0\n"
+    out +=         "    if word == \"inf\" || word == \"infinity\" {\n" +
+        "        return (0, gw_wasm_pf_from_bits(sign_bit +\n" +
+        "            (2047 << 52)))\n" +
+        "    }\n" +
+        "    if word == \"nan\" {\n" +
+        "        return (0, gw_wasm_pf_from_bits(sign_bit +\n" +
+        "            (2047 << 52) + (1 << 51)))\n" +
+        "    }\n" +
+        "    if starts_with(word, \"nan(\") && ends_with(word, \")\") &&\n" +
+        "        len(word) > 5 {\n" +
+        "        let ok = true\n" +
+        "        let j = 4\n" +
+        "        while j < len(word) - 1 {\n" +
+        "            let c = data[i + j]\n" +
+        "            let good = (c >= 48 && c <= 57) ||\n" +
+        "                (c >= 65 && c <= 90) ||\n" +
+        "                (c >= 97 && c <= 122) || c == 95\n" +
+        "            if !good { ok = false }\n" +
+        "            j += 1\n" +
+        "        }\n" +
+        "        if ok {\n" +
+        "            return (0, gw_wasm_pf_from_bits(sign_bit +\n" +
+        "                (2047 << 52) + (1 << 51)))\n" +
+        "        }\n" +
+        "        return (1, 0.0)\n" +
+        "    }\n" +
+        "    if i + 1 < n && data[i] == 48 &&\n" +
+        "        (data[i + 1] == 120 || data[i + 1] == 88) {\n" +
+        "        return gw_wasm_pf_hex(data, i + 2, sign)\n" +
+        "    }\n"
+    out +=         "    return gw_wasm_pf_decimal(data, i, sign)\n" +
+        "}\n" +
+        "fn gw_wasm_pf_hex(data: bytes, start: int,\n" +
+        "sign: int) -> (int, float) {\n" +
+        "    let n = len(data)\n" +
+        "    let i = start\n" +
+        "    let mant = 0\n" +
+        "    let kept = 0\n" +
+        "    let dropped = 0\n" +
+        "    let sticky = false\n" +
+        "    let frac = 0\n" +
+        "    let digits = 0\n" +
+        "    let seen_dot = false\n" +
+        "    while i < n {\n" +
+        "        let c = data[i]\n" +
+        "        if c == 46 && !seen_dot {\n" +
+        "            seen_dot = true\n" +
+        "            i += 1\n" +
+        "            continue\n" +
+        "        }\n" +
+        "        let v = gw_wasm_pf_hex_value(c)\n" +
+        "        if v < 0 { break }\n" +
+        "        digits += 1\n" +
+        "        if seen_dot { frac += 1 }\n" +
+        "        if kept < 14 {\n" +
+        "            mant = mant * 16 + v\n" +
+        "            kept += 1\n" +
+        "        } else {\n" +
+        "            dropped += 1\n" +
+        "            if v != 0 { sticky = true }\n"
+    out +=         "        }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    if digits == 0 { return (1, 0.0) }\n" +
+        "    let exp2 = 4 * dropped - 4 * frac\n" +
+        "    if i < n && (data[i] == 112 || data[i] == 80) {\n" +
+        "        i += 1\n" +
+        "        let esign = 1\n" +
+        "        if i < n && (data[i] == 43 || data[i] == 45) {\n" +
+        "            esign = data[i] == 45 ? -1 : 1\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        if i >= n || data[i] < 48 || data[i] > 57 {\n" +
+        "            return (1, 0.0)\n" +
+        "        }\n" +
+        "        let e = 0\n" +
+        "        while i < n && data[i] >= 48 && data[i] <= 57 {\n" +
+        "            if e < 100000 { e = e * 10 + data[i] - 48 }\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        exp2 += esign * e\n" +
+        "    }\n" +
+        "    if i != n { return (1, 0.0) }\n" +
+        "    if mant == 0 {\n" +
+        "        return (0, gw_wasm_pf_from_bits(sign < 0 ? 1 << 63 : 0))\n" +
+        "    }\n" +
+        "    while mant < 1 << 60 {\n" +
+        "        mant *= 2\n" +
+        "        exp2 -= 1\n" +
+        "    }\n"
+    out +=         "    return gw_wasm_pf_round(mant, exp2 + 60, sticky, sign)\n" +
+        "}\n" +
+        "fn gw_wasm_pf_decimal(data: bytes, start: int,\n" +
+        "sign: int) -> (int, float) {\n" +
+        "    let n = len(data)\n" +
+        "    let i = start\n" +
+        "    let digits: [int] = []\n" +
+        "    let total_sig = 0\n" +
+        "    let sticky = false\n" +
+        "    let frac = 0\n" +
+        "    let seen_dot = false\n" +
+        "    let seen_digit = false\n" +
+        "    let seen_sig = false\n" +
+        "    while i < n {\n" +
+        "        let c = data[i]\n" +
+        "        if c == 46 && !seen_dot {\n" +
+        "            seen_dot = true\n" +
+        "            i += 1\n" +
+        "            continue\n" +
+        "        }\n" +
+        "        if c < 48 || c > 57 { break }\n" +
+        "        seen_digit = true\n" +
+        "        if seen_dot { frac += 1 }\n" +
+        "        let d = c - 48\n" +
+        "        if d != 0 || seen_sig {\n" +
+        "            seen_sig = true\n" +
+        "            total_sig += 1\n" +
+        "            if len(digits) < 1200 {\n" +
+        "                digits = append(digits, d)\n" +
+        "            } else if d != 0 {\n"
+    out +=         "                sticky = true\n" +
+        "            }\n" +
+        "        }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    if !seen_digit { return (1, 0.0) }\n" +
+        "    let exp10 = 0\n" +
+        "    if i < n && (data[i] == 101 || data[i] == 69) {\n" +
+        "        i += 1\n" +
+        "        let esign = 1\n" +
+        "        if i < n && (data[i] == 43 || data[i] == 45) {\n" +
+        "            esign = data[i] == 45 ? -1 : 1\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        if i >= n || data[i] < 48 || data[i] > 57 {\n" +
+        "            return (1, 0.0)\n" +
+        "        }\n" +
+        "        let e = 0\n" +
+        "        while i < n && data[i] >= 48 && data[i] <= 57 {\n" +
+        "            if e < 1000000 { e = e * 10 + data[i] - 48 }\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        exp10 = esign * e\n" +
+        "    }\n" +
+        "    if i != n { return (1, 0.0) }\n" +
+        "    if !seen_sig {\n" +
+        "        return (0, gw_wasm_pf_from_bits(sign < 0 ? 1 << 63 : 0))\n" +
+        "    }\n" +
+        "    let kept = len(digits)\n" +
+        "    let e = exp10 - frac + total_sig - kept\n"
+    out +=         "    let dec_exp = e + kept - 1\n" +
+        "    if dec_exp > 308 { return (2, 0.0) }\n" +
+        "    if dec_exp < -324 {\n" +
+        "        return (0, gw_wasm_pf_from_bits(sign < 0 ? 1 << 63 : 0))\n" +
+        "    }\n" +
+        "    let num: [int] = [0]\n" +
+        "    for d in digits {\n" +
+        "        num = gw_wasm_pf_add_small(\n" +
+        "            gw_wasm_pf_mul_small(num, 10), d)\n" +
+        "    }\n" +
+        "    let den: [int] = [1]\n" +
+        "    if e >= 0 {\n" +
+        "        num = gw_wasm_pf_mul_pow10(num, e)\n" +
+        "    } else {\n" +
+        "        den = gw_wasm_pf_mul_pow10(den, -e)\n" +
+        "    }\n" +
+        "    let e2 = dec_exp * 33219 / 10000\n" +
+        "    if e2 > 0 {\n" +
+        "        den = gw_wasm_pf_mul_pow2(den, e2)\n" +
+        "    } else if e2 < 0 {\n" +
+        "        num = gw_wasm_pf_mul_pow2(num, -e2)\n" +
+        "    }\n" +
+        "    while gw_wasm_pf_cmp(num, den) < 0 {\n" +
+        "        num = gw_wasm_pf_mul_small(num, 2)\n" +
+        "        e2 -= 1\n" +
+        "    }\n" +
+        "    while gw_wasm_pf_cmp(num,\n" +
+        "        gw_wasm_pf_mul_small(den, 2)) >= 0 {\n" +
+        "        den = gw_wasm_pf_mul_small(den, 2)\n" +
+        "        e2 += 1\n"
+    out +=         "    }\n" +
+        "    let bits = 0\n" +
+        "    let k = 0\n" +
+        "    while k < 61 {\n" +
+        "        bits *= 2\n" +
+        "        if gw_wasm_pf_cmp(num, den) >= 0 {\n" +
+        "            bits += 1\n" +
+        "            num = gw_wasm_pf_sub(num, den)\n" +
+        "        }\n" +
+        "        num = gw_wasm_pf_mul_small(num, 2)\n" +
+        "        k += 1\n" +
+        "    }\n" +
+        "    if !gw_wasm_pf_is_zero(num) { sticky = true }\n" +
+        "    return gw_wasm_pf_round(bits, e2, sticky, sign)\n" +
+        "}\n" +
+        "// The native parse_float_try: at most 512 bytes, no\n" +
+        "// whitespace or NUL, no inf/nan spelling, and a finite\n" +
+        "// result; anything else is the empty array.\n" +
+        "fn gw_wasm_parse_float_try(text: str) -> [float] {\n" +
+        "    let data = bytes(text)\n" +
+        "    if len(data) == 0 || len(data) > 512 {\n" +
+        "        let empty: [float] = []\n" +
+        "        return empty\n" +
+        "    }\n" +
+        "    let at = data[0] == 43 || data[0] == 45 ? 1 : 0\n" +
+        "    let word = lower(substr(text, at, len(text)))\n" +
+        "    if starts_with(word, \"inf\") || starts_with(word, \"nan\") {\n" +
+        "        let empty: [float] = []\n" +
+        "        return empty\n" +
+        "    }\n"
+    out +=         "    let parsed = gw_wasm_parse_float(text)\n" +
+        "    if parsed[0] != 0 {\n" +
+        "        let empty: [float] = []\n" +
+        "        return empty\n" +
+        "    }\n" +
+        "    return [parsed[1]]\n" +
+        "}\n"
+    return out
+}

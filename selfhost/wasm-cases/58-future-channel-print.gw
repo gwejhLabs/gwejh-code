@@ -1,0 +1,28 @@
+// A Future or Channel prints as the bare word "record"
+// at the top level (print, str, template) and in a
+// container slot (array, map, optional, result, record
+// field, assert_eq, thrown message), as natively.
+// Prints are single-argument (see check-wasm.sh).
+async fn one() -> int { return 1 }
+let fut = one()
+print(fut)
+print(str(fut))
+print([fut])
+let ch = channel[int]()
+print(ch)
+print(str(ch))
+print([ch])
+print({"k": ch})
+let opt: Future[int]? = fut
+print(opt)
+let res: Channel[int]! = ok(ch)
+print(res)
+record Holder { fut: Future[int], ch: Channel[int] }
+print(Holder{fut: fut, ch: ch})
+assert_eq(fut, fut)
+assert_eq(ch, ch)
+try { throw fut } catch (e) { print("thrown " + e) }
+try { throw ch } catch (e) { print("thrown " + e) }
+print(await fut)
+ch.send(7)
+print(ch.recv())

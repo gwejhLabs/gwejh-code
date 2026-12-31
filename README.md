@@ -335,7 +335,12 @@ stated plainly so you can decide whether the language fits your program.
   `int(str)` conversion with the native `R008`/`R001`
   abort lines, and printing a `ptr` or a closure in the
   native top-level and container-slot forms; converting
-  `float(str)` and printing a Future reject clearly there.
+  `float(str)` converts exactly as natively (strtod
+  grammar, round-to-nearest), a Future/Channel prints as
+  the native word `record`, and `std:time`, `std:uuid`,
+  `std:base32`, and `std:jsonpath` are inlined there;
+  `std:https` keeps the native validation and then
+  returns a clear err, since the Wasm host has no TLS.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as

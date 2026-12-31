@@ -18,6 +18,8 @@ import "ctx.gw"
 import "types.gw"
 import "../emit/std-sources.gw"
 import "../emit/std-http.gw"
+import "float-parse.gw"
+import "std-extra.gw"
 
 record WasmLoader {
     seen: [str],
@@ -64,8 +66,8 @@ pos: int, code: str) -> str {
 }
 
 // Stamp every assert/assert_eq call (with its R011 code)
-// and every int call (code appended by the emitter, which
-// alone knows the argument is a str) in a freshly parsed
+// and every int/float call (code appended by the emitter,
+// which alone knows the argument is a str) in a freshly parsed
 // module with its location prefix in the node raw field
 // (only numeric literals use raw, and generic cloning copies
 // it), so the emitter can print the native message exactly
@@ -78,7 +80,8 @@ source: str) -> void {
         node.raw = wasm_loc_prefix(loader, source, node.pos,
             "R011 ")
     }
-    if node.kind == "call" && wasm_rest(node) == "int" {
+    if node.kind == "call" && (wasm_rest(node) == "int" ||
+        wasm_rest(node) == "float") {
         node.raw = wasm_loc_prefix(loader, source, node.pos,
             "")
     }
@@ -88,9 +91,10 @@ source: str) -> void {
 }
 
 // The inline source of a std: module, or "" when the module
-// is not inlined (queue/http/https/db/task/ws/ai/time/uuid/
-// base32/jsonpath need runtime services the Wasm host does
-// not provide).
+// is not inlined (db/task/ws/ai and the rest need runtime
+// services the Wasm host does not provide). std:https keeps
+// the native validation and then returns a clear err (see
+// std-extra.gw).
 fn wasm_std_source(path: str) -> str {
     if path == "std:queue" {
         return "record Queue {\n" +
@@ -113,6 +117,15 @@ fn wasm_std_source(path: str) -> str {
             "fn queue_new() -> Queue = Queue{items: []}\n"
     }
     if path == "std:http" { return std_source_http() }
+    if path == "std:https" { return wasm_std_source_https() }
+    if path == "std:time" { return wasm_std_source_time() }
+    if path == "std:uuid" { return wasm_std_source_uuid() }
+    if path == "std:base32" {
+        return wasm_std_source_base32()
+    }
+    if path == "std:jsonpath" {
+        return wasm_std_source_jsonpath()
+    }
     if path == "std:math" { return std_source_math() }
     if path == "std:path" { return std_source_path() }
     if path == "std:text" { return std_source_text() }
@@ -416,6 +429,19 @@ fn wasm_kept_imports(loader: WasmLoader) -> [Node] {
     let progress = true
     while progress {
         progress = false
+        // float(str) and parse_float_try run the merged
+        // exact parser (float-parse.gw); seed its entry
+        // names so the reachable-imports pass keeps it.
+        if wasm_list_has(refs, "float") &&
+            !wasm_list_has(refs, "gw_wasm_parse_float") {
+            refs = append(refs, "gw_wasm_parse_float")
+            progress = true
+        }
+        if wasm_list_has(refs, "parse_float_try") &&
+            !wasm_list_has(refs, "gw_wasm_parse_float_try") {
+            refs = append(refs, "gw_wasm_parse_float_try")
+            progress = true
+        }
         let i = 0
         while i < len(loader.imported) {
             let already = false
