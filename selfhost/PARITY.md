@@ -1,5 +1,31 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the 1.8.8 tree (the 1.8.7 release
+`0c1c7ba` plus lane gw188-emit `be2bd12`, based on the
+1.8.5 tree, merged as `299fedc` with its emit cases
+renumbered 93-100 and its depth helpers superseding the
+1.8.6 GwStr additions, plus lane gw189-wasm `39f8994`,
+based on `ea29320`, merged clean as `2cf0a34`): the
+related suites pass in parallel on the merged tree.
+`cargo test` passes 157 tests.
+`sh selfhost/check-emit.sh` passes (139 positive cases
+match `gw run` exactly, 35 negative cases rejected
+clearly; generic records in containers and recursive
+generic records included). `sh selfhost/check-wasm.sh`
+passes (14 cases match `gw wasm` byte for byte, 41
+superset cases match `gw run`, 2 host-throw cases caught
+in-module, 2 host exit/assert cases match `gw run` exit
+codes, 2 rejected clearly; fd_poll host imports,
+non-eager async on the second thread, and the exact
+R011 assert line included). `sh selfhost/check-gwc.sh`
+passes (unified gwc fixed point; B checks, builds, and
+runs without Rust). The seed was refreshed once from the
+merged tree, so its provenance commit is the merge commit
+`2cf0a34`; seed C is 5,196,530 bytes, 820,218 gzipped,
+and the candidate re-emits itself byte-identically.
+Suites not rerun for this release keep their earlier
+measurements below.
+
 Measured 2026-12-31 on the 1.8.7 tree (the 1.8.6 release
 `662aa61` plus lane gw188-parser `9881df1`, based on the
 1.8.5 tree, merged clean as `ea29320`): the related suites
@@ -84,8 +110,8 @@ or stripping. The lane records that fed earlier merges
 follow.
 
 Lane gw189-wasm record (2026-12-31, base `ea29320`, the
-merged 1.8.6 tree; not merged, not released, seed not
-refreshed): the last three Wasm gaps close. `fd_poll` and
+merged 1.8.6 tree; merged and released in 1.8.8,
+seed refreshed once at release): the last three Wasm gaps close. `fd_poll` and
 `fd_poll_write` cross as `env.fd_poll`/`env.fd_poll_write`
 host imports over the wat-run tcp daemon with the native
 per-fd flags (1 ready, 0 not ready, -1 unknown, closed, or
