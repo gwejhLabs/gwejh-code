@@ -54,6 +54,164 @@ fn ffi_ty_ok(c: Checker, ty: str, seen: [str],
     return true
 }
 
+
+// Call/var/method names a body mentions, for the
+// recursive-return check: a plain name links that
+// function, ".method" links every record method with
+// that name (the receiver type is unknown here), exactly
+// as the Rust call_order walk.
+fn collect_call_names(node: Node, out: [str]) -> [str] {
+    if node.kind == "call" {
+        out = add_name(out, strip_generic(header_rest(node)))
+    } else if node.kind == "var" {
+        out = add_name(out, header_rest(node))
+    } else if node.kind == "method"
+        || node.kind == "opt-method" {
+        out = add_name(out, "." + word_at(node.text, 1))
+    }
+    for kid in node.kids {
+        out = collect_call_names(kid, out)
+    }
+    return out
+}
+
+fn scc_set_bool(list: [bool], index: int,
+    value: bool) -> [bool] {
+    return concat(slice(list, 0, index),
+        concat([value], slice(list, index + 1, len(list))))
+}
+
+fn scc_set_str(list: [str], index: int,
+    value: str) -> [str] {
+    return concat(slice(list, 0, index),
+        concat([value], slice(list, index + 1, len(list))))
+}
+
+// One Kosaraju walk: postorder over edges from root,
+// marking seen; returns the visited indices in postorder.
+fn scc_walk(root: int, edges: [str],
+    seen: [bool]) -> [int] {
+    let out: [int] = []
+    let stack: [int] = [root]
+    let leaving: [bool] = [false]
+    while len(stack) > 0 {
+        let i = stack[len(stack) - 1]
+        let is_leaving = leaving[len(leaving) - 1]
+        stack = slice(stack, 0, len(stack) - 1)
+        leaving = slice(leaving, 0, len(leaving) - 1)
+        if is_leaving {
+            out = append(out, i)
+        } else if !seen[i] {
+            seen = scc_set_bool(seen, i, true)
+            stack = append(stack, i)
+            leaving = append(leaving, true)
+            let neighbours: [int] = []
+            for part in split(edges[i], " ") {
+                if part != "" {
+                    neighbours = append(neighbours, int(part))
+                }
+            }
+            let ni = len(neighbours) - 1
+            while ni >= 0 {
+                stack = append(stack, neighbours[ni])
+                leaving = append(leaving, false)
+                ni -= 1
+            }
+        }
+    }
+    return out
+}
+
+// A recursive (or mutually recursive) function needs an
+// annotated return type, like the Rust checker: without
+// one the return type cannot be inferred. Groups are
+// Kosaraju components in the Rust order, so the reported
+// function matches.
+fn check_recursive_returns(c: Checker,
+    functions: [Node]) -> void {
+    let names: [str] = []
+    let annotated: [bool] = []
+    for function in functions {
+        names = append(names,
+            strip_generic(check_fn_name_of(function)))
+        let has_return = false
+        for kid in function.kids {
+            if kid.kind == "returns" { has_return = true }
+        }
+        annotated = append(annotated, has_return)
+    }
+    let forward: [str] = []
+    let reverse: [str] = []
+    for name in names {
+        forward = append(forward, "")
+        reverse = append(reverse, "")
+    }
+    let i = 0
+    while i < len(functions) {
+        let body = functions[i].kids[
+            len(functions[i].kids) - 1]
+        let empty: [str] = []
+        for called in collect_call_names(body, empty) {
+            let j = 0
+            while j < len(names) {
+                let linked = called == names[j]
+                    || (starts_with(called, ".")
+                        && ends_with(names[j], called))
+                if linked {
+                    forward = scc_set_str(forward, i,
+                        forward[i] == "" ? str(j)
+                        : forward[i] + " " + str(j))
+                    reverse = scc_set_str(reverse, j,
+                        reverse[j] == "" ? str(i)
+                        : reverse[j] + " " + str(i))
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    let seen: [bool] = []
+    for name in names { seen = append(seen, false) }
+    let order: [int] = []
+    i = 0
+    while i < len(names) {
+        if !seen[i] {
+            for index in scc_walk(i, forward, seen) {
+                seen = scc_set_bool(seen, index, true)
+                order = append(order, index)
+            }
+        }
+        i += 1
+    }
+    seen = []
+    for name in names { seen = append(seen, false) }
+    let oi = len(order) - 1
+    while oi >= 0 {
+        let root = order[oi]
+        if !seen[root] {
+            let group = scc_walk(root, reverse, seen)
+            for index in group {
+                seen = scc_set_bool(seen, index, true)
+            }
+            let self_edge = false
+            for part in split(forward[root], " ") {
+                if part == str(root) { self_edge = true }
+            }
+            if len(group) > 1 || self_edge {
+                for j in group {
+                    if !annotated[j] {
+                        check_diag_node(c, functions[j])
+                        check_fail(c, "recursive function '"
+                            + names[j]
+                            + "' needs a return type")
+                    }
+                }
+            }
+        }
+        oi -= 1
+    }
+}
+
 fn collect_and_check(loader: Loader, strict: bool) -> void {
     let empty_fns: {str: str} = {}
     let empty_records: {str: str} = {}
@@ -75,6 +233,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     let empty_inst_queue: [str] = []
     let empty_inst_done: {str: str} = {}
     let empty_fn_async: {str: str} = {}
+    let empty_record_nodes: {str: Node} = {}
     // Maps are references: each Checker map field needs its
     // own empty map, never a shared one.
     let empty_inferred: {str: str} = {}
@@ -108,6 +267,8 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         report_sources: empty_report_sources,
         walk_direct: empty_provided, walk_edges: empty_provided,
         record_params: empty_params, fn_params: empty_params,
+        record_nodes: empty_record_nodes,
+        known_ty_depth: 0,
         field_defaults: empty_defaults, err_pos: 0,
         err_file: "", err_source: "", bind_pos: 0,
         fn_nodes: empty_fn_nodes, inst_queue: empty_inst_queue,
@@ -254,6 +415,18 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         }
     }
     }
+    // Function type parameters are known before record
+    // fields are validated, like the Rust expansion
+    // placeholder set: Box[U] in a field, with U declared
+    // by some function, is the unknown Box[U] there.
+    for node in functions {
+        let raw_name = check_fn_name_of(node)
+        let pre_params = type_params_of(raw_name)
+        if len(pre_params) > 0 {
+            c.fn_params[strip_generic(raw_name)] =
+                join(pre_params, " ")
+        }
+    }
     // Fase record/interface/trait.
     for node in record_nodes {
         check_diag_node(c, node)
@@ -294,6 +467,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             }
         }
         c.records[record_name] = join(fields, ";")
+        c.record_nodes[record_name] = node
         if node.kind == "interface" || node.kind == "trait" {
             let methods: [str] = []
             for kid in node.kids {
@@ -872,9 +1046,9 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     // Data-race summaries over every function node, before
     // any body is checked (race-check.gw).
     race_compute_summaries(c, functions)
+    check_recursive_returns(c, functions)
     // Fungsi tanpa anotasi return: tebak dari return-nya supaya
-    // pemanggil tetap dicek. Rekursi tanpa anotasi tetap unknown
-    // di sini; compiler menolaknya, subset ini tidak. Lambda
+    // pemanggil tetap dicek. Lambda
     // terangkat ditunda: return-nya bisa memakai variabel
     // tangkapan yang baru dikenal sesudah snapshot di bawah.
     for function in functions {

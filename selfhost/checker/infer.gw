@@ -134,7 +134,6 @@ fn infer(c: Checker, node: Node) -> str {
                 + "let x: int? = none")
             return "none"
         }
-        if map_has(c.enums, name) { return name }
         if map_has(c.fns, name) {
             // Externs are callable only, and a generic function
             // must be called so its type parameters can be
@@ -194,9 +193,13 @@ fn infer(c: Checker, node: Node) -> str {
             for kid in node.kids {
                 if kid.kind == "spread" {
                     let ty = infer_expect(c, kid.kids[0], expected)
+                    reject_void(c, ty, kid.kids[0].pos)
+                    c.err_pos = kid.kids[0].pos
                     expect_ty(c, "spread element", expected, ty)
                 } else {
                     let ty = infer_expect(c, kid, want_elem)
+                    reject_void(c, ty, kid.pos)
+                    c.err_pos = kid.pos
                     expect_ty(c, "array element", want_elem, ty)
                 }
             }
@@ -244,6 +247,9 @@ fn infer(c: Checker, node: Node) -> str {
                 ty = infer_expect(c, kid, elem)
             } else {
                 ty = infer(c, kid)
+            }
+            if kid.kind != "spread" {
+                reject_void(c, ty, kid.pos)
             }
             if elem == "unknown" || elem == "[unknown]"
                 || elem == "{str:unknown}" {
@@ -295,7 +301,9 @@ fn infer(c: Checker, node: Node) -> str {
         let ti = 0
         for kid in node.kids {
             let want = ti < len(wants) ? wants[ti] : ""
-            items = append(items, infer_expect(c, kid, want))
+            let item_ty = infer_expect(c, kid, want)
+            reject_void(c, item_ty, kid.pos)
+            items = append(items, item_ty)
             ti += 1
         }
         return "(" + join(items, ", ") + ")"
@@ -308,16 +316,23 @@ fn infer(c: Checker, node: Node) -> str {
         if is_map_ty(expected) {
             let want_value = map_value_ty(expected)
             for entry in node.kids {
-                expect_ty(c, "map key", "str",
-                    infer(c, entry.kids[0]))
+                let key_ty = infer(c, entry.kids[0])
+                reject_void(c, key_ty, entry.kids[0].pos)
+                c.err_pos = entry.kids[0].pos
+                expect_ty(c, "map key", "str", key_ty)
                 let ty = infer_expect(c, entry.kids[1], want_value)
+                reject_void(c, ty, entry.kids[1].pos)
+                c.err_pos = entry.kids[1].pos
                 expect_ty(c, "map value", want_value, ty)
             }
             return "{str:" + want_value + "}"
         }
         let value = "unknown"
         for entry in node.kids {
-            expect_ty(c, "map key", "str", infer(c, entry.kids[0]))
+            let key_ty = infer(c, entry.kids[0])
+            reject_void(c, key_ty, entry.kids[0].pos)
+            c.err_pos = entry.kids[0].pos
+            expect_ty(c, "map key", "str", key_ty)
             let ty = "unknown"
             if (entry.kids[1].kind == "array"
                 || entry.kids[1].kind == "map")
@@ -331,6 +346,7 @@ fn infer(c: Checker, node: Node) -> str {
             } else {
                 ty = infer(c, entry.kids[1])
             }
+            reject_void(c, ty, entry.kids[1].pos)
             if value == "unknown" || value == "[unknown]"
                 || value == "{str:unknown}" {
                 if ty != "[unknown]" && ty != "{str:unknown}" {
@@ -368,6 +384,45 @@ fn infer(c: Checker, node: Node) -> str {
                 + replace(c.record_params[base_name], " ", ",")
                 + "]{...}")
         }
+        if index_of(name, "[") > 0 {
+            // A concrete instantiation is validated like the
+            // Rust expansion: arity and bad arguments reject
+            // at the template declaration, a placeholder
+            // argument is an unknown record here.
+            let no_allowed: [str] = []
+            let placeholder = false
+            for arg in type_params_of(name) {
+                if ty_has_placeholder(c, arg, no_allowed) {
+                    placeholder = true
+                }
+            }
+            if placeholder {
+                c.err_pos = node.pos
+                check_fail(c, "unknown record '" + name
+                    + "'; declare it with `record " + name
+                    + " { ... }`")
+            }
+            let message = known_ty_error(c, name,
+                no_allowed, true)
+            if message != "" {
+                let method = bad_generic_method(c, name,
+                    no_allowed)
+                let template = bad_generic_template(c, name,
+                    no_allowed)
+                if method != ""
+                    && map_has(c.fn_nodes_all, method) {
+                    check_diag_node(c,
+                        c.fn_nodes_all[method])
+                } else if template != ""
+                    && map_has(c.record_nodes, template) {
+                    check_diag_node(c,
+                        c.record_nodes[template])
+                } else {
+                    c.err_pos = node.pos
+                }
+                check_fail(c, message)
+            }
+        }
         let given: [str] = []
         for field in node.kids {
             let field_name = header_rest(field)
@@ -386,6 +441,7 @@ fn infer(c: Checker, node: Node) -> str {
                     + ")")
             }
             let ty = infer_expect(c, field.kids[0], want)
+            reject_void(c, ty, field.kids[0].pos)
             expect_ty(c, "field '" + field_name + "'", want, ty)
         }
         let missing: [str] = []
@@ -488,16 +544,20 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "field" || kind == "opt-field" {
         let field = word_at(node.text, 1)
-        let base = infer(c, node.kids[0])
-        if kind == "field" && map_has(c.enums, base)
-            && node.kids[0].kind == "var"
-            && header_rest(node.kids[0]) == base {
+        // Color.Red is the one place an enum name stands
+        // as a value; anywhere else it is an unknown
+        // variable, like the Rust checker.
+        if kind == "field" && node.kids[0].kind == "var"
+            && map_has(c.enums, header_rest(node.kids[0]))
+            && env_lookup(c, header_rest(node.kids[0])) == "" {
+            let base = header_rest(node.kids[0])
             if field in split(c.enums[base], " ") { return base }
             c.err_pos = node.pos
             check_fail(c, "enum '" + base + "' has no variant '"
                 + field + "' (variants: "
                 + replace(c.enums[base], " ", ", ") + ")")
         }
+        let base = infer(c, node.kids[0])
         let optional = is_optional_ty(base)
         let record = optional ? substr(base, 0, len(base) - 1) : base
         if kind == "opt-field" {
@@ -545,6 +605,7 @@ fn infer(c: Checker, node: Node) -> str {
     if kind == "unary" {
         let op = header_rest(node)
         let ty = infer(c, node.kids[0])
+        reject_void(c, ty, node.kids[0].pos)
         if op == "!" {
             if known(ty) && ty != "bool" {
                 check_fail(c, "cannot apply '!' to " + ty)
@@ -566,7 +627,10 @@ fn infer(c: Checker, node: Node) -> str {
         return infer_binary(c, node)
     }
     if kind == "choose" {
-        expect_ty(c, "ternary condition", "bool", infer(c, node.kids[0]))
+        let cond_ty = infer(c, node.kids[0])
+        reject_void(c, cond_ty, node.kids[0].pos)
+        c.err_pos = node.kids[0].pos
+        expect_ty(c, "ternary condition", "bool", cond_ty)
         let before_moved = c.moved
         let before_maybe = c.maybe_moved
         let before_aliases = c.aliases
@@ -618,6 +682,8 @@ fn infer(c: Checker, node: Node) -> str {
         merge_moved(c, before_moved, [yes_moved, no_moved],
             [yes_maybe, no_maybe], [yes_aliases, no_aliases])
         if yes == "void" || no == "void" {
+            c.err_pos = yes == "void" ? node.kids[1].pos
+                : node.kids[2].pos
             check_fail(c, "cannot use void as a value")
         }
         if expected != "" {
@@ -655,22 +721,29 @@ fn infer(c: Checker, node: Node) -> str {
         let method = word_at(node.text, 1)
         let base = infer(c, node.kids[0])
         let record = is_optional_ty(base) ? substr(base, 0, len(base) - 1) : base
-        if starts_with(base, "Channel[") {
+        let optional_call = kind == "opt-method"
+            || word_at(node.text, 2) == "optional"
+        if starts_with(record, "Channel[") {
             c.err_pos = node.pos
-            if (kind == "opt-method"
-                || word_at(node.text, 2) == "optional")
-                && !is_optional_ty(base) {
+            if optional_call && !is_optional_ty(base) {
                 // Rust reports the object, not the ?. token.
                 c.err_pos = node.kids[0].pos
                 check_fail(c, "?." + method
                     + " needs an optional record, got " + base)
             }
-            let elem = substr(base, 8, len(base) - 1)
+            if !optional_call && is_optional_ty(base) {
+                c.err_pos = node.kids[0].pos
+                check_fail(c, "cannot call method '." + method
+                    + "' on " + base)
+            }
+            let elem = substr(record, 8, len(record) - 1)
             if method == "send" {
                 if len(node.kids) != 2 {
                     check_fail(c, "send expects 1 argument")
                 }
                 let ty = infer_expect(c, node.kids[1], elem)
+                reject_void(c, ty, node.kids[1].pos)
+                c.err_pos = node.kids[1].pos
                 expect_ty(c, "send", elem, ty)
                 return "void"
             }
@@ -696,6 +769,8 @@ fn infer(c: Checker, node: Node) -> str {
                         "recv_timeout expects 1 argument (timeout_ms)")
                 }
                 let ty = infer_expect(c, node.kids[1], "int")
+                reject_void(c, ty, node.kids[1].pos)
+                c.err_pos = node.kids[1].pos
                 expect_ty(c, "recv_timeout", "int", ty)
                 return opt_ty(elem)
             }
@@ -710,15 +785,18 @@ fn infer(c: Checker, node: Node) -> str {
                 "' (methods: send, recv, try_recv, recv_timeout, " +
                 "len, close)")
         }
-        if starts_with(base, "Future[") {
+        if starts_with(record, "Future[") {
             c.err_pos = node.pos
-            if (kind == "opt-method"
-                || word_at(node.text, 2) == "optional")
-                && !is_optional_ty(base) {
+            if optional_call && !is_optional_ty(base) {
                 // Rust reports the object, not the ?. token.
                 c.err_pos = node.kids[0].pos
                 check_fail(c, "?." + method
                     + " needs an optional record, got " + base)
+            }
+            if !optional_call && is_optional_ty(base) {
+                c.err_pos = node.kids[0].pos
+                check_fail(c, "cannot call method '." + method
+                    + "' on " + base)
             }
             // Non-blocking scheduler surface: poll or
             // bounded-wait instead of blocking in await.
@@ -734,19 +812,14 @@ fn infer(c: Checker, node: Node) -> str {
                         "wait expects 1 argument (timeout_ms)")
                 }
                 let ty = infer_expect(c, node.kids[1], "int")
+                reject_void(c, ty, node.kids[1].pos)
+                c.err_pos = node.kids[1].pos
                 expect_ty(c, "wait", "int", ty)
                 return "bool"
             }
             check_fail(c, "Future has no method '" + method +
                 "' (methods: ready, wait; use await for the value)")
         }
-        if method == "await" && starts_with(record, "Future[") {
-            c.err_pos = node.pos
-            check_fail(c, "Future has no method  + method +
-                 (methods: ready, wait; use await for the value)")
-        }
-        let optional_call = kind == "opt-method"
-            || word_at(node.text, 2) == "optional"
         if optional_call && !(is_optional_ty(base)
             && is_record_ty(c, record)) {
             if known(base) && !has_type_var_c(c, base) {
@@ -800,9 +873,13 @@ fn infer(c: Checker, node: Node) -> str {
                 target, c.fns[target], true,
                 map_has(c.fn_params, target))
             let arg_types = infer_args(c, call_node, 1, wants)
-            let ret = check_sig_args(c, target, c.fns[target],
-                arg_types, true, gen_params, gen_args,
-                call_node, 1)
+            // Arity names the concrete clone (Box[int].put,
+            // Sub.get for an inherited method);
+            // instantiation and cannot-infer keep Box.put.
+            let display = record + "." + method
+            let ret = check_sig_args(c, target, display,
+                c.fns[target], arg_types, true, gen_params,
+                gen_args, call_node, 1)
             if target == "HttpRouter.add"
                 && len(node.kids) > 3 {
                 let router_path = race_path(node.kids[0])
@@ -813,9 +890,13 @@ fn infer(c: Checker, node: Node) -> str {
                             node.kids[len(node.kids) - 1]))
                 }
             }
-            if (kind == "opt-method"
-                || word_at(node.text, 2) == "optional")
-                && known(ret) && !is_optional_ty(ret) {
+            if optional_call && ret == "void" {
+                c.err_pos = node.pos
+                check_fail(c, "optional method call cannot "
+                    + "return void")
+            }
+            if optional_call && known(ret)
+                && !is_optional_ty(ret) {
                 return opt_ty(ret)
             }
             return ret

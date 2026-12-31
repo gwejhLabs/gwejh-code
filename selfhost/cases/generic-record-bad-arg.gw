@@ -1,0 +1,2 @@
+record Box[T] { v: T }
+fn main() { print(Box[Nope]{v: 1}) }

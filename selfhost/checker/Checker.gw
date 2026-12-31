@@ -75,6 +75,16 @@ record Checker {
     // and record field default nodes keyed "Record.field".
     record_params: {str: str},
     fn_params: {str: str},
+    // Declaration node per record, for diagnostics the Rust
+    // checker reports at the generic template declaration
+    // (a bad Box[Nope] instantiation is reported at Box).
+    record_nodes: {str: Node},
+    // Recursion depth of generic_arg_error substituted
+    // field validation (mutually recursive generic
+    // records substitute into each other forever; the
+    // Rust expansion accepts them once both concrete
+    // declarations exist).
+    known_ty_depth: int,
     field_defaults: {str: Node},
     // Byte offset of the node being checked, for diagnostics:
     // infer/check_stmt and the declaration phases keep it at
@@ -204,6 +214,10 @@ code: str, msg: str) -> void {
 // message shape; E211 (type mismatch) is the default, as it
 // covers every "expected X, got Y" context.
 fn check_error_code(msg: str) -> str {
+    if starts_with(msg, "channel needs a type argument") {
+        return "E211"
+    }
+    if starts_with(msg, "select_recv expects") { return "E207" }
     if starts_with(msg, "generic instantiation")
         || starts_with(msg, "cannot infer type parameter")
         || contains(msg, "type argument(s), got")
@@ -416,6 +430,15 @@ fn result_err_ty(ty: str) -> str {
 }
 
 fn known(ty: str) -> bool = ty != "" && ty != "unknown"
+
+// A void value used as an argument/element, at that
+// expression, like the Rust checker's value().
+fn reject_void(c: Checker, ty: str, pos: int) -> void {
+    if ty == "void" {
+        c.err_pos = pos
+        check_fail(c, "cannot use void as a value")
+    }
+}
 
 // Parameter tipe generics ditulis satu huruf kapital (T, A, U);
 // tipe yang memuatnya tidak bisa dibandingkan konkret di subset ini.
@@ -633,6 +656,275 @@ fn record_instantiation(c: Checker, name: str,
     return ""
 }
 
+
+// Does a type spelling mention a whole word (a type
+// parameter name)?
+fn ty_mentions_word(ty: str, word: str) -> bool {
+    let data = bytes(ty)
+    let i = 0
+    while i < len(data) {
+        let ch = data[i]
+        let is_word = (ch >= 65 && ch <= 90)
+            || (ch >= 97 && ch <= 122)
+            || (ch >= 48 && ch <= 57) || ch == 95
+        if is_word {
+            let j = i
+            while j < len(data) && ((data[j] >= 65
+                && data[j] <= 90) || (data[j] >= 97
+                && data[j] <= 122) || (data[j] >= 48
+                && data[j] <= 57) || data[j] == 95) {
+                j += 1
+            }
+            if substr(ty, i, j) == word { return true }
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    return false
+}
+
+// A type argument mentioning a declared type parameter
+// (of any record or function) that is not allowed here:
+// the Rust expansion skips such an instantiation, so the
+// whole spelling is the unknown type at the annotation.
+fn ty_has_placeholder(c: Checker, ty: str,
+    allowed: [str]) -> bool {
+    let data = bytes(ty)
+    let i = 0
+    while i < len(data) {
+        let ch = data[i]
+        let is_word = (ch >= 65 && ch <= 90)
+            || (ch >= 97 && ch <= 122)
+            || (ch >= 48 && ch <= 57) || ch == 95
+        if is_word {
+            let j = i
+            while j < len(data) && ((data[j] >= 65
+                && data[j] <= 90) || (data[j] >= 97
+                && data[j] <= 122) || (data[j] >= 48
+                && data[j] <= 57) || data[j] == 95) {
+                j += 1
+            }
+            let word = substr(ty, i, j)
+            if !(word in allowed)
+                && !map_has(c.records, word)
+                && !map_has(c.enums, word) {
+                for key in c.record_params {
+                    if word in split(c.record_params[key],
+                        " ") { return true }
+                }
+                for key in c.fn_params {
+                    if word in split(c.fn_params[key], " ") {
+                        return true
+                    }
+                }
+            }
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    return false
+}
+
+// The rejection a concrete generic record instantiation
+// earns from its substituted fields, mirroring the Rust
+// expansion: a bad argument only rejects when a field
+// actually mentions that parameter (Box[Nope] over
+// record Box[T] { x: int } is accepted), and a void
+// argument for a field spelled exactly T is the
+// field-cannot-be-void rejection.
+fn generic_arg_error(c: Checker, base: str,
+    args: [str], allowed: [str]) -> str {
+    if c.known_ty_depth > 64 { return "" }
+    let params = split(c.record_params[base], " ")
+    if !map_has(c.records, base) { return "" }
+    c.known_ty_depth += 1
+    let result = ""
+    for part in split(c.records[base], ";") {
+        if result != "" { continue }
+        let eq = index_of(part, "=")
+        if eq <= 0 { continue }
+        let field_ty = substr(part, eq + 1, len(part))
+        let tab = index_of(field_ty, "\t")
+        if tab >= 0 { field_ty = substr(field_ty, 0, tab) }
+        let mentions = false
+        for param in params {
+            if ty_mentions_word(field_ty, param) {
+                mentions = true
+            }
+        }
+        if !mentions { continue }
+        let substituted = subst_ty(field_ty, params, args)
+        // A field spelled as this very instantiation
+        // (record Box[T] { v: Box[T] }) names the concrete
+        // declaration the Rust expansion just made.
+        if substituted == base + "[" + join(args, ",")
+            + "]" {
+            continue
+        }
+        if substituted == "void" {
+            result = "field '" + substr(part, 0, eq)
+                + "' cannot be void"
+            continue
+        }
+        result = known_ty_error(c, substituted, allowed,
+            true)
+    }
+    if result == "" {
+        let method_error = generic_method_arg_error(c, base,
+            args, allowed)
+        if method_error != "" {
+            let tab = index_of(method_error, "	")
+            result = substr(method_error, tab + 1,
+                len(method_error))
+        }
+    }
+    c.known_ty_depth -= 1
+    return result
+}
+
+// A bad argument only a method signature mentions
+// (record Box[T] { x: int, fn get() -> T }) rejects at
+// that method declaration, like the Rust method clone
+// signature validation. Returns the message; the method
+// name rides before a tab for the diagnostic position.
+fn generic_method_arg_error(c: Checker, base: str,
+    args: [str], allowed: [str]) -> str {
+    let params = split(c.record_params[base], " ")
+    for name in map_keys(c.fns) {
+        if !starts_with(name, base + ".") { continue }
+        let method_allowed = allowed
+        if map_has(c.fn_params, name) {
+            for param in split(c.fn_params[name], " ") {
+                if !(param in params) {
+                    method_allowed = append(method_allowed,
+                        param)
+                }
+            }
+        }
+        let parts = split(c.fns[name], ";")
+        let pi = 0
+        while pi < len(parts) {
+            let entry = parts[pi]
+            let tab = index_of(entry, "\t")
+            let ty = tab >= 0
+                ? substr(entry, tab + 1, len(entry)) : entry
+            if pi > 0 && tab >= 0
+                && substr(entry, 0, tab) == "self" {
+                pi += 1
+                continue
+            }
+            let mentions = false
+            for param in params {
+                if ty_mentions_word(ty, param) {
+                    mentions = true
+                }
+            }
+            if mentions {
+                let substituted = subst_ty(ty, params, args)
+                let message = known_ty_error(c, substituted,
+                    method_allowed, true)
+                if message != "" { return name + "	" + message }
+            }
+            pi += 1
+        }
+    }
+    return ""
+}
+
+
+// The generic record template whose declaration the Rust
+// checker reports a bad instantiation at: the innermost
+// bad one in the spelling, or "" when the rejection
+// belongs at the annotation itself.
+fn bad_generic_template(c: Checker, ty0: str,
+    allowed: [str]) -> str {
+    let ty = trim(ty0)
+    if starts_with(ty, "...") {
+        ty = substr(ty, 3, len(ty))
+    }
+    if starts_with(ty, "fn(") {
+        let depth = 0
+        let close = -1
+        let scan = 2
+        while scan < len(ty) && close < 0 {
+            let ch = substr(ty, scan, scan + 1)
+            if ch == "(" { depth += 1 }
+            if ch == ")" {
+                depth -= 1
+                if depth == 0 { close = scan }
+            }
+            scan += 1
+        }
+        if close < 0 { return "" }
+        let params_text = substr(ty, 3, close)
+        if trim(params_text) != "" {
+            for param in check_split_top(params_text) {
+                let found = bad_generic_template(c, param,
+                    allowed)
+                if found != "" { return found }
+            }
+        }
+        let rest = trim(substr(ty, close + 1, len(ty)))
+        if starts_with(rest, "->") {
+            return bad_generic_template(c,
+                trim(substr(rest, 2, len(rest))), allowed)
+        }
+        return ""
+    }
+    if is_array_ty(ty) {
+        return bad_generic_template(c, elem_ty(ty), allowed)
+    }
+    if is_map_ty(ty) {
+        return bad_generic_template(c, map_value_ty(ty),
+            allowed)
+    }
+    if ends_with(ty, "?") {
+        return bad_generic_template(c, opt_inner(ty),
+            allowed)
+    }
+    if ends_with(ty, "!") {
+        let found = bad_generic_template(c,
+            result_ok_ty(ty), allowed)
+        if found != "" { return found }
+        return bad_generic_template(c, result_err_ty(ty),
+            allowed)
+    }
+    if starts_with(ty, "(") && ends_with(ty, ")") {
+        for elem in check_split_top(
+            substr(ty, 1, len(ty) - 1)) {
+            let found = bad_generic_template(c, elem,
+                allowed)
+            if found != "" { return found }
+        }
+        return ""
+    }
+    if index_of(ty, "[") > 0 && ends_with(ty, "]") {
+        let base = strip_generic(ty)
+        let args = type_params_of(ty)
+        for arg in args {
+            let found = bad_generic_template(c, arg,
+                allowed)
+            if found != "" { return found }
+        }
+        if map_has(c.record_params, base) {
+            for arg in args {
+                if ty_has_placeholder(c, arg, allowed) {
+                    return ""
+                }
+            }
+            let want = split(c.record_params[base], " ")
+            if len(args) != len(want) { return base }
+            if generic_arg_error(c, base, args,
+                allowed) != "" {
+                return base
+            }
+        }
+    }
+    return ""
+}
+
 // The Rust checker's validate_type_params over a type
 // spelling: "" when the type is known (primitives, declared
 // records/enums, builtin record types, an allowed type
@@ -745,33 +1037,39 @@ fn known_ty_error(c: Checker, ty0: str, allowed: [str],
     if index_of(ty, "[") > 0 && ends_with(ty, "]") {
         let base = strip_generic(ty)
         let args = type_params_of(ty)
+        // The Rust spelling joins type arguments with a
+        // bare comma: Box[T,int], channel[int,str].
+        let shown = base + "[" + join(args, ",") + "]"
         if base == "Channel" || base == "Future" {
             if len(args) == 1
                 && known_ty_error(c, args[0], allowed,
                     false) == "" {
                 return ""
             }
-            return "unknown type '" + ty + "'; declare it with "
-                + "`record " + ty + " { ... }` or `enum " + ty
-                + " { ... }`"
+            return "unknown type '" + shown
+                + "'; declare it with `record " + shown
+                + " { ... }` or `enum " + shown + " { ... }`"
         }
         if map_has(c.record_params, base) {
+            for arg in args {
+                if ty_has_placeholder(c, arg, allowed) {
+                    return "unknown type '" + shown
+                        + "'; declare it with `record "
+                        + shown + " { ... }` or `enum "
+                        + shown + " { ... }`"
+                }
+            }
             let want = split(c.record_params[base], " ")
             if len(args) != len(want) {
                 return "record '" + base + "' takes "
                     + str(len(want)) + " type argument(s), got "
                     + str(len(args))
             }
-            for arg in args {
-                let arg_error = known_ty_error(c, arg,
-                    allowed, false)
-                if arg_error != "" { return arg_error }
-            }
-            return ""
+            return generic_arg_error(c, base, args, allowed)
         }
-        return "unknown type '" + ty + "'; declare it with "
-            + "`record " + ty + " { ... }` or `enum " + ty
-            + " { ... }`"
+        return "unknown type '" + shown + "'; declare it with "
+            + "`record " + shown + " { ... }` or `enum "
+            + shown + " { ... }`"
     }
     if map_has(c.enums, ty) { return "" }
     if map_has(c.records, ty) {
@@ -793,9 +1091,52 @@ fn known_ty_error(c: Checker, ty0: str, allowed: [str],
         + " { ... }`"
 }
 
+// The method whose signature a bad instantiation
+// violates, when no field does: the diagnostic belongs
+// at that method declaration, not the record template.
+fn bad_generic_method(c: Checker, ty: str,
+    allowed: [str]) -> str {
+    let template = bad_generic_template(c, ty, allowed)
+    if template == "" { return "" }
+    let found_at = index_of(ty, template + "[")
+    if found_at < 0 { return "" }
+    let start = found_at + len(template)
+    let depth = 0
+    let scan = start
+    let data = bytes(ty)
+    while scan < len(data) {
+        if data[scan] == 91 { depth += 1 }
+        if data[scan] == 93 {
+            depth -= 1
+            if depth == 0 {
+                let spelling = substr(ty, found_at, scan + 1)
+                let method_error = generic_method_arg_error(
+                    c, template, type_params_of(spelling),
+                    allowed)
+                if method_error == "" { return "" }
+                let tab = index_of(method_error, "\t")
+                return substr(method_error, 0, tab)
+            }
+        }
+        scan += 1
+    }
+    return ""
+}
+
 fn check_known_ty(c: Checker, ty: str, allowed: [str]) -> void {
     let message = known_ty_error(c, ty, allowed, true)
-    if message != "" { check_fail(c, message) }
+    if message != "" {
+        let method = bad_generic_method(c, ty, allowed)
+        let template = bad_generic_template(c, ty, allowed)
+        if method != ""
+            && map_has(c.fn_nodes_all, method) {
+            check_diag_node(c, c.fn_nodes_all[method])
+        } else if template != ""
+            && map_has(c.record_nodes, template) {
+            check_diag_node(c, c.record_nodes[template])
+        }
+        check_fail(c, message)
+    }
 }
 
 // A single capital that names a declared enum/record is a real

@@ -1,0 +1,2 @@
+fn v() { print(1) }
+fn main() { if v() { print(1) } }

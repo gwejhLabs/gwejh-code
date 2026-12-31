@@ -1,0 +1,5 @@
+record Box[T] { v: T }
+fn main() {
+    let b: Box[T] = Box[int]{v: 1}
+    print(b)
+}

@@ -1,0 +1,4 @@
+fn main() {
+    let v: Channel[int]? = channel[int]()
+    print(v.recv())
+}

@@ -1,0 +1,2 @@
+fn v() { print(1) }
+fn main() { print(len(v(), 1)) }

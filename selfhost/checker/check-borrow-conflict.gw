@@ -252,6 +252,8 @@ fn check_stmt(c: Checker, node: Node) -> void {
                 target_ty = infer(c, node.kids[0])
             }
             let value_ty = infer_expect(c, node.kids[1], target_ty)
+            reject_void(c, value_ty, node.kids[1].pos)
+            c.err_pos = node.kids[1].pos
             expect_ty(c, "assignment", target_ty, value_ty)
             let source = alias_source_of(node.kids[1])
             if source == target_name
@@ -275,6 +277,8 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let target_ty = infer(c, node.kids[0])
         if op == "" {
             let value_ty = infer_expect(c, node.kids[1], target_ty)
+            reject_void(c, value_ty, node.kids[1].pos)
+            c.err_pos = node.kids[1].pos
             expect_ty(c, "assignment", target_ty, value_ty)
             // Storing a local (or a field/index of one) into
             // a field/index of another local aliases the two
@@ -294,6 +298,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
             }
         } else {
             let value_ty = infer(c, node.kids[1])
+            reject_void(c, value_ty, node.kids[1].pos)
             if op == "+" && is_array_ty(target_ty)
                 && known(value_ty) {
                 // Compound assignment uses the plain binary
@@ -322,7 +327,10 @@ fn check_stmt(c: Checker, node: Node) -> void {
         return
     }
     if kind == "if" {
-        expect_ty(c, "if condition", "bool", infer(c, node.kids[0]))
+        let cond_ty = infer(c, node.kids[0])
+        reject_void(c, cond_ty, node.kids[0].pos)
+        c.err_pos = node.kids[0].pos
+        expect_ty(c, "if condition", "bool", cond_ty)
         let before_moved = c.moved
         let before_maybe = c.maybe_moved
         let before_aliases = c.aliases
@@ -387,7 +395,10 @@ fn check_stmt(c: Checker, node: Node) -> void {
         return
     }
     if kind == "while" {
-        expect_ty(c, "while condition", "bool", infer(c, node.kids[0]))
+        let cond_ty = infer(c, node.kids[0])
+        reject_void(c, cond_ty, node.kids[0].pos)
+        c.err_pos = node.kids[0].pos
+        expect_ty(c, "while condition", "bool", cond_ty)
         let outer = c.env_names
         let base_moved = c.moved
         let base_maybe = c.maybe_moved

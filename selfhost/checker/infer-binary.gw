@@ -18,7 +18,8 @@ fn infer_binary(c: Checker, node: Node) -> str {
         check_fail(c, "cannot apply '+' to " + a + " and " + b)
     }
     if a == "void" || b == "void" {
-        c.err_pos = node.pos
+        c.err_pos = a == "void" ? node.kids[0].pos
+            : node.kids[1].pos
         check_fail(c, "cannot use void as a value")
     }
     if op == "??" {
@@ -81,9 +82,10 @@ fn infer_binary(c: Checker, node: Node) -> str {
 
 // sig: "ret;param;param" — param rest diawali ..., param ber-default
 // diakhiri =. skip_self untuk method record.
-fn check_sig_args(c: Checker, name: str, sig: str,
-    arg_types: [str], skip_self: bool, gen_params: [str],
-    gen_args: [str], node: Node, start: int) -> str {
+fn check_sig_args(c: Checker, name: str, display: str,
+    sig: str, arg_types: [str], skip_self: bool,
+    gen_params: [str], gen_args: [str], node: Node,
+    start: int) -> str {
     let subst: {str: str} = {}
     let gi = 0
     while gi < len(gen_params) && gi < len(gen_args) {
@@ -126,15 +128,15 @@ fn check_sig_args(c: Checker, name: str, sig: str,
         if required == len(params) {
             let noun = len(params) == 1
                 && map_has(c.externs, name) ? "argument" : "arguments"
-            check_fail(c, "'" + name + "' expects " + str(len(params))
+            check_fail(c, "'" + display + "' expects " + str(len(params))
                 + " " + noun + ", got " + str(len(arg_types)))
         }
-        check_fail(c, "'" + name + "' expects " + str(required) + " to "
+        check_fail(c, "'" + display + "' expects " + str(required) + " to "
             + str(len(params)) + " arguments, got "
             + str(len(arg_types)))
     }
     if variadic && len(arg_types) < required {
-        check_fail(c, "'" + name + "' expects at least " + str(required)
+        check_fail(c, "'" + display + "' expects at least " + str(required)
             + " arguments, got " + str(len(arg_types)))
     }
     let j = 0
@@ -151,8 +153,11 @@ fn check_sig_args(c: Checker, name: str, sig: str,
                 want = entry
             }
         }
-        let context = len(gen_params) > 0 ? "argument"
-            : "argument '" + arg_name + "'"
+        // A generic function clone reports plain
+        // "argument"; a record method clone is concrete
+        // (Box[int].put) and keeps the parameter name.
+        let context = len(gen_params) > 0 && !skip_self
+            ? "argument" : "argument '" + arg_name + "'"
         if starts_with(want, "...") {
             want = elem_ty(substr(want, 3, len(want)))
             context = "rest argument"
@@ -220,6 +225,7 @@ fn check_format_call(c: Checker, node: Node) -> str {
     }
     let first = node.kids[0]
     let ty = infer(c, first)
+    reject_void(c, ty, first.pos)
     if known(ty) && ty != "str" {
         c.err_pos = first.pos
         expect_ty(c, "format", "str", ty)
@@ -365,11 +371,12 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         return "unknown"
     }
     if name == "spawn" {
-        let arg_types = infer_args(c, node, 0, no_wants)
-        if len(arg_types) != 1 {
+        if len(node.kids) != 1 {
+            c.err_pos = node.pos
             check_fail(c, "'spawn' expects 1 argument, got "
-                + str(len(arg_types)))
+                + str(len(node.kids)))
         }
+        let arg_types = infer_args(c, node, 0, no_wants)
         let arg = len(arg_types) > 0 ? arg_types[0] : "unknown"
         if arg == "fn() -> unknown" && len(node.kids) > 0
             && node.kids[0].kind == "var"
@@ -400,20 +407,24 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         return "unknown"
     }
     if starts_with(name, "channel[") && ends_with(name, "]") {
-        if len(node.kids) != 0 {
+        let channel_args = type_params_of(name)
+        if len(node.kids) != 0 || len(channel_args) != 1 {
             c.err_pos = node.pos
-            check_fail(c, "unknown function '" + name + "'")
+            check_fail(c, "unknown function 'channel["
+                + join(channel_args, ",") + "]'")
         }
         return "Channel[" + cur_subst_ty(c,
-            substr(name, 8, len(name) - 1)) + "]"
+            channel_args[0]) + "]"
     }
     if name == "channel" {
+        c.err_pos = node.pos
         check_fail(c, "channel needs a type argument, as in channel[int]()")
     }
     if name == "select_recv" && !map_has(c.fns, name) {
         // select_recv(ch1, ch2, ..., timeout_ms) -> (int, T?),
         // mirroring the Rust checker.
         if len(node.kids) < 2 {
+            c.err_pos = node.pos
             check_fail(c, "select_recv expects at least 1 channel " +
                 "and a timeout_ms, as in select_recv(a, b, 100)")
         }
@@ -421,8 +432,10 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         let i = 0
         while i < len(node.kids) - 1 {
             let ty = infer(c, node.kids[i])
+            reject_void(c, ty, node.kids[i].pos)
             if known(ty) && !(starts_with(ty, "Channel[") &&
                 ends_with(ty, "]")) {
+                c.err_pos = node.kids[i].pos
                 check_fail(c, "select_recv needs Channel[T] " +
                     "arguments, got " + ty)
             }
@@ -430,6 +443,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             if elem == "" {
                 elem = inner
             } else if known(ty) && inner != elem {
+                c.err_pos = node.kids[i].pos
                 check_fail(c, "select_recv channels must share " +
                     "one element type, got Channel[" + elem +
                     "] and Channel[" + inner + "]")
@@ -438,6 +452,8 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         }
         let last = node.kids[len(node.kids) - 1]
         let ty = infer_expect(c, last, "int")
+        reject_void(c, ty, last.pos)
+        c.err_pos = last.pos
         expect_ty(c, "select_recv timeout_ms", "int", ty)
         return "(int, " + opt_ty(elem) + ")"
     }
@@ -451,15 +467,20 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             if name == "ok" {
                 let inner = result_ok_ty(expected)
                 let ty = infer_expect(c, node.kids[0], inner)
+                reject_void(c, ty, node.kids[0].pos)
+                c.err_pos = node.kids[0].pos
                 expect_ty(c, "ok value", inner, ty)
             } else {
                 let err_ty = result_err_ty(expected)
                 let ty = infer_expect(c, node.kids[0], err_ty)
+                reject_void(c, ty, node.kids[0].pos)
+                c.err_pos = node.kids[0].pos
                 expect_ty(c, "err value", err_ty, ty)
             }
             return expected
         }
         let ty = infer(c, node.kids[0])
+        reject_void(c, ty, node.kids[0].pos)
         if !known(ty) { return "unknown" }
         if name == "ok" { return ty + "!" }
         // err(e) alone is (str, E)!; the str error collapses
@@ -474,17 +495,24 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         }
         if node.kids[0].kind == "array"
             && len(node.kids[0].kids) == 0 {
-            return "[" + infer(c, node.kids[1]) + "]"
+            let elem = infer(c, node.kids[1])
+            reject_void(c, elem, node.kids[1].pos)
+            return "[" + elem + "]"
         }
         let base = infer(c, node.kids[0])
+        reject_void(c, base, node.kids[0].pos)
         if is_array_ty(base) {
             let elem = elem_ty(base)
             let ty = infer_expect(c, node.kids[1], elem)
+            reject_void(c, ty, node.kids[1].pos)
+            c.err_pos = node.kids[1].pos
             expect_ty(c, "append", elem, ty)
             return base
         }
         if base == "bytes" {
             let ty = infer_expect(c, node.kids[1], "int")
+            reject_void(c, ty, node.kids[1].pos)
+            c.err_pos = node.kids[1].pos
             expect_ty(c, "append", "int", ty)
             return "bytes"
         }
@@ -493,7 +521,8 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             check_fail(c, "'append' expects an array or bytes, got "
                 + base)
         }
-        infer(c, node.kids[1])
+        reject_void(c, infer(c, node.kids[1]),
+            node.kids[1].pos)
         return "unknown"
     }
     if name == "unwrap_or" {
@@ -503,10 +532,13 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
                 + str(len(node.kids)))
         }
         let base = infer(c, node.kids[0])
+        reject_void(c, base, node.kids[0].pos)
         if is_optional_ty(base) || is_result_ty(base) {
             let inner = is_result_ty(base) ? result_ok_ty(base)
                 : substr(base, 0, len(base) - 1)
             let ty = infer_expect(c, node.kids[1], inner)
+            reject_void(c, ty, node.kids[1].pos)
+            c.err_pos = node.kids[1].pos
             expect_ty(c, "unwrap_or", inner, ty)
             return inner
         }
@@ -548,13 +580,61 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         if map_has(c.fn_async, bare) {
             race_check_async(c, call_node, bare)
         }
-        return check_sig_args(c, bare, c.fns[bare], arg_types,
-            false, gen_params, gen_args, call_node, 0)
+        return check_sig_args(c, bare, bare, c.fns[bare],
+            arg_types, false, gen_params, gen_args,
+            call_node, 0)
     }
     if is_builtin(name) {
         check_effect(c, c.strict_effects
             ? builtin_effect_strict(name)
             : builtin_effect(name), name)
+        // Arity first, like Rust: a wrong count rejects
+        // before any argument (void, spread, ill-typed)
+        // is inferred.
+        let pre_sig = builtin_sig(name)
+        if pre_sig != "" {
+            let pre_parts = split(pre_sig, ";")
+            let pre_required = 0
+            let pre_variadic = false
+            let pre_i = 1
+            while pre_i < len(pre_parts) {
+                if pre_parts[pre_i] == "..." {
+                    pre_variadic = true
+                } else if !ends_with(pre_parts[pre_i], "=") {
+                    pre_required += 1
+                }
+                pre_i += 1
+            }
+            let pre_total = pre_variadic
+                ? len(pre_parts) - 2 : len(pre_parts) - 1
+            if len(node.kids) < pre_required
+                || (!pre_variadic
+                    && len(node.kids) > pre_total) {
+                c.err_pos = node.pos
+                if pre_variadic {
+                    check_fail(c, "'" + name
+                        + "' expects at least "
+                        + str(pre_required)
+                        + " arguments, got "
+                        + str(len(node.kids)))
+                }
+                if pre_required == pre_total {
+                    let noun = pre_total == 1
+                        ? "argument" : "arguments"
+                    check_fail(c, "'" + name + "' expects "
+                        + str(pre_total) + " " + noun
+                        + ", got " + str(len(node.kids)))
+                }
+                let joiner = name in ["assert", "assert_eq",
+                    "range", "min", "max", "zlib_compress",
+                    "zlib_decompress", "gzip_compress",
+                    "gzip_decompress"] ? " or " : " to "
+                check_fail(c, "'" + name + "' expects "
+                    + str(pre_required) + joiner
+                    + str(pre_total) + " arguments, got "
+                    + str(len(node.kids)))
+            }
+        }
         let si = 0
         while si < len(node.kids) {
             if node.kids[si].kind == "spread" {
@@ -600,6 +680,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
                     + str(len(node.kids)))
             }
             let base = infer(c, node.kids[0])
+            reject_void(c, base, node.kids[0].pos)
             if known(base) && !is_map_ty(base)
                 && !has_type_var_c(c, base) {
                 c.err_pos = node.kids[0].pos
@@ -608,10 +689,12 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             let value = is_map_ty(base) ? map_value_ty(base)
                 : "unknown"
             let key = infer_expect(c, node.kids[1], "str")
+            reject_void(c, key, node.kids[1].pos)
             c.err_pos = node.kids[1].pos
             expect_ty(c, "map_get", "str", key)
             let fallback = infer_expect(c, node.kids[2],
                 known(value) ? value : "")
+            reject_void(c, fallback, node.kids[2].pos)
             c.err_pos = node.kids[2].pos
             expect_ty(c, "map_get default", value, fallback)
             return value
@@ -623,6 +706,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
                     + str(len(node.kids)))
             }
             let base = infer(c, node.kids[0])
+            reject_void(c, base, node.kids[0].pos)
             if known(base) && !is_array_ty(base) && base != "bytes"
                 && !has_type_var_c(c, base) {
                 c.err_pos = node.kids[0].pos
@@ -630,9 +714,11 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
                     + "got " + base)
             }
             let start = infer_expect(c, node.kids[1], "int")
+            reject_void(c, start, node.kids[1].pos)
             c.err_pos = node.kids[1].pos
             expect_ty(c, "slice", "int", start)
             let stop = infer_expect(c, node.kids[2], "int")
+            reject_void(c, stop, node.kids[2].pos)
             c.err_pos = node.kids[2].pos
             expect_ty(c, "slice", "int", stop)
             return base
@@ -644,6 +730,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
                     + str(len(node.kids)))
             }
             let ty = infer(c, node.kids[0])
+            reject_void(c, ty, node.kids[0].pos)
             if known(ty) && ty != "str"
                 && !has_type_var_c(c, ty) {
                 c.err_pos = node.kids[0].pos
@@ -653,22 +740,29 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         }
         if name in ["concat", "map_merge"] && len(node.kids) == 2 {
             let base = infer(c, node.kids[0])
-            let ty = infer_expect(c, node.kids[1], base)
+            reject_void(c, base, node.kids[0].pos)
             if name == "concat" && known(base)
                 && !is_array_ty(base) {
+                c.err_pos = node.kids[0].pos
                 check_fail(c, "concat expects arrays, got " + base)
             }
             if name == "map_merge" && known(base)
                 && !is_map_ty(base) {
+                c.err_pos = node.kids[0].pos
                 check_fail(c, "map_merge expects maps, got " + base)
             }
+            let ty = infer_expect(c, node.kids[1], base)
+            reject_void(c, ty, node.kids[1].pos)
+            c.err_pos = node.kids[1].pos
             expect_ty(c, name, base, ty)
             return base
         }
         if name in ["array_contains", "array_index", "get_or"]
             && len(node.kids) >= 2 {
             let base = infer(c, node.kids[0])
+            reject_void(c, base, node.kids[0].pos)
             if known(base) && !is_array_ty(base) {
+                c.err_pos = node.kids[0].pos
                 check_fail(c, name == "get_or"
                     ? "get_or expects an array, got " + base
                     : "'" + name + "' expects an array, got " + base)
@@ -676,19 +770,28 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             let elem = is_array_ty(base) ? elem_ty(base) : "unknown"
             if name == "get_or" {
                 if len(node.kids) != 3 {
+                    c.err_pos = node.pos
                     check_fail(c, "'get_or' expects 3 arguments, got "
                         + str(len(node.kids)))
                 }
-                expect_ty(c, name, "int", infer(c, node.kids[1]))
+                let index_ty = infer(c, node.kids[1])
+                reject_void(c, index_ty, node.kids[1].pos)
+                c.err_pos = node.kids[1].pos
+                expect_ty(c, name, "int", index_ty)
                 let ty = infer_expect(c, node.kids[2], elem)
+                reject_void(c, ty, node.kids[2].pos)
+                c.err_pos = node.kids[2].pos
                 expect_ty(c, name, elem, ty)
                 return elem
             }
             if len(node.kids) != 2 {
+                c.err_pos = node.pos
                 check_fail(c, "'" + name + "' expects 2 arguments, got "
                     + str(len(node.kids)))
             }
             let ty = infer_expect(c, node.kids[1], elem)
+            reject_void(c, ty, node.kids[1].pos)
+            c.err_pos = node.kids[1].pos
             expect_ty(c, name, elem, ty)
             return name == "array_contains" ? "bool" : "int"
         }
@@ -758,6 +861,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             "first_opt", "last_opt", "choice", "concat", "get_or",
             "array_contains", "array_index"] && known(first)
             && !is_array_ty(first) {
+            c.err_pos = node.kids[0].pos
             if name == "concat" {
                 check_fail(c, "concat expects arrays, got " + first)
             }
@@ -771,10 +875,12 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             && known(elem_ty(first))
             && !(elem_ty(first) in ["int", "float", "str", "bool"])
             && !map_has(c.enums, elem_ty(first)) {
+            c.err_pos = node.kids[0].pos
             check_fail(c, "sort supports [int], [float], [str], "
                 + "[bool], [enum], got " + first)
         }
         if name == "map_merge" && known(first) && !is_map_ty(first) {
+            c.err_pos = node.kids[0].pos
             check_fail(c, "map_merge expects maps, got " + first)
         }
         if name in ["map_has", "map_keys", "map_values", "map_del",
@@ -799,6 +905,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         if name in ["sum", "cumsum"] && known(first)
             && !(is_array_ty(first) && (elem_ty(first) == "int"
                 || elem_ty(first) == "float")) {
+            c.err_pos = node.kids[0].pos
             check_fail(c, "'" + name + "' expects [int] or [float], "
                 + "got " + first)
         }
@@ -829,27 +936,32 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             && first != "bytes" && !is_array_ty(first)
             && !is_map_ty(first) && !is_optional_ty(first)
             && !starts_with(first, "(") {
+            c.err_pos = node.kids[0].pos
             check_fail(c, "'len' expects an array, map, str, bytes, "
                 + "optional or tuple, got " + first)
         }
         if name == "int" && known(first)
             && !(first in ["str", "float", "bool"])
             && !map_has(c.enums, first) {
+            c.err_pos = node.kids[0].pos
             check_fail(c, "'int' expects str, float, bool or enum, "
                 + "got " + first)
         }
         if name == "float" && known(first)
             && !(first in ["int", "str", "bool"]) {
+            c.err_pos = node.kids[0].pos
             check_fail(c, "'float' expects int, str or bool, got "
                 + first)
         }
         if name == "bool" && known(first)
             && !(first in ["str", "int", "float"]) {
+            c.err_pos = node.kids[0].pos
             check_fail(c, "'bool' expects str, int or float, got "
                 + first)
         }
         if name == "is_none" && known(first)
             && !is_optional_ty(first) && !is_result_ty(first) {
+            c.err_pos = node.kids[0].pos
             check_fail(c, "is_none expects an optional or result, got "
                 + display_ty(first))
         }

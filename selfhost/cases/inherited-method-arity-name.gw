@@ -1,0 +1,6 @@
+record P { x: int, fn get() -> int = self.x }
+record Sub extends P { y: int }
+fn main() {
+    let s = Sub{x: 1, y: 2}
+    print(s.get(1))
+}

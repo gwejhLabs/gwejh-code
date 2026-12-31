@@ -1,0 +1,5 @@
+record Box[T] { x: int }
+fn main() {
+    let b: Box[Nope] = Box[Nope]{x: 1}
+    print(b.x)
+}

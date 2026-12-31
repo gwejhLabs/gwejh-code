@@ -1,0 +1,6 @@
+record P { x: int, fn put(n: int) { self.x = n } }
+fn main() {
+    let p: P? = P{x: 1}
+    p?.put(2)
+    print(1)
+}

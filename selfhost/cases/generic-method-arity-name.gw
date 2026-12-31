@@ -1,0 +1,5 @@
+record Box[T] { v: T, fn put(x: T) -> T = x }
+fn main() {
+    let b = Box[int]{v: 1}
+    print(b.put())
+}

@@ -1,0 +1,4 @@
+fn main() {
+    let v: Future[int]? = spawn(fn() -> int { return 1 })
+    print(v.ready())
+}

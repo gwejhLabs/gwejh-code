@@ -19,9 +19,15 @@
 // belum didukung dan ditolak sebagai unsupported.
 //
 // Di luar subset lain (disebut apa adanya, bukan diam-diam lulus):
-// metode pada tipe unknown tidak dicek, optional/result
+// metode pada tipe unknown tidak dicek (22 return "unknown"
+// sites remain in checker/*.gw), optional/result
 // hanya dasar, tidak ada cek exhaustiveness match (compiler Rust
-// pun menerima match enum yang kurang varian). Pernyataan sesudah
+// pun menerima match enum yang kurang varian). Builtin arity
+// rejects before argument inference, optional Channel/Future
+// methods follow the Rust optional rules, a bad generic
+// record instantiation rejects at its template (or method)
+// declaration, and recursive functions need a return type.
+// Pernyataan sesudah
 // pernyataan yang return di semua jalur ditolak unreachable
 // (E210) seperti compiler.
 // Integritas deklarasi dicek penuh seperti compiler: tabrakan
