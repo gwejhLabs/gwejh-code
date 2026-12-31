@@ -56,7 +56,20 @@
 #      MANIFEST.sha256 is refused by payload-embed.sh and,
 #      named through $GW_GWC_PAYLOAD, is a hard error
 #      instead of being executed.
-#  10. Re-embedding the same payload into the embedded gwc
+#  10. Build quality: a default payload build is pruned
+#      to the runtime functions the program reaches (the
+#      fixture was 389792 bytes unpruned, and must now be
+#      well under that), --release through the payload
+#      strips it further (no section headers) and still
+#      runs, with no "flags are ignored" note, and the
+#      stress program matches through a --release build
+#      too. The companion payload is also found with a
+#      PATH holding only the failing shims (the readlink
+#      system call needs no external program), and the
+#      extern fallback note no longer claims there is no
+#      usable payload when the payload merely declined
+#      the library.
+#  11. Re-embedding the same payload into the embedded gwc
 #      reproduces it byte for byte (the old archive is
 #      stripped, the tar/gzip are deterministic), and
 #      --strip returns a plain gwc that needs a companion
@@ -183,6 +196,45 @@ if command -v readelf > /dev/null 2>&1; then
 fi
 echo "build ok: plain and --static both static, both 12503"
 
+echo "== embedded: pruned default, stripped --release"
+# Unpruned, the fixture payload build was 389792 bytes:
+# the whole emitted runtime plus every musl member it
+# referenced. Pruning unreachable runtime functions
+# before TinyCC runs must land far below that, and
+# --release strips section headers and symbol tables
+# on top. Bounds are loose (musl/TinyCC revisions move
+# the exact bytes); the order of magnitude is the proof.
+fixture_size=$(wc -c < "$work/fixture-bin" | tr -d ' ')
+[ "$fixture_size" -lt 150000 ] \
+    || fail "payload fixture is $fixture_size bytes; runtime pruning did not shrink it"
+out=$(alone_no_cc build --release selfhost/fixture.gw \
+    -o "$work/fixture-release" 2> "$work/release.err") \
+    || { cat "$work/release.err" >&2; fail "lone gwc build --release failed through the embedded payload"; }
+[ "$out" = "build ok: $work/fixture-release (payload)" ] \
+    || fail "release build line was '$out', want payload form"
+if grep -q "flags are ignored" "$work/release.err"; then
+    fail "--release payload build still says its flags are ignored"
+fi
+got=$(run_bounded "$work/fixture-release") \
+    || fail "embedded-payload --release fixture exited non-zero"
+[ "$got" = "12503" ] \
+    || fail "embedded-payload --release fixture printed '$got'"
+release_size=$(wc -c < "$work/fixture-release" | tr -d ' ')
+[ "$release_size" -lt "$fixture_size" ] \
+    || fail "--release fixture ($release_size) is not smaller than the default build ($fixture_size)"
+if command -v readelf > /dev/null 2>&1; then
+    if readelf -S "$work/fixture-release" 2>/dev/null \
+            | grep -q "Section Headers"; then
+        fail "--release payload binary still has section headers; not stripped"
+    fi
+    if readelf -l "$work/fixture-release" 2>/dev/null \
+            | grep -q INTERP; then
+        fail "--release payload binary has PT_INTERP; not static"
+    fi
+fi
+echo "quality ok: fixture $fixture_size bytes pruned,"
+echo "  $release_size bytes stripped on --release, both 12503"
+
 echo "== embedded: cache hit says (payload, cached)"
 out=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
     PATH="$work/shim:$PATH" GW_CACHE_DIR="$work/cache" \
@@ -229,6 +281,14 @@ fi
 grep -q "integer overflow" "$work/ovf.out" \
     || { cat "$work/ovf.out" >&2; fail "overflow did not trap"; }
 echo "stress ok: GC globals, sqrt fallback, overflow trap"
+out=$(alone_no_cc build --release "$work/stress.gw" \
+    -o "$work/stress-release") \
+    || fail "lone gwc build --release stress.gw failed"
+got=$(run_bounded "$work/stress-release") \
+    || fail "--release stress binary exited non-zero"
+[ "$got" = "$want" ] \
+    || fail "--release stress output was '$got'"
+echo "stress release ok: pruned and stripped, same output"
 
 # Flip one byte of a file in place (offset from the start).
 flip_byte() {
@@ -249,6 +309,17 @@ got=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
     "$work/companion/gwc" run selfhost/fixture.gw) \
     || fail "companion gwc run fixture.gw failed"
 [ "$got" = "12503" ] || fail "companion run printed '$got'"
+# No usable PATH at all: the shims are the only programs
+# on it, so companion discovery must not need an external
+# readlink (or anything else) from PATH.
+got=$(timeout -k 5 "$timeout_s" nice -n 10 \
+    env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+    PATH="$work/shim" GW_NO_CACHE=1 \
+    GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+    "$work/companion/gwc" run selfhost/fixture.gw) \
+    || fail "companion gwc run with a shim-only PATH failed"
+[ "$got" = "12503" ] \
+    || fail "companion shim-only-PATH run printed '$got'"
 # Corrupt the embedded archive SHA-256 (last footer byte):
 # the embedded payload must be refused with a note and the
 # companion beside the executable used instead.
@@ -422,6 +493,12 @@ grep -q "falling back to the system cc" "$work/extern.out" \
     || { cat "$work/extern.out" >&2; fail "extern fallback note missing"; }
 grep -q "sqlite3" "$work/extern.out" \
     || { cat "$work/extern.out" >&2; fail "extern fallback does not name the library"; }
+grep -q "cannot provide" "$work/extern.out" \
+    || { cat "$work/extern.out" >&2; fail "extern fallback does not say the payload cannot provide it"; }
+if grep -q "no usable embedded payload" "$work/extern.out"; then
+    cat "$work/extern.out" >&2
+    fail "extern fallback wrongly claims there is no usable embedded payload"
+fi
 echo "extern ok: payload declines -lsqlite3, cc fallback noted"
 
 echo "== payload: re-embed is deterministic, --strip is plain"

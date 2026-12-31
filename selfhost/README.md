@@ -294,9 +294,10 @@ same payload reproduces the embedded gwc byte for byte
 (the old archive is stripped first), and
 `payload-embed.sh --strip` returns the plain gwc. When
 `gwc build`/`run` uses a payload -- embedded, beside the
-executable (located through `readlink /proc/<pid>/exe`, so
-Linux), or at `$GW_GWC_PAYLOAD` -- it compiles the emitted
-C with that TinyCC against that musl
+executable (located through the `readlink` system call
+on `/proc/self/exe`, so Linux, and no external `readlink`
+program or `PATH` is needed), or at `$GW_GWC_PAYLOAD` --
+it compiles the emitted C with that TinyCC against that musl
 (`-nostdinc -nostdlib -static`), always producing a static
 musl executable, with or without `--static`, and `build`
 says so: `build ok: OUT (payload)`. An explicit
@@ -309,11 +310,19 @@ program linking a non-libc extern library, or one using
 the sqlite3 extern route (which dlopens libsqlite3 at
 runtime), falls back to the system cc with a note
 naming what the payload cannot provide, because a static
-musl binary cannot load it. TinyCC does not optimize or
-strip, so `--release` through the payload gets no
-`-O3`/section-GC/`-s` (noted on stderr); use `$CC` for a
-release build that needs those. Two compat pieces make the
-emitted runtime compile under TinyCC, both in the payload,
+musl binary cannot load it. TinyCC itself does not
+optimize, garbage-collect sections, or strip (`-O2`
+only defines `__OPTIMIZE__`, `-s` is ignored, and
+`-Wl,--gc-sections` is an error), so gwc does the size
+work around it: runtime functions the program cannot
+reach are pruned from the emitted C before TinyCC runs
+(a hello program drops from 389472 to 51992 bytes), and
+`--release` through the payload additionally strips the
+result (35972 bytes for that hello). Code generation
+is still TinyCC's, not `-O3`; use `$CC` for a release
+build that needs optimizing code generation. Two compat
+pieces make the emitted runtime compile under TinyCC,
+both in the payload,
 not in the emitter: `include/gw-tcc-compat.h` implements
 the `__builtin_*_overflow` checks and guards the x86-64
 `sqrtsd` asm, and the payload's TinyCC is built with one
