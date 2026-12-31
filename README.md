@@ -64,15 +64,20 @@ checked-in C seed (`selfhost/seed/`, the C that `gwc` emits for
 its own source, with SHA-256 sums), and `cc` plus `gzip` build
 it, after which it rebuilds itself and must re-emit the seed
 byte-identically. That path is proven on Linux; `gwc` is not a
-drop-in `gw` (no embedded TinyCC/musl payload; subset
-checker/emitter; `emit`/`emit-wasm` command names), and the
-release page publishes it as the `linux-x86_64-gwc-seed`
-archive next to the `gw` archives, carrying the companion
-`gwc-payload/` directory (TinyCC + musl from `vendor/`)
-beside `gwc`, so its `build`/`run` need no system `cc` and
-produce static musl executables; without the payload they
-fall back to a system `cc`. See `selfhost/seed/README.md`
-for provenance and the remaining dependencies.
+drop-in `gw` (subset checker/emitter; `emit`/`emit-wasm`
+command names), and the release page publishes it as the
+`linux-x86_64-gwc-seed` archive next to the `gw` archives.
+Its single `gwc` file carries the TinyCC/musl payload
+embedded in it (`seed-build.sh --payload` appends the
+payload archive after the ELF; gwc verifies its SHA-256,
+inflates it with a pure-Gwejh-Code inflate, and extracts
+it atomically into a cache), so its `build`/`run` need no
+system `cc` and nothing beside `gwc`, producing static
+musl executables. A plain `gwc` without the embedded
+archive falls back to a companion `gwc-payload/` directory
+beside it (TinyCC + musl from `vendor/`), then to a system
+`cc`. See `selfhost/seed/README.md` for provenance and the
+remaining dependencies.
 
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git

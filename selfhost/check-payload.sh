@@ -1,34 +1,54 @@
 #!/bin/sh
-# Companion payload proof: gwc build/run with no system cc.
+# Embedded + companion payload proof: gwc build/run, no cc.
 #
 # Usage: sh selfhost/check-payload.sh /path/to/gwc
 #
 # The gwc is any gwc built from this tree (seed-build.sh
-# produces one). The script builds a fresh gwc-payload from
-# vendor/ (selfhost/payload-build.sh), copies gwc and the
-# payload side by side into a scratch directory, puts
-# failing cc/gcc/clang/musl-gcc shims first on PATH, unsets
-# CC/GW_MUSL_CC, and proves, all with GW_NO_CACHE=1 unless
-# the cache itself is under test:
-#   1. gwc run fixture.gw prints 12503 through the payload
-#      beside the executable (readlink lookup, no cc).
-#   2. gwc build and gwc build --static produce a static
-#      executable (no PT_INTERP) that prints 12503; the
-#      build line says (payload), and a repeat build is
-#      (payload, cached) without touching the shims either.
+# produces one, plain or already embedded). The script
+# builds a fresh payload from vendor/
+# (selfhost/payload-build.sh), embeds it into a copy of gwc
+# (selfhost/payload-embed.sh), strips another copy back to
+# plain, puts failing cc/gcc/clang/musl-gcc shims first on
+# PATH, unsets CC/GW_MUSL_CC, and proves, all with
+# GW_NO_CACHE=1 unless the build cache itself is under
+# test and a scratch GW_GWC_PAYLOAD_CACHE throughout:
+#   1. One file alone in an empty directory: the embedded
+#      gwc runs, builds, and --static-builds the fixture
+#      (12503, static, no PT_INTERP, build line says
+#      (payload)) with the cc shims failing; the payload
+#      extraction lands in the cache with its SHA-256
+#      marker, and two concurrent first builds against a
+#      fresh extraction cache both succeed.
+#   2. A repeat build is (payload, cached) without touching
+#      the shims either.
 #   3. A globals/GC/sqrt/overflow program matches its cc
-#      reference output, which pins the TinyCC __data_start
-#      patch and the compat header (overflow still traps).
-#   4. $GW_GWC_PAYLOAD finds a payload that is not beside
-#      the executable; an unusable $GW_GWC_PAYLOAD is a hard
-#      error naming the variable, not a silent fallback.
-#   5. $GW_NO_PAYLOAD=1 with the shims fails through the cc
-#      pathway and the message says no payload was found
-#      and a system cc is required.
-#   6. A program linking a non-libc extern library falls
+#      reference output through the embedded payload, which
+#      pins the TinyCC __data_start patch and the compat
+#      header (overflow still traps).
+#   4. Companion fallback: a plain gwc with a gwc-payload/
+#      beside it runs the fixture; a gwc whose embedded
+#      archive fails its SHA-256 falls back to the
+#      companion beside it with a note; one whose footer
+#      tar length is tampered with (the archive then does
+#      not inflate to the claimed length) falls back to the
+#      system cc with a note, so the cc shim fails it.
+#   5. $GW_GWC_PAYLOAD finds a payload that is not beside
+#      the executable; an unusable $GW_GWC_PAYLOAD is a
+#      hard error naming the variable, not a silent
+#      fallback.
+#   6. $GW_NO_PAYLOAD=1 disables the embedded payload too
+#      and fails through the cc pathway saying so; an
+#      explicit $CC wins over the embedded payload and the
+#      failure note says that instead.
+#   7. A program linking a non-libc extern library falls
 #      back to the system cc with a note naming the library
 #      (here the cc is a shim, so the build then fails --
 #      the note is the proof the fallback was taken).
+#   8. Re-embedding the same payload into the embedded gwc
+#      reproduces it byte for byte (the old archive is
+#      stripped, the tar/gzip are deterministic), and
+#      --strip returns a plain gwc that needs a companion
+#      or a system cc again.
 #
 # Bounds: timeout + nice per command, GW_PAYLOAD_TIMEOUT_S
 # (default 900, shared with payload-build.sh).
@@ -55,13 +75,21 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/gw-payload-check.XXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
 run_bounded() { timeout -k 5 "$timeout_s" nice -n 10 "$@"; }
 
-echo "== payload: build from vendor/ and stage beside gwc"
+echo "== payload: build from vendor/, embed into a lone gwc"
 run_bounded sh selfhost/payload-build.sh "$work/gwc-payload" \
     > "$work/payload-build.log" 2>&1 \
     || { cat "$work/payload-build.log" >&2; fail "payload-build.sh failed"; }
 cat "$work/payload-build.log"
-cp "$gwc" "$work/gwc"
-chmod 755 "$work/gwc"
+mkdir -p "$work/alone" "$work/plain"
+run_bounded sh selfhost/payload-embed.sh "$gwc" \
+    "$work/gwc-payload" "$work/alone/gwc" \
+    || fail "payload-embed.sh failed"
+run_bounded sh selfhost/payload-embed.sh --strip "$gwc" \
+    "$work/plain/gwc" || fail "payload-embed.sh --strip failed"
+[ "$(ls "$work/alone" | wc -l | tr -d ' ')" = 1 ] \
+    || fail "the alone directory does not hold exactly one file"
+ls -lh "$work/alone/gwc" "$work/plain/gwc" \
+    | awk '{print "  " $5 " " $9}'
 
 mkdir -p "$work/shim"
 for tool in cc gcc clang musl-gcc x86_64-linux-musl-gcc \
@@ -73,56 +101,87 @@ done
 
 # Every gwc invocation below runs with the shims first on
 # PATH and no cc overrides, unless a step says otherwise.
-gwc_no_cc() {
+alone_no_cc() {
     env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
         PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
-        timeout -k 5 "$timeout_s" nice -n 10 "$work/gwc" "$@"
+        GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+        timeout -k 5 "$timeout_s" nice -n 10 \
+        "$work/alone/gwc" "$@"
 }
 
-echo "== payload: run fixture with cc shims failing"
-got=$(gwc_no_cc run selfhost/fixture.gw) \
-    || fail "gwc run fixture.gw failed through the payload"
-[ "$got" = "12503" ] || fail "gwc run fixture printed '$got', want 12503"
-echo "run ok: fixture prints 12503, no system cc invoked"
+echo "== embedded: lone gwc runs fixture, cc shims failing"
+got=$(alone_no_cc run selfhost/fixture.gw) \
+    || fail "lone gwc run fixture.gw failed through the embedded payload"
+[ "$got" = "12503" ] || fail "lone gwc run fixture printed '$got', want 12503"
+marker=$(find "$work/payload-cache" -name .gwc-payload-sha256 \
+    | head -n 1)
+[ -n "$marker" ] \
+    || fail "embedded extraction left no SHA-256 marker in the cache"
+echo "run ok: fixture prints 12503, no system cc invoked,"
+echo "  extraction cached at $(dirname "$marker")"
 
-echo "== payload: build and build --static, static result"
-out=$(gwc_no_cc build selfhost/fixture.gw -o "$work/fixture-bin") \
-    || fail "gwc build fixture.gw failed through the payload"
+echo "== embedded: concurrent first builds, fresh cache"
+rm -rf "$work/payload-cache-race"
+for n in 1 2; do
+    ( env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+        PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
+        GW_GWC_PAYLOAD_CACHE="$work/payload-cache-race" \
+        timeout -k 5 "$timeout_s" nice -n 10 \
+        "$work/alone/gwc" build selfhost/fixture.gw \
+            -o "$work/race-bin-$n" \
+        > "$work/race-$n.out" 2>&1 \
+        && "$work/race-bin-$n" >> "$work/race-$n.out" ) &
+done
+wait
+for n in 1 2; do
+    grep -q "(payload)" "$work/race-$n.out" \
+        || { cat "$work/race-$n.out" >&2; fail "concurrent build $n did not report (payload)"; }
+    grep -q "^12503$" "$work/race-$n.out" \
+        || { cat "$work/race-$n.out" >&2; fail "concurrent build $n did not print 12503"; }
+done
+echo "race ok: both first builds extracted and printed 12503"
+
+echo "== embedded: build and build --static, static result"
+out=$(alone_no_cc build selfhost/fixture.gw -o "$work/fixture-bin") \
+    || fail "lone gwc build fixture.gw failed through the embedded payload"
 [ "$out" = "build ok: $work/fixture-bin (payload)" ] \
     || fail "build line was '$out', want payload form"
 got=$(run_bounded "$work/fixture-bin") \
-    || fail "payload-built fixture exited non-zero"
-[ "$got" = "12503" ] || fail "payload-built fixture printed '$got'"
-out=$(gwc_no_cc build --static selfhost/fixture.gw \
+    || fail "embedded-payload-built fixture exited non-zero"
+[ "$got" = "12503" ] || fail "embedded-payload-built fixture printed '$got'"
+out=$(alone_no_cc build --static selfhost/fixture.gw \
     -o "$work/fixture-static") \
-    || fail "gwc build --static failed through the payload"
+    || fail "lone gwc build --static failed through the embedded payload"
 got=$(run_bounded "$work/fixture-static") \
-    || fail "payload --static fixture exited non-zero"
-[ "$got" = "12503" ] || fail "payload --static fixture printed '$got'"
+    || fail "embedded-payload --static fixture exited non-zero"
+[ "$got" = "12503" ] \
+    || fail "embedded-payload --static fixture printed '$got'"
 if command -v readelf > /dev/null 2>&1; then
     if readelf -l "$work/fixture-static" 2>/dev/null \
             | grep -q INTERP; then
-        fail "payload --static binary has PT_INTERP; not static"
+        fail "embedded-payload --static binary has PT_INTERP; not static"
     fi
     echo "static ok: no PT_INTERP in the payload-built binary"
 fi
 echo "build ok: plain and --static both static, both 12503"
 
-echo "== payload: cache hit says (payload, cached)"
+echo "== embedded: cache hit says (payload, cached)"
 out=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
     PATH="$work/shim:$PATH" GW_CACHE_DIR="$work/cache" \
-    timeout -k 5 "$timeout_s" nice -n 10 "$work/gwc" \
+    GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+    timeout -k 5 "$timeout_s" nice -n 10 "$work/alone/gwc" \
     build selfhost/fixture.gw -o "$work/fixture-cached") \
-    || fail "first cached payload build failed"
+    || fail "first cached embedded build failed"
 out=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
     PATH="$work/shim:$PATH" GW_CACHE_DIR="$work/cache" \
-    timeout -k 5 "$timeout_s" nice -n 10 "$work/gwc" \
+    GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+    timeout -k 5 "$timeout_s" nice -n 10 "$work/alone/gwc" \
     build selfhost/fixture.gw -o "$work/fixture-cached") \
-    || fail "second cached payload build failed"
+    || fail "second cached embedded build failed"
 [ "$out" = "build ok: $work/fixture-cached (payload, cached)" ] \
     || fail "cached build line was '$out'"
 
-echo "== payload: globals/GC/sqrt/overflow match the cc output"
+echo "== embedded: globals/GC/sqrt/overflow match the cc output"
 cat > "$work/stress.gw" <<'EOF'
 let keep = ["alpha", "beta", "gamma"]
 fn churn(n: int) -> int {
@@ -142,57 +201,141 @@ want='668890
 alphabetagamma
 12.0
 9223372036854775806'
-got=$(gwc_no_cc run "$work/stress.gw") \
-    || fail "gwc run stress.gw failed through the payload"
+got=$(alone_no_cc run "$work/stress.gw") \
+    || fail "lone gwc run stress.gw failed through the embedded payload"
 [ "$got" = "$want" ] || fail "stress output was '$got'"
 printf 'print(9223372036854775807 + 1)\n' > "$work/ovf.gw"
-if gwc_no_cc run "$work/ovf.gw" > "$work/ovf.out" 2>&1; then
-    fail "overflow program succeeded through the payload"
+if alone_no_cc run "$work/ovf.gw" > "$work/ovf.out" 2>&1; then
+    fail "overflow program succeeded through the embedded payload"
 fi
 grep -q "integer overflow" "$work/ovf.out" \
     || { cat "$work/ovf.out" >&2; fail "overflow did not trap"; }
 echo "stress ok: GC globals, sqrt fallback, overflow trap"
 
+# Flip one byte of a file in place (offset from the start).
+flip_byte() {
+    byte=$(od -An -tu1 -j "$2" -N 1 "$1" | tr -d ' ')
+    printf "\\$(printf '%03o' $((byte ^ 1)))" \
+        | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+echo "== companion: plain gwc beside gwc-payload, corrupt fallbacks"
+mkdir -p "$work/companion"
+cp "$work/plain/gwc" "$work/companion/gwc"
+chmod 755 "$work/companion/gwc"
+mv "$work/gwc-payload" "$work/companion/gwc-payload"
+got=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+    PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
+    GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+    timeout -k 5 "$timeout_s" nice -n 10 \
+    "$work/companion/gwc" run selfhost/fixture.gw) \
+    || fail "companion gwc run fixture.gw failed"
+[ "$got" = "12503" ] || fail "companion run printed '$got'"
+# Corrupt the embedded archive SHA-256 (last footer byte):
+# the embedded payload must be refused with a note and the
+# companion beside the executable used instead.
+cp "$work/alone/gwc" "$work/companion/gwc"
+chmod 755 "$work/companion/gwc"
+size=$(wc -c < "$work/companion/gwc" | tr -d ' ')
+flip_byte "$work/companion/gwc" $((size - 1))
+got=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+    PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
+    GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+    timeout -k 5 "$timeout_s" nice -n 10 \
+    "$work/companion/gwc" run selfhost/fixture.gw \
+    2> "$work/corrupt-sha.err") \
+    || { cat "$work/corrupt-sha.err" >&2; fail "corrupt-SHA gwc did not fall back to the companion"; }
+[ "$got" = "12503" ] || fail "corrupt-SHA fallback printed '$got'"
+grep -q "embedded payload archive does not match its SHA-256" \
+    "$work/corrupt-sha.err" \
+    || { cat "$work/corrupt-sha.err" >&2; fail "corrupt-SHA note missing"; }
+grep -q "falling back to a companion" "$work/corrupt-sha.err" \
+    || { cat "$work/corrupt-sha.err" >&2; fail "corrupt-SHA fallback note missing"; }
+# Tamper with the footer tar length (footer bytes 24..32;
+# the gzip SHA-256 does not cover it): the archive no
+# longer inflates to the claimed length, and with no
+# companion the system cc is next, so the shim fails it.
+mkdir -p "$work/tampered"
+cp "$work/alone/gwc" "$work/tampered/gwc"
+chmod 755 "$work/tampered/gwc"
+size=$(wc -c < "$work/tampered/gwc" | tr -d ' ')
+flip_byte "$work/tampered/gwc" $((size - 64 + 24))
+# A fresh extraction cache, so the tampered length is
+# actually exercised instead of reusing the warm cache
+# (with a warm cache the verified archive SHA-256 alone
+# identifies the extraction, and the length is not read).
+if env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+        PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
+        GW_GWC_PAYLOAD_CACHE="$work/payload-cache-tampered" \
+        timeout -k 5 "$timeout_s" nice -n 10 \
+        "$work/tampered/gwc" run selfhost/fixture.gw \
+        > "$work/tampered.out" 2>&1; then
+    fail "tampered-tar-length gwc succeeded with cc shims failing"
+fi
+grep -q "embedded payload archive does not inflate" \
+    "$work/tampered.out" \
+    || { cat "$work/tampered.out" >&2; fail "tampered inflate note missing"; }
+echo "companion ok: beside-executable payload works, a"
+echo "  corrupt embedded archive falls back to it, and a"
+echo "  tampered one falls back to the system cc"
+
 echo "== payload: GW_GWC_PAYLOAD override, good and bad"
-mkdir -p "$work/elsewhere"
-mv "$work/gwc-payload" "$work/elsewhere/payload"
 got=$(env -u CC -u GW_MUSL_CC \
     PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
-    GW_GWC_PAYLOAD="$work/elsewhere/payload" \
-    timeout -k 5 "$timeout_s" nice -n 10 "$work/gwc" \
-    run selfhost/fixture.gw) \
+    GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+    GW_GWC_PAYLOAD="$work/companion/gwc-payload" \
+    timeout -k 5 "$timeout_s" nice -n 10 \
+    "$work/plain/gwc" run selfhost/fixture.gw) \
     || fail "GW_GWC_PAYLOAD run failed"
 [ "$got" = "12503" ] || fail "GW_GWC_PAYLOAD run printed '$got'"
 if env -u CC -u GW_MUSL_CC \
         PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
-        GW_GWC_PAYLOAD="$work/elsewhere" \
-        timeout -k 5 "$timeout_s" nice -n 10 "$work/gwc" \
-        run selfhost/fixture.gw > "$work/bad.out" 2>&1; then
+        GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+        GW_GWC_PAYLOAD="$work/companion" \
+        timeout -k 5 "$timeout_s" nice -n 10 \
+        "$work/plain/gwc" run selfhost/fixture.gw \
+        > "$work/bad.out" 2>&1; then
     fail "unusable GW_GWC_PAYLOAD was accepted"
 fi
 grep -q "GW_GWC_PAYLOAD" "$work/bad.out" \
     || { cat "$work/bad.out" >&2; fail "bad payload error does not name GW_GWC_PAYLOAD"; }
-mv "$work/elsewhere/payload" "$work/gwc-payload"
 echo "override ok: named payload used, unusable one refused"
 
-echo "== payload: GW_NO_PAYLOAD falls back to cc and says so"
+echo "== payload: GW_NO_PAYLOAD and explicit CC win over embedded"
 if env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
         PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
+        GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
         GW_NO_PAYLOAD=1 \
-        timeout -k 5 "$timeout_s" nice -n 10 "$work/gwc" \
-        run selfhost/fixture.gw > "$work/nopayload.out" 2>&1; then
+        timeout -k 5 "$timeout_s" nice -n 10 \
+        "$work/alone/gwc" run selfhost/fixture.gw \
+        > "$work/nopayload.out" 2>&1; then
     fail "GW_NO_PAYLOAD run succeeded with cc shims failing"
 fi
+grep -q "GW_NO_PAYLOAD is set" "$work/nopayload.out" \
+    || { cat "$work/nopayload.out" >&2; fail "GW_NO_PAYLOAD message missing"; }
 grep -q "system cc is required" "$work/nopayload.out" \
     || { cat "$work/nopayload.out" >&2; fail "fallback message missing"; }
-echo "fallback ok: cc pathway taken, message names the payload"
+if env -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+        PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
+        GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+        CC="$work/shim/cc" \
+        timeout -k 5 "$timeout_s" nice -n 10 \
+        "$work/alone/gwc" run selfhost/fixture.gw \
+        > "$work/explicit-cc.out" 2>&1; then
+    fail "explicit-CC run succeeded through the embedded payload"
+fi
+grep -q "an explicit cc wins over the embedded" \
+    "$work/explicit-cc.out" \
+    || { cat "$work/explicit-cc.out" >&2; fail "explicit-cc note missing"; }
+echo "opt-out ok: GW_NO_PAYLOAD and explicit CC both take"
+echo "  the cc pathway and say so"
 
 echo "== payload: extern library falls back to cc with a note"
 cat > "$work/extern.gw" <<'EOF'
 extern "sqlite3" fn sqlite3_libversion() -> str
 print(sqlite3_libversion())
 EOF
-if gwc_no_cc build "$work/extern.gw" -o "$work/extern-bin" \
+if alone_no_cc build "$work/extern.gw" -o "$work/extern-bin" \
         > "$work/extern.out" 2>&1; then
     fail "extern-library build succeeded through cc shims"
 fi
@@ -202,5 +345,32 @@ grep -q "sqlite3" "$work/extern.out" \
     || { cat "$work/extern.out" >&2; fail "extern fallback does not name the library"; }
 echo "extern ok: payload declines -lsqlite3, cc fallback noted"
 
-echo "check-payload ok: gwc build/run need no system cc with"
-echo "  a gwc-payload beside gwc; static musl results verified"
+echo "== payload: re-embed is deterministic, --strip is plain"
+mkdir -p "$work/reembedded" "$work/stripped"
+run_bounded sh selfhost/payload-embed.sh "$work/alone/gwc" \
+    "$work/companion/gwc-payload" "$work/reembedded/gwc" \
+    > "$work/reembed.log" 2>&1 \
+    || { cat "$work/reembed.log" >&2; fail "re-embed failed"; }
+cmp -s "$work/alone/gwc" "$work/reembedded/gwc" \
+    || fail "re-embedding the same payload changed the gwc bytes"
+run_bounded sh selfhost/payload-embed.sh --strip \
+    "$work/alone/gwc" "$work/stripped/gwc" \
+    > "$work/strip.log" 2>&1 \
+    || { cat "$work/strip.log" >&2; fail "--strip failed"; }
+cmp -s "$work/plain/gwc" "$work/stripped/gwc" \
+    || fail "--strip did not reproduce the plain gwc"
+if env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+        PATH="$work/shim:$PATH" GW_NO_CACHE=1 \
+        GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+        timeout -k 5 "$timeout_s" nice -n 10 \
+        "$work/stripped/gwc" run selfhost/fixture.gw \
+        > "$work/stripped.out" 2>&1; then
+    fail "stripped gwc succeeded with cc shims failing"
+fi
+grep -q "no usable embedded payload" "$work/stripped.out" \
+    || { cat "$work/stripped.out" >&2; fail "stripped fallback message missing"; }
+echo "re-embed ok: byte-identical; --strip ok: plain again"
+
+echo "check-payload ok: one embedded gwc file alone builds"
+echo "  and runs with no system cc; companion, named, and"
+echo "  cc fallbacks verified; static musl results verified"

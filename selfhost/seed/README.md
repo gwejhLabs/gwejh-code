@@ -24,11 +24,11 @@ The two scripts that use it live one directory up:
 
 ## Provenance
 
-- Seed C bytes: 4425311
-- Seed C SHA-256: `fea37872179dc626ef8321478ee69204f3ab5600385886b589d719826d381d56`
-- Seed gzip bytes: 704290
-- Seed gzip SHA-256: `996a23cbdf4c9f176ac244432c030bb103b5eb72172aaae66574c02d85b66a30`
-- Source commit: `b9ec42e61e97d1ce9a0bb0252ec811951ea1b748`
+- Seed C bytes: 4516544
+- Seed C SHA-256: `7d7e08c84d8b00931db7f0b0a12862051f409163928db5fb46c83ac93f293e06`
+- Seed gzip bytes: 716591
+- Seed gzip SHA-256: `0555949ff995b47ee554d14ff4aa604f34c817a054ef273e7fa92ad0db8962dd`
+- Source commit: `32f82f55dcf447edc2a63d1c7a17c812e64c7589`
 
 The seed was produced from the sources at that commit by the
 chain the self-hosting proof already used: the Rust `gw` ran
@@ -56,8 +56,9 @@ only when the `.gw` sources actually change the emission;
 sh selfhost/seed-build.sh          # writes ./gwc
 make seed                          # same, via the Makefile
 sh selfhost/seed-build.sh ./gwc --payload
-                                   # also builds ./gwc-payload/
-                                   # beside ./gwc (see below)
+                                   # also builds the payload and
+                                   # embeds it into ./gwc itself
+                                   # (see below)
 ```
 
 Requirements: `cc` (or `$CC`), `gzip`, `timeout`, `nice`,
@@ -110,18 +111,26 @@ not authenticate the committer.
 Retiring Rust from the bootstrap does not retire `cc`, and
 this document should not pretend otherwise:
 
-- Building `gwc` needs a system C compiler. There is no
-  embedded TinyCC/musl payload in `gwc` (that payload is in
-  the Rust `gw` on Linux x86-64). `gwc build`/`run` need
-  `cc` at use time only when no companion `gwc-payload/`
-  directory sits beside the `gwc` executable (or at
-  `$GW_GWC_PAYLOAD`): with one, they compile through its
-  TinyCC/musl and produce static musl executables with no
-  system cc. `seed-build.sh --payload` builds that
-  directory from `vendor/` (which needs cc, make, and tar
-  once, on the packager's machine) and proves it with
-  failing cc shims; the release `gwc-seed` archive carries
-  it. Without a payload, `--static` needs a static libc or
+- Building `gwc` needs a system C compiler. The plain
+  seed-built `gwc` carries no embedded TinyCC/musl
+  payload: its `build`/`run` need `cc` at use time only
+  when no companion `gwc-payload/` directory sits beside
+  the `gwc` executable (or at `$GW_GWC_PAYLOAD`), and with
+  one they compile through its TinyCC/musl and produce
+  static musl executables with no system cc.
+  `seed-build.sh --payload` instead builds that payload
+  from `vendor/` (which needs cc, make, and tar once, on
+  the packager's machine), embeds it into the single
+  `gwc` file (archive appended after the ELF, SHA-256
+  footer; `selfhost/payload-embed.sh`), and proves a lone
+  copy in an empty directory with failing cc shims; the
+  release `gwc-seed` archive carries that embedded `gwc`,
+  licences and sources inside the payload archive. At use
+  time gwc verifies the archive SHA-256, inflates it in
+  pure Gwejh Code, and extracts it atomically into its
+  payload cache; a corrupt embedded archive falls back to
+  a companion payload, then a system cc, with a note.
+  Without any payload, `--static` needs a static libc or
   a musl cc, and built programs are ordinary dynamic
   executables unless `--static` succeeds.
 - The emitted runtime is Linux-flavoured (it uses

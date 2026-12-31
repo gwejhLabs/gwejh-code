@@ -1,17 +1,21 @@
 #!/bin/sh
-# Build the companion TinyCC/musl payload for gwc, offline,
-# from the vendored source archives in vendor/.
+# Build the TinyCC/musl payload for gwc, offline, from the
+# vendored source archives in vendor/.
 #
 # Usage: sh selfhost/payload-build.sh [OUTPUT_DIR]
 #        (default: ./gwc-payload)
 #
-# gwc has no embedded TinyCC/musl payload like the Rust gw.
-# Instead it looks for a gwc-payload/ directory beside the
-# gwc executable (or at $GW_GWC_PAYLOAD) and, when one is
-# present, `gwc build`/`run` compile the emitted C with the
-# payload's TinyCC against the payload's musl, producing a
-# static musl executable with no system cc involved. This
-# script builds that directory:
+# This directory is the payload in both of its forms: kept
+# beside the gwc executable as a companion gwc-payload/
+# (or named by $GW_GWC_PAYLOAD), or archived and appended
+# to the gwc binary itself by selfhost/payload-embed.sh
+# (what seed-build.sh --payload produces), in which case
+# gwc verifies, inflates, and extracts it into its payload
+# cache at build/run time. Either way `gwc build`/`run`
+# compile the emitted C with the payload's TinyCC against
+# the payload's musl, producing a static musl executable
+# with no system cc involved. This script builds the
+# directory:
 #
 #   gwc-payload/
 #     bin/tcc                  TinyCC, static musl binary
@@ -213,18 +217,31 @@ static int gw_tcc_mul_overflow(long long a, long long b,
 COMPAT_EOF
 
 cat > "$stage/README.md" <<'README_EOF'
-# gwc-payload: companion TinyCC/musl payload for gwc
+# gwc-payload: TinyCC/musl payload for gwc
 
-Keep this directory beside the `gwc` executable (or point
-`GW_GWC_PAYLOAD` at it). When `gwc build`/`run` finds it,
-the emitted C is compiled with `bin/tcc` against the musl
-headers and archives here, producing a static musl
-executable; no system `cc` is needed at use time. Without
-it, gwc falls back to a system `cc` (`$CC`, else `cc`;
-`--static` prefers `$GW_MUSL_CC` / a probed `musl-gcc`).
-`GW_NO_PAYLOAD=1` disables the payload, and an explicit
-`$CC`/`$GW_MUSL_CC` also wins over the payload beside the
-executable. Programs that link a non-libc extern library
+This directory is the payload in both of its forms. Kept
+beside the `gwc` executable (or pointed at by
+`GW_GWC_PAYLOAD`), it is the companion payload. Archived
+and appended to the `gwc` binary by
+`selfhost/payload-embed.sh` -- what `seed-build.sh
+--payload` produces -- it is the embedded payload: gwc
+verifies the archive SHA-256, inflates it, and extracts
+it atomically into its payload cache
+(`$GW_GWC_PAYLOAD_CACHE`, else beside the build cache)
+under a directory named by that SHA-256, marker file
+`.gwc-payload-sha256` included, so one gwc file alone
+needs nothing beside it. When `gwc build`/`run` uses
+either form, the emitted C is compiled with `bin/tcc`
+against the musl headers and archives here, producing a
+static musl executable; no system `cc` is needed at use
+time. The order is `$GW_GWC_PAYLOAD`, an explicit cc, the
+embedded payload, a companion beside the executable, then
+a system `cc` (`$CC`, else `cc`; `--static` prefers
+`$GW_MUSL_CC` / a probed `musl-gcc`). A corrupt embedded
+archive falls back to the companion, then the system cc,
+with a note on stderr. `GW_NO_PAYLOAD=1` disables both
+payload forms, and an explicit `$CC`/`$GW_MUSL_CC` also
+wins over both. Programs that link a non-libc extern library
 (`/* gw-link: NAME */` beyond the musl stubs) fall back to
 the system cc with a note on stderr, because the payload
 cannot provide that library.
@@ -263,6 +280,7 @@ cc, make, and tar:
 
 ```sh
 sh selfhost/payload-build.sh ./gwc-payload
+sh selfhost/payload-embed.sh ./gwc ./gwc-payload ./gwc-embedded
 ```
 
 That verifies `vendor/SHA256SUMS`, builds musl and TinyCC

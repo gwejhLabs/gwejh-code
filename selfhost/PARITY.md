@@ -1,5 +1,39 @@
 # Self-hosting parity inventory
 
+Lane gw181-c (embedded payload, measured 2026-12-31 on
+this lane before the 1.8.1 merge): `gwc` now carries the
+TinyCC/musl payload embedded in the single file when built
+with `seed-build.sh --payload` -- the payload directory
+from `payload-build.sh` archived as a deterministic ustar
+(5,437,440 bytes), gzipped (2,632,375 bytes), and appended
+after the ELF with a 64-byte magic/lengths/SHA-256 footer
+by `payload-embed.sh`; the seed-built embedded gwc is
+4,473,495 bytes (1,841,056 plain). At build/run time gwc
+verifies the archive SHA-256, inflates it with a
+pure-Gwejh-Code puff-style inflate (the emitter subset has
+no `gzip_decompress`), checks CRC-32/ISIZE, and extracts
+atomically into a SHA-256-named payload cache; a corrupt
+embedded archive falls back to a companion `gwc-payload/`,
+then a system cc, with a note. `check-payload.sh` passes:
+one embedded gwc file alone in an empty directory runs,
+builds, and `--static`-builds the fixture at 12503 with
+failing cc shims (static, no PT_INTERP, concurrent first
+extractions included), the companion/named/cc fallbacks,
+`GW_NO_PAYLOAD`, explicit-CC, and extern-library cases
+behave as documented, and re-embedding is byte-identical.
+`seed-build.sh --payload` passes end to end (seed C
+4,516,544 bytes, 716,591 gzipped, fixed point, fixture,
+lone-file payload proof). Still a subset, not 100%
+self-hosting: the embedded payload is an appended archive
+extracted to a cache, not a compiler linked into gwc like
+the Rust `gw` payload; a plain gwc still needs a companion
+payload or a system cc; payload builds get no
+optimization, section garbage collection, or stripping;
+the extraction cache is trusted like the build cache; and
+the seed/payload path is proven on Linux x86-64 only. The
+merged 1.8.0 measurement follows; refresh the seed again
+after merging lanes that also touch `gwc.gw`.
+
 Measured 2026-12-31 on the merged 1.8.0 tree (lanes
 gw180-a driver parity `3392952`, gw180-b Wasm
 future/ptr `55625ac`, gw180-c companion payload

@@ -4,7 +4,10 @@ Version 1.8.0. `selfhost/gwc.gw` is the unified self-hosted subset
 compiler (check + emit + emit-wasm + fmt + pkg local/git/registry
 + full lsp + eval/test/fuzz/signatures/guide/--licenses +
 check --json/--lib + stdin + --version + build/run
-via cc or a companion gwc-payload TinyCC/musl with
+via cc, an embedded TinyCC/musl payload appended to the
+gwc file (seed-build.sh --payload; SHA-256 verified,
+pure-.gw inflate, atomic cache extraction), or a
+companion gwc-payload beside it, with
 --release/--static/--target aarch64/cache; the first binary builds from the
 checked-in C seed with cc + gzip only, no Rust bootstrap);
 `gw` remains the authority. The `.gw` checker agrees with

@@ -4,15 +4,19 @@
 # Usage: sh selfhost/seed-build.sh [OUTPUT] [--payload]
 #        (default OUTPUT: ./gwc)
 #
-# With --payload, the companion TinyCC/musl payload is also
-# built (selfhost/payload-build.sh, from vendor/) into
-# gwc-payload/ beside OUTPUT, and the new gwc must then run
-# and --static-build the fixture with failing cc/gcc/clang
-# shims first on PATH: build/run through the payload need
-# no system cc at use time. Building the payload itself
-# needs cc, make, and tar once, here on the packager's
-# machine. The release workflow's gwc-seed archive is built
-# this way; without --payload nothing changes.
+# With --payload, the TinyCC/musl payload is also built
+# (selfhost/payload-build.sh, from vendor/) and embedded
+# into OUTPUT itself (selfhost/payload-embed.sh appends
+# the payload archive after the ELF), and a lone copy of
+# the result in an empty directory must then run and
+# --static-build the fixture with failing cc/gcc/clang
+# shims first on PATH: build/run through the embedded
+# payload need no system cc and nothing beside gwc at use
+# time. Building the payload itself needs cc, make, and
+# tar once, here on the packager's machine. The release
+# workflow's gwc-seed archive is built this way; without
+# --payload OUTPUT is the plain gwc, which falls back to
+# a companion gwc-payload/ beside it, then a system cc.
 #
 # The seed (selfhost/seed/gwc-seed.c.gz) is the C that gwc emits
 # for selfhost/gwc.gw, stored gzip-compressed with SHA-256 sums
@@ -41,19 +45,22 @@
 #      seed again.
 #   5. The new gwc checks, builds, and runs
 #      selfhost/fixture.gw (expected output 12503).
+#   6. With --payload only: the payload is built and
+#      embedded, and a lone copy in an empty directory
+#      runs and --static-builds the fixture through the
+#      embedded payload with failing cc shims.
 #
 # Only then is OUTPUT replaced (copy to a sibling temporary,
 # then rename), so a failed run leaves a previous OUTPUT
 # untouched.
 #
-# What this does not give you: gwc is not the Rust `gw`. It
-# has no embedded TinyCC/musl payload, so without the
-# companion gwc-payload/ beside it (--payload above) its
-# build/run need a system cc at use time, not just at
-# bootstrap time; its checker/emitter/Wasm stages are the
-# selfhost subsets; and
-# its command names differ (emit, emit-wasm, check prints
-# ok, no --version/eval/test/signatures). The Rust gw stays
+# What this does not give you: gwc is not the Rust `gw`.
+# Without --payload it carries no embedded TinyCC/musl
+# payload, so its build/run need a companion gwc-payload/
+# beside it or a system cc at use time, not just at
+# bootstrap time; with --payload the single OUTPUT file
+# needs neither. Its checker/emitter/Wasm stages are the
+# selfhost subsets. The Rust gw stays
 # the release binary for the platforms that need those; the
 # seed retires Rust from producing a first gwc, which is the
 # step that used to require it. The seed C is also
@@ -203,46 +210,71 @@ got=$(GW_NO_CACHE=1 GW_CACHE_DIR="$work/cache" \
 [ "$got" = "12503" ] || fail "gwc run fixture.gw printed '$got', want 12503"
 echo "fixture ok: check, build, and run all print 12503"
 
-cp "$work/gwc-new" "$out.seed-tmp.$$"
-chmod 755 "$out.seed-tmp.$$"
-mv "$out.seed-tmp.$$" "$out"
-echo "seed-build ok: $out built from the C seed with cc only;" \
-     "fixed point and fixture verified, no Rust invoked"
-
+publish="$work/gwc-new"
 if [ "$want_payload" = 1 ]; then
-    payload_dir=$(dirname "$out")/gwc-payload
-    echo "== payload: build companion payload beside $out"
-    run_bounded sh selfhost/payload-build.sh "$payload_dir" \
+    echo "== payload: build TinyCC/musl payload and embed it"
+    run_bounded sh selfhost/payload-build.sh \
+        "$work/gwc-payload" \
         || fail "payload-build.sh failed"
-    # Proof the payload really replaces the system cc at use
-    # time: failing cc shims first on PATH, no cc overrides,
-    # no cache. readlink (the exe-relative lookup) stays.
-    mkdir -p "$work/cc-shim"
+    run_bounded sh selfhost/payload-embed.sh \
+        "$work/gwc-new" "$work/gwc-payload" \
+        "$work/gwc-embedded" \
+        || fail "payload-embed.sh failed"
+    publish="$work/gwc-embedded"
+    # Proof the embedded payload really replaces the system
+    # cc at use time, from one file alone: the embedded gwc
+    # is the only file in its directory, failing cc shims
+    # sit first on PATH, no cc or payload overrides, no
+    # build cache, and a fresh payload-extraction cache.
+    mkdir -p "$work/alone" "$work/cc-shim"
+    cp "$work/gwc-embedded" "$work/alone/gwc"
+    chmod 755 "$work/alone/gwc"
     for tool in cc gcc clang musl-gcc x86_64-linux-musl-gcc \
             aarch64-linux-musl-gcc; do
-        printf '#!/bin/sh\necho "seed-build FAIL: %s invoked; the payload path must not need a system cc" >&2\nexit 99\n' \
+        printf '#!/bin/sh\necho "seed-build FAIL: %s invoked; the embedded payload must not need a system cc" >&2\nexit 99\n' \
             "$tool" > "$work/cc-shim/$tool"
         chmod +x "$work/cc-shim/$tool"
     done
     got=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
         PATH="$work/cc-shim:$PATH" GW_NO_CACHE=1 \
+        GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
         timeout -k 5 "$timeout_s" nice -n 10 \
-        "$out" run selfhost/fixture.gw) \
-        || fail "gwc run fixture.gw failed through the payload"
+        "$work/alone/gwc" run selfhost/fixture.gw) \
+        || fail "lone gwc run fixture.gw failed through the embedded payload"
     [ "$got" = "12503" ] \
-        || fail "payload gwc run fixture printed '$got', want 12503"
+        || fail "embedded-payload gwc run fixture printed '$got', want 12503"
     env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
         PATH="$work/cc-shim:$PATH" GW_NO_CACHE=1 \
+        GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
         timeout -k 5 "$timeout_s" nice -n 10 \
-        "$out" build --static selfhost/fixture.gw \
+        "$work/alone/gwc" build --static selfhost/fixture.gw \
             -o "$work/fixture-payload" > "$work/payload-build.out" \
-        || fail "gwc build --static failed through the payload"
+        || fail "lone gwc build --static failed through the embedded payload"
     grep -q "(payload)" "$work/payload-build.out" \
-        || { cat "$work/payload-build.out" >&2; fail "payload build did not report (payload)"; }
+        || { cat "$work/payload-build.out" >&2; fail "embedded payload build did not report (payload)"; }
     got=$(run_bounded "$work/fixture-payload") \
-        || fail "payload-built fixture exited non-zero"
+        || fail "embedded-payload-built fixture exited non-zero"
     [ "$got" = "12503" ] \
-        || fail "payload-built fixture printed '$got', want 12503"
-    echo "payload ok: $payload_dir beside $out; run and"
-    echo "  --static build print 12503 with cc shims failing"
+        || fail "embedded-payload-built fixture printed '$got', want 12503"
+    if command -v readelf > /dev/null 2>&1; then
+        if readelf -l "$work/fixture-payload" 2>/dev/null \
+                | grep -q INTERP; then
+            fail "embedded-payload --static binary has PT_INTERP; not static"
+        fi
+    fi
+    echo "payload ok: one gwc file alone in an empty"
+    echo "  directory; run and --static build print 12503"
+    echo "  with cc shims failing, static result verified"
+fi
+
+cp "$publish" "$out.seed-tmp.$$"
+chmod 755 "$out.seed-tmp.$$"
+mv "$out.seed-tmp.$$" "$out"
+echo "seed-build ok: $out built from the C seed with cc only;" \
+     "fixed point and fixture verified, no Rust invoked"
+if [ "$want_payload" = 1 ]; then
+    echo "seed-build ok: $out carries the embedded"
+    echo "  TinyCC/musl payload; no gwc-payload/ beside it"
+    echo "  is needed (a companion there still works as a"
+    echo "  fallback, and GW_NO_PAYLOAD=1 disables both)"
 fi
