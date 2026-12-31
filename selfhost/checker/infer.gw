@@ -121,6 +121,18 @@ fn infer(c: Checker, node: Node) -> str {
         }
         if map_has(c.enums, name) { return name }
         if map_has(c.fns, name) {
+            // Externs are callable only, and a generic function
+            // must be called so its type parameters can be
+            // inferred; neither is a plain value, matching Rust.
+            if map_has(c.externs, name) {
+                check_fail(c, "unknown variable '" + name + "'")
+            }
+            if map_has(c.fn_params, name)
+                && c.fn_params[name] != "" {
+                check_fail(c, "generic function '" + name
+                    + "' must be called so its type parameters "
+                    + "can be inferred")
+            }
             let sig = split(c.fns[name], ";")
             let params: [str] = []
             let i = 1
@@ -435,7 +447,7 @@ fn infer(c: Checker, node: Node) -> str {
                 if ty == "" {
                     ty = builtin_record_field_ty(c, record, field)
                 }
-                if ty != "" { return ty + "?" }
+                if ty != "" { return opt_ty(ty) }
                 c.err_pos = node.pos
                 check_fail(c, "record '" + record
                     + "' has no field '" + field + "' (fields: "
@@ -506,7 +518,7 @@ fn infer(c: Checker, node: Node) -> str {
             if yes_none != no_none {
                 let other = infer(c, node.kids[yes_none ? 2 : 1])
                 if known(other) && !is_optional_ty(other) {
-                    return other + "?"
+                    return opt_ty(other)
                 }
                 return other
             }
@@ -561,6 +573,11 @@ fn infer(c: Checker, node: Node) -> str {
             return check_fn_value_call(c, "function value", callee,
                 node, 1)
         }
+        if known(callee) && !has_type_var_c(c, callee) {
+            c.err_pos = node.kids[0].pos
+            check_fail(c, "cannot call " + display_ty(callee)
+                + "; only a function value")
+        }
         let i = 1
         while i < len(node.kids) {
             infer(c, node.kids[i])
@@ -597,7 +614,7 @@ fn infer(c: Checker, node: Node) -> str {
                 if len(node.kids) != 1 {
                     check_fail(c, "try_recv expects 0 arguments")
                 }
-                return elem + "?"
+                return opt_ty(elem)
             }
             if method == "recv_timeout" {
                 if len(node.kids) != 2 {
@@ -606,7 +623,7 @@ fn infer(c: Checker, node: Node) -> str {
                 }
                 let ty = infer_expect(c, node.kids[1], "int")
                 expect_ty(c, "recv_timeout", "int", ty)
-                return elem + "?"
+                return opt_ty(elem)
             }
             if method == "len" {
                 if len(node.kids) != 1 {
@@ -701,7 +718,7 @@ fn infer(c: Checker, node: Node) -> str {
             if (kind == "opt-method"
                 || word_at(node.text, 2) == "optional")
                 && known(ret) && !is_optional_ty(ret) {
-                return ret + "?"
+                return opt_ty(ret)
             }
             return ret
         }

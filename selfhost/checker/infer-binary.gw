@@ -24,10 +24,11 @@ fn infer_binary(c: Checker, node: Node) -> str {
     if op == "??" {
         if known(a) && !is_optional_ty(a) {
             c.err_pos = node.kids[0].pos
-            check_fail(c, "?? needs an optional on the left, got " + a)
+            check_fail(c, "?? needs an optional on the left, got "
+                + display_ty(a))
         }
         if is_optional_ty(a) {
-            let inner = substr(a, 0, len(a) - 1)
+            let inner = opt_inner(a)
             if known(b) && b != inner && b != a {
                 c.err_pos = node.kids[1].pos
                 check_fail(c, "?? fallback: expected " + inner + " or " + a
@@ -160,7 +161,24 @@ fn check_sig_args(c: Checker, name: str, sig: str,
             want = substr(want, 0, len(want) - 1)
         }
         c.err_pos = node.kids[start + j].pos
-        expect_ty(c, context, subst_map(want, subst), arg_types[j])
+        let want_sub = subst_map(want, subst)
+        if len(gen_params) > 0 && known(want_sub)
+            && known(arg_types[j]) && want_sub != arg_types[j]
+            && !has_type_var_c(c, want_sub) {
+            if check_is_subtype(c, arg_types[j], want_sub) {
+                check_fail(c, context + ": expected " + want_sub
+                    + ", got " + arg_types[j])
+            }
+            if is_array_ty(want_sub) && is_array_ty(arg_types[j])
+                && elem_ty(want_sub) != elem_ty(arg_types[j])
+                && check_is_subtype(c, elem_ty(arg_types[j]),
+                    elem_ty(want_sub)) {
+                check_fail(c, context + ": expected "
+                    + elem_ty(want_sub) + ", got "
+                    + elem_ty(arg_types[j]))
+            }
+        }
+        expect_ty(c, context, want_sub, arg_types[j])
         j += 1
     }
     if parts[0] == "" { return "unknown" }
@@ -192,7 +210,27 @@ fn check_format_call(c: Checker, node: Node) -> str {
         i += 1
     }
     let raw = header_rest(first)
-    let text = len(raw) >= 2 ? substr(raw, 1, len(raw) - 1) : raw
+    let raw_text = len(raw) >= 2 ? substr(raw, 1, len(raw) - 1) : raw
+    // Scan the decoded template, like Rust: an escape inside a
+    // placeholder (\", \n, \\) shows decoded in diagnostics,
+    // and \\ before {{ does not hide the placeholder.
+    let text = ""
+    let ri = 0
+    while ri < len(raw_text) {
+        let ch = substr(raw_text, ri, ri + 1)
+        if ch == "\\" && ri + 1 < len(raw_text) {
+            let esc = substr(raw_text, ri + 1, ri + 2)
+            if esc == "n" { text += "\n" }
+            else if esc == "r" { text += "\r" }
+            else if esc == "t" { text += "\t" }
+            else if esc == "0" { text += chr(0) }
+            else { text += esc }
+            ri += 2
+        } else {
+            text += ch
+            ri += 1
+        }
+    }
     let data = bytes(text)
     let auto = 0
     let scan = 0
@@ -212,11 +250,20 @@ fn check_format_call(c: Checker, node: Node) -> str {
             }
             let inside = substr(text, scan + 1, close)
             let index = auto
+            let index_text = str(auto)
             if inside == "" {
                 auto += 1
             } else {
-                let digits = true
-                let inside_data = bytes(inside)
+                // Rust parses the index as a usize: a leading +
+                // and leading zeros are fine, anything past
+                // u64::MAX is the placeholder-shape error, and a
+                // huge in-range index reports has-no-argument
+                // with its exact digits. Never int() the raw
+                // text: that overflowed on exotic indexes.
+                let digits_text = starts_with(inside, "+")
+                    ? substr(inside, 1, len(inside)) : inside
+                let digits = len(digits_text) > 0
+                let inside_data = bytes(digits_text)
                 let di = 0
                 while di < len(inside_data) {
                     if inside_data[di] < 48
@@ -225,14 +272,40 @@ fn check_format_call(c: Checker, node: Node) -> str {
                     }
                     di += 1
                 }
-                if !digits {
+                let normalized = digits_text
+                while len(normalized) > 1
+                    && substr(normalized, 0, 1) == "0" {
+                    normalized = substr(normalized, 1,
+                        len(normalized))
+                }
+                if digits && len(normalized) == 20 {
+                    let bound = "18446744073709551615"
+                    let bi = 0
+                    while bi < 20 {
+                        let a = bytes(substr(normalized, bi,
+                            bi + 1))[0]
+                        let b = bytes(substr(bound, bi, bi + 1))[0]
+                        if a > b { digits = false }
+                        if a != b { bi = 20 } else { bi += 1 }
+                    }
+                }
+                if !digits || len(normalized) > 20 {
                     check_fail(c, "format placeholder '{" + inside
                         + "}' must be {} or {0}, {1}, ...")
                 }
-                index = int(inside)
+                index_text = normalized
+                index = 0
+                let ni = 0
+                let norm_data = bytes(normalized)
+                while ni < len(norm_data) {
+                    if index <= len(node.kids) {
+                        index = index * 10 + norm_data[ni] - 48
+                    }
+                    ni += 1
+                }
             }
             if index >= len(node.kids) - 1 {
-                check_fail(c, "format placeholder " + str(index)
+                check_fail(c, "format placeholder " + index_text
                     + " has no argument")
             }
             scan = close + 1
@@ -259,6 +332,11 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         if starts_with(local_ty, "fn(") {
             return check_fn_value_call(c, name, local_ty, node, 0)
         }
+        if known(local_ty) && !has_type_var_c(c, local_ty) {
+            c.err_pos = node.pos
+            check_fail(c, "cannot call " + display_ty(local_ty)
+                + "; only a function value")
+        }
         infer_args(c, node, 0, no_wants)
         return "unknown"
     }
@@ -272,9 +350,17 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         if starts_with(arg, "fn() -> ") {
             return "Future[" + substr(arg, 8, len(arg)) + "]"
         }
-        if known(arg) {
-            check_fail(c, "spawn needs a fn() -> T closure, got " + arg)
+        if has_type_var_c(c, arg) {
+            // Inside a generic body the concrete closure type is
+            // only known per instantiation, which Rust checks.
+            return "unknown"
         }
+        // An unknown-typed argument is rejected too, like Rust:
+        // spawn needs a proven fn() -> T closure. (std:retry used
+        // to leak "unknown" here; its result is T! now.)
+        c.err_pos = node.kids[0].pos
+        check_fail(c, "spawn needs a fn() -> T closure, got "
+            + display_ty(arg))
         return "unknown"
     }
     if starts_with(name, "channel[") && ends_with(name, "]") {
@@ -316,7 +402,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         let last = node.kids[len(node.kids) - 1]
         let ty = infer_expect(c, last, "int")
         expect_ty(c, "select_recv timeout_ms", "int", ty)
-        return "(int, " + elem + "?)"
+        return "(int, " + opt_ty(elem) + ")"
     }
     if name == "ok" || name == "err" {
         if len(node.kids) != 1 {
@@ -693,7 +779,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         if name == "is_none" && known(first)
             && !is_optional_ty(first) && !is_result_ty(first) {
             check_fail(c, "is_none expects an optional or result, got "
-                + first)
+                + display_ty(first))
         }
         return builtin_ret(parts[0], arg_types)
     }
@@ -728,7 +814,7 @@ fn builtin_ret(ret: str, args: [str]) -> str {
         return is_array_ty(first) ? elem_ty(first) : "unknown"
     }
     if ret == "@elemopt" {
-        return is_array_ty(first) ? elem_ty(first) + "?" : "unknown"
+        return is_array_ty(first) ? opt_ty(elem_ty(first)) : "unknown"
     }
     if ret == "@minmax" {
         if len(args) > 1 { return first }
@@ -782,7 +868,7 @@ fn builtin_type(name: str, args: [str]) -> str {
         || name == "unique" || name == "append" || name == "slice"
         || name == "concat" { return first }
     if name == "first_opt" || name == "last_opt" {
-        return is_array_ty(first) ? elem_ty(first) + "?" : "unknown"
+        return is_array_ty(first) ? opt_ty(elem_ty(first)) : "unknown"
     }
     if name == "map_keys" { return "[str]" }
     if name == "map_values" {

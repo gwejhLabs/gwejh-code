@@ -1357,24 +1357,82 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                     return emit_fail("format template has an " +
                         "unclosed {")
                 }
-                let inside = substr(raw, i + 1, i + close)
+                let inside_raw = substr(raw, i + 1, i + close)
+                // Diagnostics show the decoded placeholder, like
+                // the checker: {\"} is '{"}', not '{\\"}'.
+                let inside = ""
+                let ii = 0
+                while ii < len(inside_raw) {
+                    let ich = substr(inside_raw, ii, ii + 1)
+                    if ich == "\\" && ii + 1 < len(inside_raw) {
+                        let esc = substr(inside_raw, ii + 1,
+                            ii + 2)
+                        if esc == "n" { inside += "\n" }
+                        else if esc == "r" { inside += "\r" }
+                        else if esc == "t" { inside += "\t" }
+                        else if esc == "0" { inside += chr(0) }
+                        else { inside += esc }
+                        ii += 2
+                    } else {
+                        inside += ich
+                        ii += 1
+                    }
+                }
                 let idx = 0
+                let idx_text = str(auto)
                 if inside == "" {
                     idx = auto
                     auto += 1
                 } else {
-                    for j in range(len(inside)) {
-                        let code = ord(substr(inside, j, j + 1))
+                    // Same index rules as the checker: leading +
+                    // and zeros are fine, past u64::MAX is the
+                    // shape error, huge in-range indexes report
+                    // has-no-argument. int() on the raw text
+                    // overflowed here before.
+                    let digits_text = starts_with(inside, "+")
+                        ? substr(inside, 1, len(inside)) : inside
+                    let digits = len(digits_text) > 0
+                    for j in range(len(digits_text)) {
+                        let code = ord(substr(digits_text, j,
+                            j + 1))
                         if code < 48 || code > 57 {
-                            return emit_fail("format placeholder {" +
-                                inside + "} must be {} or {0}, {1}")
+                            digits = false
                         }
                     }
-                    idx = int(inside)
+                    let normalized = digits_text
+                    while len(normalized) > 1
+                        && substr(normalized, 0, 1) == "0" {
+                        normalized = substr(normalized, 1,
+                            len(normalized))
+                    }
+                    if digits && len(normalized) == 20 {
+                        let bound = "18446744073709551615"
+                        let bi = 0
+                        while bi < 20 {
+                            let a = ord(substr(normalized, bi,
+                                bi + 1))
+                            let b = ord(substr(bound, bi, bi + 1))
+                            if a > b { digits = false }
+                            if a != b { bi = 20 } else { bi += 1 }
+                        }
+                    }
+                    if !digits || len(normalized) > 20 {
+                        return emit_fail("format placeholder {" +
+                            inside + "} must be {} or {0}, {1}")
+                    }
+                    idx_text = normalized
+                    idx = 0
+                    for j in range(len(normalized)) {
+                        if idx <= len(arg_texts) {
+                            idx = idx * 10
+                                + ord(substr(normalized, j, j + 1))
+                                - 48
+                        }
+                    }
                 }
                 if idx >= len(arg_texts) {
                     return emit_fail("format placeholder " +
-                        str(idx) + " has no argument")
+                        idx_text + " has no argument")
                 }
                 if seg != "" {
                     parts = append(parts, format_seg_code(seg))

@@ -1,0 +1,2 @@
+import "std:retry"
+print(spawn(retry(1, 0, 0, fn() -> int! = ok(1))))

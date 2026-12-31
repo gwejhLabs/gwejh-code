@@ -1,0 +1,4 @@
+record Animal { label: str }
+record Dog extends Animal { breed: str }
+fn f[T](x: T, a: Animal) -> T = x
+print(f(1, Dog{label: "x", breed: "y"}))

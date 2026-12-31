@@ -73,6 +73,38 @@ serve+client pair in one Wasm program (needs a second
 thread) and the remaining rejects above. The 1.7.9
 measurement above predates this lane.
 
+Lane gw180-d (base 1.7.9 `1f23f84`): checker/emitter parity
+from a differential probe of edge programs (generics,
+interface, ownership, async, FFI, std; 133 checker programs
+plus emit comparisons). Field access on Channel[T]/Future[T]
+no longer panics the Rust checker (clean E217, `?` on the
+optional form, matching checker.gw). `spawn` rejects an
+unknown-typed argument like Rust (type variables inside a
+generic body stay exempt): std:retry is registered as the
+generic `fn() -> T! -> T!` it is, instead of leaking
+`unknown`, and an optional function type is tracked apart
+from a function returning an optional, so spawn/call/??/
+is_none agree. Generic and extern functions are not plain
+values, generic shape arguments ([T], T?, T!, Box[T], ...)
+and concrete subtype arguments in generic calls are checked
+like Rust, and calling a known non-function is rejected.
+Format templates scan the decoded text in checker.gw and
+emit.gw: `{{`/`}}`, escaped quotes/backslashes and `\0`
+agree, `{+0}`/`{01}` are accepted, and huge indexes report
+has-no-argument (u64::MAX) or the placeholder-shape error
+(past it) instead of overflowing; the Rust checker no longer
+accepts the u64::MAX index through a wrapping `index + 1`.
+Measured on the lane: `make test` passes 140 tests, `sh
+selfhost/check.sh` passes (181 checker error cases, 10
+ok-cases, emit corpus 117 positive cases matching `gw run`
+and 33 reject-invalid cases rejected clearly, emitter fixed
+point stage2.c == stage3.c at 2,484,999 bytes), and `sh
+selfhost/check-tools.sh` passes (LSP diagnostics 181/181).
+Still open: operations on a bare generic type parameter
+(field/method/call/await on T) are only checked per
+instantiation by Rust, and the emitter still rejects an
+optional-function `??` clearly instead of emitting it.
+
 Lane gw179-c (base 1.7.8 `dbd3165`): the self-hosted Wasm
 backend gains the channel scheduler surface --
 `channel.try_recv()`/`recv_timeout(ms)`/`len()` and

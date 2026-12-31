@@ -1,0 +1,1 @@
+print(await spawn(fn() -> int? = 1))

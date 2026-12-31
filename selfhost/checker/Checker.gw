@@ -240,6 +240,31 @@ fn is_optional_ty(ty: str) -> bool {
     return ends_with(ty, "?") && !starts_with(ty, "fn(")
 }
 
+// An optional function type is spelled "(fn(...) -> T)?" inside
+// the checker: plain "fn(...) -> T?" already means a function
+// returning T?, and the two must not be confused (spawn, ??,
+// is_none and calls all treat them differently).
+fn opt_ty(ty: str) -> str {
+    return starts_with(ty, "fn(") ? "(" + ty + ")?" : ty + "?"
+}
+
+fn opt_inner(ty: str) -> str {
+    let inner = substr(ty, 0, len(ty) - 1)
+    if starts_with(inner, "(fn(") && ends_with(inner, ")") {
+        return substr(inner, 1, len(inner) - 1)
+    }
+    return inner
+}
+
+// Display form of a type in diagnostics: the Rust checker
+// spells an optional function "fn(...) -> T?".
+fn display_ty(ty: str) -> str {
+    if starts_with(ty, "(fn(") && ends_with(ty, ")?") {
+        return substr(ty, 1, len(ty) - 2) + "?"
+    }
+    return ty
+}
+
 fn is_result_ty(ty: str) -> bool = ends_with(ty, "!")
 
 // Result types spell T! (error str) or (T, E)! (error E).
@@ -419,8 +444,8 @@ fn unify_ty(c: Checker, pattern: str, got: str,
         return
     }
     if is_optional_ty(pattern) && is_optional_ty(got) {
-        unify_ty(c, substr(pattern, 0, len(pattern) - 1),
-            substr(got, 0, len(got) - 1), params, subst, strict)
+        unify_ty(c, opt_inner(pattern), opt_inner(got),
+            params, subst, strict)
         return
     }
     if is_result_ty(pattern) && is_result_ty(got)
@@ -449,6 +474,12 @@ fn unify_ty(c: Checker, pattern: str, got: str,
             let want_params = check_split_top(substr(pattern, 3,
                 want_arrow - 1))
             let got_params = check_split_top(substr(got, 3, got_arrow - 1))
+            if len(want_params) != len(got_params) {
+                // A shape mismatch: do not bind type parameters
+                // from the return type, so the diagnostic keeps
+                // the T spelling, like Rust.
+                return
+            }
             let i = 0
             while i < len(want_params) && i < len(got_params) {
                 unify_ty(c, want_params[i], got_params[i],
@@ -487,7 +518,7 @@ fn infer_expect(c: Checker, node: Node, want: str) -> str {
             && env_lookup(c, "none") == "" {
             return want
         }
-        let inner = substr(want, 0, len(want) - 1)
+        let inner = opt_inner(want)
         let got = infer_expect(c, node, inner)
         c.err_pos = node.pos
         if got == want || got == inner || check_is_subtype(c, got, inner) {
@@ -530,40 +561,63 @@ fn check_is_subtype(c: Checker, got: str, want: str) -> bool {
 fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
     if !known(want) || !known(got) { return }
     if want == got { return }
-    if has_type_var_c(c, want) || has_type_var_c(c, got) { return }
     if starts_with(want, "fn(") && starts_with(got, "fn(") {
-        // Function types compare part by part; an unknown part
-        // (a lambda return type not scanned yet) matches anything.
+        // Function types compare part by part, so a mismatch
+        // inside (a parameter, or a T!/T? return shape) reports
+        // that part, like the Rust checker. Unknown or type-var
+        // parts match anything through the recursion.
         let want_arrow = index_of(want, " -> ")
         let got_arrow = index_of(got, " -> ")
         if want_arrow > 0 && got_arrow > 0 {
             let want_params = check_split_top(substr(want, 3, want_arrow - 1))
             let got_params = check_split_top(substr(got, 3, got_arrow - 1))
-            let same = len(want_params) == len(got_params)
+            if len(want_params) != len(got_params) {
+                check_fail(c, context + ": expected "
+                    + display_ty(want) + ", got "
+                    + display_ty(got))
+            }
             let i = 0
-            while same && i < len(want_params) {
-                if want_params[i] != got_params[i]
-                    && known(want_params[i]) && known(got_params[i]) {
-                    same = false
-                }
+            while i < len(want_params) {
+                expect_ty(c, context, want_params[i],
+                    got_params[i])
                 i += 1
             }
-            let want_ret = substr(want, want_arrow + 4, len(want))
-            let got_ret = substr(got, got_arrow + 4, len(got))
-            if want_ret != got_ret && known(want_ret)
-                && known(got_ret) {
-                same = false
-            }
-            if same { return }
+            expect_ty(c, context,
+                substr(want, want_arrow + 4, len(want)),
+                substr(got, got_arrow + 4, len(got)))
+            return
         }
     }
+    if has_type_var_c(c, want) {
+        // A generic shape still has to match: [T], {str: T},
+        // (T, int), fn(T) -> int, Box[T], T? and T! all reject a
+        // plain int argument in the Rust checker, even though T
+        // itself is not known yet.
+        let shape_bad = (is_array_ty(want) && !is_array_ty(got))
+            || (is_map_ty(want) && !is_map_ty(got))
+            || (starts_with(want, "(") && ends_with(want, ")")
+                && !(starts_with(got, "(") && ends_with(got, ")")))
+            || (starts_with(want, "fn(") && !starts_with(got, "fn("))
+            || (is_optional_ty(want) && !is_optional_ty(got)
+                && got != "none")
+            || (is_result_ty(want) && !starts_with(want, "fn(")
+                && !is_result_ty(got))
+            || (index_of(want, "[") > 0
+                && strip_generic(want) != strip_generic(got))
+        if shape_bad {
+            check_fail(c, context + ": expected " + display_ty(want)
+                + ", got " + display_ty(got))
+        }
+        return
+    }
+    if has_type_var_c(c, got) { return }
     if check_is_subtype(c, got, want) { return }
     if is_array_ty(want) && is_array_ty(got)
         && check_is_subtype(c, elem_ty(got), elem_ty(want)) { return }
     // Tabel std menulis {str: str}, inferensi menulis {str:str}.
     if replace(want, " ", "") == replace(got, " ", "") { return }
     if got == "none" && is_optional_ty(want) { return }
-    if is_optional_ty(want) && got == substr(want, 0, len(want) - 1) {
+    if is_optional_ty(want) && got == opt_inner(want) {
         return
     }
     if is_result_ty(want) && is_result_ty(got)
@@ -573,5 +627,6 @@ fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
     }
     if is_array_ty(want) && got == "[unknown]" { return }
     if is_map_ty(want) && got == "{str:unknown}" { return }
-    check_fail(c, context + ": expected " + want + ", got " + got)
+    check_fail(c, context + ": expected " + display_ty(want)
+        + ", got " + display_ty(got))
 }
