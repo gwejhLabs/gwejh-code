@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.7.7-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.7.8-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -75,7 +75,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.7.7
+./gw --version  # Gwejh Code 1.7.8
 ```
 
 ## Quick start
@@ -189,7 +189,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.7.7 is an early release aimed at small CLI programs, with
+Version 1.7.8 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -249,9 +249,12 @@ stated plainly so you can decide whether the language fits your program.
   `examples/wasm12.gw`. The self-hosted `gwc emit-wasm`
   additionally covers throw/catch/finally, `bytes` values,
   `type_name`, general externs as `env.<name>` host imports,
-  and `std:http` through host imports; `http_serve`,
-  `now_ms`, `read_file`, rest/async/extern functions as
-  values, and tcp builtins reject clearly there.
+  `std:http` through host imports (`http_serve` runs
+  in-module over the tcp host), and the tcp/clock/fs
+  builtins as `env.<name>` host imports with native
+  signatures and failure values; rest/async/extern
+  functions as values, `select_recv`, and channel
+  scheduler methods reject clearly there.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -260,6 +263,42 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.7.8** — emitter scheduler methods, `select_recv`,
+  Wasm tcp/clock/fs host. The C emitter gains the scheduler
+  methods (`future.ready()` / `future.wait(timeout_ms)`,
+  `channel.try_recv()` / `channel.recv_timeout(timeout_ms)`
+  / `channel.len()`, `yield_now()`), so
+  `examples/scheduler.gw` now emits and matches native, and
+  multi-channel `select_recv(ch1, ch2, ..., timeout_ms) ->
+  (int, T?)` lands native (Rust checker/emit/runtime, a
+  global select cond, no polling) plus in the self-hosted
+  checker and emitter. The Wasm backend gains the
+  tcp/clock/fs builtins as `env.<name>` host imports with
+  native signatures and failure values, `http_serve`
+  in-module over the tcp host, and a real wat-run host
+  (fs/clock sync, tcp through a Python socket daemon).
+  Measured on the merged tree: `make test` 140 tests,
+  `check.sh` passes (145 parser files byte-identical to
+  `gw ast`, 236 checker cases, emit corpus 115 positive
+  cases matching `gw run` byte for byte and 30 rejected
+  clearly, emitter fixed point 2,481,714 bytes),
+  `check-wasm.sh` (14 cases match `gw wasm` byte for byte,
+  22 superset cases match `gw run`, 5 rejected clearly:
+  rest/async/extern functions as values, `ptr_alloc`,
+  `run_cmd`, `select_recv`, channel `try_recv`),
+  `check-tools.sh` (LSP diagnostics 126/126),
+  `check-driver.sh` (9 cases), `check-native.sh` (Rust-free
+  bootstrap, release, cache, runtime marker, static), and
+  parity (44 measured examples pass, 0 rejected, 5
+  skipped, checker agree 49/49) pass, and `check-gwc.sh`
+  reaches the unified fixed point at 4,158,257 bytes with
+  stage1.c matching too. Still a subset, not 100%
+  self-hosting: producing the first `gwc` binary still
+  needs the Rust bootstrap, there is no embedded
+  TinyCC/musl payload, Wasm `select_recv` and channel
+  scheduler methods reject, a serve+client pair in one
+  Wasm program needs a second thread, and host `read_file`
+  throws uncatchably instead of as a gw exception.
 - **1.7.7** — Wasm throw/bytes/host imports, emit `type_name`,
   GC word cache, non-blocking scheduler. The self-hosted Wasm
   backend gains throw/catch/finally (async throws are captured

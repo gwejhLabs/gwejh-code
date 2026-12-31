@@ -1,5 +1,37 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the merged 1.7.8 tree (lane
+gw178-z `7bbaa5e` on the 1.7.7 base `de2f897`, plus the
+`none_ret` rename so emit.gw emits itself and the
+check-tools LSP corpus count): `make test` passes 140
+tests. `sh selfhost/check.sh` passes (lexer ok; parser
+145 files byte-identical to `gw ast`, 5 broken files
+rejected the same; checker 236 cases agree with
+`gw check`; emit corpus 115 positive cases match
+`gw run` byte for byte, 30 negative cases rejected
+clearly; emitter fixed point stage2.c == stage3.c at
+2,481,714 bytes, stage1.c matching as well, stage-3
+probes 4/4). `sh selfhost/check-wasm.sh` passes (14
+cases match `gw wasm` byte for byte, 22 superset cases
+match `gw run`, 5 rejected clearly: rest/async/extern
+functions as values, `ptr_alloc`, `run_cmd`,
+`select_recv`, channel `try_recv`), `sh
+selfhost/check-tools.sh` passes (LSP diagnostics
+126/126), `sh selfhost/check-driver.sh` passes (9
+cases), `sh selfhost/check-native.sh` passes (Rust-free
+bootstrap, release, cache, runtime marker, static), and
+`GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh`
+measures emitter pass=44 reject=0 wrong=0 skip=5 of 44
+measured examples (the scheduler example now passes) and
+checker agree=49 disagree=0. `sh selfhost/check-gwc.sh`
+reaches the unified fixed point (stage2.c == stage3.c,
+4,158,257 bytes, stage1.c matching as well) and B
+checks/builds/runs without Rust. Still a subset, not
+100% self-hosting, and producing the first `gwc` binary
+still needs the Rust bootstrap; the current limits are
+the ones in the 1.7.8 README entry. The lane records
+below fed earlier merges.
+
 Measured 2026-12-31 on the merged 1.7.7 tree (lanes gw177-x
 `0e7e1cc` and gw177-y `e5e5412` on the 1.7.6 base `3ea9ed3`,
 plus the checker scheduler sync): `make test` passes 139
@@ -33,7 +65,7 @@ producing the first `gwc` binary still needs the Rust
 bootstrap; the current limits are the ones in the 1.7.7
 README entry. The lane records below fed earlier merges.
 
-Lane gw178-z (base 1.7.7 `de2f897`, not pushed): the C
+Lane gw178-z (base 1.7.7 `de2f897`): the C
 emitter gains the scheduler methods (`future.ready()`/
 `wait(ms)`, `channel.try_recv()`/`recv_timeout(ms)`/`len()`,
 `yield_now()`; emit-cases/75, `examples/scheduler.gw` now
@@ -53,9 +85,12 @@ rest-fn value, ptr, run_cmd, select_recv, channel try_recv),
 `gw run`, 30 rejected), and the select/scheduler CLI tests
 pass. Still open: Wasm `select_recv` and channel scheduler
 methods (eager channels), a serve+client pair in one Wasm
-program (needs a second thread), host `read_file` throwing
-uncatchably instead of a gw exception, and the full
-check.sh/check-gwc fixed-point rerun on the merged tree.
+program (needs a second thread), and host `read_file`
+throwing uncatchably instead of a gw exception. (The
+full check.sh/check-gwc fixed-point rerun on the merged
+tree is the 1.7.8 measurement above; it first caught a
+local named `none` in chan_helpers, renamed `none_ret`,
+and the check-tools LSP corpus count, now 126.)
 
 Measured 2026-12-31 on the merged 1.7.6 tree (lanes gw176-v
 `c6f4a60` and gw176-w `b1c98af` on the 1.7.5 base `5a37566`;

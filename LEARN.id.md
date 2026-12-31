@@ -2027,3 +2027,25 @@ scheduler non-blocking — `future.ready()` /
 seperti checker Rust. Titik tetap terpadu 4.111.959 byte.
 Tetap subset: binary `gwc` pertama butuh bootstrap Rust dan
 tidak ada payload TinyCC/musl tertanam.
+
+## 68. Versi 1.7.8 — method scheduler emitter, select_recv, host tcp/clock/fs Wasm
+
+Emitter C dapat method scheduler (`future.ready()` /
+`future.wait(timeout_ms)`, `channel.try_recv()` /
+`channel.recv_timeout(timeout_ms)` / `channel.len()`,
+`yield_now()`), jadi `examples/scheduler.gw` ter-emit dan
+cocok native. `select_recv(ch1, ch2, ..., timeout_ms) ->
+(int, T?)` menunggu beberapa channel berelemen sama dalam
+satu panggilan dan mengembalikan indeks asal nilainya
+(`-1`/`none` saat timeout, throw bila semua channel
+tertutup dan kosong), native dan di checker serta emitter
+self-hosted. Backend Wasm dapat builtin tcp/clock/fs
+sebagai import host `env.<nama>` dengan signature dan
+nilai gagal native, `http_serve` di dalam modul di atas
+host tcp, dan host wat-run sungguhan (14 kasus cocok
+`gw wasm`, 22 kasus superset cocok `gw run`, 5 ditolak
+jelas). Korpus emit: 115 kasus positif, 30 ditolak jelas.
+Titik tetap terpadu 4.158.257 byte. Tetap subset: binary
+`gwc` pertama butuh bootstrap Rust, tidak ada payload
+TinyCC/musl tertanam, dan `select_recv` serta method
+scheduler channel di Wasm ditolak.

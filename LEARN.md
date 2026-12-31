@@ -1,3 +1,26 @@
+## Version 1.7.8 — emitter scheduler methods, select_recv, Wasm tcp/clock/fs host
+
+The C emitter gains the scheduler methods
+(`future.ready()` / `future.wait(timeout_ms)`,
+`channel.try_recv()` / `channel.recv_timeout(timeout_ms)`
+/ `channel.len()`, `yield_now()`), so
+`examples/scheduler.gw` emits and matches native.
+`select_recv(ch1, ch2, ..., timeout_ms) -> (int, T?)`
+waits on several same-element channels in one call and
+returns the index a value came from (`-1`/`none` on
+timeout, throw when every channel is closed and drained),
+native and in the self-hosted checker and emitter. The
+Wasm backend gains the tcp/clock/fs builtins as
+`env.<name>` host imports with native signatures and
+failure values, `http_serve` in-module over the tcp host,
+and a real wat-run host (14 cases match `gw wasm`, 22
+superset cases match `gw run`, 5 rejected clearly). Emit
+corpus: 115 positive cases, 30 rejected clearly. Unified
+fixed point 4,158,257 bytes. Still a subset: the first
+`gwc` binary needs the Rust bootstrap, there is no
+embedded TinyCC/musl payload, and Wasm `select_recv` and
+channel scheduler methods reject.
+
 ## Version 1.7.7 — Wasm throw/bytes/host imports, emit type_name, GC word cache, non-blocking scheduler
 
 The self-hosted Wasm backend gains throw/catch/finally

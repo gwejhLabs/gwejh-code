@@ -41,7 +41,7 @@ compiler" and "The Wasm backend").
 | `check-wasm.sh` + `wat-run.py` | 127 + 902 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
 | `check-tools.sh` | 385 | The tools parity script: `gwc fmt`/`pkg`/`lsp` against the Rust commands. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
-| `cases/` | — | 124 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
+| `cases/` | — | 126 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
 
 The import graph inside the directory is a chain, not four separate
 programs: `lexer.gw` imports `lexlib.gw`; `parselib.gw` imports
@@ -174,8 +174,8 @@ column. Diagnostics check the single document alone, like
 the Rust server: imports are not followed and `std:` names
 are not registered, so a name that only collides with an
 imported `std:` module reports nothing. Measured against
-the Rust server over the 124 `cases/*.gw` documents, all
-124 diagnostics match exactly (`check-tools.sh`).
+the Rust server over the 126 `cases/*.gw` documents, all
+126 diagnostics match exactly (`check-tools.sh`).
 
 `check-gwc.sh` proves the chain end to end: stage 0 (Rust) builds
 compiler A; A checks `gwc.gw` and builds it into B (check + emit
@@ -294,12 +294,17 @@ inheritance/interfaces/traits, local/`pkg:`/`std:` imports,
 by-reference capture, inferred lambda returns, string
 indexing/slicing, array slice/spread/comprehensions, rest
 parameters with spread, eager async/spawn/await/channel,
-`sleep_ms`, a libc extern whitelist, `std:queue`, and pure
-`std:http` helpers/router are also covered. Network http,
-unknown externs, bytes values, rest/async/extern functions
-as values, tcp builtins, and everything else outside the
-subset are refused by name, with `error: wasm subset: ...`
-and exit 1.
+`sleep_ms`, a libc extern whitelist, `std:queue`, pure
+`std:http` helpers/router, throw/catch/finally, `bytes`
+values, `type_name`, general externs as `env.<name>` host
+imports, `std:http` through host imports (`http_serve`
+in-module over the tcp host), and the tcp/clock/fs
+builtins as `env.<name>` host imports with native
+signatures and failure values are also covered.
+Rest/async/extern functions as values, `ptr_alloc`,
+`run_cmd`, `select_recv`, channel `try_recv`, and
+everything else outside the subset are refused by name,
+with `error: wasm subset: ...` and exit 1.
 The module shape and host interface match the Rust backend:
 imports `env.print_i64` / `env.print_str` (each `print`
 argument is one host call), an exported memory, exported
@@ -364,16 +369,16 @@ run. A passing run in the current tree prints:
 
 ```text
 selfhost lexer ok
-selfhost parser ok (144 files match gw ast)
+selfhost parser ok (145 files match gw ast)
 selfhost parser rejects 5 broken files, same as gw ast
-selfhost checker ok (229 cases; subset agrees with gw check)
+selfhost checker ok (236 cases; subset agrees with gw check)
 selfhost emit ok (C from emit.gw matches gw run output)
 selfhost emit str? ok (some/none matches gw run, outside subset rejected)
 ```
 
 The script's own messages are in Indonesian; the summary above is
 the literal output. `check.sh` then runs the emit corpus
-(`check-emit.sh`: 113 positive cases, 30 negative) and
+(`check-emit.sh`: 115 positive cases, 30 negative) and
 `bootstrap.sh` (stage 1, the stage-2 fixed point, and stage-3
 probes).
 `sh selfhost/measure-parity.sh` instead measures every `examples/*.gw` file
@@ -393,9 +398,9 @@ every `examples/*.gw` file without an error token; for the examples
 the output is discarded, so this stage proves the lexer survives
 those files, not that every token in them is right.
 
-**Parser: 144 files.** For each file, the output of `parser.gw` and
-the output of `gw ast` must be byte-identical (`cmp`). The 144 are
-the fixture, the 48 files in `examples/`, the 5 files in the two
+**Parser: 145 files.** For each file, the output of `parser.gw` and
+the output of `gw ast` must be byte-identical (`cmp`). The 145 are
+the fixture, the 49 files in `examples/`, the 5 files in the two
 example projects, `guide.gw` and `guide-mini.gw`, and the entry
 `.gw` files in this directory plus the `checker/*.gw`,
 `emit/*.gw`, `wasm/*.gw`, and `tools/*.gw` modules. Files under `game/` are added only
@@ -406,7 +411,7 @@ operator) must be rejected by both parsers; the wording of the two
 errors is not compared. Adding a file to `examples/` raises the
 parser count on its own, because the script globs that directory.
 
-**Checker: 234 cases.** The cases break down as 73 accepted files + 124
+**Checker: 236 cases.** The cases break down as 73 accepted files + 126
 error cases in `cases/` + 37 generated import/std/pkg cases:
 
 - 73 programs both checkers must accept, with `checker.gw`
@@ -419,7 +424,7 @@ error cases in `cases/` + 37 generated import/std/pkg cases:
   only ever imported (`lexlib.gw`, `parselib.gw`, the project
   modules) are not on the list, because `gw check` does not treat
   them as standalone programs either.
-- 124 rejected programs in `cases/. Both checkers must reject
+- 126 rejected programs in `cases/`. Both checkers must reject
   each one, and both messages must contain the core text in the
   matching `.txt` file.
 - 37 cases the script generates under `/tmp/gw-check-import/`:
@@ -446,7 +451,7 @@ same position information.
 for two programs (recursion/`while`/`for`/`print`, and a `str?`
 program) plus one refusal, but the real evidence is
 `check-emit.sh`: every program in `selfhost/emit-cases/*.gw`
-(113 at the time of writing) is emitted, compiled with `cc`, and
+(115 at the time of writing) is emitted, compiled with `cc`, and
 diffed byte for byte against `gw run`, and every program in
 `emit-cases/reject-invalid/` (30) must
 be refused with a clear `error: emit subset:` message.

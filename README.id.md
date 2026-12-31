@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.7.7-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.7.8-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -78,7 +78,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.7.7
+./gw --version  # Gwejh Code 1.7.8
 ```
 
 ## Langsung coba
@@ -192,7 +192,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.7.7 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.7.8 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -205,10 +205,14 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   suspensi kooperatif. Permukaan scheduler non-blocking-nya
   `future.ready()` / `future.wait(timeout_ms)`,
   `channel.try_recv()` / `channel.recv_timeout(timeout_ms)` /
-  `channel.len()`, dan `yield_now()`: poll banyak future/channel
+  `channel.len()`, `yield_now()`, dan
+  `select_recv(ch1, ch2, ..., timeout_ms) -> (int, T?)` yang
+  menunggu beberapa channel berelemen sama dalam satu
+  panggilan dan mengembalikan indeks asal nilainya
+  (`-1`/`none` saat timeout, throw bila semua channel
+  tertutup dan kosong): poll banyak future/channel
   dan blokir hanya sampai deadline berikutnya (lihat
-  `examples/scheduler.gw`). Tetap tidak ada select atas banyak
-  channel dalam satu panggilan, dan task yang tidak pernah
+  `examples/scheduler.gw`). Task yang tidak pernah
   await, sleep, atau yield memegang thread pekerjanya. Nilai
   mutable bersama perlu channel atau sinkronisasi lain.
 - Memori hybrid: alokasi arena plus kolektor penelusur yang
@@ -236,6 +240,14 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   dan pembagian nol atau kunci map yang tidak ada membuat modul
   trap. Sisanya error menyebut konstruksinya; lihat
   `examples/wasm.gw` sampai `examples/wasm12.gw`.
+  `gwc emit-wasm` self-hosted juga mencakup
+  throw/catch/finally, nilai `bytes`, `type_name`, extern
+  umum sebagai import host `env.<nama>`, `std:http` lewat
+  import host (`http_serve` jalan di dalam modul di atas
+  host tcp), dan builtin tcp/clock/fs sebagai import host
+  `env.<nama>`; fungsi rest/async/extern sebagai nilai,
+  `select_recv`, dan method scheduler channel ditolak
+  jelas di sana.
 - Pemeriksaan ownership hanya definite-move, tanpa lifetime:
   `borrow xs` berlaku satu statement dan nilai pinjamannya nilai
   biasa. Variabel yang di-move di satu cabang saja dianggap hidup
@@ -244,6 +256,42 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.7.8** — method scheduler emitter, `select_recv`,
+  host tcp/clock/fs Wasm. Emitter C dapat method scheduler
+  (`future.ready()` / `future.wait(timeout_ms)`,
+  `channel.try_recv()` / `channel.recv_timeout(timeout_ms)`
+  / `channel.len()`, `yield_now()`), jadi
+  `examples/scheduler.gw` sekarang ter-emit dan cocok
+  native, dan `select_recv(ch1, ch2, ..., timeout_ms) ->
+  (int, T?)` multi-channel masuk native (checker/emit/
+  runtime Rust, cond select global, tanpa polling) plus
+  checker dan emitter self-hosted. Backend Wasm dapat
+  builtin tcp/clock/fs sebagai import host `env.<nama>`
+  dengan signature dan nilai gagal native, `http_serve`
+  di dalam modul di atas host tcp, dan host wat-run
+  sungguhan (fs/clock sinkron, tcp lewat daemon socket
+  Python). Terukur pada pohon hasil merge: `make test`
+  140 tes, `check.sh` lulus (145 berkas parser identik
+  byte-per-byte dengan `gw ast`, 236 kasus checker, korpus
+  emit 115 kasus positif cocok `gw run` byte-per-byte dan
+  30 ditolak jelas, titik tetap emitter 2.481.714 byte),
+  `check-wasm.sh` (14 kasus cocok `gw wasm` byte-per-byte,
+  22 kasus superset cocok `gw run`, 5 ditolak jelas:
+  fungsi rest/async/extern sebagai nilai, `ptr_alloc`,
+  `run_cmd`, `select_recv`, `try_recv` channel),
+  `check-tools.sh` (diagnostik LSP 126/126),
+  `check-driver.sh` (9 kasus), `check-native.sh`
+  (bootstrap tanpa Rust, release, cache, marker runtime,
+  static), dan paritas (44 contoh terukur lulus, 0
+  ditolak, 5 dilewati, checker sepakat 49/49) lulus, dan
+  `check-gwc.sh` mencapai titik tetap terpadu 4.158.257
+  byte dengan stage1.c ikut cocok. Tetap subset, bukan
+  self-hosting 100%: binary `gwc` pertama tetap butuh
+  bootstrap Rust, tidak ada payload TinyCC/musl tertanam,
+  `select_recv` dan method scheduler channel di Wasm
+  ditolak, pasangan serve+client dalam satu program Wasm
+  butuh thread kedua, dan `read_file` host throw tak
+  tertangkap alih-alih sebagai exception gw.
 - **1.7.7** — Wasm throw/bytes/import host, emit `type_name`,
   cache kata GC, scheduler non-blocking. Backend Wasm
   self-hosted dapat throw/catch/finally (throw async ditangkap
