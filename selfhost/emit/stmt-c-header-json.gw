@@ -368,7 +368,10 @@ fn c_header_json() -> str {
         "    GwJson *v = gw_json_find(gw_json_doc(text), k);\n" +
         "    if (!v) return fallback;\n" +
         "    if (v->kind == 2) return v->i;\n" +
-        "    if (v->kind == 3) return (long long)v->f;\n" +
+        "    if (v->kind == 3 && isfinite(v->f) &&\n" +
+        "            v->f >= -9223372036854775808.0 &&\n" +
+        "            v->f < 9223372036854775808.0)\n" +
+        "        return (long long)v->f;\n" +
         "    return fallback;\n" +
         "}\n" +
         "static __attribute__((unused)) double gw_json_get_float(const char *text, const char *k, double fallback) {\n" +

@@ -221,8 +221,21 @@ impl Scratch {
             cmd.arg("-DGW_HAVE_OPENSSL");
         }
         cmd.arg(&input).arg(&runtime).arg("-o").arg(&exe);
+        // The OpenSSL declarations in runtime/gw.c are weak, so
+        // a plain -l:libssl.so.3 does not count as needed and
+        // GNU ld --as-needed (the distro default) drops the
+        // library, leaving null weak symbols that segfault on
+        // the first https call. Keep the https libraries.
+        #[cfg(target_os = "linux")]
+        if https {
+            cmd.arg("-Wl,--no-as-needed");
+        }
         for lib in libs {
             cmd.arg(lib_arg(lib));
+        }
+        #[cfg(target_os = "linux")]
+        if https {
+            cmd.arg("-Wl,--as-needed");
         }
         // The runtime itself uses libm (fmod, isnan) under glibc.
         cmd.arg("-lm");
@@ -513,11 +526,12 @@ fn cache_path(source: &str, release: bool, libs: &[String], ffi: bool) -> Option
     // The runtime that will actually be linked: the embedded object
     // on Linux x86-64, the C source everywhere else.
     h = fnv(RUNTIME, h);
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    {
-        h = fnv(RUNTIME_C.as_bytes(), h);
-        h = fnv(RUNTIME_H.as_bytes(), h);
-    }
+    // The C runtime too, on every platform: the ffi/https route
+    // links it through cc even on Linux x86-64, so a runtime or
+    // link-flag fix must not reuse a cached executable.
+    h = fnv(RUNTIME_C.as_bytes(), h);
+    h = fnv(RUNTIME_H.as_bytes(), h);
+    h = fnv(b"https-no-as-needed-1", h);
     h = fnv(&[release as u8, ffi as u8], h);
     for l in libs { h = fnv(l.as_bytes(), h); }
     Some(dir.join(format!("{h:032x}-{}", source.len())))

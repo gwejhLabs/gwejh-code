@@ -1144,6 +1144,15 @@ static int SSL_set_tlsext_host_name(SSL *ssl, const char *name) {
 }
 gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
                         gc_str body, gc_int timeout_ms, gc_int max_bytes) {
+    /* Weak OpenSSL symbols stay null when the program was
+     * linked without libssl (a manual cc of emit-c output);
+     * report that instead of calling through a null pointer. */
+    if (!TLS_client_method || !SSL_CTX_new || !SSL_CTX_free ||
+            !SSL_CTX_set_default_verify_paths || !SSL_CTX_set_verify ||
+            !SSL_new || !SSL_free || !SSL_set_fd || !SSL_ctrl ||
+            !SSL_set1_host || !SSL_connect || !SSL_read ||
+            !SSL_write || !SSL_shutdown)
+        return https_err("https needs libssl (OpenSSL) on the build machine");
     char *url_c = gc_cstr_alloc(url);
     char *method_c = gc_cstr_alloc(method);
     char *headers_c = gc_cstr_alloc(headers);

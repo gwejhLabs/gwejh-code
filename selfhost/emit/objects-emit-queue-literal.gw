@@ -163,6 +163,11 @@ fn std_source_for(path: str) -> str {
     if path == "std:diff" { return std_source_diff() }
     if path == "std:bloom" { return std_source_bloom() }
     if path == "std:trie" { return std_source_trie() }
+    if path == "std:https" { return std_source_https() }
+    if path == "std:time" { return std_source_time() }
+    if path == "std:uuid" { return std_source_uuid() }
+    if path == "std:base32" { return std_source_base32() }
+    if path == "std:jsonpath" { return std_source_jsonpath() }
     return ""
 }
 

@@ -656,5 +656,6 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + c_header_tcp()
     out = out + c_header_enc()
     out = out + c_header_json()
+    out = out + c_header_https()
     return out
 }

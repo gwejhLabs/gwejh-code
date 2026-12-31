@@ -83,6 +83,54 @@ builds get no optimization, section garbage collection,
 or stripping. The lane records that fed earlier merges
 follow.
 
+Lane gw191-examples record (2026-12-31, base `0c1c7ba`, the
+1.8.7 tree; not merged, not released, seed not refreshed):
+example execution parity is now measured for all 49 examples,
+with no skips on a machine that has openssl, python3-ssl, and
+an SDL2 runtime library. `GW_PARITY_TIMEOUT=30 sh
+selfhost/measure-parity.sh` measures emitter pass=49 reject=0
+wrong=0 skip=0 (measured 49) and checker agree=49
+disagree=0. The five former skips run through local fixtures
+only: https.gw against a throwaway-CA local TLS server
+(parity-https-server.py) with only the URL rewritten in a
+scratch copy and SSL_CERT_FILE set, so certificate and
+hostname verification stay on; stdlib.gw with the std:log
+timestamp digits normalized; stdlib2.gw and stdlib3.gw
+against their own 127.0.0.1 servers, sequentially; ffi-sdl.gw
+with the dummy SDL drivers and a scratch libSDL2.so symlink
+to the versioned runtime library. Measuring them exposed
+real emitter gaps, now fixed: std:https, std:time, std:uuid,
+std:base32, and std:jsonpath inline sources (emit/std-extra.gw,
+copied verbatim from the STD_* constants) plus the
+https_request builtin over a dlopened OpenSSL
+(emit/stmt-c-header-https.gw, mirroring runtime/gw.c error
+strings and always-verified TLS); json_* builtins inside a
+closure are no longer read as captures (is_builtin_name is a
+list now, after the || chain outgrew the parser depth limit);
+json_as_int_or/json_as_float_or coerce int/float Json values
+like native, and gw_json_get_int range-checks the float
+truncation. It also exposed a native bug: the weak OpenSSL
+declarations meant GNU ld --as-needed dropped libssl from
+https programs, so the first https call segfaulted through a
+null weak symbol; the backend now links the https libraries
+with --no-as-needed on Linux, runtime/gw.c reports the
+missing-libssl error instead of calling a null pointer, and
+the build cache hashes the C runtime on every platform so a
+cached pre-fix executable is not reused. Emit case
+93-std-extra.gw covers the five modules deterministically
+(https validation errors only, no network). Still unsupported
+in the emitter: std:db, std:task, and std:ai (no example
+imports them); the Wasm backend still refuses
+https/time/uuid/base32/jsonpath. Suites: `cargo test` passes 157 tests, `sh
+selfhost/check-emit.sh` passes (132 positive cases match
+`gw run` exactly, 33 negative cases rejected clearly), and
+`sh selfhost/check.sh` passes (lexer ok; parser 154 files
+byte-identical to `gw ast`, 5 broken files rejected the
+same; checker 381 cases agree; emit corpus as above;
+emitter fixed point stage2.c == stage3.c at 2,715,583
+bytes, stage1.c matching as well), and
+`sh selfhost/check-driver.sh` passes (26 cases).
+
 Lane gw188-parser record (2026-12-31, base `36fd26e`, the
 1.8.5 tree; merged and released in 1.8.7, seed refreshed once at release):
 checker.gw parse failures print the Rust diagnostic line

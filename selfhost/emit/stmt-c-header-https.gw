@@ -1,0 +1,268 @@
+// HTTPS client for the emitted C runtime: the https_request
+// builtin behind std:https, mirroring gc_https_request in
+// runtime/gw.c (always-verified TLS through OpenSSL, dlopened
+// by soname so no -lssl linker symlink is needed). Included
+// in every emitted program like the tcp/json/enc helpers;
+// unused in programs that never call https_request.
+// Not a standalone program (no main).
+
+fn c_header_https() -> str {
+    let out = "" +
+        "/* ---- native HTTPS client (https_request builtin) ---- */\n" +
+        "/* Mirrors gc_https_request in runtime/gw.c: certificate and\n" +
+        " * hostname verification are always on, there is deliberately\n" +
+        " * no insecure option, and the error strings match. OpenSSL is\n" +
+        " * dlopened by soname (like the std:sql sqlite3 shim) so the\n" +
+        " * emitted C needs no -lssl linker symlink; a machine without\n" +
+        " * libssl gets the same error the native build without OpenSSL\n" +
+        " * returns. SSL_CTX_set_default_verify_paths honors the\n" +
+        " * SSL_CERT_FILE / SSL_CERT_DIR environment, which the parity\n" +
+        " * harness uses for its local TLS fixture. */\n" +
+        "typedef struct gw_ssl_ctx_st GwSslCtx;\n" +
+        "typedef struct gw_ssl_st GwSsl;\n" +
+        "typedef struct gw_ssl_method_st GwSslMethod;\n" +
+        "static GwRes gw_https_err(const char *message) {\n" +
+        "    GwRes r; memset(&r, 0, sizeof(r));\n" +
+        "    r.ok = 0; r.es = message; return r;\n" +
+        "}\n" +
+        "#ifndef _WIN32\n" +
+        "static void *gw_https_sym(void *h, const char *name) {\n" +
+        "    return dlsym(h, name);\n" +
+        "}\n" +
+        "#endif\n" +
+        "static GwRes gw_https_request(const char *method, const char *url,\n" +
+        "        const char *headers, const char *body,\n" +
+        "        long long timeout_ms, long long max_bytes) {\n" +
+        "#ifdef _WIN32\n" +
+        "    (void)method; (void)url; (void)headers; (void)body;\n" +
+        "    (void)timeout_ms; (void)max_bytes;\n" +
+        "    return gw_https_err(\n" +
+        "        \"https needs libssl (OpenSSL) on the build machine\");\n"
+    out = out +
+        "#else\n" +
+        "    char host[256];\n" +
+        "    char path[2048];\n" +
+        "    int port = 443;\n" +
+        "    const char *rest = url;\n" +
+        "    if (strncmp(rest, \"https://\", 8) != 0)\n" +
+        "        return gw_https_err(\"url must start with https://\");\n" +
+        "    rest += 8;\n" +
+        "    const char *slash = strchr(rest, '/');\n" +
+        "    const char *host_end = slash ? slash : rest + strlen(rest);\n" +
+        "    const char *colon = memchr(rest, ':', (size_t)(host_end - rest));\n" +
+        "    size_t host_len = colon ? (size_t)(colon - rest)\n" +
+        "                            : (size_t)(host_end - rest);\n" +
+        "    if (host_len == 0 || host_len >= sizeof(host))\n" +
+        "        return gw_https_err(\"bad host in url\");\n" +
+        "    memcpy(host, rest, host_len);\n" +
+        "    host[host_len] = 0;\n" +
+        "    if (colon) port = atoi(colon + 1);\n" +
+        "    snprintf(path, sizeof(path), \"%s\", slash ? slash : \"/\");\n" +
+        "    static void *lib = NULL;\n" +
+        "    static const GwSslMethod *(*p_method)(void) = NULL;\n" +
+        "    static GwSslCtx *(*p_ctx_new)(const GwSslMethod *) = NULL;\n" +
+        "    static void (*p_ctx_free)(GwSslCtx *) = NULL;\n" +
+        "    static int (*p_set_paths)(GwSslCtx *) = NULL;\n" +
+        "    static void (*p_set_verify)(GwSslCtx *, int, void *) = NULL;\n" +
+        "    static GwSsl *(*p_new)(GwSslCtx *) = NULL;\n" +
+        "    static void (*p_free)(GwSsl *) = NULL;\n" +
+        "    static int (*p_set_fd)(GwSsl *, int) = NULL;\n" +
+        "    static long (*p_ctrl)(GwSsl *, int, long, void *) = NULL;\n" +
+        "    static int (*p_set1_host)(GwSsl *, const char *) = NULL;\n"
+    out = out +
+        "    static int (*p_connect)(GwSsl *) = NULL;\n" +
+        "    static int (*p_read)(GwSsl *, void *, int) = NULL;\n" +
+        "    static int (*p_write)(GwSsl *, const void *, int) = NULL;\n" +
+        "    static int (*p_shutdown)(GwSsl *) = NULL;\n" +
+        "    if (!lib) {\n" +
+        "        const char *names[] = { \"libssl.so.3\", \"libssl.so\",\n" +
+        "            \"libssl.3.dylib\", \"libssl.dylib\",\n" +
+        "            \"/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib\",\n" +
+        "            \"/usr/local/opt/openssl@3/lib/libssl.3.dylib\", NULL };\n" +
+        "        for (int i = 0; names[i] && !lib; i++)\n" +
+        "            lib = dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);\n" +
+        "        if (lib) {\n" +
+        "            p_method = (const GwSslMethod *(*)(void))\n" +
+        "                gw_https_sym(lib, \"TLS_client_method\");\n" +
+        "            p_ctx_new = (GwSslCtx *(*)(const GwSslMethod *))\n" +
+        "                gw_https_sym(lib, \"SSL_CTX_new\");\n" +
+        "            p_ctx_free = (void (*)(GwSslCtx *))\n" +
+        "                gw_https_sym(lib, \"SSL_CTX_free\");\n" +
+        "            p_set_paths = (int (*)(GwSslCtx *)) gw_https_sym(lib,\n" +
+        "                \"SSL_CTX_set_default_verify_paths\");\n" +
+        "            p_set_verify = (void (*)(GwSslCtx *, int, void *))\n" +
+        "                gw_https_sym(lib, \"SSL_CTX_set_verify\");\n" +
+        "            p_new = (GwSsl *(*)(GwSslCtx *))\n" +
+        "                gw_https_sym(lib, \"SSL_new\");\n" +
+        "            p_free = (void (*)(GwSsl *))\n" +
+        "                gw_https_sym(lib, \"SSL_free\");\n" +
+        "            p_set_fd = (int (*)(GwSsl *, int))\n" +
+        "                gw_https_sym(lib, \"SSL_set_fd\");\n" +
+        "            p_ctrl = (long (*)(GwSsl *, int, long, void *))\n" +
+        "                gw_https_sym(lib, \"SSL_ctrl\");\n"
+    out = out +
+        "            p_set1_host = (int (*)(GwSsl *, const char *))\n" +
+        "                gw_https_sym(lib, \"SSL_set1_host\");\n" +
+        "            p_connect = (int (*)(GwSsl *))\n" +
+        "                gw_https_sym(lib, \"SSL_connect\");\n" +
+        "            p_read = (int (*)(GwSsl *, void *, int))\n" +
+        "                gw_https_sym(lib, \"SSL_read\");\n" +
+        "            p_write = (int (*)(GwSsl *, const void *, int))\n" +
+        "                gw_https_sym(lib, \"SSL_write\");\n" +
+        "            p_shutdown = (int (*)(GwSsl *))\n" +
+        "                gw_https_sym(lib, \"SSL_shutdown\");\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if (!p_method || !p_ctx_new || !p_ctx_free || !p_set_paths ||\n" +
+        "            !p_set_verify || !p_new || !p_free || !p_set_fd ||\n" +
+        "            !p_ctrl || !p_set1_host || !p_connect || !p_read ||\n" +
+        "            !p_write || !p_shutdown)\n" +
+        "        return gw_https_err(\n" +
+        "            \"https needs libssl (OpenSSL) on the build machine\");\n" +
+        "    char port_text[16];\n" +
+        "    snprintf(port_text, sizeof(port_text), \"%d\", port);\n" +
+        "    struct addrinfo hints, *addrs = NULL;\n" +
+        "    memset(&hints, 0, sizeof(hints));\n" +
+        "    hints.ai_socktype = SOCK_STREAM;\n" +
+        "    hints.ai_family = AF_UNSPEC;\n" +
+        "    if (getaddrinfo(host, port_text, &hints, &addrs) != 0)\n" +
+        "        return gw_https_err(\"dns lookup failed\");\n" +
+        "    int fd = -1;\n" +
+        "    for (struct addrinfo *ai = addrs; ai; ai = ai->ai_next) {\n" +
+        "        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);\n" +
+        "        if (fd < 0) continue;\n"
+    out = out +
+        "#ifdef SO_NOSIGPIPE\n" +
+        "        int yes = 1;\n" +
+        "        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));\n" +
+        "#endif\n" +
+        "        struct timeval tv;\n" +
+        "        tv.tv_sec = (time_t)(timeout_ms / 1000);\n" +
+        "        tv.tv_usec = (suseconds_t)((timeout_ms % 1000) * 1000);\n" +
+        "        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));\n" +
+        "        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));\n" +
+        "        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;\n" +
+        "        close(fd);\n" +
+        "        fd = -1;\n" +
+        "    }\n" +
+        "    freeaddrinfo(addrs);\n" +
+        "    if (fd < 0) return gw_https_err(\"connect failed\");\n" +
+        "    GwSslCtx *ctx = p_ctx_new(p_method());\n" +
+        "    if (!ctx) {\n" +
+        "        close(fd);\n" +
+        "        return gw_https_err(\"tls context failed\");\n" +
+        "    }\n" +
+        "    p_set_verify(ctx, 0x01 /* SSL_VERIFY_PEER */, NULL);\n" +
+        "    p_set_paths(ctx);\n" +
+        "    GwSsl *ssl = p_new(ctx);\n" +
+        "    p_set_fd(ssl, fd);\n" +
+        "    /* SSL_set_tlsext_host_name: SSL_CTRL_SET_TLSEXT_HOSTNAME=55,\n" +
+        "     * TLSEXT_NAMETYPE_host_name=0. */\n" +
+        "    p_ctrl(ssl, 55, 0, (void *)host);\n" +
+        "    p_set1_host(ssl, host);\n" +
+        "    if (p_connect(ssl) != 1) {\n" +
+        "        p_free(ssl);\n"
+    out = out +
+        "        p_ctx_free(ctx);\n" +
+        "        close(fd);\n" +
+        "        return gw_https_err(\n" +
+        "            \"tls handshake or certificate verification failed\");\n" +
+        "    }\n" +
+        "    long long body_len = gw_str_byte_len(body);\n" +
+        "    long long headers_len = gw_str_byte_len(headers);\n" +
+        "    size_t request_cap = strlen(method) + strlen(path) +\n" +
+        "        strlen(host) + (size_t)headers_len + 256;\n" +
+        "    char *request = malloc(request_cap);\n" +
+        "    int request_len = snprintf(request, request_cap,\n" +
+        "        \"%s %s HTTP/1.1\\r\\nHost: %s\\r\\nUser-Agent: GwejhCode\\r\\n\"\n" +
+        "        \"Accept: */*\\r\\nConnection: close\\r\\n\"\n" +
+        "        \"Content-Length: %lld\\r\\n\",\n" +
+        "        method, path, host, body_len);\n" +
+        "    memcpy(request + request_len, headers, (size_t)headers_len);\n" +
+        "    request_len += (int)headers_len;\n" +
+        "    memcpy(request + request_len, \"\\r\\n\", 2);\n" +
+        "    request_len += 2;\n" +
+        "    p_write(ssl, request, request_len);\n" +
+        "    free(request);\n" +
+        "    if (body_len) p_write(ssl, body, (int)body_len);\n" +
+        "    size_t cap = 65536, len = 0;\n" +
+        "    char *response = malloc(cap);\n" +
+        "    for (;;) {\n" +
+        "        if (len == cap) {\n" +
+        "            cap *= 2;\n" +
+        "            response = realloc(response, cap);\n" +
+        "        }\n" +
+        "        int n = p_read(ssl, response + len, (int)(cap - len));\n"
+    out = out +
+        "        if (n <= 0) break;\n" +
+        "        len += (size_t)n;\n" +
+        "        if ((long long)len > max_bytes + 65536) break;\n" +
+        "    }\n" +
+        "    p_shutdown(ssl);\n" +
+        "    p_free(ssl);\n" +
+        "    p_ctx_free(ctx);\n" +
+        "    close(fd);\n" +
+        "    int status = 0;\n" +
+        "    if (len > 12) status = atoi(response + 9);\n" +
+        "    char *body_at = NULL;\n" +
+        "    for (size_t i = 0; i + 4 <= len; i++)\n" +
+        "        if (!memcmp(response + i, \"\\r\\n\\r\\n\", 4)) {\n" +
+        "            body_at = response + i + 4;\n" +
+        "            break;\n" +
+        "        }\n" +
+        "    if (!body_at) {\n" +
+        "        free(response);\n" +
+        "        return gw_https_err(\"bad http response\");\n" +
+        "    }\n" +
+        "    size_t resp_body_len = len - (size_t)(body_at - response);\n" +
+        "    int chunked = 0;\n" +
+        "    for (size_t i = 0; i + 17 < (size_t)(body_at - response); i++)\n" +
+        "        if (!strncasecmp(response + i, \"transfer-encoding:\", 18) &&\n" +
+        "                strcasestr(response + i, \"chunked\") &&\n" +
+        "                strcasestr(response + i, \"chunked\") < body_at)\n" +
+        "            chunked = 1;\n" +
+        "    char *decoded = body_at;\n" +
+        "    size_t decoded_len = resp_body_len;\n" +
+        "    if (chunked) {\n"
+    out = out +
+        "        decoded = malloc(resp_body_len + 1);\n" +
+        "        decoded_len = 0;\n" +
+        "        char *at = body_at, *end = response + len;\n" +
+        "        while (at < end) {\n" +
+        "            char *line_end = strstr(at, \"\\r\\n\");\n" +
+        "            if (!line_end) break;\n" +
+        "            long chunk = strtol(at, NULL, 16);\n" +
+        "            if (chunk <= 0) break;\n" +
+        "            at = line_end + 2;\n" +
+        "            if (at + chunk > end) chunk = end - at;\n" +
+        "            memcpy(decoded + decoded_len, at, (size_t)chunk);\n" +
+        "            decoded_len += (size_t)chunk;\n" +
+        "            at += chunk + 2;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if ((long long)decoded_len > max_bytes) {\n" +
+        "        if (chunked) free(decoded);\n" +
+        "        free(response);\n" +
+        "        return gw_https_err(\"response too large\");\n" +
+        "    }\n" +
+        "    if (status < 200 || status >= 300) {\n" +
+        "        char *message = malloc(128);\n" +
+        "        snprintf(message, 128, \"https status %d\", status);\n" +
+        "        if (chunked) free(decoded);\n" +
+        "        free(response);\n" +
+        "        return gw_https_err(message);\n" +
+        "    }\n" +
+        "    char *out = malloc(decoded_len + 1);\n" +
+        "    memcpy(out, decoded, decoded_len);\n" +
+        "    out[decoded_len] = 0;\n"
+    out = out +
+        "    if (chunked) free(decoded);\n" +
+        "    free(response);\n" +
+        "    GwRes r; memset(&r, 0, sizeof(r));\n" +
+        "    r.ok = 1;\n" +
+        "    r.s = gw_str_finish(out, (long long)decoded_len);\n" +
+        "    return r;\n" +
+        "#endif\n" +
+        "}\n"
+    return out
+}
