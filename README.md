@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.7.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.8.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -99,7 +99,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.7.9
+./gw --version  # Gwejh Code 1.8.0
 ```
 
 ## Quick start
@@ -213,7 +213,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.7.9 is an early release aimed at small CLI programs, with
+Version 1.8.0 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -278,9 +278,10 @@ stated plainly so you can decide whether the language fits your program.
   builtins as `env.<name>` host imports with native
   signatures and failure values, the channel scheduler
   methods and `select_recv`, and a catchable host
-  `read_file` throw; rest-function values, `ptr_alloc`,
-  `run_cmd`, and `future.ready()`/`wait(ms)` reject
-  clearly there.
+  `read_file` throw, `future.ready()`/`wait(ms)`, and
+  the `ptr` builtins over linear memory;
+  rest-function values, printing a `ptr`, and
+  `run_cmd` reject clearly there.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -289,6 +290,53 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.8.0** — driver parity, companion payload, Wasm
+  future/ptr, checker/emitter parity. `gwc --version`
+  and `-V` match `gw` byte for byte, plain `gwc check`
+  is silent on success with the `file:line:column`
+  diagnostic on stderr, `run`/`build` read stdin, and
+  `build --target aarch64` mirrors `gw` (toolchain
+  search, static stripped link, AArch64 ELF verified
+  before publishing, no build cache). A companion
+  `gwc-payload/` directory beside `gwc` (or
+  `$GW_GWC_PAYLOAD`, built by
+  `selfhost/payload-build.sh` from `vendor/`) lets
+  build/run compile through its TinyCC against its musl
+  with no system cc at use time, always a static musl
+  binary; an explicit `$CC`/`$GW_MUSL_CC` wins over the
+  beside-executable payload, `$GW_NO_PAYLOAD=1`
+  disables it, and a non-libc extern library falls back
+  to the system cc with a note. The Wasm backend gains
+  `future.ready()`/`wait(ms)` and the `ptr` builtins
+  over linear memory (printing a `ptr` stays refused).
+  The checker/emitter close the spawn-unknown,
+  Channel/Future field, optional-function, generic
+  shape/subtype argument, and format-escape gaps, and
+  the Rust checker no longer panics on Channel/Future
+  field access. Measured on the merged tree: `make
+  test` 140 tests, `check.sh` passes (151 parser files
+  byte-identical to `gw ast`, 5 broken files rejected
+  the same, 301 checker cases, emit corpus 117 positive
+  cases matching `gw run` byte for byte and 33 rejected
+  clearly, emitter fixed point 2,484,999 bytes),
+  `check-wasm.sh` (14 cases match `gw wasm` byte for
+  byte, 26 superset cases match `gw run`, 1 host-throw
+  case caught in-module, 3 rejected clearly:
+  rest-function values, printing a `ptr`, `run_cmd`),
+  `check-tools.sh` (LSP diagnostics 181/181),
+  `check-driver.sh` (23 cases), `check-gwc.sh` unified
+  fixed point 4,425,311 bytes, `check-payload.sh`
+  (payload build/run with failing cc shims, static musl
+  verified), `make seed-check` (seed C 4,425,311 bytes,
+  704,290 gzipped, fixed point, self-build, fixture
+  12503, no Rust invoked), and parity (44 measured
+  examples pass, 0 rejected, 0 wrong, 5 skipped,
+  checker agree 49/49). Still a subset, not 100%
+  self-hosting: the payload is a companion directory,
+  not embedded in `gwc`, and payload builds get no
+  optimization or stripping; a serve+client pair in one
+  Wasm program needs a second thread; the remaining
+  rejects are recorded in `selfhost/PARITY.md`.
 - **1.7.9** — driver parity, checker parity, Wasm channel
   scheduler, Rust-free seed bootstrap. `gwc` now mirrors the
   `gw` driver surface: `eval` (last value printed), `test`,

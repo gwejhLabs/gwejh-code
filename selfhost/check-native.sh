@@ -66,7 +66,7 @@ run_bounded "$old" build selfhost/gwc.gw -o "$work/gwc-new" \
 [ -x "$work/gwc-new" ] || fail "new gwc missing after bootstrap build"
 run_bounded "$work/gwc-new" check selfhost/gwc.gw > "$work/check.out" 2>&1 \
     || { cat "$work/check.out" >&2; fail "new gwc rejects gwc.gw"; }
-grep -qx ok "$work/check.out" || fail "new gwc check gwc.gw did not print ok"
+[ ! -s "$work/check.out" ] || fail "new gwc check gwc.gw was not silent"
 echo "bootstrap ok: new gwc built and checks its own source"
 
 # cc wrapper counts invocations for the cache proof.

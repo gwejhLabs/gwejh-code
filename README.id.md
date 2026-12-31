@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.7.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.8.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -100,7 +100,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.7.9
+./gw --version  # Gwejh Code 1.8.0
 ```
 
 ## Langsung coba
@@ -214,7 +214,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.7.9 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.8.0 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -267,9 +267,11 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   umum sebagai import host `env.<nama>`, `std:http` lewat
   import host (`http_serve` jalan di dalam modul di atas
   host tcp), dan builtin tcp/clock/fs sebagai import host
-  `env.<nama>`; fungsi rest/async/extern sebagai nilai,
-  `select_recv`, dan method scheduler channel ditolak
-  jelas di sana.
+  `env.<nama>`, method scheduler channel dan
+  `select_recv`, `future.ready()`/`wait(ms)`, dan
+  builtin `ptr` di atas linear memory; fungsi
+  rest/async/extern sebagai nilai, mencetak `ptr`, dan
+  `run_cmd` ditolak jelas di sana.
 - Pemeriksaan ownership hanya definite-move, tanpa lifetime:
   `borrow xs` berlaku satu statement dan nilai pinjamannya nilai
   biasa. Variabel yang di-move di satu cabang saja dianggap hidup
@@ -278,6 +280,35 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.8.0** — paritas driver, payload pendamping, Wasm
+  future/ptr, paritas checker/emitter. `gwc --version`
+  dan `-V` cocok dengan `gw` byte-per-byte, `gwc check`
+  biasa diam saat sukses dengan diagnostik
+  `file:line:column` di stderr, `run`/`build` membaca
+  stdin, dan `build --target aarch64` meniru `gw`.
+  Direktori pendamping `gwc-payload/` di samping `gwc`
+  (atau `$GW_GWC_PAYLOAD`) membuat build/run memakai
+  TinyCC dan musl-nya tanpa cc sistem, selalu binary
+  musl statis; `$CC`/`$GW_MUSL_CC` eksplisit menang,
+  `$GW_NO_PAYLOAD=1` menonaktifkannya, dan library
+  extern non-libc jatuh ke cc sistem dengan catatan.
+  Backend Wasm mendapat `future.ready()`/`wait(ms)` dan
+  builtin `ptr` di atas linear memory (mencetak `ptr`
+  tetap ditolak). Terukur: `make test` 140 tes,
+  `check.sh` lulus (151 berkas parser identik
+  byte-per-byte, 301 kasus checker, korpus emit 117
+  positif dan 33 ditolak jelas, titik tetap emitter
+  2.484.999 byte), `check-wasm.sh` (14 cocok `gw wasm`,
+  26 superset cocok `gw run`, 1 host-throw tertangkap,
+  3 ditolak jelas), `check-tools.sh` (diagnostik LSP
+  181/181), `check-driver.sh` (23 kasus),
+  `check-gwc.sh` titik tetap terpadu 4.425.311 byte,
+  `check-payload.sh` lulus tanpa cc sistem, `make
+  seed-check` lulus (seed C 4.425.311 byte, 704.290
+  ter-gzip), dan paritas 44 lulus / 0 salah / checker
+  sepakat 49/49. Masih subset, bukan self-hosting
+  100%: payload berupa direktori pendamping, bukan
+  tertanam di `gwc`.
 - **1.7.9** — paritas driver, paritas checker, scheduler
   channel Wasm, bootstrap seed tanpa Rust. `gwc` sekarang
   meniru permukaan driver `gw`: `eval` (nilai terakhir

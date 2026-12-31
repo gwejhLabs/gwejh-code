@@ -112,7 +112,7 @@ run_bounded "$cc" -O1 -w -o "$work/gwc-candidate" "$work/candidate.c" -lm \
     || fail "cc failed to build the candidate C"
 run_bounded "$work/gwc-candidate" check selfhost/gwc.gw > "$work/check.out" 2>&1 \
     || { cat "$work/check.out" >&2; fail "candidate gwc rejects gwc.gw"; }
-grep -qx ok "$work/check.out" || fail "candidate check gwc.gw did not print ok"
+[ ! -s "$work/check.out" ] || fail "candidate check gwc.gw was not silent"
 run_bounded "$work/gwc-candidate" emit selfhost/gwc.gw > "$work/regen.c" 2> "$work/emit2.err" \
     || { cat "$work/emit2.err" >&2; fail "candidate gwc failed to emit gwc.gw"; }
 cmp -s "$work/candidate.c" "$work/regen.c" \

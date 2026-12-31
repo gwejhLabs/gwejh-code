@@ -1,5 +1,65 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the merged 1.8.0 tree (lanes
+gw180-a driver parity `3392952`, gw180-b Wasm
+future/ptr `55625ac`, gw180-c companion payload
+`f0dbb29`, gw180-d checker/emitter parity `c6e18f6`,
+merged at `b9ec42e`, plus the silent-check script fixes,
+the 1.8.0 version bump, and the seed refresh in the same
+commit as the source changes it embeds, so the seed
+provenance commit recorded in `selfhost/seed/README.md`
+is the merge parent `b9ec42e`): `make test` passes 140
+tests. `sh selfhost/check.sh` passes (lexer ok; parser
+151 files byte-identical to `gw ast`, 5 broken files
+rejected the same; checker 301 cases agree with
+`gw check` -- 83 accepted, 181 error cases, 37 generated
+import/std/pkg cases; emit corpus 117 positive cases
+match `gw run` byte for byte, 33 negative cases rejected
+clearly; emitter fixed point stage2.c == stage3.c at
+2,484,999 bytes, stage1.c matching as well, stage-3
+probes 4/4). `sh selfhost/check-wasm.sh` passes (14
+cases match `gw wasm` byte for byte, 26 superset cases
+match `gw run`, 1 host-throw case caught in-module, 3
+rejected clearly: rest-function values, printing a
+`ptr`, `run_cmd`). `sh selfhost/check-tools.sh` passes
+(fmt/pkg corpora, LSP diagnostics 181/181). `sh
+selfhost/check-driver.sh` passes (23 cases; `--version`
+and `-V` match `gw` byte for byte, plain `check` is
+silent on success with the `file:line:column` diagnostic
+on stderr, stdin `run`/`build`, and `build --target
+aarch64` produces a verified AArch64 ELF with no cache
+and the `gw` target/toolchain errors). `sh
+selfhost/check-gwc.sh` reaches the unified fixed point
+(stage2.c == stage3.c, 4,425,311 bytes, stage1.c
+matching as well) and B checks/builds/runs without
+Rust. `sh selfhost/check-payload.sh ./gwc` passes: with
+a `gwc-payload/` beside `gwc` (or `$GW_GWC_PAYLOAD`),
+build/run compile through its TinyCC against its musl
+with failing system-cc shims -- always a static musl
+binary, no system cc at use time; an explicit
+`$CC`/`$GW_MUSL_CC` wins over the beside-executable
+payload, `$GW_NO_PAYLOAD=1` disables it, an unusable
+`$GW_GWC_PAYLOAD` is a hard error, and a non-libc extern
+library falls back to the system cc with a note.
+`GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh`
+measures emitter pass=44 reject=0 wrong=0 skip=5 of 44
+measured examples and checker agree=49 disagree=0.
+`make seed` and `make seed-check` pass (seed sums
+verified, seed C 4,425,311 bytes / 704,290 gzipped,
+cc-only build under failing gw/cargo/rustc/rustup
+shims, fixed point byte-identical, self-build, fixture
+12503, no Rust invoked). Still a subset, not 100%
+self-hosting: the payload is a companion directory, not
+embedded in `gwc` like the Rust `gw` payload on Linux
+x86-64, and payload builds get no optimization, section
+garbage collection, or stripping (TinyCC has none); a
+serve+client pair in one Wasm program needs a second
+thread; operations on a bare generic type parameter are
+only checked per instantiation by Rust, and the emitter
+still rejects an optional-function `??` clearly instead
+of emitting it; the seed path is proven on Linux only.
+The lane records and the 1.7.9 measurement follow.
+
 Measured 2026-12-31 on the merged 1.7.9 tree (lanes
 gw179-a driver parity `104d25e`, gw179-b checker parity
 `1a7f07a`, gw179-c Wasm channel scheduler `66f0302`,

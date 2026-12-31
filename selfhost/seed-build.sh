@@ -167,7 +167,7 @@ run_bounded "$cc" $cflags -w -o "$work/gwc-seed" "$work/gwc-seed.c" -lm \
 echo "== fixed point: gwc-seed checks and re-emits gwc.gw"
 run_bounded "$work/gwc-seed" check selfhost/gwc.gw > "$work/check.out" 2>&1 \
     || { cat "$work/check.out" >&2; fail "gwc-seed rejects selfhost/gwc.gw"; }
-grep -qx ok "$work/check.out" || fail "gwc-seed check gwc.gw did not print ok"
+[ ! -s "$work/check.out" ] || fail "gwc-seed check gwc.gw was not silent"
 run_bounded "$work/gwc-seed" emit selfhost/gwc.gw > "$work/regen.c" 2> "$work/emit.err" \
     || { cat "$work/emit.err" >&2; fail "gwc-seed failed to emit gwc.gw"; }
 cmp -s "$work/gwc-seed.c" "$work/regen.c" \
@@ -181,7 +181,7 @@ GW_NO_CACHE=1 GW_CACHE_DIR="$work/cache" \
 [ -x "$work/gwc-new" ] || fail "new gwc missing after self-build"
 run_bounded "$work/gwc-new" check selfhost/gwc.gw > "$work/check2.out" 2>&1 \
     || { cat "$work/check2.out" >&2; fail "new gwc rejects selfhost/gwc.gw"; }
-grep -qx ok "$work/check2.out" || fail "new gwc check gwc.gw did not print ok"
+[ ! -s "$work/check2.out" ] || fail "new gwc check gwc.gw was not silent"
 run_bounded "$work/gwc-new" emit selfhost/gwc.gw > "$work/regen2.c" 2> "$work/emit2.err" \
     || { cat "$work/emit2.err" >&2; fail "new gwc failed to emit gwc.gw"; }
 cmp -s "$work/gwc-seed.c" "$work/regen2.c" \
@@ -191,7 +191,7 @@ echo "self-build ok: new gwc checks gwc.gw and re-emits the seed C"
 echo "== fixture: new gwc checks, builds, and runs fixture.gw"
 run_bounded "$work/gwc-new" check selfhost/fixture.gw > "$work/fixture-check.out" 2>&1 \
     || { cat "$work/fixture-check.out" >&2; fail "new gwc rejects fixture.gw"; }
-grep -qx ok "$work/fixture-check.out" || fail "new gwc check fixture.gw did not print ok"
+[ ! -s "$work/fixture-check.out" ] || fail "new gwc check fixture.gw was not silent"
 GW_NO_CACHE=1 GW_CACHE_DIR="$work/cache" \
     run_bounded "$work/gwc-new" build selfhost/fixture.gw -o "$work/fixture-bin" \
     || fail "new gwc cannot build fixture.gw"

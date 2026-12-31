@@ -1,13 +1,14 @@
 # Gwejh Code — agent skill
 
-Version 1.7.9. `selfhost/gwc.gw` is the unified self-hosted subset
+Version 1.8.0. `selfhost/gwc.gw` is the unified self-hosted subset
 compiler (check + emit + emit-wasm + fmt + pkg local/git/registry
 + full lsp + eval/test/fuzz/signatures/guide/--licenses +
-check --json/--lib + stdin + build/run via cc with
---release/--static/cache; the first binary builds from the
+check --json/--lib + stdin + --version + build/run
+via cc or a companion gwc-payload TinyCC/musl with
+--release/--static/--target aarch64/cache; the first binary builds from the
 checked-in C seed with cc + gzip only, no Rust bootstrap);
 `gw` remains the authority. The `.gw` checker agrees with
-`gw check` on the measured corpus (280 `check.sh` cases,
+`gw check` on the measured corpus (301 `check.sh` cases,
 151 parser files),
 including the non-blocking scheduler methods
 (`future.ready()`/`wait(ms)`, `channel.try_recv()`/
@@ -18,7 +19,7 @@ and `select_recv` included; dynamic regex
 family over the embedded native NFA/Pike core, runtime/const
 NUL strings, `Json.obj`/`{str: Json}` aliasing, FFI concrete
 generic records with scalar fields, JSON, `std:http`, and
-`type_name` included; emit corpus 115 positive / 30
+`type_name` included; emit corpus 117 positive / 33
 rejected), the Wasm subset covers records, generics,
 inheritance/interfaces/traits, imports, enums, maps,
 optionals, results, tuples, `match`, closures with
@@ -31,9 +32,10 @@ over the tcp host), and the tcp/clock/fs builtins as
 `env.<name>` host imports with native signatures and failure
 values, the channel scheduler methods and `select_recv`,
 and a catchable host `read_file` throw (rest-function
-values, `ptr_alloc`, `run_cmd`, and `future.ready()`/
-`wait(ms)` refused), and LSP diagnostics match the Rust
-server on 164/164 measured cases. Chunk-list string building and a
+values, printing a `ptr`, and `run_cmd` refused;
+`future.ready()`/`wait(ms)` and the `ptr` builtins
+included), and LSP diagnostics match the Rust
+server on 181/181 measured cases. Chunk-list string building and a
 hash map index cut emitting `gwc.gw` to about 41 s and
 checking it to about 18 s on the lab VPS. `_` is a reusable
 discard, non-void fall-through is E209, Wasm maps accept
