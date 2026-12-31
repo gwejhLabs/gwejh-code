@@ -1,7 +1,8 @@
 // Part of the self-hosting Wasm backend (expr group): type
 // call inference over the parselib.gw tree: builtins, user
 // functions, methods are in expr-infer.gw, and closure calls.
-// Inference is pure (it registers no literals or helpers) and
+// Inference registers no literals or helpers (see the memo
+// note in expr-infer.gw) and
 // takes a wanted type so a none or an ok/err can take its type
 // from context. Anything outside the subset is refused by
 // name. Not a standalone program (no main).

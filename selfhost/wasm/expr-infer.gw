@@ -1,6 +1,9 @@
 // Part of the self-hosting Wasm backend (expr group): type
-// inference over the parselib.gw tree. Inference is pure (it
-// registers no literals or helpers) and takes a wanted type so
+// inference over the parselib.gw tree. Inference registers no
+// literals or helpers; its only effects are generic
+// instantiation (itself deduped by concrete name) and lambda
+// return resolution, so successful results are memoized in
+// wasm_infer below. It takes a wanted type so
 // an empty array or map literal, a none, an ok/err, a choose
 // branch, or an append can take its type from context, as in
 // the Rust backend. A value of type T also fits a wanted T?
@@ -630,8 +633,50 @@ want: str) -> str {
     return wasm_fail("expression " + kind)
 }
 
+// The structural key of a node subtree: kind, length-prefixed
+// text, and the keys of the kids. The source position is not
+// part of it, on purpose: imported files restart positions
+// and generic clones keep the template position, so a
+// position cannot identify a node, while two subtrees with
+// the same structure under the same bindings and wanted type
+// always infer the same type.
+fn wasm_infer_node_key(node: Node) -> str {
+    let key = node.kind + " " + str(len(node.text)) + ":" +
+        node.text + "("
+    for kid in node.kids {
+        key += wasm_infer_node_key(kid) + ";"
+    }
+    return key + ")"
+}
+
+// Memoized inference, keyed by the scope fingerprint, the
+// enclosing return type (a try reads it), the resolved wanted
+// type text, and the node structure, the way the C emitter
+// memoizes collect_signature by type text. Without it a
+// nested generic call is exponential: resolving the generic
+// target infers each argument to unify its type parameters,
+// then checking the call arguments infers the same argument
+// again, so every nesting level doubles the work. A failure
+// exits inside wasm_fail, so only successes are cached, and
+// a cache hit skips no registration a first inference did
+// not already make (instantiations dedupe by concrete name
+// and keep their E216 caps on every new one).
 fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
     let wanted = wasm_resolve_type(ctx, want)
+    let key = wasm_scope_key(ctx) + "|" +
+        str(len(ctx.ret_type)) + ":" + ctx.ret_type + "|" +
+        str(len(wanted)) + ":" + wanted + "|" +
+        wasm_infer_node_key(node)
+    if map_has(ctx.infer_memo, key) {
+        return ctx.infer_memo[key]
+    }
+    let got = wasm_infer_wanted(ctx, node, wanted)
+    ctx.infer_memo[key] = got
+    return got
+}
+
+fn wasm_infer_wanted(ctx: WasmCtx, node: Node,
+wanted: str) -> str {
     if wanted != "" && wasm_is_optional(wanted) &&
         !wasm_is_optional(wasm_optional_inner(wanted)) {
         if wasm_is_none_node(node) { return wanted }

@@ -1,5 +1,25 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on lane gw194-wasmgen (based on the
+1.9.1 release `6cd69c9`): Wasm inference is memoized by
+scope fingerprint, enclosing return type, resolved wanted
+type text, and node structure, so a finite nested generic
+call no longer doubles its inference work at every level
+(resolving the generic target and then checking the call
+arguments each inferred the same argument). Identity calls
+nested 12 deep emit in 0.05s (3.8s before; depth 14 was
+13.5s), depth 16/20/24 in 0.06-0.08s at under 11MB RSS,
+and a Box-wrapping generic nested 24 deep in 0.08s, with
+byte-identical WAT at depth 12; an expanding generic still
+refuses with the E216 convergence diagnostic. New superset
+case 57-generic-nested (identity 20 deep, wrap 16 deep)
+joins the corpus: `sh selfhost/check-wasm.sh` passes (14
+positive cases match `gw wasm` byte for byte, 43 superset
+cases match `gw run`, 2 host-throw cases, 4 host
+exit/assert/int cases, 2 negative cases), and checker.gw
+accepts both selfhost/wasm.gw and selfhost/gwc.gw. Seed
+kept, refreshed once at release.
+
 Measured 2026-12-31 on the 1.9.1 tree (the 1.9.0 release
 `97cf38e` plus five queued lanes: gw190-emit `ef11780`
 merged as `cc6af33` with its emit cases renumbered

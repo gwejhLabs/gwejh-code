@@ -215,7 +215,10 @@ record WasmCtx {
     host_imports: [str],
     cur_fn: str,
     exc_suppress: int,
-    spawn_types: [str]
+    spawn_types: [str],
+    infer_memo: {str: str},
+    infer_scope_key: str,
+    infer_scope_dirty: bool
 }
 
 fn wasm_fail(msg: str) -> str {
@@ -268,6 +271,7 @@ wat: str, cell: bool) -> void {
     ctx.scope_types = append(ctx.scope_types, ty)
     ctx.scope_wat = append(ctx.scope_wat, wat)
     ctx.scope_cells = append(ctx.scope_cells, cell)
+    ctx.infer_scope_dirty = true
 }
 
 fn wasm_scope_restore(ctx: WasmCtx, saved: int) -> void {
@@ -275,10 +279,34 @@ fn wasm_scope_restore(ctx: WasmCtx, saved: int) -> void {
     ctx.scope_types = ctx.scope_types[0:saved]
     ctx.scope_wat = ctx.scope_wat[0:saved]
     ctx.scope_cells = ctx.scope_cells[0:saved]
+    ctx.infer_scope_dirty = true
 }
 
 fn wasm_scope_clear(ctx: WasmCtx) -> void {
     wasm_scope_restore(ctx, 0)
+}
+
+// A fingerprint of the bindings inference can see (names and
+// types, innermost last), cached until the scope changes:
+// every scope mutation marks it dirty (push and restore
+// above, plus the direct restore in wasm_resolve_lambda_ret).
+// It is part of the wasm_infer memo key, so the same node
+// under different bindings never shares a cached type.
+fn wasm_scope_key(ctx: WasmCtx) -> str {
+    if !ctx.infer_scope_dirty {
+        return ctx.infer_scope_key
+    }
+    let key = ""
+    let i = 0
+    while i < len(ctx.scope_names) {
+        key += ctx.scope_names[i] + ":" +
+            str(len(ctx.scope_types[i])) + ":" +
+            ctx.scope_types[i] + ";"
+        i += 1
+    }
+    ctx.infer_scope_key = key
+    ctx.infer_scope_dirty = false
+    return key
 }
 
 // The innermost binding of name, as "type watname cell|plain",
