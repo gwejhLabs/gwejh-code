@@ -445,8 +445,8 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
     }
     if (method == "try_recv" || method == "recv_timeout") &&
         is_boxed_channel_type(base) {
-        let opt_ty = opt_type_of(elem)
-        if !is_any_optional_type(opt_ty, ctx) {
+        let elem_opt_ty = opt_type_of(elem)
+        if !is_any_optional_type(elem_opt_ty, ctx) {
             return emit_fail("channel " + method + " of " + elem +
                 " is outside the emit subset")
         }
@@ -470,10 +470,10 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
         let box_tmp = fresh(ctx, "box")
         let opt_tmp = fresh(ctx, "o")
         return "({ void *" + box_tmp + " = " + raw + "; " +
-            decl_of(opt_ty, opt_tmp, ctx) + " = " + box_tmp +
-            " ? " + wrap_optional_code(opt_ty,
+            decl_of(elem_opt_ty, opt_tmp, ctx) + " = " + box_tmp +
+            " ? " + wrap_optional_code(elem_opt_ty,
                 "(*(" + c_type(elem, ctx) + " *)" + box_tmp + ")",
-                ctx) + " : " + none_code(opt_ty, ctx) + "; " +
+                ctx) + " : " + none_code(elem_opt_ty, ctx) + "; " +
             opt_tmp + "; })"
     }
     if method == "recv" || method == "try_recv" ||

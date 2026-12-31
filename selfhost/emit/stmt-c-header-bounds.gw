@@ -74,14 +74,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
                 "long long slot_cap; } *GwMapArrAsync_" +
                 type_mangle(value) + ";\n"
         }
-        if is_tuple_type(value) {
-            out = out + "typedef struct GwMapTuple_" +
-                type_mangle(value) + " { const char **keys; " +
-                c_type(value, ctx) + " *vals; long long len; " +
-                "long long cap; long long *slots; " +
-                "long long slot_cap; } *GwMapTuple_" +
-                type_mangle(value) + ";\n"
-        }
+        // Tuple-valued map structs are typedefd in type_header.
     }
     out = out + run_cmd_helpers()
     out = out + arr_helpers("i", "GwArrI", "long long")

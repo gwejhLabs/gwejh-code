@@ -226,12 +226,13 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
         out = out + map_helpers("enum_" + enum_name,
             "GwMapEnum_" + enum_name, "long long", "GwArrI")
     }
-    for ty in ctx.info.tuple_types {
-        out = out + "static __attribute__((unused)) int gw_eq_" +
-            tuple_c_name(ty) + "(" + tuple_c_name(ty) + " a, " +
-            tuple_c_name(ty) + " b) { return " +
-            eq_code(ty, "a", "b", ctx) + "; }\n"
-    }
+    // Map equality prototypes first: a tuple or result-box
+    // equality helper below may call a map equality helper
+    // (a tuple holding a map), while the map helper
+    // definitions that call the tuple helper come later.
+    out = out + nested_map_protos(ctx, record_names)
+    // Tuple equality helpers are emitted with the tuple
+    // structs below, with in-container identity semantics.
     for ty in ctx.info.nested_map_types {
         let value = map_value_type(ty)
         if is_result_type(value) &&
@@ -250,7 +251,6 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
                 str_expr_code_in(value, "v", true, ctx) + "; }\n"
         }
     }
-    out = out + nested_map_protos(ctx, record_names)
     // Tuple structs registered while emitting, plus their text form.
     for ty in ctx.info.tuple_types {
         out = out + nested_helper_protos(ty, ctx)

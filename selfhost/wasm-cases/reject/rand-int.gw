@@ -1,1 +1,0 @@
-print(rand_int(7, 7))

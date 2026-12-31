@@ -1,0 +1,1 @@
+print(fd_poll([0], 0))
