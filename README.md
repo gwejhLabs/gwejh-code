@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.9.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.9.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -118,7 +118,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.9.3
+./gw --version  # Gwejh Code 1.9.4
 ```
 
 ## Quick start
@@ -271,7 +271,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.9.3 is an early release aimed at small CLI programs, with
+Version 1.9.4 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -360,6 +360,12 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.9.4** — Wasm NUL strings, extern records (including
+  generic and inherited), and nested and bare `Json` values;
+  docs honesty ledger for the 1.9.3 measurements. Wasm
+  superset cases 52 to 57 (`selfhost/PARITY.md`). Seed
+  refreshed once in this release.
 
 - **1.9.3** — runtime thread races, emitter comparison and
   array-concat parity, Wasm memoized generic inference and
