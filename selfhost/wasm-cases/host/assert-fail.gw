@@ -1,0 +1,8 @@
+// A failing assert_eq writes the assertion message to
+// stderr and exits 1, as natively (gw run prefixes the
+// file:line R011 location, which the Wasm module does not
+// reproduce); check-wasm.sh checks stdout, stderr, and
+// the exit code.
+print("before")
+assert_eq(1, 2)
+print("after")

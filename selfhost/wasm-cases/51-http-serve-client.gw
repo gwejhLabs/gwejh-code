@@ -1,0 +1,27 @@
+import "std:http"
+// Serve and client in one program: http_serve runs in the
+// spawn closure on the second host thread over the shared
+// memory, and the main thread http_gets it twice, exactly
+// as natively. The first get retries until the serve
+// thread is listening (a refused connect consumes no
+// request), so thread startup time cannot flake the case.
+// Prints are single-argument (see check-wasm.sh).
+let server = spawn(fn() -> int {
+    return http_serve(18931, fn(m: str, p: str) -> str {
+        return m + " " + p
+    }, 2)
+})
+sleep_ms(200)
+let first = http_get("http://127.0.0.1:18931/hello", 5000)
+let attempts = 0
+while http_status(unwrap_or(first, "")) != 200 &&
+    attempts < 100 {
+    sleep_ms(100)
+    first = http_get("http://127.0.0.1:18931/hello", 5000)
+    attempts += 1
+}
+print(http_status(unwrap_or(first, "")))
+print(http_body(unwrap_or(first, "")))
+let second = http_get("http://127.0.0.1:18931/again", 5000)
+print(http_body(unwrap_or(second, "")))
+print(await server)

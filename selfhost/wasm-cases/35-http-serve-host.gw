@@ -1,22 +1,10 @@
 import "std:http"
 // http_serve runs in-module over the tcp host imports; the
 // handler closure never crosses the host boundary. Serving
-// zero requests returns 0 and a bad port returns -1. A
+// zero requests returns 0 and a bad port returns -1. The
 // serve+client pair in one program (spawn the serve, then
-// http_get it) still cannot run here: spawn is eager on the
-// single Wasm thread, so the serve blocks in tcp_accept
-// before the client code runs. A second host thread was
-// evaluated for wat-run.py and is not safe to add there:
-// the emitted module defines a non-shared memory and keeps
-// the heap pointer and exception state in instance globals,
-// the assembler/emitter have no atomics or shared-memory
-// form, spawn has no exported dispatcher entry a worker
-// could call, and the Node on the lab box (18) has no JSPI
-// stack switching -- a worker instance would have its own
-// memory/globals, so closure captures and the heap would
-// not be the ones the main instance built. That needs a
-// shared-memory/atomics redesign of the module shape, not
-// a host tweak.
+// http_get it) is case 47: spawn runs on a second host
+// thread over the shared memory.
 print(http_serve(0, fn(m: str, p: str) -> str {
     return m + " " + p
 }, 0))

@@ -644,7 +644,8 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
         }
         return parts[len(parts) - 1]
     }
-    if name == "spawn" && len(args) == 1 {
+    if name == "spawn" && len(args) == 1 &&
+        wasm_find_fn(ctx, name) < 0 {
         let ty = wasm_infer(ctx, args[0], "")
         if !wasm_is_fn_type(ty) ||
             len(wasm_fn_param_types(ty)) != 0 {
@@ -732,6 +733,41 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
             return wasm_fail("unhex needs str")
         }
         return "bytes"
+    }
+    if (name == "assert" || name == "assert_eq" ||
+        name == "exit") && wasm_find_fn(ctx, name) < 0 {
+        // Host assert/exit (see the emission in
+        // expr-call.gw); a user function of the same name
+        // shadows the builtin, as natively.
+        if name == "exit" {
+            if len(args) != 1 ||
+                wasm_infer(ctx, args[0], "int") != "int" {
+                return wasm_fail("exit needs one int")
+            }
+            return "void"
+        }
+        if name == "assert" {
+            if len(args) < 1 || len(args) > 2 ||
+                wasm_infer(ctx, args[0], "bool") != "bool" {
+                return wasm_fail("assert needs bool" +
+                    " and an optional str message")
+            }
+            if len(args) == 2 &&
+                wasm_infer(ctx, args[1], "str") != "str" {
+                return wasm_fail("assert message needs str")
+            }
+            return "void"
+        }
+        if len(args) != 2 {
+            return wasm_fail("assert_eq needs two values")
+        }
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty == "void" || !wasm_supported_type(ctx, ty) ||
+            wasm_infer(ctx, args[1], ty) != ty {
+            return wasm_fail("assert_eq needs two values" +
+                " of one supported type, got " + ty)
+        }
+        return "void"
     }
     if name == "type_name" && len(args) == 1 {
         let ty = wasm_infer(ctx, args[0], "")

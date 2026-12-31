@@ -81,18 +81,19 @@ callee: str, args: [Node], check: bool) -> str {
 }
 
 // Wrap a completed value as a Future[T] slot object. Async
-// and spawn run eagerly on the single Wasm thread; await
-// reads the stored result. This preserves deterministic
-// results for programs whose native interleaving is not
-// observable except through channels (see channel recv).
+// calls run eagerly on the calling thread; spawn runs on a
+// second host thread and completes the same slot layout
+// from gw_spawn_run (see runtime-call.gw). Await waits for
+// the state slot, then reads the stored result.
 fn wasm_wrap_future(ctx: WasmCtx, ty: str, code: str) -> str {
-    // Slots: value, exc_active, exc_kind, exc_msg. An eager
-    // async/spawn body that throws is captured here (the
-    // creation itself does not throw, as natively) and await
-    // rethrows it, every time.
+    // Slots: value, exc_active, exc_kind, exc_msg, state
+    // (0 pending, 1 done; a spawn Future starts pending in
+    // fresh zeroed memory). An eager async body that throws
+    // is captured here (the creation itself does not throw,
+    // as natively) and await rethrows it, every time.
     wasm_need_helper(ctx, "arr")
     let tmp = wasm_temp(ctx, "i32")
-    let out = "    i32.const 4\n" +
+    let out = "    i32.const 5\n" +
         "    call $gw_arr_alloc\n" +
         "    local.set " + tmp + "\n"
     if ty != "void" {
@@ -117,25 +118,56 @@ fn wasm_wrap_future(ctx: WasmCtx, ty: str, code: str) -> str {
         "    global.get $gw_exc_msg\n" +
         "    i64.extend_i32_u\n    i64.store\n" +
         "    i32.const 0\n" +
-        "    global.set $gw_exc_active\n"
+        "    global.set $gw_exc_active\n" +
+        "    local.get " + tmp + "\n" +
+        "    i32.const 36\n    i32.add\n" +
+        "    i64.const 1\n    i64.store\n"
     return out + "    local.get " + tmp + "\n"
 }
 
-// ---- channels (eager, single thread) ----
-// A channel is a 3-slot object: slot 0 the queue array, slot 1
-// the head index into it, slot 2 the closed flag. Async/spawn
-// run eagerly, so a producer that can fill a channel has
-// already run before any recv: the queued count and the
-// closed flag decide every scheduler operation at once, with
-// the native semantics. A positive timeout with nothing
-// queued sleeps through the host (nothing can arrive on the
-// single thread, so the result is still none / (-1, none),
-// after the same elapsed time); a negative timeout or a bare
-// recv with nothing queued and the channel open would wait
-// for another thread, so it traps (unreachable) instead of
-// inventing a value. A closed, drained channel throws
-// "recv on closed channel" from recv/recv_timeout/select_recv
-// and yields none from try_recv, exactly as natively.
+// ---- channels ----
+// A channel is a 4-slot object: slot 0 the queue array, slot 1
+// the head index into it, slot 2 the closed flag, slot 3 the
+// lock word the host spinlocks through env.chan_lock/
+// env.chan_unlock (uncontended on one thread, so a program
+// without spawn pays one host call per operation and keeps
+// the plain memory). Every queue read or write happens under
+// the lock, and the lock is always released before a throw
+// escapes or a wait sleeps. Spawn runs on a second thread,
+// so a recv with nothing queued waits for a producer: a bare
+// recv and a negative recv_timeout/select timeout wait for
+// completion, a positive timeout polls to its deadline and
+// then reports none / (-1, none), and a closed, drained
+// channel throws "recv on closed channel" from
+// recv/recv_timeout/select_recv and yields none from
+// try_recv, exactly as natively.
+
+// Code taking/releasing the channel lock of ch.
+fn wasm_chan_lock(ctx: WasmCtx, ch: str) -> str {
+    let host = wasm_host_import(ctx, "chan_lock", "i32", "")
+    return "    local.get " + ch + "\n" +
+        "    call " + host + "\n"
+}
+
+fn wasm_chan_unlock(ctx: WasmCtx, ch: str) -> str {
+    let host = wasm_host_import(ctx, "chan_unlock", "i32",
+        "")
+    return "    local.get " + ch + "\n" +
+        "    call " + host + "\n"
+}
+
+// Code sleeping 1 ms through the host between wait polls.
+fn wasm_chan_pause(ctx: WasmCtx) -> str {
+    let host = wasm_host_import(ctx, "sleep_ms", "i64", "")
+    return "    i64.const 1\n" +
+        "    call " + host + "\n"
+}
+
+// Code leaving now_ms() (i64) from the host clock.
+fn wasm_now_ms(ctx: WasmCtx) -> str {
+    let host = wasm_host_import(ctx, "now_ms", "", "i64")
+    return "    call " + host + "\n"
+}
 
 // Code leaving the queued count (i64) of the channel in ch.
 fn wasm_chan_queued(ctx: WasmCtx, ch: str) -> str {
@@ -196,26 +228,14 @@ elem: str) -> str {
         wasm_chan_pop(ctx, ch, elem))
 }
 
-// Code sleeping through the host when the timeout in the
-// i64 temp is positive (see the channel note above).
-fn wasm_chan_sleep(ctx: WasmCtx, timeout: str) -> str {
-    let host = wasm_host_import(ctx, "sleep_ms", "i64", "")
-    return "    local.get " + timeout + "\n" +
-        "    i64.const 0\n    i64.gt_s\n" +
-        "    if\n" +
-        "      local.get " + timeout + "\n" +
-        "      call " + host + "\n" +
-        "    end\n"
-}
-
 // select_recv(ch1, ch2, ..., timeout_ms) -> (int, elem?):
-// scan in argument order and pop from the first channel with
-// a queued value, naming it by index; with nothing queued,
-// every channel closed and drained throws, a negative
-// timeout traps (it would wait for another thread), and a
-// zero or positive timeout answers (-1, none), sleeping
-// first when positive. Channels and the timeout are
-// evaluated once, in order, before the scan.
+// scan in argument order under each channel lock and pop
+// from the first channel with a queued value, naming it by
+// index; with nothing queued, every channel closed and
+// drained throws, a negative timeout waits for a producer
+// thread, and a zero or positive timeout answers
+// (-1, none) at its deadline. Channels and the timeout are
+// evaluated once, in order, before the first scan.
 fn wasm_expr_select(ctx: WasmCtx, args: [Node]) -> str {
     let elem = wasm_channel_inner(
         wasm_infer(ctx, args[0], ""))
@@ -232,11 +252,27 @@ fn wasm_expr_select(ctx: WasmCtx, args: [Node]) -> str {
         i += 1
     }
     let timeout = wasm_temp(ctx, "i64")
+    let deadline = wasm_temp(ctx, "i64")
     out += wasm_expr(ctx, args[len(args) - 1], "int") +
-        "    local.set " + timeout + "\n"
+        "    local.set " + timeout + "\n" +
+        "    local.get " + timeout + "\n" +
+        "    i64.const 0\n    i64.lt_s\n" +
+        "    if (result i64)\n" +
+        "      i64.const -1\n" +
+        "    else\n" +
+        wasm_now_ms(ctx) +
+        "      local.get " + timeout + "\n" +
+        "      i64.add\n" +
+        "    end\n" +
+        "    local.set " + deadline + "\n"
     let idx_tmp = wasm_temp(ctx, "i64")
     let val_tmp = wasm_temp(ctx, "i32")
-    out += "    i64.const -1\n" +
+    let all_tmp = wasm_temp(ctx, "i32")
+    let done = "$sel_done" + str(wasm_fresh(ctx))
+    let again = "$sel_again" + str(wasm_fresh(ctx))
+    out += "    block " + done + "\n" +
+        "    loop " + again + "\n" +
+        "    i64.const -1\n" +
         "    local.set " + idx_tmp + "\n" +
         "    i32.const 0\n" +
         "    local.set " + val_tmp + "\n"
@@ -245,6 +281,7 @@ fn wasm_expr_select(ctx: WasmCtx, args: [Node]) -> str {
         out += "    local.get " + idx_tmp + "\n" +
             "    i64.const -1\n    i64.eq\n" +
             "    if\n" +
+            wasm_chan_lock(ctx, ch_tmps[i]) +
             wasm_chan_queued(ctx, ch_tmps[i]) +
             "      i64.const 0\n      i64.gt_s\n" +
             "      if\n" +
@@ -253,37 +290,43 @@ fn wasm_expr_select(ctx: WasmCtx, args: [Node]) -> str {
             "        i64.const " + str(i) + "\n" +
             "        local.set " + idx_tmp + "\n" +
             "      end\n" +
+            wasm_chan_unlock(ctx, ch_tmps[i]) +
             "    end\n"
         i += 1
     }
-    let all_tmp = wasm_temp(ctx, "i32")
     out += "    local.get " + idx_tmp + "\n" +
-        "    i64.const -1\n    i64.eq\n" +
-        "    if\n" +
-        "      i32.const 1\n" +
-        "      local.set " + all_tmp + "\n"
+        "    i64.const -1\n    i64.ne\n" +
+        "    if\n      br " + done + "\n    end\n" +
+        "    i32.const 1\n" +
+        "    local.set " + all_tmp + "\n"
     i = 0
     while i < len(ch_tmps) {
-        out += "      local.get " + all_tmp + "\n" +
+        out += wasm_chan_lock(ctx, ch_tmps[i]) +
+            "    local.get " + all_tmp + "\n" +
             wasm_chan_queued(ctx, ch_tmps[i]) +
-            "      i64.eqz\n      i32.and\n" +
+            "    i64.eqz\n    i32.and\n" +
             wasm_chan_closed(ch_tmps[i]) +
-            "      i64.const 0\n      i64.ne\n" +
-            "      i32.and\n" +
-            "      local.set " + all_tmp + "\n"
+            "    i64.const 0\n    i64.ne\n" +
+            "    i32.and\n" +
+            "    local.set " + all_tmp + "\n" +
+            wasm_chan_unlock(ctx, ch_tmps[i])
         i += 1
     }
-    out += "      local.get " + all_tmp + "\n" +
-        "      if\n" +
+    out += "    local.get " + all_tmp + "\n" +
+        "    if\n" +
         wasm_throw_str(ctx, "recv on closed channel") +
-        "      else\n" +
-        "        local.get " + timeout + "\n" +
-        "        i64.const 0\n        i64.lt_s\n" +
-        "        if\n          unreachable\n" +
-        "        else\n" +
-        wasm_chan_sleep(ctx, timeout) +
-        "        end\n" +
-        "      end\n" +
+        "    end\n" +
+        "    local.get " + deadline + "\n" +
+        "    i64.const 0\n    i64.ge_s\n" +
+        "    if\n" +
+        wasm_now_ms(ctx) +
+        "      local.get " + deadline + "\n" +
+        "      i64.ge_s\n" +
+        "      if\n        br " + done + "\n      end\n" +
+        "    end\n" +
+        wasm_chan_pause(ctx) +
+        "    br " + again + "\n" +
+        "    end\n" +
         "    end\n"
     let tuple_tmp = wasm_temp(ctx, "i32")
     return out +
@@ -844,6 +887,85 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
             "        br $shuf_each" + tag + "\n" +
             "      end\n    end\n" +
             "    local.get " + out_tmp + "\n"
+    if (name == "assert" || name == "assert_eq" ||
+        name == "exit") && wasm_find_fn(ctx, name) < 0 {
+        // assert/assert_eq/exit through the host: the
+        // condition and message (or both compared values)
+        // are evaluated once, in order, as natively, and a
+        // failure hands the native assertion message (the
+        // file:line R011 prefix the interpreter prints is
+        // not reproduced; the C emitter omits it too) to
+        // env.assert_fail, which writes it to stderr and
+        // exits 1. exit(code) is env.exit and never
+        // returns, from any thread, as natively.
+        if name == "exit" {
+            let host = wasm_host_import(ctx, "exit", "i64",
+                "")
+            return wasm_expr(ctx, args[0], "int") +
+                "    call " + host + "\n" +
+                "    unreachable\n"
+        }
+        let fail_host = wasm_host_import(ctx, "assert_fail",
+            "i32", "")
+        wasm_need_helper(ctx, "str_concat")
+        if name == "assert" {
+            let cond = wasm_temp(ctx, "i32")
+            let out = wasm_expr(ctx, args[0], "bool") +
+                "    local.set " + cond + "\n"
+            let msg = wasm_temp(ctx, "i32")
+            if len(args) == 2 {
+                out += "    i32.const " +
+                    str(wasm_literal(ctx,
+                        "assertion failed: ")) + "\n" +
+                    wasm_expr(ctx, args[1], "str") +
+                    "    call $gw_str_concat\n" +
+                    "    local.set " + msg + "\n"
+            } else {
+                out += "    i32.const " +
+                    str(wasm_literal(ctx,
+                        "assertion failed")) + "\n" +
+                    "    local.set " + msg + "\n"
+            }
+            return out +
+                "    local.get " + cond + "\n" +
+                "    i32.eqz\n" +
+                "    if\n" +
+                "      local.get " + msg + "\n" +
+                "      call " + fail_host + "\n" +
+                "      unreachable\n" +
+                "    end\n"
+        }
+        // assert_eq: compare by content, format both sides
+        // only on failure. A ptr/future/channel side is
+        // refused by wasm_str_of_code, as printing one is.
+        let ty = wasm_infer(ctx, args[0], "")
+        let wat = wasm_wat_type(ty)
+        let left = wasm_temp(ctx, wat)
+        let right = wasm_temp(ctx, wat)
+        return wasm_expr(ctx, args[0], ty) +
+            "    local.set " + left + "\n" +
+            wasm_expr(ctx, args[1], ty) +
+            "    local.set " + right + "\n" +
+            "    local.get " + left + "\n" +
+            "    local.get " + right + "\n" +
+            wasm_eq_code(ctx, ty) +
+            "    i32.eqz\n" +
+            "    if\n" +
+            "      i32.const " +
+            str(wasm_literal(ctx, "assertion failed: ")) +
+            "\n" +
+            "      local.get " + left + "\n" +
+            wasm_str_of_code(ctx, ty) +
+            "      call $gw_str_concat\n" +
+            "      i32.const " +
+            str(wasm_literal(ctx, " != ")) + "\n" +
+            "      call $gw_str_concat\n" +
+            "      local.get " + right + "\n" +
+            wasm_str_of_code(ctx, ty) +
+            "      call $gw_str_concat\n" +
+            "      call " + fail_host + "\n" +
+            "      unreachable\n" +
+            "    end\n"
     }
     if wasm_find_fn(ctx, name) < 0 &&
         wasm_ptr_builtin(name) != "" {
@@ -1078,18 +1200,50 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         wasm_find_fn(ctx, name) < 0 {
         return wasm_expr_select(ctx, args)
     }
-    if name == "spawn" {
+    if name == "spawn" && wasm_find_fn(ctx, name) < 0 {
+        // Real second thread: register the closure type for
+        // the gw_spawn_run dispatcher (its index is the
+        // dispatch id, and call_types gets it too so the
+        // signature dispatcher is generated), allocate the
+        // pending Future (state slot zero in fresh memory),
+        // and hand closure + Future to the host, which runs
+        // gw_spawn_run on another instance over the shared
+        // memory. A host that cannot start the thread
+        // answers 0 and the spawn traps instead of leaving
+        // a Future that would never complete.
         let ty = wasm_infer(ctx, args[0], "")
-        let empty_args: [Node] = []
-        let call = wasm_closure_call_check(ctx, ty,
-            wasm_expr(ctx, args[0], ty), empty_args, false)
-        return wasm_wrap_future(ctx, wasm_fn_ret_type(ty),
-            call)
+        if !wasm_list_has(ctx.spawn_types, ty) {
+            ctx.spawn_types = append(ctx.spawn_types, ty)
+        }
+        if !wasm_list_has(ctx.call_types, ty) {
+            ctx.call_types = append(ctx.call_types, ty)
+        }
+        let dispatch_id = 0
+        while ctx.spawn_types[dispatch_id] != ty {
+            dispatch_id += 1
+        }
+        wasm_need_helper(ctx, "arr")
+        let host = wasm_host_import(ctx, "spawn_thread",
+            "i32 i32 i32", "i32")
+        let closure_tmp = wasm_temp(ctx, "i32")
+        let future_tmp = wasm_temp(ctx, "i32")
+        return wasm_expr(ctx, args[0], ty) +
+            "    local.set " + closure_tmp + "\n" +
+            "    i32.const 5\n" +
+            "    call $gw_arr_alloc\n" +
+            "    local.set " + future_tmp + "\n" +
+            "    i32.const " + str(dispatch_id) + "\n" +
+            "    local.get " + closure_tmp + "\n" +
+            "    local.get " + future_tmp + "\n" +
+            "    call " + host + "\n" +
+            "    i32.eqz\n" +
+            "    if\n      unreachable\n    end\n" +
+            "    local.get " + future_tmp + "\n"
     }
     if starts_with(name, "channel[") {
         wasm_need_helper(ctx, "arr")
         let tmp = wasm_temp(ctx, "i32")
-        return "    i32.const 3\n" +
+        return "    i32.const 4\n" +
             "    call $gw_arr_alloc\n" +
             "    local.set " + tmp + "\n" +
             "    local.get " + tmp + "\n" +

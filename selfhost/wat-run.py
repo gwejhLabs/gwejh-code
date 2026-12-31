@@ -20,7 +20,17 @@ daemon, run_cmd through a bounded Python subprocess helper
 with the native timeout/output semantics, args from the
 program arguments after -- below and the env family from
 this process environment), so http_serve runs in-module
-over env.tcp_*.
+over env.tcp_*. A self-hosted module that spawns imports
+a shared env.memory instead of defining one: this host
+creates that shared memory, seeds it through the module
+gw_thread_init export, and env.spawn_thread runs the
+module gw_spawn_run dispatcher on a Worker thread instance
+over the same memory (env.alloc_bump bumps the shared heap
+cell atomically, env.future_wait/notify and
+env.chan_lock/unlock are the Future/channel
+synchronization, env.exit/env.assert_fail are the
+exit/assert builtins), so a serve+client pair in one
+program runs on two threads.
 
 This is a deliberately small assembler, not a WAT implementation:
 it covers the module fields and instruction vocabulary the two
@@ -37,6 +47,7 @@ module args() host import answers, mirroring
 """
 
 import json
+import os
 import re
 import struct
 import subprocess
@@ -305,6 +316,35 @@ def assemble(text):
     if not module or module[0] != "module":
         raise WatError("expected (module ...)")
     funcs, globals_, memory, datas, exports = [], [], None, [], []
+    memory_import = None
+
+    def parse_memory(items):
+        # [name] [(export "x")] min [max] [shared]
+        export = None
+        if items and isinstance(items[0], str) and \
+                items[0].startswith("$"):
+            items = items[1:]
+        if items and isinstance(items[0], list) and \
+                items[0][0] == "export":
+            export = items[0][1][1].decode("utf-8")
+            items = items[1:]
+        shared = bool(items) and items[-1] == "shared"
+        if shared:
+            items = items[:-1]
+        if not 1 <= len(items) <= 2:
+            raise WatError("memory needs min [max] [shared]")
+        maximum = parse_int(items[1]) if len(items) == 2 else None
+        if shared and maximum is None:
+            raise WatError("shared memory needs a maximum")
+        return export, parse_int(items[0]), maximum, shared
+
+    def memory_limits(minimum, maximum, shared):
+        flag = (1 if maximum is not None else 0) | \
+            (2 if shared else 0)
+        out = bytes([flag]) + uleb(minimum)
+        if maximum is not None:
+            out += uleb(maximum)
+        return out
     for field in module[1:]:
         if not isinstance(field, list) or not field:
             raise WatError("bad module field %r" % (field,))
@@ -313,8 +353,18 @@ def assemble(text):
             mod = field[1][1].decode("utf-8")
             name = field[2][1].decode("utf-8")
             desc = field[3]
+            if desc[0] == "memory":
+                if memory is not None or \
+                        memory_import is not None:
+                    raise WatError("duplicate memory")
+                _, minimum, maximum, shared = \
+                    parse_memory(desc[1:])
+                memory_import = (mod, name, minimum,
+                                 maximum, shared)
+                continue
             if desc[0] != "func":
-                raise WatError("only func imports are supported")
+                raise WatError(
+                    "only func/memory imports are supported")
             func = Func()
             func.imported = (mod, name)
             items = desc[1:]
@@ -332,19 +382,9 @@ def assemble(text):
             func.body = read_signature(func, items)
             funcs.append(func)
         elif head == "memory":
-            items = field[1:]
-            export = None
-            if items and isinstance(items[0], str) and \
-                    items[0].startswith("$"):
-                items = items[1:]
-            if items and isinstance(items[0], list) and \
-                    items[0][0] == "export":
-                export = items[0][1][1].decode("utf-8")
-                items = items[1:]
-            if not 1 <= len(items) <= 2:
-                raise WatError("memory needs min [max] pages")
-            memory = (export, parse_int(items[0]),
-                      parse_int(items[1]) if len(items) == 2 else None)
+            if memory is not None or memory_import is not None:
+                raise WatError("duplicate memory")
+            memory = parse_memory(field[1:])
         elif head == "global":
             items = field[1:]
             name = None
@@ -614,7 +654,7 @@ def assemble(text):
         vec([bytes([VALTYPES[ty]]) for ty in results])
         for params, results in types])))
     imports = [f for f in funcs if f.imported]
-    if imports:
+    if imports or memory_import is not None:
         entries = []
         for func in imports:
             mod, name = func.imported
@@ -624,6 +664,14 @@ def assemble(text):
                 uleb(len(mod)) + mod.encode() +
                 uleb(len(name)) + name.encode() +
                 b"\x00" + uleb(type_index[sig]))
+        if memory_import is not None:
+            mod, name, minimum, maximum, shared = \
+                memory_import
+            entries.append(
+                uleb(len(mod)) + mod.encode() +
+                uleb(len(name)) + name.encode() +
+                b"\x02" +
+                memory_limits(minimum, maximum, shared))
         out.extend(section(2, vec(entries)))
     defined = [f for f in funcs if not f.imported]
     if defined:
@@ -631,12 +679,9 @@ def assemble(text):
             uleb(type_index[(tuple(ty for _, ty in f.params),
                              tuple(f.results))]) for f in defined])))
     if memory is not None:
-        _, minimum, maximum = memory
-        if maximum is None:
-            limits = b"\x00" + uleb(minimum)
-        else:
-            limits = b"\x01" + uleb(minimum) + uleb(maximum)
-        out.extend(section(5, vec([limits])))
+        _, minimum, maximum, shared = memory
+        out.extend(section(5, vec([
+            memory_limits(minimum, maximum, shared)])))
     if globals_:
         entries = []
         for _, ty, mutable, init in globals_:
@@ -687,12 +732,108 @@ HOST_JS = r"""
 const fs = require("fs");
 const crypto = require("crypto");
 const { spawnSync } = require("child_process");
-const bytes = fs.readFileSync(process.argv[1]);
-const imports = JSON.parse(process.argv[2] || "[]");
-const programArgs = JSON.parse(process.argv[3] || "[]");
+const { Worker, isMainThread, workerData, threadId } =
+  require("worker_threads");
+// The same host file runs the main instance and every spawn
+// Worker: the main thread reads the module from argv, a
+// worker gets the bytes, the import list, the shared memory
+// and its spawn job (dispatch id, closure, Future) through
+// workerData. Reserved shared-memory cells below the data
+// segments (1024) and heap: 0 the heap pointer the module
+// seeds through gw_thread_init, 4/8 the tcp daemon
+// response/request locks, 12 the tcp daemon pid, 16 the
+// tcp daemon directory length with its bytes at 20.
+const spawnJob = isMainThread ? null : workerData.spawn;
+const bytes = isMainThread
+  ? fs.readFileSync(process.argv[2])
+  : Buffer.from(workerData.bytes);
+const imports = isMainThread
+  ? JSON.parse(process.argv[3] || "[]")
+  : workerData.imports;
+const memorySpec = isMainThread
+  ? JSON.parse(process.argv[4] || "null") : null;
+const exitFile = isMainThread
+  ? process.argv[5] : workerData.exitFile;
+function hostExit(code) {
+  // process.exit in a Worker ends only that worker, but a
+  // gw exit ends the process from any thread: record the
+  // code where wat-run.py reads it back as the program
+  // exit code, then kill the whole process.
+  if (!isMainThread && exitFile) {
+    try {
+      fs.writeFileSync(exitFile, String(Number(code)));
+    } catch (err) {}
+    try { process.kill(process.pid, "SIGKILL"); }
+    catch (err) {}
+  }
+  process.exit(Number(code));
+}
+let sharedMemory = null;
+if (!isMainThread) {
+  sharedMemory = workerData.memory;
+} else if (memorySpec) {
+  sharedMemory = new WebAssembly.Memory({
+    initial: memorySpec.min,
+    maximum: memorySpec.max === null
+      ? undefined : memorySpec.max,
+    shared: !!memorySpec.shared });
+}
+const workers = new Set();
+const programArgs = isMainThread
+  ? JSON.parse(process.argv[6] || "[]")
+  : workerData.programArgs;
 let instance = null;
 function mem() {
-  return new Uint8Array(instance.exports.memory.buffer);
+  return new Uint8Array(
+    (sharedMemory || instance.exports.memory).buffer);
+}
+function i32view() {
+  const buf = (sharedMemory || instance.exports.memory)
+    .buffer;
+  return new Int32Array(buf, 0, Math.floor(buf.byteLength / 4));
+}
+function isShared() {
+  const buf = (sharedMemory || instance.exports.memory)
+    .buffer;
+  return typeof SharedArrayBuffer !== "undefined" &&
+    buf instanceof SharedArrayBuffer;
+}
+function failFuture(future, message) {
+  // A spawn thread that traps outside the module's own
+  // exception capture completes its Future as a failure
+  // with this message, so await rethrows it instead of
+  // waiting forever. Kind 0 matches no typed catch; the
+  // untyped catch reads the message slot.
+  try {
+    const idx = (future + 36) / 4;
+    if (Atomics.load(i32view(), idx) !== 0) return;
+    let msgPtr = 0;
+    try { msgPtr = allocStr(message); } catch (err) {}
+    const view = new DataView(mem().buffer);
+    view.setBigInt64(future + 12, 1n, true);
+    view.setBigInt64(future + 20, 0n, true);
+    view.setBigInt64(future + 28, BigInt(msgPtr), true);
+    Atomics.store(i32view(), idx, 1);
+    Atomics.notify(i32view(), idx);
+  } catch (err) {}
+}
+function spawnThread(id, closure, future) {
+  try {
+    const worker = new Worker(__filename, { workerData: {
+      bytes, imports, memory: sharedMemory, exitFile,
+      programArgs,
+      spawn: { id, closure, future } } });
+    workers.add(worker);
+    worker.on("exit", () => workers.delete(worker));
+    worker.on("error", (err) => {
+      workers.delete(worker);
+      failFuture(future,
+        "spawn thread failed: " + err.message);
+    });
+    return 1;
+  } catch (err) {
+    return 0;
+  }
 }
 function readStr(ptr) {
   const m = mem();
@@ -836,7 +977,7 @@ function printfHost(fmtPtr, ...args) {
       }
       return text;
     });
-  process.stdout.write(out);
+  fs.writeSync(1, out);
   return BigInt(Buffer.byteLength(out));
 }
 const MATH = {
@@ -1023,17 +1164,32 @@ function parseDateHost(ptr) {
 // writes requests and reads replies synchronously). Failure
 // values mirror the native runtime: -1 fd, empty bytes on
 // timeout/EOF/error, poll 1/0/-1. The daemon starts lazily
-// on the first tcp import actually called.
+// on the first tcp import actually called. With a shared
+// memory there is still one daemon for every thread (an fd
+// opened on one thread is usable on another, as natively),
+// and it handles each request on its own Python thread, so
+// a blocking accept/recv on one gw thread never stalls a
+// connect/send on another. Requests carry an id; the
+// request write and the response read hold separate shared
+// lock cells (8 and 4), and a thread that reads another
+// thread's response first stashes it in the daemon
+// directory for its owner. The first thread to need tcp
+// records the daemon directory and pid in the reserved
+// cells at 16/20 and 12 for the others and for main-thread
+// shutdown.
 const TCP_DAEMON = [
-  "import sys, socket, select, json, base64",
+  "import sys, socket, select, json, base64, threading",
+  "state_lock = threading.Lock()",
+  "write_lock = threading.Lock()",
   "socks = {}",
   "flags = {}",
   "reactors = {}",
   "next_reactor = [1]",
   "next_fd = [3]",
   "def register(sock):",
-  "    fd = next_fd[0]; next_fd[0] += 1",
-  "    socks[fd] = sock; flags[fd] = False",
+  "    with state_lock:",
+  "        fd = next_fd[0]; next_fd[0] += 1",
+  "        socks[fd] = sock; flags[fd] = False",
   "    return fd",
   "def handle(req):",
   "    op = req[0]",
@@ -1104,17 +1260,21 @@ const TCP_DAEMON = [
   "        if fd not in registry: return 0",
   "        del registry[fd]; return 1",
   "    fd = req[1]",
-  "    sock = socks.get(fd)",
+  "    with state_lock:",
+  "        sock = socks.get(fd)",
   "    if op == 'close':",
+  "        with state_lock:",
+  "            sock = socks.pop(fd, None)",
+  "            flags.pop(fd, None)",
   "        if sock is not None:",
-  "            del socks[fd]; flags.pop(fd, None)",
   "            try: sock.close()",
   "            except OSError: pass",
   "        return 0",
   "    if sock is None:",
   "        return '' if op == 'recv' else -1",
   "    if op == 'accept':",
-  "        if flags.get(fd):",
+  "        with state_lock: nonblocking = flags.get(fd)",
+  "        if nonblocking:",
   "            ready, _, _ = select.select([sock], [], [], 0)",
   "            if not ready: return -1",
   "        try:",
@@ -1144,7 +1304,8 @@ const TCP_DAEMON = [
   "    if op == 'recv':",
   "        count, timeout = req[2], req[3]",
   "        if count <= 0: return ''",
-  "        if flags.get(fd) and timeout is None: timeout = 0",
+  "        with state_lock: nonblocking = flags.get(fd)",
+  "        if nonblocking and timeout is None: timeout = 0",
   "        if timeout is not None:",
   "            wait = None if timeout < 0 else timeout / 1000.0",
   "            ready, _, _ = select.select([sock], [], [], wait)",
@@ -1170,7 +1331,7 @@ const TCP_DAEMON = [
   "        ready, _, _ = select.select([sock], [], [], wait)",
   "        return 1 if ready else 0",
   "    if op == 'nonblocking':",
-  "        flags[fd] = bool(req[2])",
+  "        with state_lock: flags[fd] = bool(req[2])",
   "        return 1",
   "    if op == 'port':",
   "        try:",
@@ -1178,60 +1339,156 @@ const TCP_DAEMON = [
   "        except OSError:",
   "            return -1",
   "    return -1",
+  "def serve(line):",
+  "    rid = None",
+  "    try:",
+  "        req = json.loads(line)",
+  "        rid, result = req[0], handle(req[1:])",
+  "    except Exception:",
+  "        result = -1",
+  "    with write_lock:",
+  "        sys.stdout.write(json.dumps([rid, result]) + chr(10))",
+  "        sys.stdout.flush()",
   "while True:",
   "    line = sys.stdin.readline()",
   "    if not line: break",
-  "    try:",
-  "        result = handle(json.loads(line))",
-  "    except Exception:",
-  "        result = -1",
-  "    sys.stdout.write(json.dumps(result) + chr(10))",
-  "    sys.stdout.flush()",
+  "    threading.Thread(target=serve, args=(line,),",
+  "        daemon=True).start()",
 ].join("\n");
 let tcpDaemon = null;
-function tcpCall(req) {
-  if (!tcpDaemon) {
-    const os = require("os");
-    const path = require("path");
-    const { spawn, execSync } = require("child_process");
-    const dir = fs.mkdtempSync(
+let tcpSeq = 0;
+function tcpSharedDir() {
+  const len = Atomics.load(i32view(), 4);
+  if (len <= 0) return null;
+  return Buffer.from(mem().subarray(20, 20 + len))
+    .toString("utf8");
+}
+function tcpLockCell(idx) {
+  if (!sharedMemory) return () => {};
+  for (;;) {
+    if (Atomics.compareExchange(i32view(), idx, 0, 1)
+        === 0) {
+      break;
+    }
+    Atomics.wait(i32view(), idx, 1, 10);
+  }
+  return () => {
+    Atomics.store(i32view(), idx, 0);
+    Atomics.notify(i32view(), idx, 1);
+  };
+}
+function tcpEnsureDaemon() {
+  // Called under the request lock, so exactly one thread
+  // creates the daemon and records it in shared memory.
+  if (tcpDaemon) return;
+  const os = require("os");
+  const path = require("path");
+  const { spawn, execSync } = require("child_process");
+  let dir = sharedMemory ? tcpSharedDir() : null;
+  let child = null;
+  if (!dir) {
+    dir = fs.mkdtempSync(
       path.join(os.tmpdir(), "gw-wasm-tcp-"));
     const reqPath = path.join(dir, "req");
     const respPath = path.join(dir, "resp");
     execSync("mkfifo " + reqPath + " " + respPath);
     const reqFd = fs.openSync(reqPath, "r+");
     const respFd = fs.openSync(respPath, "r+");
-    const child = spawn("python3", ["-c", TCP_DAEMON],
+    child = spawn("python3", ["-c", TCP_DAEMON],
       { stdio: [reqFd, respFd, "inherit"] });
     child.unref();
+    if (sharedMemory) {
+      const dirBytes = Buffer.from(dir, "utf8");
+      mem().set(dirBytes, 20);
+      Atomics.store(i32view(), 4, dirBytes.length);
+      Atomics.store(i32view(), 3, child.pid);
+    }
+    tcpDaemon = { reqFd, respFd, child, dir };
+  } else {
+    const reqFd = fs.openSync(path.join(dir, "req"), "r+");
+    const respFd = fs.openSync(
+      path.join(dir, "resp"), "r+");
     tcpDaemon = { reqFd, respFd, child, dir };
   }
-  if (process.env.GW_WAT_DEBUG) {
-    process.stderr.write("tcpCall " + JSON.stringify(req) + "\n");
+}
+function tcpCall(req) {
+  const path = require("path");
+  const myId = threadId + "-" + (++tcpSeq);
+  const unlockWrite = tcpLockCell(2);
+  try {
+    tcpEnsureDaemon();
+    if (process.env.GW_WAT_DEBUG) {
+      process.stderr.write(
+        "tcpCall " + myId + " " + JSON.stringify(req) + "\n");
+    }
+    fs.writeSync(tcpDaemon.reqFd,
+      JSON.stringify([myId].concat(req)) + "\n");
+  } finally {
+    unlockWrite();
   }
-  fs.writeSync(tcpDaemon.reqFd, JSON.stringify(req) + "\n");
-  const byte = Buffer.alloc(1);
-  let out = "";
+  const stash = path.join(tcpDaemon.dir, "resp-" + myId);
   for (;;) {
-    const got = fs.readSync(tcpDaemon.respFd, byte, 0, 1, null);
-    if (!got) throw new Error("tcp host daemon died");
-    if (byte[0] === 10) break;
-    out += byte.toString("utf8");
+    if (fs.existsSync(stash)) {
+      const text = fs.readFileSync(stash, "utf8");
+      try { fs.unlinkSync(stash); } catch (err) {}
+      return JSON.parse(text);
+    }
+    const unlockRead = tcpLockCell(1);
+    try {
+      if (fs.existsSync(stash)) continue;
+      const byte = Buffer.alloc(1);
+      let out = "";
+      for (;;) {
+        const got = fs.readSync(
+          tcpDaemon.respFd, byte, 0, 1, null);
+        if (!got) throw new Error("tcp host daemon died");
+        if (byte[0] === 10) break;
+        out += byte.toString("utf8");
+      }
+      const parsed = JSON.parse(out);
+      if (process.env.GW_WAT_DEBUG) {
+        process.stderr.write("tcpCall -> " + out + "\n");
+      }
+      if (parsed[0] === myId) return parsed[1];
+      const tmpStash = stash + ".tmp-" + threadId;
+      fs.writeFileSync(tmpStash, JSON.stringify(parsed[1]));
+      fs.renameSync(tmpStash,
+        path.join(tcpDaemon.dir, "resp-" + parsed[0]));
+    } finally {
+      unlockRead();
+    }
   }
-  const result = JSON.parse(out);
-  if (process.env.GW_WAT_DEBUG) {
-    process.stderr.write("tcpCall -> " + out + "\n");
-  }
-  return result;
 }
 function tcpShutdown() {
-  if (!tcpDaemon) return;
-  try { tcpDaemon.child.kill(); } catch (err) {}
-  try { fs.closeSync(tcpDaemon.reqFd); } catch (err) {}
-  try { fs.closeSync(tcpDaemon.respFd); } catch (err) {}
-  try {
-    fs.rmSync(tcpDaemon.dir, { recursive: true, force: true });
-  } catch (err) {}
+  // A spawn worker only closes its own FIFO ends; the
+  // shared daemon belongs to the whole program and the
+  // main thread stops it (by the recorded pid when a
+  // worker started it).
+  if (sharedMemory && !isMainThread) {
+    if (tcpDaemon) {
+      try { fs.closeSync(tcpDaemon.reqFd); } catch (err) {}
+      try { fs.closeSync(tcpDaemon.respFd); } catch (err) {}
+      tcpDaemon = null;
+    }
+    return;
+  }
+  const pid = tcpDaemon && tcpDaemon.child
+    ? tcpDaemon.child.pid
+    : sharedMemory ? Atomics.load(i32view(), 3) : 0;
+  const dir = tcpDaemon ? tcpDaemon.dir
+    : sharedMemory ? tcpSharedDir() : null;
+  if (pid) {
+    try { process.kill(pid); } catch (err) {}
+  }
+  if (tcpDaemon) {
+    try { fs.closeSync(tcpDaemon.reqFd); } catch (err) {}
+    try { fs.closeSync(tcpDaemon.respFd); } catch (err) {}
+  }
+  if (dir) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (err) {}
+  }
   tcpDaemon = null;
 }
 
@@ -1397,10 +1654,10 @@ function readFileOrNull(ptr) {
   }
 }
 const env = {
-  print_i64: (v) => process.stdout.write(v.toString() + "\n"),
+  print_i64: (v) => fs.writeSync(1, v.toString() + "\n"),
   print_str: (ptr, len) => {
     const m = mem();
-    process.stdout.write(
+    fs.writeSync(1,
       Buffer.from(m.subarray(ptr, ptr + len)).toString("utf8") + "\n");
   },
   getenv: (ptr) => allocStr(process.env[readStr(ptr)] || ""),
@@ -1422,6 +1679,79 @@ const env = {
     }
   },
   yield_now: () => {},
+  // Spawn thread host (see the head note): spawn_thread
+  // starts the Worker, alloc_bump bumps the shared heap
+  // cell atomically and grows the shared memory,
+  // future_wait/notify synchronize on the Future state
+  // slot at +36, chan_lock/unlock spinlock the channel
+  // lock slot at +28, and exit/assert_fail end the whole
+  // process with the native code from any thread.
+  spawn_thread: spawnThread,
+  alloc_bump: (n) => {
+    const size = Math.max(8, Math.ceil(n / 8) * 8);
+    const old = Atomics.add(i32view(), 0, size);
+    if (old === 0) {
+      throw new Error("alloc_bump before gw_thread_init");
+    }
+    const need = old + size;
+    while (sharedMemory.buffer.byteLength < need) {
+      const pages = Math.ceil(
+        (need - sharedMemory.buffer.byteLength) / 65536);
+      if (sharedMemory.grow(pages) === -1 &&
+          sharedMemory.buffer.byteLength < need) {
+        throw new Error("shared memory grow failed");
+      }
+    }
+    return old;
+  },
+  future_wait: (ptr, timeout) => {
+    const idx = (ptr + 36) / 4;
+    const limit = Number(timeout);
+    const deadline = limit < 0 ? Infinity
+      : Date.now() + limit;
+    for (;;) {
+      if (Atomics.load(i32view(), idx) !== 0) return 1;
+      const remain = deadline - Date.now();
+      if (remain <= 0) return 0;
+      if (isShared()) {
+        Atomics.wait(i32view(), idx, 0,
+          limit < 0 ? undefined : remain);
+      } else {
+        Atomics.wait(
+          new Int32Array(new SharedArrayBuffer(4)),
+          0, 0, Math.min(remain, 10));
+      }
+    }
+  },
+  future_notify: (ptr) => {
+    Atomics.notify(i32view(), (ptr + 36) / 4);
+  },
+  chan_lock: (ptr) => {
+    const idx = (ptr + 28) / 4;
+    for (;;) {
+      if (Atomics.compareExchange(i32view(), idx, 0, 1)
+          === 0) {
+        return;
+      }
+      if (isShared()) {
+        Atomics.wait(i32view(), idx, 1, 10);
+      } else {
+        Atomics.wait(
+          new Int32Array(new SharedArrayBuffer(4)),
+          0, 0, 1);
+      }
+    }
+  },
+  chan_unlock: (ptr) => {
+    const idx = (ptr + 28) / 4;
+    Atomics.store(i32view(), idx, 0);
+    Atomics.notify(i32view(), idx, 1);
+  },
+  exit: (code) => { hostExit(code); },
+  assert_fail: (ptr) => {
+    fs.writeSync(2, readStr(ptr) + "\n");
+    hostExit(1);
+  },
   // Fs host, native failure values: write/append/delete and
   // friends answer false, file_size -1 (none), list_dir []
   // on error; read_file/read_bytes answer a null pointer on
@@ -1599,6 +1929,7 @@ const env = {
 // right shape: a known libm name computes, anything else
 // returns zero. A real host provides the symbol; this host
 // only has to let the module run deterministically.
+if (sharedMemory) env.memory = sharedMemory;
 for (const imp of imports) {
   if (env[imp.name]) continue;
   if (MATH[imp.name]) {
@@ -1608,19 +1939,54 @@ for (const imp of imports) {
   const result = imp.results[0];
   env[imp.name] = () => result === "i64" ? 0n : 0;
 }
-WebAssembly.instantiate(bytes, { env }).then(({ instance: inst }) => {
-  instance = inst;
-  try {
-    if (typeof inst.exports.main === "function") {
-      inst.exports.main();
+WebAssembly.instantiate(bytes, { env })
+  .then(async ({ instance: inst }) => {
+    instance = inst;
+    try {
+      if (isMainThread) {
+        if (typeof inst.exports.gw_thread_init
+            === "function") {
+          inst.exports.gw_thread_init();
+        }
+        if (typeof inst.exports.main === "function") {
+          inst.exports.main();
+        }
+      } else {
+        inst.exports.gw_spawn_run(spawnJob.id,
+          spawnJob.closure, spawnJob.future);
+        // A finished spawn thread does not kill threads it
+        // spawned itself, as natively: stay alive until
+        // they finish (the main thread ending the process
+        // still ends everything).
+        while (workers.size) {
+          await Promise.allSettled([...workers].map(
+            (worker) => new Promise((resolve) =>
+              worker.once("exit", resolve))));
+        }
+      }
+    } finally {
+      tcpShutdown();
     }
-  } finally {
-    tcpShutdown();
-  }
-}).catch((err) => {
-  process.stderr.write("wat-run: " + err.message + "\n");
-  process.exit(3);
-});
+    if (isMainThread) {
+      // Native main returning ends the process even while
+      // a spawn thread still runs.
+      process.exit(0);
+    }
+  }).catch(async (err) => {
+    if (!isMainThread && spawnJob) {
+      failFuture(spawnJob.future,
+        "spawn thread failed: " + err.message);
+      while (workers.size) {
+        await Promise.allSettled([...workers].map(
+          (worker) => new Promise((resolve) =>
+            worker.once("exit", resolve))));
+      }
+      tcpShutdown();
+      return;
+    }
+    fs.writeSync(2, "wat-run: " + err.message + "\n");
+    process.exit(3);
+  });
 """
 
 
@@ -1654,13 +2020,48 @@ def main(argv):
                 "params": " ".join(params).split(),
                 "results": " ".join(results).split(),
             })
-        proc = subprocess.run(
-            ["node", "-e", HOST_JS, tmp.name,
-             json.dumps(found), json.dumps(program_args)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    sys.stdout.buffer.write(proc.stdout)
-    sys.stderr.buffer.write(proc.stderr)
-    return proc.returncode
+        memory_spec = None
+        mem_match = re.search(
+            r'\(import "env" "memory" \(memory '
+            r'(\d+)(?: (\d+))?( shared)?\)\)', text)
+        if mem_match:
+            memory_spec = {
+                "min": int(mem_match.group(1)),
+                "max": (int(mem_match.group(2))
+                        if mem_match.group(2) else None),
+                "shared": bool(mem_match.group(3)),
+            }
+        # The host runs from a file (not node -e) so a spawn
+        # Worker can start the same host file by name. The
+        # exit file carries a gw exit code out of a spawn
+        # thread (see hostExit in the host script).
+        exit_fd, exit_path = tempfile.mkstemp(
+            prefix="gw-wasm-exit-")
+        os.close(exit_fd)
+        os.unlink(exit_path)
+        try:
+            with tempfile.NamedTemporaryFile(
+                    suffix=".js", mode="w",
+                    encoding="utf-8") as host:
+                host.write(HOST_JS)
+                host.flush()
+                proc = subprocess.run(
+                    ["node", host.name, tmp.name,
+                     json.dumps(found),
+                     json.dumps(memory_spec), exit_path,
+                     json.dumps(program_args)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE)
+            sys.stdout.buffer.write(proc.stdout)
+            sys.stderr.buffer.write(proc.stderr)
+            if os.path.exists(exit_path):
+                with open(exit_path,
+                          encoding="utf-8") as handle:
+                    return int(handle.read().strip()) & 0xFF
+            return proc.returncode
+        finally:
+            if os.path.exists(exit_path):
+                os.unlink(exit_path)
 
 
 if __name__ == "__main__":

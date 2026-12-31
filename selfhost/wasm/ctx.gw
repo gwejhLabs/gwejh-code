@@ -36,13 +36,32 @@
 // async functions and functions with parameter defaults as
 // values (the plain fn(params) -> ret type, called with
 // every argument and no Future built, as natively), host
-// builtins inside a lambda (never captures), and async
-// fn/await/channel[T] run eagerly on the single thread (future.ready()/wait(ms)
-// answer true at once and never throw, await rethrows a
-// failed future as natively; channel try_recv/recv_timeout/
-// len and select_recv included; a wait that could only be
-// filled by another thread traps, a positive timeout sleeps
-// through the host and then reports none), throw/catch/finally,
+// builtins inside a lambda (never captures), assert/
+// assert_eq/exit through the env.assert_fail/env.exit host
+// imports (the native assertion message without the
+// file:line R011 prefix, exit code as natively), and
+// spawn/await/channel[T] on a real second host thread: a
+// program that spawns imports a shared env.memory (the
+// heap pointer moves to the shared cell at address 0 and
+// gw_alloc bumps it through env.alloc_bump, the exception
+// globals stay per-instance so each thread has its own),
+// spawn hands the closure and a pending Future to
+// env.spawn_thread, and the host runs the exported
+// gw_spawn_run dispatcher on another instance over the
+// same memory, so a serve+client pair in one program
+// (spawn http_serve, then http_get it) runs as natively.
+// future.ready()/wait(ms) read the Future state slot
+// (wait blocks in env.future_wait, a negative timeout
+// waits for completion, neither throws; await waits, then
+// rethrows a failed future as natively). Channel
+// send/recv/try_recv/recv_timeout/len/close and
+// select_recv take the channel lock slot through
+// env.chan_lock/env.chan_unlock, and a recv with nothing
+// queued waits for a producer thread (a positive
+// recv_timeout/select timeout reports none at its
+// deadline), as natively. Async fn calls still run
+// eagerly on the calling thread, so their Future is done
+// at once. throw/catch/finally,
 // extern functions (libc whitelist emulated, others host
 // imports env.<name>), the ptr builtins over linear memory
 // (ptr_alloc is the native calloc over the bump heap,
@@ -180,7 +199,8 @@ record WasmCtx {
     exc_types: [str],
     host_imports: [str],
     cur_fn: str,
-    exc_suppress: int
+    exc_suppress: int,
+    spawn_types: [str]
 }
 
 fn wasm_fail(msg: str) -> str {

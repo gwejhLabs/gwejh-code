@@ -1,0 +1,7 @@
+// exit(code) through the env.exit host import ends the
+// process with that code and runs nothing after it, as
+// natively; check-wasm.sh checks the exit code itself, so
+// this case cannot sit in the superset corpus.
+print("before")
+exit(3)
+print("after")

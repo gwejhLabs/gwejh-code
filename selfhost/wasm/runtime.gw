@@ -217,7 +217,21 @@ fn wasm_helper_str_contains() -> str {
     return join(lines, "\n") + "\n"
 }
 
-fn wasm_helper_alloc() -> str {
+fn wasm_helper_alloc(threaded: bool) -> str {
+    if threaded {
+        // Shared-memory form: the heap pointer is the cell
+        // at address 0 (seeded by gw_thread_init), and the
+        // host bumps it atomically and grows the shared
+        // memory, so two instances never hand out the same
+        // block. The block is fresh memory, zeroed as the
+        // plain form's is.
+        let threaded_lines = [
+            "  (func $gw_alloc (export \"gw_alloc\") " +
+                "(param $n i32) (result i32)",
+            "    local.get $n",
+            "    call $host_alloc_bump_i32)"]
+        return join(threaded_lines, "\n") + "\n"
+    }
     let lines = [
         "  (func $gw_alloc (export \"gw_alloc\") " +
             "(param $n i32) (result i32)",

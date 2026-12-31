@@ -81,6 +81,7 @@ fn wasm_builtin_name(name: str) -> bool {
         "ptr_read_ptr", "ptr_write_ptr", "str_ptr", "ptr_str",
         "run_cmd", "run_cmd_input", "hex", "unhex",
         "type_name", "select_recv", "http_get", "http_post",
+        "assert", "assert_eq", "exit",
         "now_ms", "now", "wall_ms", "yield_now", "read_file",
         "write_file", "append_file", "read_bytes",
         "write_bytes", "exists", "is_dir", "is_file",
