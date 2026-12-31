@@ -684,6 +684,19 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return emit_call2("gw_write_bytes", node.kids[0], "str",
             node.kids[1], "bytes", ctx)
     }
+    if name == "write_bytes_atomic" &&
+        !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 3)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "bytes" ||
+            node_type(node.kids[2], ctx) != "int" {
+            return emit_fail("write_bytes_atomic needs str, "
+                + "bytes and int")
+        }
+        return emit_call3("gw_write_bytes_atomic",
+            node.kids[0], "str", node.kids[1], "bytes",
+            node.kids[2], "int", ctx)
+    }
     if name == "read_bytes" && !map_has(ctx.fn_rets, name) {
         need_args(name, node, 1)
         if node_type(node.kids[0], ctx) != "str" {
@@ -1247,7 +1260,17 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     if name == "concat" {
         need_args(name, node, 2)
         let ty = node_type(node, ctx)
-        if is_array_type(want) { ty = want }
+        if node.kids[0].kind == "array" &&
+            len(node.kids[0].kids) == 0 {
+            return emit_fail("concat needs a typed left array, "
+                + "not []")
+        }
+        if is_array_type(want) &&
+            subst_type(want, ctx.subst) != ty {
+            return emit_fail("concat needs two arrays of the same type, not " +
+                node_type(node.kids[0], ctx) + " and " +
+                node_type(node.kids[1], ctx))
+        }
         if !is_array_type(ty) || !supported_type(ty, ctx) ||
             !kind_fits(ty, node.kids[0], ctx) ||
             !kind_fits(ty, node.kids[1], ctx) {

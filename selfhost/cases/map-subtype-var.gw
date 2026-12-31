@@ -1,0 +1,7 @@
+interface Speaker { fn speak() -> str }
+record Dog implements Speaker { label: str, fn speak() -> str = "woof " + self.label }
+let ds = [Dog{label: "d"}]
+let ss: [Speaker] = [Dog{label: "s"}]
+let md: {str: Dog} = {"a": Dog{label: "m"}}
+let ms: {str: Speaker} = md
+print(ms)
