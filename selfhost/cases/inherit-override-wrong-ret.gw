@@ -1,0 +1,3 @@
+record A { x: int, fn sum() -> int = self.x }
+record B extends A { fn sum() -> str = "x" }
+print(1)

@@ -1,0 +1,5 @@
+trait G { fn name() -> str
+    fn greet() -> str = self.name() }
+record D implements G { label: str, fn name() -> str = self.label
+    fn greet() -> int = 1 }
+print(1)

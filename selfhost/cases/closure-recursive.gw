@@ -1,0 +1,2 @@
+let f = fn(n: int) -> int = n <= 0 ? 0 : f(n - 1)
+print(f(3))

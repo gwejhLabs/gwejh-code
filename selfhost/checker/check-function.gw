@@ -87,13 +87,17 @@ fn check_function(c: Checker, function: Node) -> void {
     for kid in function.kids {
         if kid.kind == "needs" {
             c.has_effects = true
+            // pure anywhere in the list means no effects, even
+            // when other effects are named beside it.
+            let parsed = parse_effects(header_rest(kid))
             let kept: [str] = []
-            for effect in parse_effects(header_rest(kid)) {
+            for effect in parsed {
                 if effect != "pure" {
                     kept = add_name(kept, effect)
                 }
             }
-            c.cur_effects = join(kept, " ")
+            c.cur_effects = "pure" in parsed
+                ? "" : join(kept, " ")
         }
     }
     let fresh_moved: [str] = []

@@ -1,0 +1,3 @@
+import "std:config"
+let r: int = config_parse("x")
+print(r)

@@ -105,14 +105,13 @@ fn infer(c: Checker, node: Node) -> str {
             c.captures[name] = join(parts, ";")
         }
         let ty = env_lookup(c, name)
-        if ty != "" || map_has(c.globals, name) {
+        if ty != "" {
             if name in c.moved {
                 check_fail(c, "'" + name + "' was moved and cannot be "
                     + "used again; assign a new value to '" + name
                     + "' first")
             }
-            if ty != "" { return ty }
-            return c.globals[name]
+            return ty
         }
         if map_has(c.consts, name) { return c.consts[name] }
         if name == "none" {
@@ -146,7 +145,14 @@ fn infer(c: Checker, node: Node) -> str {
                 let entry = sig[i]
                 let tab = index_of(entry, "\t")
                 if tab >= 0 { entry = substr(entry, tab + 1, len(entry)) }
-                params = append(params, replace(entry, "...", ""))
+                // A defaulted parameter keeps a trailing =
+                // marker in the signature table; the fn type
+                // of the function as a value does not.
+                entry = replace(entry, "...", "")
+                if ends_with(entry, "=") {
+                    entry = substr(entry, 0, len(entry) - 1)
+                }
+                params = append(params, entry)
                 i += 1
             }
             if sig[0] == "" && !starts_with(name, "__lambda_") {
@@ -191,6 +197,30 @@ fn infer(c: Checker, node: Node) -> str {
             } else if kid.kind == "var" && header_rest(kid) == "none"
                 && is_optional_ty(elem) {
                 ty = elem
+            } else if kid.kind == "spread" {
+                // The seed spread must be an array; a later
+                // spread must be an array of the element type
+                // already fixed, exactly as in Rust.
+                let concrete = known(elem)
+                    && elem != "[unknown]"
+                    && elem != "{str:unknown}"
+                let raw = concrete
+                    ? infer_expect(c, kid.kids[0],
+                        "[" + elem + "]")
+                    : infer(c, kid.kids[0])
+                if known(raw) && !has_type_var_c(c, raw)
+                    && raw != "[unknown]" {
+                    if concrete {
+                        c.err_pos = kid.kids[0].pos
+                        expect_ty(c, "spread element",
+                            "[" + elem + "]", raw)
+                    } else if !is_array_ty(raw) {
+                        c.err_pos = kid.kids[0].pos
+                        check_fail(c, "spread needs an array, got "
+                            + raw)
+                    }
+                }
+                ty = is_array_ty(raw) ? elem_ty(raw) : raw
             } else if known(elem) && elem != "[unknown]"
                 && elem != "{str:unknown}" {
                 // Later elements take the first element type as
@@ -200,7 +230,6 @@ fn infer(c: Checker, node: Node) -> str {
             } else {
                 ty = infer(c, kid)
             }
-            if kid.kind == "spread" && is_array_ty(ty) { ty = elem_ty(ty) }
             if elem == "unknown" || elem == "[unknown]"
                 || elem == "{str:unknown}" {
                 if ty != "[unknown]" && ty != "{str:unknown}" {
@@ -337,7 +366,9 @@ fn infer(c: Checker, node: Node) -> str {
             if want == "" {
                 c.err_pos = node.pos
                 check_fail(c, "record '" + name + "' has no field '"
-                    + field_name + "'")
+                    + field_name + "' (fields: "
+                    + join(record_field_names(c, name), ", ")
+                    + ")")
             }
             let ty = infer_expect(c, field.kids[0], want)
             expect_ty(c, "field '" + field_name + "'", want, ty)
@@ -443,7 +474,9 @@ fn infer(c: Checker, node: Node) -> str {
     if kind == "field" || kind == "opt-field" {
         let field = word_at(node.text, 1)
         let base = infer(c, node.kids[0])
-        if kind == "field" && map_has(c.enums, base) {
+        if kind == "field" && map_has(c.enums, base)
+            && node.kids[0].kind == "var"
+            && header_rest(node.kids[0]) == base {
             if field in split(c.enums[base], " ") { return base }
             c.err_pos = node.pos
             check_fail(c, "enum '" + base + "' has no variant '"
@@ -730,9 +763,13 @@ fn infer(c: Checker, node: Node) -> str {
                 wants = append(wants,
                     subst_ty(want, gen_params, gen_args))
             }
-            let arg_types = infer_args(c, node, 1, wants)
+            let call_node = expand_call_spreads(c, node, 1,
+                target, c.fns[target], true,
+                map_has(c.fn_params, target))
+            let arg_types = infer_args(c, call_node, 1, wants)
             let ret = check_sig_args(c, target, c.fns[target],
-                arg_types, true, gen_params, gen_args, node, 1)
+                arg_types, true, gen_params, gen_args,
+                call_node, 1)
             if (kind == "opt-method"
                 || word_at(node.text, 2) == "optional")
                 && known(ret) && !is_optional_ty(ret) {
@@ -800,7 +837,6 @@ fn infer(c: Checker, node: Node) -> str {
         }
         let name = header_rest(node.kids[0])
         if env_lookup(c, name) == ""
-            && !map_has(c.globals, name)
             && (map_has(c.consts, name) || map_has(c.fns, name)) {
             check_fail(c, "borrow needs a local variable, as in borrow "
                 + name)
@@ -808,8 +844,12 @@ fn infer(c: Checker, node: Node) -> str {
         return infer(c, node.kids[0])
     }
     if kind == "spread" {
-        let want = is_array_ty(expected) ? expected : ""
-        return infer_expect(c, node.kids[0], want)
+        // Array literals and user-function calls handle their
+        // spread kids themselves; anywhere else is the Rust
+        // rejection (builtins and externs included).
+        check_fail(c, "spread ... only inside an array literal "
+            + "or a call")
+        return "unknown"
     }
     if kind == "try" {
         let want = expected == "" ? "" : expected + "!"

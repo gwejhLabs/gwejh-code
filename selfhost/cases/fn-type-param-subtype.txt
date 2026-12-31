@@ -1,0 +1,1 @@
+expected fn(Speaker) -> str, got fn(Dog) -> str

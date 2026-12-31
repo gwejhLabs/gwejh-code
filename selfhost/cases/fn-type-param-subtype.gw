@@ -1,0 +1,5 @@
+record Pt { x: int, y: int }
+interface Speaker { fn speak() -> str }
+record Dog implements Speaker { label: str, fn speak() -> str = "woof" }
+fn f(g: fn(Speaker) -> str) -> str = g(Dog{label: "d"})
+print(f(fn(s: Dog) -> str = s.label))

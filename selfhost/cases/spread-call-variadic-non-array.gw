@@ -1,0 +1,2 @@
+fn f(...xs: int) -> int = len(xs)
+print(f(...1))

@@ -11,10 +11,10 @@ record Checker {
     records: {str: str},
     enums: {str: str},
     consts: {str: str},
-    // Variabel let tingkat atas: lambda terangkat (__lambda_*)
-    // menangkapnya sebagai variabel bebas, jadi tipenya diikat
-    // di sini sebelum badan fungsi dicek.
-    globals: {str: str},
+    // Top-level lets are not globals: they bind in the
+    // toplevel environment in order, lambdas capture a
+    // snapshot of it, and function bodies cannot see them,
+    // exactly as in the Rust checker.
     // Supertype langsung per record/interface/trait, dipisah spasi.
     supers: {str: str},
     // Interface/trait names: their bodiless method signatures
@@ -105,7 +105,11 @@ record Checker {
     // enclosing try: entries separated by newline, each
     // "moved names|maybe names" space-joined. The catch arm
     // starts from the merged throw states, like Rust.
-    throw_frames: [str]
+    throw_frames: [str],
+    // Ownership snapshots at break/continue points, one frame
+    // per enclosing loop, same encoding as throw_frames. The
+    // loop boundary checks every recorded state, like Rust.
+    loop_frames: [str]
 }
 
 // A rejection prints "error: CODE@byte: message" and exits 1.
@@ -175,7 +179,6 @@ fn check_error_code(msg: str) -> str {
     if starts_with(msg, "unreachable")
         || starts_with(msg, "break/continue") { return "E210" }
     if contains(msg, "cannot use void")
-        || starts_with(msg, "cannot throw void")
         || starts_with(msg, "cannot interpolate void")
         || contains(msg, "cannot return void") { return "E212" }
     if starts_with(msg, "cannot apply")
@@ -184,6 +187,8 @@ fn check_error_code(msg: str) -> str {
     if starts_with(msg, "cannot infer the type of an empty array") {
         return "E214"
     }
+    if starts_with(msg, "tuple has")
+        && contains(msg, "pattern has") { return "E211" }
     if starts_with(msg, "expected an array or map")
         || starts_with(msg, "cannot slice")
         || starts_with(msg, "cannot index")
@@ -198,7 +203,7 @@ fn check_error_code(msg: str) -> str {
             || contains(msg, "given twice")
             || contains(msg, "has no variant")
             || contains(msg, "implements")
-            || contains(msg, "extends")
+            || contains(msg, "extend")
             || contains(msg, "inheritance cycle") {
             return "E217"
         }
@@ -875,52 +880,79 @@ fn check_is_subtype(c: Checker, got: str, want: str) -> bool {
     return want in super_closure(c, strip_generic(got))
 }
 
+// A generic shape still has to match: [T], {str: T}, (T, int),
+// fn(T) -> int, Box[T], T? and T! all reject a plain int
+// argument in the Rust checker, even though T is not known yet.
+fn generic_shape_bad(want: str, got: str) -> bool {
+    return (is_array_ty(want) && !is_array_ty(got))
+        || (is_map_ty(want) && !is_map_ty(got))
+        || (starts_with(want, "(") && ends_with(want, ")")
+            && !(starts_with(got, "(") && ends_with(got, ")")))
+        || (starts_with(want, "fn(") && !starts_with(got, "fn("))
+        || (is_optional_ty(want) && !is_optional_ty(got)
+            && got != "none")
+        || (is_result_ty(want) && !starts_with(want, "fn(")
+            && !is_result_ty(got))
+        || (index_of(want, "[") > 0
+            && strip_generic(want) != strip_generic(got))
+}
+
 fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
     if !known(want) || !known(got) { return }
     if want == got { return }
     if starts_with(want, "fn(") && starts_with(got, "fn(") {
-        // Function types compare part by part, so a mismatch
-        // inside (a parameter, or a T!/T? return shape) reports
-        // that part, like the Rust checker. Unknown or type-var
-        // parts match anything through the recursion.
+        // Function types are exact in the Rust checker: no
+        // parameter contravariance, return covariance, or
+        // optional wrapping inside a fn type. The only slack is
+        // a part this checker could not infer (unknown) or a
+        // generic type variable, which matches anything; every
+        // concrete mismatch reports the whole fn types.
         let want_arrow = index_of(want, " -> ")
         let got_arrow = index_of(got, " -> ")
         if want_arrow > 0 && got_arrow > 0 {
-            let want_params = check_split_top(substr(want, 3, want_arrow - 1))
-            let got_params = check_split_top(substr(got, 3, got_arrow - 1))
-            if len(want_params) != len(got_params) {
-                check_fail(c, context + ": expected "
-                    + display_ty(want) + ", got "
-                    + display_ty(got))
+            let want_params = check_split_top(
+                substr(want, 3, want_arrow - 1))
+            let got_params = check_split_top(
+                substr(got, 3, got_arrow - 1))
+            if len(want_params) == 1 && want_params[0] == "" {
+                want_params = slice(want_params, 0, 0)
             }
+            if len(got_params) == 1 && got_params[0] == "" {
+                got_params = slice(got_params, 0, 0)
+            }
+            let want_parts = append(want_params,
+                substr(want, want_arrow + 4, len(want)))
+            let got_parts = append(got_params,
+                substr(got, got_arrow + 4, len(got)))
+            let slack = len(want_params) == len(got_params)
             let i = 0
-            while i < len(want_params) {
-                expect_ty(c, context, want_params[i],
-                    got_params[i])
+            while slack && i < len(want_parts) {
+                let wp = want_parts[i]
+                let gp = got_parts[i]
+                if wp != gp && known(wp) && known(gp) {
+                    if has_type_var_c(c, wp)
+                        && generic_shape_bad(wp, gp) {
+                        // Like Rust unify: the mismatched
+                        // generic part itself is reported.
+                        check_fail(c, context + ": expected "
+                            + display_ty(wp) + ", got "
+                            + display_ty(gp))
+                    }
+                    if !has_type_var_c(c, wp)
+                        && !has_type_var_c(c, gp) {
+                        slack = false
+                    }
+                }
                 i += 1
             }
-            expect_ty(c, context,
-                substr(want, want_arrow + 4, len(want)),
-                substr(got, got_arrow + 4, len(got)))
-            return
+            if slack { return }
+            check_fail(c, context + ": expected "
+                + display_ty(want) + ", got "
+                + display_ty(got))
         }
     }
     if has_type_var_c(c, want) {
-        // A generic shape still has to match: [T], {str: T},
-        // (T, int), fn(T) -> int, Box[T], T? and T! all reject a
-        // plain int argument in the Rust checker, even though T
-        // itself is not known yet.
-        let shape_bad = (is_array_ty(want) && !is_array_ty(got))
-            || (is_map_ty(want) && !is_map_ty(got))
-            || (starts_with(want, "(") && ends_with(want, ")")
-                && !(starts_with(got, "(") && ends_with(got, ")")))
-            || (starts_with(want, "fn(") && !starts_with(got, "fn("))
-            || (is_optional_ty(want) && !is_optional_ty(got)
-                && got != "none")
-            || (is_result_ty(want) && !starts_with(want, "fn(")
-                && !is_result_ty(got))
-            || (index_of(want, "[") > 0
-                && strip_generic(want) != strip_generic(got))
+        let shape_bad = generic_shape_bad(want, got)
         if shape_bad {
             check_fail(c, context + ": expected " + display_ty(want)
                 + ", got " + display_ty(got))
@@ -929,12 +961,15 @@ fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
     }
     if has_type_var_c(c, got) { return }
     if check_is_subtype(c, got, want) { return }
-    if is_array_ty(want) && is_array_ty(got)
-        && check_is_subtype(c, elem_ty(got), elem_ty(want)) { return }
-    // Tabel std menulis {str: str}, inferensi menulis {str:str}.
+    // No array/map element covariance either: a [Dog] value is
+    // not a [Speaker] in the Rust checker (only a literal,
+    // checked element by element against the expected type,
+    // converts). Tabel std menulis {str: str}, inferensi
+    // menulis {str:str}.
     if replace(want, " ", "") == replace(got, " ", "") { return }
     if got == "none" && is_optional_ty(want) { return }
-    if is_optional_ty(want) && got == opt_inner(want) {
+    if is_optional_ty(want)
+        && check_is_subtype(c, got, opt_inner(want)) {
         return
     }
     if is_result_ty(want) && is_result_ty(got)
@@ -944,6 +979,13 @@ fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
     }
     if is_array_ty(want) && got == "[unknown]" { return }
     if is_map_ty(want) && got == "{str:unknown}" { return }
+    if is_optional_ty(want) {
+        // The Rust optional-coercion path reports a mismatch
+        // without the context label, in every position
+        // (annotation, argument, return, field, element).
+        check_fail(c, "expected " + display_ty(want)
+            + ", got " + display_ty(got))
+    }
     check_fail(c, context + ": expected " + display_ty(want)
         + ", got " + display_ty(got))
 }

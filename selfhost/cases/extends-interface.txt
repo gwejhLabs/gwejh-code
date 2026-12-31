@@ -1,0 +1,1 @@
+record 'D' cannot extend interface 'Speaker'

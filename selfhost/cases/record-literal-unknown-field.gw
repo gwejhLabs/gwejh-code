@@ -1,0 +1,5 @@
+record Pt { x: int, y: int }
+interface Speaker { fn speak() -> str }
+record Dog implements Speaker { label: str, fn speak() -> str = "woof" }
+let p = Pt{x: 1, y: 2, z: 3}
+print(p.x)

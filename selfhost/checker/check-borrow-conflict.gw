@@ -70,13 +70,16 @@ fn check_borrow_conflict(c: Checker, node: Node) -> void {
     }
 }
 
-// A loop body must hand outer variables back alive.
-fn check_loop_boundary(c: Checker, outer: [str],
+// A loop body must hand outer variables back alive: at the
+// fall-through end, and at every break/continue point recorded
+// in the top loop frame while the body was checked.
+fn check_loop_state(c: Checker, outer: [str],
     base_moved: [str], base_maybe: [str],
-    base_aliases: [str]) -> void {
+    state_moved: [str], state_maybe: [str]) -> void {
     for name in outer {
-        let gained = (name in c.moved && !(name in base_moved))
-            || (name in c.maybe_moved && !(name in base_maybe))
+        let gained = (name in state_moved
+                && !(name in base_moved))
+            || (name in state_maybe && !(name in base_maybe))
         if gained {
             check_fail(c, "'" + name + "' is moved inside a loop and "
                 + "not reassigned before the next iteration or the "
@@ -84,9 +87,50 @@ fn check_loop_boundary(c: Checker, outer: [str],
                 + "' in the loop body")
         }
     }
+}
+
+fn check_loop_boundary(c: Checker, outer: [str],
+    base_moved: [str], base_maybe: [str],
+    base_aliases: [str], frame: str,
+    fallthrough: bool) -> void {
+    if fallthrough {
+        check_loop_state(c, outer, base_moved, base_maybe,
+            c.moved, c.maybe_moved)
+    }
+    if frame != "" {
+        for entry in split(frame, "\n") {
+            let bar = index_of(entry, "|")
+            let state_moved: [str] = []
+            let state_maybe: [str] = []
+            for name in split(substr(entry, 0, bar), " ") {
+                if name != "" {
+                    state_moved = append(state_moved, name)
+                }
+            }
+            for name in split(substr(entry, bar + 1,
+                    len(entry)), " ") {
+                if name != "" {
+                    state_maybe = append(state_maybe, name)
+                }
+            }
+            check_loop_state(c, outer, base_moved, base_maybe,
+                state_moved, state_maybe)
+        }
+    }
     c.moved = base_moved
     c.maybe_moved = base_maybe
     c.aliases = base_aliases
+}
+
+fn loop_frame_push(c: Checker) -> void {
+    c.loop_frames = append(c.loop_frames, "")
+}
+
+fn loop_frame_pop(c: Checker) -> str {
+    let top = c.loop_frames[len(c.loop_frames) - 1]
+    c.loop_frames = slice(c.loop_frames, 0,
+        len(c.loop_frames) - 1)
+    return top
 }
 
 fn check_stmt(c: Checker, node: Node) -> void {
@@ -128,16 +172,51 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let record = word_at(node.text, 1) == "record"
         let ty = infer(c, node.kids[0])
         let names = split(after_words(node.text, 1), " ")
+        if record {
+            if known(ty) && !is_record_ty(c, ty)
+                && !has_type_var_c(c, ty) {
+                c.err_pos = node.kids[0].pos
+                check_fail(c,
+                    "record destructuring needs a record, got "
+                    + ty)
+            }
+        } else if starts_with(ty, "(") && ends_with(ty, ")") {
+            let items = check_split_top(
+                substr(ty, 1, len(ty) - 1))
+            if len(items) != len(names) {
+                check_fail(c, "tuple has " + str(len(items))
+                    + " values, pattern has "
+                    + str(len(names)))
+            }
+        } else if known(ty) && !is_array_ty(ty)
+            && !has_type_var_c(c, ty) {
+            c.err_pos = node.kids[0].pos
+            check_fail(c, "cannot destructure " + ty
+                + "; use [a, b], (a, b) or {field}")
+        }
         let i = 0
         while i < len(names) {
             let bound = "unknown"
             if record {
                 bound = record_field_ty(c, ty, names[i])
+                if bound == "" {
+                    bound = builtin_record_field_ty(c, ty,
+                        names[i])
+                }
+                if bound == "" && known(ty)
+                    && is_record_ty(c, ty) {
+                    check_fail(c, "record '" + ty
+                        + "' has no field '" + names[i]
+                        + "' (fields: "
+                        + join(record_field_names(c, ty), ", ")
+                        + ")")
+                }
                 if bound == "" { bound = "unknown" }
             } else if is_array_ty(ty) {
                 bound = elem_ty(ty)
             } else if starts_with(ty, "(") {
-                let items = check_split_top(substr(ty, 1, len(ty) - 1))
+                let items = check_split_top(
+                    substr(ty, 1, len(ty) - 1))
                 if i < len(items) { bound = items[i] }
             }
             bind_local(c, names[i], bound)
@@ -163,9 +242,6 @@ fn check_stmt(c: Checker, node: Node) -> void {
             // is checked first and still sees the moved state.
             let target_name = header_rest(node.kids[0])
             let target_ty = env_lookup(c, target_name)
-            if target_ty == "" && map_has(c.globals, target_name) {
-                target_ty = c.globals[target_name]
-            }
             if target_ty == "" {
                 target_ty = infer(c, node.kids[0])
             }
@@ -190,6 +266,14 @@ fn check_stmt(c: Checker, node: Node) -> void {
             expect_ty(c, "assignment", target_ty, value_ty)
         } else {
             let value_ty = infer(c, node.kids[1])
+            if op == "+" && is_array_ty(target_ty)
+                && known(value_ty) {
+                // Compound assignment uses the plain binary
+                // table in Rust: array concatenation is only
+                // the binary + operator, never +=.
+                check_fail(c, "cannot apply '+' to "
+                    + target_ty + " and " + value_ty)
+            }
             let fake = nd_at(node.pos, "binary", "binary " + op)
             let left = nd_at(0, "var", "var __target")
             let right = nd_at(0, "var", "var __value")
@@ -269,16 +353,12 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let base_moved = c.moved
         let base_maybe = c.maybe_moved
         let base_aliases = c.aliases
+        loop_frame_push(c)
         check_block(c, node.kids[1])
-        if block_diverges(node.kids[1]) {
-            c.moved = base_moved
-            c.maybe_moved = base_maybe
-            c.aliases = base_aliases
-        } else {
-            c.err_pos = node.pos
-            check_loop_boundary(c, outer, base_moved, base_maybe,
-                base_aliases)
-        }
+        let frame = loop_frame_pop(c)
+        c.err_pos = node.pos
+        check_loop_boundary(c, outer, base_moved, base_maybe,
+            base_aliases, frame, !block_diverges(node.kids[1]))
         return
     }
     if kind == "for" {
@@ -296,17 +376,13 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let base_aliases = c.aliases
         let mark = env_mark(c)
         bind_local(c, header_rest(node), bound)
+        loop_frame_push(c)
         check_stmts(c, node.kids[1].kids)
+        let frame = loop_frame_pop(c)
         env_restore(c, mark)
-        if block_diverges(node.kids[1]) {
-            c.moved = base_moved
-            c.maybe_moved = base_maybe
-            c.aliases = base_aliases
-        } else {
-            c.err_pos = node.pos
-            check_loop_boundary(c, outer, base_moved, base_maybe,
-                base_aliases)
-        }
+        c.err_pos = node.pos
+        check_loop_boundary(c, outer, base_moved, base_maybe,
+            base_aliases, frame, !block_diverges(node.kids[1]))
         return
     }
     if kind == "for-pair" {
@@ -334,17 +410,13 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let mark = env_mark(c)
         bind_local(c, word_at(node.text, 1), first)
         bind_local(c, word_at(node.text, 2), second)
+        loop_frame_push(c)
         check_stmts(c, node.kids[1].kids)
+        let frame = loop_frame_pop(c)
         env_restore(c, mark)
-        if block_diverges(node.kids[1]) {
-            c.moved = base_moved
-            c.maybe_moved = base_maybe
-            c.aliases = base_aliases
-        } else {
-            c.err_pos = node.pos
-            check_loop_boundary(c, outer, base_moved, base_maybe,
-                base_aliases)
-        }
+        c.err_pos = node.pos
+        check_loop_boundary(c, outer, base_moved, base_maybe,
+            base_aliases, frame, !block_diverges(node.kids[1]))
         return
     }
     if kind == "match" {
@@ -559,12 +631,24 @@ fn check_stmt(c: Checker, node: Node) -> void {
         }
         return
     }
+    if kind == "break" || kind == "continue" {
+        if len(c.loop_frames) > 0 {
+            let entry = join(c.moved, " ") + "|"
+                + join(c.maybe_moved, " ")
+            let top = len(c.loop_frames) - 1
+            let frame = c.loop_frames[top] == "" ? entry
+                : c.loop_frames[top] + "\n" + entry
+            c.loop_frames = append(
+                slice(c.loop_frames, 0, top), frame)
+        }
+        return
+    }
     if kind == "throw" {
         if len(node.kids) > 0 {
             let thrown = infer(c, node.kids[0])
             if thrown == "void" {
                 c.err_pos = node.kids[0].pos
-                check_fail(c, "cannot throw void")
+                check_fail(c, "cannot use void as a value")
             }
         }
         if len(c.throw_frames) > 0 {
