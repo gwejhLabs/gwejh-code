@@ -74,20 +74,32 @@ fn check_function(c: Checker, function: Node) -> void {
     let saved_has_effects = c.has_effects
     let saved_moved = c.moved
     let saved_maybe = c.maybe_moved
+    let saved_aliases = c.aliases
+    let saved_used = c.cur_used
+    let saved_exempt = c.cur_exempt
     c.cur_fn = c.inst_label != "" ? c.inst_label
         : strip_generic(check_fn_name_of(function))
     c.cur_effects = ""
     c.has_effects = false
+    c.cur_exempt = false
+    let fresh_used: [str] = []
+    c.cur_used = fresh_used
     for kid in function.kids {
         if kid.kind == "needs" {
             c.has_effects = true
-            let needs = replace(header_rest(kid), ",", " ")
-            c.cur_effects = needs == "pure" ? "" : needs
+            let kept: [str] = []
+            for effect in parse_effects(header_rest(kid)) {
+                if effect != "pure" {
+                    kept = add_name(kept, effect)
+                }
+            }
+            c.cur_effects = join(kept, " ")
         }
     }
     let fresh_moved: [str] = []
     c.moved = fresh_moved
     c.maybe_moved = fresh_moved
+    c.aliases = fresh_moved
     for kid in function.kids {
         if kid.kind == "param" && len(kid.kids) > 0 {
             let default_node = kid.kids[0]
@@ -106,9 +118,29 @@ fn check_function(c: Checker, function: Node) -> void {
         c.ret_type = substr(c.ret_type, 7, len(c.ret_type) - 1)
     }
     let body = function.kids[len(function.kids) - 1]
+    let saved_in_body = c.in_body
+    c.in_body = true
     check_stmts(c, body.kids)
+    c.in_body = saved_in_body
     c.err_pos = function.pos
     check_return_paths(c, body)
+    if c.strict_effects {
+        // Abstract interface/trait signatures are exempt,
+        // mirroring the Rust checker.
+        let abstract = false
+        if len(body.kids) == 0 {
+            let dot = index_of(c.cur_fn, ".")
+            if dot > 0 && map_has(c.interfaces,
+                substr(c.cur_fn, 0, dot)) {
+                abstract = true
+            }
+        }
+        if !abstract {
+            c.report_declared[c.cur_fn] = c.cur_effects
+            c.report_used[c.cur_fn] = join(c.cur_used, " ")
+            c.report_pos[c.cur_fn] = str(function.pos)
+        }
+    }
     c.env_names = saved_names
     c.env_types = saved_types
     c.env_flags = saved_flags
@@ -117,6 +149,9 @@ fn check_function(c: Checker, function: Node) -> void {
     c.has_effects = saved_has_effects
     c.moved = saved_moved
     c.maybe_moved = saved_maybe
+    c.aliases = saved_aliases
+    c.cur_used = saved_used
+    c.cur_exempt = saved_exempt
 }
 
 // Cek lambda terangkat dengan snapshot tangkapannya; return
@@ -154,12 +189,21 @@ fn check_lambda(c: Checker, function: Node) -> void {
     let saved_has_effects = c.has_effects
     let saved_moved = c.moved
     let saved_maybe = c.maybe_moved
+    let saved_aliases = c.aliases
+    let saved_used = c.cur_used
+    let saved_exempt = c.cur_exempt
     c.cur_fn = name
     c.cur_effects = ""
     c.has_effects = false
+    // A lambda has no needs clause: its effects are charged
+    // to the referencing function instead.
+    c.cur_exempt = true
+    let fresh_used: [str] = []
+    c.cur_used = fresh_used
     let fresh_moved: [str] = []
     c.moved = fresh_moved
     c.maybe_moved = fresh_moved
+    c.aliases = fresh_moved
     for kid in function.kids {
         if kid.kind == "param" && len(kid.kids) > 0 {
             let default_node = kid.kids[0]
@@ -181,7 +225,10 @@ fn check_lambda(c: Checker, function: Node) -> void {
     }
     c.ret_type = split(sig, ";")[0]
     let body = function.kids[len(function.kids) - 1]
+    let saved_in_body = c.in_body
+    c.in_body = true
     check_stmts(c, body.kids)
+    c.in_body = saved_in_body
     c.err_pos = function.pos
     check_return_paths(c, body)
     c.env_names = saved_names
@@ -192,6 +239,9 @@ fn check_lambda(c: Checker, function: Node) -> void {
     c.has_effects = saved_has_effects
     c.moved = saved_moved
     c.maybe_moved = saved_maybe
+    c.aliases = saved_aliases
+    c.cur_used = saved_used
+    c.cur_exempt = saved_exempt
 }
 
 // Check every queued generic instantiation as a substituted

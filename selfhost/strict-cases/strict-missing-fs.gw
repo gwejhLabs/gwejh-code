@@ -1,0 +1,2 @@
+fn load(path: str) -> str { return read_file(path) }
+fn main() needs io { print(load("x")) }

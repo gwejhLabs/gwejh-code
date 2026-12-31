@@ -54,7 +54,7 @@ fn ffi_ty_ok(c: Checker, ty: str, seen: [str],
     return true
 }
 
-fn collect_and_check(loader: Loader) -> void {
+fn collect_and_check(loader: Loader, strict: bool) -> void {
     let empty_fns: {str: str} = {}
     let empty_records: {str: str} = {}
     let empty_enums: {str: str} = {}
@@ -76,6 +76,12 @@ fn collect_and_check(loader: Loader) -> void {
     let empty_inst_queue: [str] = []
     let empty_inst_done: {str: str} = {}
     let empty_fn_async: {str: str} = {}
+    // Maps are references: each Checker map field needs its
+    // own empty map, never a shared one.
+    let empty_inferred: {str: str} = {}
+    let empty_report_declared: {str: str} = {}
+    let empty_report_used: {str: str} = {}
+    let empty_report_pos: {str: str} = {}
     let c = Checker{fns: empty_fns, records: empty_records,
         enums: empty_enums, consts: empty_consts, globals: empty_globals,
         supers: empty_supers, interfaces: empty_interfaces,
@@ -83,8 +89,16 @@ fn collect_and_check(loader: Loader) -> void {
         env_names: empty_names, env_types: empty_types,
         env_flags: empty_flags, externs: empty_externs, ret_type: "",
         expected: "", moved: empty_moved, maybe_moved: empty_moved,
+        aliases: empty_moved,
         fn_effects: empty_effects, cur_fn: "main", cur_effects: "",
         has_effects: false, provided: empty_provided,
+        strict_effects: strict,
+        inferred_effects: empty_inferred,
+        cur_used: empty_provided, cur_exempt: false,
+        in_body: false, report_declared: empty_report_declared,
+        report_used: empty_report_used,
+        report_pos: empty_report_pos,
+        walk_direct: empty_provided, walk_edges: empty_provided,
         record_params: empty_params, fn_params: empty_params,
         field_defaults: empty_defaults, err_pos: 0, bind_pos: 0,
         fn_nodes: empty_fn_nodes, inst_queue: empty_inst_queue,
@@ -115,6 +129,10 @@ fn collect_and_check(loader: Loader) -> void {
                     }
                 } else if !map_has(c.fns, fname) {
                     c.fns[fname] = sig
+                    let std_effect = std_effect_of(fname)
+                    if std_effect != "" {
+                        c.inferred_effects[fname] = std_effect
+                    }
                     if fname == "retry" {
                         // The one generic std function: T is
                         // inferred from the work closure.
@@ -466,8 +484,40 @@ fn collect_and_check(loader: Loader) -> void {
         }
         for kid in node.kids {
             if kid.kind == "needs" {
-                c.fn_effects[name] = replace(header_rest(kid),
-                    ",", " ")
+                let declared = parse_effects(header_rest(kid))
+                if c.strict_effects
+                    && !starts_with(name, "__lambda_") {
+                    let seen: [str] = []
+                    for effect in declared {
+                        if !known_effect(effect) {
+                            check_fail(c, "'" + name
+                                + "' declares unknown effect '"
+                                + effect + "' in needs; known "
+                                + "effects: fs, net, clock, env, "
+                                + "process, random, io, pure")
+                        }
+                        if effect in seen {
+                            check_fail(c, "'" + name
+                                + "' declares needs '" + effect
+                                + "' twice; declare each effect "
+                                + "once")
+                        }
+                        seen = append(seen, effect)
+                    }
+                    if "pure" in seen && len(seen) > 1 {
+                        check_fail(c, "'" + name
+                            + "' declares needs 'pure' with "
+                            + "other effects; pure must stand "
+                            + "alone")
+                    }
+                }
+                let kept: [str] = []
+                for effect in declared {
+                    if effect != "pure" {
+                        kept = add_name(kept, effect)
+                    }
+                }
+                c.fn_effects[name] = join(kept, " ")
             }
         }
         let sig = ""
@@ -684,6 +734,94 @@ fn collect_and_check(loader: Loader) -> void {
             c.fns[name] = ret + sig
         }
     }
+    // Strict effects: infer each function's effects from its
+    // body, transitively through calls and function-value
+    // references, minus provide blocks. Std: entries were
+    // seeded from the table above. Fixpoint, so recursion and
+    // mutual recursion converge. Mirrors inferred_effects in
+    // the Rust checker.
+    if c.strict_effects {
+        let walk_names: [str] = []
+        let walk_directs: {str: str} = {}
+        let walk_edges_map: {str: str} = {}
+        for function in functions {
+            let fname = strip_generic(
+                check_fn_name_of(function))
+            let walk_empty: [str] = []
+            c.walk_direct = walk_empty
+            c.walk_edges = walk_empty
+            let body = function.kids[len(function.kids) - 1]
+            walk_effects(c, body, walk_empty, fname)
+            walk_names = append(walk_names, fname)
+            walk_directs[fname] = join(c.walk_direct, "\n")
+            walk_edges_map[fname] = join(c.walk_edges, "\n")
+        }
+        if has_toplevel {
+            let walk_empty: [str] = []
+            c.walk_direct = walk_empty
+            c.walk_edges = walk_empty
+            for stmt in toplevel.kids {
+                walk_effects(c, stmt, walk_empty, "main")
+            }
+            walk_names = append(walk_names, "main")
+            walk_directs["main"] = join(c.walk_direct, "\n")
+            walk_edges_map["main"] = join(c.walk_edges, "\n")
+        }
+        let changed = true
+        while changed {
+            changed = false
+            for fname in walk_names {
+                let set: [str] = []
+                for entry in split(walk_directs[fname], "\n") {
+                    if entry == "" { continue }
+                    let tab = index_of(entry, "\t")
+                    let effect = substr(entry, 0, tab)
+                    let provided = split(substr(entry, tab + 1,
+                        len(entry)), " ")
+                    if !(effect in provided) {
+                        set = add_name(set, effect)
+                    }
+                }
+                for entry in split(walk_edges_map[fname], "\n") {
+                    if entry == "" { continue }
+                    let tab = index_of(entry, "\t")
+                    let callee = substr(entry, 0, tab)
+                    let provided = split(substr(entry, tab + 1,
+                        len(entry)), " ")
+                    let callee_effects: [str] = []
+                    if map_has(c.fn_effects, callee) {
+                        for effect in split(
+                            c.fn_effects[callee], " ") {
+                            if effect != "" {
+                                callee_effects = add_name(
+                                    callee_effects, effect)
+                            }
+                        }
+                    }
+                    if map_has(c.inferred_effects, callee) {
+                        for effect in split(
+                            c.inferred_effects[callee], " ") {
+                            if effect != "" {
+                                callee_effects = add_name(
+                                    callee_effects, effect)
+                            }
+                        }
+                    }
+                    for effect in callee_effects {
+                        if !(effect in provided) {
+                            set = add_name(set, effect)
+                        }
+                    }
+                }
+                let joined = join(canonical_effects(set), " ")
+                if !map_has(c.inferred_effects, fname)
+                    || c.inferred_effects[fname] != joined {
+                    c.inferred_effects[fname] = joined
+                    changed = true
+                }
+            }
+        }
+    }
     // Toplevel dan fungsi biasa dicek sebelum lambda: rujukan
     // __lambda_* di dalamnya merekam snapshot lingkungan
     // (tangkapan closure) untuk badan lambda itu.
@@ -691,11 +829,21 @@ fn collect_and_check(loader: Loader) -> void {
     c.cur_fn = "main"
     c.cur_effects = ""
     c.has_effects = false
+    c.cur_exempt = false
     let no_moved: [str] = []
     c.moved = no_moved
     c.maybe_moved = no_moved
+    c.aliases = no_moved
+    c.cur_used = no_moved
     if has_toplevel {
+        c.in_body = true
         check_stmts(c, toplevel.kids)
+        c.in_body = false
+        if c.strict_effects {
+            c.report_declared["main"] = ""
+            c.report_used["main"] = join(c.cur_used, " ")
+            c.report_pos["main"] = str(toplevel.pos)
+        }
     }
     for function in functions {
         if starts_with(check_fn_name_of(function), "__lambda_") { continue }
@@ -743,6 +891,22 @@ fn collect_and_check(loader: Loader) -> void {
         }
     }
     c.ret_type = ""
+    // Strict effects: a declared effect the body never uses,
+    // directly or through a call, is an error. Missing effects
+    // were already rejected at their use site.
+    if c.strict_effects {
+        for name in map_keys(c.report_declared) {
+            let used = split(c.report_used[name], " ")
+            for effect in split(c.report_declared[name], " ") {
+                if effect != "" && !(effect in used) {
+                    c.err_pos = int(c.report_pos[name])
+                    check_fail(c, "'" + name + "' declares needs '"
+                        + effect + "' but never uses it; remove '"
+                        + effect + "' from the needs declaration")
+                }
+            }
+        }
+    }
 }
 
 
@@ -751,7 +915,11 @@ fn collect_and_check(loader: Loader) -> void {
 // exits 1 through check_fail, exactly as checker.gw main did.
 // gwc.gw calls this in-process before emitting.
 fn check_program(path: str) -> void {
-    check_program_mode(path, false)
+    check_program_mode(path, false, false)
+}
+
+fn check_program_strict(path: str, strict: bool) -> void {
+    check_program_mode(path, false, strict)
 }
 
 // Check one document alone, the way the Rust language
@@ -761,10 +929,11 @@ fn check_program(path: str) -> void {
 // document that only collides with an imported std: module
 // reports nothing, exactly like the Rust server.
 fn check_document(path: str) -> void {
-    check_program_mode(path, true)
+    check_program_mode(path, true, false)
 }
 
-fn check_program_mode(path: str, single: bool) -> void {
+fn check_program_mode(path: str, single: bool,
+    strict: bool) -> void {
     if !is_file(path) {
         check_fail_plain("cannot read '" + path
             + "': No such file or directory (os error 2)")
@@ -777,5 +946,5 @@ fn check_program_mode(path: str, single: bool) -> void {
         modules: empty_modules, entry_flags: empty_flags,
         std_imports: empty_done, single: single}
     load_module(loader, path, true)
-    collect_and_check(loader)
+    collect_and_check(loader, strict)
 }

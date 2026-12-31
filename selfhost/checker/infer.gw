@@ -134,6 +134,11 @@ fn infer(c: Checker, node: Node) -> str {
                     + "' must be called so its type parameters "
                     + "can be inferred")
             }
+            if c.strict_effects {
+                // Taking a function (or lambda) as a value
+                // charges its effects here.
+                check_fn_effects(c, name)
+            }
             let sig = split(c.fns[name], ";")
             let params: [str] = []
             let i = 1
@@ -516,6 +521,7 @@ fn infer(c: Checker, node: Node) -> str {
         expect_ty(c, "ternary condition", "bool", infer(c, node.kids[0]))
         let before_moved = c.moved
         let before_maybe = c.maybe_moved
+        let before_aliases = c.aliases
         if expected == "" {
             let yes_none = node.kids[1].kind == "var"
                 && header_rest(node.kids[1]) == "none"
@@ -538,25 +544,31 @@ fn infer(c: Checker, node: Node) -> str {
                 let other = infer(c, node.kids[yes_empty ? 2 : 1])
                 let other_moved = c.moved
                 let other_maybe = c.maybe_moved
+                let other_aliases = c.aliases
                 c.moved = before_moved
                 c.maybe_moved = before_maybe
+                c.aliases = before_aliases
                 infer_expect(c, node.kids[yes_empty ? 1 : 2], other)
                 merge_moved(c, before_moved,
                     [other_moved, c.moved],
-                    [other_maybe, c.maybe_moved])
+                    [other_maybe, c.maybe_moved],
+                    [other_aliases, c.aliases])
                 return other
             }
         }
         let yes = infer_expect(c, node.kids[1], expected)
         let yes_moved = c.moved
         let yes_maybe = c.maybe_moved
+        let yes_aliases = c.aliases
         c.moved = before_moved
         c.maybe_moved = before_maybe
+        c.aliases = before_aliases
         let no = infer_expect(c, node.kids[2], expected)
         let no_moved = c.moved
         let no_maybe = c.maybe_moved
+        let no_aliases = c.aliases
         merge_moved(c, before_moved, [yes_moved, no_moved],
-            [yes_maybe, no_maybe])
+            [yes_maybe, no_maybe], [yes_aliases, no_aliases])
         if yes == "void" || no == "void" {
             check_fail(c, "cannot use void as a value")
         }
@@ -773,11 +785,12 @@ fn infer(c: Checker, node: Node) -> str {
         }
         let name = header_rest(node.kids[0])
         let ty = infer(c, node.kids[0])
-        let copy = ty in ["int", "float", "bool", "str", "bytes"]
-            || map_has(c.enums, ty)
-        if !copy {
-            c.moved = add_name(c.moved, name)
-            c.maybe_moved = add_name(c.maybe_moved, name)
+        if !is_copy_ty(c, ty) {
+            // Moving through one alias moves the whole group.
+            for member in alias_group(c, name) {
+                c.moved = add_name(c.moved, member)
+                c.maybe_moved = add_name(c.maybe_moved, member)
+            }
         }
         return ty
     }

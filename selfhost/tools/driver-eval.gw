@@ -322,7 +322,7 @@ fn gwc_cmd_emit_c(argv: [str]) -> void {
             gwc_report_parse_error(input, source,
                 parse_module_text(source))
         }
-        gwc_check_file(path, false)
+        gwc_check_file(path, false, false)
         c_text = emit_program(path)
     }
     if !have_output {

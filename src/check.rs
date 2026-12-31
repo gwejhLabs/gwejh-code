@@ -32,6 +32,24 @@ pub struct Types {
     pub coerce: HashMap<(String, usize), (Type, Type)>,
     /// spawn() call sites: (function, pos) -> closure return type.
     pub spawn_sites: HashMap<(String, usize), Type>,
+    /// Strict-effects reports per checked function:
+    /// (name, pos, declared needs, used effects). Validated for
+    /// unused declarations at the end of a checking pass.
+    pub strict_reports: Vec<(String, usize, Vec<String>, Vec<String>)>,
+}
+
+/// Checker options. The default is the historical behaviour:
+/// `needs` declarations are opt-in and only declared functions
+/// are held to them. `strict_effects` (the `--strict-effects`
+/// flag) makes every function declare exactly the effects it
+/// uses, transitively; `exempt_fns` names library functions
+/// (the std: modules) whose bodies are not held to a
+/// declaration, while callers are still charged the effects
+/// inferred from those bodies.
+#[derive(Debug, Default, Clone)]
+pub struct CheckOptions {
+    pub strict_effects: bool,
+    pub exempt_fns: std::collections::HashSet<String>,
 }
 
 impl fmt::Display for Type {
@@ -87,6 +105,62 @@ fn builtin_effect(name: &str) -> Option<&'static str> {
         "run_cmd" => "process",
         "random_int" | "random_float" | "random_bytes" | "uuid" => "random",
         "print" | "input" | "read_key" | "term_raw" | "write_str" => "io",
+        _ => return None,
+    })
+}
+
+/// The effect vocabulary, in canonical order. `pure` stands
+/// alone and means no effects. `time` and `subprocess` are
+/// accepted spellings of `clock` and `process`.
+const EFFECTS: [&str; 7] = ["fs", "net", "clock", "env", "process", "random", "io"];
+
+fn normalize_effect(name: &str) -> &str {
+    match name {
+        "time" => "clock",
+        "subprocess" => "process",
+        other => other,
+    }
+}
+
+/// Declared needs of a function, normalized and deduplicated,
+/// with `pure` dropped (it declares the empty set).
+fn declared_effects(f: &Function) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in &f.needs {
+        let effect = normalize_effect(name);
+        if effect != "pure" && !out.iter().any(|e| e == effect) {
+            out.push(effect.to_string());
+        }
+    }
+    out
+}
+
+/// Strict-mode builtin effects: a superset of `builtin_effect`
+/// covering every builtin that touches the outside world, so a
+/// strict function cannot slip an effect past the table through
+/// a less common spelling (`rand_int`, `env_set`, `copy_file`,
+/// `run_cmd_input`, ...). The historical table above stays the
+/// non-strict one, so default checking is unchanged. Pure
+/// conversions (`format_wib`, `date_parts`, `duration_str`),
+/// memory management (`gc_*`, `arena_*`, `ptr_*`), and the
+/// concurrency surface (`spawn`, `channel`, `select_recv`,
+/// channel/future methods) carry no effect: there is no
+/// vocabulary word for them, and a spawned closure is charged
+/// at its reference site instead.
+fn builtin_effect_strict(name: &str) -> Option<&'static str> {
+    if let Some(effect) = builtin_effect(name) {
+        return Some(effect);
+    }
+    Some(match name {
+        "is_file" | "copy_file" | "delete_file" | "make_dir" | "chmod_file"
+        | "file_mode" | "write_bytes_atomic" => "fs",
+        "tcp_connect_timeout" | "tcp_poll" | "fd_poll_write" | "tcp_send_nb"
+        | "tcp_set_nonblocking" | "tcp_port" => "net",
+        "now" | "wall_ms" => "clock",
+        "env" | "env_has" | "env_set" | "home_dir" | "temp_dir" => "env",
+        "run_cmd_input" => "process",
+        "rand_bytes" | "rand_int" | "rand_float" | "choice" | "shuffle" => "random",
+        "assert" | "assert_eq" | "test_new" | "test_check" | "test_done" => "io",
         _ => return None,
     })
 }
@@ -350,12 +424,23 @@ pub fn check(
     const_decls: &[ConstDecl],
     extern_decls: &[ExternDecl],
 ) -> Result<Types, Error> {
+    check_with_options(program, decls, enum_decls, const_decls, extern_decls, &CheckOptions::default())
+}
+
+pub fn check_with_options(
+    program: &[Function],
+    decls: &[RecordDecl],
+    enum_decls: &[EnumDecl],
+    const_decls: &[ConstDecl],
+    extern_decls: &[ExternDecl],
+    options: &CheckOptions,
+) -> Result<Types, Error> {
     let mut program: Vec<Function> = program.to_vec();
     let mut decls: Vec<RecordDecl> = decls.to_vec();
     expand_inheritance(&mut program, &mut decls)?;
     for _ in 0..64 {
         while expand_generic_records(&mut program, &mut decls)? {}
-        let mut types = check_once(&program, &decls, enum_decls, const_decls, extern_decls)?;
+        let mut types = check_once(&program, &decls, enum_decls, const_decls, extern_decls, options)?;
         if types.generic_calls.is_empty() {
             // Templates never reach the emitter.
             program.retain(|f| f.type_params.is_empty());
@@ -1525,12 +1610,304 @@ fn ffi_type_inner(
     }
 }
 
+/// Effects inferred from each function body, transitively:
+/// direct strict-table builtin effects, extern calls (native
+/// code is `process`), and the declared-plus-inferred effects
+/// of every called or referenced function, minus whatever an
+/// enclosing `provide` block satisfies at that site. Method
+/// calls resolve to `self`'s record when the receiver is
+/// `self`, otherwise to every method of that name (the walk
+/// has no types; the body checker charges the exact method at
+/// the call site, this map only carries effects across calls).
+/// A lambda's effects land on the function that references it,
+/// which is where they are charged. Fixpoint over the call
+/// graph, so recursion and mutual recursion converge.
+fn inferred_effects(
+    program: &[Function],
+    ids: &HashMap<&str, usize>,
+    externs: &HashMap<&str, &ExternDecl>,
+) -> HashMap<String, Vec<String>> {
+    // Per function: direct (effect, provided-at-site) pairs and
+    // (callee, provided-at-site) edges.
+    type Site = Vec<String>;
+    let mut direct: HashMap<String, Vec<(String, Site)>> = HashMap::new();
+    let mut edges: HashMap<String, Vec<(String, Site)>> = HashMap::new();
+    fn walk_expr(
+        e: &Expr,
+        current: &str,
+        provided: &Site,
+        program: &[Function],
+        ids: &HashMap<&str, usize>,
+        externs: &HashMap<&str, &ExternDecl>,
+        direct: &mut Vec<(String, Site)>,
+        edges: &mut Vec<(String, Site)>,
+    ) {
+        match &e.kind {
+            ExprKind::Call(name, args) => {
+                let base = split_mangled(name).map(|(b, _)| b).unwrap_or(name.as_str());
+                if ids.contains_key(base) {
+                    edges.push((base.to_string(), provided.clone()));
+                } else if externs.contains_key(name.as_str()) {
+                    direct.push(("process".to_string(), provided.clone()));
+                } else if let Some(effect) = builtin_effect_strict(name) {
+                    direct.push((effect.to_string(), provided.clone()));
+                }
+                for arg in args {
+                    walk_expr(arg, current, provided, program, ids, externs, direct, edges);
+                }
+            }
+            ExprKind::MethodCall(object, method, args, _) => {
+                let mut targets: Vec<String> = Vec::new();
+                if let ExprKind::Var(name) = &object.kind {
+                    if name == "self" {
+                        if let Some((record, _)) = current.rsplit_once('.') {
+                            let full = format!("{record}.{method}");
+                            if ids.contains_key(full.as_str()) {
+                                targets.push(full);
+                            }
+                        }
+                    }
+                }
+                if targets.is_empty() {
+                    for f in program {
+                        if f.name.rsplit_once('.').is_some_and(|(_, m)| m == method) {
+                            targets.push(f.name.clone());
+                        }
+                    }
+                }
+                for target in targets {
+                    edges.push((target, provided.clone()));
+                }
+                walk_expr(object, current, provided, program, ids, externs, direct, edges);
+                for arg in args {
+                    walk_expr(arg, current, provided, program, ids, externs, direct, edges);
+                }
+            }
+            ExprKind::Var(name) => {
+                if ids.contains_key(name.as_str()) {
+                    edges.push((name.clone(), provided.clone()));
+                }
+            }
+            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
+                for item in items {
+                    walk_expr(item, current, provided, program, ids, externs, direct, edges);
+                }
+            }
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+                walk_expr(a, current, provided, program, ids, externs, direct, edges);
+                walk_expr(b, current, provided, program, ids, externs, direct, edges);
+            }
+            ExprKind::Field(a, _)
+            | ExprKind::OptField(a, _)
+            | ExprKind::Await(a)
+            | ExprKind::Move(a)
+            | ExprKind::Borrow(a)
+            | ExprKind::Unary(_, a)
+            | ExprKind::Spread(a)
+            | ExprKind::Try(a) => {
+                walk_expr(a, current, provided, program, ids, externs, direct, edges);
+            }
+            ExprKind::Record(_, fields) => {
+                for (_, value) in fields {
+                    walk_expr(value, current, provided, program, ids, externs, direct, edges);
+                }
+            }
+            ExprKind::Map(entries) => {
+                for (key, value) in entries {
+                    walk_expr(key, current, provided, program, ids, externs, direct, edges);
+                    walk_expr(value, current, provided, program, ids, externs, direct, edges);
+                }
+            }
+            ExprKind::Choose(a, b, c) => {
+                for part in [a, b, c] {
+                    walk_expr(part, current, provided, program, ids, externs, direct, edges);
+                }
+            }
+            ExprKind::CallExpr(callee, args) => {
+                walk_expr(callee, current, provided, program, ids, externs, direct, edges);
+                for arg in args {
+                    walk_expr(arg, current, provided, program, ids, externs, direct, edges);
+                }
+            }
+            ExprKind::Slice(a, b, c) => {
+                walk_expr(a, current, provided, program, ids, externs, direct, edges);
+                for part in [b, c].into_iter().flatten() {
+                    walk_expr(part, current, provided, program, ids, externs, direct, edges);
+                }
+            }
+            ExprKind::Comprehension(projection, _, source, predicate)
+            | ExprKind::Reduce(_, projection, _, source, predicate) => {
+                walk_expr(projection, current, provided, program, ids, externs, direct, edges);
+                walk_expr(source, current, provided, program, ids, externs, direct, edges);
+                if let Some(predicate) = predicate {
+                    walk_expr(predicate, current, provided, program, ids, externs, direct, edges);
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::NoneLit => {}
+        }
+    }
+    fn walk_stmts(
+        stmts: &[Stmt],
+        current: &str,
+        provided: &Site,
+        program: &[Function],
+        ids: &HashMap<&str, usize>,
+        externs: &HashMap<&str, &ExternDecl>,
+        direct: &mut Vec<(String, Site)>,
+        edges: &mut Vec<(String, Site)>,
+    ) {
+        for stmt in stmts {
+            match &stmt.kind {
+                StmtKind::Let(_, _, e)
+                | StmtKind::LetPattern(_, _, e)
+                | StmtKind::Expr(e)
+                | StmtKind::Throw(e) => {
+                    walk_expr(e, current, provided, program, ids, externs, direct, edges);
+                }
+                StmtKind::Assign(target, _, e) => {
+                    walk_expr(target, current, provided, program, ids, externs, direct, edges);
+                    walk_expr(e, current, provided, program, ids, externs, direct, edges);
+                }
+                StmtKind::If(cond, yes, no) => {
+                    walk_expr(cond, current, provided, program, ids, externs, direct, edges);
+                    walk_stmts(yes, current, provided, program, ids, externs, direct, edges);
+                    walk_stmts(no, current, provided, program, ids, externs, direct, edges);
+                }
+                StmtKind::While(cond, body) => {
+                    walk_expr(cond, current, provided, program, ids, externs, direct, edges);
+                    walk_stmts(body, current, provided, program, ids, externs, direct, edges);
+                }
+                StmtKind::For(_, source, body) | StmtKind::ForPair(_, _, source, body) => {
+                    walk_expr(source, current, provided, program, ids, externs, direct, edges);
+                    walk_stmts(body, current, provided, program, ids, externs, direct, edges);
+                }
+                StmtKind::Match(subject, cases, otherwise) => {
+                    walk_expr(subject, current, provided, program, ids, externs, direct, edges);
+                    for (pattern, body) in cases {
+                        walk_expr(pattern, current, provided, program, ids, externs, direct, edges);
+                        walk_stmts(body, current, provided, program, ids, externs, direct, edges);
+                    }
+                    walk_stmts(otherwise, current, provided, program, ids, externs, direct, edges);
+                }
+                StmtKind::IfLet(_, source, yes, no, _) => {
+                    walk_expr(source, current, provided, program, ids, externs, direct, edges);
+                    walk_stmts(yes, current, provided, program, ids, externs, direct, edges);
+                    walk_stmts(no, current, provided, program, ids, externs, direct, edges);
+                }
+                StmtKind::Return(e) => {
+                    if let Some(e) = e {
+                        walk_expr(e, current, provided, program, ids, externs, direct, edges);
+                    }
+                }
+                StmtKind::TryCatch(body, _, _, catch, finally) => {
+                    walk_stmts(body, current, provided, program, ids, externs, direct, edges);
+                    walk_stmts(catch, current, provided, program, ids, externs, direct, edges);
+                    walk_stmts(finally, current, provided, program, ids, externs, direct, edges);
+                }
+                StmtKind::Provide(effects, body) => {
+                    let mut inner = provided.clone();
+                    for effect in effects {
+                        inner.push(normalize_effect(effect).to_string());
+                    }
+                    walk_stmts(body, current, &inner, program, ids, externs, direct, edges);
+                }
+                StmtKind::Break | StmtKind::Continue => {}
+            }
+        }
+    }
+    for f in program {
+        let mut d = Vec::new();
+        let mut e = Vec::new();
+        walk_stmts(&f.body, &f.name, &Vec::new(), program, ids, externs, &mut d, &mut e);
+        direct.insert(f.name.clone(), d);
+        edges.insert(f.name.clone(), e);
+    }
+    let mut inferred: HashMap<String, Vec<String>> = HashMap::new();
+    loop {
+        let mut changed = false;
+        for f in program {
+            let mut set: Vec<String> = Vec::new();
+            let add = |effect: &str, provided: &Site, set: &mut Vec<String>| {
+                if !provided.iter().any(|p| p == effect)
+                    && !set.iter().any(|e| e == effect)
+                {
+                    set.push(effect.to_string());
+                }
+            };
+            for (effect, provided) in &direct[&f.name] {
+                add(effect, provided, &mut set);
+            }
+            for (callee, provided) in &edges[&f.name] {
+                if let Some(&index) = ids.get(callee.as_str()) {
+                    for effect in declared_effects(&program[index]) {
+                        add(&effect, provided, &mut set);
+                    }
+                }
+                if let Some(effects) = inferred.get(callee) {
+                    for effect in effects.clone() {
+                        add(&effect, provided, &mut set);
+                    }
+                }
+            }
+            set.sort_by_key(|e| EFFECTS.iter().position(|x| x == e).unwrap_or(EFFECTS.len()));
+            if inferred.get(&f.name) != Some(&set) {
+                inferred.insert(f.name.clone(), set);
+                changed = true;
+            }
+        }
+        if !changed {
+            return inferred;
+        }
+    }
+}
+
+/// Strict declaration shape: known effects only, each once,
+/// `pure` alone. Checked for every function up front so a
+/// generic template is judged even before instantiation.
+fn validate_needs(f: &Function) -> Result<(), Error> {
+    let mut seen: Vec<&str> = Vec::new();
+    for name in &f.needs {
+        let effect = normalize_effect(name);
+        if effect != "pure" && !EFFECTS.contains(&effect) {
+            return Err(Error::new(
+                f.pos,
+                "E233",
+                format!(
+                    "'{}' declares unknown effect '{name}' in needs; known effects: fs, net, clock, env, process, random, io, pure",
+                    f.name
+                ),
+            ));
+        }
+        if seen.contains(&effect) {
+            return Err(Error::new(
+                f.pos,
+                "E233",
+                format!("'{}' declares needs '{effect}' twice; declare each effect once", f.name),
+            ));
+        }
+        seen.push(effect);
+    }
+    if seen.contains(&"pure") && seen.len() > 1 {
+        return Err(Error::new(
+            f.pos,
+            "E233",
+            format!("'{}' declares needs 'pure' with other effects; pure must stand alone", f.name),
+        ));
+    }
+    Ok(())
+}
+
 fn check_once(
     program: &[Function],
     decls: &[RecordDecl],
     enum_decls: &[EnumDecl],
     const_decls: &[ConstDecl],
     extern_decls: &[ExternDecl],
+    options: &CheckOptions,
 ) -> Result<Types, Error> {
     let mut ids = HashMap::new();
     // Built-in records for JSON/date/test helpers, unless the program
@@ -1802,6 +2179,20 @@ fn check_once(
     // Signatures never change during body checking; cloning the whole
     // map per function made checking quadratic in program size.
     let signatures = types.signatures.clone();
+    if options.strict_effects {
+        for f in program {
+            if !options.exempt_fns.contains(&f.name)
+                && !f.name.starts_with("__lambda_")
+            {
+                validate_needs(f)?;
+            }
+        }
+    }
+    let inferred = if options.strict_effects {
+        inferred_effects(program, &ids, &externs)
+    } else {
+        HashMap::new()
+    };
     let ctx = CheckCtx {
         program,
         ids: &ids,
@@ -1810,6 +2201,8 @@ fn check_once(
         signatures: &signatures,
         consts: &consts,
         externs: &externs,
+        options,
+        inferred: &inferred,
     };
     for i in call_order(program, &ids)? {
         // Lambdas are checked at their definition site, where the
@@ -1821,6 +2214,22 @@ fn check_once(
     }
     for i in 0..program.len() {
         check_one(&ctx, &mut types, i)?;
+    }
+    // Strict effects: a declared effect the body never uses,
+    // directly or through a call, is an error. Missing effects
+    // were already rejected at their use site.
+    for (name, pos, declared, used) in &types.strict_reports {
+        for effect in declared {
+            if !used.contains(effect) {
+                return Err(Error::new(
+                    *pos,
+                    "E233",
+                    format!(
+                        "'{name}' declares needs '{effect}' but never uses it; remove '{effect}' from the needs declaration"
+                    ),
+                ));
+            }
+        }
     }
     Ok(types)
 }
@@ -1834,6 +2243,8 @@ struct CheckCtx<'a, 'b> {
     signatures: &'b HashMap<String, Vec<Type>>,
     consts: &'b HashMap<String, ConstValue>,
     externs: &'b HashMap<&'a str, &'a ExternDecl>,
+    options: &'b CheckOptions,
+    inferred: &'b HashMap<String, Vec<String>>,
 }
 
 fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
@@ -1871,16 +2282,21 @@ fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
             known_ret
         },
         current_fn: &f.name,
-        needs: if f.needs.is_empty() {
-            None
-        } else if f.needs.iter().any(|n| n == "pure") {
-            Some(Vec::new())
-        } else {
-            Some(f.needs.clone())
-        },
+        declared: declared_effects(f),
+        has_declared: !f.needs.is_empty(),
+        strict: ctx.options.strict_effects,
+        options: ctx.options,
+        // Library (std:) bodies and lambdas carry no needs
+        // declaration of their own: callers and the referencing
+        // function are charged their inferred effects instead.
+        exempt: ctx.options.exempt_fns.contains(&f.name)
+            || f.name.starts_with("__lambda_"),
+        inferred: ctx.inferred,
+        used_effects: Vec::new(),
         provided: Vec::new(),
         moved: std::collections::HashSet::new(),
         maybe_moved: std::collections::HashSet::new(),
+        aliases: Vec::new(),
         break_stack: Vec::new(),
         continue_stack: Vec::new(),
         throw_stack: Vec::new(),
@@ -1909,6 +2325,15 @@ fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
             "E209",
             format!("'{}' must return {ret} on every path", f.name),
         ));
+    }
+    if body.strict && !body.exempt {
+        let report = (
+            f.name.clone(),
+            f.pos,
+            body.declared.clone(),
+            body.used_effects.clone(),
+        );
+        body.types.strict_reports.push(report);
     }
     body.types.ret.insert(f.name.clone(), ret);
     Ok(())
@@ -2331,7 +2756,53 @@ fn root_var(e: &Expr) -> Option<&str> {
 /// statements, so a borrow in a condition and a move in its branch
 /// do not conflict. This is a simple syntactic check, not a
 /// lifetime: the borrowed value itself is an ordinary value.
-fn borrow_conflict(stmt: &Stmt) -> Result<(), Error> {
+/// Every local in the same alias group as `name`, itself first.
+fn alias_group(aliases: &[(String, String)], name: &str) -> Vec<String> {
+    let mut group = vec![name.to_string()];
+    let mut i = 0;
+    while i < group.len() {
+        for (a, b) in aliases {
+            let other = if a == &group[i] {
+                Some(b)
+            } else if b == &group[i] {
+                Some(a)
+            } else {
+                None
+            };
+            if let Some(other) = other {
+                if !group.contains(other) {
+                    group.push(other.clone());
+                }
+            }
+        }
+        i += 1;
+    }
+    group
+}
+
+/// Copy types: `move` on them transfers nothing, so they
+/// never join an alias group either.
+fn is_copy_type(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Int | Type::Float | Type::Bool | Type::Str | Type::Bytes | Type::Enum(_)
+    )
+}
+
+/// The local a plain alias binding reads: `let b = a` or
+/// `let b = borrow a`. `move a` is a transfer, not an alias.
+fn alias_source_of(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Var(name) => Some(name),
+        ExprKind::Borrow(inner) => match &inner.kind {
+            ExprKind::Var(name) => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn borrow_conflict(stmt: &Stmt, aliases: &[(String, String)]) -> Result<(), Error> {
     let mut borrows = Vec::new();
     let mut moves = Vec::new();
     let mut assigned: Option<&str> = None;
@@ -2359,7 +2830,8 @@ fn borrow_conflict(stmt: &Stmt) -> Result<(), Error> {
         | StmtKind::Provide(..) => {}
     }
     for (name, pos) in &borrows {
-        if moves.iter().any(|(moved, _)| moved == name) {
+        let group = alias_group(aliases, name);
+        if moves.iter().any(|(moved, _)| group.contains(moved)) {
             return Err(Error::new(
                 *pos,
                 "E232",
@@ -2368,7 +2840,7 @@ fn borrow_conflict(stmt: &Stmt) -> Result<(), Error> {
                 ),
             ));
         }
-        if assigned == Some(name.as_str()) {
+        if assigned.is_some_and(|target| group.iter().any(|g| g == target)) {
             return Err(Error::new(
                 *pos,
                 "E232",
@@ -2389,6 +2861,7 @@ fn borrow_conflict(stmt: &Stmt) -> Result<(), Error> {
 type MovedState = (
     std::collections::HashSet<String>,
     std::collections::HashSet<String>,
+    Vec<(String, String)>,
 );
 
 struct Body<'a, 'b> {
@@ -2404,10 +2877,23 @@ struct Body<'a, 'b> {
     loop_depth: usize,
     ret: Option<Type>,
     current_fn: &'a str,
-    needs: Option<Vec<String>>,
+    /// Declared needs, normalized, `pure` dropped.
+    declared: Vec<String>,
+    /// Whether any needs clause was written at all.
+    has_declared: bool,
+    strict: bool,
+    options: &'b CheckOptions,
+    exempt: bool,
+    inferred: &'b HashMap<String, Vec<String>>,
+    /// Effects used outside a `provide`, in first-use order.
+    used_effects: Vec<String>,
     provided: Vec<String>,
     moved: std::collections::HashSet<String>,
     maybe_moved: std::collections::HashSet<String>,
+    /// Direct alias pairs between locals (`let b = a`,
+    /// `b = a` on a non-copy value): moving one member of an
+    /// alias group moves the whole group.
+    aliases: Vec<(String, String)>,
     /// Moved states at `break` / `continue` points, one frame per loop.
     break_stack: Vec<Vec<MovedState>>,
     continue_stack: Vec<Vec<MovedState>>,
@@ -2504,16 +2990,37 @@ impl<'a> Body<'a, '_> {
         self.locals.insert(name.to_string(), ty);
         self.moved.remove(name);
         self.maybe_moved.remove(name);
+        self.clear_alias(name);
         Ok(())
     }
 
+    fn clear_alias(&mut self, name: &str) {
+        self.aliases.retain(|(a, b)| a != name && b != name);
+    }
+
+    fn add_alias(&mut self, a: &str, b: &str) {
+        if a != b
+            && !self
+                .aliases
+                .iter()
+                .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+        {
+            self.aliases.push((a.to_string(), b.to_string()));
+        }
+    }
+
     fn snapshot_moved(&self) -> MovedState {
-        (self.moved.clone(), self.maybe_moved.clone())
+        (
+            self.moved.clone(),
+            self.maybe_moved.clone(),
+            self.aliases.clone(),
+        )
     }
 
     fn restore_moved(&mut self, state: MovedState) {
         self.moved = state.0;
         self.maybe_moved = state.1;
+        self.aliases = state.2;
     }
 
     /// Merge alternative branches. Only branches that fall through
@@ -2561,6 +3068,32 @@ impl<'a> Body<'a, '_> {
         moved.extend(before.0.intersection(&moved_somewhere).cloned());
         self.moved = moved;
         self.maybe_moved = maybe;
+        // Aliases merge as may-alias: a pair formed on any
+        // fall-through path counts afterwards, so a later move
+        // through either name is still caught.
+        let mut aliases: Vec<(String, String)> = Vec::new();
+        // Recompute the path list: `paths` was consumed above.
+        let mut fall: Vec<&MovedState> = branches
+            .iter()
+            .filter(|(_, diverges)| !diverges)
+            .map(|(state, _)| state)
+            .collect();
+        if let Some(state) = &implicit {
+            fall.push(state);
+        }
+        let paths: Vec<&MovedState> = if fall.is_empty() {
+            branches.iter().map(|(state, _)| state).collect()
+        } else {
+            fall
+        };
+        for state in paths {
+            for pair in &state.2 {
+                if !aliases.contains(pair) {
+                    aliases.push(pair.clone());
+                }
+            }
+        }
+        self.aliases = aliases;
     }
 
     /// A local leaving scope takes its ownership state with it, so a
@@ -2569,6 +3102,7 @@ impl<'a> Body<'a, '_> {
         self.locals.remove(name);
         self.moved.remove(name);
         self.maybe_moved.remove(name);
+        self.clear_alias(name);
     }
 
     /// Reject a loop whose body can reach the next iteration, a
@@ -2700,21 +3234,59 @@ impl<'a> Body<'a, '_> {
     // Defaults must be literal/const so they never run code or capture
     // a caller local: numbers, strings, bool, none, enum variant,
     // const reference, and arrays/maps/records/tuples of those.
-    fn check_effect(&self, pos: usize, effect: &str, what: &str) -> Result<(), Error> {
+    fn check_effect(&mut self, pos: usize, effect: &str, what: &str) -> Result<(), Error> {
         if self.provided.iter().any(|p| p == effect) {
             return Ok(());
         }
-        if let Some(needs) = &self.needs {
-            if !needs.iter().any(|n| n == effect) {
-                return Err(Error::new(
-                    pos,
-                    "E230",
-                    format!(
-                        "'{}' uses {what} which needs '{effect}'; declare it: fn {}(...) needs {effect}",
-                        self.current_fn, self.current_fn
-                    ),
-                ));
+        if !self.used_effects.iter().any(|e| e == effect) {
+            self.used_effects.push(effect.to_string());
+        }
+        if self.exempt {
+            return Ok(());
+        }
+        // Non-strict: only a written needs clause binds. Strict:
+        // no clause means the empty set, exactly like `pure`.
+        if (self.strict || self.has_declared)
+            && !self.declared.iter().any(|n| n == effect)
+        {
+            return Err(Error::new(
+                pos,
+                "E230",
+                format!(
+                    "'{}' uses {what} which needs '{effect}'; declare it: fn {}(...) needs {effect}",
+                    self.current_fn, self.current_fn
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Charge the caller for a callee: its declared needs
+    /// always, and in strict mode also the effects inferred
+    /// from its body, so an undeclared effect cannot hide
+    /// behind an intermediate function (or a std: function,
+    /// which declares nothing).
+    fn charge_callee(&mut self, pos: usize, callee: &Function) -> Result<(), Error> {
+        let mut effects = declared_effects(callee);
+        if self.strict {
+            if let Some(inferred) = self.inferred.get(&callee.name) {
+                for effect in inferred {
+                    if !effects.contains(effect) {
+                        effects.push(effect.clone());
+                    }
+                }
             }
+            effects.sort_by_key(|e| {
+                EFFECTS.iter().position(|x| x == e).unwrap_or(EFFECTS.len())
+            });
+        }
+        let what = if callee.name.starts_with("__lambda_") {
+            "a lambda"
+        } else {
+            &callee.name
+        };
+        for effect in &effects {
+            self.check_effect(pos, effect, what)?;
         }
         Ok(())
     }
@@ -2748,7 +3320,7 @@ impl<'a> Body<'a, '_> {
             if returns {
                 return Err(Error::new(s.pos, "E210", "unreachable statement"));
             }
-            borrow_conflict(s)?;
+            borrow_conflict(s, &self.aliases)?;
             match &s.kind {
                 StmtKind::Let(name, annotation, e) => {
                     let ty = match annotation {
@@ -2767,7 +3339,16 @@ impl<'a> Body<'a, '_> {
                         }
                         None => self.value(e)?,
                     };
+                    let alias_source = alias_source_of(e)
+                        .filter(|source| self.locals.contains_key(*source))
+                        .map(str::to_string);
+                    let copy = is_copy_type(&ty);
                     self.bind(name, ty, s.pos)?;
+                    if !copy {
+                        if let Some(source) = alias_source {
+                            self.add_alias(name, &source);
+                        }
+                    }
                     names.push(name.as_str());
                 }
                 StmtKind::Assign(target, op, e) => {
@@ -2790,8 +3371,25 @@ impl<'a> Body<'a, '_> {
                             .insert((self.current_fn.to_string(), target.pos), ty.clone());
                         let got = self.value_expected(e, Some(&ty))?;
                         self.expect(e.pos, "assignment", &ty, got.clone())?;
+                        // The target now holds a new value: it
+                        // leaves its old alias group (the other
+                        // members keep the old value and its moved
+                        // state) and joins the source's group when
+                        // the right-hand side is a plain alias.
+                        let alias_source = alias_source_of(e)
+                            .filter(|source| {
+                                *source != name
+                                    && self.locals.contains_key(*source)
+                            })
+                            .map(str::to_string);
+                        self.clear_alias(&name);
                         self.moved.remove(&name);
                         self.maybe_moved.remove(&name);
+                        if !is_copy_type(&ty) {
+                            if let Some(source) = alias_source {
+                                self.add_alias(&name, &source);
+                            }
+                        }
                     } else {
                         let ty = self.tarmap_get(target)?;
                         match op {
@@ -2803,6 +3401,9 @@ impl<'a> Body<'a, '_> {
                                 let got = self.value(e)?;
                                 let result = binary_type(op, &ty, &got, s.pos)?;
                                 self.expect(s.pos, "compound assignment", &ty, result.clone())?;
+                                if let ExprKind::Var(name) = &target.kind {
+                                    self.clear_alias(name);
+                                }
                             }
                         }
                     }
@@ -2999,8 +3600,28 @@ impl<'a> Body<'a, '_> {
                     self.expr(e)?;
                 }
                 StmtKind::Provide(effects, body) => {
+                    if self.strict {
+                        for effect in effects {
+                            let normalized = normalize_effect(effect);
+                            if normalized != "pure"
+                                && !EFFECTS.contains(&normalized)
+                            {
+                                return Err(Error::new(
+                                    s.pos,
+                                    "E233",
+                                    format!(
+                                        "provide names unknown effect '{effect}'; known effects: fs, net, clock, env, process, random, io, pure"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
                     let mark = self.provided.len();
-                    self.provided.extend(effects.iter().cloned());
+                    self.provided.extend(
+                        effects
+                            .iter()
+                            .map(|e| normalize_effect(e).to_string()),
+                    );
                     let result = self.block(body);
                     self.provided.truncate(mark);
                     returns = result?;
@@ -3279,9 +3900,20 @@ impl<'a> Body<'a, '_> {
                             signatures: self.signatures,
                             consts: self.consts,
                             externs: self.externs,
+                            options: self.options,
+                            inferred: self.inferred,
                         };
                         let index = self.ids[name.as_str()];
                         check_one(&ctx, self.types, index)?;
+                    }
+                    if self.strict {
+                        // Taking a function (or lambda) as a
+                        // value charges its effects here: the
+                        // eventual call through the value cannot
+                        // be traced, and a lambda has no needs
+                        // clause of its own.
+                        let callee = &self.program[self.ids[name.as_str()]];
+                        self.charge_callee(e.pos, callee)?;
                     }
                     let params = self.signatures[name.as_str()].clone();
                     let ret = self.types.ret.get(name.as_str()).cloned().ok_or_else(|| {
@@ -3328,9 +3960,14 @@ impl<'a> Body<'a, '_> {
             ExprKind::Move(inner) => {
                 let ty = self.value(inner)?;
                 if let ExprKind::Var(name) = &inner.kind {
-                    if !matches!(ty, Int | Float | Bool | Str | Bytes | Enum(_)) {
-                        self.moved.insert(name.clone());
-                        self.maybe_moved.insert(name.clone());
+                    if !is_copy_type(&ty) {
+                        // Moving through one alias moves the
+                        // whole group: `let b = a; move a` leaves
+                        // `b` moved too, and vice versa.
+                        for member in alias_group(&self.aliases, name) {
+                            self.moved.insert(member.clone());
+                            self.maybe_moved.insert(member);
+                        }
                     }
                 } else {
                     return Err(Error::new(
@@ -3980,11 +4617,7 @@ impl<'a> Body<'a, '_> {
         self_arg: Option<&'a Expr>,
     ) -> Result<Type, Error> {
         let f = &self.program[index];
-        for effect in &f.needs {
-            if effect != "pure" {
-                self.check_effect(pos, effect, &f.name)?;
-            }
-        }
+        self.charge_callee(pos, f)?;
         let signature = self.signatures[f.name.as_str()].clone();
         let skip = usize::from(self_arg.is_some());
         let params = &signature[skip..];
@@ -4094,6 +4727,7 @@ impl<'a> Body<'a, '_> {
         method: Option<&str>,
     ) -> Result<Type, Error> {
         let f = &self.program[index];
+        self.charge_callee(pos, f)?;
         let signature = self.signatures[f.name.as_str()].clone();
         let skip = usize::from(self_arg.is_some());
         let params = &signature[skip..];
@@ -4210,8 +4844,17 @@ impl<'a> Body<'a, '_> {
     }
 
     fn call(&mut self, pos: usize, name: &str, args: &'a [Expr]) -> Result<Type, Error> {
-        if let Some(effect) = builtin_effect(name) {
-            self.check_effect(pos, effect, name)?;
+        let effect = if self.strict {
+            builtin_effect_strict(name)
+        } else {
+            builtin_effect(name)
+        };
+        // A user function may reuse a builtin's name; then the
+        // call is the user's, charged through charge_callee.
+        if let Some(effect) = effect {
+            if !self.ids.contains_key(name) {
+                self.check_effect(pos, effect, name)?;
+            }
         }
         use Type::*;
         let arity = |expected: &str| {
@@ -4374,6 +5017,11 @@ impl<'a> Body<'a, '_> {
             return self.call_user(pos, i, args, None);
         }
         if let Some(decl) = self.externs.get(name) {
+            if self.strict {
+                // Native code can do anything; strict mode
+                // charges it as `process`.
+                self.check_effect(pos, "process", name)?;
+            }
             let fixed = if decl.variadic {
                 decl.args.len().saturating_sub(1)
             } else {
@@ -4998,6 +5646,175 @@ mod tests {
         let err = checked(source).expect_err(source);
         assert_eq!(err.code, code, "{source}: {err:?}");
         assert!(source.is_char_boundary(err.pos), "{source}: {err:?}");
+    }
+
+    fn checked_strict(source: &str) -> Result<Types, Error> {
+        let module = parse_module(source).unwrap_or_else(|err| panic!("{source}: {err:?}"));
+        check_with_options(
+            &module.functions,
+            &module.records,
+            &module.enums,
+            &module.consts,
+            &module.externs,
+            &CheckOptions {
+                strict_effects: true,
+                exempt_fns: Default::default(),
+            },
+        )
+    }
+
+    fn rejects_strict(source: &str, code: &str) {
+        let err = checked_strict(source).expect_err(source);
+        assert_eq!(err.code, code, "{source}: {err:?}");
+    }
+
+    #[test]
+    fn strict_effects_exact_declarations() {
+        // Exact declarations pass, including main and pure.
+        checked_strict(
+            "fn load(p: str) needs fs -> str { return read_file(p) } \
+             fn double(n: int) needs pure -> int { return n * 2 } \
+             fn main() needs io, fs { print(double(21), len(load(\"x\"))) }",
+        )
+        .unwrap();
+        // provide satisfies without a declaration.
+        checked_strict(
+            "fn load(p: str) needs fs -> str { return read_file(p) } \
+             fn main() needs io { provide fs { print(len(load(\"x\"))) } }",
+        )
+        .unwrap();
+        // time/subprocess spellings normalize to clock/process.
+        checked_strict(
+            "fn stamp() needs time -> int { return now_ms() } \
+             fn main() needs io, clock { print(stamp()) }",
+        )
+        .unwrap();
+        // Missing, unused, unknown, duplicate, pure-mixed.
+        rejects_strict(
+            "fn load(p: str) -> str { return read_file(p) } \
+             fn main() needs io { print(load(\"x\")) }",
+            "E230",
+        );
+        rejects_strict(
+            "fn f() needs fs, io -> int { print(1) return 1 } \
+             fn main() needs io, fs { print(f()) }",
+            "E233",
+        );
+        rejects_strict(
+            "fn f() needs bogus -> int { return 1 } \
+             fn main() needs io { print(f()) }",
+            "E233",
+        );
+        rejects_strict(
+            "fn f() needs fs, fs -> int { return len(read_file(\"x\")) } \
+             fn main() needs io, fs { print(f()) }",
+            "E233",
+        );
+        rejects_strict(
+            "fn f() needs pure, fs -> int { return len(read_file(\"x\")) } \
+             fn main() needs io, fs { print(f()) }",
+            "E233",
+        );
+        // Transitive: the intermediate is judged, and a caller
+        // that declares the effect is not blamed for it.
+        rejects_strict(
+            "fn inner() -> str { return read_file(\"x\") } \
+             fn outer() needs fs -> str { return inner() } \
+             fn main() needs io, fs { print(outer()) }",
+            "E230",
+        );
+        // Strict-only builtin spellings are caught.
+        rejects_strict(
+            "fn roll() -> int { return rand_int(1, 6) } \
+             fn main() needs io { print(roll()) }",
+            "E230",
+        );
+        rejects_strict(
+            "fn f() -> bool { return env_set(\"X\", \"1\") } \
+             fn main() needs io { print(f()) }",
+            "E230",
+        );
+        // A lambda charges the referencing function.
+        checked_strict(
+            "fn main() needs io { let g = fn() -> int { print(1) return 2 } print(g()) }",
+        )
+        .unwrap();
+        rejects_strict(
+            "fn main() { let g = fn() -> int { print(1) return 2 } print(g()) }",
+            "E230",
+        );
+        // Extern calls are process in strict mode.
+        checked_strict(
+            "extern fn getpid() -> int \
+             fn main() needs io, process { print(getpid()) }",
+        )
+        .unwrap();
+        rejects_strict(
+            "extern fn getpid() -> int \
+             fn main() needs io { print(getpid()) }",
+            "E230",
+        );
+        // Default mode is unchanged: no declaration, no check;
+        // an unused declaration is fine.
+        checked(
+            "fn load(p: str) -> str { return read_file(p) } \
+             fn f() needs fs -> int { return 1 } \
+             fn main() { print(load(\"x\"), f()) }",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn alias_aware_ownership() {
+        // Move through one alias moves the group, both ways,
+        // and transitively.
+        rejects(
+            "fn consume(xs: [int]) -> int { return sum(xs) } \
+             let a = [1] let b = a print(consume(move a)) print(sum(b))",
+            "E231",
+        );
+        rejects(
+            "fn consume(xs: [int]) -> int { return sum(xs) } \
+             let a = [1] let b = a let c = b \
+             print(consume(move c)) print(sum(a))",
+            "E231",
+        );
+        // Assignment alias, and borrow/move conflict via alias.
+        rejects(
+            "fn consume(xs: [int]) -> int { return sum(xs) } \
+             let a = [1] let b = [2] b = a \
+             print(consume(move a)) print(sum(b))",
+            "E231",
+        );
+        rejects(
+            "fn consume(xs: [int]) -> int { return sum(xs) } \
+             let a = [1] let b = a \
+             print(sum(borrow b) + consume(move a))",
+            "E232",
+        );
+        // Revival and reassignment break the alias; the other
+        // member keeps the old value.
+        checked(
+            "fn consume(xs: [int]) -> int { return sum(xs) } \
+             let a = [1] let b = a print(consume(move a)) \
+             a = [3] print(sum(a)) b = [4] print(sum(b))",
+        )
+        .unwrap();
+        checked(
+            "fn consume(xs: [int]) -> int { return sum(xs) } \
+             let a = [1] let b = a b = [9] \
+             print(consume(move a)) print(sum(b))",
+        )
+        .unwrap();
+        // Copy types never alias.
+        checked("let a = 1 let b = a print(move a) print(b)").unwrap();
+        // Alias formed in one branch still counts after it.
+        rejects(
+            "fn consume(xs: [int]) -> int { return sum(xs) } \
+             let a = [1] let b = [2] let c = true \
+             if c { b = a } print(consume(move a)) print(sum(b))",
+            "E231",
+        );
     }
 
     #[test]

@@ -1,3 +1,7 @@
+// Effects are opt-in by default. Under --strict-effects every
+// function, main included, must declare exactly the effects it
+// uses: this file's top-level print would need an explicit
+// `fn main() needs io, fs, clock` (or provide blocks).
 fn load(path: str) needs fs -> str {
     return read_file(path)
 }

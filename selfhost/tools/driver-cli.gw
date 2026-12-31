@@ -164,7 +164,8 @@ fn gwc_module_has_main(module: Node) -> bool {
 // Only the internal check-internal command and emit-c
 // call this directly; the public check command converts
 // the report (see gwc_cmd_check).
-fn gwc_check_file(path: str, library: bool) -> void {
+fn gwc_check_file(path: str, library: bool,
+    strict: bool) -> void {
     if !library && is_file(path) {
         let module = parse_module_text(
             gwc_strip_bom(read_file(path)))
@@ -174,7 +175,7 @@ fn gwc_check_file(path: str, library: bool) -> void {
             exit(1)
         }
     }
-    check_program(path)
+    check_program_strict(path, strict)
 }
 
 // JSON string quoting for diagnostics, mirroring
@@ -297,17 +298,20 @@ temp_path: str, report: str) -> str {
 // cannot be captured in-process for conversion.
 fn gwc_cmd_check_internal(argv: [str]) -> void {
     let library = false
+    let strict = false
     let input = ""
     let i = 1
     while i < len(argv) {
         if argv[i] == "--lib" {
             library = true
+        } else if argv[i] == "--strict-effects" {
+            strict = true
         } else {
             input = argv[i]
         }
         i += 1
     }
-    gwc_check_file(input, library)
+    gwc_check_file(input, library, strict)
     print("ok")
 }
 
@@ -326,6 +330,7 @@ fn gwc_cmd_check(argv: [str]) -> void {
     let json = false
     let json_requested = false
     let library = false
+    let strict = false
     for arg in argv {
         if arg == "--json" { json_requested = true }
     }
@@ -338,6 +343,8 @@ fn gwc_cmd_check(argv: [str]) -> void {
             json = true
         } else if arg == "--lib" && !library {
             library = true
+        } else if arg == "--strict-effects" && !strict {
+            strict = true
         } else if !have_input
             && (arg == "-" || !starts_with(arg, "-")) {
             input = arg
@@ -388,6 +395,9 @@ fn gwc_cmd_check(argv: [str]) -> void {
     }
     let sub_argv = ["/proc/self/exe", "check-internal"]
     if library { sub_argv = append(sub_argv, "--lib") }
+    if strict {
+        sub_argv = append(sub_argv, "--strict-effects")
+    }
     sub_argv = append(sub_argv, path)
     let timeout_ms = gwc_env_positive(
         "GW_DRIVER_TIMEOUT_MS", 120000)
