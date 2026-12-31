@@ -369,6 +369,7 @@ fn install() -> Result<BTreeMap<String, Locked>, String> {
 
 
 // ---- static registry index (GitHub Pages registry.json) ----
+#[derive(Clone)]
 pub struct RegistryEntry {
     pub name: String, pub version: String, pub source: String,
     pub sha256: String, pub description_en: String, pub description_id: String,
@@ -426,8 +427,145 @@ pub fn parse_registry(text: &str) -> Result<Vec<RegistryEntry>, String> {
     Ok(entries)
 }
 
+pub fn render_registry(entries: &[RegistryEntry]) -> String {
+    let mut out = String::from("{\n  \"registry\": 1,\n  \"packages\": [");
+    for (i, e) in entries.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(&format!(
+            "\n    {{\n      \"name\": \"{}\",\n      \"version\": \"{}\",\n      \"source\": \"{}\",\n      \"sha256\": \"{}\",\n      \"description_en\": \"{}\",\n      \"description_id\": \"{}\"\n    }}",
+            esc(&e.name), esc(&e.version), esc(&e.source), e.sha256,
+            esc(&e.description_en), esc(&e.description_id)));
+    }
+    if !entries.is_empty() { out.push_str("\n  "); }
+    out.push_str("],\n  \"schema\": {\n    \"name\": \"package name\",\n    \"version\": \"semver\",\n    \"source\": \"git+https://...#tag[:subdir] or local path\",\n    \"sha256\": \"package hash verified at install; mismatch is refused\",\n    \"description_en\": \"English description\",\n    \"description_id\": \"Deskripsi Indonesia\"\n  }\n}\n");
+    out
+}
+
+fn version_key(v: &str) -> Vec<u64> {
+    v.split(['-', '+']).next().unwrap_or("")
+        .split('.').map(|part| part.parse().unwrap_or(0)).collect()
+}
+
+/// Publish a package folder into a local registry: copy its `.gw`
+/// files and manifest under `packages/<name>/<version>/` beside
+/// the index and record the package hash in `registry.json`.
+/// A name+version already in the index is immutable: republishing
+/// identical content is a no-op, different content is refused, so
+/// a hash a consumer pinned can never change under it. The index
+/// is the same static format `gw pkg search`/`add` already read,
+/// so a local registry works through `GW_REGISTRY=file://...`
+/// today and can be hosted as-is (for example on GitHub Pages)
+/// without a server. Remote registries are refused: publishing
+/// there is a hosting step, not something to fake locally.
+fn publish(rest: &[String]) -> Result<u8, String> {
+    let mut dir = PathBuf::from(".");
+    let mut registry: Option<PathBuf> = None;
+    let mut description_en = String::new();
+    let mut description_id = String::new();
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--registry" => registry = Some(PathBuf::from(
+                args.next().ok_or("E_CLI --registry needs a path")?)),
+            "--description-en" => description_en =
+                args.next().ok_or("E_CLI --description-en needs text")?.clone(),
+            "--description-id" => description_id =
+                args.next().ok_or("E_CLI --description-id needs text")?.clone(),
+            _ if !arg.starts_with('-') => dir = PathBuf::from(arg),
+            _ => return Err("E_CLI use gw pkg publish [DIR] --registry PATH [--description-en TEXT] [--description-id TEXT]".into()),
+        }
+    }
+    let registry = registry.ok_or(
+        "E_CLI gw pkg publish needs --registry PATH (a local folder or registry.json)")?;
+    if registry.to_string_lossy().contains("://") {
+        return Err("E_PKG publish target must be a local registry folder or registry.json; host that folder to publish remotely".into());
+    }
+    let manifest_text = fs::read_to_string(dir.join("gwejh.json"))
+        .map_err(|_| format!("E_PKG no gwejh.json in {}; nothing to publish", dir.display()))?;
+    let manifest = parse_manifest(&manifest_text)?;
+    let mut files = Vec::new();
+    collect_gw(&dir, &dir, &mut files)?;
+    if files.is_empty() {
+        return Err(format!("E_PKG '{}' has no .gw files; nothing to publish", manifest.name));
+    }
+    files.sort();
+    let (hash, count) = package_hash(&dir)?;
+
+    let (root, index) = if registry.extension().is_some_and(|e| e == "json") {
+        let parent = registry.parent().filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+        (parent, registry.clone())
+    } else {
+        (registry.clone(), registry.join("registry.json"))
+    };
+    fs::create_dir_all(&root).map_err(|e| format!("E_IO {e}"))?;
+    let root = root.canonicalize().map_err(|e| format!("E_IO {e}"))?;
+    let index = root.join(index.file_name().unwrap_or_default());
+    let package_dir = dir.canonicalize().map_err(|e| format!("E_IO {e}"))?;
+    let dest = root.join("packages").join(&manifest.name).join(&manifest.version);
+    if dest.starts_with(&package_dir) || package_dir.starts_with(&dest) {
+        return Err("E_PKG registry must not be inside the package folder (or the other way round)".into());
+    }
+
+    let mut entries = if index.exists() {
+        parse_registry(&fs::read_to_string(&index).map_err(|e| format!("E_IO {e}"))?)?
+    } else {
+        Vec::new()
+    };
+    if let Some(old) = entries.iter().find(|e| e.name == manifest.name && e.version == manifest.version) {
+        if old.sha256 != hash {
+            return Err(format!(
+                "E_PKG {} {} is already published with sha256 {}; versions are immutable, bump the version",
+                manifest.name, manifest.version, &old.sha256[..16]));
+        }
+        if description_en.is_empty() { description_en = old.description_en.clone(); }
+        if description_id.is_empty() { description_id = old.description_id.clone(); }
+    }
+    if dest.exists() {
+        let (existing, _) = package_hash(&dest)?;
+        if existing != hash {
+            return Err(format!(
+                "E_PKG {} already holds different content for {} {}; refusing to overwrite",
+                dest.display(), manifest.name, manifest.version));
+        }
+    } else {
+        for rel in &files {
+            let target = dest.join(rel);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("E_IO {e}"))?;
+            }
+            fs::copy(dir.join(rel), &target).map_err(|e| format!("E_IO {e}"))?;
+        }
+        fs::copy(dir.join("gwejh.json"), dest.join("gwejh.json"))
+            .map_err(|e| format!("E_IO {e}"))?;
+        let (copied, _) = package_hash(&dest)?;
+        if copied != hash {
+            return Err("E_PKG published copy hash mismatch; registry left untouched".into());
+        }
+    }
+    entries.retain(|e| !(e.name == manifest.name && e.version == manifest.version));
+    entries.push(RegistryEntry {
+        name: manifest.name.clone(),
+        version: manifest.version.clone(),
+        source: dest.to_string_lossy().into_owned(),
+        sha256: hash.clone(),
+        description_en,
+        description_id,
+    });
+    entries.sort_by(|a, b| a.name.cmp(&b.name)
+        .then_with(|| version_key(&a.version).cmp(&version_key(&b.version))));
+    let tmp = root.join(format!(".registry.json.tmp-{}", std::process::id()));
+    fs::write(&tmp, render_registry(&entries)).map_err(|e| format!("E_IO {e}"))?;
+    fs::rename(&tmp, &index).map_err(|e| format!("E_IO {e}"))?;
+    write_stdout(&format!(
+        "published {} {} ({count} files, sha256 {}) -> {}\n",
+        manifest.name, manifest.version, &hash[..16], index.display()))?;
+    Ok(0)
+}
+
 pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
     match sub {
+        "publish" => publish(rest),
         "init" => {
             fs::create_dir_all(".gw-packages").map_err(|e| format!("E_IO {e}"))?;
             if !Path::new("gwejh.json").exists() {
@@ -458,7 +596,8 @@ pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
             let (name, source, version): (String, String, String) = match rest {
                 [name] => {
                     let entries = fetch_registry()?;
-                    let e = entries.iter().find(|e| &e.name == name)
+                    let e = entries.iter().filter(|e| &e.name == name)
+                        .max_by(|a, b| version_key(&a.version).cmp(&version_key(&b.version)))
                         .ok_or_else(|| format!("E_PKG '{name}' not in registry {}; try gw pkg search", registry_url()))?;
                     want_hash = Some(e.sha256.clone());
                     (name.clone(), e.source.clone(), e.version.clone())
@@ -534,7 +673,7 @@ pub fn command(sub: &str, rest: &[String]) -> Result<u8, String> {
             }
             Ok(0)
         }
-        _ => Err("E_CLI use gw pkg init|search [QUERY]|add NAME [SOURCE [VERSION]]|install|verify|list".into()),
+        _ => Err("E_CLI use gw pkg init|search [QUERY]|add NAME [SOURCE [VERSION]]|install|verify|list|publish [DIR] --registry PATH".into()),
     }
 }
 
@@ -551,6 +690,20 @@ mod tests {
         let ok = parse_registry(r#"{"registry":1,"packages":[{"name":"gwejh-math","version":"0.1.0","source":"git+https://example.com/x.git#main:packages/gwejh-math","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","description_en":"Math helpers","description_id":"Bantuan matematika"}]}"#).unwrap();
         assert_eq!(ok[0].name, "gwejh-math");
         assert!(parse_registry(r#"{"packages":[{"name":"x","version":"0.1.0","source":"y"}]}"#).is_err());
+    }
+    #[test]
+    fn registry_render_roundtrips_and_versions_order() {
+        let entries = vec![RegistryEntry {
+            name: "gwejh-math".into(), version: "0.2.0".into(),
+            source: "/tmp/registry/packages/gwejh-math/0.2.0".into(),
+            sha256: "b".repeat(64),
+            description_en: "Math \"helpers\"".into(), description_id: "Bantuan".into(),
+        }];
+        let parsed = parse_registry(&render_registry(&entries)).unwrap();
+        assert_eq!(parsed[0].name, "gwejh-math");
+        assert_eq!(parsed[0].description_en, "Math \"helpers\"");
+        assert!(version_key("0.10.0") > version_key("0.2.0"));
+        assert!(version_key("1.0.0") > version_key("0.99.99"));
     }
     #[test]
     fn manifest_roundtrip_and_versions() {

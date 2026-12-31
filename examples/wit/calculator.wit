@@ -1,0 +1,24 @@
+// Example WIT world for gw bindgen.
+//   gw bindgen examples/wit/calculator.wit -o calculator.gw
+//   gw bindgen --component examples/wit/calculator.wit -o calculator.wat
+//   gw bindgen --validate calculator.wat
+package example:calculator@0.1.0;
+
+interface math {
+    record point { x: s32, y: s32 }
+    enum mode { fast, precise }
+    variant outcome { value(s32), failed(string), empty }
+    flags perms { read, write }
+    type names = list<string>;
+    add: func(a: s32, b: s32) -> s32;
+    label: func(p: point, m: mode) -> string;
+    divide: func(a: f64, b: f64) -> result<f64, string>;
+    maybe: func(n: option<s32>) -> option<string>;
+}
+
+world calculator {
+    import wasi:io/poll@0.2.0;
+    export math;
+    export run: func() -> s32;
+    export greet: func(name: string) -> string;
+}

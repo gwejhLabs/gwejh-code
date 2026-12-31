@@ -2925,3 +2925,142 @@ fn run_cmd_large_input_is_fed_while_output_is_drained() {
         "0 0 0\n0 200000 true 0\n0 0 200000 true\n0 1000\n127\n143\n-1 timeout\n"
     );
 }
+
+#[test]
+fn bindgen_generates_checkable_gw_and_component_wat() {
+    let project = Project::empty();
+    let wit = project.0.join("calculator.wit");
+    fs::write(&wit, include_str!("../examples/wit/calculator.wit")).unwrap();
+
+    let generated = project.0.join("calculator.gw");
+    let out = execute(
+        Command::new(GW).args(["bindgen"]).arg(&wit).arg("-o").arg(&generated),
+        true,
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wrote"));
+    let gw = fs::read_to_string(&generated).unwrap();
+    assert!(gw.contains("fn math_add(a: int, b: int) -> int"), "{gw}");
+    assert!(gw.contains("record Point { x: int, y: int }"), "{gw}");
+    // The generated stubs are ordinary .gw: the checker proves them.
+    execute(Command::new(GW).arg("check").arg("--lib").arg(&generated), true);
+
+    let wat_path = project.0.join("calculator.wat");
+    execute(
+        Command::new(GW)
+            .args(["bindgen", "--component"])
+            .arg(&wit)
+            .arg("-o")
+            .arg(&wat_path),
+        true,
+    );
+    let wat = fs::read_to_string(&wat_path).unwrap();
+    assert!(wat.contains("(component"), "{wat}");
+    assert!(wat.contains("(canon lift (core func $core-func"), "{wat}");
+    assert!(wat.contains("(export \"math\" (instance"), "{wat}");
+    assert!(wat.contains("(import \"wasi:io/poll@0.2.0\" (instance"), "{wat}");
+    let out = execute(
+        Command::new(GW).args(["bindgen", "--validate"]).arg(&wat_path),
+        true,
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("component structure ok"),
+        "{out:?}"
+    );
+    // Broken WAT is refused, not waved through.
+    fs::write(&wat_path, "(component (export \"a\" (func $f))").unwrap();
+    execute(
+        Command::new(GW).args(["bindgen", "--validate"]).arg(&wat_path),
+        false,
+    );
+}
+
+#[test]
+fn pkg_publish_local_registry_roundtrip() {
+    let project = Project::empty();
+    let registry = project.0.join("registry");
+    let make_pkg = |dir: &str, version: &str, body: &str| {
+        let path = project.0.join(dir);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("gwejh.json"),
+            format!(
+                "{{\"name\":\"demo-lib\",\"version\":\"{version}\",\"dependencies\":{{}}}}"
+            ),
+        )
+        .unwrap();
+        fs::write(path.join("lib.gw"), body).unwrap();
+        path
+    };
+    let v1 = make_pkg("pkg-v1", "0.1.0", "fn demo_value() -> int = 1\n");
+    let v2 = make_pkg("pkg-v2", "0.2.0", "fn demo_value() -> int = 2\n");
+    for pkg in [&v1, &v2] {
+        let out = execute(
+            Command::new(GW)
+                .args(["pkg", "publish"])
+                .arg(pkg)
+                .arg("--registry")
+                .arg(&registry)
+                .args(["--description-en", "Demo library"]),
+            true,
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("published demo-lib"));
+    }
+    assert!(registry.join("registry.json").exists());
+    assert!(registry.join("packages/demo-lib/0.2.0/lib.gw").exists());
+
+    // Republishing changed content under the same version is refused.
+    fs::write(v2.join("lib.gw"), "fn demo_value() -> int = 99\n").unwrap();
+    let out = execute(
+        Command::new(GW)
+            .args(["pkg", "publish"])
+            .arg(&v2)
+            .arg("--registry")
+            .arg(&registry),
+        false,
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("immutable"),
+        "{out:?}"
+    );
+    fs::write(v2.join("lib.gw"), "fn demo_value() -> int = 2\n").unwrap();
+
+    // A consumer searches, adds (newest version wins, hash checked
+    // against the index), verifies, and imports the package.
+    let consumer = project.0.join("consumer");
+    fs::create_dir_all(&consumer).unwrap();
+    let index_url = format!("file://{}", registry.join("registry.json").display());
+    let out = execute(
+        Command::new(GW)
+            .current_dir(&consumer)
+            .env("GW_REGISTRY", &index_url)
+            .args(["pkg", "search", "demo"]),
+        true,
+    );
+    let found = String::from_utf8(out.stdout).unwrap();
+    assert!(found.contains("demo-lib 0.2.0"), "{found}");
+    let out = execute(
+        Command::new(GW)
+            .current_dir(&consumer)
+            .env("GW_REGISTRY", &index_url)
+            .args(["pkg", "add", "demo-lib"]),
+        true,
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("added demo-lib 0.2.0"),
+        "{out:?}"
+    );
+    execute(
+        Command::new(GW).current_dir(&consumer).args(["pkg", "verify"]),
+        true,
+    );
+    fs::write(
+        consumer.join("main.gw"),
+        "import \"pkg:demo-lib/lib.gw\"\nprint(demo_value())\n",
+    )
+    .unwrap();
+    let out = execute(
+        Command::new(GW).current_dir(&consumer).args(["run", "main.gw"]),
+        true,
+    );
+    assert_eq!(out.stdout, b"2\n");
+}

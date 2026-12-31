@@ -187,7 +187,25 @@ execute the code you give them — they are not a sandbox.
 - **Packages:** `gwejh.json` manifests, a lockfile with SHA-256 hashes,
   and `gw pkg search` / `gw pkg add` against a static public index.
   Installing copies `.gw` files only; package code never runs at install
-  time.
+  time. `gw pkg publish [DIR] --registry PATH` publishes into a local
+  registry folder (or `registry.json`): the package is copied under
+  `packages/<name>/<version>/`, its hash is recorded in the index, and
+  a published name+version is immutable. Consumers use it through
+  `GW_REGISTRY=file:///path/registry.json`; host the same folder
+  (for example on GitHub Pages) to serve it publicly, no server needed.
+  `gw pkg add NAME` installs the newest version in the index.
+- **WIT / WASI Preview 2:** `gw bindgen FILE.wit` generates `.gw`
+  records, enums, and throwing function stubs from a WIT
+  interface/world (see `examples/wit/calculator.wit`); the output is
+  ordinary Gwejh Code that `gw check --lib` proves.
+  `gw bindgen --component FILE.wit` emits Component Model WAT with
+  component types, interface imports, and exports; scalar exports
+  are lifted from a core stub with `canon lift`, while compound
+  signatures (string/list/record/option/result) are imported and
+  re-exported until canonical ABI lowering glue lands.
+  `gw bindgen --validate FILE.wat` structurally checks component
+  WAT; assembling and validating the binary still needs
+  `wasm-tools`.
 - **Self-hosting:** `selfhost/` contains a lexer, parser, checker, and C emitter
   subset written in Gwejh Code itself, split into short modules
   under `selfhost/emit/` and `selfhost/checker/`. `gw ast file.gw`
@@ -212,6 +230,9 @@ execute the code you give them — they are not a sandbox.
 | `gw ast FILE` | Print the syntax tree as indented text |
 | `gw lsp` | Language server over stdio (a VS Code extension lives in `editors/vscode/`) |
 | `gw pkg init\|search\|add\|install\|verify\|list` | Packages |
+| `gw pkg publish [DIR] --registry PATH` | Publish a package to a local registry |
+| `gw bindgen [--component] FILE.wit [-o OUT]` | WIT to `.gw` stubs or component WAT |
+| `gw bindgen --validate FILE.wat` | Structural check of component WAT |
 | `gw emit-c FILE` | Emit the generated C |
 | `gw wasm FILE` | Emit WebAssembly text (WAT) for the Wasm subset |
 | `gw fuzz FILE [N]` | Deterministic parse mutations, no execution |
