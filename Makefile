@@ -2,8 +2,10 @@
 #
 #   make seed       Rust-free bootstrap: build ./gwc from the
 #                   checked-in C seed (selfhost/seed/) with
-#                   only cc + gzip. This is the release path
-#                   for the seed-built gwc artifact; see
+#                   a system cc (gzip optional; python3 or
+#                   perl decompress the seed without it).
+#                   This is the release path for the
+#                   seed-built gwc artifact; see
 #                   selfhost/seed/README.md. gwc is not the
 #                   Rust gw (subset checker/emitter,
 #                   different command names); the plain
@@ -17,6 +19,21 @@
 #                   itself (seed-build.sh --payload), so the
 #                   one file builds/runs with no system cc
 #                   and nothing beside it.
+#   make seed-no-cc Bootstrap with no system cc at all: the
+#                   payload TinyCC compiles the seed and
+#                   gwc self-builds through it, then that
+#                   payload is embedded into ./gwc. Needs a
+#                   prebuilt payload at $(GW_SEED_PAYLOAD)
+#                   (default ./gwc-payload, make payload
+#                   builds one once with a cc; or extract
+#                   one from a release gwc with
+#                   selfhost/payload-extract.sh). Linux
+#                   x86-64. seed-build.sh --from-gwc GWC is
+#                   the same route without a payload dir.
+#   make seed-no-cc-check
+#                   Proof: the --no-cc bootstrap in a PATH
+#                   with no cc/gzip/tar/make/Rust at all
+#                   (selfhost/check-seed-no-cc.sh).
 #   make payload    Build ./gwc-payload (TinyCC + musl from
 #                   vendor/, offline) beside ./gwc, so gwc
 #                   build/run need no system cc. Linux
@@ -37,12 +54,20 @@ export PATH := $(CARGO_HOME)/bin:$(PATH)
 endif
 endif
 
-.PHONY: seed seed-payload seed-check payload payload-embed payload-check build test portable bench
+GW_SEED_PAYLOAD ?= ./gwc-payload
+
+.PHONY: seed seed-payload seed-no-cc seed-no-cc-check seed-check payload payload-embed payload-check build test portable bench
 seed:
 	sh selfhost/seed-build.sh ./gwc
 
 seed-payload:
 	sh selfhost/seed-build.sh ./gwc --payload
+
+seed-no-cc:
+	sh selfhost/seed-build.sh ./gwc --no-cc --payload-dir "$(GW_SEED_PAYLOAD)" --payload
+
+seed-no-cc-check:
+	sh selfhost/check-seed-no-cc.sh
 
 payload:
 	sh selfhost/payload-build.sh ./gwc-payload

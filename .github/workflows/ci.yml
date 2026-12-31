@@ -41,6 +41,13 @@ jobs:
           set -eu
           sh selfhost/seed-build.sh ./gwc --payload
           sh selfhost/check-payload.sh ./gwc
+      # Bootstrap itself with no cc: the payload TinyCC
+      # compiles the seed in a PATH with no cc/gzip/tar/
+      # make/Rust present at all. The harness builds its
+      # payload once in a labelled setup phase (the one
+      # step that may use a cc), then proves the rest.
+      - name: Bootstrap seed with no cc/gzip on PATH
+        run: sh selfhost/check-seed-no-cc.sh
 
   # Seed on macOS: the same Rust-free fixed-point proof as
   # the Linux seed job, through the system cc (clang). The

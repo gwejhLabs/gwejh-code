@@ -63,9 +63,17 @@ perubahan, tetapi Linux x86-64 tetap platform acuannya.
 Ada dua cara membangun compiler dari sumber. `gwc` yang
 self-hosted tidak butuh Rust sama sekali: repo ini membawa seed
 C yang ter-check-in (`selfhost/seed/`, C hasil emit `gwc` untuk
-sumbernya sendiri, lengkap dengan jumlah SHA-256), dan `cc` plus
-`gzip` cukup untuk membangunnya, lalu ia membangun ulang dirinya
-dan harus meng-emit ulang seed itu identik byte demi byte. Jalur
+sumbernya sendiri, lengkap dengan jumlah SHA-256), dan `cc`
+sistem cukup untuk membangunnya (`gzip` opsional; `python3`
+atau `perl` men-decompress seed tanpanya), lalu ia membangun
+ulang dirinya dan harus meng-emit ulang seed itu identik byte
+demi byte. Dengan payload TinyCC/musl yang sudah ada --
+dibangun sekali dengan `cc`, atau diekstrak dari `gwc` rilis
+-- `seed-build.sh --no-cc` mem-bootstrap tanpa `cc` sistem
+sama sekali: TinyCC payload meng-compile seed dan `gwc`
+membangun ulang dirinya lewat payload itu (`make
+seed-no-cc-check` membuktikannya di `PATH` tanpa
+`cc`/`gzip`/`tar`). Jalur
 itu terbukti di Linux; `gwc` bukan pengganti langsung `gw`
 (checker/emitter subset; nama perintah `emit`/`emit-wasm`), dan
 halaman rilis menerbitkannya sebagai arsip
@@ -85,7 +93,7 @@ tersisa.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make seed       # ./gwc, dibangun dari seed C hanya dengan cc
+make seed       # ./gwc, dibangun dari seed C (cc, atau --no-cc via payload)
 ./gwc check examples/stock.gw
 ./gwc run examples/stock.gw
 ```

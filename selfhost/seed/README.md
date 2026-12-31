@@ -3,7 +3,9 @@
 This directory holds the official bootstrap seed: the C code
 that `gwc` emits for `selfhost/gwc.gw`, checked into the
 repository so that a first `gwc` binary can be built with
-nothing but a C compiler. Before the seed, producing that
+nothing but a C compiler -- a system `cc`, or, once a
+TinyCC/musl payload exists, that payload's TinyCC with no
+system compiler at all (see "Building from the seed"). Before the seed, producing that
 first binary required the Rust compiler (`gw run
 selfhost/emit.gw -- selfhost/gwc.gw`, then `cc`); after it,
 Rust is one way to build the full `gw`, not a prerequisite
@@ -53,26 +55,65 @@ only when the `.gw` sources actually change the emission;
 ## Building from the seed
 
 ```sh
-sh selfhost/seed-build.sh          # writes ./gwc
+sh selfhost/seed-build.sh          # writes ./gwc (system cc)
 make seed                          # same, via the Makefile
 sh selfhost/seed-build.sh ./gwc --payload
-                                   # also builds ./gwc-payload/
-                                   # beside ./gwc (see below)
+                                   # also builds the payload and
+                                   # embeds it into ./gwc itself
+sh selfhost/seed-build.sh ./gwc --no-cc --payload-dir ./gwc-payload --payload
+                                   # no system cc: the payload
+                                   # TinyCC compiles the seed,
+                                   # gwc self-builds through it,
+                                   # and that payload is embedded
+sh selfhost/seed-build.sh ./gwc --from-gwc ./gwc-release --payload
+                                   # same, extracting the payload
+                                   # embedded in an existing gwc
+make seed-no-cc                    # --no-cc via $(GW_SEED_PAYLOAD)
+make seed-no-cc-check              # proof in a cc-free PATH
 ```
 
-Requirements: `cc` (or `$CC`), `gzip`, `nice`,
+Requirements, system-cc route: `cc` (or `$CC`), `nice`,
 `timeout`/`gtimeout` where available (stock macOS has
 neither; commands then run under `nice` only, with a
-warning),
-and `sha256sum` or `shasum`. No Rust, no Cargo, no `gw`
-binary, no network. The script puts failing `gw`/`cargo`/
-`rustc`/`rustup` shims first on `PATH` for its whole run, so
-the Rust-free property is enforced, not just intended.
+warning), and `sha256sum` or `shasum`. `gzip` is optional:
+the seed decompresses with `gzip` when present, else
+`python3`, else `perl`, and must match the checked-in
+SHA-256 either way. No Rust, no Cargo, no `gw` binary, no
+network. The script puts failing `gw`/`cargo`/`rustc`/
+`rustup` shims first on `PATH` for its whole run, so the
+Rust-free property is enforced, not just intended.
+
+Requirements, `--no-cc` route (Linux x86-64, like the
+payload): a TinyCC/musl payload directory that verifies
+against its `MANIFEST.sha256`, named by `--payload-dir`,
+`$GW_SEED_PAYLOAD`, `$GW_GWC_PAYLOAD`, or a companion
+`./gwc-payload/` beside the checkout -- or an existing
+`gwc` carrying an embedded payload for `--from-gwc` to
+extract (`selfhost/payload-extract.sh`, which needs
+`python3`). With no `cc` on `PATH` and a discoverable
+payload, this route is taken automatically. The payload
+TinyCC compiles the seed C with the same flags `gwc` uses
+on its payload pathway, the result self-builds through
+that payload, and failing `cc`/`gcc`/`clang` shims join
+the Rust shims first on `PATH`, so the no-cc property is
+enforced the same way. `--payload` then embeds that same
+payload instead of building one, archiving with GNU tar +
+gzip when present and `python3` otherwise, so a complete
+bootstrap plus embed needs no `cc`, `gzip`, or `tar`.
+`selfhost/check-seed-no-cc.sh` proves exactly that in a
+restricted `PATH` where those tools do not exist. The
+honest limit: the first payload still comes from somewhere
+-- built once with a system cc from `vendor/`
+(`selfhost/payload-build.sh`, which also needs `make` and
+tar with gzip/bzip2 once), or extracted from a release
+`gwc` that embeds one. No compiler binary is checked into
+this repository to shortcut that.
 
 What it proves before installing the output:
 
 1. Both SHA-256 sums match the checked-in files.
-2. `cc` builds the seed C into `gwc-seed`.
+2. The bootstrap compiler -- `cc`, or the payload TinyCC
+   under `--no-cc` -- builds the seed C into `gwc-seed`.
 3. `gwc-seed` checks `selfhost/gwc.gw` and emits it
    byte-identically to the seed C (fixed point; also the
    stale-seed detector).
@@ -113,20 +154,26 @@ not authenticate the committer.
 Retiring Rust from the bootstrap does not retire `cc`, and
 this document should not pretend otherwise:
 
-- Building `gwc` needs a system C compiler. There is no
-  embedded TinyCC/musl payload in `gwc` (that payload is in
-  the Rust `gw` on Linux x86-64). `gwc build`/`run` need
-  `cc` at use time only when no companion `gwc-payload/`
-  directory sits beside the `gwc` executable (or at
-  `$GW_GWC_PAYLOAD`): with one, they compile through its
-  TinyCC/musl and produce static musl executables with no
-  system cc. `seed-build.sh --payload` builds that
-  directory from `vendor/` (which needs cc, make, and tar
-  once, on the packager's machine) and proves it with
-  failing cc shims; the release `gwc-seed` archive carries
-  it. Without a payload, `--static` needs a static libc or
-  a musl cc, and built programs are ordinary dynamic
-  executables unless `--static` succeeds.
+- Building `gwc` needs a C compiler, but not necessarily a
+  system one: `seed-build.sh --no-cc` compiles the seed
+  with a TinyCC/musl payload's TinyCC and self-builds
+  through it, proven with no `cc`/`gzip`/`tar` on `PATH`
+  by `selfhost/check-seed-no-cc.sh`. The remaining
+  dependency is the first payload: it is built once from
+  `vendor/` with a system cc, make, and tar on the
+  packager's machine (`seed-build.sh --payload` in cc mode
+  does this and embeds the result; the release `gwc-seed`
+  archive carries that single embedded `gwc`), or extracted
+  from such a `gwc` with `selfhost/payload-extract.sh`.
+  After that, bootstrapping and `gwc build`/`run` through
+  the embedded payload, a companion `gwc-payload/` beside
+  the executable, or `$GW_GWC_PAYLOAD` need no system cc
+  and produce static musl executables. The payload route
+  is Linux x86-64 only. Without any payload, `gwc`
+  build/run fall back to a system cc, `--static` needs a
+  static libc or a musl cc, and built programs are
+  ordinary dynamic executables unless `--static`
+  succeeds.
 - Platform reach, honestly: the emitted GC runtime's
   stack/data root scans used to be the Linux-only part
   (`pthread_getattr_np`, `__data_start`/`_end`). They are

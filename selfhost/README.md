@@ -388,11 +388,27 @@ build `gwc.gw` itself and re-proves the fixed point and the
 fixture. CI runs it as `make seed-check`, and the release
 workflow publishes the result as the Linux x86-64
 `gwc-seed` archive, its single `gwc` file carrying the
-embedded payload (`seed-build.sh --payload`). What remains
-is cc at bootstrap time: building `gwc` (and building the
-payload) needs a system C compiler once, on the packager's
-machine; using `gwc build`/`run` needs one only for a
-plain gwc with no companion payload beside it. The
+embedded payload (`seed-build.sh --payload`). The cc at
+bootstrap time is now optional too: with a payload already
+at hand, `seed-build.sh --no-cc --payload-dir DIR` (or
+`--from-gwc GWC`, which extracts the payload embedded in an
+existing gwc with `payload-extract.sh` first; or simply no
+cc on `PATH` with a discoverable payload) compiles the seed
+with the payload TinyCC under failing cc shims as well, and
+the result self-builds through that payload, so no system
+cc runs at any point. `gzip` is likewise optional: the seed
+decompresses with `python3` or `perl` without it, and
+`payload-embed.sh` archives with `python3` when GNU tar or
+gzip is absent. `check-seed-no-cc.sh` (CI, `make
+seed-no-cc-check`) proves the whole route in a restricted
+`PATH` where cc, gzip, tar, make, and Rust do not exist.
+What remains is the first payload: building one from
+`vendor/` needs a system C compiler once, on the packager's
+machine, or a release gwc to extract one from; every
+bootstrap after that, and `gwc build`/`run` through the
+embedded or companion payload, needs no cc. A plain gwc
+with no payload beside it still falls back to a system cc
+at use time. The
 emitted GC runtime's stack/data root scans are guarded
 per platform (Linux `pthread_getattr_np` +
 `__data_start`/`_end`, macOS `pthread_get_stackaddr_np` +
