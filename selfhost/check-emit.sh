@@ -7,7 +7,8 @@
 # ([{str: int}]), optional/result containers, ?. access, pkg:
 # imports, FFI link markers, effects, str? and Record?
 # some/none/??/is_none, async/spawn returning any supported type
-# (spawn closures may assign captures), channels of any
+# (spawn closures read captures and return results; writing
+# a capture is the E233 data-race error), channels of any
 # supported element type, maps of optional functions,
 # float match, throw/catch of float/bool, generic tuple/fn-type/
 # method-type/default/optional-record patterns, maps of optional

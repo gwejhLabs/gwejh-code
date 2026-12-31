@@ -32,6 +32,10 @@ pub struct Types {
     pub coerce: HashMap<(String, usize), (Type, Type)>,
     /// spawn() call sites: (function, pos) -> closure return type.
     pub spawn_sites: HashMap<(String, usize), Type>,
+    /// Function-value bindings visible at a lambda definition
+    /// site, for the spawn data-race check: local name -> the
+    /// lambdas/named functions it may hold (None = unknown).
+    pub closure_env: HashMap<String, HashMap<String, Vec<Option<String>>>>,
 }
 
 impl fmt::Display for Type {
@@ -1798,6 +1802,7 @@ fn check_once(
         return Err(Error::new(0, "E200", "missing main function"));
     }
 
+    let summaries = compute_summaries(program, &ids, &records);
     let consts = types.consts.clone();
     // Signatures never change during body checking; cloning the whole
     // map per function made checking quadratic in program size.
@@ -1810,6 +1815,7 @@ fn check_once(
         signatures: &signatures,
         consts: &consts,
         externs: &externs,
+        summaries: &summaries,
     };
     for i in call_order(program, &ids)? {
         // Lambdas are checked at their definition site, where the
@@ -1834,6 +1840,7 @@ struct CheckCtx<'a, 'b> {
     signatures: &'b HashMap<String, Vec<Type>>,
     consts: &'b HashMap<String, ConstValue>,
     externs: &'b HashMap<&'a str, &'a ExternDecl>,
+    summaries: &'b HashMap<String, FnSummary>,
 }
 
 fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
@@ -1854,6 +1861,11 @@ fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
         return Ok(());
     }
     let known_ret = types.ret.get(&f.name).cloned();
+    let closure_vars = types
+        .closure_env
+        .get(&f.name)
+        .cloned()
+        .unwrap_or_default();
     let mut body = Body {
         program: ctx.program,
         ids: ctx.ids,
@@ -1884,6 +1896,8 @@ fn check_one(ctx: &CheckCtx, types: &mut Types, i: usize) -> Result<(), Error> {
         break_stack: Vec::new(),
         continue_stack: Vec::new(),
         throw_stack: Vec::new(),
+        closure_vars,
+        summaries: ctx.summaries,
     };
     // Defaults: literal/const only (checked with no locals in scope).
     for (index, default) in f.defaults.iter().enumerate() {
@@ -2059,6 +2073,970 @@ fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> 
     let mut out = Vec::new();
     block(&f.body, &mut bound, &mut out, program, ids);
     out
+}
+
+
+// ---- Compile-time data-race prevention for spawn/async ----
+//
+// A spawn closure captures enclosing locals by reference, so a
+// write to a captured variable inside the closure races with
+// every other thread that can reach the same variable. The
+// checker rejects such writes (E233): assignment or compound
+// assignment to a captured variable, field/map writes rooted at
+// one, writes through a local alias of one, and calls that may
+// write one (a user function or method whose summary says it
+// mutates that parameter, a mutating builtin, or a captured
+// function value whose body writes it). Reading a capture,
+// sending through a channel, awaiting a future, and writing
+// locals created inside the closure stay legal; the safe way to
+// share a result is a channel or the closure return value.
+//
+// The same summaries guard async functions: calling an async
+// function with a local variable it writes races with the
+// caller, so that is rejected too. A spawn argument whose
+// captures cannot be checked (a function value of unknown
+// origin) is rejected instead of trusted.
+//
+// Summaries are a may-analysis over the whole program: for each
+// function, which parameters it may write through and which
+// function parameters it may call. They are computed to a
+// fixpoint before body checking, so recursive and mutually
+// recursive helpers are covered.
+
+#[derive(Clone, Default)]
+struct FnSummary {
+    mutated: std::collections::HashSet<usize>,
+    calls: std::collections::HashSet<usize>,
+}
+
+fn race_error(pos: usize, name: &str) -> Error {
+    Error::new(
+        pos,
+        "E233",
+        format!(
+            "data race: '{name}' is captured by spawn and written inside it; send the value through a channel or return it from the spawn closure instead"
+        ),
+    )
+}
+
+fn race_unknown_error(pos: usize) -> Error {
+    Error::new(
+        pos,
+        "E233",
+        "data race: spawn cannot check the captures of this function value; spawn a closure or named function defined here, or use an async function",
+    )
+}
+
+fn type_may_share(ty: &Type) -> bool {
+    match ty {
+        Type::Record(_) | Type::Map(_) | Type::Func(..) | Type::Ptr(_) => true,
+        Type::Array(item) | Type::Optional(item) => type_may_share(item),
+        Type::Tuple(items) => items.iter().any(type_may_share),
+        Type::Result(ok, err) => type_may_share(ok) || type_may_share(err),
+        _ => false,
+    }
+}
+
+fn is_channel_or_future(ty: &Type) -> bool {
+    match ty {
+        Type::Record(name) => matches!(
+            split_mangled(name),
+            Some(("Channel" | "Future", args)) if args.len() == 1
+        ),
+        Type::Optional(inner) => is_channel_or_future(inner),
+        _ => false,
+    }
+}
+
+struct RaceCtx<'a, 'b> {
+    program: &'a [Function],
+    ids: &'b HashMap<&'a str, usize>,
+    records: &'b HashMap<&'a str, &'a RecordDecl>,
+    summaries: &'b HashMap<String, FnSummary>,
+    captures: &'b HashMap<String, Vec<(String, Type)>>,
+}
+
+#[derive(Clone, PartialEq)]
+enum RaceMode {
+    Spawn,
+    Summary,
+}
+
+struct RaceWalk<'a, 'b> {
+    ctx: &'a RaceCtx<'a, 'b>,
+    mode: RaceMode,
+    /// Path ("counter", "box.item", "xs.*") -> origin label: the
+    /// captured variable name in spawn mode, "#<param>" in
+    /// summary mode.
+    taint: HashMap<String, String>,
+    bound: Vec<String>,
+    types: HashMap<String, Type>,
+    closures: HashMap<String, Vec<Option<String>>>,
+    params: Vec<String>,
+    marked_mutated: std::collections::HashSet<usize>,
+    marked_calls: std::collections::HashSet<usize>,
+    visiting: Vec<String>,
+}
+
+impl<'a, 'b> RaceWalk<'a, 'b> {
+    fn report(&mut self, pos: usize, origin: &str) -> Result<(), Error> {
+        if self.mode == RaceMode::Summary {
+            if let Some(index) = origin
+                .strip_prefix('#')
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                self.marked_mutated.insert(index);
+            }
+            return Ok(());
+        }
+        Err(race_error(pos, origin))
+    }
+
+    fn report_unknown_fn(&mut self, pos: usize, name: &str) -> Result<(), Error> {
+        if self.mode == RaceMode::Summary {
+            if let Some(index) = self.params.iter().position(|p| p == name) {
+                self.marked_calls.insert(index);
+            }
+            return Ok(());
+        }
+        Err(Error::new(
+            pos,
+            "E233",
+            format!(
+                "data race: '{name}' is a function value of unknown origin called inside spawn; its captures cannot be checked, so call a closure or named function defined here instead"
+            ),
+        ))
+    }
+
+    fn path_of(e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Var(name) => Some(name.clone()),
+            ExprKind::Field(inner, field) | ExprKind::OptField(inner, field) => {
+                Self::path_of(inner).map(|p| format!("{p}.{field}"))
+            }
+            ExprKind::Index(inner, _) => Self::path_of(inner).map(|p| format!("{p}.*")),
+            ExprKind::Move(inner) | ExprKind::Borrow(inner) => Self::path_of(inner),
+            _ => None,
+        }
+    }
+
+    fn taint_of_path(&self, path: &str) -> Option<String> {
+        let mut current = path;
+        loop {
+            if let Some(origin) = self.taint.get(current) {
+                return Some(origin.clone());
+            }
+            match current.rfind('.') {
+                Some(at) => current = &current[..at],
+                None => return None,
+            }
+        }
+    }
+
+    /// Origin of shared state an expression value may carry: a
+    /// tainted path, or a literal container holding one.
+    fn taint_of_expr(&self, e: &Expr) -> Option<String> {
+        if let Some(path) = Self::path_of(e) {
+            if let Some(origin) = self.taint_of_path(&path) {
+                return Some(origin);
+            }
+        }
+        match &e.kind {
+            ExprKind::Record(_, fields) => {
+                fields.iter().find_map(|(_, v)| self.taint_of_expr(v))
+            }
+            ExprKind::Map(entries) => entries
+                .iter()
+                .find_map(|(k, v)| self.taint_of_expr(k).or_else(|| self.taint_of_expr(v))),
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                items.iter().find_map(|v| self.taint_of_expr(v))
+            }
+            ExprKind::Move(inner) | ExprKind::Borrow(inner) => self.taint_of_expr(inner),
+            _ => None,
+        }
+    }
+
+    fn type_of_path(&self, path: &str) -> Option<Type> {
+        let mut parts = path.split('.');
+        let root = parts.next()?;
+        let mut ty = self.types.get(root)?.clone();
+        for part in parts {
+            ty = match (&ty, part) {
+                (Type::Optional(inner), _) => {
+                    let inner = (**inner).clone();
+                    self.field_type_of(&inner, part)?
+                }
+                _ => self.field_type_of(&ty, part)?,
+            };
+        }
+        Some(ty)
+    }
+
+    fn field_type_of(&self, ty: &Type, part: &str) -> Option<Type> {
+        match ty {
+            Type::Record(name) => {
+                if part == "*" {
+                    return None;
+                }
+                let base = split_mangled(name).map_or(name.as_str(), |(b, _)| b);
+                let mut current = base;
+                loop {
+                    let decl = self.ctx.records.get(current)?;
+                    if let Some((_, field_ty)) =
+                        decl.fields.iter().find(|(n, _)| n == part)
+                    {
+                        return Some(field_ty.clone());
+                    }
+                    current = decl.parent.as_deref()?;
+                }
+            }
+            Type::Array(item) if part == "*" => Some((**item).clone()),
+            Type::Map(value) if part == "*" => Some((**value).clone()),
+            Type::Optional(inner) => self.field_type_of(inner, part),
+            _ => None,
+        }
+    }
+
+    fn type_guess(&self, e: &Expr) -> Option<Type> {
+        match &e.kind {
+            ExprKind::Record(name, _) => Some(Type::Record(name.clone())),
+            ExprKind::Call(name, _) if name.starts_with("channel[") => {
+                let inner = name.strip_prefix("channel[")?.strip_suffix(']')?;
+                parse_type_text(inner)
+                    .map(|(ty, _)| Type::Record(mangle("Channel", &[ty])))
+            }
+            ExprKind::Call(name, _) if name == "spawn" => {
+                Some(Type::Record(mangle("Future", &[Type::Int])))
+            }
+            ExprKind::Var(name) => self.types.get(name).cloned(),
+            _ => Self::path_of(e).and_then(|p| self.type_of_path(&p)),
+        }
+    }
+
+    fn binding_of(&self, e: &Expr) -> Vec<Option<String>> {
+        match &e.kind {
+            ExprKind::Var(name) if name.starts_with("__lambda_") => {
+                vec![Some(name.clone())]
+            }
+            ExprKind::Var(name)
+                if !self.bound.iter().any(|b| b == name)
+                    && !self.taint.contains_key(name)
+                    && self.ctx.ids.contains_key(name.as_str()) =>
+            {
+                vec![Some(name.clone())]
+            }
+            ExprKind::Var(name) => self
+                .closures
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| vec![None]),
+            _ => vec![None],
+        }
+    }
+
+    fn bind(&mut self, name: &str, ty: Option<Type>) {
+        if name == "_" {
+            return;
+        }
+        self.bound.push(name.to_string());
+        if let Some(ty) = ty {
+            self.types.insert(name.to_string(), ty);
+        }
+    }
+
+    fn scope_mark(&self) -> usize {
+        self.bound.len()
+    }
+
+    fn scope_restore(&mut self, mark: usize) {
+        let removed: Vec<String> = self.bound.drain(mark..).collect();
+        for name in removed {
+            self.taint.retain(|path, _| {
+                path != &name && !path.starts_with(&format!("{name}."))
+            });
+            self.types.remove(&name);
+            self.closures.remove(&name);
+        }
+    }
+
+    /// Walk a lambda body in the current taint context. `args`
+    /// are the call arguments when the lambda is invoked here:
+    /// a parameter receiving shared state becomes tainted with
+    /// that origin. Free variables keep the taint they have in
+    /// the enclosing context (captures of the spawn closure, or
+    /// parameters of the function being summarised).
+    fn walk_lambda(
+        &mut self,
+        name: &str,
+        pos: usize,
+        args: Option<&[Expr]>,
+    ) -> Result<(), Error> {
+        let Some(&index) = self.ctx.ids.get(name) else {
+            return Ok(());
+        };
+        if self.visiting.iter().any(|v| v == name) {
+            return Ok(());
+        }
+        let lambda = &self.ctx.program[index];
+        let saved_taint = self.taint.clone();
+        let saved_bound = self.bound.clone();
+        let saved_types = self.types.clone();
+        let saved_closures = self.closures.clone();
+        self.visiting.push(name.to_string());
+        // Captures of a lambda defined outside this walk are
+        // shared with the enclosing thread: writes to them are
+        // writes to captured state. Captures already bound or
+        // tainted here keep their current meaning.
+        if let Some(captures) = self.ctx.captures.get(name) {
+            for (capture, ty) in captures {
+                if !self.bound.iter().any(|b| b == capture)
+                    && !self.taint.contains_key(capture)
+                {
+                    self.taint.insert(capture.clone(), capture.clone());
+                    self.types.insert(capture.clone(), ty.clone());
+                }
+            }
+        }
+        for (i, (param, ty)) in lambda.args.iter().enumerate() {
+            self.bind(param, Some(ty.clone()));
+            if let Some(arg) = args.and_then(|a| a.get(i)) {
+                if let Some(origin) = self.taint_of_expr(arg) {
+                    self.taint.insert(param.clone(), origin);
+                }
+            }
+        }
+        let result = self.block(&lambda.body);
+        self.visiting.pop();
+        self.taint = saved_taint;
+        self.bound = saved_bound;
+        self.types = saved_types;
+        self.closures = saved_closures;
+        let _ = pos;
+        result
+    }
+
+    /// A function value is called, passed on, or stored: every
+    /// lambda it may hold is walked in this context.
+    fn escape_fn_var(
+        &mut self,
+        name: &str,
+        pos: usize,
+        args: Option<&[Expr]>,
+    ) -> Result<(), Error> {
+        let bindings = self.closures.get(name).cloned();
+        match bindings {
+            Some(list) => {
+                for binding in list {
+                    match binding {
+                        Some(fname) if fname.starts_with("__lambda_") => {
+                            self.walk_lambda(&fname, pos, args)?;
+                        }
+                        Some(fname) => {
+                            if let Some(call_args) = args {
+                                let summary = self.summary_of(&fname);
+                                self.check_call_args(
+                                    pos,
+                                    summary.as_ref(),
+                                    call_args,
+                                    0,
+                                )?;
+                            }
+                        }
+                        None => self.report_unknown_fn(pos, name)?,
+                    }
+                }
+                Ok(())
+            }
+            None => self.report_unknown_fn(pos, name),
+        }
+    }
+
+    fn summary_of(&self, name: &str) -> Option<FnSummary> {
+        if let Some(summary) = self.ctx.summaries.get(name) {
+            return Some(summary.clone());
+        }
+        let base = split_mangled(name).map(|(b, _)| b.to_string())?;
+        self.ctx.summaries.get(&base).cloned()
+    }
+
+    fn method_summary(
+        &self,
+        receiver_ty: Option<&Type>,
+        method: &str,
+    ) -> Option<FnSummary> {
+        if receiver_ty.is_some_and(is_channel_or_future) {
+            return Some(FnSummary::default());
+        }
+        if let Some(Type::Record(record)) = receiver_ty {
+            let full = format!("{record}.{method}");
+            if let Some(summary) = self.summary_of(&full) {
+                return Some(summary);
+            }
+            if let Some((base, _)) = split_mangled(record) {
+                if let Some(summary) = self.summary_of(&format!("{base}.{method}")) {
+                    return Some(summary);
+                }
+            }
+            // Inherited method: walk the parent chain.
+            let base = split_mangled(record).map_or(record.as_str(), |(b, _)| b);
+            let mut current = base;
+            while let Some(decl) = self.ctx.records.get(current) {
+                if let Some(summary) =
+                    self.summary_of(&format!("{current}.{method}"))
+                {
+                    return Some(summary);
+                }
+                match decl.parent.as_deref() {
+                    Some(parent) => current = parent,
+                    None => break,
+                }
+            }
+            // Interface receiver: any implementation may run.
+            if self
+                .ctx
+                .records
+                .get(base)
+                .is_some_and(|d| d.is_interface)
+            {
+                let mut merged = FnSummary::default();
+                for (name, summary) in self.ctx.summaries {
+                    if name.rsplit('.').next() == Some(method) && name.contains('.')
+                    {
+                        merged.mutated.extend(&summary.mutated);
+                        merged.calls.extend(&summary.calls);
+                    }
+                }
+                return Some(merged);
+            }
+            return None;
+        }
+        // Unknown receiver type: any method with this name may run.
+        let mut merged: Option<FnSummary> = None;
+        for (name, summary) in self.ctx.summaries {
+            if name.rsplit('.').next() == Some(method) && name.contains('.') {
+                let entry = merged.get_or_insert_with(FnSummary::default);
+                entry.mutated.extend(&summary.mutated);
+                entry.calls.extend(&summary.calls);
+            }
+        }
+        merged
+    }
+
+    fn check_call_args(
+        &mut self,
+        pos: usize,
+        summary: Option<&FnSummary>,
+        args: &[Expr],
+        offset: usize,
+    ) -> Result<(), Error> {
+        for (i, arg) in args.iter().enumerate() {
+            let index = i + offset;
+            if let Some(origin) = self.taint_of_expr(arg) {
+                let writes = summary
+                    .map(|s| s.mutated.contains(&index))
+                    .unwrap_or(true);
+                if writes {
+                    self.report(pos, &origin)?;
+                }
+            }
+            // A captured function value handed to a callee that
+            // may call it (or to an unknown callee) escapes.
+            if let ExprKind::Var(name) = &arg.kind {
+                let is_fn = matches!(self.types.get(name), Some(Type::Func(..)))
+                    || self.closures.contains_key(name);
+                let may_call = summary
+                    .map(|s| s.calls.contains(&index))
+                    .unwrap_or(true);
+                if is_fn && may_call && !name.starts_with("__lambda_") {
+                    self.escape_fn_var(name, arg.pos, None)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn block(&mut self, stmts: &[Stmt]) -> Result<(), Error> {
+        let mark = self.scope_mark();
+        let result = self.block_inner(stmts);
+        self.scope_restore(mark);
+        result
+    }
+
+    fn block_inner(&mut self, stmts: &[Stmt]) -> Result<(), Error> {
+        for stmt in stmts {
+            self.stmt(stmt)?;
+        }
+        Ok(())
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) -> Result<(), Error> {
+        match &stmt.kind {
+            StmtKind::Let(name, annotation, e) => {
+                self.expr_bindable(e)?;
+                let ty = annotation.clone().or_else(|| self.type_guess(e));
+                self.bind(name, ty);
+                if let Some(origin) = self.taint_of_expr(e) {
+                    self.taint.insert(name.clone(), origin);
+                    self.copy_subtaint(e, name);
+                }
+                if matches!(self.types.get(name), Some(Type::Func(..)))
+                    || matches!(&e.kind, ExprKind::Var(n) if n.starts_with("__lambda_"))
+                {
+                    self.closures.insert(name.clone(), self.binding_of(e));
+                }
+                Ok(())
+            }
+            StmtKind::LetPattern(names, _, e) => {
+                self.expr(e)?;
+                let origin = self.taint_of_expr(e);
+                for name in names {
+                    self.bind(name, None);
+                    if let Some(origin) = &origin {
+                        self.taint.insert(name.clone(), origin.clone());
+                    }
+                }
+                Ok(())
+            }
+            StmtKind::Assign(target, _op, e) => {
+                self.expr_bindable(e)?;
+                self.expr_target(target)?;
+                let Some(path) = Self::path_of(target) else {
+                    return Ok(());
+                };
+                let root = path.split('.').next().unwrap_or("").to_string();
+                if path == root && self.bound.iter().any(|b| b == &root) {
+                    // Rebinding a local: the old alias is dropped,
+                    // the new value may alias shared state again.
+                    self.taint.retain(|p, _| {
+                        p != &root && !p.starts_with(&format!("{root}."))
+                    });
+                    if let Some(origin) = self.taint_of_expr(e) {
+                        self.taint.insert(root.clone(), origin);
+                        self.copy_subtaint(e, &root);
+                    }
+                    if let Some(ty) = self.type_guess(e) {
+                        self.types.insert(root.clone(), ty);
+                    }
+                    if matches!(self.types.get(&root), Some(Type::Func(..)))
+                        || self.closures.contains_key(&root)
+                    {
+                        let binding = self.binding_of(e);
+                        let entry = self.closures.entry(root).or_default();
+                        for item in binding {
+                            if !entry.contains(&item) {
+                                entry.push(item);
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                if let Some(origin) = self.taint_of_path(&path) {
+                    return self.report(stmt.pos, &origin);
+                }
+                // Storing shared state into a fresh container
+                // makes that field/entry an alias of it.
+                if path != root {
+                    if let Some(origin) = self.taint_of_expr(e) {
+                        self.taint.insert(path, origin);
+                    }
+                }
+                Ok(())
+            }
+            StmtKind::If(cond, yes, no) => {
+                self.expr(cond)?;
+                self.block(yes)?;
+                self.block(no)
+            }
+            StmtKind::While(cond, body) => {
+                self.expr(cond)?;
+                self.block(body)
+            }
+            StmtKind::For(name, source, body) => {
+                self.expr(source)?;
+                let origin = self.taint_of_expr(source);
+                let mark = self.scope_mark();
+                self.bind(name, None);
+                if let Some(origin) = origin {
+                    self.taint.insert(name.clone(), origin);
+                }
+                let result = self.block_inner(body);
+                self.scope_restore(mark);
+                result
+            }
+            StmtKind::ForPair(first, second, source, body) => {
+                self.expr(source)?;
+                let origin = self.taint_of_expr(source);
+                let mark = self.scope_mark();
+                self.bind(first, Some(Type::Int));
+                self.bind(second, None);
+                if let Some(origin) = origin {
+                    self.taint.insert(second.clone(), origin);
+                }
+                let result = self.block_inner(body);
+                self.scope_restore(mark);
+                result
+            }
+            StmtKind::Match(subject, cases, otherwise) => {
+                self.expr(subject)?;
+                for (pattern, body) in cases {
+                    self.expr(pattern)?;
+                    self.block(body)?;
+                }
+                self.block(otherwise)
+            }
+            StmtKind::IfLet(name, source, yes, no, _) => {
+                self.expr(source)?;
+                let origin = self.taint_of_expr(source);
+                let mark = self.scope_mark();
+                self.bind(name, None);
+                if let Some(origin) = origin {
+                    self.taint.insert(name.clone(), origin);
+                }
+                let result = self.block_inner(yes);
+                self.scope_restore(mark);
+                result?;
+                self.block(no)
+            }
+            StmtKind::Return(Some(e)) => {
+                if self.mode == RaceMode::Spawn {
+                    // Returning a closure hands it to the caller
+                    // thread; spawn of it is checked there.
+                    self.expr_bindable(e)
+                } else {
+                    self.expr(e)
+                }
+            }
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => Ok(()),
+            StmtKind::Expr(e) | StmtKind::Throw(e) => self.expr(e),
+            StmtKind::TryCatch(body, name, ty, catch_body, finally_body) => {
+                self.block(body)?;
+                let mark = self.scope_mark();
+                self.bind(name, ty.clone());
+                let result = self.block_inner(catch_body);
+                self.scope_restore(mark);
+                result?;
+                self.block(finally_body)
+            }
+            StmtKind::Provide(_, body) => self.block(body),
+        }
+    }
+
+    fn copy_subtaint(&mut self, e: &Expr, name: &str) {
+        let Some(path) = Self::path_of(e) else {
+            return;
+        };
+        let prefix = format!("{path}.");
+        let extra: Vec<(String, String)> = self
+            .taint
+            .iter()
+            .filter(|(p, _)| p.starts_with(&prefix))
+            .map(|(p, o)| (format!("{name}{}", &p[path.len()..]), o.clone()))
+            .collect();
+        for (p, o) in extra {
+            self.taint.insert(p, o);
+        }
+    }
+
+    /// Walk an expression in a position where a lambda or
+    /// function value is merely bound or returned, not yet run.
+    fn expr_bindable(&mut self, e: &Expr) -> Result<(), Error> {
+        match &e.kind {
+            ExprKind::Var(name) if name.starts_with("__lambda_") => Ok(()),
+            ExprKind::Var(name)
+                if self.closures.contains_key(name)
+                    || matches!(self.types.get(name), Some(Type::Func(..))) =>
+            {
+                Ok(())
+            }
+            _ => self.expr(e),
+        }
+    }
+
+    fn expr_target(&mut self, target: &Expr) -> Result<(), Error> {
+        match &target.kind {
+            ExprKind::Index(inner, index) => {
+                self.expr_target(inner)?;
+                self.expr(index)
+            }
+            ExprKind::Field(inner, _) | ExprKind::OptField(inner, _) => {
+                self.expr_target(inner)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) -> Result<(), Error> {
+        match &e.kind {
+            ExprKind::Var(name) if name.starts_with("__lambda_") => {
+                // A lambda value escaping into a container, a
+                // call, or any other use may run on this thread
+                // or another; walk it in this context.
+                self.walk_lambda(name, e.pos, None)
+            }
+            ExprKind::Call(name, args) => self.call(e.pos, name, args),
+            ExprKind::CallExpr(callee, args) => {
+                match &callee.kind {
+                    ExprKind::Var(name) if name.starts_with("__lambda_") => {
+                        for arg in args {
+                            self.expr(arg)?;
+                        }
+                        self.walk_lambda(name, e.pos, Some(args))
+                    }
+                    ExprKind::Var(name) => {
+                        for arg in args {
+                            self.expr(arg)?;
+                        }
+                        self.escape_fn_var(name, e.pos, Some(args))
+                    }
+                    _ => {
+                        self.expr(callee)?;
+                        // Calling a function value stored in
+                        // shared state may run a closure that
+                        // writes its captures. In summary mode
+                        // that alone does not write the parameter
+                        // (a router dispatching to its handler
+                        // only reads it); tainted arguments are
+                        // handled by check_call_args below.
+                        if self.mode == RaceMode::Spawn {
+                            if let Some(origin) = self.taint_of_expr(callee) {
+                                self.report(e.pos, &origin)?;
+                            }
+                        }
+                        for arg in args {
+                            self.expr(arg)?;
+                        }
+                        self.check_call_args(e.pos, None, args, 0)
+                    }
+                }
+            }
+            ExprKind::MethodCall(object, method, args, _) => {
+                self.expr(object)?;
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                let receiver_ty = Self::path_of(object)
+                    .and_then(|p| self.type_of_path(&p))
+                    .or_else(|| self.type_guess(object));
+                let summary = self.method_summary(receiver_ty.as_ref(), method);
+                if let Some(origin) = self.taint_of_expr(object) {
+                    let exempt = receiver_ty
+                        .as_ref()
+                        .is_some_and(is_channel_or_future);
+                    if !exempt {
+                        match &summary {
+                            Some(s) if !s.mutated.contains(&0) => {}
+                            _ => self.report(e.pos, &origin)?,
+                        }
+                    }
+                }
+                self.check_call_args(e.pos, summary.as_ref(), args, 1)
+            }
+            ExprKind::Comprehension(proj, name, source, pred)
+            | ExprKind::Reduce(_, proj, name, source, pred) => {
+                self.expr(source)?;
+                let origin = self.taint_of_expr(source);
+                let mark = self.scope_mark();
+                self.bind(name, None);
+                if let Some(origin) = origin {
+                    self.taint.insert(name.clone(), origin);
+                }
+                let result = (|| {
+                    if let Some(pred) = pred {
+                        self.expr(pred)?;
+                    }
+                    self.expr(proj)
+                })();
+                self.scope_restore(mark);
+                result
+            }
+            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Template(items) => {
+                for item in items {
+                    self.expr(item)?;
+                }
+                Ok(())
+            }
+            ExprKind::Record(_, fields) => {
+                for (_, value) in fields {
+                    self.expr(value)?;
+                }
+                Ok(())
+            }
+            ExprKind::Map(entries) => {
+                for (key, value) in entries {
+                    self.expr(key)?;
+                    self.expr(value)?;
+                }
+                Ok(())
+            }
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+                self.expr(a)?;
+                self.expr(b)
+            }
+            ExprKind::Choose(a, b, c) => {
+                self.expr(a)?;
+                self.expr(b)?;
+                self.expr(c)
+            }
+            ExprKind::Slice(a, b, c) => {
+                self.expr(a)?;
+                if let Some(b) = b {
+                    self.expr(b)?;
+                }
+                if let Some(c) = c {
+                    self.expr(c)?;
+                }
+                Ok(())
+            }
+            ExprKind::Unary(_, a)
+            | ExprKind::Field(a, _)
+            | ExprKind::OptField(a, _)
+            | ExprKind::Spread(a)
+            | ExprKind::Try(a)
+            | ExprKind::Await(a)
+            | ExprKind::Move(a)
+            | ExprKind::Borrow(a) => self.expr(a),
+            _ => Ok(()),
+        }
+    }
+
+    fn call(&mut self, pos: usize, name: &str, args: &[Expr]) -> Result<(), Error> {
+        let is_local_fn = self.bound.iter().any(|b| b == name)
+            || self.taint.contains_key(name)
+            || self.closures.contains_key(name);
+        if name == "spawn" && !is_local_fn {
+            if self.mode == RaceMode::Summary {
+                // A spawned closure writing a parameter is a
+                // write through that parameter.
+                if let Some(arg) = args.first() {
+                    match &arg.kind {
+                        ExprKind::Var(fname) if fname.starts_with("__lambda_") => {
+                            return self.walk_lambda(fname, pos, None);
+                        }
+                        ExprKind::Var(fname) => {
+                            return self.escape_fn_var(fname, pos, None);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // In spawn mode the inner spawn site is checked on
+            // its own when the enclosing body is checked.
+            return Ok(());
+        }
+        if is_local_fn
+            && !self.ctx.ids.contains_key(name)
+            || is_local_fn && self.closures.contains_key(name)
+        {
+            for arg in args {
+                self.expr(arg)?;
+            }
+            return self.escape_fn_var(name, pos, Some(args));
+        }
+        if let Some(summary) = self.summary_of(name) {
+            for arg in args {
+                self.expr(arg)?;
+            }
+            return self.check_call_args(pos, Some(&summary), args, 0);
+        }
+        if builtin(name) || self.ctx.ids.contains_key(name) {
+            for arg in args {
+                self.expr(arg)?;
+            }
+            if matches!(
+                name,
+                "map_del" | "map_clear" | "json_push" | "json_set" | "test_check"
+                    | "ptr_write_int" | "ptr_write_byte" | "ptr_write_ptr"
+                    | "ptr_write_float"
+            ) {
+                if let Some(origin) = args.first().and_then(|a| self.taint_of_expr(a))
+                {
+                    self.report(pos, &origin)?;
+                }
+            }
+            // A captured function value passed to a builtin or
+            // std function may be called by it.
+            return self.check_call_args(
+                pos,
+                Some(&FnSummary {
+                    mutated: Default::default(),
+                    calls: (0..args.len()).collect(),
+                }),
+                args,
+                0,
+            );
+        }
+        // Unknown callee: shared state handed to it escapes.
+        for arg in args {
+            self.expr(arg)?;
+        }
+        self.check_call_args(pos, None, args, 0)
+    }
+}
+
+fn compute_summaries(
+    program: &[Function],
+    ids: &HashMap<&str, usize>,
+    records: &HashMap<&str, &RecordDecl>,
+) -> HashMap<String, FnSummary> {
+    let no_captures: HashMap<String, Vec<(String, Type)>> = HashMap::new();
+    let mut summaries: HashMap<String, FnSummary> = program
+        .iter()
+        .map(|f| (f.name.clone(), FnSummary::default()))
+        .collect();
+    for _ in 0..=program.len() {
+        let mut changed = false;
+        for f in program {
+            let ctx = RaceCtx {
+                program,
+                ids,
+                records,
+                summaries: &summaries,
+                captures: &no_captures,
+            };
+            let mut walk = RaceWalk {
+                ctx: &ctx,
+                mode: RaceMode::Summary,
+                taint: HashMap::new(),
+                bound: Vec::new(),
+                types: HashMap::new(),
+                closures: HashMap::new(),
+                params: f.args.iter().map(|(n, _)| n.clone()).collect(),
+                marked_mutated: Default::default(),
+                marked_calls: Default::default(),
+                visiting: Vec::new(),
+            };
+            for (i, (name, ty)) in f.args.iter().enumerate() {
+                let ty = if f.variadic && i + 1 == f.args.len() {
+                    Type::Array(Box::new(ty.clone()))
+                } else {
+                    ty.clone()
+                };
+                walk.bind(name, Some(ty.clone()));
+                if type_may_share(&ty) {
+                    walk.taint.insert(name.clone(), format!("#{i}"));
+                }
+                if matches!(ty, Type::Func(..)) {
+                    walk.closures.insert(name.clone(), vec![None]);
+                }
+            }
+            let _ = walk.block(&f.body);
+            let marked_mutated = walk.marked_mutated.clone();
+            let marked_calls = walk.marked_calls.clone();
+            drop(walk);
+            drop(ctx);
+            let entry = summaries.entry(f.name.clone()).or_default();
+            let before = (entry.mutated.len(), entry.calls.len());
+            entry.mutated.extend(marked_mutated);
+            entry.calls.extend(marked_calls);
+            if (entry.mutated.len(), entry.calls.len()) != before {
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    summaries
 }
 
 // Visit calls inside arguments, conditions and nested blocks as well as direct calls.
@@ -2413,6 +3391,10 @@ struct Body<'a, 'b> {
     continue_stack: Vec<Vec<MovedState>>,
     /// Moved states at explicit `throw` points, one frame per `try`.
     throw_stack: Vec<Vec<MovedState>>,
+    /// Function values a local may hold, for the spawn
+    /// data-race check (None = unknown origin).
+    closure_vars: HashMap<String, Vec<Option<String>>>,
+    summaries: &'b HashMap<String, FnSummary>,
 }
 
 impl<'a> Body<'a, '_> {
@@ -2502,6 +3484,7 @@ impl<'a> Body<'a, '_> {
             ));
         }
         self.locals.insert(name.to_string(), ty);
+        self.closure_vars.remove(name);
         self.moved.remove(name);
         self.maybe_moved.remove(name);
         Ok(())
@@ -2567,6 +3550,7 @@ impl<'a> Body<'a, '_> {
     /// later binding of the same name starts alive.
     fn expire(&mut self, name: &str) {
         self.locals.remove(name);
+        self.closure_vars.remove(name);
         self.moved.remove(name);
         self.maybe_moved.remove(name);
     }
@@ -2767,7 +3751,11 @@ impl<'a> Body<'a, '_> {
                         }
                         None => self.value(e)?,
                     };
-                    self.bind(name, ty, s.pos)?;
+                    self.bind(name, ty.clone(), s.pos)?;
+                    if matches!(ty, Type::Func(..)) {
+                        let binding = self.fn_binding_of(e);
+                        self.closure_vars.insert(name.clone(), binding);
+                    }
                     names.push(name.as_str());
                 }
                 StmtKind::Assign(target, op, e) => {
@@ -2790,6 +3778,16 @@ impl<'a> Body<'a, '_> {
                             .insert((self.current_fn.to_string(), target.pos), ty.clone());
                         let got = self.value_expected(e, Some(&ty))?;
                         self.expect(e.pos, "assignment", &ty, got.clone())?;
+                        if matches!(ty, Type::Func(..)) {
+                            let binding = self.fn_binding_of(e);
+                            let entry =
+                                self.closure_vars.entry(name.clone()).or_default();
+                            for item in binding {
+                                if !entry.contains(&item) {
+                                    entry.push(item);
+                                }
+                            }
+                        }
                         self.moved.remove(&name);
                         self.maybe_moved.remove(&name);
                     } else {
@@ -3271,6 +4269,9 @@ impl<'a> Body<'a, '_> {
                             }
                         }
                         self.types.captures.insert(name.clone(), captures);
+                        self.types
+                            .closure_env
+                            .insert(name.clone(), self.closure_vars.clone());
                         let ctx = CheckCtx {
                             program: self.program,
                             ids: self.ids,
@@ -3279,6 +4280,7 @@ impl<'a> Body<'a, '_> {
                             signatures: self.signatures,
                             consts: self.consts,
                             externs: self.externs,
+                            summaries: self.summaries,
                         };
                         let index = self.ids[name.as_str()];
                         check_one(&ctx, self.types, index)?;
@@ -3970,6 +4972,149 @@ impl<'a> Body<'a, '_> {
         Ok(ty)
     }
 
+
+    /// The lambdas/named functions an expression value may be,
+    /// for the spawn data-race check.
+    fn fn_binding_of(&self, e: &Expr) -> Vec<Option<String>> {
+        match &e.kind {
+            ExprKind::Var(name) if name.starts_with("__lambda_") => {
+                vec![Some(name.clone())]
+            }
+            ExprKind::Var(name)
+                if !self.locals.contains_key(name.as_str())
+                    && self.ids.contains_key(name.as_str()) =>
+            {
+                vec![Some(name.clone())]
+            }
+            ExprKind::Var(name) => self
+                .closure_vars
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| vec![None]),
+            _ => vec![None],
+        }
+    }
+
+    /// Reject a spawn closure that writes a captured variable.
+    fn check_spawn_race(&mut self, pos: usize, arg: &Expr) -> Result<(), Error> {
+        let ExprKind::Var(name) = &arg.kind else {
+            return Err(race_unknown_error(arg.pos));
+        };
+        if name.starts_with("__lambda_") {
+            return self.check_spawn_lambda(name);
+        }
+        if self.locals.contains_key(name.as_str()) {
+            let Some(bindings) = self.closure_vars.get(name).cloned() else {
+                return Err(race_unknown_error(arg.pos));
+            };
+            for binding in bindings {
+                match binding {
+                    Some(fname) if fname.starts_with("__lambda_") => {
+                        self.check_spawn_lambda(&fname)?;
+                    }
+                    Some(_) => {}
+                    None => return Err(race_unknown_error(arg.pos)),
+                }
+            }
+            return Ok(());
+        }
+        if self.ids.contains_key(name.as_str()) {
+            return Ok(());
+        }
+        let _ = pos;
+        Err(race_unknown_error(arg.pos))
+    }
+
+    fn check_spawn_lambda(&mut self, lambda_name: &str) -> Result<(), Error> {
+        let Some(&index) = self.ids.get(lambda_name) else {
+            return Ok(());
+        };
+        let lambda = &self.program[index];
+        let mut capture_types: HashMap<String, Type> = HashMap::new();
+        if let Some(captures) = self.types.captures.get(lambda_name) {
+            for (name, ty) in captures {
+                capture_types.insert(name.clone(), ty.clone());
+            }
+        }
+        for free in free_vars(lambda, self.program, self.ids) {
+            if let Some(ty) = self.locals.get(&free) {
+                capture_types.entry(free).or_insert_with(|| ty.clone());
+            }
+        }
+        let ctx = RaceCtx {
+            program: self.program,
+            ids: self.ids,
+            records: self.records,
+            summaries: self.summaries,
+            captures: &self.types.captures,
+        };
+        let mut walk = RaceWalk {
+            ctx: &ctx,
+            mode: RaceMode::Spawn,
+            taint: HashMap::new(),
+            bound: Vec::new(),
+            types: HashMap::new(),
+            closures: self.closure_vars.clone(),
+            params: Vec::new(),
+            marked_mutated: Default::default(),
+            marked_calls: Default::default(),
+            visiting: vec![lambda_name.to_string()],
+        };
+        for (name, ty) in &capture_types {
+            walk.taint.insert(name.clone(), name.clone());
+            walk.types.insert(name.clone(), ty.clone());
+        }
+        for (param, ty) in &lambda.args {
+            walk.bind(param, Some(ty.clone()));
+        }
+        walk.block(&lambda.body)
+    }
+
+    /// Reject passing a local variable to an async function
+    /// that writes through that parameter: the worker thread
+    /// would race with the caller.
+    fn check_async_race(
+        &self,
+        pos: usize,
+        f: &Function,
+        args: &[Expr],
+        self_arg: Option<&Expr>,
+    ) -> Result<(), Error> {
+        let Some(summary) = self.summaries.get(&f.name) else {
+            return Ok(());
+        };
+        let check = |index: usize, arg: &Expr| -> Result<(), Error> {
+            if !summary.mutated.contains(&index) {
+                return Ok(());
+            }
+            if let Some(path) = RaceWalk::path_of(arg) {
+                let root = path.split('.').next().unwrap_or("");
+                if self.locals.contains_key(root) {
+                    return Err(Error::new(
+                        pos,
+                        "E233",
+                        format!(
+                            "data race: '{root}' is passed to async function '{}' which writes it; send the value through a channel or return it from the async function instead",
+                            f.name
+                        ),
+                    ));
+                }
+            }
+            Ok(())
+        };
+        if let Some(receiver) = self_arg {
+            check(0, receiver)?;
+        }
+        let offset = usize::from(self_arg.is_some());
+        for (i, arg) in args.iter().enumerate() {
+            if matches!(arg.kind, ExprKind::Spread(_)) {
+                continue;
+            }
+            check(i + offset, arg)?;
+        }
+        Ok(())
+    }
+
     // User function / method call with defaults, rest and spread.
     // `self_arg` is the already-checked receiver for methods.
     fn call_user(
@@ -4069,6 +5214,9 @@ impl<'a> Body<'a, '_> {
         }
         if param_index < required {
             return Err(Error::new(pos, "E207", format!("'{}' expects at least {required} arguments", f.name)));
+        }
+        if f.is_async {
+            self.check_async_race(pos, f, args, self_arg)?;
         }
         let ret = self.types.ret[f.name.as_str()].clone();
         Ok(if f.is_async {
@@ -4192,6 +5340,9 @@ impl<'a> Body<'a, '_> {
             let got = self.types.expr[&(self.current_fn.to_string(), arg.pos)].clone();
             self.expect(arg.pos, "argument", &want, got.clone())?;
         }
+        if f.is_async {
+            self.check_async_race(pos, f, args, self_arg)?;
+        }
         let rewrite = match method {
             Some(method) => mangle(method, &type_args),
             None => mangle(&f.name, &type_args),
@@ -4233,6 +5384,7 @@ impl<'a> Body<'a, '_> {
             let got = self.value(&args[0])?;
             return match got {
                 Type::Func(params, ret) if params.is_empty() => {
+                    self.check_spawn_race(pos, &args[0])?;
                     self.types
                         .spawn_sites
                         .insert((self.current_fn.to_string(), pos), (*ret).clone());

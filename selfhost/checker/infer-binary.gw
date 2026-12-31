@@ -361,6 +361,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         }
         let arg = len(arg_types) > 0 ? arg_types[0] : "unknown"
         if starts_with(arg, "fn() -> ") {
+            race_check_spawn(c, node.kids[0])
             return "Future[" + substr(arg, 8, len(arg)) + "]"
         }
         if has_type_var_c(c, arg) {
@@ -520,6 +521,9 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             wants = append(wants, subst_ty(want, gen_params, gen_args))
         }
         let arg_types = infer_args(c, node, 0, wants)
+        if map_has(c.fn_async, bare) {
+            race_check_async(c, node, bare)
+        }
         return check_sig_args(c, bare, c.fns[bare], arg_types,
             false, gen_params, gen_args, node, 0)
     }

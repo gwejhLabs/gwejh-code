@@ -1,0 +1,2 @@
+const LIMIT: int = 10
+print(await spawn(fn() -> int = LIMIT + 1))

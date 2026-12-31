@@ -1,0 +1,6 @@
+record Counter {
+    n: int,
+    fn get() -> int = self.n
+}
+let counter = Counter{n: 7}
+print(await spawn(fn() -> int = counter.get()))

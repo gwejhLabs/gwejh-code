@@ -1,0 +1,12 @@
+record Counter { n: int }
+let counter = Counter{n: 0}
+let done = channel[int]()
+for w in range(10) {
+    let f = spawn(fn() -> int {
+        for i in range(10000) { counter.n += 1 }
+        done.send(1)
+        return 0
+    })
+}
+for w in range(10) { print(done.recv()) }
+print(counter.n)

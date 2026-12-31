@@ -1,0 +1,2 @@
+let m = {"k": 1}
+print(await spawn(fn() -> int { m["k"] = 2; return m["k"] }))

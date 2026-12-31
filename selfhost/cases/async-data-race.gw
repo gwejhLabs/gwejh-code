@@ -1,0 +1,4 @@
+record Counter { n: int }
+async fn bump(c: Counter) -> int { c.n += 1; return c.n }
+let counter = Counter{n: 0}
+print(await bump(counter))

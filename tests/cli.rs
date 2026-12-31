@@ -1163,6 +1163,41 @@ fn async_await_spawn_channel_threads() {
 }
 
 #[test]
+fn spawn_data_race_rejected_and_channel_pattern_exact() {
+    // Ten workers incrementing one captured record used to lose
+    // updates (about 59k-60k of 100000); the checker now rejects
+    // writing a captured variable inside spawn (E233), and the
+    // channel pattern sums exactly.
+    let out = run(
+        "let done = channel[int]()\n\
+         for w in range(10) {\n\
+             let f = spawn(fn() -> int {\n\
+                 let local = 0\n\
+                 for i in range(10000) { local += 1 }\n\
+                 done.send(local)\n\
+                 return local }) }\n\
+         let total = 0\n\
+         for w in range(10) { total += done.recv() }\n\
+         print(total)",
+    );
+    assert_eq!(out, "100000\n");
+    for source in [
+        "record Counter { n: int }\n\
+         let counter = Counter{n: 0}\n\
+         print(await spawn(fn() -> int { counter.n += 1; return counter.n }))",
+        "record Counter { n: int }\n\
+         async fn bump(c: Counter) -> int { c.n += 1; return c.n }\n\
+         let counter = Counter{n: 0}\n\
+         print(await bump(counter))",
+    ] {
+        let project = Project::new(source);
+        let out = execute(&mut project.gw("check"), false);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("E233 data race: 'counter'"), "{stderr}");
+    }
+}
+
+#[test]
 fn async_bool_void_and_optional_record() {
     // Future[bool] and Future[void] (async fn and spawn closure):
     // a void future is awaited for its effect, never as a value.

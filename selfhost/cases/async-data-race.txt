@@ -1,0 +1,1 @@
+data race: 'counter' is passed to async function 'bump' which writes it

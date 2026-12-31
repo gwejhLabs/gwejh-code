@@ -1,0 +1,2 @@
+let total = 0
+print(await spawn(fn() -> int { total += 1; return total }))

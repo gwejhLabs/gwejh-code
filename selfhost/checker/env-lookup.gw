@@ -19,6 +19,7 @@ fn env_bind(c: Checker, name: str, ty: str) -> void {
     c.env_names = append(c.env_names, name)
     c.env_types = append(c.env_types, ty)
     c.env_flags = append(c.env_flags, false)
+    c.env_closures = append(c.env_closures, "")
 }
 
 fn is_core_builtin(name: str) -> bool {
@@ -60,6 +61,7 @@ fn bind_local(c: Checker, name: str, ty: str) -> void {
     c.env_names = append(c.env_names, name)
     c.env_types = append(c.env_types, ty)
     c.env_flags = append(c.env_flags, true)
+    c.env_closures = append(c.env_closures, "")
 }
 
 fn env_mark(c: Checker) -> int = len(c.env_names)
@@ -68,6 +70,48 @@ fn env_restore(c: Checker, mark: int) -> void {
     c.env_names = slice(c.env_names, 0, mark)
     c.env_types = slice(c.env_types, 0, mark)
     c.env_flags = slice(c.env_flags, 0, mark)
+    c.env_closures = slice(c.env_closures, 0, mark)
+}
+
+// Record which lambdas/named functions a local may hold, for
+// the spawn data-race check. A let sets the binding; an
+// assignment grows the may-set.
+fn env_set_closure(c: Checker, name: str, binding: str,
+    grow: bool) -> void {
+    let i = len(c.env_names) - 1
+    while i >= 0 {
+        if c.env_names[i] == name {
+            let value = c.env_closures[i]
+            if grow && value != ""
+                && !(binding in split(value, ";")) {
+                value = value + ";" + binding
+            } else if !grow || value == "" {
+                value = binding
+            }
+            c.env_closures = concat(
+                slice(c.env_closures, 0, i),
+                concat([value],
+                    slice(c.env_closures, i + 1,
+                        len(c.env_closures))))
+            return
+        }
+        i -= 1
+    }
+}
+
+fn fn_binding_of(c: Checker, node: Node) -> str {
+    if node.kind == "var" {
+        let name = header_rest(node)
+        if starts_with(name, "__lambda_") { return name }
+        if env_lookup(c, name) == ""
+            && !map_has(c.globals, name)
+            && map_has(c.fns, name) {
+            return name
+        }
+        let binding = race_env_closure(c, name)
+        if binding != "" { return binding }
+    }
+    return "?"
 }
 
 fn remove_name(names: [str], name: str) -> [str] {

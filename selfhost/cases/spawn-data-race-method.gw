@@ -1,0 +1,6 @@
+record Counter {
+    n: int,
+    fn inc() { self.n += 1 }
+}
+let counter = Counter{n: 0}
+print(await spawn(fn() -> int { counter.inc(); return counter.n }))

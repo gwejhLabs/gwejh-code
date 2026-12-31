@@ -1,0 +1,1 @@
+data race: spawn cannot check the captures of this function value

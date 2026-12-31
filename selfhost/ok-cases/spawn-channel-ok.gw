@@ -1,0 +1,12 @@
+let done = channel[int]()
+for w in range(10) {
+    let f = spawn(fn() -> int {
+        let local = 0
+        for i in range(10000) { local += 1 }
+        done.send(local)
+        return local
+    })
+}
+let total = 0
+for w in range(10) { total += done.recv() }
+print(total)
