@@ -6,7 +6,8 @@ compiler (check + emit + emit-wasm + fmt + pkg local/git/registry
 check --json/--lib + stdin + --version + build/run
 via cc, an embedded TinyCC/musl payload appended to the
 gwc file (seed-build.sh --payload; SHA-256 verified,
-pure-.gw inflate, atomic cache extraction), or a
+pure-.gw inflate, atomic cache extraction verified
+against the payload MANIFEST.sha256 on every use), or a
 companion gwc-payload beside it, with
 --release/--static/--target aarch64/cache; the first binary builds from the
 checked-in C seed with cc + gzip only, no Rust bootstrap);

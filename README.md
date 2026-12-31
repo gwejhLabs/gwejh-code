@@ -70,8 +70,11 @@ command names), and the release page publishes it as the
 Its single `gwc` file carries the TinyCC/musl payload
 embedded in it (`seed-build.sh --payload` appends the
 payload archive after the ELF; gwc verifies its SHA-256,
-inflates it with a pure-Gwejh-Code inflate, and extracts
-it atomically into a cache), so its `build`/`run` need no
+inflates it with a pure-Gwejh-Code inflate, extracts it
+atomically into a cache, and re-verifies every payload
+file against the payload `MANIFEST.sha256` before use,
+re-extracting a cache entry that fails), so its
+`build`/`run` need no
 system `cc` and nothing beside `gwc`, producing static
 musl executables. A plain `gwc` without the embedded
 archive falls back to a companion `gwc-payload/` directory
