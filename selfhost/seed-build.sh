@@ -207,6 +207,34 @@ if [ "$no_cc" = 1 ] && [ -n "${GW_NO_PAYLOAD:-}" ]; then
         "the payload; unset GW_NO_PAYLOAD"
 fi
 
+# Native Windows (MinGW/MSYS2 targeting Win32) cannot build
+# the seed yet: the emitted runtime body is still POSIX
+# (fork, poll, BSD sockets, dlopen), so cc would fail deep
+# inside megabytes of generated C with errors that read like
+# seed corruption. Fail early and name the real blocker
+# instead. The guarded _WIN32 GC root scan is proven
+# separately (selfhost/check-seed-xplat.sh win32), and
+# selfhost/check-seed-windows-inventory.sh counts the POSIX
+# surface a port still has to replace. Cygwin is not gated:
+# its POSIX layer may well build the seed, unproven.
+# GW_SEED_ALLOW_WINDOWS=1 lifts the gate for porting work.
+case $(uname -s 2>/dev/null || echo unknown) in
+    MINGW*|MSYS*)
+        [ -n "${GW_SEED_ALLOW_WINDOWS:-}" ] || fail \
+            "native Windows seed build is not supported yet:" \
+            "the emitted runtime is POSIX (fork/poll/sockets/" \
+            "dlopen); see selfhost/seed/README.md and" \
+            "selfhost/check-seed-windows-inventory.sh" \
+            "(GW_SEED_ALLOW_WINDOWS=1 overrides for porting)"
+        echo "note: GW_SEED_ALLOW_WINDOWS set; attempting" >&2
+        echo "  the unproven native Windows seed build" >&2
+        ;;
+    CYGWIN*)
+        echo "note: Cygwin POSIX layer; a seed build there" >&2
+        echo "  is plausible but not runner-proven" >&2
+        ;;
+esac
+
 timeout_s=${GW_SEED_TIMEOUT_S:-900}
 case $timeout_s in
     ''|*[!0-9]*) fail "GW_SEED_TIMEOUT_S must be a positive integer, got '$timeout_s'" ;;
@@ -227,11 +255,24 @@ else
     echo "  run unbounded under nice (stock macOS)" >&2
 fi
 
+# nice is present on Linux, macOS, and Git Bash, but a
+# minimal bootstrap PATH may lack it; degrade to timeout
+# only, then to a plain run, instead of not running at all.
+nice_cmd=""
+if command -v nice > /dev/null 2>&1; then
+    nice_cmd="nice -n 10"
+fi
+
 run_bounded() {
+    # $nice_cmd is intentionally word-split (empty, or the
+    # two words nice -n 10).
+    # shellcheck disable=SC2086
     if [ -n "$timeout_cmd" ]; then
-        "$timeout_cmd" -k 5 "$timeout_s" nice -n 10 "$@"
+        "$timeout_cmd" -k 5 "$timeout_s" $nice_cmd "$@"
+    elif [ -n "$nice_cmd" ]; then
+        $nice_cmd "$@"
     else
-        nice -n 10 "$@"
+        "$@"
     fi
 }
 
@@ -492,10 +533,20 @@ if [ "$use_payload" = 1 ]; then
         || fail "payload TinyCC failed to build the seed C"
 else
     echo "== seed: cc builds gwc-seed (only cc, no Rust)"
-    # $cflags is intentionally word-split.
+    # -pthread: the seed uses pthread_create and friends.
+    # Modern glibc and macOS resolve them without it, older
+    # glibc needs -lpthread, and MinGW needs it for
+    # winpthreads; gcc/clang accept the flag everywhere.
+    # A system TinyCC is the one cc that may not, and the
+    # payload route above is its supported path anyway.
+    pthread_flag=-pthread
+    case $cc in
+        *tcc*) pthread_flag="" ;;
+    esac
+    # $cflags and $pthread_flag are intentionally word-split.
     # shellcheck disable=SC2086
     run_bounded "$cc" $cflags -w -o "$work/gwc-seed" \
-        "$work/gwc-seed.c" -lm \
+        "$work/gwc-seed.c" $pthread_flag -lm \
         || fail "cc failed to build the seed C"
 fi
 

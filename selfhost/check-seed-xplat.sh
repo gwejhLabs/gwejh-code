@@ -63,13 +63,23 @@ command -v gzip > /dev/null 2>&1 || {
 work=$(mktemp -d "${TMPDIR:-/tmp}/gw-seed-xplat.XXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
 
+nice_cmd=""
+if command -v nice > /dev/null 2>&1; then
+    nice_cmd="nice -n 10"
+fi
 run_bounded() {
+    # $nice_cmd is intentionally word-split (empty, or the
+    # two words nice -n 10); stock macOS has nice but no
+    # timeout, a minimal PATH may have neither.
+    # shellcheck disable=SC2086
     if command -v timeout > /dev/null 2>&1; then
-        timeout -k 5 300 nice -n 10 "$@"
+        timeout -k 5 300 $nice_cmd "$@"
     elif command -v gtimeout > /dev/null 2>&1; then
-        gtimeout -k 5 300 nice -n 10 "$@"
+        gtimeout -k 5 300 $nice_cmd "$@"
+    elif [ -n "$nice_cmd" ]; then
+        $nice_cmd "$@"
     else
-        nice -n 10 "$@"
+        "$@"
     fi
 }
 
@@ -232,9 +242,13 @@ exe="$work/probe"
 case $host in
     MINGW*|MSYS*|CYGWIN*) exe="$work/probe.exe" ;;
 esac
+# -pthread: the GC block calls pthread_self and friends.
+# MinGW needs the flag for winpthreads and older glibc for
+# libpthread; gcc/clang accept it on every platform probed.
 # $defs is intentionally word-split (empty or one -D flag).
 # shellcheck disable=SC2086
-run_bounded "$cc" $defs -O1 -w -o "$exe" "$work/probe.c" -lm
+run_bounded "$cc" $defs -O1 -w -o "$exe" "$work/probe.c" \
+    -pthread -lm
 got=$(run_bounded "$exe")
 [ "$got" = "seed-xplat probe ok" ] || {
     echo "check-seed-xplat FAIL: probe printed '$got'" >&2

@@ -69,10 +69,12 @@ already at hand -- built once with a `cc`, or extracted from a
 release `gwc` -- `seed-build.sh --no-cc` bootstraps with no
 system `cc` at all: the payload TinyCC compiles the seed and
 `gwc` self-builds through it (`make seed-no-cc-check` proves
-it in a `PATH` with no `cc`/`gzip`/`tar` present). That path is proven on Linux; a macOS
-seed CI job runs the same proof and a Windows job probes
-the guarded GC root scan, neither yet verified on a
-runner (see `selfhost/seed/README.md`). `gwc` is not a
+it in a `PATH` with no `cc`/`gzip`/`tar` present). That path is proven on Linux x86-64; CI also carries
+Linux arm64 and macOS seed jobs running the same proof
+and a Windows job probing the guarded GC root scan plus
+an inventory of the POSIX calls still blocking a Windows
+seed build, none of them yet verified on a runner (see
+`selfhost/seed/README.md`). `gwc` is not a
 drop-in `gw` (subset checker/emitter; `emit`/`emit-wasm`
 command names), and the release page publishes it as the
 `linux-x86_64-gwc-seed` archive next to the `gw` archives.
