@@ -70,7 +70,11 @@ for bad in \
     'record P { } fn main() { print(1) }' \
     'fn main() { print(1 @ 2) }' \
     'print(1) fn main() { print(2) }' \
-    'fn main() { let x = }'
+    'fn main() { let x = }' \
+    'fn main() { print("x ${1 +} y") }' \
+    'fn main() { print("x ${} y") }' \
+    'fn main() { print("x ${1 @ 2} y") }' \
+    'record Box[T] { v: T } fn main() { let p = Box[int]{v: 1, match: 2} print(1) }'
 do
     printf '%s\n' "$bad" > /tmp/gw-bad.gw
     if ./gw check /tmp/gw-bad.gw > /tmp/gw-bad-rust.txt 2>&1; then
@@ -87,6 +91,96 @@ do
     fi
 done
 echo "selfhost checker parse diagnostics match gw check exactly"
+
+# Parser residuals against the Rust parser, differentially:
+# template fragment errors keep the Rust fragment-relative
+# position (the cases above), a generic record literal that
+# fails partway falls back to a variable plus a map literal,
+# and the nesting depth (48) and expression height (128)
+# limits reject at the same token with the same diagnostic,
+# while boundary cases just inside the limits still parse to
+# the same AST.
+parse_diag_exact() {
+    if ./gw check /tmp/gw-bad.gw > /tmp/gw-bad-rust.txt 2>&1; then
+        echo "gw check must reject: $1" >&2; exit 1
+    fi
+    if timeout 30 ./gw run selfhost/checker.gw -- /tmp/gw-bad.gw \
+        > /tmp/gw-bad-gw.txt 2>&1; then
+        echo "checker.gw must reject: $1" >&2; exit 1
+    fi
+    if ! cmp -s /tmp/gw-bad-rust.txt /tmp/gw-bad-gw.txt; then
+        echo "parse diagnostic differs: $1" >&2
+        diff -u /tmp/gw-bad-rust.txt /tmp/gw-bad-gw.txt >&2
+        exit 1
+    fi
+}
+ast_exact() {
+    ./gw ast /tmp/gw-bad.gw > /tmp/gw-ast-rust.txt
+    timeout 30 ./gw run selfhost/parser.gw -- /tmp/gw-bad.gw \
+        > /tmp/gw-ast-gw.txt
+    if ! cmp -s /tmp/gw-ast-rust.txt /tmp/gw-ast-gw.txt; then
+        echo "AST differs: $1" >&2
+        diff -u /tmp/gw-ast-rust.txt /tmp/gw-ast-gw.txt | head -40 >&2
+        exit 1
+    fi
+}
+printf '%s\n' 'record Box[T] { v: T }' \
+    'fn main() { let p = Box[int]{v: 1, "w": 2} print(1) }' \
+    > /tmp/gw-bad.gw
+ast_exact "generic record literal falls back to variable plus map"
+if ./gw check /tmp/gw-bad.gw > /tmp/gw-bad-rust.txt 2>&1; then
+    echo "gw check must reject generic record fallback" >&2; exit 1
+fi
+grep -qF "unknown variable 'Box'" /tmp/gw-bad-rust.txt
+if timeout 30 ./gw run selfhost/checker.gw -- /tmp/gw-bad.gw \
+    > /tmp/gw-bad-gw.txt 2>&1; then
+    echo "checker.gw must reject generic record fallback" >&2; exit 1
+fi
+grep -qF "unknown variable 'Box'" /tmp/gw-bad-gw.txt
+printf '%s\n' \
+    'fn main() { print("${(fn(x: int) -> int = x + 1)(2)}") }' \
+    > /tmp/gw-bad.gw
+ast_exact "lambda inside a template fragment"
+printf 'fn main() { print("${1 // hi\n + 2}") }\n' > /tmp/gw-bad.gw
+ast_exact "comment inside a template fragment"
+printf '%s\n' \
+    'fn main() { print("a ${\"b ${1 + 2} c\"} d") }' \
+    > /tmp/gw-bad.gw
+ast_exact "nested template fragment"
+deep=1; i=0
+while [ $i -lt 60 ]; do deep="($deep)"; i=$((i + 1)); done
+printf 'fn main() { print(%s) }\n' "$deep" > /tmp/gw-bad.gw
+parse_diag_exact "parentheses nested past depth 48"
+deep=1; i=0
+while [ $i -lt 45 ]; do deep="($deep)"; i=$((i + 1)); done
+printf 'fn main() { print(%s) }\n' "$deep" > /tmp/gw-bad.gw
+ast_exact "parentheses nested at the depth boundary"
+deep=""; close=""; i=0
+while [ $i -lt 60 ]; do
+    deep="${deep}if true { "; close="$close }"; i=$((i + 1))
+done
+printf 'fn main() { %sprint(1)%s }\n' "$deep" "$close" > /tmp/gw-bad.gw
+parse_diag_exact "blocks nested past depth 48"
+deep=""; close=""; i=0
+while [ $i -lt 60 ]; do
+    deep="${deep}["; close="$close]"; i=$((i + 1))
+done
+printf 'fn main() { let x: %sint%s = [] print(1) }\n' \
+    "$deep" "$close" > /tmp/gw-bad.gw
+parse_diag_exact "types nested past depth 48"
+chain=1; i=0
+while [ $i -lt 140 ]; do chain="$chain + 1"; i=$((i + 1)); done
+printf 'fn main() { print(%s) }\n' "$chain" > /tmp/gw-bad.gw
+parse_diag_exact "binary chain past height 128"
+chain=1; i=0
+while [ $i -lt 126 ]; do chain="$chain + 1"; i=$((i + 1)); done
+printf 'fn main() { print(%s) }\n' "$chain" > /tmp/gw-bad.gw
+ast_exact "binary chain at the height boundary"
+chain=a; i=0
+while [ $i -lt 140 ]; do chain="$chain.b"; i=$((i + 1)); done
+printf 'fn main() { print(%s) }\n' "$chain" > /tmp/gw-bad.gw
+parse_diag_exact "field chain past height 128"
+echo "selfhost parser residuals match gw ast/check"
 
 # Checker subset: all examples, the guide, example projects, and
 # entry-level selfhost files (including checker.gw checking itself)
