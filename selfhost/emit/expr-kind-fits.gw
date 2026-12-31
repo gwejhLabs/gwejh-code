@@ -112,6 +112,26 @@ fn decl_of(ty: str, name: str, ctx: EmitCtx) -> str {
     return decl + sep + name
 }
 
+// Heap-copy a value into a void* box (boxed future/channel
+// element) and unwrap one back. The boxed expression evaluates
+// once; the unbox expression must be side-effect-free or a
+// single call, which every call site guarantees.
+fn box_code(ty: str, expr: str, ctx: EmitCtx) -> str {
+    collect_signature(ctx, ty)
+    register_record_type(ctx.mono, ty)
+    let tmp = fresh(ctx, "box")
+    let decl = c_type(ty, ctx)
+    return "({ " + decl + " *" + tmp + " = malloc(sizeof(" +
+        decl + ")); *" + tmp + " = " + expr + "; (void *)" +
+        tmp + "; })"
+}
+
+fn unbox_code(ty: str, expr: str, ctx: EmitCtx) -> str {
+    collect_signature(ctx, ty)
+    register_record_type(ctx.mono, ty)
+    return "(*(" + c_type(ty, ctx) + " *)(" + expr + "))"
+}
+
 // Call helper dua argument with order left-to-right preserved.
 fn emit_call2(helper: str, left: Node, lty: str, right: Node,
     rty: str, ctx: EmitCtx) -> str {

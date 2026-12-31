@@ -1,0 +1,62 @@
+// Channels of non-scalar element types: values ride boxed in the
+// queue; recv unwraps, try_recv/recv_timeout/select_recv wrap the
+// unwrapped value in the element optional type.
+record Item { x: int }
+record Box[T] { v: T }
+fn recv_it[T](ch: Channel[T]) -> T { return ch.recv() }
+let ch: Channel[[int]] = channel[[int]]()
+print(ch.try_recv(), ch.len())
+ch.send([1, 2])
+ch.send([3])
+print(ch.len(), ch.recv(), ch.recv_timeout(0), ch.try_recv())
+let producer = spawn(fn() -> int {
+    ch.send([9])
+    ch.close()
+    return 99
+})
+print(ch.recv(), await producer)
+try {
+    print(ch.recv_timeout(10))
+} catch (e) {
+    print("closed:", e)
+}
+let items = channel[Item]()
+items.send(Item{x: 1})
+print(items.recv(), items.try_recv())
+let pairs = channel[(int, str)]()
+pairs.send((2, "b"))
+let got_pair = pairs.try_recv()
+print(is_none(got_pair), pairs.recv_timeout(0))
+if let pair = got_pair { print(pair) }
+let fns = channel[fn() -> int]()
+fns.send(fn() -> int = 6)
+print(fns.recv()())
+let maps = channel[{str: int}]()
+maps.send({"k": 1})
+print(maps.recv())
+let opts = channel[int?]()
+opts.send(none)
+opts.send(3)
+print(opts.try_recv(), opts.try_recv(), opts.try_recv())
+let boxes = channel[Box[int]]()
+boxes.send(Box[int]{v: 1})
+print(boxes.recv().v)
+let raw = channel[bytes]()
+raw.send(bytes("x"))
+print(raw.recv())
+let results = channel[int!]()
+results.send(ok(2))
+print(results.recv())
+let a = channel[[int]]()
+let b = channel[[int]]()
+b.send([7])
+print(select_recv(a, b, 0))
+print(select_recv(a, b, 10))
+let nested = channel[Channel[int]]()
+let inner = channel[int]()
+inner.send(7)
+nested.send(inner)
+print(nested.recv().recv())
+let words = channel[[str]]()
+words.send(["s"])
+print(recv_it(words))

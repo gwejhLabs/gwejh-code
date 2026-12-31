@@ -173,6 +173,15 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
     let all = union_names(union_names(info.fn_signatures,
         info.fn_array_types), info.tuple_types)
     all = union_names(all, info.opt_fn_types)
+    // Maps of optional functions typedef here too, after the
+    // GwOptFn struct they hold by value and before record fields
+    // or tuple elements name the map type; a contained type
+    // string is always shorter than its container.
+    for ty in info.nested_map_types {
+        if is_optional_fn_type(map_value_type(ty)) {
+            all = union_names(all, [ty])
+        }
+    }
     all = union_names(all, ["[[str]]", "[int?]", "[str?]", "[bool?]",
         "[float?]", "[int!]", "[str!]", "[bool!]", "[float!]",
         "[[int?]]", "[[str?]]", "[[bool?]]", "[[float?]]"])
@@ -185,6 +194,20 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
                 closure_type_name(optional_base(ty)) +
                 " val; } GwOptFn_" +
                 type_mangle(optional_base(ty)) + ";\n"
+        } else if is_boxed_optional_type(ty, ctx) {
+            out = out + "typedef struct { int has; " +
+                c_type(optional_base(ty), ctx) +
+                " val; } GwOpt_" + type_mangle(ty) + ";\n"
+        } else if is_map_type(ty) {
+            out = out + "typedef struct GwMapOptFn_" +
+                type_mangle(optional_base(map_value_type(ty))) +
+                " { const char **keys; GwOptFn_" +
+                type_mangle(optional_base(map_value_type(ty))) +
+                " *vals; long long len; long long cap; " +
+                "long long *slots; long long slot_cap; } " +
+                "*GwMapOptFn_" +
+                type_mangle(optional_base(map_value_type(ty))) +
+                ";\n"
         } else if is_tuple_type(ty) {
             out = out + tuple_typedef(ty, ctx)
         } else {

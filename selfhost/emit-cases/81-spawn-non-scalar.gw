@@ -1,0 +1,32 @@
+// Spawn closures, named functions, and async functions returning
+// non-scalar values: the future holds a boxed heap copy and await
+// unwraps it. Every await lands before the print that uses it.
+record Item { x: int }
+async fn make_words() -> [str] { return ["x", "y"] }
+fn job() -> [int] { return [4, 5] }
+fn await_it[T](v: Future[T]) -> T { return await v }
+print(await spawn(fn() -> [int] { return [1, 2, 3] }))
+print(await spawn(fn() -> float { return 1.5 }))
+print(await spawn(fn() { return [7, 8] }))
+print(await spawn(fn() -> Item { return Item{x: 3} }))
+print(await spawn(fn() -> (int, str) { return (1, "a") }))
+print(await spawn(fn() -> {str: int} { return {"k": 2} }))
+print(await spawn(fn() -> int? { return 5 }))
+print(await spawn(fn() -> bytes { return bytes("hi") }))
+print(await spawn(fn() -> int! { return ok(4) }))
+let g = await spawn(fn() -> fn() -> int { return fn() -> int = 9 })
+print(g())
+let f: Future[[int]] = spawn(fn() -> [int] { return [6] })
+print(f.wait(2000), f.ready(), await f, await f)
+print(await make_words())
+print(await spawn(job))
+print(await_it(spawn(fn() -> [int] { return [5] })))
+let total = 0
+let counted = spawn(fn() -> [int] {
+    total = total + 1
+    return [total]
+})
+print(await counted, total)
+let inner = spawn(fn() -> [int] { return [3] })
+let outer = spawn(fn() -> [int] { return await inner })
+print(await outer)

@@ -56,6 +56,9 @@ fn map_suffix(ty: str, ctx: EmitCtx) -> str {
     if is_optional_generic_record_type(value, ctx) {
         return "optgen_" + mangle_type(optional_base(value))
     }
+    if is_optional_fn_type(value) {
+        return "optfn_" + type_mangle(optional_base(value))
+    }
     if is_optional_type(value) {
         let base = optional_base(value)
         if base == "int" { return "opt_i" }

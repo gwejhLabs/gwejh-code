@@ -124,13 +124,37 @@ fn opt_type_of(ty: str) -> str {
     return is_fn_type(ty) ? "(" + ty + ")?" : ty + "?"
 }
 
+// Optional over a base with no dedicated representation (tuple,
+// result, bytes-free containers, another optional, a future or
+// channel, Json, Queue, ptr, ...): a {has, val} struct over the
+// base C type, like the scalar and function optionals. These
+// arise from try_recv/recv_timeout/select_recv over a channel of
+// such an element type and from first_opt/last_opt over an array
+// of them.
+fn is_boxed_optional_type(ty: str, ctx: EmitCtx) -> bool {
+    if len(ty) <= 1 || substr(ty, len(ty) - 1, len(ty)) != "?" {
+        return false
+    }
+    if is_optional_type(ty) || is_optional_enum_type(ty) ||
+        is_ptr_optional_type(ty, ctx) ||
+        is_len_optional_type(ty, ctx) ||
+        is_optional_generic_record_type(ty, ctx) ||
+        is_optional_fn_type(ty) {
+        return false
+    }
+    let base = optional_base(ty)
+    return base != "void" && base != "" &&
+        supported_type(base, ctx)
+}
+
 fn is_any_optional_type(ty: str, ctx: EmitCtx) -> bool {
     return is_optional_type(ty) || is_optional_enum_type(ty) ||
         is_ptr_optional_type(ty, ctx) ||
         is_len_optional_type(ty, ctx) ||
         is_optional_generic_record_type(ty, ctx) ||
         (is_optional_fn_type(ty) &&
-            supported_type(optional_base(ty), ctx))
+            supported_type(optional_base(ty), ctx)) ||
+        is_boxed_optional_type(ty, ctx)
 }
 
 // Whether a type mentions a generic record anywhere inside it.
@@ -484,15 +508,19 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
             info.fn_array_types = append(info.fn_array_types, ty)
         }
         collect_signature(ctx, elem)
+    } else if is_future_type(ty) || is_channel_type(ty) {
+        collect_signature(ctx, inner_type(ty))
     } else if is_map_type(ty) {
-        // A nested map ({str:{str:int}}, {str:{str:Item}}, deeper)
-        // and a map of scalar arrays ({str:[int]}) each get their
-        // own helper set; map_values of either is an array of the
-        // value type, so register that array type too.
+        // A nested map ({str:{str:int}}, {str:{str:Item}}, deeper),
+        // a map of scalar arrays ({str:[int]}), and a map of
+        // optional functions each get their own helper set;
+        // map_values of any of them is an array of the value
+        // type, so register that array type too.
         if (is_map_type(map_value_type(ty)) ||
             is_scalar_array_type(map_value_type(ty)) ||
             is_optional_enum_type(map_value_type(ty)) ||
             is_optional_record_type(map_value_type(ty), ctx) ||
+            is_optional_fn_type(map_value_type(ty)) ||
             is_optional_generic_record_type(map_value_type(ty),
                 ctx)) &&
             supported_type(ty, ctx) &&
@@ -506,7 +534,8 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
             info.opt_record_types = append(info.opt_record_types, ty)
         }
         collect_signature(ctx, optional_base(ty))
-    } else if is_optional_fn_type(ty) {
+    } else if is_optional_fn_type(ty) ||
+        is_boxed_optional_type(ty, ctx) {
         if supported_type(ty, ctx) &&
             !contains_str(info.opt_fn_types, ty) {
             info.opt_fn_types = append(info.opt_fn_types, ty)

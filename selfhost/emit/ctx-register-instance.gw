@@ -141,6 +141,26 @@ fn unify_pattern(pattern: str, concrete: str, params: [str],
         return unify_pattern(map_value_type(pattern),
             map_value_type(concrete), params, subst, display)
     }
+    if is_future_type(pattern) || is_channel_type(pattern) {
+        if (is_future_type(pattern) && !is_future_type(concrete)) ||
+            (is_channel_type(pattern) &&
+                !is_channel_type(concrete)) {
+            return display + " argument must be " + pattern +
+                ", got " + concrete
+        }
+        return unify_pattern(inner_type(pattern),
+            inner_type(concrete), params, subst, display)
+    }
+    if is_optional_fn_type(pattern) {
+        if concrete == "none" {
+            return "cannot infer a type argument of " + display +
+                " from none; write explicit type arguments"
+        }
+        let cbase = is_optional_fn_type(concrete) ?
+            optional_base(concrete) : concrete
+        return unify_pattern(optional_base(pattern), cbase,
+            params, subst, display)
+    }
     if is_result_type(pattern) {
         if !is_result_type(concrete) {
             return display + " argument must be " + pattern +
