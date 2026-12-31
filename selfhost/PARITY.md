@@ -1,5 +1,40 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the 1.9.0 tree (the 1.8.9 release
+`161776e` plus four lanes based on 1.8.7 `0c1c7ba`:
+gw190-parser `a93252d` merged clean as `4a0cfb8`,
+gw190-checker `0f5f72f` merged as `8a78960` with its
+PARITY record unioned beside the 1.8.8/1.8.9 records,
+gw191-strict `07745dd` merged clean as `0904b3d`, and
+gw191-race `5e2d4ce` merged as `b34a123` with the
+field/index alias-ownership and channel closure-store
+rules unioned at the shared assignment site in both
+checkers, plus an integration fix `e9dce4e`: closure
+literals carry no race identity of their own and handlers
+nested in a literal container sent through a channel are
+spawned handlers, so a capture-free closure received in a
+tuple can be called while a capturing one still keeps its
+captures live): the related suites pass on the merged
+tree, run one at a time. `cargo test` passes 157 tests.
+`sh selfhost/check.sh` passes (lexer ok; parser 155 files
+byte-identical to `gw ast`, 5 broken files rejected the
+same; checker parse diagnostics match `gw check` exactly;
+parser residuals match; checker 411 cases agree; emit
+corpus 139 positive cases match `gw run` exactly, 35
+negative cases rejected clearly; emitter fixed point
+stage2.c == stage3.c at 2,811,906 bytes, stage1.c
+matching as well). `sh selfhost/check-driver.sh` passes
+(29 cases, `--strict-effects` on build/run/test/eval
+included). `sh selfhost/check-gwc.sh` passes (unified
+gwc fixed point at 5,789,538 bytes; B checks, builds, and
+runs without Rust). The seed was refreshed once from the
+merged tree, so its provenance commit is the integration
+fix `e9dce4e`; seed C is 5,789,538 bytes, 890,553
+gzipped, the candidate re-emits itself byte-identically,
+and `make seed-check` passes (fixed point, self-build,
+and fixture verified, no Rust invoked). Suites not rerun
+for this release keep their earlier measurements below.
+
 Measured 2026-12-31 on the 1.8.9 tree (the 1.8.8 release
 `8311e1a` plus lane gw189-gwc `8dc85bb`, based on `ea29320`,
 merged as `4f00cf6` with its PARITY record unioned beside
