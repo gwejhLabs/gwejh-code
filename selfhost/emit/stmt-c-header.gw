@@ -234,12 +234,20 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // strings are never registered, so they keep the plain
     // NUL-terminated path. A mutex guards the table so
     // concurrent threads building NUL strings cannot race it.
+    // The table pointer is volatile and checked before
+    // locking: while no NUL string has ever been
+    // registered (the common case) the length lookup is
+    // one volatile load instead of a mutex round trip
+    // per string operation. A registered string only
+    // escapes to the program after registration returns,
+    // so a null table here means s cannot be registered.
     out = out + "typedef struct { const char *ptr; long long len; } GwStrLen;\n" +
-        "static GwStrLen *gw_str_lens = NULL;\n" +
+        "static GwStrLen *volatile gw_str_lens = NULL;\n" +
         "static size_t gw_str_lens_cap = 0;\n" +
         "static size_t gw_str_lens_used = 0;\n" +
         "static pthread_mutex_t gw_str_lens_mu = PTHREAD_MUTEX_INITIALIZER;\n" +
         "static __attribute__((unused)) long long gw_str_registered_len(const char *s) {\n" +
+        "    if (!gw_str_lens) return -1;\n" +
         "    pthread_mutex_lock(&gw_str_lens_mu);\n" +
         "    if (!gw_str_lens) { pthread_mutex_unlock(&gw_str_lens_mu); return -1; }\n" +
         "    size_t mask = gw_str_lens_cap - 1;\n" +
