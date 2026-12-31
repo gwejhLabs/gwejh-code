@@ -35,9 +35,9 @@ compiler" and "The Wasm backend").
 |---|---:|---|---|
 | `lexlib.gw` | 142 | Tokenizer library. `lex_tokens(src)` returns `[Token]`, where a `Token` carries `kind`, `text`, `value`, `pos`, and `line`. A lexical error becomes one token of kind `error`; the caller stops there. | `fixture-tokens.txt`, plus the examples |
 | `lexer.gw` | 24 | Command-line front end for `lexlib.gw`. Prints one `kind:text` line per token, without the end token. | Same fixture, byte for byte |
-| `parselib.gw` | 1,442 | Parser library over `lexlib.gw` tokens. Builds a tree of `Node` records (`kind`, `text`, `kids`, `raw`, `pos`); the `text` of each node is the header line `gw ast` prints for that node, `dump_ast` renders the tree back to that text, and `pos` is the byte offset of the node's token, mirroring the Rust AST positions. | `gw ast`, byte for byte |
+| `parselib.gw` | 1,442 | Parser library over `lexlib.gw` tokens. Builds a tree of `Node` records (`kind`, `text`, `kids`, `raw`, `pos`, `file`, `source`); the `text` of each node is the header line `gw ast` prints for that node, `dump_ast` renders the tree back to that text, `pos` is the byte offset of the node's token, mirroring the Rust AST positions, and `file`/`source` are stamped by the checker loader so diagnostics name the file a node came from. | `gw ast`, byte for byte |
 | `parser.gw` | 19 | Command-line front end for `parselib.gw`. Prints the AST text for one file. | `gw ast`, byte for byte |
-| `checker.gw` + `checker/*.gw` | 85 + 3,784 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
+| `checker.gw` + `checker/*.gw` | 85 + 3,784 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints the Rust diagnostic line `path:line:column CODE message` for the file the error came from (imports and `std:` collisions included) and exits nonzero. | `gw check`, diagnostic line exact on the measured cases |
 | `emit.gw` + `emit/*.gw` | 116 + 21,767 | C emitter over the `parselib.gw` tree, in 38 modules under `emit/` (most under 500 lines; `emit/std-sources.gw` is the one large inline-std module), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
 | `tools/*.gw` | 7,457 | Formatter, package commands, WIT bindgen, language server, and driver commands for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list/search/publish` for local, git, and registry sources (publish writes a local registry index and package copies, versions immutable), `bindgen` WIT to `.gw` stubs, component WAT, and `--validate`, `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio, plus `check --json/--lib`, `eval`, `test`, `fuzz`, `signatures`, `guide`, `--licenses`, the `emit-c`/`wasm` aliases, and `-` stdin input (`tools/driver-*.gw`, guide/license texts embedded in `tools/guide-text.gw` and `tools/licenses-*.gw`). | `gw fmt` / `gw pkg` / `gw bindgen` / `gw lsp` via `check-tools.sh`; driver commands vs `gw` via `check-driver.sh` |
 | `wasm.gw` + `wasm/*.gw` | 149 + 15,497 | Wasm emitter over the `parselib.gw` tree, in 26 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
@@ -187,9 +187,8 @@ references, rename, document symbols, semantic tokens, and
 shutdown/exit, mirroring the Rust text scans (occurrences
 skip strings and comments; positions count codepoints). Parse
 and type diagnostics carry the Rust range, code, and message:
-the checker reports `error: CODE@byte: message` and the
-server converts the byte offset to a line and codepoint
-column. Diagnostics check the single document alone, like
+the checker reports `path:line:column CODE message` and the
+server converts that position to its range. Diagnostics check the single document alone, like
 the Rust server: imports are not followed and `std:` names
 are not registered, so a name that only collides with an
 imported `std:` module reports nothing. Measured against
@@ -760,9 +759,12 @@ be refused with a clear `error: emit subset:` message.
 Token rules follow the Rust lexer in `src/syntax.rs`, including
 `0x` and `0o` literals, `_` digit separators, and float exponents.
 The keyword list is the Rust list, so `record`, `enum`, `none`,
-`ok`, `err`, and `try` lex as ordinary identifiers. One difference
-is deliberate: non-ASCII whitespace and non-ASCII identifiers are
-rejected here, where the Rust compiler accepts some of them.
+`ok`, `err`, and `try` lex as ordinary identifiers. Non-ASCII
+input follows the Rust lexer: Unicode whitespace separates
+tokens, names stay ASCII, any other non-ASCII character is an
+`E_LEX` error naming the whole character, and a UTF-8 BOM at
+the start of a file is stripped by the file loaders, and a file
+that is not valid UTF-8 is an `E_IO` error, as in the Rust CLI.
 
 ### Parser
 

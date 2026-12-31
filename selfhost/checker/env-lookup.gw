@@ -447,12 +447,19 @@ fn is_default_literal(c: Checker, node: Node) -> bool {
 }
 
 fn check_default_value(c: Checker, node: Node, want: str) -> void {
+    let saved_pos = c.err_pos
+    let saved_file = c.err_file
+    let saved_source = c.err_source
+    check_diag_node(c, node)
     if !is_default_literal(c, node) {
         check_fail(c, "default value must be a literal or const "
             + "(no calls or variables)")
     }
     let got = infer_expect(c, node, want)
     expect_ty(c, "default value", want, got)
+    c.err_pos = saved_pos
+    c.err_file = saved_file
+    c.err_source = saved_source
 }
 
 // Effect a builtin needs, mirroring the Rust checker's table.

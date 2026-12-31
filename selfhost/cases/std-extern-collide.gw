@@ -1,0 +1,3 @@
+import "std:sql"
+extern "sqlite3" fn sqlite3_open(filename: str, db: ptr) -> int
+fn main() { print(1) }

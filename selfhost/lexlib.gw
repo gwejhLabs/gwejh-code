@@ -3,12 +3,85 @@
 // same tokens. Token rules follow the Rust lexer in src/syntax.rs:
 // keywords exactly as in the Rust list (record/enum/none/ok/err/try are
 // ordinary names), hexadecimal 0x and octal 0o numbers, underscore digit
-// separators, float exponents. Deliberate difference: non-ASCII spaces
-// and non-ASCII names are rejected here; the Rust compiler accepts some.
+// separators, float exponents. Non-ASCII input follows the Rust
+// lexer too: Unicode whitespace (char::is_whitespace) separates
+// tokens, names stay ASCII, and any other non-ASCII character is
+// an "unexpected character" error naming the whole character.
 
 record Token { kind: str, text: str, value: str, pos: int, line: int }
 
-fn is_space(b: int) -> bool = b == 32 || b == 9 || b == 10 || b == 13
+fn is_space(b: int) -> bool {
+    return b == 32 || (b >= 9 && b <= 13)
+}
+
+// A UTF-8 BOM at the start of a file is not part of the program:
+// the Rust CLI strips it when reading a file (but not from an LSP
+// document or a template fragment). File loaders call this.
+fn lex_strip_bom(text: str) -> str {
+    if len(text) > 0 && ord(substr(text, 0, 1)) == 65279 {
+        return substr(text, 1, len(text))
+    }
+    return text
+}
+
+// Byte length of the UTF-8 sequence starting at data[i]; a stray
+// continuation or invalid lead byte counts as one byte.
+fn lex_utf8_len(data: bytes, i: int) -> int {
+    let b = data[i]
+    if b < 128 { return 1 }
+    if b >= 194 && b <= 223 { return 2 }
+    if b >= 224 && b <= 239 { return 3 }
+    if b >= 240 && b <= 244 { return 4 }
+    return 1
+}
+
+// Code point of the UTF-8 sequence of the given length at
+// data[i], or -1 when it is truncated or malformed.
+fn lex_utf8_code(data: bytes, i: int, size: int) -> int {
+    if i + size > len(data) { return -1 }
+    if size == 1 { return data[i] }
+    let code = data[i] & (size == 2 ? 31 : size == 3 ? 15 : 7)
+    let j = 1
+    while j < size {
+        let b = data[i + j]
+        if b < 128 || b > 191 { return -1 }
+        code = code * 64 + (b & 63)
+        j += 1
+    }
+    return code
+}
+
+// Whether text is valid UTF-8. read_file preserves raw
+// bytes, so file loaders check this and report the Rust
+// E_IO "stream did not contain valid UTF-8" instead of
+// lexing replacement characters. Overlong forms, UTF-16
+// surrogates and values past U+10FFFF are invalid.
+fn lex_utf8_valid(text: str) -> bool {
+    let data = bytes(text)
+    let i = 0
+    while i < len(data) {
+        let size = lex_utf8_len(data, i)
+        if size == 1 && data[i] >= 128 { return false }
+        let code = lex_utf8_code(data, i, size)
+        if code < 0 { return false }
+        if size == 2 && code < 128 { return false }
+        if size == 3 && code < 2048 { return false }
+        if size == 4 && code < 65536 { return false }
+        if code >= 55296 && code <= 57343 { return false }
+        if code > 1114111 { return false }
+        i += size
+    }
+    return true
+}
+
+// The Unicode White_Space property, which is what Rust
+// char::is_whitespace tests in src/syntax.rs.
+fn lex_is_unicode_space(code: int) -> bool {
+    return code == 133 || code == 160 || code == 5760
+        || (code >= 8192 && code <= 8202)
+        || code == 8232 || code == 8233 || code == 8239
+        || code == 8287 || code == 12288
+}
 fn is_digit(b: int) -> bool = b >= 48 && b <= 57
 fn is_hex(b: int) -> bool = is_digit(b) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
 fn is_alpha(b: int) -> bool = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
@@ -121,7 +194,10 @@ fn lex_tokens(src: str) -> [Token] {
                         else if e == 92 { value += "\\" }
                         else {
                             if bad_escape == "" {
-                                bad_escape = str(data[i + 1:i + 2])
+                                let esc_size = lex_utf8_len(
+                                    data, i + 1)
+                                bad_escape = str(
+                                    data[i + 1:i + 1 + esc_size])
                                 bad_escape_pos = i
                             }
                         }
@@ -144,6 +220,17 @@ fn lex_tokens(src: str) -> [Token] {
             let t = tok("string", str(data[start:i]), start, tok_line)
             t.value = value
             tok_push(toks, t)
+        } else if b >= 128 {
+            let size = lex_utf8_len(data, i)
+            let code = lex_utf8_code(data, i, size)
+            if lex_is_unicode_space(code) {
+                i += size
+            } else {
+                tok_push(toks, tok("error",
+                    "unexpected character `"
+                    + str(data[i:i + size]) + "`", start, tok_line))
+                return tok_finish(toks)
+            }
         } else {
             let three = i + 2 < n ? str(data[i:i + 3]) : ""
             let two = i + 1 < n ? str(data[i:i + 2]) : ""

@@ -12,12 +12,12 @@
 // Error shapes mirror src/main.rs: E_CLI misuse, and
 // diagnostics as "file:line:column CODE message" on
 // stderr, silent on success, with --json printing the
-// Rust JSON diagnostic object instead. The checker
-// subset itself still reports "error: CODE@byte: message"
-// on stdout and exits; plain and --json check both run it
-// through the internal check-internal command in a
-// subprocess and convert that report, so neither shape
-// leaks into the public check command.
+// Rust JSON diagnostic object instead. The checker subset
+// reports the same Rust diagnostic line on stdout and
+// exits; plain and --json check both run it through the
+// internal check-internal command in a subprocess and
+// convert that report (the entry label replaces a stdin
+// temp path, and --json re-renders it as an object).
 
 // E_CLI misuse, exactly as the Rust CLI reports it.
 fn gwc_cli_error(message: str) -> void {
@@ -30,19 +30,21 @@ fn gwc_cli_unexpected(arg: str) -> void {
 }
 
 // All of stdin as text. Bytes are read through the getchar
-// extern (the emit subset has no input builtin) and decoded
-// as UTF-8 with U+FFFD for invalid sequences, like the
-// language server; the Rust CLI instead rejects invalid
-// UTF-8 stdin with E_IO. A UTF-8 BOM is stripped, as in
-// src/main.rs, so reported columns stay aligned.
+// extern (the emit subset has no input builtin) and kept
+// raw, so invalid UTF-8 reaches the same E_IO refusal as
+// the Rust CLI instead of becoming replacement characters.
+// A UTF-8 BOM is stripped once, as in src/main.rs, so
+// reported columns stay aligned; the checker and emit
+// loaders strip a second one from the entry file, exactly
+// like the Rust loader.
 fn gwc_read_stdin_text() -> str {
-    let data: [int] = []
+    let data: bytes = bytes("")
     while true {
         let byte = getchar()
         if byte < 0 { break }
         data = append(data, byte)
     }
-    return gwc_strip_bom(gwc_lsp_decode(data))
+    return gwc_strip_bom(str(data))
 }
 
 fn gwc_strip_bom(text: str) -> str {
@@ -96,7 +98,13 @@ fn gwc_read_input(label: str) -> str {
             + "directory (os error 2)\n")
         exit(1)
     }
-    return gwc_strip_bom(read_file(label))
+    let source = read_file(label)
+    if !lex_utf8_valid(source) {
+        gwc_write_err(label + ":1:1 E_IO stream did not "
+            + "contain valid UTF-8\n")
+        exit(1)
+    }
+    return gwc_strip_bom(source)
 }
 
 // 1-based line and column of a byte offset, counting
@@ -125,16 +133,23 @@ fn gwc_parse_error_parts(text: str) -> [str] {
 // 1; returns normally when the module parsed.
 fn gwc_report_parse_error(label: str, source: str,
 module: Node) -> void {
+    if !lex_utf8_valid(source) {
+        gwc_write_err(label + ":1:1 E_IO stream did not "
+            + "contain valid UTF-8\n")
+        exit(1)
+    }
     if module.kind != "error" { return }
     let parts = gwc_parse_error_parts(module.text)
     if len(parts) != 2 {
-        gwc_write_err(label + ":1:1 E_PARSE "
+        gwc_write_err(label + ":1:1 "
+            + check_parse_code(module.text) + " "
             + module.text + "\n")
         exit(1)
     }
     let at_pos = gwc_diag_line_col(source, parse_int_try(parts[0])[0])
     gwc_write_err(label + ":" + str(at_pos[0]) + ":"
-        + str(at_pos[1]) + " E_PARSE " + parts[1] + "\n")
+        + str(at_pos[1]) + " " + check_parse_code(parts[1])
+        + " " + parts[1] + "\n")
     exit(1)
 }
 
@@ -159,8 +174,7 @@ fn gwc_module_has_main(module: Node) -> bool {
 // The raw check of one file in this process: the
 // missing-main rule the checker subset does not enforce
 // (unless --lib), then the checker itself, which prints
-// its own rejection and exits 1. A parse error is left
-// for the checker to report in the Rust diagnostic shape.
+// its rejection in the Rust diagnostic shape and exits 1.
 // Only the internal check-internal command and emit-c
 // call this directly; the public check command converts
 // the report (see gwc_cmd_check).
@@ -171,7 +185,7 @@ fn gwc_check_file(path: str, library: bool,
             gwc_strip_bom(read_file(path)))
         if module.kind != "error"
             && !gwc_module_has_main(module) {
-            print("error: E200@0: missing main function")
+            print(path + ":1:1 E200 missing main function")
             exit(1)
         }
     }
@@ -212,19 +226,15 @@ code: str, message: str) -> str {
 
 // One check failure as [file, line, column, code,
 // message] (line/column as text), from the raw checker
-// report of a subprocess run: either "error:
-// CODE@byte: message" (a type error, an import error,
-// or the missing-main rule) or the Rust-shaped parse
-// report "path:line:column E_PARSE message" (E_LEX and
-// E_MAIN likewise). The byte offset is in the entry
-// source for type errors; the checker subset does not
-// say which imported file a type error came from, so the
-// entry label and source are used there, while a parse
-// error names its file exactly. The entry cannot-read
-// report becomes E_IO with the bare OS message, as in
-// the Rust CLI. Plain check renders the parts as
-// "file:line:column CODE message"; --json renders the
-// Rust JSON diagnostic object from the same parts.
+// report of a subprocess run: the Rust-shaped report
+// "path:line:column CODE message" for a parse, type, or
+// import error, naming the file the error came from
+// (imported files included). An "error: CODE@byte:
+// message" report is still accepted and converted
+// against the entry source, for robustness. Plain check
+// renders the parts as "file:line:column CODE message";
+// --json renders the Rust JSON diagnostic object from
+// the same parts. A temp entry path becomes the label.
 fn gwc_check_diag_parts(label: str, source: str,
 temp_path: str, report: str) -> [str] {
     let line = split(report, "\n")[0]
@@ -252,12 +262,18 @@ temp_path: str, report: str) -> [str] {
             }
         }
     }
-    // Parse report: "path:line:column CODE message", where
-    // CODE is E_PARSE, E_LEX, or E_MAIN. Split at the code,
-    // then take the last two colon-separated fields before
-    // it as line and column, so a path holding colons still
-    // parses. A temp entry path becomes the label.
-    for code in ["E_PARSE", "E_LEX", "E_MAIN"] {
+    // Rust-shaped report: "path:line:column CODE message".
+    // Split at the code, then take the last two
+    // colon-separated fields before it as line and column,
+    // so a path holding colons still parses.
+    let codes = ["E_PARSE", "E_LEX", "E_MAIN", "E_IMPORT",
+        "E_IO", "E_CLI"]
+    let code_no = 200
+    while code_no <= 233 {
+        codes = append(codes, "E" + str(code_no))
+        code_no += 1
+    }
+    for code in codes {
         let marker = " " + code + " "
         let at_pos = index_of(line, marker)
         if at_pos > 0 {

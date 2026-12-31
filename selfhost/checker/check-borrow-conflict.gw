@@ -747,6 +747,11 @@ record Loader {
     done: [str],
     modules: [Node],
     entry_flags: [bool],
+    // Byte offset of the import statement in the importing
+    // file, parallel to modules (0 for the entry). The Rust
+    // loader reports an imported top-level/main at that
+    // offset inside the imported file; mirror it exactly.
+    import_positions: [int],
     std_imports: [str],
     single: bool
 }

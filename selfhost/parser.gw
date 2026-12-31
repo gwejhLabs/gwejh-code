@@ -10,7 +10,13 @@ fn main() {
         print("usage: gw run selfhost/parser.gw -- file.gw")
         return
     }
-    let module = parse_module_text(read_file(argv[0]))
+    let source = read_file(argv[0])
+    if !lex_utf8_valid(source) {
+        print(argv[0] + ":1:1 E_IO stream did not contain "
+            + "valid UTF-8")
+        exit(1)
+    }
+    let module = parse_module_text(lex_strip_bom(source))
     if module.kind == "error" {
         print(module.text)
         exit(1)

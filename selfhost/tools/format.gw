@@ -84,11 +84,16 @@ fn gwc_format_source(source: str) -> str {
 }
 
 // Parse refusal shared by fmt: returns "" when source parses,
-// else the Rust diagnostic line "path:line:col E_PARSE msg"
+// else the Rust diagnostic line "path:line:col CODE msg"
 // (1-based). The parser reports a byte offset and
 // gwc_line_col converts it to a codepoint column, as the
 // Rust diagnostic does.
 fn gwc_parse_diagnostic(path: str, source: str) -> str {
+    if !lex_utf8_valid(source) {
+        // gw fmt renders this read failure without the
+        // path prefix its parse diagnostics carry.
+        return "E_IO stream did not contain valid UTF-8"
+    }
     let module = parse_module_text(source)
     if module.kind != "error" { return "" }
     // module.text is "parse error at byte N: message".
@@ -107,7 +112,7 @@ fn gwc_parse_diagnostic(path: str, source: str) -> str {
     }
     let pos = gwc_line_col(source, offset)
     return path + ":" + str(pos[0] + 1) + ":" + str(pos[1] + 1)
-        + " E_PARSE " + message
+        + " " + check_parse_code(message) + " " + message
 }
 
 // gwc fmt FILE [--check]: format in place, or check only.

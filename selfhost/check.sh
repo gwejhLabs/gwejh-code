@@ -182,6 +182,61 @@ printf 'fn main() { print(%s) }\n' "$chain" > /tmp/gw-bad.gw
 parse_diag_exact "field chain past height 128"
 echo "selfhost parser residuals match gw ast/check"
 
+# Checker diagnostics: type, import, and std: collision
+# rejections print the Rust line exactly
+# ("path:line:column CODE message"), naming the file the
+# error came from, and non-ASCII input follows the Rust
+# lexer (Unicode whitespace separates tokens, other
+# non-ASCII characters are named whole in E_LEX).
+diag_exact() { parse_diag_exact "$1"; }
+printf 'fn main() {\n    print(nope)\n}\n' > /tmp/gw-bad.gw
+diag_exact "unknown variable position and code"
+printf '%s\n' 'fn main() { print(box[int]{v: 1}) }' > /tmp/gw-bad.gw
+diag_exact "unknown generic record named as written"
+printf 'fn main() { print("\303\251\360\237\215\214", nope) }\n' \
+    > /tmp/gw-bad.gw
+diag_exact "column counts code points after non-ASCII"
+printf 'fn main() { print(\360\237\215\214) }\n' > /tmp/gw-bad.gw
+diag_exact "non-ASCII character named whole"
+printf 'fn main() { print("a\\\303\251b") }\n' > /tmp/gw-bad.gw
+diag_exact "non-ASCII unknown escape named whole"
+printf 'import "std:nope"\nfn main() { print(1) }\n' > /tmp/gw-bad.gw
+diag_exact "unknown std module with the available list"
+printf 'import "missing.gw"\nfn main() { print(1) }\n' > /tmp/gw-bad.gw
+diag_exact "missing import at the import statement"
+printf 'import "std:queue"\nfn queue_new() -> int = 1\nfn main() { print(1) }\n' \
+    > /tmp/gw-bad.gw
+diag_exact "std function collision at the std declaration"
+printf 'import "std:sql"\nextern "sqlite3" fn sqlite3_open(filename: str, db: ptr) -> int\nfn main() { print(1) }\n' \
+    > /tmp/gw-bad.gw
+diag_exact "std extern collision at the std declaration"
+printf 'fn main() { print(\377) }\n' > /tmp/gw-bad.gw
+diag_exact "invalid UTF-8 is E_IO, not a lex error"
+rm -rf /tmp/gw-diag-lib
+mkdir -p /tmp/gw-diag-lib
+printf 'fn broken(a: int) -> int = a + "x"\n' > /tmp/gw-diag-lib/broken.gw
+printf 'import "gw-diag-lib/broken.gw"\nfn main() { print(broken(1)) }\n' \
+    > /tmp/gw-bad.gw
+diag_exact "type error in an imported file names that file"
+printf 'fn main() {\302\240print(1)\343\200\200print(2)\013print(3)\014}\n' \
+    > /tmp/gw-bad.gw
+./gw check /tmp/gw-bad.gw
+./gw run selfhost/checker.gw -- /tmp/gw-bad.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+./gw run selfhost/lexer.gw -- /tmp/gw-bad.gw > /tmp/gw-lexer-out.txt
+grep -qx 'ident:print' /tmp/gw-lexer-out.txt
+printf '\357\273\277fn main() { print(1) }\n' > /tmp/gw-bad.gw
+./gw check /tmp/gw-bad.gw
+./gw run selfhost/checker.gw -- /tmp/gw-bad.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+./gw run selfhost/parser.gw -- /tmp/gw-bad.gw > /tmp/gw-ast-gw.txt
+grep -qx '  fn main' /tmp/gw-ast-gw.txt
+printf '\357\273\277\357\273\277fn main() { print(1) }\n' > /tmp/gw-bad.gw
+./gw check /tmp/gw-bad.gw
+./gw run selfhost/checker.gw -- /tmp/gw-bad.gw > /tmp/gw-check-out.txt
+grep -qx 'ok' /tmp/gw-check-out.txt
+echo "selfhost checker diagnostics match gw check exactly"
+
 # Checker subset: all examples, the guide, example projects, and
 # entry-level selfhost files (including checker.gw checking itself)
 # must pass both; relative imports are followed (multi-file cases

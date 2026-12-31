@@ -80,17 +80,16 @@
 // The checker body lives in selfhost/checker/*.gw, split along
 // declaration boundaries into short modules so each file is cheap
 // to read and edit; this entry imports them in the original order
-// and keeps main() last, so behaviour is unchanged. A parse
-// failure prints the Rust diagnostic line exactly
-// ("path:line:column E_PARSE message", E_LEX/E_MAIN where the
-// Rust parser uses those codes). A type rejection prints
-// "error: CODE@byte: message": CODE is the
-// Rust checker's error code for the message and byte is the
-// offset of the node being checked (Node.pos), which the
-// language server turns into the diagnostic range.
+// and keeps main() last, so behaviour is unchanged. Every
+// rejection prints the Rust diagnostic line exactly,
+// "path:line:column CODE message": E_PARSE/E_LEX/E_MAIN for
+// a parse failure, the Rust checker's error code for a type
+// rejection, at the position of the node being checked in
+// the file it came from (imports included).
 
 import "parselib.gw"
 import "checker/Checker.gw"
+import "checker/std-origins.gw"
 import "checker/env-lookup.gw"
 import "checker/infer.gw"
 import "checker/infer-binary.gw"

@@ -11,7 +11,13 @@ fn main() {
         print("usage: gw run selfhost/lexer.gw -- file.gw")
         return
     }
-    let toks = lex_tokens(read_file(argv[0]))
+    let source = read_file(argv[0])
+    if !lex_utf8_valid(source) {
+        print(argv[0] + ":1:1 E_IO stream did not contain "
+            + "valid UTF-8")
+        exit(1)
+    }
+    let toks = lex_tokens(lex_strip_bom(source))
     for t in toks {
         if t.kind == "error" {
             print("error:" + t.text)

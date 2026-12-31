@@ -195,6 +195,8 @@ fn check_sig_args(c: Checker, name: str, sig: str,
         // Per-instantiation clone check, like the Rust
         // monomorphizer: field/method/call/await on a bare
         // type parameter is only judged once T is concrete.
+        // Convergence is reported at the call, like Rust.
+        c.err_pos = node.pos
         let unbound = record_instantiation(c, name,
             gen_params, subst)
         if unbound != "" && unbound != "symbolic" {

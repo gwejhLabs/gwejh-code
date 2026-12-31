@@ -4,12 +4,12 @@
 // hover, completion, definition, references, rename,
 // document symbols, semantic tokens (lsp-advanced.gw and
 // lsp-symbols.gw), shutdown, and exit. Diagnostics: a
-// parse error is
-// reported exactly as the Rust server reports it (range,
-// E_PARSE, message); a type error is found by running this
-// same binary's check command on a temporary copy, whose
-// "error: CODE@byte: message" line carries the Rust error
-// code and the byte offset of the node being checked, so
+// parse error is reported exactly as the Rust server
+// reports it (range, E_PARSE/E_LEX/E_MAIN, message); a
+// type error is found by running this same binary's
+// check-document command on a temporary copy, whose
+// "path:line:column CODE message" line carries the Rust
+// error code and position of the node being checked, so
 // the range and code match the Rust server on the measured
 // cases (see check-tools.sh). Stdin is read byte by byte
 // through the libc getchar extern because the emit subset
@@ -196,7 +196,8 @@ fn gwc_lsp_diagnostics(uri: str, text: str) -> str {
         }
         let pos = gwc_line_col(text, offset)
         return gwc_lsp_publish(uri, gwc_lsp_diagnostic_item(
-            pos[0], pos[1], "E_PARSE", message))
+            pos[0], pos[1], check_parse_code(message),
+            message))
     }
     // Type-check through this binary's own check command:
     // the checker subset exits on the first error, so it
@@ -234,13 +235,17 @@ fn gwc_lsp_diagnostics(uri: str, text: str) -> str {
         return gwc_lsp_publish(uri, "")
     }
     // A Rust bootstrap binary reports "path:line:col CODE
-    // message" on stderr; the gwc checker reports
-    // "error: CODE@byte: message" on stdout.
+    // message" on stderr; the gwc checker reports the
+    // same line on stdout. An "error: CODE@byte: message"
+    // report is still accepted below, for robustness.
     let err_line = split(result[2], "\n")[0]
+    let out_line = split(result[1], "\n")[0]
     let prefix = tmp + ":"
-    if starts_with(err_line, prefix) {
-        let tail = substr(err_line, len(prefix),
-            len(err_line))
+    let diag_line = starts_with(err_line, prefix) ? err_line
+        : out_line
+    if starts_with(diag_line, prefix) {
+        let tail = substr(diag_line, len(prefix),
+            len(diag_line))
         let fields = split(tail, " ")
         if len(fields) >= 3 {
             let line_col = split(fields[0], ":")
@@ -261,9 +266,8 @@ fn gwc_lsp_diagnostics(uri: str, text: str) -> str {
             }
         }
     }
-    let out_line = split(result[1], "\n")[0]
-    // The gwc checker reports "error: CODE@byte: message":
-    // the Rust code and the byte offset of the checked node.
+    // Legacy shape: "error: CODE@byte: message", the Rust
+    // code and the byte offset of the checked node.
     if starts_with(out_line, "error: ") {
         let tail = substr(out_line, 7, len(out_line))
         let at_sign = index_of(tail, "@")

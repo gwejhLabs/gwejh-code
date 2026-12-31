@@ -102,15 +102,55 @@ module: Node) -> void {
     exit(1)
 }
 
-fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
+// Stamp every node with the file it was loaded from and that
+// file's text, so a checker diagnostic names the right file
+// even when declarations from several files are merged.
+fn check_stamp_node(node: Node, path: str, source: str) -> void {
+    node.file = path
+    node.source = source
+    for kid in node.kids {
+        check_stamp_node(kid, path, source)
+    }
+}
+
+// Parent directory the way Rust PathBuf::pop walks it for the
+// pkg: search: "lib" pops to "", "." pops to "", "/" and ""
+// do not pop (the caller stops when the parent equals dir).
+fn check_pkg_parent(dir: str) -> str {
+    if dir == "" || dir == "/" { return dir }
+    if dir == "." { return "" }
+    let slash = -1
+    let i = 0
+    while i < len(dir) {
+        if substr(dir, i, i + 1) == "/" { slash = i }
+        i += 1
+    }
+    if slash < 0 { return "" }
+    if slash == 0 { return "/" }
+    return substr(dir, 0, slash)
+}
+
+fn load_module(loader: Loader, path: str, is_entry: bool,
+import_pos: int) -> void {
     let canon = check_canon_path(path)
     if canon in loader.stack { return }
     if canon in loader.done { return }
-    let source = read_file(path)
+    let raw_source = read_file(path)
+    if !lex_utf8_valid(raw_source) {
+        check_fail_at(path, "", 0, "E_IO",
+            "stream did not contain valid UTF-8")
+    }
+    // The Rust CLI strips one BOM when reading the entry
+    // file and its loader strips another, so a double BOM
+    // on the entry file is accepted by gw check (but not
+    // by gw ast/fmt/wasm, and not in an imported file).
+    let source = lex_strip_bom(raw_source)
+    if is_entry { source = lex_strip_bom(source) }
     let module = parse_module_text(source)
     if module.kind == "error" {
         check_report_parse_error(path, source, module)
     }
+    check_stamp_node(module, path, source)
     loader.stack = append(loader.stack, canon)
     for node in module.kids {
         if node.kind == "import" && !loader.single {
@@ -136,46 +176,76 @@ fn load_module(loader: Loader, path: str, is_entry: bool) -> void {
                     "std:bitset", "std:dotenv",
                     "std:roman"]
                 if !(imp in std_known) {
-                    check_fail_plain("unknown std module '" + imp + "'")
+                    check_fail_at(path, source, node.pos,
+                        "E_IMPORT", "unknown std module '" + imp
+                        + "'; available: std:queue, std:set, "
+                        + "std:http, std:db, std:https, std:task, "
+                        + "std:csv, std:config, std:log, std:xml, "
+                        + "std:ws, std:sql, std:ui, std:ai, "
+                        + "std:image, std:audio, std:math, "
+                        + "std:path, std:text, std:time, std:uuid, "
+                        + "std:base32, std:jsonpath, std:retry, "
+                        + "std:validate, std:money, std:geo, "
+                        + "std:semver, std:units, std:cache, "
+                        + "std:ratelimit, std:diff, std:heap, "
+                        + "std:bloom, std:trie, std:hash, "
+                        + "std:color, std:fuzzy, std:glob, "
+                        + "std:stack, std:graph, std:unionfind, "
+                        + "std:deque, std:bitset, std:dotenv, "
+                        + "std:roman")
                 }
                 if !(imp in loader.std_imports) {
                     loader.std_imports = append(loader.std_imports, imp)
+                    // std:ai imports std:https in its own
+                    // source, so https names register too,
+                    // right after ai like the Rust loader.
+                    if imp == "std:ai"
+                        && !("std:https" in loader.std_imports) {
+                        loader.std_imports = append(
+                            loader.std_imports, "std:https")
+                    }
                 }
                 continue
             }
             let target = path_join(path_dirname(path), imp)
             if starts_with(imp, "pkg:") {
                 // pkg:name/file.gw -> .gw-packages/name/file.gw,
-                // dicari ke atas dari berkas pengimpor (maks 8
-                // tingkat), sama seperti compiler Rust.
+                // searched upward from the importing file (max
+                // 8 levels) with the Rust candidate spelling,
+                // so a diagnostic in the package file names
+                // the same path the Rust compiler names.
                 let rest = substr(imp, 4, len(imp))
-                let dir = check_canon_path(path_dirname(path))
+                let dir = path_dirname(path)
                 let found = ""
                 let hops = 0
                 while hops < 8 && found == "" {
                     let cand = path_join(path_join(dir,
                         ".gw-packages"), rest)
                     if is_file(cand) { found = cand }
-                    let parent = path_dirname(dir)
+                    let parent = check_pkg_parent(dir)
                     if parent == dir { hops = 8 }
                     dir = parent
                     hops += 1
                 }
                 if found == "" {
-                    check_fail_plain("package '" + imp
+                    check_fail_at(path, source, node.pos,
+                        "E_IMPORT", "package '" + imp
                         + "' not found; run gw pkg add")
                 }
                 target = found
             }
             if !is_file(target) {
-                check_fail_plain("cannot import '" + imp
+                check_fail_at(path, source, node.pos,
+                    "E_IMPORT", "cannot import '" + imp
                     + "': No such file or directory (os error 2)")
             }
-            load_module(loader, target, false)
+            load_module(loader, target, false, node.pos)
         }
     }
     loader.stack = slice(loader.stack, 0, len(loader.stack) - 1)
     loader.done = append(loader.done, canon)
     loader.modules = append(loader.modules, module)
     loader.entry_flags = append(loader.entry_flags, is_entry)
+    loader.import_positions = append(loader.import_positions,
+        import_pos)
 }

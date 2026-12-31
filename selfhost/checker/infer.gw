@@ -356,8 +356,8 @@ fn infer(c: Checker, node: Node) -> str {
         let name = cur_subst_ty(c, header_rest(node))
         let base_name = strip_generic(name)
         if !map_has(c.records, base_name) {
-            check_fail(c, "unknown record '" + base_name
-                + "'; declare it with `record " + base_name
+            check_fail(c, "unknown record '" + name
+                + "'; declare it with `record " + name
                 + " { ... }`")
         }
         if map_has(c.record_params, base_name)
@@ -660,6 +660,8 @@ fn infer(c: Checker, node: Node) -> str {
             if (kind == "opt-method"
                 || word_at(node.text, 2) == "optional")
                 && !is_optional_ty(base) {
+                // Rust reports the object, not the ?. token.
+                c.err_pos = node.kids[0].pos
                 check_fail(c, "?." + method
                     + " needs an optional record, got " + base)
             }
@@ -713,6 +715,8 @@ fn infer(c: Checker, node: Node) -> str {
             if (kind == "opt-method"
                 || word_at(node.text, 2) == "optional")
                 && !is_optional_ty(base) {
+                // Rust reports the object, not the ?. token.
+                c.err_pos = node.kids[0].pos
                 check_fail(c, "?." + method
                     + " needs an optional record, got " + base)
             }

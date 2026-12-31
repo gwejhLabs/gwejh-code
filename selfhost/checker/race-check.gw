@@ -1937,6 +1937,7 @@ fn race_compute_summaries(c: Checker, functions: [Node]) -> void {
     while rounds <= len(functions) {
         let changed = false
         for function in functions {
+            check_diag_node(c, function)
             let name = strip_generic(check_fn_name_of(function))
             let w = race_new_walk("summary")
             let param_index = 0
@@ -2118,10 +2119,12 @@ fn race_check_spawn_lambda(c: Checker, name: str) -> void {
 fn race_body_check(c: Checker, functions: [Node],
     toplevel: Node, has_toplevel: bool) -> void {
     if has_toplevel {
+        check_diag_node(c, toplevel)
         let w = race_new_walk("body")
         race_block_inner(c, w, toplevel.kids)
     }
     for function in functions {
+        check_diag_node(c, function)
         let name = check_fn_name_of(function)
         let bare = strip_generic(name)
         if map_has(c.fn_params, bare) {

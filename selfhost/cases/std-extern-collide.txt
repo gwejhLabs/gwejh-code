@@ -1,0 +1,1 @@
+extern 'sqlite3_open' already exists or is reserved

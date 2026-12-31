@@ -29,7 +29,7 @@ fn check_return_paths(c: Checker, body: Node) -> void {
 
 // Cek satu fungsi biasa: parameter terikat, ret_type dari sig.
 fn check_function(c: Checker, function: Node) -> void {
-    c.err_pos = function.pos
+    check_diag_node(c, function)
     c.bind_pos = function.pos
     // Lingkungan bersih per fungsi: let tingkat atas milik main,
     // jadi lokal fungsi boleh memakai nama yang sama dengannya.
@@ -149,6 +149,8 @@ fn check_function(c: Checker, function: Node) -> void {
             c.report_declared[c.cur_fn] = c.cur_effects
             c.report_used[c.cur_fn] = join(c.cur_used, " ")
             c.report_pos[c.cur_fn] = str(function.pos)
+            c.report_files[c.cur_fn] = function.file
+            c.report_sources[c.cur_fn] = function.source
         }
     }
     c.env_names = saved_names
@@ -169,7 +171,7 @@ fn check_function(c: Checker, function: Node) -> void {
 // Cek lambda terangkat dengan snapshot tangkapannya; return
 // tanpa anotasi ditebak dulu dari badan dengan tangkapan itu.
 fn check_lambda(c: Checker, function: Node) -> void {
-    c.err_pos = function.pos
+    check_diag_node(c, function)
     c.bind_pos = function.pos
     let name = check_fn_name_of(function)
     let saved_names = c.env_names
@@ -306,6 +308,7 @@ fn check_instantiations(c: Checker) -> void {
         if map_has(c.inst_done, key) { continue }
         c.inst_done[key] = "1"
         if int(parts[2]) > generic_instantiation_limit() {
+            check_diag_node(c, c.fn_nodes[name])
             c.err_pos = 0
             check_fail(c, generic_convergence_message())
         }

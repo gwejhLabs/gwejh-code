@@ -174,7 +174,9 @@ fn gwc_cmd_test(argv: [str]) -> void {
     let path = input
     let temp_path = ""
     if input == "-" {
-        let source = gwc_read_stdin_text()
+        // test runs through the loader, which strips a
+        // second entry BOM like gw check does.
+        let source = gwc_strip_bom(gwc_read_stdin_text())
         gwc_report_parse_error(label, source,
             parse_module_text(source))
         if !gwc_source_has_main(source) {
@@ -183,7 +185,8 @@ fn gwc_cmd_test(argv: [str]) -> void {
         path = gwc_temp_source("<stdin>", source)
         temp_path = path
     } else if is_file(input) {
-        let source = gwc_strip_bom(read_file(input))
+        let source = gwc_strip_bom(
+            gwc_strip_bom(read_file(input)))
         gwc_report_parse_error(label, source,
             parse_module_text(source))
         if !gwc_source_has_main(source) {
@@ -347,7 +350,7 @@ fn gwc_cmd_emit_c(argv: [str]) -> void {
     let temp_path = ""
     let c_text = ""
     if input == "-" {
-        let source = gwc_read_stdin_text()
+        let source = gwc_strip_bom(gwc_read_stdin_text())
         gwc_report_parse_error("<stdin>", source,
             parse_module_text(source))
         path = gwc_temp_source("<stdin>", source)
@@ -362,7 +365,11 @@ fn gwc_cmd_emit_c(argv: [str]) -> void {
         gwc_write_err(result[2])
     } else {
         if is_file(input) {
-            let source = gwc_strip_bom(read_file(input))
+            // emit-c goes through the Rust loader, which
+            // strips a second entry BOM (see the checker
+            // loader), so the parse gate strips twice too.
+            let source = gwc_strip_bom(
+                gwc_strip_bom(read_file(input)))
             gwc_report_parse_error(input, source,
                 parse_module_text(source))
         }
