@@ -36,6 +36,11 @@ print(len(aes_gcm_decrypt_try(raw, raw, raw, raw))) // decrypt_try -> [bytes]: [
 // Event loop (no threads): now_ms(), tcp_connect_timeout(h,p,ms), tcp_poll(fd,ms)->1/0/-1,
 // fd_poll([fds],ms)/fd_poll_write->[int] flags, tcp_recv_timeout(fd,max,ms),
 // tcp_send_nb(fd,data)->sent/0 would-block/-1, tcp_set_nonblocking(fd,bool), tcp_port(fd).
+// Scheduler reactor (epoll/poll, one thread, many green tasks): r=tcp_reactor_new(),
+// tcp_reactor_add(r,fd,want_write)/mod/del/close, tcp_reactor_wait(r,ms)->[fd,flags,...]
+// (1 read, 2 write, 4 hangup), tcp_recv_nb(fd,max)->[data]/[empty] EOF/[] would-block.
+// std:http http_serve/HttpRouter.serve and std:ws ws_serve run on it: slow clients
+// never block the others; only the handler call is cooperative.
 print(len(zlib_decompress(zlib_compress(raw)[0], 1048576)[0])) // zlib/gzip_compress(data[,level 0-9]) and
 // zlib/gzip_decompress(data[,max_output]) -> [bytes]: [result] ok, [] corrupt/cap/level (never abort; cap=anti zip-bomb, default 64MiB)
 let mark = arena_mark() // arena_reset(mark)->bool frees allocations after mark; arena_used()->int. NOT a GC:

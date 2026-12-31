@@ -119,7 +119,10 @@ print(user.greet(), total([1, 2, 3]))
   outside the subset errors by name. See `examples/wasm2.gw`.
 - Stdlib modules: `import "std:http"` (client, `http_serve`, and
   the 1.5.2 `HttpRouter` with `:param`/`*` patterns, query/header
-  parsing, 404/405, size caps), `std:https`, `std:db`, `std:set`,
+  parsing, 404/405, size caps; both serve entry points run every
+  connection as a cooperative green task on the `tcp_reactor_*`
+  epoll/poll scheduler, one thread for thousands of slow clients,
+  as does `std:ws` `ws_serve`), `std:https`, `std:db`, `std:set`,
   `std:queue`, `std:task`, `std:csv`, `std:config`, `std:log`,
   `std:xml`, `std:ws`, `std:sql` (bound `?` parameters via
   `exec_params`/`query_params`, `tx(handler)` transactions),

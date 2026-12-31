@@ -204,6 +204,13 @@ fn wasm_host_builtin(name: str) -> str {
         "tcp_recv_timeout|int;int;int;bytes\n" +
         "tcp_close|int;void\ntcp_poll|int;int;int\n" +
         "tcp_set_nonblocking|int;bool;bool\ntcp_port|int;int\n" +
+        "tcp_reactor_new|int\n" +
+        "tcp_reactor_add|int;int;bool;bool\n" +
+        "tcp_reactor_mod|int;int;bool;bool\n" +
+        "tcp_reactor_del|int;int;bool\n" +
+        "tcp_reactor_wait|int;int;[int]\n" +
+        "tcp_reactor_close|int;void\n" +
+        "tcp_recv_nb|int;int;[bytes]\n" +
         "run_cmd|[str];int;int;(int, str, str)\n" +
         "run_cmd_input|[str];str;int;int;(int, str, str)"
     for line in split(table, "\n") {

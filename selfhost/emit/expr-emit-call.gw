@@ -197,6 +197,14 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return "gw_bytes_hex(" +
             emit_expr(node.kids[0], ctx) + ")"
     }
+    if name == "rand_bytes" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "int" {
+            return emit_fail("rand_bytes needs int")
+        }
+        return "gw_rand_bytes(" +
+            emit_expr_want(node.kids[0], ctx, "int") + ")"
+    }
     if name == "unhex" && !map_has(ctx.fn_rets, name) {
         need_args(name, node, 1)
         if node_type(node.kids[0], ctx) != "str" {
@@ -717,6 +725,41 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             need_args(name, node, 1)
             return "gw_" + name + "(" +
                 emit_expr_want(node.kids[0], ctx, "int") + ")"
+        }
+        if name == "tcp_reactor_new" {
+            need_args(name, node, 0)
+            return "gw_tcp_reactor_new()"
+        }
+        if name == "tcp_reactor_close" {
+            need_args(name, node, 1)
+            return "gw_tcp_reactor_close(" +
+                emit_expr_want(node.kids[0], ctx, "int") + ")"
+        }
+        if name == "tcp_reactor_del" || name == "tcp_reactor_wait" ||
+            name == "tcp_recv_nb" {
+            need_args(name, node, 2)
+            return "gw_" + name + "(" +
+                emit_expr_want(node.kids[0], ctx, "int") + ", " +
+                emit_expr_want(node.kids[1], ctx, "int") + ")"
+        }
+        if name == "tcp_reactor_add" || name == "tcp_reactor_mod" {
+            need_args(name, node, 3)
+            return "gw_" + name + "(" +
+                emit_expr_want(node.kids[0], ctx, "int") + ", " +
+                emit_expr_want(node.kids[1], ctx, "int") + ", " +
+                emit_expr_want(node.kids[2], ctx, "bool") + ")"
+        }
+        if name == "tcp_send_nb" {
+            need_args(name, node, 2)
+            return "gw_tcp_send_nb(" +
+                emit_expr_want(node.kids[0], ctx, "int") + ", " +
+                emit_expr_want(node.kids[1], ctx, "bytes") + ")"
+        }
+        if name == "tcp_set_nonblocking" {
+            need_args(name, node, 2)
+            return "gw_tcp_set_nonblocking(" +
+                emit_expr_want(node.kids[0], ctx, "int") + ", " +
+                emit_expr_want(node.kids[1], ctx, "bool") + ")"
         }
         return emit_fail("builtin " + name + " not supported")
     }

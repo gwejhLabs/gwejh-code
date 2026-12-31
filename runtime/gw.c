@@ -22,6 +22,9 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#if defined(__linux__)
+#include <sys/epoll.h>
+#endif
 #include <sys/stat.h>
 #include <math.h>
 #include <ctype.h>
@@ -2268,7 +2271,7 @@ gc_int gc_tcp_listen(gc_int port) {
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons((unsigned short)port);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0 || listen(fd, 16) != 0) {
+    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0 || listen(fd, 4096) != 0) {
         close(fd);
         return -1;
     }
@@ -3525,6 +3528,291 @@ gc_int gc_tcp_port(gc_int fd) {
     socklen_t size = sizeof addr;
     if (getsockname((int)fd, (struct sockaddr *)&addr, &size) != 0) return -1;
     return ntohs(addr.sin_port);
+}
+
+
+/* ---- Cooperative scheduler reactor (M:N green tasks) ----
+ * One OS thread drives many connections: each connection is a
+ * cooperative task (a state machine in std:http/std:ws, or user
+ * code) registered here once, and tcp_reactor_wait reports only
+ * the fds that are ready, so idle connections cost a registry
+ * entry and their buffers, never a thread or a stack. Linux uses
+ * epoll (level-triggered, so a task that does one bounded chunk
+ * of work per wakeup is re-notified while data remains: that is
+ * the fairness rule); other platforms keep the same registry and
+ * wait with poll(2). A reactor handle is an opaque small integer,
+ * not an fd: only the tcp_reactor_* calls accept it, and one
+ * cooperative task owns a reactor at a time (closing a reactor
+ * while another thread waits on it is not supported, the same
+ * ownership rule as a socket fd). Readiness flags returned by
+ * wait as flat [fd, flags, fd, flags, ...] pairs: 1 readable,
+ * 2 writable, 4 error/hangup (with 1 set when a peer half-close
+ * still has to be read to EOF). want_write is the only interest
+ * a task toggles: readable is always registered, writable only
+ * while an output buffer is blocked, so a writable socket does
+ * not spin the loop. */
+typedef struct {
+    int fd;
+    int want_write;
+} GwReactorEntry;
+typedef struct {
+    int used;
+    int epfd;
+    GwReactorEntry *entries;
+    size_t len;
+    size_t cap;
+} GwReactor;
+static GwReactor *gw_reactors;
+static size_t gw_reactors_len;
+static size_t gw_reactors_cap;
+static pthread_mutex_t gw_reactor_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static GwReactor *reactor_of(gc_int handle) {
+    if (handle < 1 || (unsigned long long)handle > gw_reactors_len)
+        return NULL;
+    GwReactor *reactor = &gw_reactors[handle - 1];
+    return reactor->used ? reactor : NULL;
+}
+
+static GwReactorEntry *reactor_entry(GwReactor *reactor, int fd) {
+    for (size_t i = 0; i < reactor->len; ++i)
+        if (reactor->entries[i].fd == fd) return &reactor->entries[i];
+    return NULL;
+}
+
+gc_int gc_tcp_reactor_new(void) {
+    pthread_mutex_lock(&gw_reactor_mutex);
+    size_t slot = gw_reactors_len;
+    for (size_t i = 0; i < gw_reactors_len; ++i) {
+        if (!gw_reactors[i].used) { slot = i; break; }
+    }
+    if (slot == gw_reactors_len) {
+        if (gw_reactors_len == gw_reactors_cap) {
+            size_t cap = gw_reactors_cap ? gw_reactors_cap * 2 : 8;
+            GwReactor *grown = realloc(gw_reactors, cap * sizeof *grown);
+            if (!grown) {
+                pthread_mutex_unlock(&gw_reactor_mutex);
+                return -1;
+            }
+            memset(grown + gw_reactors_cap, 0,
+                   (cap - gw_reactors_cap) * sizeof *grown);
+            gw_reactors = grown;
+            gw_reactors_cap = cap;
+        }
+        gw_reactors_len += 1;
+    }
+    GwReactor *reactor = &gw_reactors[slot];
+    reactor->epfd = -1;
+#if defined(__linux__)
+    reactor->epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (reactor->epfd < 0) {
+        pthread_mutex_unlock(&gw_reactor_mutex);
+        return -1;
+    }
+#endif
+    reactor->used = 1;
+    reactor->len = 0;
+    pthread_mutex_unlock(&gw_reactor_mutex);
+    return (gc_int)slot + 1;
+}
+
+static gc_bool reactor_ctl(gc_int handle, gc_int fd, gc_bool want_write,
+                           int op) {
+    /* op: 0 add, 1 modify interest, 2 delete. */
+    if (!valid_fd(fd)) return 0;
+    pthread_mutex_lock(&gw_reactor_mutex);
+    GwReactor *reactor = reactor_of(handle);
+    if (!reactor) {
+        pthread_mutex_unlock(&gw_reactor_mutex);
+        return 0;
+    }
+    GwReactorEntry *entry = reactor_entry(reactor, (int)fd);
+    if (op == 0 && entry) {
+        pthread_mutex_unlock(&gw_reactor_mutex);
+        return 0;
+    }
+    if (op != 0 && !entry) {
+        pthread_mutex_unlock(&gw_reactor_mutex);
+        return 0;
+    }
+#if defined(__linux__)
+    struct epoll_event event;
+    memset(&event, 0, sizeof event);
+    event.events = EPOLLIN | EPOLLRDHUP | (want_write ? EPOLLOUT : 0);
+    event.data.fd = (int)fd;
+    int ctl = op == 0 ? EPOLL_CTL_ADD : op == 1 ? EPOLL_CTL_MOD
+                                                 : EPOLL_CTL_DEL;
+    if (epoll_ctl(reactor->epfd, ctl, (int)fd, &event) != 0) {
+        pthread_mutex_unlock(&gw_reactor_mutex);
+        return 0;
+    }
+#endif
+    if (op == 0) {
+        if (reactor->len == reactor->cap) {
+            size_t cap = reactor->cap ? reactor->cap * 2 : 64;
+            GwReactorEntry *grown =
+                realloc(reactor->entries, cap * sizeof *grown);
+            if (!grown) {
+#if defined(__linux__)
+                epoll_ctl(reactor->epfd, EPOLL_CTL_DEL, (int)fd, NULL);
+#endif
+                pthread_mutex_unlock(&gw_reactor_mutex);
+                return 0;
+            }
+            reactor->entries = grown;
+            reactor->cap = cap;
+        }
+        reactor->entries[reactor->len].fd = (int)fd;
+        reactor->entries[reactor->len].want_write = want_write != 0;
+        reactor->len += 1;
+    } else if (op == 1) {
+        entry->want_write = want_write != 0;
+    } else {
+        *entry = reactor->entries[reactor->len - 1];
+        reactor->len -= 1;
+    }
+    pthread_mutex_unlock(&gw_reactor_mutex);
+    return 1;
+}
+
+gc_bool gc_tcp_reactor_add(gc_int handle, gc_int fd, gc_bool want_write) {
+    return reactor_ctl(handle, fd, want_write, 0);
+}
+
+gc_bool gc_tcp_reactor_mod(gc_int handle, gc_int fd, gc_bool want_write) {
+    return reactor_ctl(handle, fd, want_write, 1);
+}
+
+gc_bool gc_tcp_reactor_del(gc_int handle, gc_int fd) {
+    return reactor_ctl(handle, fd, 0, 2);
+}
+
+void gc_tcp_reactor_close(gc_int handle) {
+    pthread_mutex_lock(&gw_reactor_mutex);
+    GwReactor *reactor = reactor_of(handle);
+    if (reactor) {
+        if (reactor->epfd >= 0) close(reactor->epfd);
+        reactor->epfd = -1;
+        reactor->used = 0;
+        reactor->len = 0;
+    }
+    pthread_mutex_unlock(&gw_reactor_mutex);
+}
+
+/* Flat [fd, flags, ...] for every ready fd, [] on timeout or a
+ * bad handle. timeout_ms < 0 waits forever, 0 polls. At most 512
+ * fds per call; level triggering re-reports the rest next call. */
+gc_arr gc_tcp_reactor_wait(gc_int handle, gc_int timeout_ms) {
+    pthread_mutex_lock(&gw_reactor_mutex);
+    GwReactor *reactor = reactor_of(handle);
+    int epfd = reactor ? reactor->epfd : -1;
+    size_t count = reactor ? reactor->len : 0;
+    pthread_mutex_unlock(&gw_reactor_mutex);
+    if (!reactor) return gc_array(0, GC_INT);
+#if defined(__linux__)
+    (void)count;
+    struct epoll_event events[512];
+    int ready;
+    gc_int deadline = timeout_ms < 0 ? -1 : deadline_from(timeout_ms);
+    for (;;) {
+        gc_int wait = timeout_ms < 0 ? -1 : deadline - gc_now_ms();
+        if (timeout_ms >= 0 && wait < 0) wait = 0;
+        ready = epoll_wait(epfd, events, 512,
+                           wait > 2147483647 ? 2147483647 : (int)wait);
+        if (ready >= 0 || errno != EINTR) break;
+        if (timeout_ms >= 0 && gc_now_ms() >= deadline) {
+            ready = 0;
+            break;
+        }
+    }
+    if (ready <= 0) return gc_array(0, GC_INT);
+    gc_arr out = gc_array(ready * 2, GC_INT);
+    for (int i = 0; i < ready; ++i) {
+        gc_int flags = 0;
+        unsigned got = events[i].events;
+        if (got & (EPOLLIN | EPOLLPRI | EPOLLRDHUP)) flags |= 1;
+        if (got & EPOLLOUT) flags |= 2;
+        if (got & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) flags |= 4;
+        ((gc_int *)out.data)[i * 2] = events[i].data.fd;
+        ((gc_int *)out.data)[i * 2 + 1] = flags;
+    }
+    return out;
+#else
+    (void)epfd;
+    if (!count) {
+        if (timeout_ms > 0) gc_sleep_ms(timeout_ms);
+        return gc_array(0, GC_INT);
+    }
+    struct pollfd *pfds = scratch_alloc_array(count, sizeof *pfds);
+    pthread_mutex_lock(&gw_reactor_mutex);
+    reactor = reactor_of(handle);
+    if (!reactor || reactor->len != count) {
+        pthread_mutex_unlock(&gw_reactor_mutex);
+        free(pfds);
+        return gc_array(0, GC_INT);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        pfds[i].fd = reactor->entries[i].fd;
+        pfds[i].events =
+            POLLIN | (reactor->entries[i].want_write ? POLLOUT : 0);
+        pfds[i].revents = 0;
+    }
+    pthread_mutex_unlock(&gw_reactor_mutex);
+    int ready = poll_deadline(pfds, (int)count, timeout_ms);
+    if (ready <= 0) {
+        free(pfds);
+        return gc_array(0, GC_INT);
+    }
+    gc_arr out = gc_array(ready * 2, GC_INT);
+    gc_int at = 0;
+    for (size_t i = 0; i < count && at < ready * 2; ++i) {
+        if (!pfds[i].revents) continue;
+        gc_int flags = 0;
+        if (pfds[i].revents & (POLLIN | POLLPRI | POLLHUP)) flags |= 1;
+        if (pfds[i].revents & POLLOUT) flags |= 2;
+        if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) flags |= 4;
+        ((gc_int *)out.data)[at++] = pfds[i].fd;
+        ((gc_int *)out.data)[at++] = flags;
+    }
+    free(pfds);
+    out.len = at;
+    return out;
+#endif
+}
+
+/* Nonblocking receive for scheduler tasks: [data] when bytes
+ * arrived, [empty] on EOF or error, [] when the fd would block.
+ * The three-way answer is what tcp_recv_timeout cannot give: a
+ * cooperative task must tell "peer closed" from "not yet". */
+gc_arr gc_tcp_recv_nb(gc_int fd, gc_int max) {
+    gc_arr out = gc_array(1, GC_BYTES);
+    ((gc_str *)out.data)[0] = gc_string("", 0);
+    if (!valid_fd(fd) || max <= 0) return out;
+    if (max > 67108864) max = 67108864;
+    char *buf = scratch_alloc(max);
+    ssize_t got;
+    for (;;) {
+#ifdef GW_MSG_DONTWAIT_MISSING
+        int flags = fcntl((int)fd, F_GETFL, 0);
+        if (flags >= 0 && !(flags & O_NONBLOCK))
+            fcntl((int)fd, F_SETFL, flags | O_NONBLOCK);
+        got = recv((int)fd, buf, (size_t)max, 0);
+        int saved = errno;
+        if (flags >= 0 && !(flags & O_NONBLOCK))
+            fcntl((int)fd, F_SETFL, flags);
+        errno = saved;
+#else
+        got = recv((int)fd, buf, (size_t)max, MSG_DONTWAIT);
+#endif
+        if (got >= 0 || errno != EINTR) break;
+    }
+    if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        free(buf);
+        return gc_array(0, GC_BYTES);
+    }
+    if (got > 0) ((gc_str *)out.data)[0] = arena_copy(buf, got);
+    free(buf);
+    return out;
 }
 
 /* ---- v0.5: zlib/gzip (DEFLATE RFC 1951, zlib RFC 1950, gzip

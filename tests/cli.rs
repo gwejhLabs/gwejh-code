@@ -1707,6 +1707,109 @@ fn stdlib_http_router_query_headers() {
 }
 
 #[test]
+fn tcp_reactor_scheduler_primitives() {
+    // The reactor reports only ready fds as [fd, flags] pairs
+    // (1 readable, 2 writable, 4 hangup); tcp_recv_nb separates
+    // data / EOF / would-block, which a green task must tell apart.
+    let source = r#"
+        let listener = tcp_listen(0)
+        let port = tcp_port(listener)
+        let reactor = tcp_reactor_new()
+        print(reactor > 0)
+        print(tcp_reactor_add(reactor, listener, false))
+        print(tcp_reactor_add(reactor, listener, false))
+        print(tcp_reactor_wait(reactor, 50))
+        let a = tcp_connect_timeout("127.0.0.1", port, 2000)
+        let ready = tcp_reactor_wait(reactor, 2000)
+        print(len(ready), ready[0] == listener, ready[1])
+        let sa = tcp_accept(listener)
+        tcp_set_nonblocking(sa, true)
+        print(tcp_reactor_add(reactor, sa, false))
+        print(len(tcp_recv_nb(sa, 64)))
+        print(tcp_send(a, bytes("ping")))
+        let ready2 = tcp_reactor_wait(reactor, 2000)
+        print(len(ready2), ready2[0] == sa, ready2[1])
+        let got = tcp_recv_nb(sa, 64)
+        print(len(got), str(got[0]))
+        print(tcp_reactor_mod(reactor, sa, true))
+        let ready3 = tcp_reactor_wait(reactor, 2000)
+        print(len(ready3), ready3[0] == sa, ready3[1] % 2, (ready3[1] / 2) % 2)
+        print(tcp_reactor_mod(reactor, sa, false))
+        tcp_close(a)
+        let ready4 = tcp_reactor_wait(reactor, 2000)
+        print(len(ready4), ready4[0] == sa, ready4[1] >= 4)
+        let eof = tcp_recv_nb(sa, 64)
+        print(len(eof), len(eof[0]))
+        print(tcp_reactor_del(reactor, sa))
+        print(tcp_reactor_del(reactor, sa))
+        print(tcp_reactor_wait(999999, 0))
+        print(tcp_reactor_add(999999, sa, false))
+        tcp_reactor_close(reactor)
+        tcp_reactor_close(reactor)
+        print("done")
+    "#;
+    assert_eq!(
+        run(source),
+        "true\ntrue\nfalse\n[]\n2 true 1\ntrue\n0\n4\n2 true 1\n1 ping\ntrue\n2 true 0 1\ntrue\n2 true true\n1 0\ntrue\nfalse\n[]\nfalse\ndone\n"
+    );
+}
+
+#[test]
+fn http_scheduler_slow_clients_do_not_block_each_other() {
+    // 50 clients send a partial head and hold; a sequential
+    // server would sit in the first client's read while the
+    // rest time out in the backlog. The cooperative scheduler
+    // accepts and parks every task, then answers all of them.
+    let out = run(
+        "import \"std:http\"\n\
+         let router = http_router_new()\n\
+         router.add(\"GET\", \"/x\", fn(p: {str: str}, q: {str: str}, b: str, h: str) -> HttpReply { return http_reply(200, \"ok\") })\n\
+         let server = spawn(fn() -> int { return router.serve(18931, 50) })\n\
+         sleep_ms(200)\n\
+         let fds: [int] = []\n\
+         for i in range(50) {\n\
+             let fd = tcp_connect_timeout(\"127.0.0.1\", 18931, 5000)\n\
+             tcp_send(fd, bytes(\"GET /x HTTP/1.1\\r\\nHost: t\\r\\n\"))\n\
+             fds = append(fds, fd)\n\
+         }\n\
+         sleep_ms(300)\n\
+         let answered = 0\n\
+         for fd in fds {\n\
+             tcp_send(fd, bytes(\"\\r\\n\"))\n\
+             let data = str(tcp_recv_timeout(fd, 4096, 5000))\n\
+             if contains(data, \"200\") && contains(data, \"ok\") { answered += 1 }\n\
+             tcp_close(fd)\n\
+         }\n\
+         print(answered)\n\
+         print(await server)",
+    );
+    assert_eq!(out, "50\n50\n");
+}
+
+#[test]
+fn ws_serve_echoes_and_client_frames_survive() {
+    // Server and client in one program: a 200-byte message
+    // exercises the 126 length tier and masked payload bytes
+    // above 127 in both directions.
+    let out = run(
+        "import \"std:ws\"\n\
+         let server = spawn(fn() -> int { return ws_serve(18932, fn(text: str) -> str { return \"echo:\" + text }, 2) })\n\
+         sleep_ms(200)\n\
+         let opened = ws_connect(\"127.0.0.1\", 18932, \"/\")\n\
+         if ok client = opened {\n\
+             print(client.send_text(\"hello\"))\n\
+             print(client.recv_text(5000))\n\
+             print(client.send_text(repeat(\"x\", 200)))\n\
+             print(len(client.recv_text(5000)))\n\
+             client.close()\n\
+         } else { print(\"failed\") }\n\
+         print(await server)\n\
+         print(ws_serve(-1, fn(text: str) -> str { return text }, 1))",
+    );
+    assert_eq!(out, "true\necho:hello\ntrue\n205\n2\n-1\n");
+}
+
+#[test]
 fn stdlib_sql_params_and_transaction() {
     let out = run(
         "import \"std:sql\"\n\

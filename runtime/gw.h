@@ -683,9 +683,9 @@ gc_bool gc_str_enter(void);
 void gc_str_leave(void);
 
 /* v0.4: float, recoverable decrypt, atomic files, poll/timeout TCP.
- * Concurrency model is a single-threaded event loop: fd_poll with a
- * timeout, nonblocking send/recv, and now_ms deadlines. The arena and
- * shared records/maps are not thread-safe, so there are no threads. */
+ * fd_poll with a timeout, nonblocking send/recv, and now_ms
+ * deadlines; the tcp_reactor_* epoll/poll scheduler below is
+ * the many-connection form of the same event loop. */
 typedef double gc_float;
 enum { GC_FLOAT = 8 };
 #ifndef GW_RUNTIME_IMPL
@@ -776,6 +776,22 @@ gc_str gc_tcp_recv_timeout(gc_int, gc_int, gc_int);
 gc_int gc_tcp_send_nb(gc_int, gc_str);
 gc_bool gc_tcp_set_nonblocking(gc_int, gc_bool);
 gc_int gc_tcp_port(gc_int);
+/* Cooperative scheduler reactor: one thread, many connections.
+ * tcp_reactor_new() -> opaque handle or -1. add/mod register an
+ * fd for readability plus optional writability; del unregisters;
+ * close releases the reactor (registered fds stay open). wait
+ * returns flat [fd, flags, ...] pairs (1 readable, 2 writable,
+ * 4 error/hangup), [] on timeout; timeout_ms < 0 waits forever.
+ * Linux waits in epoll, other platforms in poll over the same
+ * registry. One cooperative task owns a reactor at a time. */
+gc_int gc_tcp_reactor_new(void);
+gc_bool gc_tcp_reactor_add(gc_int, gc_int, gc_bool);
+gc_bool gc_tcp_reactor_mod(gc_int, gc_int, gc_bool);
+gc_bool gc_tcp_reactor_del(gc_int, gc_int);
+gc_arr gc_tcp_reactor_wait(gc_int, gc_int);
+void gc_tcp_reactor_close(gc_int);
+/* [data] arrived, [empty] EOF/error, [] would block. */
+gc_arr gc_tcp_recv_nb(gc_int, gc_int);
 
 /* v0.5: zlib/gzip (RFC 1950/1951/1952, no external lib) and explicit
  * arena marks for long-lived event loops.

@@ -103,7 +103,10 @@ fn builtin_effect(name: &str) -> Option<&'static str> {
         | "file_size" | "is_dir" | "read_bytes" | "write_bytes" => "fs",
         "tcp_connect" | "tcp_listen" | "tcp_accept" | "tcp_send"
         | "tcp_recv" | "tcp_recv_timeout" | "tcp_close" | "udp_bind"
-        | "udp_send" | "udp_recv" | "https_request" | "fd_poll" => "net",
+        | "udp_send" | "udp_recv" | "https_request" | "fd_poll"
+        | "tcp_reactor_new" | "tcp_reactor_add" | "tcp_reactor_mod"
+        | "tcp_reactor_del" | "tcp_reactor_wait" | "tcp_reactor_close"
+        | "tcp_recv_nb" => "net",
         "now_ms" | "sleep_ms" | "yield_now" | "now_s" | "date_now" => "clock",
         "env_get" | "args" | "cwd" | "exit" => "env",
         "run_cmd" => "process",
@@ -190,7 +193,10 @@ fn builtin(name: &str) -> bool {
             | "delete_file" | "file_mode" | "make_dir" | "write_file_atomic"
             | "write_bytes_atomic" | "now_ms" | "tcp_connect_timeout" | "tcp_poll"
             | "fd_poll" | "fd_poll_write" | "tcp_recv_timeout" | "tcp_send_nb"
-            | "tcp_set_nonblocking" | "tcp_port" | "zlib_compress" | "zlib_decompress"
+            | "tcp_set_nonblocking" | "tcp_port" | "tcp_reactor_new"
+            | "tcp_reactor_add" | "tcp_reactor_mod" | "tcp_reactor_del"
+            | "tcp_reactor_wait" | "tcp_reactor_close" | "tcp_recv_nb"
+            | "zlib_compress" | "zlib_decompress"
             | "gzip_compress" | "gzip_decompress" | "arena_mark" | "arena_reset"
             | "arena_used" | "gc_collect" | "gc_stats" | "gc_set_threshold" | "https_request" | "ptr_null" | "ptr_alloc" | "ptr_free" | "ptr_from_int" | "ptr_to_int" | "ptr_read_int" | "ptr_write_int" | "ptr_read_byte" | "ptr_write_byte" | "ptr_read_ptr" | "ptr_write_ptr" | "ptr_read_float" | "ptr_write_float" | "str_ptr" | "ptr_str" | "ptr_is_null" | "chr" | "ord" | "term_raw" | "read_key" | "write_str"
             | "regex_match" | "regex_find" | "regex_find_all" | "regex_replace" | "regex_split"
@@ -6513,6 +6519,18 @@ impl<'a> Body<'a, '_> {
             "tcp_poll" => Some((&[Int, Int], Int)),
             "tcp_recv_timeout" => Some((&[Int, Int, Int], Bytes)),
             "tcp_set_nonblocking" => Some((&[Int, Bool], Bool)),
+            "tcp_reactor_new" => Some((&[], Int)),
+            "tcp_reactor_add" | "tcp_reactor_mod" => {
+                Some((&[Int, Int, Bool], Bool))
+            }
+            "tcp_reactor_del" => Some((&[Int, Int], Bool)),
+            "tcp_reactor_wait" => {
+                Some((&[Int, Int], Array(Box::new(Int))))
+            }
+            "tcp_reactor_close" => Some((&[Int], Void)),
+            "tcp_recv_nb" => {
+                Some((&[Int, Int], Array(Box::new(Bytes))))
+            }
             "contains" | "starts_with" | "ends_with" => Some((&[Str, Str], Bool)),
             "trim" | "trim_start" | "trim_end" | "lower" | "upper" | "json_escape"
             | "url_encode" | "url_decode" | "path_basename" | "path_dirname" | "path_extname"
