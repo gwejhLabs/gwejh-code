@@ -1,5 +1,56 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the 1.9.2 tree (the 1.9.1 release
+`6cd69c9` plus four queued lanes: gw193-async `6ce2014`
+merged as `d318208` with its PARITY record unioned and its
+emit case renumbered 108, since 101 is the generic-record
+alias case; gw193-wasm `4d5be17` merged clean as `7e640de`;
+gw193-std `ae55a67` merged as `ea1ce75`, unioning the
+emit/gwc imports and the std dispatch, keeping the list
+form of is_builtin_name plus write_file_atomic, dropping
+the duplicate std_source_https copy from
+emit/std-db-task-ai.gw in favour of the identical
+emit/std-extra.gw copy, and taking the identical
+stmt-c-header-https add/add as one file, its emit cases
+105-107 keeping their numbers; and gw193-depth `801b0f7`
+merged as `ab6bff4` with its emit case renumbered 109,
+since 102 is the fn-container-address case, the C emitter
+generic type depth raised to the checker parity 48 under
+the registry byte bounds and the Wasm depth staying 20):
+the related suites pass on the merged tree, run one at a
+time. `cargo test --jobs 1` passes 158 tests and the
+release `gw` reports 1.9.2. `sh selfhost/check.sh`
+passes (lexer ok; parser 160 files byte-identical to
+`gw ast`, 5 broken files rejected the same; checker
+parse diagnostics and parser residuals match; checker
+412 cases agree; emit corpus 148 positive cases match
+`gw run` exactly, 39 negative cases rejected clearly;
+emitter fixed point stage2.c == stage3.c at 2,831,792
+bytes, stage1.c matching as well), and
+`sh selfhost/check-emit.sh` passes the same corpus
+standalone. `sh selfhost/check-wasm.sh` passes (14
+positive cases match `gw wasm` byte for byte, 47
+superset cases match `gw run`, 2 host-throw cases caught
+in-module, 6 host exit/assert/int/float cases match
+`gw run` exit codes, 1 https stub case, 2 negative cases
+rejected clearly). `sh selfhost/check-driver.sh` passes
+(29 cases). `GW_PARITY_TIMEOUT=30 sh
+selfhost/measure-parity.sh` measures all 49 examples:
+emitter pass=49 reject=0 wrong=0 skip=0, checker
+agree=49 disagree=0. `sh selfhost/check-gwc.sh` reaches
+the unified gwc fixed point (compiler A from 5,863,662
+bytes of C; B checks, builds, and runs without Rust).
+The seed was refreshed once from the merged tree through
+the Rust stage-0 route, since the previous gwc candidate
+was not a fixed point against the new emitter; its
+provenance commit is the depth merge `ab6bff4`, seed C
+is 5,863,662 bytes, 907,793 gzipped, and the candidate
+re-emits itself byte-identically, and `make seed-check`
+passes (fixed point, self-build, and fixture verified,
+no Rust invoked). Suites not
+rerun for this release keep their earlier measurements
+below.
+
 Measured 2026-12-31 on the 1.9.1 tree (the 1.9.0 release
 `97cf38e` plus five queued lanes: gw190-emit `ef11780`
 merged as `cc6af33` with its emit cases renumbered
