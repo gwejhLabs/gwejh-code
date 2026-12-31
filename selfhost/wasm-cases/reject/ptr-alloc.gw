@@ -1,3 +1,0 @@
-let p = ptr_alloc(8)
-print(ptr_is_null(p))
-ptr_free(p)

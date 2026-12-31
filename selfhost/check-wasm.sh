@@ -16,7 +16,8 @@
 # closures, generics, inheritance/interfaces/traits, imports,
 # by-reference capture, inferred lambda returns, tcp/clock/fs
 # host imports and http_serve in-module over them, string
-# indexing/slicing, and slice/spread/comprehension/concat)
+# indexing/slicing, slice/spread/comprehension/concat,
+# future.ready()/wait(ms), and the ptr builtins)
 # are refused by `gw wasm`, so they are compared against
 # `gw run` instead, and the script fails if `gw wasm` starts
 # accepting one (fold it into the main corpus then). Their
@@ -50,7 +51,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.

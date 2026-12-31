@@ -32,12 +32,19 @@
 // spawn, url_decode, split_ws, parse_int_try, ord, bytes,
 // hex, unhex, and type_name, rest
 // parameters with spread, async fn/await/channel[T] run
-// eagerly on the single thread (channel try_recv/recv_timeout/
+// eagerly on the single thread (future.ready()/wait(ms)
+// answer true at once and never throw, await rethrows a
+// failed future as natively; channel try_recv/recv_timeout/
 // len and select_recv included; a wait that could only be
 // filled by another thread traps, a positive timeout sleeps
 // through the host and then reports none), throw/catch/finally,
 // extern functions (libc whitelist emulated, others host
-// imports env.<name>), std:queue, and std:http (pure
+// imports env.<name>), the ptr builtins over linear memory
+// (ptr_alloc is the native calloc over the bump heap,
+// ptr_free a no-op, reads/writes at ptr + offset in the
+// native widths, str_ptr/ptr_str through a NUL-terminated
+// copy; printing a ptr is refused, since natively that is
+// an address), std:queue, and std:http (pure
 // helpers/router
 // inlined, http_get/http_post host imports, http_serve
 // in-module over the tcp host). The tcp/clock/fs builtins

@@ -45,6 +45,34 @@ types as unknown in the self-hosted checker, and the seed
 path is proven on Linux only. The lane records below fed
 this merge; the 1.7.8 measurement follows them.
 
+Lane gw180-b (base 1.7.9 `1f23f84`): the self-hosted Wasm
+backend gains `future.ready()`/`wait(ms)` and the `ptr`
+builtins. Async/spawn already ran eagerly, so the future is
+done at spawn: ready/wait answer true at once for any
+timeout and never throw, even for a failed future, while
+await rethrows it every time, exactly as natively once the
+thread has finished (the receiver, then the timeout, are
+still evaluated once). A `ptr` is a raw linear-memory
+address: `ptr_alloc` bump-allocates through `gw_alloc` over
+fresh zeroed pages, so it reads as the native `calloc`
+(one byte for a size of zero or less, an absurd size traps
+instead of wrapping), `ptr_free` is a no-op (reuse would
+break the zeroed guarantee), `ptr_read_int`/`byte`/`float`/
+`ptr` and the matching writes move the native widths at
+`ptr + offset`, unaligned included, `ptr_null`/
+`ptr_from_int`/`ptr_to_int`/`ptr_is_null` convert as
+natively, and `str_ptr`/`ptr_str` cross through a
+NUL-terminated copy. Printing a `ptr` stays refused (it is
+a native address, not a linear-memory offset), which
+replaces `ptr_alloc` in the reject corpus. Measured on the
+lane: `sh selfhost/check-wasm.sh` passes (14 cases match
+`gw wasm` byte for byte, 26 superset cases match `gw run`,
+1 host-throw case caught in-module, 3 rejected clearly:
+rest-fn value, printing a `ptr`, `run_cmd`). Still open: a
+serve+client pair in one Wasm program (needs a second
+thread) and the remaining rejects above. The 1.7.9
+measurement above predates this lane.
+
 Lane gw179-c (base 1.7.8 `dbd3165`): the self-hosted Wasm
 backend gains the channel scheduler surface --
 `channel.try_recv()`/`recv_timeout(ms)`/`len()` and

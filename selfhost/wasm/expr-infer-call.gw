@@ -183,6 +183,33 @@ fn wasm_host_builtin(name: str) -> str {
     return ""
 }
 
+// The ptr builtins: "param;param|ret" with the native
+// signature, or "" when name is not one. A ptr is a raw
+// linear-memory address (i32); see the emission in
+// expr-call.gw. A user function of the same name shadows
+// the builtin, as natively, so callers check that first.
+fn wasm_ptr_builtin(name: str) -> str {
+    let table = "ptr_null|ptr\nptr_alloc|int;ptr\n" +
+        "ptr_free|ptr;void\nptr_from_int|int;ptr\n" +
+        "ptr_to_int|ptr;int\nptr_is_null|ptr;bool\n" +
+        "ptr_read_int|ptr;int;int\n" +
+        "ptr_write_int|ptr;int;int;void\n" +
+        "ptr_read_byte|ptr;int;int\n" +
+        "ptr_write_byte|ptr;int;int;void\n" +
+        "ptr_read_float|ptr;int;float\n" +
+        "ptr_write_float|ptr;int;float;void\n" +
+        "ptr_read_ptr|ptr;int;ptr\n" +
+        "ptr_write_ptr|ptr;int;ptr;void\n" +
+        "str_ptr|str;ptr\nptr_str|ptr;str"
+    for line in split(table, "\n") {
+        let bar = index_of(line, "|")
+        if substr(line, 0, bar) == name {
+            return substr(line, bar + 1, len(line))
+        }
+    }
+    return ""
+}
+
 fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
     let name = wasm_rest(node)
     let args = wasm_expand_args(ctx, node.kids)
@@ -503,6 +530,27 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
             return wasm_fail("sort of " + ty)
         }
         return ty
+    }
+    let ptr_sig = wasm_find_fn(ctx, name) < 0 ?
+        wasm_ptr_builtin(name) : ""
+    if ptr_sig != "" {
+        let parts = split(ptr_sig, ";")
+        if len(args) != len(parts) - 1 {
+            return wasm_fail("'" + name + "' expects " +
+                str(len(parts) - 1) + " arguments, got " +
+                str(len(args)))
+        }
+        let i = 0
+        while i < len(args) {
+            let got = wasm_infer(ctx, args[i], parts[i])
+            if !wasm_type_fits(ctx, got, parts[i]) {
+                return wasm_fail("argument " + str(i + 1) +
+                    " of '" + name + "': expected " + parts[i] +
+                    ", got " + got)
+            }
+            i += 1
+        }
+        return parts[len(parts) - 1]
     }
     let host_sig = wasm_find_fn(ctx, name) < 0 ?
         wasm_host_builtin(name) : ""

@@ -1,0 +1,53 @@
+// Future ready()/wait(ms) on the eager single thread: the
+// future is done at spawn, so both answer true at once for
+// any timeout, exactly as natively once the thread has
+// finished (wait(1000) first below keeps the native run
+// deterministic). Neither throws for a failed future; await
+// rethrows, every time. Prints are single-argument, bools
+// through str(...) (see check-wasm.sh).
+async fn work(n: int) -> int { sleep_ms(1) return n * n }
+let a = work(6)
+print(str(a.wait(1000)))
+print(str(a.ready()))
+print(str(a.wait(0)))
+print(str(a.wait(-1)))
+print(await a)
+print(str(a.ready()))
+let g = spawn(fn() -> str { return "spawned" })
+print(str(g.wait(1000)))
+print(str(g.ready()))
+print(await g)
+async fn boom() -> int { throw "kaboom" }
+let f = boom()
+print(str(f.wait(1000)))
+print(str(f.ready()))
+try { print(await f) } catch (e) {
+    print("caught: " + e)
+}
+try { print(await f) } catch (e) {
+    print("again: " + e)
+}
+print(str(f.wait(0)))
+let h = spawn(fn() -> int { throw "spawn failed" })
+print(str(h.wait(1000)))
+try { print(await h) } catch (e) {
+    print("caught: " + e)
+}
+fn poll(fut: Future[int]) -> bool {
+    return fut.wait(1000) && fut.ready()
+}
+print(str(poll(work(3))))
+fn timeout() -> int {
+    print("timeout evaluated")
+    return 0
+}
+print(str(a.wait(timeout())))
+let ch = channel[int]()
+let producer = spawn(fn() -> int {
+    ch.send(42)
+    ch.close()
+    return 99
+})
+print(str(producer.wait(1000)))
+print(ch.recv())
+print(await producer)
