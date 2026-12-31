@@ -22,6 +22,18 @@ jobs:
       - name: Smoke (native)
         run: python3 tools/smoke.py --gw target/release/gw --mode native
 
+  # The seed must stay a fixed point of the .gw sources: if
+  # gwc.gw or its imports change without a seed refresh, this
+  # job fails. No Rust toolchain is installed for it;
+  # seed-build.sh also shims gw/cargo/rustc to fail loudly.
+  seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build gwc from the C seed (cc only, no Rust)
+        run: make seed-check
+
   # Portable hosts: macOS compiles and runs programs through the
   # system cc; Windows is frontend-only and must report E_BUILD for
   # run/build (tools/smoke.py --mode frontend asserts exactly that).

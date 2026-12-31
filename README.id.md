@@ -60,7 +60,29 @@ di Linux program itu menautkan `libssl.so.3` sistem. Build macOS dan
 Windows masih baru: CI membangun dan men-smoke-test-nya di tiap
 perubahan, tetapi Linux x86-64 tetap platform acuannya.
 
-Untuk membangun compiler-nya dari sumber butuh Rust/Cargo 1.77 atau
+Ada dua cara membangun compiler dari sumber. `gwc` yang
+self-hosted tidak butuh Rust sama sekali: repo ini membawa seed
+C yang ter-check-in (`selfhost/seed/`, C hasil emit `gwc` untuk
+sumbernya sendiri, lengkap dengan jumlah SHA-256), dan `cc` plus
+`gzip` cukup untuk membangunnya, lalu ia membangun ulang dirinya
+dan harus meng-emit ulang seed itu identik byte demi byte. Jalur
+itu terbukti di Linux; `gwc` bukan pengganti langsung `gw`
+(tidak ada payload TinyCC/musl tertanam, jadi `build`/`run`-nya
+butuh `cc` sistem; checker/emitter subset; nama perintah
+`emit`/`emit-wasm`), dan halaman rilis menerbitkannya sebagai
+arsip `linux-x86_64-gwc-seed` di samping arsip `gw`. Lihat
+`selfhost/seed/README.md` untuk asal-usul dan dependensi yang
+tersisa.
+
+```sh
+git clone https://github.com/gwejhLabs/gwejh-code.git
+cd gwejh-code
+make seed       # ./gwc, dibangun dari seed C hanya dengan cc
+./gwc check examples/stock.gw
+./gwc run examples/stock.gw
+```
+
+Untuk membangun `gw` Rust-nya sendiri butuh Rust/Cargo 1.77 atau
 lebih baru. Linux juga butuh GCC, binutils, dan GNU Make (sumber
 TinyCC dan musl sudah disertakan di `vendor/`); macOS dan Windows
 membangun frontend-nya hanya dengan Cargo. Compiler-nya tidak punya

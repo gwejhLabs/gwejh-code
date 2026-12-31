@@ -3,17 +3,21 @@
 This directory holds the parts of the Gwejh Code compiler that are
 written in Gwejh Code: a lexer, a parser, a type checker, a C
 emitter, and a Wasm emitter. Each part is a subset, and each subset is measured against
-the Rust compiler, which stays the bootstrap and the authority. If
+the Rust compiler, which stays the authority (the bootstrap is
+now the checked-in C seed in `seed/`; Rust stage 0 is only a
+fallback for refreshing it). If
 the two disagree outside the cases listed below, the Rust result is
 the correct one.
 
 The stage programs still run through `gw run`, but they are no
 longer the only shape: `gwc.gw` merges lexer, parser, checker,
 emitters, and driver into one program (see "The unified compiler"
-below). Built once through the Rust bootstrap, the `gwc` binary
-checks, emits C and WAT, builds, and runs subset programs --
-including `gwc.gw` itself, to a fixed point -- with no Rust
-compiler in its path. It does not replace `gw`: the subsets below
+below). Built once from the checked-in C seed in `seed/`
+(`sh selfhost/seed-build.sh`, cc only; the Rust stage 0 that
+originally produced the seed is now only a fallback), the
+`gwc` binary checks, emits C and WAT, builds, and runs subset
+programs -- including `gwc.gw` itself, to a fixed point --
+with no Rust compiler in its path. It does not replace `gw`: the subsets below
 are still subsets. The native backend does have a `.gw`
 counterpart now -- the cc pathway in `gwc.gw` (default `-O2`,
 `--release` `-O3` + section GC + strip, `--static` through a
@@ -140,8 +144,10 @@ any `main` without a return annotation;
 `emit-cases/36-split-empty.gw` pins the corrected behaviour.
 
 ```sh
-./gw run selfhost/emit.gw -- selfhost/gwc.gw > gwc.c   # stage 0, Rust
-cc -O1 -o gwc gwc.c -lm
+sh selfhost/seed-build.sh ./gwc   # seed C + cc, no Rust
+# stage 0 fallback, only if the seed cannot emit new sources:
+# ./gw run selfhost/emit.gw -- selfhost/gwc.gw > gwc.c
+# cc -O1 -o gwc gwc.c -lm
 ./gwc check file.gw
 ./gwc emit-wasm file.gw > file.wat
 ./gwc build file.gw file
@@ -250,14 +256,37 @@ sha256:H bytes:N */`, where `H` is the SHA-256 of the exact
 recompute and refuse on a mismatch before cc runs.
 `check-native.sh` recomputes it again from outside.
 
+Bootstrap without Rust, from the checked-in seed (the
+official path; `seed/README.md` has the provenance, trust
+model, and refresh procedure):
+
+```sh
+sh selfhost/seed-build.sh ./gwc   # or: make seed
+```
+
+`seed-build.sh` verifies the seed's SHA-256 sums, builds it
+with cc under failing `gw`/`cargo`/`rustc` shims, requires
+the result to check `gwc.gw` and re-emit the seed C
+byte-identically (so a stale seed fails loudly), then has it
+build `gwc.gw` itself and re-proves the fixed point and the
+fixture. CI runs it as `make seed-check`, and the release
+workflow publishes the result as the Linux x86-64
+`gwc-seed` archive. What remains is cc: there is no embedded
+TinyCC/musl payload in `gwc`, so building `gwc` and using
+`gwc build`/`run` both need a system C compiler, and the
+emitted runtime's Linux flavour (`pthread_getattr_np`,
+`__data_start`/`_end`) means the seed path is proven on
+Linux only.
+
 Bootstrap without Rust, from an older `gwc` binary:
 
 ```sh
 sh selfhost/check-native.sh /path/to/old-gwc
 ```
 
-The old binary is any `gwc` built earlier (the Rust stage 0
-in `check-gwc.sh` produces the first one; after that this
+The old binary is any `gwc` built earlier (`seed-build.sh`
+produces one from the checked-in seed, and the Rust stage 0
+in `check-gwc.sh` remains as a fallback; after that this
 script is the whole chain). It puts failing `gw`/`cargo`/
 `rustc` shims first on `PATH`, so any Rust invocation fails
 the run, then proves: the old `gwc` builds a new `gwc` from
