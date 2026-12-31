@@ -849,6 +849,10 @@ fn emit_program(entry_path: str) -> str {
         }
         index += 1
     }
+    // Declared container types first: a generic record field
+    // holding a tuple, map, or array of generic records must be
+    // registered before the typedef order below is fixed.
+    collect_declared_types(ctx, record_names, loader.records)
     let typedefs: [str] = []
     let done: {str: str} = {}
     let pending = true
@@ -866,7 +870,8 @@ fn emit_program(entry_path: str) -> str {
     for ty in ctx.info.opt_record_types {
         if !map_has(done, "opt|" + ty) {
             done["opt|" + ty] = "1"
-            typedefs = append(typedefs, "typedef struct { int has; " +
+            typedefs = append(typedefs, "typedef struct GwOptRec_" +
+                mangle_type(optional_base(ty)) + " { int has; " +
                 c_record_name(optional_base(ty)) + " val; } " +
                 "GwOptRec_" + mangle_type(optional_base(ty)) + ";\n")
         }
@@ -877,8 +882,8 @@ fn emit_program(entry_path: str) -> str {
     for key in mono.queue {
         let parts = split(key, "|")
         if parts[0] == "record" {
-            rec_protos = append(rec_protos, record_helper_protos(key, mono))
-            prototypes = append(prototypes, record_helper_protos(key, mono))
+            rec_protos = append(rec_protos, record_helper_protos(key, mono, ctx))
+            prototypes = append(prototypes, record_helper_protos(key, mono, ctx))
             helper_defs = append(helper_defs, record_helper_defs(key,
                 loader.records, mono, ctx))
         } else if parts[0] == "fn" {
@@ -972,7 +977,9 @@ fn emit_program(entry_path: str) -> str {
         hex(sha256(bytes(header))) + " bytes:" +
         str(len(header)) + " */\n"
     return join([marker, header, join(typedefs, ""),
+        late_container_typedefs(loader.records, mono, done, ctx),
         join(rec_protos, ""), record_c(ctx, record_names),
         emit_object_declarations(ctx),
-        nested_map_helpers(ctx), join(const_out, ""), out], "")
+        nested_map_helpers(ctx), container_late_helpers(ctx),
+        join(const_out, ""), out], "")
 }

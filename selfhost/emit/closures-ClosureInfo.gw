@@ -82,6 +82,7 @@ fn is_ptr_optional_type(ty: str, ctx: EmitCtx) -> bool {
     let base = substr(ty, 0, len(ty) - 1)
     return base == "str" || is_record_type(base, ctx) ||
         is_object_type(base, ctx) ||
+        is_recursive_generic_optional(ty, ctx) ||
         ((is_future_type(base) || is_channel_type(base)) &&
          supported_type(base, ctx)) ||
         (is_map_type(base) && supported_type(base, ctx))
@@ -100,7 +101,12 @@ fn is_len_optional_type(ty: str, ctx: EmitCtx) -> bool {
 
 // Optional generic record, e.g. Box[int]?. The generic record
 // itself is a struct value, so the optional is a {has, val}
-// struct (GwOptRec_Box_int), like the scalar optionals.
+// struct (GwOptRec_Box_int), like the scalar optionals. The
+// exception is a recursive generic record (Node[T] with a
+// Node[T]? field, or a mutual cycle through optional fields):
+// a {has, val} struct would contain itself by value, so that
+// optional is a heap pointer instead, NULL for none, exactly
+// like an optional plain record.
 fn is_optional_generic_record_type(ty: str, ctx: EmitCtx) -> bool {
     if len(ty) <= 1 || substr(ty, len(ty) - 1, len(ty)) != "?" {
         return false
@@ -109,6 +115,232 @@ fn is_optional_generic_record_type(ty: str, ctx: EmitCtx) -> bool {
     return is_generic_record_type(base) &&
         map_has(ctx.mono.record_sigs, bracket_base(base)) &&
         supported_type(base, ctx)
+}
+
+// Generic record names a type contains by value: a generic
+// record itself, an optional generic record (its {has, val}
+// struct), a tuple element, or an optional tuple. Arrays,
+// maps, functions, futures, channels, and results hold their
+// element behind a pointer, so they break the chain. Type
+// arguments are ignored here: the question is only whether a
+// declaration cycle exists, and a pointer optional is a safe
+// representation even when a {has, val} struct would also fit.
+fn by_value_generic_names(ty: str, ctx: EmitCtx) -> [str] {
+    let out: [str] = []
+    if is_generic_record_type(ty) {
+        if map_has(ctx.mono.record_sigs, bracket_base(ty)) {
+            out = append(out, bracket_base(ty))
+        }
+        return out
+    }
+    if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
+        let base = substr(ty, 0, len(ty) - 1)
+        if is_generic_record_type(base) &&
+            map_has(ctx.mono.record_sigs, bracket_base(base)) {
+            return append(out, bracket_base(base))
+        }
+        if is_tuple_type(base) {
+            return by_value_generic_names(base, ctx)
+        }
+        return out
+    }
+    if is_tuple_type(ty) {
+        for elem in tuple_elems(ty) {
+            for name in by_value_generic_names(elem, ctx) {
+                out = append(out, name)
+            }
+        }
+    }
+    return out
+}
+
+fn generic_name_reaches(from_name: str, target: str,
+    ctx: EmitCtx, visited: {str: str}) -> bool {
+    if map_has(visited, from_name) { return false }
+    visited[from_name] = "1"
+    if !map_has(ctx.mono.record_sigs, from_name) { return false }
+    let parts = split(ctx.mono.record_sigs[from_name], "|")
+    if len(parts) < 2 || parts[1] == "" { return false }
+    for spec in split(parts[1], ";") {
+        let colon = index_of(spec, ":")
+        if colon < 0 { continue }
+        let fty = substr(spec, colon + 1, len(spec))
+        for name in by_value_generic_names(fty, ctx) {
+            if name == target { return true }
+            if generic_name_reaches(name, target, ctx, visited) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// Generic record names a type mentions anywhere, through any
+// container: the question for reference semantics is whether a
+// value can reach itself, and an array, map, tuple, closure,
+// future, channel, result, or optional field can all close
+// that cycle.
+fn collect_generic_names(ty: str, ctx: EmitCtx) -> [str] {
+    let out: [str] = []
+    if is_generic_record_type(ty) {
+        if map_has(ctx.mono.record_sigs, bracket_base(ty)) {
+            out = append(out, bracket_base(ty))
+        }
+        for arg in bracket_args(ty) {
+            for name in collect_generic_names(arg, ctx) {
+                out = append(out, name)
+            }
+        }
+        return out
+    }
+    if is_fn_type(ty) {
+        for param in fn_param_types(ty) {
+            for name in collect_generic_names(param, ctx) {
+                out = append(out, name)
+            }
+        }
+        for name in collect_generic_names(fn_return_type(ty), ctx) {
+            out = append(out, name)
+        }
+        return out
+    }
+    if is_tuple_type(ty) {
+        for elem in tuple_elems(ty) {
+            for name in collect_generic_names(elem, ctx) {
+                out = append(out, name)
+            }
+        }
+        return out
+    }
+    if is_array_type(ty) {
+        return collect_generic_names(elem_type(ty), ctx)
+    }
+    if is_map_type(ty) {
+        return collect_generic_names(map_value_type(ty), ctx)
+    }
+    if is_result_type(ty) {
+        for name in collect_generic_names(result_ok_type(ty), ctx) {
+            out = append(out, name)
+        }
+        for name in collect_generic_names(result_err_type(ty), ctx) {
+            out = append(out, name)
+        }
+        return out
+    }
+    if is_future_type(ty) || is_channel_type(ty) {
+        return collect_generic_names(inner_type(ty), ctx)
+    }
+    if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
+        return collect_generic_names(optional_base(ty), ctx)
+    }
+    return out
+}
+
+fn generic_name_reaches_any(from_name: str, target: str,
+    ctx: EmitCtx, visited: {str: str}) -> bool {
+    if map_has(visited, from_name) { return false }
+    visited[from_name] = "1"
+    if !map_has(ctx.mono.record_sigs, from_name) { return false }
+    let parts = split(ctx.mono.record_sigs[from_name], "|")
+    if len(parts) < 2 || parts[1] == "" { return false }
+    for spec in split(parts[1], ";") {
+        let colon = index_of(spec, ":")
+        if colon < 0 { continue }
+        let fty = substr(spec, colon + 1, len(spec))
+        for name in collect_generic_names(fty, ctx) {
+            if name == target { return true }
+            if generic_name_reaches_any(name, target, ctx, visited) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// A generic record that can reach itself through its fields
+// is a heap pointer, like a plain record: native generic
+// records have reference semantics, and only a pointer keeps
+// aliasing and cycles (Node[T] with a Node[T]? or [Node[T]]
+// field, mutual cycles, a tuple of itself) intact. A generic
+// record that cannot reach itself stays a struct value.
+fn is_recursive_generic_name(name: str, ctx: EmitCtx) -> bool {
+    if !map_has(ctx.mono.record_sigs, name) { return false }
+    let key = "recgen:" + name
+    if map_has(ctx.extra, key) { return ctx.extra[key] == "1" }
+    let visited: {str: str} = {}
+    let result = generic_name_reaches_any(name, name, ctx, visited)
+    ctx.extra[key] = result ? "1" : "0"
+    return result
+}
+
+fn is_recursive_generic_record_type(ty: str, ctx: EmitCtx) -> bool {
+    return is_generic_record_type(ty) &&
+        is_recursive_generic_name(bracket_base(ty), ctx)
+}
+
+fn is_recursive_generic_optional(ty: str, ctx: EmitCtx) -> bool {
+    if !is_optional_generic_record_type(ty, ctx) { return false }
+    if is_recursive_generic_record_type(optional_base(ty), ctx) {
+        return true
+    }
+    let key = "recopt:" + ty
+    if map_has(ctx.extra, key) { return ctx.extra[key] == "1" }
+    let base_name = bracket_base(optional_base(ty))
+    let visited: {str: str} = {}
+    let result = generic_name_reaches(base_name, base_name, ctx,
+        visited)
+    ctx.extra[key] = result ? "1" : "0"
+    return result
+}
+
+// Whether naming this type in a C struct field needs the
+// complete generic record (or tuple/optional struct holding
+// one) rather than a forward declaration: generic records,
+// non-recursive optional generic records, tuples and optional
+// tuples containing either. Arrays and maps hold pointers to
+// their element, closures hold a function pointer, and plain
+// records, objects, futures, channels, and boxed results are
+// pointers, so those only need the name declared.
+fn needs_complete_type(ty: str, ctx: EmitCtx) -> bool {
+    // GwArrJson is completed in the JSON section of the header,
+    // after type_header, so a struct holding it by value (a
+    // tuple element, a nested array helper copying it) waits.
+    if ty == "[Json]" { return true }
+    if is_generic_record_type(ty) {
+        return map_has(ctx.mono.record_sigs, bracket_base(ty)) &&
+            !is_recursive_generic_record_type(ty, ctx)
+    }
+    if is_optional_generic_record_type(ty, ctx) {
+        return !is_recursive_generic_optional(ty, ctx)
+    }
+    if is_result_type(ty) {
+        return needs_complete_type(result_ok_type(ty), ctx) ||
+            needs_complete_type(result_err_type(ty), ctx)
+    }
+    if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
+        return needs_complete_type(optional_base(ty), ctx)
+    }
+    if is_tuple_type(ty) {
+        for elem in tuple_elems(ty) {
+            if needs_complete_type(elem, ctx) { return true }
+        }
+    }
+    return false
+}
+
+// An array type whose helpers are generated per element type
+// (append/concat/slice/reverse/eq/index/print/str), as opposed
+// to the scalar, plain-record, object, bytes, and Json arrays
+// with their fixed helper sets.
+fn is_fn_array_type(ty: str, ctx: EmitCtx) -> bool {
+    if !is_array_type(ty) || !supported_type(ty, ctx) {
+        return false
+    }
+    let elem = elem_type(ty)
+    return is_fn_type(elem) || is_array_type(elem) ||
+        is_tuple_type(elem) || is_future_type(elem) ||
+        is_channel_type(elem) || is_any_optional_type(elem, ctx) ||
+        is_result_type(elem) || is_generic_record_type(elem)
 }
 
 // Optional function, spelled "(fn(...) -> R)?" inside the
@@ -160,10 +392,10 @@ fn is_any_optional_type(ty: str, ctx: EmitCtx) -> bool {
 }
 
 // Whether a type mentions a generic record anywhere inside it.
-// Tuple, fn, and array typedefs live in the C header, before the
-// generic record typedefs, so a container of that shape holding
-// a generic record cannot name its C type there and stays
-// outside the subset instead of emitting uncompilable C.
+// Forward declarations in the C header let container typedefs
+// name the generic record there; the complete typedef and the
+// helpers that need it are ordered after it (see type_header
+// and container_late_helpers).
 fn contains_generic_record(ty: str, ctx: EmitCtx) -> bool {
     // A future/channel is a pointer to a fixed struct whatever
     // its element type, so it never needs the element typedef.
@@ -212,6 +444,9 @@ fn optional_has_code(ty: str, expr: str, ctx: EmitCtx) -> str {
 }
 
 fn optional_val_code(ty: str, expr: str, ctx: EmitCtx) -> str {
+    if is_recursive_generic_optional(ty, ctx) {
+        return expr
+    }
     if is_ptr_optional_type(ty, ctx) ||
         is_len_optional_type(ty, ctx) {
         return expr
@@ -504,12 +739,7 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
         if is_map_type(elem) && supported_type(ty, ctx) &&
             !contains_str(info.map_array_types, ty) {
             info.map_array_types = append(info.map_array_types, ty)
-        } else if (is_fn_type(elem) || is_array_type(elem) ||
-            is_tuple_type(elem) || is_future_type(elem) ||
-            is_channel_type(elem) ||
-            is_any_optional_type(elem, ctx) ||
-            is_result_type(elem)) &&
-            supported_type(ty, ctx) &&
+        } else if is_fn_array_type(ty, ctx) &&
             !contains_str(info.fn_array_types, ty) {
             info.fn_array_types = append(info.fn_array_types, ty)
         }
@@ -535,6 +765,9 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
             (is_result_type(map_value_type(ty)) &&
              !is_scalar_result_type(map_value_type(ty))) ||
             is_scalar_array_type(map_value_type(ty)) ||
+            is_generic_record_type(map_value_type(ty)) ||
+            (is_array_type(map_value_type(ty)) &&
+             !is_opt_scalar_array_type(map_value_type(ty))) ||
             is_optional_enum_type(map_value_type(ty)) ||
             is_optional_record_type(map_value_type(ty), ctx) ||
             is_optional_fn_type(map_value_type(ty)) ||
@@ -543,7 +776,8 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
             (is_boxed_optional_type(map_value_type(ty), ctx) &&
                 is_tuple_type(optional_base(map_value_type(ty)))) ||
             is_optional_generic_record_type(map_value_type(ty),
-                ctx)) &&
+                ctx) ||
+            starts_with(map_suffix(ty, ctx), "optval_")) &&
             supported_type(ty, ctx) &&
             !contains_str(info.nested_map_types, ty) {
             info.nested_map_types = append(info.nested_map_types, ty)
@@ -551,7 +785,8 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
         collect_signature(ctx, map_value_type(ty))
         collect_signature(ctx, "[" + map_value_type(ty) + "]")
     } else if is_optional_generic_record_type(ty, ctx) {
-        if !contains_str(info.opt_record_types, ty) {
+        if !is_recursive_generic_optional(ty, ctx) &&
+            !contains_str(info.opt_record_types, ty) {
             info.opt_record_types = append(info.opt_record_types, ty)
         }
         collect_signature(ctx, optional_base(ty))

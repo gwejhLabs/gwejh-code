@@ -190,53 +190,97 @@ fn eq_value_expr(ty: str, left: str, right: str,
     return eq_code_in(ty, left, right, true, ctx)
 }
 
-// Helper cetak/equality per type declarations, mengikuti type
-// statis like native, plus varian array-nya.
+// Print, equality, and text helpers per declared type,
+// following the static type like native, plus array variants.
+// Depth forms bound a cyclic object reached through a
+// container exactly like the record helpers.
 fn emit_print_eq(name: str, ctx: EmitCtx) -> str {
     let ty = c_type(name, ctx)
     let out = ""
     if is_iface_type(name, ctx) {
-        out = out + "static __attribute__((unused)) void GwPrint_" +
-            name + "(" + ty + "obj) { (void)obj; printf(\"" + name +
-            "{}\"); }\n"
+        out = out + "static __attribute__((unused)) const char *" +
+            "GwStr_" + name + "_d(" + ty +
+            "obj, long long depth) { (void)obj; (void)depth; " +
+            "return \"" + name + "{}\"; }\n"
         out = out + "static __attribute__((unused)) int GwEq_" +
-            name + "(" + ty + "a, " + ty + "b) { (void)a; " +
-            "(void)b; return 1; }\n"
+            name + "_d(" + ty + "a, " + ty +
+            "b, long long depth) { (void)a; (void)b; " +
+            "(void)depth; return 1; }\n"
     } else {
-        out = out + "static __attribute__((unused)) void GwPrint_" +
-            name + "(" + ty + "obj) { printf(\"" + name + "{\"); "
         let entries = all_field_entries(name, ctx)
+        out = out + "static __attribute__((unused)) const char *" +
+            "GwStr_" + name + "_d(" + ty +
+            "obj, long long depth) { " +
+            "if (depth >= 64) return \"...\"; " +
+            "const char *out = \"" + name + "{\"; "
         for i in range(len(entries)) {
             let field = field_entry_name(entries[i])
-            if i > 0 { out = out + "printf(\", \"); " }
-            out = out + "printf(\"" + field + ": \"); " +
-                print_value_stmt(field_entry_type(entries[i]),
-                    "obj->" + field, ctx)
+            if i > 0 {
+                out = out + "out = gw_concat(out, \", \"); "
+            }
+            out = out + "out = gw_concat(out, \"" + field +
+                ": \"); out = gw_concat(out, " +
+                str_code_depth(field_entry_type(entries[i]),
+                    "obj->" + field, true, ctx) + "); "
         }
-        out = out + "printf(\"}\"); }\n"
+        out = out + "return gw_concat(out, \"}\"); }\n"
         out = out + "static __attribute__((unused)) int GwEq_" +
-            name + "(" + ty + "a, " + ty + "b) { return "
+            name + "_d(" + ty + "a, " + ty +
+            "b, long long depth) { if (a == b) return 1; " +
+            "if (depth > 127) { fprintf(stderr, \"R010 equality " +
+            "too deep (cyclic value?)\\n\"); exit(1); } return "
         if len(entries) == 0 {
             out = out + "1"
         }
         for i in range(len(entries)) {
             let field = field_entry_name(entries[i])
             if i > 0 { out = out + " && " }
-            out = out + eq_value_expr(field_entry_type(entries[i]),
-                "a->" + field, "b->" + field, ctx)
+            out = out + "(" + eq_code_depth(
+                field_entry_type(entries[i]), "a->" + field,
+                "b->" + field, ctx) + ")"
         }
         out = out + "; }\n"
     }
-    out = out + "static __attribute__((unused)) void GwPrintArr_" +
-        name + "(GwArrO a) { printf(\"[\"); " +
+    out = out + "static __attribute__((unused)) const char *GwStr_" +
+        name + "(" + ty + "obj) { return GwStr_" + name +
+        "_d(obj, 0); }\n"
+    out = out + "static __attribute__((unused)) void GwPrint_" +
+        name + "_d(" + ty + "obj, long long depth) { " +
+        "gw_print_str(GwStr_" + name + "_d(obj, depth)); }\n"
+    out = out + "static __attribute__((unused)) void GwPrint_" +
+        name + "(" + ty + "obj) { GwPrint_" + name +
+        "_d(obj, 0); }\n"
+    out = out + "static __attribute__((unused)) int GwEq_" + name +
+        "(" + ty + "a, " + ty + "b) { return GwEq_" + name +
+        "_d(a, b, 0); }\n"
+    out = out + "static __attribute__((unused)) const char *" +
+        "GwStrArr_" + name + "_d(GwArrO a, long long depth) { " +
+        "if (depth >= 64) return \"...\"; " +
+        "const char *out = \"[\"; " +
         "for (long long i = 0; i < a.len; i++) { " +
-        "if (i) printf(\", \"); GwPrint_" + name + "((" + ty +
-        ")a.data[i]); } printf(\"]\"); }\n"
+        "if (i) out = gw_concat(out, \", \"); " +
+        "out = gw_concat(out, GwStr_" + name + "_d((" + ty +
+        ")a.data[i], depth + 1)); } " +
+        "return gw_concat(out, \"]\"); }\n"
+    out = out + "static __attribute__((unused)) const char *" +
+        "GwStrArr_" + name + "(GwArrO a) { return GwStrArr_" +
+        name + "_d(a, 0); }\n"
+    out = out + "static __attribute__((unused)) void GwPrintArr_" +
+        name + "_d(GwArrO a, long long depth) { " +
+        "gw_print_str(GwStrArr_" + name + "_d(a, depth)); }\n"
+    out = out + "static __attribute__((unused)) void GwPrintArr_" +
+        name + "(GwArrO a) { GwPrintArr_" + name + "_d(a, 0); }\n"
     out = out + "static __attribute__((unused)) int GwEqArr_" +
-        name + "(GwArrO a, GwArrO b) { if (a.len != b.len) " +
-        "return 0; for (long long i = 0; i < a.len; i++) " +
-        "if (!GwEq_" + name + "((" + ty + ")a.data[i], (" + ty +
-        ")b.data[i])) return 0; return 1; }\n"
+        name + "_d(GwArrO a, GwArrO b, long long depth) { " +
+        "if (depth > 127) { fprintf(stderr, \"R010 equality " +
+        "too deep (cyclic value?)\\n\"); exit(1); } " +
+        "if (a.len != b.len) return 0; " +
+        "for (long long i = 0; i < a.len; i++) " +
+        "if (!GwEq_" + name + "_d((" + ty + ")a.data[i], (" + ty +
+        ")b.data[i], depth + 1)) return 0; return 1; }\n"
+    out = out + "static __attribute__((unused)) int GwEqArr_" +
+        name + "(GwArrO a, GwArrO b) { return GwEqArr_" + name +
+        "_d(a, b, 0); }\n"
     return out
 }
 
@@ -285,13 +329,31 @@ fn emit_object_declarations(ctx: EmitCtx) -> str {
                 name + "(GwArrO a);\n"
             out = out + "static __attribute__((unused)) int GwEqArr_" +
                 name + "(GwArrO a, GwArrO b);\n"
+            out = out + "static __attribute__((unused)) void GwPrint_" +
+                name + "_d(" + ty + "obj, long long depth);\n"
+            out = out + "static __attribute__((unused)) int GwEq_" +
+                name + "_d(" + ty + "a, " + ty +
+                "b, long long depth);\n"
+            out = out + "static __attribute__((unused)) const char *" +
+                "GwStr_" + name + "(" + ty + "obj);\n"
+            out = out + "static __attribute__((unused)) const char *" +
+                "GwStr_" + name + "_d(" + ty +
+                "obj, long long depth);\n"
+            out = out + "static __attribute__((unused)) void GwPrintArr_" +
+                name + "_d(GwArrO a, long long depth);\n"
+            out = out + "static __attribute__((unused)) int GwEqArr_" +
+                name + "_d(GwArrO a, GwArrO b, long long depth);\n"
+            out = out + "static __attribute__((unused)) const char *" +
+                "GwStrArr_" + name + "(GwArrO a);\n"
+            out = out + "static __attribute__((unused)) const char *" +
+                "GwStrArr_" + name + "_d(GwArrO a, long long depth);\n"
         }
     }
     for name in ctx.decl_order {
         out = out + emit_print_eq(name, ctx)
     }
     for name in ctx.decl_order {
-        out = out + map_helpers("obj_" + name, "GwMapObj_" + name,
+        out = out + map_helpers(ctx, "", "obj_" + name, "GwMapObj_" + name,
             c_type(name, ctx), "GwArrO")
     }
     return out

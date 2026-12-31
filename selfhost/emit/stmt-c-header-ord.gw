@@ -221,9 +221,18 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
             str_expr_code(elem, "a.data[i]", ctx) + ");\n    }\n" +
             "    return gw_concat(out, \"]\");\n}\n"
     }
+    out = out + "static __attribute__((unused)) const char *" +
+        "gw_str_arr_bytes(GwArrBytes a) {\n" +
+        "    const char *out = \"[\";\n" +
+        "    for (long long i = 0; i < a.len; i++) {\n" +
+        "        if (i) out = gw_concat(out, \", \");\n" +
+        "        out = gw_concat(out, gw_bytes_hex(a.data[i]));\n" +
+        "    }\n    return gw_concat(out, \"]\");\n}\n"
+    out = out + "static __attribute__((unused)) void " +
+        "gw_print_arr_bytes(GwArrBytes a) { gw_print_bytes(a); }\n"
     out = out + enum_name_helpers(ctx.enums)
     for enum_name in map_keys(ctx.enums) {
-        out = out + map_helpers("enum_" + enum_name,
+        out = out + map_helpers(ctx, "", "enum_" + enum_name,
             "GwMapEnum_" + enum_name, "long long", "GwArrI")
     }
     // Map equality prototypes first: a tuple or result-box
@@ -237,40 +246,31 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
         let value = map_value_type(ty)
         if is_result_type(value) &&
             !is_scalar_result_type(value) {
-            out = out + "static __attribute__((unused)) int " +
-                "gw_eq_resbox_" + type_mangle(value) +
-                "(GwResBox *a, GwResBox *b) { return " +
-                eq_code(value, "a", "b", ctx) + "; }\n"
-            out = out + "static __attribute__((unused)) void " +
-                "gw_print_resbox_" + type_mangle(value) +
-                "(GwResBox *v) { " +
-                print_code_in(value, "v", true, ctx) + "}\n"
-            out = out + "static __attribute__((unused)) " +
-                "const char *gw_str_resbox_" + type_mangle(value) +
-                "(GwResBox *v) { return " +
-                str_expr_code_in(value, "v", true, ctx) + "; }\n"
+            if needs_complete_type(value, ctx) {
+                out = out + "static __attribute__((unused)) int " +
+                    "gw_eq_resbox_" + type_mangle(value) +
+                    "(GwResBox *a, GwResBox *b);\n"
+                out = out + "static __attribute__((unused)) void " +
+                    "gw_print_resbox_" + type_mangle(value) +
+                    "(GwResBox *v);\n"
+                out = out + "static __attribute__((unused)) " +
+                    "const char *gw_str_resbox_" +
+                    type_mangle(value) + "(GwResBox *v);\n"
+            } else {
+                out = out + resbox_helper_defs(value, ctx)
+            }
         }
     }
-    // Tuple structs registered while emitting, plus their text form.
+    // Tuple text/equality helpers. A tuple holding a generic
+    // record by value is completed after the generic record
+    // typedefs, so its helpers are defined there too
+    // (container_late_helpers); the prototypes in this header
+    // cover earlier callers.
     for ty in ctx.info.tuple_types {
         out = out + nested_helper_protos(ty, ctx)
-        let elems = tuple_elems(ty)
-        out = out + "static __attribute__((unused)) const char *gw_str_" +
-            tuple_c_name(ty) + "(" + tuple_c_name(ty) + " v) {\n" +
-            "    const char *out = \"(\";\n"
-        for i in range(len(elems)) {
-            if i > 0 {
-                out = out + "    out = gw_concat(out, \", \");\n"
-            }
-            out = out + "    out = gw_concat(out, " +
-                str_expr_code_in(elems[i], "v.f" + str(i), true, ctx) +
-                ");\n"
+        if !needs_complete_type(ty, ctx) {
+            out = out + tuple_helper_defs(ty, ctx)
         }
-        out = out + "    return gw_concat(out, \")\");\n}\n"
-        out = out + "static __attribute__((unused)) int gw_eq_" +
-            tuple_c_name(ty) + "(" + tuple_c_name(ty) + " a, " +
-            tuple_c_name(ty) + " b) { return " +
-            eq_code_in(ty, "a", "b", true, ctx) + "; }\n"
     }
     return out
 }

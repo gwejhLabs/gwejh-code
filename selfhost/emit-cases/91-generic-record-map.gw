@@ -1,0 +1,26 @@
+// Generic records as map values: literal, lookup, assignment,
+// map_get, map_values, map_merge, map_has, map_del, equality,
+// print, str, and assignment through a map element place.
+record Box[T] { value: T }
+let m: {str: Box[int]} = {"a": Box[int]{value: 4},
+    "b": Box[int]{value: 5}}
+print(m, m["a"].value, len(m))
+print(str(m))
+print(map_has(m, "a"), map_has(m, "z"))
+print(map_get(m, "z", Box[int]{value: 9}).value)
+print(map_values(m))
+for k in m { print(k, m[k].value) }
+m["c"] = Box[int]{value: 6}
+print(m, len(m))
+let merged = map_merge(m, {"b": Box[int]{value: 50},
+    "d": Box[int]{value: 7}})
+print(merged)
+print(map_del(merged, "d"), len(merged), merged)
+print(m == {"a": Box[int]{value: 4}, "b": Box[int]{value: 5},
+    "c": Box[int]{value: 6}})
+print(m == merged)
+m["a"].value = 40
+m["b"].value += 1
+print(m)
+let listed: [{str: Box[int]}] = [m]
+print(listed, listed[0]["c"].value)

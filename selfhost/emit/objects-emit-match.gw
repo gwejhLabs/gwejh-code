@@ -463,6 +463,10 @@ fn ffi_type_error(ty: str, ctx: EmitCtx, seen: [str]) -> str {
         return ""
     }
     if is_generic_record_type(ty) {
+        if is_recursive_generic_record_type(ty, ctx) {
+            return "recursive generic record " + ty +
+                " cannot cross FFI by value in the emit subset"
+        }
         // Native allows a concrete generic instantiation as a
         // parameter (or nested in a plain record) only when
         // every substituted field is an FFI scalar; a nested

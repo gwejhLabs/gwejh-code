@@ -22,41 +22,13 @@ fn nested_map_protos(ctx: EmitCtx, record_names: [str]) -> str {
             c_type(name, ctx), "GwArrO")
     }
     for ty in ctx.info.nested_map_types {
-        if is_optional_generic_record_type(map_value_type(ty),
-            ctx) {
-            // Its map struct is typedef'd with the helpers,
-            // after the generic record typedefs; no header
-            // prototype can name it yet.
-            continue
-        }
-        if is_scalar_array_type(map_value_type(ty)) ||
-            is_optional_enum_type(map_value_type(ty)) ||
-            is_optional_fn_type(map_value_type(ty)) ||
-            is_tuple_type(map_value_type(ty)) ||
-            is_fn_type(map_value_type(ty)) ||
-            (is_boxed_optional_type(map_value_type(ty), ctx) &&
-                is_tuple_type(optional_base(map_value_type(ty)))) ||
-            is_optional_record_type(map_value_type(ty), ctx) {
-            out = out + map_protos(map_suffix(ty, ctx),
-                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
-                c_type("[" + map_value_type(ty) + "]", ctx))
-        } else if is_future_type(map_value_type(ty)) ||
-            is_channel_type(map_value_type(ty)) ||
-            (is_array_type(map_value_type(ty)) &&
-             (is_future_type(elem_type(map_value_type(ty))) ||
-              is_channel_type(elem_type(map_value_type(ty))))) ||
-            (is_any_optional_type(map_value_type(ty), ctx) &&
-             (is_future_type(optional_base(map_value_type(ty))) ||
-              is_channel_type(optional_base(map_value_type(ty))))) ||
-            is_tuple_type(map_value_type(ty)) ||
-            (is_result_type(map_value_type(ty)) &&
-             !is_scalar_result_type(map_value_type(ty))) {
-            out = out + map_protos(map_suffix(ty, ctx),
-                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
-                c_type("[" + map_value_type(ty) + "]", ctx))
-        } else {
+        if is_map_type(map_value_type(ty)) {
             out = out + map_protos(map_suffix(ty, ctx),
                 "GwMapNested", "void *", "GwArrMap")
+        } else {
+            out = out + map_protos(map_suffix(ty, ctx),
+                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
+                c_type("[" + map_value_type(ty) + "]", ctx))
         }
     }
     for ty in ctx.info.map_array_types {
@@ -93,48 +65,15 @@ fn nested_map_protos(ctx: EmitCtx, record_names: [str]) -> str {
 fn nested_map_helpers(ctx: EmitCtx) -> str {
     let out = ""
     for ty in sorted_by_length(ctx.info.nested_map_types) {
-        if is_optional_generic_record_type(map_value_type(ty),
-            ctx) {
-            let base = optional_base(map_value_type(ty))
-            out = out + "typedef struct GwMapOptRec_" +
-                mangle_type(base) + " { const char **keys; " +
-                "GwOptRec_" + mangle_type(base) + " *vals; " +
-                "long long len; long long cap; long long *slots; long long slot_cap; } *GwMapOptRec_" +
-                mangle_type(base) + ";\n"
-            out = out + "typedef struct { GwOptRec_" +
-                mangle_type(base) + " *data; long long len; } " +
-                "GwArrOptRec_" + mangle_type(base) + ";\n"
-            out = out + map_helpers(map_suffix(ty, ctx),
-                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
-                c_type("[" + map_value_type(ty) + "]", ctx))
-        } else if is_scalar_array_type(map_value_type(ty)) ||
-            is_optional_enum_type(map_value_type(ty)) ||
-            is_optional_fn_type(map_value_type(ty)) ||
-            is_tuple_type(map_value_type(ty)) ||
-            is_fn_type(map_value_type(ty)) ||
-            (is_boxed_optional_type(map_value_type(ty), ctx) &&
-                is_tuple_type(optional_base(map_value_type(ty)))) ||
-            is_optional_record_type(map_value_type(ty), ctx) {
-            out = out + map_helpers(map_suffix(ty, ctx),
-                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
-                c_type("[" + map_value_type(ty) + "]", ctx))
-        } else if is_future_type(map_value_type(ty)) ||
-            is_channel_type(map_value_type(ty)) ||
-            (is_array_type(map_value_type(ty)) &&
-             (is_future_type(elem_type(map_value_type(ty))) ||
-              is_channel_type(elem_type(map_value_type(ty))))) ||
-            (is_any_optional_type(map_value_type(ty), ctx) &&
-             (is_future_type(optional_base(map_value_type(ty))) ||
-              is_channel_type(optional_base(map_value_type(ty))))) ||
-            is_tuple_type(map_value_type(ty)) ||
-            (is_result_type(map_value_type(ty)) &&
-             !is_scalar_result_type(map_value_type(ty))) {
-            out = out + map_helpers(map_suffix(ty, ctx),
-                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
-                c_type("[" + map_value_type(ty) + "]", ctx))
-        } else {
-            out = out + map_helpers(map_suffix(ty, ctx),
+        if is_map_type(map_value_type(ty)) {
+            out = out + map_helpers(ctx, map_value_type(ty),
+                map_suffix(ty, ctx),
                 "GwMapNested", "void *", "GwArrMap")
+        } else {
+            out = out + map_helpers(ctx, map_value_type(ty),
+                map_suffix(ty, ctx),
+                c_type(ty, ctx), c_type(map_value_type(ty), ctx),
+                c_type("[" + map_value_type(ty) + "]", ctx))
         }
     }
     for ty in sorted_by_length(ctx.info.map_array_types) {
@@ -184,7 +123,16 @@ fn collect_declared_types(ctx: EmitCtx, record_names: [str],
             collect_signature(ctx, field_entry_type(entry))
         }
     }
-    for key in ctx.mono.queue {
+    for name in map_keys(ctx.const_types) {
+        collect_signature(ctx, ctx.const_types[name])
+    }
+    // Collecting a generic field can register a new generic
+    // instantiation whose own fields name further containers,
+    // so sweep until the queue stops growing.
+    let swept = 0
+    while swept < len(ctx.mono.queue) {
+        let key = ctx.mono.queue[swept]
+        swept += 1
         let parts = split(key, "|")
         if parts[0] != "record" { continue }
         let subst = zip_subst(

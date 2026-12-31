@@ -1,0 +1,22 @@
+// Generic records inside tuples, tuples holding arrays and
+// maps of generic records, and arrays of such tuples.
+record Box[T] { value: T }
+let pair: (Box[int], str) = (Box[int]{value: 3}, "x")
+print(pair, pair[0].value, pair[1])
+print(str(pair))
+let same = pair
+print(pair == same)
+let other: (Box[int], str) = (Box[int]{value: 3}, "x")
+print(pair == other)
+let pairs = [pair, other]
+print(pairs, pairs[1][0].value, len(pairs))
+print(pair in pairs, other in pairs)
+let nested: ([Box[int]], {str: Box[int]}) =
+    ([Box[int]{value: 4}], {"a": Box[int]{value: 5}})
+print(nested[0], nested[1], nested[0][0].value,
+    nested[1]["a"].value)
+let maybe = first_opt([pair])
+print(is_none(maybe))
+if let p = maybe { print(p[0].value, p[1]) }
+pair[0].value = 30
+print(pair)

@@ -317,10 +317,12 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         let ty = node_type(node.kids[0], ctx)
         if is_array_type(want) && ty == "[]" { ty = want }
         if name == "sort" && is_array_type(ty) &&
-            (is_record_type(elem_type(ty), ctx) ||
-                is_fn_type(elem_type(ty)) ||
-                is_map_type(elem_type(ty))) {
-            return emit_fail("sort for array record/fn/map")
+            !is_scalar_type(elem_type(ty)) &&
+            !is_enum_type(elem_type(ty)) {
+            // Native sort only orders scalar and enum arrays;
+            // reject the rest clearly instead of naming a sort
+            // helper that does not exist.
+            return emit_fail("sort for array of " + elem_type(ty))
         }
         if !is_array_type(ty) || !supported_type(ty, ctx) ||
             !kind_fits(ty, node.kids[0], ctx) {
@@ -480,6 +482,10 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         if is_enum_type(ty) {
             return "gw_enum_name_" + enum_name_of(ty) + "(" +
+                emit_expr(node.kids[0], ctx) + ")"
+        }
+        if is_object_type(ty, ctx) {
+            return "GwStr_" + ty + "(" +
                 emit_expr(node.kids[0], ctx) + ")"
         }
         if ty == "ok" { ty = inferred_result_type(node.kids[0], ctx) }

@@ -77,8 +77,26 @@ fn map_suffix(ty: str, ctx: EmitCtx) -> str {
     if is_optional_record_type(value, ctx) {
         return "optrec_" + optional_base(value)
     }
+    if is_recursive_generic_optional(value, ctx) {
+        return "optgenptr_" + mangle_type(optional_base(value))
+    }
     if is_optional_generic_record_type(value, ctx) {
         return "optgen_" + mangle_type(optional_base(value))
+    }
+    if is_generic_record_type(value) {
+        return "gen_" + mangle_type(value)
+    }
+    if is_array_type(value) && is_object_type(elem_type(value), ctx) {
+        return "arr_obj_" + elem_type(value)
+    }
+    if is_array_type(value) && is_enum_type(elem_type(value)) {
+        return "arr_i"
+    }
+    if is_array_type(value) && !is_scalar_array_type(value) &&
+        !is_opt_scalar_array_type(value) &&
+        !is_future_type(elem_type(value)) &&
+        !is_channel_type(elem_type(value)) {
+        return "arr_" + arr_suffix(value, ctx)
     }
     if is_optional_fn_type(value) {
         return "optfn_" + type_mangle(optional_base(value))
@@ -106,6 +124,9 @@ fn map_suffix(ty: str, ctx: EmitCtx) -> str {
         if base == "str" { return "res_s" }
         if base == "bool" { return "res_b" }
         return "res_f"
+    }
+    if is_any_optional_type(value, ctx) {
+        return "optval_" + type_mangle(value)
     }
     return "f"
 }
@@ -283,11 +304,43 @@ fn emit_call3(helper: str, a_node: Node, a_ty: str, b_node: Node,
         tc + "); })"
 }
 
-// Target assign: variable, or field record from basis apa pun
-// (variable, field nested, index array record, result function).
-// Basis materialized once to temporary so that side effects
-// not run twice and alias still points to record that same.
-// Assign to element array rejected: array immutable, like native.
+// Whether a node names a place whose storage persists: a
+// variable, a field of a plain/object record (pointer base), a
+// field of a generic record or tuple in a place, or an array
+// or map element (the element storage is shared even though
+// the container struct is copied). Assignment through a
+// temporary generic record or tuple would mutate a copy, so
+// it is rejected clearly instead.
+fn is_place_node(node: Node, ctx: EmitCtx) -> bool {
+    if node.kind == "var" { return true }
+    if node.kind == "index" {
+        let bt = node_type(node.kids[0], ctx)
+        if is_tuple_type(bt) {
+            return is_place_node(node.kids[0], ctx)
+        }
+        return is_array_type(bt) || is_map_type(bt)
+    }
+    if node.kind == "field" {
+        let bt = node_type(node.kids[0], ctx)
+        if is_record_type(bt, ctx) || is_object_record_type(bt, ctx) ||
+            bt == "Json" {
+            return true
+        }
+        if is_generic_record_type(bt) || is_tuple_type(bt) {
+            return is_place_node(node.kids[0], ctx)
+        }
+    }
+    return false
+}
+
+// Assignment target: a variable, a record/object/tuple field,
+// or a container element reached through a field assignment
+// (xs[0].value, m["a"].value, p.0.value). Bases materialize
+// once into temporaries so side effects run once and the place
+// still points at the shared element storage. Direct element
+// assignment stays rejected in emit_index_assign: arrays are
+// immutable, like native, and map element assignment goes
+// through the map helpers there.
 fn emit_assign_target(node: Node, ctx: EmitCtx) -> Lval {
     if node.kind == "var" {
         let name = node_rest(node)
@@ -297,10 +350,80 @@ fn emit_assign_target(node: Node, ctx: EmitCtx) -> Lval {
         return Lval{ty: ctx.var_types[name], prefix: "",
             code: lhs_of(ctx, name)}
     }
+    if node.kind == "index" {
+        let base = node.kids[0]
+        let bt = node_type(base, ctx)
+        if is_tuple_type(bt) {
+            if node.kids[1].kind != "int" {
+                emit_fail("assign through tuple index of type " + bt)
+            }
+            let idx = int(node_rest(node.kids[1]))
+            let elems = tuple_elems(bt)
+            if idx < 0 || idx >= len(elems) {
+                emit_fail("tuple " + bt + " has no element " +
+                    str(idx))
+            }
+            if !is_place_node(base, ctx) {
+                emit_fail("assign through a temporary tuple")
+            }
+            let inner = emit_assign_target(base, ctx)
+            return Lval{ty: elems[idx], prefix: inner.prefix,
+                code: "(" + inner.code + ").f" + str(idx)}
+        }
+        if is_array_type(bt) && supported_type(bt, ctx) {
+            let arr_tmp = fresh(ctx, "a")
+            let idx_tmp = fresh(ctx, "i")
+            let prefix = decl_of(bt, arr_tmp, ctx) + " = " +
+                emit_expr_want(base, ctx, bt) + ";\n" +
+                "long long " + idx_tmp + " = " +
+                emit_expr_want(node.kids[1], ctx, "int") + ";\n"
+            return Lval{ty: elem_type(bt), prefix: prefix,
+                code: arr_tmp + ".data[gw_bounds(" + arr_tmp +
+                    ".len, " + idx_tmp + ")]"}
+        }
+        if is_map_type(bt) && supported_type(bt, ctx) {
+            let map_tmp = fresh(ctx, "m")
+            let key_tmp = fresh(ctx, "k")
+            let pos_tmp = fresh(ctx, "p")
+            let prefix = decl_of(bt, map_tmp, ctx) + " = " +
+                emit_expr_want(base, ctx, bt) + ";\n" +
+                "const char *" + key_tmp + " = " +
+                emit_expr_want(node.kids[1], ctx, "str") + ";\n" +
+                "long long " + pos_tmp + " = gw_map_find_" +
+                map_suffix(bt, ctx) + "(" + map_tmp + ", " +
+                key_tmp + ");\n" +
+                "if (" + pos_tmp + " < 0) { fprintf(stderr, " +
+                "\"map has no key '%s'\\n\", " + key_tmp +
+                "); exit(1); }\n"
+            return Lval{ty: map_value_type(bt), prefix: prefix,
+                code: map_tmp + "->vals[" + pos_tmp + "]"}
+        }
+        emit_fail("assign through index of type " + bt)
+    }
     if node.kind == "field" {
         let base = node.kids[0]
         let bt = node_type(base, ctx)
         let fname = node_rest(node)
+        if is_tuple_type(bt) {
+            let elems = tuple_elems(bt)
+            let idx = -1
+            let numeric = len(fname) > 0
+            for i in range(len(fname)) {
+                let code = bytes(substr(fname, i, i + 1))[0]
+                if code < 48 || code > 57 { numeric = false }
+            }
+            if numeric { idx = int(fname) }
+            if idx < 0 || idx >= len(elems) {
+                emit_fail("tuple " + bt + " has no field " + fname)
+            }
+            if !is_place_node(base, ctx) {
+                emit_fail("assign field ." + fname +
+                    " through a temporary tuple")
+            }
+            let inner = emit_assign_target(base, ctx)
+            return Lval{ty: elems[idx], prefix: inner.prefix,
+                code: "(" + inner.code + ").f" + str(idx)}
+        }
         if is_generic_record_type(bt) {
             let pattern = field_pattern(
                 ctx.mono.record_sigs[bracket_base(bt)], fname)
@@ -311,13 +434,20 @@ fn emit_assign_target(node: Node, ctx: EmitCtx) -> Lval {
             let gfty = subst_type(pattern,
                 receiver_subst(bt, ctx.mono))
             register_record_type(ctx.mono, bt)
+            collect_signature(ctx, gfty)
+            let sep = is_recursive_generic_record_type(bt, ctx) ?
+                "->" : "."
             if base.kind == "var" {
                 return Lval{ty: gfty, prefix: "",
-                    code: lhs_of(ctx, node_rest(base)) + "." + fname}
+                    code: lhs_of(ctx, node_rest(base)) + sep + fname}
+            }
+            if !is_place_node(base, ctx) {
+                emit_fail("assign field ." + fname +
+                    " through a temporary " + bt)
             }
             let inner = emit_assign_target(base, ctx)
             return Lval{ty: gfty, prefix: inner.prefix,
-                code: inner.code + "." + fname}
+                code: "(" + inner.code + ")" + sep + fname}
         }
         if is_object_record_type(bt, ctx) {
             let ofty = field_type_of(bt, fname, ctx)
@@ -356,10 +486,6 @@ fn emit_assign_target(node: Node, ctx: EmitCtx) -> Lval {
             emit_expr_want(base, ctx, bt) + ";\n"
         return Lval{ty: fty, prefix: prefix,
             code: tmp + "->f_" + fname}
-    }
-    if node.kind == "index" {
-        emit_fail("assign to element array (array immutable, " +
-            "use append then assign the result)")
     }
     emit_fail("assign to target " + node.kind)
     return Lval{ty: "", prefix: "", code: ""}
@@ -532,8 +658,24 @@ fn buf_value_at(ty: str, expr: str, depth: str, ctx: EmitCtx,
     if is_optional_record_type(ty, ctx) {
         return "if (" + expr + ") { gw_buf_puts(b, \"[\"); " +
             "gw_buf_rec_" + optional_base(ty) + "(b, " + expr +
-            ", " + depth + "); gw_buf_puts(b, \"]\"); } else { " +
+            ", (" + depth + " + 1)); gw_buf_puts(b, \"]\"); } else { " +
             "gw_buf_puts(b, \"[]\"); } "
+    }
+    if is_generic_record_type(ty) && supported_type(ty, ctx) {
+        return "gw_buf_puts(b, gw_str_rec_" + mangle_type(ty) +
+            "(" + expr + ", " + depth + ")); "
+    }
+    if is_optional_generic_record_type(ty, ctx) {
+        return "if (" + optional_has_code(ty, expr, ctx) +
+            ") { gw_buf_puts(b, \"[\"); gw_buf_puts(b, " +
+            "gw_str_rec_" + mangle_type(optional_base(ty)) + "(" +
+            optional_val_code(ty, expr, ctx) + ", (" + depth +
+            " + 1))); gw_buf_puts(b, \"]\"); } else { " +
+            "gw_buf_puts(b, \"[]\"); } "
+    }
+    if is_object_type(ty, ctx) {
+        return "gw_buf_puts(b, GwStr_" + ty + "_d(" + expr +
+            ", " + depth + ")); "
     }
     if is_map_type(ty) && supported_type(ty, ctx) {
         return "gw_buf_puts(b, gw_map_str_" + map_suffix(ty, ctx) +

@@ -1,0 +1,48 @@
+// Container interactions: generic, plain, and object record
+// fields holding containers of generic records; function,
+// lambda, and generic function values over those containers;
+// optional generic records in containers.
+record Box[T] { value: T }
+record Wrap[T] { items: [Box[T]], table: {str: Box[T]},
+    pair: (Box[T], str) }
+let w = Wrap[int]{items: [Box[int]{value: 1}],
+    table: {"a": Box[int]{value: 2}},
+    pair: (Box[int]{value: 3}, "x")}
+print(w)
+print(w.items[0].value, w.table["a"].value, w.pair[0].value)
+record Holder { items: [Box[int]], table: {str: Box[int]},
+    pair: (Box[int], str) }
+let h = Holder{items: w.items, table: w.table, pair: w.pair}
+print(h, h.items[0].value)
+record Animal { label: str }
+record Dog extends Animal { boxes: [Box[int]] }
+let dog = Dog{label: "rex", boxes: [Box[int]{value: 4}]}
+print(dog, dog.boxes[0].value)
+print(str(dog))
+fn total(xs: [Box[int]]) -> int {
+    let total_value = 0
+    for x in xs { total_value += x.value }
+    return total_value
+}
+print(total(w.items))
+let pick = fn(m: {str: Box[int]}) -> int = m["a"].value
+print(pick(w.table))
+fn first[T](xs: [T]) -> T { return xs[0] }
+print(first(w.items).value)
+fn ident[T](x: T) -> T { return x }
+print(ident(w.pair)[1])
+fn lookup[T](m: {str: T}, key: str) -> T { return m[key] }
+print(lookup(w.table, "a").value)
+let maybe: [Box[int]?] = [Box[int]{value: 5}, none]
+print(maybe, maybe[0]?.value, is_none(maybe[1]))
+let maybe_map: {str: Box[int]?} = {"a": Box[int]{value: 6},
+    "b": none}
+print(maybe_map, maybe_map["a"]?.value)
+let maybe_pair: (Box[int]?, str) =
+    (first_opt([Box[int]{value: 7}]), "y")
+print(maybe_pair, maybe_pair[0]?.value)
+let apply: fn(Box[int]) -> int = fn(b: Box[int]) -> int = b.value
+print(apply(Box[int]{value: 8}))
+let makers: [fn() -> Box[int]] = [fn() -> Box[int] =
+    Box[int]{value: 9}]
+print(makers[0]().value)

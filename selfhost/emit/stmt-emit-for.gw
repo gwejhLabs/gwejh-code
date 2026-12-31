@@ -344,9 +344,9 @@ fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
                 "_d(a.data[i], b.data[i], depth + 1)" :
         starts_with(sfx, "arr_") ?
             "!gw_eq_rec_" + substr(sfx, 4, len(sfx)) +
-                "(a.data[i], b.data[i])" :
+                "_d(a.data[i], b.data[i], depth + 1)" :
             "a.data[i] != b.data[i]"
-    if starts_with(sfx, "maparr_") {
+    if starts_with(sfx, "maparr_") || starts_with(sfx, "arr_") {
         out = out + "static __attribute__((unused)) int gw_eq_" + sfx +
             "_d(" + arr + " a, " + arr + " b, long long depth) { " +
             "if (depth > 127) { fprintf(stderr, \"R010 equality " +
@@ -420,12 +420,12 @@ fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
             "_d(a.data[i], depth + 1);"
     } else if starts_with(sfx, "arr_") {
         print_elem = "gw_print_str(gw_str_rec_" +
-            substr(sfx, 4, len(sfx)) + "(a.data[i], 0));"
+            substr(sfx, 4, len(sfx)) + "(a.data[i], depth + 1));"
     } else {
         print_elem = "{ char buf[64]; printf(\"%s\", " +
             "gw_fmt_float(a.data[i], buf)); }"
     }
-    if starts_with(sfx, "maparr_") {
+    if starts_with(sfx, "maparr_") || starts_with(sfx, "arr_") {
         out = out + "static __attribute__((unused)) void gw_print_" +
             sfx + "_d(" + arr + " a, long long depth) { " +
             "if (depth >= 64) { printf(\"...\"); return; } " +

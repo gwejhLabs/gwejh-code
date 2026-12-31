@@ -1,0 +1,21 @@
+// Nested arrays of plain and generic records, including
+// assignment through nested element places.
+record Item { n: int }
+let grid: [[Item]] = [[Item{n: 1}, Item{n: 2}], [Item{n: 3}]]
+print(grid, grid[0][1].n, len(grid), len(grid[0]))
+print(str(grid))
+print(append(grid, [Item{n: 4}]))
+print(concat(grid, [[Item{n: 5}]]))
+print(reverse(grid), slice(grid, 1, 2))
+print(grid == [[Item{n: 1}, Item{n: 2}], [Item{n: 3}]])
+print([Item{n: 3}] in grid)
+grid[0][0].n = 10
+print(grid)
+record Box[T] { value: T }
+let boxes: [[Box[int]]] = [[Box[int]{value: 1}],
+    [Box[int]{value: 2}, Box[int]{value: 3}]]
+print(boxes, boxes[1][1].value)
+boxes[1][0].value = 20
+print(boxes)
+let deep: [[[Item]]] = [grid]
+print(deep[0][1][0].n, len(deep))
