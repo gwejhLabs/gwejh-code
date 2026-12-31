@@ -64,11 +64,11 @@ const PLATFORM_NOTE: &str =
      work; run/build/test/eval need Linux or macOS (E_BUILD).";
 
 const HELP: &str = "Gwejh Code
-  gw check FILE [--json] [--lib]        check a program or functions only
-  gw run FILE [-- ARGS...]              compile and run with program args
+  gw check FILE [--json] [--lib] [--strict-effects]  check a program or functions only
+  gw run FILE [--strict-effects] [-- ARGS...]  compile and run with program args
   gw test FILE                          run a test file (assert failures exit nonzero)
   gw eval '1 + 2'                       run a snippet, print its last value
-  gw build FILE [-o PATH] [--release] [--target aarch64]  build a standalone binary
+  gw build FILE [-o PATH] [--release] [--target aarch64] [--strict-effects]  build a standalone binary
   gw fmt FILE [--check]                 format a file in place (or check)
   gw lsp                                language server over stdio
   gw pkg init|search [QUERY]|add NAME [SOURCE [VER]]|install|verify|list  packages
@@ -234,6 +234,7 @@ fn cli() -> Result<u8, String> {
     let mut target: Option<String> = None;
     let mut json = false;
     let mut library = false;
+    let mut strict_effects = false;
     let mut program_args: Vec<OsString> = Vec::new();
     let mut args = rest.into_iter();
     while let Some(arg) = args.next() {
@@ -252,6 +253,12 @@ fn cli() -> Result<u8, String> {
             }
             Some("--json") if action == "check" && !json => json = true,
             Some("--lib") if action == "check" && !library => library = true,
+            Some("--strict-effects")
+                if matches!(action.as_str(), "check" | "build" | "run")
+                    && !strict_effects =>
+            {
+                strict_effects = true
+            }
             _ if action == "fuzz" && input.is_some() && program_args.is_empty() => { program_args.push(arg); }
             _ if input.is_none()
                 && (action == "eval"
@@ -379,7 +386,9 @@ fn cli() -> Result<u8, String> {
     // file name is part of the material: it is embedded in runtime
     // diagnostics, so the same source under another name must not hit.
     let cache_material = if matches!(action.as_str(), "run" | "build" | "test") && !is_stdin && target.is_none() {
-        import_material(&base_dir, &source).map(|material| format!("{file}\0{material}"))
+        import_material(&base_dir, &source).map(|material| {
+            format!("{file}\0strict-effects={strict_effects}\0{material}")
+        })
     } else { None };
     if let Some(material) = &cache_material {
         if let Some(cached) = backend::cli_cache_lookup(material, release) {
@@ -420,8 +429,18 @@ fn cli() -> Result<u8, String> {
     }
     if env::var_os("GW_TIMING").is_some() { write_stderr(&format!("load {:?}\n", t0.elapsed())); }
     let t1 = std::time::Instant::now();
-    let types = check::check(&functions, &loaded.records, &loaded.enums, &loaded.consts, &loaded.externs)
-        .map_err(|e| diagnostic::render_map(&loaded.map, e, json))?;
+    let types = check::check_with_options(
+        &functions,
+        &loaded.records,
+        &loaded.enums,
+        &loaded.consts,
+        &loaded.externs,
+        &check::CheckOptions {
+            strict_effects,
+            exempt_fns: loaded.std_fns.clone(),
+        },
+    )
+    .map_err(|e| diagnostic::render_map(&loaded.map, e, json))?;
     if action == "check" {
         if json {
             write_stdout("{\"ok\":true}\n")?;
@@ -471,6 +490,10 @@ fn cli() -> Result<u8, String> {
 
 struct Loaded {
     functions: Vec<syntax::Function>,
+    /// Function names that came from std: modules. Strict
+    /// effects does not hold library bodies to a needs
+    /// declaration; callers are charged the inferred effects.
+    std_fns: std::collections::HashSet<String>,
     records: Vec<syntax::RecordDecl>,
     enums: Vec<syntax::EnumDecl>,
     consts: Vec<syntax::ConstDecl>,
@@ -3988,9 +4011,11 @@ fn load_program(
         dir: PathBuf,
         entry: bool,
         import_pos: usize,
+        std: bool,
     }
     let mut map = diagnostic::SourceMap::default();
     let mut functions = Vec::new();
+    let mut std_fns = std::collections::HashSet::new();
     let mut records = Vec::new();
     let mut enums = Vec::new();
     let mut consts = Vec::new();
@@ -4003,6 +4028,7 @@ fn load_program(
         dir: base_dir.to_path_buf(),
         entry: true,
         import_pos: 0,
+        std: false,
     }];
     while let Some(work) = stack.pop() {
         if let Some(path) = &work.path {
@@ -4061,6 +4087,7 @@ fn load_program(
                     source: source.into(),
                     entry: false,
                     import_pos: import.pos,
+                    std: true,
                 });
                 continue;
             }
@@ -4113,6 +4140,7 @@ fn load_program(
                     source: child_source,
                     entry: false,
                     import_pos: import.pos,
+                    std: false,
                 }),
                 Err(e) => {
                     map.segments.push(diagnostic::Segment {
@@ -4138,6 +4166,9 @@ fn load_program(
         });
         for mut f in module.functions {
             syntax::shift_function_pos(&mut f, base);
+            if work.std {
+                std_fns.insert(f.name.clone());
+            }
             functions.push(f);
         }
         for mut decl in module.records {
@@ -4170,7 +4201,7 @@ fn load_program(
             stack.push(child);
         }
     }
-    Ok(Loaded { functions, records, enums, consts, externs, map })
+    Ok(Loaded { functions, std_fns, records, enums, consts, externs, map })
 }
 
 /// Entry source plus contents of every transitively imported file,

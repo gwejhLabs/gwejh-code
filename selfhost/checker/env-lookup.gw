@@ -57,6 +57,7 @@ fn bind_local(c: Checker, name: str, ty: str) -> void {
     }
     c.moved = remove_name(c.moved, name)
     c.maybe_moved = remove_name(c.maybe_moved, name)
+    clear_alias(c, name)
     c.env_names = append(c.env_names, name)
     c.env_types = append(c.env_types, ty)
     c.env_flags = append(c.env_flags, true)
@@ -88,7 +89,8 @@ fn add_name(names: [str], name: str) -> [str] {
 // and at least one branch left it moved); maybe moved is the
 // union. States are "moved;maybe" name lists joined by spaces.
 fn merge_moved(c: Checker, before_moved: [str],
-    states_moved: [[str]], states_maybe: [[str]]) -> void {
+    states_moved: [[str]], states_maybe: [[str]],
+    states_aliases: [[str]]) -> void {
     let definite: [str] = []
     let somewhere: [str] = []
     let maybe: [str] = []
@@ -122,6 +124,69 @@ fn merge_moved(c: Checker, before_moved: [str],
     }
     c.moved = definite
     c.maybe_moved = maybe
+    // Aliases merge as may-alias: a pair formed on any
+    // fall-through path counts afterwards.
+    let aliases: [str] = []
+    for state in states_aliases {
+        for pair in state {
+            aliases = add_name(aliases, pair)
+        }
+    }
+    c.aliases = aliases
+}
+
+// Direct alias pairs between locals ("a=b" entries).
+fn clear_alias(c: Checker, name: str) -> void {
+    let out: [str] = []
+    for pair in c.aliases {
+        let eq = index_of(pair, "=")
+        if substr(pair, 0, eq) != name
+            && substr(pair, eq + 1, len(pair)) != name {
+            out = append(out, pair)
+        }
+    }
+    c.aliases = out
+}
+
+fn add_alias(c: Checker, a: str, b: str) -> void {
+    if a == b { return }
+    if (a + "=" + b) in c.aliases { return }
+    if (b + "=" + a) in c.aliases { return }
+    c.aliases = append(c.aliases, a + "=" + b)
+}
+
+fn alias_group(c: Checker, name: str) -> [str] {
+    let group = [name]
+    let i = 0
+    while i < len(group) {
+        for pair in c.aliases {
+            let eq = index_of(pair, "=")
+            let left = substr(pair, 0, eq)
+            let right = substr(pair, eq + 1, len(pair))
+            if left == group[i] {
+                group = add_name(group, right)
+            } else if right == group[i] {
+                group = add_name(group, left)
+            }
+        }
+        i += 1
+    }
+    return group
+}
+
+// The local a plain alias binding reads, or "".
+fn alias_source_of(node: Node) -> str {
+    if node.kind == "var" { return header_rest(node) }
+    if node.kind == "borrow" && len(node.kids) > 0
+        && node.kids[0].kind == "var" {
+        return header_rest(node.kids[0])
+    }
+    return ""
+}
+
+fn is_copy_ty(c: Checker, ty: str) -> bool {
+    return ty in ["int", "float", "bool", "str", "bytes"]
+        || map_has(c.enums, ty)
 }
 
 fn record_field_ty(c: Checker, record: str, field: str) -> str {
@@ -307,22 +372,215 @@ fn builtin_effect(name: str) -> str {
     return ""
 }
 
+// Strict-mode builtin effects: the superset the Rust checker
+// uses under --strict-effects, so a less common spelling
+// (rand_int, env_set, copy_file, run_cmd_input, ...) cannot
+// slip an effect past the table.
+fn builtin_effect_strict(name: str) -> str {
+    let base = builtin_effect(name)
+    if base != "" { return base }
+    if name in ["is_file", "copy_file", "delete_file", "make_dir",
+        "chmod_file", "file_mode", "write_bytes_atomic"] {
+        return "fs"
+    }
+    if name in ["tcp_connect_timeout", "tcp_poll", "fd_poll_write",
+        "tcp_send_nb", "tcp_set_nonblocking", "tcp_port"] {
+        return "net"
+    }
+    if name in ["now", "wall_ms"] { return "clock" }
+    if name in ["env", "env_has", "env_set", "home_dir",
+        "temp_dir"] {
+        return "env"
+    }
+    if name == "run_cmd_input" { return "process" }
+    if name in ["rand_bytes", "rand_int", "rand_float", "choice",
+        "shuffle"] {
+        return "random"
+    }
+    if name in ["assert", "assert_eq", "test_new", "test_check",
+        "test_done"] {
+        return "io"
+    }
+    return ""
+}
+
+// time/subprocess are accepted spellings of clock/process.
+fn normalize_effect(name: str) -> str {
+    if name == "time" { return "clock" }
+    if name == "subprocess" { return "process" }
+    return name
+}
+
+fn known_effect(name: str) -> bool {
+    return name in ["fs", "net", "clock", "env", "process",
+        "random", "io", "pure"]
+}
+
+// Parse a needs/provide effect list ("fs, clock") into
+// normalized names, pure kept (callers decide what it means).
+fn parse_effects(text: str) -> [str] {
+    let out: [str] = []
+    for part in split(replace(text, ",", " "), " ") {
+        if part != "" {
+            out = append(out, normalize_effect(part))
+        }
+    }
+    return out
+}
+
+// Declared effects without pure, canonical order.
+fn canonical_effects(effects: [str]) -> [str] {
+    let out: [str] = []
+    for effect in ["fs", "net", "clock", "env", "process",
+        "random", "io"] {
+        if effect in effects { out = append(out, effect) }
+    }
+    return out
+}
+
 fn check_effect(c: Checker, effect: str, what: str) -> void {
     if effect == "" || effect == "pure" { return }
+    if !c.in_body { return }
     if effect in c.provided { return }
-    if c.has_effects
+    c.cur_used = add_name(c.cur_used, effect)
+    if c.cur_exempt { return }
+    // Non-strict: only a written needs clause binds. Strict:
+    // no clause means the empty set, exactly like pure.
+    if (c.strict_effects || c.has_effects)
         && !(effect in split(c.cur_effects, " ")) {
-        check_fail(c, "'" + c.cur_fn + "' uses " + what + " which needs '"
-            + effect + "'; declare it: fn " + c.cur_fn
-            + "(...) needs " + effect)
+        check_fail(c, "'" + c.cur_fn + "' uses " + what
+            + " which needs '" + effect + "'; declare it: fn "
+            + c.cur_fn + "(...) needs " + effect)
     }
 }
 
 fn check_fn_effects(c: Checker, name: str) -> void {
+    let effects: [str] = []
     if map_has(c.fn_effects, name) {
         for effect in split(c.fn_effects[name], " ") {
-            check_effect(c, effect, name)
+            if effect != "" {
+                effects = add_name(effects, effect)
+            }
         }
+    }
+    if c.strict_effects && map_has(c.externs, name) {
+        // Native code can do anything; strict mode charges
+        // it as process.
+        effects = add_name(effects, "process")
+    }
+    if c.strict_effects && map_has(c.inferred_effects, name) {
+        for effect in split(c.inferred_effects[name], " ") {
+            if effect != "" {
+                effects = add_name(effects, effect)
+            }
+        }
+    }
+    let what = starts_with(name, "__lambda_") ? "a lambda" : name
+    let ordered = c.strict_effects
+        ? canonical_effects(effects) : effects
+    for effect in ordered {
+        check_effect(c, effect, what)
+    }
+}
+
+// Effects of std: functions, for strict charging. Their
+// bodies are not checked here (only signatures are known),
+// so the table mirrors what the Rust checker infers from
+// the std sources in src/main.rs. Everything not listed is
+// pure. SqlDb goes through extern sqlite3 calls: process.
+fn std_effect_of(name: str) -> str {
+    if name in ["http_get", "http_post"] { return "net clock" }
+    if name in ["http_serve", "HttpRouter.serve", "https_get",
+        "https_post", "WsClient.send_text", "WsClient.recv_text",
+        "WsClient.close"] {
+        return "net"
+    }
+    if name == "ws_connect" { return "net random" }
+    if name in ["db_load", "db_get", "db_set", "db_del",
+        "db_keys", "image_write_ppm"] {
+        return "fs"
+    }
+    if name in ["log_line", "log_info", "log_warn", "log_error",
+        "log_debug"] {
+        return "io clock"
+    }
+    if name in ["ui_clear", "ui_choose", "ui_confirm"] {
+        return "io"
+    }
+    if name == "ai_chat" { return "env net" }
+    if name == "time_ago" || name == "retry" { return "clock" }
+    if name == "uuid_new" { return "random" }
+    if starts_with(name, "SqlDb.") || name == "sql_open" {
+        return "process"
+    }
+    return ""
+}
+
+// Walk one body collecting direct effects and call edges for
+// the inferred-effects fixpoint. Entries are
+// "effect\tprovided..." / "callee\tprovided...".
+fn walk_effects(c: Checker, node: Node, provided: [str],
+    current: str) -> void {
+    if node.kind == "provide" {
+        let inner = provided
+        for effect in parse_effects(header_rest(node)) {
+            inner = append(inner, effect)
+        }
+        for kid in node.kids {
+            walk_effects(c, kid, inner, current)
+        }
+        return
+    }
+    if node.kind == "call" {
+        let name = header_rest(node)
+        let bare = strip_generic(name)
+        if map_has(c.fns, bare) {
+            c.walk_edges = append(c.walk_edges,
+                bare + "\t" + join(provided, " "))
+        } else if map_has(c.externs, name) {
+            c.walk_direct = append(c.walk_direct,
+                "process\t" + join(provided, " "))
+        } else {
+            let effect = builtin_effect_strict(name)
+            if effect != "" {
+                c.walk_direct = append(c.walk_direct,
+                    effect + "\t" + join(provided, " "))
+            }
+        }
+    } else if node.kind == "method" || node.kind == "opt-method" {
+        let method = word_at(node.text, 1)
+        let targets: [str] = []
+        if len(node.kids) > 0 && node.kids[0].kind == "var"
+            && header_rest(node.kids[0]) == "self" {
+            let dot = index_of(current, ".")
+            if dot > 0 {
+                let full = substr(current, 0, dot) + "."
+                    + method
+                if map_has(c.fns, full) {
+                    targets = append(targets, full)
+                }
+            }
+        }
+        if len(targets) == 0 {
+            for fname in map_keys(c.fns) {
+                if ends_with(fname, "." + method) {
+                    targets = append(targets, fname)
+                }
+            }
+        }
+        for target in targets {
+            c.walk_edges = append(c.walk_edges,
+                target + "\t" + join(provided, " "))
+        }
+    } else if node.kind == "var" {
+        let name = header_rest(node)
+        if map_has(c.fns, name) {
+            c.walk_edges = append(c.walk_edges,
+                name + "\t" + join(provided, " "))
+        }
+    }
+    for kid in node.kids {
+        walk_effects(c, kid, provided, current)
     }
 }
 

@@ -1,4 +1,4 @@
-// Ownership: move, borrow, revival, branches, and loops.
+// Ownership: move, borrow, revival, branches, loops, aliases.
 //
 // `move xs` transfers a non-copy value; using xs afterwards is a
 // compile error (E231). `borrow xs` is a plain read for one
@@ -9,7 +9,9 @@
 // every fall-through branch moved it (or it was already moved and
 // not every branch revived it). A loop body must hand an outer
 // variable back alive: moving it without reassigning before the
-// next iteration, a continue, or a break is E231.
+// next iteration, a continue, or a break is E231. Aliases share
+// ownership: after `let b = data`, moving either name moves
+// both, until a plain assignment gives one of them a new value.
 
 fn consume(xs: [int]) -> int {
     return sum(xs)

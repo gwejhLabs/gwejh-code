@@ -1,0 +1,1 @@
+load uses read_file which needs fs; declare it: fn load(...) needs fs

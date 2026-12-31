@@ -79,10 +79,19 @@ print(user.greet(), total([1, 2, 3]))
 - Errors are values: `T!` with `ok` / `err` / `try`; exceptions
   (`throw` / `try` / `catch` / `finally`) cross many layers.
 - Effects: `fn f() needs fs, clock` declares capabilities
-  (`fs net clock env process random io`, or `pure`). Callers must
-  declare the same effects or wrap the call in `provide fs { ... }`.
+  (`fs net clock env process random io`, or `pure`; `time` =
+  `clock`, `subprocess` = `process`). Callers must declare the
+  same effects or wrap the call in `provide fs { ... }`. With
+  `--strict-effects` (`gw check|build|run`, `gwc check`) every
+  function, `main` included, must declare exactly the effects it
+  uses transitively: missing is `E230`, unused/unknown/duplicate
+  is `E233`. Std: callers are charged inferred effects; a lambda
+  charges its referencing function; `extern` counts as `process`.
 - Ownership: `move xs` transfers a non-copy value; using it
-  afterwards is `E231`. `borrow xs` reads without moving; the same
+  afterwards is `E231`. Aliases share ownership: after `let b = a`
+  (or `b = a`), moving either name moves both, until a plain
+  assignment gives one a new value. `borrow xs` reads without
+  moving; the same
   statement may not also move or assign `xs` (`E232`). A plain
   assignment revives a moved variable, a compound assignment does
   not. After `if`/`match`/`try`/ternary a variable is moved only

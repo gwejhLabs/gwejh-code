@@ -1429,6 +1429,77 @@ fn effects_needs_provide_and_move() {
 }
 
 #[test]
+fn strict_effects_flag_check_build_run() {
+    // Exact declarations pass strict check and run.
+    let ok = "fn stamp() needs clock -> int { return now_ms() }\n\
+              fn main() needs io, clock { print(stamp() > 0) }";
+    let project = Project::new(ok);
+    execute(&mut project.gw("check").arg("--strict-effects"), true);
+    let out = execute(&mut project.gw("run").arg("--strict-effects"), true);
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "true\n");
+    execute(
+        &mut project.gw("build").arg("--strict-effects").arg("-o").arg("prog"),
+        true,
+    );
+    // Missing and unused declarations are rejected only
+    // under the flag; the default is unchanged.
+    for (source, code) in [
+        (
+            "fn load(p: str) -> str { return read_file(p) }\n\
+             fn main() needs io { print(load(\"x\")) }",
+            "E230",
+        ),
+        (
+            "fn f() needs fs, io -> int { print(1) return 1 }\n\
+             fn main() needs io, fs { print(f()) }",
+            "E233",
+        ),
+        (
+            "fn inner() -> str { return read_file(\"x\") }\n\
+             fn outer() needs fs -> str { return inner() }\n\
+             fn main() needs io, fs { print(outer()) }",
+            "E230",
+        ),
+    ] {
+        let project = Project::new(source);
+        execute(&mut project.gw("check"), true);
+        let out = execute(
+            &mut project.gw("check").arg("--strict-effects"),
+            false,
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(code), "{source:?}: {err}");
+        let out = execute(
+            &mut project.gw("run").arg("--strict-effects"),
+            false,
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains(code));
+    }
+    // The flag is only for check/build/run.
+    let project = Project::new(ok);
+    execute(&mut project.gw("test").arg("--strict-effects"), false);
+}
+
+#[test]
+fn alias_move_is_rejected() {
+    for source in [
+        "let a = [1, 2]\nlet b = a\nprint(sum(move a))\nprint(sum(b))",
+        "let a = [1, 2]\nlet b = a\nprint(sum(move b))\nprint(sum(a))",
+    ] {
+        let project = Project::new(source);
+        let out = execute(&mut project.gw("check"), false);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("E231"), "{source:?}: {err}");
+    }
+    // Reassignment breaks the alias.
+    let out = run(
+        "let a = [1, 2]\nlet b = a\nb = [9]\n\
+         print(sum(move a))\nprint(sum(b))",
+    );
+    assert_eq!(out, "3\n9\n");
+}
+
+#[test]
 fn ownership_revival_branch_loop_and_borrow_run() {
     let out = run(
         r#"

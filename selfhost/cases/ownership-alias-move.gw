@@ -1,0 +1,5 @@
+fn consume(xs: [int]) -> int { return sum(xs) }
+let a = [1, 2, 3]
+let b = a
+print(consume(move a))
+print(sum(b))

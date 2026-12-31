@@ -1,0 +1,4 @@
+fn load(path: str) needs fs -> str { return read_file(path) }
+fn main() needs io {
+    provide fs { print(len(load("x"))) }
+}

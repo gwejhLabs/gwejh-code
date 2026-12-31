@@ -35,9 +35,12 @@ record Checker {
     // mirroring the Rust checker's value_expected: it gives array
     // and map literals, none, and ok/err their element/value type.
     expected: str,
-    // Ownership: definitely / maybe moved local names.
+    // Ownership: definitely / maybe moved local names, and
+    // direct alias pairs ("a=b") between locals: moving one
+    // member of an alias group moves the whole group.
     moved: [str],
     maybe_moved: [str],
+    aliases: [str],
     // Effects: declared needs per function ("fs clock"), the
     // function being checked, its needs, and provide blocks.
     fn_effects: {str: str},
@@ -45,6 +48,26 @@ record Checker {
     cur_effects: str,
     has_effects: bool,
     provided: [str],
+    // Strict effects (--strict-effects): every function must
+    // declare exactly the effects it uses. inferred_effects
+    // carries effects across calls (std: functions included,
+    // seeded from a table); cur_used collects the current
+    // function's uses outside provide blocks; the report maps
+    // hold declared/used/pos per checked function for the
+    // unused-declaration check at the end. cur_exempt marks a
+    // lambda body (charged at its reference site instead) and
+    // in_body is false during declaration scans, whose infer()
+    // calls must not charge effects.
+    strict_effects: bool,
+    inferred_effects: {str: str},
+    cur_used: [str],
+    cur_exempt: bool,
+    in_body: bool,
+    report_declared: {str: str},
+    report_used: {str: str},
+    report_pos: {str: str},
+    walk_direct: [str],
+    walk_edges: [str],
     // Generic type parameters per record / function ("T U"),
     // and record field default nodes keyed "Record.field".
     record_params: {str: str},
@@ -205,6 +228,11 @@ fn check_error_code(msg: str) -> str {
         || starts_with(msg, "const value") { return "E219" }
     if starts_with(msg, "extern '")
         || starts_with(msg, "extern library") { return "E220" }
+    if contains(msg, "declares needs")
+        || contains(msg, "declares unknown effect")
+        || starts_with(msg, "provide names unknown effect") {
+        return "E233"
+    }
     if contains(msg, "which needs '")
         && contains(msg, "declare it:") { return "E230" }
     if contains(msg, "was moved and cannot")

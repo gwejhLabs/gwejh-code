@@ -524,7 +524,9 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             false, gen_params, gen_args, node, 0)
     }
     if is_builtin(name) {
-        check_effect(c, builtin_effect(name), name)
+        check_effect(c, c.strict_effects
+            ? builtin_effect_strict(name)
+            : builtin_effect(name), name)
         if name == "format" {
             return check_format_call(c, node)
         }

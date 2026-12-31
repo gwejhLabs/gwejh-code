@@ -15,7 +15,7 @@
 // file -- check-gwc.sh proves the fixed point (gwc built by gwc
 // emits byte-identical C for gwc.gw).
 //
-//   gwc check file.gw [--json] [--lib]
+//   gwc check file.gw [--json] [--lib] [--strict-effects]
 //                                     silent on success, or the
 //                                     "file:line:column CODE
 //                                     message" diagnostic on
@@ -230,7 +230,7 @@ import "wasm/main.gw"
 fn gwc_usage() -> str {
     return "usage: gwc <check|emit|emit-c|emit-wasm|wasm|ast|lex"
     + "|signatures|fuzz> file.gw\n"
-    + "       gwc check file.gw [--json] [--lib]\n"
+    + "       gwc check file.gw [--json] [--lib] [--strict-effects]\n"
     + "       gwc build [--no-check] [--release] [--static] [--target aarch64] file.gw [-o output | output]\n"
     + "       gwc run [--no-check] [--static] file.gw [-- program-args...]\n"
     + "       gwc test file.gw [-- program-args...]\n"
@@ -238,7 +238,8 @@ fn gwc_usage() -> str {
     + "       gwc fmt file.gw [--check] | gwc pkg ... | gwc lsp\n"
     + "       gwc guide [--mini] | gwc --licenses | gwc --version\n"
     + "  check  type-check the subset, silent or the diagnostic"
-    + " on stderr (--json diagnostic, --lib no main needed)\n"
+    + " on stderr (--json diagnostic, --lib no main needed,"
+    + " --strict-effects exact needs declarations)\n"
     + "  emit   print the subset C to stdout (no check first)\n"
     + "  emit-c  check, then print the subset C (-o path writes it)\n"
     + "  emit-wasm/wasm  print the subset WAT to stdout (no check first)\n"

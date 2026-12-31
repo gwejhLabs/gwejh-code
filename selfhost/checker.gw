@@ -85,10 +85,19 @@ import "checker/check-function.gw"
 
 fn main() {
     let argv = args()
-    if len(argv) == 0 {
-        print("pakai: gw run selfhost/checker.gw -- berkas.gw")
+    let strict = false
+    let file = ""
+    for arg in argv {
+        if arg == "--strict-effects" {
+            strict = true
+        } else if file == "" {
+            file = arg
+        }
+    }
+    if file == "" {
+        print("pakai: gw run selfhost/checker.gw -- [--strict-effects] berkas.gw")
         return
     }
-    check_program(argv[0])
+    check_program_strict(file, strict)
     print("ok")
 }

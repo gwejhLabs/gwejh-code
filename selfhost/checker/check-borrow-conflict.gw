@@ -54,11 +54,16 @@ fn check_borrow_conflict(c: Checker, node: Node) -> void {
     for name in borrows {
         let borrow_pos = borrow_pos_of(node, name)
         if borrow_pos >= 0 { c.err_pos = borrow_pos }
-        if name in moves {
+        let group = alias_group(c, name)
+        let conflict = false
+        for moved in moves {
+            if moved in group { conflict = true }
+        }
+        if conflict {
             check_fail(c, "'" + name + "' is borrowed and moved in the "
                 + "same statement; split it into two statements")
         }
-        if assigned == name {
+        if assigned != "" && assigned in group {
             check_fail(c, "'" + name + "' is borrowed and assigned in "
                 + "the same statement; split it into two statements")
         }
@@ -67,7 +72,8 @@ fn check_borrow_conflict(c: Checker, node: Node) -> void {
 
 // A loop body must hand outer variables back alive.
 fn check_loop_boundary(c: Checker, outer: [str],
-    base_moved: [str], base_maybe: [str]) -> void {
+    base_moved: [str], base_maybe: [str],
+    base_aliases: [str]) -> void {
     for name in outer {
         let gained = (name in c.moved && !(name in base_moved))
             || (name in c.maybe_moved && !(name in base_maybe))
@@ -80,6 +86,7 @@ fn check_loop_boundary(c: Checker, outer: [str],
     }
     c.moved = base_moved
     c.maybe_moved = base_maybe
+    c.aliases = base_aliases
 }
 
 fn check_stmt(c: Checker, node: Node) -> void {
@@ -102,11 +109,18 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if ty == "void" {
             check_fail(c, "cannot use void as a value")
         }
+        let source = alias_source_of(node.kids[0])
+        if source == "" || env_lookup(c, source) == "" {
+            source = ""
+        }
         if annotation != "" {
             expect_ty(c, "let annotation", annotation, ty)
             bind_local(c, name, annotation)
         } else {
             bind_local(c, name, ty)
+        }
+        if source != "" && !is_copy_ty(c, ty) {
+            add_alias(c, name, source)
         }
         return
     }
@@ -157,8 +171,17 @@ fn check_stmt(c: Checker, node: Node) -> void {
             }
             let value_ty = infer_expect(c, node.kids[1], target_ty)
             expect_ty(c, "assignment", target_ty, value_ty)
+            let source = alias_source_of(node.kids[1])
+            if source == target_name
+                || env_lookup(c, source) == "" {
+                source = ""
+            }
+            clear_alias(c, target_name)
             c.moved = remove_name(c.moved, target_name)
             c.maybe_moved = remove_name(c.maybe_moved, target_name)
+            if source != "" && !is_copy_ty(c, target_ty) {
+                add_alias(c, target_name, source)
+            }
             return
         }
         let target_ty = infer(c, node.kids[0])
@@ -178,6 +201,9 @@ fn check_stmt(c: Checker, node: Node) -> void {
             let result = infer_binary(c, fake)
             env_restore(c, mark)
             expect_ty(c, "compound assignment", target_ty, result)
+            if node.kids[0].kind == "var" {
+                clear_alias(c, header_rest(node.kids[0]))
+            }
         }
         return
     }
@@ -185,11 +211,14 @@ fn check_stmt(c: Checker, node: Node) -> void {
         expect_ty(c, "if condition", "bool", infer(c, node.kids[0]))
         let before_moved = c.moved
         let before_maybe = c.maybe_moved
+        let before_aliases = c.aliases
         check_block(c, node.kids[1])
         let then_moved = c.moved
         let then_maybe = c.maybe_moved
+        let then_aliases = c.aliases
         c.moved = before_moved
         c.maybe_moved = before_maybe
+        c.aliases = before_aliases
         check_block(c, node.kids[2])
         if block_diverges(node.kids[1])
             && !block_diverges(node.kids[2]) {
@@ -198,9 +227,11 @@ fn check_stmt(c: Checker, node: Node) -> void {
             && !block_diverges(node.kids[1]) {
             c.moved = then_moved
             c.maybe_moved = then_maybe
+            c.aliases = then_aliases
         } else {
             merge_moved(c, before_moved, [then_moved, c.moved],
-                [then_maybe, c.maybe_moved])
+                [then_maybe, c.maybe_moved],
+                [then_aliases, c.aliases])
         }
         return
     }
@@ -215,17 +246,21 @@ fn check_stmt(c: Checker, node: Node) -> void {
         }
         let before_moved = c.moved
         let before_maybe = c.maybe_moved
+        let before_aliases = c.aliases
         let mark = env_mark(c)
         bind_local(c, header_rest(node), bound)
         check_stmts(c, node.kids[1].kids)
         env_restore(c, mark)
         let then_moved = c.moved
         let then_maybe = c.maybe_moved
+        let then_aliases = c.aliases
         c.moved = before_moved
         c.maybe_moved = before_maybe
+        c.aliases = before_aliases
         check_block(c, node.kids[2])
         merge_moved(c, before_moved, [then_moved, c.moved],
-            [then_maybe, c.maybe_moved])
+            [then_maybe, c.maybe_moved],
+            [then_aliases, c.aliases])
         return
     }
     if kind == "while" {
@@ -233,13 +268,16 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let outer = c.env_names
         let base_moved = c.moved
         let base_maybe = c.maybe_moved
+        let base_aliases = c.aliases
         check_block(c, node.kids[1])
         if block_diverges(node.kids[1]) {
             c.moved = base_moved
             c.maybe_moved = base_maybe
+            c.aliases = base_aliases
         } else {
             c.err_pos = node.pos
-            check_loop_boundary(c, outer, base_moved, base_maybe)
+            check_loop_boundary(c, outer, base_moved, base_maybe,
+                base_aliases)
         }
         return
     }
@@ -255,6 +293,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let outer = c.env_names
         let base_moved = c.moved
         let base_maybe = c.maybe_moved
+        let base_aliases = c.aliases
         let mark = env_mark(c)
         bind_local(c, header_rest(node), bound)
         check_stmts(c, node.kids[1].kids)
@@ -262,9 +301,11 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if block_diverges(node.kids[1]) {
             c.moved = base_moved
             c.maybe_moved = base_maybe
+            c.aliases = base_aliases
         } else {
             c.err_pos = node.pos
-            check_loop_boundary(c, outer, base_moved, base_maybe)
+            check_loop_boundary(c, outer, base_moved, base_maybe,
+                base_aliases)
         }
         return
     }
@@ -289,6 +330,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let outer = c.env_names
         let base_moved = c.moved
         let base_maybe = c.maybe_moved
+        let base_aliases = c.aliases
         let mark = env_mark(c)
         bind_local(c, word_at(node.text, 1), first)
         bind_local(c, word_at(node.text, 2), second)
@@ -297,9 +339,11 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if block_diverges(node.kids[1]) {
             c.moved = base_moved
             c.maybe_moved = base_maybe
+            c.aliases = base_aliases
         } else {
             c.err_pos = node.pos
-            check_loop_boundary(c, outer, base_moved, base_maybe)
+            check_loop_boundary(c, outer, base_moved, base_maybe,
+                base_aliases)
         }
         return
     }
@@ -307,14 +351,17 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let subject = infer(c, node.kids[0])
         let before_moved = c.moved
         let before_maybe = c.maybe_moved
+        let before_aliases = c.aliases
         let states_moved: [[str]] = []
         let states_maybe: [[str]] = []
+        let states_aliases: [[str]] = []
         let has_else = false
         let i = 1
         while i < len(node.kids) {
             let part = node.kids[i]
             c.moved = before_moved
             c.maybe_moved = before_maybe
+            c.aliases = before_aliases
             if part.kind == "case" {
                 let pattern_ty = infer_expect(c, part.kids[0],
                     subject)
@@ -329,6 +376,8 @@ fn check_stmt(c: Checker, node: Node) -> void {
                     states_moved = append(states_moved, c.moved)
                     states_maybe = append(states_maybe,
                         c.maybe_moved)
+                    states_aliases = append(states_aliases,
+                        c.aliases)
                 }
             } else {
                 has_else = true
@@ -337,6 +386,8 @@ fn check_stmt(c: Checker, node: Node) -> void {
                     states_moved = append(states_moved, c.moved)
                     states_maybe = append(states_maybe,
                         c.maybe_moved)
+                    states_aliases = append(states_aliases,
+                        c.aliases)
                 }
             }
             i += 1
@@ -344,12 +395,16 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if !has_else {
             states_moved = append(states_moved, before_moved)
             states_maybe = append(states_maybe, before_maybe)
+            states_aliases = append(states_aliases,
+                before_aliases)
         }
         if len(states_moved) == 0 {
             c.moved = before_moved
             c.maybe_moved = before_maybe
+            c.aliases = before_aliases
         } else {
-            merge_moved(c, before_moved, states_moved, states_maybe)
+            merge_moved(c, before_moved, states_moved,
+                states_maybe, states_aliases)
         }
         return
     }
@@ -371,10 +426,13 @@ fn check_stmt(c: Checker, node: Node) -> void {
     if kind == "provide" {
         let mark = env_mark(c)
         let saved_provided = c.provided
-        for effect in split(header_rest(node), ",") {
-            if effect != "" {
-                c.provided = append(c.provided, effect)
+        for effect in parse_effects(header_rest(node)) {
+            if c.strict_effects && !known_effect(effect) {
+                check_fail(c, "provide names unknown effect '"
+                    + effect + "'; known effects: fs, net, "
+                    + "clock, env, process, random, io, pure")
             }
+            c.provided = append(c.provided, effect)
         }
         check_stmts(c, node.kids)
         c.provided = saved_provided
@@ -391,6 +449,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         // arms merge; finally runs on that merged state.
         let before_moved = c.moved
         let before_maybe = c.maybe_moved
+        let before_aliases = c.aliases
         let try_kids: [Node] = []
         let catch_kid = node
         let finally_kid = node
@@ -414,18 +473,22 @@ fn check_stmt(c: Checker, node: Node) -> void {
             len(c.throw_frames) - 1)
         let try_moved = c.moved
         let try_maybe = c.maybe_moved
+        let try_aliases = c.aliases
         let body_returns = len(try_kids) > 0
             && stmt_returns(try_kids[len(try_kids) - 1])
         let catch_moved = before_moved
         let catch_maybe = before_maybe
+        let catch_aliases = before_aliases
         let catch_returns = false
         if has_catch {
             if frame == "" {
                 c.moved = before_moved
                 c.maybe_moved = before_maybe
+                c.aliases = before_aliases
             } else {
                 let throw_moved: [[str]] = []
                 let throw_maybe: [[str]] = []
+                let throw_aliases: [[str]] = []
                 for entry in split(frame, "\n") {
                     let halves = split(entry, "|")
                     throw_moved = append(throw_moved,
@@ -433,9 +496,13 @@ fn check_stmt(c: Checker, node: Node) -> void {
                     throw_maybe = append(throw_maybe,
                         split_names(len(halves) > 1
                             ? halves[1] : ""))
+                    throw_aliases = append(throw_aliases,
+                        len(halves) > 2 && halves[2] != ""
+                            ? split(halves[2], ",")
+                            : before_aliases)
                 }
                 merge_moved(c, before_moved, throw_moved,
-                    throw_maybe)
+                    throw_maybe, throw_aliases)
             }
             let mark = env_mark(c)
             let bound = word_at(catch_kid.text, 1)
@@ -454,29 +521,37 @@ fn check_stmt(c: Checker, node: Node) -> void {
             env_restore(c, mark)
             catch_moved = c.moved
             catch_maybe = c.maybe_moved
+            catch_aliases = c.aliases
             catch_returns = len(catch_kid.kids) > 0
                 && stmt_returns(catch_kid.kids[
                     len(catch_kid.kids) - 1])
         }
         let fall_moved: [[str]] = []
         let fall_maybe: [[str]] = []
+        let fall_aliases: [[str]] = []
         if !body_returns {
             fall_moved = append(fall_moved, try_moved)
             fall_maybe = append(fall_maybe, try_maybe)
+            fall_aliases = append(fall_aliases, try_aliases)
         }
         if has_catch && !catch_returns {
             fall_moved = append(fall_moved, catch_moved)
             fall_maybe = append(fall_maybe, catch_maybe)
+            fall_aliases = append(fall_aliases, catch_aliases)
         }
         if len(fall_moved) == 0 {
             fall_moved = append(fall_moved, try_moved)
             fall_maybe = append(fall_maybe, try_maybe)
+            fall_aliases = append(fall_aliases, try_aliases)
             if has_catch {
                 fall_moved = append(fall_moved, catch_moved)
                 fall_maybe = append(fall_maybe, catch_maybe)
+                fall_aliases = append(fall_aliases,
+                    catch_aliases)
             }
         }
-        merge_moved(c, before_moved, fall_moved, fall_maybe)
+        merge_moved(c, before_moved, fall_moved, fall_maybe,
+            fall_aliases)
         if has_finally {
             let mark = env_mark(c)
             check_stmts(c, finally_kid.kids)
@@ -494,7 +569,8 @@ fn check_stmt(c: Checker, node: Node) -> void {
         }
         if len(c.throw_frames) > 0 {
             let entry = join(c.moved, " ") + "|"
-                + join(c.maybe_moved, " ")
+                + join(c.maybe_moved, " ") + "|"
+                + join(c.aliases, ",")
             let top = len(c.throw_frames) - 1
             let frame = c.throw_frames[top] == "" ? entry
                 : c.throw_frames[top] + "\n" + entry

@@ -137,9 +137,25 @@ execute the code you give them — they are not a sandbox.
 - **Ownership:** `move xs` transfers a non-copy value and later use
   is a compile error (`E231`); `borrow xs` reads without moving and
   conflicts with a move or assignment of `xs` in the same statement
-  (`E232`). A plain assignment revives a moved variable. Branches
-  merge by fall-through path, and a loop body must reassign an outer
-  variable it moves before the next iteration (`examples/ownership.gw`).
+  (`E232`). Ownership is alias-aware: after `let b = a`, moving
+  either name moves both, until a plain assignment gives one of
+  them a new value. A plain assignment revives a moved variable.
+  Branches merge by fall-through path, and a loop body must reassign
+  an outer variable it moves before the next iteration
+  (`examples/ownership.gw`).
+- **Effects:** `fn load() needs fs, clock` declares capabilities
+  (`fs net clock env process random io`, or `pure`; `time` and
+  `subprocess` spell `clock` and `process`). By default only a
+  written `needs` clause binds. With `--strict-effects`
+  (`gw check|build|run`, `gwc check`) every function, `main`
+  included, must declare exactly the effects it uses, transitively
+  through calls: a missing effect is `E230`, an unused, unknown, or
+  duplicated declaration is `E233`. `provide fs { ... }` satisfies
+  effects at a call site without a declaration. Std: functions
+  declare nothing; callers are charged the effects inferred from
+  their bodies. A lambda charges the function that references it,
+  and an `extern` call counts as `process`
+  (`examples/effects.gw`).
 - **Data work:** comprehensions and reductions
   (`sum(x for x in xs if x > 0)`), slices, string interpolation
   (`"hello ${name}"`), and structural `print` / `str` / `==` for arrays,

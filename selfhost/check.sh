@@ -126,6 +126,28 @@ for f in selfhost/ok-cases/*.gw; do
     count=$((count + 1))
 done
 
+# Strict effects: both checkers under --strict-effects must
+# agree; a .txt holding exactly "ok" means both accept,
+# otherwise both reject with that core message.
+for f in selfhost/strict-cases/*.gw; do
+    want=$(cat "${f%.gw}.txt")
+    if [ "$want" = "ok" ]; then
+        ./gw check --strict-effects "$f"
+        ./gw run selfhost/checker.gw -- --strict-effects "$f" > /tmp/gw-check-out.txt
+        grep -qx 'ok' /tmp/gw-check-out.txt
+    else
+        if ./gw check --strict-effects "$f" > /tmp/gw-check-rust.txt 2>&1; then
+            echo "gw check --strict-effects must reject $f" >&2; exit 1
+        fi
+        grep -qF "$want" /tmp/gw-check-rust.txt
+        if ./gw run selfhost/checker.gw -- --strict-effects "$f" > /tmp/gw-check-gw.txt 2>&1; then
+            echo "checker.gw --strict-effects must reject $f" >&2; exit 1
+        fi
+        grep -qF "$want" /tmp/gw-check-gw.txt
+    fi
+    count=$((count + 1))
+done
+
 # Relative imports: transitive, relative to the importer (lib/middle
 # imports base from its own folder), function/const/record/enum
 # declarations merged, a file reached two ways loads once.

@@ -1,0 +1,9 @@
+fn load(path: str) needs fs -> str { return read_file(path) }
+fn stamp() needs clock -> int { return now_ms() }
+fn double(n: int) needs pure -> int { return n * 2 }
+fn main() needs io, fs, clock {
+    let g = fn() -> int { print(double(21)) return 1 }
+    print(g())
+    print(len(load("selfhost/strict-cases/strict-ok.gw")) > 0)
+    print(stamp() > 0)
+}
