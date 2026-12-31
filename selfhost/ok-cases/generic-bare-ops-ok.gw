@@ -1,0 +1,7 @@
+record P { x: int }
+fn field_of[T](v: T) -> int = v.x
+fn call_it[T](v: T) -> int = v()
+fn await_it[T](v: T) -> int = await v
+fn coalesce_it[T](v: T) -> int = v ?? 0
+print(field_of(P{x: 1}), call_it(fn() -> int = 2),
+    await_it(spawn(fn() -> int = 3)), coalesce_it(first_opt([4])))

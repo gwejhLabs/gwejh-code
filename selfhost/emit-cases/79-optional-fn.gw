@@ -1,0 +1,15 @@
+fn seven() -> int = 7
+let f = first_opt([fn() -> int = 1])
+print(is_none(f), (f ?? fn() -> int = 0)())
+let empty: [fn() -> int] = []
+let none_f = first_opt(empty)
+print(is_none(none_f), (none_f ?? seven)())
+if let g = f { print(g()) }
+print((none_f ?? fn() -> int = 9)())
+let base = 40
+let captured = first_opt([fn() -> int = base + 2])
+print((captured ?? fn() -> int = 0)())
+let named = last_opt([seven])
+print((named ?? fn() -> int = 0)())
+let xs = [first_opt([fn() -> int = 3]), none]
+print(is_none(xs[1]), (xs[0] ?? fn() -> int = 0)())

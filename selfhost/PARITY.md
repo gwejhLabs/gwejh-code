@@ -1,5 +1,53 @@
 # Self-hosting parity inventory
 
+Lane gw181-d record (2026-12-31, base `32f82f5`, the merged
+1.8.0 tree; not merged, not released, seed not refreshed --
+the seed refresh stays a release step): the two gaps named at
+the end of the 1.8.0 measurement below are closed.
+`checker.gw` now checks generic templates the way Rust does:
+template bodies are skipped as written, each concrete call
+records an instantiation, and the substituted clone is
+checked, so field, method, call, await, index, binary, and
+coalesce operations on a bare type parameter are judged per
+instantiation, a never-instantiated template is not
+body-checked, nested and recursive-growing generics match
+(E216 when instantiation does not converge), explicit
+type-argument arity and an unbound type parameter are E216,
+unknown type names are validated everywhere Rust validates
+them (E216, with the E203 storage rules), a lambda inside a
+generic body captures nothing, and an async function used as
+a value has the plain function type. The emitter now emits
+optional function values instead of rejecting them: `??`,
+`is_none`, if-let, `unwrap_or`, `len`, and equality over an
+optional function, in arrays, tuples, and generic record
+fields. A continued differential probe over std, ownership,
+async, and FFI programs (64 checker programs, the valid ones
+also emit-compared against `gw run`) found and fixed four
+more mismatches: ownership state at a catch arm now starts
+from the merged explicit-throw states, a statement after one
+that returns on every path is unreachable (E210), awaiting a
+joined future returns its stored value instead of exiting,
+generic and std function names are not closure captures, and
+channel `close` ignores its arguments without evaluating
+them, like the native runtime. `sh selfhost/check.sh` passes
+(parser 151 files byte-identical to `gw ast`, 5 broken files
+rejected the same; checker 315 cases agree with `gw check`
+-- 87 accepted, 191 error cases, 37 generated import/std/pkg
+cases; emit corpus 119 positive cases match `gw run` byte
+for byte, 33 negative cases rejected clearly; emitter fixed
+point stage2.c == stage3.c at 2,489,936 bytes, stage1.c
+matching as well, stage-3 probes 4/4). `sh
+selfhost/check-tools.sh` passes (fmt/pkg corpora, LSP
+diagnostics 191/191). Named remaining gaps from this lane's
+probe, all rejected clearly with `error: emit subset:` rather
+than emitted wrongly: spawn closures returning anything but
+int, str, bool, or void; channels of non-scalar element
+types; maps whose value type is an optional function.
+Printing an optional function or a `ptr` stays
+address-dependent, and the null `ptr` spelling follows the
+linked libc (glibc `ptr:(nil)`, musl `ptr:0`), as a native
+FFI build does.
+
 Measured 2026-12-31 on the merged 1.8.0 tree (lanes
 gw180-a driver parity `3392952`, gw180-b Wasm
 future/ptr `55625ac`, gw180-c companion payload

@@ -1,0 +1,1 @@
+unknown type 'Foo'; declare it with `record Foo { ... }` or `enum Foo { ... }`

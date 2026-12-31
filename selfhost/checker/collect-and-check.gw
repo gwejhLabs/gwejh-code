@@ -72,6 +72,10 @@ fn collect_and_check(loader: Loader) -> void {
     let empty_provided: [str] = []
     let empty_params: {str: str} = {}
     let empty_defaults: {str: Node} = {}
+    let empty_fn_nodes: {str: Node} = {}
+    let empty_inst_queue: [str] = []
+    let empty_inst_done: {str: str} = {}
+    let empty_fn_async: {str: str} = {}
     let c = Checker{fns: empty_fns, records: empty_records,
         enums: empty_enums, consts: empty_consts, globals: empty_globals,
         supers: empty_supers, interfaces: empty_interfaces,
@@ -82,7 +86,12 @@ fn collect_and_check(loader: Loader) -> void {
         fn_effects: empty_effects, cur_fn: "main", cur_effects: "",
         has_effects: false, provided: empty_provided,
         record_params: empty_params, fn_params: empty_params,
-        field_defaults: empty_defaults, err_pos: 0, bind_pos: 0}
+        field_defaults: empty_defaults, err_pos: 0, bind_pos: 0,
+        fn_nodes: empty_fn_nodes, inst_queue: empty_inst_queue,
+        inst_done: empty_inst_done, subst_params: empty_names,
+        subst_args: empty_types, inst_depth: 0, inst_label: "",
+        fn_async: empty_fn_async,
+        throw_frames: empty_inst_queue}
     // Fungsi modul std yang diimpor: signature penuh (nama
     // parameter, tipe argumen, tipe hasil) dari deklarasi std di
     // compiler, jadi argumen std dicek sama seperti fungsi
@@ -266,6 +275,13 @@ fn collect_and_check(loader: Loader) -> void {
                     check_fail(c, "field '" + field_name
                         + "' cannot be void")
                 }
+                let field_allowed: [str] = []
+                if map_has(c.record_params, record_name) {
+                    field_allowed = split(
+                        c.record_params[record_name], " ")
+                }
+                check_known_ty(c, after_words(kid.text, 1),
+                    field_allowed)
             }
         }
         for sup in super_closure(c, record_name) {
@@ -446,6 +462,7 @@ fn collect_and_check(loader: Loader) -> void {
         let fn_params = type_params_of(raw_name)
         if len(fn_params) > 0 {
             c.fn_params[name] = join(fn_params, " ")
+            c.fn_nodes[name] = node
         }
         for kid in node.kids {
             if kid.kind == "needs" {
@@ -474,6 +491,7 @@ fn collect_and_check(loader: Loader) -> void {
                     check_fail(c, "parameter '" + param_name
                         + "' cannot be void")
                 }
+                check_known_ty(c, ty, fn_params)
                 let has_default = len(kid.kids) > 0
                 if has_default { seen_default = true }
                 let variadic = starts_with(word_at(kid.text, 1), "...")
@@ -490,8 +508,12 @@ fn collect_and_check(loader: Loader) -> void {
             check_fail(c, "generic function '" + name
                 + "' needs an explicit return type")
         }
-        if starts_with(node.text, "async fn ") && sig != "" {
-            sig = "Future[" + sig + "]"
+        if sig != "" { check_known_ty(c, sig, fn_params) }
+        if starts_with(node.text, "async fn ") {
+            c.fn_async[name] = "1"
+            if sig != "" {
+                sig = "Future[" + sig + "]"
+            }
         }
         for kid in node.kids {
             if kid.kind == "param" {
@@ -673,22 +695,37 @@ fn collect_and_check(loader: Loader) -> void {
     c.moved = no_moved
     c.maybe_moved = no_moved
     if has_toplevel {
-        for stmt in toplevel.kids { check_stmt(c, stmt) }
+        check_stmts(c, toplevel.kids)
     }
     for function in functions {
         if starts_with(check_fn_name_of(function), "__lambda_") { continue }
+        // A generic template body is never checked as written,
+        // like the Rust monomorphizer: operations on a bare
+        // type parameter (field, method, call, await on T) are
+        // judged per concrete instantiation below, and a
+        // template that is never instantiated is accepted
+        // whatever its body holds.
+        if map_has(c.fn_params,
+            strip_generic(check_fn_name_of(function))) {
+            continue
+        }
         check_function(c, function)
     }
     // Lambda dicek sesudah snapshot-nya ada; lambda bersarang
     // menunggu lambda luarnya, jadi ulangi sampai tidak ada
     // kemajuan, sisanya (tak pernah dirujuk) dicek apa adanya.
+    // Instantiation clones and lambdas feed each other (a
+    // lambda can call a generic, a clone can reference a
+    // lambda), so drain both to a fixpoint.
     let pending: [Node] = []
     for function in functions {
         if starts_with(check_fn_name_of(function), "__lambda_") {
             pending = append(pending, function)
         }
     }
-    while len(pending) > 0 {
+    while len(pending) > 0 || len(c.inst_queue) > 0 {
+        check_instantiations(c)
+        if len(pending) == 0 { continue }
         let rest: [Node] = []
         let progressed = false
         for function in pending {
@@ -700,7 +737,7 @@ fn collect_and_check(loader: Loader) -> void {
             }
         }
         pending = rest
-        if !progressed {
+        if !progressed && len(c.inst_queue) == 0 {
             for function in pending { check_lambda(c, function) }
             pending = []
         }

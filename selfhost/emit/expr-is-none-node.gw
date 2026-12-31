@@ -50,7 +50,7 @@ fn literal_elem_type(kids: [Node], ctx: EmitCtx) -> str {
     }
     if seen == "" { return node_type(kids[0], ctx) }
     if saw_none && !is_any_optional_type(seen, ctx) {
-        return seen + "?"
+        return opt_type_of(seen)
     }
     return seen
 }
@@ -190,7 +190,7 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
         if is_optional_record_type(base, ctx) {
             let fty = field_type(optional_base(base),
                 node_rest(node), ctx)
-            return fty == "" ? "" : fty + "?"
+            return fty == "" ? "" : opt_type_of(fty)
         }
         if is_optional_generic_record_type(base, ctx) {
             let rec = optional_base(base)
@@ -198,8 +198,8 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
                 ctx.mono.record_sigs[bracket_base(rec)],
                 node_rest(node))
             if pattern == "" { return "" }
-            return subst_type(pattern,
-                receiver_subst(rec, ctx.mono)) + "?"
+            return opt_type_of(subst_type(pattern,
+                receiver_subst(rec, ctx.mono)))
         }
         return ""
     }
@@ -211,7 +211,7 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
             is_optional_record_type(base, ctx) {
             let key = optional_base(base) + "." + mname
             if map_has(ctx.fn_rets, key) {
-                return ctx.fn_rets[key] + "?"
+                return opt_type_of(ctx.fn_rets[key])
             }
             return ""
         }
@@ -230,7 +230,8 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
             }
             let inferred = infer_method(key_name, rec, args, ctx)
             if inferred.error != "" { return "" }
-            return subst_type(sig_ret(sig), inferred.subst) + "?"
+            return opt_type_of(subst_type(sig_ret(sig),
+                inferred.subst))
         }
         let key = base + "." + mname
         if is_object_type(base, ctx) {
@@ -249,7 +250,7 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
         if is_channel_type(base) {
             if mname == "recv" { return inner_type(base) }
             if mname == "try_recv" || mname == "recv_timeout" {
-                return inner_type(base) + "?"
+                return opt_type_of(inner_type(base))
             }
             if mname == "len" { return "int" }
             if mname == "send" || mname == "close" { return "void" }
@@ -314,9 +315,9 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
         if a == "{}" { return b }
         if b == "{}" { return a }
         if a == "none" && (is_scalar_type(b) ||
-            is_record_type(b, ctx)) { return b + "?" }
+            is_record_type(b, ctx)) { return opt_type_of(b) }
         if b == "none" && (is_scalar_type(a) ||
-            is_record_type(a, ctx)) { return a + "?" }
+            is_record_type(a, ctx)) { return opt_type_of(a) }
         if (a == "ok" || a == "err") && is_result_type(b) { return b }
         if (b == "ok" || b == "err") && is_result_type(a) { return a }
         return a
@@ -595,7 +596,7 @@ if map_has(ctx.externs, name) {
             if len(node.kids) == 1 {
                 let base = node_type(node.kids[0], ctx)
                 return is_array_type(base) ?
-                    elem_type(base) + "?" : ""
+                    opt_type_of(elem_type(base)) : ""
             }
             return ""
         }

@@ -1,0 +1,2 @@
+fn go[T](v: T) -> int { print(nosuch) }
+print(1)

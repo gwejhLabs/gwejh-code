@@ -172,6 +172,7 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
     // helpers return them from map_values.
     let all = union_names(union_names(info.fn_signatures,
         info.fn_array_types), info.tuple_types)
+    all = union_names(all, info.opt_fn_types)
     all = union_names(all, ["[[str]]", "[int?]", "[str?]", "[bool?]",
         "[float?]", "[int!]", "[str!]", "[bool!]", "[float!]",
         "[[int?]]", "[[str?]]", "[[bool?]]", "[[float?]]"])
@@ -179,6 +180,11 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
     for ty in sorted_by_length(all) {
         if is_fn_type(ty) {
             out = out + closure_typedef(ty, ctx)
+        } else if is_optional_fn_type(ty) {
+            out = out + "typedef struct { int has; " +
+                closure_type_name(optional_base(ty)) +
+                " val; } GwOptFn_" +
+                type_mangle(optional_base(ty)) + ";\n"
         } else if is_tuple_type(ty) {
             out = out + tuple_typedef(ty, ctx)
         } else {

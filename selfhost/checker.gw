@@ -21,7 +21,9 @@
 // Di luar subset lain (disebut apa adanya, bukan diam-diam lulus):
 // metode pada tipe unknown tidak dicek, optional/result
 // hanya dasar, tidak ada cek exhaustiveness match (compiler Rust
-// pun menerima match enum yang kurang varian) atau kode mati.
+// pun menerima match enum yang kurang varian). Pernyataan sesudah
+// pernyataan yang return di semua jalur ditolak unreachable
+// (E210) seperti compiler.
 // Integritas deklarasi dicek penuh seperti compiler: tabrakan
 // nama antar record/enum/const/extern/fungsi (termasuk nama std
 // yang diimpor dan nama builtin/reserved), field/varian/parameter
@@ -35,8 +37,15 @@
 // let lambda boleh menaunginya, sama seperti compiler. Closure
 // dicek dengan
 // snapshot lingkungan di titik rujukan lambda terangkatnya;
-// generics diterima dengan parameter tipe (satu huruf kapital)
-// sebagai unknown, bukan dimonomorfisasi; inheritance/interface/
+// generic template bodies are not checked as written: like the
+// Rust checker, each concrete call records an instantiation and
+// the substituted clone is checked (field, method, call, await,
+// index, and binary operations on a bare type parameter are
+// judged per instantiation; a template that is never
+// instantiated is not body-checked at all, and a lambda inside a
+// generic body captures nothing). Unknown type names, an
+// unbound type parameter, and explicit type-argument arity are
+// E216. Inheritance/interface/
 // trait dicek lewat rantai supertype (extends/implements), field
 // dan method warisan ikut dicari ke atas.
 //

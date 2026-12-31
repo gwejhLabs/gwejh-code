@@ -1,0 +1,4 @@
+record P { x: int }
+fn inner[T](v: T) -> int = v.x
+fn outer[T](v: T) -> int = inner(v)
+print(outer(P{x: 5}))

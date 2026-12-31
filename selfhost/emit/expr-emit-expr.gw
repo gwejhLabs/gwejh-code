@@ -396,8 +396,14 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
         return emit_call2("gw_chan_send_" + sfx, node.kids[0], base,
             node.kids[1], inner_type(base), ctx)
     }
-    if method == "recv" || method == "close" ||
-        method == "try_recv" || method == "len" {
+    if method == "close" {
+        // The checker and native runtime accept and ignore
+        // close arguments without evaluating them.
+        return "gw_chan_close_" + sfx + "(" +
+            emit_expr_want(node.kids[0], ctx, base) + ")"
+    }
+    if method == "recv" || method == "try_recv" ||
+        method == "len" {
         if len(node.kids) != 1 {
             return emit_fail("channel " + method + " takes no argument")
         }
@@ -545,7 +551,7 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
         code = code + "const char *" + opt_tmp + " = " + index +
             " >= 0 ? " + out_tmp + " : NULL; "
     } else {
-        code = code + decl_of(elem + "?", opt_tmp, ctx) + "; " +
+        code = code + decl_of(opt_type_of(elem), opt_tmp, ctx) + "; " +
             opt_tmp + ".has = " + index + " >= 0; " + opt_tmp +
             ".val = " + out_tmp + "; "
     }

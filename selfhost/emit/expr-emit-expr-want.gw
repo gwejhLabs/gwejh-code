@@ -221,6 +221,11 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             return lhs_of(ctx, name)
         }
         if is_lambda_name(name) || map_has(ctx.fn_rets, name) {
+            if is_optional_fn_type(want) &&
+                node_type(node, ctx) == optional_base(want) {
+                return wrap_optional_code(want,
+                    emit_closure_value(name, ctx), ctx)
+            }
             return emit_closure_value(name, ctx)
         }
         return emit_fail("variable unknown " + name)
@@ -347,7 +352,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
                     " of optional type " + fty +
                     " is outside the emit subset")
             }
-            let result_ty = fty + "?"
+            let result_ty = opt_type_of(fty)
             if !supported_type(result_ty, ctx) {
                 return emit_fail("optional field ?." + fname +
                     " type " + result_ty)
@@ -377,7 +382,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
                 " of optional type " + fty +
                 " is outside the emit subset")
         }
-        let result_ty = fty + "?"
+        let result_ty = opt_type_of(fty)
         if !supported_type(result_ty, ctx) {
             return emit_fail("optional field ?." + fname +
                 " type " + result_ty)
@@ -421,7 +426,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
                 " returning " + ret +
                 " is outside the emit subset")
         }
-        let result_ty = ret + "?"
+        let result_ty = opt_type_of(ret)
         if !supported_type(result_ty, ctx) {
             return emit_fail("optional method ?." + mname +
                 " type " + result_ty)
@@ -516,7 +521,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
                 " returning " + ret +
                 " is outside the emit subset")
         }
-        let result_ty = ret + "?"
+        let result_ty = opt_type_of(ret)
         if !supported_type(result_ty, ctx) {
             return emit_fail("optional method ?." + mname +
                 " type " + result_ty)

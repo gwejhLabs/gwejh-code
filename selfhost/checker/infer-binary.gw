@@ -181,6 +181,19 @@ fn check_sig_args(c: Checker, name: str, sig: str,
         expect_ty(c, context, want_sub, arg_types[j])
         j += 1
     }
+    if len(gen_params) > 0 {
+        // Per-instantiation clone check, like the Rust
+        // monomorphizer: field/method/call/await on a bare
+        // type parameter is only judged once T is concrete.
+        let unbound = record_instantiation(c, name,
+            gen_params, subst)
+        if unbound != "" && unbound != "symbolic" {
+            c.err_pos = node.pos
+            check_fail(c, "cannot infer type parameter "
+                + unbound + " of '" + name + "'; write "
+                + name + "[" + unbound + "](...)")
+        }
+    }
     if parts[0] == "" { return "unknown" }
     return subst_map(parts[0], subst)
 }
@@ -368,7 +381,8 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             c.err_pos = node.pos
             check_fail(c, "unknown function '" + name + "'")
         }
-        return "Channel[" + substr(name, 8, len(name) - 1) + "]"
+        return "Channel[" + cur_subst_ty(c,
+            substr(name, 8, len(name) - 1)) + "]"
     }
     if name == "channel" {
         check_fail(c, "channel needs a type argument, as in channel[int]()")
@@ -488,7 +502,18 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         let gen_args: [str] = []
         if map_has(c.fn_params, bare) {
             gen_params = split(c.fn_params[bare], " ")
-            gen_args = type_params_of(name)
+            for gen_arg in type_params_of(name) {
+                gen_args = append(gen_args,
+                    cur_subst_ty(c, gen_arg))
+            }
+            if len(gen_args) > 0
+                && len(gen_args) != len(gen_params) {
+                c.err_pos = node.pos
+                check_fail(c, "'" + bare + "' takes "
+                    + str(len(gen_params))
+                    + " type argument(s), got "
+                    + str(len(gen_args)))
+            }
         }
         let wants: [str] = []
         for want in sig_param_tys(c.fns[bare], false) {
@@ -899,9 +924,24 @@ fn builtin_type(name: str, args: [str]) -> str {
     return "unknown"
 }
 
+// One statement list, with the Rust block() rule: a statement
+// after one that returns on every path (return, throw, an if
+// or match whose arms all return, ...) is unreachable.
+fn check_stmts(c: Checker, stmts: [Node]) -> void {
+    let returned = false
+    for stmt in stmts {
+        if returned {
+            c.err_pos = stmt.pos
+            check_fail(c, "unreachable statement")
+        }
+        check_stmt(c, stmt)
+        if stmt_returns(stmt) { returned = true }
+    }
+}
+
 fn check_block(c: Checker, node: Node) -> void {
     let mark = env_mark(c)
-    for stmt in node.kids { check_stmt(c, stmt) }
+    check_stmts(c, node.kids)
     env_restore(c, mark)
 }
 

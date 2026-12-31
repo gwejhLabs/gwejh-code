@@ -1,0 +1,2 @@
+fn go[T](v: T) -> int = v.twice()
+print(go(1))

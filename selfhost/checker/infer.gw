@@ -93,6 +93,7 @@ fn infer(c: Checker, node: Node) -> str {
     if kind == "var" {
         let name = header_rest(node)
         if starts_with(name, "__lambda_")
+            && c.inst_depth == 0
             && !map_has(c.captures, name) {
             let parts: [str] = []
             let ci = 0
@@ -147,6 +148,11 @@ fn infer(c: Checker, node: Node) -> str {
                 return "unknown"
             }
             let ret = sig[0] == "" ? "unknown" : sig[0]
+            if map_has(c.fn_async, name)
+                && starts_with(ret, "Future[")
+                && ends_with(ret, "]") {
+                ret = substr(ret, 7, len(ret) - 1)
+            }
             return "fn(" + join(params, ", ") + ") -> " + ret
         }
         check_fail(c, "unknown variable '" + name + "'")
@@ -298,7 +304,7 @@ fn infer(c: Checker, node: Node) -> str {
         return "{str:" + value + "}"
     }
     if kind == "record-lit" {
-        let name = header_rest(node)
+        let name = cur_subst_ty(c, header_rest(node))
         let base_name = strip_generic(name)
         if !map_has(c.records, base_name) {
             check_fail(c, "unknown record '" + base_name

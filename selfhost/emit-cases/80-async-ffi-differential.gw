@@ -1,0 +1,14 @@
+import "std:retry"
+fn go[T](v: T) -> T = v
+let f = spawn(fn() -> int = 1)
+print(await f, await f)
+print(ptr_is_null(ptr_null()))
+let ch = channel[int]()
+fn side() -> int { print("side")
+ return 1 }
+ch.close(side())
+print(ch.len())
+let via_lambda = fn() -> int = go(3)
+print(via_lambda())
+let retried = fn() -> int! = retry(1, 0, 0, fn() -> int! = ok(4))
+print(retried())

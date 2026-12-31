@@ -86,24 +86,33 @@ fn async_helpers() -> str {
         "    pthread_mutex_unlock(&f->mutex);\n" +
         "    return done;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_await_i(GwFutureI *f) {\n" +
-        "    if (!f || f->joined) { fflush(stdout); fprintf(stderr, " +
+        "    if (!f) { fflush(stdout); fprintf(stderr, " +
         "\"await of completed future\\n\"); exit(1); }\n" +
-        "    f->joined = 1; pthread_join(f->thread, NULL);\n" +
+        "    if (!f->joined) { f->joined = 1; " +
+        "pthread_join(f->thread, NULL); }
+" +
         "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_await_s(GwFutureS *f) {\n" +
-        "    if (!f || f->joined) { fflush(stdout); fprintf(stderr, " +
+        "    if (!f) { fflush(stdout); fprintf(stderr, " +
         "\"await of completed future\\n\"); exit(1); }\n" +
-        "    f->joined = 1; pthread_join(f->thread, NULL);\n" +
+        "    if (!f->joined) { f->joined = 1; " +
+        "pthread_join(f->thread, NULL); }
+" +
         "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) int gw_await_b(GwFutureB *f) {\n" +
-        "    if (!f || f->joined) { fflush(stdout); fprintf(stderr, " +
+        "    if (!f) { fflush(stdout); fprintf(stderr, " +
         "\"await of completed future\\n\"); exit(1); }\n" +
-        "    f->joined = 1; pthread_join(f->thread, NULL);\n" +
+        "    if (!f->joined) { f->joined = 1; " +
+        "pthread_join(f->thread, NULL); }
+" +
         "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) void gw_await_v(GwFutureV *f) {\n" +
-        "    if (!f || f->joined) { fflush(stdout); fprintf(stderr, " +
+        "    if (!f) { fflush(stdout); fprintf(stderr, " +
         "\"await of completed future\\n\"); exit(1); }\n" +
-        "    f->joined = 1; pthread_join(f->thread, NULL);\n}\n"
+        "    if (!f->joined) { f->joined = 1; " +
+        "pthread_join(f->thread, NULL); }
+}
+"
     out = out + "static __attribute__((unused)) void gw_sleep_ms(long long ms) {\n" +
         "    if (ms <= 0) return;\n" +
         "    struct timespec ts; ts.tv_sec = ms / 1000;\n" +

@@ -1,0 +1,3 @@
+record P { x: int }
+fn go[T](v: T) -> int = v.x
+print(go(1))

@@ -1,0 +1,4 @@
+let xs = [1]
+try { let ys = move xs
+ print(ys) } catch (e) { print(1) }
+print(xs)

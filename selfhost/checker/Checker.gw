@@ -57,7 +57,32 @@ record Checker {
     // Statement position for bind_local name-in-use errors,
     // which the Rust checker reports at the binding statement
     // (or the comprehension bracket), not the bound value.
-    bind_pos: int
+    bind_pos: int,
+    // Generic instantiation, mirroring the Rust monomorphizer:
+    // a template body is never checked as written; each concrete
+    // call queues one substituted clone check here instead.
+    // fn_nodes holds the template node per generic name,
+    // inst_queue the pending "name\tlabel\tdepth\tT=int..."
+    // entries, inst_done the ones already checked, and
+    // subst_params/subst_args the substitution of the clone
+    // being checked (empty outside one). inst_depth is that
+    // clone's nesting depth, 0 in concrete code.
+    fn_nodes: {str: Node},
+    inst_queue: [str],
+    inst_done: {str: str},
+    subst_params: [str],
+    subst_args: [str],
+    inst_depth: int,
+    inst_label: str,
+    // Async function names: their signature return is spelled
+    // Future[T] for direct calls, but as a plain value an
+    // async function is fn(...) -> T, like the Rust checker.
+    fn_async: {str: str},
+    // Ownership snapshots at explicit throws, one frame per
+    // enclosing try: entries separated by newline, each
+    // "moved names|maybe names" space-joined. The catch arm
+    // starts from the merged throw states, like Rust.
+    throw_frames: [str]
 }
 
 // A rejection prints "error: CODE@byte: message" and exits 1.
@@ -84,6 +109,10 @@ fn check_fail_plain(msg: str) -> void {
 // message shape; E211 (type mismatch) is the default, as it
 // covers every "expected X, got Y" context.
 fn check_error_code(msg: str) -> str {
+    if starts_with(msg, "generic instantiation")
+        || starts_with(msg, "cannot infer type parameter")
+        || contains(msg, "type argument(s), got")
+        || starts_with(msg, "unknown type") { return "E216" }
     if starts_with(msg, "missing main") { return "E200" }
     if starts_with(msg, "main must") { return "E201" }
     if starts_with(msg, "function '")
@@ -324,8 +353,10 @@ fn check_split_top(text: str) -> [str] {
     let i = 0
     while i < len(data) {
         let ch = data[i]
-        if ch == 91 || ch == 123 || ch == 40 || ch == 60 { depth += 1 }
-        if ch == 93 || ch == 125 || ch == 41 || ch == 62 { depth -= 1 }
+        // Angle brackets are not type brackets here: the -> of a
+        // function type would otherwise unbalance the depth.
+        if ch == 91 || ch == 123 || ch == 40 { depth += 1 }
+        if ch == 93 || ch == 125 || ch == 41 { depth -= 1 }
         if ch == 44 && depth == 0 {
             out = append(out, trim(substr(text, start, i)))
             start = i + 1
@@ -335,6 +366,15 @@ fn check_split_top(text: str) -> [str] {
     let last = trim(substr(text, start, len(text)))
     if last != "" || len(out) > 0 { out = append(out, last) }
     return out
+}
+
+// Space-joined ownership names; "" is the empty list.
+fn split_names(text: str) -> [str] {
+    if text == "" {
+        let empty: [str] = []
+        return empty
+    }
+    return split(text, " ")
 }
 
 // "identity[T,U]" -> ["T", "U"]; plain names give [].
@@ -367,7 +407,16 @@ fn subst_ty(ty: str, params: [str], args: [str]) -> str {
             let word = substr(ty, i, j)
             let param_at = array_index(params, word)
             if param_at >= 0 && param_at < len(args) {
-                out += args[param_at]
+                let replacement = args[param_at]
+                // T? with T a function type is an optional
+                // function, spelled "(fn(...) -> R)?" inside
+                // the checker (see opt_ty); plain substitution
+                // would read as a function returning R?.
+                if starts_with(replacement, "fn(") && j < len(data)
+                    && data[j] == 63 {
+                    replacement = "(" + replacement + ")"
+                }
+                out += replacement
             } else {
                 out += word
             }
@@ -388,6 +437,246 @@ fn subst_map(ty: str, subst: {str: str}) -> str {
         args = append(args, subst[key])
     }
     return subst_ty(ty, params, args)
+}
+
+// A type spelling inside the clone being checked, with the
+// instantiation substitution applied; identity elsewhere.
+fn cur_subst_ty(c: Checker, ty: str) -> str {
+    if len(c.subst_params) == 0 { return ty }
+    return subst_ty(ty, c.subst_params, c.subst_args)
+}
+
+// Queue one concrete instantiation of a generic function or
+// method for a substituted clone check, like the Rust
+// monomorphizer. Returns "" when queued (or already checked,
+// or not a user generic at all), "symbolic" when a type
+// argument still mentions a type parameter or is unknown
+// (the concrete outer instantiation re-records it then), or
+// the name of the first type parameter nothing bound.
+fn record_instantiation(c: Checker, name: str,
+    params: [str], subst: {str: str}) -> str {
+    if !map_has(c.fn_nodes, name) { return "" }
+    let key = name
+    let args: [str] = []
+    for param in params {
+        if !map_has(subst, param) { return param }
+        let arg = subst[param]
+        if !known(arg) || has_type_var_c(c, arg) {
+            return "symbolic"
+        }
+        args = append(args, arg)
+        key += "\t" + param + "=" + arg
+    }
+    if map_has(c.inst_done, key) { return "" }
+    for queued in c.inst_queue {
+        let parts = split(queued, "\t")
+        let seen_key = parts[0]
+        let qi = 3
+        while qi < len(parts) {
+            seen_key += "\t" + parts[qi]
+            qi += 1
+        }
+        if seen_key == key { return "" }
+    }
+    // Clone label as Rust spells it in diagnostics: a generic
+    // record method is Box[int].getx, its own type parameters
+    // (if any) follow the method name, a plain generic is
+    // go[int].
+    let label = name + "[" + join(args, ",") + "]"
+    let dot = index_of(name, ".")
+    if dot > 0 {
+        let owner = substr(name, 0, dot)
+        let method = substr(name, dot + 1, len(name))
+        if map_has(c.record_params, owner) {
+            let owner_params = split(c.record_params[owner], " ")
+            let owner_args: [str] = []
+            let own_args: [str] = []
+            let ai = 0
+            while ai < len(params) {
+                if params[ai] in owner_params
+                    && len(owner_args) < len(owner_params) {
+                    owner_args = append(owner_args, args[ai])
+                } else {
+                    own_args = append(own_args, args[ai])
+                }
+                ai += 1
+            }
+            label = owner + "[" + join(owner_args, ",") + "]."
+                + method
+            if len(own_args) > 0 {
+                label += "[" + join(own_args, ",") + "]"
+            }
+        }
+    }
+    c.inst_queue = append(c.inst_queue, name + "\t" + label
+        + "\t" + str(c.inst_depth + 1) + substr(key, len(name),
+            len(key)))
+    return ""
+}
+
+// The Rust checker's validate_type_params over a type
+// spelling: "" when the type is known (primitives, declared
+// records/enums, builtin record types, an allowed type
+// parameter, containers of those), else the exact rejection
+// message. top marks a variable/parameter/return position,
+// the only place a tuple type may stand.
+fn known_ty_error(c: Checker, ty0: str, allowed: [str],
+    top: bool) -> str {
+    let ty = trim(ty0)
+    if starts_with(ty, "...") {
+        ty = substr(ty, 3, len(ty))
+    }
+    if ty == "" || ty == "unknown" { return "" }
+    if ty in ["int", "float", "bool", "str", "bytes", "void",
+        "ptr", "Json", "TestCtx", "DateTime"] {
+        return ""
+    }
+    if ty in allowed { return "" }
+    if starts_with(ty, "fn(") {
+        let depth = 0
+        let close = -1
+        let scan = 2
+        while scan < len(ty) && close < 0 {
+            let ch = substr(ty, scan, scan + 1)
+            if ch == "(" { depth += 1 }
+            if ch == ")" {
+                depth -= 1
+                if depth == 0 { close = scan }
+            }
+            scan += 1
+        }
+        if close < 0 { return "" }
+        let params_text = substr(ty, 3, close)
+        if trim(params_text) != "" {
+            for param in check_split_top(params_text) {
+                let param_error = known_ty_error(c, param,
+                    allowed, false)
+                if param_error != "" { return param_error }
+            }
+        }
+        let rest = trim(substr(ty, close + 1, len(ty)))
+        if starts_with(rest, "->") {
+            return known_ty_error(c,
+                trim(substr(rest, 2, len(rest))), allowed, false)
+        }
+        return ""
+    }
+    if is_array_ty(ty) {
+        let elem = elem_ty(ty)
+        if elem == "void" || (starts_with(elem, "(")
+            && ends_with(elem, ")")
+            && len(check_split_top(substr(elem, 1,
+                len(elem) - 1))) >= 2) {
+            return "void/tuple cannot be stored in an array"
+        }
+        return known_ty_error(c, elem, allowed, false)
+    }
+    if is_map_ty(ty) {
+        let value = map_value_ty(ty)
+        if value == "void" || (starts_with(value, "(")
+            && ends_with(value, ")")
+            && len(check_split_top(substr(value, 1,
+                len(value) - 1))) >= 2) {
+            return "void/tuple cannot be stored in a map"
+        }
+        return known_ty_error(c, value, allowed, false)
+    }
+    if ends_with(ty, "?") {
+        let inner = opt_inner(ty)
+        if inner == "void" || ends_with(inner, "?")
+            || (starts_with(inner, "(") && ends_with(inner, ")")
+                && len(check_split_top(substr(inner, 1,
+                    len(inner) - 1))) >= 2) {
+            return "optional cannot wrap void, tuple or optional"
+        }
+        return known_ty_error(c, inner, allowed, false)
+    }
+    if ends_with(ty, "!") {
+        let ok_ty = result_ok_ty(ty)
+        let err_ty = result_err_ty(ty)
+        if ok_ty == "void" || err_ty == "void" {
+            return "result cannot wrap void or tuple"
+        }
+        let ok_error = known_ty_error(c, ok_ty, allowed, false)
+        if ok_error != "" { return ok_error }
+        return known_ty_error(c, err_ty, allowed, false)
+    }
+    if starts_with(ty, "(") && ends_with(ty, ")") {
+        let elems = check_split_top(substr(ty, 1, len(ty) - 1))
+        if len(elems) >= 2 {
+            if !top {
+                return "tuple can only be a variable, parameter "
+                    + "or return type; use a record inside "
+                    + "collections"
+            }
+            for elem in elems {
+                if elem == "void" || (starts_with(elem, "(")
+                    && ends_with(elem, ")")) {
+                    return "tuple cannot contain void or tuple"
+                }
+                let elem_error = known_ty_error(c, elem,
+                    allowed, false)
+                if elem_error != "" { return elem_error }
+            }
+            return ""
+        }
+        return known_ty_error(c, substr(ty, 1, len(ty) - 1),
+            allowed, top)
+    }
+    if index_of(ty, "[") > 0 && ends_with(ty, "]") {
+        let base = strip_generic(ty)
+        let args = type_params_of(ty)
+        if base == "Channel" || base == "Future" {
+            if len(args) == 1
+                && known_ty_error(c, args[0], allowed,
+                    false) == "" {
+                return ""
+            }
+            return "unknown type '" + ty + "'; declare it with "
+                + "`record " + ty + " { ... }` or `enum " + ty
+                + " { ... }`"
+        }
+        if map_has(c.record_params, base) {
+            let want = split(c.record_params[base], " ")
+            if len(args) != len(want) {
+                return "record '" + base + "' takes "
+                    + str(len(want)) + " type argument(s), got "
+                    + str(len(args))
+            }
+            for arg in args {
+                let arg_error = known_ty_error(c, arg,
+                    allowed, false)
+                if arg_error != "" { return arg_error }
+            }
+            return ""
+        }
+        return "unknown type '" + ty + "'; declare it with "
+            + "`record " + ty + " { ... }` or `enum " + ty
+            + " { ... }`"
+    }
+    if map_has(c.enums, ty) { return "" }
+    if map_has(c.records, ty) {
+        if map_has(c.record_params, ty) {
+            let all_allowed = true
+            for param in split(c.record_params[ty], " ") {
+                if !(param in allowed) { all_allowed = false }
+            }
+            if !all_allowed {
+                return "record '" + ty + "' is generic; write "
+                    + ty + "[" + replace(c.record_params[ty],
+                        " ", ",") + "]"
+            }
+        }
+        return ""
+    }
+    return "unknown type '" + ty + "'; declare it with "
+        + "`record " + ty + " { ... }` or `enum " + ty
+        + " { ... }`"
+}
+
+fn check_known_ty(c: Checker, ty: str, allowed: [str]) -> void {
+    let message = known_ty_error(c, ty, allowed, true)
+    if message != "" { check_fail(c, message) }
 }
 
 // A single capital that names a declared enum/record is a real
