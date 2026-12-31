@@ -871,10 +871,9 @@ fn emit_program(entry_path: str) -> str {
     for ty in ctx.info.opt_record_types {
         if !map_has(done, "opt|" + ty) {
             done["opt|" + ty] = "1"
-            typedefs = append(typedefs, "typedef struct GwOptRec_" +
+            typedefs = append(typedefs, "struct GwOptRec_" +
                 mangle_type(optional_base(ty)) + " { int has; " +
-                c_record_name(optional_base(ty)) + " val; } " +
-                "GwOptRec_" + mangle_type(optional_base(ty)) + ";\n")
+                c_record_name(optional_base(ty)) + " val; };\n")
         }
     }
     let prototypes: [str] = []

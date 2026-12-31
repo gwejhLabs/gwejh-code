@@ -488,9 +488,9 @@ fn emit_container_typedef(ty: str, records: [Node], mono: Mono,
     if is_tuple_type(ty) {
         out = out + tuple_typedef(ty, ctx)
     } else {
-        out = out + "typedef struct GwOpt_" + type_mangle(ty) +
+        out = out + "struct GwOpt_" + type_mangle(ty) +
             " { int has; " + c_type(optional_base(ty), ctx) +
-            " val; } GwOpt_" + type_mangle(ty) + ";\n"
+            " val; };\n"
     }
     visiting[key] = ""
     done[key] = "1"
@@ -533,10 +533,9 @@ fn emit_by_value_typedef(ty: str, records: [Node], mono: Mono,
             visiting, ctx)
         if !map_has(done, "opt|" + ty) {
             done["opt|" + ty] = "1"
-            out = out + "typedef struct GwOptRec_" +
+            out = out + "struct GwOptRec_" +
                 mangle_type(base_ty) + " { int has; " +
-                c_record_name(base_ty) + " val; } " +
-                "GwOptRec_" + mangle_type(base_ty) + ";\n"
+                c_record_name(base_ty) + " val; };\n"
         }
         return out
     }
@@ -588,8 +587,8 @@ fn record_typedef(key: str, records: [Node], mono: Mono,
     }
     visiting[key] = ""
     done[key] = "1"
-    return out + "typedef struct " + mono.seen[key] + " {\n" +
-        fields + "} " + mono.seen[key] + ";\n"
+    return out + "struct " + mono.seen[key] + " {\n" +
+        fields + "};\n"
 }
 
 fn record_helper_protos(key: str, mono: Mono, ctx: EmitCtx) -> str {

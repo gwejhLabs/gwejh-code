@@ -274,9 +274,8 @@ fn tuple_typedef(ty: str, ctx: EmitCtx) -> str {
     // tuple as a record object: copies share it, a fresh tuple
     // literal takes a new one, and equality inside a container
     // compares it (direct tuple equality stays structural).
-    return "typedef struct " + tuple_c_name(ty) + " { " +
-        join(fields, "; ") + "; long long _gw_id; } " +
-        tuple_c_name(ty) + ";\n"
+    return "struct " + tuple_c_name(ty) + " { " +
+        join(fields, "; ") + "; long long _gw_id; };\n"
 }
 
 // Text and equality helpers for one tuple type. Equality is
@@ -427,17 +426,16 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
         if is_fn_type(ty) {
             out = out + closure_typedef(ty, ctx)
         } else if is_optional_fn_type(ty) {
-            out = out + "typedef struct GwOptFn_" +
+            out = out + "struct GwOptFn_" +
                 type_mangle(optional_base(ty)) + " { int has; " +
                 closure_type_name(optional_base(ty)) +
-                " val; } GwOptFn_" +
-                type_mangle(optional_base(ty)) + ";\n"
+                " val; };\n"
         } else if is_boxed_optional_type(ty, ctx) {
             if !needs_complete_type(ty, ctx) {
-                out = out + "typedef struct GwOpt_" +
+                out = out + "struct GwOpt_" +
                     type_mangle(ty) + " { int has; " +
                     c_type(optional_base(ty), ctx) +
-                    " val; } GwOpt_" + type_mangle(ty) + ";\n"
+                    " val; };\n"
             }
         } else if is_map_type(ty) {
             let map_c = c_type(ty, ctx)

@@ -4,7 +4,7 @@
 fn c_header_json(ctx: EmitCtx) -> str {
     let out = ""
     out = out +
-        "typedef struct GwArrJson { GwJson **data; long long len; int bare; } GwArrJson;\n" +
+        "struct GwArrJson { GwJson **data; long long len; int bare; };\n" +
         "typedef struct GwMapJsonS { const char **keys; GwJson **vals;\n" +
         "    long long len; long long cap; long long *slots;\n" +
         "    long long slot_cap; int bare; } *GwMapJson;\n" +

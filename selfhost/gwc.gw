@@ -1791,7 +1791,10 @@ have_target: bool, out: str) -> int {
         }
         cc = prefix[0]
         cc_args = prefix
-        for flag in ["-std=c99", "-O2", "-fno-pie",
+        // -w: the emitted C is not warning-clean under
+        // clang (zig cc) the way it is under gcc, and a
+        // successful build is silent, as with gw.
+        for flag in ["-std=c99", "-O2", "-w", "-fno-pie",
             "-fno-stack-protector", "-ffunction-sections",
             "-fdata-sections", "-Wl,--gc-sections",
             "-static", "-s"] {
