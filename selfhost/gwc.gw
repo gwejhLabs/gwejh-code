@@ -88,15 +88,20 @@
 // adds -static through $GW_MUSL_CC, a probed musl-gcc, $CC,
 // or plain cc, in that order -- so a static binary is a musl
 // binary only when a musl cc is actually present, and a
-// static glibc binary otherwise. There is no embedded
-// TinyCC/musl payload like the Rust gw on Linux x86-64, but
-// there is a companion one: a gwc-payload/ directory beside
-// the gwc executable (or at $GW_GWC_PAYLOAD; built by
-// selfhost/payload-build.sh from vendor/) makes build/run
-// compile the emitted C with its TinyCC against its musl,
-// always a static musl binary and no system cc at use time.
-// An explicit $CC/$GW_MUSL_CC wins over the payload beside
-// the executable, $GW_NO_PAYLOAD=1 disables it, and a
+// static glibc binary otherwise. A gwc carrying an
+// embedded TinyCC/musl payload (the archive appended after
+// the ELF by selfhost/payload-embed.sh, as seed-build.sh
+// --payload produces; see the embedded-payload section
+// below) makes build/run compile the emitted C with its
+// TinyCC against its musl, always a static musl binary and
+// no system cc at use time, from the single gwc file. A
+// plain gwc, or one whose embedded archive does not
+// verify, inflate, or extract, falls back to a companion
+// gwc-payload/ directory beside the executable (or at
+// $GW_GWC_PAYLOAD; built by selfhost/payload-build.sh from
+// vendor/), then to a system cc. An explicit
+// $CC/$GW_MUSL_CC wins over the embedded and companion
+// payloads, $GW_NO_PAYLOAD=1 disables both, and a
 // program linking a non-libc extern library falls back to
 // the system cc with a note, because the payload cannot
 // provide that library. Payload builds get no -O3, section
@@ -241,8 +246,8 @@ fn gwc_usage() -> str {
     + "  lex    print one token per line\n"
     + "  signatures  print function signatures as JSON lines\n"
     + "  fuzz   deterministic parse mutations, count parsed/rejected\n"
-    + "  build  check, emit, then cc, silent on success (payload builds say so; no -o: file name without extension)\n"
-    + "  run    check, emit, cc, then execute the program\n"
+    + "  build  check, emit, then payload/cc, silent on success (payload builds say so; -O2, --release -O3+gc+strip, --static, --target aarch64; no -o: file name without extension)\n"
+    + "  run    check, emit, payload/cc, then execute the program\n"
     + "  test   run a test file, print ok FILE on success\n"
     + "  eval   run a snippet, print its last value\n"
     + "  fmt    format a file in place (or --check)\n"
@@ -291,7 +296,8 @@ fn gwc_cc_name(static_link: bool) -> str {
     return "cc"
 }
 
-// A usable companion payload (selfhost/payload-build.sh):
+// A usable companion payload (selfhost/payload-build.sh),
+// the fallback when there is no usable embedded archive:
 // TinyCC, the compat header, the musl crt/libc, and
 // libtcc1.a, all present. Anything less is not a payload,
 // so a half-copied directory falls back to the system cc
@@ -340,11 +346,841 @@ fn gwc_exe_payload() -> str {
     return ""
 }
 
+// ---- embedded payload: appended archive, inflate, extract ----
+//
+// A gwc binary built by seed-build.sh --payload (or by
+// selfhost/payload-embed.sh by hand) carries the whole
+// companion payload appended after the ELF:
+//
+//   [gwc ELF][gzip(ustar of gwc-payload/)][64-byte footer]
+//
+// Footer: magic "GWC-PAYLOAD-1" + three NUL bytes (16),
+// gzip length u64le (8), tar length u64le (8), SHA-256 of
+// the gzip archive (32). The self-hosting emitter has no
+// gzip_decompress, so the inflate below is pure Gwejh Code
+// (a puff-style canonical-Huffman DEFLATE decoder) writing
+// into a ptr_alloc buffer with ptr_write_byte; extraction
+// writes each tar entry through extern fopen/fwrite. The
+// archive SHA-256 is verified before anything is inflated,
+// the gzip CRC-32 and ISIZE after, and extraction lands in
+// a temporary sibling directory that is renamed into the
+// payload cache only once complete and valid, so a crashed
+// or concurrent extraction never leaves a half payload at
+// the cache path. The cache directory is named by the
+// archive SHA-256, so a different embedded payload never
+// reuses another one's extraction. A plain gwc (no footer)
+// is silent here; a footer that does not verify, inflate,
+// or extract is noted on stderr and build/run fall back to
+// a companion gwc-payload/ beside the executable, then to
+// a system cc. $GW_NO_PAYLOAD=1 disables the embedded and
+// companion payloads alike, an explicit $CC/$GW_MUSL_CC
+// wins over both, and $GW_GWC_PAYLOAD still names a
+// companion directory explicitly (hard error if unusable).
+extern fn fopen(path: str, mode: str) -> ptr
+extern fn fwrite(buf: ptr, size: int, count: int,
+    stream: ptr) -> int
+extern fn fclose(stream: ptr) -> int
+extern fn rmdir(path: str) -> int
+extern fn getuid() -> int
+
+fn gwc_ints_zero(count: int) -> [int] {
+    let out: [int] = []
+    let i = 0
+    while i < count {
+        out = append(out, 0)
+        i += 1
+    }
+    return out
+}
+
+// xs with xs[pos_at] replaced; the emit subset has no array
+// index assignment the checker accepts here, and these
+// arrays are Huffman tables (at most 288 entries).
+fn gwc_ints_set(xs: [int], pos_at: int, value: int) -> [int] {
+    return concat(concat(slice(xs, 0, pos_at), [value]),
+        slice(xs, pos_at + 1, len(xs)))
+}
+
+record GwcHuff {
+    counts: [int],
+    symbols: [int],
+    ok: bool
+}
+
+// Canonical Huffman table from code lengths, puff-style:
+// counts per length, symbols sorted by (length, symbol).
+// Over-subscribed lengths are rejected; an incomplete code
+// is accepted only for a single symbol (the one-distance-
+// code case DEFLATE allows), and an all-zero length list
+// builds an empty table whose decode always fails (a
+// dynamic block with no distance codes and no matches).
+fn gwc_huff_build(lengths: [int]) -> GwcHuff {
+    let counts = gwc_ints_zero(16)
+    for length in lengths {
+        if length < 0 || length > 15 {
+            return GwcHuff{counts: counts,
+                symbols: gwc_ints_zero(0), ok: false}
+        }
+        counts = gwc_ints_set(counts, length,
+            counts[length] + 1)
+    }
+    let total = len(lengths) - counts[0]
+    if total == 0 {
+        return GwcHuff{counts: counts,
+            symbols: gwc_ints_zero(0), ok: true}
+    }
+    let left = 1
+    let len_i = 1
+    while len_i <= 15 {
+        left = left * 2 - counts[len_i]
+        if left < 0 {
+            return GwcHuff{counts: counts,
+                symbols: gwc_ints_zero(0), ok: false}
+        }
+        len_i += 1
+    }
+    if left > 0 && total != 1 {
+        return GwcHuff{counts: counts,
+            symbols: gwc_ints_zero(0), ok: false}
+    }
+    let offs = gwc_ints_zero(16)
+    len_i = 1
+    while len_i < 15 {
+        offs = gwc_ints_set(offs, len_i + 1,
+            offs[len_i] + counts[len_i])
+        len_i += 1
+    }
+    let symbols = gwc_ints_zero(total)
+    let sym = 0
+    while sym < len(lengths) {
+        if lengths[sym] != 0 {
+            symbols = gwc_ints_set(symbols,
+                offs[lengths[sym]], sym)
+            offs = gwc_ints_set(offs, lengths[sym],
+                offs[lengths[sym]] + 1)
+        }
+        sym += 1
+    }
+    return GwcHuff{counts: counts, symbols: symbols,
+        ok: true}
+}
+
+record GwcInflate {
+    data: bytes,
+    pos: int,
+    limit: int,
+    bitbuf: int,
+    bitcnt: int,
+    buf: ptr,
+    out_len: int,
+    out_cap: int,
+    ok: bool
+}
+
+// DEFLATE bits are packed LSB-first. After every call
+// bitcnt < 8, so aligning to a byte boundary only ever
+// discards the tail of the byte already in pos - 1.
+fn gwc_inflate_bits(st: GwcInflate, need: int) -> int {
+    while st.bitcnt < need {
+        if st.pos >= st.limit {
+            st.ok = false
+            return 0
+        }
+        st.bitbuf = st.bitbuf | (st.data[st.pos] << st.bitcnt)
+        st.pos += 1
+        st.bitcnt += 8
+    }
+    if need == 0 { return 0 }
+    let value = st.bitbuf & ((1 << need) - 1)
+    st.bitbuf = st.bitbuf >> need
+    st.bitcnt -= need
+    return value
+}
+
+// One Huffman symbol, or -1 with st.ok cleared. The puff
+// walk: code and first track the canonical code space one
+// length at a time, index the symbols of shorter lengths.
+fn gwc_huff_decode(st: GwcInflate, huff: GwcHuff) -> int {
+    if !huff.ok || len(huff.symbols) == 0 {
+        st.ok = false
+        return -1
+    }
+    let code = 0
+    let first = 0
+    let index = 0
+    let len_i = 1
+    while len_i <= 15 {
+        code = code | gwc_inflate_bits(st, 1)
+        if !st.ok { return -1 }
+        let count = huff.counts[len_i]
+        if code - count < first {
+            return huff.symbols[index + (code - first)]
+        }
+        index += count
+        first = (first + count) * 2
+        code = code * 2
+        len_i += 1
+    }
+    st.ok = false
+    return -1
+}
+
+fn gwc_inflate_byte(st: GwcInflate, value: int) -> void {
+    if st.out_len >= st.out_cap {
+        st.ok = false
+        return
+    }
+    ptr_write_byte(st.buf, st.out_len, value)
+    st.out_len += 1
+}
+
+// Literal/length + distance codes until end-of-block.
+fn gwc_inflate_codes(st: GwcInflate, lit: GwcHuff,
+dist: GwcHuff) -> void {
+    let len_base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15,
+        17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99,
+        115, 131, 163, 195, 227, 258]
+    let len_extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1,
+        2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+    let dist_base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33,
+        49, 65, 97, 129, 193, 257, 385, 513, 769, 1025,
+        1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385,
+        24577]
+    let dist_extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4,
+        5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12,
+        12, 13, 13]
+    while st.ok {
+        let sym = gwc_huff_decode(st, lit)
+        if !st.ok { return }
+        if sym < 256 {
+            gwc_inflate_byte(st, sym)
+        } else if sym == 256 {
+            return
+        } else {
+            sym -= 257
+            if sym >= 29 {
+                st.ok = false
+                return
+            }
+            let length = len_base[sym]
+                + gwc_inflate_bits(st, len_extra[sym])
+            let dist_sym = gwc_huff_decode(st, dist)
+            if !st.ok || dist_sym < 0 || dist_sym >= 30 {
+                st.ok = false
+                return
+            }
+            let distance = dist_base[dist_sym]
+                + gwc_inflate_bits(st, dist_extra[dist_sym])
+            if !st.ok || distance > st.out_len {
+                st.ok = false
+                return
+            }
+            let copied = 0
+            while copied < length && st.ok {
+                gwc_inflate_byte(st, ptr_read_byte(st.buf,
+                    st.out_len - distance))
+                copied += 1
+            }
+        }
+    }
+}
+
+fn gwc_inflate_stored(st: GwcInflate) -> void {
+    let drop = st.bitcnt % 8
+    st.bitbuf = st.bitbuf >> drop
+    st.bitcnt -= drop
+    if st.pos + 4 > st.limit {
+        st.ok = false
+        return
+    }
+    let length = st.data[st.pos]
+        + st.data[st.pos + 1] * 256
+    let check = st.data[st.pos + 2]
+        + st.data[st.pos + 3] * 256
+    st.pos += 4
+    if check != 65535 - length
+        || st.pos + length > st.limit {
+        st.ok = false
+        return
+    }
+    let i = 0
+    while i < length && st.ok {
+        gwc_inflate_byte(st, st.data[st.pos])
+        st.pos += 1
+        i += 1
+    }
+}
+
+fn gwc_inflate_fixed(st: GwcInflate) -> void {
+    let lit_lengths = gwc_ints_zero(288)
+    let i = 0
+    while i < 288 {
+        let length = i < 144 ? 8 : i < 256 ? 9
+            : i < 280 ? 7 : 8
+        lit_lengths = gwc_ints_set(lit_lengths, i, length)
+        i += 1
+    }
+    let dist_lengths = gwc_ints_zero(32)
+    i = 0
+    while i < 32 {
+        dist_lengths = gwc_ints_set(dist_lengths, i, 5)
+        i += 1
+    }
+    let lit = gwc_huff_build(lit_lengths)
+    let dist = gwc_huff_build(dist_lengths)
+    if !lit.ok || !dist.ok {
+        st.ok = false
+        return
+    }
+    gwc_inflate_codes(st, lit, dist)
+}
+
+fn gwc_inflate_dynamic(st: GwcInflate) -> void {
+    let nlit = gwc_inflate_bits(st, 5) + 257
+    let ndist = gwc_inflate_bits(st, 5) + 1
+    let ncode = gwc_inflate_bits(st, 4) + 4
+    if !st.ok || nlit > 288 || ndist > 32 {
+        st.ok = false
+        return
+    }
+    let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4,
+        12, 3, 13, 2, 14, 1, 15]
+    let code_lengths = gwc_ints_zero(19)
+    let i = 0
+    while i < ncode {
+        code_lengths = gwc_ints_set(code_lengths, order[i],
+            gwc_inflate_bits(st, 3))
+        i += 1
+    }
+    if !st.ok { return }
+    let code = gwc_huff_build(code_lengths)
+    if !code.ok || len(code.symbols) == 0 {
+        st.ok = false
+        return
+    }
+    let lengths = gwc_ints_zero(nlit + ndist)
+    i = 0
+    while i < nlit + ndist && st.ok {
+        let sym = gwc_huff_decode(st, code)
+        if !st.ok { return }
+        if sym < 16 {
+            lengths = gwc_ints_set(lengths, i, sym)
+            i += 1
+        } else if sym == 16 {
+            if i == 0 {
+                st.ok = false
+                return
+            }
+            let prev = lengths[i - 1]
+            let repeat = 3 + gwc_inflate_bits(st, 2)
+            if i + repeat > nlit + ndist {
+                st.ok = false
+                return
+            }
+            let j = 0
+            while j < repeat {
+                lengths = gwc_ints_set(lengths, i, prev)
+                i += 1
+                j += 1
+            }
+        } else if sym == 17 || sym == 18 {
+            let repeat = sym == 17
+                ? 3 + gwc_inflate_bits(st, 3)
+                : 11 + gwc_inflate_bits(st, 7)
+            if i + repeat > nlit + ndist {
+                st.ok = false
+                return
+            }
+            i += repeat
+        } else {
+            st.ok = false
+            return
+        }
+    }
+    if !st.ok || lengths[256] == 0 {
+        st.ok = false
+        return
+    }
+    let lit = gwc_huff_build(slice(lengths, 0, nlit))
+    let dist = gwc_huff_build(
+        slice(lengths, nlit, nlit + ndist))
+    if !lit.ok || !dist.ok {
+        st.ok = false
+        return
+    }
+    gwc_inflate_codes(st, lit, dist)
+}
+
+// CRC-32 (gzip polynomial) over the inflated buffer. The
+// table lives in a ptr_alloc block of 256 ints; values stay
+// in 0..4294967295, well inside int.
+fn gwc_crc32_ptr(buf: ptr, length: int) -> int {
+    let table = ptr_alloc(256 * 8)
+    let n = 0
+    while n < 256 {
+        let c = n
+        let bit = 0
+        while bit < 8 {
+            c = (c & 1) == 1 ? 3988292384 ^ (c >> 1)
+                : c >> 1
+            bit += 1
+        }
+        ptr_write_int(table, n * 8, c)
+        n += 1
+    }
+    let crc = 4294967295
+    let i = 0
+    while i < length {
+        crc = ptr_read_int(table,
+            ((crc ^ ptr_read_byte(buf, i)) & 255) * 8)
+            ^ (crc >> 8)
+        i += 1
+    }
+    return crc ^ 4294967295
+}
+
+// Inflate the single gzip member at data[start..end] into a
+// fresh ptr_alloc buffer of exactly tar_len bytes. Returns
+// ptr_null on any format, length, CRC, or ISIZE failure;
+// the caller has already verified the archive SHA-256, so
+// a failure here means the archive is not what the footer
+// claims, not merely that it was damaged in transit.
+fn gwc_inflate_gzip(data: bytes, start: int, end: int,
+tar_len: int) -> ptr {
+    if end - start < 18 || tar_len <= 0 {
+        return ptr_null()
+    }
+    if data[start] != 31 || data[start + 1] != 139
+        || data[start + 2] != 8 {
+        return ptr_null()
+    }
+    let flags = data[start + 3]
+    if (flags & 224) != 0 { return ptr_null() }
+    let pos = start + 10
+    if (flags & 4) != 0 {
+        if pos + 2 > end - 8 { return ptr_null() }
+        pos += 2 + data[pos] + data[pos + 1] * 256
+    }
+    if (flags & 8) != 0 {
+        while pos < end - 8 && data[pos] != 0 { pos += 1 }
+        pos += 1
+    }
+    if (flags & 16) != 0 {
+        while pos < end - 8 && data[pos] != 0 { pos += 1 }
+        pos += 1
+    }
+    if (flags & 2) != 0 { pos += 2 }
+    if pos > end - 8 { return ptr_null() }
+    let buf = ptr_alloc(tar_len)
+    if ptr_is_null(buf) { return ptr_null() }
+    let st = GwcInflate{data: data, pos: pos,
+        limit: end - 8, bitbuf: 0, bitcnt: 0, buf: buf,
+        out_len: 0, out_cap: tar_len, ok: true}
+    let final_block = false
+    while st.ok && !final_block {
+        final_block = gwc_inflate_bits(st, 1) == 1
+        let block_type = gwc_inflate_bits(st, 2)
+        if !st.ok { break }
+        if block_type == 0 {
+            gwc_inflate_stored(st)
+        } else if block_type == 1 {
+            gwc_inflate_fixed(st)
+        } else if block_type == 2 {
+            gwc_inflate_dynamic(st)
+        } else {
+            st.ok = false
+        }
+    }
+    if !st.ok || st.out_len != tar_len
+        || st.pos != end - 8 {
+        return ptr_null()
+    }
+    let want_crc = data[end - 8]
+        + data[end - 7] * 256 + data[end - 6] * 65536
+        + data[end - 5] * 16777216
+    let want_size = data[end - 4]
+        + data[end - 3] * 256 + data[end - 2] * 65536
+        + data[end - 1] * 16777216
+    if want_size != tar_len
+        || gwc_crc32_ptr(buf, tar_len) != want_crc {
+        return ptr_null()
+    }
+    return buf
+}
+
+// Where extracted embedded payloads live. GW_NO_CACHE only
+// disables the build cache, never this: build/run through
+// the embedded payload need the extraction somewhere.
+// $GW_GWC_PAYLOAD_CACHE names the root outright (tests and
+// packagers); otherwise it sits beside the build cache,
+// and with no HOME at all under $TMPDIR or /tmp keyed by
+// uid, so two users never share an extraction.
+fn gwc_payload_cache_root() -> str {
+    if env("GW_GWC_PAYLOAD_CACHE") != "" {
+        return env("GW_GWC_PAYLOAD_CACHE")
+    }
+    if env("GW_CACHE_DIR") != "" {
+        return path_join(env("GW_CACHE_DIR"), "gwc-payload")
+    }
+    if env("XDG_CACHE_HOME") != "" {
+        return path_join(path_join(env("XDG_CACHE_HOME"),
+            "gwejh-code-gwc"), "gwc-payload")
+    }
+    if env("HOME") != "" {
+        return path_join(path_join(path_join(env("HOME"),
+            ".cache"), "gwejh-code-gwc"), "gwc-payload")
+    }
+    let tmp = env("TMPDIR") != "" ? env("TMPDIR") : "/tmp"
+    return path_join(tmp,
+        "gwejh-code-gwc-payload-" + str(getuid()))
+}
+
+// An extracted payload is trusted on reuse only when it is
+// a usable payload with its licences and sources and the
+// marker this extraction wrote naming the archive SHA-256.
+// The cache is trusted like the build cache: whoever can
+// write it can already write the build cache beside it.
+fn gwc_embedded_cache_ok(dir: str, sha_hex: str) -> bool {
+    if !gwc_payload_valid(dir) { return false }
+    if !is_file(path_join(path_join(dir, "licenses"),
+            "TinyCC.COPYING"))
+        || !is_file(path_join(path_join(dir, "licenses"),
+            "musl.COPYRIGHT"))
+        || !is_file(path_join(path_join(dir, "source"),
+            "SHA256SUMS")) {
+        return false
+    }
+    let marker = path_join(dir, ".gwc-payload-sha256")
+    if !is_file(marker) { return false }
+    return starts_with(read_file(marker), sha_hex)
+}
+
+fn gwc_tar_text(buf: ptr, pos_at: int, max_len: int) -> str {
+    let out = ""
+    let i = 0
+    while i < max_len {
+        let byte = ptr_read_byte(buf, pos_at + i)
+        if byte == 0 { return out }
+        out = out + chr(byte)
+        i += 1
+    }
+    return out
+}
+
+// A ustar numeric field: octal digits with space/NUL
+// padding, or -1 when it is anything else (base-256 sizes
+// included: no payload file is anywhere near 8 GiB).
+fn gwc_tar_octal(buf: ptr, pos_at: int, field_len: int) -> int {
+    let value = 0
+    let seen_digit = false
+    let i = 0
+    while i < field_len {
+        let byte = ptr_read_byte(buf, pos_at + i)
+        if byte >= 48 && byte <= 55 {
+            value = value * 8 + (byte - 48)
+            seen_digit = true
+        } else if byte == 0 || byte == 32 {
+            if seen_digit { return value }
+        } else {
+            return -1
+        }
+        i += 1
+    }
+    return seen_digit ? value : -1
+}
+
+// A safe relative payload path, or "" when it is not one:
+// no absolute paths, no empty, "." or ".." components, no
+// backslashes. Leading "./" and a trailing "/" (the ustar
+// directory form) are stripped first.
+fn gwc_payload_rel_path(name: str) -> str {
+    let rel = name
+    while starts_with(rel, "./") {
+        rel = substr(rel, 2, len(rel))
+    }
+    while ends_with(rel, "/") && len(rel) > 1 {
+        rel = substr(rel, 0, len(rel) - 1)
+    }
+    if rel == "" || rel == "." { return "" }
+    if starts_with(rel, "/")
+        || count_substr(rel, "\\") > 0 {
+        return ""
+    }
+    for part in split(rel, "/") {
+        if part == "" || part == "." || part == ".." {
+            return ""
+        }
+    }
+    return rel
+}
+
+fn gwc_remove_extracted(files: [str], dirs: [str],
+dest: str) -> void {
+    let i = len(files) - 1
+    while i >= 0 {
+        delete_file(files[i])
+        i -= 1
+    }
+    i = len(dirs) - 1
+    while i >= 0 {
+        rmdir(dirs[i])
+        i -= 1
+    }
+    rmdir(dest)
+}
+
+record GwcExtracted {
+    ok: bool,
+    files: [str],
+    dirs: [str]
+}
+
+// Extract the ustar at buf[0..tar_len] into dest (created
+// here, parents included). Only regular files and
+// directories are accepted -- no links, devices, or pax
+// headers -- every path is checked by
+// gwc_payload_rel_path, file modes are masked to the
+// permission bits, the archive marker is written, and the
+// result must pass gwc_embedded_cache_ok. On any failure
+// everything written so far is removed again; on success
+// the file/dir lists let the caller remove a duplicate
+// extraction that loses the publish rename.
+fn gwc_extract_tar(buf: ptr, tar_len: int, dest: str,
+sha_hex: str) -> GwcExtracted {
+    let files: [str] = []
+    let dirs: [str] = []
+    if !make_dir(dest) {
+        return GwcExtracted{ok: false, files: files,
+            dirs: dirs}
+    }
+    let offset = 0
+    let ok = true
+    let saw_end = false
+    while ok && !saw_end {
+        if offset + 512 > tar_len {
+            ok = false
+            break
+        }
+        let all_zero = true
+        let i = 0
+        while i < 512 {
+            if ptr_read_byte(buf, offset + i) != 0 {
+                all_zero = false
+                break
+            }
+            i += 1
+        }
+        if all_zero {
+            saw_end = true
+            break
+        }
+        if gwc_tar_text(buf, offset + 257, 6) != "ustar" {
+            ok = false
+            break
+        }
+        let name = gwc_tar_text(buf, offset, 100)
+        let prefix = gwc_tar_text(buf, offset + 345, 155)
+        if prefix != "" { name = prefix + "/" + name }
+        let mode = gwc_tar_octal(buf, offset + 100, 8)
+        let size = gwc_tar_octal(buf, offset + 124, 12)
+        let typeflag = ptr_read_byte(buf, offset + 156)
+        let data_at = offset + 512
+        if mode < 0 || size < 0 || data_at + size > tar_len {
+            ok = false
+            break
+        }
+        let rel = gwc_payload_rel_path(name)
+        if rel != "" {
+            let target = path_join(dest, rel)
+            if typeflag == 53 {
+                if !make_dir(target) {
+                    ok = false
+                    break
+                }
+                dirs = append(dirs, target)
+                chmod_file(target,
+                    mode % 512 == 0 ? 493 : mode % 512)
+            } else if typeflag == 48 || typeflag == 0 {
+                if !make_dir(path_dirname(target)) {
+                    ok = false
+                    break
+                }
+                let stream = fopen(target, "wb")
+                if ptr_is_null(stream) {
+                    ok = false
+                    break
+                }
+                let written = size == 0 ? 0 : fwrite(
+                    ptr_from_int(ptr_to_int(buf) + data_at),
+                    1, size, stream)
+                let closed = fclose(stream)
+                files = append(files, target)
+                if written != size || closed != 0
+                    || !chmod_file(target,
+                        mode % 512 == 0 ? 420 : mode % 512) {
+                    ok = false
+                    break
+                }
+            } else {
+                ok = false
+                break
+            }
+        } else if name != "." && name != "./" {
+            ok = false
+            break
+        }
+        offset = data_at + ((size + 511) / 512) * 512
+    }
+    if ok && saw_end {
+        // Only zero padding may follow the end blocks.
+        let i = offset
+        while i < tar_len {
+            if ptr_read_byte(buf, i) != 0 {
+                ok = false
+                break
+            }
+            i += 1
+        }
+    }
+    if ok {
+        let marker = path_join(dest, ".gwc-payload-sha256")
+        files = append(files, marker)
+        ok = write_file(marker, sha_hex + "\n")
+            && gwc_embedded_cache_ok(dest, sha_hex)
+    }
+    if !ok {
+        gwc_remove_extracted(files, dirs, dest)
+        return GwcExtracted{ok: false, files: files,
+            dirs: dirs}
+    }
+    return GwcExtracted{ok: true, files: files, dirs: dirs}
+}
+
+fn gwc_embedded_note(reason: str) -> void {
+    gwc_write_err("note: gwc: embedded payload " + reason
+        + "; falling back to a companion gwc-payload"
+        + " or a system cc\n")
+}
+
+// A footer length field, or -1 when it cannot be one: the
+// high four bytes must be zero (no payload archive is
+// 4 GiB) and the value must fit the caps the caller sets.
+fn gwc_footer_len(data: bytes, pos_at: int) -> int {
+    if data[pos_at + 4] != 0 || data[pos_at + 5] != 0
+        || data[pos_at + 6] != 0 || data[pos_at + 7] != 0 {
+        return -1
+    }
+    return data[pos_at] + data[pos_at + 1] * 256
+        + data[pos_at + 2] * 65536 + data[pos_at + 3] * 16777216
+}
+
+// The extracted embedded payload directory, or "" when
+// this gwc carries no usable embedded archive (a plain
+// gwc, or a footer/archive/extraction failure, noted on
+// stderr). Reading /proc/self/exe needs no external
+// program, unlike the companion readlink lookup.
+fn gwc_embedded_payload() -> str {
+    if !is_file("/proc/self/exe") { return "" }
+    let data = read_bytes("/proc/self/exe")
+    if len(data) < 64 + 18 { return "" }
+    let footer = len(data) - 64
+    let magic = "GWC-PAYLOAD-1"
+    let i = 0
+    while i < len(magic) {
+        if data[footer + i] != bytes(magic)[i] {
+            return ""
+        }
+        i += 1
+    }
+    if data[footer + 13] != 0 || data[footer + 14] != 0
+        || data[footer + 15] != 0 {
+        return ""
+    }
+    let gz_len = gwc_footer_len(data, footer + 16)
+    let tar_len = gwc_footer_len(data, footer + 24)
+    if gz_len < 18 || gz_len > 134217728
+        || tar_len < 512 || tar_len > 268435456
+        || gz_len > footer {
+        gwc_embedded_note("footer has impossible lengths")
+        return ""
+    }
+    let gz_start = footer - gz_len
+    let sha_hex = hex(slice(data, footer + 32, footer + 64))
+    if hex(sha256(slice(data, gz_start, footer)))
+        != sha_hex {
+        gwc_embedded_note(
+            "archive does not match its SHA-256")
+        return ""
+    }
+    let root = gwc_payload_cache_root()
+    let dest = path_join(root, sha_hex)
+    if gwc_embedded_cache_ok(dest, sha_hex) {
+        chmod_file(path_join(path_join(dest, "bin"), "tcc"),
+            493)
+        return dest
+    }
+    let buf = gwc_inflate_gzip(data, gz_start, footer,
+        tar_len)
+    if ptr_is_null(buf) {
+        gwc_embedded_note("archive does not inflate")
+        return ""
+    }
+    if !make_dir(root) {
+        gwc_embedded_note("cache '" + root
+            + "' cannot be created")
+        return ""
+    }
+    let tmp = path_join(root, ".tmp-" + str(getpid())
+        + "-" + str(now_ms()))
+    let attempt = 0
+    while exists(tmp) && attempt < 100 {
+        attempt += 1
+        tmp = path_join(root, ".tmp-" + str(getpid())
+            + "-" + str(now_ms()) + "-" + str(attempt))
+    }
+    if exists(tmp) {
+        gwc_embedded_note("cache '" + root
+            + "' has no free extraction directory")
+        return ""
+    }
+    let extracted = gwc_extract_tar(buf, tar_len, tmp,
+        sha_hex)
+    if !extracted.ok {
+        gwc_embedded_note("archive does not extract")
+        return ""
+    }
+    // Publish atomically. A stale or damaged earlier
+    // extraction at dest is moved aside first (left in the
+    // cache for inspection; deleting the cache root always
+    // recovers); a concurrent winner at dest is used as-is
+    // and this extraction is removed again.
+    if exists(dest) && !gwc_embedded_cache_ok(dest, sha_hex) {
+        rename_file(dest, path_join(root, ".stale-"
+            + str(getpid()) + "-" + str(now_ms())))
+    }
+    if rename_file(tmp, dest) {
+        return dest
+    }
+    gwc_remove_extracted(extracted.files, extracted.dirs,
+        tmp)
+    if gwc_embedded_cache_ok(dest, sha_hex) {
+        return dest
+    }
+    gwc_embedded_note("extraction cannot be published"
+        + " into '" + root + "'")
+    return ""
+}
+
 // Which native backend a build uses. payload is the payload
 // directory or "" for the system cc in cc; key_id is the
-// cache identity of the backend (the cc name, or the
-// payload path plus the SHA-256 of its tcc, so swapping the
-// payload cannot serve a binary the old one built). An
+// cache identity of the backend (the cc name, the payload
+// path plus the SHA-256 of its tcc, or the embedded
+// archive SHA-256 that names its extraction directory, so
+// swapping the payload cannot serve a binary the old one
+// built). Order: $GW_GWC_PAYLOAD, an explicit cc, the
+// embedded payload, a companion beside the executable,
+// then a system cc; $GW_NO_PAYLOAD=1 skips every payload.
+// An
 // explicit $GW_GWC_PAYLOAD that is not a usable payload is
 // payload "!" + the value: a hard error at build time, not
 // a silent fallback, because the user named it.
@@ -359,6 +1195,11 @@ fn gwc_payload_backend(dir: str) -> GwcBackend {
     return GwcBackend{payload: dir, cc: "",
         key_id: "payload:" + dir + ":"
             + hex(sha256(read_bytes(tcc)))}
+}
+
+fn gwc_embedded_backend(dir: str) -> GwcBackend {
+    return GwcBackend{payload: dir, cc: "",
+        key_id: "embedded-payload:" + path_basename(dir)}
 }
 
 fn gwc_cc_backend(static_link: bool) -> GwcBackend {
@@ -376,11 +1217,20 @@ fn gwc_backend(static_link: bool) -> GwcBackend {
             return GwcBackend{payload: "!" + named, cc: "",
                 key_id: ""}
         }
-        // An explicit cc wins over the payload that merely
-        // sits beside the executable.
+        // An explicit cc wins over the embedded payload
+        // and the payload that merely sits beside the
+        // executable. The embedded archive is tried before
+        // the companion directory, so a single-file gwc
+        // needs nothing beside it; the companion is the
+        // fallback when there is no usable embedded
+        // archive.
         let explicit_cc = env("CC") != ""
             || (static_link && env("GW_MUSL_CC") != "")
         if !explicit_cc {
+            let embedded = gwc_embedded_payload()
+            if embedded != "" {
+                return gwc_embedded_backend(embedded)
+            }
             let beside = gwc_exe_payload()
             if beside != "" {
                 return gwc_payload_backend(beside)
@@ -938,27 +1788,42 @@ have_target: bool, out: str) -> int {
         + str(built[0]) + ")\n")
         if backend.payload != "" {
             gwc_write_err("error: gwc " + label
-            + ": the payload at '" + backend.payload
+            + ": the "
+            + (starts_with(backend.key_id,
+                "embedded-payload:")
+                ? "embedded payload extracted at '"
+                : "payload at '")
+            + backend.payload
             + "' could not build this program; set "
             + "GW_NO_PAYLOAD=1 or CC to use a system cc\n")
         } else {
             if static_link {
                 gwc_write_err("error: gwc " + label
                 + ": --static needs a static libc for '" + cc
-                + "' (install musl-gcc, set GW_MUSL_CC/CC, or "
-                + "place a gwc-payload beside gwc)\n")
+                + "' (install musl-gcc, set GW_MUSL_CC/CC, use"
+                + " a gwc with an embedded payload, or place a"
+                + " gwc-payload beside gwc)\n")
             }
-            if env("GW_NO_PAYLOAD") != "" {
+            if env("CC") != ""
+                || (static_link
+                    && env("GW_MUSL_CC") != "") {
+                gwc_write_err("note: gwc " + label
+                + ": an explicit cc wins over the embedded"
+                + " and companion payloads (unset CC/"
+                + "GW_MUSL_CC to use a payload)\n")
+            } else if env("GW_NO_PAYLOAD") != "" {
                 gwc_write_err("note: gwc " + label
                 + ": GW_NO_PAYLOAD is set, so a system cc is "
-                + "required (unset it to use a gwc-payload "
-                + "beside gwc)\n")
+                + "required (unset it to use the embedded"
+                + " payload or a gwc-payload beside gwc)\n")
             } else if env("GW_GWC_PAYLOAD") == "" {
                 gwc_write_err("note: gwc " + label
-                + ": no gwc-payload was found beside the gwc "
-                + "executable, so a system cc is required "
-                + "(build one with selfhost/payload-build.sh, "
-                + "or set GW_GWC_PAYLOAD)\n")
+                + ": no usable embedded payload and no "
+                + "gwc-payload beside the gwc executable, so "
+                + "a system cc is required (embed one with "
+                + "selfhost/payload-embed.sh, build a companion"
+                + " with selfhost/payload-build.sh, or set "
+                + "GW_GWC_PAYLOAD)\n")
             }
         }
         gwc_write_err(built[1])
@@ -1205,7 +2070,7 @@ fn main() {
         // Keep in step with Cargo.toml (and the LSP
         // version in tools/lsp.gw) at each release, so
         // this matches `gw --version` byte for byte.
-        write_str("Gwejh Code 1.8.1\n")
+        write_str("Gwejh Code 1.8.2\n")
         return
     }
     if argv[0] == "check" {

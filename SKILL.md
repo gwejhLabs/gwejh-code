@@ -1,10 +1,13 @@
 # Gwejh Code — agent skill
 
-Version 1.8.1. `selfhost/gwc.gw` is the unified self-hosted subset
+Version 1.8.2. `selfhost/gwc.gw` is the unified self-hosted subset
 compiler (check + emit + emit-wasm + fmt + pkg local/git/registry
 + full lsp + eval/test/fuzz/signatures/guide/--licenses +
 check --json/--lib + stdin + --version + build/run
-via cc or a companion gwc-payload TinyCC/musl with
+via cc, an embedded TinyCC/musl payload appended to the
+gwc file (seed-build.sh --payload; SHA-256 verified,
+pure-.gw inflate, atomic cache extraction), or a
+companion gwc-payload beside it, with
 --release/--static/--target aarch64/cache; the first binary builds from the
 checked-in C seed with cc + gzip only, no Rust bootstrap);
 `gw` remains the authority. The `.gw` checker agrees with
@@ -19,7 +22,7 @@ and `select_recv` included; dynamic regex
 family over the embedded native NFA/Pike core, runtime/const
 NUL strings, `Json.obj`/`{str: Json}` aliasing, FFI concrete
 generic records with scalar fields, JSON, `std:http`, and
-`type_name` included; emit corpus 117 positive / 33
+`type_name` included; emit corpus 119 positive / 33
 rejected), the Wasm subset covers records, generics,
 inheritance/interfaces/traits, imports, enums, maps,
 optionals, results, tuples, `match`, closures with
@@ -32,7 +35,7 @@ over the tcp host), and the tcp/clock/fs builtins as
 `env.<name>` host imports with native signatures and failure
 values, the channel scheduler methods and `select_recv`,
 and a catchable host `read_file` throw (rest-function
-values, printing a `ptr`, and `run_cmd` refused;
+values and `run_cmd`/`run_cmd_input` as the `env.run_cmd` host import; printing a `ptr` and `env_get` refused;
 `future.ready()`/`wait(ms)` and the `ptr` builtins
 included), and LSP diagnostics match the Rust
 server on 181/181 measured cases. Chunk-list string building and a

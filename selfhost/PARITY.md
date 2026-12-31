@@ -1,5 +1,59 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the merged 1.8.2 tree (the 1.8.1
+release `9b6a41a` plus lane gw181-c embedded payload
+`aef6abb`, merged with the gwc.gw usage line combining the
+lane-a silent/default-output build text with the lane-c
+payload/flags text, plus the 1.8.2 version bump and one
+seed refresh in the same commit as the source changes it
+embeds, so the seed provenance commit recorded in
+`selfhost/seed/README.md` is the merge parent `9b6a41a`):
+`make test` passes 140 tests. `sh selfhost/check.sh`
+passes (lexer ok; parser 151 files byte-identical to
+`gw ast`, 5 broken files rejected the same; checker 315
+cases agree with `gw check`; emit corpus 119 positive
+cases match `gw run` byte for byte, 33 negative cases
+rejected clearly; emitter fixed point stage2.c ==
+stage3.c at 2,489,936 bytes). `sh selfhost/check-wasm.sh`
+passes (14 cases match `gw wasm` byte for byte, 28
+superset cases match `gw run`, 1 host-throw case caught
+in-module, 3 rejected clearly: async-function value,
+`env_get`, printing a `ptr`). `sh selfhost/check-tools.sh`
+passes (fmt/pkg corpora, LSP diagnostics 191/191). `sh
+selfhost/check-driver.sh` passes (26 cases). `sh
+selfhost/check-gwc.sh` reaches the unified fixed point
+(stage2.c == stage3.c, 4,564,243 bytes). `sh
+selfhost/check-payload.sh` passes on a seed-built gwc:
+one embedded gwc file alone in an empty directory runs,
+builds, and `--static`-builds the fixture at 12503 with
+failing cc shims (embedded file 4,494,497 bytes: 1,862,072
+base + 2,632,361 gzipped payload archive + 64-byte
+footer; static, no PT_INTERP, concurrent first
+extractions included), and the companion/named/cc
+fallbacks, `GW_NO_PAYLOAD`, explicit-CC, and
+extern-library cases behave as documented; re-embedding
+is byte-identical. `make seed-check` passes (seed C
+4,564,243 bytes, 725,378 gzipped, fixed point,
+self-build, fixture 12503, no Rust invoked).
+`GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh`
+measures emitter pass=44 reject=0 wrong=0 skip=5 of 44
+measured examples and checker agree=49 disagree=0. All
+nine suites ran in parallel in separate clones of the
+release tree. Still a subset, not 100% self-hosting: the
+embedded payload is an appended archive extracted to a
+cache, not a compiler linked into gwc like the Rust `gw`
+payload; a plain gwc still needs a companion payload or a
+system cc; payload builds get no optimization, section
+garbage collection, or stripping; the extraction cache
+is trusted like the build cache; the seed/payload path
+is proven on Linux x86-64 only; a serve+client pair in
+one Wasm program needs a second thread (shared-memory
+redesign); the emitter rejects clearly spawn closures
+returning anything but int, str, bool, or void, channels
+of non-scalar element types, and maps whose value type
+is an optional function. The 1.8.1 measurement and the
+lane records that fed this merge follow.
+
 Measured 2026-12-31 on the merged 1.8.1 tree (lanes
 gw181-b Wasm rest/run_cmd `5a732bd`, gw181-d checker
 generics `2e77040`, gw181-a driver `abd888b`, merged at
@@ -91,6 +145,39 @@ Printing an optional function or a `ptr` stays
 address-dependent, and the null `ptr` spelling follows the
 linked libc (glibc `ptr:(nil)`, musl `ptr:0`), as a native
 FFI build does.
+Lane gw181-c (embedded payload, measured 2026-12-31 on
+this lane before the 1.8.1 merge): `gwc` now carries the
+TinyCC/musl payload embedded in the single file when built
+with `seed-build.sh --payload` -- the payload directory
+from `payload-build.sh` archived as a deterministic ustar
+(5,437,440 bytes), gzipped (2,632,375 bytes), and appended
+after the ELF with a 64-byte magic/lengths/SHA-256 footer
+by `payload-embed.sh`; the seed-built embedded gwc is
+4,473,495 bytes (1,841,056 plain). At build/run time gwc
+verifies the archive SHA-256, inflates it with a
+pure-Gwejh-Code puff-style inflate (the emitter subset has
+no `gzip_decompress`), checks CRC-32/ISIZE, and extracts
+atomically into a SHA-256-named payload cache; a corrupt
+embedded archive falls back to a companion `gwc-payload/`,
+then a system cc, with a note. `check-payload.sh` passes:
+one embedded gwc file alone in an empty directory runs,
+builds, and `--static`-builds the fixture at 12503 with
+failing cc shims (static, no PT_INTERP, concurrent first
+extractions included), the companion/named/cc fallbacks,
+`GW_NO_PAYLOAD`, explicit-CC, and extern-library cases
+behave as documented, and re-embedding is byte-identical.
+`seed-build.sh --payload` passes end to end (seed C
+4,516,544 bytes, 716,591 gzipped, fixed point, fixture,
+lone-file payload proof). Still a subset, not 100%
+self-hosting: the embedded payload is an appended archive
+extracted to a cache, not a compiler linked into gwc like
+the Rust `gw` payload; a plain gwc still needs a companion
+payload or a system cc; payload builds get no
+optimization, section garbage collection, or stripping;
+the extraction cache is trusted like the build cache; and
+the seed/payload path is proven on Linux x86-64 only. The
+merged 1.8.0 measurement follows; refresh the seed again
+after merging lanes that also touch `gwc.gw`.
 
 Measured 2026-12-31 on the merged 1.8.0 tree (lanes
 gw180-a driver parity `3392952`, gw180-b Wasm

@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.8.1-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.8.2-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -64,15 +64,20 @@ checked-in C seed (`selfhost/seed/`, the C that `gwc` emits for
 its own source, with SHA-256 sums), and `cc` plus `gzip` build
 it, after which it rebuilds itself and must re-emit the seed
 byte-identically. That path is proven on Linux; `gwc` is not a
-drop-in `gw` (no embedded TinyCC/musl payload; subset
-checker/emitter; `emit`/`emit-wasm` command names), and the
-release page publishes it as the `linux-x86_64-gwc-seed`
-archive next to the `gw` archives, carrying the companion
-`gwc-payload/` directory (TinyCC + musl from `vendor/`)
-beside `gwc`, so its `build`/`run` need no system `cc` and
-produce static musl executables; without the payload they
-fall back to a system `cc`. See `selfhost/seed/README.md`
-for provenance and the remaining dependencies.
+drop-in `gw` (subset checker/emitter; `emit`/`emit-wasm`
+command names), and the release page publishes it as the
+`linux-x86_64-gwc-seed` archive next to the `gw` archives.
+Its single `gwc` file carries the TinyCC/musl payload
+embedded in it (`seed-build.sh --payload` appends the
+payload archive after the ELF; gwc verifies its SHA-256,
+inflates it with a pure-Gwejh-Code inflate, and extracts
+it atomically into a cache), so its `build`/`run` need no
+system `cc` and nothing beside `gwc`, producing static
+musl executables. A plain `gwc` without the embedded
+archive falls back to a companion `gwc-payload/` directory
+beside it (TinyCC + musl from `vendor/`), then to a system
+`cc`. See `selfhost/seed/README.md` for provenance and the
+remaining dependencies.
 
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
@@ -99,7 +104,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.8.1
+./gw --version  # Gwejh Code 1.8.2
 ```
 
 ## Quick start
@@ -213,7 +218,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.8.1 is an early release aimed at small CLI programs, with
+Version 1.8.2 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -280,8 +285,9 @@ stated plainly so you can decide whether the language fits your program.
   methods and `select_recv`, and a catchable host
   `read_file` throw, `future.ready()`/`wait(ms)`, and
   the `ptr` builtins over linear memory;
-  rest-function values, printing a `ptr`, and
-  `run_cmd` reject clearly there.
+  rest-function values and `run_cmd`/`run_cmd_input`
+  as the `env.run_cmd` host import; printing a `ptr`
+  and `env_get` reject clearly there.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -290,6 +296,46 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.8.2** — embedded payload. The single seed-built
+  `gwc` file now carries the TinyCC/musl payload embedded
+  in it (`seed-build.sh --payload` appends the payload
+  archive after the ELF with a magic/lengths/SHA-256
+  footer; gwc verifies the archive SHA-256, inflates it
+  with a pure-Gwejh-Code inflate, checks CRC-32/ISIZE,
+  and extracts it atomically into a SHA-256-named cache),
+  so `gwc build`/`run` need no system `cc` and nothing
+  beside `gwc`, always producing static musl executables.
+  A corrupt embedded archive falls back to a companion
+  `gwc-payload/`, then a system cc, with a note; a plain
+  gwc keeps the companion/cc fallbacks, and the lane-a
+  driver surface (silent build success, default output
+  name, diagnostics, output guard) is unchanged.
+  Measured on the merged tree, nine suites in parallel
+  in separate clones: `make test` 140 tests, `check.sh`
+  (151 parser files byte-identical to `gw ast`, 5 broken
+  files rejected the same, 315 checker cases, emit
+  corpus 119 positive cases matching `gw run` byte for
+  byte and 33 rejected clearly, emitter fixed point
+  2,489,936 bytes), `check-wasm.sh` (14 cases match
+  `gw wasm` byte for byte, 28 superset cases match
+  `gw run`, 1 host-throw case caught in-module, 3
+  rejected clearly), `check-tools.sh` (LSP diagnostics
+  191/191), `check-driver.sh` (26 cases), `check-gwc.sh`
+  unified fixed point 4,564,243 bytes, `check-payload.sh`
+  (one embedded gwc file alone, 4,494,497 bytes, runs
+  and builds the fixture at 12503 with failing cc shims,
+  static musl verified, fallbacks verified, re-embed
+  byte-identical), `make seed-check` (seed C 4,564,243
+  bytes, 725,378 gzipped, fixed point, self-build,
+  fixture 12503, no Rust invoked), and parity (44
+  measured examples pass, 0 rejected, 0 wrong, 5
+  skipped, checker agree 49/49). Still a subset, not
+  100% self-hosting: the embedded payload is an appended
+  archive extracted to a cache, not a compiler linked
+  into gwc; payload builds get no optimization, section
+  garbage collection, or stripping; the seed/payload
+  path is proven on Linux x86-64 only; the remaining
+  rejects are recorded in `selfhost/PARITY.md`.
 - **1.8.1** — build/run driver parity, Wasm rest-function
   values and `run_cmd`, per-instantiation generic checking.
   `gwc build`/`run` (and `test`/`eval`) refusals are now the

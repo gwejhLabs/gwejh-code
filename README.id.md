@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.8.1-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.8.2-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -67,10 +67,18 @@ sumbernya sendiri, lengkap dengan jumlah SHA-256), dan `cc` plus
 `gzip` cukup untuk membangunnya, lalu ia membangun ulang dirinya
 dan harus meng-emit ulang seed itu identik byte demi byte. Jalur
 itu terbukti di Linux; `gwc` bukan pengganti langsung `gw`
-(tidak ada payload TinyCC/musl tertanam, jadi `build`/`run`-nya
-butuh `cc` sistem; checker/emitter subset; nama perintah
-`emit`/`emit-wasm`), dan halaman rilis menerbitkannya sebagai
-arsip `linux-x86_64-gwc-seed` di samping arsip `gw`. Lihat
+(checker/emitter subset; nama perintah `emit`/`emit-wasm`), dan
+halaman rilis menerbitkannya sebagai arsip
+`linux-x86_64-gwc-seed` di samping arsip `gw`. Satu berkas `gwc`
+itu membawa payload TinyCC/musl tertanam di dalamnya
+(`seed-build.sh --payload` menempelkan arsip payload sesudah
+ELF; gwc memverifikasi SHA-256-nya, meng-inflate-nya dengan
+inflate murni Gwejh Code, dan mengekstraknya secara atomik ke
+cache), jadi `build`/`run`-nya tidak butuh `cc` sistem dan
+tidak butuh apa pun di samping `gwc`, menghasilkan executable
+musl statis. `gwc` polos tanpa arsip tertanam jatuh kembali ke
+direktori pendamping `gwc-payload/` di sampingnya (TinyCC +
+musl dari `vendor/`), lalu ke `cc` sistem. Lihat
 `selfhost/seed/README.md` untuk asal-usul dan dependensi yang
 tersisa.
 
@@ -100,7 +108,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.8.1
+./gw --version  # Gwejh Code 1.8.2
 ```
 
 ## Langsung coba
@@ -214,7 +222,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.8.1 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.8.2 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -280,6 +288,48 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.8.2** — payload tertanam. Satu berkas `gwc` hasil
+  seed kini membawa payload TinyCC/musl tertanam di
+  dalamnya (`seed-build.sh --payload` menempelkan arsip
+  payload sesudah ELF dengan footer magic/panjang/
+  SHA-256; gwc memverifikasi SHA-256 arsip, meng-
+  inflate-nya dengan inflate murni Gwejh Code, memeriksa
+  CRC-32/ISIZE, dan mengekstraknya secara atomik ke
+  cache bernama SHA-256), jadi `gwc build`/`run` tidak
+  butuh `cc` sistem dan tidak butuh apa pun di samping
+  `gwc`, selalu menghasilkan executable musl statis.
+  Arsip tertanam yang rusak jatuh kembali ke pendamping
+  `gwc-payload/`, lalu `cc` sistem, dengan catatan; gwc
+  polos tetap memakai fallback pendamping/cc, dan
+  permukaan driver lane-a (build sukses diam, nama
+  keluaran bawaan, diagnostik, penjaga keluaran) tidak
+  berubah. Diukur pada pohon gabungan, sembilan suite
+  paralel di clone terpisah: `make test` 140 tes,
+  `check.sh` (151 berkas parser identik byte-per-byte
+  dengan `gw ast`, 5 berkas rusak ditolak sama, 315
+  kasus checker, korpus emit 119 kasus positif cocok
+  `gw run` byte-per-byte dan 33 ditolak jelas, titik
+  tetap emitter 2.489.936 byte), `check-wasm.sh` (14
+  kasus cocok `gw wasm` byte-per-byte, 28 kasus superset
+  cocok `gw run`, 1 kasus host-throw tertangkap di
+  modul, 3 ditolak jelas), `check-tools.sh` (diagnostik
+  LSP 191/191), `check-driver.sh` (26 kasus),
+  `check-gwc.sh` titik tetap terpadu 4.564.243 byte,
+  `check-payload.sh` (satu berkas gwc tertanam sendirian,
+  4.494.497 byte, menjalankan dan membangun fixture di
+  12503 dengan shim cc yang gagal, musl statis
+  terverifikasi, fallback terverifikasi, embed ulang
+  identik byte-per-byte), `make seed-check` (seed C
+  4.564.243 byte, 725.378 ter-gzip, titik tetap,
+  self-build, fixture 12503, tanpa Rust), dan parity
+  (44 contoh terukur lulus, 0 ditolak, 0 salah, 5
+  dilewati, checker sepakat 49/49). Tetap subset, belum
+  100% self-hosting: payload tertanam adalah arsip
+  tempelan yang diekstrak ke cache, bukan compiler yang
+  tertaut ke gwc; build payload tanpa optimasi, garbage
+  collection section, atau stripping; jalur seed/payload
+  terbukti hanya di Linux x86-64; penolakan sisanya
+  dicatat di `selfhost/PARITY.md`.
 - **1.8.1** — paritas driver build/run, nilai fungsi rest
   dan `run_cmd` di Wasm, pemeriksaan generik per instansiasi.
   Penolakan `gwc build`/`run` (dan `test`/`eval`) kini

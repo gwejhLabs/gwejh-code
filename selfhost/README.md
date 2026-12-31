@@ -201,9 +201,13 @@ emitted compiler is still slow (quadratic string building).
 ## The native backend and runtime
 
 `gwc build` is the native backend counterpart of `gw build`.
-There is no embedded compiler, but there are two pathways:
-the companion `gwc-payload/` directory beside the `gwc`
-executable when one is present, else the system `cc`:
+There are three pathways, in order: the TinyCC/musl
+payload embedded in the `gwc` file itself when it carries
+one, a companion `gwc-payload/` directory beside the `gwc`
+executable when one is present, else the system `cc`
+(an explicit `$CC`/`$GW_MUSL_CC` wins over both payloads,
+`$GW_GWC_PAYLOAD` names a companion outright, and
+`$GW_NO_PAYLOAD=1` disables both):
 
 ```sh
 ./gwc build file.gw output            # -std=c99 -O2, sections
@@ -234,22 +238,54 @@ output untouched.
 
 The payload pathway retires the system cc at use time.
 `sh selfhost/payload-build.sh ./gwc-payload` (or `make
-payload`, or `seed-build.sh --payload`) builds, offline
-from the vendored TinyCC/musl archives in `vendor/`, a
-`gwc-payload/` directory: a static-musl TinyCC binary, the
-musl headers and archives, a compat header, and the
-licence texts and unmodified source archives. The release
-`gwc-seed` archive carries one beside `gwc`. When
-`gwc build`/`run` finds a usable payload beside the
+payload`) builds, offline from the vendored TinyCC/musl
+archives in `vendor/`, a `gwc-payload/` directory: a
+static-musl TinyCC binary, the musl headers and archives,
+a compat header, and the licence texts and unmodified
+source archives. That directory is the payload in both
+forms: a companion beside the executable, and the archive
+`sh selfhost/payload-embed.sh ./gwc ./gwc-payload
+./gwc-embedded` appends after the ELF of a gwc copy
+(gzip of a deterministic ustar, plus a 64-byte footer:
+magic, gzip and tar lengths, and the archive SHA-256).
+`seed-build.sh --payload` (or `make seed-payload`) builds
+and embeds it in one step, and the release `gwc-seed`
+archive carries that single embedded `gwc` file. At
+build/run time an embedded gwc reads its own executable
+(`/proc/self/exe`, no external program), verifies the
+footer and the archive SHA-256, inflates the gzip with a
+pure-Gwejh-Code puff-style inflate in `gwc.gw` (the
+emitter subset has no `gzip_decompress`; output goes
+through `ptr_alloc`/`ptr_write_byte`, files are written
+through extern `fopen`/`fwrite`), checks the gzip CRC-32
+and ISIZE, and extracts the tar atomically -- a temporary
+sibling directory renamed into the payload cache only
+once complete and valid, under a directory named by the
+archive SHA-256 with a `.gwc-payload-sha256` marker, so
+concurrent first builds and a crashed extraction never
+leave a half payload at the cache path, and a different
+embedded payload never reuses another's extraction. The
+extraction cache root is `$GW_GWC_PAYLOAD_CACHE`, else
+`gwc-payload/` beside the build cache (`$GW_CACHE_DIR`,
+else `$XDG_CACHE_HOME/gwejh-code-gwc`, else
+`~/.cache/gwejh-code-gwc`), else a per-uid directory
+under `$TMPDIR` or `/tmp`; `GW_NO_CACHE=1` disables only
+the build cache, never this extraction. Re-embedding the
+same payload reproduces the embedded gwc byte for byte
+(the old archive is stripped first), and
+`payload-embed.sh --strip` returns the plain gwc. When
+`gwc build`/`run` uses a payload -- embedded, beside the
 executable (located through `readlink /proc/<pid>/exe`, so
-Linux) or at `$GW_GWC_PAYLOAD`, it compiles the emitted C
-with that TinyCC against that musl
+Linux), or at `$GW_GWC_PAYLOAD` -- it compiles the emitted
+C with that TinyCC against that musl
 (`-nostdinc -nostdlib -static`), always producing a static
 musl executable, with or without `--static`, and `build`
 says so: `build ok: OUT (payload)`. An explicit
-`$CC`/`$GW_MUSL_CC` wins over the payload beside the
-executable, `$GW_NO_PAYLOAD=1` disables it, and an unusable
-`$GW_GWC_PAYLOAD` is a hard error naming the variable. A
+`$CC`/`$GW_MUSL_CC` wins over both payload forms,
+`$GW_NO_PAYLOAD=1` disables both, an unusable
+`$GW_GWC_PAYLOAD` is a hard error naming the variable,
+and a corrupt embedded archive is noted on stderr and
+falls back to the companion, then the system cc. A
 program linking a non-libc extern library, or one using
 the sqlite3 extern route (which dlopens libsqlite3 at
 runtime), falls back to the system cc with a note
@@ -265,7 +301,13 @@ the `__builtin_*_overflow` checks and guards the x86-64
 patch defining the `__data_start` linker symbol the GC
 root scan needs (stock TinyCC defines only
 `_etext`/`_edata`/`_end`). `check-payload.sh /path/to/gwc`
-proves the pathway with failing cc/gcc/clang shims.
+proves the pathways with failing cc/gcc/clang shims: one
+embedded gwc file alone in an empty directory runs,
+builds, and `--static`-builds the fixture (concurrent
+first extractions included), the companion and named
+payloads work, a corrupt embedded archive falls back to
+the companion and a tampered one to the system cc, and
+re-embedding is byte-identical.
 
 Builds and runs share a cache mirroring the `gw` CLI cache:
 the key is the SHA-256 of the entry source plus every
@@ -323,13 +365,13 @@ byte-identically (so a stale seed fails loudly), then has it
 build `gwc.gw` itself and re-proves the fixed point and the
 fixture. CI runs it as `make seed-check`, and the release
 workflow publishes the result as the Linux x86-64
-`gwc-seed` archive, with the companion `gwc-payload/`
-beside `gwc` (`seed-build.sh --payload`). What remains is
-cc at bootstrap time: there is no embedded TinyCC/musl
-payload in `gwc`, so building `gwc` (and building the
+`gwc-seed` archive, its single `gwc` file carrying the
+embedded payload (`seed-build.sh --payload`). What remains
+is cc at bootstrap time: building `gwc` (and building the
 payload) needs a system C compiler once, on the packager's
-machine; using `gwc build`/`run` needs one only when no
-payload sits beside `gwc`. The emitted runtime's Linux
+machine; using `gwc build`/`run` needs one only for a
+plain gwc with no companion payload beside it. The
+emitted runtime's Linux
 flavour (`pthread_getattr_np`, `__data_start`/`_end`)
 means the seed and payload paths are proven on Linux
 only.
@@ -740,10 +782,11 @@ programs get length-prefixed NUL semantics for literal,
 What is not self-hosted: the Rust compiler remains the stage-1
 bootstrap that produces the first compiler A (after that, `gwc`
 rebuilds itself, `check-native.sh`), the native backend is
-the payload/cc pathway above rather than an embedded
-TinyCC/musl payload (the payload is a companion directory,
-and on the cc pathway static means musl only with a musl
-cc present), the
+the embedded/companion payload or cc pathway above (the
+embedded payload is an appended archive extracted to a
+cache, not a compiler linked into gwc like the Rust
+`gw` payload, and on the cc pathway static means musl
+only with a musl cc present), the
 runtime is the verified `emit/*.gw` template text rather
 than `runtime/gw.c`, the standard library has no counterpart
 directory, and the tools cover only part of their Rust

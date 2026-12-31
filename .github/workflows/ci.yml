@@ -26,8 +26,9 @@ jobs:
   # gwc.gw or its imports change without a seed refresh, this
   # job fails. No Rust toolchain is installed for it;
   # seed-build.sh also shims gw/cargo/rustc to fail loudly.
-  # The payload step then proves gwc build/run need no
-  # system cc with a gwc-payload beside gwc (cc shims fail).
+  # The payload step then proves one embedded gwc file
+  # alone builds/runs with no system cc (cc shims fail),
+  # plus the companion and cc fallbacks.
   seed:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -35,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build gwc from the C seed (cc only, no Rust)
         run: make seed-check
-      - name: Build gwc with companion payload, prove no-cc use
+      - name: Build gwc with embedded payload, prove no-cc use
         run: |
           set -eu
           sh selfhost/seed-build.sh ./gwc --payload
