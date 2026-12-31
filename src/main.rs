@@ -8,6 +8,7 @@ mod pkg;
 mod syntax;
 mod tools;
 mod wasm;
+mod wit;
 
 use std::env;
 use std::ffi::OsString;
@@ -60,7 +61,7 @@ const PLATFORM_NOTE: &str =
      the result is a normal dynamic executable, not a static one.";
 #[cfg(not(unix))]
 const PLATFORM_NOTE: &str =
-    "On Windows, check/fmt/lsp/wasm/emit-c/ast/signatures/guide/pkg \
+    "On Windows, check/fmt/lsp/wasm/bindgen/emit-c/ast/signatures/guide/pkg \
      work; run/build/test/eval need Linux or macOS (E_BUILD).";
 
 const HELP: &str = "Gwejh Code
@@ -72,6 +73,9 @@ const HELP: &str = "Gwejh Code
   gw fmt FILE [--check]                 format a file in place (or check)
   gw lsp                                language server over stdio
   gw pkg init|search [QUERY]|add NAME [SOURCE [VER]]|install|verify|list  packages
+  gw pkg publish [DIR] --registry PATH  publish a package to a local registry
+  gw bindgen [--component] FILE.wit [-o OUT]  WIT to .gw stubs or component WAT
+  gw bindgen --validate FILE.wat        structural check of component WAT
   gw emit-c FILE [-o PATH]              emit generated C (cross-compile)
   gw fuzz FILE [N]                      deterministic parse/check mutations
   gw ast FILE                           print the parsed AST as indented text
@@ -171,6 +175,10 @@ fn cli() -> Result<u8, String> {
             let sub = args.next().and_then(|a| a.to_str().map(str::to_owned)).unwrap_or_default();
             let rest: Vec<String> = args.filter_map(|a| a.to_str().map(str::to_owned)).collect();
             return pkg_command(&sub, &rest);
+        }
+        "bindgen" => {
+            let rest: Vec<String> = args.filter_map(|a| a.to_str().map(str::to_owned)).collect();
+            return wit::command(&rest);
         }
         "fmt" => {
             let mut check_only = false;
