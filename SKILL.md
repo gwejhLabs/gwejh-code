@@ -1,11 +1,14 @@
 # Gwejh Code — agent skill
 
-Version 1.7.8. `selfhost/gwc.gw` is the unified self-hosted subset
+Version 1.7.9. `selfhost/gwc.gw` is the unified self-hosted subset
 compiler (check + emit + emit-wasm + fmt + pkg local/git/registry
-+ full lsp + build/run via cc with --release/--static/cache,
-fixed point after the Rust bootstrap); `gw` remains the
-authority. The `.gw` checker agrees with `gw check` on the
-measured corpus (236 `check.sh` cases, 145 parser files),
++ full lsp + eval/test/fuzz/signatures/guide/--licenses +
+check --json/--lib + stdin + build/run via cc with
+--release/--static/cache; the first binary builds from the
+checked-in C seed with cc + gzip only, no Rust bootstrap);
+`gw` remains the authority. The `.gw` checker agrees with
+`gw check` on the measured corpus (280 `check.sh` cases,
+151 parser files),
 including the non-blocking scheduler methods
 (`future.ready()`/`wait(ms)`, `channel.try_recv()`/
 `recv_timeout(ms)`/`len()`, `yield_now()`) and multi-channel
@@ -26,10 +29,11 @@ finally, `bytes` values, `type_name`, general externs as
 (`http_get`/`http_post` host imports, `http_serve` in-module
 over the tcp host), and the tcp/clock/fs builtins as
 `env.<name>` host imports with native signatures and failure
-values (rest/async/extern functions as values, `select_recv`,
-and channel scheduler methods refused), and LSP diagnostics
-match the Rust server on
-126/126 measured cases. Chunk-list string building and a
+values, the channel scheduler methods and `select_recv`,
+and a catchable host `read_file` throw (rest-function
+values, `ptr_alloc`, `run_cmd`, and `future.ready()`/
+`wait(ms)` refused), and LSP diagnostics match the Rust
+server on 164/164 measured cases. Chunk-list string building and a
 hash map index cut emitting `gwc.gw` to about 41 s and
 checking it to about 18 s on the lab VPS. `_` is a reusable
 discard, non-void fall-through is E209, Wasm maps accept

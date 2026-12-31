@@ -6,9 +6,11 @@
 // tools/*.gw (fmt/pkg/lsp), and the driver logic below. Nothing is
 // dispatched to a subprocess `gw`: check and emit run in this
 // process, and the only external program build/run invoke is cc
-// (plus the built program itself for run). Compiled once through
-// the Rust bootstrap (emit.gw + cc, see check-gwc.sh), the
-// resulting binary needs no Rust compiler at all: it checks,
+// (plus the built program itself for run). Built once from the
+// checked-in C seed (selfhost/seed/, cc + gzip only, see
+// seed-build.sh; the Rust stage 0 in check-gwc.sh is only a
+// fallback), the resulting binary needs no Rust compiler at
+// all: it checks,
 // emits, builds, and runs programs on its own, including this
 // file -- check-gwc.sh proves the fixed point (gwc built by gwc
 // emits byte-identical C for gwc.gw).
@@ -78,8 +80,8 @@
 // optionals, results, tuples, match, closures with
 // by-reference capture, slicing, spread, and comprehensions
 // included; async, externs, and rest parameters refused), and
-// producing the first gwc binary still needs the Rust bootstrap
-// (or a gwc binary built earlier).
+// producing the first gwc binary needs only the checked-in C
+// seed and cc (or a gwc binary built earlier), no Rust.
 //
 // build writes C to OUTPUT.gw-build.c and the binary to
 // OUTPUT.gw-build-bin, renaming to OUTPUT only after cc

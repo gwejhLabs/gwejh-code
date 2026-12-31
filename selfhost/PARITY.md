@@ -1,5 +1,50 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the merged 1.7.9 tree (lanes
+gw179-a driver parity `104d25e`, gw179-b checker parity
+`1a7f07a`, gw179-c Wasm channel scheduler `66f0302`,
+gw179-d C seed bootstrap `56c356f`, merged at `d97f7dd`,
+plus the release seed refresh and a tuple-index error
+position fix so LSP diagnostics match exactly; the seed
+provenance commit recorded in `selfhost/seed/README.md`
+is the merge parent `d97f7dd`, since the seed was
+refreshed in the same commit as the source changes it
+embeds): `make test` passes 140 tests. `sh
+selfhost/check.sh` passes (lexer ok; parser 151 files
+byte-identical to `gw ast`, 5 broken files rejected the
+same; checker 280 cases agree with `gw check`; emit
+corpus 115 positive cases match `gw run` byte for byte,
+30 negative cases rejected clearly; emitter fixed point
+stage2.c == stage3.c at 2,481,714 bytes, stage1.c
+matching as well, stage-3 probes 4/4). `sh
+selfhost/check-wasm.sh` passes (14 cases match `gw wasm`
+byte for byte, 24 superset cases match `gw run`, 1
+host-throw case caught in-module, 3 rejected clearly:
+rest-function values, `ptr_alloc`, `run_cmd`). `sh
+selfhost/check-tools.sh` passes (fmt/pkg corpora, LSP
+diagnostics 164/164). `sh selfhost/check-driver.sh`
+passes (19 cases; the `gwc` driver surface matches `gw`:
+eval, test, fuzz, signatures, guide, --licenses,
+check --json/--lib, stdin, emit-c/wasm aliases). `make
+seed-check` passes (seed sums verified, seed C 4,346,136
+bytes / 692,749 gzipped, cc-only build under failing
+gw/cargo/rustc/rustup shims, fixed point byte-identical,
+self-build, fixture 12503, no Rust invoked).
+`GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh`
+measures emitter pass=44 reject=0 wrong=0 skip=5 of 44
+measured examples and checker agree=49 disagree=0. `sh
+selfhost/check-gwc.sh` reaches the unified fixed point
+(stage2.c == stage3.c, 4,346,136 bytes, stage1.c matching
+as well) and B checks/builds/runs without Rust. Still a
+subset, not 100% self-hosting: `gwc` build/run need a
+system cc (no embedded TinyCC/musl payload), the Wasm
+rejects above stand plus `future.ready()`/`wait(ms)`
+there, a serve+client pair in one Wasm program needs a
+second thread, `spawn` of an unknown-typed closure still
+types as unknown in the self-hosted checker, and the seed
+path is proven on Linux only. The lane records below fed
+this merge; the 1.7.8 measurement follows them.
+
 Lane gw179-c (base 1.7.8 `dbd3165`): the self-hosted Wasm
 backend gains the channel scheduler surface --
 `channel.try_recv()`/`recv_timeout(ms)`/`len()` and

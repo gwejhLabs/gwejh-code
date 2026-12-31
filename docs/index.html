@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
 <title>Gwejh Code — a statically typed language with one static executable</title>
-<meta name="description" content="Gwejh Code 1.7.8: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
+<meta name="description" content="Gwejh Code 1.7.9: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Gwejh Code">
@@ -255,7 +255,7 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <div class="wrap mast-in">
 <a class="wordmark" href="#home" aria-label="Gwejh Code home"><img src="logo.svg" alt="Gwejh Code" width="202" height="44"></a>
 <span class="winter-tag" data-id="edisi winter" data-en="winter edition">winter edition</span>
-<span class="mast-meta">v1.7.8 · Linux x86-64 · Apache-2.0</span>
+<span class="mast-meta">v1.7.9 · Linux x86-64 · Apache-2.0</span>
 <nav class="main" aria-label="Main">
 <a href="#language" data-id="Bahasa" data-en="Language">Language</a>
 <a href="#selfhost" data-id="Self-hosting" data-en="Self-hosting">Self-hosting</a>
@@ -325,23 +325,23 @@ data-en="A record with a method and a field default, a rest parameter, and a com
 <section aria-labelledby="ledger-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§1</span>
-<h2 id="ledger-h" data-id="Rilis 1.7.8"
-data-en="Release 1.7.8">Release 1.7.8</h2></div>
+<h2 id="ledger-h" data-id="Rilis 1.7.9"
+data-en="Release 1.7.9">Release 1.7.9</h2></div>
 <div class="table-scroll">
 <table class="ledger">
-<caption data-id="Angka dari rilis 1.7.8 dan skrip pemeriksa di repositori."
-data-en="Figures from the 1.7.8 release and the checker scripts in the repository.">Figures from the 1.7.8 release and the checker scripts in the repository.</caption>
+<caption data-id="Angka dari rilis 1.7.9 dan skrip pemeriksa di repositori."
+data-en="Figures from the 1.7.9 release and the checker scripts in the repository.">Figures from the 1.7.9 release and the checker scripts in the repository.</caption>
 <tbody>
-<tr><td>1.7.8</td>
+<tr><td>1.7.9</td>
 <td data-id="Versi saat ini. Rilis awal untuk program CLI kecil, bukan bahasa serbaguna yang sudah matang."
 data-en="Current version. An early release for small CLI programs, not a finished general-purpose language.">Current version. An early release for small CLI programs, not a finished general-purpose language.</td></tr>
 <tr><td>140</td>
 <td data-id="Tes yang lulus pada rilis ini (make test di repositori)."
 data-en="Tests passing in this release (make test in the repository).">Tests passing in this release (make test in the repository).</td></tr>
-<tr><td>145</td>
+<tr><td>151</td>
 <td data-id="Berkas yang AST-nya dicetak parser.gw identik byte-per-byte dengan gw ast."
 data-en="Files whose AST parser.gw prints byte-identical to gw ast.">Files whose AST parser.gw prints byte-identical to gw ast.</td></tr>
-<tr><td>236</td>
+<tr><td>280</td>
 <td data-id="Kasus paritas checker.gw melawan gw check: program yang diterima, kasus error, dan kasus import/std/pkg."
 data-en="Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.">Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.</td></tr>
 <tr><td>42.808 B</td>
@@ -433,8 +433,8 @@ data-en="manifest and a SHA-256 lockfile, and package code never runs at install
 <h2 id="selfhost-h" data-id="Pengembangan compiler"
 data-en="Compiler development">Compiler development</h2></div>
 <p class="sec-intro"
-data-id="Folder selfhost/ berisi lexer, parser, checker, dan emitter C yang ditulis dalam Gwejh Code, dipecah jadi modul pendek. Compiler Rust masih bootstrap tahap 1; emitter-nya mencapai titik tetap mengompilasi dirinya sendiri. Tabel di bawah mencatat cakupan saat ini."
-data-en="The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code, split into short modules. The Rust compiler is still the stage-1 bootstrap; the emitter reaches a fixed point compiling itself. The table below records the current coverage.">The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code, split into short modules. The Rust compiler is still the stage-1 bootstrap; the emitter reaches a fixed point compiling itself. The table below records the current coverage.</p>
+data-id="Folder selfhost/ berisi lexer, parser, checker, dan emitter C yang ditulis dalam Gwejh Code, dipecah jadi modul pendek. Binary gwc pertama dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa bootstrap Rust; emitter-nya mencapai titik tetap mengompilasi dirinya sendiri. Tabel di bawah mencatat cakupan saat ini."
+data-en="The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code, split into short modules. The first gwc binary builds from the checked-in C seed with cc + gzip only, no Rust bootstrap; the emitter reaches a fixed point compiling itself. The table below records the current coverage.">The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code, split into short modules. The first gwc binary builds from the checked-in C seed with cc + gzip only, no Rust bootstrap; the emitter reaches a fixed point compiling itself. The table below records the current coverage.</p>
 <div class="table-scroll">
 <table>
 <thead><tr>
@@ -449,16 +449,16 @@ data-en="The selfhost/ folder holds a lexer, parser, checker, and C emitter writ
 data-en="Fixture tokens match exactly; tokenizes its own source and every example.">Fixture tokens match exactly; tokenizes its own source and every example.</td></tr>
 <tr><td>Parser</td>
 <td><span class="status done" data-id="selesai untuk satu berkas" data-en="done for one file">done for one file</span></td>
-<td data-id="AST identik byte-per-byte dengan gw ast pada 145 berkas, termasuk sumbernya sendiri."
-data-en="AST byte-identical to gw ast on 145 files, including its own source.">AST byte-identical to gw ast on 145 files, including its own source.</td></tr>
+<td data-id="AST identik byte-per-byte dengan gw ast pada 151 berkas, termasuk sumbernya sendiri."
+data-en="AST byte-identical to gw ast on 151 files, including its own source.">AST byte-identical to gw ast on 151 files, including its own source.</td></tr>
 <tr><td>Checker</td>
 <td><span class="status part" data-id="subset" data-en="subset">subset</span></td>
-<td data-id="Memeriksa sumbernya sendiri dan sepakat dengan gw check pada 236 kasus paritas. Builtin di luar tabelnya bertipe unknown."
-data-en="Checks its own source and agrees with gw check on 236 parity cases. Builtins outside its table type as unknown.">Checks its own source and agrees with gw check on 236 parity cases. Builtins outside its table type as unknown.</td></tr>
+<td data-id="Memeriksa sumbernya sendiri dan sepakat dengan gw check pada 280 kasus paritas. Builtin di luar tabelnya bertipe unknown."
+data-en="Checks its own source and agrees with gw check on 280 parity cases. Builtins outside its table type as unknown.">Checks its own source and agrees with gw check on 280 parity cases. Builtins outside its table type as unknown.</td></tr>
 <tr><td>Emitter C</td>
 <td><span class="status part" data-id="subset" data-en="subset">subset</span></td>
-<td data-id="Di 1.7.8 mencakup method scheduler dan select_recv, parameter variadic/spread, destrukturisasi record, format(), keluarga regex dinamis penuh di inti NFA/Pike native, JSON dan Json.obj, std:http, record objek dan generik konkret FFI, dan string NUL runtime/const. Korpus: 115 kasus positif cocok gw run byte-per-byte, 30 ditolak jelas; semua contoh terukur lulus."
-data-en="In 1.7.8 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 115 positive cases match gw run byte for byte, 30 rejected clearly; every measured example passes.">In 1.7.8 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 115 positive cases match gw run byte for byte, 30 rejected clearly; every measured example passes.</td></tr>
+<td data-id="Di 1.7.9 mencakup method scheduler dan select_recv, parameter variadic/spread, destrukturisasi record, format(), keluarga regex dinamis penuh di inti NFA/Pike native, JSON dan Json.obj, std:http, record objek dan generik konkret FFI, dan string NUL runtime/const. Korpus: 115 kasus positif cocok gw run byte-per-byte, 30 ditolak jelas; semua contoh terukur lulus."
+data-en="In 1.7.9 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 115 positive cases match gw run byte for byte, 30 rejected clearly; every measured example passes.">In 1.7.9 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 115 positive cases match gw run byte for byte, 30 rejected clearly; every measured example passes.</td></tr>
 <tr><td data-id="Kompilasi diri" data-en="Self-compilation">Self-compilation</td>
 <td><span class="status done" data-id="titik tetap emitter" data-en="emitter fixed point">emitter fixed point</span></td>
 <td data-id="Emitter mengompilasi dirinya dua kali, output C identik byte-per-byte (2.481.714 byte). Checker dan parser juga lulus emit + cc pada fixture; driver juga lulus (run_cmd)."
@@ -467,8 +467,8 @@ data-en="The emitter compiles itself twice with byte-identical C output (2,481,7
 </table>
 </div>
 <div class="note">
-<p data-id="Sejak 1.7.2 ada gwc.gw: satu compiler .gw terpadu (check + emit + cc + run) yang membangun dirinya sampai titik tetap sesudah bootstrap Rust pertama. Ia subset, bukan pengganti penuh gw, dan binary pertamanya masih dihasilkan compiler Rust. Di 1.7.8 gwc membawa fmt, pkg lokal/git/registry, lsp penuh (diagnostik 126/126 persis), emit-wasm luas (generik, inheritance/interface/trait, import, capture by reference, slicing/spread/comprehension, parameter rest, async/spawn/channel eager, throw/catch/finally, nilai bytes, type_name, extern umum sebagai import host env.<nama>, std:queue, std:http lewat import host dengan http_serve di dalam modul, builtin tcp/clock/fs sebagai import host; fungsi rest/async/extern sebagai nilai, select_recv, dan method scheduler channel ditolak), dan build native --release/--static dengan cache SHA-256 (musl hanya bila musl cc ada, tanpa payload TinyCC/musl tertanam); titik tetapnya 4.158.257 byte identik, emit gwc.gw sekitar 41 detik dan check sekitar 18 detik di VPS lab sesudah kerja chunk/hash, dan sisa penolakannya dicatat di selfhost/PARITY.md."
-data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point after the first Rust bootstrap. It is a subset, not a full gw replacement, and its first binary still comes from the Rust compiler. In 1.7.8 gwc carries fmt, local/git/registry pkg, a full lsp (diagnostics 126/126 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.<name> host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports; rest/async/extern functions as values, select_recv, and channel scheduler methods refused), and native --release/--static builds with a SHA-256 cache (musl only when a musl cc is present, no embedded TinyCC/musl payload); its fixed point is 4,158,257 byte-identical bytes, emitting gwc.gw takes about 41 seconds and checking it about 18 seconds on the lab VPS after the chunk/hash work, and the remaining rejects are recorded in selfhost/PARITY.md.">Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point after the first Rust bootstrap. It is a subset, not a full gw replacement, and its first binary still comes from the Rust compiler. In 1.7.8 gwc carries fmt, local/git/registry pkg, a full lsp (diagnostics 126/126 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.<name> host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports; rest/async/extern functions as values, select_recv, and channel scheduler methods refused), and native --release/--static builds with a SHA-256 cache (musl only when a musl cc is present, no embedded TinyCC/musl payload); its fixed point is 4,158,257 byte-identical bytes, emitting gwc.gw takes about 41 seconds and checking it about 18 seconds on the lab VPS after the chunk/hash work, and the remaining rejects are recorded in selfhost/PARITY.md.</p>
+<p data-id="Sejak 1.7.2 ada gwc.gw: satu compiler .gw terpadu (check + emit + cc + run) yang membangun dirinya sampai titik tetap. Ia subset, bukan pengganti penuh gw, tapi sejak 1.7.9 binary pertamanya dibangun dari seed C ter-check-in (4.346.136 byte C, 692.749 ter-gzip, SHA-256 terverifikasi) hanya dengan cc + gzip, tanpa Rust. Di 1.7.9 gwc membawa permukaan driver setara gw (eval, test, fuzz, signatures, guide, --licenses, check --json/--lib, stdin), fmt, pkg lokal/git/registry, lsp penuh (diagnostik 164/164 persis), emit-wasm luas (generik, inheritance/interface/trait, import, capture by reference, slicing/spread/comprehension, parameter rest, async/spawn/channel eager, throw/catch/finally, nilai bytes, type_name, extern umum sebagai import host env.<nama>, std:queue, std:http lewat import host dengan http_serve di dalam modul, builtin tcp/clock/fs sebagai import host, method scheduler channel dan select_recv, throw read_file host yang tertangkap; nilai fungsi rest, ptr_alloc, run_cmd, dan future.ready()/wait(ms) ditolak), dan build native --release/--static dengan cache SHA-256 (musl hanya bila musl cc ada, tanpa payload TinyCC/musl tertanam, cc sistem tetap wajib); titik tetapnya 4.346.136 byte identik, dan sisa penolakannya dicatat di selfhost/PARITY.md."
+data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed (4,346,136 bytes of C, 692,749 gzipped, SHA-256 verified) with cc + gzip only, no Rust. In 1.7.9 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, check --json/--lib, stdin), fmt, local/git/registry pkg, a full lsp (diagnostics 164/164 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.<name> host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, a catchable host read_file throw; rest-function values, ptr_alloc, run_cmd, and future.ready()/wait(ms) refused), and native --release/--static builds with a SHA-256 cache (musl only when a musl cc is present, no embedded TinyCC/musl payload, a system cc still required); its fixed point is 4,346,136 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.">Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed (4,346,136 bytes of C, 692,749 gzipped, SHA-256 verified) with cc + gzip only, no Rust. In 1.7.9 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, check --json/--lib, stdin), fmt, local/git/registry pkg, a full lsp (diagnostics 164/164 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.<name> host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, a catchable host read_file throw; rest-function values, ptr_alloc, run_cmd, and future.ready()/wait(ms) refused), and native --release/--static builds with a SHA-256 cache (musl only when a musl cc is present, no embedded TinyCC/musl payload, a system cc still required); its fixed point is 4,346,136 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.</p>
 </div>
 </div>
 </section>
@@ -534,7 +534,7 @@ data-id="Salin perintah" data-en="Copy commands">Copy commands</button>
 cd gwejh-code
 make test       <span class="c"># 140 tests</span>
 make build      <span class="c"># target/release/gw</span>
-./target/release/gw --version   <span class="c"># Gwejh Code 1.7.8</span>
+./target/release/gw --version   <span class="c"># Gwejh Code 1.7.9</span>
 ./target/release/gw run examples/stock.gw</code></pre>
 </div>
 <p class="spec-note"
@@ -550,8 +550,8 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 data-en="Current limits">Current limits</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
-<span data-id="1.7.8 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows hanya frontend."
-data-en="1.7.8 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.">1.7.8 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.</span></li>
+<span data-id="1.7.9 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows hanya frontend."
+data-en="1.7.9 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.">1.7.9 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
 data-en="blocks the current thread until the future completes; it is not cooperative suspension.">blocks the current thread until the future completes; it is not cooperative suspension.</span></li>
@@ -621,8 +621,8 @@ data-en="No. gw run and gw eval execute the code you give them and are not a san
 <details>
 <summary data-id="Sudah bisa dipakai untuk program sungguhan?"
 data-en="Can it be used for real programs yet?">Can it be used for real programs yet?</summary>
-<p data-id="Ya, untuk program CLI kecil, terutama di Linux x86-64. macOS bisa membangun dan menjalankan program lewat compiler C sistem; Windows saat ini hanya mendukung perintah frontend. Belum ada unduhan siap pakai. Compiler self-hosted gwc membangun dirinya sampai titik tetap sesudah bootstrap Rust pertama, tetapi cakupannya subset bahasa dan belum menggantikan gw."
-data-en="Yes, for small CLI programs, primarily on Linux x86-64. macOS can build and run programs through the system C compiler; Windows currently supports frontend commands only. There is no prebuilt download yet. The self-hosted compiler, gwc, builds itself to a fixed point after the initial Rust bootstrap, but it covers a subset of the language and does not yet replace gw.">Yes, for small CLI programs, primarily on Linux x86-64. macOS can build and run programs through the system C compiler; Windows currently supports frontend commands only. There is no prebuilt download yet. The self-hosted compiler, gwc, builds itself to a fixed point after the initial Rust bootstrap, but it covers a subset of the language and does not yet replace gw.</p>
+<p data-id="Ya, untuk program CLI kecil, terutama di Linux x86-64. macOS bisa membangun dan menjalankan program lewat compiler C sistem; Windows saat ini hanya mendukung perintah frontend. Belum ada unduhan siap pakai. Compiler self-hosted gwc membangun dirinya sampai titik tetap dan binary pertamanya sekarang dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa Rust, tetapi cakupannya subset bahasa dan belum menggantikan gw."
+data-en="Yes, for small CLI programs, primarily on Linux x86-64. macOS can build and run programs through the system C compiler; Windows currently supports frontend commands only. There is no prebuilt download yet. The self-hosted compiler, gwc, builds itself to a fixed point and its first binary now builds from a checked-in C seed with cc + gzip only, no Rust, but it covers a subset of the language and does not yet replace gw.">Yes, for small CLI programs, primarily on Linux x86-64. macOS can build and run programs through the system C compiler; Windows currently supports frontend commands only. There is no prebuilt download yet. The self-hosted compiler, gwc, builds itself to a fixed point and its first binary now builds from a checked-in C seed with cc + gzip only, no Rust, but it covers a subset of the language and does not yet replace gw.</p>
 </details>
 <details>
 <summary data-id="Bagaimana AI memakai bahasa ini?"
@@ -704,13 +704,13 @@ data-en="A statically typed language for CLI programs. Linux x86-64 builds produ
 <div>
 <h3 data-id="Keadaan" data-en="State">State</h3>
 <ul>
-<li>v1.7.8</li>
+<li>v1.7.9</li>
 <li>Linux x86-64</li>
 <li data-id="Build dari sumber" data-en="Build from source">Build from source</li>
 </ul>
 </div>
 </div>
-<p class="colophon">gwejhLabs · Gwejh Code 1.7.8 · Apache-2.0</p>
+<p class="colophon">gwejhLabs · Gwejh Code 1.7.9 · Apache-2.0</p>
 </div>
 </footer>
 

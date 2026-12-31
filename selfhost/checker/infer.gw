@@ -374,6 +374,7 @@ fn infer(c: Checker, node: Node) -> str {
             return "int"
         }
         if starts_with(base, "(") && ends_with(base, ")") {
+            c.err_pos = node.kids[1].pos
             if node.kids[1].kind != "int" {
                 check_fail(c, "tuple index must be a literal, as in "
                     + "pair[0]")

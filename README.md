@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.7.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.7.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -87,7 +87,7 @@ with Cargo alone. The compiler has no external crate dependencies.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 128 tests
+make test       # 140 tests
 make build      # target/release/gw
 ```
 
@@ -96,7 +96,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.7.8
+./gw --version  # Gwejh Code 1.7.9
 ```
 
 ## Quick start
@@ -210,7 +210,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.7.8 is an early release aimed at small CLI programs, with
+Version 1.7.9 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -273,9 +273,11 @@ stated plainly so you can decide whether the language fits your program.
   `std:http` through host imports (`http_serve` runs
   in-module over the tcp host), and the tcp/clock/fs
   builtins as `env.<name>` host imports with native
-  signatures and failure values; rest/async/extern
-  functions as values, `select_recv`, and channel
-  scheduler methods reject clearly there.
+  signatures and failure values, the channel scheduler
+  methods and `select_recv`, and a catchable host
+  `read_file` throw; rest-function values, `ptr_alloc`,
+  `run_cmd`, and `future.ready()`/`wait(ms)` reject
+  clearly there.
 - Ownership checking is definite-move only, with no lifetimes:
   `borrow xs` lasts one statement and the borrowed value is an
   ordinary value. A variable moved in only one branch counts as
@@ -284,6 +286,53 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.7.9** — driver parity, checker parity, Wasm channel
+  scheduler, Rust-free seed bootstrap. `gwc` now mirrors the
+  `gw` driver surface: `eval` (last value printed), `test`,
+  `fuzz`, `signatures`, `guide`/`guide --mini`, `--licenses`,
+  `check --json` (the Rust JSON diagnostic) and `--lib`,
+  stdin input, and the `emit-c`/`wasm` aliases; plain `check`
+  keeps the `gwc` ok/error shape and gains the missing-main
+  rule unless `--lib`. The self-hosted checker reaches parity
+  on `append`, `ok`/`err`, slicing, `map_get`, `unwrap_or`,
+  `assert_eq`, `format`, `min`/`max`, and unknown-method
+  errors (280 cases agree with `gw check`; LSP diagnostics
+  164/164 exact, including tuple-index error positions). The
+  Wasm backend gains the channel scheduler surface
+  (`channel.try_recv()`/`recv_timeout(ms)`/`len()` and
+  `select_recv(...)`) on the eager single thread and a
+  catchable host `read_file`/`read_bytes` throw. The first
+  `gwc` binary no longer needs the Rust bootstrap: the
+  checked-in C seed (`selfhost/seed/gwc-seed.c.gz`, 4,346,136
+  bytes of C, 692,749 gzipped, SHA-256 verified) builds with
+  cc + gzip only under failing `gw`/`cargo`/`rustc`/`rustup`
+  shims, re-emits itself byte-identically, and builds
+  `gwc.gw` (`make seed` / `make seed-check`); CI gains a
+  no-Rust seed job and the release workflow publishes a
+  Linux x86-64 `gwc-seed` archive built with no Rust.
+  Measured on the merged tree: `make test` 140 tests,
+  `check.sh` passes (151 parser files byte-identical to
+  `gw ast`, 5 broken files rejected the same, 280 checker
+  cases, emit corpus 115 positive cases matching `gw run`
+  byte for byte and 30 rejected clearly, emitter fixed
+  point 2,481,714 bytes), `check-wasm.sh` (14 cases match
+  `gw wasm` byte for byte, 24 superset cases match
+  `gw run`, 1 host-throw case caught in-module, 3 rejected
+  clearly: rest-function values, `ptr_alloc`, `run_cmd`),
+  `check-tools.sh` (LSP diagnostics 164/164),
+  `check-driver.sh` (19 cases), `make seed-check` (seed
+  sums, fixed point, self-build, fixture, no Rust invoked),
+  parity (44 measured examples pass, 0 rejected, 0 wrong,
+  5 skipped, checker agree 49/49), and `check-gwc.sh`
+  reaches the unified fixed point at 4,346,136 bytes with
+  stage1.c matching too. Still a subset, not 100%
+  self-hosting: `gwc` build/run need a system cc (no
+  embedded TinyCC/musl payload), the Wasm rejects above
+  stand plus `future.ready()`/`wait(ms)` there, a
+  serve+client pair in one Wasm program needs a second
+  thread, `spawn` of an unknown-typed closure still types
+  as unknown in the self-hosted checker, and the seed path
+  is proven on Linux only.
 - **1.7.8** — emitter scheduler methods, `select_recv`,
   Wasm tcp/clock/fs host. The C emitter gains the scheduler
   methods (`future.ready()` / `future.wait(timeout_ms)`,

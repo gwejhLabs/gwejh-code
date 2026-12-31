@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.7.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.7.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -100,7 +100,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.7.8
+./gw --version  # Gwejh Code 1.7.9
 ```
 
 ## Langsung coba
@@ -214,7 +214,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.7.8 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.7.9 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -278,6 +278,56 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.7.9** — paritas driver, paritas checker, scheduler
+  channel Wasm, bootstrap seed tanpa Rust. `gwc` sekarang
+  meniru permukaan driver `gw`: `eval` (nilai terakhir
+  dicetak), `test`, `fuzz`, `signatures`,
+  `guide`/`guide --mini`, `--licenses`, `check --json`
+  (diagnostik JSON Rust) dan `--lib`, masukan stdin, dan
+  alias `emit-c`/`wasm`; `check` biasa mempertahankan
+  bentuk ok/error `gwc` dan mendapat aturan missing-main
+  kecuali `--lib`. Checker self-hosted mencapai paritas
+  pada `append`, `ok`/`err`, slicing, `map_get`,
+  `unwrap_or`, `assert_eq`, `format`, `min`/`max`, dan
+  error unknown-method (280 kasus sepakat dengan
+  `gw check`; diagnostik LSP 164/164 persis, termasuk
+  posisi error indeks tuple). Backend Wasm mendapat
+  permukaan scheduler channel
+  (`channel.try_recv()`/`recv_timeout(ms)`/`len()` dan
+  `select_recv(...)`) di satu thread eager dan throw
+  `read_file`/`read_bytes` host yang tertangkap. Binary
+  `gwc` pertama tidak lagi butuh bootstrap Rust: seed C
+  ter-check-in (`selfhost/seed/gwc-seed.c.gz`, 4.346.136
+  byte C, 692.749 ter-gzip, SHA-256 terverifikasi)
+  dibangun hanya dengan cc + gzip di bawah shim
+  `gw`/`cargo`/`rustc`/`rustup` yang gagal, meng-emit
+  dirinya identik byte-per-byte, dan membangun `gwc.gw`
+  (`make seed` / `make seed-check`); CI mendapat job seed
+  tanpa Rust dan workflow rilis menerbitkan arsip
+  `gwc-seed` Linux x86-64 yang dibangun tanpa Rust.
+  Terukur pada pohon hasil merge: `make test` 140 tes,
+  `check.sh` lulus (151 berkas parser identik
+  byte-per-byte dengan `gw ast`, 5 berkas rusak ditolak
+  sama, 280 kasus checker, korpus emit 115 kasus positif
+  cocok `gw run` byte-per-byte dan 30 ditolak jelas, titik
+  tetap emitter 2.481.714 byte), `check-wasm.sh` (14 kasus
+  cocok `gw wasm` byte-per-byte, 24 kasus superset cocok
+  `gw run`, 1 kasus host-throw tertangkap di modul, 3
+  ditolak jelas: nilai fungsi rest, `ptr_alloc`,
+  `run_cmd`), `check-tools.sh` (diagnostik LSP 164/164),
+  `check-driver.sh` (19 kasus), `make seed-check` (jumlah
+  seed, titik tetap, bangun diri, fixture, tanpa Rust),
+  paritas (44 contoh terukur lulus, 0 ditolak, 0 salah, 5
+  dilewati, checker sepakat 49/49), dan `check-gwc.sh`
+  mencapai titik tetap terpadu 4.346.136 byte dengan
+  stage1.c ikut cocok. Tetap subset, bukan self-hosting
+  100%: build/run `gwc` butuh cc sistem (tanpa payload
+  TinyCC/musl tertanam), penolakan Wasm di atas tetap ada
+  plus `future.ready()`/`wait(ms)` di sana, pasangan
+  serve+client dalam satu program Wasm butuh thread kedua,
+  `spawn` closure bertipe unknown masih bertipe unknown di
+  checker self-hosted, dan jalur seed baru terbukti di
+  Linux.
 - **1.7.8** — method scheduler emitter, `select_recv`,
   host tcp/clock/fs Wasm. Emitter C dapat method scheduler
   (`future.ready()` / `future.wait(timeout_ms)`,
