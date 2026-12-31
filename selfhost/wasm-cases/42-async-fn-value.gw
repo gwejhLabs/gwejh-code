@@ -1,0 +1,46 @@
+// An async function as a value: the value has the plain
+// type fn(params) -> ret, so a call through it runs the
+// body at once and returns the value itself (no Future),
+// and a throw propagates to the caller, exactly as
+// natively. A direct call still builds the Future await
+// reads. Prints are single-argument (see check-wasm.sh).
+async fn work(n: int) -> int {
+    print("body " + str(n))
+    return n * 2
+}
+print(await work(6))
+let f = work
+print("before")
+print(f(21))
+print("after")
+print(type_name(f))
+print(str(f))
+fn apply(g: fn(int) -> int, x: int) -> int = g(x) + 1
+print(apply(work, 10))
+let fs = [work]
+print(fs[0](4))
+let annotated: fn(int) -> int = work
+print(annotated(5))
+async fn boom(n: int) -> int { throw "bang " + str(n) }
+let bf = boom
+try { print(bf(3)) } catch (e) {
+    print("caught " + e)
+} finally { print("finally") }
+print("done")
+async fn greet(name: str) -> str = "hi " + name
+let gf = greet
+print(gf("bob"))
+async fn noop(n: int) { print("noop " + str(n)) }
+let nf = noop
+nf(3)
+async fn total(...nums: int) -> int = sum(nums)
+print(await total(1, 2, 3))
+let tf = total
+print(tf([4, 5]))
+async fn scaled(n: int = 7) -> int = n * 2
+print(await scaled())
+let sf = scaled
+print(sf(9))
+async fn seven() -> int = 7
+let spawned = spawn(seven)
+print(await spawned)

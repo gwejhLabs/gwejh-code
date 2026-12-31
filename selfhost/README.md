@@ -452,9 +452,21 @@ host runs the child without a shell in its own session,
 draining both streams under the per-stream cap, killing
 the process group at the deadline (`-1`, partial output
 kept), and answering the native codes (127 exec failure,
--2 bad argv, 128 + signal). Async/extern functions as
-values and everything else outside the subset are refused
-by name, with `error: wasm subset: ...` and exit 1. A
+-2 bad argv, 128 + signal). An async function or one with
+parameter defaults as a value has the plain
+`fn(params) -> ret` type, as natively: a call through the
+value runs the body at once (no `Future` is built, a throw
+propagates to the caller) and supplies every argument,
+defaults included, while a direct call still builds the
+`Future` or fills the defaults. `env_get` crosses as the
+`env.env_get` host import (the variable when set, an empty
+value staying empty, else the fallback), and host builtins
+called inside a lambda resolve there exactly as at top
+level -- they name no variable, so they are never captures,
+while a user function of the same name still shadows them.
+Extern functions as values and everything else outside the
+subset are refused by name, with
+`error: wasm subset: ...` and exit 1. A
 serve+client pair in one program still needs a second
 thread: spawn is eager, the module memory is not shared,
 the heap/exception state lives in instance globals, there

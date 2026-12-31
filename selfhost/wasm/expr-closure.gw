@@ -56,6 +56,14 @@ fn wasm_collect_bound(node: Node, bound: [str]) -> [str] {
     return bound
 }
 
+// Every call name the backend resolves without a variable:
+// the plain builtins plus the host builtins (tcp/clock/fs/
+// env, http_get/http_post, select_recv). A call to one of
+// these inside a lambda is not a capture. Keep this in step
+// with wasm_host_builtin and the call inference; a user
+// function of the same name shadows the builtin and is
+// found by wasm_find_fn before this list is consulted for
+// captures.
 fn wasm_builtin_name(name: str) -> bool {
     let builtins = ["print", "len", "sum", "append", "str",
         "int", "float", "abs", "sqrt", "floor", "ceil",
@@ -71,7 +79,17 @@ fn wasm_builtin_name(name: str) -> bool {
         "ptr_read_int", "ptr_write_int", "ptr_read_byte",
         "ptr_write_byte", "ptr_read_float", "ptr_write_float",
         "ptr_read_ptr", "ptr_write_ptr", "str_ptr", "ptr_str",
-        "run_cmd", "run_cmd_input"]
+        "run_cmd", "run_cmd_input", "hex", "unhex",
+        "type_name", "select_recv", "http_get", "http_post",
+        "now_ms", "now", "wall_ms", "yield_now", "read_file",
+        "write_file", "append_file", "read_bytes",
+        "write_bytes", "exists", "is_dir", "is_file",
+        "delete_file", "make_dir", "rename_file", "copy_file",
+        "file_size", "list_dir", "cwd", "home_dir", "temp_dir",
+        "env_get", "tcp_connect", "tcp_connect_timeout",
+        "tcp_listen", "tcp_accept", "tcp_send", "tcp_send_nb",
+        "tcp_recv", "tcp_recv_timeout", "tcp_close", "tcp_poll",
+        "tcp_set_nonblocking", "tcp_port"]
     return wasm_list_has(builtins, name)
 }
 
@@ -106,7 +124,13 @@ visited: [str]) -> [str] {
     }
     if node.kind == "call" {
         let name = wasm_rest(node)
+        // A builtin call (host builtins included) and a
+        // channel[T]() construction name no variable, so
+        // neither is a capture; a user function of the
+        // same name shadows the builtin and is found by
+        // wasm_find_fn instead.
         if !wasm_builtin_name(name) &&
+            !starts_with(name, "channel[") &&
             wasm_find_fn(ctx, name) < 0 &&
             !wasm_list_has(uses, name) {
             uses = append(uses, name)

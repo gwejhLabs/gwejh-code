@@ -44,11 +44,20 @@
 // (argv, stdin, timeout_ms, max_output) returning the
 // (int, str, str) tuple object; the wat-run host runs the
 // child without a shell, bounded by the native timeout
-// (process-group kill, -1) and per-stream output cap.
-// Network std:http entry points, other externs,
-// async/extern functions as values, bytes values, the
-// remaining non-inlined std: modules, and everything else
-// outside the subset are refused by name with
+// (process-group kill, -1) and per-stream output cap,
+// async functions and functions with parameter defaults
+// as values (the plain fn(params) -> ret type: a call
+// through the value runs the body at once, supplies every
+// argument, and lets a throw propagate, as natively),
+// env_get as the env.env_get host import (the variable
+// when set, an empty value staying empty, else the
+// fallback), and host builtins called inside a lambda
+// (they name no variable, so they are never captures; a
+// user function of the same name still shadows them).
+// Network std:http entry points, other externs, extern
+// functions as values, the remaining non-inlined std:
+// modules, and everything else outside the subset are
+// refused by name with
 // "error: wasm subset: ..." and exit 1.
 // Much of this is a measured superset: `gw wasm` refuses it,
 // so those corpus cases compare against `gw run`.

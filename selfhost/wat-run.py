@@ -9,9 +9,10 @@ env.print_str(ptr, len) prints the memory bytes plus a newline,
 and the exported `main` is called. That is the host interface the
 Rust WAT documents, so running both modules here compares their
 behaviour, not their text. The self-hosted backend additionally
-imports the tcp/clock/fs host builtins (env.tcp_*, env.now_ms,
-env.read_file, ... with native signatures and failure values)
-env.http_get/http_post, and env.run_cmd (the run_cmd and
+imports the tcp/clock/fs/env host builtins (env.tcp_*,
+env.now_ms, env.read_file, env.env_get, ... with native
+signatures and failure values), env.http_get/http_post, and
+env.run_cmd (the run_cmd and
 run_cmd_input subprocess builtins); this host implements them
 for real (fs/clock synchronously, tcp through a Python socket
 daemon, run_cmd through a bounded Python subprocess helper
@@ -1240,6 +1241,11 @@ const env = {
     }
   },
   cwd: () => allocStr(process.cwd()),
+  // env_get(name, fallback): the variable when set (an
+  // empty value stays empty), else the fallback, as
+  // natively.
+  env_get: (name, fallback) => allocStr(
+    process.env[readStr(name)] ?? readStr(fallback)),
   home_dir: () => allocStr(require("os").homedir()),
   temp_dir: () => allocStr(require("os").tmpdir()),
   // Tcp host through the daemon above.

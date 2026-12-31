@@ -1,0 +1,89 @@
+// Host builtins called inside a lambda are not captures:
+// the tcp/clock/fs/env host imports, select_recv, a
+// channel[T]() construction, http_get, run_cmd, and the
+// hex/unhex/type_name helpers all resolve in the lambda
+// body exactly as at top level, while real captures still
+// cross by reference. Prints are single-argument (see
+// check-wasm.sh).
+import "std:http"
+let path = "gw-wasm-lambda-host-test.txt"
+let write_it = fn() -> bool {
+    return write_file(path, "halo")
+}
+print(str(write_it()))
+let read_it = fn() -> str { return read_file(path) }
+print(read_it())
+let append_it = fn() -> bool {
+    return append_file(path, " dunia")
+}
+print(str(append_it()))
+print(read_it())
+let probe = fn() -> str {
+    return str(exists(path)) + " " + str(is_file(path)) +
+    " " + str(is_dir(path)) + " " +
+    str(file_size(path) ?? -1)
+}
+print(probe())
+let dirs = fn() -> str {
+    return str(len(list_dir(".")) > 0) + " " +
+    str(len(cwd()) > 0) + " " +
+    str(len(home_dir()) > 0) + " " +
+    str(len(temp_dir()) > 0)
+}
+print(dirs())
+let clock = fn() -> str {
+    let t0 = now_ms()
+    sleep_ms(20)
+    yield_now()
+    return str(now() > 0) + " " + str(wall_ms() > 0) +
+    " " + str(now_ms() - t0 >= 10)
+}
+print(clock())
+let env_it = fn() -> str {
+    return env_get("GW_WASM_MISSING_XYZ", "lambda-env")
+}
+print(env_it())
+let misc = fn() -> str {
+    return hex(bytes("ab")) + " " +
+    str(unhex("6162")) + " " + type_name(3)
+}
+print(misc())
+let ch = channel[int]()
+ch.send(9)
+let pick = fn() -> (int, int?) {
+    return select_recv(ch, ch, 0)
+}
+print(pick())
+let make_ch = fn() -> Channel[int] {
+    let c = channel[int]()
+    c.send(5)
+    return c
+}
+print(make_ch().recv())
+let listen_it = fn() -> int {
+    let fd = tcp_listen(0)
+    let port = tcp_port(fd)
+    tcp_close(fd)
+    return port
+}
+print(str(listen_it() > 0))
+let nested = fn() -> fn() -> bool {
+    return fn() -> bool { return exists(path) }
+}
+print(str(nested()()))
+let spawned = spawn(fn() -> str {
+    return env_get("GW_WASM_MISSING_XYZ", "spawned-env")
+})
+print(await spawned)
+let get_it = fn() -> str! {
+    return http_get("https://example.invalid/", 1)
+}
+print(get_it())
+let run_it = fn() -> (int, str, str) {
+    return run_cmd(["echo", "lambda-run"], 5000, 1024)
+}
+let ran = run_it()
+print(str(ran[0]) + " " + ran[1])
+let cleanup = fn() -> bool { return delete_file(path) }
+print(str(cleanup()))
+print(str(exists(path)))

@@ -1,0 +1,14 @@
+// A user function shadows a host builtin of the same
+// name, inside a lambda as at top level, exactly as
+// natively. Prints are single-argument (see
+// check-wasm.sh).
+fn read_file(p: str) -> str = "user read " + p
+fn env_get(name: str, fallback: str) -> str {
+    return "user env " + name
+}
+print(read_file("x"))
+print(env_get("Y", "fb"))
+let f = fn() -> str {
+    return read_file("x") + " / " + env_get("Y", "fb")
+}
+print(f())

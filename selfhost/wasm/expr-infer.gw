@@ -53,16 +53,20 @@ want: str) -> str {
                 return wasm_fail("return type of '" + name +
                     "' (annotate it)")
             }
-            if func.is_async || func.is_extern {
+            if func.is_extern {
                 return wasm_fail("function '" + name +
-                    "' (async/extern) as a value")
+                    "' (extern) as a value")
             }
-            for flag in func.has_default {
-                if flag {
-                    return wasm_fail("function '" + name +
-                        "' with parameter defaults as a value")
-                }
-            }
+            // An async function or one with parameter
+            // defaults as a value has the plain declared
+            // type fn(params) -> ret, exactly as natively:
+            // a call through the value runs the body at
+            // once (no Future is built, a throw propagates
+            // to the caller) and must supply every
+            // argument, defaults included. The closure
+            // dispatcher already calls the function that
+            // way, so only the direct call wraps a Future
+            // or fills defaults.
             // A rest function as a value has the fn type
             // fn(fixed..., [T]) -> ret: param_types already
             // carries the rest parameter as [T], so the
