@@ -119,9 +119,14 @@
 // provide that library. The extraction cache is verified
 // against the payload MANIFEST.sha256 before every use
 // (see gwc_payload_manifest_ok for why the compiler is
-// extracted-and-verified rather than linked in). Payload
-// builds get no -O3, section
-// garbage collection, or stripping: TinyCC has none.
+// extracted-and-verified rather than linked in). TinyCC
+// itself has no optimization, section garbage
+// collection, or stripping, so gwc does the size work
+// around it: unreachable runtime functions are pruned
+// from the emitted C before TinyCC runs, and a
+// --release payload build is stripped afterwards (see
+// gwc_prune_runtime). Code generation is still
+// TinyCC's, not -O3.
 // build --target aarch64 mirrors gw: the toolchain is
 // $GW_AARCH64_CC (a command, may contain spaces), else zig
 // ($GW_ZIG, PATH, ~/.cache/gwejh-code/toolchains/zig/zig,
@@ -342,15 +347,38 @@ fn gwc_payload_valid(dir: str) -> bool {
 }
 
 // The payload beside this executable, or "". There is no
-// exe-path builtin, so the lookup is readlink on
-// /proc/<own pid>/exe (Linux, like the rest of the native
-// backend; /proc/self/exe would name the readlink binary
-// itself, not gwc). Without a readlink the payload is
-// simply not found and build/run use the system cc, unless
+// exe-path builtin, so the lookup is the readlink system
+// call on /proc/self/exe (Linux, like the rest of the
+// native backend): no external readlink program is
+// needed, so a plain gwc with a companion payload works
+// even with an empty PATH and no coreutils. Where the
+// system call fails (no /proc), the external readlink
+// candidates below are tried on /proc/<own pid>/exe
+// (/proc/self/exe would name the readlink binary itself,
+// not gwc); without either, the payload is simply not
+// found and build/run use the system cc, unless
 // $GW_GWC_PAYLOAD names it.
 extern fn getpid() -> int
+extern fn readlink(path: str, buf: ptr, size: int) -> int
 
 fn gwc_exe_payload() -> str {
+    let buf = ptr_alloc(4096)
+    let count = readlink("/proc/self/exe", buf, 4096)
+    if count > 0 && count < 4096 {
+        let exe = ""
+        for i in range(count) {
+            exe = exe + chr(ptr_read_byte(buf, i))
+        }
+        ptr_free(buf)
+        if exe == "" || ends_with(exe, " (deleted)") {
+            return ""
+        }
+        let dir = path_join(path_dirname(exe),
+            "gwc-payload")
+        if gwc_payload_usable(dir) { return dir }
+        return ""
+    }
+    ptr_free(buf)
     let self_exe = "/proc/" + str(getpid()) + "/exe"
     for cand in ["readlink", "/usr/bin/readlink",
         "/bin/readlink"] {
@@ -1388,6 +1416,501 @@ c_text: str) -> str {
     return ""
 }
 
+
+// ---- payload build quality: runtime DCE, ELF strip ----
+//
+// TinyCC has no optimizing code generation, no section
+// garbage collection, and no stripping: measured against
+// the vendored 0.9.27, -O2 only defines __OPTIMIZE__
+// (which neither the emitted C nor the musl headers use),
+// -s and -ffunction-sections are accepted and ignored,
+// and -Wl,--gc-sections is a hard error. The emitted C
+// is one translation unit carrying the whole runtime, so
+// an unpruned payload build links every runtime function
+// and every musl archive member they reference: a hello
+// program was 389472 bytes through the payload against
+// 14464 for a cc --release build. The two size mechanisms
+// a system cc gets from -ffunction-sections +
+// --gc-sections + -s are therefore done here, in gwc,
+// before and after TinyCC runs:
+//
+//   gwc_prune_runtime drops runtime function definitions
+//   unreachable from the program part of the emitted C
+//   (the cc pathway needs no such pass: it already gets
+//   section GC on --release, and its C stays identical
+//   to gw's). Reachability is textual and conservative:
+//   every non-function chunk (typedefs, globals, macros,
+//   prototypes, preprocessor lines) is kept, identifiers
+//   are collected with comments and string/char literals
+//   blanked by a single-pass scanner, a prototype does
+//   not root the function it declares, and any parse
+//   surprise returns the original C unchanged, so pruning
+//   can only shrink a build, never break one it cannot
+//   prove. Token pasting, dlsym-by-name, and constructor
+//   attributes would defeat textual reachability, so a
+//   runtime containing any of them is not pruned.
+//
+//   gwc_strip_payload_elf is the -s equivalent for
+//   --release payload builds: it zeroes the section
+//   header fields in the ELF header and truncates the
+//   file at the end of the last PT_LOAD segment, dropping
+//   .symtab/.strtab/.shstrtab and the section headers.
+//   Program headers are untouched, so the static musl
+//   executable runs exactly as linked; any ELF shape it
+//   does not recognize is left unstripped.
+//
+// Together on the hello program above: 51992 bytes for a
+// default payload build, 35972 with --release. Code
+// generation stays TinyCC's: --release through the
+// payload gets dead-code elimination and stripping, not
+// -O3, and a system cc is still the optimizing route.
+
+fn gwc_c_ident_start(b: int) -> bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        || b == 95
+}
+
+fn gwc_c_ident_byte(b: int) -> bool {
+    return gwc_c_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+// Index just past the comment or string/char literal
+// starting at i, or -1 when none starts there. Single
+// pass, so a comment marker inside a string (or a quote
+// inside a comment) never starts a phantom span.
+fn gwc_c_skip(data: bytes, i: int) -> int {
+    let n = len(data)
+    if data[i] == 47 && i + 1 < n && data[i + 1] == 42 {
+        let j = i + 2
+        while j + 1 < n {
+            if data[j] == 42 && data[j + 1] == 47 {
+                return j + 2
+            }
+            j += 1
+        }
+        return n
+    }
+    if data[i] == 47 && i + 1 < n && data[i + 1] == 47 {
+        let j = i
+        while j < n && data[j] != 10 { j += 1 }
+        return j
+    }
+    if data[i] == 34 || data[i] == 39 {
+        let q = data[i]
+        let j = i + 1
+        while j < n && data[j] != q {
+            if data[j] == 92 { j += 1 }
+            j += 1
+        }
+        if j < n { j += 1 }
+        return j
+    }
+    return -1
+}
+
+// Collect every identifier in data[start..end] into into,
+// skipping comments and literals.
+fn gwc_c_idents(data: bytes, start: int, end: int,
+into: {str: bool}) -> void {
+    let i = start
+    while i < end {
+        let b = data[i]
+        if b == 47 || b == 34 || b == 39 {
+            let skipped = gwc_c_skip(data, i)
+            if skipped > i {
+                i = skipped
+                continue
+            }
+        }
+        if gwc_c_ident_start(b) {
+            let j = i + 1
+            while j < end && gwc_c_ident_byte(data[j]) {
+                j += 1
+            }
+            into[str(slice(data, i, j))] = true
+            i = j
+            continue
+        }
+        i += 1
+    }
+}
+
+// What one top-level chunk of the runtime is: "F:name"
+// for a function definition, "P:name" for a prototype
+// declaring name, "" for everything else (kept as-is).
+// The head is the text before the first top-level '{'
+// (or the whole chunk): a definition has no '=' or ';'
+// there, does not start with typedef/struct/enum/union,
+// and ends with the parameter list's ')'; its name is
+// the last identifier before a top-level '(' that is
+// not a keyword or __attribute__ (the runtime spells
+// definitions "static __attribute__((unused)) T name(").
+fn gwc_c_chunk_kind(data: bytes, start: int,
+end: int) -> str {
+    let first = ""
+    let candidate = ""
+    let prev_ident = ""
+    let paren = 0
+    let saw_equals = false
+    let saw_semi = false
+    let saw_brace = false
+    let last_sig = 0
+    let i = start
+    while i < end {
+        let b = data[i]
+        if b == 47 || b == 34 || b == 39 {
+            let skipped = gwc_c_skip(data, i)
+            if skipped > i {
+                // A literal in the head is an initializer.
+                if b == 34 || b == 39 { saw_equals = true }
+                i = skipped
+                continue
+            }
+        }
+        if b == 35 && (i == start || data[i - 1] == 10) {
+            // A preprocessor line inside the chunk: keep
+            // the whole chunk, unclassified.
+            return ""
+        }
+        if gwc_c_ident_start(b) {
+            let j = i + 1
+            while j < end && gwc_c_ident_byte(data[j]) {
+                j += 1
+            }
+            let word = str(slice(data, i, j))
+            if first == "" { first = word }
+            prev_ident = word
+            last_sig = 97
+            i = j
+            continue
+        }
+        if b == 40 {
+            if paren == 0 && prev_ident != ""
+                && !(prev_ident in ["if", "while", "for",
+                    "switch", "sizeof", "return",
+                    "__attribute__"]) {
+                candidate = prev_ident
+            }
+            paren += 1
+        } else if b == 41 {
+            paren -= 1
+            if paren < 0 { return "" }
+        } else if b == 123 && paren == 0 {
+            saw_brace = true
+            break
+        } else if b == 61 && paren == 0 {
+            saw_equals = true
+        } else if b == 59 && paren == 0 {
+            saw_semi = true
+        }
+        if b != 32 && b != 9 && b != 10 && b != 13 {
+            last_sig = b
+            if b != 40 { prev_ident = "" }
+        }
+        i += 1
+    }
+    if candidate == "" || saw_equals { return "" }
+    if first in ["typedef", "struct", "enum", "union"] {
+        return ""
+    }
+    if saw_brace {
+        if saw_semi || last_sig != 41 { return "" }
+        return "F:" + candidate
+    }
+    if saw_semi && last_sig == 59 {
+        return "P:" + candidate
+    }
+    return ""
+}
+
+record GwcChunks {
+    starts: [int],
+    ends: [int],
+    names: [str],
+    protos: [str],
+    ok: bool
+}
+
+// Split the runtime into top-level chunks: a chunk ends
+// at its matching '}' or at a top-level ';', and a
+// preprocessor line is its own chunk. A typedef struct
+// therefore splits before its trailing declarator,
+// which is a kept non-function chunk of its own; that
+// is fine, because only function chunks are ever
+// dropped and a definition never has a trailing ';'.
+fn gwc_c_chunks(data: bytes) -> GwcChunks {
+    let starts: [int] = []
+    let ends: [int] = []
+    let names: [str] = []
+    let protos: [str] = []
+    let n = len(data)
+    let i = 0
+    while i < n {
+        let start = i
+        let depth = 0
+        let paren = 0
+        let seen_brace = false
+        let chunk_end = -1
+        while i < n {
+            let b = data[i]
+            if b == 47 || b == 34 || b == 39 {
+                let skipped = gwc_c_skip(data, i)
+                if skipped > i {
+                    i = skipped
+                    continue
+                }
+            }
+            if b == 35 && depth == 0
+                && (i == 0 || data[i - 1] == 10)
+                && len(trim(str(slice(data, start, i)))) == 0 {
+                // Preprocessor line, with continuations.
+                while i < n {
+                    let nl = i
+                    while nl < n && data[nl] != 10 {
+                        nl += 1
+                    }
+                    let cont = nl > i && data[nl - 1] == 92
+                    i = nl < n ? nl + 1 : n
+                    if !cont { break }
+                }
+                chunk_end = i
+                break
+            }
+            if b == 40 {
+                paren += 1
+            } else if b == 41 {
+                paren -= 1
+                if paren < 0 {
+                    return GwcChunks{starts: starts,
+                        ends: ends, names: names,
+                        protos: protos, ok: false}
+                }
+            } else if b == 123 {
+                depth += 1
+                seen_brace = true
+            } else if b == 125 {
+                depth -= 1
+                if depth < 0 {
+                    return GwcChunks{starts: starts,
+                        ends: ends, names: names,
+                        protos: protos, ok: false}
+                }
+                i += 1
+                if seen_brace && depth == 0 {
+                    chunk_end = i
+                    break
+                }
+                continue
+            } else if b == 59 && depth == 0 && paren == 0 {
+                i += 1
+                chunk_end = i
+                break
+            }
+            i += 1
+        }
+        if chunk_end < 0 {
+            if depth != 0 || paren != 0 {
+                return GwcChunks{starts: starts, ends: ends,
+                    names: names, protos: protos, ok: false}
+            }
+            chunk_end = n
+        }
+        let kind = gwc_c_chunk_kind(data, start, chunk_end)
+        starts = append(starts, start)
+        ends = append(ends, chunk_end)
+        if starts_with(kind, "F:") {
+            names = append(names, substr(kind, 2, len(kind)))
+            protos = append(protos, "")
+        } else if starts_with(kind, "P:") {
+            names = append(names, "")
+            protos = append(protos, substr(kind, 2, len(kind)))
+        } else {
+            names = append(names, "")
+            protos = append(protos, "")
+        }
+        i = chunk_end
+    }
+    return GwcChunks{starts: starts, ends: ends,
+        names: names, protos: protos, ok: true}
+}
+
+// The emitted C with unreachable runtime function
+// definitions dropped, or the original text when the
+// runtime marker does not parse, the runtime is not
+// plain ASCII (byte offsets below are also substr
+// offsets only then), or anything else looks off. The
+// marker line is rewritten for the pruned runtime, so
+// gwc_verify_runtime still holds for the result.
+fn gwc_prune_runtime(c_text: str) -> str {
+    let prefix = "/* gw-runtime: selfhost-gw/1 sha256:"
+    if !starts_with(c_text, prefix) { return c_text }
+    let nl = index_of(c_text, "\n")
+    if nl < 0 { return c_text }
+    let line = substr(c_text, 0, nl)
+    let bytes_at = index_of(line, " bytes:")
+    if bytes_at < 0 || !ends_with(line, " */") {
+        return c_text
+    }
+    let count_text = substr(line, bytes_at + 7,
+        len(line) - 3)
+    if len(count_text) == 0 { return c_text }
+    let runtime_len = 0
+    let digit_at = 0
+    while digit_at < len(count_text) {
+        let digit = ord(substr(count_text, digit_at,
+            digit_at + 1)) - 48
+        if digit < 0 || digit > 9 { return c_text }
+        runtime_len = runtime_len * 10 + digit
+        digit_at += 1
+    }
+    let header_start = nl + 1
+    if runtime_len <= 0
+        || header_start + runtime_len > len(c_text) {
+        return c_text
+    }
+    let runtime = substr(c_text, header_start,
+        header_start + runtime_len)
+    let program = substr(c_text, header_start + runtime_len,
+        len(c_text))
+    if count_substr(runtime, "##") > 0
+        || count_substr(runtime, "dlsym") > 0
+        || count_substr(runtime, "constructor") > 0 {
+        return c_text
+    }
+    let data = bytes(runtime)
+    let byte_at = 0
+    while byte_at < len(data) {
+        if data[byte_at] > 127 { return c_text }
+        byte_at += 1
+    }
+    let chunks = gwc_c_chunks(data)
+    if !chunks.ok || len(chunks.starts) == 0 {
+        return c_text
+    }
+    let fn_names: {str: bool} = {}
+    for name in chunks.names {
+        if name != "" { fn_names[name] = true }
+    }
+    if len(map_keys(fn_names)) == 0 { return c_text }
+    // Roots: identifiers in non-function chunks (a
+    // prototype does not root what it declares) plus
+    // every identifier in the program part.
+    let roots: {str: bool} = {}
+    let idx = 0
+    while idx < len(chunks.starts) {
+        if chunks.names[idx] == "" {
+            gwc_c_idents(data, chunks.starts[idx],
+                chunks.ends[idx], roots)
+            if chunks.protos[idx] != "" {
+                map_del(roots, chunks.protos[idx])
+            }
+        }
+        idx += 1
+    }
+    let program_data = bytes(program)
+    gwc_c_idents(program_data, 0, len(program_data), roots)
+    let keep: {str: bool} = {}
+    let work: [str] = []
+    for name in map_keys(roots) {
+        if map_has(fn_names, name) {
+            work = append(work, name)
+        }
+    }
+    while len(work) > 0 {
+        let name = work[len(work) - 1]
+        work = slice(work, 0, len(work) - 1)
+        if map_has(keep, name) { continue }
+        keep[name] = true
+        idx = 0
+        while idx < len(chunks.starts) {
+            if chunks.names[idx] == name {
+                let found: {str: bool} = {}
+                gwc_c_idents(data, chunks.starts[idx],
+                    chunks.ends[idx], found)
+                for ident in map_keys(found) {
+                    if map_has(fn_names, ident)
+                        && !map_has(keep, ident) {
+                        work = append(work, ident)
+                    }
+                }
+            }
+            idx += 1
+        }
+    }
+    if len(map_keys(keep)) == 0 { return c_text }
+    let pruned = ""
+    idx = 0
+    while idx < len(chunks.starts) {
+        if chunks.names[idx] == ""
+            || map_has(keep, chunks.names[idx]) {
+            pruned = pruned + substr(runtime,
+                chunks.starts[idx], chunks.ends[idx])
+        }
+        idx += 1
+    }
+    if len(pruned) >= runtime_len { return c_text }
+    return prefix + hex(sha256(bytes(pruned)))
+        + " bytes:" + str(len(pruned)) + " */\n"
+        + pruned + program
+}
+
+fn gwc_elf_u16(data: bytes, pos_at: int) -> int {
+    return data[pos_at] + data[pos_at + 1] * 256
+}
+
+fn gwc_elf_u32(data: bytes, pos_at: int) -> int {
+    return gwc_elf_u16(data, pos_at)
+        + gwc_elf_u16(data, pos_at + 2) * 65536
+}
+
+fn gwc_elf_u64(data: bytes, pos_at: int) -> int {
+    return gwc_elf_u32(data, pos_at)
+        + gwc_elf_u32(data, pos_at + 4) * 4294967296
+}
+
+// Strip a payload-built ELF in place (see above).
+// False, with the file untouched, for anything that is
+// not a 64-bit little-endian ELF whose section headers
+// sit past the last loadable segment.
+fn gwc_strip_payload_elf(path: str) -> bool {
+    let data = read_bytes(path)
+    if len(data) < 64 || data[0] != 127 || data[1] != 69
+        || data[2] != 76 || data[3] != 70
+        || data[4] != 2 || data[5] != 1 {
+        return false
+    }
+    let phoff = gwc_elf_u64(data, 32)
+    let phentsize = gwc_elf_u16(data, 54)
+    let phnum = gwc_elf_u16(data, 56)
+    if phoff <= 0 || phentsize < 56 || phnum == 0
+        || phnum > 128 {
+        return false
+    }
+    let load_end = 0
+    for i in range(phnum) {
+        let pos_at = phoff + i * phentsize
+        if pos_at + 56 > len(data) { return false }
+        if gwc_elf_u32(data, pos_at) == 1 {
+            let seg_end = gwc_elf_u64(data, pos_at + 8)
+                + gwc_elf_u64(data, pos_at + 32)
+            if seg_end > load_end { load_end = seg_end }
+        }
+    }
+    let shoff = gwc_elf_u64(data, 40)
+    if load_end <= 4096 || load_end >= len(data)
+        || shoff < load_end {
+        return false
+    }
+    let out = slice(data, 0, 40)
+        + unhex("0000000000000000")
+        + slice(data, 48, 58)
+        + unhex("000000000000")
+        + slice(data, 64, load_end)
+    if !write_bytes(path, out) { return false }
+    chmod_file(path, 493)
+    return true
+}
+
 fn gwc_cache_dir() -> str {
     if env("GW_NO_CACHE") != "" { return "" }
     if env("GW_CACHE_DIR") != "" { return env("GW_CACHE_DIR") }
@@ -1468,7 +1991,9 @@ static_link: bool, cc: str, strict: bool) -> str {
     let mat = GwcMaterial{seen: empty_seen, text: "", ok: true}
     gwc_material_walk(mat, src)
     if !mat.ok { return "" }
-    let material = "gwc-cache-v1" + chr(1) + "src" + chr(1) + src
+    // v2: payload builds prune the runtime and strip
+    // on --release, so a v1 entry is a different binary.
+    let material = "gwc-cache-v2" + chr(1) + "src" + chr(1) + src
         + chr(1) + "check" + chr(1) + (do_check ? "1" : "0")
         + chr(1) + "strict" + chr(1) + (strict ? "1" : "0")
         + chr(1) + "release" + chr(1) + (release ? "1" : "0")
@@ -1767,6 +2292,7 @@ have_target: bool, out: str, strict: bool) -> int {
     let max_output = gwc_env_positive("GW_DRIVER_MAX_OUTPUT",
         67108864)
     let flags = gw_link_flags(c_text)
+    let payload_declined = ""
     if backend.payload != "" {
         let unsupported = gwc_payload_unsupported_lib(
             flags, c_text)
@@ -1775,6 +2301,7 @@ have_target: bool, out: str, strict: bool) -> int {
             // library; fall back to the system cc, say so,
             // and store under the cc cache identity, not
             // the payload one the lookup used.
+            payload_declined = unsupported
             backend = gwc_cc_backend(static_link)
             key = gwc_cache_key(src, do_check, release,
                 static_link, backend.key_id, strict)
@@ -1822,13 +2349,21 @@ have_target: bool, out: str, strict: bool) -> int {
         // binary (so --static is already satisfied). The
         // compat header bridges the emitted runtime to tcc
         // (overflow builtins, the sqrtsd asm guard); see
-        // selfhost/payload-build.sh. No -O/section/strip
-        // flags: tcc has none of them.
-        if release {
-            gwc_write_err("note: gwc " + label
-            + ": payload TinyCC does not optimize or strip; "
-            + "--release flags are ignored (set CC for a "
-            + "system-cc release build)\n")
+        // selfhost/payload-build.sh. TinyCC has no
+        // optimization, section GC, or stripping of its
+        // own, so the runtime is pruned to the functions
+        // this program reaches before tcc runs, and a
+        // --release build is stripped after it (below);
+        // -O2 is passed on --release for flag parity, but
+        // in TinyCC it only defines __OPTIMIZE__.
+        let pruned = gwc_prune_runtime(c_text)
+        if pruned != c_text
+            && !write_file(c_path, pruned) {
+            delete_file(c_path)
+            gwc_write_err("error: gwc " + label
+            + ": cannot write temporary C '" + c_path
+            + "'\n")
+            return 1
         }
         let pay = backend.payload
         cc_args = [path_join(path_join(pay, "bin"), "tcc"),
@@ -1841,6 +2376,7 @@ have_target: bool, out: str, strict: bool) -> int {
             path_join(path_join(pay, "include"),
                 "gw-tcc-compat.h"),
             "-nostdlib", "-static",
+            release ? "-O2" : "-O0",
             "-o", bin_path,
             path_join(path_join(pay, "lib"), "crt1.o"),
             path_join(path_join(pay, "lib"), "crti.o"),
@@ -1951,6 +2487,12 @@ have_target: bool, out: str, strict: bool) -> int {
                 + ": GW_NO_PAYLOAD is set, so a system cc is "
                 + "required (unset it to use the embedded"
                 + " payload or a gwc-payload beside gwc)\n")
+            } else if payload_declined != "" {
+                gwc_write_err("note: gwc " + label
+                + ": the gwc-payload cannot provide '"
+                + payload_declined + "', so a system cc "
+                + "with that library is required for this "
+                + "program\n")
             } else if env("GW_GWC_PAYLOAD") == "" {
                 gwc_write_err("note: gwc " + label
                 + ": no usable embedded payload and no "
@@ -1979,6 +2521,11 @@ have_target: bool, out: str, strict: bool) -> int {
     }
     gwc_write_err(built[1])
     gwc_write_err(built[2])
+    if backend.payload != "" && release {
+        // The -s equivalent; a shape it does not
+        // recognize stays unstripped, never broken.
+        gwc_strip_payload_elf(bin_path)
+    }
     gwc_cache_store(key, bin_path)
     return backend.payload != "" ? -3 : 0
 }

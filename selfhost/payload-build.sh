@@ -134,7 +134,7 @@ echo "== payload: build musl (static, into a staging sysroot)"
     cd "$work/musl"
     run_bounded ./configure --prefix="$work/sysroot" \
         --disable-shared CC="$cc" \
-        CFLAGS='-Os -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables' \
+        CFLAGS='-Os -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables' \
         > "$work/musl-configure.log" 2>&1 \
         || { cat "$work/musl-configure.log" >&2; exit 1; }
     run_bounded make -s -j"$jobs" install \
@@ -154,7 +154,9 @@ grep -q 'set_global_sym(s1, "__data_start", data_section, 0);' \
     cd "$work/tcc"
     run_bounded ./configure --prefix=/gwc-payload \
         --cc="$work/sysroot/bin/musl-gcc -static" \
-        --config-musl --extra-cflags='-Os' \
+        --config-musl \
+            --extra-cflags='-Os -ffunction-sections -fdata-sections' \
+            --extra-ldflags='-Wl,--gc-sections' \
         --config-bcheck=no --config-backtrace=no \
         > "$work/tcc-configure.log" 2>&1 \
         || { cat "$work/tcc-configure.log" >&2; exit 1; }
@@ -274,11 +276,15 @@ whose SHA-256 the gwc footer carries, never executed as
 found.
 
 Payload builds are always static musl, with or without
-`--static`. TinyCC does not optimize or strip like a system
-cc, so `--release` through the payload does not get
-`-O3`/`-Wl,--gc-sections`/`-s`; use `$CC` for a release
-build that needs those. Static musl also means `dlopen` of
-shared libraries is unavailable in payload-built programs.
+`--static`. TinyCC does not optimize, garbage-collect
+sections, or strip like a system cc (`-O2` only defines
+`__OPTIMIZE__`, `-s` is ignored, `-Wl,--gc-sections` is
+an error), so gwc prunes unreachable runtime functions
+from the emitted C before TinyCC runs and strips a
+`--release` payload build afterwards; code generation
+is still TinyCC's, not `-O3`, so use `$CC` for a release
+build that needs optimizing code generation. Static musl
+also means `dlopen` of shared libraries is unavailable in payload-built programs.
 
 ## Contents and licences
 
