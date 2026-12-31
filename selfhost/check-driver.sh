@@ -505,6 +505,7 @@ same_cmd "target compiler missing" empty-stdin.txt \
     build ok.gw --target aarch64 -o arm-bad
 unset GW_AARCH64_CC
 printf 'previous\n' > keep-arm
+chmod +x keep-arm
 set +e
 GW_AARCH64_CC=cc timeout 180 nice -n 10 "$gwc" build ok.gw \
     --target aarch64 -o keep-arm > got-out.txt 2> got-err.txt

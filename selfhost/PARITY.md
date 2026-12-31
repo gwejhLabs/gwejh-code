@@ -1,5 +1,49 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the merged 1.8.1 tree (lanes
+gw181-b Wasm rest/run_cmd `5a732bd`, gw181-d checker
+generics `2e77040`, gw181-a driver `abd888b`, merged at
+`ebbd744`, plus the 1.8.1 version bump and the seed refresh
+in the same commit as the source changes it embeds, so the
+seed provenance commit recorded in `selfhost/seed/README.md`
+is the merge parent `ebbd744`; the embedded-payload lane
+gw181-c is not in this release): `make test` passes 140
+tests. `sh selfhost/check.sh` passes (lexer ok; parser 151
+files byte-identical to `gw ast`, 5 broken files rejected
+the same; checker 315 cases agree with `gw check`; emit
+corpus 119 positive cases match `gw run` byte for byte, 33
+negative cases rejected clearly; emitter fixed point
+stage2.c == stage3.c at 2,489,936 bytes, stage1.c matching
+as well, stage-3 probes 4/4). `sh selfhost/check-wasm.sh`
+passes (14 cases match `gw wasm` byte for byte, 28 superset
+cases match `gw run`, 1 host-throw case caught in-module, 3
+rejected clearly: async-function value, `env_get`, printing
+a `ptr`). `sh selfhost/check-tools.sh` passes (fmt/pkg
+corpora, LSP diagnostics 191/191). `sh
+selfhost/check-driver.sh` passes (26 cases; its aarch64
+keep-output case now chmods the previous output executable,
+since the lane-a output guard refuses a non-executable
+existing file with E_IO before the E_BUILD path it tests).
+`sh selfhost/check-gwc.sh` reaches the unified fixed point
+(stage2.c == stage3.c, 4,472,953 bytes, stage1.c matching
+as well). `sh selfhost/check-payload.sh` passes (payload
+build/run with failing cc shims, static musl verified).
+`make seed-check` passes (seed C 4,472,953 bytes, 713,592
+gzipped, fixed point, self-build, fixture 12503, no Rust
+invoked). `GW_PARITY_TIMEOUT=30 sh
+selfhost/measure-parity.sh` measures emitter pass=44
+reject=0 wrong=0 skip=5 of 44 measured examples and checker
+agree=49 disagree=0. Still a subset, not 100% self-hosting:
+the payload is a companion directory, not embedded in
+`gwc`, and payload builds get no optimization or stripping;
+a serve+client pair in one Wasm program needs a second
+thread (shared-memory redesign); the emitter rejects
+clearly spawn closures returning anything but int, str,
+bool, or void, channels of non-scalar element types, and
+maps whose value type is an optional function. The lane
+records below fed this merge; the 1.8.0 measurement follows
+them.
+
 Lane gw181-d record (2026-12-31, base `32f82f5`, the merged
 1.8.0 tree; not merged, not released, seed not refreshed --
 the seed refresh stays a release step): the two gaps named at

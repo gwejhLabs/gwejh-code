@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.8.0-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.8.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -100,7 +100,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.8.0
+./gw --version  # Gwejh Code 1.8.1
 ```
 
 ## Langsung coba
@@ -214,7 +214,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.8.0 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.8.1 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -280,6 +280,38 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **1.8.1** — paritas driver build/run, nilai fungsi rest
+  dan `run_cmd` di Wasm, pemeriksaan generik per instansiasi.
+  Penolakan `gwc build`/`run` (dan `test`/`eval`) kini
+  diagnostik `file:line:column` yang sama dengan `gw` di
+  stderr dengan exit 1, termasuk main hilang (E200); build
+  tanpa `-o` menulis nama sumber tanpa ekstensi, build sukses
+  diam seperti `gw`, penyalahgunaan CLI build/run adalah
+  E_CLI tanpa teks usage, dan penjaga output meniru `gw`.
+  Backend Wasm menerima fungsi rest dan lambda sebagai nilai
+  dan mengemit `run_cmd`/`run_cmd_input` sebagai host import
+  `env.run_cmd` dengan semantik timeout/cap/exit native.
+  Checker self-hosted memeriksa template generik per
+  instansiasi konkret seperti Rust, dan emitter mengemit
+  nilai fungsi opsional alih-alih menolaknya. Terukur di tree
+  hasil merge: `make test` 140 tes, `check.sh` lulus (151
+  berkas parser identik byte-per-byte dengan `gw ast`, 5
+  berkas rusak ditolak sama, 315 kasus checker, korpus emit
+  119 kasus positif cocok `gw run` byte-per-byte dan 33
+  ditolak jelas, titik tetap emitter 2.489.936 byte),
+  `check-wasm.sh` (14 kasus cocok `gw wasm` byte-per-byte, 28
+  kasus superset cocok `gw run`, 1 kasus host-throw tertangkap
+  di modul, 3 ditolak jelas: nilai fungsi async, `env_get`,
+  mencetak `ptr`), `check-tools.sh` (diagnostik LSP 191/191),
+  `check-driver.sh` (26 kasus), `check-gwc.sh` titik tetap
+  terpadu 4.472.953 byte, `check-payload.sh`, `make
+  seed-check` (seed C 4.472.953 byte, 713.592 ter-gzip, titik
+  tetap, self-build, fixture 12503, tanpa Rust), dan paritas
+  (44 contoh terukur lulus, 0 ditolak, 0 salah, 5 dilewati,
+  checker sepakat 49/49). Masih subset, bukan self-hosting
+  100%: payload masih direktori pendamping, belum tertanam di
+  `gwc`; pasangan serve+client dalam satu program Wasm butuh
+  thread kedua; sisa penolakan dicatat di `selfhost/PARITY.md`.
 - **1.8.0** — paritas driver, payload pendamping, Wasm
   future/ptr, paritas checker/emitter. `gwc --version`
   dan `-V` cocok dengan `gw` byte-per-byte, `gwc check`

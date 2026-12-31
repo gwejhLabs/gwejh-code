@@ -1,6 +1,6 @@
 # Gwejh Code — agent skill
 
-Version 1.8.0. `selfhost/gwc.gw` is the unified self-hosted subset
+Version 1.8.1. `selfhost/gwc.gw` is the unified self-hosted subset
 compiler (check + emit + emit-wasm + fmt + pkg local/git/registry
 + full lsp + eval/test/fuzz/signatures/guide/--licenses +
 check --json/--lib + stdin + --version + build/run
@@ -8,7 +8,7 @@ via cc or a companion gwc-payload TinyCC/musl with
 --release/--static/--target aarch64/cache; the first binary builds from the
 checked-in C seed with cc + gzip only, no Rust bootstrap);
 `gw` remains the authority. The `.gw` checker agrees with
-`gw check` on the measured corpus (301 `check.sh` cases,
+`gw check` on the measured corpus (315 `check.sh` cases,
 151 parser files),
 including the non-blocking scheduler methods
 (`future.ready()`/`wait(ms)`, `channel.try_recv()`/

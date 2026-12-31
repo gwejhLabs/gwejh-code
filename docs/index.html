@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
 <title>Gwejh Code — a statically typed language with one static executable</title>
-<meta name="description" content="Gwejh Code 1.8.0: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
+<meta name="description" content="Gwejh Code 1.8.1: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Gwejh Code">
@@ -255,7 +255,7 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <div class="wrap mast-in">
 <a class="wordmark" href="#home" aria-label="Gwejh Code home"><img src="logo.svg" alt="Gwejh Code" width="202" height="44"></a>
 <span class="winter-tag" data-id="edisi winter" data-en="winter edition">winter edition</span>
-<span class="mast-meta">v1.8.0 · Linux x86-64 · Apache-2.0</span>
+<span class="mast-meta">v1.8.1 · Linux x86-64 · Apache-2.0</span>
 <nav class="main" aria-label="Main">
 <a href="#language" data-id="Bahasa" data-en="Language">Language</a>
 <a href="#selfhost" data-id="Self-hosting" data-en="Self-hosting">Self-hosting</a>
@@ -325,14 +325,14 @@ data-en="A record with a method and a field default, a rest parameter, and a com
 <section aria-labelledby="ledger-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§1</span>
-<h2 id="ledger-h" data-id="Rilis 1.8.0"
-data-en="Release 1.8.0">Release 1.8.0</h2></div>
+<h2 id="ledger-h" data-id="Rilis 1.8.1"
+data-en="Release 1.8.1">Release 1.8.1</h2></div>
 <div class="table-scroll">
 <table class="ledger">
-<caption data-id="Angka dari rilis 1.8.0 dan skrip pemeriksa di repositori."
-data-en="Figures from the 1.8.0 release and the checker scripts in the repository.">Figures from the 1.8.0 release and the checker scripts in the repository.</caption>
+<caption data-id="Angka dari rilis 1.8.1 dan skrip pemeriksa di repositori."
+data-en="Figures from the 1.8.1 release and the checker scripts in the repository.">Figures from the 1.8.1 release and the checker scripts in the repository.</caption>
 <tbody>
-<tr><td>1.8.0</td>
+<tr><td>1.8.1</td>
 <td data-id="Versi saat ini. Rilis awal untuk program CLI kecil, bukan bahasa serbaguna yang sudah matang."
 data-en="Current version. An early release for small CLI programs, not a finished general-purpose language.">Current version. An early release for small CLI programs, not a finished general-purpose language.</td></tr>
 <tr><td>140</td>
@@ -341,7 +341,7 @@ data-en="Tests passing in this release (make test in the repository).">Tests pas
 <tr><td>151</td>
 <td data-id="Berkas yang AST-nya dicetak parser.gw identik byte-per-byte dengan gw ast."
 data-en="Files whose AST parser.gw prints byte-identical to gw ast.">Files whose AST parser.gw prints byte-identical to gw ast.</td></tr>
-<tr><td>301</td>
+<tr><td>315</td>
 <td data-id="Kasus paritas checker.gw melawan gw check: program yang diterima, kasus error, dan kasus import/std/pkg."
 data-en="Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.">Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.</td></tr>
 <tr><td>42.808 B</td>
@@ -453,22 +453,22 @@ data-en="Fixture tokens match exactly; tokenizes its own source and every exampl
 data-en="AST byte-identical to gw ast on 151 files, including its own source.">AST byte-identical to gw ast on 151 files, including its own source.</td></tr>
 <tr><td>Checker</td>
 <td><span class="status part" data-id="subset" data-en="subset">subset</span></td>
-<td data-id="Memeriksa sumbernya sendiri dan sepakat dengan gw check pada 301 kasus paritas. Builtin di luar tabelnya bertipe unknown."
-data-en="Checks its own source and agrees with gw check on 301 parity cases. Builtins outside its table type as unknown.">Checks its own source and agrees with gw check on 301 parity cases. Builtins outside its table type as unknown.</td></tr>
+<td data-id="Memeriksa sumbernya sendiri dan sepakat dengan gw check pada 315 kasus paritas. Builtin di luar tabelnya bertipe unknown."
+data-en="Checks its own source and agrees with gw check on 315 parity cases. Builtins outside its table type as unknown.">Checks its own source and agrees with gw check on 301 parity cases. Builtins outside its table type as unknown.</td></tr>
 <tr><td>Emitter C</td>
 <td><span class="status part" data-id="subset" data-en="subset">subset</span></td>
-<td data-id="Di 1.8.0 mencakup method scheduler dan select_recv, parameter variadic/spread, destrukturisasi record, format(), keluarga regex dinamis penuh di inti NFA/Pike native, JSON dan Json.obj, std:http, record objek dan generik konkret FFI, dan string NUL runtime/const. Korpus: 117 kasus positif cocok gw run byte-per-byte, 33 ditolak jelas; semua contoh terukur lulus."
-data-en="In 1.8.0 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 117 positive cases match gw run byte for byte, 33 rejected clearly; every measured example passes.">In 1.8.0 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 117 positive cases match gw run byte for byte, 33 rejected clearly; every measured example passes.</td></tr>
+<td data-id="Di 1.8.1 mencakup method scheduler dan select_recv, parameter variadic/spread, destrukturisasi record, format(), keluarga regex dinamis penuh di inti NFA/Pike native, JSON dan Json.obj, std:http, record objek dan generik konkret FFI, dan string NUL runtime/const. Korpus: 119 kasus positif cocok gw run byte-per-byte, 33 ditolak jelas; semua contoh terukur lulus."
+data-en="In 1.8.1 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 119 positive cases match gw run byte for byte, 33 rejected clearly; every measured example passes.">In 1.8.0 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 117 positive cases match gw run byte for byte, 33 rejected clearly; every measured example passes.</td></tr>
 <tr><td data-id="Kompilasi diri" data-en="Self-compilation">Self-compilation</td>
 <td><span class="status done" data-id="titik tetap emitter" data-en="emitter fixed point">emitter fixed point</span></td>
-<td data-id="Emitter mengompilasi dirinya dua kali, output C identik byte-per-byte (2.484.999 byte). Checker dan parser juga lulus emit + cc pada fixture; driver juga lulus (run_cmd)."
-data-en="The emitter compiles itself twice with byte-identical C output (2,484,999 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).">The emitter compiles itself twice with byte-identical C output (2,484,999 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).</td></tr>
+<td data-id="Emitter mengompilasi dirinya dua kali, output C identik byte-per-byte (2.489.936 byte). Checker dan parser juga lulus emit + cc pada fixture; driver juga lulus (run_cmd)."
+data-en="The emitter compiles itself twice with byte-identical C output (2,489,936 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).">The emitter compiles itself twice with byte-identical C output (2,484,999 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).</td></tr>
 </tbody>
 </table>
 </div>
 <div class="note">
-<p data-id="Sejak 1.7.2 ada gwc.gw: satu compiler .gw terpadu (check + emit + cc + run) yang membangun dirinya sampai titik tetap. Ia subset, bukan pengganti penuh gw, tapi sejak 1.7.9 binary pertamanya dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa Rust; seed 1.8.0 berukuran 4.425.311 byte C, 704.290 ter-gzip, SHA-256 terverifikasi. Di 1.8.0 gwc membawa permukaan driver setara gw (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib dan check biasa yang diam saat sukses, stdin untuk run/build, build --target aarch64), fmt, pkg lokal/git/registry, lsp penuh (diagnostik 181/181 persis), emit-wasm luas (generik, inheritance/interface/trait, import, capture by reference, slicing/spread/comprehension, parameter rest, async/spawn/channel eager, throw/catch/finally, nilai bytes, type_name, extern umum sebagai import host env.&lt;nama&gt;, std:queue, std:http lewat import host dengan http_serve di dalam modul, builtin tcp/clock/fs sebagai import host, method scheduler channel dan select_recv, future.ready()/wait(ms), builtin ptr di atas linear memory, throw read_file host yang tertangkap; nilai fungsi rest, mencetak ptr, dan run_cmd ditolak), dan build native --release/--static/--target aarch64 dengan cache SHA-256; direktori pendamping gwc-payload/ di samping gwc membuat build/run memakai TinyCC dan musl-nya tanpa cc sistem, selalu binary musl statis, tapi payload itu tidak tertanam di gwc dan build payload tanpa optimasi/strip; titik tetapnya 4.425.311 byte identik, dan sisa penolakannya dicatat di selfhost/PARITY.md."
-data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.8.0 seed is 4,425,311 bytes of C, 704,290 gzipped, SHA-256 verified. In 1.8.0 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib and a plain check silent on success, stdin for run/build, build --target aarch64), fmt, local/git/registry pkg, a full lsp (diagnostics 181/181 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.&lt;name&gt; host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, future.ready()/wait(ms), the ptr builtins over linear memory, a catchable host read_file throw; rest-function values, printing a ptr, and run_cmd refused), and native --release/--static/--target aarch64 builds with a SHA-256 cache; a companion gwc-payload/ directory beside gwc lets build/run use its TinyCC and musl with no system cc, always a static musl binary, but the payload is not embedded in gwc and payload builds get no optimization or stripping; its fixed point is 4,425,311 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.">Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.8.0 seed is 4,425,311 bytes of C, 704,290 gzipped, SHA-256 verified. In 1.8.0 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib and a plain check silent on success, stdin for run/build, build --target aarch64), fmt, local/git/registry pkg, a full lsp (diagnostics 181/181 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.&lt;name&gt; host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, future.ready()/wait(ms), the ptr builtins over linear memory, a catchable host read_file throw; rest-function values, printing a ptr, and run_cmd refused), and native --release/--static/--target aarch64 builds with a SHA-256 cache; a companion gwc-payload/ directory beside gwc lets build/run use its TinyCC and musl with no system cc, always a static musl binary, but the payload is not embedded in gwc and payload builds get no optimization or stripping; its fixed point is 4,425,311 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.</p>
+<p data-id="Sejak 1.7.2 ada gwc.gw: satu compiler .gw terpadu (check + emit + cc + run) yang membangun dirinya sampai titik tetap. Ia subset, bukan pengganti penuh gw, tapi sejak 1.7.9 binary pertamanya dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa Rust; seed 1.8.1 berukuran 4.472.953 byte C, 713.592 ter-gzip, SHA-256 terverifikasi. Di 1.8.1 gwc membawa permukaan driver setara gw (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib dan check biasa yang diam saat sukses, stdin untuk run/build, build --target aarch64), fmt, pkg lokal/git/registry, lsp penuh (diagnostik 191/191 persis), emit-wasm luas (generik, inheritance/interface/trait, import, capture by reference, slicing/spread/comprehension, parameter rest, async/spawn/channel eager, throw/catch/finally, nilai bytes, type_name, extern umum sebagai import host env.&lt;nama&gt;, std:queue, std:http lewat import host dengan http_serve di dalam modul, builtin tcp/clock/fs sebagai import host, method scheduler channel dan select_recv, future.ready()/wait(ms), builtin ptr di atas linear memory, throw read_file host yang tertangkap, nilai fungsi rest, run_cmd/run_cmd_input sebagai host import env.run_cmd; nilai fungsi async, env_get, dan mencetak ptr ditolak), dan build native --release/--static/--target aarch64 dengan cache SHA-256; direktori pendamping gwc-payload/ di samping gwc membuat build/run memakai TinyCC dan musl-nya tanpa cc sistem, selalu binary musl statis, tapi payload itu tidak tertanam di gwc dan build payload tanpa optimasi/strip; titik tetapnya 4.472.953 byte identik, dan sisa penolakannya dicatat di selfhost/PARITY.md."
+data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.8.1 seed is 4,472,953 bytes of C, 713,592 gzipped, SHA-256 verified. In 1.8.1 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib and a plain check silent on success, stdin for run/build, build --target aarch64), fmt, local/git/registry pkg, a full lsp (diagnostics 191/191 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.&lt;name&gt; host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, future.ready()/wait(ms), the ptr builtins over linear memory, a catchable host read_file throw, rest-function values, run_cmd/run_cmd_input as the env.run_cmd host import; async-function values, env_get, and printing a ptr refused), and native --release/--static/--target aarch64 builds with a SHA-256 cache; a companion gwc-payload/ directory beside gwc lets build/run use its TinyCC and musl with no system cc, always a static musl binary, but the payload is not embedded in gwc and payload builds get no optimization or stripping; its fixed point is 4,472,953 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.">Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.8.0 seed is 4,425,311 bytes of C, 704,290 gzipped, SHA-256 verified. In 1.8.0 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib and a plain check silent on success, stdin for run/build, build --target aarch64), fmt, local/git/registry pkg, a full lsp (diagnostics 181/181 exact), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.&lt;name&gt; host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, future.ready()/wait(ms), the ptr builtins over linear memory, a catchable host read_file throw; rest-function values, printing a ptr, and run_cmd refused), and native --release/--static/--target aarch64 builds with a SHA-256 cache; a companion gwc-payload/ directory beside gwc lets build/run use its TinyCC and musl with no system cc, always a static musl binary, but the payload is not embedded in gwc and payload builds get no optimization or stripping; its fixed point is 4,425,311 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.</p>
 </div>
 </div>
 </section>
@@ -550,8 +550,8 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 data-en="Current limits">Current limits</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
-<span data-id="1.8.0 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows hanya frontend."
-data-en="1.8.0 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.">1.8.0 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.</span></li>
+<span data-id="1.8.1 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows hanya frontend."
+data-en="1.8.1 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.">1.8.1 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
 data-en="blocks the current thread until the future completes; it is not cooperative suspension.">blocks the current thread until the future completes; it is not cooperative suspension.</span></li>
@@ -704,13 +704,13 @@ data-en="A statically typed language for CLI programs. Linux x86-64 builds produ
 <div>
 <h3 data-id="Keadaan" data-en="State">State</h3>
 <ul>
-<li>v1.8.0</li>
+<li>v1.8.1</li>
 <li>Linux x86-64</li>
 <li data-id="Build dari sumber" data-en="Build from source">Build from source</li>
 </ul>
 </div>
 </div>
-<p class="colophon">gwejhLabs · Gwejh Code 1.8.0 · Apache-2.0</p>
+<p class="colophon">gwejhLabs · Gwejh Code 1.8.1 · Apache-2.0</p>
 </div>
 </footer>
 

@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.8.0-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.8.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -99,7 +99,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.8.0
+./gw --version  # Gwejh Code 1.8.1
 ```
 
 ## Quick start
@@ -213,7 +213,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.8.0 is an early release aimed at small CLI programs, with
+Version 1.8.1 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -290,6 +290,47 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **1.8.1** — build/run driver parity, Wasm rest-function
+  values and `run_cmd`, per-instantiation generic checking.
+  `gwc build`/`run` (and `test`/`eval`) refusals are now the
+  `gw` `file:line:column` diagnostic on stderr with exit 1,
+  missing main (E200) included; build without `-o` writes the
+  source name without its extension, build success is silent
+  like `gw` (a payload build still says so), build/run CLI
+  misuse is E_CLI with no usage text, and the output guard
+  mirrors `gw` (existing directory, the source itself, or a
+  non-executable file refused with E_IO). The Wasm backend
+  takes rest functions and lambdas as values and emits
+  `run_cmd`/`run_cmd_input` as the `env.run_cmd` host import
+  with native timeout/cap/exit semantics. The self-hosted
+  checker checks generic templates per concrete instantiation
+  like Rust (bare type-parameter operations, never-instantiated
+  templates, nested/recursive generics, explicit type-argument
+  arity, unknown type names), and the emitter emits optional
+  function values instead of rejecting them. Measured on the
+  merged tree: `make test` 140 tests, `check.sh` passes (151
+  parser files byte-identical to `gw ast`, 5 broken files
+  rejected the same, 315 checker cases, emit corpus 119
+  positive cases matching `gw run` byte for byte and 33
+  rejected clearly, emitter fixed point 2,489,936 bytes),
+  `check-wasm.sh` (14 cases match `gw wasm` byte for byte, 28
+  superset cases match `gw run`, 1 host-throw case caught
+  in-module, 3 rejected clearly: async-function value,
+  `env_get`, printing a `ptr`), `check-tools.sh` (LSP
+  diagnostics 191/191), `check-driver.sh` (26 cases),
+  `check-gwc.sh` unified fixed point 4,472,953 bytes,
+  `check-payload.sh` (payload build/run with failing cc shims,
+  static musl verified), `make seed-check` (seed C 4,472,953
+  bytes, 713,592 gzipped, fixed point, self-build, fixture
+  12503, no Rust invoked), and parity (44 measured examples
+  pass, 0 rejected, 0 wrong, 5 skipped, checker agree 49/49).
+  Still a subset, not 100% self-hosting: the payload is a
+  companion directory, not embedded in `gwc`; a serve+client
+  pair in one Wasm program needs a second thread; spawn
+  closures returning non-scalar types, channels of non-scalar
+  element types, and maps with optional-function values reject
+  clearly in the emitter; the remaining rejects are recorded
+  in `selfhost/PARITY.md`.
 - **1.8.0** — driver parity, companion payload, Wasm
   future/ptr, checker/emitter parity. `gwc --version`
   and `-V` match `gw` byte for byte, plain `gwc check`
