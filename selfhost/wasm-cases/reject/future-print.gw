@@ -1,0 +1,4 @@
+async fn f() -> int { return 1 }
+let fut = f()
+print(fut)
+print(await fut)

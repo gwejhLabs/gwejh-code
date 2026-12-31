@@ -1,0 +1,6 @@
+// int(str) past the i64 range aborts uncatchably with the
+// exact native R001 line (check-wasm.sh compares stderr
+// and the exit code against gw run).
+print("before")
+print(int("9223372036854775808"))
+print("after")

@@ -28,8 +28,9 @@
 # one program and spawn/channel waits on the second host
 # thread over the shared memory, assert/assert_eq with
 # the exact native file:line:column R011 line,
-# fd_poll/fd_poll_write over the tcp host, and async fn
-# calls running non-eagerly on the second host thread)
+# fd_poll/fd_poll_write over the tcp host, async fn
+# calls running non-eagerly on the second host thread, and
+# int(str) plus the native ptr/fn print forms)
 # are refused by `gw wasm`, so they are compared against
 # `gw run` instead, and the script fails if `gw wasm` starts
 # accepting one (fold it into the main corpus then). Their
@@ -50,8 +51,9 @@
 # R010; they are checked against their expected output
 # below, and the script fails if gw run starts catching
 # them too (fold them into the superset corpus then).
-# host/exit.gw plus host/assert-fail.gw end the process, so
-# their exit codes and stderr are checked below as well.
+# host/exit.gw, host/assert-fail.gw, host/int-invalid.gw,
+# and host/int-overflow.gw end the process, so their exit
+# codes and stderr are checked below as well.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -67,7 +69,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread 56-int-str-ptr-print"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.
@@ -153,11 +155,13 @@ cmp -s "$work/rand.expected" "$work/rand.ours.out" \
     || { diff -u "$work/rand.expected" "$work/rand.ours.out" >&2
          fail "host rand throw output differs for $rand_f"; }
 echo "ok $rand_f (bounds throws caught in-module; gw run aborts R010)"
-# exit(code) and a failing assert_eq end the process: stdout
-# stops at "before", the exit codes match gw run, and the
-# assertion line on stderr matches gw run byte for byte,
-# file:line:column R011 prefix included.
-for spec in "exit 3" "assert-fail 1"; do
+# exit(code), a failing assert_eq, and int(str) on invalid
+# or overflowing input end the process: stdout stops at
+# "before", the exit codes match gw run, and the failure
+# line on stderr matches gw run byte for byte,
+# file:line:column R011/R008/R001 prefix included.
+for spec in "exit 3" "assert-fail 1" "int-invalid 1" \
+    "int-overflow 1"; do
     set -- $spec
     host_name=$1
     want_rc=$2
@@ -191,9 +195,16 @@ for spec in "exit 3" "assert-fail 1"; do
     cmp -s "$work/host-$host_name.expected" \
         "$work/host-$host_name.out" \
         || fail "Wasm stdout for $host_f is not just before"
-    if [ "$host_name" = "assert-fail" ]; then
-        printf '%s\n' \
-            'assert-fail.gw:6:1 R011 assertion failed: 1 != 2' \
+    if [ "$host_name" != "exit" ]; then
+        case "$host_name" in
+            assert-fail)
+                want_line='assert-fail.gw:6:1 R011 assertion failed: 1 != 2' ;;
+            int-invalid)
+                want_line='int-invalid.gw:6:13 R008 invalid integer' ;;
+            int-overflow)
+                want_line='int-overflow.gw:5:7 R001 integer overflow' ;;
+        esac
+        printf '%s\n' "$want_line" \
             > "$work/host-$host_name.stderr.expected"
         cmp -s "$work/host-$host_name.stderr.expected" \
             "$work/host-$host_name.native.err" \
@@ -273,4 +284,4 @@ if [ "$neg" -lt 2 ]; then
     fail "only $neg negative cases, minimum 2"
 fi
 
-echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 2 host exit/assert cases match gw run exit codes, $neg negative cases rejected clearly"
+echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 4 host exit/assert/int cases match gw run exit codes, $neg negative cases rejected clearly"

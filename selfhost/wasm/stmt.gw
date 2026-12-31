@@ -322,7 +322,11 @@ fn wasm_stmt_throw(ctx: WasmCtx, node: Node) -> str {
         wasm_slot_encode(ty) +
         "    global.set $gw_exc_val\n" +
         "    local.get " + tmp + "\n" +
-        wasm_str_of_code(ctx, ty) +
+        // The message an untyped catch (or the uncaught
+        // line) reads is the slot form, as natively: a
+        // thrown ptr/closure reads as its decimal address,
+        // an enum as its ordinal, an optional as "[41]".
+        wasm_slot_str_of_code(ctx, ty) +
         "    global.set $gw_exc_msg\n" +
         wasm_exc_escape(ctx)
 }

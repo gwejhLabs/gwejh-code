@@ -41,8 +41,15 @@
 // ptr_is_null, ptr_read_int/byte/float/ptr and the matching
 // writes at ptr + offset, str_ptr/ptr_str through a
 // NUL-terminated copy; ptr_alloc is the native calloc over
-// the bump heap, ptr_free a no-op, and printing a ptr is
-// refused, since natively that is an address), and
+// the bump heap, ptr_free a no-op, and a ptr prints in the
+// native forms, "ptr:0"/"ptr:0x.." at the top level and its
+// signed decimal address in a container slot, an assert_eq
+// line, or a thrown message, as a closure does there, "<fn>"
+// at the top level), int(str) with the native gc_parse_int
+// semantics (an optional "-" then digits only, no whitespace
+// or "+", invalid input and overflow aborting uncatchably
+// with the exact native file:line:column R008/R001 line),
+// and
 // run_cmd/run_cmd_input as the one env.run_cmd host import
 // (argv, stdin, timeout_ms, max_output) returning the
 // (int, str, str) tuple object; the wat-run host runs the

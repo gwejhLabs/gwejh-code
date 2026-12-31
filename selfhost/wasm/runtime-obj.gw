@@ -234,9 +234,14 @@ fn wasm_str_helper(ctx: WasmCtx, ty: str, slot: bool) -> str {
             // A tuple payload prints in slot form
             // (some(record)), as natively: an optional tuple
             // only arises from channel[T].try_recv and
-            // friends, never from a written T? type.
+            // friends, never from a written T? type. A ptr
+            // (or closure) payload is the decimal address
+            // too (some(255), never some(ptr:0xff)); every
+            // other payload keeps the top-level form
+            // (some(Status.Done)).
             wasm_out_value(ctx, load, inner,
-                wasm_is_tuple(inner)) +
+                wasm_is_tuple(inner) || inner == "ptr" ||
+                wasm_is_fn_type(inner)) +
             wasm_out_lit(ctx, ")") +
             "      local.get $out\n" +
             "    end)\n"

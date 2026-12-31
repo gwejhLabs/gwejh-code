@@ -543,6 +543,24 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     if name == "int" {
         let ty = wasm_infer(ctx, args[0], "")
         let code = wasm_expr(ctx, args[0], "")
+        if ty == "str" {
+            // int(str) is the native gc_parse_int (see
+            // wasm_helper_parse_int): the two exact native
+            // abort lines ride along, their entry-file:line:
+            // column prefix stamped into the node raw field
+            // at load time (see wasm_annotate_asserts).
+            wasm_need_helper(ctx, "parse_int")
+            wasm_host_import(ctx, "assert_fail", "i32", "")
+            let prefix = node.raw
+            return code +
+                "    i32.const " +
+                str(wasm_literal(ctx,
+                    prefix + "R008 invalid integer")) +
+                "\n    i32.const " +
+                str(wasm_literal(ctx,
+                    prefix + "R001 integer overflow")) +
+                "\n    call $gw_parse_int\n"
+        }
         if ty == "float" {
             return code + "    i64.trunc_f64_s\n"
         }
@@ -974,8 +992,11 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
                 "    end\n"
         }
         // assert_eq: compare by content, format both sides
-        // only on failure. A ptr/future/channel side is
-        // refused by wasm_str_of_code, as printing one is.
+        // only on failure, in the container-slot form the
+        // native line uses (an enum is its ordinal, an
+        // optional "[41]", a ptr/closure its decimal
+        // address). A future/channel side is still refused
+        // by wasm_slot_str_of_code.
         let ty = wasm_infer(ctx, args[0], "")
         let wat = wasm_wat_type(ty)
         let left = wasm_temp(ctx, wat)
@@ -1000,13 +1021,13 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
             str(wasm_literal(ctx,
                 prefix + "assertion failed: ")) +
             "\n      local.get " + left + "\n" +
-            wasm_str_of_code(ctx, ty) +
+            wasm_slot_str_of_code(ctx, ty) +
             "      call $gw_str_concat\n" +
             "      i32.const " +
             str(wasm_literal(ctx, " != ")) + "\n" +
             "      call $gw_str_concat\n" +
             "      local.get " + right + "\n" +
-            wasm_str_of_code(ctx, ty) +
+            wasm_slot_str_of_code(ctx, ty) +
             "      call $gw_str_concat\n" +
             "      local.set " + msg + "\n"
         if len(args) == 3 {

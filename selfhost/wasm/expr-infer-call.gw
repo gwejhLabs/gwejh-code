@@ -352,10 +352,8 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
     }
     if name == "int" && len(args) == 1 {
         let ty = wasm_infer(ctx, args[0], "")
-        if ty == "str" {
-            return wasm_fail("int(str) conversion")
-        }
-        if ty == "int" || ty == "float" || ty == "bool" ||
+        if ty == "str" || ty == "int" || ty == "float" ||
+            ty == "bool" ||
             wasm_find_enum(ctx, ty) >= 0 {
             return "int"
         }
