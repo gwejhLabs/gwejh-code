@@ -1,0 +1,1 @@
+map_clear expects a map, got int

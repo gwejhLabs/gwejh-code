@@ -1,0 +1,1 @@
+'slice' expects bytes or an array, got str

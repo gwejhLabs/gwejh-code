@@ -1,0 +1,2 @@
+let t = "{}"
+print(format(t, 1))

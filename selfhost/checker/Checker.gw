@@ -104,6 +104,9 @@ fn check_error_code(msg: str) -> str {
         || contains(msg, "used as a value needs") {
         return "E205"
     }
+    if starts_with(msg, "cannot call method")
+        || starts_with(msg, "cannot access field")
+        || starts_with(msg, "?.") { return "E217" }
     if starts_with(msg, "unknown function")
         || starts_with(msg, "unknown reduction")
         || starts_with(msg, "cannot call") { return "E206" }
@@ -139,6 +142,7 @@ fn check_error_code(msg: str) -> str {
         if contains(msg, "repeats")
             || contains(msg, "missing field")
             || contains(msg, "has no field")
+            || contains(msg, "has no method")
             || contains(msg, "given twice")
             || contains(msg, "has no variant")
             || contains(msg, "implements")

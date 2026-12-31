@@ -1,0 +1,2 @@
+let m = {"a": 1}
+print(slice([1, 2], 0, 1), slice(bytes("ab"), 0, 1), map_get(m, "a", 2), "abc"[0:1])

@@ -6,6 +6,77 @@
 
 import "../parselib.gw"
 
+// Method names of a record in declaration order, inherited
+// methods first, for "has no method" diagnostics.
+fn record_method_names(c: Checker, record: str) -> [str] {
+    let out: [str] = []
+    let owners = concat(super_closure(c, strip_generic(record)),
+        [strip_generic(record)])
+    for owner in owners {
+        for name in c.fns {
+            if starts_with(name, owner + ".") {
+                let method = substr(name, len(owner) + 1, len(name))
+                if !(method in out) {
+                    out = append(out, method)
+                }
+            }
+        }
+    }
+    return out
+}
+
+// Field names of a record, inherited fields first. Json and
+// TestCtx are builtin records the checker does not register.
+fn record_field_names(c: Checker, record: str) -> [str] {
+    if record == "Json" && !map_has(c.records, record) {
+        return ["kind", "b", "i", "f", "s", "arr", "obj"]
+    }
+    if record == "TestCtx" && !map_has(c.records, record) {
+        return ["passed", "failed"]
+    }
+    let out: [str] = []
+    let owners = concat(super_closure(c, strip_generic(record)),
+        [strip_generic(record)])
+    for owner in owners {
+        if map_has(c.records, owner) {
+            for part in split(c.records[owner], ";") {
+                let eq = index_of(part, "=")
+                if eq > 0 {
+                    let field = substr(part, 0, eq)
+                    if !(field in out) {
+                        out = append(out, field)
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+fn builtin_record_field_ty(c: Checker, record: str,
+    field: str) -> str {
+    if map_has(c.records, record) { return "" }
+    if record == "Json" {
+        if field == "kind" || field == "i" { return "int" }
+        if field == "b" { return "bool" }
+        if field == "f" { return "float" }
+        if field == "s" { return "str" }
+        if field == "arr" { return "[Json]" }
+        if field == "obj" { return "{str: Json}" }
+    }
+    if record == "TestCtx"
+        && (field == "passed" || field == "failed") {
+        return "int"
+    }
+    return ""
+}
+
+fn is_record_ty(c: Checker, ty: str) -> bool {
+    return map_has(c.records, strip_generic(ty))
+        || ((ty == "Json" || ty == "TestCtx")
+            && !map_has(c.records, ty))
+}
+
 // Inferensi tipe ekspresi; "unknown" berarti di luar subset.
 fn infer(c: Checker, node: Node) -> str {
     c.err_pos = node.pos
@@ -97,6 +168,12 @@ fn infer(c: Checker, node: Node) -> str {
             } else if kid.kind == "var" && header_rest(kid) == "none"
                 && is_optional_ty(elem) {
                 ty = elem
+            } else if known(elem) && elem != "[unknown]"
+                && elem != "{str:unknown}" {
+                // Later elements take the first element type as
+                // their expected type, so [ok(1), err("x")] and
+                // [[1], ["x"]] unify like the Rust checker.
+                ty = infer_expect(c, kid, elem)
             } else {
                 ty = infer(c, kid)
             }
@@ -272,17 +349,30 @@ fn infer(c: Checker, node: Node) -> str {
     }
     if kind == "index" {
         let base = infer(c, node.kids[0])
-        let index = infer(c, node.kids[1])
         if is_array_ty(base) {
-            expect_ty(c, "index", "int", index)
+            let index = infer(c, node.kids[1])
+            c.err_pos = node.kids[1].pos
+            expect_ty(c, "array index", "int", index)
             return elem_ty(base)
         }
         if is_map_ty(base) {
+            let index = infer(c, node.kids[1])
+            c.err_pos = node.kids[1].pos
             expect_ty(c, "map key", "str", index)
             return map_value_ty(base)
         }
-        if base == "str" { return "str" }
-        if base == "bytes" { return "int" }
+        if base == "str" {
+            let index = infer(c, node.kids[1])
+            c.err_pos = node.kids[1].pos
+            expect_ty(c, "str index", "int", index)
+            return "str"
+        }
+        if base == "bytes" {
+            let index = infer(c, node.kids[1])
+            c.err_pos = node.kids[1].pos
+            expect_ty(c, "bytes index", "int", index)
+            return "int"
+        }
         if starts_with(base, "(") && ends_with(base, ")") {
             if node.kids[1].kind != "int" {
                 check_fail(c, "tuple index must be a literal, as in "
@@ -298,33 +388,85 @@ fn infer(c: Checker, node: Node) -> str {
             }
             return items[idx]
         }
+        if known(base) && !has_type_var_c(c, base) {
+            c.err_pos = node.kids[0].pos
+            check_fail(c, "cannot index " + base
+                + "; expected an array, map or bytes")
+        }
+        infer(c, node.kids[1])
         return "unknown"
     }
     if kind == "slice" {
         let base = infer(c, node.kids[0])
-        if node.kids[1].kind != "missing" { infer(c, node.kids[1]) }
-        if node.kids[2].kind != "missing" { infer(c, node.kids[2]) }
+        if known(base) && !is_array_ty(base) && base != "str"
+            && base != "bytes" && !has_type_var_c(c, base) {
+            c.err_pos = node.kids[0].pos
+            check_fail(c, "cannot slice " + base
+                + "; expected an array, str or bytes")
+        }
+        if node.kids[1].kind != "missing" {
+            let start = infer(c, node.kids[1])
+            c.err_pos = node.kids[1].pos
+            expect_ty(c, "slice start", "int", start)
+        }
+        if node.kids[2].kind != "missing" {
+            let stop = infer(c, node.kids[2])
+            c.err_pos = node.kids[2].pos
+            expect_ty(c, "slice end", "int", stop)
+        }
         return base
     }
     if kind == "field" || kind == "opt-field" {
         let field = word_at(node.text, 1)
         let base = infer(c, node.kids[0])
-        if map_has(c.enums, base) {
+        if kind == "field" && map_has(c.enums, base) {
             if field in split(c.enums[base], " ") { return base }
             c.err_pos = node.pos
             check_fail(c, "enum '" + base + "' has no variant '"
                 + field + "' (variants: "
                 + replace(c.enums[base], " ", ", ") + ")")
         }
-        let record = is_optional_ty(base) ? substr(base, 0, len(base) - 1) : base
-        let ty = record_field_ty(c, record, field)
-        if ty != "" {
-            return kind == "opt-field" ? ty + "?" : ty
+        let optional = is_optional_ty(base)
+        let record = optional ? substr(base, 0, len(base) - 1) : base
+        if kind == "opt-field" {
+            if optional && is_record_ty(c, record) {
+                let ty = record_field_ty(c, record, field)
+                if ty == "" {
+                    ty = builtin_record_field_ty(c, record, field)
+                }
+                if ty != "" { return ty + "?" }
+                c.err_pos = node.pos
+                check_fail(c, "record '" + record
+                    + "' has no field '" + field + "' (fields: "
+                    + join(record_field_names(c, record), ", ")
+                    + ")")
+            }
+            if known(base) && !has_type_var_c(c, base) {
+                c.err_pos = node.pos
+                if optional {
+                    check_fail(c, "cannot access field '." + field
+                        + "' on " + base)
+                }
+                check_fail(c, "?. needs an optional record, got "
+                    + base)
+            }
+            return "unknown"
         }
-        if map_has(c.records, strip_generic(record)) {
+        if !optional && is_record_ty(c, base) {
+            let ty = record_field_ty(c, base, field)
+            if ty == "" {
+                ty = builtin_record_field_ty(c, base, field)
+            }
+            if ty != "" { return ty }
             c.err_pos = node.pos
-            check_fail(c, "record '" + record + "' has no field '"
-                + field + "'")
+            check_fail(c, "record '" + base + "' has no field '"
+                + field + "' (fields: "
+                + join(record_field_names(c, base), ", ") + ")")
+        }
+        if known(base) && !has_type_var_c(c, base) {
+            c.err_pos = node.pos
+            check_fail(c, "cannot access field '." + field
+                + "' on " + base)
         }
         return "unknown"
     }
@@ -501,6 +643,28 @@ fn infer(c: Checker, node: Node) -> str {
             check_fail(c, "Future has no method '" + method +
                 "' (methods: ready, wait; use await for the value)")
         }
+        let optional_call = kind == "opt-method"
+            || word_at(node.text, 2) == "optional"
+        if optional_call && !(is_optional_ty(base)
+            && is_record_ty(c, record)) {
+            if known(base) && !has_type_var_c(c, base) {
+                c.err_pos = node.kids[0].pos
+                check_fail(c, "?." + method
+                    + " needs an optional record, got " + base)
+            }
+            let oi = 1
+            while oi < len(node.kids) {
+                infer(c, node.kids[oi])
+                oi += 1
+            }
+            return "unknown"
+        }
+        if !optional_call && is_optional_ty(base)
+            && known(base) && !has_type_var_c(c, base) {
+            c.err_pos = node.kids[0].pos
+            check_fail(c, "cannot call method '." + method
+                + "' on " + base)
+        }
         let target = ""
         let full = record + "." + method
         if map_has(c.fns, full) {
@@ -539,6 +703,28 @@ fn infer(c: Checker, node: Node) -> str {
                 return ret + "?"
             }
             return ret
+        }
+        if known(base) && !has_type_var_c(c, base) {
+            c.err_pos = node.pos
+            if !is_optional_ty(base) && is_record_ty(c, base) {
+                let methods = record_method_names(c, base)
+                check_fail(c, "record '" + base
+                    + "' has no method '" + method
+                    + "' (methods: "
+                    + (len(methods) == 0 ? "none"
+                        : join(methods, ", ")) + ")")
+            }
+            if optional_call && is_record_ty(c, record) {
+                let methods = record_method_names(c, record)
+                check_fail(c, "record '" + record
+                    + "' has no method '" + method
+                    + "' (methods: "
+                    + (len(methods) == 0 ? "none"
+                        : join(methods, ", ")) + ")")
+            }
+            c.err_pos = node.kids[0].pos
+            check_fail(c, "cannot call method '." + method
+                + "' on " + base)
         }
         let i = 1
         while i < len(node.kids) {

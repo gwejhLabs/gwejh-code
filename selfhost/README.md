@@ -41,7 +41,7 @@ compiler" and "The Wasm backend").
 | `check-wasm.sh` + `wat-run.py` | 127 + 902 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
 | `check-tools.sh` | 385 | The tools parity script: `gwc fmt`/`pkg`/`lsp` against the Rust commands. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
-| `cases/` | — | 126 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
+| `cases/` | — | 164 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
 
 The import graph inside the directory is a chain, not four separate
 programs: `lexer.gw` imports `lexlib.gw`; `parselib.gw` imports
@@ -174,8 +174,8 @@ column. Diagnostics check the single document alone, like
 the Rust server: imports are not followed and `std:` names
 are not registered, so a name that only collides with an
 imported `std:` module reports nothing. Measured against
-the Rust server over the 126 `cases/*.gw` documents, all
-126 diagnostics match exactly (`check-tools.sh`).
+the Rust server over the 164 `cases/*.gw` documents, all
+164 diagnostics match exactly (`check-tools.sh`).
 
 `check-gwc.sh` proves the chain end to end: stage 0 (Rust) builds
 compiler A; A checks `gwc.gw` and builds it into B (check + emit
@@ -411,10 +411,11 @@ operator) must be rejected by both parsers; the wording of the two
 errors is not compared. Adding a file to `examples/` raises the
 parser count on its own, because the script globs that directory.
 
-**Checker: 236 cases.** The cases break down as 73 accepted files + 126
+**Checker: 280 cases.** The cases break down as 79 accepted files + 164
 error cases in `cases/` + 37 generated import/std/pkg cases:
 
-- 73 programs both checkers must accept, with `checker.gw`
+- 79 programs both checkers must accept (73 listed files plus
+  the 6 in `ok-cases/`), with `checker.gw`
   printing exactly `ok`. The list is written out in `check.sh` — it
   is not a glob. It covers the fixture, most of `examples/`, both
   guides, the entry points of the two example projects, and
@@ -424,7 +425,7 @@ error cases in `cases/` + 37 generated import/std/pkg cases:
   only ever imported (`lexlib.gw`, `parselib.gw`, the project
   modules) are not on the list, because `gw check` does not treat
   them as standalone programs either.
-- 126 rejected programs in `cases/`. Both checkers must reject
+- 164 rejected programs in `cases/`. Both checkers must reject
   each one, and both messages must contain the core text in the
   matching `.txt` file.
 - 37 cases the script generates under `/tmp/gw-check-import/`:
