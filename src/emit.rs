@@ -2992,6 +2992,27 @@ impl<'a> Emitter<'a> {
             "tcp_set_nonblocking" => {
                 format!("gc_tcp_set_nonblocking({}, {})", values[0], values[1])
             }
+            "tcp_reactor_new" => "gc_tcp_reactor_new()".into(),
+            "tcp_reactor_add" => format!(
+                "gc_tcp_reactor_add({}, {}, {})",
+                values[0], values[1], values[2]
+            ),
+            "tcp_reactor_mod" => format!(
+                "gc_tcp_reactor_mod({}, {}, {})",
+                values[0], values[1], values[2]
+            ),
+            "tcp_reactor_del" => {
+                format!("gc_tcp_reactor_del({}, {})", values[0], values[1])
+            }
+            "tcp_reactor_wait" => {
+                format!("gc_tcp_reactor_wait({}, {})", values[0], values[1])
+            }
+            "tcp_reactor_close" => {
+                format!("gc_tcp_reactor_close({})", values[0])
+            }
+            "tcp_recv_nb" => {
+                format!("gc_tcp_recv_nb({}, {})", values[0], values[1])
+            }
             "zlib_compress" => format!(
                 "gc_zlib_compress({}, {})",
                 values[0],

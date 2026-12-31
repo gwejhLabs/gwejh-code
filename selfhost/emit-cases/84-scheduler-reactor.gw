@@ -1,0 +1,53 @@
+// Cooperative scheduler: reactor readiness, std:http serve,
+// and std:ws serve, all on one thread per server.
+import "std:http"
+import "std:ws"
+let listener = tcp_listen(0)
+let reactor = tcp_reactor_new()
+print(reactor > 0, tcp_reactor_add(reactor, listener, false))
+print(tcp_reactor_wait(reactor, 10))
+let client = tcp_connect_timeout("127.0.0.1", tcp_port(listener), 2000)
+let ready = tcp_reactor_wait(reactor, 2000)
+print(len(ready), ready[0] == listener, ready[1])
+let accepted = tcp_accept(listener)
+tcp_set_nonblocking(accepted, true)
+print(tcp_reactor_add(reactor, accepted, false))
+print(len(tcp_recv_nb(accepted, 64)))
+tcp_send(client, bytes("ping"))
+print(len(tcp_reactor_wait(reactor, 2000)))
+let got = tcp_recv_nb(accepted, 64)
+print(str(got[0]))
+print(tcp_reactor_del(reactor, accepted))
+tcp_reactor_close(reactor)
+tcp_close(client)
+tcp_close(accepted)
+tcp_close(listener)
+let router = http_router_new()
+router.add("GET", "/x/:name",
+fn(params: {str: str}, query: {str: str}, body: str,
+headers: str) -> HttpReply =
+http_reply(200, "hi " + params["name"]))
+let http_server = spawn(fn() -> int { return router.serve(18941, 1) })
+sleep_ms(200)
+let reply = http_get("http://127.0.0.1:18941/x/bob", 5000)
+if ok text = reply {
+    print(http_status(text), http_body(text))
+} else {
+    print("http failed")
+}
+print(await http_server)
+let ws_server = spawn(fn() -> int {
+    return ws_serve(18942, fn(text: str) -> str {
+        return "echo:" + text
+    }, 1)
+})
+sleep_ms(200)
+let opened = ws_connect("127.0.0.1", 18942, "/")
+if ok conn = opened {
+    print(conn.send_text("hello"))
+    print(conn.recv_text(5000))
+    conn.close()
+} else {
+    print("ws failed")
+}
+print(await ws_server)

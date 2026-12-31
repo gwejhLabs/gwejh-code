@@ -2803,3 +2803,512 @@ fn std_source_xml() -> str {
 }
 
 // Base name of a record/const/enum/interface/trait declaration
+
+
+fn std_source_ws() -> str {
+    let out = ""
+    out = out +
+        "\n" +
+        "// WebSocket client and server (RFC 6455) over plain ws://:\n" +
+        "// handshake, masked client frames, ping/pong, close. No TLS; use\n" +
+        "// a local endpoint or a reverse proxy for wss. Messages are text\n" +
+        "// up to 64 KiB; the server joins fragmented messages.\n" +
+        "// One raw byte. bytes(chr(n)) is not this for n >= 128: chr is\n" +
+        "// a Unicode code point, so bytes() UTF-8-encodes it as two\n" +
+        "// bytes and corrupts the frame header/mask/payload.\n" +
+        "fn ws_byte(n: int) -> bytes {\n" +
+        "    let digits = \"0123456789abcdef\"\n" +
+        "    let v = n % 256\n" +
+        "    return unhex(substr(digits, v / 16, v / 16 + 1)\n" +
+        "        + substr(digits, v % 16, v % 16 + 1))\n" +
+        "}\n" +
+        "record WsClient {\n" +
+        "    fd: int,\n" +
+        "    fn send_text(text: str) -> bool {\n" +
+        "        let payload = bytes(text)\n" +
+        "        let mask = rand_bytes(4)\n" +
+        "        let header = bytes(\"\")\n" +
+        "        let n = len(payload)\n" +
+        "        if n < 126 {\n" +
+        "            header = header + ws_byte(129) + ws_byte(128 + n)\n" +
+        "        } else {\n" +
+        "            header = header + ws_byte(129) + ws_byte(254) + ws_byte(n / 256) + ws_byte(n % 256)\n" +
+        "        }\n" +
+        "        let masked = bytes(\"\")\n" +
+        "        for i in range(n) {\n" +
+        "            masked = masked + ws_byte(payload[i] ^ mask[i % 4])\n" +
+        "        }\n" +
+        "        return tcp_send(self.fd, header + mask + masked) >= 0\n" +
+        "    }\n" +
+        "    fn recv_text(timeout_ms: int) -> str {\n" +
+        "        let head = tcp_recv_timeout(self.fd, 2, timeout_ms)\n" +
+        "        if len(head) < 2 { return \"\" }\n" +
+        "        let opcode = head[0] % 16\n" +
+        "        let masked = head[1] >= 128\n" +
+        "        let n = head[1] % 128\n" +
+        "        if n == 126 {\n" +
+        "            let ext = tcp_recv_timeout(self.fd, 2, timeout_ms)\n" +
+        "            n = ext[0] * 256 + ext[1]\n"
+    out = out +
+        "        }\n" +
+        "        let mask = bytes(\"\")\n" +
+        "        if masked { mask = tcp_recv_timeout(self.fd, 4, timeout_ms) }\n" +
+        "        let payload = bytes(\"\")\n" +
+        "        while len(payload) < n {\n" +
+        "            let chunk = tcp_recv_timeout(self.fd, n - len(payload), timeout_ms)\n" +
+        "            if len(chunk) == 0 { break }\n" +
+        "            payload = payload + chunk\n" +
+        "        }\n" +
+        "        if masked {\n" +
+        "            let plain = bytes(\"\")\n" +
+        "            for i in range(len(payload)) {\n" +
+        "                plain = plain + ws_byte(payload[i] ^ mask[i % 4])\n" +
+        "            }\n" +
+        "            payload = plain\n" +
+        "        }\n" +
+        "        if opcode == 8 { return \"\" }\n" +
+        "        return str(payload)\n" +
+        "    }\n" +
+        "    fn close() { tcp_close(self.fd) }\n" +
+        "}\n" +
+        "fn ws_connect(host: str, port: int, path: str) -> WsClient! {\n" +
+        "    let fd = tcp_connect(host, port)\n" +
+        "    if fd < 0 { return err(\"connect failed\") }\n" +
+        "    let key = base64_encode(rand_bytes(16))\n" +
+        "    let request = \"GET \" + path + \" HTTP/1.1\\r\\nHost: \" + host + \"\\r\\n\"\n" +
+        "        + \"Upgrade: websocket\\r\\nConnection: Upgrade\\r\\n\"\n" +
+        "        + \"Sec-WebSocket-Key: \" + key + \"\\r\\nSec-WebSocket-Version: 13\\r\\n\\r\\n\"\n" +
+        "    if tcp_send(fd, bytes(request)) < 0 { tcp_close(fd) return err(\"handshake send failed\") }\n" +
+        "    let response = str(tcp_recv_timeout(fd, 8192, 5000))\n" +
+        "    if !contains(response, \"101\") {\n" +
+        "        tcp_close(fd)\n" +
+        "        return err(\"handshake refused: \" + substr(response, 0, 80))\n" +
+        "    }\n" +
+        "    return ok(WsClient{fd: fd})\n" +
+        "}\n" +
+        "\n" +
+        "// --- WebSocket server on the cooperative scheduler ---\n" +
+        "// ws_serve runs one green task per connection on the same\n" +
+        "// tcp_reactor_* epoll/poll reactor as std:http: a single OS\n" +
+        "// thread, nonblocking sockets, one bounded chunk of work per\n"
+    out = out +
+        "// wakeup. Thousands of held connections cost buffers, not\n" +
+        "// threads. The handler receives each complete text (or binary,\n" +
+        "// read as text) message and returns the text reply; ping gets\n" +
+        "// a pong, close gets a close, fragmented messages are joined.\n" +
+        "// Messages are capped at 64 KiB, queued replies at 1 MiB per\n" +
+        "// connection (a slower reader than that is closed), handshake\n" +
+        "// idle at 5 s, frame idle at 120 s, and at most 8192 connections\n" +
+        "// are held at once (further clients wait in the listen\n" +
+        "// backlog). Like the HTTP handler, the message handler is\n" +
+        "// cooperative: long handler work delays the other tasks.\n" +
+        "record WsSchedConn {\n" +
+        "    fd: int,\n" +
+        "    buf: bytes,\n" +
+        "    out: bytes,\n" +
+        "    out_at: int = 0,\n" +
+        "    state: int = 0,\n" +
+        "    deadline: int = 0,\n" +
+        "    frag: bytes,\n" +
+        "    frag_op: int = -1,\n" +
+        "    close_after_write: bool = false,\n" +
+        "    want_write: bool = false,\n" +
+        "    dead: bool = false,\n" +
+        "}\n" +
+        "fn ws_sched_frame(opcode: int, payload: bytes) -> bytes {\n" +
+        "    let n = len(payload)\n" +
+        "    let header = ws_byte(128 + opcode)\n" +
+        "    if n < 126 {\n" +
+        "        header = header + ws_byte(n)\n" +
+        "    } else if n <= 65535 {\n" +
+        "        header = header + ws_byte(126) + ws_byte(n / 256)\n" +
+        "            + ws_byte(n % 256)\n" +
+        "    } else {\n" +
+        "        header = header + ws_byte(127)\n" +
+        "        let shift = 56\n" +
+        "        while shift >= 0 {\n" +
+        "            header = header + ws_byte((n / (1 << shift)) % 256)\n" +
+        "            shift -= 8\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return header + payload\n" +
+        "}\n"
+    out = out +
+        "fn ws_sched_header(raw: str, name: str) -> str {\n" +
+        "    let want = lower(trim(name))\n" +
+        "    let lines = split(raw, \"\\n\")\n" +
+        "    for line in lines {\n" +
+        "        let clean = trim(line)\n" +
+        "        if clean == \"\" { break }\n" +
+        "        let colon = index_of(clean, \":\")\n" +
+        "        if colon <= 0 { continue }\n" +
+        "        if lower(trim(substr(clean, 0, colon))) == want {\n" +
+        "            return trim(substr(clean, colon + 1, len(clean)))\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return \"\"\n" +
+        "}\n" +
+        "fn ws_sched_close(reactor: int, conn: WsSchedConn,\n" +
+        "        by_fd: {str: WsSchedConn}) -> bool {\n" +
+        "    if conn.dead { return false }\n" +
+        "    conn.dead = true\n" +
+        "    tcp_reactor_del(reactor, conn.fd)\n" +
+        "    tcp_close(conn.fd)\n" +
+        "    map_del(by_fd, str(conn.fd))\n" +
+        "    return true\n" +
+        "}\n" +
+        "// 1 = output drained, 0 = blocked, -1 = send error.\n" +
+        "fn ws_sched_flush(reactor: int, conn: WsSchedConn) -> int {\n" +
+        "    let budget = 262144\n" +
+        "    while conn.out_at < len(conn.out) && budget > 0 {\n" +
+        "        let end = conn.out_at + 65536\n" +
+        "        if end > len(conn.out) { end = len(conn.out) }\n" +
+        "        let sent = tcp_send_nb(conn.fd, slice(conn.out, conn.out_at, end))\n" +
+        "        if sent < 0 { return -1 }\n" +
+        "        if sent == 0 {\n" +
+        "            if !conn.want_write {\n" +
+        "                tcp_reactor_mod(reactor, conn.fd, true)\n" +
+        "                conn.want_write = true\n" +
+        "            }\n" +
+        "            return 0\n" +
+        "        }\n" +
+        "        conn.out_at += sent\n" +
+        "        budget -= sent\n" +
+        "    }\n"
+    out = out +
+        "    if conn.out_at < len(conn.out) {\n" +
+        "        if !conn.want_write {\n" +
+        "            tcp_reactor_mod(reactor, conn.fd, true)\n" +
+        "            conn.want_write = true\n" +
+        "        }\n" +
+        "        return 0\n" +
+        "    }\n" +
+        "    conn.out = bytes(\"\")\n" +
+        "    conn.out_at = 0\n" +
+        "    if conn.want_write {\n" +
+        "        tcp_reactor_mod(reactor, conn.fd, false)\n" +
+        "        conn.want_write = false\n" +
+        "    }\n" +
+        "    return 1\n" +
+        "}\n" +
+        "// Queue bytes for writing; false when the connection died\n" +
+        "// (send error, or over the 1 MiB backpressure bound).\n" +
+        "fn ws_sched_queue(reactor: int, conn: WsSchedConn,\n" +
+        "        by_fd: {str: WsSchedConn}, data: bytes) -> bool {\n" +
+        "    if len(conn.out) - conn.out_at + len(data) > 1048576 {\n" +
+        "        ws_sched_close(reactor, conn, by_fd)\n" +
+        "        return false\n" +
+        "    }\n" +
+        "    if conn.out_at > 0 {\n" +
+        "        conn.out = slice(conn.out, conn.out_at, len(conn.out))\n" +
+        "        conn.out_at = 0\n" +
+        "    }\n" +
+        "    conn.out = conn.out + data\n" +
+        "    let flushed = ws_sched_flush(reactor, conn)\n" +
+        "    if flushed < 0 {\n" +
+        "        ws_sched_close(reactor, conn, by_fd)\n" +
+        "        return false\n" +
+        "    }\n" +
+        "    if flushed == 1 && conn.close_after_write {\n" +
+        "        ws_sched_close(reactor, conn, by_fd)\n" +
+        "        return false\n" +
+        "    }\n" +
+        "    return true\n" +
+        "}\n" +
+        "fn ws_sched_fail(reactor: int, conn: WsSchedConn,\n" +
+        "        by_fd: {str: WsSchedConn}, code: int) -> int {\n"
+    out = out +
+        "    conn.close_after_write = true\n" +
+        "    let payload = ws_byte(code / 256) + ws_byte(code % 256)\n" +
+        "    ws_sched_queue(reactor, conn, by_fd, ws_sched_frame(8, payload))\n" +
+        "    if !conn.dead && len(conn.out) == 0 {\n" +
+        "        ws_sched_close(reactor, conn, by_fd)\n" +
+        "    }\n" +
+        "    return 0\n" +
+        "}\n" +
+        "// One readable wakeup: handshake, then every complete frame\n" +
+        "// already buffered. Returns messages answered by this call.\n" +
+        "fn ws_sched_readable(reactor: int, conn: WsSchedConn,\n" +
+        "        by_fd: {str: WsSchedConn}, handler: fn(str) -> str,\n" +
+        "        budget: int) -> int {\n" +
+        "    let got = tcp_recv_nb(conn.fd, 16384)\n" +
+        "    if len(got) == 0 { return 0 }\n" +
+        "    let chunk = got[0]\n" +
+        "    if len(chunk) == 0 {\n" +
+        "        ws_sched_close(reactor, conn, by_fd)\n" +
+        "        return 0\n" +
+        "    }\n" +
+        "    conn.deadline = now_ms() + 120000\n" +
+        "    conn.buf = conn.buf + chunk\n" +
+        "    let answered = 0\n" +
+        "    if conn.state == 0 {\n" +
+        "        let raw = str(conn.buf)\n" +
+        "        let head_end = index_of(raw, \"\\r\\n\\r\\n\")\n" +
+        "        if head_end < 0 {\n" +
+        "            if len(conn.buf) > 16384 {\n" +
+        "                ws_sched_close(reactor, conn, by_fd)\n" +
+        "            }\n" +
+        "            return 0\n" +
+        "        }\n" +
+        "        let head = substr(raw, 0, head_end)\n" +
+        "        let key = ws_sched_header(head, \"sec-websocket-key\")\n" +
+        "        if key == \"\" {\n" +
+        "            conn.close_after_write = true\n" +
+        "            ws_sched_queue(reactor, conn, by_fd, bytes(\n" +
+        "                \"HTTP/1.1 400 Bad Request\\r\\nConnection: close\\r\\n\"\n" +
+        "                + \"Content-Length: 0\\r\\n\\r\\n\"))\n" +
+        "            if !conn.dead && len(conn.out) == 0 {\n" +
+        "                ws_sched_close(reactor, conn, by_fd)\n"
+    out = out +
+        "            }\n" +
+        "            return 0\n" +
+        "        }\n" +
+        "        let accept = base64_encode(unhex(sha1(bytes(key\n" +
+        "            + \"258EAFA5-E914-47DA-95CA-C5AB0DC85B11\"))))\n" +
+        "        conn.state = 1\n" +
+        "        conn.buf = slice(conn.buf,\n" +
+        "            len(bytes(substr(raw, 0, head_end + 4))), len(conn.buf))\n" +
+        "        if !ws_sched_queue(reactor, conn, by_fd, bytes(\n" +
+        "                \"HTTP/1.1 101 Switching Protocols\\r\\n\"\n" +
+        "                + \"Upgrade: websocket\\r\\nConnection: Upgrade\\r\\n\"\n" +
+        "                + \"Sec-WebSocket-Accept: \" + accept + \"\\r\\n\\r\\n\")) {\n" +
+        "            return 0\n" +
+        "        }\n" +
+        "    }\n" +
+        "    while !conn.dead && !conn.close_after_write {\n" +
+        "        if len(conn.buf) < 2 { break }\n" +
+        "        let fin = conn.buf[0] >= 128\n" +
+        "        let opcode = conn.buf[0] % 16\n" +
+        "        let masked = conn.buf[1] >= 128\n" +
+        "        let size = conn.buf[1] % 128\n" +
+        "        let at = 2\n" +
+        "        if size == 126 {\n" +
+        "            if len(conn.buf) < at + 2 { break }\n" +
+        "            size = conn.buf[at] * 256 + conn.buf[at + 1]\n" +
+        "            at += 2\n" +
+        "        } else if size == 127 {\n" +
+        "            if len(conn.buf) < at + 8 { break }\n" +
+        "            size = 0\n" +
+        "            for k in range(8) {\n" +
+        "                size = size * 256 + conn.buf[at + k]\n" +
+        "                if size > 65536 { break }\n" +
+        "            }\n" +
+        "            at += 8\n" +
+        "        }\n" +
+        "        if size > 65536 {\n" +
+        "            ws_sched_fail(reactor, conn, by_fd, 1009)\n" +
+        "            break\n" +
+        "        }\n" +
+        "        if !masked {\n" +
+        "            ws_sched_fail(reactor, conn, by_fd, 1002)\n"
+    out = out +
+        "            break\n" +
+        "        }\n" +
+        "        if len(conn.buf) < at + 4 + size { break }\n" +
+        "        let mask_at = at\n" +
+        "        at += 4\n" +
+        "        let payload = bytes(\"\")\n" +
+        "        for k in range(size) {\n" +
+        "            payload = payload + ws_byte(\n" +
+        "                conn.buf[at + k] ^ conn.buf[mask_at + (k % 4)])\n" +
+        "        }\n" +
+        "        conn.buf = slice(conn.buf, at + size, len(conn.buf))\n" +
+        "        if opcode == 8 {\n" +
+        "            conn.close_after_write = true\n" +
+        "            ws_sched_queue(reactor, conn, by_fd,\n" +
+        "                ws_sched_frame(8, payload))\n" +
+        "            if !conn.dead && len(conn.out) == 0 {\n" +
+        "                ws_sched_close(reactor, conn, by_fd)\n" +
+        "            }\n" +
+        "            break\n" +
+        "        } else if opcode == 9 {\n" +
+        "            if !ws_sched_queue(reactor, conn, by_fd,\n" +
+        "                    ws_sched_frame(10, payload)) { break }\n" +
+        "        } else if opcode == 10 {\n" +
+        "            continue\n" +
+        "        } else if opcode == 1 || opcode == 2 {\n" +
+        "            if conn.frag_op >= 0 {\n" +
+        "                ws_sched_fail(reactor, conn, by_fd, 1002)\n" +
+        "                break\n" +
+        "            }\n" +
+        "            if fin {\n" +
+        "                if answered >= budget { break }\n" +
+        "                let reply = handler(str(payload))\n" +
+        "                answered += 1\n" +
+        "                if !ws_sched_queue(reactor, conn, by_fd,\n" +
+        "                        ws_sched_frame(1, bytes(reply))) { break }\n" +
+        "            } else {\n" +
+        "                conn.frag = payload\n" +
+        "                conn.frag_op = opcode\n" +
+        "            }\n" +
+        "        } else if opcode == 0 {\n" +
+        "            if conn.frag_op < 0 {\n"
+    out = out +
+        "                ws_sched_fail(reactor, conn, by_fd, 1002)\n" +
+        "                break\n" +
+        "            }\n" +
+        "            conn.frag = conn.frag + payload\n" +
+        "            if len(conn.frag) > 65536 {\n" +
+        "                ws_sched_fail(reactor, conn, by_fd, 1009)\n" +
+        "                break\n" +
+        "            }\n" +
+        "            if fin {\n" +
+        "                let whole = conn.frag\n" +
+        "                conn.frag = bytes(\"\")\n" +
+        "                conn.frag_op = -1\n" +
+        "                if answered >= budget { break }\n" +
+        "                let reply = handler(str(whole))\n" +
+        "                answered += 1\n" +
+        "                if !ws_sched_queue(reactor, conn, by_fd,\n" +
+        "                        ws_sched_frame(1, bytes(reply))) { break }\n" +
+        "            }\n" +
+        "        } else {\n" +
+        "            ws_sched_fail(reactor, conn, by_fd, 1002)\n" +
+        "            break\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return answered\n" +
+        "}\n" +
+        "// Serve WebSocket messages on port until max_messages have\n" +
+        "// been answered, then close every connection and return the\n" +
+        "// count answered. -1 on bind error. Connections are\n" +
+        "// cooperative tasks on one thread (see above); run it in\n" +
+        "// spawn(...) to serve beside other work.\n" +
+        "fn ws_serve(port: int, handler: fn(str) -> str, max_messages: int) -> int {\n" +
+        "    let listener = tcp_listen(port)\n" +
+        "    if listener < 0 { return -1 }\n" +
+        "    if max_messages <= 0 {\n" +
+        "        tcp_close(listener)\n" +
+        "        return 0\n" +
+        "    }\n" +
+        "    let reactor = tcp_reactor_new()\n" +
+        "    if reactor < 0 {\n" +
+        "        tcp_close(listener)\n" +
+        "        return -1\n"
+    out = out +
+        "    }\n" +
+        "    tcp_set_nonblocking(listener, true)\n" +
+        "    tcp_reactor_add(reactor, listener, false)\n" +
+        "    let conns: [WsSchedConn] = []\n" +
+        "    let by_fd: {str: WsSchedConn} = {}\n" +
+        "    let alive = 0\n" +
+        "    let answered = 0\n" +
+        "    let dead_count = 0\n" +
+        "    let last_sweep = now_ms()\n" +
+        "    try {\n" +
+        "        while answered < max_messages || alive > 0 {\n" +
+        "            if answered >= max_messages && listener >= 0 {\n" +
+        "                tcp_reactor_del(reactor, listener)\n" +
+        "                tcp_close(listener)\n" +
+        "                listener = -1\n" +
+        "                for conn in conns {\n" +
+        "                    if !conn.dead && len(conn.out) == 0 {\n" +
+        "                        if ws_sched_close(reactor, conn, by_fd) {\n" +
+        "                            alive -= 1\n" +
+        "                            dead_count += 1\n" +
+        "                        }\n" +
+        "                    } else if !conn.dead {\n" +
+        "                        conn.close_after_write = true\n" +
+        "                    }\n" +
+        "                }\n" +
+        "            }\n" +
+        "            if answered >= max_messages && alive <= 0 { break }\n" +
+        "            let ready = tcp_reactor_wait(reactor, 250)\n" +
+        "            let i = 0\n" +
+        "            while i + 1 < len(ready) {\n" +
+        "                let fd = ready[i]\n" +
+        "                let flags = ready[i + 1]\n" +
+        "                i += 2\n" +
+        "                if fd == listener && listener >= 0 {\n" +
+        "                    let burst = 0\n" +
+        "                    while alive < 8192 && burst < 512\n" +
+        "                            && answered < max_messages {\n" +
+        "                        let cfd = tcp_accept(listener)\n" +
+        "                        if cfd < 0 { break }\n" +
+        "                        burst += 1\n" +
+        "                        tcp_set_nonblocking(cfd, true)\n"
+    out = out +
+        "                        let conn = WsSchedConn{fd: cfd,\n" +
+        "                            buf: bytes(\"\"), out: bytes(\"\"),\n" +
+        "                            frag: bytes(\"\"),\n" +
+        "                            deadline: now_ms() + 5000}\n" +
+        "                        conns = append(conns, conn)\n" +
+        "                        by_fd[str(cfd)] = conn\n" +
+        "                        alive += 1\n" +
+        "                        if !tcp_reactor_add(reactor, cfd, false) {\n" +
+        "                            if ws_sched_close(reactor, conn, by_fd) {\n" +
+        "                                alive -= 1\n" +
+        "                                dead_count += 1\n" +
+        "                            }\n" +
+        "                        }\n" +
+        "                    }\n" +
+        "                    continue\n" +
+        "                }\n" +
+        "                if !map_has(by_fd, str(fd)) { continue }\n" +
+        "                let conn = by_fd[str(fd)]\n" +
+        "                if conn.dead { continue }\n" +
+        "                if ((flags / 2) % 2) == 1 && len(conn.out) > 0 {\n" +
+        "                    let flushed = ws_sched_flush(reactor, conn)\n" +
+        "                    if flushed < 0\n" +
+        "                            || (flushed == 1\n" +
+        "                                && conn.close_after_write) {\n" +
+        "                        if ws_sched_close(reactor, conn, by_fd) {\n" +
+        "                            alive -= 1\n" +
+        "                            dead_count += 1\n" +
+        "                        }\n" +
+        "                        continue\n" +
+        "                    }\n" +
+        "                }\n" +
+        "                if ((flags % 2) == 1 || flags >= 4)\n" +
+        "                        && !conn.close_after_write\n" +
+        "                        && answered < max_messages {\n" +
+        "                    let before = conn.dead\n" +
+        "                    answered += ws_sched_readable(reactor, conn,\n" +
+        "                        by_fd, handler, max_messages - answered)\n" +
+        "                    if conn.dead && !before {\n" +
+        "                        alive -= 1\n" +
+        "                        dead_count += 1\n" +
+        "                    }\n"
+    out = out +
+        "                } else if flags >= 4 && (flags % 2) == 0\n" +
+        "                        && len(conn.out) == 0 {\n" +
+        "                    if ws_sched_close(reactor, conn, by_fd) {\n" +
+        "                        alive -= 1\n" +
+        "                        dead_count += 1\n" +
+        "                    }\n" +
+        "                }\n" +
+        "            }\n" +
+        "            let now = now_ms()\n" +
+        "            if now - last_sweep >= 100 {\n" +
+        "                last_sweep = now\n" +
+        "                for conn in conns {\n" +
+        "                    if conn.dead || now < conn.deadline { continue }\n" +
+        "                    if ws_sched_close(reactor, conn, by_fd) {\n" +
+        "                        alive -= 1\n" +
+        "                        dead_count += 1\n" +
+        "                    }\n" +
+        "                }\n" +
+        "                if dead_count > 64 && dead_count * 2 > len(conns) {\n" +
+        "                    let kept: [WsSchedConn] = []\n" +
+        "                    for conn in conns {\n" +
+        "                        if !conn.dead { kept = append(kept, conn) }\n" +
+        "                    }\n" +
+        "                    conns = kept\n" +
+        "                    dead_count = 0\n" +
+        "                }\n" +
+        "            }\n" +
+        "        }\n" +
+        "    } catch (e) {\n" +
+        "        for conn in conns {\n" +
+        "            if !conn.dead { ws_sched_close(reactor, conn, by_fd) }\n" +
+        "        }\n" +
+        "        if listener >= 0 { tcp_close(listener) }\n" +
+        "        tcp_reactor_close(reactor)\n" +
+        "        throw e\n" +
+        "    }\n" +
+        "    if listener >= 0 { tcp_close(listener) }\n" +
+        "    tcp_reactor_close(reactor)\n" +
+        "    return answered\n" +
+        "}\n"
+    return out
+}

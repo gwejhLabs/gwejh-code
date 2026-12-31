@@ -292,10 +292,20 @@ keys keep the last value.
 
 ## TCP, event loop, terminal
 
-Handles are file descriptors; `-1` means failure. The concurrency
-model is a single-threaded event loop: poll many fds, service the
-ready ones, repeat. There are no threads; the arena and shared
-records/maps are not thread-safe. Timeouts: `< 0` waits forever,
+Handles are file descriptors; `-1` means failure. For many
+connections the concurrency model is the cooperative scheduler:
+one OS thread runs one green task (a state machine) per
+connection on the `tcp_reactor_*` reactor (epoll on Linux, poll
+over the same registry elsewhere). A task registers its fd once,
+waits for readiness, does one bounded chunk of work, and yields;
+idle connections hold buffers, never a thread or a stack.
+`std:http` serve and `std:ws` `ws_serve` are built on it, so
+thousands of slow clients block nobody. Only the handler call is
+cooperative: a handler that runs long delays the other tasks on
+that server. Raise the process file-descriptor limit
+(`ulimit -n`) past the connection count you expect; the listen
+backlog is 4096. `spawn` still gives real OS threads for work
+that must run beside a server. Timeouts: `< 0` waits forever,
 `0` returns immediately.
 
 | Function | Description |
@@ -314,6 +324,13 @@ records/maps are not thread-safe. Timeouts: `< 0` waits forever,
 | `tcp_set_nonblocking(fd: int, on: bool) -> bool` | Switch an fd between blocking and nonblocking. |
 | `tcp_port(fd: int) -> int` | Local port of a socket fd. |
 | `tcp_close(fd: int) -> void` | Close an fd. |
+| `tcp_recv_nb(fd: int, max: int) -> [bytes]` | Nonblocking receive: `[data]` arrived, `[empty]` EOF/error, `[]` would block. |
+| `tcp_reactor_new() -> int` | New scheduler reactor handle (opaque, not an fd), or `-1`. |
+| `tcp_reactor_add(reactor: int, fd: int, want_write: bool) -> bool` | Register an fd for readability, plus writability while `want_write`. False if already registered. |
+| `tcp_reactor_mod(reactor: int, fd: int, want_write: bool) -> bool` | Change the writable interest of a registered fd. |
+| `tcp_reactor_del(reactor: int, fd: int) -> bool` | Unregister an fd (it stays open). |
+| `tcp_reactor_wait(reactor: int, timeout_ms: int) -> [int]` | Flat `[fd, flags, ...]` pairs for ready fds only: `1` readable, `2` writable, `4` error/hangup. `[]` on timeout. At most 512 fds per call; level-triggered, so the rest are re-reported. |
+| `tcp_reactor_close(reactor: int) -> void` | Release the reactor; registered fds stay open. One cooperative task owns a reactor at a time. |
 | `term_raw(on: bool) -> bool` | Raw terminal keyboard mode on/off, for games and TUIs. |
 | `read_key(timeout_ms: int) -> str` | One key press as text, `""` on timeout. |
 | `arena_mark() -> int` | Opaque mark of the current arena position. |
@@ -426,10 +443,18 @@ epoch-ms timestamp, level, and message.
 `xml_escape`, `xml_unescape`, `xml_tag(name, text)`,
 `xml_text(xml, name)`. Not a full parser: no namespaces.
 
-### `std:ws` — WebSocket client
+### `std:ws` — WebSocket client and server
 
 `ws_connect(host, port, path) -> WsClient!` over plain `ws://`, with
 `send_text`, `recv_text(timeout_ms)`, and `close`. No TLS.
+`ws_serve(port, handler: fn(str) -> str, max_messages) -> int`
+serves the same protocol: one cooperative task per connection on
+the reactor, the handler answers each complete message (fragmented
+messages are joined, ping gets a pong), and the call returns the
+count answered once `max_messages` is reached and every connection
+is closed. Caps: message 64 KiB, queued replies 1 MiB per
+connection, handshake idle 5 s, frame idle 120 s, 8192 held
+connections.
 
 ### `std:sql` — SQLite
 
@@ -494,7 +519,7 @@ Gwejh Code and versioned with the compiler.
 | `std:text` | `text_slug`, `text_title`, `text_truncate`, `text_word_count`, `text_initials`. |
 | `std:time` | Epoch-ms calendar helpers: `time_add_days`, `time_days_between`, `time_is_weekend`, `time_ago` (English relative text). |
 | `std:csv` / `std:config` / `std:log` / `std:xml` | CSV parse/format, INI config, leveled logging, minimal XML build/extract. |
-| `std:ws` / `std:sql` / `std:ui` / `std:ai` | WebSocket client (ws://), SQLite via libsqlite3, terminal UI helpers, OpenAI-compatible chat (key from env). |
+| `std:ws` / `std:sql` / `std:ui` / `std:ai` | WebSocket client and cooperative-scheduler server (ws://), SQLite via libsqlite3, terminal UI helpers, OpenAI-compatible chat (key from env). |
 | `std:image` / `std:audio` | PPM image write, WAV tone synthesis. |
 | `std:queue` / `std:set` / `std:db` / `std:task` | String queue, string set, JSON key-value file, cooperative task queue. |
 | `std:https` | Native HTTPS client (OpenSSL, verification always on). |
@@ -530,7 +555,10 @@ included since 1.5.4-1.5.6. See `examples/wasm.gw` through
 handler) -> bool` registers a route (method `"*"` matches any),
 `router.dispatch(method, target, body, headers) -> HttpReply` runs
 it without a socket, and `router.serve(port, max_requests) -> int`
-serves plain HTTP (run it in `spawn`). Patterns are `/`-separated:
+serves plain HTTP (run it in `spawn`). Both serve entry points run
+every connection as a cooperative task on the `tcp_reactor_*`
+scheduler (one thread, nonblocking sockets), so slow clients never
+block the others. Patterns are `/`-separated:
 `:name` captures one segment into `params`, a trailing `*` captures
 the rest as `params["wildcard"]`. The handler signature is
 `fn(params: {str: str}, query: {str: str}, body: str, headers: str)

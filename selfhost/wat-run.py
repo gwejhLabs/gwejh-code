@@ -839,6 +839,23 @@ function readBuf(ptr) {
   const len = new DataView(m.buffer).getInt32(ptr, true);
   return Buffer.from(m.subarray(ptr + 4, ptr + 4 + len));
 }
+function allocIntArray(items) {
+  const ptr = instance.exports.gw_alloc(4 + 8 * items.length);
+  const view = new DataView(mem().buffer);
+  view.setInt32(ptr, items.length, true);
+  items.forEach((item, i) =>
+    view.setBigInt64(ptr + 4 + 8 * i, BigInt(item), true));
+  return ptr;
+}
+function allocBytesArray(items) {
+  const ptrs = items.map((item) => allocBytes(item));
+  const ptr = instance.exports.gw_alloc(4 + 8 * ptrs.length);
+  const view = new DataView(mem().buffer);
+  view.setInt32(ptr, ptrs.length, true);
+  ptrs.forEach((item, i) =>
+    view.setBigInt64(ptr + 4 + 8 * i, BigInt(item), true));
+  return ptr;
+}
 function allocStrArray(items) {
   const ptrs = items.map((item) => allocStr(item));
   const ptr = instance.exports.gw_alloc(4 + 8 * ptrs.length);
@@ -860,6 +877,8 @@ const TCP_DAEMON = [
   "import sys, socket, select, json, base64",
   "socks = {}",
   "flags = {}",
+  "reactors = {}",
+  "next_reactor = [1]",
   "next_fd = [3]",
   "def register(sock):",
   "    fd = next_fd[0]; next_fd[0] += 1",
@@ -887,10 +906,52 @@ const TCP_DAEMON = [
   "        sock.setsockopt(socket.SOL_SOCKET,",
   "            socket.SO_REUSEADDR, 1)",
   "        try:",
-  "            sock.bind(('0.0.0.0', port)); sock.listen(16)",
+  "            sock.bind(('0.0.0.0', port)); sock.listen(4096)",
   "        except OSError:",
   "            sock.close(); return -1",
   "        return register(sock)",
+  "    if op == 'reactor_new':",
+  "        handle = next_reactor[0]; next_reactor[0] += 1",
+  "        reactors[handle] = {}",
+  "        return handle",
+  "    if op in ('reactor_add', 'reactor_mod', 'reactor_del',",
+  "              'reactor_close', 'reactor_wait'):",
+  "        registry = reactors.get(req[1])",
+  "        if registry is None: return [] if op == 'reactor_wait' else 0",
+  "        if op == 'reactor_close':",
+  "            del reactors[req[1]]; return 0",
+  "        if op == 'reactor_wait':",
+  "            timeout = req[2]",
+  "            wait = None if timeout < 0 else timeout / 1000.0",
+  "            read_fds = [socks[f] for f in registry if f in socks]",
+  "            write_fds = [socks[f] for f, w in registry.items()",
+  "                         if w and f in socks]",
+  "            if not read_fds and not write_fds:",
+  "                if wait: select.select([], [], [], wait)",
+  "                return []",
+  "            readable, writable, exceptional = select.select(",
+  "                read_fds, write_fds, read_fds, wait)",
+  "            by_sock = {id(socks[f]): f for f in registry if f in socks}",
+  "            flags_by_fd = {}",
+  "            for sock in readable:",
+  "                flags_by_fd[by_sock[id(sock)]] = flags_by_fd.get(by_sock[id(sock)], 0) | 1",
+  "            for sock in writable:",
+  "                flags_by_fd[by_sock[id(sock)]] = flags_by_fd.get(by_sock[id(sock)], 0) | 2",
+  "            for sock in exceptional:",
+  "                flags_by_fd[by_sock[id(sock)]] = flags_by_fd.get(by_sock[id(sock)], 0) | 5",
+  "            out = []",
+  "            for f in sorted(flags_by_fd):",
+  "                out.append(f); out.append(flags_by_fd[f])",
+  "            return out",
+  "        fd = req[2]",
+  "        if op == 'reactor_add':",
+  "            if fd in registry or fd not in socks: return 0",
+  "            registry[fd] = bool(req[3]); return 1",
+  "        if op == 'reactor_mod':",
+  "            if fd not in registry: return 0",
+  "            registry[fd] = bool(req[3]); return 1",
+  "        if fd not in registry: return 0",
+  "        del registry[fd]; return 1",
   "    fd = req[1]",
   "    sock = socks.get(fd)",
   "    if op == 'close':",
@@ -937,6 +998,16 @@ const TCP_DAEMON = [
   "            wait = None if timeout < 0 else timeout / 1000.0",
   "            ready, _, _ = select.select([sock], [], [], wait)",
   "            if not ready: return ''",
+  "        try:",
+  "            data = sock.recv(min(count, 67108864))",
+  "        except OSError:",
+  "            return ''",
+  "        return base64.b64encode(data).decode()",
+  "    if op == 'recv_nb':",
+  "        count = req[2]",
+  "        if count <= 0: return ''",
+  "        ready, _, _ = select.select([sock], [], [], 0)",
+  "        if not ready: return None",
   "        try:",
   "            data = sock.recv(min(count, 67108864))",
   "        except OSError:",
@@ -1270,6 +1341,23 @@ const env = {
   tcp_set_nonblocking: (fd, on) => tcpCall(
     ["nonblocking", Number(fd), on ? 1 : 0]) > 0 ? 1 : 0,
   tcp_port: (fd) => BigInt(tcpCall(["port", Number(fd)])),
+  tcp_reactor_new: () => BigInt(tcpCall(["reactor_new"])),
+  tcp_reactor_add: (handle, fd, want) => tcpCall(
+    ["reactor_add", Number(handle), Number(fd), want ? 1 : 0]) > 0 ? 1 : 0,
+  tcp_reactor_mod: (handle, fd, want) => tcpCall(
+    ["reactor_mod", Number(handle), Number(fd), want ? 1 : 0]) > 0 ? 1 : 0,
+  tcp_reactor_del: (handle, fd) => tcpCall(
+    ["reactor_del", Number(handle), Number(fd)]) > 0 ? 1 : 0,
+  tcp_reactor_wait: (handle, timeout) => allocIntArray(tcpCall(
+    ["reactor_wait", Number(handle), Number(timeout)])),
+  tcp_reactor_close: (handle) => {
+    tcpCall(["reactor_close", Number(handle)]);
+  },
+  tcp_recv_nb: (fd, count) => {
+    const got = tcpCall(["recv_nb", Number(fd), Number(count)]);
+    return got === null ? allocBytesArray([])
+      : allocBytesArray([Buffer.from(got, "base64")]);
+  },
   // Subprocess host (see RUN_CMD_HELPER above).
   run_cmd: runCmdHost,
 };

@@ -385,7 +385,8 @@ if map_has(ctx.externs, name) {
             }
             return ""
         }
-        if name == "bytes" || name == "unhex" { return "bytes" }
+        if name == "bytes" || name == "unhex" ||
+            name == "rand_bytes" { return "bytes" }
         if name == "hex" { return "str" }
         if name == "type_name" { return "str" }
         if name == "queue_new" && ctx.queue_ok { return "Queue" }
@@ -564,7 +565,17 @@ if map_has(ctx.externs, name) {
         if name == "tcp_recv" || name == "tcp_recv_timeout" {
             return "bytes"
         }
-        if name == "tcp_close" { return "void" }
+        if name == "tcp_close" || name == "tcp_reactor_close" {
+            return "void"
+        }
+        if name == "tcp_reactor_new" || name == "tcp_send_nb" {
+            return "int"
+        }
+        if name == "tcp_reactor_add" || name == "tcp_reactor_mod" ||
+            name == "tcp_reactor_del" ||
+            name == "tcp_set_nonblocking" { return "bool" }
+        if name == "tcp_reactor_wait" { return "[int]" }
+        if name == "tcp_recv_nb" { return "[bytes]" }
         if name == "assert" || name == "assert_eq" {
             return "void"
         }

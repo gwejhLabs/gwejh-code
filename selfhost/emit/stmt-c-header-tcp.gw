@@ -8,7 +8,7 @@ fn c_header_tcp() -> str {
         "    return fd >= 0 && fd <= 2147483647LL;\n" +
         "}\n" +
         "static __attribute__((unused)) long long gw_tcp_listen(long long port) {\n" +
-        "    if (port < 1 || port > 65535) return -1;\n" +
+        "    if (port < 0 || port > 65535) return -1;\n" +
         "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n" +
         "    if (fd < 0) return -1;\n" +
         "    int yes = 1;\n" +
@@ -19,7 +19,7 @@ fn c_header_tcp() -> str {
         "    addr.sin_addr.s_addr = htonl(INADDR_ANY);\n" +
         "    addr.sin_port = htons((unsigned short)port);\n" +
         "    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||\n" +
-        "        listen(fd, 16) != 0) {\n" +
+        "        listen(fd, 4096) != 0) {\n" +
         "        close(fd);\n" +
         "        return -1;\n" +
         "    }\n" +
@@ -148,6 +148,278 @@ fn c_header_tcp() -> str {
         "        return -1;\n" +
         "    }\n" +
         "    return ntohs(addr.sin_port);\n" +
+        "}\n"
+    out = out +
+        "#ifndef MSG_DONTWAIT\n" +
+        "#define MSG_DONTWAIT 0\n" +
+        "#endif\n" +
+        "static __attribute__((unused)) long long gw_tcp_send_nb(long long fd, GwBytes data) {\n" +
+        "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
+        "    if (!data.len) return 0;\n" +
+        "    ssize_t sent;\n" +
+        "    do {\n" +
+        "        sent = send((int)fd, data.data, (size_t)data.len,\n" +
+        "            MSG_NOSIGNAL | MSG_DONTWAIT);\n" +
+        "    } while (sent < 0 && errno == EINTR);\n" +
+        "    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;\n" +
+        "    return sent < 0 ? -1 : sent;\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_tcp_set_nonblocking(long long fd, int on) {\n" +
+        "    if (!gw_tcp_valid_fd(fd)) return 0;\n" +
+        "    int flags = fcntl((int)fd, F_GETFL, 0);\n" +
+        "    if (flags < 0) return 0;\n" +
+        "    flags = on ? flags | O_NONBLOCK : flags & ~O_NONBLOCK;\n" +
+        "    return fcntl((int)fd, F_SETFL, flags) == 0;\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwArrBytes gw_tcp_recv_nb(long long fd, long long max) {\n" +
+        "    GwArrBytes out; out.data = NULL; out.len = 0;\n" +
+        "    if (!gw_tcp_valid_fd(fd) || max <= 0) {\n" +
+        "        out.data = malloc(sizeof(GwBytes));\n" +
+        "        out.data[0].data = (unsigned char *)\"\"; out.data[0].len = 0;\n" +
+        "        out.len = 1;\n" +
+        "        return out;\n" +
+        "    }\n" +
+        "    if (max > 67108864) max = 67108864;\n" +
+        "    unsigned char *buf = malloc((size_t)max);\n" +
+        "    ssize_t got;\n"
+    out = out +
+        "    do {\n" +
+        "        got = recv((int)fd, buf, (size_t)max, MSG_DONTWAIT);\n" +
+        "    } while (got < 0 && errno == EINTR);\n" +
+        "    if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {\n" +
+        "        return out;\n" +
+        "    }\n" +
+        "    out.data = malloc(sizeof(GwBytes));\n" +
+        "    out.len = 1;\n" +
+        "    if (got > 0) {\n" +
+        "        out.data[0].data = buf;\n" +
+        "        out.data[0].len = got;\n" +
+        "    } else {\n" +
+        "        out.data[0].data = (unsigned char *)\"\";\n" +
+        "        out.data[0].len = 0;\n" +
+        "    }\n" +
+        "    return out;\n" +
+        "}\n" +
+        "typedef struct { int fd; int want_write; } GwReactorEntry;\n" +
+        "typedef struct {\n" +
+        "    int used;\n" +
+        "    int epfd;\n" +
+        "    GwReactorEntry *entries;\n" +
+        "    size_t len;\n" +
+        "    size_t cap;\n" +
+        "} GwReactor;\n" +
+        "static GwReactor *gw_reactors = NULL;\n" +
+        "static size_t gw_reactors_len = 0;\n" +
+        "static size_t gw_reactors_cap = 0;\n" +
+        "static pthread_mutex_t gw_reactor_mutex = PTHREAD_MUTEX_INITIALIZER;\n" +
+        "static GwReactor *gw_reactor_of(long long handle) {\n" +
+        "    if (handle < 1 || (unsigned long long)handle > gw_reactors_len) {\n" +
+        "        return NULL;\n"
+    out = out +
+        "    }\n" +
+        "    GwReactor *reactor = &gw_reactors[handle - 1];\n" +
+        "    return reactor->used ? reactor : NULL;\n" +
+        "}\n" +
+        "static GwReactorEntry *gw_reactor_entry(GwReactor *reactor, int fd) {\n" +
+        "    for (size_t i = 0; i < reactor->len; i++) {\n" +
+        "        if (reactor->entries[i].fd == fd) return &reactor->entries[i];\n" +
+        "    }\n" +
+        "    return NULL;\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_tcp_reactor_new(void) {\n" +
+        "    pthread_mutex_lock(&gw_reactor_mutex);\n" +
+        "    size_t slot = gw_reactors_len;\n" +
+        "    for (size_t i = 0; i < gw_reactors_len; i++) {\n" +
+        "        if (!gw_reactors[i].used) { slot = i; break; }\n" +
+        "    }\n" +
+        "    if (slot == gw_reactors_len) {\n" +
+        "        if (gw_reactors_len == gw_reactors_cap) {\n" +
+        "            size_t cap = gw_reactors_cap ? gw_reactors_cap * 2 : 8;\n" +
+        "            GwReactor *grown = realloc(gw_reactors, cap * sizeof(*grown));\n" +
+        "            if (!grown) {\n" +
+        "                pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "                return -1;\n" +
+        "            }\n" +
+        "            memset(grown + gw_reactors_cap, 0,\n" +
+        "                (cap - gw_reactors_cap) * sizeof(*grown));\n" +
+        "            gw_reactors = grown;\n" +
+        "            gw_reactors_cap = cap;\n" +
+        "        }\n" +
+        "        gw_reactors_len += 1;\n" +
+        "    }\n" +
+        "    GwReactor *reactor = &gw_reactors[slot];\n"
+    out = out +
+        "    reactor->epfd = -1;\n" +
+        "#if defined(__linux__)\n" +
+        "    reactor->epfd = epoll_create1(EPOLL_CLOEXEC);\n" +
+        "    if (reactor->epfd < 0) {\n" +
+        "        pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "        return -1;\n" +
+        "    }\n" +
+        "#endif\n" +
+        "    reactor->used = 1;\n" +
+        "    reactor->len = 0;\n" +
+        "    pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "    return (long long)slot + 1;\n" +
+        "}\n" +
+        "static int gw_reactor_ctl(long long handle, long long fd, int want_write, int op) {\n" +
+        "    if (!gw_tcp_valid_fd(fd)) return 0;\n" +
+        "    pthread_mutex_lock(&gw_reactor_mutex);\n" +
+        "    GwReactor *reactor = gw_reactor_of(handle);\n" +
+        "    if (!reactor) {\n" +
+        "        pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "    GwReactorEntry *entry = gw_reactor_entry(reactor, (int)fd);\n" +
+        "    if ((op == 0 && entry) || (op != 0 && !entry)) {\n" +
+        "        pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "#if defined(__linux__)\n" +
+        "    struct epoll_event event;\n" +
+        "    memset(&event, 0, sizeof(event));\n" +
+        "    event.events = EPOLLIN | EPOLLRDHUP | (want_write ? EPOLLOUT : 0);\n" +
+        "    event.data.fd = (int)fd;\n" +
+        "    int ctl = op == 0 ? EPOLL_CTL_ADD : op == 1 ? EPOLL_CTL_MOD : EPOLL_CTL_DEL;\n"
+    out = out +
+        "    if (epoll_ctl(reactor->epfd, ctl, (int)fd, &event) != 0) {\n" +
+        "        pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "        return 0;\n" +
+        "    }\n" +
+        "#endif\n" +
+        "    if (op == 0) {\n" +
+        "        if (reactor->len == reactor->cap) {\n" +
+        "            size_t cap = reactor->cap ? reactor->cap * 2 : 64;\n" +
+        "            GwReactorEntry *grown = realloc(reactor->entries,\n" +
+        "                cap * sizeof(*grown));\n" +
+        "            if (!grown) {\n" +
+        "                pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "                return 0;\n" +
+        "            }\n" +
+        "            reactor->entries = grown;\n" +
+        "            reactor->cap = cap;\n" +
+        "        }\n" +
+        "        reactor->entries[reactor->len].fd = (int)fd;\n" +
+        "        reactor->entries[reactor->len].want_write = want_write != 0;\n" +
+        "        reactor->len += 1;\n" +
+        "    } else if (op == 1) {\n" +
+        "        entry->want_write = want_write != 0;\n" +
+        "    } else {\n" +
+        "        *entry = reactor->entries[reactor->len - 1];\n" +
+        "        reactor->len -= 1;\n" +
+        "    }\n" +
+        "    pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "    return 1;\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_tcp_reactor_add(long long handle, long long fd, int want_write) {\n" +
+        "    return gw_reactor_ctl(handle, fd, want_write, 0);\n" +
+        "}\n"
+    out = out +
+        "static __attribute__((unused)) int gw_tcp_reactor_mod(long long handle, long long fd, int want_write) {\n" +
+        "    return gw_reactor_ctl(handle, fd, want_write, 1);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_tcp_reactor_del(long long handle, long long fd) {\n" +
+        "    return gw_reactor_ctl(handle, fd, 0, 2);\n" +
+        "}\n" +
+        "static __attribute__((unused)) void gw_tcp_reactor_close(long long handle) {\n" +
+        "    pthread_mutex_lock(&gw_reactor_mutex);\n" +
+        "    GwReactor *reactor = gw_reactor_of(handle);\n" +
+        "    if (reactor) {\n" +
+        "        if (reactor->epfd >= 0) close(reactor->epfd);\n" +
+        "        reactor->epfd = -1;\n" +
+        "        reactor->used = 0;\n" +
+        "        reactor->len = 0;\n" +
+        "    }\n" +
+        "    pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwArrI gw_tcp_reactor_wait(long long handle, long long timeout_ms) {\n" +
+        "    GwArrI out; out.data = NULL; out.len = 0;\n" +
+        "    pthread_mutex_lock(&gw_reactor_mutex);\n" +
+        "    GwReactor *reactor = gw_reactor_of(handle);\n" +
+        "    int epfd = reactor ? reactor->epfd : -1;\n" +
+        "    size_t count = reactor ? reactor->len : 0;\n" +
+        "    pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "    if (!reactor) return out;\n" +
+        "#if defined(__linux__)\n" +
+        "    (void)count;\n" +
+        "    struct epoll_event events[512];\n" +
+        "    long long deadline = timeout_ms < 0 ? -1 : gw_now_ms() + timeout_ms;\n" +
+        "    int ready;\n" +
+        "    for (;;) {\n" +
+        "        long long wait = timeout_ms < 0 ? -1 : deadline - gw_now_ms();\n"
+    out = out +
+        "        if (timeout_ms >= 0 && wait < 0) wait = 0;\n" +
+        "        ready = epoll_wait(epfd, events, 512,\n" +
+        "            wait > 2147483647LL ? 2147483647 : (int)wait);\n" +
+        "        if (ready >= 0 || errno != EINTR) break;\n" +
+        "        if (timeout_ms >= 0 && gw_now_ms() >= deadline) {\n" +
+        "            ready = 0;\n" +
+        "            break;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if (ready <= 0) return out;\n" +
+        "    out.data = malloc(sizeof(long long) * (size_t)ready * 2);\n" +
+        "    out.len = ready * 2;\n" +
+        "    for (int i = 0; i < ready; i++) {\n" +
+        "        long long flags = 0;\n" +
+        "        unsigned got = events[i].events;\n" +
+        "        if (got & (EPOLLIN | EPOLLPRI | EPOLLRDHUP)) flags |= 1;\n" +
+        "        if (got & EPOLLOUT) flags |= 2;\n" +
+        "        if (got & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) flags |= 4;\n" +
+        "        out.data[i * 2] = events[i].data.fd;\n" +
+        "        out.data[i * 2 + 1] = flags;\n" +
+        "    }\n" +
+        "    return out;\n" +
+        "#else\n" +
+        "    (void)epfd;\n" +
+        "    if (!count) {\n" +
+        "        if (timeout_ms > 0) gw_sleep_ms(timeout_ms);\n" +
+        "        return out;\n" +
+        "    }\n" +
+        "    struct pollfd *pfds = malloc(count * sizeof(*pfds));\n" +
+        "    pthread_mutex_lock(&gw_reactor_mutex);\n" +
+        "    reactor = gw_reactor_of(handle);\n" +
+        "    if (!reactor || reactor->len != count) {\n"
+    out = out +
+        "        pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "        return out;\n" +
+        "    }\n" +
+        "    for (size_t i = 0; i < count; i++) {\n" +
+        "        pfds[i].fd = reactor->entries[i].fd;\n" +
+        "        pfds[i].events = POLLIN |\n" +
+        "            (reactor->entries[i].want_write ? POLLOUT : 0);\n" +
+        "        pfds[i].revents = 0;\n" +
+        "    }\n" +
+        "    pthread_mutex_unlock(&gw_reactor_mutex);\n" +
+        "    int ready;\n" +
+        "    long long deadline = timeout_ms < 0 ? -1 : gw_now_ms() + timeout_ms;\n" +
+        "    for (;;) {\n" +
+        "        long long wait = timeout_ms < 0 ? -1 : deadline - gw_now_ms();\n" +
+        "        if (timeout_ms >= 0 && wait < 0) wait = 0;\n" +
+        "        ready = poll(pfds, (int)count,\n" +
+        "            wait > 2147483647LL ? 2147483647 : (int)wait);\n" +
+        "        if (ready >= 0 || errno != EINTR) break;\n" +
+        "        if (timeout_ms >= 0 && gw_now_ms() >= deadline) {\n" +
+        "            ready = 0;\n" +
+        "            break;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if (ready <= 0) return out;\n" +
+        "    out.data = malloc(sizeof(long long) * (size_t)ready * 2);\n" +
+        "    long long at = 0;\n" +
+        "    for (size_t i = 0; i < count && at < ready * 2; i++) {\n" +
+        "        if (!pfds[i].revents) continue;\n" +
+        "        long long flags = 0;\n" +
+        "        if (pfds[i].revents & (POLLIN | POLLPRI | POLLHUP)) flags |= 1;\n" +
+        "        if (pfds[i].revents & POLLOUT) flags |= 2;\n" +
+        "        if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) flags |= 4;\n"
+    out = out +
+        "        out.data[at++] = pfds[i].fd;\n" +
+        "        out.data[at++] = flags;\n" +
+        "    }\n" +
+        "    out.len = at;\n" +
+        "    return out;\n" +
+        "#endif\n" +
         "}\n"
     return out
 }

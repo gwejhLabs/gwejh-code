@@ -3,6 +3,24 @@
 fn c_header_enc() -> str {
     let out = ""
     out = out +
+        "static __attribute__((unused)) GwBytes gw_rand_bytes(long long n) {\n" +
+        "    GwBytes out; out.data = (unsigned char *)\"\"; out.len = 0;\n" +
+        "    if (n < 0) { fprintf(stderr, \"R008 negative length\\n\"); exit(1); }\n" +
+        "    if (n == 0) return out;\n" +
+        "    unsigned char *buf = malloc((size_t)n);\n" +
+        "    int fd = open(\"/dev/urandom\", O_RDONLY);\n" +
+        "    if (fd < 0) { fprintf(stderr, \"R007 cannot open /dev/urandom\\n\"); exit(1); }\n" +
+        "    long long done = 0;\n" +
+        "    while (done < n) {\n" +
+        "        ssize_t got = read(fd, buf + done, (size_t)(n - done));\n" +
+        "        if (got <= 0) { close(fd); fprintf(stderr, \"R007 cannot read /dev/urandom\\n\"); exit(1); }\n" +
+        "        done += got;\n" +
+        "    }\n" +
+        "    close(fd);\n" +
+        "    out.data = buf; out.len = n;\n" +
+        "    return out;\n" +
+        "}\n"
+    out = out +
         "static __attribute__((unused)) const char *gw_base64_encode(GwBytes data) {\n" +
         "    static const char tab[] =\n" +
         "        \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\";\n" +
