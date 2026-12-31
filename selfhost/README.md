@@ -467,7 +467,21 @@ the native rules: `env_get` falls back only when the
 variable is unset (set but empty stays empty), `env_set`
 writes the host environment so `run_cmd` children inherit
 it and refuses an empty name or one holding `=` or a NUL,
-and names and set values truncate at a NUL. Host builtins
+and names and set values truncate at a NUL.The random/clock family crosses the same way:
+`rand_int` (uniform on the inclusive range, the full i64
+span included), `rand_float` (`[0, 1)`), `rand_bytes`,
+`env`, `env_has`, `env_set`, `args`, and the clock-format
+builtins `format_wib`/`format_utc7`, `date_parts`,
+`parse_date` (the `int?` object itself, since any
+millisecond count is a valid some), `duration_str`,
+`iso8601`, and `epoch_from_parts` are `env.<name>` host
+imports with the native semantics, while `choice` and
+`shuffle` are emitted in-module over `env.rand_int` for
+every element type (shuffle copies, as natively). Their
+bounds failures -- `rand_int` with `lo > hi`, `choice` of
+an empty array, a negative `rand_bytes` length -- throw a
+catchable gw exception naming the native `R010`/`R008`
+abort, like the host `read_file` failure. Host builtins
 called inside a lambda resolve there exactly as at top
 level -- they name no variable, so they are never captures,
 while a user function of the same name still shadows them

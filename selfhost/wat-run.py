@@ -10,11 +10,11 @@ and the exported `main` is called. That is the host interface the
 Rust WAT documents, so running both modules here compares their
 behaviour, not their text. The self-hosted backend additionally
 imports the tcp/clock/fs/env host builtins (env.tcp_*,
-env.now_ms, env.read_file, ... with native signatures and
-failure values), env.http_get/http_post, env.run_cmd (the
-run_cmd and run_cmd_input subprocess builtins), and
-env.args plus env.env/env_get/env_has/env_set; this host
-implements them
+env.now_ms, env.read_file, env.env_get, env.rand_int,
+env.args, ... with native
+signatures and failure values), env.http_get/http_post, and
+env.run_cmd (the run_cmd and
+run_cmd_input subprocess builtins); this host implements them
 for real (fs/clock synchronously, tcp through a Python socket
 daemon, run_cmd through a bounded Python subprocess helper
 with the native timeout/output semantics, args from the
@@ -685,6 +685,7 @@ def assemble(text):
 
 HOST_JS = r"""
 const fs = require("fs");
+const crypto = require("crypto");
 const { spawnSync } = require("child_process");
 const bytes = fs.readFileSync(process.argv[1]);
 const imports = JSON.parse(process.argv[2] || "[]");
@@ -861,6 +862,142 @@ function allocStrArray(items) {
   ptrs.forEach((item, i) =>
     view.setBigInt64(ptr + 4 + 8 * i, BigInt(item), true));
   return ptr;
+}
+function allocIntArray(items) {
+  const ptr = instance.exports.gw_alloc(4 + 8 * items.length);
+  const view = new DataView(mem().buffer);
+  view.setInt32(ptr, items.length, true);
+  items.forEach((item, i) =>
+    view.setBigInt64(ptr + 4 + 8 * i, item, true));
+  return ptr;
+}
+// Random host, native semantics: rand_int is uniform on the
+// inclusive [lo, hi] (rejection sampling over the full u64
+// range, so the whole i64 span works), rand_float is [0, 1)
+// with 53 bits, rand_bytes is raw bytes. The bounds
+// failures (lo > hi, negative length) never reach here:
+// the emitter throws them in-module.
+function randU64() {
+  return crypto.randomBytes(8).readBigUInt64LE(0);
+}
+function randIntHost(lo, hi) {
+  const span = hi - lo + 1n; // 1 .. 2^64
+  if (span === 1n) return lo;
+  const limit = (1n << 64n) % span;
+  for (;;) {
+    const v = randU64();
+    if (v >= limit) return lo + (v % span);
+  }
+}
+// Clock-format host: the native civil-date arithmetic
+// (proleptic Gregorian, floor division) in BigInt, so
+// negative and far dates match the C runtime exactly.
+function floorDiv(a, b) {
+  const q = a / b;
+  return (a % b !== 0n && (a < 0n) !== (b < 0n)) ? q - 1n : q;
+}
+function civilFromDays(days) {
+  const z = days + 719468n;
+  const era = floorDiv(z, 146097n);
+  const doe = z - era * 146097n;
+  const yoe = (doe - doe / 1460n + doe / 36524n -
+    doe / 146096n) / 365n;
+  const y = yoe + era * 400n;
+  const doy = doe - (365n * yoe + yoe / 4n - yoe / 100n);
+  const mp = (5n * doy + 2n) / 153n;
+  const day = doy - (153n * mp + 2n) / 5n + 1n;
+  const month = mp + (mp < 10n ? 3n : -9n);
+  return [y + (month <= 2n ? 1n : 0n), month, day];
+}
+function daysFromCivil(year, month, day) {
+  const y = year - (month <= 2n ? 1n : 0n);
+  const era = floorDiv(y, 400n);
+  const yoe = y - era * 400n;
+  const mp = month + (month > 2n ? -3n : 9n);
+  const doy = (153n * mp + 2n) / 5n + day - 1n;
+  const doe = yoe * 365n + yoe / 4n - yoe / 100n + doy;
+  return era * 146097n + doe - 719468n;
+}
+function isLeap(y) {
+  return (y % 4n === 0n && y % 100n !== 0n) || y % 400n === 0n;
+}
+function daysInMonth(y, m) {
+  const days = [31n, 28n, 31n, 30n, 31n, 30n, 31n, 31n, 30n,
+    31n, 30n, 31n];
+  return m === 2n && isLeap(y) ? 29n : days[Number(m) - 1];
+}
+// [year, month, day, hour, minute, second, weekday] at
+// UTC+7 for an epoch-millisecond count; weekday Monday=1 ..
+// Sunday=7, as natively.
+function wibParts(ms) {
+  const local = ms + 25200000n;
+  const days = floorDiv(local, 86400000n);
+  const rem = local - days * 86400000n;
+  const [y, mo, d] = civilFromDays(days);
+  let wd = (days + 4n) % 7n; // 1970-01-01 Thursday; 0=Sunday
+  if (wd < 0n) wd += 7n;
+  return [y, mo, d, rem / 3600000n, (rem / 60000n) % 60n,
+    (rem / 1000n) % 60n, wd === 0n ? 7n : wd];
+}
+function pad2(v) { return v.toString().padStart(2, "0"); }
+function padYear(y) {
+  // printf %04lld: the sign counts in the width.
+  if (y < 0n) return "-" + (-y).toString().padStart(3, "0");
+  return y.toString().padStart(4, "0");
+}
+function formatWib(ms) {
+  const p = wibParts(ms);
+  return padYear(p[0]) + "-" + pad2(p[1]) + "-" + pad2(p[2]) +
+    " " + pad2(p[3]) + ":" + pad2(p[4]) + ":" + pad2(p[5]) +
+    " WIB";
+}
+// Split epoch seconds at an offset; null when the offset is
+// out of range, as natively.
+function dateSplit(epoch, offsetMin) {
+  if (offsetMin < -720n || offsetMin > 840n) return null;
+  const t = epoch + offsetMin * 60n;
+  const days = floorDiv(t, 86400n);
+  const secs = t - days * 86400n;
+  const [y, mo, d] = civilFromDays(days);
+  return [y, mo, d, secs / 3600n, (secs % 3600n) / 60n,
+    secs % 60n];
+}
+function parseDateHost(ptr) {
+  // Native grammar: 3..6 unsigned fields separated by one
+  // of - space : T, the whole string consumed, WIB. The
+  // result is the int? object itself (one slot, or null),
+  // since any millisecond count is a valid some.
+  const text = readStr(ptr);
+  const v = [0n, 0n, 0n, 0n, 0n, 0n];
+  let i = 0;
+  let fields = 0;
+  while (i < text.length && fields < 6) {
+    if (text[i] < "0" || text[i] > "9") break;
+    let n = 0n;
+    while (i < text.length && text[i] >= "0" &&
+        text[i] <= "9") {
+      n = n * 10n + BigInt(text.charCodeAt(i) - 48);
+      i++;
+    }
+    v[fields++] = n;
+    if (i < text.length && "- :T".includes(text[i])) i++;
+    else break;
+  }
+  if (fields < 3 || i !== text.length) return 0;
+  if (v[1] < 1n || v[1] > 12n || v[2] < 1n || v[2] > 31n ||
+      v[3] > 23n || v[4] > 59n || v[5] > 60n) return 0;
+  const days = daysFromCivil(v[0], v[1], v[2]);
+  const back = civilFromDays(days);
+  if (back[0] !== v[0] || back[1] !== v[1] ||
+      back[2] !== v[2]) return 0;
+  const ms = days * 86400000n +
+    ((v[3] - 7n) * 3600n + v[4] * 60n + v[5]) * 1000n;
+  if (ms < -(1n << 63n) || ms > (1n << 63n) - 1n) return 0;
+  const out = instance.exports.gw_alloc(12);
+  const view = new DataView(mem().buffer);
+  view.setInt32(out, 1, true);
+  view.setBigInt64(out + 4, ms, true);
+  return out;
 }
 // Tcp host: Node sockets are async and the Wasm imports are
 // synchronous, so a small Python daemon owns the sockets and
@@ -1255,6 +1392,59 @@ const env = {
     }
   },
   cwd: () => allocStr(process.cwd()),
+  // Random host (see randIntHost above).
+  rand_int: randIntHost,
+  rand_float: () =>
+    Number(randU64() >> 11n) / 9007199254740992,
+  rand_bytes: (n) => allocBytes(
+    crypto.randomBytes(Number(n))),
+  // Clock-format host (see the civil helpers above):
+  // format_wib/format_utc7 and date_parts take epoch
+  // milliseconds at UTC+7, parse_date reads that form back,
+  // iso8601/epoch_from_parts take epoch seconds and an
+  // offset in minutes and answer [] outside their range.
+  format_wib: (ms) => allocStr(formatWib(ms)),
+  format_utc7: (ms) => allocStr(formatWib(ms)),
+  date_parts: (ms) => allocIntArray(wibParts(ms)),
+  parse_date: parseDateHost,
+  duration_str: (seconds) => {
+    const neg = seconds < 0n;
+    const t = neg ? -seconds : seconds;
+    const days = t / 86400n;
+    const h = (t % 86400n) / 3600n;
+    const mi = (t % 3600n) / 60n;
+    const s = t % 60n;
+    return allocStr((neg ? "-" : "") +
+      (days ? days.toString() + "d " : "") +
+      pad2(h) + ":" + pad2(mi) + ":" + pad2(s));
+  },
+  iso8601: (epoch, offsetMin) => {
+    const p = dateSplit(epoch, offsetMin);
+    if (!p || p[0] < 1n || p[0] > 9999n) {
+      return allocStrArray([]);
+    }
+    const ao = offsetMin < 0n ? -offsetMin : offsetMin;
+    return allocStrArray([padYear(p[0]) + "-" + pad2(p[1]) +
+      "-" + pad2(p[2]) + "T" + pad2(p[3]) + ":" + pad2(p[4]) +
+      ":" + pad2(p[5]) + (offsetMin < 0n ? "-" : "+") +
+      pad2(ao / 60n) + ":" + pad2(ao % 60n)]);
+  },
+  epoch_from_parts: (year, month, day, hour, minute, second,
+      offsetMin) => {
+    if (offsetMin < -720n || offsetMin > 840n ||
+        month < 1n || month > 12n || day < 1n ||
+        day > daysInMonth(year, month) || hour < 0n ||
+        hour > 23n || minute < 0n || minute > 59n ||
+        second < 0n || second > 59n) {
+      return allocIntArray([]);
+    }
+    const epoch = daysFromCivil(year, month, day) * 86400n +
+      hour * 3600n + minute * 60n + second - offsetMin * 60n;
+    if (epoch < -(1n << 63n) || epoch > (1n << 63n) - 1n) {
+      return allocIntArray([]);
+    }
+    return allocIntArray([epoch]);
+  },
   home_dir: () => allocStr(require("os").homedir()),
   temp_dir: () => allocStr(require("os").tmpdir()),
   // Args/env host, native semantics: args is the program

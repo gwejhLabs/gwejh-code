@@ -61,6 +61,16 @@
 // the blocking operation and returns the same value the
 // native runtime would, allocating str/bytes/[str] results
 // through the exported gw_alloc in the usual layout.
+// The random/clock-format/env/args builtins are host
+// imports too (rand_int inclusive and uniform over the
+// full i64 span, rand_float [0, 1), rand_bytes, env,
+// env_has, env_set, args, format_wib/format_utc7,
+// date_parts, parse_date returning the int? object itself,
+// duration_str, iso8601, epoch_from_parts), with
+// choice/shuffle emitted in-module over env.rand_int for
+// every element type; their bounds failures (rand_int
+// lo > hi, choice of empty, rand_bytes negative) throw the
+// catchable form of the native R010/R008 aborts.
 // run_cmd/run_cmd_input share the env.run_cmd host import
 // (argv, stdin, timeout_ms, max_output) returning the
 // (int, str, str) tuple object the host allocated, with

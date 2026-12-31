@@ -128,7 +128,8 @@ rest: bool) -> str {
     return ""
 }
 
-// The tcp/clock/fs/args/env host builtins: "param;param|ret" with the
+// The tcp/clock/fs/env/random/args host builtins:
+// "param;param|ret" with the
 // native signature, or "" when name is not one. Each becomes
 // an env.<name> host import; int travels as i64, bool as i32,
 // str/bytes/[str] as a pointer to the usual length-prefixed
@@ -146,6 +147,14 @@ rest: bool) -> str {
 // environment so children inherit it and refusing an empty
 // name or one holding "=" or a NUL, as natively. http_serve
 // is not here:
+// run_cmd passing an empty stdin. parse_date returns the
+// int? object itself (a one-slot array, or null for none),
+// allocated by the host, since a valid result is any
+// millisecond count, negative included, so no i64 sentinel
+// is free. rand_int/rand_bytes/choice bounds failures are
+// thrown by the emitter before the host call (see
+// expr-call.gw), as the catchable form of the native
+// R010/R008 aborts. http_serve is not here:
 // its inlined std:http body runs in-module over these tcp
 // imports, so the handler closure never crosses the host
 // boundary.
@@ -178,9 +187,15 @@ fn wasm_host_builtin(name: str) -> str {
         "rename_file|str;str;bool\ncopy_file|str;str;bool\n" +
         "file_size|str;int?\nlist_dir|str;[str]\n" +
         "cwd|str\nhome_dir|str\ntemp_dir|str\n" +
-        "args|[str]\nenv|str;str\n" +
-        "env_get|str;str;str\nenv_has|str;bool\n" +
-        "env_set|str;str;bool\n" +
+        "env_get|str;str;str\n" +
+        "env|str;str\nenv_has|str;bool\n" +
+        "env_set|str;str;bool\nargs|[str]\n" +
+        "rand_int|int;int;int\nrand_float|float\n" +
+        "rand_bytes|int;bytes\n" +
+        "format_wib|int;str\nformat_utc7|int;str\n" +
+        "date_parts|int;[int]\nparse_date|str;int?\n" +
+        "duration_str|int;str\niso8601|int;int;[str]\n" +
+        "epoch_from_parts|int;int;int;int;int;int;int;[int]\n" +
         "tcp_connect|str;int;int\n" +
         "tcp_connect_timeout|str;int;int;int\n" +
         "tcp_listen|int;int\ntcp_accept|int;int\n" +
@@ -552,6 +567,27 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
             return wasm_fail("sort of " + ty)
         }
         return ty
+    }
+    if (name == "choice" || name == "shuffle") &&
+        wasm_find_fn(ctx, name) < 0 {
+        // Generic over the element type, so not in the host
+        // table: choice([T]) -> T and shuffle([T]) -> [T],
+        // emitted in-module over the env.rand_int host
+        // import (Fisher-Yates on a copy, as natively). A
+        // user function of the same name shadows both.
+        if len(args) != 1 {
+            return wasm_fail("'" + name + "' expects 1 " +
+                "arguments, got " + str(len(args)))
+        }
+        let ty = wasm_infer(ctx, args[0], want)
+        if !wasm_is_array(ty) {
+            return wasm_fail(name + " of " + ty)
+        }
+        let elem = wasm_elem_type(ty)
+        if elem == "void" || !wasm_supported_type(ctx, elem) {
+            return wasm_fail(name + " of " + ty)
+        }
+        return name == "choice" ? elem : ty
     }
     let ptr_sig = wasm_find_fn(ctx, name) < 0 ?
         wasm_ptr_builtin(name) : ""
