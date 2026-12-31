@@ -1,0 +1,9 @@
+record Counter { n: int }
+let ch = channel[Counter]()
+let f = spawn(fn() -> int {
+    let c = Counter{n: 0}
+    ch.send(c)
+    c.n += 1
+    return c.n
+})
+print(await f)

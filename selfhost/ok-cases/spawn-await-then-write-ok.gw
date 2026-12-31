@@ -1,0 +1,6 @@
+record Counter { n: int }
+let counter = Counter{n: 41}
+let f = spawn(fn() -> int { return counter.n })
+print(await f)
+counter.n += 1
+print(counter.n)

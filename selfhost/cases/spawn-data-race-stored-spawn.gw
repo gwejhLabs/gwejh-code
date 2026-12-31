@@ -1,0 +1,6 @@
+record Counter { n: int }
+record Holder { cb: fn() -> int }
+let counter = Counter{n: 0}
+let h = Holder{cb: fn() -> int { counter.n += 1; return counter.n }}
+let f = spawn(h.cb)
+print(await f)

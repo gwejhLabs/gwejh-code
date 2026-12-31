@@ -1,0 +1,1 @@
+data race: 'c' is used here after it was sent through a channel; the receiving thread may be reading or writing it, so send a copy or a fresh value instead

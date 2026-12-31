@@ -1227,12 +1227,39 @@ fn spawn_data_race_rejected_and_channel_pattern_exact() {
          async fn bump(c: Counter) -> int { c.n += 1; return c.n }\n\
          let counter = Counter{n: 0}\n\
          print(await bump(counter))",
+        // Enclosing thread writes while the spawn reader may run.
+        "record Counter { n: int }\n\
+         let counter = Counter{n: 0}\n\
+         let f = spawn(fn() -> int { sleep_ms(50); return counter.n })\n\
+         counter.n += 1\n\
+         print(await f)",
+        // Stored handler called inside spawn writes its capture.
+        "record Counter { n: int }\n\
+         let counter = Counter{n: 0}\n\
+         let jobs = [fn() -> int { counter.n += 1; return counter.n }]\n\
+         print(await spawn(fn() -> int { return jobs[0]() }))",
+        // Record used after sending it through a channel.
+        "record Counter { n: int }\n\
+         let ch = channel[Counter]()\n\
+         let counter = Counter{n: 0}\n\
+         ch.send(counter)\n\
+         counter.n += 1",
     ] {
         let project = Project::new(source);
         let out = execute(&mut project.gw("check"), false);
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(stderr.contains("E233 data race: 'counter'"), "{stderr}");
     }
+    // Awaiting the reader first makes the write safe again.
+    let out = run(
+        "record Counter { n: int }\n\
+         let counter = Counter{n: 41}\n\
+         let f = spawn(fn() -> int { return counter.n })\n\
+         print(await f)\n\
+         counter.n += 1\n\
+         print(counter.n)",
+    );
+    assert_eq!(out, "41\n42\n");
 }
 
 #[test]

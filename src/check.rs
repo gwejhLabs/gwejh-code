@@ -2233,6 +2233,19 @@ fn check_once(
     for i in 0..program.len() {
         check_one(&ctx, &mut types, i)?;
     }
+    // Whole-body data-race pass (enclosing-thread writes
+    // while a spawn/async reader may run, stored handlers,
+    // use after channel send). After body checking so the
+    // program is otherwise valid and captures are known.
+    race_body_check(
+        program,
+        &ids,
+        &records,
+        &summaries,
+        &types.captures,
+        &types.closure_env,
+        &options.exempt_fns,
+    )?;
     // Strict effects: a declared effect the body never uses,
     // directly or through a call, is an error. Missing effects
     // were already rejected at their use site.
@@ -2534,9 +2547,39 @@ fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> 
 // captures cannot be checked (a function value of unknown
 // origin) is rejected instead of trusted.
 //
+// Three residual holes are closed by a whole-body pass
+// (RaceMode::Body, run after ordinary body checking) plus
+// path-keyed closure bindings in this walk:
+// 1. The enclosing thread writing a variable while a spawn
+//    closure (or async function) that captured/received it
+//    may still be reading it. Captures are marked live at
+//    the spawn/async site and stay live until the future
+//    that holds them is awaited; writing a live variable,
+//    a field/map entry of it, an alias of it, or passing it
+//    to a callee that writes it is rejected. Reading it on
+//    the enclosing thread stays legal.
+// 2. A handler closure stored in a record field, array, map
+//    or tuple (or registered with an HTTP router) and later
+//    called or spawned. Closure bindings are tracked by
+//    path ("jobs.*", "h.cb"), so a stored handler is walked
+//    like a plain closure variable; an unknown stored
+//    handler called inside spawn is rejected like an
+//    unknown closure variable.
+// 3. A record (or other shareable value) sent through a
+//    channel and then used on the sending side while the
+//    receiving thread may read or write it. Sending marks
+//    the value sent; later reads and writes through the
+//    variable or an alias are rejected. Scalars, strings,
+//    channels and futures are exempt (copied or internally
+//    synchronised), and rebinding the variable to a fresh
+//    value is legal.
+//
 // Summaries are a may-analysis over the whole program: for each
-// function, which parameters it may write through and which
-// function parameters it may call. They are computed to a
+// function, which parameters it may write through, which
+// function parameters it may call, which parameters escape
+// to another thread (spawn capture, async argument), which
+// are sent through a channel, and which function parameters
+// it may call on another thread. They are computed to a
 // fixpoint before body checking, so recursive and mutually
 // recursive helpers are covered.
 
@@ -2544,6 +2587,16 @@ fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> 
 struct FnSummary {
     mutated: std::collections::HashSet<usize>,
     calls: std::collections::HashSet<usize>,
+    /// Parameters another thread may read after/during the
+    /// call: captured by a spawn closure, passed to an async
+    /// function, or captured by a handler run elsewhere.
+    escaped: std::collections::HashSet<usize>,
+    /// Parameters sent through a channel: the receiving
+    /// thread may read and write them.
+    sent: std::collections::HashSet<usize>,
+    /// Function parameters that may be called on another
+    /// thread (spawned, sent through a channel, served).
+    spawned_calls: std::collections::HashSet<usize>,
 }
 
 fn race_error(pos: usize, name: &str) -> Error {
@@ -2591,12 +2644,15 @@ struct RaceCtx<'a, 'b> {
     records: &'b HashMap<&'a str, &'a RecordDecl>,
     summaries: &'b HashMap<String, FnSummary>,
     captures: &'b HashMap<String, Vec<(String, Type)>>,
+    closure_env:
+        &'b HashMap<String, HashMap<String, Vec<Option<String>>>>,
 }
 
 #[derive(Clone, PartialEq)]
 enum RaceMode {
     Spawn,
     Summary,
+    Body,
 }
 
 struct RaceWalk<'a, 'b> {
@@ -2612,8 +2668,61 @@ struct RaceWalk<'a, 'b> {
     params: Vec<String>,
     marked_mutated: std::collections::HashSet<usize>,
     marked_calls: std::collections::HashSet<usize>,
+    marked_escaped: std::collections::HashSet<usize>,
+    marked_sent: std::collections::HashSet<usize>,
+    marked_spawned_calls: std::collections::HashSet<usize>,
     visiting: Vec<String>,
+    /// Body mode: identity ("counter#3", or a plain capture
+    /// name for a handler defined elsewhere) -> how another
+    /// thread may reach it: "spawn", "async", "handler",
+    /// "escape" (may read) or "sent" (may read and write).
+    live: HashMap<String, String>,
+    /// Body mode: future identity -> live identities that
+    /// awaiting that future joins.
+    holds: HashMap<String, Vec<String>>,
+    next_id: usize,
+    /// Summary mode: depth inside a spawn closure body.
+    in_spawn: usize,
+    loop_depth: usize,
+    /// Live identities from the spawn/async/escaping call
+    /// being evaluated, consumed by the let/assignment that
+    /// binds its future.
+    pending: Vec<String>,
 }
+
+impl<'a, 'b> RaceWalk<'a, 'b> {
+    fn new(ctx: &'a RaceCtx<'a, 'b>, mode: RaceMode) -> Self {
+        RaceWalk {
+            ctx,
+            mode,
+            taint: HashMap::new(),
+            bound: Vec::new(),
+            types: HashMap::new(),
+            closures: HashMap::new(),
+            params: Vec::new(),
+            marked_mutated: Default::default(),
+            marked_calls: Default::default(),
+            marked_escaped: Default::default(),
+            marked_sent: Default::default(),
+            marked_spawned_calls: Default::default(),
+            visiting: Vec::new(),
+            live: HashMap::new(),
+            holds: HashMap::new(),
+            next_id: 0,
+            in_spawn: 0,
+            loop_depth: 0,
+            pending: Vec::new(),
+        }
+    }
+}
+
+type RaceSnapshot = (
+    HashMap<String, String>,
+    HashMap<String, Type>,
+    HashMap<String, Vec<Option<String>>>,
+    HashMap<String, String>,
+    HashMap<String, Vec<String>>,
+);
 
 impl<'a, 'b> RaceWalk<'a, 'b> {
     fn report(&mut self, pos: usize, origin: &str) -> Result<(), Error> {
@@ -2626,15 +2735,103 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
             }
             return Ok(());
         }
-        Err(race_error(pos, origin))
+        Err(race_error(pos, Self::label(origin)))
+    }
+
+    fn label(identity: &str) -> &str {
+        match identity.split_once('#') {
+            Some((name, rest)) if !name.is_empty()
+                && rest.chars().all(|c| c.is_ascii_digit()) => name,
+            _ => identity,
+        }
+    }
+
+    fn report_live(&self, pos: usize, identity: &str) -> Result<(), Error> {
+        let name = Self::label(identity);
+        let kind = self.live.get(identity).map(String::as_str).unwrap_or("");
+        let message = match kind {
+            "sent" => format!(
+                "data race: '{name}' is used here after it was sent through a channel; the receiving thread may be reading or writing it, so send a copy or a fresh value instead"
+            ),
+            "async" => format!(
+                "data race: '{name}' is written here while an async function that received it may still be reading it; await the async future before writing '{name}', or send the value through a channel instead"
+            ),
+            "handler" => format!(
+                "data race: '{name}' is written here while a handler that captured it may still be running on another thread; send the value through a channel or return it from the handler instead"
+            ),
+            "escape" => format!(
+                "data race: '{name}' is written here while another thread that received it may still be reading it; await the future before writing '{name}', or send the value through a channel instead"
+            ),
+            _ => format!(
+                "data race: '{name}' is written here while a spawn closure that captured it may still be reading it; await the spawn future before writing '{name}', or send the value through a channel instead"
+            ),
+        };
+        Err(Error::new(pos, "E233", message))
+    }
+
+    /// Mark an identity as reachable from another thread.
+    /// "sent" upgrades any weaker kind; a future identity
+    /// records what awaiting it joins (sent is never joined
+    /// by an await: the receiver is not tied to a future).
+    fn mark_live(&mut self, identity: &str, kind: &str, future: Option<&str>) {
+        if self.mode == RaceMode::Summary {
+            if let Some(index) = identity
+                .strip_prefix('#')
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                if kind == "sent" {
+                    self.marked_sent.insert(index);
+                } else {
+                    self.marked_escaped.insert(index);
+                }
+            }
+            return;
+        }
+        if self.mode != RaceMode::Body {
+            return;
+        }
+        let entry = self.live.entry(identity.to_string()).or_default();
+        if entry.is_empty() || kind == "sent" {
+            *entry = kind.to_string();
+        }
+        if kind != "sent" && kind != "handler" {
+            if !self.pending.iter().any(|h| h == identity) {
+                self.pending.push(identity.to_string());
+            }
+            if let Some(future) = future {
+                let held = self.holds.entry(future.to_string()).or_default();
+                if !held.iter().any(|h| h == identity) {
+                    held.push(identity.to_string());
+                }
+            }
+        }
     }
 
     fn report_unknown_fn(&mut self, pos: usize, name: &str) -> Result<(), Error> {
         if self.mode == RaceMode::Summary {
             if let Some(index) = self.params.iter().position(|p| p == name) {
                 self.marked_calls.insert(index);
+                if self.in_spawn > 0 {
+                    self.marked_spawned_calls.insert(index);
+                }
             }
             return Ok(());
+        }
+        if self.mode == RaceMode::Body {
+            // Calling an unknown handler on this thread is
+            // sequential and legal while nothing is live; it
+            // may write its captures, so it cannot run while
+            // a spawn/async/handler may be reading them.
+            if self.live.is_empty() {
+                return Ok(());
+            }
+            return Err(Error::new(
+                pos,
+                "E233",
+                format!(
+                    "data race: '{name}' is a function value of unknown origin called while another thread may still be running; its captures cannot be checked, so await the spawn future first or call a closure defined here instead"
+                ),
+            ));
         }
         Err(Error::new(
             pos,
@@ -2736,6 +2933,24 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
 
     fn type_guess(&self, e: &Expr) -> Option<Type> {
         match &e.kind {
+            ExprKind::Int(_) => Some(Type::Int),
+            ExprKind::Float(_) => Some(Type::Float),
+            ExprKind::Bool(_) => Some(Type::Bool),
+            ExprKind::Str(_) | ExprKind::Template(_) => {
+                Some(Type::Str)
+            }
+            ExprKind::Binary(op, left, _) => match op.as_str() {
+                "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&"
+                | "||" => Some(Type::Bool),
+                _ => self.type_guess(left),
+            },
+            ExprKind::Unary(op, inner) => {
+                if op == "!" {
+                    Some(Type::Bool)
+                } else {
+                    self.type_guess(inner)
+                }
+            }
             ExprKind::Record(name, _) => Some(Type::Record(name.clone())),
             ExprKind::Call(name, _) if name.starts_with("channel[") => {
                 let inner = name.strip_prefix("channel[")?.strip_suffix(']')?;
@@ -2745,9 +2960,158 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
             ExprKind::Call(name, _) if name == "spawn" => {
                 Some(Type::Record(mangle("Future", &[Type::Int])))
             }
+            ExprKind::Call(name, _) => {
+                let index = *self.ctx.ids.get(name.as_str())?;
+                let f = &self.ctx.program[index];
+                let ret = f.ret.clone()?;
+                if f.is_async {
+                    Some(Type::Record(mangle("Future", &[ret])))
+                } else {
+                    Some(ret)
+                }
+            }
+            ExprKind::MethodCall(object, method, _, _) => {
+                let receiver = self.type_guess(object)?;
+                let Type::Record(record) = &receiver else {
+                    return None;
+                };
+                let (base, args) = split_mangled(record)?;
+                match (base, method.as_str()) {
+                    ("Channel", "recv" | "try_recv") => {
+                        args.into_iter().next()
+                    }
+                    ("Future", "wait" | "ready") => Some(Type::Bool),
+                    _ => None,
+                }
+            }
+            ExprKind::Await(inner) => match self.type_guess(inner)? {
+                Type::Record(record) => {
+                    let (base, args) = split_mangled(&record)?;
+                    if base == "Future" {
+                        args.into_iter().next()
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+            ExprKind::Array(items) => items
+                .first()
+                .and_then(|item| self.type_guess(item))
+                .map(|ty| Type::Array(Box::new(ty))),
+            ExprKind::Map(entries) => entries
+                .first()
+                .and_then(|(_, value)| self.type_guess(value))
+                .map(|ty| Type::Map(Box::new(ty))),
+            ExprKind::Tuple(items) => {
+                let mut tys = Vec::new();
+                for item in items {
+                    tys.push(self.type_guess(item)?);
+                }
+                Some(Type::Tuple(tys))
+            }
+            ExprKind::Var(name) if name.starts_with("__lambda_") => {
+                let index = *self.ctx.ids.get(name.as_str())?;
+                let f = &self.ctx.program[index];
+                let params = f.args.iter().map(|(_, ty)| ty.clone()).collect();
+                Some(Type::Func(
+                    params,
+                    Box::new(f.ret.clone().unwrap_or(Type::Void)),
+                ))
+            }
             ExprKind::Var(name) => self.types.get(name).cloned(),
+            ExprKind::Move(inner) | ExprKind::Borrow(inner) => {
+                self.type_guess(inner)
+            }
+            ExprKind::Choose(_, yes, _) => self.type_guess(yes),
             _ => Self::path_of(e).and_then(|p| self.type_of_path(&p)),
         }
+    }
+
+    /// Identity of the shareable value an expression may
+    /// carry, for the body pass: a record/map/function/ptr
+    /// path, or a literal container holding one. Scalars,
+    /// strings, channels and futures carry none: they are
+    /// copied or internally synchronised. An unknown type
+    /// is treated as shareable when the value is a bound
+    /// local or already tracked, so a received record whose
+    /// type could not be guessed is still protected.
+    fn identity_of_expr(&self, e: &Expr) -> Option<String> {
+        if let Some(path) = Self::path_of(e) {
+            let ty = self.type_of_path(&path)
+                .or_else(|| self.type_guess(e));
+            match &ty {
+                Some(ty) if is_channel_or_future(ty) => return None,
+                Some(ty) if !type_may_share(ty) => return None,
+                Some(_) => {}
+                None => {
+                    let root = path.split('.').next().unwrap_or("");
+                    if !self.bound.iter().any(|b| b == root)
+                        && !self.taint.contains_key(&path)
+                        && !self.taint.contains_key(root)
+                    {
+                        return None;
+                    }
+                }
+            }
+            if let Some(origin) = self.taint_of_path(&path) {
+                return Some(origin);
+            }
+            return Some(path.split('.').next().unwrap_or("").to_string());
+        }
+        match &e.kind {
+            ExprKind::Record(_, fields) => fields
+                .iter()
+                .find_map(|(_, v)| self.identity_of_expr(v)),
+            ExprKind::Map(entries) => entries.iter().find_map(|(k, v)| {
+                self.identity_of_expr(k)
+                    .or_else(|| self.identity_of_expr(v))
+            }),
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                items.iter().find_map(|v| self.identity_of_expr(v))
+            }
+            ExprKind::Move(inner) | ExprKind::Borrow(inner) => {
+                self.identity_of_expr(inner)
+            }
+            _ => None,
+        }
+    }
+
+    /// Body mode: reading a sent value races with the
+    /// receiver; reading a merely live value is fine.
+    fn check_read(&self, pos: usize, e: &Expr) -> Result<(), Error> {
+        if self.mode != RaceMode::Body {
+            return Ok(());
+        }
+        if let Some(identity) = self.identity_of_expr(e) {
+            if self.live.get(&identity).map(String::as_str)
+                == Some("sent")
+            {
+                return self.report_live(pos, &identity);
+            }
+        }
+        Ok(())
+    }
+
+    /// Body mode: writing through a path whose identity is
+    /// live (another thread may read it) or sent.
+    fn check_write_path(
+        &self,
+        pos: usize,
+        path: &str,
+    ) -> Result<(), Error> {
+        if self.mode != RaceMode::Body {
+            return Ok(());
+        }
+        let identity = self
+            .taint_of_path(path)
+            .unwrap_or_else(|| {
+                path.split('.').next().unwrap_or("").to_string()
+            });
+        if self.live.contains_key(&identity) {
+            return self.report_live(pos, &identity);
+        }
+        Ok(())
     }
 
     fn binding_of(&self, e: &Expr) -> Vec<Option<String>> {
@@ -2767,8 +3131,67 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 .get(name)
                 .cloned()
                 .unwrap_or_else(|| vec![None]),
-            _ => vec![None],
+            _ => match Self::path_of(e) {
+                // A handler stored in a container: bindings
+                // are tracked by path ("jobs.*", "h.cb").
+                Some(path) => self
+                    .closures
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| vec![None]),
+                None => vec![None],
+            },
         }
+    }
+
+    fn store_binding(&mut self, path: &str, binding: Vec<Option<String>>) {
+        let entry = self.closures.entry(path.to_string()).or_default();
+        for item in binding {
+            if !entry.contains(&item) {
+                entry.push(item);
+            }
+        }
+    }
+
+    /// Record closure bindings and alias identities held
+    /// inside a container literal bound to `path`.
+    fn store_container(&mut self, path: &str, e: &Expr) {
+        match &e.kind {
+            ExprKind::Record(_, fields) => {
+                for (field, value) in fields {
+                    let sub = format!("{path}.{field}");
+                    self.store_value(&sub, value);
+                }
+            }
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                for item in items {
+                    self.store_value(&format!("{path}.*"), item);
+                }
+            }
+            ExprKind::Map(entries) => {
+                for (_, value) in entries {
+                    self.store_value(&format!("{path}.*"), value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn store_value(&mut self, path: &str, e: &Expr) {
+        if matches!(self.type_guess(e), Some(Type::Func(..)))
+            || matches!(&e.kind, ExprKind::Var(n) if n.starts_with("__lambda_"))
+            || Self::path_of(e)
+                .is_some_and(|p| self.closures.contains_key(&p))
+        {
+            let binding = self.binding_of(e);
+            self.store_binding(path, binding);
+        }
+        if self.mode == RaceMode::Body {
+            if let Some(identity) = self.identity_of_expr(e) {
+                self.taint.insert(path.to_string(), identity);
+            }
+        }
+        self.store_container(path, e);
     }
 
     fn bind(&mut self, name: &str, ty: Option<Type>) {
@@ -2778,6 +3201,16 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
         self.bound.push(name.to_string());
         if let Some(ty) = ty {
             self.types.insert(name.to_string(), ty);
+        } else if self.mode == RaceMode::Body {
+            self.types.remove(name);
+        }
+        if self.mode == RaceMode::Body {
+            self.next_id += 1;
+            let identity = format!("{name}#{}", self.next_id);
+            self.taint.insert(name.to_string(), identity);
+            self.closures.retain(|path, _| {
+                path != name && !path.starts_with(&format!("{name}."))
+            });
         }
     }
 
@@ -2792,7 +3225,9 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 path != &name && !path.starts_with(&format!("{name}."))
             });
             self.types.remove(&name);
-            self.closures.remove(&name);
+            self.closures.retain(|path, _| {
+                path != &name && !path.starts_with(&format!("{name}."))
+            });
         }
     }
 
@@ -2819,6 +3254,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
         let saved_bound = self.bound.clone();
         let saved_types = self.types.clone();
         let saved_closures = self.closures.clone();
+        let saved_pending = std::mem::take(&mut self.pending);
         self.visiting.push(name.to_string());
         // Captures of a lambda defined outside this walk are
         // shared with the enclosing thread: writes to them are
@@ -2834,12 +3270,31 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 }
             }
         }
+        if let Some(env) = self.ctx.closure_env.get(name) {
+            for (path, binding) in env {
+                self.closures
+                    .entry(path.clone())
+                    .or_insert_with(|| binding.clone());
+            }
+        }
         for (i, (param, ty)) in lambda.args.iter().enumerate() {
-            self.bind(param, Some(ty.clone()));
-            if let Some(arg) = args.and_then(|a| a.get(i)) {
-                if let Some(origin) = self.taint_of_expr(arg) {
-                    self.taint.insert(param.clone(), origin);
+            // Identity of the argument must be read before
+            // the parameter shadows any same-named local.
+            let origin = args.and_then(|a| a.get(i)).and_then(|arg| {
+                if self.mode == RaceMode::Body {
+                    self.identity_of_expr(arg)
+                } else {
+                    self.taint_of_expr(arg)
                 }
+            });
+            self.bind(param, Some(ty.clone()));
+            if let Some(origin) = origin {
+                self.taint.insert(param.clone(), origin);
+            }
+            if matches!(ty, Type::Func(..))
+                && !self.closures.contains_key(param)
+            {
+                self.closures.insert(param.clone(), vec![None]);
             }
         }
         let result = self.block(&lambda.body);
@@ -2848,6 +3303,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
         self.bound = saved_bound;
         self.types = saved_types;
         self.closures = saved_closures;
+        self.pending = saved_pending;
         let _ = pos;
         result
     }
@@ -2884,8 +3340,152 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 }
                 Ok(())
             }
-            None => self.report_unknown_fn(pos, name),
+            None => self.report_unknown_fn(
+                pos,
+                name.split('.').next().unwrap_or(name),
+            ),
         }
+    }
+
+    fn escape_fn_expr(
+        &mut self,
+        e: &Expr,
+        pos: usize,
+        args: Option<&[Expr]>,
+    ) -> Result<(), Error> {
+        match &e.kind {
+            ExprKind::Var(name) if name.starts_with("__lambda_") => {
+                self.walk_lambda(name, pos, args)
+            }
+            ExprKind::Var(name) => self.escape_fn_var(name, pos, args),
+            _ => {
+                let path = Self::path_of(e).unwrap_or_default();
+                for binding in self.binding_of(e) {
+                    match binding {
+                        Some(fname) if fname.starts_with("__lambda_") => {
+                            self.walk_lambda(&fname, pos, args)?;
+                        }
+                        Some(fname) => {
+                            if let Some(call_args) = args {
+                                let summary = self.summary_of(&fname);
+                                self.check_call_args(
+                                    pos,
+                                    summary.as_ref(),
+                                    call_args,
+                                    0,
+                                )?;
+                            }
+                        }
+                        None => self.report_unknown_fn(
+                            pos,
+                            path.split('.').next().unwrap_or("handler"),
+                        )?,
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// A handler that may run on another thread: spawned,
+    /// sent through a channel, or served. Its body is
+    /// checked like a spawn closure (writing a capture is
+    /// rejected) and its captures stay live here.
+    fn spawned_handler(
+        &mut self,
+        e: &Expr,
+        pos: usize,
+    ) -> Result<(), Error> {
+        self.spawned_handler_kind(e, pos, "handler")
+    }
+
+    fn spawned_handler_kind(
+        &mut self,
+        e: &Expr,
+        pos: usize,
+        kind: &str,
+    ) -> Result<(), Error> {
+        for binding in self.binding_of(e) {
+            match binding {
+                Some(fname) if fname.starts_with("__lambda_") => {
+                    if let Some(captures) =
+                        self.ctx.captures.get(&fname).cloned()
+                    {
+                        for (capture, ty) in &captures {
+                            if is_channel_or_future(ty) {
+                                continue;
+                            }
+                            let identity = self
+                                .taint
+                                .get(capture)
+                                .cloned()
+                                .unwrap_or_else(|| capture.clone());
+                            if kind != "serve" {
+                                self.mark_live(&identity, kind, None);
+                            }
+                        }
+                    }
+                    let saved = std::mem::replace(
+                        &mut self.mode,
+                        RaceMode::Spawn,
+                    );
+                    let result = self.walk_lambda(&fname, pos, None);
+                    self.mode = saved;
+                    result?;
+                }
+                Some(_) => {}
+                None => {
+                    if self.mode == RaceMode::Summary {
+                        if let Some(path) = Self::path_of(e) {
+                            let root =
+                                path.split('.').next().unwrap_or("");
+                            if let Some(index) =
+                                self.params.iter().position(|p| p == root)
+                            {
+                                self.marked_spawned_calls.insert(index);
+                                self.marked_calls.insert(index);
+                            }
+                        }
+                    } else {
+                        return Err(race_unknown_error(pos));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Known handlers stored under a container root that is
+    /// escaping to another thread (captured by spawn, sent,
+    /// passed to an async/escaping callee, served).
+    fn spawned_stored(
+        &mut self,
+        root: &str,
+        pos: usize,
+    ) -> Result<(), Error> {
+        let prefix = format!("{root}.");
+        let paths: Vec<String> = self
+            .closures
+            .keys()
+            .filter(|path| path.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for path in paths {
+            if let Some(bindings) = self.closures.get(&path).cloned() {
+                for binding in bindings {
+                    if let Some(fname) = binding {
+                        if fname.starts_with("__lambda_") {
+                            let var = Expr {
+                                pos,
+                                kind: ExprKind::Var(fname),
+                            };
+                            self.spawned_handler(&var, pos)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn summary_of(&self, name: &str) -> Option<FnSummary> {
@@ -2941,6 +3541,10 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                     {
                         merged.mutated.extend(&summary.mutated);
                         merged.calls.extend(&summary.calls);
+                        merged.escaped.extend(&summary.escaped);
+                        merged.sent.extend(&summary.sent);
+                        merged.spawned_calls
+                            .extend(&summary.spawned_calls);
                     }
                 }
                 return Some(merged);
@@ -2954,6 +3558,9 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 let entry = merged.get_or_insert_with(FnSummary::default);
                 entry.mutated.extend(&summary.mutated);
                 entry.calls.extend(&summary.calls);
+                entry.escaped.extend(&summary.escaped);
+                entry.sent.extend(&summary.sent);
+                entry.spawned_calls.extend(&summary.spawned_calls);
             }
         }
         merged
@@ -2968,25 +3575,77 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
     ) -> Result<(), Error> {
         for (i, arg) in args.iter().enumerate() {
             let index = i + offset;
-            if let Some(origin) = self.taint_of_expr(arg) {
+            let origin = self.identity_of_expr(arg).or_else(|| {
+                if self.mode == RaceMode::Body {
+                    None
+                } else {
+                    self.taint_of_expr(arg)
+                }
+            });
+            if let Some(origin) = &origin {
                 let writes = summary
                     .map(|s| s.mutated.contains(&index))
                     .unwrap_or(true);
                 if writes {
-                    self.report(pos, &origin)?;
+                    if self.mode == RaceMode::Body {
+                        if self.live.contains_key(origin) {
+                            return self.report_live(pos, origin);
+                        }
+                    } else {
+                        self.report(pos, origin)?;
+                    }
                 }
             }
-            // A captured function value handed to a callee that
-            // may call it (or to an unknown callee) escapes.
-            if let ExprKind::Var(name) = &arg.kind {
-                let is_fn = matches!(self.types.get(name), Some(Type::Func(..)))
-                    || self.closures.contains_key(name);
-                let may_call = summary
-                    .map(|s| s.calls.contains(&index))
-                    .unwrap_or(true);
-                if is_fn && may_call && !name.starts_with("__lambda_") {
-                    self.escape_fn_var(name, arg.pos, None)?;
+            let is_fn = matches!(
+                self.type_guess(arg),
+                Some(Type::Func(..))
+            ) || Self::path_of(arg)
+                .is_some_and(|path| self.closures.contains_key(&path))
+                || matches!(&arg.kind, ExprKind::Var(n)
+                    if n.starts_with("__lambda_"));
+            let root = Self::path_of(arg)
+                .map(|path| {
+                    path.split('.').next().unwrap_or("").to_string()
+                })
+                .unwrap_or_default();
+            if summary.is_some_and(|s| s.sent.contains(&index)) {
+                if let Some(origin) = &origin {
+                    self.mark_live(origin, "sent", None);
                 }
+                if is_fn {
+                    self.spawned_handler(arg, arg.pos)?;
+                } else if !root.is_empty() {
+                    self.spawned_stored(&root, pos)?;
+                }
+                continue;
+            }
+            if summary.is_some_and(|s| {
+                s.spawned_calls.contains(&index)
+                    || s.escaped.contains(&index)
+            }) {
+                if let Some(origin) = &origin {
+                    if !is_fn {
+                        self.mark_live(origin, "escape", None);
+                    }
+                }
+                if is_fn {
+                    self.spawned_handler_kind(arg, arg.pos, "escape")?;
+                } else if !root.is_empty() {
+                    self.spawned_stored(&root, pos)?;
+                }
+                continue;
+            }
+            // A function value handed to a callee that may
+            // call it (or to an unknown callee) escapes into
+            // that call, on this thread.
+            let may_call = summary
+                .map(|s| s.calls.contains(&index))
+                .unwrap_or(true);
+            if is_fn && may_call
+                && !matches!(&arg.kind, ExprKind::Var(n)
+                    if n.starts_with("__lambda_"))
+            {
+                self.escape_fn_expr(arg, arg.pos, None)?;
             }
         }
         Ok(())
@@ -3001,40 +3660,156 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
 
     fn block_inner(&mut self, stmts: &[Stmt]) -> Result<(), Error> {
         for stmt in stmts {
+            self.pending.clear();
             self.stmt(stmt)?;
         }
+        self.pending.clear();
         Ok(())
+    }
+
+    /// Body-mode branch state: taint, types, closures,
+    /// live and holds, merged as a may-union over branches
+    /// (an await in one branch does not join a future on
+    /// the path that skipped it).
+    fn snapshot(&self) -> RaceSnapshot {
+        (
+            self.taint.clone(),
+            self.types.clone(),
+            self.closures.clone(),
+            self.live.clone(),
+            self.holds.clone(),
+        )
+    }
+
+    fn restore(&mut self, snap: &RaceSnapshot) {
+        self.taint = snap.0.clone();
+        self.types = snap.1.clone();
+        self.closures = snap.2.clone();
+        self.live = snap.3.clone();
+        self.holds = snap.4.clone();
+    }
+
+    fn merge(&mut self, snap: RaceSnapshot) {
+        for (k, v) in snap.0 {
+            self.taint.entry(k).or_insert(v);
+        }
+        for (k, v) in snap.1 {
+            self.types.entry(k).or_insert(v);
+        }
+        for (k, v) in snap.2 {
+            self.store_binding(&k, v);
+        }
+        for (k, v) in snap.3 {
+            let entry = self.live.entry(k).or_default();
+            if entry.is_empty() || v == "sent" {
+                *entry = v;
+            }
+        }
+        for (k, v) in snap.4 {
+            let held = self.holds.entry(k).or_default();
+            for identity in v {
+                if !held.contains(&identity) {
+                    held.push(identity);
+                }
+            }
+        }
+    }
+
+    fn branch_block(
+        &mut self,
+        before: &RaceSnapshot,
+        stmts: &[Stmt],
+    ) -> Result<RaceSnapshot, Error> {
+        if self.mode == RaceMode::Body {
+            self.restore(before);
+        }
+        self.block(stmts)?;
+        Ok(self.snapshot())
+    }
+
+    fn take_pending_holds(&mut self, identity: &str) {
+        if self.mode != RaceMode::Body || self.pending.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let held = self.holds.entry(identity.to_string()).or_default();
+        for item in pending {
+            if !held.contains(&item) {
+                held.push(item);
+            }
+        }
     }
 
     fn stmt(&mut self, stmt: &Stmt) -> Result<(), Error> {
         match &stmt.kind {
             StmtKind::Let(name, annotation, e) => {
+                let binding = self.binding_of(e);
+                let identity = if self.mode == RaceMode::Body {
+                    self.identity_of_expr(e)
+                } else {
+                    None
+                };
                 self.expr_bindable(e)?;
                 let ty = annotation.clone().or_else(|| self.type_guess(e));
+                let is_fn = matches!(ty, Some(Type::Func(..)))
+                    || matches!(&e.kind, ExprKind::Var(n)
+                        if n.starts_with("__lambda_"))
+                    || Self::path_of(e).is_some_and(|path| {
+                        self.closures.contains_key(&path)
+                    });
                 self.bind(name, ty);
-                if let Some(origin) = self.taint_of_expr(e) {
+                if self.mode == RaceMode::Body {
+                    if let Some(identity) = identity {
+                        self.taint.insert(name.clone(), identity);
+                    }
+                    self.copy_subtaint(e, name);
+                    self.copy_subclosures(e, name);
+                } else if let Some(origin) = self.taint_of_expr(e) {
                     self.taint.insert(name.clone(), origin);
                     self.copy_subtaint(e, name);
+                    self.copy_subclosures(e, name);
                 }
-                if matches!(self.types.get(name), Some(Type::Func(..)))
-                    || matches!(&e.kind, ExprKind::Var(n) if n.starts_with("__lambda_"))
-                {
-                    self.closures.insert(name.clone(), self.binding_of(e));
+                if is_fn {
+                    self.closures.insert(name.clone(), binding);
                 }
+                self.store_container(name, e);
+                let identity = self
+                    .taint
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| name.clone());
+                self.take_pending_holds(&identity);
                 Ok(())
             }
             StmtKind::LetPattern(names, _, e) => {
                 self.expr(e)?;
-                let origin = self.taint_of_expr(e);
+                let origin = if self.mode == RaceMode::Body {
+                    self.identity_of_expr(e)
+                } else {
+                    self.taint_of_expr(e)
+                };
+                let stored = Self::path_of(e).and_then(|path| {
+                    self.closures.get(&format!("{path}.*")).cloned()
+                });
                 for name in names {
                     self.bind(name, None);
                     if let Some(origin) = &origin {
                         self.taint.insert(name.clone(), origin.clone());
                     }
+                    if let Some(binding) = &stored {
+                        self.closures
+                            .insert(name.clone(), binding.clone());
+                    }
                 }
                 Ok(())
             }
-            StmtKind::Assign(target, _op, e) => {
+            StmtKind::Assign(target, op, e) => {
+                let binding = self.binding_of(e);
+                let identity = if self.mode == RaceMode::Body {
+                    self.identity_of_expr(e)
+                } else {
+                    None
+                };
                 self.expr_bindable(e)?;
                 self.expr_target(target)?;
                 let Some(path) = Self::path_of(target) else {
@@ -3042,6 +3817,65 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 };
                 let root = path.split('.').next().unwrap_or("").to_string();
                 if path == root && self.bound.iter().any(|b| b == &root) {
+                    if self.mode == RaceMode::Body {
+                        let old = self
+                            .taint
+                            .get(&root)
+                            .cloned()
+                            .unwrap_or_else(|| root.clone());
+                        if op.is_some() {
+                            // Compound assignment reads and
+                            // writes the variable cell itself.
+                            if self.live.contains_key(&old) {
+                                return self
+                                    .report_live(stmt.pos, &old);
+                            }
+                            self.store_container(&root, e);
+                            return Ok(());
+                        }
+                        // Plain rebinding writes the cell: it
+                        // races with a spawn/async reader of
+                        // the variable, but not with a channel
+                        // receiver holding the old value.
+                        if self.live.get(&old).is_some_and(|kind| {
+                            kind != "sent"
+                        }) {
+                            return self.report_live(stmt.pos, &old);
+                        }
+                        self.taint.retain(|p, _| {
+                            p != &root
+                                && !p.starts_with(&format!("{root}."))
+                        });
+                        self.closures.retain(|p, _| {
+                            p != &root
+                                && !p.starts_with(&format!("{root}."))
+                        });
+                        self.next_id += 1;
+                        let fresh = format!("{root}#{}", self.next_id);
+                        self.taint.insert(root.clone(), fresh.clone());
+                        if let Some(identity) = identity {
+                            self.taint.insert(root.clone(), identity);
+                        }
+                        self.copy_subtaint(e, &root);
+                        self.copy_subclosures(e, &root);
+                        if let Some(ty) = self.type_guess(e) {
+                            self.types.insert(root.clone(), ty);
+                        }
+                        if matches!(
+                            self.types.get(&root),
+                            Some(Type::Func(..))
+                        ) {
+                            self.store_binding(&root, binding);
+                        }
+                        self.store_container(&root, e);
+                        let identity = self
+                            .taint
+                            .get(&root)
+                            .cloned()
+                            .unwrap_or(fresh);
+                        self.take_pending_holds(&identity);
+                        return Ok(());
+                    }
                     // Rebinding a local: the old alias is dropped,
                     // the new value may alias shared state again.
                     self.taint.retain(|p, _| {
@@ -3051,28 +3885,28 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                         self.taint.insert(root.clone(), origin);
                         self.copy_subtaint(e, &root);
                     }
+                    self.copy_subclosures(e, &root);
                     if let Some(ty) = self.type_guess(e) {
                         self.types.insert(root.clone(), ty);
                     }
                     if matches!(self.types.get(&root), Some(Type::Func(..)))
                         || self.closures.contains_key(&root)
                     {
-                        let binding = self.binding_of(e);
-                        let entry = self.closures.entry(root).or_default();
-                        for item in binding {
-                            if !entry.contains(&item) {
-                                entry.push(item);
-                            }
-                        }
+                        self.store_binding(&root, binding);
                     }
+                    self.store_container(&root, e);
                     return Ok(());
                 }
-                if let Some(origin) = self.taint_of_path(&path) {
+                if self.mode == RaceMode::Body {
+                    self.check_write_path(stmt.pos, &path)?;
+                } else if let Some(origin) = self.taint_of_path(&path) {
                     return self.report(stmt.pos, &origin);
                 }
-                // Storing shared state into a fresh container
-                // makes that field/entry an alias of it.
-                if path != root {
+                // Storing shared state or a handler into a
+                // container makes that field/entry an alias
+                // of it, tracked by path.
+                self.store_value(&path, e);
+                if self.mode != RaceMode::Body {
                     if let Some(origin) = self.taint_of_expr(e) {
                         self.taint.insert(path, origin);
                     }
@@ -3081,49 +3915,149 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
             }
             StmtKind::If(cond, yes, no) => {
                 self.expr(cond)?;
-                self.block(yes)?;
-                self.block(no)
+                if self.mode != RaceMode::Body {
+                    self.block(yes)?;
+                    return self.block(no);
+                }
+                let before = self.snapshot();
+                let yes_state = self.branch_block(&before, yes)?;
+                let no_state = self.branch_block(&before, no)?;
+                self.restore(&before);
+                self.merge(yes_state);
+                self.merge(no_state);
+                Ok(())
             }
             StmtKind::While(cond, body) => {
-                self.expr(cond)?;
-                self.block(body)
+                // Two passes in body mode: a write before the
+                // spawn/send in the body races with the
+                // previous iteration's worker/receiver.
+                let passes = if self.mode == RaceMode::Body
+                    && self.loop_depth < 2
+                {
+                    2
+                } else {
+                    1
+                };
+                self.loop_depth += 1;
+                let mut result = Ok(());
+                for _ in 0..passes {
+                    result = self.expr(cond)
+                        .and_then(|()| self.block(body));
+                    if result.is_err() {
+                        break;
+                    }
+                }
+                self.loop_depth -= 1;
+                result
             }
             StmtKind::For(name, source, body) => {
                 self.expr(source)?;
-                let origin = self.taint_of_expr(source);
-                let mark = self.scope_mark();
-                self.bind(name, None);
-                if let Some(origin) = origin {
-                    self.taint.insert(name.clone(), origin);
+                let origin = if self.mode == RaceMode::Body {
+                    self.identity_of_expr(source)
+                } else {
+                    self.taint_of_expr(source)
+                };
+                let passes = if self.mode == RaceMode::Body
+                    && self.loop_depth < 2
+                {
+                    2
+                } else {
+                    1
+                };
+                self.loop_depth += 1;
+                let mut result = Ok(());
+                for _ in 0..passes {
+                    let mark = self.scope_mark();
+                    self.bind(name, None);
+                    if let Some(origin) = &origin {
+                        self.taint
+                            .insert(name.clone(), origin.clone());
+                    }
+                    result = self.block_inner(body);
+                    self.scope_restore(mark);
+                    if result.is_err() {
+                        break;
+                    }
                 }
-                let result = self.block_inner(body);
-                self.scope_restore(mark);
+                self.loop_depth -= 1;
                 result
             }
             StmtKind::ForPair(first, second, source, body) => {
                 self.expr(source)?;
-                let origin = self.taint_of_expr(source);
-                let mark = self.scope_mark();
-                self.bind(first, Some(Type::Int));
-                self.bind(second, None);
-                if let Some(origin) = origin {
-                    self.taint.insert(second.clone(), origin);
+                let origin = if self.mode == RaceMode::Body {
+                    self.identity_of_expr(source)
+                } else {
+                    self.taint_of_expr(source)
+                };
+                let passes = if self.mode == RaceMode::Body
+                    && self.loop_depth < 2
+                {
+                    2
+                } else {
+                    1
+                };
+                self.loop_depth += 1;
+                let mut result = Ok(());
+                for _ in 0..passes {
+                    let mark = self.scope_mark();
+                    self.bind(first, Some(Type::Int));
+                    self.bind(second, None);
+                    if let Some(origin) = &origin {
+                        self.taint
+                            .insert(second.clone(), origin.clone());
+                    }
+                    result = self.block_inner(body);
+                    self.scope_restore(mark);
+                    if result.is_err() {
+                        break;
+                    }
                 }
-                let result = self.block_inner(body);
-                self.scope_restore(mark);
+                self.loop_depth -= 1;
                 result
             }
             StmtKind::Match(subject, cases, otherwise) => {
                 self.expr(subject)?;
+                if self.mode != RaceMode::Body {
+                    for (pattern, body) in cases {
+                        self.expr(pattern)?;
+                        self.block(body)?;
+                    }
+                    return self.block(otherwise);
+                }
+                let before = self.snapshot();
+                let mut states = Vec::new();
                 for (pattern, body) in cases {
+                    self.restore(&before);
                     self.expr(pattern)?;
                     self.block(body)?;
+                    states.push(self.snapshot());
                 }
-                self.block(otherwise)
+                states.push(self.branch_block(&before, otherwise)?);
+                self.restore(&before);
+                for state in states {
+                    self.merge(state);
+                }
+                Ok(())
             }
             StmtKind::IfLet(name, source, yes, no, _) => {
                 self.expr(source)?;
-                let origin = self.taint_of_expr(source);
+                let origin = if self.mode == RaceMode::Body {
+                    self.identity_of_expr(source)
+                } else {
+                    self.taint_of_expr(source)
+                };
+                if self.mode != RaceMode::Body {
+                    let mark = self.scope_mark();
+                    self.bind(name, None);
+                    if let Some(origin) = origin {
+                        self.taint.insert(name.clone(), origin);
+                    }
+                    let result = self.block_inner(yes);
+                    self.scope_restore(mark);
+                    result?;
+                    return self.block(no);
+                }
+                let before = self.snapshot();
                 let mark = self.scope_mark();
                 self.bind(name, None);
                 if let Some(origin) = origin {
@@ -3132,7 +4066,12 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 let result = self.block_inner(yes);
                 self.scope_restore(mark);
                 result?;
-                self.block(no)
+                let yes_state = self.snapshot();
+                let no_state = self.branch_block(&before, no)?;
+                self.restore(&before);
+                self.merge(yes_state);
+                self.merge(no_state);
+                Ok(())
             }
             StmtKind::Return(Some(e)) => {
                 if self.mode == RaceMode::Spawn {
@@ -3146,12 +4085,28 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
             StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => Ok(()),
             StmtKind::Expr(e) | StmtKind::Throw(e) => self.expr(e),
             StmtKind::TryCatch(body, name, ty, catch_body, finally_body) => {
+                if self.mode != RaceMode::Body {
+                    self.block(body)?;
+                    let mark = self.scope_mark();
+                    self.bind(name, ty.clone());
+                    let result = self.block_inner(catch_body);
+                    self.scope_restore(mark);
+                    result?;
+                    return self.block(finally_body);
+                }
+                let before = self.snapshot();
                 self.block(body)?;
+                let try_state = self.snapshot();
+                self.restore(&before);
                 let mark = self.scope_mark();
                 self.bind(name, ty.clone());
                 let result = self.block_inner(catch_body);
                 self.scope_restore(mark);
                 result?;
+                let catch_state = self.snapshot();
+                self.restore(&before);
+                self.merge(try_state);
+                self.merge(catch_state);
                 self.block(finally_body)
             }
             StmtKind::Provide(_, body) => self.block(body),
@@ -3174,6 +4129,24 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
         }
     }
 
+    fn copy_subclosures(&mut self, e: &Expr, name: &str) {
+        let Some(path) = Self::path_of(e) else {
+            return;
+        };
+        let prefix = format!("{path}.");
+        let extra: Vec<(String, Vec<Option<String>>)> = self
+            .closures
+            .iter()
+            .filter(|(p, _)| p.starts_with(&prefix))
+            .map(|(p, b)| {
+                (format!("{name}{}", &p[path.len()..]), b.clone())
+            })
+            .collect();
+        for (p, b) in extra {
+            self.store_binding(&p, b);
+        }
+    }
+
     /// Walk an expression in a position where a lambda or
     /// function value is merely bound or returned, not yet run.
     fn expr_bindable(&mut self, e: &Expr) -> Result<(), Error> {
@@ -3183,7 +4156,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 if self.closures.contains_key(name)
                     || matches!(self.types.get(name), Some(Type::Func(..))) =>
             {
-                Ok(())
+                self.check_read(e.pos, e)
             }
             _ => self.expr(e),
         }
@@ -3202,6 +4175,37 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
         }
     }
 
+    fn await_join(&mut self, inner: &Expr) {
+        if self.mode != RaceMode::Body {
+            return;
+        }
+        // await spawn(...) / await async_call(): the pending
+        // identities are joined immediately.
+        let mut joined = std::mem::take(&mut self.pending);
+        if let Some(path) = Self::path_of(inner) {
+            let identity = self
+                .taint_of_path(&path)
+                .unwrap_or_else(|| {
+                    path.split('.').next().unwrap_or("").to_string()
+                });
+            if let Some(held) = self.holds.remove(&identity) {
+                joined.extend(held);
+            }
+        }
+        for identity in joined {
+            let still_held = self
+                .holds
+                .values()
+                .any(|held| held.contains(&identity));
+            if !still_held
+                && self.live.get(&identity).map(String::as_str)
+                    != Some("sent")
+            {
+                self.live.remove(&identity);
+            }
+        }
+    }
+
     fn expr(&mut self, e: &Expr) -> Result<(), Error> {
         match &e.kind {
             ExprKind::Var(name) if name.starts_with("__lambda_") => {
@@ -3209,6 +4213,21 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 // call, or any other use may run on this thread
                 // or another; walk it in this context.
                 self.walk_lambda(name, e.pos, None)
+            }
+            ExprKind::Var(name) => {
+                if self.mode == RaceMode::Summary
+                    && self.in_spawn > 0
+                {
+                    if let Some(origin) = self.taint.get(name) {
+                        if let Some(index) = origin
+                            .strip_prefix('#')
+                            .and_then(|n| n.parse::<usize>().ok())
+                        {
+                            self.marked_escaped.insert(index);
+                        }
+                    }
+                }
+                self.check_read(e.pos, e)
             }
             ExprKind::Call(name, args) => self.call(e.pos, name, args),
             ExprKind::CallExpr(callee, args) => {
@@ -3226,52 +4245,78 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                         self.escape_fn_var(name, e.pos, Some(args))
                     }
                     _ => {
-                        self.expr(callee)?;
-                        // Calling a function value stored in
-                        // shared state may run a closure that
-                        // writes its captures. In summary mode
-                        // that alone does not write the parameter
-                        // (a router dispatching to its handler
-                        // only reads it); tainted arguments are
+                        // A handler stored in a container, or
+                        // any other computed function value:
+                        // known bindings are walked like a
+                        // closure variable; unknown ones are
+                        // rejected inside spawn, and in body
+                        // mode while another thread may run.
+                        // In summary mode calling a stored
+                        // handler alone does not write the
+                        // container parameter (a router
+                        // dispatching to its handler only
+                        // reads it); tainted arguments are
                         // handled by check_call_args below.
-                        if self.mode == RaceMode::Spawn {
-                            if let Some(origin) = self.taint_of_expr(callee) {
-                                self.report(e.pos, &origin)?;
-                            }
-                        }
+                        self.expr(callee)?;
                         for arg in args {
                             self.expr(arg)?;
+                        }
+                        let known = Self::path_of(callee)
+                            .is_some_and(|path| {
+                                self.closures.contains_key(&path)
+                            });
+                        if known {
+                            self.escape_fn_expr(
+                                callee,
+                                e.pos,
+                                Some(args),
+                            )?;
+                        } else if self.mode == RaceMode::Spawn {
+                            if let Some(origin) =
+                                self.taint_of_expr(callee)
+                            {
+                                self.report(e.pos, &origin)?;
+                            } else {
+                                let root = Self::path_of(callee)
+                                    .map(|path| {
+                                        path.split('.')
+                                            .next()
+                                            .unwrap_or("handler")
+                                            .to_string()
+                                    })
+                                    .unwrap_or_else(|| {
+                                        "handler".to_string()
+                                    });
+                                self.report_unknown_fn(e.pos, &root)?;
+                            }
+                        } else if self.mode == RaceMode::Body {
+                            let root = Self::path_of(callee)
+                                .map(|path| {
+                                    path.split('.')
+                                        .next()
+                                        .unwrap_or("handler")
+                                        .to_string()
+                                })
+                                .unwrap_or_else(|| {
+                                    "handler".to_string()
+                                });
+                            self.report_unknown_fn(e.pos, &root)?;
                         }
                         self.check_call_args(e.pos, None, args, 0)
                     }
                 }
             }
             ExprKind::MethodCall(object, method, args, _) => {
-                self.expr(object)?;
-                for arg in args {
-                    self.expr(arg)?;
-                }
-                let receiver_ty = Self::path_of(object)
-                    .and_then(|p| self.type_of_path(&p))
-                    .or_else(|| self.type_guess(object));
-                let summary = self.method_summary(receiver_ty.as_ref(), method);
-                if let Some(origin) = self.taint_of_expr(object) {
-                    let exempt = receiver_ty
-                        .as_ref()
-                        .is_some_and(is_channel_or_future);
-                    if !exempt {
-                        match &summary {
-                            Some(s) if !s.mutated.contains(&0) => {}
-                            _ => self.report(e.pos, &origin)?,
-                        }
-                    }
-                }
-                self.check_call_args(e.pos, summary.as_ref(), args, 1)
+                self.method_call(e.pos, object, method, args)
             }
             ExprKind::Comprehension(proj, name, source, pred)
             | ExprKind::Reduce(_, proj, name, source, pred) => {
                 self.expr(source)?;
-                let origin = self.taint_of_expr(source);
+                let origin = if self.mode == RaceMode::Body {
+                    self.identity_of_expr(source)
+                } else {
+                    self.taint_of_expr(source)
+                };
                 let mark = self.scope_mark();
                 self.bind(name, None);
                 if let Some(origin) = origin {
@@ -3324,16 +4369,256 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 }
                 Ok(())
             }
+            ExprKind::Await(inner) => {
+                self.expr(inner)?;
+                self.await_join(inner);
+                Ok(())
+            }
             ExprKind::Unary(_, a)
             | ExprKind::Field(a, _)
             | ExprKind::OptField(a, _)
             | ExprKind::Spread(a)
             | ExprKind::Try(a)
-            | ExprKind::Await(a)
             | ExprKind::Move(a)
             | ExprKind::Borrow(a) => self.expr(a),
             _ => Ok(()),
         }
+    }
+
+    fn method_call(
+        &mut self,
+        pos: usize,
+        object: &Expr,
+        method: &str,
+        args: &[Expr],
+    ) -> Result<(), Error> {
+        let receiver_ty = Self::path_of(object)
+            .and_then(|p| self.type_of_path(&p))
+            .or_else(|| self.type_guess(object));
+        let is_channel = receiver_ty
+            .as_ref()
+            .is_some_and(|ty| {
+                matches!(ty, Type::Record(name)
+                    if split_mangled(name).is_some_and(|(base, _)| {
+                        base == "Channel"
+                    }))
+            });
+        self.expr(object)?;
+        for arg in args {
+            self.expr(arg)?;
+        }
+        // Channel send transfers the value: the receiver may
+        // read and write it, and a sent handler may run on
+        // the receiving thread.
+        if is_channel && method == "send" {
+            if let Some(arg) = args.first() {
+                let is_fn = matches!(
+                    self.type_guess(arg),
+                    Some(Type::Func(..))
+                ) || Self::path_of(arg).is_some_and(|path| {
+                    self.closures.contains_key(&path)
+                }) || matches!(&arg.kind, ExprKind::Var(n)
+                    if n.starts_with("__lambda_"));
+                if is_fn {
+                    self.spawned_handler(arg, arg.pos)?;
+                } else {
+                    if let Some(identity) = self.identity_of_expr(arg)
+                    {
+                        self.mark_live(&identity, "sent", None);
+                    } else if self.mode == RaceMode::Summary {
+                        if let Some(origin) = self.taint_of_expr(arg) {
+                            self.mark_live(&origin, "sent", None);
+                        }
+                    }
+                    if let Some(path) = Self::path_of(arg) {
+                        let root =
+                            path.split('.').next().unwrap_or("");
+                        self.spawned_stored(root, pos)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let record_base = match &receiver_ty {
+            Some(Type::Record(name)) => split_mangled(name)
+                .map(|(base, _)| base.to_string())
+                .unwrap_or_else(|| name.clone()),
+            _ => String::new(),
+        };
+        let root = Self::path_of(object)
+            .map(|path| {
+                path.split('.').next().unwrap_or("").to_string()
+            })
+            .unwrap_or_default();
+        // HTTP router: add stores a handler by path; serve
+        // runs stored handlers on server threads (writing a
+        // capture is rejected, like spawn); dispatch runs
+        // them on this thread.
+        if record_base == "HttpRouter" && method == "add" {
+            if let Some(handler) = args.last() {
+                if !root.is_empty() {
+                    let binding = self.binding_of(handler);
+                    self.store_binding(&format!("{root}.*"), binding);
+                }
+            }
+            return Ok(());
+        }
+        if record_base == "HttpRouter" && method == "serve" {
+            let paths: Vec<String> = self
+                .closures
+                .keys()
+                .filter(|path| {
+                    path.starts_with(&format!("{root}."))
+                })
+                .cloned()
+                .collect();
+            for path in paths {
+                if let Some(bindings) =
+                    self.closures.get(&path).cloned()
+                {
+                    for binding in bindings {
+                        if let Some(fname) = binding {
+                            if fname.starts_with("__lambda_") {
+                                let var = Expr {
+                                    pos,
+                                    kind: ExprKind::Var(fname),
+                                };
+                                self.spawned_handler_kind(
+                                    &var, pos, "serve",
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if record_base == "HttpRouter" && method == "dispatch" {
+            let paths: Vec<String> = self
+                .closures
+                .keys()
+                .filter(|path| {
+                    path.starts_with(&format!("{root}."))
+                })
+                .cloned()
+                .collect();
+            for path in paths {
+                if let Some(bindings) =
+                    self.closures.get(&path).cloned()
+                {
+                    for binding in bindings {
+                        if let Some(fname) = binding {
+                            if fname.starts_with("__lambda_") {
+                                self.walk_lambda(&fname, pos, None)?;
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let summary = self.method_summary(receiver_ty.as_ref(), method);
+        let origin = self.identity_of_expr(object).or_else(|| {
+            if self.mode == RaceMode::Body {
+                None
+            } else {
+                self.taint_of_expr(object)
+            }
+        });
+        if let Some(origin) = &origin {
+            let exempt = receiver_ty
+                .as_ref()
+                .is_some_and(is_channel_or_future);
+            if !exempt {
+                let writes = summary
+                    .as_ref()
+                    .map(|s| s.mutated.contains(&0))
+                    .unwrap_or(true);
+                if writes {
+                    if self.mode == RaceMode::Body {
+                        if self.live.contains_key(origin) {
+                            return self.report_live(pos, origin);
+                        }
+                    } else {
+                        self.report(pos, origin)?;
+                    }
+                }
+                if summary
+                    .as_ref()
+                    .is_some_and(|s| s.sent.contains(&0))
+                {
+                    self.mark_live(origin, "sent", None);
+                    if !root.is_empty() {
+                        self.spawned_stored(&root, pos)?;
+                    }
+                } else if summary.as_ref().is_some_and(|s| {
+                    s.escaped.contains(&0)
+                        || s.spawned_calls.contains(&0)
+                }) {
+                    self.mark_live(origin, "escape", None);
+                    if !root.is_empty() {
+                        self.spawned_stored(&root, pos)?;
+                    }
+                }
+            }
+        }
+        self.check_call_args(pos, summary.as_ref(), args, 1)
+    }
+
+    fn spawn_call(
+        &mut self,
+        pos: usize,
+        args: &[Expr],
+    ) -> Result<(), Error> {
+        let Some(arg) = args.first() else {
+            return Ok(());
+        };
+        if self.mode == RaceMode::Spawn {
+            // The inner spawn site is checked on its own
+            // when the enclosing body is checked.
+            return Ok(());
+        }
+        self.check_read(arg.pos, arg)?;
+        for binding in self.binding_of(arg) {
+            match binding {
+                Some(fname) if fname.starts_with("__lambda_") => {
+                    // Captures stay live until the spawn
+                    // future is awaited.
+                    if let Some(captures) =
+                        self.ctx.captures.get(&fname).cloned()
+                    {
+                        for (capture, ty) in &captures {
+                            if is_channel_or_future(ty) {
+                                continue;
+                            }
+                            let identity = self
+                                .taint
+                                .get(capture)
+                                .cloned()
+                                .unwrap_or_else(|| capture.clone());
+                            self.mark_live(&identity, "spawn", None);
+                            self.spawned_stored(capture, pos)?;
+                        }
+                    }
+                    if self.mode == RaceMode::Summary {
+                        self.in_spawn += 1;
+                        let result =
+                            self.walk_lambda(&fname, pos, None);
+                        self.in_spawn -= 1;
+                        result?;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    if self.mode == RaceMode::Summary {
+                        self.spawned_handler(arg, arg.pos)?;
+                    } else {
+                        return Err(race_unknown_error(arg.pos));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn call(&mut self, pos: usize, name: &str, args: &[Expr]) -> Result<(), Error> {
@@ -3341,24 +4626,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
             || self.taint.contains_key(name)
             || self.closures.contains_key(name);
         if name == "spawn" && !is_local_fn {
-            if self.mode == RaceMode::Summary {
-                // A spawned closure writing a parameter is a
-                // write through that parameter.
-                if let Some(arg) = args.first() {
-                    match &arg.kind {
-                        ExprKind::Var(fname) if fname.starts_with("__lambda_") => {
-                            return self.walk_lambda(fname, pos, None);
-                        }
-                        ExprKind::Var(fname) => {
-                            return self.escape_fn_var(fname, pos, None);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            // In spawn mode the inner spawn site is checked on
-            // its own when the enclosing body is checked.
-            return Ok(());
+            return self.spawn_call(pos, args);
         }
         if is_local_fn
             && !self.ctx.ids.contains_key(name)
@@ -3369,11 +4637,67 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
             }
             return self.escape_fn_var(name, pos, Some(args));
         }
+        // Serving entry points run their handler on server
+        // threads: writing a capture is rejected like spawn.
+        if (name == "http_serve" || name == "ws_serve")
+            && args.len() > 1
+        {
+            for arg in args {
+                self.expr(arg)?;
+            }
+            self.spawned_handler_kind(&args[1], args[1].pos, "serve")?;
+            let summary = self.summary_of(name);
+            return self.check_call_args(
+                pos,
+                summary.as_ref(),
+                args,
+                0,
+            );
+        }
         if let Some(summary) = self.summary_of(name) {
             for arg in args {
                 self.expr(arg)?;
             }
-            return self.check_call_args(pos, Some(&summary), args, 0);
+            self.check_call_args(pos, Some(&summary), args, 0)?;
+            // An async function runs on a worker thread:
+            // shareable arguments stay live until its future
+            // is awaited, and a handler it calls runs there.
+            let is_async = self
+                .ctx
+                .ids
+                .get(name)
+                .is_some_and(|&i| self.ctx.program[i].is_async);
+            if is_async {
+                for (i, arg) in args.iter().enumerate() {
+                    let is_fn = matches!(
+                        self.type_guess(arg),
+                        Some(Type::Func(..))
+                    ) || Self::path_of(arg).is_some_and(|path| {
+                        self.closures.contains_key(&path)
+                    }) || matches!(&arg.kind, ExprKind::Var(n)
+                        if n.starts_with("__lambda_"));
+                    if is_fn && summary.calls.contains(&i) {
+                        self.spawned_handler_kind(
+                            arg, arg.pos, "async",
+                        )?;
+                    } else if let Some(identity) =
+                        self.identity_of_expr(arg)
+                    {
+                        self.mark_live(&identity, "async", None);
+                        if let Some(path) = Self::path_of(arg) {
+                            let root =
+                                path.split('.').next().unwrap_or("");
+                            self.spawned_stored(root, pos)?;
+                        }
+                    } else if self.mode == RaceMode::Summary {
+                        if let Some(origin) = self.taint_of_expr(arg)
+                        {
+                            self.mark_live(&origin, "async", None);
+                        }
+                    }
+                }
+            }
+            return Ok(());
         }
         if builtin(name) || self.ctx.ids.contains_key(name) {
             for arg in args {
@@ -3385,18 +4709,34 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                     | "ptr_write_int" | "ptr_write_byte" | "ptr_write_ptr"
                     | "ptr_write_float"
             ) {
-                if let Some(origin) = args.first().and_then(|a| self.taint_of_expr(a))
+                if let Some(origin) =
+                    args.first().and_then(|a| {
+                        self.identity_of_expr(a).or_else(|| {
+                            if self.mode == RaceMode::Body {
+                                None
+                            } else {
+                                self.taint_of_expr(a)
+                            }
+                        })
+                    })
                 {
-                    self.report(pos, &origin)?;
+                    if self.mode == RaceMode::Body {
+                        if self.live.contains_key(&origin) {
+                            return self.report_live(pos, &origin);
+                        }
+                    } else {
+                        self.report(pos, &origin)?;
+                    }
                 }
             }
-            // A captured function value passed to a builtin or
-            // std function may be called by it.
+            // A function value passed to a builtin or std
+            // function may be called by it.
             return self.check_call_args(
                 pos,
                 Some(&FnSummary {
                     mutated: Default::default(),
                     calls: (0..args.len()).collect(),
+                    ..Default::default()
                 }),
                 args,
                 0,
@@ -3416,6 +4756,10 @@ fn compute_summaries(
     records: &HashMap<&str, &RecordDecl>,
 ) -> HashMap<String, FnSummary> {
     let no_captures: HashMap<String, Vec<(String, Type)>> = HashMap::new();
+    let no_closure_env: HashMap<
+        String,
+        HashMap<String, Vec<Option<String>>>,
+    > = HashMap::new();
     let mut summaries: HashMap<String, FnSummary> = program
         .iter()
         .map(|f| (f.name.clone(), FnSummary::default()))
@@ -3429,19 +4773,11 @@ fn compute_summaries(
                 records,
                 summaries: &summaries,
                 captures: &no_captures,
+                closure_env: &no_closure_env,
             };
-            let mut walk = RaceWalk {
-                ctx: &ctx,
-                mode: RaceMode::Summary,
-                taint: HashMap::new(),
-                bound: Vec::new(),
-                types: HashMap::new(),
-                closures: HashMap::new(),
-                params: f.args.iter().map(|(n, _)| n.clone()).collect(),
-                marked_mutated: Default::default(),
-                marked_calls: Default::default(),
-                visiting: Vec::new(),
-            };
+            let mut walk = RaceWalk::new(&ctx, RaceMode::Summary);
+            walk.params =
+                f.args.iter().map(|(n, _)| n.clone()).collect();
             for (i, (name, ty)) in f.args.iter().enumerate() {
                 let ty = if f.variadic && i + 1 == f.args.len() {
                     Type::Array(Box::new(ty.clone()))
@@ -3459,13 +4795,32 @@ fn compute_summaries(
             let _ = walk.block(&f.body);
             let marked_mutated = walk.marked_mutated.clone();
             let marked_calls = walk.marked_calls.clone();
+            let marked_escaped = walk.marked_escaped.clone();
+            let marked_sent = walk.marked_sent.clone();
+            let marked_spawned = walk.marked_spawned_calls.clone();
             drop(walk);
             drop(ctx);
             let entry = summaries.entry(f.name.clone()).or_default();
-            let before = (entry.mutated.len(), entry.calls.len());
+            let before = (
+                entry.mutated.len(),
+                entry.calls.len(),
+                entry.escaped.len(),
+                entry.sent.len(),
+                entry.spawned_calls.len(),
+            );
             entry.mutated.extend(marked_mutated);
             entry.calls.extend(marked_calls);
-            if (entry.mutated.len(), entry.calls.len()) != before {
+            entry.escaped.extend(marked_escaped);
+            entry.sent.extend(marked_sent);
+            entry.spawned_calls.extend(marked_spawned);
+            let after = (
+                entry.mutated.len(),
+                entry.calls.len(),
+                entry.escaped.len(),
+                entry.sent.len(),
+                entry.spawned_calls.len(),
+            );
+            if after != before {
                 changed = true;
             }
         }
@@ -3474,6 +4829,60 @@ fn compute_summaries(
         }
     }
     summaries
+}
+
+/// Whole-body data-race pass: enclosing-thread writes
+/// while a spawn/async reader may run, stored handlers
+/// later called or spawned, and values used after being
+/// sent through a channel. Runs after ordinary body
+/// checking, so every program it sees is otherwise valid;
+/// generic templates are skipped (their concrete clones
+/// are walked), as are std: library bodies.
+fn race_body_check(
+    program: &[Function],
+    ids: &HashMap<&str, usize>,
+    records: &HashMap<&str, &RecordDecl>,
+    summaries: &HashMap<String, FnSummary>,
+    captures: &HashMap<String, Vec<(String, Type)>>,
+    closure_env: &HashMap<String, HashMap<String, Vec<Option<String>>>>,
+    exempt: &std::collections::HashSet<String>,
+) -> Result<(), Error> {
+    let ctx = RaceCtx {
+        program,
+        ids,
+        records,
+        summaries,
+        captures,
+        closure_env,
+    };
+    for f in program {
+        if !f.type_params.is_empty() || exempt.contains(&f.name) {
+            continue;
+        }
+        let mut walk = RaceWalk::new(&ctx, RaceMode::Body);
+        if let Some(env) = closure_env.get(&f.name) {
+            walk.closures = env.clone();
+        }
+        if let Some(caps) = captures.get(&f.name) {
+            for (name, ty) in caps {
+                walk.taint.insert(name.clone(), name.clone());
+                walk.types.insert(name.clone(), ty.clone());
+            }
+        }
+        for (i, (name, ty)) in f.args.iter().enumerate() {
+            let ty = if f.variadic && i + 1 == f.args.len() {
+                Type::Array(Box::new(ty.clone()))
+            } else {
+                ty.clone()
+            };
+            walk.bind(name, Some(ty.clone()));
+            if matches!(ty, Type::Func(..)) {
+                walk.closures.insert(name.clone(), vec![None]);
+            }
+        }
+        walk.block(&f.body)?;
+    }
+    Ok(())
 }
 
 // Visit calls inside arguments, conditions and nested blocks as well as direct calls.
@@ -3982,7 +5391,9 @@ impl<'a> Body<'a, '_> {
             ));
         }
         self.locals.insert(name.to_string(), ty);
-        self.closure_vars.remove(name);
+        self.closure_vars.retain(|path, _| {
+            path != name && !path.starts_with(&format!("{name}."))
+        });
         self.moved.remove(name);
         self.maybe_moved.remove(name);
         self.clear_alias(name);
@@ -4095,7 +5506,9 @@ impl<'a> Body<'a, '_> {
     /// later binding of the same name starts alive.
     fn expire(&mut self, name: &str) {
         self.locals.remove(name);
-        self.closure_vars.remove(name);
+        self.closure_vars.retain(|path, _| {
+            path != name && !path.starts_with(&format!("{name}."))
+        });
         self.moved.remove(name);
         self.maybe_moved.remove(name);
         self.clear_alias(name);
@@ -4349,6 +5762,29 @@ impl<'a> Body<'a, '_> {
                         let binding = self.fn_binding_of(e);
                         self.closure_vars.insert(name.clone(), binding);
                     }
+                    self.store_closure_container(name, e);
+                    if let Some(source) = RaceWalk::path_of(e) {
+                        let prefix = format!("{source}.");
+                        let extra: Vec<_> = self
+                            .closure_vars
+                            .iter()
+                            .filter(|(path, _)| {
+                                path.starts_with(&prefix)
+                            })
+                            .map(|(path, binding)| {
+                                (
+                                    format!(
+                                        "{name}{}",
+                                        &path[source.len()..]
+                                    ),
+                                    binding.clone(),
+                                )
+                            })
+                            .collect();
+                        for (path, binding) in extra {
+                            self.store_closure_binding(&path, binding);
+                        }
+                    }
                     names.push(name.as_str());
                 }
                 StmtKind::Assign(target, op, e) => {
@@ -4385,14 +5821,9 @@ impl<'a> Body<'a, '_> {
                         self.clear_alias(&name);
                         if matches!(ty, Type::Func(..)) {
                             let binding = self.fn_binding_of(e);
-                            let entry =
-                                self.closure_vars.entry(name.clone()).or_default();
-                            for item in binding {
-                                if !entry.contains(&item) {
-                                    entry.push(item);
-                                }
-                            }
+                            self.store_closure_binding(&name, binding);
                         }
+                        self.store_closure_container(&name, e);
                         self.moved.remove(&name);
                         self.maybe_moved.remove(&name);
                         if !is_copy_type(&ty) {
@@ -4406,6 +5837,11 @@ impl<'a> Body<'a, '_> {
                             None => {
                                 let got = self.value_expected(e, Some(&ty))?;
                                 self.expect(e.pos, "assignment", &ty, got.clone())?;
+                                if let Some(path) =
+                                    RaceWalk::path_of(target)
+                                {
+                                    self.store_closure_value(&path, e);
+                                }
                             }
                             Some(op) => {
                                 let got = self.value(e)?;
@@ -5609,6 +7045,19 @@ impl<'a> Body<'a, '_> {
                 } else {
                     self.call_user(e.pos, i, args, Some(object))?
                 };
+                if record == "HttpRouter" && method == "add" {
+                    if let (Some(path), Some(handler)) =
+                        (RaceWalk::path_of(object), args.last())
+                    {
+                        let root =
+                            path.split('.').next().unwrap_or("");
+                        let binding = self.fn_binding_of(handler);
+                        self.store_closure_binding(
+                            &format!("{root}.*"),
+                            binding,
+                        );
+                    }
+                }
                 if wrap_optional {
                     if ret == Void {
                         return Err(Error::new(e.pos, "E212", "optional method call cannot return void"));
@@ -5640,38 +7089,114 @@ impl<'a> Body<'a, '_> {
                 .get(name)
                 .cloned()
                 .unwrap_or_else(|| vec![None]),
-            _ => vec![None],
+            _ => match RaceWalk::path_of(e) {
+                Some(path) => self
+                    .closure_vars
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| vec![None]),
+                None => vec![None],
+            },
         }
+    }
+
+    fn store_closure_binding(
+        &mut self,
+        path: &str,
+        binding: Vec<Option<String>>,
+    ) {
+        let entry =
+            self.closure_vars.entry(path.to_string()).or_default();
+        for item in binding {
+            if !entry.contains(&item) {
+                entry.push(item);
+            }
+        }
+    }
+
+    /// Track handlers stored inside a container literal
+    /// bound to `path`, by path ("jobs.*", "h.cb"), so a
+    /// later spawn/call of the stored handler is checked
+    /// like a plain closure variable.
+    fn store_closure_container(&mut self, path: &str, e: &Expr) {
+        match &e.kind {
+            ExprKind::Record(_, fields) => {
+                for (field, value) in fields {
+                    self.store_closure_value(
+                        &format!("{path}.{field}"),
+                        value,
+                    );
+                }
+            }
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                for item in items {
+                    self.store_closure_value(
+                        &format!("{path}.*"),
+                        item,
+                    );
+                }
+            }
+            ExprKind::Map(entries) => {
+                for (_, value) in entries {
+                    self.store_closure_value(
+                        &format!("{path}.*"),
+                        value,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn store_closure_value(&mut self, path: &str, e: &Expr) {
+        let ty = self
+            .types
+            .expr
+            .get(&(self.current_fn.to_string(), e.pos));
+        if matches!(ty, Some(Type::Func(..)))
+            || matches!(&e.kind, ExprKind::Var(n)
+                if n.starts_with("__lambda_"))
+            || RaceWalk::path_of(e)
+                .is_some_and(|p| self.closure_vars.contains_key(&p))
+        {
+            let binding = self.fn_binding_of(e);
+            self.store_closure_binding(path, binding);
+        }
+        self.store_closure_container(path, e);
     }
 
     /// Reject a spawn closure that writes a captured variable.
     fn check_spawn_race(&mut self, pos: usize, arg: &Expr) -> Result<(), Error> {
-        let ExprKind::Var(name) = &arg.kind else {
+        let _ = pos;
+        if let ExprKind::Var(name) = &arg.kind {
+            if name.starts_with("__lambda_") {
+                return self.check_spawn_lambda(name);
+            }
+            if !self.locals.contains_key(name.as_str())
+                && self.ids.contains_key(name.as_str())
+            {
+                return Ok(());
+            }
+        }
+        // A closure variable or a handler stored in a
+        // container: every lambda it may hold is checked.
+        let Some(path) = RaceWalk::path_of(arg) else {
             return Err(race_unknown_error(arg.pos));
         };
-        if name.starts_with("__lambda_") {
-            return self.check_spawn_lambda(name);
-        }
-        if self.locals.contains_key(name.as_str()) {
-            let Some(bindings) = self.closure_vars.get(name).cloned() else {
-                return Err(race_unknown_error(arg.pos));
-            };
-            for binding in bindings {
-                match binding {
-                    Some(fname) if fname.starts_with("__lambda_") => {
-                        self.check_spawn_lambda(&fname)?;
-                    }
-                    Some(_) => {}
-                    None => return Err(race_unknown_error(arg.pos)),
+        let Some(bindings) = self.closure_vars.get(&path).cloned()
+        else {
+            return Err(race_unknown_error(arg.pos));
+        };
+        for binding in bindings {
+            match binding {
+                Some(fname) if fname.starts_with("__lambda_") => {
+                    self.check_spawn_lambda(&fname)?;
                 }
+                Some(_) => {}
+                None => return Err(race_unknown_error(arg.pos)),
             }
-            return Ok(());
         }
-        if self.ids.contains_key(name.as_str()) {
-            return Ok(());
-        }
-        let _ = pos;
-        Err(race_unknown_error(arg.pos))
+        Ok(())
     }
 
     fn check_spawn_lambda(&mut self, lambda_name: &str) -> Result<(), Error> {
@@ -5696,19 +7221,11 @@ impl<'a> Body<'a, '_> {
             records: self.records,
             summaries: self.summaries,
             captures: &self.types.captures,
+            closure_env: &self.types.closure_env,
         };
-        let mut walk = RaceWalk {
-            ctx: &ctx,
-            mode: RaceMode::Spawn,
-            taint: HashMap::new(),
-            bound: Vec::new(),
-            types: HashMap::new(),
-            closures: self.closure_vars.clone(),
-            params: Vec::new(),
-            marked_mutated: Default::default(),
-            marked_calls: Default::default(),
-            visiting: vec![lambda_name.to_string()],
-        };
+        let mut walk = RaceWalk::new(&ctx, RaceMode::Spawn);
+        walk.closures = self.closure_vars.clone();
+        walk.visiting = vec![lambda_name.to_string()];
         for (name, ty) in &capture_types {
             walk.taint.insert(name.clone(), name.clone());
             walk.types.insert(name.clone(), ty.clone());

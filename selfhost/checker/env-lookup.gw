@@ -111,7 +111,71 @@ fn fn_binding_of(c: Checker, node: Node) -> str {
         let binding = race_env_closure(c, name)
         if binding != "" { return binding }
     }
+    let path = race_path(node)
+    if path != "" && map_has(c.path_closures, path) {
+        return c.path_closures[path]
+    }
     return "?"
+}
+
+// Stored-handler tracking for the main checker, mirroring
+// race-check.gw path bindings: union into c.path_closures.
+fn path_closure_store(c: Checker, path: str,
+    binding: str) -> void {
+    if binding == "" { return }
+    if map_has(c.path_closures, path) {
+        let merged = c.path_closures[path]
+        for part in split(binding, ";") {
+            if !(part in split(merged, ";")) {
+                merged = merged + ";" + part
+            }
+        }
+        c.path_closures[path] = merged
+    } else {
+        c.path_closures[path] = binding
+    }
+}
+
+fn path_closure_store_value(c: Checker, path: str,
+    node: Node) -> void {
+    if node.kind == "record-lit" {
+        for kid in node.kids {
+            if len(kid.kids) > 0 {
+                path_closure_store_value(c,
+                    path + "." + header_rest(kid), kid.kids[0])
+            }
+        }
+        return
+    }
+    if node.kind == "array" || node.kind == "tuple" {
+        for kid in node.kids {
+            path_closure_store_value(c, path + ".*", kid)
+        }
+        return
+    }
+    if node.kind == "map" {
+        for kid in node.kids {
+            if len(kid.kids) > 1 {
+                path_closure_store_value(c, path + ".*",
+                    kid.kids[1])
+            }
+        }
+        return
+    }
+    let source = race_path(node)
+    if source != "" {
+        for key in map_keys(c.path_closures) {
+            if starts_with(key, source + ".") {
+                path_closure_store(c,
+                    path + substr(key, len(source), len(key)),
+                    c.path_closures[key])
+            }
+        }
+    }
+    let binding = fn_binding_of(c, node)
+    if binding != "?" {
+        path_closure_store(c, path, binding)
+    }
 }
 
 fn remove_name(names: [str], name: str) -> [str] {
