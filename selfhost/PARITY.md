@@ -1,5 +1,23 @@
 # Self-hosting parity inventory
 
+Measured 2026-12-31 on the 1.8.7 tree (the 1.8.6 release
+`662aa61` plus lane gw188-parser `9881df1`, based on the
+1.8.5 tree, merged clean as `ea29320`): the related suites
+pass in parallel on the merged tree. `cargo test` passes
+157 tests. `sh selfhost/check.sh` passes (lexer ok; parser
+152 files byte-identical to `gw ast`, 5 broken files
+rejected the same; checker parse diagnostics match
+`gw check` exactly; checker 381 cases agree; emit corpus
+and emitter fixed point as in 1.8.6 below).
+`sh selfhost/check-driver.sh` passes (26 cases) and
+`sh selfhost/check-tools.sh` passes (fmt/pkg corpora, LSP
+diagnostics 235/235). The seed was refreshed once from the
+merged tree, so its provenance commit is the merge commit
+`ea29320`; seed C is 5,031,632 bytes, 799,347 gzipped, and
+the candidate re-emits itself byte-identically. Suites not
+rerun for this small release keep their 1.8.6 measurement
+below.
+
 Measured 2026-12-31 on the merged 1.8.6 tree (the 1.8.5
 release `36fd26e` plus eight lanes based on 1.8.3 `f015150`:
 gw186-p1 data-race E233, gw186-p3 scheduler reactor,
@@ -66,7 +84,7 @@ or stripping. The lane records that fed earlier merges
 follow.
 
 Lane gw188-parser record (2026-12-31, base `36fd26e`, the
-1.8.5 tree; not merged, not released, seed not refreshed):
+1.8.5 tree; merged and released in 1.8.7, seed refreshed once at release):
 checker.gw parse failures print the Rust diagnostic line
 exactly (`path:line:column E_PARSE message`, code-point
 columns; `E_LEX` for lexical failures and `E_MAIN` for
