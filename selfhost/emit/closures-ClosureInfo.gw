@@ -466,53 +466,43 @@ fn result_err_type(ty: str) -> str {
 }
 
 fn is_builtin_name(name: str) -> bool {
-    return name == "print" || name == "len" || name == "append" ||
-        name == "sort" || name == "reverse" || name == "join" ||
-        name == "split" || name == "sum" || name == "min" ||
-        name == "max" || name == "abs" || name == "str" ||
-        name == "int" || name == "float" || name == "contains" ||
-        name == "starts_with" || name == "ends_with" ||
-        name == "is_none" || name == "range" || name == "ok" ||
-        name == "err" || name == "unwrap_or" ||
-        name == "spawn" || name == "channel" || name == "args" ||
-        name == "write" || name == "read_file" ||
-        name == "write_file" || name == "append_file" ||
-        name == "is_file" || name == "is_dir" || name == "exists" ||
-        name == "index_of" || name == "replace" || name == "repeat" ||
-        name == "trim" || name == "upper" || name == "lower" ||
-        name == "chr" || name == "ord" || name == "path_join" ||
-        name == "path_dirname" || name == "path_basename" ||
-        name == "path_clean" || name == "map_has" ||
-        name == "map_get" || name == "map_keys" ||
-        name == "map_values" || name == "map_merge" ||
-        name == "substr" || name == "starts" || name == "ends" ||
-        name == "ptr_null" || name == "ptr_alloc" ||
-        name == "ptr_free" || name == "ptr_from_int" ||
-        name == "ptr_to_int" || name == "ptr_is_null" ||
-        name == "ptr_read_int" || name == "ptr_write_int" ||
-        name == "ptr_read_byte" || name == "ptr_write_byte" ||
-        name == "ptr_read_ptr" || name == "ptr_write_ptr" ||
-        name == "ptr_read_float" || name == "ptr_write_float" ||
-        name == "str_ptr" || name == "ptr_str" ||
-        name == "sleep_ms" || name == "yield_now" ||
-        name == "select_recv" || name == "now" ||
-        name == "now_ms" ||
-        name == "wall_ms" || name == "env" || name == "env_get" ||
-        name == "cwd" || name == "exit" || name == "bytes" ||
-        name == "slice" || name == "concat" ||
-        name == "array_index" || name == "count_substr" ||
-        name == "cumsum" || name == "map_clear" ||
-        name == "map_del" || name == "parse_int_try" ||
-        name == "parse_float_try" ||
-        name == "path_is_absolute" || name == "delete_file" ||
-        name == "rename_file" || name == "run_cmd" ||
-        name == "run_cmd_input" || name == "split_ws" ||
-        name == "trim_start" || name == "trim_end" ||
-        name == "write_str" || name == "sqrt" || name == "hex" ||
-        name == "unhex" || name == "queue_new" ||
-        name == "arena_mark" || name == "arena_reset" ||
-        name == "arena_used" || name == "gc_collect" ||
-        name == "gc_stats" || name == "gc_set_threshold"
+    // A list, not an || chain: the chain outgrew the parser
+    // expression-depth limit once the json_* family joined.
+    return name in [
+        "print", "len", "append", "sort",
+        "reverse", "join", "split", "sum",
+        "min", "max", "abs", "str",
+        "int", "float", "contains", "starts_with",
+        "ends_with", "is_none", "range", "ok",
+        "err", "unwrap_or", "spawn", "channel",
+        "args", "write", "read_file", "write_file",
+        "append_file", "is_file", "is_dir", "exists",
+        "index_of", "replace", "repeat", "trim",
+        "upper", "lower", "chr", "ord",
+        "path_join", "path_dirname", "path_basename", "path_clean",
+        "map_has", "map_get", "map_keys", "map_values",
+        "map_merge", "substr", "starts", "ends",
+        "ptr_null", "ptr_alloc", "ptr_free", "ptr_from_int",
+        "ptr_to_int", "ptr_is_null", "ptr_read_int", "ptr_write_int",
+        "ptr_read_byte", "ptr_write_byte", "ptr_read_ptr", "ptr_write_ptr",
+        "ptr_read_float", "ptr_write_float", "str_ptr", "ptr_str",
+        "sleep_ms", "yield_now", "select_recv", "now",
+        "now_ms", "wall_ms", "env", "env_get",
+        "cwd", "exit", "bytes", "slice",
+        "concat", "array_index", "count_substr", "cumsum",
+        "map_clear", "map_del", "parse_int_try", "parse_float_try",
+        "path_is_absolute", "delete_file", "rename_file", "run_cmd",
+        "run_cmd_input", "split_ws", "trim_start", "trim_end",
+        "write_str", "sqrt", "hex", "unhex",
+        "queue_new", "arena_mark", "arena_reset", "arena_used",
+        "gc_collect", "gc_stats", "gc_set_threshold", "https_request",
+        "json_escape", "json_stringify", "json_parse", "json_get",
+        "json_at", "json_keys", "json_len", "json_kind",
+        "json_valid", "json_null", "json_bool", "json_int",
+        "json_float", "json_str", "json_array", "json_object",
+        "json_push", "json_set", "json_as_str_or", "json_as_int_or",
+        "json_as_float_or", "json_as_bool_or", "json_get_str", "json_get_int",
+        "json_get_float", "json_get_bool"]
 }
 
 fn contains_str(xs: [str], want: str) -> bool {

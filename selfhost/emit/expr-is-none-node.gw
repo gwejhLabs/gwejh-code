@@ -561,6 +561,7 @@ if map_has(ctx.externs, name) {
         if name == "crc32" { return "int" }
         if name == "date_parts" { return "[int]" }
         if name == "parse_date" { return "int?" }
+        if name == "https_request" { return "str!" }
         if name == "tcp_connect" || name == "tcp_connect_timeout" ||
             name == "tcp_listen" || name == "tcp_accept" ||
             name == "tcp_send" || name == "tcp_poll" ||

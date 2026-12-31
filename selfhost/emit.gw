@@ -28,7 +28,10 @@
 // clock builtins, inferred return types for functions declared
 // without one, file and pkg: imports (through .gw-packages,
 // searched upward), std: imports (math, path, text, color, xml,
-// queue, plus the inline source modules in emit/std-sources.gw),
+// queue, https, time, uuid, base32, jsonpath, plus the inline
+// source modules in emit/std-sources.gw and emit/std-extra.gw;
+// https_request runs over a dlopened OpenSSL with certificate
+// and hostname verification always on),
 // subprocess run_cmd/run_cmd_input (no shell, captured
 // output), variadic parameters and spread, record destructuring,
 // format(), the full dynamic regex family (pattern, text,
@@ -137,6 +140,8 @@ import "emit/closures-closure-typedef.gw"
 import "emit/objects-emit-match.gw"
 import "emit/objects-ffi-callback-error.gw"
 import "emit/std-sources.gw"
+import "emit/std-extra.gw"
+import "emit/stmt-c-header-https.gw"
 import "emit/objects-emit-queue-literal.gw"
 import "emit/objects-field-entry-type.gw"
 import "emit/objects-validate-declarations.gw"

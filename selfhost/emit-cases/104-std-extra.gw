@@ -1,0 +1,38 @@
+// std:https, std:time, std:uuid, std:base32, and std:jsonpath
+// inline sources in the emitter (the last std: modules used by
+// examples/*.gw). Deterministic only: the https calls fail
+// validation before any network use; the live TLS path is
+// measured by selfhost/measure-parity.sh against a local
+// fixture. A json_* builtin inside a closure must not be read
+// as a closure capture.
+import "std:https"
+import "std:time"
+import "std:uuid"
+import "std:base32"
+import "std:jsonpath"
+
+let bad_url = https_get("http://localhost/", 1000, 1000)
+if ok text = bad_url { print("unexpected", text) } else { print(bad_url) }
+let bad_timeout = https_post("https://localhost/", "x", "text/plain", 0, 1000)
+if ok text = bad_timeout { print("unexpected", text) } else { print(bad_timeout) }
+
+let monday = parse_date("2026-12-28 09:00:00") ?? 0
+print(time_days_between(monday, time_add_days(monday, 5)), time_is_weekend(monday))
+
+let id = uuid_new()
+print(uuid_valid(id), substr(id, 14, 15), uuid_valid(uuid_nil()), uuid_nil())
+
+print(base32_encode(bytes("foobar")), base32_encode(bytes("f")))
+let decoded = base32_decode("MZXW6YTBOI======")
+print(len(decoded), str(decoded[0]))
+print(len(base32_decode("not base32!")))
+
+let doc = "{\"shop\":{\"name\":\"Gwejh\",\"stock\":[3,7],\"open\":true}}"
+print(jsonpath_str(doc, "$.shop.name", "?"), jsonpath_int(doc, "$.shop.stock[1]", -1),
+      jsonpath_bool(doc, "$.shop.open", false), jsonpath_exists(doc, "$.shop.address"))
+print(jsonpath_float(doc, "$.shop.stock[0]", -1.0))
+
+let render = fn(body: str) -> str {
+    return "{\"echo\":" + json_escape(body) + "}"
+}
+print(render("hi"))

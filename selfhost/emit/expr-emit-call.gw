@@ -692,6 +692,25 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return "gw_read_bytes(" +
             emit_expr(node.kids[0], ctx) + ")"
     }
+    if name == "https_request" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 6)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" ||
+            node_type(node.kids[2], ctx) != "str" ||
+            node_type(node.kids[3], ctx) != "str" ||
+            node_type(node.kids[4], ctx) != "int" ||
+            node_type(node.kids[5], ctx) != "int" {
+            return emit_fail("https_request needs str, str, str, " +
+                "str, int, int")
+        }
+        return "gw_https_request(" +
+            emit_expr_want(node.kids[0], ctx, "str") + ", " +
+            emit_expr_want(node.kids[1], ctx, "str") + ", " +
+            emit_expr_want(node.kids[2], ctx, "str") + ", " +
+            emit_expr_want(node.kids[3], ctx, "str") + ", " +
+            emit_expr_want(node.kids[4], ctx, "int") + ", " +
+            emit_expr_want(node.kids[5], ctx, "int") + ")"
+    }
     if starts_with(name, "tcp_") &&
         !map_has(ctx.fn_rets, name) {
         if name == "tcp_connect_timeout" {
@@ -952,12 +971,28 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                 "i" : jwant == "float" ? "f" : "b"
             let tmp = fresh(ctx, "j")
             let fb = fresh(ctx, "jf")
+            // Numeric coercion matches native gc_json_as_*_or:
+            // an int Json reads as float, and a finite in-range
+            // float Json truncates to int; anything else is the
+            // fallback.
+            let conv = tmp + "->kind == " + str(kind) + " ? " +
+                tmp + "->" + field + " : " + fb
+            if jwant == "float" {
+                conv = tmp + "->kind == 3 ? " + tmp + "->f : " +
+                    tmp + "->kind == 2 ? (double)" + tmp + "->i : " + fb
+            }
+            if jwant == "int" {
+                conv = tmp + "->kind == 2 ? " + tmp + "->i : " +
+                    tmp + "->kind == 3 && isfinite(" + tmp + "->f) && " +
+                    tmp + "->f >= -9223372036854775808.0 && " +
+                    tmp + "->f < 9223372036854775808.0 ? " +
+                    "(long long)" + tmp + "->f : " + fb
+            }
             return "({ GwJson *" + tmp + " = " +
                 emit_expr_want(node.kids[0], ctx, "Json") +
                 "; " + decl_of(jwant, fb, ctx) + " = " +
                 emit_expr_want(node.kids[1], ctx, jwant) +
-                "; " + tmp + "->kind == " + str(kind) + " ? " +
-                tmp + "->" + field + " : " + fb + "; })"
+                "; " + conv + "; })"
         }
         return emit_fail("builtin " + name + " not supported")
     }
