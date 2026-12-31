@@ -93,6 +93,7 @@ record Checker {
     fn_nodes: {str: Node},
     inst_queue: [str],
     inst_done: {str: str},
+    inst_bytes: int,
     subst_params: [str],
     subst_args: [str],
     inst_depth: int,
@@ -509,6 +510,19 @@ fn record_instantiation(c: Checker, name: str,
         args = append(args, arg)
         key += "\t" + param + "=" + arg
     }
+    // Convergence guard (shared limits in parselib.gw): a
+    // growing generic reaches this queue with ever deeper
+    // or ever larger type arguments -- [T] nesting, {str: T},
+    // Box[T], T?, mutual recursion, or a tuple type whose
+    // text doubles per level -- and is refused here, in the
+    // checker, before any clone check or emitter expansion.
+    for arg in args {
+        if len(arg) > generic_type_byte_limit()
+            || generic_type_depth(arg) >
+                generic_type_depth_limit() {
+            check_fail(c, generic_convergence_message())
+        }
+    }
     if map_has(c.inst_done, key) { return "" }
     for queued in c.inst_queue {
         let parts = split(queued, "\t")
@@ -549,6 +563,10 @@ fn record_instantiation(c: Checker, name: str,
                 label += "[" + join(own_args, ",") + "]"
             }
         }
+    }
+    c.inst_bytes += len(key) + len(label)
+    if c.inst_bytes > generic_checker_byte_limit() {
+        check_fail(c, generic_convergence_message())
     }
     c.inst_queue = append(c.inst_queue, name + "\t" + label
         + "\t" + str(c.inst_depth + 1) + substr(key, len(name),

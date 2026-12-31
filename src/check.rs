@@ -2,6 +2,66 @@ use crate::syntax::*;
 use std::collections::HashMap;
 use std::fmt;
 
+/// Generic instantiation convergence bounds, mirrored by the
+/// self-hosted checker/emitters (parselib.gw): at most 64
+/// monomorphization rounds, nested type depth 48 (the
+/// parser depth limit), one type argument at most 4096
+/// bytes of type text, and a bounded program size, so a
+/// recursively growing generic (wrap[T](x) calling
+/// wrap([x]), or a record field naming Box[[T]])
+/// refuses with E216 instead of expanding until memory
+/// runs out. The C emitter only ever sees the
+/// monomorphized program this checker produced, and every
+/// Rust emit path checks first, so the bound lives here.
+const GENERIC_ROUND_LIMIT: usize = 64;
+const GENERIC_TYPE_DEPTH_LIMIT: usize = 48;
+const GENERIC_TYPE_BYTE_LIMIT: usize = 4096;
+const GENERIC_PROGRAM_LIMIT: usize = 4096;
+
+fn generic_convergence_error(pos: usize) -> Error {
+    Error::new(
+        pos,
+        "E216",
+        "generic instantiation did not converge (recursive generic call with growing types?)",
+    )
+}
+
+/// Nested depth of a type: containers and generic record
+/// arguments count one level each.
+fn type_depth(ty: &Type) -> usize {
+    match ty {
+        Type::Array(inner) | Type::Map(inner) | Type::Optional(inner) | Type::Ptr(inner) => {
+            1 + type_depth(inner)
+        }
+        Type::Tuple(items) => 1 + items.iter().map(type_depth).max().unwrap_or(0),
+        Type::Func(params, ret) => {
+            1 + params
+                .iter()
+                .map(type_depth)
+                .chain(std::iter::once(type_depth(ret)))
+                .max()
+                .unwrap_or(0)
+        }
+        Type::Result(ok, err) => 1 + type_depth(ok).max(type_depth(err)),
+        Type::Record(name) => match split_mangled(name) {
+            Some((_, args)) => 1 + args.iter().map(type_depth).max().unwrap_or(0),
+            None => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// Whether concrete type arguments stay inside the
+/// convergence bounds. The byte bound is what stops a
+/// tuple-expanding generic, whose depth grows by one per
+/// level while its type text doubles.
+fn generic_args_converge(args: &[Type]) -> bool {
+    args.iter().all(|arg| {
+        type_depth(arg) <= GENERIC_TYPE_DEPTH_LIMIT
+            && arg.to_string().len() <= GENERIC_TYPE_BYTE_LIMIT
+    })
+}
+
 #[derive(Debug, Default)]
 pub struct Types {
     pub expr: HashMap<(String, usize), Type>,
@@ -454,7 +514,7 @@ pub fn check_with_options(
     let mut program: Vec<Function> = program.to_vec();
     let mut decls: Vec<RecordDecl> = decls.to_vec();
     expand_inheritance(&mut program, &mut decls)?;
-    for _ in 0..64 {
+    for _ in 0..GENERIC_ROUND_LIMIT {
         while expand_generic_records(&mut program, &mut decls)? {}
         let mut types = check_once(&program, &decls, enum_decls, const_decls, extern_decls, options)?;
         if types.generic_calls.is_empty() {
@@ -481,6 +541,9 @@ pub fn check_with_options(
             rewrite_generic_calls(&mut f.body, &name, &types.generic_calls);
         }
         for (template, args) in &types.generic_insts {
+            if !generic_args_converge(args) {
+                return Err(generic_convergence_error(0));
+            }
             let mangled = mangle(template, args);
             if program.iter().any(|f| f.name == mangled) {
                 continue;
@@ -499,19 +562,11 @@ pub fn check_with_options(
             clone.type_params = Vec::new();
             program.push(clone);
         }
-        if program.len() > 4096 {
-            return Err(Error::new(
-                0,
-                "E216",
-                "generic instantiation did not converge (recursive generic call with growing types?)",
-            ));
+        if program.len() > GENERIC_PROGRAM_LIMIT {
+            return Err(generic_convergence_error(0));
         }
     }
-    Err(Error::new(
-        0,
-        "E216",
-        "generic instantiation did not converge (recursive generic call with growing types?)",
-    ))
+    Err(generic_convergence_error(0))
 }
 
 // ---- Generics by monomorphization ----
@@ -1068,6 +1123,19 @@ fn expand_generic_records(
                     args.len()
                 ),
             ));
+        }
+        // A field naming a growing instantiation of its own
+        // record (Box[T] { v: Box[[T]] }) would otherwise
+        // expand forever in the caller's while loop: each
+        // round adds one nesting level, so the depth bound
+        // is the convergence check, with the program size
+        // bound for branching growth.
+        if !generic_args_converge(&args)
+            || candidate.len() > GENERIC_TYPE_BYTE_LIMIT
+            || decls.len() >= GENERIC_PROGRAM_LIMIT
+            || program.len() >= GENERIC_PROGRAM_LIMIT
+        {
+            return Err(generic_convergence_error(template.pos));
         }
         let mut map: HashMap<String, Type> = template
             .type_params
@@ -5989,6 +6057,9 @@ impl<'a> Body<'a, '_> {
         if f.is_async {
             self.check_async_race(pos, f, args, self_arg)?;
         }
+        if !generic_args_converge(&type_args) {
+            return Err(generic_convergence_error(pos));
+        }
         let rewrite = match method {
             Some(method) => mangle(method, &type_args),
             None => mangle(&f.name, &type_args),
@@ -6842,6 +6913,40 @@ mod tests {
     fn rejects_strict(source: &str, code: &str) {
         let err = checked_strict(source).expect_err(source);
         assert_eq!(err.code, code, "{source}: {err:?}");
+    }
+
+    #[test]
+    fn expanding_generics_do_not_converge() {
+        // A recursive generic call with growing types, and a
+        // record field naming a growing instantiation of its
+        // own record: both refuse with E216 instead of
+        // expanding until memory runs out.
+        rejects(
+            "fn wrap[T](x: T) -> void { wrap([x]) } wrap(1)",
+            "E216",
+        );
+        rejects(
+            "record Box[T] { v: Box[[T]] } fn f(b: Box[int]) -> int = 1 print(1)",
+            "E216",
+        );
+        // Tuple expansion is bounded even earlier: the
+        // tuple-in-tuple ban (E203) refuses the second
+        // level, before the byte bound would. The byte
+        // bound stays as defence in depth for type text
+        // that grows without nesting (record fields).
+        rejects(
+            "fn f[T](x: T) -> void { f((x, x)) } f(1)",
+            "E203",
+        );
+        rejects(
+            "fn f[T](x: T) -> void { f({\"a\": x}) } f(1)",
+            "E216",
+        );
+        // Deep but finite nesting still checks.
+        checked(
+            "fn wrap[T](x: T) -> [T] = [x] print(wrap(wrap(wrap(wrap(1)))))",
+        )
+        .unwrap();
     }
 
     #[test]

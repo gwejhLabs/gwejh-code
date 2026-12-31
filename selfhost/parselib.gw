@@ -25,6 +25,78 @@ import "lexlib.gw"
 // text dump ignores it; the checker reports it on errors.
 record Node { kind: str, text: str, kids: [Node], raw: str, pos: int }
 
+// Generic instantiation convergence, shared by the checker
+// and both emitters so the bound and the diagnostic cannot
+// drift apart: the checker caps the instantiation chain at
+// 64 (the Rust monomorphizer rounds in src/check.rs) and
+// the nested type depth at 48 (the Rust parser depth
+// limit, MAX_DEPTH in src/syntax.rs); the emitters cap the
+// nested type depth of one instantiation at 20, the
+// instantiation count at 128, and the total registry
+// key/name bytes at 16384. The emitter depth is tighter
+// than the checker's because per-level helper generation
+// makes deep types far more expensive to emit than to
+// check: at depth 48 an expanding generic allocated
+// hundreds of megabytes before refusing, at 20 it refuses
+// in well under a second. A recursively growing generic
+// (wrap[T](x) calling wrap([x])) hits one of these and
+// refuses with the E216 message below instead of expanding
+// until memory runs out.
+fn generic_instantiation_limit() -> int { return 64 }
+
+fn generic_type_depth_limit() -> int { return 48 }
+
+fn generic_emit_type_depth_limit() -> int { return 20 }
+
+fn generic_instantiation_count_limit() -> int { return 128 }
+
+fn generic_registry_byte_limit() -> int { return 16384 }
+
+// One type argument's text size, and the checker's total
+// queued instantiation bytes. Depth alone does not bound
+// a tuple-expanding generic (f[T](x) calling f((x, x))):
+// the depth grows by one per level while the type text
+// doubles, so size is the convergence bound there.
+fn generic_type_byte_limit() -> int { return 4096 }
+
+fn generic_checker_byte_limit() -> int { return 262144 }
+
+fn generic_convergence_message() -> str {
+    return "generic instantiation did not converge "
+        + "(recursive generic call with growing types?)"
+}
+
+// Nested depth of a type text: the deepest bracket nesting
+// ([T], (A, B), {str: T}, Box[T], fn(T) -> U) plus the
+// longest run of optional/result suffixes (T?, T!), which
+// grow a type without brackets. An approximation is fine:
+// this is a resource guard, not a type rule.
+fn generic_type_depth(text: str) -> int {
+    let depth = 0
+    let deepest = 0
+    let suffix = 0
+    let longest_suffix = 0
+    for i in range(len(text)) {
+        let ch = substr(text, i, i + 1)
+        if ch == "[" || ch == "(" || ch == "{" {
+            depth += 1
+            if depth > deepest { deepest = depth }
+            suffix = 0
+        } else if ch == "]" || ch == ")" || ch == "}" {
+            depth -= 1
+            suffix = 0
+        } else if ch == "?" || ch == "!" {
+            suffix += 1
+            if suffix > longest_suffix {
+                longest_suffix = suffix
+            }
+        } else {
+            suffix = 0
+        }
+    }
+    return deepest + longest_suffix
+}
+
 record Parser {
     toks: [Token],
     i: int,

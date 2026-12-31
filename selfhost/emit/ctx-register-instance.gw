@@ -15,9 +15,25 @@ import "../parselib.gw"
 // every queued function/method exactly once.
 fn register_instance(mono: Mono, key: str, preferred: str) -> str {
     if map_has(mono.seen, key) { return mono.seen[key] }
-    if len(mono.queue) >= 128 {
-        return emit_fail("too many generic instantiations (limit 128)")
+    // Convergence guard, the emitter side of the checker
+    // E216 bound (shared limits and message in parselib.gw):
+    // a recursively growing generic registers ever deeper
+    // and longer types, so cap the nested type depth, the
+    // instantiation count, and the total registry bytes
+    // before queueing another one. This is the chokepoint
+    // every emit path passes through, checked or not.
+    if generic_type_depth(key) >
+            generic_emit_type_depth_limit()
+        || len(key) > generic_type_byte_limit()
+        || contains(key, "??")
+        || len(mono.queue) >=
+            generic_instantiation_count_limit()
+        || mono.registry_bytes + len(key) + len(preferred) >
+            generic_registry_byte_limit() {
+        return emit_fail("E216 " +
+            generic_convergence_message())
     }
+    mono.registry_bytes += len(key) + len(preferred)
     let name = preferred
     while map_has(mono.used, name) { name = name + "_x" }
     mono.used[name] = "1"

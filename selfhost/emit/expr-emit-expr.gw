@@ -11,7 +11,161 @@ fn emit_expr(node: Node, ctx: EmitCtx) -> str {
     return emit_expr_want(node, ctx, "")
 }
 
+// Operator group for a left-deep binary chain that can be
+// emitted iteratively: same-precedence left-associative
+// operators only, so the flattened C keeps the tree's
+// meaning. Shifts (masked per node), equality (eq_code),
+// in, and ?? stay on the recursive path.
+fn binary_chain_group(op: str) -> str {
+    if op == "+" || op == "-" { return "add" }
+    if op == "*" || op == "/" || op == "%" { return "mul" }
+    if op == "&&" || op == "||" || op == "<" || op == ">"
+        || op == "<=" || op == ">=" || op == "&"
+        || op == "|" || op == "^" {
+        return op
+    }
+    return ""
+}
+
+fn binary_chain_fn(op: str, ty: str) -> str {
+    if ty == "int" {
+        if op == "+" { return "gw_iadd" }
+        if op == "-" { return "gw_isub" }
+        if op == "*" { return "gw_imul" }
+        if op == "/" { return "gw_idiv" }
+        if op == "%" { return "gw_imod" }
+    }
+    if ty == "float" && op == "%" { return "gw_fmod" }
+    if ty == "str" && op == "+" { return "gw_concat" }
+    if ty == "bytes" && op == "+" { return "gw_bytes_concat" }
+    return ""
+}
+
+// Emit a long left-deep scalar binary chain (1 + 1 + ...)
+// iteratively, or "" when the recursive path should handle
+// it. The recursive path re-infers the left subtree's type
+// and re-scans it for calls at every level and recopies
+// the accumulated C string per level, which is quadratic
+// in time and allocated bytes; here each operand is typed,
+// scanned, and emitted once and the C is joined from a
+// parts list once, so emit stays linear in the chain
+// length. Call operands are sequenced into temporaries in
+// order first, as emit_binary does, so evaluation order
+// is preserved. Short chains keep the recursive path and
+// its exact C shape.
+fn emit_binary_chain(node: Node, ctx: EmitCtx,
+want: str) -> str {
+    let group = binary_chain_group(node_rest(node))
+    if group == "" { return "" }
+    let operands: [Node] = []
+    let ops: [str] = []
+    let cur = node
+    while cur.kind == "binary" && len(cur.kids) == 2
+        && binary_chain_group(node_rest(cur)) == group {
+        operands = append(operands, cur.kids[1])
+        ops = append(ops, node_rest(cur))
+        cur = cur.kids[0]
+    }
+    if len(operands) < 7 { return "" }
+    if len(operands) > 100000 {
+        return emit_fail("expression chain too long (limit "
+            + "100000 terms)")
+    }
+    // operands/ops were collected right to left; the
+    // leftmost operand is cur. Reverse both in place by
+    // building the forward lists once.
+    let fwd_operands: [Node] = [cur]
+    let fwd_ops: [str] = []
+    let i = len(operands) - 1
+    while i >= 0 {
+        fwd_operands = append(fwd_operands, operands[i])
+        fwd_ops = append(fwd_ops, ops[i])
+        i -= 1
+    }
+    let ty = node_type(fwd_operands[0], ctx)
+    let logical = group == "&&" || group == "||"
+    let comparison = group == "<" || group == ">"
+        || group == "<=" || group == ">="
+    let bitwise = group == "&" || group == "|"
+        || group == "^"
+    if logical && ty != "bool" { return "" }
+    if comparison && ty != "int" && ty != "float" {
+        return ""
+    }
+    if bitwise && ty != "int" { return "" }
+    if !logical && !comparison && !bitwise
+        && ty != "int" && ty != "float" && ty != "str"
+        && ty != "bytes" {
+        return ""
+    }
+    if (ty == "str" || ty == "bytes") && group != "add" {
+        return ""
+    }
+    let result_ty = logical || comparison ? "bool" : ty
+    if want != "" && want != result_ty { return "" }
+    let codes: [str] = []
+    let any_call = false
+    for operand in fwd_operands {
+        let oty = node_type(operand, ctx)
+        if oty != ty {
+            return emit_fail("operator " + fwd_ops[0]
+                + " for " + ty + " and " + oty)
+        }
+        if contains_call(operand) { any_call = true }
+        codes = append(codes, emit_expr_want(operand, ctx, ty))
+    }
+    // All-call form (gw_iadd(gw_iadd(a, b), c)) or all-raw
+    // form ((a + b + c)); a mix (float * with %) keeps the
+    // recursive path.
+    let call_form = binary_chain_fn(fwd_ops[0], ty) != ""
+    for op in fwd_ops {
+        if (binary_chain_fn(op, ty) != "") != call_form {
+            return ""
+        }
+    }
+    let parts: [str] = []
+    let values: [str] = []
+    if any_call {
+        parts = append(parts, "({ ")
+        for code in codes {
+            let tmp = fresh(ctx, "a")
+            parts = append(parts, decl_of(ty, tmp, ctx)
+                + " = " + code + "; ")
+            values = append(values, tmp)
+        }
+    } else {
+        values = codes
+    }
+    if call_form {
+        let j = len(fwd_ops) - 1
+        while j >= 0 {
+            parts = append(parts,
+                binary_chain_fn(fwd_ops[j], ty) + "(")
+            j -= 1
+        }
+        parts = append(parts, values[0])
+        for k in range(len(fwd_ops)) {
+            parts = append(parts, ", " + values[k + 1] + ")")
+        }
+    } else {
+        parts = append(parts, "(")
+        for k in range(len(values)) {
+            if k > 0 {
+                parts = append(parts, " " + fwd_ops[k - 1]
+                    + " ")
+            }
+            parts = append(parts, bitwise
+                ? "(" + values[k] + ")" : values[k])
+        }
+        parts = append(parts, ")")
+    }
+    if any_call { parts = append(parts, "; })") }
+    return join(parts, "")
+}
+
 fn emit_binary(node: Node, ctx: EmitCtx, want: str) -> str {
+    let chained = emit_binary_chain(node, ctx, want)
+    if chained != "" { return chained }
     let left = node.kids[0]
     let right = node.kids[1]
     let lt0 = node_type(left, ctx)
