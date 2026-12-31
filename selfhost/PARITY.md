@@ -1,67 +1,69 @@
 # Self-hosting parity inventory
 
-Measured 2026-12-31 on the merged 1.8.3 tree (the 1.8.2
-release `3228306` plus lane gw183-a emitter `14f25e1` and
-lane gw183-b Wasm `8e0e09a`, both based on 1.8.1, merged
-cleanly, plus the 1.8.3 version bump, one integration fix
-renaming three `opt_ty` locals in the emitter that shadowed
-the checker's `opt_ty` function in the unified gwc.gw, and
-one seed refresh in the same commit as the source changes
-it embeds, so the seed provenance commit recorded in
-`selfhost/seed/README.md` is the merge parent `023feeb`):
-all nine suites pass in parallel in separate clones.
-`make test` passes 140 tests. `sh selfhost/check.sh`
-passes (lexer ok; parser 151 files byte-identical to
-`gw ast`, 5 broken files rejected the same; checker 315
-cases agree with `gw check`; emit corpus 122 positive
+Measured 2026-12-31 on the merged 1.8.6 tree (the 1.8.5
+release `36fd26e` plus eight lanes based on 1.8.3 `f015150`:
+gw186-p1 data-race E233, gw186-p3 scheduler reactor,
+gw187-checker, gw187-emit, gw187-wasm thread, gw187-payload,
+gw187-seed xplat, gw187-speed; integration fixes unioned the
+alias/strict checker with the loop-frame and pure-effects
+rules, adapted the race check to the snapshot environment
+(no globals map), renumbered colliding emit cases 89-92 and
+wasm cases 50-53, retired the wasm reject assert/exit cases
+(now supported), and aligned a few diagnostic positions and
+the pure-plus-effects reading between the Rust and
+self-hosted checkers; the seed was refreshed once from the
+merged tree, so its provenance commit is the merge parent
+`38cf317`): all suites pass in parallel in separate clones.
+`cargo test` passes 157 tests. `sh selfhost/check.sh`
+passes (lexer ok; parser 152 files byte-identical to
+`gw ast`, 5 broken files rejected the same; checker 381
+cases agree with `gw check`; emit corpus 131 positive
 cases match `gw run` byte for byte, 33 negative cases
 rejected clearly; emitter fixed point stage2.c ==
-stage3.c at 2,528,047 bytes, stage1.c matching as well,
+stage3.c at 2,668,213 bytes, stage1.c matching as well,
 stage-3 probes 4/4). `sh selfhost/check-wasm.sh` passes
-(14 cases match `gw wasm` byte for byte, 33 superset
-cases match `gw run`, 1 host-throw case caught in-module,
-3 rejected clearly: `args`, `env_has`, printing a `ptr`).
-`sh selfhost/check-tools.sh` passes (fmt/pkg corpora, LSP
-diagnostics 191/191). `sh selfhost/check-driver.sh`
-passes (26 cases). `sh selfhost/check-gwc.sh` reaches the
-unified fixed point (4,603,839 bytes). `sh
-selfhost/check-payload.sh` passes on a seed-built gwc:
-one embedded gwc file alone in an empty directory runs,
-builds, and `--static`-builds the fixture at 12503 with
-failing cc shims (embedded file 4,502,847 bytes:
-1,870,408 base + 2,632,375 gzipped payload archive +
-64-byte footer; static, no PT_INTERP, concurrent first
-extractions included), and the companion/named/cc
-fallbacks, `GW_NO_PAYLOAD`, explicit-CC, and
-extern-library cases behave as documented; re-embedding
-is byte-identical. `make seed-check` passes (seed C
-4,603,839 bytes, 731,042 gzipped, fixed point,
-self-build, fixture 12503, no Rust invoked).
+(14 cases match `gw wasm` byte for byte, 39 superset
+cases match `gw run`, 2 host-throw cases caught in-module,
+2 host exit/assert cases match `gw run` exit codes, 2
+rejected clearly). `sh selfhost/check-tools.sh` passes
+(fmt/pkg corpora, LSP diagnostics 235/235).
+`sh selfhost/check-driver.sh` passes (26 cases).
+`sh selfhost/check-gwc.sh` reaches the unified fixed
+point (5,023,331 bytes). `sh selfhost/check-native.sh`
+passes (bootstrap without Rust, release, cache, runtime
+marker). `sh selfhost/check-seed-xplat.sh` passes (Linux
+branch compiled and ran natively; the macOS/Windows
+branches are compiled and run against stub APIs, not on
+real runners). `sh selfhost/check-payload.sh` passes on a
+seed-built gwc: one embedded gwc file alone builds and
+runs with no system cc, the payload cache is verified
+against its MANIFEST.sha256 on every use, and the
+companion/named/cc fallbacks and static musl results
+behave as documented. `make seed-check` passes (seed C
+5,023,132 bytes, 797,767 gzipped, fixed point,
+self-build, fixture verified, no Rust invoked).
 `GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh`
 measures emitter pass=44 reject=0 wrong=0 skip=5 of 44
-measured examples and checker agree=49 disagree=0. The
-three emitter rejects named in 1.8.2 are closed
-(non-scalar spawn returns, non-scalar channel elements,
-optional-function map values), and Wasm takes async and
-defaulted functions as values, `env_get` as a host
-import, and host builtins inside lambdas. Still a subset,
-not 100% self-hosting: async generic functions, futures
-and channels nested in record fields or containers, and
-`channel[void]` reject clearly in the emitter; the
-embedded payload is an appended archive extracted to a
-cache, not a compiler linked into gwc like the Rust `gw`
-payload (libtcc would still need the musl headers and
-archives as files, and tcc_* externs would break the
-cc-only seed build and payload self-build; the extraction
-cache is instead verified against the payload
-MANIFEST.sha256 on every use and re-extracted when it
-fails); a plain gwc still needs a companion payload or a
-system cc; payload builds get no optimization, section
-garbage collection, or stripping; the seed/payload path
-is proven on Linux x86-64 only; a serve+client pair in
-one Wasm program needs a second thread (shared-memory
-redesign). The 1.8.2 measurement and the lane records
-that fed this merge follow.
+measured examples and checker agree=49 disagree=0.
+Spawn/async data races are rejected at compile time
+(E233) by both checkers, std:http/std:ws serve on the
+M:N cooperative scheduler reactor, Wasm spawn runs on a
+second host thread over shared memory (a serve+client
+pair in one program runs), and throw/catch carries boxed
+payloads of any supported type. Still a subset, not
+100% self-hosting: the Rust `gw` remains the stage-0
+bootstrap and the release/CI binary source (the seed
+path is proven on Linux x86-64 only; macOS/Windows seed
+branches are guarded and stub-tested, not runner-proven,
+and Windows is frontend-only); Wasm async calls still
+run eagerly on the calling thread and its assert message
+omits the native file:line R011 prefix; the embedded
+payload is an appended archive extracted to a verified
+cache, not a compiler linked into gwc, a plain gwc still
+needs a companion payload or a system cc, and payload
+builds get no optimization, section garbage collection,
+or stripping. The lane records that fed earlier merges
+follow.
 
 Lane gw185-a record (2026-12-31, base `f015150`, the 1.8.3
 tree; not merged, not released, seed not refreshed):

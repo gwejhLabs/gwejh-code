@@ -302,6 +302,9 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
                 if words[wi] == "extends" && wi + 1 < len(words) {
                     let sup = strip_generic(words[wi + 1])
                     if sup in chain {
+                        // Rust reports the record whose parent
+                        // closes the cycle, not the walk start.
+                        c.err_pos = current.pos
                         check_fail(c, "record '"
                             + chain[len(chain) - 1]
                             + "' inheritance cycle through '"
@@ -668,6 +671,8 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
                             c.fns[record_name + "." + method],
                             "self\t" + record_name, "self\tSELF")
                         if want_norm != got_norm {
+                            c.err_pos = c.fn_nodes_all[
+                                record_name + "." + method].pos
                             check_fail(c, "method '"
                                 + record_name + "." + method
                                 + "' override must keep the "
@@ -735,6 +740,9 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
                         let got_norm = replace(got_sig,
                             "self\t" + found, "self\tSELF")
                         if want_norm != got_norm {
+                            // Rust reports the method node.
+                            c.err_pos = c.fn_nodes_all[
+                                found + "." + method].pos
                             check_fail(c, "method '"
                                 + record_name + "." + method
                                 + "' does not match interface '"

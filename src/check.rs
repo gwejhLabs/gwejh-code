@@ -129,9 +129,15 @@ fn normalize_effect(name: &str) -> &str {
     }
 }
 
-/// Declared needs of a function, normalized and deduplicated,
-/// with `pure` dropped (it declares the empty set).
+/// Declared needs of a function, normalized and deduplicated.
+/// `pure` anywhere declares the empty set, even beside other
+/// effects (strict mode rejects that spelling up front in
+/// validate_needs; the historical checker reads it as pure,
+/// like the self-hosted checker).
 fn declared_effects(f: &Function) -> Vec<String> {
+    if f.needs.iter().any(|name| normalize_effect(name) == "pure") {
+        return Vec::new();
+    }
     let mut out: Vec<String> = Vec::new();
     for name in &f.needs {
         let effect = normalize_effect(name);

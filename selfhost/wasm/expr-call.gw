@@ -887,6 +887,7 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
             "        br $shuf_each" + tag + "\n" +
             "      end\n    end\n" +
             "    local.get " + out_tmp + "\n"
+    }
     if (name == "assert" || name == "assert_eq" ||
         name == "exit") && wasm_find_fn(ctx, name) < 0 {
         // assert/assert_eq/exit through the host: the

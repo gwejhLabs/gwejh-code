@@ -1198,6 +1198,9 @@ fn async_generic_and_future_channel_containers() {
         "41 hi\n36 7 Job{f: record, ch: record}\n9 16 [record, record]\n\
          25 {a: record}\n64 (record, record)\n81\nnone\nn\nsome(0)\nn\ndone\n"
     );
+}
+
+#[test]
 fn spawn_data_race_rejected_and_channel_pattern_exact() {
     // Ten workers incrementing one captured record used to lose
     // updates (about 59k-60k of 100000); the checker now rejects

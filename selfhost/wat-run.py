@@ -1021,14 +1021,6 @@ function allocStrArray(items) {
     view.setBigInt64(ptr + 4 + 8 * i, BigInt(item), true));
   return ptr;
 }
-function allocIntArray(items) {
-  const ptr = instance.exports.gw_alloc(4 + 8 * items.length);
-  const view = new DataView(mem().buffer);
-  view.setInt32(ptr, items.length, true);
-  items.forEach((item, i) =>
-    view.setBigInt64(ptr + 4 + 8 * i, item, true));
-  return ptr;
-}
 // Random host, native semantics: rand_int is uniform on the
 // inclusive [lo, hi] (rejection sampling over the full u64
 // range, so the whole i64 span works), rand_float is [0, 1)

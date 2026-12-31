@@ -264,8 +264,8 @@ for f in selfhost/wasm-cases/reject/*.gw; do
     echo "ok reject $f ($(grep -hF 'error: wasm subset:' \
         "$work/reject-$name.wat" "$work/reject-$name.err" | head -1))"
 done
-if [ "$neg" -lt 3 ]; then
-    fail "only $neg negative cases, minimum 3"
+if [ "$neg" -lt 2 ]; then
+    fail "only $neg negative cases, minimum 2"
 fi
 
 echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 2 host exit/assert cases match gw run exit codes, $neg negative cases rejected clearly"

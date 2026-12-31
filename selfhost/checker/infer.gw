@@ -375,7 +375,7 @@ fn infer(c: Checker, node: Node) -> str {
             given = append(given, field_name)
             let want = record_field_ty(c, name, field_name)
             if want == "" {
-                c.err_pos = node.pos
+                c.err_pos = field.kids[0].pos
                 check_fail(c, "record '" + name + "' has no field '"
                     + field_name + "' (fields: "
                     + join(record_field_names(c, name), ", ")

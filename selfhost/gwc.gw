@@ -2173,7 +2173,7 @@ fn main() {
         // Keep in step with Cargo.toml (and the LSP
         // version in tools/lsp.gw) at each release, so
         // this matches `gw --version` byte for byte.
-        write_str("Gwejh Code 1.8.5\n")
+        write_str("Gwejh Code 1.8.6\n")
         return
     }
     if argv[0] == "check" {

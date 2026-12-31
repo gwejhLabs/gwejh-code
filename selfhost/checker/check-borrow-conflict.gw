@@ -188,6 +188,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
             let items = check_split_top(
                 substr(ty, 1, len(ty) - 1))
             if len(items) != len(names) {
+                c.err_pos = node.pos
                 check_fail(c, "tuple has " + str(len(items))
                     + " values, pattern has "
                     + str(len(names)))
@@ -278,7 +279,9 @@ fn check_stmt(c: Checker, node: Node) -> void {
                 && known(value_ty) {
                 // Compound assignment uses the plain binary
                 // table in Rust: array concatenation is only
-                // the binary + operator, never +=.
+                // the binary + operator, never +=. Rust
+                // reports it at the statement, not the value.
+                c.err_pos = node.pos
                 check_fail(c, "cannot apply '+' to "
                     + target_ty + " and " + value_ty)
             }
