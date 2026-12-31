@@ -1,5 +1,0 @@
-// An extern taking a callback has no Wasm host equivalent:
-// gw run accepts the declaration, the Wasm backend refuses
-// it by name.
-extern fn atexit(handler: fn() -> void) -> int
-print(1)

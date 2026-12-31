@@ -40,6 +40,21 @@ functions, and labels) and fails loudly on anything else. Node's
 WebAssembly.Module validates the assembled binary, so an encoding
 mistake here is a loud failure, never a silent pass.
 
+An extern callback crosses to this host as the closure
+pointer; the module exports its function-pointer table as
+gw_cb_table (one entry per callable, in the closure slot 0
+index order) plus per-signature gw_cb_<tag> call_indirect
+bridges, and this host implements atexit/qsort/bsearch by
+calling the table entry for the closure it was handed, with
+the native one-slot-per-extern-parameter semantics (the
+last atexit handler registered runs for every registration,
+a nested qsort replaces the comparator the outer sort then
+keeps using). A comparator throw stops the sort/search and
+propagates at the extern call site in-module; an atexit
+handler throw is the native uncaught line, exit 1, and the
+remaining registrations still run. Handlers also run on
+exit(code) and on assert failure, as natively.
+
 Usage: wat-run.py FILE.wat [-- program args...]
 (program output on stdout; the args after -- are what the
 module args() host import answers, mirroring
@@ -317,6 +332,9 @@ def assemble(text):
         raise WatError("expected (module ...)")
     funcs, globals_, memory, datas, exports = [], [], None, [], []
     memory_import = None
+    named_types = {}   # $name -> (params tuple, results tuple)
+    table = None       # (name, export, minimum, maximum)
+    elems = []         # (offset, [func ref, ...])
 
     def parse_memory(items):
         # [name] [(export "x")] min [max] [shared]
@@ -414,6 +432,59 @@ def assemble(text):
                 raise WatError("data offset must be (i32.const N)")
             blob = b"".join(part[1] for part in items[1:])
             datas.append((parse_int(offset[1]), blob))
+        elif head == "type":
+            items = field[1:]
+            name = None
+            if items and isinstance(items[0], str) and \
+                    items[0].startswith("$"):
+                name, items = items[0], items[1:]
+            if len(items) != 1 or not isinstance(items[0], list) \
+                    or items[0][0] != "func":
+                raise WatError("type needs one (func ...)")
+            sig_func = Func()
+            read_signature(sig_func, items[0][1:])
+            sig = (tuple(ty for _, ty in sig_func.params),
+                   tuple(sig_func.results))
+            if name is not None:
+                if name in named_types and \
+                        named_types[name] != sig:
+                    raise WatError("duplicate type %s" % name)
+                named_types[name] = sig
+        elif head == "table":
+            if table is not None:
+                raise WatError("duplicate table")
+            items = field[1:]
+            name, export = None, None
+            if items and isinstance(items[0], str) and \
+                    items[0].startswith("$"):
+                name, items = items[0], items[1:]
+            if items and isinstance(items[0], list) and \
+                    items[0][0] == "export":
+                export = items[0][1][1].decode("utf-8")
+                items = items[1:]
+            if not items or items[-1] != "funcref" or \
+                    not 2 <= len(items) <= 3:
+                raise WatError(
+                    "table needs min [max] funcref")
+            maximum = parse_int(items[1]) \
+                if len(items) == 3 else None
+            table = (name, export, parse_int(items[0]), maximum)
+        elif head == "elem":
+            items = field[1:]
+            if items and isinstance(items[0], str) and \
+                    items[0].startswith("$"):
+                items = items[1:]
+            if items and isinstance(items[0], list) and \
+                    items[0][0] == "table":
+                items = items[1:]
+            if not items or not isinstance(items[0], list) or \
+                    items[0][0] != "i32.const":
+                raise WatError(
+                    "elem offset must be (i32.const N)")
+            refs = items[1:]
+            if refs and refs[0] == "func":
+                refs = refs[1:]
+            elems.append((parse_int(items[0][1]), refs))
         elif head == "export":
             name = field[1][1].decode("utf-8")
             desc = field[2]
@@ -425,6 +496,10 @@ def assemble(text):
     global_index = {g[0]: i for i, g in enumerate(globals_) if g[0]}
 
     types, type_index = [], {}
+    for sig in named_types.values():
+        if sig not in type_index:
+            type_index[sig] = len(types)
+            types.append(sig)
     for func in funcs:
         sig = (tuple(ty for _, ty in func.params), tuple(func.results))
         if sig not in type_index:
@@ -555,6 +630,23 @@ def assemble(text):
                 fmt = "<f" if op == "f32.const" else "<d"
                 out.extend(struct.pack(fmt, parse_float(items[i + 1])))
                 return i + 2
+            if op == "call_indirect":
+                # call_indirect (type $name) [table $t]: the
+                # type use names a declared (type ...) whose
+                # signature indexes the type section.
+                spec = items[i + 1]
+                if not isinstance(spec, list) or \
+                        spec[0] != "type" or len(spec) != 2:
+                    raise WatError(
+                        "call_indirect needs (type $name)")
+                if spec[1] not in named_types:
+                    raise WatError(
+                        "unknown type %s" % (spec[1],))
+                out.append(0x11)
+                out.extend(uleb(
+                    type_index[named_types[spec[1]]]))
+                out.append(0)  # table index 0
+                return i + 2
             if op in MEM:
                 opcode, align = MEM[op]
                 offset, j = 0, i + 1
@@ -620,6 +712,9 @@ def assemble(text):
             if op in PLAIN or op in ("memory.size", "memory.grow"):
                 emit_seq(args)
                 emit_one([op], 0)
+            elif op == "call_indirect":
+                emit_seq(args[1:])
+                emit_one([op, args[0]], 0)
             elif op in REFS or op in ("br", "br_if") or \
                     op in ("i32.const", "i64.const", "f32.const",
                            "f64.const"):
@@ -678,6 +773,13 @@ def assemble(text):
         out.extend(section(3, vec([
             uleb(type_index[(tuple(ty for _, ty in f.params),
                              tuple(f.results))]) for f in defined])))
+    if table is not None:
+        _, _, minimum, maximum = table
+        limits = bytes([1 if maximum is not None else 0]) + \
+            uleb(minimum)
+        if maximum is not None:
+            limits += uleb(maximum)
+        out.extend(section(4, vec([b"\x70" + limits])))
     if memory is not None:
         _, minimum, maximum, shared = memory
         out.extend(section(5, vec([
@@ -704,15 +806,30 @@ def assemble(text):
     if memory is not None and memory[0]:
         export_entries.append(
             uleb(len(memory[0])) + memory[0].encode() + b"\x02\x00")
+    if table is not None and table[1]:
+        export_entries.append(
+            uleb(len(table[1])) + table[1].encode() + b"\x01\x00")
     for name, kind, ref in exports:
         kinds = {"func": 0, "table": 1, "memory": 2, "global": 3}
         index = func_index[ref] if kind == "func" else \
-            global_index[ref] if kind == "global" else parse_int(ref)
+            global_index[ref] if kind == "global" else \
+            0 if kind == "table" else parse_int(ref)
         export_entries.append(
             uleb(len(name)) + name.encode() +
             bytes([kinds[kind]]) + uleb(index))
     if export_entries:
         out.extend(section(7, vec(export_entries)))
+    if elems:
+        entries = []
+        for offset, refs in elems:
+            indices = []
+            for ref in refs:
+                if ref not in func_index:
+                    raise WatError("unknown elem func %s" % ref)
+                indices.append(uleb(func_index[ref]))
+            entries.append(b"\x00\x41" + sleb(offset) + b"\x0B" +
+                           vec(indices))
+        out.extend(section(9, vec(entries)))
     if defined:
         bodies = []
         for func in defined:
@@ -1715,6 +1832,154 @@ function readFileOrNull(ptr) {
     return 0;
   }
 }
+
+// Extern callback host bridge: a callback argument arrives
+// as the closure pointer, slot 0 holding the callable
+// index into the exported gw_cb_table. Calling the table
+// entry with (closure, arguments...) runs the lambda (its
+// first parameter is the closure) or the named-function
+// wrapper. atexit/qsort/bsearch keep the native
+// one-closure-slot-per-extern-parameter semantics: the last
+// atexit handler registered runs once per registration, and
+// a nested qsort/bsearch replaces the comparator the outer
+// call keeps using. A comparator throw (gw_cb_uncaught
+// peeking nonzero) stops the sort/search at once so the
+// exception propagates at the extern call site in-module,
+// as natively; an atexit handler throw is reported as the
+// native uncaught line and the remaining registrations
+// still run. Handlers registered on a spawn Worker are not
+// run when the main thread ends the process (the registry
+// is per instance); that is the one atexit divergence.
+let atexitCount = 0;
+let atexitHandler = 0;
+let atexitRunning = false;
+let qsortCmp = 0;
+let bsearchCmp = 0;
+function callCallback(closure, args) {
+  const table = instance.exports.gw_cb_table;
+  if (!table) {
+    throw new Error("extern callback without gw_cb_table");
+  }
+  const index = Number(new DataView(mem().buffer)
+    .getBigInt64(closure + 4, true));
+  const entry = table.get(index);
+  if (typeof entry !== "function") {
+    throw new Error("extern callback index " + index +
+      " has no table entry");
+  }
+  return entry(closure, ...args);
+}
+function cbUncaught() {
+  const peek = instance.exports.gw_cb_uncaught;
+  return typeof peek === "function" ? peek() : 0;
+}
+function cbExcClear() {
+  const clear = instance.exports.gw_cb_exc_clear;
+  if (typeof clear === "function") clear();
+}
+function reportUncaught(msgPtr) {
+  fs.writeSync(2, "uncaught exception: " +
+    (msgPtr > 0 ? readStr(msgPtr) : "") + "\n");
+}
+function runAtExitHandlers() {
+  let threw = false;
+  atexitRunning = true;
+  while (atexitCount > 0) {
+    atexitCount--;
+    try {
+      callCallback(atexitHandler, []);
+    } catch (err) {
+      fs.writeSync(2,
+        "uncaught exception: " + err.message + "\n");
+      threw = true;
+      continue;
+    }
+    const msg = cbUncaught();
+    if (msg !== 0) {
+      reportUncaught(msg);
+      cbExcClear();
+      threw = true;
+    }
+  }
+  atexitRunning = false;
+  return threw;
+}
+function qsortHost(base, count, size, cmp) {
+  qsortCmp = cmp;
+  const n = Number(count);
+  const sz = Number(size);
+  if (n < 2 || sz <= 0) return;
+  const swap = (i, j) => {
+    if (i === j) return;
+    const m = mem();
+    const a = base + i * sz;
+    const b = base + j * sz;
+    const tmp = Buffer.from(m.subarray(a, a + sz));
+    m.copyWithin(a, b, b + sz);
+    m.set(tmp, b);
+  };
+  const cmpAt = (i, j) => Number(
+    callCallback(qsortCmp, [base + i * sz, base + j * sz]));
+  const stack = [[0, n - 1]];
+  while (stack.length) {
+    let [lo, hi] = stack.pop();
+    while (lo < hi) {
+      if (cbUncaught() !== 0) return;
+      if (hi - lo < 8) {
+        for (let i = lo + 1; i <= hi; i++) {
+          for (let j = i; j > lo && cmpAt(j - 1, j) > 0;
+               j--) {
+            swap(j - 1, j);
+            if (cbUncaught() !== 0) return;
+          }
+          if (cbUncaught() !== 0) return;
+        }
+        break;
+      }
+      const mid = (lo + hi) >> 1;
+      if (cmpAt(mid, lo) < 0) swap(mid, lo);
+      if (cbUncaught() !== 0) return;
+      if (cmpAt(hi, lo) < 0) swap(hi, lo);
+      if (cbUncaught() !== 0) return;
+      if (cmpAt(hi, mid) < 0) swap(hi, mid);
+      if (cbUncaught() !== 0) return;
+      swap(mid, hi);
+      let store = lo + 1;
+      for (let i = lo + 1; i < hi; i++) {
+        if (cmpAt(i, hi) < 0) {
+          swap(i, store);
+          store++;
+        }
+        if (cbUncaught() !== 0) return;
+      }
+      swap(store, hi);
+      if (store - lo < hi - store) {
+        stack.push([store + 1, hi]);
+        hi = store - 1;
+      } else {
+        stack.push([lo, store - 1]);
+        lo = store + 1;
+      }
+    }
+  }
+}
+function bsearchHost(key, base, count, size, cmp) {
+  bsearchCmp = cmp;
+  const sz = Number(size);
+  let lo = 0;
+  let hi = Number(count);
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const elem = base + mid * sz;
+    const order = Number(callCallback(bsearchCmp,
+      [key, elem]));
+    if (cbUncaught() !== 0) return 0;
+    if (order < 0) hi = mid;
+    else if (order > 0) lo = mid + 1;
+    else return elem;
+  }
+  return 0;
+}
 const env = {
   print_i64: (v) => fs.writeSync(1, v.toString() + "\n"),
   print_str: (ptr, len) => {
@@ -1809,9 +2074,16 @@ const env = {
     Atomics.store(i32view(), idx, 0);
     Atomics.notify(i32view(), idx, 1);
   },
-  exit: (code) => { hostExit(code); },
+  exit: (code) => {
+    // C exit runs the atexit handlers first, as natively; a
+    // handler throw replaces the code with the uncaught 1.
+    const threw = atexitRunning
+      ? false : runAtExitHandlers();
+    hostExit(threw ? 1 : code);
+  },
   assert_fail: (ptr) => {
     fs.writeSync(2, readStr(ptr) + "\n");
+    if (!atexitRunning) runAtExitHandlers();
     hostExit(1);
   },
   // Fs host, native failure values: write/append/delete and
@@ -2050,6 +2322,22 @@ const KNOWN_EXTERN = {
     fs.writeSync(1, text + "\n");
     return [BigInt(Buffer.byteLength(text) + 1)];
   },
+  // Extern callbacks (see the bridge note above env):
+  // atexit registers into the one native slot and answers
+  // 0, qsort sorts the element bytes in place through the
+  // comparator, bsearch answers the element pointer or the
+  // null pointer.
+  atexit: (handler) => {
+    atexitHandler = handler;
+    atexitCount++;
+    return [0n];
+  },
+  qsort: (base, count, size, cmp) => {
+    qsortHost(base, count, size, cmp);
+    return [0n];
+  },
+  bsearch: (key, base, count, size, cmp) => [
+    bsearchHost(key, base, count, size, cmp)],
 };
 // Any other env import (a general extern) gets a stub of the
 // right shape: a known libc/libm name computes, anything
@@ -2084,6 +2372,7 @@ for (const imp of imports) {
 WebAssembly.instantiate(bytes, { env })
   .then(async ({ instance: inst }) => {
     instance = inst;
+    let exitCode = 0;
     try {
       if (isMainThread) {
         if (typeof inst.exports.gw_thread_init
@@ -2092,6 +2381,18 @@ WebAssembly.instantiate(bytes, { env })
         }
         if (typeof inst.exports.main === "function") {
           inst.exports.main();
+        }
+        // Normal return and an uncaught throw out of main
+        // both run the atexit handlers, as natively; the
+        // uncaught line follows them and the code is 1.
+        const mainMsg = cbUncaught();
+        if (mainMsg !== 0) cbExcClear();
+        const threw = runAtExitHandlers();
+        if (mainMsg !== 0) {
+          reportUncaught(mainMsg);
+          exitCode = 1;
+        } else if (threw) {
+          exitCode = 1;
         }
       } else {
         inst.exports.gw_spawn_run(spawnJob.id,
@@ -2112,7 +2413,7 @@ WebAssembly.instantiate(bytes, { env })
     if (isMainThread) {
       // Native main returning ends the process even while
       // a spawn thread still runs.
-      process.exit(0);
+      process.exit(exitCode);
     }
   }).catch(async (err) => {
     if (!isMainThread && spawnJob) {

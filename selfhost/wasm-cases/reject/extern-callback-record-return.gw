@@ -1,0 +1,7 @@
+// An extern callback returning a record has no Wasm host
+// callback equivalent (the host bridge carries scalar
+// callback results only): gw run accepts the declaration,
+// the Wasm backend refuses it by name.
+record Pair { x: int, y: int }
+extern fn make(f: fn() -> Pair) -> int
+print(1)

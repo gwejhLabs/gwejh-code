@@ -939,6 +939,9 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
             let want_ty = i < fixed ? func.param_types[i] :
                 wasm_infer(ctx, args[i], "")
             let got = wasm_infer(ctx, args[i], want_ty)
+            // A callback crosses only in a fixed parameter,
+            // as natively (E211): a variadic extra argument
+            // is a host scalar/str value, never a closure.
             if i >= fixed && got != "int" && got != "float" &&
                 got != "bool" && got != "str" &&
                 got != "bytes" && got != "ptr" {

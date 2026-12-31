@@ -13,6 +13,7 @@ import "runtime-map.gw"
 import "expr-infer-call.gw"
 import "expr-infer.gw"
 import "expr-closure.gw"
+import "runtime-callback.gw"
 
 // Code wrapping the value code leaves on the stack in some,
 // for a wanted optional type.
@@ -1598,17 +1599,28 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         // General extern: a host import env.<name>. The
         // whitelist above is emulated only at its exact
         // signature; anything else goes to the host, record
-        // parameters flattened to their leaves and a record
-        // return crossing back as one result per leaf.
+        // parameters flattened to their leaves, a record
+        // return crossing back as one result per leaf, and a
+        // callback parameter crossing as the closure pointer
+        // (i32) for the host bridge of runtime-callback.gw.
+        // A throw inside a callback the host ran during the
+        // call propagates at this call site, as natively, so
+        // a call that passed a callback is exception-checked
+        // on return; a plain extern call is not, as before.
         let fixed = func.rest ?
             len(func.param_types) - 1 :
             len(func.param_types)
         let params: [str] = []
         let code = ""
+        let has_callback = false
         let i = 0
         while i < len(args) {
             let aty = i < fixed ? func.param_types[i] :
                 wasm_infer(ctx, args[i], "")
+            if wasm_extern_callback_ok(aty) {
+                has_callback = true
+                wasm_register_callback(ctx, aty)
+            }
             if wasm_find_record(ctx, aty) >= 0 {
                 let empty_leaves: [str] = []
                 for leaf in wasm_extern_leaf_types(ctx, aty,
@@ -1653,14 +1665,18 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
                     "\n"
                 ri -= 1
             }
-            return code + wasm_extern_build_record(ctx,
+            let built = code + wasm_extern_build_record(ctx,
                 func.ret, leaf_temps, 0)
+            return has_callback ?
+                wasm_exc_check(ctx, func.ret, built) : built
         }
         let host = wasm_host_import(ctx, name,
             join(params, " "),
             func.ret == "void" ? "" :
                 wasm_wat_type(func.ret))
-        return code + "    call " + host + "\n"
+        let called = code + "    call " + host + "\n"
+        return has_callback ?
+            wasm_exc_check(ctx, func.ret, called) : called
     }
     if (name == "http_get" || name == "http_post") &&
         wasm_node_network(func.body) {

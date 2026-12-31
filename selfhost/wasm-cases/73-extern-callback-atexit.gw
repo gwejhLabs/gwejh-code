@@ -1,0 +1,20 @@
+// Extern atexit callbacks, as natively: the handler
+// closure crosses to the host and runs after main, through
+// the exported function-pointer table. The native FFI keeps
+// one closure slot per extern parameter, so the last
+// handler registered runs once per registration (the
+// capturing handler below, reading the mutated variable by
+// reference, three times); the host bridge keeps that
+// exact slot semantics. Superset case: `gw wasm` refuses
+// it, so output compares against `gw run`.
+extern fn atexit(handler: fn() -> void) -> int
+
+fn first() -> void { print("first") }
+fn second() -> void { print("second") }
+
+print(atexit(first))
+print(atexit(second))
+let n = 10
+print(atexit(fn() -> void { print(n) }))
+n = 20
+print("main done")

@@ -19,6 +19,7 @@ import "runtime-map.gw"
 import "runtime-obj.gw"
 import "runtime-eq.gw"
 import "runtime-call.gw"
+import "runtime-callback.gw"
 import "expr-infer-call.gw"
 import "expr-infer.gw"
 import "expr-closure.gw"
@@ -217,6 +218,7 @@ fn wasm_program(entry_path: str) -> str {
         exc_types: empty_strs,
         host_imports: empty_strs, cur_fn: "",
         exc_suppress: 0, spawn_types: empty_strs,
+        cb_types: empty_strs,
         infer_memo: empty_memo, infer_scope_key: "",
         infer_scope_dirty: true}
     let toplevel: [Node] = []

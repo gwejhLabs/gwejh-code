@@ -37,8 +37,14 @@
 // imports with record parameters flattened to leaf fields
 // and record returns as one result per leaf, rebuilt as a
 // fresh record graph (generic and inherited records
-// included, a single-field record like its field; an
-// extern callback is refused by name), length-prefixed
+// included, a single-field record like its field), extern
+// callbacks over scalar/ptr parameters and returns (the
+// closure pointer crosses to the host, which calls back
+// through the exported gw_cb_table function-pointer table
+// or the per-signature gw_cb_<tag> call_indirect bridge;
+// the wat-run host implements atexit/qsort/bsearch over
+// it with the native one-slot-per-extern-parameter
+// semantics), length-prefixed
 // NUL str values end to end with truncation only at the
 // extern C boundary, Json printing nested in containers
 // with bare arr/obj alias identity preserved, std:queue,
@@ -156,6 +162,7 @@ import "wasm/runtime-map.gw"
 import "wasm/runtime-obj.gw"
 import "wasm/runtime-eq.gw"
 import "wasm/runtime-call.gw"
+import "wasm/runtime-callback.gw"
 import "wasm/expr-infer-call.gw"
 import "wasm/expr-infer.gw"
 import "wasm/expr-closure.gw"

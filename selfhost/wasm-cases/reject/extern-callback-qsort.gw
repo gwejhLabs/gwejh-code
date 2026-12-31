@@ -1,6 +1,0 @@
-// An extern taking a comparator callback has no Wasm host
-// equivalent: gw run accepts the declaration, the Wasm
-// backend refuses it by name.
-extern fn qsort(base: ptr, count: int, size: int,
-    cmp: fn(ptr, ptr) -> int)
-print(1)

@@ -562,3 +562,27 @@ fn wasm_extern_leaf_count(ctx: WasmCtx, ty: str) -> int {
     let empty: [str] = []
     return len(wasm_extern_leaf_types(ctx, ty, empty))
 }
+
+// Whether a callback fn type crosses to an extern host: the
+// closure pointer itself crosses (see runtime-callback.gw),
+// and the host calls it back with scalar arguments, so each
+// parameter and the return must be one of the scalar set
+// (int, float, bool, str, bytes, ptr; void as a return).
+// A record, array, optional, result, tuple, enum, future,
+// channel, or nested fn parameter or return has no host
+// callback equivalent and is refused by name, even though
+// the native FFI accepts a record there.
+fn wasm_extern_callback_ok(ty: str) -> bool {
+    if !wasm_is_fn_type(ty) { return false }
+    for param in wasm_fn_param_types(ty) {
+        if param != "int" && param != "float" &&
+            param != "bool" && param != "str" &&
+            param != "bytes" && param != "ptr" {
+            return false
+        }
+    }
+    let ret = wasm_fn_ret_type(ty)
+    return ret == "void" || ret == "int" ||
+        ret == "float" || ret == "bool" || ret == "str" ||
+        ret == "bytes" || ret == "ptr"
+}

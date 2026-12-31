@@ -1,0 +1,177 @@
+// Part of the self-hosting Wasm backend (runtime group):
+// extern callbacks. A callback argument crosses to the host
+// as the i32 closure pointer itself (slot 0 is the callable
+// index, the remaining slots the captures, exactly the
+// closure object every other call uses), so a capturing
+// lambda, a named function, and a fn-typed variable all
+// cross the same way. When any extern call passes one, the
+// module grows a function-pointer table with one entry per
+// registered callable, in callable-index order: a lambda
+// entry is the lambda function itself (its first parameter
+// is already the closure), a named function gets a wrapper
+// that drops the closure and forwards the arguments. The
+// table is exported as gw_cb_table, so the host bridge
+// reads the callable index out of the closure, takes that
+// table entry, and calls it with (closure, arguments...);
+// each callback signature also gets an exported
+// gw_cb_<tag> bridge doing the same dispatch in-module
+// through call_indirect, for a host that would rather call
+// one named entry than hold the table. gw_cb_uncaught
+// peeks at a pending gw exception (the message pointer, -1
+// when active without one, 0 when none) without clearing
+// it, and gw_cb_exc_clear clears it: the host uses the pair
+// to stop a qsort/bsearch whose comparator threw (the
+// exception then propagates at the extern call site, as
+// natively) and to report an atexit handler throw as the
+// native uncaught line. Not a standalone program (no main).
+
+import "../parselib.gw"
+import "ctx.gw"
+import "types.gw"
+
+// The canonical spelling of a callback fn type, so the same
+// signature written with different spacing registers once
+// and exports one bridge.
+fn wasm_callback_canonical(ty: str) -> str {
+    return "fn(" + join(wasm_fn_param_types(ty), ", ") +
+        ") -> " + wasm_fn_ret_type(ty)
+}
+
+// Record one extern callback signature for the table and
+// bridge generation in wasm_callback_runtime.
+fn wasm_register_callback(ctx: WasmCtx, ty: str) -> void {
+    let canon = wasm_callback_canonical(ty)
+    if !wasm_list_has(ctx.cb_types, canon) {
+        ctx.cb_types = append(ctx.cb_types, canon)
+    }
+}
+
+// The WAT parameter list of a callback bridge/table entry:
+// the closure first, then one parameter per callback
+// argument.
+fn wasm_callback_params(ty: str) -> str {
+    let out = " (param $c i32)"
+    let i = 0
+    for param in wasm_fn_param_types(ty) {
+        out += " (param $a" + str(i) + " " +
+            wasm_wat_type(param) + ")"
+        i += 1
+    }
+    return out
+}
+
+fn wasm_callback_result(ty: str) -> str {
+    let ret = wasm_fn_ret_type(ty)
+    if ret == "void" { return "" }
+    return " (result " + wasm_wat_type(ret) + ")"
+}
+
+// The wrapper adapting a named function (no closure
+// parameter) to the table-entry shape.
+fn wasm_callback_wrapper(ctx: WasmCtx, index: int,
+name: str) -> str {
+    let func = ctx.fns[wasm_find_fn(ctx, name)]
+    let ty = "fn(" + join(func.param_types, ", ") +
+        ") -> " + func.ret
+    let out = "  (func $gw_cb_wrap_" + str(index) +
+        wasm_callback_params(ty) +
+        wasm_callback_result(ty) + "\n"
+    let i = 0
+    while i < len(func.param_types) {
+        out += "    local.get $a" + str(i) + "\n"
+        i += 1
+    }
+    return out + "    call $fn_" +
+        replace(name, ".", "_") + "\n  )\n"
+}
+
+// The exported bridge for one callback signature: push the
+// closure and arguments, then the callable index read out
+// of the closure, and call_indirect through the table. The
+// type check is the signature's own, so a closure of another
+// signature traps instead of misdispatching.
+fn wasm_callback_bridge(ty: str) -> str {
+    let tag = wasm_type_tag(ty)
+    let out = "  (func $gw_cb_" + tag + " (export \"gw_cb_" +
+        tag + "\")" + wasm_callback_params(ty) +
+        wasm_callback_result(ty) + "\n" +
+        "    local.get $c\n"
+    let i = 0
+    for param in wasm_fn_param_types(ty) {
+        out += "    local.get $a" + str(i) + "\n"
+        i += 1
+    }
+    return out + "    local.get $c\n" +
+        "    i32.const 4\n    i32.add\n" +
+        "    i64.load\n    i32.wrap_i64\n" +
+        "    call_indirect (type $gw_cb_type_" + tag +
+        "))\n"
+}
+
+// Every callback declaration the module needs, or "" when no
+// extern call passed a callback (the module then carries no
+// table, exactly as before).
+fn wasm_callback_runtime(ctx: WasmCtx) -> str {
+    if len(ctx.cb_types) == 0 { return "" }
+    let out = ""
+    for ty in ctx.cb_types {
+        out += "  (type $gw_cb_type_" + wasm_type_tag(ty) +
+            " (func (param i32"
+        for param in wasm_fn_param_types(ty) {
+            out += " " + wasm_wat_type(param)
+        }
+        out += ")"
+        let ret = wasm_fn_ret_type(ty)
+        if ret != "void" {
+            out += " (result " + wasm_wat_type(ret) + ")"
+        }
+        out += "))\n"
+    }
+    out += "  (table $gw_cb_table " +
+        "(export \"gw_cb_table\") " +
+        str(len(ctx.callable_names)) + " funcref)\n"
+    if len(ctx.callable_names) > 0 {
+        out += "  (elem (i32.const 0)"
+        let i = 0
+        while i < len(ctx.callable_names) {
+            let name = ctx.callable_names[i]
+            if starts_with(name, "__lambda_") {
+                out += " $fn_" + name
+            } else {
+                out += " $gw_cb_wrap_" + str(i)
+            }
+            i += 1
+        }
+        out += ")\n"
+    }
+    let i = 0
+    while i < len(ctx.callable_names) {
+        let name = ctx.callable_names[i]
+        if !starts_with(name, "__lambda_") {
+            out += wasm_callback_wrapper(ctx, i, name)
+        }
+        i += 1
+    }
+    for ty in ctx.cb_types {
+        out += wasm_callback_bridge(ty)
+    }
+    out += "  (func $gw_cb_uncaught " +
+        "(export \"gw_cb_uncaught\") (result i32)\n" +
+        "    global.get $gw_exc_active\n" +
+        "    if (result i32)\n" +
+        "      global.get $gw_exc_msg\n" +
+        "      i32.eqz\n" +
+        "      if (result i32)\n" +
+        "        i32.const -1\n" +
+        "      else\n" +
+        "        global.get $gw_exc_msg\n" +
+        "      end\n" +
+        "    else\n" +
+        "      i32.const 0\n" +
+        "    end)\n" +
+        "  (func $gw_cb_exc_clear " +
+        "(export \"gw_cb_exc_clear\")\n" +
+        "    i32.const 0\n" +
+        "    global.set $gw_exc_active)\n"
+    return out
+}

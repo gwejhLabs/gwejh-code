@@ -1,0 +1,7 @@
+// An extern callback taking a record has no Wasm host
+// callback equivalent (the host bridge carries scalar
+// callback arguments only): gw run accepts the
+// declaration, the Wasm backend refuses it by name.
+record Pair { x: int, y: int }
+extern fn apply(f: fn(Pair) -> int) -> int
+print(1)

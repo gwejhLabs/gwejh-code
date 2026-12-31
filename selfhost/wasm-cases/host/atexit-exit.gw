@@ -1,0 +1,8 @@
+// exit(code) runs the atexit handlers first, as natively,
+// and keeps its code. Checked against gw run stdout,
+// stderr, and exit code in check-wasm.sh.
+extern fn atexit(handler: fn() -> void) -> int
+print(atexit(fn() -> void { print("handler") }))
+print("before exit")
+exit(3)
+print("after")

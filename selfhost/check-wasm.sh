@@ -43,8 +43,12 @@
 # serve+client over the tcp host with inlined
 # base64/sha1, length-prefixed NUL str values with C
 # boundary truncation, extern records by value flattened
-# to leaf fields with multi-value results, and nested
-# Json printing with bare arr/obj alias identity)
+# to leaf fields with multi-value results, nested
+# Json printing with bare arr/obj alias identity, and
+# extern callbacks crossing as the closure pointer through
+# the exported function-pointer table, the host running
+# qsort/bsearch/atexit over it with the native
+# one-slot-per-extern-parameter semantics)
 # are refused by `gw wasm`, so they are compared against
 # `gw run` instead, and the script fails if `gw wasm` starts
 # accepting one (fold it into the main corpus then). Their
@@ -52,7 +56,8 @@
 # host newline and 1/0 forms match `gw run` byte for byte.
 #
 # Valid programs outside the subset live in wasm-cases/reject/
-# (extern callbacks): gw run must accept them, and the
+# (extern callbacks over a record): gw run must accept
+# them, and the
 # self-hosted backend must reject them with an
 # "error: wasm subset: ..." message, never silently wrong
 # WAT.
@@ -79,6 +84,10 @@
 # output directly: a validated std:https request returns
 # a clear err in-module (no TLS in the host), where
 # gw run would try the network.
+# host/atexit-throw.gw, host/atexit-exit.gw, and
+# host/atexit-assert.gw end the process through the atexit
+# handlers, so their stdout, stderr, and exit codes are
+# compared against gw run directly below.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -94,7 +103,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread 56-int-str-ptr-print 57-float-str 58-future-channel-print 59-std-time-uuid 60-std-base32-jsonpath 61-std-https 62-generic-nested 63-json-text 64-std-task-db 65-std-ai-https 66-std-ws 67-nul-string 68-extern-record 69-json-nested-bare 70-extern-record-generic 71-extern-record-inherited"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread 56-int-str-ptr-print 57-float-str 58-future-channel-print 59-std-time-uuid 60-std-base32-jsonpath 61-std-https 62-generic-nested 63-json-text 64-std-task-db 65-std-ai-https 66-std-ws 67-nul-string 68-extern-record 69-json-nested-bare 70-extern-record-generic 71-extern-record-inherited 72-extern-callback 73-extern-callback-atexit"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.
@@ -291,6 +300,46 @@ cmp -s "$work/https-stub.expected" "$work/https-stub.out" \
          fail "https stub output differs for $https_f"; }
 echo "ok $https_f (validated https returns the clear stub err)"
 
+# The atexit process endings: a throwing handler (the
+# native uncaught line once per registration, exit 1),
+# exit(code) running the handlers and keeping its code,
+# and a failing assert running them after the R011 line.
+# Stdout, stderr, and exit code all match gw run.
+for host_name in atexit-throw atexit-exit atexit-assert; do
+    host_f="selfhost/wasm-cases/host/$host_name.gw"
+    set +e
+    timeout 60 ./gw run "$host_f" \
+        > "$work/$host_name.native" \
+        2> "$work/$host_name.native.err"
+    native_rc=$?
+    set -e
+    timeout 120 ./gw run selfhost/wasm.gw -- "$host_f" \
+        > "$work/$host_name.wat" \
+        2> "$work/$host_name.err" \
+        || { cat "$work/$host_name.err" >&2
+             fail "wasm.gw rejects $host_f"; }
+    set +e
+    timeout 60 python3 selfhost/wat-run.py \
+        "$work/$host_name.wat" \
+        > "$work/$host_name.out" \
+        2> "$work/$host_name-run.err"
+    wasm_rc=$?
+    set -e
+    [ "$wasm_rc" -eq "$native_rc" ] \
+        || { cat "$work/$host_name-run.err" >&2
+             fail "Wasm exit code for $host_f is $wasm_rc, gw run $native_rc"; }
+    cmp -s "$work/$host_name.native" "$work/$host_name.out" \
+        || { diff -u "$work/$host_name.native" \
+                 "$work/$host_name.out" >&2
+             fail "Wasm stdout for $host_f differs from gw run"; }
+    cmp -s "$work/$host_name.native.err" \
+        "$work/$host_name-run.err" \
+        || { diff -u "$work/$host_name.native.err" \
+                 "$work/$host_name-run.err" >&2
+             fail "Wasm stderr for $host_f differs from gw run"; }
+    echo "ok $host_f (atexit ending matches gw run stdout, stderr, exit $native_rc)"
+done
+
 # The superset cases: output must match gw run (each print is
 # a single str/int argument or a bool through str(...), so the
 # host newline and 1/0 forms match).
@@ -357,4 +406,4 @@ if [ "$neg" -lt 2 ]; then
     fail "only $neg negative cases, minimum 2"
 fi
 
-echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 1 std stub case matches its expected error forms, 6 host exit/assert/int/float cases match gw run exit codes, 1 https stub case, $neg negative cases rejected clearly"
+echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 1 std stub case matches its expected error forms, 6 host exit/assert/int/float cases match gw run exit codes, 1 https stub case, 3 atexit host cases match gw run stdout/stderr/exit, $neg negative cases rejected clearly"

@@ -6,8 +6,10 @@
 // through a fn-typed value goes to a generated dispatcher for
 // that signature, which switches on the index and calls the
 // lambda (with the closure object, so it can load its captures)
-// or the named function. There is no call_indirect, so the
-// module needs no table and assembles under the same host.
+// or the named function. Ordinary closure calls need no
+// table; a module passing a callback to an extern grows
+// the function-pointer table and call_indirect bridges of
+// runtime-callback.gw instead.
 // Not a standalone program (no main).
 
 import "../parselib.gw"
@@ -21,6 +23,7 @@ import "runtime-map.gw"
 import "runtime-obj.gw"
 import "runtime-eq.gw"
 import "runtime-extra.gw"
+import "runtime-callback.gw"
 
 // The fn type of a registered callable, spelled as an
 // annotation would spell it.
@@ -243,6 +246,7 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
         generated += wasm_dispatcher(ctx, ty)
     }
     generated += wasm_spawn_dispatcher(ctx)
+    generated += wasm_callback_runtime(ctx)
     if len(ctx.spawn_types) > 0 {
         wasm_host_import(ctx, "alloc_bump", "i32", "i32")
     }

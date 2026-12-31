@@ -72,8 +72,11 @@
 // finally,
 // extern functions (libc whitelist emulated, others host
 // imports env.<name> with record parameters flattened to
-// leaf fields and record returns as one result per leaf;
-// an extern callback is refused by name), length-prefixed
+// leaf fields, record returns as one result per leaf, and
+// callback parameters crossing as the closure pointer
+// through the exported function-pointer table and the
+// per-signature call_indirect bridges in
+// runtime-callback.gw), length-prefixed
 // NUL str values with truncation only at the extern C
 // boundary, Json printing nested in containers with bare
 // arr/obj alias identity preserved, the ptr builtins over
@@ -236,6 +239,7 @@ record WasmCtx {
     cur_fn: str,
     exc_suppress: int,
     spawn_types: [str],
+    cb_types: [str],
     infer_memo: {str: str},
     infer_scope_key: str,
     infer_scope_dirty: bool

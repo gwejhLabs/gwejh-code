@@ -1,0 +1,9 @@
+// A throwing atexit handler: the last handler registered
+// runs once per registration (the native one-slot
+// semantics), each throw is the native uncaught line on
+// stderr, and the exit code is 1. Checked against gw run
+// stdout, stderr, and exit code in check-wasm.sh.
+extern fn atexit(handler: fn() -> void) -> int
+print(atexit(fn() -> void { print("handler") }))
+print(atexit(fn() -> void { throw "exit boom" }))
+print("main done")

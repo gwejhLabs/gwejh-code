@@ -282,10 +282,16 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
 // its field), and a record return crosses back as one
 // result value per leaf, from which the caller builds a
 // fresh record graph, exactly the native by-value shape.
-// A variadic extern imports once per call-site arity.
-// Types outside that set (an interface, a recursive record,
-// a callback, an array field, and so on) are refused by
-// name.
+// A variadic extern imports once per call-site arity. A
+// callback parameter in a fixed position crosses as the
+// closure pointer (a variadic extra callback argument is
+// refused at the call site, as natively); the host
+// calls back through the function-pointer table and the
+// per-signature bridges of runtime-callback.gw, with the
+// scalar parameter/return set wasm_extern_callback_ok
+// names. Types outside that set (an interface, a recursive
+// record, a record inside a callback, an array field, and
+// so on) are refused by name.
 fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
     let rest = wasm_rest(node)
     let parts = split(rest, " ")
@@ -331,7 +337,8 @@ fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
             wasm_is_array(pty) {
             pty = wasm_elem_type(pty)
         }
-        if !wasm_extern_type_ok(ctx, pty, empty_seen, true) {
+        if !wasm_extern_type_ok(ctx, pty, empty_seen, true) &&
+            !wasm_extern_callback_ok(pty) {
             host_ok = false
         }
         pi += 1
