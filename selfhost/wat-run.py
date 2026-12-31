@@ -11,9 +11,12 @@ Rust WAT documents, so running both modules here compares their
 behaviour, not their text. The self-hosted backend additionally
 imports the tcp/clock/fs host builtins (env.tcp_*, env.now_ms,
 env.read_file, ... with native signatures and failure values)
-and env.http_get/http_post; this host implements them for real
-(fs/clock synchronously, tcp through a Python socket daemon),
-so http_serve runs in-module over env.tcp_*.
+env.http_get/http_post, and env.run_cmd (the run_cmd and
+run_cmd_input subprocess builtins); this host implements them
+for real (fs/clock synchronously, tcp through a Python socket
+daemon, run_cmd through a bounded Python subprocess helper
+with the native timeout/output semantics), so http_serve runs
+in-module over env.tcp_*.
 
 This is a deliberately small assembler, not a WAT implementation:
 it covers the module fields and instruction vocabulary the two
@@ -1008,6 +1011,147 @@ function tcpShutdown() {
   } catch (err) {}
   tcpDaemon = null;
 }
+
+// run_cmd host: env.run_cmd(argv, stdin, timeout_ms,
+// max_output) returns the (int, str, str) tuple object the
+// module expects, allocated through gw_alloc. The native
+// semantics are exact and bounded, so a small Python helper
+// owns the child (the same reason tcp has a Python daemon):
+// argv execs without a shell in its own session, stdin is
+// fed while both output streams drain with a per-stream cap
+// (the child still runs to its own exit past the cap), the
+// deadline kills the whole process group with SIGKILL and
+// answers -1 with the partial output, a signal death is
+// 128 + signal, an exec failure is 127, and empty/over-long
+// argv or a NUL in an item is -2 with the native message.
+// Timeout and cap are clamped to the native ranges before
+// the helper sees them; the spawnSync timeout is only a
+// backstop for a wedged helper, never the deadline itself.
+const RUN_CMD_HELPER = [
+  "import sys, json, base64, os, signal, subprocess",
+  "import selectors, time",
+  "req = json.loads(sys.stdin.read())",
+  "argv = [base64.b64decode(x) for x in req['argv']]",
+  "data = base64.b64decode(req['stdin'])",
+  "timeout = max(1, min(600000, int(req['timeout'])))",
+  "max_out = max(0, min(16777216, int(req['max'])))",
+  "def emit(code, out, err):",
+  "    sys.stdout.write(json.dumps({'code': code,",
+  "        'out': base64.b64encode(bytes(out)).decode(),",
+  "        'err': base64.b64encode(bytes(err)).decode()}))",
+  "if not argv or len(argv) > 256:",
+  "    emit(-2, b'', b'argv must have 1..256 items')",
+  "    raise SystemExit",
+  "if any(b'\\0' in item for item in argv):",
+  "    emit(-2, b'', b'argv item contains NUL')",
+  "    raise SystemExit",
+  "try:",
+  "    proc = subprocess.Popen(argv, stdin=subprocess.PIPE,",
+  "        stdout=subprocess.PIPE, stderr=subprocess.PIPE,",
+  "        start_new_session=True)",
+  "except OSError:",
+  "    emit(127, b'', b'')",
+  "    raise SystemExit",
+  "out = bytearray(); err = bytearray(); sent = 0",
+  "timed_out = False",
+  "deadline = time.monotonic() + timeout / 1000.0",
+  "sel = selectors.DefaultSelector()",
+  "for stream in (proc.stdout, proc.stderr):",
+  "    os.set_blocking(stream.fileno(), False)",
+  "    sel.register(stream, selectors.EVENT_READ)",
+  "if data:",
+  "    os.set_blocking(proc.stdin.fileno(), False)",
+  "    sel.register(proc.stdin, selectors.EVENT_WRITE)",
+  "else:",
+  "    proc.stdin.close()",
+  "def drop(stream):",
+  "    try: sel.unregister(stream)",
+  "    except Exception: pass",
+  "    try: stream.close()",
+  "    except Exception: pass",
+  "while sel.get_map() or proc.poll() is None:",
+  "    remain = deadline - time.monotonic()",
+  "    if remain <= 0:",
+  "        timed_out = True; break",
+  "    if not sel.get_map():",
+  "        try: proc.wait(timeout=remain)",
+  "        except subprocess.TimeoutExpired: timed_out = True",
+  "        break",
+  "    for key, _mask in sel.select(remain):",
+  "        stream = key.fileobj",
+  "        if stream is proc.stdin:",
+  "            try:",
+  "                sent += os.write(stream.fileno(),",
+  "                    data[sent:sent + 16384])",
+  "            except (BlockingIOError, InterruptedError):",
+  "                continue",
+  "            except OSError:",
+  "                drop(stream); continue",
+  "            if sent >= len(data): drop(stream)",
+  "        else:",
+  "            try: chunk = os.read(stream.fileno(), 16384)",
+  "            except (BlockingIOError, InterruptedError):",
+  "                continue",
+  "            except OSError: chunk = b''",
+  "            if not chunk:",
+  "                drop(stream); continue",
+  "            buf = out if stream is proc.stdout else err",
+  "            if len(buf) < max_out:",
+  "                buf += chunk[:max_out - len(buf)]",
+  "if timed_out:",
+  "    try: os.killpg(proc.pid, signal.SIGKILL)",
+  "    except OSError:",
+  "        try: proc.kill()",
+  "        except OSError: pass",
+  "    proc.wait()",
+  "    if not err: err = bytearray(b'timeout')",
+  "    emit(-1, out, err)",
+  "else:",
+  "    rc = proc.wait()",
+  "    emit(rc if rc >= 0 else 128 - rc, out, err)",
+].join("\n");
+function runCmdHost(argvPtr, stdinPtr, timeoutMs, maxOutput) {
+  const view = new DataView(mem().buffer);
+  const argc = view.getInt32(argvPtr, true);
+  const argv = [];
+  for (let i = 0; i < argc; i++) {
+    const item = Number(view.getBigInt64(argvPtr + 4 + 8 * i,
+      true));
+    argv.push(readBuf(item).toString("base64"));
+  }
+  let timeout = Math.floor(Number(timeoutMs));
+  if (!(timeout >= 1)) timeout = 1;
+  if (timeout > 600000) timeout = 600000;
+  let max = Math.floor(Number(maxOutput));
+  if (!(max >= 0)) max = 0;
+  if (max > 16777216) max = 16777216;
+  const req = JSON.stringify({
+    argv, stdin: readBuf(stdinPtr).toString("base64"),
+    timeout, max });
+  const proc = spawnSync("python3", ["-c", RUN_CMD_HELPER], {
+    input: req, timeout: timeout + 10000,
+    killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 });
+  let code = -2;
+  let out = Buffer.alloc(0);
+  let err = Buffer.from("run_cmd host failed", "utf8");
+  if (!proc.error && proc.status === 0) {
+    try {
+      const res = JSON.parse(proc.stdout.toString("utf8"));
+      code = res.code;
+      out = Buffer.from(res.out, "base64");
+      err = Buffer.from(res.err, "base64");
+    } catch (parseErr) { /* keep the host-failed tuple */ }
+  }
+  const outPtr = allocBytes(out);
+  const errPtr = allocBytes(err);
+  const ptr = instance.exports.gw_alloc(28);
+  const slot = new DataView(mem().buffer);
+  slot.setInt32(ptr, 3, true);
+  slot.setBigInt64(ptr + 4, BigInt(code), true);
+  slot.setBigInt64(ptr + 12, BigInt(outPtr), true);
+  slot.setBigInt64(ptr + 20, BigInt(errPtr), true);
+  return ptr;
+}
 function fsBool(fn) {
   try { fn(); return 1; } catch (err) { return 0; }
 }
@@ -1120,6 +1264,8 @@ const env = {
   tcp_set_nonblocking: (fd, on) => tcpCall(
     ["nonblocking", Number(fd), on ? 1 : 0]) > 0 ? 1 : 0,
   tcp_port: (fd) => BigInt(tcpCall(["port", Number(fd)])),
+  // Subprocess host (see RUN_CMD_HELPER above).
+  run_cmd: runCmdHost,
 };
 // Any other env import (a general extern) gets a stub of the
 // right shape: a known libm name computes, anything else

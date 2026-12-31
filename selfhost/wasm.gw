@@ -17,7 +17,10 @@
 // contains / starts_with / ends_with / index_of / replace /
 // split / join / trim / upper / lower / sort / slice
 // builtins, plus rest parameters (fn, method, and generic,
-// with literal and non-literal spread), async fn / spawn /
+// with literal and non-literal spread; a rest function or
+// lambda as a value has type fn(fixed..., [T]) -> ret and a
+// call through the value passes the tail as one array, as
+// natively), async fn / spawn /
 // await / channel[T] (run eagerly on the single Wasm thread,
 // so future.ready()/wait(ms) answer true at once and never
 // throw, even for a failed future -- await rethrows, as
@@ -36,9 +39,14 @@
 // writes at ptr + offset, str_ptr/ptr_str through a
 // NUL-terminated copy; ptr_alloc is the native calloc over
 // the bump heap, ptr_free a no-op, and printing a ptr is
-// refused, since natively that is an address). Network
-// std:http entry points, other externs,
-// rest/async/extern functions as values, bytes values, the
+// refused, since natively that is an address), and
+// run_cmd/run_cmd_input as the one env.run_cmd host import
+// (argv, stdin, timeout_ms, max_output) returning the
+// (int, str, str) tuple object; the wat-run host runs the
+// child without a shell, bounded by the native timeout
+// (process-group kill, -1) and per-stream output cap.
+// Network std:http entry points, other externs,
+// async/extern functions as values, bytes values, the
 // remaining non-inlined std: modules, and everything else
 // outside the subset are refused by name with
 // "error: wasm subset: ..." and exit 1.

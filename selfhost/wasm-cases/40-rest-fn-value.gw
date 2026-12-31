@@ -1,0 +1,44 @@
+// A rest function as a value: the fn type is
+// fn(fixed..., [T]) -> ret, so a call through the value
+// passes the rest tail as one array, while a direct call
+// still packs the variadic arguments. Lambdas with a rest
+// parameter (captures included), a rest value in an array
+// and as an argument, and str forms. Prints are
+// single-argument (see check-wasm.sh).
+fn total(...nums: int) -> int = sum(nums)
+print(total(1, 2, 3))
+let f = total
+print(f([1, 2]))
+print(f([]))
+let xs = [4, 5]
+print(f(xs))
+fn add(base: int, ...nums: int) -> int = base + sum(nums)
+let g = add
+print(g(10, [1, 2]))
+print(g(10, []))
+print(add(10, 1, 2))
+fn apply(h: fn(int, [int]) -> int) -> int = h(1, [2, 3])
+print(apply(add))
+let fs = [total]
+print(fs[0]([6, 7]))
+let annotated: fn([int]) -> int = total
+print(annotated([8]))
+let lam = fn(...nums: int) -> int = sum(nums) + 100
+print(lam([3, 4]))
+print(lam([]))
+let base = 100
+let capturing = fn(...nums: int) -> int = base + sum(nums)
+base = 200
+print(capturing([1, 2]))
+fn join2(sep: str, ...parts: str) -> str = join(parts, sep)
+let j = join2
+print(j("-", ["a", "b"]))
+fn totalf(...nums: float) -> float = sum(nums)
+let vf = totalf
+print(vf([1.5, 2.25]))
+fn with_default(a: int = 5, ...nums: int) -> int = a + sum(nums)
+print(with_default())
+print(with_default(1, 2))
+print(str(f))
+let spawned = spawn(fn() -> int = f([4, 5]))
+print(await spawned)

@@ -106,6 +106,38 @@ types as unknown in the self-hosted checker, and the seed
 path is proven on Linux only. The lane records below fed
 this merge; the 1.7.8 measurement follows them.
 
+Lane gw181-b (base 1.8.0 `32f82f5`): the self-hosted Wasm
+backend gains rest functions as values and
+`run_cmd`/`run_cmd_input`. A rest function or lambda as a
+value has type `fn(fixed..., [T]) -> ret` (the parameter
+list already carries the rest parameter as `[T]`), so the
+closure dispatcher calls it with the tail array exactly as
+natively, while a direct call still packs the variadic
+tail. Both subprocess builtins emit
+as the one `env.run_cmd` host import (argv, stdin,
+timeout_ms, max_output) returning the host-allocated
+`(int, str, str)` tuple; the `wat-run.py` host runs the
+child without a shell in its own session through a bounded
+Python helper -- stdin fed while both streams drain under
+the per-stream cap (the child still reaches its own exit
+past the cap), the deadline kills the process group and
+answers -1 with partial output, exec failure is 127,
+empty/over-long/NUL argv is -2, a signal death is
+128 + signal, and timeout/cap clamp to the native ranges.
+A serve+client pair in one program was evaluated for a
+second host thread and left open: spawn is eager, the
+emitted memory is non-shared, heap/exception state is in
+instance globals, the assembler/emitter have no atomics or
+shared-memory form and no exported spawn dispatcher, and
+the lab Node (18) has no JSPI, so a worker instance would
+not share the closure heap; that needs a shared-memory
+redesign of the module shape. Measured on the lane:
+`sh selfhost/check-wasm.sh` passes (14 cases match
+`gw wasm` byte for byte, 28 superset cases match `gw run`,
+1 host-throw case caught in-module, 3 rejected clearly:
+async-function value, `env_get`, printing a `ptr`). The
+1.8.0 measurement above predates this lane.
+
 Lane gw180-b (base 1.7.9 `1f23f84`): the self-hosted Wasm
 backend gains `future.ready()`/`wait(ms)` and the `ptr`
 builtins. Async/spawn already ran eagerly, so the future is

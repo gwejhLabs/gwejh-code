@@ -40,9 +40,9 @@ compiler" and "The Wasm backend").
 | `checker.gw` + `checker/*.gw` | 85 + 3,784 | Type checker over the `parselib.gw` tree, with its own import loader. Prints `ok` and exits 0 for an accepted program; a rejection prints `error: CODE@byte: message` (the Rust error code and the byte offset of the node being checked) and exits nonzero. | `gw check`, accept/reject plus core message |
 | `emit.gw` + `emit/*.gw` | 116 + 21,767 | C emitter over the `parselib.gw` tree, in 38 modules under `emit/` (most under 500 lines; `emit/std-sources.gw` is the one large inline-std module), imported in declaration order. Writes C to standard output. | `emit-cases/` corpus via `check-emit.sh`, plus the fixed point in `bootstrap.sh` |
 | `tools/*.gw` | 4,684 | Formatter, package commands, language server, and driver commands for `gwc.gw`: `fmt`, `pkg init/add/install/verify/list/search` for local, git, and registry sources, `lsp` initialize, diagnostics, formatting, hover, completion, definition, references, rename, document symbols, and semantic tokens over stdio, plus `check --json/--lib`, `eval`, `test`, `fuzz`, `signatures`, `guide`, `--licenses`, the `emit-c`/`wasm` aliases, and `-` stdin input (`tools/driver-*.gw`, guide/license texts embedded in `tools/guide-text.gw` and `tools/licenses-*.gw`). | `gw fmt` / `gw pkg` / `gw lsp` via `check-tools.sh`; driver commands vs `gw` via `check-driver.sh` |
-| `wasm.gw` + `wasm/*.gw` | 90 + 12,242 | Wasm emitter over the `parselib.gw` tree, in 24 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
+| `wasm.gw` + `wasm/*.gw` | 115 + 13,044 | Wasm emitter over the `parselib.gw` tree, in 24 modules under `wasm/`. Writes WebAssembly text (WAT) to standard output for the subset below. | `wasm-cases/` corpus via `check-wasm.sh`, output byte for byte against `gw wasm` under one host |
 | `check.sh` | 492 | The parity script. Runs all stages against the Rust compiler and stops at the first mismatch. | — |
-| `check-wasm.sh` + `wat-run.py` | 127 + 902 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
+| `check-wasm.sh` + `wat-run.py` | 164 + 1,337 | The Wasm corpus script and its WAT assembler/host runner (the lab box has Node but no wat2wasm). | — |
 | `check-tools.sh` | 385 | The tools parity script: `gwc fmt`/`pkg`/`lsp` against the Rust commands. | — |
 | `fixture.gw`, `fixture-tokens.txt`, `fixture-ast.txt` | — | One small program and its expected token list and AST text. | — |
 | `cases/` | — | 181 programs that must be rejected, each with a `.txt` file holding the core error message both checkers must produce. | `gw check` |
@@ -370,7 +370,9 @@ runs with output byte-identical to `gw wasm`. Generics,
 inheritance/interfaces/traits, local/`pkg:`/`std:` imports,
 by-reference capture, inferred lambda returns, string
 indexing/slicing, array slice/spread/comprehensions, rest
-parameters with spread, eager async/spawn/await/channel,
+parameters with spread (a rest function or lambda as a
+value is `fn(fixed..., [T]) -> ret`, called with the tail
+as one array), eager async/spawn/await/channel,
 `sleep_ms`, a libc extern whitelist, `std:queue`, pure
 `std:http` helpers/router, throw/catch/finally, `bytes`
 values, `type_name`, general externs as `env.<name>` host
@@ -393,9 +395,23 @@ heap, `ptr_free` a no-op, the `ptr_read_*`/`ptr_write_*`
 family moves the native widths at `ptr + offset`, and
 `str_ptr`/`ptr_str` cross through a NUL-terminated copy;
 printing a `ptr` is refused, since natively that is an
-address. Rest/async/extern functions as values, `run_cmd`,
-and everything else outside the subset are refused by name,
-with `error: wasm subset: ...` and exit 1.
+address. `run_cmd`/`run_cmd_input` cross as the one
+`env.run_cmd` host import (argv, stdin, timeout, output
+cap) returning the `(int, str, str)` tuple; the `wat-run.py`
+host runs the child without a shell in its own session,
+draining both streams under the per-stream cap, killing
+the process group at the deadline (`-1`, partial output
+kept), and answering the native codes (127 exec failure,
+-2 bad argv, 128 + signal). Async/extern functions as
+values and everything else outside the subset are refused
+by name, with `error: wasm subset: ...` and exit 1. A
+serve+client pair in one program still needs a second
+thread: spawn is eager, the module memory is not shared,
+the heap/exception state lives in instance globals, there
+is no exported spawn dispatcher or atomics form, and the
+lab Node (18) has no JSPI, so a worker instance would not
+share the closure heap -- that is a shared-memory redesign
+of the module shape, not a host tweak.
 The module shape and host interface match the Rust backend:
 imports `env.print_i64` / `env.print_str` (each `print`
 argument is one host call), an exported memory, exported

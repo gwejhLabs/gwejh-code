@@ -859,6 +859,29 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
                 "    end\n" +
                 "    local.get " + val_tmp + "\n"
         }
+        if name == "run_cmd" || name == "run_cmd_input" {
+            // One host import for both: env.run_cmd(argv,
+            // stdin, timeout_ms, max_output) -> the (int,
+            // str, str) tuple object, allocated by the host
+            // through gw_alloc like an http result. run_cmd
+            // passes an empty stdin string; argument order
+            // (and evaluation order) is the source order.
+            wasm_need_helper(ctx, "alloc")
+            let host = wasm_host_import(ctx, "run_cmd",
+                "i32 i32 i64 i64", "i32")
+            let rcode = wasm_expr(ctx, args[0], "[str]")
+            if name == "run_cmd" {
+                rcode += "    i32.const " +
+                    str(wasm_literal(ctx, "")) + "\n" +
+                    wasm_expr(ctx, args[1], "int") +
+                    wasm_expr(ctx, args[2], "int")
+            } else {
+                rcode += wasm_expr(ctx, args[1], "str") +
+                    wasm_expr(ctx, args[2], "int") +
+                    wasm_expr(ctx, args[3], "int")
+            }
+            return rcode + "    call " + host + "\n"
+        }
         if ret == "int?" {
             // Host returns i64, -1 for none; wrap some/none.
             wasm_need_helper(ctx, "arr")

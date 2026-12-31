@@ -1,3 +1,0 @@
-fn total(...nums: int) -> int = sum(nums)
-let f = total
-print(f([1, 2]))

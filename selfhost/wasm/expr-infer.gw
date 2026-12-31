@@ -53,9 +53,9 @@ want: str) -> str {
                 return wasm_fail("return type of '" + name +
                     "' (annotate it)")
             }
-            if func.rest || func.is_async || func.is_extern {
+            if func.is_async || func.is_extern {
                 return wasm_fail("function '" + name +
-                    "' (rest/async/extern) as a value")
+                    "' (async/extern) as a value")
             }
             for flag in func.has_default {
                 if flag {
@@ -63,6 +63,13 @@ want: str) -> str {
                         "' with parameter defaults as a value")
                 }
             }
+            // A rest function as a value has the fn type
+            // fn(fixed..., [T]) -> ret: param_types already
+            // carries the rest parameter as [T], so the
+            // declared type is that type and the closure
+            // dispatcher calls the function with the array,
+            // exactly as natively (a direct call still packs
+            // the variadic tail).
             return wasm_declared_fn_type(func)
         }
         return wasm_fail("unknown variable '" + name + "'")

@@ -1,0 +1,61 @@
+// run_cmd/run_cmd_input through the env.run_cmd host
+// import, native semantics: argv execs without a shell
+// (shell syntax stays literal), a missing or non-executable
+// program gives 127, empty or over-long argv gives -2,
+// output is capped per stream while the child still runs
+// to its own exit, a timeout kills the process group and
+// gives -1 with the partial output kept, a signal death
+// gives 128 + signal, and stdin is fed to run_cmd_input.
+// Prints are single-argument (see check-wasm.sh).
+fn repeat_str(s: str, n: int) -> str {
+    let out = ""
+    let chunk = s
+    let left = n
+    while left > 0 {
+        if left % 2 == 1 { out += chunk }
+        chunk += chunk
+        left /= 2
+    }
+    return out
+}
+fn show(label: str, r: (int, str, str)) {
+    print(label + " " + str(r[0]) + " [" + r[1] + "] [" +
+    r[2] + "]")
+}
+show("echo", run_cmd(["echo", "hi; rm -rf /"], 5000, 1024))
+show("exit3", run_cmd(["/bin/sh", "-c",
+"echo out; echo err >&2; exit 3"], 5000, 1024))
+show("missing", run_cmd(["/no/such/prog-xyz"], 5000, 1024))
+show("noexec", run_cmd(["/etc/hostname"], 5000, 1024))
+let empty: [str] = []
+show("empty", run_cmd(empty, 5000, 1024))
+let many: [str] = []
+let i = 0
+while i < 257 { many = append(many, "x") i += 1 }
+show("many", run_cmd(many, 5000, 1024))
+show("input", run_cmd_input(["/bin/cat"], "hello stdin",
+5000, 1024))
+show("trunc", run_cmd(["echo", "abcdefghij"], 5000, 4))
+show("both-trunc", run_cmd(["/bin/sh", "-c",
+"echo abcdef; echo uvwxyz >&2"], 5000, 3))
+show("negmax", run_cmd(["echo", "hi"], 5000, -5))
+show("timeout", run_cmd(["/bin/sleep", "5"], 200, 1024))
+show("partial-timeout", run_cmd(["/bin/sh", "-c",
+"echo out; echo err >&2; sleep 5"], 300, 1024))
+show("signal", run_cmd(["/bin/sh", "-c", "kill -TERM $$"],
+5000, 1024))
+show("stdin-closed", run_cmd_input(["/bin/true"],
+repeat_str("x", 100000), 5000, 1024))
+show("cat-big", run_cmd_input(["/bin/cat"],
+repeat_str("y", 5000), 5000, 10))
+show("big-exit", run_cmd(["/bin/sh", "-c",
+"yes y | head -c 100000; exit 3"], 5000, 10))
+show("empty-prog", run_cmd([""], 5000, 1024))
+show("nul", run_cmd(["echo", str(unhex("610062"))], 5000,
+1024))
+let argv = ["echo", "destructured"]
+let (code, out, err) = run_cmd(argv, 5000, 1024)
+print("parts " + str(code) + " [" + out + "] [" + err + "]")
+let runner = fn() -> int = run_cmd(["echo", "lambda"],
+5000, 1024)[0]
+print(runner())

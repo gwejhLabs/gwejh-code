@@ -31,7 +31,9 @@
 // split, join, trim, upper, lower, sort, slice, sleep_ms,
 // spawn, url_decode, split_ws, parse_int_try, ord, bytes,
 // hex, unhex, and type_name, rest
-// parameters with spread, async fn/await/channel[T] run
+// parameters with spread (a rest function/lambda as a value
+// is fn(fixed..., [T]) -> ret, called with the tail array),
+// async fn/await/channel[T] run
 // eagerly on the single thread (future.ready()/wait(ms)
 // answer true at once and never throw, await rethrows a
 // failed future as natively; channel try_recv/recv_timeout/
@@ -56,6 +58,10 @@
 // the blocking operation and returns the same value the
 // native runtime would, allocating str/bytes/[str] results
 // through the exported gw_alloc in the usual layout.
+// run_cmd/run_cmd_input share the env.run_cmd host import
+// (argv, stdin, timeout_ms, max_output) returning the
+// (int, str, str) tuple object the host allocated, with
+// the native bounded-subprocess semantics.
 // Non-inlined std: modules and everything else
 // outside the subset are refused by name
 // with "error: wasm subset: ..." and exit 1, never silently

@@ -134,9 +134,14 @@ rest: bool) -> str {
 // str/bytes/[str] as a pointer to the usual length-prefixed
 // layout (the host allocates returns through gw_alloc), and
 // file_size returns i64 with -1 for none, wrapped into int?
-// by the caller. http_serve is not here: its inlined
-// std:http body runs in-module over these tcp imports, so
-// the handler closure never crosses the host boundary.
+// by the caller. run_cmd/run_cmd_input are here with their
+// native (int, str, str) tuple return; both emit as the one
+// env.run_cmd host import (argv, stdin, timeout_ms,
+// max_output) returning the tuple object the host allocated,
+// run_cmd passing an empty stdin. http_serve is not here:
+// its inlined std:http body runs in-module over these tcp
+// imports, so the handler closure never crosses the host
+// boundary.
 // Whether a body directly calls a tcp/clock host builtin.
 // Only used to tell the std:http client entry points (served
 // by the http_get/http_post host imports, bodies not emitted
@@ -173,7 +178,9 @@ fn wasm_host_builtin(name: str) -> str {
         "tcp_recv|int;int;bytes\n" +
         "tcp_recv_timeout|int;int;int;bytes\n" +
         "tcp_close|int;void\ntcp_poll|int;int;int\n" +
-        "tcp_set_nonblocking|int;bool;bool\ntcp_port|int;int"
+        "tcp_set_nonblocking|int;bool;bool\ntcp_port|int;int\n" +
+        "run_cmd|[str];int;int;(int, str, str)\n" +
+        "run_cmd_input|[str];str;int;int;(int, str, str)"
     for line in split(table, "\n") {
         let bar = index_of(line, "|")
         if substr(line, 0, bar) == name {

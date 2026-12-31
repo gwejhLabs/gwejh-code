@@ -70,7 +70,8 @@ fn wasm_builtin_name(name: str) -> bool {
         "ptr_from_int", "ptr_to_int", "ptr_is_null",
         "ptr_read_int", "ptr_write_int", "ptr_read_byte",
         "ptr_write_byte", "ptr_read_float", "ptr_write_float",
-        "ptr_read_ptr", "ptr_write_ptr", "str_ptr", "ptr_str"]
+        "ptr_read_ptr", "ptr_write_ptr", "str_ptr", "ptr_str",
+        "run_cmd", "run_cmd_input"]
     return wasm_list_has(builtins, name)
 }
 
