@@ -170,6 +170,8 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             task_ty + " *task = (" + task_ty + " *)p; " +
             decl_of(future_ty, "future", ctx) + " = task->future; " +
             unpack + "free(task); " +
+            "{ GwExcFrame _gw_fexc; gw_exc_push(&_gw_fexc); " +
+            "if (setjmp(_gw_fexc.buf) == 0) { " +
             (ret == "void" ? "" :
                 future_suffix(future_ty) == "box" ?
                 "future->value = " + box_code(ret,
@@ -179,6 +181,8 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
                 join(call_args, ", ") + "); ") +
             (ret == "void" ? "gw_impl_" + inst + "(" +
                 join(call_args, ", ") + "); " : "") +
+            "gw_exc_pop(); } else { gw_exc_pop(); " +
+            "gw_future_fail(future); } } " +
             "gw_future_finish(future); return NULL; }\n" +
             "static " + decl_of(future_ty, "gw_spawn_" + inst, ctx) + "(" +
             (len(params) == 0 ? "void" : join(params, ", ")) + ") { " +
@@ -244,11 +248,15 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             task_ty + " *task = (" + task_ty + " *)p; " +
             decl_of(future_ty, "future", ctx) + " = task->future; " +
             "free(task); " +
+            "{ GwExcFrame _gw_fexc; gw_exc_push(&_gw_fexc); " +
+            "if (setjmp(_gw_fexc.buf) == 0) { " +
             (ret == "void" ? target + "(); " :
                 future_suffix(future_ty) == "box" ?
                 "future->value = " +
                 box_code(ret, target + "()", ctx) + "; " :
                 "future->value = " + target + "(); ") +
+            "gw_exc_pop(); } else { gw_exc_pop(); " +
+            "gw_future_fail(future); } } " +
             "gw_future_finish(future); return NULL; }\n" +
             "static " + decl_of(future_ty, helper, ctx) + "(void) { " +
             decl_of(future_ty, "future", ctx) + " = malloc(sizeof(" +

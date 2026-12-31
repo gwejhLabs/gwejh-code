@@ -265,7 +265,11 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
     }
     // Async wrapper: pack arguments, run the impl on a new thread,
     // return the Future. The original name stays the wrapper so
-    // calls (including recursion) always yield a Future.
+    // calls (including recursion) always yield a Future. The
+    // thread body installs its own exception frame: a throw is
+    // caught in the worker and cached on the future, so await
+    // rethrows its message on the awaiting thread, like native,
+    // instead of longjmping into another thread's try frame.
     let future_ty = "Future[" + ctx.ret_type + "]"
     let task_ty = "GwTaskAsync_" + c_name
     let fields = ""
@@ -282,6 +286,8 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
         "(void *p) { " + task_ty + " *task = (" + task_ty +
         " *)p; " + decl_of(future_ty, "future", ctx) +
         " = task->future; " + unpack + "free(task); " +
+        "{ GwExcFrame _gw_fexc; gw_exc_push(&_gw_fexc); " +
+        "if (setjmp(_gw_fexc.buf) == 0) { " +
         (ctx.ret_type == "void" ?
             impl_name + "(" + join(param_cnames, ", ") + "); " :
             future_suffix(future_ty) == "box" ?
@@ -290,6 +296,8 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
                 ctx) + "; " :
             "future->value = " + impl_name + "(" +
             join(param_cnames, ", ") + "); ") +
+        "gw_exc_pop(); } else { gw_exc_pop(); " +
+        "gw_future_fail(future); } } " +
         "gw_future_finish(future); return NULL; }\n"
     out = out + decl_of(future_ty, c_name, ctx) + "(" +
         (len(params) == 0 ? "void" : join(params, ", ")) +

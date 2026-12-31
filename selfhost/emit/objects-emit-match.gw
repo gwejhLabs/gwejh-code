@@ -214,12 +214,12 @@ fn emit_try(node: Node, ctx: EmitCtx) -> str {
     let tval = fresh(ctx, "tval")
     out = out + "gw_exc_pop();\n} else {\n" +
         "gw_exc_pop();\n" +
-        "int " + tag + " = gw_exc_tag;\n" +
-        "long long " + ival + " = gw_exc_int;\n" +
-        "const char *" + sval + " = gw_exc_str;\n" +
-        "double " + fval + " = gw_exc_float;\n" +
-        "void *" + bval + " = gw_exc_box;\n" +
-        "const char *" + tval + " = gw_exc_type;\n"
+        "int " + tag + " = gw_exc_state()->tag;\n" +
+        "long long " + ival + " = gw_exc_state()->ival;\n" +
+        "const char *" + sval + " = gw_exc_state()->sval;\n" +
+        "double " + fval + " = gw_exc_state()->fval;\n" +
+        "void *" + bval + " = gw_exc_state()->box;\n" +
+        "const char *" + tval + " = gw_exc_state()->type;\n"
     if catch_ty != "" {
         // A scalar catch matches its tag; a boxed catch matches
         // the exact canonical type text the throw recorded, so a
