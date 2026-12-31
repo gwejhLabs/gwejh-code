@@ -82,6 +82,70 @@ fn wasm_dispatcher(ctx: WasmCtx, ty: str) -> str {
     return out + "    unreachable)\n"
 }
 
+// The exported spawn entry the host thread calls:
+// gw_spawn_run(dispatch id, closure, future) runs the
+// closure through its signature dispatcher on this
+// instance (its own exception globals, the shared heap),
+// stores the value and the captured exception into the
+// Future slots exactly as the eager async wrap does, then
+// marks the state slot done and notifies waiters. The id
+// indexes ctx.spawn_types in registration order; the
+// spawn emission registered each type in call_types too,
+// so its dispatcher exists above.
+fn wasm_spawn_dispatcher(ctx: WasmCtx) -> str {
+    if len(ctx.spawn_types) == 0 { return "" }
+    let notify = wasm_host_import(ctx, "future_notify",
+        "i32", "")
+    let out = "  (func $gw_spawn_run " +
+        "(export \"gw_spawn_run\") (param $id i32) " +
+        "(param $c i32) (param $f i32)\n"
+    let i = 0
+    while i < len(ctx.spawn_types) {
+        let ty = ctx.spawn_types[i]
+        let ret = wasm_fn_ret_type(ty)
+        out += "    local.get $id\n" +
+            "    i32.const " + str(i) + "\n" +
+            "    i32.eq\n" +
+            "    if\n"
+        if ret != "void" {
+            out += "      local.get $f\n" +
+                "      i32.const 4\n      i32.add\n" +
+                "      local.get $c\n" +
+                "      call $gw_call_" +
+                wasm_type_tag(ty) + "\n" +
+                wasm_slot_encode(ret) +
+                "      i64.store\n"
+        } else {
+            out += "      local.get $c\n" +
+                "      call $gw_call_" +
+                wasm_type_tag(ty) + "\n"
+        }
+        out += "      local.get $f\n" +
+            "      i32.const 12\n      i32.add\n" +
+            "      global.get $gw_exc_active\n" +
+            "      i64.extend_i32_u\n      i64.store\n" +
+            "      local.get $f\n" +
+            "      i32.const 20\n      i32.add\n" +
+            "      global.get $gw_exc_kind\n" +
+            "      i64.extend_i32_u\n      i64.store\n" +
+            "      local.get $f\n" +
+            "      i32.const 28\n      i32.add\n" +
+            "      global.get $gw_exc_msg\n" +
+            "      i64.extend_i32_u\n      i64.store\n" +
+            "      i32.const 0\n" +
+            "      global.set $gw_exc_active\n" +
+            "      local.get $f\n" +
+            "      i32.const 36\n      i32.add\n" +
+            "      i64.const 1\n      i64.store\n" +
+            "      local.get $f\n" +
+            "      call " + notify + "\n" +
+            "      return\n" +
+            "    end\n"
+        i += 1
+    }
+    return out + "    unreachable)\n"
+}
+
 // Every helper the module needs, in a fixed order. The per-type
 // formatters and comparators are generated first because
 // generating one may register a nested type, a literal, or a
@@ -115,6 +179,10 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
     }
     for ty in ctx.call_types {
         generated += wasm_dispatcher(ctx, ty)
+    }
+    generated += wasm_spawn_dispatcher(ctx)
+    if len(ctx.spawn_types) > 0 {
+        wasm_host_import(ctx, "alloc_bump", "i32", "i32")
     }
     if wasm_list_has(ctx.helpers, "f64_to_str") {
         wasm_need_helper(ctx, "buf")
@@ -186,7 +254,7 @@ fn wasm_runtime(ctx: WasmCtx) -> str {
     }
     let out = ""
     if wasm_list_has(ctx.helpers, "alloc") {
-        out += wasm_helper_alloc()
+        out += wasm_helper_alloc(len(ctx.spawn_types) > 0)
     }
     if wasm_list_has(ctx.helpers, "str_concat") {
         out += wasm_helper_str_concat()

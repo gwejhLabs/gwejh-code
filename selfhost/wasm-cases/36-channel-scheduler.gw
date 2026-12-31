@@ -1,4 +1,4 @@
-// Channel scheduler methods on the eager single thread:
+// Channel scheduler methods under the channel lock:
 // try_recv/recv_timeout yield none on empty/timeout, len is
 // the queued count, and a closed, drained channel throws
 // from recv_timeout/recv while try_recv stays none, exactly

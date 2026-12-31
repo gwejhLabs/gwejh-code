@@ -422,7 +422,8 @@ by-reference capture, inferred lambda returns, string
 indexing/slicing, array slice/spread/comprehensions, rest
 parameters with spread (a rest function or lambda as a
 value is `fn(fixed..., [T]) -> ret`, called with the tail
-as one array), eager async/spawn/await/channel,
+as one array), async/await/channel with spawn on a
+second host thread (below), assert/assert_eq/exit,
 `sleep_ms`, a libc extern whitelist, `std:queue`, pure
 `std:http` helpers/router, throw/catch/finally, `bytes`
 values, `type_name`, general externs as `env.<name>` host
@@ -432,10 +433,10 @@ builtins as `env.<name>` host imports with native
 signatures and failure values are also covered.
 Channel `try_recv`/`recv_timeout`/`len` and `select_recv`
 keep the native timeout, index, and closed-and-drained-throw
-semantics on the eager single thread (a positive timeout
-sleeps through the host, then reports none; a wait only
-another thread could fill traps), `future.ready()`/`wait(ms)`
-answer true at once on that thread and never throw (await
+semantics under the channel lock (a recv waits for a
+producer thread, a positive timeout reports none at its
+deadline), `future.ready()`/`wait(ms)` read and block on
+the Future state slot and never throw (await waits, then
 rethrows a failed future, as natively), and a failed host
 `read_file`/`read_bytes` throws a catchable gw exception
 (`R007 cannot read file`) in the module, where native aborts
@@ -466,14 +467,21 @@ level -- they name no variable, so they are never captures,
 while a user function of the same name still shadows them.
 Extern functions as values and everything else outside the
 subset are refused by name, with
-`error: wasm subset: ...` and exit 1. A
-serve+client pair in one program still needs a second
-thread: spawn is eager, the module memory is not shared,
-the heap/exception state lives in instance globals, there
-is no exported spawn dispatcher or atomics form, and the
-lab Node (18) has no JSPI, so a worker instance would not
-share the closure heap -- that is a shared-memory redesign
-of the module shape, not a host tweak.
+`error: wasm subset: ...` and exit 1. A program that
+spawns imports a shared `env.memory` (maximum 65536
+pages, the wasm32 limit) instead of defining one: the heap pointer moves to
+the shared cell at address 0, seeded by the exported
+`gw_thread_init` and bumped atomically through
+`env.alloc_bump`, the exception globals stay per-instance,
+and `env.spawn_thread` runs the exported `gw_spawn_run`
+dispatcher on a second host instance over the same memory,
+so a serve+client pair in one program (spawn `http_serve`,
+then `http_get` it) runs as natively; programs without
+spawn keep the plain defined memory. Async function calls
+still run eagerly on the calling thread. `assert`/
+`assert_eq` cross as `env.assert_fail` (the native message
+without the file:line R011 prefix, stderr, exit 1) and
+`exit(code)` as `env.exit`, from any thread.
 The module shape and host interface match the Rust backend:
 imports `env.print_i64` / `env.print_str` (each `print`
 argument is one host call), an exported memory, exported

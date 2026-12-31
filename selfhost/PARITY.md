@@ -59,6 +59,39 @@ one Wasm program needs a second thread (shared-memory
 redesign). The 1.8.2 measurement and the lane records
 that fed this merge follow.
 
+Lane gw187-wasm (base 1.8.3 `f015150`): the self-hosted
+Wasm backend gains a real second thread. A program that
+spawns imports a shared `env.memory` (maximum 65536
+pages), the heap pointer moves to the shared cell at
+address 0 seeded by `gw_thread_init` and bumped through
+`env.alloc_bump`, `env.spawn_thread` runs the exported
+`gw_spawn_run` dispatcher on a second host instance over
+the same memory (exception globals stay per-instance),
+Future state/ready/wait/await synchronize through
+`env.future_wait`/`future_notify`, channels take a lock
+slot through `env.chan_lock`/`chan_unlock` and recv/
+recv_timeout/select_recv wait for a producer, and the
+wat-run tcp daemon is threaded with request ids so a
+blocking accept/recv never stalls another thread's
+connect/send. A serve+client pair in one program runs
+(wasm-cases 47), as do pending-future waits, delayed
+producers, two-producer sends, and nested spawn (48).
+`assert`/`assert_eq`/`exit` cross as `env.assert_fail`/
+`env.exit` (49 plus host exit/assert exit-code cases;
+the assertion message omits the native file:line R011
+prefix, and exit from a spawn thread records its code
+for wat-run.py, since a Node Worker `process.exit` ends
+only the worker). Measured on the lane: `sh
+selfhost/check-wasm.sh` passes (14 cases match `gw wasm`
+byte for byte, 36 superset cases match `gw run`, 1
+host-throw case caught in-module, 2 host exit/assert
+cases match `gw run` exit codes, 3 rejected clearly:
+`args`, `env_has`, printing a `ptr`). Still open: async
+function calls run eagerly on the calling thread, the
+seed/payload refresh for these sources, and everything
+the 1.8.3 measurement above lists besides the
+serve+client pair.
+
 Measured 2026-12-31 on the merged 1.8.2 tree (the 1.8.1
 release `9b6a41a` plus lane gw181-c embedded payload
 `aef6abb`, merged with the gwc.gw usage line combining the

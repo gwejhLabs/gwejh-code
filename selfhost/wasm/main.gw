@@ -202,7 +202,7 @@ fn wasm_program(entry_path: str) -> str {
         fin_loops: empty_ints, fin_exc: empty_ints,
         exc_types: empty_strs,
         host_imports: empty_strs, cur_fn: "",
-        exc_suppress: 0}
+        exc_suppress: 0, spawn_types: empty_strs}
     let toplevel: [Node] = []
     let has_toplevel = false
     // Generic record templates first, so a field or parameter
@@ -349,13 +349,44 @@ fn wasm_program(entry_path: str) -> str {
         }
         imports += "))\n"
     }
+    // A program that spawns runs its spawn closures on a
+    // second host thread over one shared memory (see the
+    // ctx.gw note): the memory is imported shared with a
+    // maximum (a shared memory must declare one; 65536
+    // pages is the wasm32 4 GiB limit) and re-exported,
+    // and the host calls
+    // the exported gw_thread_init once before main to seed
+    // the shared heap-pointer cell at address 0 (below the
+    // data segments at 1024 and the heap). A worker
+    // instance over the same memory must not reseed it, so
+    // the seed only stores into a zero cell and the host
+    // calls it on the main instance only. Programs without
+    // spawn keep the plain defined memory, byte for byte.
+    let threaded = len(ctx.spawn_types) > 0
+    let memory = "  (memory (export \"memory\") " +
+        str(pages) + ")\n"
+    let thread_init = ""
+    if threaded {
+        memory = "  (import \"env\" \"memory\" (memory " +
+            str(pages) + " 65536 shared))\n" +
+            "  (export \"memory\" (memory 0))\n"
+        thread_init = "  (func $gw_thread_init " +
+            "(export \"gw_thread_init\")\n" +
+            "    i32.const 0\n" +
+            "    i32.load\n" +
+            "    i32.eqz\n" +
+            "    if\n" +
+            "      i32.const 0\n" +
+            "      i32.const " + str(heap) + "\n" +
+            "      i32.store\n" +
+            "    end)\n"
+    }
     let out = "(module\n" +
         "  (import \"env\" \"print_i64\" " +
         "(func $print_i64 (param i64)))\n" +
         "  (import \"env\" \"print_str\" " +
         "(func $print_str (param i32 i32)))\n" +
-        imports +
-        "  (memory (export \"memory\") " + str(pages) + ")\n" +
+        imports + memory + thread_init +
         "  (global $gw_heap (mut i32) (i32.const " +
         str(heap) + "))\n" +
         "  (global $gw_exc_active (mut i32) " +

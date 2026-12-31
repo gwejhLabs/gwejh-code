@@ -1,0 +1,66 @@
+// Spawn on the second host thread: future wait/ready see
+// the pending state, channel recv and select_recv wait for
+// a producer thread, two producers cannot lose a send
+// under the channel lock, a spawn inside a spawn completes,
+// and a void spawn prints from its thread. Prints are
+// single-argument, bools through str(...) (see
+// check-wasm.sh); every ordering below is fixed by an
+// await, a wait, or a recv, never by thread timing.
+let slow = spawn(fn() -> int {
+    sleep_ms(200)
+    return 7
+})
+print(str(slow.wait(0)))
+print(str(slow.wait(5000)))
+print(str(slow.ready()))
+print(await slow)
+let inbox = channel[int]()
+let producer = spawn(fn() -> int {
+    sleep_ms(100)
+    inbox.send(42)
+    inbox.close()
+    return 99
+})
+print(inbox.recv())
+print(await producer)
+let selected = channel[str]()
+let sender = spawn(fn() -> int {
+    sleep_ms(50)
+    selected.send("picked")
+    return 1
+})
+let picked = select_recv(selected, -1)
+print(picked[0])
+print(picked[1])
+print(await sender)
+let totals = channel[int]()
+let ones = spawn(fn() -> int {
+    for i in range(50) { totals.send(1) }
+    return 1
+})
+let twos = spawn(fn() -> int {
+    for i in range(50) { totals.send(2) }
+    return 2
+})
+print(await ones + await twos)
+totals.close()
+let total = 0
+let count = 0
+while true {
+    let value = totals.try_recv()
+    if is_none(value) { break }
+    total += unwrap_or(value, 0)
+    count += 1
+}
+print(count)
+print(total)
+let outer = spawn(fn() -> int {
+    let inner = spawn(fn() -> int { return 20 })
+    return await inner + 1
+})
+print(await outer)
+let talker = spawn(fn() {
+    print("from thread")
+})
+await talker
+print("done")

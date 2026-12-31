@@ -20,8 +20,10 @@
 # future.ready()/wait(ms), the ptr builtins, rest functions
 # as values, run_cmd/run_cmd_input over the env.run_cmd
 # host import, async functions and functions with defaults
-# as values, env_get over the env.env_get host import, and
-# host builtins called inside a lambda)
+# as values, env_get over the env.env_get host import, host
+# builtins called inside a lambda, a serve+client pair in
+# one program and spawn/channel waits on the second host
+# thread over the shared memory, and assert/assert_eq)
 # are refused by `gw wasm`, so they are compared against
 # `gw run` instead, and the script fails if `gw wasm` starts
 # accepting one (fold it into the main corpus then). Their
@@ -33,13 +35,14 @@
 # reject them with an "error: wasm subset: ..." message, never
 # silently wrong WAT.
 #
-# One case cannot compare against gw run at all:
+# Three cases cannot compare against gw run stdout alone:
 # wasm-cases/host/read-file-throw.gw catches the host
 # read_file failure as a gw exception in the Wasm module,
-# while gw run aborts with the native R007 line. It is checked
-# against its expected output below, and the script fails if
-# gw run starts catching it too (fold it into the superset
-# corpus then).
+# while gw run aborts with the native R007 line (checked
+# against its expected output below, and the script fails
+# if gw run starts catching it too), and host/exit.gw plus
+# host/assert-fail.gw end the process, so their exit codes
+# and stderr are checked below as well.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -55,7 +58,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-http-serve-client 48-spawn-thread 49-assert"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.
@@ -116,6 +119,58 @@ cmp -s "$work/host.expected" "$work/host.ours.out" \
          fail "host read_file throw output differs for $host_f"; }
 echo "ok $host_f (host throw caught in-module; gw run aborts R007)"
 
+# exit(code) and a failing assert_eq end the process: stdout
+# stops at "before", the exit codes match gw run, and the
+# assertion message reaches stderr (gw run prefixes its
+# file:line R011 location, the module does not).
+for spec in "exit 3" "assert-fail 1"; do
+    set -- $spec
+    host_name=$1
+    want_rc=$2
+    host_f="selfhost/wasm-cases/host/$host_name.gw"
+    set +e
+    timeout 60 ./gw run "$host_f" > "$work/host-$host_name.native" \
+        2> "$work/host-$host_name.native.err"
+    native_rc=$?
+    set -e
+    [ "$native_rc" -eq "$want_rc" ] \
+        || fail "gw run exit code for $host_f is $native_rc, want $want_rc"
+    printf '%s\n' 'before' > "$work/host-$host_name.expected"
+    cmp -s "$work/host-$host_name.expected" \
+        "$work/host-$host_name.native" \
+        || fail "gw run stdout for $host_f is not just before"
+    timeout 120 ./gw run selfhost/wasm.gw -- "$host_f" \
+        > "$work/host-$host_name.wat" \
+        2> "$work/host-$host_name.err" \
+        || { cat "$work/host-$host_name.err" >&2
+             fail "wasm.gw rejects $host_f"; }
+    set +e
+    timeout 60 python3 selfhost/wat-run.py \
+        "$work/host-$host_name.wat" \
+        > "$work/host-$host_name.out" \
+        2> "$work/host-$host_name-run.err"
+    wasm_rc=$?
+    set -e
+    [ "$wasm_rc" -eq "$want_rc" ] \
+        || { cat "$work/host-$host_name-run.err" >&2
+             fail "Wasm exit code for $host_f is $wasm_rc, want $want_rc"; }
+    cmp -s "$work/host-$host_name.expected" \
+        "$work/host-$host_name.out" \
+        || fail "Wasm stdout for $host_f is not just before"
+    if [ "$host_name" = "assert-fail" ]; then
+        grep -qF 'assertion failed: 1 != 2' \
+            "$work/host-$host_name.native.err" \
+            || fail "gw run stderr for $host_f lacks the assertion"
+        printf '%s\n' 'assertion failed: 1 != 2' \
+            > "$work/host-$host_name.stderr.expected"
+        cmp -s "$work/host-$host_name.stderr.expected" \
+            "$work/host-$host_name-run.err" \
+            || { cat "$work/host-$host_name-run.err" >&2
+                 fail "Wasm stderr for $host_f differs"; }
+    fi
+    echo "ok $host_f (exit code $want_rc, stdout stops at before)"
+done
+
 # The superset cases: output must match gw run (each print is
 # a single str/int argument or a bool through str(...), so the
 # host newline and 1/0 forms match).
@@ -163,4 +218,4 @@ if [ "$neg" -lt 3 ]; then
     fail "only $neg negative cases, minimum 3"
 fi
 
-echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 1 host-throw case caught in-module, $neg negative cases rejected clearly"
+echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 1 host-throw case caught in-module, 2 host exit/assert cases match gw run exit codes, $neg negative cases rejected clearly"
