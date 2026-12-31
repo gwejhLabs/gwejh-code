@@ -1,1 +1,1 @@
-main uses a lambda which needs io; declare it: fn main(...) needs io
+'main' uses a lambda which needs 'io'; declare it: fn main(...) needs io

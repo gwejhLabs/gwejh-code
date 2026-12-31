@@ -645,6 +645,7 @@ fn gwc_cmd_pkg(argv: [str]) -> void {
         gwc_cmd_pkg_search(argv)
     } else {
         gwc_pkg_fail("E_CLI use gw pkg init|search [QUERY]|add"
-            + " NAME [SOURCE [VERSION]]|install|verify|list")
+            + " NAME [SOURCE [VERSION]]|install|verify|list"
+            + "|publish [DIR] --registry PATH")
     }
 }

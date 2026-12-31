@@ -1,1 +1,1 @@
-inner uses read_file which needs fs; declare it: fn inner(...) needs fs
+'inner' uses read_file which needs 'fs'; declare it: fn inner(...) needs fs

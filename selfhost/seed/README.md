@@ -24,11 +24,11 @@ The two scripts that use it live one directory up:
 
 ## Provenance
 
-- Seed C bytes: 4672640
-- Seed C SHA-256: `70a206014cf94a6f0e92da9cca05dba16292551810f460675545a5200880a397`
-- Seed gzip bytes: 740403
-- Seed gzip SHA-256: `dabc141306a9f9df513fa3b1202fedcb5e63c2071834dbb8d8af1ee2221215b5`
-- Source commit: `6686a0870f11884a94b8cef804e449047bde67f4`
+- Seed C bytes: 4727149
+- Seed C SHA-256: `401fb721804615738e4e667d4c814633e3ff115a6fceed1e22d4a839305bd463`
+- Seed gzip bytes: 749696
+- Seed gzip SHA-256: `7c10f3f1907e1f58f800c0090ed1304a54cfce0c1aa838b83f517c8595d9db2b`
+- Source commit: `e1be3ac71788e6b375c27ee57ac09afde9c1b6bd`
 
 The seed was produced from the sources at that commit by the
 chain the self-hosting proof already used: the Rust `gw` ran
