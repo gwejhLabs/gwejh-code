@@ -17,14 +17,17 @@ fn emit_expr(node: Node, ctx: EmitCtx) -> str {
 // meaning. Shifts mask the count per node and equality
 // compares the first pair at its own type and the rest as
 // bool; both nest per operator below. in and ?? stay on
-// the recursive path.
+// the recursive path. Comparisons stay there too: a < b < c
+// is (a < b) < c, bool against int, which the native
+// checker rejects at any chain length; flattening the
+// leaves into C would silently accept it once the chain
+// is long enough for this path.
 fn binary_chain_group(op: str) -> str {
     if op == "+" || op == "-" { return "add" }
     if op == "*" || op == "/" || op == "%" { return "mul" }
     if op == "<<" || op == ">>" { return "shift" }
     if op == "==" || op == "!=" { return "eq" }
-    if op == "&&" || op == "||" || op == "<" || op == ">"
-        || op == "<=" || op == ">=" || op == "&"
+    if op == "&&" || op == "||" || op == "&"
         || op == "|" || op == "^" {
         return op
     }
@@ -115,8 +118,6 @@ want: str) -> str {
     }
     let ty = node_type(fwd_operands[0], ctx)
     let logical = group == "&&" || group == "||"
-    let comparison = group == "<" || group == ">"
-        || group == "<=" || group == ">="
     let bitwise = group == "&" || group == "|"
         || group == "^"
     let shift = group == "shift"
@@ -150,9 +151,6 @@ want: str) -> str {
             if contains_call(operand) { return "" }
         }
     }
-    if comparison && ty != "int" && ty != "float" {
-        return ""
-    }
     if bitwise && ty != "int" { return "" }
     if shift && ty != "int" { return "" }
     if equality {
@@ -172,7 +170,7 @@ want: str) -> str {
         }
         register_type(ctx, ty)
     }
-    if !logical && !comparison && !bitwise && !shift
+    if !logical && !bitwise && !shift
         && !equality && !array_concat
         && ty != "int" && ty != "float" && ty != "str"
         && ty != "bytes" {
@@ -181,8 +179,7 @@ want: str) -> str {
     if (ty == "str" || ty == "bytes") && group != "add" {
         return ""
     }
-    let result_ty = logical || comparison || equality
-        ? "bool" : ty
+    let result_ty = logical || equality ? "bool" : ty
     if want != "" && want != result_ty { return "" }
     let codes: [str] = []
     let code_tys: [str] = []
@@ -368,6 +365,10 @@ fn emit_binary(node: Node, ctx: EmitCtx, want: str) -> str {
         lt0 == "err" ? shared : lt0
     let rty = rt0 == "[]" || rt0 == "none" || rt0 == "ok" ||
         rt0 == "err" ? shared : rt0
+    if node_rest(node) == "+" && is_array_type(lt0) &&
+        kind_fits(lt0, right, ctx) {
+        rty = lt0
+    }
     if lty == "" || rty == "" || !supported_type(lty, ctx) ||
         !supported_type(rty, ctx) {
         return emit_fail("operand " + lt0 + " and " + rt0)
@@ -550,8 +551,16 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
     }
     if op == "+" && (is_array_type(lt) || lt == "[]" ||
         is_array_type(rt) || rt == "[]") {
-        let ty = is_array_type(want) ? want :
-            is_array_type(lt) ? lt : rt
+        let ty = is_array_type(lt) ? lt : rt
+        if left.kind == "array" && len(left.kids) == 0 {
+            return emit_fail("array concatenation needs a typed "
+                + "left array, not []")
+        }
+        if is_array_type(want) &&
+            subst_type(want, ctx.subst) != ty {
+            return emit_fail("array concatenation must be of the same type, not " +
+                lt + " and " + rt)
+        }
         if !is_array_type(ty) || !supported_type(ty, ctx) ||
             !kind_fits(ty, left, ctx) || !kind_fits(ty, right, ctx) {
             return emit_fail("array concatenation must be of the same type, not " +

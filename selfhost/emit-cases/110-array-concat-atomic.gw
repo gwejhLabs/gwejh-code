@@ -1,0 +1,32 @@
+// Array concatenation converts a literal element by element,
+// recursively for nested arrays, and an empty right side takes
+// the left type; a subtype container value is rejected instead
+// (see reject-invalid/array-concat-subtype.gw). Comparisons do
+// not chain: 1 < 2 < 3 is invalid at any length (see
+// reject-invalid/comparison-chain-long.gw), so only single
+// comparisons appear here. write_bytes_atomic mirrors the
+// native temp-file, fchmod, fsync, and rename behaviour.
+interface Speaker { fn speak() -> str }
+record Dog implements Speaker { label: str, fn speak() -> str = "woof " + self.label }
+
+fn main() {
+    let ss: [Speaker] = [Dog{label: "s"}]
+    let xs = ss + [Dog{label: "x"}]
+    print(len(xs), xs[0].speak(), xs[1].speak())
+    let nss: [[Speaker]] = [[Dog{label: "ns"}]]
+    let ys = nss + [[Dog{label: "y"}]]
+    print(len(ys), ys[1][0].speak())
+    let zs = concat(nss, [[Dog{label: "z"}]])
+    print(len(zs), zs[1][0].speak())
+    print(len(ss + []), len(concat(ss, [])))
+    print(1 < 2, 3 >= 3, (1 < 2) == true)
+    let path = "/tmp/gw-emit-case-105.bin"
+    print(write_bytes_atomic(path, bytes("hi"), 384))
+    print(hex(read_bytes(path)))
+    print(write_bytes_atomic(path, unhex("610062"), 420))
+    print(hex(read_bytes(path)), len(read_bytes(path)))
+    print(write_bytes_atomic(path, bytes("x"), 99999))
+    print(write_bytes_atomic("", bytes("x"), 420))
+    print(hex(read_bytes(path)))
+    print(delete_file(path))
+}

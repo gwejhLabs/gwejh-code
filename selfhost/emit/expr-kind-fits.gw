@@ -67,14 +67,10 @@ fn kind_fits(want: str, value: Node, ctx: EmitCtx) -> bool {
     }
     if subst_type(got, ctx.subst) == want { return true }
     if is_subtype(got, want, ctx) { return true }
-    if is_array_type(want) && is_array_type(got) &&
-        is_subtype(elem_type(got), elem_type(want), ctx) {
-        return true
-    }
-    if is_map_type(want) && is_map_type(got) &&
-        is_subtype(map_value_type(got), map_value_type(want), ctx) {
-        return true
-    }
+    // No array/map element covariance for a value: [Dog] is
+    // not [Speaker] and {str: Dog} is not {str: Speaker},
+    // exactly as the native checker has it. Only a literal
+    // converts, element by element, in the cases above.
     if is_array_type(want) && got == "[]" { return true }
     if is_map_type(want) && (got == "{}" || got == "{str:}") { return true }
     return got == want

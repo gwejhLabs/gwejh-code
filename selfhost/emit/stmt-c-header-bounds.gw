@@ -358,6 +358,49 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    int ok = fwrite(data.data, 1, (size_t)data.len, f) == (size_t)data.len;\n" +
         "    if (fclose(f) != 0) ok = 0;\n" +
         "    return ok;\n}\n"
+    // write_bytes_atomic, mirroring the native runtime: temp
+    // file beside the target (O_EXCL, mode 0600), write all
+    // bytes, fchmod to the requested mode, fsync, rename over
+    // the target, then a best-effort fsync of the directory.
+    // An empty path or a mode outside 0..07777 is refused.
+    out = out + "static __attribute__((unused)) int gw_write_bytes_atomic(const char *path, GwBytes data, long long mode) {\n" +
+        "    if (!path[0] || mode < 0 || mode > 07777) return 0;\n" +
+        "    size_t plen = strlen(path);\n" +
+        "    char *temp = (char *)malloc(plen + 64);\n" +
+        "    if (!temp) return 0;\n" +
+        "    static long long counter = 0;\n" +
+        "    int fd = -1;\n" +
+        "    for (int attempt = 0; attempt < 100; ++attempt) {\n" +
+        "        snprintf(temp, plen + 64, \"%s.tmp.%lld.%lld\", path, (long long)getpid(), ++counter);\n" +
+        "        fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);\n" +
+        "        if (fd >= 0 || errno != EEXIST) break;\n" +
+        "    }\n" +
+        "    if (fd < 0) { free(temp); return 0; }\n" +
+        "    long long done = 0;\n" +
+        "    int ok = 1;\n" +
+        "    while (done < data.len) {\n" +
+        "        ssize_t wrote = write(fd, data.data + done, (size_t)(data.len - done));\n" +
+        "        if (wrote < 0 && errno == EINTR) continue;\n" +
+        "        if (wrote <= 0) { ok = 0; break; }\n" +
+        "        done += wrote;\n" +
+        "    }\n" +
+        "    if (ok && fchmod(fd, (mode_t)mode) != 0) ok = 0;\n" +
+        "    if (ok && fsync(fd) != 0) ok = 0;\n" +
+        "    if (close(fd) != 0) ok = 0;\n" +
+        "    if (!ok || rename(temp, path) != 0) { unlink(temp); free(temp); return 0; }\n" +
+        "    free(temp);\n" +
+        "    char *copy = (char *)malloc(plen + 1);\n" +
+        "    if (copy) {\n" +
+        "        memcpy(copy, path, plen + 1);\n" +
+        "        char *slash = strrchr(copy, '/');\n" +
+        "        const char *dir = \".\";\n" +
+        "        if (slash == copy) dir = \"/\";\n" +
+        "        else if (slash) { *slash = 0; dir = copy; }\n" +
+        "        int dfd = open(dir, O_RDONLY);\n" +
+        "        if (dfd >= 0) { fsync(dfd); close(dfd); }\n" +
+        "        free(copy);\n" +
+        "    }\n" +
+        "    return 1;\n}\n"
     out = out + "static __attribute__((unused)) GwBytes gw_read_bytes(const char *path) {\n" +
         "    FILE *f = fopen(path, \"rb\");\n" +
         "    if (!f) { fprintf(stderr, \"cannot read file\\n\"); exit(1); }\n" +
