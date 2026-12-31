@@ -477,7 +477,7 @@ fn is_builtin_name(name: str) -> bool {
         "ends_with", "is_none", "range", "ok",
         "err", "unwrap_or", "spawn", "channel",
         "args", "write", "read_file", "write_file",
-        "append_file", "is_file", "is_dir", "exists",
+        "append_file", "write_file_atomic", "is_file", "is_dir", "exists",
         "index_of", "replace", "repeat", "trim",
         "upper", "lower", "chr", "ord",
         "path_join", "path_dirname", "path_basename", "path_clean",

@@ -168,6 +168,9 @@ fn std_source_for(path: str) -> str {
     if path == "std:uuid" { return std_source_uuid() }
     if path == "std:base32" { return std_source_base32() }
     if path == "std:jsonpath" { return std_source_jsonpath() }
+    if path == "std:db" { return std_source_db() }
+    if path == "std:task" { return std_source_task() }
+    if path == "std:ai" { return std_source_ai() }
     return ""
 }
 

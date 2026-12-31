@@ -263,6 +263,52 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "static __attribute__((unused)) int gw_append_file(const char *path, const char *text) {\n"
     out = out + "    return gw_write_file_mode(path, text, \"a\");\n"
     out = out + "}\n"
+    // Atomic write mirroring gc_write_atomic in runtime/gw.c:
+    // temp file beside the target opened O_EXCL with mode 0600,
+    // full write, fchmod to the requested mode (0..07777),
+    // fsync, rename over the target, then a best-effort fsync
+    // of the containing directory. Any failure unlinks the temp
+    // file and returns false; the old target stays untouched.
+    out = out + "static __attribute__((unused)) int gw_write_file_atomic(const char *path, const char *text, long long mode) {\n" +
+        "    if (!path[0] || mode < 0 || mode > 07777) return 0;\n" +
+        "    size_t path_len = strlen(path);\n" +
+        "    char *temp = (char *)malloc(path_len + 64);\n" +
+        "    static long long counter = 0;\n" +
+        "    int fd = -1;\n" +
+        "    for (int attempt = 0; attempt < 100; attempt++) {\n" +
+        "        snprintf(temp, path_len + 64, \"%s.tmp.%lld.%lld\",\n" +
+        "            path, (long long)getpid(), ++counter);\n" +
+        "        fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);\n" +
+        "        if (fd >= 0 || errno != EEXIST) break;\n" +
+        "    }\n" +
+        "    if (fd < 0) { free(temp); return 0; }\n" +
+        "    long long total = gw_str_byte_len(text);\n" +
+        "    long long done = 0;\n" +
+        "    int ok = 1;\n" +
+        "    while (done < total) {\n" +
+        "        ssize_t wrote = write(fd, text + done,\n" +
+        "            (size_t)(total - done));\n" +
+        "        if (wrote < 0 && errno == EINTR) continue;\n" +
+        "        if (wrote <= 0) { ok = 0; break; }\n" +
+        "        done += wrote;\n" +
+        "    }\n" +
+        "    if (ok && fchmod(fd, (mode_t)mode) != 0) ok = 0;\n" +
+        "    if (ok && fsync(fd) != 0) ok = 0;\n" +
+        "    if (close(fd) != 0) ok = 0;\n" +
+        "    if (!ok || rename(temp, path) != 0) {\n" +
+        "        unlink(temp); free(temp); return 0;\n" +
+        "    }\n" +
+        "    free(temp);\n" +
+        "    char *copy = (char *)malloc(path_len + 1);\n" +
+        "    memcpy(copy, path, path_len + 1);\n" +
+        "    char *slash = strrchr(copy, '/');\n" +
+        "    const char *dir = \".\";\n" +
+        "    if (slash == copy) dir = \"/\";\n" +
+        "    else if (slash) { *slash = 0; dir = copy; }\n" +
+        "    int dfd = open(dir, O_RDONLY);\n" +
+        "    if (dfd >= 0) { fsync(dfd); close(dfd); }\n" +
+        "    free(copy);\n" +
+        "    return 1;\n}\n"
     // File builtins mirroring the native runtime (runtime/gw.c
     // gc_copy_file / gc_make_dir / gc_chmod_file / gc_home_dir):
     // binary copy capped at 1 GiB, make_dir creates parents and

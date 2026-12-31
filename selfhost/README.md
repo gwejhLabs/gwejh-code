@@ -877,7 +877,9 @@ native; an invalid pattern or flag behaves as native
 It also covers variadic parameters and spread,
 record destructuring, `format()`, JSON values and builtins,
 encoding and WIB date helpers, `std:http` inline over `tcp_*`
-builtins, FFI object records by value, the GC/arena builtins
+builtins, `std:db`/`std:task`/`std:ai` inline (ai through its
+transitive `std:https` import and the `https_request`
+builtin over dlopened OpenSSL, verification always on), FFI object records by value, the GC/arena builtins
 over the emitted mark-sweep heap, generic
 tuple/fn-type/method-type/default/optional-record patterns,
 float/bool throw/catch payloads, bool/float channels, float

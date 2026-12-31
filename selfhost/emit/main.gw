@@ -73,7 +73,14 @@ fn emit_program(entry_path: str) -> str {
         user_decl_names[extern_name_of(kid)] = true
     }
     let seen_std: {str: bool} = {}
-    for path in loader.std_imports {
+    // Index loop, not for-in: a std source may import another
+    // std module (std:ai imports std:https); that import is
+    // queued below and merged in its turn, deduplicated by
+    // seen_std, exactly like the native transitive expansion.
+    let std_idx = 0
+    while std_idx < len(loader.std_imports) {
+        let path = loader.std_imports[std_idx]
+        std_idx += 1
         if map_has(seen_std, path) { continue }
         seen_std[path] = true
         if path == "std:queue" {
@@ -100,7 +107,18 @@ fn emit_program(entry_path: str) -> str {
                     std_module.text)
             }
             for part in std_module.kids {
-                if part.kind == "fn" {
+                if part.kind == "import" {
+                    let imp = import_path_of(part)
+                    if starts_with(imp, "std:") {
+                        if !(imp in loader.std_imports) {
+                            loader.std_imports = append(
+                                loader.std_imports, imp)
+                        }
+                    } else {
+                        emit_fail("internal std source " + path +
+                            " import " + imp)
+                    }
+                } else if part.kind == "fn" {
                     let name = node_rest(part)
                     if map_has(user_fn_names, name) ||
                         map_has(std_fns, name) ||

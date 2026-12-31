@@ -1,0 +1,17 @@
+// std:task inline source in the emitter: cooperative FIFO task
+// queue record with push/next/pending methods, a record
+// literal with the default head, and alias mutation.
+import "std:task"
+
+let q = task_queue_new()
+print(q.pending(), q.next())
+q.push("first")
+q.push("second")
+let alias = q
+alias.push("third")
+print(q.pending(), q.next(), q.next(), q.pending(), q.next(), q.next())
+
+let lit = TaskQueue{names: ["a", "b"]}
+print(lit.pending(), lit.next(), lit.head, lit.next(), lit.pending())
+lit.push("c")
+print(lit.pending(), lit.next(), lit.next())
