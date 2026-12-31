@@ -118,7 +118,22 @@ gc_int gc_threshold = 32 * 1024 * 1024;
  * gc_set_threshold() pins a fixed threshold and turns pacing off. */
 static int gc_threshold_explicit;
 static _Atomic int gc_workers_active;
+/* A foreign FFI thread (entered through a callback, or calling
+ * the runtime directly) is not a counted worker and its stack is
+ * never scanned, so once one is noted collection stays disabled
+ * and allocation stays on the locked path for good. Programs
+ * with reachable externs also allocate locked-only from the
+ * start: an extern may spawn such a thread at any call, and the
+ * lock-free inline bump in generated code cannot be made safe
+ * against a first foreign allocation after the fact. Collection
+ * itself still runs in an extern program until a foreign thread
+ * actually enters. */
+static _Atomic int gc_foreign_active;
+static _Atomic int gc_locked_alloc_only;
 int gc_workers_active_flag;
+static int gc_is_main(void);
+static int gc_thread_is_worker(void);
+static void gc_workers_publish(void);
 char *gc_arena_top;
 char *gc_arena_limit;
 static void gc_arena_sync(void) {
@@ -216,18 +231,44 @@ static void *allocate_locked(size_t bytes) {
     gc_register_object(ptr, size, current);
     return ptr;
 }
+/* Caller holds gc_arena_mutex. Note a thread that is neither
+ * main nor a counted worker as foreign: collection and the
+ * lock-free allocation paths stay off from then on. */
+static void gc_note_foreign_locked(void) {
+    if (!gc_is_main() && !gc_thread_is_worker() &&
+        !gc_foreign_active) {
+        gc_foreign_active = 1;
+        gc_workers_publish();
+    }
+}
+void gc_note_foreign_thread(void) {
+    if (gc_is_main() || gc_thread_is_worker()) return;
+    pthread_mutex_lock(&gc_arena_mutex);
+    gc_note_foreign_locked();
+    pthread_mutex_unlock(&gc_arena_mutex);
+}
+void gc_require_locked_alloc(void) {
+    pthread_mutex_lock(&gc_arena_mutex);
+    gc_locked_alloc_only = 1;
+    gc_workers_publish();
+    pthread_mutex_unlock(&gc_arena_mutex);
+}
 static void *allocate(size_t bytes) {
-    /* No worker threads: this is the only thread that can allocate
-     * (workers are counted before pthread_create and uncounted when
-     * their thunk finishes; a finished future's result stays rooted
-     * in the future registry below), so skip the mutex. The collect
-     * threshold still takes the locked path below. */
+    /* No worker or foreign threads and no externs: this is the
+     * only thread that can allocate (workers are counted before
+     * pthread_create and uncounted when their thunk finishes; a
+     * finished future's result stays rooted in the future
+     * registry below), so skip the mutex. The collect threshold
+     * still takes the locked path below. */
     if (atomic_load_explicit(&gc_workers_active, memory_order_acquire) == 0 &&
+        !atomic_load_explicit(&gc_foreign_active, memory_order_acquire) &&
+        !atomic_load_explicit(&gc_locked_alloc_only, memory_order_acquire) &&
         !(gc_threshold > 0 && gc_bytes_since_collect > gc_threshold))
         return allocate_locked(bytes);
     pthread_mutex_lock(&gc_arena_mutex);
+    gc_note_foreign_locked();
     if (gc_threshold > 0 && gc_bytes_since_collect > gc_threshold &&
-        gc_workers_active == 0)
+        gc_workers_active == 0 && !gc_foreign_active)
         gc_collect_locked();
     void *ptr = allocate_locked(bytes);
     pthread_mutex_unlock(&gc_arena_mutex);
@@ -369,13 +410,17 @@ typedef struct GcChannel {
 } GcChannel;
 static GcFuture *gc_futures;
 static GcChannel *gc_channels;
-/* Mirror of gc_workers_active for the inline allocation fast path in
- * generated code. Written with a release store under the arena mutex
- * and read with an acquire load there, so observing 0 synchronizes
- * with the last worker's arena writes; a plain int read raced with
- * a nested spawn/await updating it from a worker thread. */
+/* Mirror of "allocation must take the locked path" (a worker is
+ * active, a foreign thread has entered, or the program has
+ * externs) for the inline allocation fast path in generated
+ * code. Written with a release store under the arena mutex and
+ * read with an acquire load there, so observing 0 synchronizes
+ * with the last worker's arena writes; a plain int read raced
+ * with a nested spawn/await updating it from a worker thread. */
 static void gc_workers_publish(void) {
-    __atomic_store_n(&gc_workers_active_flag, gc_workers_active,
+    __atomic_store_n(&gc_workers_active_flag,
+                     gc_workers_active || gc_foreign_active ||
+                         gc_locked_alloc_only,
                      __ATOMIC_RELEASE);
 }
 
@@ -392,6 +437,7 @@ static gc_int marks_len, marks_cap, next_mark_id = 1;
 
 gc_int gc_arena_mark(void) {
     pthread_mutex_lock(&gc_arena_mutex);
+    gc_note_foreign_locked();
     gc_arena_sync();
     if (marks_len == marks_cap) {
         if (marks_cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
@@ -406,6 +452,7 @@ gc_int gc_arena_mark(void) {
 
 gc_int gc_arena_used(void) {
     pthread_mutex_lock(&gc_arena_mutex);
+    gc_note_foreign_locked();
     gc_arena_sync();
     gc_int total = 0;
     for (Block *block = pool; block; block = block->prev) {
@@ -419,11 +466,13 @@ gc_int gc_arena_used(void) {
 
 gc_bool gc_arena_reset(gc_int id) {
     pthread_mutex_lock(&gc_arena_mutex);
+    gc_note_foreign_locked();
     /* Workers allocate from the same arena and may hold the only
      * references to blocks after the mark; freeing under them is a
-     * use-after-free, so refuse (like gc_collect) while any run.
-     * The mark stays valid and can be reset after they finish. */
-    if (gc_workers_active > 0) {
+     * use-after-free, so refuse (like gc_collect) while any run,
+     * and for good once a foreign thread has entered. The mark
+     * stays valid and can be reset after workers finish. */
+    if (gc_workers_active > 0 || gc_foreign_active) {
         pthread_mutex_unlock(&gc_arena_mutex);
         return 0;
     }
@@ -856,12 +905,20 @@ GW_HOT static gc_int gc_collect_locked(void) {
 }
 gc_int gc_collect(void) {
     pthread_mutex_lock(&gc_arena_mutex);
-    gc_int freed = gc_workers_active ? -1 : gc_collect_locked();
+    gc_note_foreign_locked();
+    /* Only the main stack is scanned: refuse while workers run,
+     * once a foreign thread has entered, and on any non-main
+     * thread. */
+    gc_int freed = gc_workers_active || gc_foreign_active ||
+                           !gc_is_main()
+                       ? -1
+                       : gc_collect_locked();
     pthread_mutex_unlock(&gc_arena_mutex);
     return freed;
 }
 gc_arr gc_stats(void) {
     pthread_mutex_lock(&gc_arena_mutex);
+    gc_note_foreign_locked();
     gc_int live = 0, garbage = 0, blocks = 0;
     for (size_t i = 0; i < gc_objects_len; i++) {
         if (gc_objects[i].meta & (1ULL << 24))
@@ -882,6 +939,7 @@ gc_arr gc_stats(void) {
 }
 void gc_set_threshold(gc_int bytes) {
     pthread_mutex_lock(&gc_arena_mutex);
+    gc_note_foreign_locked();
     gc_threshold = bytes;
     gc_threshold_explicit = 1;
     pthread_mutex_unlock(&gc_arena_mutex);
@@ -894,6 +952,7 @@ typedef struct {
     gc_exc_frame *exc;
     int str_depth;
     int eq_depth;
+    int is_worker; /* a counted spawn worker, not a foreign thread */
 } GcThreadState;
 /* gc_enter/gc_leave run per user call, so the main thread (where
  * almost every program lives) keeps its state in a plain global
@@ -922,6 +981,9 @@ static GcThreadState *gc_state(void) {
 void gc_too_deep(gc_int loc) { fail(loc, "R006 recursion too deep"); }
 static int gc_is_main(void) {
     return gc_main_ready && pthread_equal(pthread_self(), gc_main_tid);
+}
+static int gc_thread_is_worker(void) {
+    return !gc_is_main() && gc_state()->is_worker;
 }
 void gc_enter(gc_int loc) {
     if (gc_is_main()) {
@@ -1317,6 +1379,7 @@ gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
 
 /* ---- threads, futures, channels ---- */
 static void *gc_future_main(void *arg) {
+    gc_state()->is_worker = 1;
     GcFuture *future = arg;
     gc_exc_frame frame;
     gc_exc_push(&frame);
@@ -1353,6 +1416,7 @@ gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
     pthread_mutex_init(&future->mutex, NULL);
     pthread_cond_init(&future->ready, NULL);
     pthread_mutex_lock(&gc_arena_mutex);
+    gc_note_foreign_locked();
     future->next = gc_futures;
     gc_futures = future;
     gc_workers_active++;
@@ -1403,6 +1467,7 @@ gc_rec gc_channel_new(void) {
     pthread_mutex_init(&channel->mutex, NULL);
     pthread_cond_init(&channel->ready, NULL);
     pthread_mutex_lock(&gc_arena_mutex);
+    gc_note_foreign_locked();
     channel->next = gc_channels;
     gc_channels = channel;
     pthread_mutex_unlock(&gc_arena_mutex);

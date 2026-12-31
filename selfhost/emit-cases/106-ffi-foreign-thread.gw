@@ -1,0 +1,36 @@
+// A foreign FFI thread enters through a callback before any
+// spawn: allocation must take the synchronized path and
+// collection must stay disabled, because that thread's stack is
+// never scanned for roots. gc_collect reports -1 on the foreign
+// thread and after it joins; arena_reset refuses likewise. The
+// worker reports through a ptr slot so output order is fixed.
+extern "pthread" fn pthread_create(thread: ptr, attr: ptr,
+    start: fn(ptr) -> ptr, arg: ptr) -> int
+extern "pthread" fn pthread_join(thread: int, retval: ptr) -> int
+
+fn worker(slot: ptr) -> ptr {
+    let total = 0
+    for i in range(200) {
+        let s = "foreign-" + str(i)
+        total += len(s)
+    }
+    ptr_write_int(slot, 0, total)
+    ptr_write_int(slot, 8, gc_collect())
+    return ptr_null()
+}
+
+print(gc_collect() >= 0)
+let tid = ptr_alloc(8)
+let slot = ptr_alloc(16)
+print(pthread_create(tid, ptr_null(), worker, slot))
+let total = 0
+for i in range(200) {
+    let s = "main-" + str(i)
+    total += len(s)
+}
+print("main", total)
+print(pthread_join(ptr_read_int(tid, 0), ptr_null()))
+print("foreign", ptr_read_int(slot, 0), ptr_read_int(slot, 8))
+ptr_free(tid)
+ptr_free(slot)
+print(gc_collect(), arena_reset(arena_mark()))

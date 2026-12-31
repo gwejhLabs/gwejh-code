@@ -1,0 +1,34 @@
+// Concurrent await of one future from several spawned threads:
+// exactly one awaiter joins the worker, the rest read the cached
+// result. Tuples built on several threads at once must keep
+// distinct identities, so the tuple id counter is synchronized.
+async fn work() -> int {
+    sleep_ms(30)
+    return 42
+}
+fn make_tuples(n: int) -> (int, int) {
+    let last = (0, 0)
+    for i in range(200) { last = (n * 1000 + i, i) }
+    return last
+}
+let f = work()
+let a = spawn(fn() -> int { return await f })
+let b = spawn(fn() -> int { return await f })
+let c = spawn(fn() -> int { return await f })
+let d = spawn(fn() -> int { return await f })
+let e = spawn(fn() -> int { return await f })
+let g = spawn(fn() -> int { return await f })
+let h = spawn(fn() -> int { return await f })
+let j = spawn(fn() -> int { return await f })
+print(await a, await b, await c, await d)
+print(await e, await g, await h, await j, await f)
+let t1 = spawn(fn() -> (int, int) { return make_tuples(1) })
+let t2 = spawn(fn() -> (int, int) { return make_tuples(2) })
+let t3 = spawn(fn() -> (int, int) { return make_tuples(3) })
+let t4 = spawn(fn() -> (int, int) { return make_tuples(4) })
+let u1 = await t1
+let u2 = await t2
+let u3 = await t3
+let u4 = await t4
+print(u1[0], u2[0], u3[0], u4[0])
+print(u1 == u1, u1 == u2, u1 == u3, u2 == u4, u3 == u4)

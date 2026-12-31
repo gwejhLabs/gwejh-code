@@ -180,7 +180,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             out = out + tmp + ".f" + str(i) + " = " +
                 emit_expr_want(node.kids[i], ctx, elems[i]) + "; "
         }
-        return out + tmp + "._gw_id = ++gw_tuple_id; " + tmp +
+        return out + tmp + "._gw_id = gw_next_tuple_id(); " + tmp +
             "; })"
     }
     if node.kind == "try" {

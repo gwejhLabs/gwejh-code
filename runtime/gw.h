@@ -62,6 +62,14 @@ extern const char gc_file[];
 
 void gc_cleanup(void);
 void gc_init(int, char **);
+/* FFI thread guard: callback trampolines call
+ * gc_note_foreign_thread first, so a foreign thread disables
+ * collection (its stack is never scanned) before it allocates.
+ * Generated main calls gc_require_locked_alloc when the program
+ * has reachable externs, keeping allocation on the locked path
+ * before any extern can spawn such a thread. */
+void gc_note_foreign_thread(void);
+void gc_require_locked_alloc(void);
 void gc_enter(gc_int);
 void gc_too_deep(gc_int);
 void gc_leave(void);
@@ -211,8 +219,10 @@ gc_int gc_neg(gc_int, gc_int);
 /* Arena fast path shared with generated code: bump allocation and
  * object registration inline, falling back to gc_alloc_slow for
  * large allocations, a full block/registry, the collect threshold,
- * or while worker threads are active. The globals are maintained by
- * the runtime (gw.c); generated code only decrements gc_arena_top
+ * while worker threads are active, after a foreign FFI thread has
+ * entered, or in a program with externs (locked allocation only).
+ * The globals are maintained by the runtime (gw.c); generated
+ * code only decrements gc_arena_top
  * and appends registry entries on the fast path. */
 /* One registry entry per arena object, packed to 16 bytes: the
  * object pointer plus meta = size (24 bits, larger objects are

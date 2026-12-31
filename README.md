@@ -308,7 +308,11 @@ stated plainly so you can decide whether the language fits your program.
   programs using it link `libssl.so.3`, other programs stay static.
 - FFI callbacks capture through one closure slot per extern
   parameter, so a callback is not reentrant across nested calls to
-  the same extern.
+  the same extern. A callback may run on a foreign thread created
+  by the library, before any spawn: allocation then takes the
+  synchronized path and `gc_collect` / `arena_reset` refuse from
+  then on, because that thread's stack is never scanned for
+  roots.
 - The self-hosting checker is a subset: it follows relative `.gw` imports,
   `pkg:` imports resolve through `.gw-packages` searched upward
   like the compiler, known `std:` modules register full

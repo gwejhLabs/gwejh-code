@@ -263,7 +263,11 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   tetap statis.
 - Callback FFI menangkap lewat satu slot closure per parameter
   extern, jadi callback tidak reentrant untuk panggilan bersarang
-  ke extern yang sama.
+  ke extern yang sama. Callback bisa berjalan di thread asing
+  buatan library, sebelum spawn apa pun: alokasi lalu memakai
+  jalur tersinkronisasi dan `gc_collect` / `arena_reset` menolak
+  sejak itu, karena stack thread itu tidak pernah dipindai
+  sebagai root.
 - Checker self-hosting adalah subset: import relatif `.gw` diikuti
   transitif, import `pkg:` dicari lewat `.gw-packages` ke atas
   seperti compiler, modul `std:` yang dikenal mendaftarkan
