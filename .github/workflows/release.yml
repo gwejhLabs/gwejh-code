@@ -105,9 +105,12 @@ jobs:
   # proves the fixed point (seed-built gwc re-emits the seed C
   # byte-identically, then builds itself) plus a fixture
   # check/build/run before this job packages anything. Linux
-  # x86-64 only: the emitted runtime is Linux-flavoured
-  # (pthread_getattr_np, __data_start/_end), so no macOS or
-  # Windows seed artifact is claimed.
+  # x86-64 only for now: the emitted GC root scans are
+  # guarded for macOS/Windows and CI probes them (ci.yml
+  # seed-macos/seed-windows), but neither job has been
+  # verified on a runner yet and the payload is Linux
+  # x86-64, so no macOS or Windows seed artifact is
+  # published until that changes.
   gwc-seed:
     runs-on: ubuntu-latest
     timeout-minutes: 40

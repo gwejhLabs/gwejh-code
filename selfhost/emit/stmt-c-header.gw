@@ -8,6 +8,7 @@ import "../parselib.gw"
 fn c_header_part1(ctx: EmitCtx, record_names: [str],
     fn_nodes: [Node]) -> str {
     let out = "#define _GNU_SOURCE\n" +
+        "#if defined(__APPLE__)\n#define _DARWIN_C_SOURCE 1\n#endif\n" +
         "#include <stdio.h>\n#include <stdlib.h>\n" +
         "#include <string.h>\n#include <math.h>\n#include <stdint.h>\n" +
         "#include <pthread.h>\n#include <time.h>\n" +
@@ -17,7 +18,12 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "#include <fcntl.h>\n#include <sys/types.h>\n" +
         "#include <sys/wait.h>\n#include <dlfcn.h>\n#include <limits.h>\n" +
         "#include <sys/socket.h>\n#include <netinet/in.h>\n" +
-        "#include <arpa/inet.h>\n#include <netdb.h>\n"
+        "#include <arpa/inet.h>\n#include <netdb.h>\n" +
+        "#if defined(__APPLE__)\n#include <mach-o/getsect.h>\n" +
+        "#elif defined(_WIN32)\n" +
+        "#ifndef WIN32_LEAN_AND_MEAN\n#define WIN32_LEAN_AND_MEAN\n#endif\n" +
+        "#include <windows.h>\n#endif\n" +
+        "#ifndef MSG_NOSIGNAL\n#define MSG_NOSIGNAL 0\n#endif\n"
     out = out + gc_runtime()
     out = out + "static int gw_argc = 0;\n" +
         "static char **gw_argv = NULL;\n"

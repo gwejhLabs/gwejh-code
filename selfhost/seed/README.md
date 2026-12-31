@@ -24,11 +24,11 @@ The two scripts that use it live one directory up:
 
 ## Provenance
 
-- Seed C bytes: 4603839
-- Seed C SHA-256: `e4638c7a3084ec973404d424cfc6f01a4c30d26eb89761392349bbe5f8a3536d`
-- Seed gzip bytes: 731042
-- Seed gzip SHA-256: `c19ba7dba382d8f3b049c428a71ba63f4d5e9722e030f54a3d3b7c5522b0d7bd`
-- Source commit: `023feebba06f91cb163ec323f602dc154f6a7b65`
+- Seed C bytes: 4611311
+- Seed C SHA-256: `dda1de185768cb906175a2623e33bab25558203464e0a117f145a06e1f051f8e`
+- Seed gzip bytes: 732811
+- Seed gzip SHA-256: `05e3e53fdce16b7ecc597cdf66f4d49cb71e71804bd51d61a01a4cf12347cce5`
+- Source commit: `f015150cf33c7ed9632658febb9a43a0c642b0c6`
 
 The seed was produced from the sources at that commit by the
 chain the self-hosting proof already used: the Rust `gw` ran
@@ -60,7 +60,10 @@ sh selfhost/seed-build.sh ./gwc --payload
                                    # beside ./gwc (see below)
 ```
 
-Requirements: `cc` (or `$CC`), `gzip`, `timeout`, `nice`,
+Requirements: `cc` (or `$CC`), `gzip`, `nice`,
+`timeout`/`gtimeout` where available (stock macOS has
+neither; commands then run under `nice` only, with a
+warning),
 and `sha256sum` or `shasum`. No Rust, no Cargo, no `gw`
 binary, no network. The script puts failing `gw`/`cargo`/
 `rustc`/`rustup` shims first on `PATH` for its whole run, so
@@ -124,12 +127,32 @@ this document should not pretend otherwise:
   it. Without a payload, `--static` needs a static libc or
   a musl cc, and built programs are ordinary dynamic
   executables unless `--static` succeeds.
-- The emitted runtime is Linux-flavoured (it uses
-  `pthread_getattr_np` and the `__data_start`/`_end` linker
-  symbols), so the seed build is proven on Linux only. The
-  release workflow publishes the seed-built `gwc` for Linux
-  x86-64; macOS and Windows `gw` binaries still come from
-  the Rust build.
+- Platform reach, honestly: the emitted GC runtime's
+  stack/data root scans used to be the Linux-only part
+  (`pthread_getattr_np`, `__data_start`/`_end`). They are
+  now guarded per platform in the emitter: Linux keeps
+  those, macOS uses `pthread_get_stackaddr_np` plus
+  `getsectdata` over the writable `__DATA` sections,
+  Windows uses `GetCurrentThreadStackLimits` plus the
+  writable PE sections of the main image, and other
+  platforms fall back to the main-parameter stack address
+  with no data-segment scan. `MSG_NOSIGNAL` also gets a
+  fallback define where the platform lacks it (macOS).
+  What is proven today: the Linux seed build end to end,
+  and each guarded branch compiled, linked, and run by
+  `selfhost/check-seed-xplat.sh`, which extracts the GC
+  block verbatim from this seed (simulated with stub APIs
+  on a non-matching host, native on a matching one). What
+  is not proven: any real macOS or Windows runner. CI
+  carries `seed-macos` (the full `make seed-check` through
+  the system cc) and `seed-windows` (the GC probe through
+  MinGW gcc; the emitted runtime body is still POSIX --
+  fork, poll, BSD sockets, dlopen -- so a full Windows
+  seed build remains blocked on that port, not on the GC
+  roots) jobs that had not run when they were added. The
+  release workflow therefore still publishes the
+  seed-built `gwc` for Linux x86-64 only; macOS and
+  Windows `gw` binaries still come from the Rust build.
 - `gwc` is not a drop-in `gw`: checker, emitter, and Wasm
   stages are the selfhost subsets, and the command surface
   differs (`emit`/`emit-wasm`, `check` prints `ok`, no
@@ -146,6 +169,15 @@ sh selfhost/seed-build.sh ./gwc    # may fail: seed is stale
 sh selfhost/update-seed.sh ./gwc   # old gwc emits the new seed
 sh selfhost/seed-build.sh ./gwc    # prove the new seed
 ```
+
+One exception: a change to the emitted runtime template
+itself (the C header/GC block the emitter prints into
+every program) is not a one-step fixed point, because the
+old `gwc` emits the new sources under the old template
+while the candidate built from that emission re-emits
+under the new one. Build that candidate by hand first
+(old `gwc` emit, then `cc`), and run `update-seed.sh`
+with the candidate; its emission is the fixed point.
 
 If the old `gwc` cannot emit the new sources, use the
 stage-0 fallback once: `sh selfhost/update-seed.sh

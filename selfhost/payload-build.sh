@@ -34,10 +34,11 @@
 #
 # Building the payload needs a system cc, make, and tar (with
 # gzip and bzip2) once, on the packager's machine; using it
-# needs none of those. Linux x86-64 only, like the seed path:
-# the emitted runtime is Linux-flavoured and the payload tcc
+# needs none of those. Linux x86-64 only: the payload tcc
 # and musl are built for the host that runs this script, so
-# build it on the architecture it will run on.
+# build it on the architecture it will run on. (The seed
+# itself is no longer Linux-only by construction; see
+# selfhost/seed/README.md.)
 #
 # One patch is applied to the extracted TinyCC, and only
 # there (vendor/tcc.tar.bz2 stays unmodified; the patch is

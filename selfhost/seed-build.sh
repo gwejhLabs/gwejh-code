@@ -63,14 +63,23 @@
 # selfhost subsets. The Rust gw stays
 # the release binary for the platforms that need those; the
 # seed retires Rust from producing a first gwc, which is the
-# step that used to require it. The seed C is also
-# Linux-flavoured (the emitted runtime uses pthread_getattr_np
-# and the __data_start/_end linker symbols), so the seed
-# artifact is built and proven on Linux; other hosts are not
-# claimed.
+# step that used to require it. The emitted GC runtime's
+# stack/data root scans are guarded per platform
+# (pthread_getattr_np + __data_start/_end on Linux,
+# pthread_get_stackaddr_np + getsectdata on macOS,
+# GetCurrentThreadStackLimits + writable PE sections on
+# Windows), so the seed is no longer Linux-only by
+# construction; it is still only proven on Linux, with CI
+# jobs for macOS (full seed-check) and Windows (GC root
+# probe only, the runtime body is still POSIX) awaiting
+# their first runner verification. The published seed
+# artifact remains Linux x86-64 until then.
 #
-# Bounds: every command runs under timeout + nice like the
-# other selfhost scripts. GW_SEED_TIMEOUT_S bounds each
+# Bounds: every command runs under timeout + nice where
+# GNU timeout exists (gtimeout accepted; stock macOS has
+# neither, so there commands run under nice only, with a
+# warning), like the other selfhost scripts.
+# GW_SEED_TIMEOUT_S bounds each
 # command (default 900; a self-emit takes about a minute on
 # the lab VPS, the whole script a few minutes). GW_SEED_CFLAGS
 # overrides the seed compile flags (default -O1). -w is always
@@ -111,7 +120,19 @@ cc=${CC:-cc}
 cflags=${GW_SEED_CFLAGS:--O1}
 command -v "$cc" > /dev/null 2>&1 || fail "cc '$cc' not found on PATH (set CC)"
 command -v gzip > /dev/null 2>&1 || fail "gzip not found on PATH"
-command -v timeout > /dev/null 2>&1 || fail "timeout not found on PATH"
+# GNU timeout bounds every command where it exists (Linux,
+# Git Bash); stock macOS has none, so gtimeout (coreutils)
+# is accepted and, failing both, commands run under nice
+# only with a loud warning instead of not running at all.
+timeout_cmd=""
+if command -v timeout > /dev/null 2>&1; then
+    timeout_cmd=timeout
+elif command -v gtimeout > /dev/null 2>&1; then
+    timeout_cmd=gtimeout
+else
+    echo "warning: no timeout/gtimeout on PATH; commands" >&2
+    echo "  run unbounded under nice (stock macOS)" >&2
+fi
 
 sha256_of() {
     if command -v sha256sum > /dev/null 2>&1; then
@@ -138,7 +159,13 @@ verify_sum() {
 work=$(mktemp -d "${TMPDIR:-/tmp}/gw-seed.XXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
 
-run_bounded() { timeout -k 5 "$timeout_s" nice -n 10 "$@"; }
+run_bounded() {
+    if [ -n "$timeout_cmd" ]; then
+        "$timeout_cmd" -k 5 "$timeout_s" nice -n 10 "$@"
+    else
+        nice -n 10 "$@"
+    fi
+}
 
 # Rust-free proof, same pattern as check-native.sh.
 mkdir -p "$work/shim"
@@ -235,20 +262,19 @@ if [ "$want_payload" = 1 ]; then
             "$tool" > "$work/cc-shim/$tool"
         chmod +x "$work/cc-shim/$tool"
     done
-    got=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+    got=$( (unset CC GW_MUSL_CC GW_GWC_PAYLOAD
         PATH="$work/cc-shim:$PATH" GW_NO_CACHE=1 \
         GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
-        timeout -k 5 "$timeout_s" nice -n 10 \
-        "$work/alone/gwc" run selfhost/fixture.gw) \
+        run_bounded "$work/alone/gwc" run selfhost/fixture.gw) ) \
         || fail "lone gwc run fixture.gw failed through the embedded payload"
     [ "$got" = "12503" ] \
         || fail "embedded-payload gwc run fixture printed '$got', want 12503"
-    env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+    (unset CC GW_MUSL_CC GW_GWC_PAYLOAD
         PATH="$work/cc-shim:$PATH" GW_NO_CACHE=1 \
         GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
-        timeout -k 5 "$timeout_s" nice -n 10 \
-        "$work/alone/gwc" build --static selfhost/fixture.gw \
-            -o "$work/fixture-payload" > "$work/payload-build.out" \
+        run_bounded "$work/alone/gwc" build --static \
+            selfhost/fixture.gw \
+            -o "$work/fixture-payload") > "$work/payload-build.out" \
         || fail "lone gwc build --static failed through the embedded payload"
     grep -q "(payload)" "$work/payload-build.out" \
         || { cat "$work/payload-build.out" >&2; fail "embedded payload build did not report (payload)"; }

@@ -371,10 +371,16 @@ is cc at bootstrap time: building `gwc` (and building the
 payload) needs a system C compiler once, on the packager's
 machine; using `gwc build`/`run` needs one only for a
 plain gwc with no companion payload beside it. The
-emitted runtime's Linux
-flavour (`pthread_getattr_np`, `__data_start`/`_end`)
-means the seed and payload paths are proven on Linux
-only.
+emitted GC runtime's stack/data root scans are guarded
+per platform (Linux `pthread_getattr_np` +
+`__data_start`/`_end`, macOS `pthread_get_stackaddr_np` +
+`getsectdata`, Windows `GetCurrentThreadStackLimits` +
+writable PE sections; `selfhost/check-seed-xplat.sh`
+probes each branch from the seed), and CI carries a
+macOS full seed-check job and a Windows GC-probe job.
+Neither has been verified on a runner yet, and the
+runtime body is still POSIX, so the seed path is proven
+on Linux only and the payload path stays Linux x86-64.
 
 Bootstrap without Rust, from an older `gwc` binary:
 
