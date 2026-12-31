@@ -153,7 +153,6 @@ fn emit_program(entry_path: str) -> str {
     let empty_named: [str] = []
     let empty_nested: [str] = []
     let empty_map_arrays: [str] = []
-    let empty_opt_records: [str] = []
     let empty_opt_fns: [str] = []
     let info = ClosureInfo{lambda_types: {}, lambda_captures: {},
         boxed_scopes: {}, scope_returns: {},
@@ -161,7 +160,6 @@ fn emit_program(entry_path: str) -> str {
         tuple_types: empty_tuples,
         nested_map_types: empty_nested,
         map_array_types: empty_map_arrays,
-        opt_record_types: empty_opt_records,
         opt_fn_types: empty_opt_fns, enums: {},
         named_value_fns: empty_named, pending: false}
     let empty_blocks: [Node] = []
@@ -866,14 +864,6 @@ fn emit_program(entry_path: str) -> str {
                 typedefs = append(typedefs, record_typedef(key,
                     loader.records, mono, done, visiting, ctx))
             }
-        }
-    }
-    for ty in ctx.info.opt_record_types {
-        if !map_has(done, "opt|" + ty) {
-            done["opt|" + ty] = "1"
-            typedefs = append(typedefs, "struct GwOptRec_" +
-                mangle_type(optional_base(ty)) + " { int has; " +
-                c_record_name(optional_base(ty)) + " val; };\n")
         }
     }
     let prototypes: [str] = []

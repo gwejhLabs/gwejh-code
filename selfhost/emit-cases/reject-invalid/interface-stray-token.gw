@@ -1,0 +1,4 @@
+// A stray token in an interface body is a parse error, not
+// an infinite loop in the emitter parser.
+interface Speaker { 123 }
+print(1)

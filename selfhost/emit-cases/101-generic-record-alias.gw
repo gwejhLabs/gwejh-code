@@ -1,0 +1,68 @@
+// Generic records are heap pointers with native reference
+// semantics: mutation through any alias (variable, container
+// element, field, tuple element, argument, method receiver,
+// closure capture, generic function, optional, map value,
+// channel, future) is visible through every other alias.
+record Box[T] {
+    value: T,
+    fn bump() -> void { self.value += 1 }
+}
+let b: Box[int] = Box[int]{value: 1}
+let a = b
+a.value = 99
+print(b.value, a.value)
+a.bump()
+print(b.value)
+let inc = fn() { a.value += 10 }
+inc()
+print(b.value)
+fn bump_arg(x: Box[int]) { x.value += 1 }
+bump_arg(b)
+print(b.value)
+fn id[T](x: T) -> T = x
+let c = id(b)
+c.value = 100
+print(b.value)
+let xs: [Box[int]] = [b, Box[int]{value: 2}]
+let elem = xs[0]
+elem.value = 101
+print(b, xs)
+xs[1].value = 3
+print(xs)
+let m: {str: Box[int]} = {"a": b}
+let from_map = m["a"]
+from_map.value = 102
+print(b, m)
+for v in map_values(m) { v.value = 103 }
+print(b)
+record Wrap[T] { inner: Box[T] }
+let w: Wrap[int] = Wrap[int]{inner: b}
+let inner = w.inner
+inner.value = 104
+print(b, w)
+record Holder { box: Box[int] }
+let h = Holder{box: b}
+h.box.value = 105
+print(b, h)
+let pair = (b, 1)
+pair[0].value = 106
+print(b, pair)
+let o = first_opt([b])
+if let u = o { u.value = 107 }
+print(b, o)
+let ch: Channel[Box[int]] = channel[Box[int]]()
+ch.send(b)
+let got = ch.recv()
+got.value = 108
+print(b.value)
+async fn ident[T](x: T) -> T { return x }
+let via = await ident(b)
+via.value = 109
+print(b.value)
+let spawned = await spawn(fn() -> Box[int] { return b })
+spawned.value = 110
+print(b.value)
+let grid: [[Box[int]]] = [[b]]
+grid[0][0].value = 111
+print(b, grid)
+print(b == a, b == Box[int]{value: 111})

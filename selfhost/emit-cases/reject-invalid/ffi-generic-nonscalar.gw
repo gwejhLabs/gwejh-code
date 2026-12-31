@@ -1,0 +1,6 @@
+// A generic record whose substituted field is not an FFI
+// scalar cannot cross FFI by value; native (E220) and the
+// emitter both reject it clearly.
+record Box[T] { items: T }
+extern fn labs(p: Box[[int]]) -> int
+print(1)

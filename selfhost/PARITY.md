@@ -361,6 +361,38 @@ to `gw ast`, parse diagnostics exact, residuals exact),
 `checker.gw` checks itself and `gwc.gw`, and
 `sh selfhost/check-driver.sh` passes (26 cases).
 
+Lane gw190-emit record (2026-12-31, base `be2bd12`, the
+generic-records-in-containers lane on the 1.8.5 tree; not
+merged, not released, seed not refreshed): every generic
+record is a heap pointer like a plain record, so mutation
+through any alias (variable, container element, field,
+argument, method receiver, closure capture, channel, future)
+is visible through every other alias, closing the
+struct-value divergence the container lane documented; an
+optional generic record is that pointer or NULL, and only the
+`GwFfi_` twin crosses FFI by value, now including a concrete
+generic record as a direct return. A bare function prints as
+`<fn>`; inside a container, optional, or result it prints its
+closure address as a decimal integer like native, with the
+env token keeping identity (one closure, one number; distinct
+closures distinct), asserted through portable facts in case
+98 since the value is process-specific. The parser no longer
+loops forever on an enum variant payload or a stray interface
+token (both parse errors), and expanding generic recursion
+is rejected at the instantiation registry by key-size and
+nesting-depth bounds instead of expanding until memory runs
+out. `check-emit.sh` bounds every gw/cc/binary run
+(timeout, virtual-memory ulimit, nice). Cases
+101-generic-record-alias, 102-fn-container-address, and
+103-ffi-generic-return cover the lane, with reject-invalid
+cases for the enum payload, interface token, recursive and
+non-scalar generic FFI, and expanding generics; the emit
+corpus passes in bounded sequential chunks under load
+throttling (138 positive cases match `gw run`, 37 negative
+cases rejected clearly; case 57 needs the 1.8.5 `gw`, since
+the 1.8.7 checker rejects its spawn capture assignment as a
+data race).
+
 Lane gw185-a record (2026-12-31, base `f015150`, the 1.8.3
 tree; not merged, not released, seed not refreshed):
 channel `try_recv`/`recv_timeout`/`select_recv` over tuple

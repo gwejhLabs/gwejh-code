@@ -1,0 +1,13 @@
+// A concrete generic record with FFI scalar fields crosses
+// FFI by value as a direct return too: the GwFfi_ twin carries
+// the C struct, the result is a fresh heap pointer on the
+// Gwejh side, and the argument alias is not mutated by the
+// call.
+record Box[T] { v: T, w: T }
+extern fn ldiv(p: Box[int]) -> Box[int]
+let arg: Box[int] = Box[int]{v: 17, w: 5}
+let out = ldiv(arg)
+print(out, arg)
+let alias = out
+alias.v = 99
+print(out, ldiv(arg))

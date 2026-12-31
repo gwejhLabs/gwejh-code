@@ -1,0 +1,6 @@
+// Expanding generic recursion never converges: each call
+// mints a deeper type. The checker rejects it (E216); the
+// emitter registry bounds key size and nesting depth so it
+// rejects clearly instead of expanding until memory runs out.
+fn wrap[T](x: T) -> int { return wrap([x]) }
+print(wrap(1))

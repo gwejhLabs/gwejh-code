@@ -1,5 +1,0 @@
-// Native prints a function value inside a container as a
-// process address, which emitted C cannot reproduce byte for
-// byte, so printing a function array stays outside the subset.
-let xs: [fn() -> int] = [fn() -> int = 7]
-print(xs)

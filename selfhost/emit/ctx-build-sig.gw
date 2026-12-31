@@ -412,10 +412,9 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
             "GwResBox *"
     }
     if gw_type == "void" || gw_type == "" { return "void" }
-    if is_generic_record_type(gw_type) &&
+    if is_pointer_generic_record_type(gw_type, ctx) &&
         supported_type(gw_type, ctx) {
-        return is_recursive_generic_record_type(gw_type, ctx) ?
-            c_record_name(gw_type) + " *" : c_record_name(gw_type)
+        return c_record_name(gw_type) + " *"
     }
     if gw_type == "Future[int]" { return "GwFutureI *" }
     if gw_type == "Future[str]" { return "GwFutureS *" }
@@ -429,10 +428,7 @@ fn c_type(gw_type: str, ctx: EmitCtx) -> str {
         return "GwRec_" + optional_base(gw_type) + " *"
     }
     if is_optional_generic_record_type(gw_type, ctx) {
-        if is_recursive_generic_optional(gw_type, ctx) {
-            return c_record_name(optional_base(gw_type)) + " *"
-        }
-        return "GwOptRec_" + mangle_type(optional_base(gw_type))
+        return c_record_name(optional_base(gw_type)) + " *"
     }
     if is_optional_enum_type(gw_type) { return "GwOptI" }
     if is_optional_fn_type(gw_type) {

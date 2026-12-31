@@ -261,9 +261,9 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
             }
         }
     }
-    // Tuple text/equality helpers. A tuple holding a generic
-    // record by value is completed after the generic record
-    // typedefs, so its helpers are defined there too
+    // Tuple text/equality helpers. A tuple holding a complete
+    // struct by value is completed after the record typedefs,
+    // so its helpers are defined there too
     // (container_late_helpers); the prototypes in this header
     // cover earlier callers.
     for ty in ctx.info.tuple_types {

@@ -44,7 +44,7 @@
 // value (object fields in ancestor-first order, no vtable),
 // and concrete generic records whose substituted fields are
 // all FFI scalars (as parameters, variadic fixed arguments,
-// and nested in plain records),
+// direct returns, and nested in plain records),
 // bytes, effects (needs/provide), and inheritance/interface/trait
 // records. Interactions between these are covered by
 // selfhost/emit-cases, including maps of scalar or optional-scalar
@@ -55,26 +55,35 @@
 // record, generic records inside arrays, tuples, maps, and fn
 // types, nested arrays of plain and generic records, maps of
 // nested/record/generic/function arrays and of functions,
-// recursive generic records (heap pointers, like plain recursive
-// records, so aliasing and cycles keep native semantics), and
+// recursive generic records (heap pointers, like every generic
+// record, so aliasing and cycles keep native semantics), and
 // 31-combined-interactions.gw. Container typedefs name forward
-// declarations in the C header; complete typedefs and the
-// helpers that copy a generic record by value are ordered after
-// the generic record typedefs. FFI libraries
+// declarations in the C header; complete pointee typedefs and
+// the helpers that need them are ordered after those forward
+// declarations. FFI libraries
 // beyond libc/libm are emitted as /* gw-link: NAME */ markers;
 // gwc/driver and the check scripts turn them into -lNAME flags,
 // and a manual cc invocation must add those flags itself.
 //
 // Limits, rejected with a clear "error: emit subset:" message:
 // nested optionals through ?. on an already-optional field or
-// result, FFI generic records as a direct return, generic
-// records with non-scalar fields crossing FFI, recursive
-// records crossing FFI, interfaces, a fn returned from C, and
-// printing a function array (native prints a process address).
-// A non-recursive generic record is a struct value, so mutation
-// through an alias is not visible through the other alias,
-// unlike native reference semantics; recursive generic records
-// are heap pointers and keep aliasing. After a thread has been spawned, gc_collect
+// result, generic records with non-scalar fields crossing FFI,
+// recursive
+// records crossing FFI, interfaces, and a fn returned from C.
+// Expanding generic recursion (a generic function minting a
+// deeper type at every call) is rejected at the instantiation
+// registry by key-size and nesting-depth bounds, like the
+// checker's E216, instead of expanding until memory runs out.
+// Every generic record is a heap pointer, like a plain record,
+// so mutation through any alias (variable, container element,
+// field, argument, channel, future) is visible through every
+// other alias, matching native reference semantics; only the
+// GwFfi_ twin crosses FFI by value. A bare function prints as
+// <fn>; inside a container, optional, or result it prints its
+// closure address as a decimal integer, like native (the value
+// is process-specific on both sides, the identity is not: one
+// closure keeps one number, distinct closures differ). After a
+// thread has been spawned, gc_collect
 // returns -1 and arena_reset refuses, because the emitted heap
 // cannot scan other threads' stacks. See the reject/ and
 // reject-invalid/ case folders for the exact boundary.

@@ -116,9 +116,7 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
                         fty = subst_type(pattern,
                             receiver_subst(ty, ctx.mono))
                     }
-                    access = tmp +
-                        (is_recursive_generic_record_type(ty, ctx) ?
-                            "->" : ".") + name
+                    access = tmp + "->" + name
                     register_record_type(ctx.mono, ty)
                 }
                 if fty == "" || !supported_type(fty, ctx) {
@@ -478,9 +476,7 @@ fn emit_default_return(ty: str, ctx: EmitCtx) -> str {
         return "return (" + c_type(ty, ctx) + "){NULL, 0};\n"
     }
     if is_generic_record_type(ty) {
-        return is_recursive_generic_record_type(ty, ctx) ?
-            "return NULL;\n" :
-            "return (" + c_type(ty, ctx) + "){0};\n"
+        return "return NULL;\n"
     }
     if is_map_type(ty) { return "return NULL;\n" }
     return "return 0;\n"
