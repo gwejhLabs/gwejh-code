@@ -187,6 +187,10 @@ printf 'fn broken( {\n' > parsebad.gw
 printf 'fn main() { match 1 { case 1 if true { print(1) } } }\n' > guard.gw
 printf 'fn main() { print(1 @ 2) }\n' > lexbad.gw
 printf 'assert_eq(1, 1)\nprint("t")\n' > t.gw
+printf 'fn main() needs io { print(1) }\n' > strict-ok.gw
+printf 'fn main() { print(1) }\n' > strict-bad.gw
+printf 'fn main() needs io { assert_eq(1, 1) print(2) }\n' > strict-test.gw
+printf 'fn main() { print(1) }\n' > stdin-strict-bad.txt
 printf 'assert_eq(1, 2)\n' > tfail.gw
 cat > sig.gw <<'EOF'
 async fn fetch(url: str, retries: int) needs net, fs -> str { return url }
@@ -354,6 +358,71 @@ same_cmd "eval no main" empty-stdin.txt \
 same_cmd "eval type error" empty-stdin.txt \
     eval 'let x: int = "s"'
 ok "test/eval check diagnostics match gw"
+# --strict-effects on build/run/test/eval: flag in any
+# position before --, once only (a repeat is E_CLI
+# unexpected), after -- it is a program argument, and the
+# strict diagnostic and exit code are gw's. The plain run
+# and build of strict-bad.gw come first so a cache that
+# ignored the flag would wrongly satisfy the strict ones.
+same_cmd "run strict-bad plain first" empty-stdin.txt \
+    run strict-bad.gw
+same_cmd "run --strict-effects ok" empty-stdin.txt \
+    run --strict-effects strict-ok.gw
+same_cmd "run --strict-effects bad" empty-stdin.txt \
+    run strict-bad.gw --strict-effects
+same_cmd "run --strict-effects twice" empty-stdin.txt \
+    run --strict-effects --strict-effects strict-ok.gw
+same_cmd "run strict flag as program arg" empty-stdin.txt \
+    run strict-bad.gw -- --strict-effects
+same_cmd "run --strict-effects stdin bad" stdin-strict-bad.txt \
+    run --strict-effects -
+same_cmd "build strict-bad plain first" empty-stdin.txt \
+    build strict-bad.gw -o out-strict-plain
+same_cmd "build --strict-effects ok" empty-stdin.txt \
+    build strict-ok.gw -o out-strict --strict-effects
+./out-strict > got-out.txt
+grep -qx 1 got-out.txt
+same_cmd "build --strict-effects bad" empty-stdin.txt \
+    build --strict-effects strict-bad.gw -o out-strict-bad
+[ ! -e out-strict-bad ] || fail "strict build wrote an output"
+same_cmd "build --strict-effects twice" empty-stdin.txt \
+    build --strict-effects strict-ok.gw --strict-effects
+same_cmd "build --strict-effects stdin no -o" \
+    stdin-strict-bad.txt build --strict-effects -
+same_cmd "test --strict-effects ok" empty-stdin.txt \
+    test --strict-effects strict-test.gw
+same_cmd "test --strict-effects bad" empty-stdin.txt \
+    test strict-bad.gw --strict-effects
+same_cmd "test --strict-effects twice" empty-stdin.txt \
+    test --strict-effects --strict-effects strict-test.gw
+same_cmd "test strict flag as program arg" empty-stdin.txt \
+    test strict-bad.gw -- --strict-effects
+same_cmd "test --strict-effects stdin bad" \
+    stdin-strict-bad.txt test --strict-effects -
+same_cmd "eval --strict-effects pure" empty-stdin.txt \
+    eval --strict-effects '1 + 2'
+same_cmd "eval --strict-effects bad" empty-stdin.txt \
+    eval 'print(9)' --strict-effects
+same_cmd "eval --strict-effects missing" empty-stdin.txt \
+    eval --strict-effects
+same_cmd "eval --strict-effects twice" empty-stdin.txt \
+    eval --strict-effects --strict-effects '1 + 2'
+same_cmd "eval strict flag as program arg" empty-stdin.txt \
+    eval 'args()' -- --strict-effects
+# gwc-only --no-check never drops --strict-effects: the
+# strict check still runs and refuses strict-bad.gw.
+set +e
+timeout 120 nice -n 10 "$gwc" run --no-check \
+    --strict-effects strict-bad.gw \
+    > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "gwc --no-check --strict-effects exit $rc, want 1"
+grep -q 'E230' got-err.txt
+timeout 120 nice -n 10 "$gwc" run --no-check \
+    --strict-effects strict-ok.gw > got-out.txt
+grep -qx 1 got-out.txt
+ok "--strict-effects on build/run/test/eval matches gw (flag position, repeat, --, stdin, cache, --no-check)"
 same_cmd "ast stdin" stdin-src.txt ast -
 same_cmd "ast parse error" empty-stdin.txt ast parsebad.gw
 printf 'print(2)\n' | timeout 60 nice -n 10 "$gwc" lex - > got-out.txt

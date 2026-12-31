@@ -1502,7 +1502,7 @@ fn effects_needs_provide_and_move() {
 }
 
 #[test]
-fn strict_effects_flag_check_build_run() {
+fn strict_effects_flag_driver_commands() {
     // Exact declarations pass strict check and run.
     let ok = "fn stamp() needs clock -> int { return now_ms() }\n\
               fn main() needs io, clock { print(stamp() > 0) }";
@@ -1548,9 +1548,38 @@ fn strict_effects_flag_check_build_run() {
         );
         assert!(String::from_utf8_lossy(&out.stderr).contains(code));
     }
-    // The flag is only for check/build/run.
+    // test and eval take the flag too, in any position
+    // before --, once only; after -- it is a program
+    // argument, not the flag.
     let project = Project::new(ok);
-    execute(&mut project.gw("test").arg("--strict-effects"), false);
+    let out = execute(&mut project.gw("test").arg("--strict-effects"), true);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "true\nok example.gw\n"
+    );
+    let bad = Project::new("fn main() { print(1) }");
+    let out = execute(&mut bad.gw("test").arg("--strict-effects"), false);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E230"));
+    execute(
+        &mut bad.gw("test").args(["--", "--strict-effects"]),
+        true,
+    );
+    execute(
+        &mut project
+            .gw("run")
+            .args(["--strict-effects", "--strict-effects"]),
+        false,
+    );
+    let eval = |args: &[&str]| {
+        let mut cmd = Command::new(GW);
+        cmd.current_dir(&project.0).arg("eval").args(args);
+        cmd
+    };
+    let out = execute(&mut eval(&["--strict-effects", "1 + 2"]), true);
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "3\n");
+    let out = execute(&mut eval(&["print(9)", "--strict-effects"]), false);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E230"));
+    execute(&mut eval(&["--strict-effects"]), false);
 }
 
 #[test]

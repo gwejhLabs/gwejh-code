@@ -12,6 +12,8 @@
 // next iteration, a continue, or a break is E231. Aliases share
 // ownership: after `let b = data`, moving either name moves
 // both, until a plain assignment gives one of them a new value.
+// A field/index read or store aliases the root local the same
+// way (`let b = box.items`, `box.items = data`).
 
 fn consume(xs: [int]) -> int {
     return sum(xs)

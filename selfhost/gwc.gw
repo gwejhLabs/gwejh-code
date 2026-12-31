@@ -33,17 +33,21 @@
 //   gwc lex file.gw                   print one token per line
 //   gwc signatures file.gw            function signatures, JSON lines
 //   gwc fuzz file.gw [N]              deterministic parse mutations
-//   gwc eval '1 + 2' [-- args...]     run a snippet, print last value
-//   gwc test file.gw [-- args...]     run a test file, ok on success
+//   gwc eval '1 + 2' [--strict-effects] [-- args...]
+//                                     run a snippet, print last value
+//   gwc test file.gw [--strict-effects] [-- args...]
+//                                     run a test file, ok on success
 //   gwc guide [--mini]                runnable syntax guide
 //   gwc --licenses                    TinyCC and musl notices
 //   gwc build [--no-check] [--release] [--static]
-//             [--target aarch64] file.gw [-o output | output]
+//             [--target aarch64] [--strict-effects]
+//             file.gw [-o output | output]
 //             (no output: the file name without its
 //             extension, in the current directory, as in gw;
 //             silent on success, as in gw, except that a
 //             payload build still says so -- see below)
-//   gwc run [--no-check] [--static] file.gw [-- program-args...]
+//   gwc run [--no-check] [--static] [--strict-effects]
+//             file.gw [-- program-args...]
 //             ('-' reads the program from stdin for both;
 //             build from stdin needs an output, as in gw)
 //   gwc fmt file.gw [--check]         format in place, or check
@@ -64,7 +68,10 @@
 // refused by that stage with its usual message and exit 1;
 // --no-check skips the checker (and the missing-main rule)
 // for programs the emitter accepts but the checker subset
-// does not. CLI misuse in build/run is the gw shape too:
+// does not; --strict-effects (build/run/test/eval, as in
+// gw) always runs the checker in strict mode, so it wins
+// over --no-check rather than being silently dropped.
+// CLI misuse in build/run is the gw shape too:
 // "E_CLI ..." on stderr, exit 1, no usage text; the gwc-only
 // --no-check/--static flags and the positional output form
 // are the remaining extensions. A build whose output already
@@ -244,10 +251,10 @@ fn gwc_usage() -> str {
     return "usage: gwc <check|emit|emit-c|emit-wasm|wasm|ast|lex"
     + "|signatures|fuzz> file.gw\n"
     + "       gwc check file.gw [--json] [--lib] [--strict-effects]\n"
-    + "       gwc build [--no-check] [--release] [--static] [--target aarch64] file.gw [-o output | output]\n"
-    + "       gwc run [--no-check] [--static] file.gw [-- program-args...]\n"
-    + "       gwc test file.gw [-- program-args...]\n"
-    + "       gwc eval 'snippet' [-- program-args...]\n"
+    + "       gwc build [--no-check] [--release] [--static] [--target aarch64] [--strict-effects] file.gw [-o output | output]\n"
+    + "       gwc run [--no-check] [--static] [--strict-effects] file.gw [-- program-args...]\n"
+    + "       gwc test file.gw [--strict-effects] [-- program-args...]\n"
+    + "       gwc eval 'snippet' [--strict-effects] [-- program-args...]\n"
     + "       gwc fmt file.gw [--check] | gwc pkg ... | gwc lsp\n"
     + "       gwc bindgen [--component] file.wit [-o out]"
     + " | gwc bindgen --validate file.wat\n"
@@ -1451,9 +1458,11 @@ fn gwc_material_walk(mat: GwcMaterial, path: str) -> void {
 // Cache key, or "" when caching is off or the material could
 // not be collected. Mode and cc are part of the key, and the
 // check mode is too: a --no-check build must never satisfy a
-// later checked build of the same source.
+// later checked build of the same source, and a plain build
+// must never satisfy a --strict-effects one (gw keys its
+// cache on strict-effects the same way).
 fn gwc_cache_key(src: str, do_check: bool, release: bool,
-static_link: bool, cc: str) -> str {
+static_link: bool, cc: str, strict: bool) -> str {
     if gwc_cache_dir() == "" { return "" }
     let empty_seen: [str] = []
     let mat = GwcMaterial{seen: empty_seen, text: "", ok: true}
@@ -1461,6 +1470,7 @@ static_link: bool, cc: str) -> str {
     if !mat.ok { return "" }
     let material = "gwc-cache-v1" + chr(1) + "src" + chr(1) + src
         + chr(1) + "check" + chr(1) + (do_check ? "1" : "0")
+        + chr(1) + "strict" + chr(1) + (strict ? "1" : "0")
         + chr(1) + "release" + chr(1) + (release ? "1" : "0")
         + chr(1) + "static" + chr(1) + (static_link ? "1" : "0")
         + chr(1) + "cc" + chr(1) + cc + mat.text
@@ -1612,12 +1622,17 @@ fn gwc_is_aarch64_elf(path: str) -> bool {
 // for build/run/test/eval, missing main included. The
 // checker exits on the first error, so its report cannot
 // be captured in-process for conversion (see driver-cli.gw).
-fn gwc_check_or_exit(src: str) -> void {
+fn gwc_check_or_exit(src: str, strict: bool) -> void {
     let timeout_ms = gwc_env_positive(
         "GW_DRIVER_TIMEOUT_MS", 120000)
     let max_output = gwc_env_positive(
         "GW_DRIVER_MAX_OUTPUT", 67108864)
-    let result = run_cmd(["/proc/self/exe", "check", src],
+    let check_argv = ["/proc/self/exe", "check"]
+    if strict {
+        check_argv = append(check_argv, "--strict-effects")
+    }
+    check_argv = append(check_argv, src)
+    let result = run_cmd(check_argv,
         timeout_ms, max_output)
     if result[0] != 0 {
         write_str(result[1])
@@ -1700,7 +1715,7 @@ fn gwc_guard_output(src: str, out: str) -> void {
 fn gwc_emit_cc(src: str, c_path: str, bin_path: str,
 label: str, do_check: bool, release: bool,
 static_link: bool, target: str,
-have_target: bool, out: str) -> int {
+have_target: bool, out: str, strict: bool) -> int {
     let backend = gwc_cc_backend(static_link)
     if !have_target {
         backend = gwc_backend(static_link)
@@ -1716,11 +1731,12 @@ have_target: bool, out: str) -> int {
         return 1
     }
     let key = !have_target ? gwc_cache_key(src, do_check,
-        release, static_link, backend.key_id) : ""
+        release, static_link, backend.key_id, strict) : ""
     if gwc_cache_fetch(key, bin_path) {
         return backend.payload != "" ? -4 : -2
     }
-    if do_check { gwc_check_or_exit(src) }
+    // --strict-effects always checks, even with --no-check.
+    if do_check || strict { gwc_check_or_exit(src, strict) }
     let c_text = emit_program(src)
     if !gwc_verify_runtime(c_text) {
         gwc_write_err("error: gwc " + label
@@ -1761,7 +1777,7 @@ have_target: bool, out: str) -> int {
             // the payload one the lookup used.
             backend = gwc_cc_backend(static_link)
             key = gwc_cache_key(src, do_check, release,
-                static_link, backend.key_id)
+                static_link, backend.key_id, strict)
             gwc_write_err("note: gwc " + label
             + ": the gwc-payload cannot provide '" + unsupported
             + "'; falling back to the system cc ('"
@@ -1969,7 +1985,7 @@ have_target: bool, out: str) -> int {
 
 fn gwc_build(src: str, out: str, do_check: bool,
 release: bool, static_link: bool, target: str,
-have_target: bool) -> void {
+have_target: bool, strict: bool) -> void {
     let c_path = out + ".gw-build.c"
     let bin_path = out + ".gw-build-bin"
     if exists(c_path) || exists(bin_path) {
@@ -1980,7 +1996,7 @@ have_target: bool) -> void {
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "build",
         do_check, release, static_link, target,
-        have_target, out)
+        have_target, out, strict)
     if code != 0 && code != -2 && code != -3 && code != -4 {
         exit(code)
     }
@@ -2019,7 +2035,7 @@ have_target: bool) -> void {
 // or emit refusal still exits the process directly with
 // that stage's message, before anything runs.
 fn gwc_run_code(src: str, prog_args: [str], do_check: bool,
-static_link: bool) -> int {
+static_link: bool, strict: bool) -> int {
     let c_path = src + ".gw-run.c"
     let bin_path = src + ".gw-run-bin"
     if exists(c_path) || exists(bin_path) {
@@ -2029,7 +2045,7 @@ static_link: bool) -> int {
         exit(1)
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "run",
-        do_check, false, static_link, "", false, "")
+        do_check, false, static_link, "", false, "", strict)
     if code != 0 && code != -2 && code != -3 && code != -4 {
         return code
     }
@@ -2064,9 +2080,9 @@ static_link: bool) -> int {
 }
 
 fn gwc_run(src: str, prog_args: [str], do_check: bool,
-static_link: bool) -> void {
+static_link: bool, strict: bool) -> void {
     exit(gwc_run_code(src, prog_args, do_check,
-        static_link))
+        static_link, strict))
 }
 
 // gwc run - [-- program-args...]: the program comes
@@ -2078,7 +2094,7 @@ static_link: bool) -> void {
 // emitter refuses; stdout, stderr, and the exit code
 // are forwarded exactly.
 fn gwc_run_stdin(prog_args: [str], do_check: bool,
-static_link: bool) -> void {
+static_link: bool, strict: bool) -> void {
     let path = gwc_temp_source("<stdin>",
         gwc_read_stdin_text())
     let sub_argv = ["/proc/self/exe", "run"]
@@ -2087,6 +2103,9 @@ static_link: bool) -> void {
     }
     if static_link {
         sub_argv = append(sub_argv, "--static")
+    }
+    if strict {
+        sub_argv = append(sub_argv, "--strict-effects")
     }
     sub_argv = append(sub_argv, path)
     sub_argv = append(sub_argv, "--")
@@ -2106,17 +2125,22 @@ static_link: bool) -> void {
 // gives the same diagnostic and order here.
 fn gwc_build_stdin(out: str, do_check: bool,
 release: bool, static_link: bool, target: str,
-have_target: bool) -> void {
+have_target: bool, strict: bool) -> void {
     let path = gwc_temp_source("<stdin>",
         gwc_read_stdin_text())
     if out == "" {
-        if do_check {
+        if do_check || strict {
             let timeout_ms = gwc_env_positive(
                 "GW_DRIVER_TIMEOUT_MS", 120000)
             let max_output = gwc_env_positive(
                 "GW_DRIVER_MAX_OUTPUT", 67108864)
-            let checked = run_cmd(
-                ["/proc/self/exe", "check", path],
+            let check_argv = ["/proc/self/exe", "check"]
+            if strict {
+                check_argv = append(check_argv,
+                    "--strict-effects")
+            }
+            check_argv = append(check_argv, path)
+            let checked = run_cmd(check_argv,
                 timeout_ms, max_output)
             delete_file(path)
             if checked[0] != 0 {
@@ -2140,6 +2164,9 @@ have_target: bool) -> void {
     if have_target {
         sub_argv = append(sub_argv, "--target")
         sub_argv = append(sub_argv, target)
+    }
+    if strict {
+        sub_argv = append(sub_argv, "--strict-effects")
     }
     sub_argv = append(sub_argv, path)
     sub_argv = append(sub_argv, "-o")
@@ -2252,6 +2279,7 @@ fn main() {
         let is_build = argv[0] == "build"
         let do_check = true
         let have_no_check = false
+        let strict = false
         let release = false
         let static_link = false
         let have_static = false
@@ -2276,6 +2304,8 @@ fn main() {
             } else if arg == "--no-check" && !have_no_check {
                 do_check = false
                 have_no_check = true
+            } else if arg == "--strict-effects" && !strict {
+                strict = true
             } else if arg == "--static" && !have_static {
                 static_link = true
                 have_static = true
@@ -2319,19 +2349,20 @@ fn main() {
             let out = have_out ? out_flag : positional_out
             if input == "-" {
                 gwc_build_stdin(out, do_check, release,
-                    static_link, target, have_target)
+                    static_link, target, have_target, strict)
             } else {
                 if out == "" {
                     out = gwc_default_output(input)
                 }
                 gwc_build(input, out, do_check, release,
-                    static_link, target, have_target)
+                    static_link, target, have_target, strict)
             }
         } else if input == "-" {
-            gwc_run_stdin(prog_args, do_check, static_link)
+            gwc_run_stdin(prog_args, do_check, static_link,
+                strict)
         } else {
             gwc_run(input, prog_args, do_check,
-                static_link)
+                static_link, strict)
         }
         return
     }

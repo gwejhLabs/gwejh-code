@@ -3779,15 +3779,20 @@ fn is_copy_type(ty: &Type) -> bool {
     )
 }
 
-/// The local a plain alias binding reads: `let b = a` or
-/// `let b = borrow a`. `move a` is a transfer, not an alias.
+/// The local a plain alias binding reads: `let b = a`,
+/// `let b = borrow a`, or a field/index read rooted at a
+/// local (`let b = box.items`, `let b = rows[0]`,
+/// `let b = m["k"]`): the bound value lives inside the
+/// root, so the two share ownership and moving either
+/// moves both. `move a` is a transfer, not an alias, and
+/// a call result roots nowhere.
 fn alias_source_of(e: &Expr) -> Option<&str> {
     match &e.kind {
         ExprKind::Var(name) => Some(name),
-        ExprKind::Borrow(inner) => match &inner.kind {
-            ExprKind::Var(name) => Some(name),
-            _ => None,
-        },
+        ExprKind::Borrow(inner)
+        | ExprKind::Field(inner, _)
+        | ExprKind::OptField(inner, _)
+        | ExprKind::Index(inner, _) => alias_source_of(inner),
         _ => None,
     }
 }
@@ -3880,9 +3885,9 @@ struct Body<'a, 'b> {
     provided: Vec<String>,
     moved: std::collections::HashSet<String>,
     maybe_moved: std::collections::HashSet<String>,
-    /// Direct alias pairs between locals (`let b = a`,
-    /// `b = a` on a non-copy value): moving one member of an
-    /// alias group moves the whole group.
+    /// Alias pairs between locals (`let b = a`, `b = a`,
+    /// `let b = box.items`, `box.items = a`): moving one
+    /// member of an alias group moves the whole group.
     aliases: Vec<(String, String)>,
     /// Moved states at `break` / `continue` points, one frame per loop.
     break_stack: Vec<Vec<MovedState>>,
@@ -4406,6 +4411,28 @@ impl<'a> Body<'a, '_> {
                             None => {
                                 let got = self.value_expected(e, Some(&ty))?;
                                 self.expect(e.pos, "assignment", &ty, got.clone())?;
+                                // Storing a local (or a field/index
+                                // of one) into a field/index of
+                                // another local aliases the two
+                                // roots: `box.items = a` puts a's
+                                // value inside box, so moving
+                                // either moves both.
+                                if !is_copy_type(&ty) {
+                                    if let (Some(root), Some(source)) =
+                                        (root_var(target), alias_source_of(e))
+                                    {
+                                        if root != source
+                                            && self.locals.contains_key(root)
+                                            && self.locals.contains_key(source)
+                                        {
+                                            let (root, source) = (
+                                                root.to_string(),
+                                                source.to_string(),
+                                            );
+                                            self.add_alias(&root, &source);
+                                        }
+                                    }
+                                }
                             }
                             Some(op) => {
                                 let got = self.value(e)?;
@@ -6991,6 +7018,40 @@ mod tests {
              if c { b = a } print(consume(move a)) print(sum(b))",
             "E231",
         );
+        // Field/index reads alias the root local, both ways.
+        rejects(
+            "record Box { items: [int] } \
+             fn consume(xs: [int]) -> int { return sum(xs) } \
+             fn take(b: Box) -> int { return sum(b.items) } \
+             let box = Box{items: [1]} let b = box.items \
+             print(take(move box)) print(sum(b))",
+            "E231",
+        );
+        rejects(
+            "fn consume(xs: [int]) -> int { return sum(xs) } \
+             let rows = [[1, 2]] let b = rows[0] \
+             print(consume(move b)) print(sum(rows[0]))",
+            "E231",
+        );
+        // Storing a local into a field aliases the roots.
+        rejects(
+            "record Box { items: [int] } \
+             fn consume(xs: [int]) -> int { return sum(xs) } \
+             let box = Box{items: []} let a = [1] box.items = a \
+             print(consume(move a)) print(sum(box.items))",
+            "E231",
+        );
+        // A copy field never aliases, and reassigning the
+        // field-read binding breaks the alias.
+        checked(
+            "record Box { items: [int], n: int } \
+             fn consume(xs: [int]) -> int { return sum(xs) } \
+             fn take(b: Box) -> int { return sum(b.items) } \
+             let box = Box{items: [1], n: 2} let n = box.n \
+             let b = box.items b = [9] \
+             print(take(move box)) print(sum(b) + n)",
+        )
+        .unwrap();
     }
 
     #[test]

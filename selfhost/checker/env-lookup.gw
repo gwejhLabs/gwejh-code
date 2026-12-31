@@ -217,12 +217,16 @@ fn alias_group(c: Checker, name: str) -> [str] {
     return group
 }
 
-// The local a plain alias binding reads, or "".
+// The local a plain alias binding reads, or "": a plain
+// local, a borrow of one, or a field/index read rooted at
+// one (let b = box.items, let b = rows[0]), whose value
+// lives inside the root, so the two share ownership.
 fn alias_source_of(node: Node) -> str {
     if node.kind == "var" { return header_rest(node) }
-    if node.kind == "borrow" && len(node.kids) > 0
-        && node.kids[0].kind == "var" {
-        return header_rest(node.kids[0])
+    if len(node.kids) > 0 && (node.kind == "borrow"
+        || node.kind == "field" || node.kind == "opt-field"
+        || node.kind == "index") {
+        return alias_source_of(node.kids[0])
     }
     return ""
 }

@@ -1,0 +1,8 @@
+record Box { items: [int], n: int }
+fn take(b: Box) -> int { return sum(b.items) }
+let box = Box{items: [1], n: 2}
+let n = box.n
+let b = box.items
+b = [9]
+print(take(move box))
+print(sum(b) + n)
