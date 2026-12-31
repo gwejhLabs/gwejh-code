@@ -38,6 +38,10 @@
 //   gwc --licenses                    TinyCC and musl notices
 //   gwc build [--no-check] [--release] [--static]
 //             [--target aarch64] file.gw [-o output | output]
+//             (no output: the file name without its
+//             extension, in the current directory, as in gw;
+//             silent on success, as in gw, except that a
+//             payload build still says so -- see below)
 //   gwc run [--no-check] [--static] file.gw [-- program-args...]
 //             ('-' reads the program from stdin for both;
 //             build from stdin needs an output, as in gw)
@@ -47,10 +51,24 @@
 //   gwc lsp                           language server over stdio
 //
 // build/run check first (the checker subset), then emit (the
-// emitter subset), then cc. A program outside either subset is
+// emitter subset), then cc. The check runs as this binary's
+// plain check command in a subprocess, so a check refusal --
+// a type error, a parse error, a missing file, or no main
+// function (E200, enforced here as in gw, not only in check)
+// -- is the gw diagnostic, "file:line:column CODE message"
+// on stderr with exit 1, never the checker subset's raw
+// stdout report. A program outside the emitter subset is
 // refused by that stage with its usual message and exit 1;
-// --no-check skips the checker for programs the emitter accepts
-// but the checker subset does not. The subsets and their limits
+// --no-check skips the checker (and the missing-main rule)
+// for programs the emitter accepts but the checker subset
+// does not. CLI misuse in build/run is the gw shape too:
+// "E_CLI ..." on stderr, exit 1, no usage text; the gwc-only
+// --no-check/--static flags and the positional output form
+// are the remaining extensions. A build whose output already
+// exists is refused (E_IO, exit 1, after check and emit, as
+// in gw) when it is a directory, the source itself, or a
+// non-executable file, so a previous build can be replaced
+// but a source or text file cannot. The subsets and their limits
 // are the ones README.md lists for checker.gw, emit.gw, and
 // wasm.gw; gwc adds no language coverage of its own. fmt, the
 // package commands (local, git, and registry sources), and
@@ -223,7 +241,7 @@ fn gwc_usage() -> str {
     + "  lex    print one token per line\n"
     + "  signatures  print function signatures as JSON lines\n"
     + "  fuzz   deterministic parse mutations, count parsed/rejected\n"
-    + "  build  check, emit, then cc (-O2; --release -O3+gc+strip, --static, --target aarch64)\n"
+    + "  build  check, emit, then cc, silent on success (payload builds say so; no -o: file name without extension)\n"
     + "  run    check, emit, cc, then execute the program\n"
     + "  test   run a test file, print ok FILE on success\n"
     + "  eval   run a snippet, print its last value\n"
@@ -623,6 +641,82 @@ fn gwc_is_aarch64_elf(path: str) -> bool {
         && data[18] == 183 && data[19] == 0
 }
 
+// The plain check command in a subprocess, forwarding its
+// stdout, stderr, and exit code: the gw diagnostic shape
+// for build/run/test/eval, missing main included. The
+// checker exits on the first error, so its report cannot
+// be captured in-process for conversion (see driver-cli.gw).
+fn gwc_check_or_exit(src: str) -> void {
+    let timeout_ms = gwc_env_positive(
+        "GW_DRIVER_TIMEOUT_MS", 120000)
+    let max_output = gwc_env_positive(
+        "GW_DRIVER_MAX_OUTPUT", 67108864)
+    let result = run_cmd(["/proc/self/exe", "check", src],
+        timeout_ms, max_output)
+    if result[0] != 0 {
+        write_str(result[1])
+        gwc_write_err(result[2])
+        exit(result[0] < 0 ? 1 : result[0])
+    }
+}
+
+// The gw default build output: the input file name without
+// its extension, in the current directory (sub/prog.gw
+// builds ./prog, a.b.gw builds ./a.b, .hidden.gw builds
+// ./.hidden).
+fn gwc_default_output(src: str) -> str {
+    // By hand: the emitter subset does not know the
+    // path_stem/path_basename builtins yet.
+    let base = src
+    let slash = -1
+    let dot = -1
+    let i = 0
+    while i < len(src) {
+        let ch = substr(src, i, i + 1)
+        if ch == "/" { slash = i }
+        if ch == "." { dot = i }
+        i += 1
+    }
+    if slash >= 0 {
+        base = substr(src, slash + 1, len(src))
+        dot = dot > slash ? dot - slash - 1 : -1
+    }
+    if dot > 0 { return substr(base, 0, dot) }
+    return base
+}
+
+// Refuse an existing build output the way gw does (E_IO,
+// exit 1): a directory, the source itself (compared after
+// lexical cleaning, so ./ok.gw counts; a symlink alias does
+// not), or a non-executable file. A previous executable
+// build may be replaced. The message names the output
+// joined to the current directory, as gw does.
+// Is this existing file executable? There is no file-mode
+// builtin in the emitter subset, so ask test(1), like the
+// readlink lookup for the payload beside the executable.
+// A missing test (127) counts as executable: the guard
+// then only refuses directories and the source itself.
+fn gwc_is_executable(path: str) -> bool {
+    for cand in ["/bin/test", "/usr/bin/test", "test"] {
+        let probe = run_cmd([cand, "-x", path], 5000, 65536)
+        if probe[0] == 0 { return true }
+        if probe[0] == 1 { return false }
+    }
+    return true
+}
+
+fn gwc_guard_output(src: str, out: str) -> void {
+    if !exists(out) { return }
+    if is_dir(out) || canon_path(src) == canon_path(out)
+        || !gwc_is_executable(out) {
+        let shown = path_is_absolute(out) ? out
+            : path_join(cwd(), out)
+        gwc_write_err("E_IO refusing to overwrite "
+            + shown + "\n")
+        exit(1)
+    }
+}
+
 // Cache lookup first (a hit skips check, emit, and the
 // backend, like the gw CLI cache; a --target build never
 // uses the cache, like gw, and never uses the payload);
@@ -640,7 +734,7 @@ fn gwc_is_aarch64_elf(path: str) -> bool {
 fn gwc_emit_cc(src: str, c_path: str, bin_path: str,
 label: str, do_check: bool, release: bool,
 static_link: bool, target: str,
-have_target: bool) -> int {
+have_target: bool, out: str) -> int {
     let backend = gwc_cc_backend(static_link)
     if !have_target {
         backend = gwc_backend(static_link)
@@ -660,7 +754,7 @@ have_target: bool) -> int {
     if gwc_cache_fetch(key, bin_path) {
         return backend.payload != "" ? -4 : -2
     }
-    if do_check { check_program(src) }
+    if do_check { gwc_check_or_exit(src) }
     let c_text = emit_program(src)
     if !gwc_verify_runtime(c_text) {
         gwc_write_err("error: gwc " + label
@@ -675,6 +769,11 @@ have_target: bool) -> int {
             + "'; supported: aarch64\n")
         return 1
     }
+    // The output guard runs after check and emit, where gw
+    // runs it (its backend), so a check refusal wins over a
+    // refused output. A cache hit never reaches here; the
+    // caller guards before renaming the cached binary.
+    if out != "" { gwc_guard_output(src, out) }
     if !write_file(c_path, c_text) {
         delete_file(c_path)
         gwc_write_err("error: gwc " + label
@@ -887,16 +986,6 @@ have_target: bool) -> int {
 fn gwc_build(src: str, out: str, do_check: bool,
 release: bool, static_link: bool, target: str,
 have_target: bool) -> void {
-    if src == out {
-        gwc_write_err("error: gwc build: output is the source '"
-        + src + "'; refusing to overwrite it\n")
-        exit(2)
-    }
-    if is_dir(out) {
-        gwc_write_err("error: gwc build: output '" + out
-        + "' is a directory\n")
-        exit(2)
-    }
     let c_path = out + ".gw-build.c"
     let bin_path = out + ".gw-build-bin"
     if exists(c_path) || exists(bin_path) {
@@ -907,9 +996,19 @@ have_target: bool) -> void {
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "build",
         do_check, release, static_link, target,
-        have_target)
+        have_target, out)
     if code != 0 && code != -2 && code != -3 && code != -4 {
         exit(code)
+    }
+    if code == -2 || code == -4 {
+        // Cache hit: check and emit were skipped, so the
+        // output guard has not run yet.
+        if exists(out) && (is_dir(out)
+            || canon_path(src) == canon_path(out)
+            || !gwc_is_executable(out)) {
+            delete_file(bin_path)
+        }
+        gwc_guard_output(src, out)
     }
     if !rename_file(bin_path, out) {
         delete_file(bin_path)
@@ -917,10 +1016,17 @@ have_target: bool) -> void {
         + bin_path + "' to '" + out + "'\n")
         exit(1)
     }
-    write_str("build ok: " + out
-    + (code == -2 ? " (cached)"
-        : code == -3 ? " (payload)"
-        : code == -4 ? " (payload, cached)" : "") + "\n")
+    // Silent on success, like gw. The one exception is a
+    // payload build: gw's payload is embedded and needs no
+    // announcement, but gwc's is a companion directory, and
+    // the note is the proof it was used (check-payload.sh
+    // relies on it), so payload and payload-cached builds
+    // still say so. A plain cached build is silent too.
+    if code == -3 || code == -4 {
+        write_str("build ok: " + out
+        + (code == -3 ? " (payload)"
+            : " (payload, cached)") + "\n")
+    }
 }
 
 // Compile and run one program, forwarding its stdout,
@@ -939,7 +1045,7 @@ static_link: bool) -> int {
         exit(1)
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "run",
-        do_check, false, static_link, "", false)
+        do_check, false, static_link, "", false, "")
     if code != 0 && code != -2 && code != -3 && code != -4 {
         return code
     }
@@ -1148,137 +1254,99 @@ fn main() {
         gwc_cmd_emit(argv, true)
         return
     }
-    if len(argv) >= 2
-    && (argv[0] == "build" || argv[0] == "run") {
+    if argv[0] == "build" || argv[0] == "run" {
+        // One scan, flags in any position, mirroring the
+        // gw CLI (src/main.rs): unknown or repeated flags
+        // and extra positionals are E_CLI unexpected, a
+        // missing input is E_CLI missing input, -o/--target
+        // without a value name the flag, all exit 1 with no
+        // usage text. The gwc extensions are --no-check,
+        // --static, and a positional build output; run
+        // program arguments come only after --, as in gw
+        // (a bare extra argument is unexpected, not a
+        // program argument).
+        let is_build = argv[0] == "build"
         let do_check = true
+        let have_no_check = false
         let release = false
         let static_link = false
+        let have_static = false
         let out_flag = ""
+        let have_out = false
         let target = ""
         let have_target = false
-        let first = 1
-        // Flags before the file; '-' alone is the stdin
-        // file, not a flag, and stops the scan.
-        while first < len(argv)
-            && starts_with(argv[first], "-")
-            && argv[first] != "-"
-            && argv[first] != "--" {
-            if argv[first] == "--no-check" {
-                do_check = false
-            } else if argv[first] == "--release"
-                && argv[0] == "build" {
-                release = true
-            } else if argv[first] == "--static" {
-                static_link = true
-            } else if argv[first] == "--target"
-                && argv[0] == "build" {
-                if have_target {
-                    gwc_cli_unexpected("--target")
+        let input = ""
+        let have_input = false
+        let positional_out = ""
+        let prog_args: [str] = []
+        let i = 1
+        while i < len(argv) {
+            let arg = argv[i]
+            if arg == "--" && !is_build {
+                i += 1
+                while i < len(argv) {
+                    prog_args = append(prog_args, argv[i])
+                    i += 1
                 }
-                if first + 1 >= len(argv) {
+                break
+            } else if arg == "--no-check" && !have_no_check {
+                do_check = false
+                have_no_check = true
+            } else if arg == "--static" && !have_static {
+                static_link = true
+                have_static = true
+            } else if arg == "--release" && is_build
+                && !release {
+                release = true
+            } else if arg == "--target" && is_build
+                && !have_target {
+                if i + 1 >= len(argv) {
                     gwc_cli_error("--target needs a "
                         + "value (aarch64)")
                 }
-                target = argv[first + 1]
+                target = argv[i + 1]
                 have_target = true
-                first += 1
-            } else if argv[first] == "-o"
-                && argv[0] == "build" && out_flag == ""
-                && first + 1 < len(argv) {
-                out_flag = argv[first + 1]
-                first += 1
+                i += 1
+            } else if arg == "-o" && is_build && !have_out
+                && positional_out == "" {
+                if i + 1 >= len(argv) {
+                    gwc_cli_error("-o needs a path")
+                }
+                out_flag = argv[i + 1]
+                have_out = true
+                i += 1
+            } else if !have_input
+                && (arg == "-" || !starts_with(arg, "-")) {
+                input = arg
+                have_input = true
+            } else if is_build && have_input && !have_out
+                && positional_out == ""
+                && (arg == "-" || !starts_with(arg, "-")) {
+                positional_out = arg
             } else {
-                gwc_write_err(gwc_usage())
-                exit(2)
+                gwc_cli_unexpected(arg)
             }
-            first += 1
-        }
-        if argv[0] == "build" {
-            // gw build takes its flags after the file too
-            // (gw build FILE [-o PATH] [--release]), so scan
-            // the rest: flags anywhere, positionals in order.
-            let positional: [str] = []
-            let scan = first
-            while scan < len(argv) {
-                if argv[scan] == "--no-check" {
-                    do_check = false
-                } else if argv[scan] == "--release" {
-                    release = true
-                } else if argv[scan] == "--static" {
-                    static_link = true
-                } else if argv[scan] == "--target" {
-                    if have_target {
-                        gwc_cli_unexpected("--target")
-                    }
-                    if scan + 1 >= len(argv) {
-                        gwc_cli_error("--target needs a "
-                            + "value (aarch64)")
-                    }
-                    target = argv[scan + 1]
-                    have_target = true
-                    scan += 1
-                } else if argv[scan] == "-o" && out_flag == ""
-                    && scan + 1 < len(argv) {
-                    out_flag = argv[scan + 1]
-                    scan += 1
-                } else if starts_with(argv[scan], "-")
-                    && argv[scan] != "-" {
-                    gwc_write_err(gwc_usage())
-                    exit(2)
-                } else {
-                    positional = append(positional, argv[scan])
-                }
-                scan += 1
-            }
-            if out_flag != "" && len(positional) == 1 {
-                if positional[0] == "-" {
-                    gwc_build_stdin(out_flag, do_check,
-                        release, static_link, target,
-                        have_target)
-                } else {
-                    gwc_build(positional[0], out_flag,
-                        do_check, release, static_link,
-                        target, have_target)
-                }
-                return
-            }
-            if out_flag == "" && len(positional) == 2 {
-                if positional[0] == "-" {
-                    gwc_build_stdin(positional[1],
-                        do_check, release, static_link,
-                        target, have_target)
-                } else {
-                    gwc_build(positional[0], positional[1],
-                        do_check, release, static_link,
-                        target, have_target)
-                }
-                return
-            }
-            if out_flag == "" && len(positional) == 1
-                && positional[0] == "-" {
-                gwc_build_stdin("", do_check, release,
-                    static_link, target, have_target)
-                return
-            }
-            gwc_write_err(gwc_usage())
-            exit(2)
-        }
-        if len(argv) < first + 1 {
-            gwc_write_err(gwc_usage())
-            exit(2)
-        }
-        let prog_args: [str] = []
-        let i = first + 1
-        if len(argv) > i && argv[i] == "--" { i += 1 }
-        while i < len(argv) {
-            prog_args = append(prog_args, argv[i])
             i += 1
         }
-        if argv[first] == "-" {
-            gwc_run_stdin(prog_args, do_check,
-                static_link)
+        if !have_input {
+            gwc_cli_error("missing input; see gw --help")
+        }
+        if is_build {
+            let out = have_out ? out_flag : positional_out
+            if input == "-" {
+                gwc_build_stdin(out, do_check, release,
+                    static_link, target, have_target)
+            } else {
+                if out == "" {
+                    out = gwc_default_output(input)
+                }
+                gwc_build(input, out, do_check, release,
+                    static_link, target, have_target)
+            }
+        } else if input == "-" {
+            gwc_run_stdin(prog_args, do_check, static_link)
         } else {
-            gwc_run(argv[first], prog_args, do_check,
+            gwc_run(input, prog_args, do_check,
                 static_link)
         }
         return
