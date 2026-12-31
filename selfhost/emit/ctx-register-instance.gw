@@ -446,7 +446,7 @@ fn eq_field_code(left: str, right: str, ty: str, ctx: EmitCtx) -> str {
     if is_enum_type(ty) || is_any_optional_type(ty, ctx) ||
         is_tuple_type(ty) || is_result_type(ty) ||
         is_fn_type(ty) || ty == "bytes" {
-        return eq_code(ty, left, right, ctx)
+        return eq_code_in(ty, left, right, true, ctx)
     }
     if is_array_type(ty) {
         return "gw_eq_" + arr_suffix(ty, ctx) + "(" + left + ", " + right + ")"

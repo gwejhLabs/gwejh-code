@@ -304,7 +304,7 @@ fn emit_run_cmd(node: Node, ctx: EmitCtx, name: str) -> str {
         argv_tmp + ", " + stdin_tmp + ", " + timeout_tmp + ", " +
         max_tmp + "); (" + tuple_c_name("(int, str, str)") +
         "){" + result_tmp + ".f0, " + result_tmp + ".f1, " +
-        result_tmp + ".f2}; })"
+        result_tmp + ".f2, ++gw_tuple_id}; })"
 }
 
 // Dispatch for the five builtins this module owns; the

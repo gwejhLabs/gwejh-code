@@ -64,10 +64,7 @@ fn nested_helper_protos(elem: str, ctx: EmitCtx) -> str {
             tuple_c_name(elem) + "(" + tuple_c_name(elem) +
             " v);\n"
         for part in tuple_elems(elem) {
-            if is_array_type(part) || is_map_type(part) ||
-                is_tuple_type(part) {
-                out = out + nested_helper_protos(part, ctx)
-            }
+            out = out + nested_helper_protos(part, ctx)
         }
         return out
     }
@@ -126,12 +123,12 @@ fn fn_array_typedef(ty: str, ctx: EmitCtx) -> str {
             sfx + "(" + arr + " a, " + arr + " b) { " +
             "if (a.len != b.len) return 0; " +
             "for (long long i = 0; i < a.len; i++) if (!" +
-            eq_code(elem_ty_text, "a.data[i]", "b.data[i]", ctx) +
+            eq_code_in(elem_ty_text, "a.data[i]", "b.data[i]", true, ctx) +
             ") return 0; return 1; }\n"
         out = out + "static __attribute__((unused)) long long " +
             "gw_index_" + sfx + "(" + arr + " a, " + elem +
             " v) { for (long long i = 0; i < a.len; i++) if (" +
-            eq_code(elem_ty_text, "a.data[i]", "v", ctx) +
+            eq_code_in(elem_ty_text, "a.data[i]", "v", true, ctx) +
             ") return i; return -1; }\n"
         out = out + "static __attribute__((unused)) void " +
             "gw_print_" + sfx + "(" + arr + " a) { " +
@@ -160,8 +157,12 @@ fn tuple_typedef(ty: str, ctx: EmitCtx) -> str {
     for i in range(len(elems)) {
         fields = append(fields, decl_of(elems[i], "f" + str(i), ctx))
     }
-    return "typedef struct { " + join(fields, "; ") + "; } " +
-        tuple_c_name(ty) + ";\n"
+    // _gw_id is the tuple identity native keeps by storing a
+    // tuple as a record object: copies share it, a fresh tuple
+    // literal takes a new one, and equality inside a container
+    // compares it (direct tuple equality stays structural).
+    return "typedef struct { " + join(fields, "; ") +
+        "; long long _gw_id; } " + tuple_c_name(ty) + ";\n"
 }
 
 // Closure, function-array, and tuple structs, inner types first
@@ -180,7 +181,11 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
     // or tuple elements name the map type; a contained type
     // string is always shorter than its container.
     for ty in info.nested_map_types {
-        if is_optional_fn_type(map_value_type(ty)) {
+        let mv = map_value_type(ty)
+        if is_optional_fn_type(mv) || is_tuple_type(mv) ||
+            is_fn_type(mv) ||
+            (is_boxed_optional_type(mv, ctx) &&
+                is_tuple_type(optional_base(mv))) {
             all = union_names(all, [ty])
         }
     }
@@ -201,15 +206,16 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
                 c_type(optional_base(ty), ctx) +
                 " val; } GwOpt_" + type_mangle(ty) + ";\n"
         } else if is_map_type(ty) {
-            out = out + "typedef struct GwMapOptFn_" +
-                type_mangle(optional_base(map_value_type(ty))) +
-                " { const char **keys; GwOptFn_" +
-                type_mangle(optional_base(map_value_type(ty))) +
+            // Map struct over its value C type (optional fn,
+            // tuple, fn, or optional tuple), after the value
+            // typedef: the map type string is the longer one.
+            let map_c = c_type(ty, ctx)
+            out = out + "typedef struct " + map_c +
+                " { const char **keys; " +
+                c_type(map_value_type(ty), ctx) +
                 " *vals; long long len; long long cap; " +
-                "long long *slots; long long slot_cap; } " +
-                "*GwMapOptFn_" +
-                type_mangle(optional_base(map_value_type(ty))) +
-                ";\n"
+                "long long *slots; long long slot_cap; } *" +
+                map_c + ";\n"
         } else if is_tuple_type(ty) {
             out = out + tuple_typedef(ty, ctx)
         } else {

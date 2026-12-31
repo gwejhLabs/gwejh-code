@@ -538,6 +538,10 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
             is_optional_enum_type(map_value_type(ty)) ||
             is_optional_record_type(map_value_type(ty), ctx) ||
             is_optional_fn_type(map_value_type(ty)) ||
+            is_tuple_type(map_value_type(ty)) ||
+            is_fn_type(map_value_type(ty)) ||
+            (is_boxed_optional_type(map_value_type(ty), ctx) &&
+                is_tuple_type(optional_base(map_value_type(ty)))) ||
             is_optional_generic_record_type(map_value_type(ty),
                 ctx)) &&
             supported_type(ty, ctx) &&

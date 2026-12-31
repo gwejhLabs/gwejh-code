@@ -650,9 +650,20 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
         i += 1
     }
     let boxed = is_boxed_channel_type(base)
-    if boxed && !is_any_optional_type(opt_type_of(elem), ctx) {
-        return emit_fail("select_recv of " + display_type(elem) +
-            " is outside the emit subset")
+    if channel_suffix(base) == "box" {
+        code = code + "}; void *" + out_tmp + " = NULL; long long " +
+            index + " = gw_chan_select_box(" + chans + ", " +
+            str(count) + "LL, " +
+            emit_expr_want(node.kids[count], ctx, "int") + ", &" +
+            out_tmp + "); if (" + index + " == -2) " +
+            "gw_throw_str(\"recv on closed channel\"); " +
+            decl_of(elem_opt_ty, opt_tmp, ctx) + " = " + index +
+            " >= 0 ? " +
+            wrap_optional_code(elem_opt_ty,
+                unbox_code(elem, out_tmp, ctx), ctx) +
+            " : " + none_code(elem_opt_ty, ctx) + "; "
+        return code + "(" + tuple_c_name(tuple_ty) + "){" + index +
+            ", " + opt_tmp + ", ++gw_tuple_id}; })"
     }
     collect_signature(ctx, base)
     code = code + "}; " +
@@ -681,5 +692,5 @@ fn emit_select_recv(node: Node, ctx: EmitCtx) -> str {
             ".val = " + out_tmp + "; "
     }
     return code + "(" + tuple_c_name(tuple_ty) + "){" + index +
-        ", " + opt_tmp + "}; })"
+        ", " + opt_tmp + ", ++gw_tuple_id}; })"
 }

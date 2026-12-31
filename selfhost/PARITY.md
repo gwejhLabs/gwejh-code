@@ -59,6 +59,29 @@ one Wasm program needs a second thread (shared-memory
 redesign). The 1.8.2 measurement and the lane records
 that fed this merge follow.
 
+Lane gw185-a record (2026-12-31, base `f015150`, the 1.8.3
+tree; not merged, not released, seed not refreshed):
+channel `try_recv`/`recv_timeout`/`select_recv` over tuple
+and function elements print and compare as natively. A tuple
+inside any container prints as the bare word `record` (array,
+map value, record field, nested tuple, `some(record)`,
+`(1, [record])` from select, and the same through `str()`),
+while a top-level tuple still expands; `some`/`ok`/`err`
+print a tuple, result, or optional inner in container form
+(`some([3])`, `ok(1)` for an enum). Tuple elements may be
+tuples or functions, so a channel of `(int, fn() -> int)`
+works, and maps may hold tuple, function, or optional-tuple
+values with lookup, put, merge, values, and print helpers.
+Tuples carry an identity field: equality inside a container
+compares identity as native does, direct tuple equality
+stays structural. Printing a function or optional function
+keeps the `<fn>` convention, since the native form is a raw
+address. Case 88-channel-tuple-fn covers the lane;
+`sh selfhost/check-emit.sh` passes (123 positive cases match
+`gw run` byte for byte, 33 negative cases rejected clearly),
+and the emitter still emits itself to C that passes
+`cc -fsyntax-only`.
+
 Measured 2026-12-31 on the merged 1.8.2 tree (the 1.8.1
 release `9b6a41a` plus lane gw181-c embedded payload
 `aef6abb`, merged with the gwc.gw usage line combining the

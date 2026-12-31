@@ -32,6 +32,10 @@ fn nested_map_protos(ctx: EmitCtx, record_names: [str]) -> str {
         if is_scalar_array_type(map_value_type(ty)) ||
             is_optional_enum_type(map_value_type(ty)) ||
             is_optional_fn_type(map_value_type(ty)) ||
+            is_tuple_type(map_value_type(ty)) ||
+            is_fn_type(map_value_type(ty)) ||
+            (is_boxed_optional_type(map_value_type(ty), ctx) &&
+                is_tuple_type(optional_base(map_value_type(ty)))) ||
             is_optional_record_type(map_value_type(ty), ctx) {
             out = out + map_protos(map_suffix(ty, ctx),
                 c_type(ty, ctx), c_type(map_value_type(ty), ctx),
@@ -106,6 +110,10 @@ fn nested_map_helpers(ctx: EmitCtx) -> str {
         } else if is_scalar_array_type(map_value_type(ty)) ||
             is_optional_enum_type(map_value_type(ty)) ||
             is_optional_fn_type(map_value_type(ty)) ||
+            is_tuple_type(map_value_type(ty)) ||
+            is_fn_type(map_value_type(ty)) ||
+            (is_boxed_optional_type(map_value_type(ty), ctx) &&
+                is_tuple_type(optional_base(map_value_type(ty)))) ||
             is_optional_record_type(map_value_type(ty), ctx) {
             out = out + map_helpers(map_suffix(ty, ctx),
                 c_type(ty, ctx), c_type(map_value_type(ty), ctx),
