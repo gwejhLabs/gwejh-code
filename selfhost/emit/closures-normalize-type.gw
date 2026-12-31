@@ -235,6 +235,12 @@ fn str_expr_code_in(ty: str, expr: str, in_container: bool,
             ", \")\")) : gw_concat(\"err(\", gw_concat(" +
             err_text + ", \")\")))"
     }
+    if is_object_type(ty, ctx) {
+        return "GwStr_" + ty + "(" + expr + ")"
+    }
+    if is_array_type(ty) && is_object_type(elem_type(ty), ctx) {
+        return "GwStrArr_" + elem_type(ty) + "(" + expr + ")"
+    }
     if is_record_type(ty, ctx) {
         return "gw_str_rec_" + ty + "(" + expr + ", 0)"
     }

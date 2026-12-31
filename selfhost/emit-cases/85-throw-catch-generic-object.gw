@@ -1,0 +1,94 @@
+// Boxed exception payloads through generics, objects, and
+// nested containers: a generic throw/catch pair, an object and
+// interface payload matched by exact static type, arrays and
+// maps of records, an optional record, and a catch binding
+// captured by a closure.
+record Item { v: int }
+record Box[T] { v: T }
+
+fn throw_it[T](x: T) -> void {
+    throw x
+}
+fn catch_box[T](x: T) -> str {
+    let out = "missed"
+    try {
+        throw Box[T]{v: x}
+    } catch (e: Box[T]) {
+        out = "caught " + str(e.v)
+    }
+    return out
+}
+
+try {
+    throw_it(Item{v: 4})
+} catch (e: Item) {
+    print("generic", e.v)
+}
+try {
+    throw_it("plain")
+} catch (e: str) {
+    print("generic str", e)
+}
+print(catch_box(12), catch_box("text"))
+
+interface Speaker { fn speak() -> str }
+record Dog implements Speaker {
+    label: str,
+    fn speak() -> str = "guk"
+}
+record Animal {
+    label: str,
+    fn speak() -> str = "..."
+}
+record Puppy extends Animal {
+    fn speak() -> str = "yip"
+}
+
+let dog = Dog{label: "Bimo"}
+try {
+    throw dog
+} catch (e: Dog) {
+    print("dog", e.speak(), e.label)
+}
+let speaker: Speaker = dog
+try {
+    throw speaker
+} catch (e: Speaker) {
+    print("speaker", e.speak())
+}
+print(str(dog), str(speaker))
+let puppy: Animal = Puppy{label: "Kecil"}
+try {
+    throw puppy
+} catch (e: Animal) {
+    print("animal", e.speak(), e.label)
+}
+try {
+    throw [Item{v: 1}, Item{v: 2}]
+} catch (e: [Item]) {
+    print("items", e, e[1].v)
+}
+try {
+    throw {"one": Item{v: 1}}
+} catch (e: {str: Item}) {
+    print("map item", e, e["one"].v)
+}
+let maybe: Item? = Item{v: 8}
+try {
+    throw maybe
+} catch (e: Item?) {
+    print("maybe", e)
+}
+try {
+    throw maybe
+} catch (e) {
+    print("msg:", e)
+}
+let handlers: [fn() -> int] = []
+try {
+    throw Item{v: 6}
+} catch (e: Item) {
+    handlers = append(handlers, fn() -> int = e.v)
+}
+print("captured", handlers[0]())
+print("done")

@@ -202,6 +202,9 @@ fn emit_print_eq(name: str, ctx: EmitCtx) -> str {
         out = out + "static __attribute__((unused)) int GwEq_" +
             name + "(" + ty + "a, " + ty + "b) { (void)a; " +
             "(void)b; return 1; }\n"
+        out = out + "static __attribute__((unused)) const char *" +
+            "GwStr_" + name + "(" + ty + "obj) { (void)obj; " +
+            "return \"" + name + "{}\"; }\n"
     } else {
         out = out + "static __attribute__((unused)) void GwPrint_" +
             name + "(" + ty + "obj) { printf(\"" + name + "{\"); "
@@ -214,6 +217,20 @@ fn emit_print_eq(name: str, ctx: EmitCtx) -> str {
                     "obj->" + field, ctx)
         }
         out = out + "printf(\"}\"); }\n"
+        out = out + "static __attribute__((unused)) const char *" +
+            "GwStr_" + name + "(" + ty + "obj) { " +
+            "const char *out = \"" + name + "{\"; "
+        for i in range(len(entries)) {
+            let field = field_entry_name(entries[i])
+            if i > 0 {
+                out = out + "out = gw_concat(out, \", \"); "
+            }
+            out = out + "out = gw_concat(out, \"" + field +
+                ": \"); out = gw_concat(out, " +
+                str_expr_code_in(field_entry_type(entries[i]),
+                    "obj->" + field, true, ctx) + "); "
+        }
+        out = out + "return gw_concat(out, \"}\"); }\n"
         out = out + "static __attribute__((unused)) int GwEq_" +
             name + "(" + ty + "a, " + ty + "b) { return "
         if len(entries) == 0 {
@@ -232,6 +249,13 @@ fn emit_print_eq(name: str, ctx: EmitCtx) -> str {
         "for (long long i = 0; i < a.len; i++) { " +
         "if (i) printf(\", \"); GwPrint_" + name + "((" + ty +
         ")a.data[i]); } printf(\"]\"); }\n"
+    out = out + "static __attribute__((unused)) const char *" +
+        "GwStrArr_" + name + "(GwArrO a) { " +
+        "const char *out = \"[\"; " +
+        "for (long long i = 0; i < a.len; i++) { " +
+        "if (i) out = gw_concat(out, \", \"); " +
+        "out = gw_concat(out, GwStr_" + name + "((" + ty +
+        ")a.data[i])); } return gw_concat(out, \"]\"); }\n"
     out = out + "static __attribute__((unused)) int GwEqArr_" +
         name + "(GwArrO a, GwArrO b) { if (a.len != b.len) " +
         "return 0; for (long long i = 0; i < a.len; i++) " +
@@ -281,6 +305,10 @@ fn emit_object_declarations(ctx: EmitCtx) -> str {
                 name + "(" + ty + "obj);\n"
             out = out + "static __attribute__((unused)) int GwEq_" +
                 name + "(" + ty + "a, " + ty + "b);\n"
+            out = out + "static __attribute__((unused)) " +
+                "const char *GwStr_" + name + "(" + ty + "obj);\n"
+            out = out + "static __attribute__((unused)) " +
+                "const char *GwStrArr_" + name + "(GwArrO a);\n"
             out = out + "static __attribute__((unused)) void GwPrintArr_" +
                 name + "(GwArrO a);\n"
             out = out + "static __attribute__((unused)) int GwEqArr_" +

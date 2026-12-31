@@ -341,9 +341,9 @@ fn emit_user_call(c_name: str, display: str, wants: [str],
 
 fn find_generic_fn(fns: [Node], base: str) -> Node {
     for kid in fns {
-        if kid.kind == "fn" && index_of(node_rest(kid), ".") < 0 &&
-            bracket_base(node_rest(kid)) == base &&
-            index_of(node_rest(kid), "[") >= 0 {
+        if kid.kind == "fn" && index_of(fn_name_of(kid), ".") < 0 &&
+            bracket_base(fn_name_of(kid)) == base &&
+            index_of(fn_name_of(kid), "[") >= 0 {
             return kid
         }
     }

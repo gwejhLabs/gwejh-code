@@ -489,10 +489,6 @@ fn emit_program(entry_path: str) -> str {
             }
         }
         if index_of(name, "[") >= 0 && dot < 0 {
-            if is_async_fn(kid) {
-                emit_fail("async generic function outside the " +
-                    "emit subset: " + name)
-            }
             let base = bracket_base(name)
             let params = bracket_args(name)
             if base == "main" {
@@ -518,8 +514,20 @@ fn emit_program(entry_path: str) -> str {
                 emit_fail("generic function " + base +
                     " needs an explicit return type")
             }
-            mono.fn_sigs[base] = build_sig(kid, params, mono,
+            let sig = build_sig(kid, params, mono,
                 false, base, ctx.enums)
+            if is_async_fn(kid) && substr(sig, 0, 1) != "!" {
+                // An async generic function returns Future[T] for
+                // its declared T, like a plain async function;
+                // each instantiation then gets the async wrapper
+                // emit_fn already builds. A declared void stays
+                // Future[void].
+                sig = join(sig_type_params(sig), ",") + "|" +
+                    join(sig_param_types(sig), ";") +
+                    "|Future[" + sig_ret(sig) + "]"
+                ctx.fn_async[base] = "1"
+            }
+            mono.fn_sigs[base] = sig
             let didx = 0
             for part in kid.kids {
                 if part.kind == "param" {

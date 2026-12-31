@@ -423,7 +423,8 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
     } else if starts_with(sfx, "obj_") {
         print_val = "GwPrint_" + substr(sfx, 4, len(sfx)) +
             "(m->vals[i]);"
-        text_val = "\"" + substr(sfx, 4, len(sfx)) + "{}\""
+        text_val = "GwStr_" + substr(sfx, 4, len(sfx)) +
+            "(m->vals[i])"
     } else if starts_with(sfx, "enum_") {
         print_val = "printf(\"%lld\", m->vals[i]);"
         text_val = "gw_str_int(m->vals[i])"

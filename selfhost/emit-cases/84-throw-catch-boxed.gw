@@ -1,0 +1,129 @@
+// Throw/catch of non-scalar payloads: records, generic records,
+// arrays, maps, tuples, bytes, optionals, and results ride the
+// boxed exception payload; a typed catch matches the exact type,
+// a mismatch rethrows through finally, and an untyped catch binds
+// the container text form of the value.
+record Problem {
+    code: int,
+    detail: str
+}
+record Box[T] { v: T }
+
+fn risky(n: int) -> int {
+    if n < 0 { throw Problem{code: n, detail: "negative"} }
+    if n == 0 { throw [404, 500] }
+    return n * 2
+}
+
+print(risky(21))
+try {
+    print(risky(-3))
+} catch (e: Problem) {
+    print("problem", e.code, e.detail)
+    e.code = 99
+}
+try {
+    risky(0)
+} catch (e: [int]) {
+    print("codes", e, len(e))
+}
+try {
+    throw Box[str]{v: "boxed"}
+} catch (e: Box[str]) {
+    print("box", e.v)
+}
+try {
+    throw {"a": 1, "b": 2}
+} catch (e: {str: int}) {
+    print("map", e["a"] + e["b"], e)
+}
+try {
+    throw (7, "seven")
+} catch (e: (int, str)) {
+    print("tuple", e[0], e[1])
+}
+try {
+    throw bytes("hi")
+} catch (e: bytes) {
+    print("bytes", len(e), e)
+}
+let some_code: int? = 5
+try {
+    throw some_code
+} catch (e: int?) {
+    print("optional", e)
+}
+let no_code: int? = none
+try {
+    throw no_code
+} catch (e: int?) {
+    print("none", e, is_none(e))
+}
+let loaded: [int]! = ok([1, 2])
+try {
+    throw loaded
+} catch (e: [int]!) {
+    print("result", e)
+}
+try {
+    throw ok(3)
+} catch (e: int!) {
+    print("ok", e)
+}
+// Mismatch: the inner typed catch rethrows, finally runs, and
+// the outer catch of the exact type receives the same value.
+try {
+    try {
+        throw Problem{code: 9, detail: "inner"}
+    } catch (e: Box[int]) {
+        print("wrong catch")
+    } finally {
+        print("mismatch finally")
+    }
+} catch (e: Problem) {
+    print("outer", e.code, e.detail)
+}
+try {
+    try {
+        throw "text"
+    } catch (e: Problem) {
+        print("wrong catch 2")
+    }
+} catch (e: str) {
+    print("outer text", e)
+}
+// Untyped catch binds the container text form.
+try {
+    throw Problem{code: 7, detail: "seven"}
+} catch (e) {
+    print("msg:", e)
+}
+try {
+    throw [1, 2]
+} catch (e) {
+    print("msg:", e)
+}
+try {
+    throw some_code
+} catch (e) {
+    print("msg:", e)
+}
+try {
+    throw no_code
+} catch (e) {
+    print("msg:", e)
+}
+try {
+    throw (1, "x")
+} catch (e) {
+    print("msg:", e)
+}
+// The caught record aliases the thrown one, like native.
+let shared = Problem{code: 1, detail: "shared"}
+try {
+    throw shared
+} catch (e: Problem) {
+    e.code = 2
+}
+print("alias", shared.code)
+print("done")

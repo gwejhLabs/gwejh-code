@@ -9,7 +9,8 @@
 # some/none/??/is_none, async/spawn returning any supported type
 # (spawn closures may assign captures), channels of any
 # supported element type, maps of optional functions,
-# float match, throw/catch of float/bool, generic tuple/fn-type/
+# float match, throw/catch of any supported payload type,
+# async generic functions, generic tuple/fn-type/
 # method-type/default/optional-record patterns, maps of optional
 # records, and the GC/arena builtins (58-gc-arena.gw asserts only
 # portable facts, since arena byte counts are

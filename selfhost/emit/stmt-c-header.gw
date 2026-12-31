@@ -180,8 +180,13 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         }
     }
     // Exception payloads: setjmp frame stack. Tag 1=int/enum,
-    // 2=str, 3=float, 4=bool (bool rides in gw_exc_int).
-    // Throw without frame = uncaught, message+exit same like native.
+    // 2=str, 3=float, 4=bool (bool rides in gw_exc_int), 5=boxed
+    // value of any other supported type: gw_exc_box points at a
+    // heap copy of the value, gw_exc_type is its canonical type
+    // text (a typed catch matches that text exactly, like
+    // native), and gw_exc_str is the message an untyped catch
+    // binds. Throw without frame = uncaught, message+exit same
+    // like native.
     out = out + "static __attribute__((unused)) const char *" +
         "gw_fmt_float(double v, char *buf);\n" +
         "static __attribute__((unused)) long long " +
@@ -193,37 +198,51 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "static long long gw_exc_int = 0;\n" +
         "static const char *gw_exc_str = NULL;\n" +
         "static double gw_exc_float = 0;\n" +
+        "static void *gw_exc_box = NULL;\n" +
+        "static const char *gw_exc_type = NULL;\n" +
         "static __attribute__((unused)) void gw_exc_push(GwExcFrame *f) {" +
         " f->prev = gw_exc_top; gw_exc_top = f; }\n" +
         "static __attribute__((unused)) void gw_exc_pop(void) {" +
         " if (gw_exc_top) gw_exc_top = gw_exc_top->prev; }\n" +
         "static __attribute__((unused)) void gw_throw_int(long long v) {\n" +
-        "    gw_exc_tag = 1; gw_exc_int = v; gw_exc_str = NULL;\n" +
+        "    gw_exc_tag = 1; gw_exc_int = v; gw_exc_str = NULL;\n gw_exc_box = NULL; gw_exc_type = NULL;\n" +
         "    if (!gw_exc_top) { fprintf(stderr, " +
         "\"uncaught exception: %lld\\n\", v); exit(1); }\n" +
         "    longjmp(gw_exc_top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_throw_str(const char *v) {\n" +
-        "    gw_exc_tag = 2; gw_exc_str = v; gw_exc_int = 0;\n" +
+        "    gw_exc_tag = 2; gw_exc_str = v; gw_exc_int = 0;\n gw_exc_box = NULL; gw_exc_type = NULL;\n" +
         "    if (!gw_exc_top) { fprintf(stderr, \"uncaught exception: \");\n" +
         "        fwrite(v, 1, (size_t)gw_str_byte_len(v), stderr);\n" +
         "        fprintf(stderr, \"\\n\"); exit(1); }\n" +
         "    longjmp(gw_exc_top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_throw_float(double v) {\n" +
-        "    gw_exc_tag = 3; gw_exc_float = v; gw_exc_str = NULL;\n" +
+        "    gw_exc_tag = 3; gw_exc_float = v; gw_exc_str = NULL;\n gw_exc_box = NULL; gw_exc_type = NULL;\n" +
         "    if (!gw_exc_top) { char buf[64]; gw_fmt_float(v, buf);\n" +
         "        fprintf(stderr, \"uncaught exception: %s\\n\", buf);\n" +
         "        exit(1); }\n" +
         "    longjmp(gw_exc_top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_throw_bool(int v) {\n" +
-        "    gw_exc_tag = 4; gw_exc_int = v ? 1 : 0; gw_exc_str = NULL;\n" +
+        "    gw_exc_tag = 4; gw_exc_int = v ? 1 : 0; gw_exc_str = NULL;\n gw_exc_box = NULL; gw_exc_type = NULL;\n" +
         "    if (!gw_exc_top) { fprintf(stderr, \"uncaught exception: %s\\n\",\n" +
         "        v ? \"true\" : \"false\"); exit(1); }\n" +
         "    longjmp(gw_exc_top->buf, 1);\n}\n" +
+        "static __attribute__((unused)) void gw_throw_box(" +
+        "void *box, const char *type, const char *msg) {\n" +
+        "    gw_exc_tag = 5; gw_exc_box = box; gw_exc_type = type; " +
+        "gw_exc_str = msg; gw_exc_int = 0;\n" +
+        "    if (!gw_exc_top) { fprintf(stderr, " +
+        "\"uncaught exception: \");\n" +
+        "        fwrite(msg, 1, (size_t)gw_str_byte_len(msg), " +
+        "stderr);\n" +
+        "        fprintf(stderr, \"\\n\"); exit(1); }\n" +
+        "    longjmp(gw_exc_top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_rethrow(int tag, " +
-        "long long ival, const char *sval, double fval) {\n" +
+        "long long ival, const char *sval, double fval, " +
+        "void *box, const char *type) {\n" +
         "    if (tag == 1) gw_throw_int(ival);\n" +
         "    else if (tag == 3) gw_throw_float(fval);\n" +
         "    else if (tag == 4) gw_throw_bool((int)ival);\n" +
+        "    else if (tag == 5) gw_throw_box(box, type, sval);\n" +
         "    else gw_throw_str(sval);\n" +
         "}\n"
     // Length registry for str values that may contain NUL
