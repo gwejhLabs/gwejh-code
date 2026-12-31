@@ -244,7 +244,8 @@ fn emit_field_access(node: Node, ctx: EmitCtx) -> str {
         return emit_fail("record " + base_type + " has no field " +
             field)
     }
-    return "(" + emit_expr(base, ctx) + ")->" + field
+    return "((" + c_type(base_type, ctx) + ")(" +
+        emit_expr(base, ctx) + "))->" + field
 }
 
 // Call method always lewat vtable objek konkret, so

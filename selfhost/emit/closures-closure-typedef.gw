@@ -25,132 +25,245 @@ fn nested_helper_protos(elem: str, ctx: EmitCtx) -> str {
     if is_any_optional_type(elem, ctx) {
         return nested_helper_protos(optional_base(elem), ctx)
     }
+    if is_generic_record_type(elem) {
+        let name = c_type(elem, ctx)
+        let m = mangle_type(elem)
+        return "static void gw_print_rec_" + m + "(" + name +
+            " v);\nstatic int gw_eq_rec_" + m + "(" + name +
+            " a, " + name + " b);\nstatic int gw_eq_rec_" + m +
+            "_d(" + name + " a, " + name +
+            " b, long long depth);\n" +
+            "static const char *gw_str_rec_" + m + "(" + name +
+            " v, long long depth);\n"
+    }
     if is_record_type(elem, ctx) {
         return "static int gw_eq_rec_" + elem + "(GwRec_" + elem +
             " *a, GwRec_" + elem + " *b);\n" +
+            "static int gw_eq_rec_" + elem + "_d(GwRec_" + elem +
+            " *a, GwRec_" + elem + " *b, long long depth);\n" +
             "static void gw_print_rec_" + elem + "(GwRec_" + elem +
-            " *v);\n"
+            " *v);\nstatic const char *gw_str_rec_" + elem +
+            "(GwRec_" + elem + " *v, long long depth);\n"
     }
     if is_object_type(elem, ctx) {
-        return "static int " + eq_helper_name(elem, ctx) + "(" +
-            c_type(elem, ctx) + " a, " + c_type(elem, ctx) +
-            " b);\n"
+        let ty = c_type(elem, ctx)
+        return "static int GwEq_" + elem + "(" + ty + "a, " + ty +
+            "b);\nstatic int GwEq_" + elem + "_d(" + ty + "a, " +
+            ty + "b, long long depth);\n" +
+            "static void GwPrint_" + elem + "(" + ty + "obj);\n" +
+            "static void GwPrint_" + elem + "_d(" + ty +
+            "obj, long long depth);\n" +
+            "static const char *GwStr_" + elem + "(" + ty +
+            "obj);\nstatic const char *GwStr_" + elem + "_d(" +
+            ty + "obj, long long depth);\n"
     }
-    if is_result_type(elem) {
-        return nested_helper_protos(result_ok_type(elem), ctx) +
-            nested_helper_protos(result_err_type(elem), ctx)
-    }
-    if is_array_type(elem) {
-        let sfx = arr_suffix(elem, ctx)
-        let arr = c_type(elem, ctx)
-        return "static int gw_eq_" + sfx + "(" + arr + " a, " +
-            arr + " b);\n" +
-            "static void gw_print_" + sfx + "(" + arr + " a);\n" +
-            "static const char *gw_str_arr_" + sfx + "(" + arr +
-            " a);\n"
-    }
-    if is_map_type(elem) {
+    if is_map_type(elem) && supported_type(elem, ctx) {
         let sfx = map_suffix(elem, ctx)
-        let map_ty = c_type(elem, ctx)
-        return "static int gw_map_eq_" + sfx + "(" + map_ty +
-            " a, " + map_ty + " b);\n" +
-            "static void gw_map_print_" + sfx + "(" + map_ty +
-            " a);\n" +
-            "static const char *gw_map_str_" + sfx + "(" + map_ty +
-            " a);\n"
+        let ty = c_type(elem, ctx)
+        return "static int gw_map_eq_" + sfx + "(" + ty + " a, " +
+            ty + " b);\nstatic int gw_map_eq_" + sfx + "_d(" +
+            ty + " a, " + ty + " b, long long depth);\n" +
+            "static void gw_map_print_" + sfx + "(" + ty +
+            " a);\nstatic void gw_map_print_" + sfx + "_d(" + ty +
+            " a, long long depth);\n" +
+            "static const char *gw_map_str_" + sfx + "(" + ty +
+            " a);\nstatic const char *gw_map_str_" + sfx + "_d(" +
+            ty + " a, long long depth);\n"
     }
-    if is_tuple_type(elem) {
-        let out = "static const char *gw_str_" +
-            tuple_c_name(elem) + "(" + tuple_c_name(elem) +
-            " v);\n"
+    if is_tuple_type(elem) && supported_type(elem, ctx) {
+        let name = tuple_c_name(elem)
+        let out = "static const char *gw_str_" + name + "(" + name +
+            " v);\nstatic const char *gw_str_" + name + "_d(" +
+            name + " v, long long depth);\n" +
+            "static int gw_eq_" + name + "(" + name + " a, " + name +
+            " b);\n"
         for part in tuple_elems(elem) {
             out = out + nested_helper_protos(part, ctx)
         }
         return out
     }
+    if is_result_type(elem) {
+        return nested_helper_protos(result_ok_type(elem), ctx) +
+            nested_helper_protos(result_err_type(elem), ctx)
+    }
+    if is_array_type(elem) && supported_type(elem, ctx) {
+        let inner = elem_type(elem)
+        let ty = c_type(elem, ctx)
+        if is_record_type(inner, ctx) {
+            return "static int gw_eq_arr_" + inner + "(" + ty +
+                " a, " + ty + " b);\n" +
+                "static int gw_eq_arr_" + inner + "_d(" + ty +
+                " a, " + ty + " b, long long depth);\n" +
+                "static void gw_print_arr_" + inner + "(" + ty +
+                " a);\nstatic void gw_print_arr_" + inner +
+                "_d(" + ty + " a, long long depth);\n" +
+                "static const char *gw_str_arr_" + inner + "(" +
+                ty + " a, long long depth);\n"
+        }
+        if is_object_type(inner, ctx) {
+            return "static int GwEqArr_" + inner + "(" + ty +
+                " a, " + ty + " b);\n" +
+                "static int GwEqArr_" + inner + "_d(" + ty +
+                " a, " + ty + " b, long long depth);\n" +
+                "static void GwPrintArr_" + inner + "(" + ty +
+                " a);\nstatic void GwPrintArr_" + inner + "_d(" +
+                ty + " a, long long depth);\n" +
+                "static const char *GwStrArr_" + inner + "(" + ty +
+                " a);\nstatic const char *GwStrArr_" + inner +
+                "_d(" + ty + " a, long long depth);\n"
+        }
+        if is_scalar_array_type(elem) || is_enum_type(inner) ||
+            inner == "bytes" || inner == "Json" {
+            let sfx = arr_suffix(elem, ctx)
+            return "static int gw_eq_" + sfx + "(" + ty + " a, " +
+                ty + " b);\nstatic void gw_print_" + sfx + "(" +
+                ty + " a);\nstatic const char *gw_str_arr_" + sfx +
+                "(" + ty + " a);\n"
+        }
+        if is_fn_array_type(elem, ctx) || is_map_type(inner) {
+            let sfx = arr_helper_suffix(elem, ctx)
+            return "static int gw_eq_" + sfx + "(" + ty + " a, " +
+                ty + " b);\nstatic int gw_eq_" + sfx + "_d(" + ty +
+                " a, " + ty + " b, long long depth);\n" +
+                "static void gw_print_" + sfx + "(" + ty +
+                " a);\nstatic void gw_print_" + sfx + "_d(" + ty +
+                " a, long long depth);\n" +
+                "static const char *gw_str_arr_" + sfx + "(" + ty +
+                " a);\nstatic const char *gw_str_arr_" + sfx +
+                "_d(" + ty + " a, long long depth);\n" +
+                nested_helper_protos(inner, ctx)
+        }
+    }
     return ""
 }
 
 // Typedef plus helpers for a generic array type: an array of
-// functions, or a nested array (array/map/tuple element). The
-// nested form also gets eq/index/print/str helpers built from
-// the element type's own eq/print/str code.
-fn fn_array_typedef(ty: str, ctx: EmitCtx) -> str {
+// functions, nested arrays, tuples, futures, channels,
+// optionals, results, generic records, or maps. The typedef
+// only holds a pointer to the element, so it can live in the C
+// header naming a forward-declared generic record; the helper
+// definitions copy elements by value, so when the element
+// needs the complete generic record they are deferred to
+// container_late_helpers, after the generic record typedefs,
+// with prototypes in the header for earlier callers.
+fn fn_array_typedef_only(ty: str, ctx: EmitCtx) -> str {
+    let elem = elem_type(ty)
+    return "typedef struct " + c_type(ty, ctx) + " { " +
+        c_type(elem, ctx) + " *data; long long len; } " +
+        c_type(ty, ctx) + ";\n"
+}
+
+fn fn_array_helper_protos(ty: str, ctx: EmitCtx) -> str {
+    let elem = elem_type(ty)
     let arr = c_type(ty, ctx)
-    let elem = c_type(elem_type(ty), ctx)
     let sfx = arr_helper_suffix(ty, ctx)
-    let out = "typedef struct { " + elem +
-        " *data; long long len; } " + arr + ";\n"
+    let out = nested_helper_protos(elem, ctx)
+    out = out + "static " + arr + " gw_append_" + sfx + "(" + arr +
+        " a, " + c_type(elem, ctx) + " v);\n"
+    out = out + "static " + arr + " gw_arr_concat_" + sfx + "(" +
+        arr + " a, " + arr + " b);\n"
+    out = out + "static " + arr + " gw_slice_" + sfx + "(" + arr +
+        " a, long long lo, long long hi);\n"
+    out = out + "static " + arr + " gw_reverse_" + sfx + "(" + arr +
+        " a);\n"
+    out = out + "static int gw_eq_" + sfx + "(" + arr + " a, " +
+        arr + " b);\n"
+    out = out + "static int gw_eq_" + sfx + "_d(" + arr + " a, " +
+        arr + " b, long long depth);\n"
+    out = out + "static long long gw_index_" + sfx + "(" + arr +
+        " a, " + c_type(elem, ctx) + " v);\n"
+    out = out + "static void gw_print_" + sfx + "(" + arr +
+        " a);\n"
+    out = out + "static void gw_print_" + sfx + "_d(" + arr +
+        " a, long long depth);\n"
+    out = out + "static const char *gw_str_arr_" + sfx + "(" + arr +
+        " a);\n"
+    out = out + "static const char *gw_str_arr_" + sfx + "_d(" +
+        arr + " a, long long depth);\n"
+    return out
+}
+
+fn fn_array_helpers(ty: str, ctx: EmitCtx) -> str {
+    let elem = elem_type(ty)
+    let arr = c_type(ty, ctx)
+    let sfx = arr_helper_suffix(ty, ctx)
+    let elem_c = c_type(elem, ctx)
+    let out = ""
     out = out + "static __attribute__((unused)) " + arr +
-        " gw_append_" + sfx + "(" + arr + " a, " + elem +
+        " gw_append_" + sfx + "(" + arr + " a, " + elem_c +
         " v) { " + arr + " r; r.len = a.len + 1; " +
-        "r.data = malloc(sizeof(" + elem + ") * (size_t)r.len); " +
+        "r.data = malloc(sizeof(" + elem_c +
+        ") * (size_t)r.len); " +
         "for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i]; " +
         "r.data[a.len] = v; return r; }\n"
     out = out + "static __attribute__((unused)) " + arr +
         " gw_arr_concat_" + sfx + "(" + arr + " a, " + arr +
         " b) { " + arr + " r; r.len = a.len + b.len; " +
-        "r.data = r.len ? malloc(sizeof(" + elem +
+        "r.data = r.len ? malloc(sizeof(" + elem_c +
         ") * (size_t)r.len) : NULL; " +
         "for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i]; " +
         "for (long long i = 0; i < b.len; i++) " +
         "r.data[a.len + i] = b.data[i]; return r; }\n"
     out = out + "static __attribute__((unused)) " + arr +
         " gw_slice_" + sfx + "(" + arr +
-        " a, long long lo, long long hi) { " +
-        "if (lo < 0 || hi < lo || hi > a.len) { " +
-        "fprintf(stderr, \"slice out of bounds\\n\"); exit(1); } " +
-        arr + " r; r.len = hi - lo; r.data = r.len ? " +
-        "malloc(sizeof(" + elem + ") * (size_t)r.len) : NULL; " +
+        " a, long long lo, long long hi) { if (lo < 0 || hi < lo || " +
+        "hi > a.len) { fprintf(stderr, \"slice out of bounds\\n\"); " +
+        "exit(1); } " + arr + " r; r.len = hi - lo; r.data = r.len ? " +
+        "malloc(sizeof(" + elem_c + ") * (size_t)r.len) : NULL; " +
         "for (long long i = 0; i < r.len; i++) " +
         "r.data[i] = a.data[lo + i]; return r; }\n"
     out = out + "static __attribute__((unused)) " + arr +
         " gw_reverse_" + sfx + "(" + arr + " a) { " + arr +
         " r; r.len = a.len; r.data = r.len ? malloc(sizeof(" +
-        elem + ") * (size_t)r.len) : NULL; " +
+        elem_c + ") * (size_t)r.len) : NULL; " +
         "for (long long i = 0; i < a.len; i++) " +
         "r.data[i] = a.data[a.len - 1 - i]; return r; }\n"
-    let elem_ty_text = elem_type(ty)
-    if is_array_type(elem_ty_text) || is_map_type(elem_ty_text) ||
-        is_fn_type(elem_ty_text) ||
-        is_tuple_type(elem_ty_text) ||
-        is_future_type(elem_ty_text) ||
-        is_channel_type(elem_ty_text) ||
-        is_any_optional_type(elem_ty_text, ctx) ||
-        is_result_type(elem_ty_text) {
-        out = nested_helper_protos(elem_ty_text, ctx) + out
-        out = out + "static __attribute__((unused)) int gw_eq_" +
-            sfx + "(" + arr + " a, " + arr + " b) { " +
-            "if (a.len != b.len) return 0; " +
-            "for (long long i = 0; i < a.len; i++) if (!" +
-            eq_code_in(elem_ty_text, "a.data[i]", "b.data[i]", true, ctx) +
-            ") return 0; return 1; }\n"
-        out = out + "static __attribute__((unused)) long long " +
-            "gw_index_" + sfx + "(" + arr + " a, " + elem +
-            " v) { for (long long i = 0; i < a.len; i++) if (" +
-            eq_code_in(elem_ty_text, "a.data[i]", "v", true, ctx) +
-            ") return i; return -1; }\n"
-        out = out + "static __attribute__((unused)) void " +
-            "gw_print_" + sfx + "(" + arr + " a) { " +
-            "printf(\"[\"); for (long long i = 0; i < a.len; " +
-            "i++) { if (i) printf(\", \"); " +
-            print_code_in(elem_ty_text, "a.data[i]", true, ctx) +
-            "} printf(\"]\"); }\n"
-        out = out + "static __attribute__((unused)) const char *" +
-            "gw_str_arr_" + sfx + "(" + arr + " a) { " +
-            "const char *out = \"[\"; " +
-            "for (long long i = 0; i < a.len; i++) { " +
-            "if (i) out = gw_concat(out, \", \"); " +
-            "out = gw_concat(out, " +
-            str_expr_code_in(elem_ty_text, "a.data[i]", true, ctx) +
-            "); } return gw_concat(out, \"]\"); }\n"
-    }
+    out = out + "static __attribute__((unused)) int gw_eq_" + sfx +
+        "_d(" + arr + " a, " + arr + " b, long long depth) { " +
+        "if (depth > 127) { fprintf(stderr, \"R010 equality " +
+        "too deep (cyclic value?)\\n\"); exit(1); } " +
+        "if (a.len != b.len) return 0; " +
+        "for (long long i = 0; i < a.len; i++) if (!(" +
+        eq_code_depth(elem, "a.data[i]", "b.data[i]", ctx) +
+        ")) return 0; return 1; }\n"
+    out = out + "static __attribute__((unused)) int gw_eq_" + sfx +
+        "(" + arr + " a, " + arr + " b) { return gw_eq_" + sfx +
+        "_d(a, b, 0); }\n"
+    out = out + "static __attribute__((unused)) long long gw_index_" +
+        sfx + "(" + arr + " a, " + elem_c + " v) { " +
+        "for (long long i = 0; i < a.len; i++) if (" +
+        eq_code_in(elem, "a.data[i]", "v", true, ctx) +
+        ") return i; return -1; }\n"
+    out = out + "static __attribute__((unused)) void gw_print_" +
+        sfx + "_d(" + arr + " a, long long depth) { " +
+        "if (depth >= 64) { printf(\"...\"); return; } " +
+        "printf(\"[\"); for (long long i = 0; i < a.len; i++) { " +
+        "if (i) printf(\", \"); " +
+        print_code_depth(elem, "a.data[i]", true, ctx) +
+        "} printf(\"]\"); }\n"
+    out = out + "static __attribute__((unused)) void gw_print_" +
+        sfx + "(" + arr + " a) { gw_print_" + sfx + "_d(a, 0); }\n"
+    out = out + "static __attribute__((unused)) const char *" +
+        "gw_str_arr_" + sfx + "_d(" + arr +
+        " a, long long depth) { " +
+        "if (depth >= 64) return \"...\"; " +
+        "const char *out = \"[\"; " +
+        "for (long long i = 0; i < a.len; i++) { " +
+        "if (i) out = gw_concat(out, \", \"); " +
+        "out = gw_concat(out, " +
+        str_code_depth(elem, "a.data[i]", true, ctx) + "); } " +
+        "return gw_concat(out, \"]\"); }\n"
+    out = out + "static __attribute__((unused)) const char *" +
+        "gw_str_arr_" + sfx + "(" + arr + " a) { return " +
+        "gw_str_arr_" + sfx + "_d(a, 0); }\n"
     return out
 }
 
-// Closure and function-array structs, inner types first (a
-// contained type string is always shorter than its container),
-// then one environment struct per capturing lambda.
+fn fn_array_typedef(ty: str, ctx: EmitCtx) -> str {
+    return fn_array_typedef_only(ty, ctx) +
+        fn_array_helper_protos(ty, ctx) + fn_array_helpers(ty, ctx)
+}
+
 fn tuple_typedef(ty: str, ctx: EmitCtx) -> str {
     let elems = tuple_elems(ty)
     let fields: [str] = []
@@ -161,14 +274,122 @@ fn tuple_typedef(ty: str, ctx: EmitCtx) -> str {
     // tuple as a record object: copies share it, a fresh tuple
     // literal takes a new one, and equality inside a container
     // compares it (direct tuple equality stays structural).
-    return "typedef struct { " + join(fields, "; ") +
-        "; long long _gw_id; } " + tuple_c_name(ty) + ";\n"
+    return "typedef struct " + tuple_c_name(ty) + " { " +
+        join(fields, "; ") + "; long long _gw_id; } " +
+        tuple_c_name(ty) + ";\n"
 }
 
-// Closure, function-array, and tuple structs, inner types first
-// (a contained type string is always shorter than its container:
-// a closure taking a tuple, a tuple holding an array), then one
-// environment struct per capturing lambda.
+// Text and equality helpers for one tuple type. Equality is
+// identity through _gw_id (native compares tuples by identity,
+// unlike records). The text form carries depth so a tuple
+// holding a recursive generic record truncates like native.
+fn tuple_helper_defs(ty: str, ctx: EmitCtx) -> str {
+    let name = tuple_c_name(ty)
+    let out = "static __attribute__((unused)) const char *gw_str_" +
+        name + "_d(" + name + " v, long long depth) { " +
+        "if (depth >= 64) return \"...\"; const char *out = \"(\"; "
+    let elems = tuple_elems(ty)
+    for i in range(len(elems)) {
+        if i > 0 {
+            out = out + "out = gw_concat(out, \", \"); "
+        }
+        out = out + "out = gw_concat(out, " +
+            str_code_depth(elems[i], "v.f" + str(i), true, ctx) +
+            "); "
+    }
+    out = out + "return gw_concat(out, \")\"); }\n"
+    out = out + "static __attribute__((unused)) const char *gw_str_" +
+        name + "(" + name + " v) { return gw_str_" + name +
+        "_d(v, 0); }\n"
+    out = out + "static __attribute__((unused)) int gw_eq_" + name +
+        "(" + name + " a, " + name +
+        " b) { return a._gw_id == b._gw_id; }\n"
+    return out
+}
+
+// Helper definitions deferred out of the C header because they
+// copy a generic record (or a tuple or optional holding one) by
+// value: nested-array helpers and tuple text helpers. Their
+// prototypes are in the header, so earlier helpers can call
+// them; the definitions land after every typedef they need.
+fn resbox_helper_defs(value: str, ctx: EmitCtx) -> str {
+    let out = "static __attribute__((unused)) int " +
+        "gw_eq_resbox_" + type_mangle(value) +
+        "(GwResBox *a, GwResBox *b) { return " +
+        eq_code(value, "a", "b", ctx) + "; }\n"
+    out = out + "static __attribute__((unused)) void " +
+        "gw_print_resbox_" + type_mangle(value) +
+        "(GwResBox *v) { " +
+        print_code_in(value, "v", true, ctx) + "}\n"
+    return out + "static __attribute__((unused)) " +
+        "const char *gw_str_resbox_" + type_mangle(value) +
+        "(GwResBox *v) { return " +
+        str_expr_code_in(value, "v", true, ctx) + "; }\n"
+}
+
+fn container_late_helpers(ctx: EmitCtx) -> str {
+    let types: [str] = []
+    for ty in ctx.info.fn_array_types {
+        if needs_complete_type(elem_type(ty), ctx) {
+            types = append(types, ty)
+        }
+    }
+    for ty in ctx.info.tuple_types {
+        if needs_complete_type(ty, ctx) {
+            types = append(types, ty)
+        }
+    }
+    let out = ""
+    for ty in sorted_by_length(types) {
+        if is_tuple_type(ty) {
+            out = out + tuple_helper_defs(ty, ctx)
+        } else {
+            out = out + fn_array_helpers(ty, ctx)
+        }
+    }
+    for ty in ctx.info.nested_map_types {
+        let value = map_value_type(ty)
+        if is_result_type(value) &&
+            !is_scalar_result_type(value) &&
+            needs_complete_type(value, ctx) {
+            out = out + resbox_helper_defs(value, ctx)
+        }
+    }
+    return out
+}
+
+// Tuple and optional-tuple typedefs deferred out of the C
+// header because they hold a generic record by value, minus
+// the ones a generic record typedef already emitted inline.
+fn late_container_typedefs(records: [Node], mono: Mono,
+    done: {str: str}, ctx: EmitCtx) -> str {
+    let out = ""
+    let visiting: {str: str} = {}
+    for ty in ctx.info.tuple_types {
+        if needs_complete_type(ty, ctx) {
+            out = out + emit_container_typedef(ty, records, mono,
+                done, visiting, ctx)
+        }
+    }
+    for ty in ctx.info.opt_fn_types {
+        if is_boxed_optional_type(ty, ctx) &&
+            needs_complete_type(ty, ctx) {
+            out = out + emit_container_typedef(ty, records, mono,
+                done, visiting, ctx)
+        }
+    }
+    return out
+}
+
+// Closure, function-array, tuple, optional, and container-map
+// structs, inner types first (a contained type string is always
+// shorter than its container: a closure taking a tuple, a tuple
+// holding an array, a map holding an array), then one
+// environment struct per capturing lambda. Forward declarations
+// earlier in the header name the generic record, tuple, and
+// optional structs whose complete typedefs are ordered after
+// the generic record typedefs; a map or array typedef only
+// holds a pointer to its element, so it can be completed here.
 fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
     let info = ctx.info
     // [T?] array typedefs always exist: the scalar optional-map
@@ -176,16 +397,25 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
     let all = union_names(union_names(info.fn_signatures,
         info.fn_array_types), info.tuple_types)
     all = union_names(all, info.opt_fn_types)
-    // Maps of optional functions typedef here too, after the
-    // GwOptFn struct they hold by value and before record fields
-    // or tuple elements name the map type; a contained type
-    // string is always shorter than its container.
+    // Maps whose value struct is completed here (tuple, fn,
+    // optional fn, optional tuple, generic record, optional
+    // generic record, or a general array value) typedef here
+    // too, after the value typedef and before record fields or
+    // tuple elements name the map type.
     for ty in info.nested_map_types {
         let mv = map_value_type(ty)
         if is_optional_fn_type(mv) || is_tuple_type(mv) ||
-            is_fn_type(mv) ||
+            is_fn_type(mv) || is_generic_record_type(mv) ||
+            is_optional_generic_record_type(mv, ctx) ||
             (is_boxed_optional_type(mv, ctx) &&
-                is_tuple_type(optional_base(mv))) {
+                is_tuple_type(optional_base(mv))) ||
+            starts_with(map_suffix(ty, ctx), "optval_") ||
+            (is_array_type(mv) &&
+             !is_scalar_array_type(mv) &&
+             !is_opt_scalar_array_type(mv) &&
+             !is_enum_type(elem_type(mv)) &&
+             !is_future_type(elem_type(mv)) &&
+             !is_channel_type(elem_type(mv))) {
             all = union_names(all, [ty])
         }
     }
@@ -197,18 +427,19 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
         if is_fn_type(ty) {
             out = out + closure_typedef(ty, ctx)
         } else if is_optional_fn_type(ty) {
-            out = out + "typedef struct { int has; " +
+            out = out + "typedef struct GwOptFn_" +
+                type_mangle(optional_base(ty)) + " { int has; " +
                 closure_type_name(optional_base(ty)) +
                 " val; } GwOptFn_" +
                 type_mangle(optional_base(ty)) + ";\n"
         } else if is_boxed_optional_type(ty, ctx) {
-            out = out + "typedef struct { int has; " +
-                c_type(optional_base(ty), ctx) +
-                " val; } GwOpt_" + type_mangle(ty) + ";\n"
+            if !needs_complete_type(ty, ctx) {
+                out = out + "typedef struct GwOpt_" +
+                    type_mangle(ty) + " { int has; " +
+                    c_type(optional_base(ty), ctx) +
+                    " val; } GwOpt_" + type_mangle(ty) + ";\n"
+            }
         } else if is_map_type(ty) {
-            // Map struct over its value C type (optional fn,
-            // tuple, fn, or optional tuple), after the value
-            // typedef: the map type string is the longer one.
             let map_c = c_type(ty, ctx)
             out = out + "typedef struct " + map_c +
                 " { const char **keys; " +
@@ -217,9 +448,15 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
                 "long long *slots; long long slot_cap; } *" +
                 map_c + ";\n"
         } else if is_tuple_type(ty) {
-            out = out + tuple_typedef(ty, ctx)
+            if !needs_complete_type(ty, ctx) {
+                out = out + tuple_typedef(ty, ctx)
+            }
         } else {
-            out = out + fn_array_typedef(ty, ctx)
+            out = out + fn_array_typedef_only(ty, ctx) +
+                fn_array_helper_protos(ty, ctx)
+            if !needs_complete_type(elem_type(ty), ctx) {
+                out = out + fn_array_helpers(ty, ctx)
+            }
         }
     }
     for node in fn_nodes {

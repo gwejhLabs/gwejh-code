@@ -1,0 +1,49 @@
+// Recursive generic records are heap pointers, like plain
+// recursive records: optional and array recursion, mutual
+// recursion, direct and tuple-mediated cycles, aliasing, and
+// cyclic print truncation with identity equality.
+record Node[T] { value: T, next: Node[T]? }
+let tail = Node[int]{value: 2, next: none}
+let head = Node[int]{value: 1, next: tail}
+print(head, head.next)
+tail.value = 99
+print(head)
+if let n = head.next { print(n.value) }
+print(head.next?.value, (head.next ?? tail).value)
+let lone = Node[int]{value: 7, next: none}
+print(lone, lone.next, lone.next?.value, is_none(lone.next))
+lone.next = head
+print(lone)
+record Tree[T] { value: T, kids: [Tree[T]] }
+let leaf = Tree[int]{value: 3, kids: []}
+let root = Tree[int]{value: 1, kids: [leaf,
+    Tree[int]{value: 2, kids: [leaf]}]}
+print(root, root.kids[1].kids[0].value)
+leaf.value = 30
+print(root)
+record A[T] { b: B[T]?, value: T }
+record B[T] { a: A[T]?, value: T }
+let b = B[int]{a: none, value: 2}
+let a = A[int]{b: b, value: 1}
+b.a = a
+print(a.value, a.b?.value)
+record C[T] { d: D[T], value: T }
+record D[T] { c: C[T]?, value: T }
+let d = D[int]{c: none, value: 4}
+let c = C[int]{d: d, value: 3}
+d.c = c
+print(c.value, c.d.value, c.d.c?.value)
+record Wrap[T] { pair: (Inner[T], int), value: T }
+record Inner[T] { wrap: Wrap[T]? }
+let inner = Inner[int]{wrap: none}
+let w = Wrap[int]{pair: (inner, 6), value: 5}
+inner.wrap = w
+print(w.value, w.pair[0].wrap?.value, w.pair[1])
+let cyclic = Node[int]{value: 1, next: none}
+cyclic.next = cyclic
+print(cyclic)
+print(cyclic == cyclic, cyclic == head)
+let nodes: [Node[int]] = [head, lone]
+print(nodes[0].value, len(nodes))
+let by_name: {str: Node[int]} = {"head": head}
+print(by_name["head"].next?.value)

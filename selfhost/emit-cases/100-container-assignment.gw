@@ -1,0 +1,26 @@
+// Assignment through container element places and membership
+// over container element types.
+record Box[T] { value: T }
+record Item { n: int }
+let xs: [Box[int]] = [Box[int]{value: 1}, Box[int]{value: 2}]
+xs[0].value = 10
+xs[1].value += 5
+print(xs)
+let m: {str: Box[int]} = {"a": Box[int]{value: 3}}
+m["a"].value = 30
+m["a"].value += 1
+print(m)
+let pair: (Box[int], str) = (Box[int]{value: 4}, "x")
+pair[0].value = 40
+print(pair)
+let grid: [[Item]] = [[Item{n: 1}]]
+grid[0][0].n = 10
+print(grid)
+let holder = (m, xs)
+holder[0]["a"].value = 31
+holder[1][0].value = 11
+print(m, xs)
+print(Box[int]{value: 11} in xs, Item{n: 10} in grid[0])
+print([1, 2] in [[1, 2], [3]])
+let f = fn() -> int = 7
+print(f in [f], (fn() -> int = 7) in [f])

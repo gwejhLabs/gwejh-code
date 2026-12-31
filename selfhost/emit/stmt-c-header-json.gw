@@ -1,11 +1,10 @@
 // JSON value type and builtins for the emitted C runtime.
 // Kind codes match native: 0 null, 1 bool, 2 int, 3 float,
 // 4 str, 5 array, 6 object.
-fn c_header_json() -> str {
+fn c_header_json(ctx: EmitCtx) -> str {
     let out = ""
     out = out +
-        "typedef struct GwJson GwJson;\n" +
-        "typedef struct { GwJson **data; long long len; int bare; } GwArrJson;\n" +
+        "typedef struct GwArrJson { GwJson **data; long long len; int bare; } GwArrJson;\n" +
         "typedef struct GwMapJsonS { const char **keys; GwJson **vals;\n" +
         "    long long len; long long cap; long long *slots;\n" +
         "    long long slot_cap; int bare; } *GwMapJson;\n" +
@@ -400,7 +399,7 @@ fn c_header_json() -> str {
     // {str: Json} maps share the generic map helpers; the bare
     // flag (set on a Json record's own obj/arr, clear on user
     // containers) drives native's record-placeholder printing.
-    out = out + map_helpers("json", "GwMapJson", "GwJson *",
+    out = out + map_helpers(ctx, "", "json", "GwMapJson", "GwJson *",
         "GwArrJson")
     out = out +
         "static __attribute__((unused)) GwArrJson gw_arr_concat_json(GwArrJson a, GwArrJson b) {\n" +

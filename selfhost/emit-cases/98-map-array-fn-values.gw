@@ -1,0 +1,46 @@
+// Maps whose values are arrays (nested, record, generic
+// record, function, object, bytes, Json) or functions.
+// Function containers are called, not printed: native prints
+// a process address for a function value in a container.
+let nested: {str: [[int]]} = {"a": [[1, 2], [3]], "b": []}
+print(nested, nested["a"][1][0], len(nested))
+print(map_values(nested))
+print(nested == {"a": [[1, 2], [3]], "b": []})
+record Item { n: int }
+let items: {str: [Item]} = {"a": [Item{n: 1}, Item{n: 2}]}
+print(items, items["a"][1].n)
+items["a"][0].n = 10
+print(items)
+record Box[T] { value: T }
+let boxes: {str: [Box[int]]} = {"a": [Box[int]{value: 4}]}
+print(boxes, boxes["a"][0].value)
+boxes["a"][0].value = 40
+print(boxes, map_values(boxes))
+let handlers: {str: [fn() -> int]} =
+    {"a": [fn() -> int = 7, fn() -> int = 8]}
+print(len(handlers), len(handlers["a"]), handlers["a"][0](),
+    handlers["a"][1]())
+print(map_values(handlers)[0][1]())
+let merged = map_merge(handlers, {"b": [fn() -> int = 9]})
+print(len(merged), merged["b"][0]())
+let single: {str: fn() -> int} = {"a": fn() -> int = 11}
+print(single["a"](), len(single), map_has(single, "a"))
+print(map_values(single)[0]())
+record Animal { label: str }
+record Dog extends Animal { breed: str }
+let dogs: {str: [Dog]} =
+    {"a": [Dog{label: "rex", breed: "mix"}]}
+print(dogs, dogs["a"][0].label, dogs["a"][0].breed)
+print(str(dogs))
+let raw: {str: [bytes]} = {"a": [bytes("hi")]}
+print(raw, len(raw["a"][0]))
+let docs: {str: [Json]} = {"a": [json_parse("1")[0]]}
+print(docs, len(docs["a"]))
+let opt_rows: {str: [Box[int]]?} =
+    {"a": [Box[int]{value: 1}], "b": none}
+print(opt_rows, len(opt_rows))
+let results: [Box[int]!] = [ok(Box[int]{value: 1})]
+print(results)
+let result_map: {str: Box[int]!} =
+    {"a": ok(Box[int]{value: 2})}
+print(result_map)

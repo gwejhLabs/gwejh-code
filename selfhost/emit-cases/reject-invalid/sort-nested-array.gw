@@ -1,0 +1,4 @@
+// Native sort only orders scalar and enum arrays; the emitter
+// rejects a nested array clearly instead of naming a sort
+// helper that does not exist.
+print(sort([[2], [1]]))

@@ -185,10 +185,87 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
             }
         }
         for name in ctx.decl_order {
+            let ty = c_type(name, ctx)
+            out = out + "static int GwEq_" + name + "(" + ty +
+                "a, " + ty + "b);\n" +
+                "static int GwEq_" + name + "_d(" + ty + "a, " +
+                ty + "b, long long depth);\n" +
+                "static void GwPrint_" + name + "(" + ty +
+                "obj);\n" +
+                "static void GwPrint_" + name + "_d(" + ty +
+                "obj, long long depth);\n" +
+                "static const char *GwStr_" + name + "(" + ty +
+                "obj);\n" +
+                "static const char *GwStr_" + name + "_d(" + ty +
+                "obj, long long depth);\n" +
+                "static int GwEqArr_" + name +
+                "(GwArrO a, GwArrO b);\n" +
+                "static int GwEqArr_" + name +
+                "_d(GwArrO a, GwArrO b, long long depth);\n" +
+                "static void GwPrintArr_" + name +
+                "(GwArrO a);\n" +
+                "static void GwPrintArr_" + name +
+                "_d(GwArrO a, long long depth);\n" +
+                "static const char *GwStrArr_" + name +
+                "(GwArrO a);\n" +
+                "static const char *GwStrArr_" + name +
+                "_d(GwArrO a, long long depth);\n"
+        }
+        for name in ctx.decl_order {
             out = out + "typedef struct GwMapObj_" + name +
                 " { const char **keys; " + c_type(name, ctx) +
                 "*vals; long long len; long long cap; long long *slots; long long slot_cap; } *GwMapObj_" +
                 name + ";\n"
+        }
+    }
+    // Forward declarations for the container typedef order:
+    // generic records, their optionals, tuples, optional
+    // functions, and boxed optionals are named here so array,
+    // map, closure, and environment typedefs in type_header can
+    // hold pointers to them (or function pointers taking them by
+    // value) before their complete typedefs are ordered after
+    // the generic record typedefs. Helper prototypes follow the
+    // same rule for the helpers that take them by value.
+    out = out + "typedef struct GwJson GwJson;\n" +
+        "typedef struct GwArrJson GwArrJson;\n"
+    for key in ctx.mono.queue {
+        let parts = split(key, "|")
+        if parts[0] != "record" { continue }
+        let ty = parts[1] + "[" + join(split(parts[2], ";"), ",") + "]"
+        let name = c_record_name(ty)
+        let ptr_name = c_type(ty, ctx)
+        let m = mangle_type(ty)
+        out = out + "typedef struct " + name + " " + name + ";\n"
+        out = out + "static void gw_print_rec_" + m + "(" + ptr_name +
+            " v);\nstatic int gw_eq_rec_" + m + "(" + ptr_name +
+            " a, " + ptr_name + " b);\nstatic int gw_eq_rec_" + m +
+            "_d(" + ptr_name + " a, " + ptr_name +
+            " b, long long depth);\n" +
+            "static const char *gw_str_rec_" + m + "(" + ptr_name +
+            " v, long long depth);\n"
+    }
+    for ty in ctx.info.opt_record_types {
+        out = out + "typedef struct GwOptRec_" +
+            mangle_type(optional_base(ty)) + " GwOptRec_" +
+            mangle_type(optional_base(ty)) + ";\n"
+    }
+    for ty in ctx.info.tuple_types {
+        let name = tuple_c_name(ty)
+        out = out + "typedef struct " + name + " " + name + ";\n"
+        out = out + "static const char *gw_str_" + name + "(" + name +
+            " v);\nstatic const char *gw_str_" + name + "_d(" +
+            name + " v, long long depth);\n" +
+            "static int gw_eq_" + name + "(" + name + " a, " + name +
+            " b);\n"
+    }
+    for ty in ctx.info.opt_fn_types {
+        if is_optional_fn_type(ty) {
+            out = out + "typedef struct GwOptFn_" +
+                type_mangle(optional_base(ty)) + " GwOptFn_" +
+                type_mangle(optional_base(ty)) + ";\n"
+        } else if is_boxed_optional_type(ty, ctx) {
+            out = out + "typedef struct GwOpt_" + type_mangle(ty) +
+                " GwOpt_" + type_mangle(ty) + ";\n"
         }
     }
     // Exception payloads: setjmp frame stack. Tag 1=int/enum,

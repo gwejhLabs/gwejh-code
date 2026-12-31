@@ -118,25 +118,25 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    gw_print_s(q->items);\n" +
         "    printf(\", head: %lld}\", q->head);\n" +
         "}\n"
-    out = out + map_helpers("i", "GwMapI", "long long", "GwArrI")
-    out = out + map_helpers("s", "GwMapS", "const char *", "GwArrS")
-    out = out + map_helpers("b", "GwMapB", "int", "GwArrB")
-    out = out + map_helpers("f", "GwMapF", "double", "GwArrF")
-    out = out + map_helpers("opt_i", "GwMapOptI", "GwOptI",
+    out = out + map_helpers(ctx, "", "i", "GwMapI", "long long", "GwArrI")
+    out = out + map_helpers(ctx, "", "s", "GwMapS", "const char *", "GwArrS")
+    out = out + map_helpers(ctx, "", "b", "GwMapB", "int", "GwArrB")
+    out = out + map_helpers(ctx, "", "f", "GwMapF", "double", "GwArrF")
+    out = out + map_helpers(ctx, "", "opt_i", "GwMapOptI", "GwOptI",
         c_type("[int?]", ctx))
-    out = out + map_helpers("opt_s", "GwMapOptS", "const char *",
+    out = out + map_helpers(ctx, "", "opt_s", "GwMapOptS", "const char *",
         c_type("[str?]", ctx))
-    out = out + map_helpers("opt_b", "GwMapOptB", "GwOptB",
+    out = out + map_helpers(ctx, "", "opt_b", "GwMapOptB", "GwOptB",
         c_type("[bool?]", ctx))
-    out = out + map_helpers("opt_f", "GwMapOptF", "GwOptF",
+    out = out + map_helpers(ctx, "", "opt_f", "GwMapOptF", "GwOptF",
         c_type("[float?]", ctx))
-    out = out + map_helpers("res_i", "GwMapResI", "GwRes",
+    out = out + map_helpers(ctx, "", "res_i", "GwMapResI", "GwRes",
         c_type("[int!]", ctx))
-    out = out + map_helpers("res_s", "GwMapResS", "GwRes",
+    out = out + map_helpers(ctx, "", "res_s", "GwMapResS", "GwRes",
         c_type("[str!]", ctx))
-    out = out + map_helpers("res_b", "GwMapResB", "GwRes",
+    out = out + map_helpers(ctx, "", "res_b", "GwMapResB", "GwRes",
         c_type("[bool!]", ctx))
-    out = out + map_helpers("res_f", "GwMapResF", "GwRes",
+    out = out + map_helpers(ctx, "", "res_f", "GwMapResF", "GwRes",
         c_type("[float!]", ctx))
     for base in ["int", "str", "bool", "float"] {
         let letter = base == "int" ? "i" : base == "str" ? "s" :
@@ -146,12 +146,12 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
             " { const char **keys; " + c_type(arr_ty, ctx) +
             " *vals; long long len; long long cap; long long *slots; long long slot_cap; } " +
             "*GwMapArr_opt_" + letter + ";\n"
-        out = out + map_helpers("arr_opt_" + letter,
+        out = out + map_helpers(ctx, "", "arr_opt_" + letter,
             "GwMapArr_opt_" + letter, c_type(arr_ty, ctx),
             c_type("[" + arr_ty + "]", ctx))
     }
     out = out + "typedef struct GwMapBytes { const char **keys; GwBytes *vals; long long len; long long cap; long long *slots; long long slot_cap; } *GwMapBytes;\n"
-    out = out + map_helpers("bytes", "GwMapBytes", "GwBytes", "GwArrBytes")
+    out = out + map_helpers(ctx, "", "bytes", "GwMapBytes", "GwBytes", "GwArrBytes")
     out = out + "static __attribute__((unused)) long long gw_sum_i(GwArrI a) {\n" +
         "    long long t = 0;\n" +
         "    for (long long i = 0; i < a.len; i++) t = gw_iadd(t, a.data[i]);\n" +
@@ -655,6 +655,6 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    return r;\n}\n"
     out = out + c_header_tcp()
     out = out + c_header_enc()
-    out = out + c_header_json()
+    out = out + c_header_json(ctx)
     return out
 }

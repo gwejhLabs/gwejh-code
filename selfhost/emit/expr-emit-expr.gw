@@ -153,19 +153,8 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
         let arr_tmp = fresh(ctx, "arr")
         let idx_tmp = fresh(ctx, "i")
         let found_tmp = fresh(ctx, "found")
-        let cmp = ""
-        if elem == "str" {
-            cmp = "gw_str_eq(" + val_tmp + ", " + arr_tmp + ".data[" +
-                idx_tmp + "])"
-        } else if is_record_type(elem, ctx) {
-            cmp = "gw_eq_rec_" + elem + "(" + val_tmp + ", " + arr_tmp +
-                ".data[" + idx_tmp + "])"
-        } else if is_map_type(elem) {
-            cmp = "gw_map_eq_" + map_suffix(elem, ctx) + "(" + val_tmp +
-                ", " + arr_tmp + ".data[" + idx_tmp + "])"
-        } else {
-            cmp = val_tmp + " == " + arr_tmp + ".data[" + idx_tmp + "]"
-        }
+        let cmp = eq_code_in(elem, val_tmp,
+            arr_tmp + ".data[" + idx_tmp + "]", true, ctx)
         return "({ " + decl_of(lt, val_tmp, ctx) + " = " +
             (l0 == "" ? emit_expr_want(left, ctx, lt) : l0) + "; " +
             decl_of(rt, arr_tmp, ctx) + " = " +
@@ -204,9 +193,6 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
         }
         if !kind_fits(ty, left, ctx) || !kind_fits(ty, right, ctx) {
             return emit_fail("perbandingan " + lt + " with " + rt)
-        }
-        if is_array_type(ty) && is_fn_type(elem_type(ty)) {
-            return emit_fail("perbandingan type " + ty)
         }
         register_type(ctx, ty)
         let a = l0 == "" ? emit_expr_want(left, ctx, ty) : l0

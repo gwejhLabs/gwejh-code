@@ -12,7 +12,10 @@
 # data-race error), channels of any supported element type
 # (bool/float/void/boxed included), futures and channels
 # inside record fields and nested containers, maps of
-# optional functions,
+# optional functions, generic records inside arrays, tuples,
+# maps, and fn types, nested arrays of records, maps of
+# nested/record/generic/function arrays and of functions,
+# recursive generic records,
 # float match, throw/catch of any supported payload type
 # (boxed included), generic tuple/fn-type/
 # method-type/default/optional-record patterns, maps of optional

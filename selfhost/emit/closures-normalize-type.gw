@@ -491,9 +491,9 @@ fn eq_code_in(ty: str, a: str, b: str, in_container: bool,
         is_map_type(ty) {
         return "(" + eq_field_code(a, b, ty, ctx) + ")"
     }
-    if is_array_type(ty) && supported_type(ty, ctx) &&
-        !is_fn_type(elem_type(ty)) {
-        return "gw_eq_" + arr_suffix(ty, ctx) + "(" + a + ", " + b + ")"
+    if is_array_type(ty) && supported_type(ty, ctx) {
+        return "gw_eq_" + arr_helper_suffix(ty, ctx) + "(" + a +
+            ", " + b + ")"
     }
     if is_tuple_type(ty) && supported_type(ty, ctx) {
         if in_container {
@@ -508,6 +508,240 @@ fn eq_code_in(ty: str, a: str, b: str, in_container: bool,
         return "(" + join(parts, " && ") + ")"
     }
     return emit_fail("perbandingan type " + ty)
+}
+
+// Depth-aware variants for generated helpers that already carry
+// a C `depth` variable (generic/plain record helpers, nested
+// array helpers): a recursive value reached through a container
+// truncates or fails equality at the same depth as native,
+// instead of restarting at depth 0 on every level. The depth
+// argument names the C expression for the parent value's depth;
+// every record, container, optional, tuple, and result level
+// adds one, matching native counting.
+fn eq_code_depth(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
+    return eq_code_depth_at(ty, a, b, ctx, "depth")
+}
+
+fn eq_code_depth_at(ty: str, a: str, b: str, ctx: EmitCtx,
+    depth: str) -> str {
+    let next = "(" + depth + " + 1)"
+    if is_generic_record_type(ty) {
+        return "gw_eq_rec_" + mangle_type(ty) + "_d(" + a + ", " +
+            b + ", " + next + ")"
+    }
+    if is_record_type(ty, ctx) {
+        return "gw_eq_rec_" + ty + "_d(" + a + ", " + b +
+            ", " + next + ")"
+    }
+    if is_object_type(ty, ctx) {
+        return "GwEq_" + ty + "_d(" + a + ", " + b +
+            ", " + next + ")"
+    }
+    if is_array_type(ty) && is_object_type(elem_type(ty), ctx) {
+        return "GwEqArr_" + elem_type(ty) + "_d(" + a + ", " + b +
+            ", " + next + ")"
+    }
+    if is_map_type(ty) && supported_type(ty, ctx) {
+        return "gw_map_eq_" + map_suffix(ty, ctx) + "_d(" + a +
+            ", " + b + ", " + next + ")"
+    }
+    if is_array_type(ty) && is_record_type(elem_type(ty), ctx) {
+        return "gw_eq_arr_" + elem_type(ty) + "_d(" + a + ", " +
+            b + ", " + next + ")"
+    }
+    if is_array_type(ty) &&
+        (is_fn_array_type(ty, ctx) || is_map_type(elem_type(ty))) {
+        return "gw_eq_" + arr_helper_suffix(ty, ctx) + "_d(" + a +
+            ", " + b + ", " + next + ")"
+    }
+    if is_any_optional_type(ty, ctx) {
+        return "(((" + optional_has_code(ty, a, ctx) + ") == (" +
+            optional_has_code(ty, b, ctx) + ")) && (!(" +
+            optional_has_code(ty, a, ctx) + ") || " +
+            eq_code_depth_at(optional_base(ty),
+                optional_val_code(ty, a, ctx),
+                optional_val_code(ty, b, ctx), ctx, next) + "))"
+    }
+    if is_result_type(ty) {
+        return "(((" + result_ok_code(ty, a) + ") == (" +
+            result_ok_code(ty, b) + ")) ? (" +
+            result_ok_code(ty, a) + " ? " +
+            eq_code_depth_at(result_ok_type(ty),
+                result_val_code(ty, a, false, ctx),
+                result_val_code(ty, b, false, ctx), ctx, next) +
+            " : " +
+            eq_code_depth_at(result_err_type(ty),
+                result_val_code(ty, a, true, ctx),
+                result_val_code(ty, b, true, ctx), ctx, next) +
+            ") : 0)"
+    }
+    if is_tuple_type(ty) && supported_type(ty, ctx) {
+        return "(" + a + "._gw_id == " + b + "._gw_id)"
+    }
+    return eq_code_in(ty, a, b, true, ctx)
+}
+
+fn str_code_depth(ty: str, expr: str, in_container: bool,
+    ctx: EmitCtx) -> str {
+    return str_code_depth_at(ty, expr, in_container, ctx, "depth")
+}
+
+fn str_code_depth_at(ty: str, expr: str, in_container: bool,
+    ctx: EmitCtx, depth: str) -> str {
+    let next = "(" + depth + " + 1)"
+    if is_generic_record_type(ty) && supported_type(ty, ctx) {
+        return "gw_str_rec_" + mangle_type(ty) + "(" + expr +
+            ", " + next + ")"
+    }
+    if is_record_type(ty, ctx) {
+        return "gw_str_rec_" + ty + "(" + expr + ", " + next + ")"
+    }
+    if is_object_type(ty, ctx) {
+        return "GwStr_" + ty + "_d(" + expr + ", " + next + ")"
+    }
+    if is_array_type(ty) && is_object_type(elem_type(ty), ctx) {
+        return "GwStrArr_" + elem_type(ty) + "_d(" + expr +
+            ", " + next + ")"
+    }
+    if is_map_type(ty) && supported_type(ty, ctx) {
+        return "gw_map_str_" + map_suffix(ty, ctx) + "_d(" + expr +
+            ", " + next + ")"
+    }
+    if is_array_type(ty) && is_record_type(elem_type(ty), ctx) {
+        return "gw_str_arr_" + elem_type(ty) + "(" + expr +
+            ", " + next + ")"
+    }
+    if is_array_type(ty) &&
+        (is_fn_array_type(ty, ctx) || is_map_type(elem_type(ty))) {
+        return "gw_str_arr_" + arr_helper_suffix(ty, ctx) +
+            "_d(" + expr + ", " + next + ")"
+    }
+    if is_any_optional_type(ty, ctx) {
+        let has = optional_has_code(ty, expr, ctx)
+        let val = optional_val_code(ty, expr, ctx)
+        let inner = str_code_depth_at(optional_base(ty), val,
+            in_container || is_tuple_type(optional_base(ty)) ||
+            is_result_type(optional_base(ty)) ||
+            is_any_optional_type(optional_base(ty), ctx), ctx, next)
+        if in_container {
+            return "((" + has + ") ? gw_concat(\"[\", " +
+                "gw_concat(" + inner + ", \"]\")) : \"[]\")"
+        }
+        return "((" + has + ") ? gw_concat(\"some(\", " +
+            "gw_concat(" + inner + ", \")\")) : \"none\")"
+    }
+    if is_tuple_type(ty) && supported_type(ty, ctx) {
+        if in_container { return "\"record\"" }
+        let out = "\"(\""
+        let elems = tuple_elems(ty)
+        for i in range(len(elems)) {
+            if i > 0 {
+                out = "gw_concat(" + out + ", \", \")"
+            }
+            out = "gw_concat(" + out + ", " +
+                str_code_depth_at(elems[i], expr + ".f" + str(i),
+                    true, ctx, next) + ")"
+        }
+        return "gw_concat(" + out + ", \")\")"
+    }
+    if is_result_type(ty) {
+        let ok_text = str_code_depth_at(result_ok_type(ty),
+            result_val_code(ty, expr, false, ctx), true, ctx, next)
+        let err_text = str_code_depth_at(result_err_type(ty),
+            result_val_code(ty, expr, true, ctx), true, ctx, next)
+        if in_container {
+            return "((" + result_ok_code(ty, expr) +
+                ") ? gw_concat(\"[\", gw_concat(" + ok_text +
+                ", \"]\")) : gw_concat(\"[\", gw_concat(" +
+                err_text + ", gw_concat(\", \", gw_concat(" +
+                err_text + ", \"]\")))))"
+        }
+        return "((" + result_ok_code(ty, expr) +
+            ") ? gw_concat(\"ok(\", gw_concat(" + ok_text +
+            ", \")\")) : gw_concat(\"err(\", gw_concat(" +
+            err_text + ", \")\")))"
+    }
+    return str_expr_code_in(ty, expr, in_container, ctx)
+}
+
+fn print_code_depth(ty: str, expr: str, in_container: bool,
+    ctx: EmitCtx) -> str {
+    return print_code_depth_at(ty, expr, in_container, ctx, "depth")
+}
+
+fn print_code_depth_at(ty: str, expr: str, in_container: bool,
+    ctx: EmitCtx, depth: str) -> str {
+    let next = "(" + depth + " + 1)"
+    if is_generic_record_type(ty) || is_record_type(ty, ctx) ||
+        is_object_type(ty, ctx) || is_map_type(ty) ||
+        (is_array_type(ty) &&
+         (is_record_type(elem_type(ty), ctx) ||
+          is_object_type(elem_type(ty), ctx) ||
+          is_fn_array_type(ty, ctx) ||
+          is_map_type(elem_type(ty)))) {
+        return "gw_print_str(" +
+            str_code_depth_at(ty, expr, in_container, ctx, depth) +
+            "); "
+    }
+    if is_any_optional_type(ty, ctx) {
+        let has = optional_has_code(ty, expr, ctx)
+        let val = optional_val_code(ty, expr, ctx)
+        if in_container {
+            return "if (" + has + ") { printf(\"[\"); " +
+                print_code_depth_at(optional_base(ty), val, true,
+                    ctx, next) +
+                "printf(\"]\"); } else { printf(\"[]\"); } "
+        }
+        return "if (" + has + ") { printf(\"some(\"); " +
+            print_code_depth_at(optional_base(ty), val,
+                is_tuple_type(optional_base(ty)) ||
+                is_result_type(optional_base(ty)) ||
+                is_any_optional_type(optional_base(ty), ctx), ctx,
+                next) +
+            "printf(\")\"); } else { printf(\"none\"); } "
+    }
+    if is_tuple_type(ty) && supported_type(ty, ctx) {
+        if in_container {
+            return "(void)" + expr + "; printf(\"record\"); "
+        }
+        let out = "printf(\"(\"); "
+        let elems = tuple_elems(ty)
+        for i in range(len(elems)) {
+            if i > 0 { out = out + "printf(\", \"); " }
+            out = out + print_code_depth_at(elems[i],
+                expr + ".f" + str(i), true, ctx, next)
+        }
+        return out + "printf(\")\"); "
+    }
+    if is_result_type(ty) {
+        if in_container {
+            return "if (" + result_ok_code(ty, expr) +
+                ") { printf(\"[\"); " +
+                print_code_depth_at(result_ok_type(ty),
+                    result_val_code(ty, expr, false, ctx), true,
+                    ctx, next) +
+                "printf(\"]\"); } else { printf(\"[\"); " +
+                print_code_depth_at(result_err_type(ty),
+                    result_val_code(ty, expr, true, ctx), true,
+                    ctx, next) +
+                "printf(\", \"); " +
+                print_code_depth_at(result_err_type(ty),
+                    result_val_code(ty, expr, true, ctx), true,
+                    ctx, next) +
+                "printf(\"]\"); } "
+        }
+        return "if (" + result_ok_code(ty, expr) +
+            ") { printf(\"ok(\"); " +
+            print_code_depth_at(result_ok_type(ty),
+                result_val_code(ty, expr, false, ctx), true, ctx,
+                next) +
+            "printf(\")\"); } else { printf(\"err(\"); " +
+            print_code_depth_at(result_err_type(ty),
+                result_val_code(ty, expr, true, ctx), true, ctx,
+                next) +
+            "printf(\")\"); } "
+    }
+    return print_code_in(ty, expr, in_container, ctx)
 }
 
 fn none_code(ty: str, ctx: EmitCtx) -> str {

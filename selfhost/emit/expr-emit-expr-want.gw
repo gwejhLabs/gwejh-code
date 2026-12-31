@@ -362,9 +362,12 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             collect_signature(ctx, result_ty)
             let tmp = fresh(ctx, "t")
             return "({ " + decl_of(bt, tmp, ctx) + " = " +
-                emit_expr_want(node.kids[0], ctx, bt) + "; " + tmp +
-                ".has ? " +
-                wrap_optional_code(result_ty, tmp + ".val." + fname,
+                emit_expr_want(node.kids[0], ctx, bt) + "; " +
+                optional_has_code(bt, tmp, ctx) + " ? " +
+                wrap_optional_code(result_ty,
+                    optional_val_code(bt, tmp, ctx) +
+                    (is_recursive_generic_record_type(rec, ctx) ?
+                        "->" : ".") + fname,
                     ctx) +
                 " : " + none_code(result_ty, ctx) + "; })"
         }
@@ -473,7 +476,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
             }
         }
         let tmp = fresh(ctx, "t")
-        let parts = [tmp + ".val"]
+        let parts = [optional_val_code(bt, tmp, ctx)]
         let prefix = ""
         for i in range(1, fixed) {
             if !kind_fits(wants[i], full[i], ctx) {
@@ -499,8 +502,8 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         let call = inst_name + "(" + join(parts, ", ") + ")"
         return "({ " + decl_of(bt, tmp, ctx) + " = " +
-            emit_expr_want(node.kids[0], ctx, bt) + "; " + tmp +
-            ".has ? ({ " + prefix +
+            emit_expr_want(node.kids[0], ctx, bt) + "; " +
+            optional_has_code(bt, tmp, ctx) + " ? ({ " + prefix +
             wrap_optional_code(result_ty, call, ctx) + "; }) : " +
             none_code(result_ty, ctx) + "; })"
     }
@@ -858,7 +861,11 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         let subst = zip_subst(params, args)
         let provided: {str: str} = {}
         let tmp = fresh(ctx, "r")
-        let out = "({ " + decl_of(ty, tmp, ctx) + "; "
+        let recursive = is_recursive_generic_record_type(ty, ctx)
+        let sep = recursive ? "->" : "."
+        let out = "({ " + decl_of(ty, tmp, ctx) +
+            (recursive ? " = malloc(sizeof(" + c_record_name(ty) +
+                ")); " : "; ")
         for kid in node.kids {
             let field = node_rest(kid)
             let pattern = field_pattern(ctx.mono.record_sigs[base],
@@ -881,7 +888,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
                 return emit_fail("field " + base + "." + field +
                     " needs " + field_ty)
             }
-            out = out + tmp + "." + field + " = " +
+            out = out + tmp + sep + field + " = " +
                 emit_expr_want(kid.kids[0], ctx, field_ty) + "; "
         }
         let specs = split(split(ctx.mono.record_sigs[base], "|")[1],
@@ -918,8 +925,10 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         register_record_type(ctx.mono, rt)
         register_record_type(ctx.mono, field_ty)
         let tmp = fresh(ctx, "r")
+        let sep = is_recursive_generic_record_type(rt, ctx) ?
+            "->" : "."
         return "({ " + decl_of(rt, tmp, ctx) + " = " +
-            emit_expr_want(node.kids[0], ctx, rt) + "; " + tmp + "." +
+            emit_expr_want(node.kids[0], ctx, rt) + "; " + tmp + sep +
             node_rest(node) + "; })"
     }
     if node.kind == "await" {

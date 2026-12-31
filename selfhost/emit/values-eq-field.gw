@@ -27,7 +27,7 @@ fn eq_field(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
             ", " + b + ", depth + 1)) return 0; "
     }
     if !is_array_type(ty) {
-        return "if (!" + eq_code_in(ty, a, b, true, ctx) +
+        return "if (!" + eq_code_depth(ty, a, b, ctx) +
             ") return 0; "
     }
     let elem = elem_type(ty)
@@ -35,11 +35,12 @@ fn eq_field(ty: str, a: str, b: str, ctx: EmitCtx) -> str {
         return "{ if (" + a + ".len != " + b + ".len) return 0; " +
             "for (long long i = 0; i < " + a + ".len; i++) " +
             "if (!gw_eq_rec_" + elem + "_d(" + a + ".data[i], " + b +
-            ".data[i], depth + 1)) return 0; } "
+            ".data[i], depth + 2)) return 0; } "
     }
-    if is_map_type(elem) && supported_type(ty, ctx) {
-        return "if (!gw_eq_" + arr_suffix(ty, ctx) + "_d(" + a +
-            ", " + b + ", depth + 1)) return 0; "
+    if (is_map_type(elem) || is_fn_array_type(ty, ctx)) &&
+        supported_type(ty, ctx) {
+        return "if (!gw_eq_" + arr_helper_suffix(ty, ctx) +
+            "_d(" + a + ", " + b + ", depth + 1)) return 0; "
     }
     return "if (!gw_eq_" + arr_suffix(ty, ctx) + "(" + a + ", " + b +
         ")) return 0; "
@@ -143,7 +144,7 @@ fn record_c(ctx: EmitCtx, names: [str]) -> str {
             "    }\n    gw_buf_puts(&b, \"]\");\n    return gw_str_finish(b.data, (long long)b.len);\n}\n"
         out = out + arr_helpers("arr_" + name, "GwArrRec_" + name,
             "GwRec_" + name + " *")
-        out = out + map_helpers("rec_" + name, "GwMapRec_" + name,
+        out = out + map_helpers(ctx, "", "rec_" + name, "GwMapRec_" + name,
             "GwRec_" + name + " *", "GwArrRec_" + name)
     }
     return out
@@ -232,7 +233,8 @@ fn check_default_literal(node: Node, ctx: EmitCtx, label: str) -> bool {
 // merge puts the left map then the right one into a fresh
 // table. A NULL map (only from the default return of a map
 // function) reads as empty.
-fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
+fn map_helpers(ctx: EmitCtx, gw_val_ty: str, sfx: str,
+    map_ty: str, val_ty: str, arr_ty: str) -> str {
     let out = ""
     let bare_init = sfx == "json" ? "m->bare = 0; " : ""
     out = out + "static __attribute__((unused)) " + map_ty + " gw_map_new_" + sfx +
@@ -363,11 +365,22 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
             "(a->vals[i].has && (a->vals[i].val.fn != " +
             "b->vals[j].val.fn || a->vals[i].val.env != " +
             "b->vals[j].val.env)))"
+    } else if starts_with(sfx, "optgenptr_") {
+        val_neq = "((a->vals[i] == NULL) != " +
+            "(b->vals[j] == NULL) || (a->vals[i] && " +
+            "!gw_eq_rec_" + substr(sfx, 10, len(sfx)) +
+            "_d(a->vals[i], b->vals[j], depth + 2)))"
     } else if starts_with(sfx, "optgen_") {
         val_neq = "(a->vals[i].has != b->vals[j].has || " +
             "(a->vals[i].has && !gw_eq_rec_" +
             substr(sfx, 7, len(sfx)) +
-            "(a->vals[i].val, b->vals[j].val)))"
+            "_d(a->vals[i].val, b->vals[j].val, depth + 2)))"
+    } else if starts_with(sfx, "gen_") {
+        val_neq = "!gw_eq_rec_" + substr(sfx, 4, len(sfx)) +
+            "_d(a->vals[i], b->vals[j], depth + 1)"
+    } else if starts_with(sfx, "optval_") {
+        val_neq = "!(" + eq_code_depth(gw_val_ty, "a->vals[i]",
+            "b->vals[j]", ctx) + ")"
     } else if starts_with(sfx, "optasync_") {
         val_neq = "a->vals[i] != b->vals[j]"
     } else if starts_with(sfx, "tup_") {
@@ -392,9 +405,26 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
             letter == "b" ? "bool" : "float"
         val_neq = "!gw_eq_" + type_mangle("[" + base + "?]") +
             "(a->vals[i], b->vals[j])"
+    } else if starts_with(sfx, "arr_arr_") {
+        val_neq = "!gw_eq_arr_" + substr(sfx, 8, len(sfx)) +
+            "_d(a->vals[i], b->vals[j], depth + 1)"
+    } else if starts_with(sfx, "arr_obj_") {
+        val_neq = "!GwEqArr_" + substr(sfx, 8, len(sfx)) +
+            "_d(a->vals[i], b->vals[j], depth + 1)"
+    } else if sfx == "arr_bytes" {
+        val_neq = "!gw_eq_bytes(a->vals[i], b->vals[j])"
+    } else if sfx == "arr_json" {
+        val_neq = "!gw_eq_json(a->vals[i], b->vals[j])"
     } else if starts_with(sfx, "arr_") {
-        val_neq = "!gw_eq_" + substr(sfx, 4, len(sfx)) +
-            "(a->vals[i], b->vals[j])"
+        let rest = substr(sfx, 4, len(sfx))
+        if rest == "i" || rest == "s" || rest == "b" ||
+            rest == "f" {
+            val_neq = "!gw_eq_" + rest +
+                "(a->vals[i], b->vals[j])"
+        } else {
+            val_neq = "!gw_eq_" + rest +
+                "_d(a->vals[i], b->vals[j], depth + 1)"
+        }
     } else if sfx == "json" {
         val_neq = "!gw_json_eq(a->vals[i], b->vals[j])"
     } else if sfx == "bytes" {
@@ -439,13 +469,18 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
             "(m->vals[i], depth + 1)"
     } else if starts_with(sfx, "obj_") {
         print_val = "GwPrint_" + substr(sfx, 4, len(sfx)) +
-            "(m->vals[i]);"
+            "_d(m->vals[i], depth + 1);"
         text_val = "GwStr_" + substr(sfx, 4, len(sfx)) +
-            "(m->vals[i])"
+            "_d(m->vals[i], depth + 1)"
     } else if starts_with(sfx, "fut_") ||
         starts_with(sfx, "chan_") {
         print_val = "printf(\"record\");"
         text_val = "\"record\""
+    } else if starts_with(sfx, "optval_") {
+        print_val = print_code_depth(gw_val_ty, "m->vals[i]",
+            true, ctx) + ";"
+        text_val = str_code_depth(gw_val_ty, "m->vals[i]", true,
+            ctx)
     } else if starts_with(sfx, "optasync_") {
         print_val = "if (m->vals[i]) printf(\"[record]\"); " +
             "else printf(\"[]\");"
@@ -489,10 +524,10 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
     } else if starts_with(sfx, "optrec_") {
         print_val = "if (m->vals[i]) { printf(\"[\"); " +
             "gw_print_str(gw_str_rec_" + substr(sfx, 7, len(sfx)) +
-            "(m->vals[i], depth + 1)); printf(\"]\"); } else printf(\"[]\");"
+            "(m->vals[i], depth + 2)); printf(\"]\"); } else printf(\"[]\");"
         text_val = "m->vals[i] ? gw_concat(\"[\", " +
             "gw_concat(gw_str_rec_" + substr(sfx, 7, len(sfx)) +
-            "(m->vals[i], depth + 1), \"]\")) : \"[]\""
+            "(m->vals[i], depth + 2), \"]\")) : \"[]\""
     } else if starts_with(sfx, "tup_") {
         // A tuple inside a container prints as record.
         print_val = "printf(\"record\");"
@@ -511,14 +546,28 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
         print_val = "if (m->vals[i].has) printf(\"[<fn>]\"); " +
             "else printf(\"[]\");"
         text_val = "m->vals[i].has ? \"[<fn>]\" : \"[]\""
+    } else if starts_with(sfx, "optgenptr_") {
+        print_val = "if (m->vals[i]) { printf(\"[\"); " +
+            "gw_print_str(gw_str_rec_" + substr(sfx, 10, len(sfx)) +
+            "(m->vals[i], depth + 2)); printf(\"]\"); } " +
+            "else printf(\"[]\");"
+        text_val = "m->vals[i] ? gw_concat(\"[\", " +
+            "gw_concat(gw_str_rec_" + substr(sfx, 10, len(sfx)) +
+            "(m->vals[i], depth + 2), \"]\")) : \"[]\""
     } else if starts_with(sfx, "optgen_") {
         print_val = "if (m->vals[i].has) { printf(\"[\"); " +
-            "gw_print_rec_" + substr(sfx, 7, len(sfx)) +
-            "(m->vals[i].val); printf(\"]\"); } " +
+            "gw_print_str(gw_str_rec_" + substr(sfx, 7, len(sfx)) +
+            "(m->vals[i].val, depth + 2)); printf(\"]\"); } " +
             "else printf(\"[]\");"
         text_val = "m->vals[i].has ? gw_concat(\"[\", " +
             "gw_concat(gw_str_rec_" + substr(sfx, 7, len(sfx)) +
-            "(m->vals[i].val, depth + 1), \"]\")) : \"[]\""
+            "(m->vals[i].val, depth + 2), \"]\")) : \"[]\""
+    } else if starts_with(sfx, "gen_") {
+        print_val = "gw_print_str(gw_str_rec_" +
+            substr(sfx, 4, len(sfx)) +
+            "(m->vals[i], depth + 1));"
+        text_val = "gw_str_rec_" + substr(sfx, 4, len(sfx)) +
+            "(m->vals[i], depth + 1)"
     } else if starts_with(sfx, "opt_") {
         // Optional values print in container form: [v] or [].
         if sfx == "opt_s" {
@@ -554,11 +603,34 @@ fn map_helpers(sfx: str, map_ty: str, val_ty: str, arr_ty: str) -> str {
         let mangle = type_mangle("[" + base + "?]")
         print_val = "gw_print_" + mangle + "(m->vals[i]);"
         text_val = "gw_str_arr_" + mangle + "(m->vals[i])"
+    } else if starts_with(sfx, "arr_arr_") {
+        print_val = "gw_print_arr_" + substr(sfx, 8, len(sfx)) +
+            "_d(m->vals[i], depth + 1);"
+        text_val = "gw_str_arr_" + substr(sfx, 8, len(sfx)) +
+            "(m->vals[i], depth + 1)"
+    } else if starts_with(sfx, "arr_obj_") {
+        print_val = "GwPrintArr_" + substr(sfx, 8, len(sfx)) +
+            "_d(m->vals[i], depth + 1);"
+        text_val = "GwStrArr_" + substr(sfx, 8, len(sfx)) +
+            "_d(m->vals[i], depth + 1)"
+    } else if sfx == "arr_bytes" {
+        print_val = "gw_print_arr_bytes(m->vals[i]);"
+        text_val = "gw_str_arr_bytes(m->vals[i])"
+    } else if sfx == "arr_json" {
+        print_val = "gw_print_json(m->vals[i]);"
+        text_val = "gw_str_arr_json(m->vals[i])"
     } else if starts_with(sfx, "arr_") {
-        print_val = "gw_print_" + substr(sfx, 4, len(sfx)) +
-            "(m->vals[i]);"
-        text_val = "gw_str_arr_" + substr(sfx, 4, len(sfx)) +
-            "(m->vals[i])"
+        let rest = substr(sfx, 4, len(sfx))
+        if rest == "i" || rest == "s" || rest == "b" ||
+            rest == "f" {
+            print_val = "gw_print_" + rest + "(m->vals[i]);"
+            text_val = "gw_str_arr_" + rest + "(m->vals[i])"
+        } else {
+            print_val = "gw_print_" + rest +
+                "_d(m->vals[i], depth + 1);"
+            text_val = "gw_str_arr_" + rest +
+                "_d(m->vals[i], depth + 1)"
+        }
     } else if sfx == "json" {
         print_val = "gw_print_str(m->bare ? \"record\" : " +
             "gw_json_repr(m->vals[i]));"

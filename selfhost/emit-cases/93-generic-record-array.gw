@@ -1,0 +1,27 @@
+// Generic records inside an array: literal, index, field
+// access, append, concat, slice, reverse, equality, in,
+// array_index, first_opt, print, str, and assignment through
+// an element place.
+record Box[T] { value: T }
+let xs: [Box[int]] = [Box[int]{value: 1}, Box[int]{value: 2}]
+print(xs, xs[0].value, xs[1].value, len(xs))
+print(str(xs))
+let ys = append(xs, Box[int]{value: 3})
+print(ys, len(xs))
+print(concat(xs, ys))
+print(slice(ys, 1, 3), reverse(ys))
+print(xs == [Box[int]{value: 1}, Box[int]{value: 2}])
+print(xs == ys, Box[int]{value: 2} in xs)
+print(array_index(xs, Box[int]{value: 2}))
+print(array_index(xs, Box[int]{value: 9}))
+print(first_opt(xs), first_opt(slice(xs, 0, 0)))
+xs[0].value = 10
+xs[1].value += 5
+print(xs)
+let words: [Box[str]] = [Box[str]{value: "a"}]
+print(words, words[0].value)
+let grid: [[Box[int]]] = [xs, [Box[int]{value: 1},
+    Box[int]{value: 2}, Box[int]{value: 3}]]
+print(grid, grid[1][2].value)
+grid[0][1].value = 70
+print(grid[0], xs)
