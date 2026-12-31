@@ -60,6 +60,34 @@ for bad in 'let x = ' 'fn f(x) {}' 'if true {' 'let s = "abc' 'print(1 +)'; do
 done
 echo "selfhost parser rejects 5 broken files, same as gw ast"
 
+# Parse diagnostics: checker.gw prints the Rust line exactly
+# ("path:line:column CODE message", code-point columns), and
+# a match guard is rejected, not looped on. The timeout turns
+# a parser hang regression into a failure instead of a stall.
+for bad in \
+    'fn main() { match 1 { case 1 if true { print(1) } } }' \
+    'enum E { 1 } fn main() { print(1) }' \
+    'record P { } fn main() { print(1) }' \
+    'fn main() { print(1 @ 2) }' \
+    'print(1) fn main() { print(2) }' \
+    'fn main() { let x = }'
+do
+    printf '%s\n' "$bad" > /tmp/gw-bad.gw
+    if ./gw check /tmp/gw-bad.gw > /tmp/gw-bad-rust.txt 2>&1; then
+        echo "gw check must reject: $bad" >&2; exit 1
+    fi
+    if timeout 30 ./gw run selfhost/checker.gw -- /tmp/gw-bad.gw \
+        > /tmp/gw-bad-gw.txt 2>&1; then
+        echo "checker.gw must reject: $bad" >&2; exit 1
+    fi
+    if ! cmp -s /tmp/gw-bad-rust.txt /tmp/gw-bad-gw.txt; then
+        echo "parse diagnostic differs: $bad" >&2
+        diff -u /tmp/gw-bad-rust.txt /tmp/gw-bad-gw.txt >&2
+        exit 1
+    fi
+done
+echo "selfhost checker parse diagnostics match gw check exactly"
+
 # Checker subset: all examples, the guide, example projects, and
 # entry-level selfhost files (including checker.gw checking itself)
 # must pass both; relative imports are followed (multi-file cases

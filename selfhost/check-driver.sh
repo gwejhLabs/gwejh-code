@@ -182,6 +182,8 @@ printf 'print(1)\n' > ok.gw
 printf 'fn add(a: int, b: int = 2) -> int { return a + b }\n' > lib.gw
 printf 'fn main() { let x: int = "s" }\n' > bad.gw
 printf 'fn broken( {\n' > parsebad.gw
+printf 'fn main() { match 1 { case 1 if true { print(1) } } }\n' > guard.gw
+printf 'fn main() { print(1 @ 2) }\n' > lexbad.gw
 printf 'assert_eq(1, 1)\nprint("t")\n' > t.gw
 printf 'assert_eq(1, 2)\n' > tfail.gw
 cat > sig.gw <<'EOF'
@@ -245,6 +247,10 @@ mkdir dir.gw
 same_cmd "check ok" empty-stdin.txt check ok.gw
 same_cmd "check bad" empty-stdin.txt check bad.gw
 same_cmd "check parse error" empty-stdin.txt check parsebad.gw
+same_cmd "check match guard" empty-stdin.txt check guard.gw
+same_cmd "check --json match guard" empty-stdin.txt check --json guard.gw
+same_cmd "check lex error" empty-stdin.txt check lexbad.gw
+same_cmd "check --json lex error" empty-stdin.txt check --json lexbad.gw
 same_cmd "check missing" empty-stdin.txt check missing.gw
 same_cmd "check directory" empty-stdin.txt check dir.gw
 same_cmd "check no main" empty-stdin.txt check lib.gw
