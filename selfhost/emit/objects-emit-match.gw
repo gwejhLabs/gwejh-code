@@ -434,11 +434,11 @@ fn ffi_fields(ty: str, ctx: EmitCtx) -> [str] {
 }
 
 // Why a type cannot cross the FFI boundary by value, or "" when it
-// can: a scalar, or a plain record whose fields can all cross.
-// Object records carry a vtable pointer in this emitter and
-// generic records are monomorphised structs, so neither has the
-// plain C layout a by-value argument needs; a recursive record
-// has no finite C struct at all. A fn type is handled by the
+// can: a scalar, or a record whose fields can all cross (the
+// GwFfi_ twin carries the plain C layout; the record itself is
+// a heap pointer on the Gwejh side). A recursive generic
+// record is rejected here even though its pointer struct is
+// finite, matching native. A fn type is handled by the
 // caller, as a callback parameter only.
 fn ffi_type_error(ty: str, ctx: EmitCtx, seen: [str]) -> str {
     if is_ffi_scalar(ty) { return "" }

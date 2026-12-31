@@ -141,11 +141,10 @@ fn nested_helper_protos(elem: str, ctx: EmitCtx) -> str {
 // functions, nested arrays, tuples, futures, channels,
 // optionals, results, generic records, or maps. The typedef
 // only holds a pointer to the element, so it can live in the C
-// header naming a forward-declared generic record; the helper
-// definitions copy elements by value, so when the element
-// needs the complete generic record they are deferred to
-// container_late_helpers, after the generic record typedefs,
-// with prototypes in the header for earlier callers.
+// header naming a forward-declared generic record; when an
+// element helper needs a complete struct it is deferred to
+// container_late_helpers, after the record typedefs, with
+// prototypes in the header for earlier callers.
 fn fn_array_typedef_only(ty: str, ctx: EmitCtx) -> str {
     let elem = elem_type(ty)
     return "typedef struct " + c_type(ty, ctx) + " { " +
@@ -308,8 +307,8 @@ fn tuple_helper_defs(ty: str, ctx: EmitCtx) -> str {
 }
 
 // Helper definitions deferred out of the C header because they
-// copy a generic record (or a tuple or optional holding one) by
-// value: nested-array helpers and tuple text helpers. Their
+// need a complete struct (a tuple or optional holding one):
+// nested-array helpers and tuple text helpers. Their
 // prototypes are in the header, so earlier helpers can call
 // them; the definitions land after every typedef they need.
 fn resbox_helper_defs(value: str, ctx: EmitCtx) -> str {
@@ -359,8 +358,8 @@ fn container_late_helpers(ctx: EmitCtx) -> str {
 }
 
 // Tuple and optional-tuple typedefs deferred out of the C
-// header because they hold a generic record by value, minus
-// the ones a generic record typedef already emitted inline.
+// header because they hold a complete struct by value, minus
+// the ones a record typedef already emitted inline.
 fn late_container_typedefs(records: [Node], mono: Mono,
     done: {str: str}, ctx: EmitCtx) -> str {
     let out = ""

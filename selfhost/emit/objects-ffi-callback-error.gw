@@ -65,13 +65,17 @@ fn abi_decl(ty: str, name: str, ctx: EmitCtx) -> str {
     return decl + sep + name
 }
 
-// Conversion between a plain record (GwRec_<name> *, fields f_<x>)
-// and its C struct twin GwFfi_<name>, emitted once per record an
-// extern signature names, nested records first. A str field is
-// copied in both directions (NULL becomes ""), a bool field is
-// normalised, and gw_ffi_free_<name> releases the copies
-// gw_to_ffi_<name> made once the C call is done. A null record
-// crosses as a zeroed struct instead of dereferencing NULL.
+// Conversion between a record pointer (plain GwRec_<name> *
+// with fields f_<x>, generic GwRec_<name>_<args> * with bare
+// field names, object GwObj_<name> *) and its C struct twin
+// GwFfi_<name>, emitted once per record an extern signature
+// names, nested records first. A str field is copied in both
+// directions (NULL becomes ""), a bool field is normalised,
+// and gw_ffi_free_<name> releases the copies gw_to_ffi_<name>
+// made once the C call is done. A null record crosses as a
+// zeroed struct instead of dereferencing NULL. The generic
+// record stays a heap pointer on the Gwejh side; only the
+// twin crosses by value, so aliasing is untouched.
 fn ffi_struct_code(ty: str, ctx: EmitCtx) -> str {
     let key = "ffi_struct_" + ty
     if map_has(ctx.extra, key) { return "" }
@@ -104,15 +108,14 @@ fn ffi_struct_code(ty: str, ctx: EmitCtx) -> str {
     }
     out = out + "} GwFfi_" + name + ";\n"
     out = out + "static __attribute__((unused)) GwFfi_" + name +
-        " gw_to_ffi_" + name + "(" + gw_ty +
-        (generic ? " gw_r) {\n" : " *gw_r) {\n") +
+        " gw_to_ffi_" + name + "(" + gw_ty + " *gw_r) {\n" +
         "    GwFfi_" + name + " gw_s;\n" +
         "    memset(&gw_s, 0, sizeof(gw_s));\n" +
-        (generic ? "" : "    if (!gw_r) return gw_s;\n")
+        "    if (!gw_r) return gw_s;\n"
     for entry in fields {
         let field = "f_" + entry_name(entry)
         let member = object || generic ? entry_name(entry) : field
-        let value = generic ? "gw_r." + member : "gw_r->" + member
+        let value = "gw_r->" + member
         if entry_type(entry) == "str" {
             value = value + " ? gw_concat(" + value + ", \"\") : \"\""
         } else if entry_type(entry) == "bool" {
@@ -124,10 +127,9 @@ fn ffi_struct_code(ty: str, ctx: EmitCtx) -> str {
     }
     out = out + "    return gw_s;\n}\n"
     out = out + "static __attribute__((unused)) " + gw_ty +
-        (generic ? " gw_from_ffi_" : " *gw_from_ffi_") + name +
+        " *gw_from_ffi_" + name +
         "(GwFfi_" + name + " gw_s) {\n" +
-        (generic ? "    " + gw_ty + " gw_r;\n" :
-            "    " + gw_ty + " *gw_r = malloc(sizeof(*gw_r));\n")
+        "    " + gw_ty + " *gw_r = malloc(sizeof(*gw_r));\n"
     if object {
         out = out + "    gw_r->_gw_vt = &GwVTableFor_" + ty +
             ";\n"
@@ -144,7 +146,7 @@ fn ffi_struct_code(ty: str, ctx: EmitCtx) -> str {
             value = "gw_from_ffi_" + ffi_name(entry_type(entry)) + "(" + value +
                 ")"
         }
-        out = out + (generic ? "    gw_r." : "    gw_r->") + member +
+        out = out + "    gw_r->" + member +
             " = " + value + ";\n"
     }
     out = out + "    return gw_r;\n}\n"
@@ -339,11 +341,6 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
         return emit_fail("extern '" + name +
             "' result: a fn returned from C is outside the emit " +
             "subset, not " + display_type(ret))
-    }
-    if is_generic_record_type(ret) {
-        return emit_fail("extern '" + name +
-            "' result: generic record " + ret +
-            " cannot cross FFI by value")
     }
     if ret != "void" {
         let err = ffi_type_error(ret, ctx, empty)

@@ -169,7 +169,19 @@ fn str_expr_code(ty: str, expr: str, ctx: EmitCtx) -> str {
 // as [v]/[e, e]; at top level they print some(v)/none, ok/err.
 fn str_expr_code_in(ty: str, expr: str, in_container: bool,
     ctx: EmitCtx) -> str {
-    if is_fn_type(ty) { return "\"<fn>\"" }
+    if is_fn_type(ty) {
+        // Bare, a function prints as <fn>; inside a container,
+        // an optional, or a result, native prints the closure
+        // address as a decimal integer. The env token is the
+        // closure identity here (unique per creation, shared by
+        // copies), so its address keeps the same convention:
+        // one closure, one number, distinct closures distinct
+        // numbers. The value itself is process-specific on
+        // both sides, like a ptr printed as an integer.
+        return in_container ?
+            "gw_str_int((long long)(" + expr + ".env))" :
+            "\"<fn>\""
+    }
     if is_enum_type(ty) {
         // Native prints an enum alone as Enum.Variant but as its
         // index inside a tuple.
@@ -220,6 +232,7 @@ fn str_expr_code_in(ty: str, expr: str, in_container: bool,
                     optional_val_code(ty, expr, ctx),
                     is_tuple_type(optional_base(ty)) ||
                     is_result_type(optional_base(ty)) ||
+                    is_fn_type(optional_base(ty)) ||
                     is_any_optional_type(optional_base(ty), ctx),
                     ctx) +
                 ", \")\")) : \"none\")"
@@ -291,6 +304,10 @@ fn print_code(ty: str, expr: str, ctx: EmitCtx) -> str {
 fn print_code_in(ty: str, expr: str, in_container: bool,
     ctx: EmitCtx) -> str {
     if is_fn_type(ty) {
+        if in_container {
+            return "printf(\"%lld\", (long long)(" + expr +
+                ".env)); "
+        }
         return "(void)" + expr + "; printf(\"<fn>\"); "
     }
     if is_enum_type(ty) {
@@ -341,6 +358,7 @@ fn print_code_in(ty: str, expr: str, in_container: bool,
             print_code_in(optional_base(ty), val,
                 is_tuple_type(optional_base(ty)) ||
                 is_result_type(optional_base(ty)) ||
+                is_fn_type(optional_base(ty)) ||
                 is_any_optional_type(optional_base(ty), ctx), ctx) +
             "printf(\")\"); } else { printf(\"none\"); } "
     }
@@ -622,6 +640,7 @@ fn str_code_depth_at(ty: str, expr: str, in_container: bool,
         let inner = str_code_depth_at(optional_base(ty), val,
             in_container || is_tuple_type(optional_base(ty)) ||
             is_result_type(optional_base(ty)) ||
+            is_fn_type(optional_base(ty)) ||
             is_any_optional_type(optional_base(ty), ctx), ctx, next)
         if in_container {
             return "((" + has + ") ? gw_concat(\"[\", " +
@@ -696,6 +715,7 @@ fn print_code_depth_at(ty: str, expr: str, in_container: bool,
             print_code_depth_at(optional_base(ty), val,
                 is_tuple_type(optional_base(ty)) ||
                 is_result_type(optional_base(ty)) ||
+                is_fn_type(optional_base(ty)) ||
                 is_any_optional_type(optional_base(ty), ctx), ctx,
                 next) +
             "printf(\")\"); } else { printf(\"none\"); } "

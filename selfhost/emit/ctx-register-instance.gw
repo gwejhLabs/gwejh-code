@@ -15,6 +15,36 @@ import "../parselib.gw"
 // every queued function/method exactly once.
 fn register_instance(mono: Mono, key: str, preferred: str) -> str {
     if map_has(mono.seen, key) { return mono.seen[key] }
+    // Expanding generic recursion (wrap[T](x) calling
+    // wrap([x])) mints a deeper type at every step and never
+    // converges; the checker rejects it (E216), and the
+    // emitter must reject it just as clearly instead of
+    // expanding until memory runs out. This registry is the
+    // single choke point for function, method, and record
+    // instantiations, so bound the key bytes and the type
+    // nesting depth here, far below any real program and far
+    // above the depth where expansion is already hopeless.
+    if len(key) > 1024 {
+        return emit_fail("generic instantiation type too large " +
+            "(expanding generic recursion?): " +
+            substr(key, 0, len(key) > 80 ? 80 : len(key)) + "...")
+    }
+    let depth = 0
+    let max_depth = 0
+    for i in range(len(key)) {
+        let ch = substr(key, i, i + 1)
+        if ch == "[" || ch == "(" || ch == "{" {
+            depth += 1
+            if depth > max_depth { max_depth = depth }
+        } else if ch == "]" || ch == ")" || ch == "}" {
+            depth -= 1
+        }
+    }
+    if max_depth > 24 {
+        return emit_fail("generic instantiation nested too deep " +
+            "(expanding generic recursion?): " +
+            substr(key, 0, len(key) > 80 ? 80 : len(key)) + "...")
+    }
     if len(mono.queue) >= 128 {
         return emit_fail("too many generic instantiations (limit 128)")
     }
@@ -456,13 +486,11 @@ fn eq_field_code(left: str, right: str, ty: str, ctx: EmitCtx) -> str {
     return left + " == " + right
 }
 
-// Typedef for a tuple or optional tuple that holds a generic
-// record by value, emitted after the generic records inside it
-// and before any record struct that holds the tuple by value.
-// The done/visiting maps are shared with record_typedef, so a
-// tuple named by several records is emitted exactly once and a
-// by-value cycle (a record holding a tuple of itself) is
-// rejected clearly instead of emitting an infinite struct.
+// Typedef for a tuple or optional tuple that holds a complete
+// struct by value, emitted before any record struct that
+// holds the tuple by value. The done/visiting maps are shared
+// with record_typedef, so a tuple named by several records is
+// emitted exactly once.
 fn emit_container_typedef(ty: str, records: [Node], mono: Mono,
     done: {str: str}, visiting: {str: str}, ctx: EmitCtx) -> str {
     let key = "container|" + ty
@@ -498,47 +526,19 @@ fn emit_container_typedef(ty: str, records: [Node], mono: Mono,
 }
 
 // Emit the typedef a by-value type needs before a struct field
-// of that type: a generic record, a non-recursive optional
-// generic record (record plus its GwOptRec struct), or a tuple
-// or optional tuple holding either. Pointer-shaped types
-// (arrays, maps, closures, recursive optionals, plain records)
-// only need their forward declarations from the C header.
+// of that type: a tuple or optional tuple holding a complete
+// struct. Pointer-shaped types (arrays, maps, closures,
+// generic records and their optionals, plain records) only
+// need their forward declarations from the C header.
 fn emit_by_value_typedef(ty: str, records: [Node], mono: Mono,
     done: {str: str}, visiting: {str: str}, ctx: EmitCtx) -> str {
     if is_generic_record_type(ty) {
         register_record_type(mono, ty)
-        if is_recursive_generic_record_type(ty, ctx) {
-            return ""
-        }
-        let nested = "record|" + bracket_base(ty) + "|" +
-            join(bracket_args(ty), ";")
-        if map_has(visiting, nested) && visiting[nested] == "1" {
-            return emit_fail("recursive generic record by value " +
-                "outside the emit subset: " + ty)
-        }
-        return record_typedef(nested, records, mono, done,
-            visiting, ctx)
+        return ""
     }
-    if is_optional_generic_record_type(ty, ctx) &&
-        !is_recursive_generic_optional(ty, ctx) {
-        let base_ty = optional_base(ty)
-        register_record_type(mono, base_ty)
-        let nested = "record|" + bracket_base(base_ty) + "|" +
-            join(bracket_args(base_ty), ";")
-        if map_has(visiting, nested) && visiting[nested] == "1" {
-            return emit_fail("recursive generic record by value " +
-                "outside the emit subset: " + ty)
-        }
-        let out = record_typedef(nested, records, mono, done,
-            visiting, ctx)
-        if !map_has(done, "opt|" + ty) {
-            done["opt|" + ty] = "1"
-            out = out + "typedef struct GwOptRec_" +
-                mangle_type(base_ty) + " { int has; " +
-                c_record_name(base_ty) + " val; } " +
-                "GwOptRec_" + mangle_type(base_ty) + ";\n"
-        }
-        return out
+    if is_optional_generic_record_type(ty, ctx) {
+        register_record_type(mono, optional_base(ty))
+        return ""
     }
     if needs_complete_type(ty, ctx) &&
         (is_tuple_type(ty) ||
@@ -550,13 +550,12 @@ fn emit_by_value_typedef(ty: str, records: [Node], mono: Mono,
     return ""
 }
 
-// One C struct typedef per record instantiation, by-value
-// field types first so their typedefs are already declared.
-// Recursion through a pointer-shaped field (a recursive
-// optional, an array, a map, a closure) needs only the forward
-// declaration in the C header, so Node[T] with a Node[T]? or
-// [Node[T]] field is a finite struct; recursion by value
-// (a direct field, or through a tuple) is rejected clearly.
+// One C struct typedef per record instantiation (the pointee
+// of the generic record pointer), by-value field types first
+// so their typedefs are already declared. A generic record
+// field is a pointer and needs only the forward declaration
+// in the C header, so Node[T] with a Node[T], Node[T]?,
+// [Node[T]], or tuple-of-itself field is a finite struct.
 fn record_typedef(key: str, records: [Node], mono: Mono,
     done: {str: str}, visiting: {str: str}, ctx: EmitCtx) -> str {
     if map_has(done, key) { return "" }
@@ -613,8 +612,7 @@ fn record_helper_defs(key: str, records: [Node], mono: Mono,
     let subst = zip_subst(sig_type_params(mono.record_sigs[base]),
         split(parts[2], ";"))
     let node = find_record_node(records, base)
-    let recursive = is_recursive_generic_record_type(ty, ctx)
-    let sep = recursive ? "->" : "."
+    let sep = "->"
     let ptr_name = c_type(ty, ctx)
     let eq_parts: [str] = []
     for kid in node.kids {
@@ -628,7 +626,7 @@ fn record_helper_defs(key: str, records: [Node], mono: Mono,
     let text_out = "static __attribute__((unused)) const char *" +
         "gw_str_rec_" + mangle_type(ty) + "(" + ptr_name +
         " v, long long depth) { if (depth >= 64) return \"...\"; " +
-        (recursive ? "if (!v) return \"none\"; " : "") +
+        "if (!v) return \"none\"; " +
         "const char *out = \"" + display_type(ty) + "{\"; "
     let text_first = true
     for kid in node.kids {
@@ -653,8 +651,7 @@ fn record_helper_defs(key: str, records: [Node], mono: Mono,
     let eq_out = "static __attribute__((unused)) int gw_eq_rec_" +
         mangle_type(ty) + "_d(" + ptr_name + " a, " +
         ptr_name + " b, long long depth) { " +
-        (recursive ? "if (a == b) return 1; if (!a || !b) return 0; " :
-            "") +
+        "if (a == b) return 1; if (!a || !b) return 0; " +
         "if (depth > 127) { fprintf(stderr, \"R010 equality " +
         "too deep (cyclic value?)\\n\"); exit(1); } return " +
         (len(eq_parts) == 0 ? "1" : join(eq_parts, " && ")) + "; }\n" +

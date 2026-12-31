@@ -1,0 +1,7 @@
+// Enum variants carry no payload in this language; native
+// rejects the declaration at parse time. Regression case:
+// the emitter parser used to loop forever appending empty
+// variants on the unexpected "(" instead of reporting the
+// parse error.
+enum E { A(fn() -> int), B }
+print(E.B)

@@ -14,13 +14,20 @@
 # optional functions, generic records inside arrays, tuples,
 # maps, and fn types, nested arrays of records, maps of
 # nested/record/generic/function arrays and of functions,
-# recursive generic records,
+# recursive generic records, generic record alias mutation
+# through every alias form, function values printed bare as
+# <fn> and inside containers as a decimal closure address
+# (asserted through portable identity facts, since the value
+# is process-specific), a generic record returned from FFI,
 # float match, throw/catch of float/bool, generic tuple/fn-type/
 # method-type/default/optional-record patterns, maps of optional
 # records, and the GC/arena builtins (58-gc-arena.gw asserts only
 # portable facts, since arena byte counts are
 # implementation-defined).
-# emit.gw output is compiled with cc and its output compared byte
+# Every gw/cc/binary run is bounded (timeout, virtual-memory
+# ulimit, nice, as in bootstrap.sh) so a hanging case fails
+# instead of eating the machine. emit.gw output is compiled
+# with cc and its output compared byte
 # for byte with `gw run` on the same program; any difference at all
 # fails the harness. Valid programs outside the subset live in
 # emit-cases/reject/: gw run must accept them, emit.gw must
@@ -28,6 +35,13 @@
 # wrong C.
 set -eu
 cd "$(dirname "$0")/.."
+
+run_bounded() {
+    (
+        ulimit -v 2097152 2> /dev/null || true
+        exec timeout -k 5 60 nice -n 10 "$@"
+    )
+}
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -39,23 +53,23 @@ for f in selfhost/emit-cases/*.gw; do
         exit 1
     fi
     name=$(basename "$f" .gw)
-    if ! ./gw run "$f" > "$tmp/$name.want" 2> "$tmp/$name.want.err"; then
+    if ! run_bounded ./gw run "$f" > "$tmp/$name.want" 2> "$tmp/$name.want.err"; then
         echo "FAIL: gw run rejects positive case $f" >&2
         cat "$tmp/$name.want.err" >&2
         exit 1
     fi
-    if ! ./gw run selfhost/emit.gw -- "$f" > "$tmp/$name.c" 2> "$tmp/$name.emit.err"; then
+    if ! run_bounded ./gw run selfhost/emit.gw -- "$f" > "$tmp/$name.c" 2> "$tmp/$name.emit.err"; then
         echo "FAIL: emit.gw rejects positive case $f" >&2
         cat "$tmp/$name.c" "$tmp/$name.emit.err" >&2
         exit 1
     fi
     link_flags=$(sed -n 's|^/\* gw-link: \([A-Za-z0-9_+.-]*\) \*/$|-l\1|p' "$tmp/$name.c" | sort -u)
-    if ! cc -o "$tmp/$name.bin" "$tmp/$name.c" -lm $link_flags 2> "$tmp/$name.cc.err"; then
+    if ! run_bounded cc -o "$tmp/$name.bin" "$tmp/$name.c" -lm $link_flags 2> "$tmp/$name.cc.err"; then
         echo "FAIL: cc rejects emitted C for $f" >&2
         cat "$tmp/$name.cc.err" >&2
         exit 1
     fi
-    if ! "$tmp/$name.bin" > "$tmp/$name.got" 2> "$tmp/$name.got.err"; then
+    if ! run_bounded "$tmp/$name.bin" > "$tmp/$name.got" 2> "$tmp/$name.got.err"; then
         echo "FAIL: C binary exited non-zero for $f" >&2
         cat "$tmp/$name.got.err" >&2
         exit 1
@@ -79,12 +93,12 @@ for f in selfhost/emit-cases/reject/*.gw; do
         continue
     fi
     name=$(basename "$f" .gw)
-    if ! ./gw run "$f" > "$tmp/reject-$name.want" 2> "$tmp/reject-$name.want.err"; then
+    if ! run_bounded ./gw run "$f" > "$tmp/reject-$name.want" 2> "$tmp/reject-$name.want.err"; then
         echo "FAIL: negative case $f must be a valid program for gw run" >&2
         cat "$tmp/reject-$name.want.err" >&2
         exit 1
     fi
-    if ./gw run selfhost/emit.gw -- "$f" > "$tmp/reject-$name.c" 2> "$tmp/reject-$name.emit.err"; then
+    if run_bounded ./gw run selfhost/emit.gw -- "$f" > "$tmp/reject-$name.c" 2> "$tmp/reject-$name.emit.err"; then
         echo "FAIL: emit.gw must reject out-of-subset program $f" >&2
         exit 1
     fi
@@ -98,10 +112,10 @@ for f in selfhost/emit-cases/reject/*.gw; do
 done
 
 for f in selfhost/emit-cases/reject-invalid/*.gw; do
-    if ./gw run selfhost/emit.gw -- "$f" > "$tmp/ti.c" 2> "$tmp/ti.err"; then
+    if run_bounded ./gw run selfhost/emit.gw -- "$f" > "$tmp/ti.c" 2> "$tmp/ti.err"; then
         echo "FAIL: emit.gw must reject $f" >&2; exit 1
     fi
-    grep -qF "error: emit subset:" "$tmp/ti.c" "$tmp/ti.err" || { echo "FAIL: unclear rejection $f" >&2; exit 1; }
+    grep -qE "error: emit subset:|parse error at byte" "$tmp/ti.c" "$tmp/ti.err" || { echo "FAIL: unclear rejection $f" >&2; exit 1; }
     neg=$((neg + 1)); echo "ok reject-invalid $f"
 done
 

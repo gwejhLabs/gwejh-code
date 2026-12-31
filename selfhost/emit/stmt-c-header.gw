@@ -236,11 +236,6 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
             "static const char *gw_str_rec_" + m + "(" + ptr_name +
             " v, long long depth);\n"
     }
-    for ty in ctx.info.opt_record_types {
-        out = out + "typedef struct GwOptRec_" +
-            mangle_type(optional_base(ty)) + " GwOptRec_" +
-            mangle_type(optional_base(ty)) + ";\n"
-    }
     for ty in ctx.info.tuple_types {
         let name = tuple_c_name(ty)
         out = out + "typedef struct " + name + " " + name + ";\n"

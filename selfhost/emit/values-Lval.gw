@@ -77,11 +77,8 @@ fn map_suffix(ty: str, ctx: EmitCtx) -> str {
     if is_optional_record_type(value, ctx) {
         return "optrec_" + optional_base(value)
     }
-    if is_recursive_generic_optional(value, ctx) {
-        return "optgenptr_" + mangle_type(optional_base(value))
-    }
     if is_optional_generic_record_type(value, ctx) {
-        return "optgen_" + mangle_type(optional_base(value))
+        return "optgenptr_" + mangle_type(optional_base(value))
     }
     if is_generic_record_type(value) {
         return "gen_" + mangle_type(value)
@@ -435,8 +432,7 @@ fn emit_assign_target(node: Node, ctx: EmitCtx) -> Lval {
                 receiver_subst(bt, ctx.mono))
             register_record_type(ctx.mono, bt)
             collect_signature(ctx, gfty)
-            let sep = is_recursive_generic_record_type(bt, ctx) ?
-                "->" : "."
+            let sep = "->"
             if base.kind == "var" {
                 return Lval{ty: gfty, prefix: "",
                     code: lhs_of(ctx, node_rest(base)) + sep + fname}

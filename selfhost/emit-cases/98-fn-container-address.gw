@@ -1,0 +1,42 @@
+// A bare function prints as <fn>; inside a container, an
+// optional, or a record field, native prints the closure
+// address as a decimal integer. The value is process-specific
+// on both sides, so this case asserts the portable facts:
+// the form is a bracketed decimal integer, one closure keeps
+// one number across containers, and distinct closures (even
+// with the same body, or the same named function referenced
+// twice) get distinct numbers.
+let f = fn() -> int = 7
+let g = fn() -> int = 7
+print(f)
+print(str(f))
+let boxed = str([f])
+print(substr(boxed, 0, 1), substr(boxed, len(boxed) - 1, len(boxed)))
+let addr = substr(boxed, 1, len(boxed) - 1)
+let digits = true
+for i in range(len(addr)) {
+    let code = bytes(substr(addr, i, i + 1))[0]
+    if code < 48 || code > 57 { digits = false }
+}
+print(digits, len(addr) > 5, boxed != "[<fn>]")
+print(str([f]) == boxed, str([f, f]) == "[" + addr + ", " + addr + "]")
+print(str([g]) != boxed, f == f, f == g)
+print(index_of(str((f, 1)), addr) >= 0)
+print(index_of(str({"a": f}), addr) >= 0)
+print(index_of(str([[f]]), addr) >= 0)
+print(str(first_opt([f])) == "some(" + addr + ")")
+let m = {"a": first_opt([f]), "b": none}
+print(str(m) == "{a: [" + addr + "], b: []}")
+record Holder { g: fn() -> int }
+print(index_of(str(Holder{g: f}), addr) >= 0)
+record Box[T] { value: T }
+print(index_of(str(Box[fn() -> int]{value: f}), addr) >= 0)
+print(format("{}", f), index_of(format("{}", [f]), addr) >= 0)
+print("bare=${f}", index_of("arr=${[f]}", addr) >= 0)
+fn inc(x: int) -> int = x + 1
+print(inc, inc == inc, str([inc]) != str([inc]))
+let empty: [fn() -> int] = []
+print(empty, len(empty))
+let none_map = {"x": first_opt([fn() -> int = 1])}
+none_map["x"] = none
+print(none_map)

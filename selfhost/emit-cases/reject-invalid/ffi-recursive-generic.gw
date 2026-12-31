@@ -1,0 +1,5 @@
+// A recursive generic record cannot cross FFI by value;
+// native (E220) and the emitter both reject it clearly.
+record Node[T] { value: T, next: Node[T]? }
+extern fn labs(p: Node[int]) -> int
+print(1)

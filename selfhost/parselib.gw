@@ -1275,6 +1275,7 @@ fn parse_module_text(src: str) -> Node {
             expect(p, "{")
             let variants: [str] = []
             while !eat(p, "}") {
+                if p.err != "" { break }
                 if peek(p).kind == "end" {
                     fail(p, "expected `}` to close enum")
                     break
@@ -1295,6 +1296,7 @@ fn parse_module_text(src: str) -> Node {
             let node = nd_at(decl_pos, kind, kind + " " + name)
             let methods: [Node] = []
             while !eat(p, "}") {
+                if p.err != "" { break }
                 if peek(p).kind == "end" {
                     fail(p, "expected `}` to close interface")
                     break

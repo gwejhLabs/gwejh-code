@@ -370,11 +370,6 @@ fn map_helpers(ctx: EmitCtx, gw_val_ty: str, sfx: str,
             "(b->vals[j] == NULL) || (a->vals[i] && " +
             "!gw_eq_rec_" + substr(sfx, 10, len(sfx)) +
             "_d(a->vals[i], b->vals[j], depth + 2)))"
-    } else if starts_with(sfx, "optgen_") {
-        val_neq = "(a->vals[i].has != b->vals[j].has || " +
-            "(a->vals[i].has && !gw_eq_rec_" +
-            substr(sfx, 7, len(sfx)) +
-            "_d(a->vals[i].val, b->vals[j].val, depth + 2)))"
     } else if starts_with(sfx, "gen_") {
         val_neq = "!gw_eq_rec_" + substr(sfx, 4, len(sfx)) +
             "_d(a->vals[i], b->vals[j], depth + 1)"
@@ -537,15 +532,16 @@ fn map_helpers(ctx: EmitCtx, gw_val_ty: str, sfx: str,
             "else printf(\"[]\");"
         text_val = "m->vals[i].has ? \"[record]\" : \"[]\""
     } else if starts_with(sfx, "fn_") {
-        print_val = "printf(\"<fn>\");"
-        text_val = "\"<fn>\""
+        // Map value form: the closure address, like native.
+        print_val = "printf(\"%lld\", (long long)m->vals[i].env);"
+        text_val = "gw_str_int((long long)m->vals[i].env)"
     } else if starts_with(sfx, "optfn_") {
-        // Container form [<fn>] / [], following the optional
-        // function print convention (the native address form is
-        // not reproducible byte for byte).
-        print_val = "if (m->vals[i].has) printf(\"[<fn>]\"); " +
-            "else printf(\"[]\");"
-        text_val = "m->vals[i].has ? \"[<fn>]\" : \"[]\""
+        // Container form [address] / [], like native.
+        print_val = "if (m->vals[i].has) printf(\"[%lld]\", " +
+            "(long long)m->vals[i].val.env); else printf(\"[]\");"
+        text_val = "m->vals[i].has ? gw_concat(\"[\", " +
+            "gw_concat(gw_str_int((long long)m->vals[i].val.env), " +
+            "\"]\")) : \"[]\""
     } else if starts_with(sfx, "optgenptr_") {
         print_val = "if (m->vals[i]) { printf(\"[\"); " +
             "gw_print_str(gw_str_rec_" + substr(sfx, 10, len(sfx)) +
@@ -554,14 +550,6 @@ fn map_helpers(ctx: EmitCtx, gw_val_ty: str, sfx: str,
         text_val = "m->vals[i] ? gw_concat(\"[\", " +
             "gw_concat(gw_str_rec_" + substr(sfx, 10, len(sfx)) +
             "(m->vals[i], depth + 2), \"]\")) : \"[]\""
-    } else if starts_with(sfx, "optgen_") {
-        print_val = "if (m->vals[i].has) { printf(\"[\"); " +
-            "gw_print_str(gw_str_rec_" + substr(sfx, 7, len(sfx)) +
-            "(m->vals[i].val, depth + 2)); printf(\"]\"); } " +
-            "else printf(\"[]\");"
-        text_val = "m->vals[i].has ? gw_concat(\"[\", " +
-            "gw_concat(gw_str_rec_" + substr(sfx, 7, len(sfx)) +
-            "(m->vals[i].val, depth + 2), \"]\")) : \"[]\""
     } else if starts_with(sfx, "gen_") {
         print_val = "gw_print_str(gw_str_rec_" +
             substr(sfx, 4, len(sfx)) +

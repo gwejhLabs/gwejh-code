@@ -29,7 +29,6 @@ record ClosureInfo {
     tuple_types: [str],
     nested_map_types: [str],
     map_array_types: [str],
-    opt_record_types: [str],
     opt_fn_types: [str],
     enums: {str: str},
     named_value_fns: [str],
@@ -82,7 +81,7 @@ fn is_ptr_optional_type(ty: str, ctx: EmitCtx) -> bool {
     let base = substr(ty, 0, len(ty) - 1)
     return base == "str" || is_record_type(base, ctx) ||
         is_object_type(base, ctx) ||
-        is_recursive_generic_optional(ty, ctx) ||
+        is_optional_generic_record_type(ty, ctx) ||
         ((is_future_type(base) || is_channel_type(base)) &&
          supported_type(base, ctx)) ||
         (is_map_type(base) && supported_type(base, ctx))
@@ -99,13 +98,9 @@ fn is_len_optional_type(ty: str, ctx: EmitCtx) -> bool {
         (is_array_type(base) && supported_type(base, ctx))
 }
 
-// Optional generic record, e.g. Box[int]?. The generic record
-// itself is a struct value, so the optional is a {has, val}
-// struct (GwOptRec_Box_int), like the scalar optionals. The
-// exception is a recursive generic record (Node[T] with a
-// Node[T]? field, or a mutual cycle through optional fields):
-// a {has, val} struct would contain itself by value, so that
-// optional is a heap pointer instead, NULL for none, exactly
+// Optional generic record, e.g. Box[int]?. A generic record
+// is a heap pointer (see is_pointer_generic_record_type), so
+// the optional is the same pointer, NULL for none, exactly
 // like an optional plain record.
 fn is_optional_generic_record_type(ty: str, ctx: EmitCtx) -> bool {
     if len(ty) <= 1 || substr(ty, len(ty) - 1, len(ty)) != "?" {
@@ -115,64 +110,6 @@ fn is_optional_generic_record_type(ty: str, ctx: EmitCtx) -> bool {
     return is_generic_record_type(base) &&
         map_has(ctx.mono.record_sigs, bracket_base(base)) &&
         supported_type(base, ctx)
-}
-
-// Generic record names a type contains by value: a generic
-// record itself, an optional generic record (its {has, val}
-// struct), a tuple element, or an optional tuple. Arrays,
-// maps, functions, futures, channels, and results hold their
-// element behind a pointer, so they break the chain. Type
-// arguments are ignored here: the question is only whether a
-// declaration cycle exists, and a pointer optional is a safe
-// representation even when a {has, val} struct would also fit.
-fn by_value_generic_names(ty: str, ctx: EmitCtx) -> [str] {
-    let out: [str] = []
-    if is_generic_record_type(ty) {
-        if map_has(ctx.mono.record_sigs, bracket_base(ty)) {
-            out = append(out, bracket_base(ty))
-        }
-        return out
-    }
-    if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
-        let base = substr(ty, 0, len(ty) - 1)
-        if is_generic_record_type(base) &&
-            map_has(ctx.mono.record_sigs, bracket_base(base)) {
-            return append(out, bracket_base(base))
-        }
-        if is_tuple_type(base) {
-            return by_value_generic_names(base, ctx)
-        }
-        return out
-    }
-    if is_tuple_type(ty) {
-        for elem in tuple_elems(ty) {
-            for name in by_value_generic_names(elem, ctx) {
-                out = append(out, name)
-            }
-        }
-    }
-    return out
-}
-
-fn generic_name_reaches(from_name: str, target: str,
-    ctx: EmitCtx, visited: {str: str}) -> bool {
-    if map_has(visited, from_name) { return false }
-    visited[from_name] = "1"
-    if !map_has(ctx.mono.record_sigs, from_name) { return false }
-    let parts = split(ctx.mono.record_sigs[from_name], "|")
-    if len(parts) < 2 || parts[1] == "" { return false }
-    for spec in split(parts[1], ";") {
-        let colon = index_of(spec, ":")
-        if colon < 0 { continue }
-        let fty = substr(spec, colon + 1, len(spec))
-        for name in by_value_generic_names(fty, ctx) {
-            if name == target { return true }
-            if generic_name_reaches(name, target, ctx, visited) {
-                return true
-            }
-        }
-    }
-    return false
 }
 
 // Generic record names a type mentions anywhere, through any
@@ -258,11 +195,9 @@ fn generic_name_reaches_any(from_name: str, target: str,
 }
 
 // A generic record that can reach itself through its fields
-// is a heap pointer, like a plain record: native generic
-// records have reference semantics, and only a pointer keeps
-// aliasing and cycles (Node[T] with a Node[T]? or [Node[T]]
-// field, mutual cycles, a tuple of itself) intact. A generic
-// record that cannot reach itself stays a struct value.
+// is recursive. That still matters at the FFI boundary, where
+// native rejects a recursive instantiation crossing by value;
+// representation no longer depends on it (below).
 fn is_recursive_generic_name(name: str, ctx: EmitCtx) -> bool {
     if !map_has(ctx.mono.record_sigs, name) { return false }
     let key = "recgen:" + name
@@ -278,40 +213,34 @@ fn is_recursive_generic_record_type(ty: str, ctx: EmitCtx) -> bool {
         is_recursive_generic_name(bracket_base(ty), ctx)
 }
 
-fn is_recursive_generic_optional(ty: str, ctx: EmitCtx) -> bool {
-    if !is_optional_generic_record_type(ty, ctx) { return false }
-    if is_recursive_generic_record_type(optional_base(ty), ctx) {
-        return true
-    }
-    let key = "recopt:" + ty
-    if map_has(ctx.extra, key) { return ctx.extra[key] == "1" }
-    let base_name = bracket_base(optional_base(ty))
-    let visited: {str: str} = {}
-    let result = generic_name_reaches(base_name, base_name, ctx,
-        visited)
-    ctx.extra[key] = result ? "1" : "0"
-    return result
+// Every generic record is a heap pointer, like a plain
+// record: native generic records have reference semantics,
+// so mutation through one alias (a variable, a container
+// element, a field, a function argument) is visible through
+// every other alias, and cycles keep their identity. The
+// struct typedef is the pointee; values, fields, elements,
+// parameters, and results are all pointers to it, and an
+// optional generic record is that pointer or NULL.
+fn is_pointer_generic_record_type(ty: str, ctx: EmitCtx) -> bool {
+    return is_generic_record_type(ty) &&
+        map_has(ctx.mono.record_sigs, bracket_base(ty))
 }
 
-// Whether naming this type in a C struct field needs the
-// complete generic record (or tuple/optional struct holding
-// one) rather than a forward declaration: generic records,
-// non-recursive optional generic records, tuples and optional
-// tuples containing either. Arrays and maps hold pointers to
-// their element, closures hold a function pointer, and plain
-// records, objects, futures, channels, and boxed results are
-// pointers, so those only need the name declared.
+// Whether naming this type in a C struct field needs a
+// complete struct rather than a forward declaration. Generic
+// records are pointers, so they (and tuples or optionals
+// holding one) only need the name declared, like plain
+// records, objects, futures, channels, and boxed results.
+// Arrays and maps hold pointers to their element and
+// closures hold a function pointer.
 fn needs_complete_type(ty: str, ctx: EmitCtx) -> bool {
     // GwArrJson is completed in the JSON section of the header,
     // after type_header, so a struct holding it by value (a
     // tuple element, a nested array helper copying it) waits.
     if ty == "[Json]" { return true }
-    if is_generic_record_type(ty) {
-        return map_has(ctx.mono.record_sigs, bracket_base(ty)) &&
-            !is_recursive_generic_record_type(ty, ctx)
-    }
-    if is_optional_generic_record_type(ty, ctx) {
-        return !is_recursive_generic_optional(ty, ctx)
+    if is_generic_record_type(ty) ||
+        is_optional_generic_record_type(ty, ctx) {
+        return false
     }
     if is_result_type(ty) {
         return needs_complete_type(result_ok_type(ty), ctx) ||
@@ -393,9 +322,9 @@ fn is_any_optional_type(ty: str, ctx: EmitCtx) -> bool {
 
 // Whether a type mentions a generic record anywhere inside it.
 // Forward declarations in the C header let container typedefs
-// name the generic record there; the complete typedef and the
-// helpers that need it are ordered after it (see type_header
-// and container_late_helpers).
+// name the generic record pointer there; the complete pointee
+// typedef and the helpers that need it are ordered after it
+// (see type_header and container_late_helpers).
 fn contains_generic_record(ty: str, ctx: EmitCtx) -> bool {
     // A future/channel is a pointer to a fixed struct whatever
     // its element type, so it never needs the element typedef.
@@ -444,9 +373,6 @@ fn optional_has_code(ty: str, expr: str, ctx: EmitCtx) -> str {
 }
 
 fn optional_val_code(ty: str, expr: str, ctx: EmitCtx) -> str {
-    if is_recursive_generic_optional(ty, ctx) {
-        return expr
-    }
     if is_ptr_optional_type(ty, ctx) ||
         is_len_optional_type(ty, ctx) {
         return expr
@@ -785,10 +711,6 @@ fn collect_signature(ctx: EmitCtx, ty: str) -> void {
         collect_signature(ctx, map_value_type(ty))
         collect_signature(ctx, "[" + map_value_type(ty) + "]")
     } else if is_optional_generic_record_type(ty, ctx) {
-        if !is_recursive_generic_optional(ty, ctx) &&
-            !contains_str(info.opt_record_types, ty) {
-            info.opt_record_types = append(info.opt_record_types, ty)
-        }
         collect_signature(ctx, optional_base(ty))
     } else if is_optional_fn_type(ty) ||
         is_boxed_optional_type(ty, ctx) {
