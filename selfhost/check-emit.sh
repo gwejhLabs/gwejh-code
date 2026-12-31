@@ -13,7 +13,8 @@
 # (bool/float/void/boxed included), futures and channels
 # inside record fields and nested containers, maps of
 # optional functions,
-# float match, throw/catch of float/bool, generic tuple/fn-type/
+# float match, throw/catch of any supported payload type
+# (boxed included), generic tuple/fn-type/
 # method-type/default/optional-record patterns, maps of optional
 # records, and the GC/arena builtins (58-gc-arena.gw asserts only
 # portable facts, since arena byte counts are

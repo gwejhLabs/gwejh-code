@@ -26,6 +26,61 @@ fn emit_block(node: Node, ctx: EmitCtx) -> str {
     return out
 }
 
+// A type whose values ride the boxed exception payload (tag 5):
+// any supported type except the scalar tags, and except fn, Json,
+// Channel, Future, ptr, and Queue values, whose native exception
+// message or catch matching is not reproducible (a fn message is
+// its address, a Json catch never matches, a Channel throw does
+// not build natively). Containers recurse, so [fn(int) -> int]
+// and {str: Json} stay outside too; a record or object field of
+// those types is fine, its text form already exists.
+fn exc_boxed_type(ty: str, ctx: EmitCtx) -> bool {
+    if !supported_type(ty, ctx) { return false }
+    if ty == "bytes" || ty == "str?" { return true }
+    if is_any_optional_type(ty, ctx) {
+        return exc_boxed_type(optional_base(ty), ctx) ||
+            is_scalar_type(optional_base(ty)) ||
+            is_enum_type(optional_base(ty))
+    }
+    if is_result_type(ty) {
+        let ok_ty = result_ok_type(ty)
+        let err_ty = result_err_type(ty)
+        return (exc_boxed_type(ok_ty, ctx) ||
+            is_scalar_type(ok_ty) || is_enum_type(ok_ty)) &&
+            (exc_boxed_type(err_ty, ctx) ||
+            is_scalar_type(err_ty) || is_enum_type(err_ty))
+    }
+    if is_array_type(ty) {
+        let elem = elem_type(ty)
+        return exc_boxed_type(elem, ctx) ||
+            is_scalar_type(elem) || is_enum_type(elem)
+    }
+    if is_map_type(ty) {
+        let value = map_value_type(ty)
+        return exc_boxed_type(value, ctx) ||
+            is_scalar_type(value) || is_enum_type(value)
+    }
+    if is_tuple_type(ty) {
+        for elem in tuple_elems(ty) {
+            if !exc_boxed_type(elem, ctx) &&
+                !is_scalar_type(elem) && !is_enum_type(elem) {
+                return false
+            }
+        }
+        return true
+    }
+    if is_generic_record_type(ty) {
+        for arg in bracket_args(ty) {
+            if !exc_boxed_type(arg, ctx) &&
+                !is_scalar_type(arg) && !is_enum_type(arg) {
+                return false
+            }
+        }
+        return true
+    }
+    return is_record_type(ty, ctx) || is_object_type(ty, ctx)
+}
+
 fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "provide" {
         // Effect provision is checker-enforced; emit the block
@@ -348,6 +403,10 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "throw" {
         let value = node.kids[0]
         let ty = node_type(value, ctx)
+        if ty == "ok" {
+            ty = inferred_result_type(value, ctx)
+        }
+        ty = subst_type(ty, ctx.subst)
         if ty == "int" || is_enum_type(ty) {
             // An enum throws as its index, exactly like native.
             return "gw_throw_int(" + emit_expr(value, ctx) + ");\n"
@@ -361,8 +420,22 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
         if ty == "bool" {
             return "gw_throw_bool(" + emit_expr(value, ctx) + ");\n"
         }
+        if exc_boxed_type(ty, ctx) {
+            collect_signature(ctx, ty)
+            let tmp = fresh(ctx, "excval")
+            // The message an untyped catch binds is the value in
+            // container text form ([5] for some(5), [3] for
+            // ok(3)), except a tuple, which native names only
+            // "record".
+            let msg = is_tuple_type(ty) ? "\"record\"" :
+                str_expr_code_in(ty, tmp, true, ctx)
+            return "{ " + decl_of(ty, tmp, ctx) + " = " +
+                emit_expr_want(value, ctx, ty) + "; " +
+                "gw_throw_box(" + box_code(ty, tmp, ctx) +
+                ", \"" + ty + "\", " + msg + "); }\n"
+        }
         return emit_fail("throw type " + display_type(ty) +
-            " (only int/str/float/bool/enum in emit subset)")
+            " is outside the emit subset")
     }
     if node.kind == "try" {
         return emit_try(node, ctx)

@@ -156,7 +156,7 @@ fn declare_binding(ctx: EmitCtx, name: str, ty: str,
     return user_decl(ty, cname, ctx) + " = " + init + ";\n"
 }
 
-// try { body } catch (e [: int|str|float|bool]) { ... } [finally]
+// try { body } catch (e [: type]) { ... } [finally]
 // Frame setjmp dipasang selama badan try; throw longjmp to sini.
 // catch without type mengikat message str (int so teksnya, exactly
 // native); catch bertipe that tak cocok menjalankan finally then
@@ -175,13 +175,20 @@ fn emit_try(node: Node, ctx: EmitCtx) -> str {
     let catch_node = node.kids[catch_at]
     let finally_node = has_finally ? node.kids[total - 1] :
         nd_at(0, "finally", "finally")
-    let parts = split(node_rest(catch_node), " ")
-    let catch_name = parts[0]
-    let catch_ty = len(parts) > 1 ? parts[1] : ""
+    let rest = node_rest(catch_node)
+    let space = index_of(rest, " ")
+    let catch_name = space < 0 ? rest : substr(rest, 0, space)
+    // The type is the whole remainder: it may itself contain
+    // spaces ((int, str), {str: int}).
+    let catch_ty = space < 0 ? "" :
+        subst_type(normalize_type(
+            substr(rest, space + 1, len(rest)), ctx.enums),
+            ctx.subst)
     if catch_ty != "" && catch_ty != "int" && catch_ty != "str" &&
-        catch_ty != "float" && catch_ty != "bool" {
-        return emit_fail("catch type " + catch_ty +
-            " (only int/str/float/bool in emit subset)")
+        catch_ty != "float" && catch_ty != "bool" &&
+        !exc_boxed_type(catch_ty, ctx) {
+        return emit_fail("catch type " + display_type(catch_ty) +
+            " is outside the emit subset")
     }
     let entry_scope = snapshot_scope(ctx)
     let entry_loops = copy_int_list(ctx.loop_depths)
@@ -203,27 +210,40 @@ fn emit_try(node: Node, ctx: EmitCtx) -> str {
     let ival = fresh(ctx, "ival")
     let sval = fresh(ctx, "sval")
     let fval = fresh(ctx, "fval")
+    let bval = fresh(ctx, "bval")
+    let tval = fresh(ctx, "tval")
     out = out + "gw_exc_pop();\n} else {\n" +
         "gw_exc_pop();\n" +
         "int " + tag + " = gw_exc_tag;\n" +
         "long long " + ival + " = gw_exc_int;\n" +
         "const char *" + sval + " = gw_exc_str;\n" +
-        "double " + fval + " = gw_exc_float;\n"
+        "double " + fval + " = gw_exc_float;\n" +
+        "void *" + bval + " = gw_exc_box;\n" +
+        "const char *" + tval + " = gw_exc_type;\n"
     if catch_ty != "" {
-        let want_tag = catch_ty == "int" ? "1" :
-            catch_ty == "str" ? "2" :
-            catch_ty == "float" ? "3" : "4"
-        out = out + "if (" + tag + " != " + want_tag + ") {\n" +
+        // A scalar catch matches its tag; a boxed catch matches
+        // the exact canonical type text the throw recorded, so a
+        // Dog throw does not land in an Animal catch, like
+        // native.
+        let mismatch = catch_ty == "int" ? tag + " != 1" :
+            catch_ty == "str" ? tag + " != 2" :
+            catch_ty == "float" ? tag + " != 3" :
+            catch_ty == "bool" ? tag + " != 4" :
+            "!(" + tag + " == 5 && " + tval + " != NULL && " +
+            "strcmp(" + tval + ", \"" + catch_ty + "\") == 0)"
+        out = out + "if (" + mismatch + ") {\n" +
             emit_finally_block(finally_node, ctx, entry_scope,
                 entry_loops) +
             "gw_rethrow(" + tag + ", " + ival + ", " + sval +
-            ", " + fval + ");\n} else {\n"
+            ", " + fval + ", " + bval + ", " + tval +
+            ");\n} else {\n"
     }
     let bind_ty = catch_ty == "" ? "str" : catch_ty
     let bind_value = catch_ty == "int" ? ival :
         catch_ty == "str" ? sval :
         catch_ty == "float" ? fval :
         catch_ty == "bool" ? "(" + ival + " != 0)" :
+        catch_ty != "" ? unbox_code(catch_ty, bval, ctx) :
         "(" + tag + " == 1 ? gw_str_int(" + ival + ") : " +
         tag + " == 3 ? gw_str_float(" + fval + ") : " +
         tag + " == 4 ? (" + ival + " ? \"true\" : \"false\") : " +

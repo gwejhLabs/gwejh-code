@@ -514,7 +514,7 @@ fn emit_program(entry_path: str) -> str {
                 emit_fail("generic function " + base +
                     " needs an explicit return type")
             }
-            mono.fn_sigs[base] = build_sig(kid, params, mono,
+            let sig = build_sig(kid, params, mono,
                 false, base, ctx.enums)
             if is_async_fn(kid) {
                 // An async generic call yields Future[ret] per
@@ -522,6 +522,7 @@ fn emit_program(entry_path: str) -> str {
                 // wrap the substituted return type.
                 ctx.fn_async[base] = "1"
             }
+            mono.fn_sigs[base] = sig
             let didx = 0
             for part in kid.kids {
                 if part.kind == "param" {

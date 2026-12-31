@@ -1,0 +1,41 @@
+// Async generic functions: each instantiation gets the async
+// wrapper, returning Future[T] for scalar, record, array, and
+// generic-record results, with defaults, explicit type
+// arguments, and a throw that reappears at await.
+record Item { v: int }
+record Box[T] { v: T }
+record Problem { code: int }
+
+async fn ident[T](x: T) -> T = x
+async fn wrap[T](x: T) -> Box[T] = Box[T]{v: x}
+async fn twice[T](x: T, n: int = 2) -> [T] {
+    let out: [T] = []
+    for i in range(n) {
+        out = append(out, x)
+    }
+    return out
+}
+async fn announce[T](x: T) -> void {
+    print("announce", x)
+}
+async fn failer[T](x: T) -> T {
+    throw Problem{code: 5}
+}
+
+print(await ident(5), await ident("text"), await ident(true))
+print((await ident(Item{v: 4})).v)
+print(await ident([1, 2]))
+print((await wrap(7)).v, (await wrap("s")).v)
+print(await twice(3), await twice("a", 3))
+print(await ident[int](9))
+await announce(1)
+await announce("two")
+try {
+    print(await failer(1))
+} catch (e) {
+    // A thread exception reappears at await as its message.
+    print("caught", e)
+}
+let pending = ident(11)
+print(await pending, await pending)
+print("done")

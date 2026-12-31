@@ -485,7 +485,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if ty == "ok" { ty = inferred_result_type(node.kids[0], ctx) }
         if is_any_optional_type(ty, ctx) || is_result_type(ty) ||
             is_tuple_type(ty) || is_array_type(ty) ||
-            is_map_type(ty) || is_fn_type(ty) {
+            is_map_type(ty) || is_fn_type(ty) ||
+            is_object_type(ty, ctx) {
             if !supported_type(ty, ctx) {
                 return emit_fail("str() for type " + ty)
             }

@@ -3,7 +3,10 @@
 //
 // Supported: scalar, array, map, plain and generic records, enums,
 // interpolation, tuples, optionals, results, closures with captures,
-// exceptions (throw/catch of int, str, float, and bool payloads),
+// exceptions (throw/catch of any supported payload type except
+// fn, Json, Channel, Future, ptr, and Queue values; a typed
+// catch matches the exact type, an untyped catch binds the
+// container text form), async generic functions,
 // generics (tuple, fn-type, map, optional, and result type
 // patterns, method type parameters, default parameters, optional
 // generic records), optional function values (??, is_none,
