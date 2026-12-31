@@ -11,9 +11,11 @@ import "../parselib.gw"
 // keep dedicated structs, every other element type rides boxed
 // in a void* heap copy (GwFutureBox / GwChanBox), unwrapped at
 // the await/recv site where the element C type is known:
-// thread and result; await join once saja. Every future also
-// carries a mutex/cond/done head (same layout in all four
-// structs, so the head helpers take GwFutureHead *) so
+// thread and result; await joins once and rethrows a
+// cached worker failure (failed/error in the head) as its
+// message on every await, like native. Every future also
+// carries a mutex/cond/done/failed head (same prefix layout
+// in every struct, so the head helpers take GwFutureHead *) so
 // ready() polls and wait(ms) bounded-waits without joining,
 // exactly like native. Channel queue tak bounded mutex+cond;
 // send always go into queue (also after close, like native),
@@ -28,32 +30,40 @@ import "../parselib.gw"
 fn async_helpers() -> str {
     let out = ""
     out = out + "typedef struct { pthread_t thread; int joined; " +
-        "pthread_mutex_t mutex; pthread_cond_t cond; int done; } " +
+        "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
+        "int failed; const char *error; } " +
         "GwFutureHead;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
+        "int failed; const char *error; " +
         "long long value; } GwFutureI;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
+        "int failed; const char *error; " +
         "const char *value; } GwFutureS;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
+        "int failed; const char *error; " +
         "int value; } GwFutureB;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
+        "int failed; const char *error; " +
         "int value; } GwFutureV;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
+        "int failed; const char *error; " +
         "double value; } GwFutureF;\n"
     // Boxed future: any other element type rides as a heap copy
     // behind void*, so Future[Box[int]], Future[[int]] and
     // Future[Channel[int]] share one struct.
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
+        "int failed; const char *error; " +
         "void *value; } GwFutureBox;\n"
     out = out + "static __attribute__((unused)) void " +
         "gw_future_init(void *p) { GwFutureHead *f = " +
         "(GwFutureHead *)p; f->joined = 0; f->done = 0; " +
+        "f->failed = 0; f->error = NULL; " +
         "pthread_mutex_init(&f->mutex, NULL); " +
         "pthread_cond_init(&f->cond, NULL); }\n"
     out = out + "static __attribute__((unused)) void " +
@@ -61,6 +71,12 @@ fn async_helpers() -> str {
         "(GwFutureHead *)p; pthread_mutex_lock(&f->mutex); " +
         "f->done = 1; pthread_cond_broadcast(&f->cond); " +
         "pthread_mutex_unlock(&f->mutex); }\n"
+    // Called by a thread wrapper that caught a throw in its own
+    // exception frame, before gw_future_finish publishes done.
+    out = out + "static __attribute__((unused)) void " +
+        "gw_future_fail(void *p) { GwFutureHead *f = " +
+        "(GwFutureHead *)p; f->failed = 1; " +
+        "f->error = gw_exc_message(); }\n"
     out = out + "static __attribute__((unused)) struct timespec " +
         "gw_cond_deadline(long long timeout_ms) {\n" +
         "    struct timespec ts;\n" +
@@ -103,6 +119,7 @@ fn async_helpers() -> str {
         "    if (!f->joined) { f->joined = 1; " +
         "pthread_join(f->thread, NULL); }
 " +
+        "    if (f->failed) gw_throw_str(f->error);\n" +
         "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_await_s(GwFutureS *f) {\n" +
         "    if (!f) { fflush(stdout); fprintf(stderr, " +
@@ -110,6 +127,7 @@ fn async_helpers() -> str {
         "    if (!f->joined) { f->joined = 1; " +
         "pthread_join(f->thread, NULL); }
 " +
+        "    if (f->failed) gw_throw_str(f->error);\n" +
         "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) int gw_await_b(GwFutureB *f) {\n" +
         "    if (!f) { fflush(stdout); fprintf(stderr, " +
@@ -117,25 +135,28 @@ fn async_helpers() -> str {
         "    if (!f->joined) { f->joined = 1; " +
         "pthread_join(f->thread, NULL); }
 " +
+        "    if (f->failed) gw_throw_str(f->error);\n" +
         "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) void gw_await_v(GwFutureV *f) {\n" +
         "    if (!f) { fflush(stdout); fprintf(stderr, " +
         "\"await of completed future\\n\"); exit(1); }\n" +
         "    if (!f->joined) { f->joined = 1; " +
         "pthread_join(f->thread, NULL); }
-}
-"
+" +
+        "    if (f->failed) gw_throw_str(f->error);\n}\n"
     out = out + "static __attribute__((unused)) double gw_await_f(GwFutureF *f) {\n" +
         "    if (!f) { fflush(stdout); fprintf(stderr, " +
         "\"await of completed future\\n\"); exit(1); }\n" +
         "    if (!f->joined) { f->joined = 1; " +
         "pthread_join(f->thread, NULL); }\n" +
+        "    if (f->failed) gw_throw_str(f->error);\n" +
         "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) void *gw_await_box(GwFutureBox *f) {\n" +
         "    if (!f) { fflush(stdout); fprintf(stderr, " +
         "\"await of completed future\\n\"); exit(1); }\n" +
         "    if (!f->joined) { f->joined = 1; " +
         "pthread_join(f->thread, NULL); }\n" +
+        "    if (f->failed) gw_throw_str(f->error);\n" +
         "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) void gw_sleep_ms(long long ms) {\n" +
         "    if (ms <= 0) return;\n" +
@@ -327,7 +348,9 @@ fn gc_runtime() -> str {
         "   False retention is possible and harmless. Collection is",
         "   disabled once a thread has been spawned (other stacks are not",
         "   scanned), so async programs allocate without collecting, as",
-        "   before. Pointers that did not come from this allocator (FFI)",
+        "   before; the block list insertion is mutex-guarded then,",
+        "   since allocation itself is concurrent. Pointers that did",
+        "   not come from this allocator (FFI)",
         "   are passed through to the real realloc/free. */",
         "typedef struct GwGcBlock {",
         "    size_t magic;",
@@ -344,6 +367,8 @@ fn gc_runtime() -> str {
         "static int gw_gc_threshold_explicit = 0;",
         "static void *gw_gc_stack_base = NULL;",
         "static volatile int gw_gc_threads = 0;",
+        "static pthread_mutex_t gw_gc_mutex =",
+        "    PTHREAD_MUTEX_INITIALIZER;",
         "/* The root scan needs the real top of the main stack:",
         "   the address of a main parameter is not it, since main",
         "   locals can sit above that slot and would be missed,",
@@ -565,7 +590,7 @@ fn gc_runtime() -> str {
         "        gw_gc_live_bytes > gw_gc_next_collect)",
         "        gw_gc_collect();",
         "    GwGcBlock *b = (GwGcBlock *)malloc(sizeof(GwGcBlock) + n);",
-        "    if (!b) {",
+        "    if (!b && !gw_gc_threads) {",
         "        gw_gc_collect();",
         "        b = (GwGcBlock *)malloc(sizeof(GwGcBlock) + n);",
         "    }",
@@ -574,12 +599,19 @@ fn gc_runtime() -> str {
         "        exit(1);",
         "    }",
         "    b->magic = GW_GC_MAGIC;",
-        "    b->next = gw_gc_blocks;",
         "    b->size = n;",
         "    b->mark = 0;",
+        "    /* Once workers run, allocation is concurrent:",
+        "       serialize the block-list insertion and counters.",
+        "       gw_gc_threads is set before pthread_create, so a",
+        "       worker always sees it; before the first spawn this",
+        "       is the only thread and the lock is skipped. */",
+        "    if (gw_gc_threads) pthread_mutex_lock(&gw_gc_mutex);",
+        "    b->next = gw_gc_blocks;",
         "    b->seq = ++gw_gc_seq;",
         "    gw_gc_blocks = b;",
         "    gw_gc_live_bytes += n;",
+        "    if (gw_gc_threads) pthread_mutex_unlock(&gw_gc_mutex);",
         "    return (void *)(b + 1);",
         "}",
         "static GwGcBlock *gw_gc_block_of(void *p) {",

@@ -52,6 +52,26 @@ with no cc, gzip, tar, make, or Rust on PATH). Suites
 not rerun for this release keep their earlier
 measurements below.
 
+Lane gw193-async, based on the 1.9.0 release `97cf38e`:
+the emitted-C exception state (frame stack and payload) was
+shared globals, so a throw in an async/spawn worker longjmped
+into whichever try frame another thread had pushed and ran
+that catch on the worker stack (emit case 91 stack-smashing
+about 3 runs in 30). The state is now per thread in a
+pthread-key slot, every thread wrapper catches in its own
+frame and caches the failure message on the future, and await
+rethrows it on every await, like native; GC block-list
+insertion is mutex-guarded once workers run and the OOM
+collection fallback stays off then. New emit case
+108-async-throw-await pins async/spawn/void throws, double
+await, and wait/ready on a failed future. Measured on the
+lane: case 91 and case 108 emitted binaries 30/30 capped
+runs each matching `gw run`, and the async/spawn/throw/
+exception/GC chunk of the emit corpus 25/25 matching
+`gw run` exactly. Full check-emit was not rerun on the lane
+and the seed was not refreshed, so the checked-in seed still
+emits the old shared-global form until the release refresh.
+
 Measured 2026-12-31 on the 1.9.0 tree (the 1.8.9 release
 `161776e` plus four lanes based on 1.8.7 `0c1c7ba`:
 gw190-parser `a93252d` merged clean as `4a0cfb8`,

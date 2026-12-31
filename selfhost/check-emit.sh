@@ -7,7 +7,9 @@
 # ([{str: int}]), optional/result containers, ?. access, pkg:
 # imports, FFI link markers, effects, str? and Record?
 # some/none/??/is_none, async/spawn returning any supported
-# type (async generic functions included; spawn closures read
+# type (async generic functions included, and a worker
+# throw reappearing at await as its message; spawn
+# closures read
 # captures and return results, writing a capture is the E233
 # data-race error), channels of any supported element type
 # (bool/float/void/boxed included), futures and channels

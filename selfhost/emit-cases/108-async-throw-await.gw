@@ -1,0 +1,58 @@
+// A throw inside an async fn or spawn is caught in the worker,
+// cached on the future, and rethrown at await as its message on
+// the awaiting thread, on every await, like native. It must
+// never land in a try frame another thread pushed.
+record Problem { code: int }
+
+async fn failer() -> int {
+    throw Problem{code: 5}
+}
+async fn fail_int() -> int {
+    throw 42
+}
+async fn fail_void() -> void {
+    throw "void failed"
+}
+fn job() -> int {
+    throw "job failed"
+}
+
+let f = failer()
+try {
+    print(await f)
+} catch (e) {
+    print("first", e)
+}
+try {
+    print(await f)
+} catch (e) {
+    print("second", e)
+}
+try {
+    print(await fail_int())
+} catch (e) {
+    print("int", e)
+}
+try {
+    await fail_void()
+} catch (e) {
+    print("void", e)
+}
+try {
+    print(await spawn(fn() -> int { throw "spawn failed" }))
+} catch (e) {
+    print("spawn", e)
+}
+try {
+    print(await spawn(job))
+} catch (e) {
+    print("job", e)
+}
+let g = failer()
+print(g.wait(1000), g.ready())
+try {
+    print(await g)
+} catch (e) {
+    print("waited", e)
+}
+print("done")
