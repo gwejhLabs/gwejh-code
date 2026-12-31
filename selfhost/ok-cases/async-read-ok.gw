@@ -1,0 +1,4 @@
+record Counter { n: int }
+async fn read(c: Counter) -> int = c.n
+let counter = Counter{n: 3}
+print(await read(counter))

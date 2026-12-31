@@ -1,0 +1,1 @@
+data race: 'total' is captured by spawn and written inside it

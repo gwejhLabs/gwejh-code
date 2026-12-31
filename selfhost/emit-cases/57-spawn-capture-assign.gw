@@ -1,7 +1,9 @@
+// A spawn closure reads its captures but may not write them
+// (E233 data race); it returns the new value instead.
 let x = 10
 let f = spawn(fn() -> int {
-    x = x + 1
-    return x
+    let y = x + 1
+    return y
 })
 print(await f)
 print(x)

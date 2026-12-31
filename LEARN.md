@@ -389,6 +389,18 @@ waits for the value and rethrows exceptions from the thread.
 `channel[T]()` passes values between threads. See
 `examples/async.gw`.
 
+Captures are shared by reference, so the checker prevents data
+races at compile time (E233): a spawn closure may read captured
+variables and use channels and futures, but writing a captured
+variable inside it — directly, through an alias, or through a
+function or method that writes its parameter — is rejected.
+Passing a local variable to an async function that writes it
+is rejected too, as is spawning a function value whose
+captures cannot be checked. Send results through a channel or
+return them from the closure/async function instead; each
+worker counting into its own local and sending the partial
+total gives an exact sum where a shared counter would race.
+
 ## Version 1.3.6 — exceptions
 
 `throw value` raises any value; `try { } catch (e) { }` binds the

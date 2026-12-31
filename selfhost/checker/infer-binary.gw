@@ -378,6 +378,7 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
             }
         }
         if starts_with(arg, "fn() -> ") {
+            race_check_spawn(c, node.kids[0])
             return "Future[" + substr(arg, 8, len(arg)) + "]"
         }
         if has_type_var_c(c, arg) {
@@ -539,6 +540,9 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         let call_node = expand_call_spreads(c, node, 0, bare,
             c.fns[bare], false, map_has(c.fn_params, bare))
         let arg_types = infer_args(c, call_node, 0, wants)
+        if map_has(c.fn_async, bare) {
+            race_check_async(c, call_node, bare)
+        }
         return check_sig_args(c, bare, c.fns[bare], arg_types,
             false, gen_params, gen_args, call_node, 0)
     }

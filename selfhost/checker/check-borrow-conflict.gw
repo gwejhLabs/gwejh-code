@@ -166,6 +166,10 @@ fn check_stmt(c: Checker, node: Node) -> void {
         if source != "" && !is_copy_ty(c, ty) {
             add_alias(c, name, source)
         }
+        if starts_with(annotation != "" ? annotation : ty, "fn(") {
+            env_set_closure(c, name,
+                fn_binding_of(c, node.kids[0]), false)
+        }
         return
     }
     if kind == "let-pattern" {
@@ -253,6 +257,10 @@ fn check_stmt(c: Checker, node: Node) -> void {
                 source = ""
             }
             clear_alias(c, target_name)
+            if starts_with(target_ty, "fn(") {
+                env_set_closure(c, target_name,
+                    fn_binding_of(c, node.kids[1]), true)
+            }
             c.moved = remove_name(c.moved, target_name)
             c.maybe_moved = remove_name(c.maybe_moved, target_name)
             if source != "" && !is_copy_ty(c, target_ty) {

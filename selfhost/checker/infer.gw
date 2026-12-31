@@ -103,6 +103,17 @@ fn infer(c: Checker, node: Node) -> str {
                 ci += 1
             }
             c.captures[name] = join(parts, ";")
+            let closure_parts: [str] = []
+            let ei = 0
+            while ei < len(c.env_names) {
+                if c.env_closures[ei] != "" {
+                    closure_parts = append(closure_parts,
+                        c.env_names[ei] + "\t"
+                        + c.env_closures[ei])
+                }
+                ei += 1
+            }
+            c.closure_env[name] = join(closure_parts, "\n")
         }
         let ty = env_lookup(c, name)
         if ty != "" {

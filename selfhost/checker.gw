@@ -56,7 +56,11 @@
 // calls through function values, missing/duplicate record
 // fields and literal defaults, await/channel/pointer builtin
 // argument checks, ownership (move/borrow with branch merging
-// and loop boundaries), and effects (needs/provide) are also
+// and loop boundaries), effects (needs/provide), and the
+// spawn/async data-race check (E233: a spawn closure writing a
+// captured variable, an async function writing a local passed
+// to it, and spawning a function value of unknown origin are
+// rejected; see checker/race-check.gw) are also
 // checked against the Rust checker; see selfhost/cases/. Every
 // builtin name carries its Rust signature (argument types,
 // arity, and result type) in the builtin_sig table, array
@@ -88,6 +92,7 @@ import "checker/env-lookup.gw"
 import "checker/infer.gw"
 import "checker/infer-binary.gw"
 import "checker/check-borrow-conflict.gw"
+import "checker/race-check.gw"
 import "checker/import-path-of.gw"
 import "checker/collect-and-check.gw"
 import "checker/check-function.gw"

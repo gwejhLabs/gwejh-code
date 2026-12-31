@@ -81,6 +81,8 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     let empty_report_declared: {str: str} = {}
     let empty_report_used: {str: str} = {}
     let empty_report_pos: {str: str} = {}
+    let empty_race_summaries: {str: str} = {}
+    let empty_closure_env: {str: str} = {}
     let c = Checker{fns: empty_fns, records: empty_records,
         enums: empty_enums, consts: empty_consts,
         supers: empty_supers, interfaces: empty_interfaces,
@@ -105,7 +107,11 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         subst_args: empty_types, inst_depth: 0, inst_label: "",
         fn_async: empty_fn_async,
         throw_frames: empty_inst_queue,
-        loop_frames: empty_inst_queue}
+        loop_frames: empty_inst_queue,
+        fn_nodes_all: empty_fn_nodes,
+        race_summaries: empty_race_summaries,
+        env_closures: empty_inst_queue,
+        closure_env: empty_closure_env}
     // Fungsi modul std yang diimpor: signature penuh (nama
     // parameter, tipe argumen, tipe hasil) dari deklarasi std di
     // compiler, jadi argumen std dicek sama seperti fungsi
@@ -516,6 +522,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             || map_has(c.fns, name)) {
             check_fail(c, "function '" + name + "' already exists")
         }
+        c.fn_nodes_all[name] = node
         if is_lambda {
             c.fn_nodes[name] = node
         }
@@ -740,6 +747,9 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             wi += 1
         }
     }
+    // Data-race summaries over every function node, before
+    // any body is checked (race-check.gw).
+    race_compute_summaries(c, functions)
     // Fungsi tanpa anotasi return: tebak dari return-nya supaya
     // pemanggil tetap dicek. Rekursi tanpa anotasi tetap unknown
     // di sini; compiler menolaknya, subset ini tidak. Lambda

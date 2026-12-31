@@ -1198,6 +1198,38 @@ fn async_generic_and_future_channel_containers() {
         "41 hi\n36 7 Job{f: record, ch: record}\n9 16 [record, record]\n\
          25 {a: record}\n64 (record, record)\n81\nnone\nn\nsome(0)\nn\ndone\n"
     );
+fn spawn_data_race_rejected_and_channel_pattern_exact() {
+    // Ten workers incrementing one captured record used to lose
+    // updates (about 59k-60k of 100000); the checker now rejects
+    // writing a captured variable inside spawn (E233), and the
+    // channel pattern sums exactly.
+    let out = run(
+        "let done = channel[int]()\n\
+         for w in range(10) {\n\
+             let f = spawn(fn() -> int {\n\
+                 let local = 0\n\
+                 for i in range(10000) { local += 1 }\n\
+                 done.send(local)\n\
+                 return local }) }\n\
+         let total = 0\n\
+         for w in range(10) { total += done.recv() }\n\
+         print(total)",
+    );
+    assert_eq!(out, "100000\n");
+    for source in [
+        "record Counter { n: int }\n\
+         let counter = Counter{n: 0}\n\
+         print(await spawn(fn() -> int { counter.n += 1; return counter.n }))",
+        "record Counter { n: int }\n\
+         async fn bump(c: Counter) -> int { c.n += 1; return c.n }\n\
+         let counter = Counter{n: 0}\n\
+         print(await bump(counter))",
+    ] {
+        let project = Project::new(source);
+        let out = execute(&mut project.gw("check"), false);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("E233 data race: 'counter'"), "{stderr}");
+    }
 }
 
 #[test]

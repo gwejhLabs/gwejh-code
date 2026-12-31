@@ -1,0 +1,2 @@
+fn run(job: fn() -> int) -> int { return await spawn(job) }
+print(run(fn() -> int = 1))

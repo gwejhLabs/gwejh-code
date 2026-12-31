@@ -109,7 +109,15 @@ record Checker {
     // Ownership snapshots at break/continue points, one frame
     // per enclosing loop, same encoding as throw_frames. The
     // loop boundary checks every recorded state, like Rust.
-    loop_frames: [str]
+    loop_frames: [str],
+    // Data-race check (race-check.gw): every function node by
+    // name, write/call summaries per function, function-value
+    // bindings parallel to env_names, and the binding snapshot
+    // at each lambda definition site.
+    fn_nodes_all: {str: Node},
+    race_summaries: {str: str},
+    env_closures: [str],
+    closure_env: {str: str}
 }
 
 // A rejection prints "error: CODE@byte: message" and exits 1.
@@ -245,6 +253,7 @@ fn check_error_code(msg: str) -> str {
         || starts_with(msg, "move needs") { return "E231" }
     if contains(msg, "is borrowed and")
         || starts_with(msg, "borrow needs") { return "E232" }
+    if starts_with(msg, "data race:") { return "E233" }
     if starts_with(msg, "unknown std module")
         || starts_with(msg, "cannot import")
         || contains(msg, "not found; run gw pkg add")

@@ -23,8 +23,8 @@ print(await spawn(job))
 print(await_it(spawn(fn() -> [int] { return [5] })))
 let total = 0
 let counted = spawn(fn() -> [int] {
-    total = total + 1
-    return [total]
+    let next = total + 1
+    return [next]
 })
 print(await counted, total)
 let inner = spawn(fn() -> [int] { return [3] })
