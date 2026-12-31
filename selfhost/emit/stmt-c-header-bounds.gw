@@ -60,6 +60,29 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    return m <= n && memcmp(s + n - m, suf, (size_t)m) == 0;\n}\n"
     out = out + async_helpers()
     out = out + type_header(ctx, fn_nodes)
+    // Typed maps of future/channel arrays: the array struct
+    // typedef above must precede the map struct holding it.
+    for ty in ctx.info.nested_map_types {
+        let value = map_value_type(ty)
+        if is_array_type(value) &&
+            (is_future_type(elem_type(value)) ||
+             is_channel_type(elem_type(value))) {
+            out = out + "typedef struct GwMapArrAsync_" +
+                type_mangle(value) + " { const char **keys; " +
+                c_type(value, ctx) + " *vals; long long len; " +
+                "long long cap; long long *slots; " +
+                "long long slot_cap; } *GwMapArrAsync_" +
+                type_mangle(value) + ";\n"
+        }
+        if is_tuple_type(value) {
+            out = out + "typedef struct GwMapTuple_" +
+                type_mangle(value) + " { const char **keys; " +
+                c_type(value, ctx) + " *vals; long long len; " +
+                "long long cap; long long *slots; " +
+                "long long slot_cap; } *GwMapTuple_" +
+                type_mangle(value) + ";\n"
+        }
+    }
     out = out + run_cmd_helpers()
     out = out + arr_helpers("i", "GwArrI", "long long")
     out = out + arr_helpers("s", "GwArrS", "const char *")

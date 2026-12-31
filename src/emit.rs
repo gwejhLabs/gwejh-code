@@ -293,9 +293,27 @@ fn tag_of(ty: &Type) -> &'static str {
 // inside arrays and maps where the static type is erased to a tag.
 fn aux_of(ty: &Type) -> String {
     match ty {
+        // Future[T]/Channel[T] ride in record slots but have no
+        // declared record descriptor; a NULL aux makes the
+        // runtime print them as "record" and compare by identity.
+        Type::Record(name)
+            if name.starts_with("Future[") || name.starts_with("Channel[") =>
+        {
+            "0".into()
+        }
         Type::Record(name) => format!("(void *)&{}", symbol("gw_desc_", name)),
         _ => "0".into(),
     }
+}
+
+// Tag/member for a channel element: channel[void] stores a dummy
+// int, like a void future's result slot.
+fn channel_tag(ty: &Type) -> &'static str {
+    if *ty == Type::Void { "GC_INT" } else { tag_of(ty) }
+}
+
+fn channel_member(ty: &Type) -> &'static str {
+    if *ty == Type::Void { "i" } else { slot_member(ty) }
 }
 
 fn slot_member(ty: &Type) -> &'static str {
@@ -1632,7 +1650,13 @@ impl<'a> Emitter<'a> {
     fn stage(&mut self, e: &Expr) -> String {
         let value = self.expr(e);
         let tmp = self.fresh();
-        let ty = c_type(self.ty(e));
+        // A void expression (channel[void] send argument, a void
+        // call) already emitted its effect; stage a dummy int.
+        let ty = if *self.ty(e) == Type::Void {
+            "gc_int"
+        } else {
+            c_type(self.ty(e))
+        };
         self.line(format!("{ty} {tmp} = {value};"));
         tmp
     }
@@ -1652,6 +1676,11 @@ impl<'a> Emitter<'a> {
             Type::Str | Type::Bytes => value,
             Type::Array(_) => format!("gc_arr_str({value})"),
             Type::Map(_) => format!("gc_map_str({value})"),
+            Type::Record(name)
+                if name.starts_with("Future[") || name.starts_with("Channel[") =>
+            {
+                "gc_string(\"record\", 6)".into()
+            }
             Type::Record(name) => format!("gw_rec_str_{}({value})", symbol("", name)),
             Type::Enum(name) => {
                 let variants = self.enums[name.as_str()].variants.iter()
@@ -1670,7 +1699,7 @@ impl<'a> Emitter<'a> {
                     self.line(format!("static gc_str {tmp}[] = {{{variants}}};"));
                     return format!("gc_opt_enum_str({value}, {tmp}, {})", self.enums[name.as_str()].variants.len());
                 }
-                format!("gc_opt_str({value}, {}, {})", tag_of(inner), aux_of(inner))
+                format!("gc_opt_str({value}, {}, {})", channel_tag(inner), aux_of(inner))
             }
             Type::Result(ok, err) => format!(
                 "gc_result_str({value}, {}, {}, {}, {})",
@@ -2081,8 +2110,9 @@ impl<'a> Emitter<'a> {
                             let slot = self.fresh();
                             self.line(format!("gc_slot {slot};"));
                             self.line(format!(
-                                "{slot}.{} = {value};",
-                                slot_member(&ty)
+                                "{slot}.{} = {};",
+                                channel_member(&ty),
+                                if ty == Type::Void { "0" } else { &value }
                             ));
                             self.line(format!(
                                 "gc_channel_send({channel}, {slot});"
@@ -2091,10 +2121,17 @@ impl<'a> Emitter<'a> {
                         }
                         "recv" => {
                             let ty = self.ty(e).clone();
-                            format!(
-                                "gc_channel_recv({channel}, {pos}).{}",
-                                slot_member(&ty)
-                            )
+                            if ty == Type::Void {
+                                self.line(format!(
+                                    "gc_channel_recv({channel}, {pos});"
+                                ));
+                                "0".into()
+                            } else {
+                                format!(
+                                    "gc_channel_recv({channel}, {pos}).{}",
+                                    slot_member(&ty)
+                                )
+                            }
                         }
                         "try_recv" | "recv_timeout" => {
                             // Optional[T]: none on empty/timeout,
@@ -2125,14 +2162,18 @@ impl<'a> Emitter<'a> {
                             let value = self.fresh();
                             self.line(format!(
                                 "{} {value} = {slot}.{};",
-                                c_type(&item),
-                                slot_member(&item)
+                                if item == Type::Void {
+                                    "gc_int"
+                                } else {
+                                    c_type(&item)
+                                },
+                                channel_member(&item)
                             ));
                             format!(
                                 "({got} ? gc_opt_some(&{value}, {}, {}) : gc_opt_none({}, {}))",
-                                tag_of(&item),
+                                channel_tag(&item),
                                 aux_of(&item),
-                                tag_of(&item),
+                                channel_tag(&item),
                                 aux_of(&item)
                             )
                         }
@@ -2429,6 +2470,12 @@ impl<'a> Emitter<'a> {
             "==" | "!=" => {
                 let equal = match ty {
                     Type::Str | Type::Bytes => format!("gc_eq({a}, {b})"),
+                    Type::Record(name)
+                        if name.starts_with("Future[")
+                            || name.starts_with("Channel[") =>
+                    {
+                        format!("({a} == {b})")
+                    }
                     Type::Record(name) => {
                         format!("gw_rec_eq_{}({a}, {b})", symbol("", name))
                     }
@@ -2731,17 +2778,21 @@ impl<'a> Emitter<'a> {
                 let value = self.fresh();
                 self.line(format!(
                     "{} {value} = {slot}.{};",
-                    c_type(&item),
-                    slot_member(&item)
+                    if item == Type::Void {
+                        "gc_int"
+                    } else {
+                        c_type(&item)
+                    },
+                    channel_member(&item)
                 ));
                 let tuple = self.fresh();
                 self.line(format!("gc_rec {tuple} = gc_record(2);"));
                 self.line(format!("{tuple}[0].i = {index};"));
                 self.line(format!(
                     "{tuple}[1].a = ({index} >= 0 ? gc_opt_some(&{value}, {}, {}) : gc_opt_none({}, {}));",
-                    tag_of(&item),
+                    channel_tag(&item),
                     aux_of(&item),
-                    tag_of(&item),
+                    channel_tag(&item),
                     aux_of(&item)
                 ));
                 tuple

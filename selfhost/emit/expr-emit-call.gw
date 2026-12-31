@@ -55,15 +55,14 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     }
     if starts_with(name, "channel[") && ends_with(name, "]") {
         need_args(name, node, 0)
-        let elem = subst_type(normalize_type(
-            substr(name, 8, len(name) - 1), ctx.enums), ctx.subst)
-        let ty = "Channel[" + elem + "]"
-        if !supported_type(ty, ctx) {
+        let chan_ty = node_type(node, ctx)
+        if !supported_type(chan_ty, ctx) {
             return emit_fail("channel element type " +
-                display_type(elem) + " is outside the emit subset")
+                display_type(inner_type(chan_ty)) +
+                " is outside the emit subset")
         }
-        collect_signature(ctx, ty)
-        return "gw_chan_new_" + channel_suffix(ty) + "()"
+        collect_signature(ctx, chan_ty)
+        return "gw_chan_new_" + async_suffix(chan_ty) + "()"
     }
     if name == "channel" || starts_with(name, "channel[") {
         return emit_fail("channel needs an element type, as in " +
@@ -1051,8 +1050,16 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         let sig = ctx.mono.fn_sigs[base]
         let wants = subst_types(sig_param_types(sig), inferred.subst)
         let ret = subst_type(sig_ret(sig), inferred.subst)
+        if map_has(ctx.fn_async, base) &&
+            ret != "void" && !supported_type(ret, ctx) {
+            return emit_fail("async generic function " + base +
+                " return type " + ret +
+                " is outside the emit subset")
+        }
         register_types(ctx.mono, wants)
         register_record_type(ctx.mono, ret)
+        collect_signature(ctx, ret)
+        for want_ty in wants { collect_signature(ctx, want_ty) }
         let args: [str] = []
         for param in sig_type_params(sig) {
             args = append(args, inferred.subst[param])

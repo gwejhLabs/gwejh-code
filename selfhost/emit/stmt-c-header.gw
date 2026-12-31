@@ -141,6 +141,9 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         // (or optional record) element before record_c defines it.
         out = out + "static const char *gw_str_rec_" + rec_name +
             "(GwRec_" + rec_name + " *v, long long depth);\n"
+        out = out + "static int gw_eq_rec_" + rec_name +
+            "(GwRec_" + rec_name + " *a, GwRec_" + rec_name +
+            " *b);\n"
     }
     // Array/map typedefs for record, enum, and object values come
     // before every struct definition, so a record, object,

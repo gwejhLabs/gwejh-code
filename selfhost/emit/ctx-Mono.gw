@@ -153,12 +153,14 @@ fn is_lambda_name(name: str) -> bool {
     return starts_with(name, "__lambda_")
 }
 
-// Future[T] and Channel[T] for any supported element type T.
-// The scalar forms keep their dedicated C structs (GwFutureI/S/B/V,
-// GwChanI/S/B/F); every other element type rides boxed: the future
-// or channel queue holds a void* to a heap copy of the value, so
-// no per-element typedef has to be ordered against the element
-// type's own typedefs.
+// Future[T] / Channel[T] for any supported element type T
+// (void included: a void future is awaited for its effect and
+// a void channel carries a dummy value, like native). The
+// scalar forms keep their dedicated C structs (GwFutureI/S/B/V/F,
+// GwChanI/S/B/F/V); every other element type rides boxed: the
+// future or channel queue holds a void* to a heap copy of the
+// value, so no per-element typedef has to be ordered against
+// the element type's own typedefs.
 fn is_future_type(ty: str) -> bool {
     return starts_with(ty, "Future[") && ends_with(ty, "]") &&
         len(ty) > 8
@@ -169,27 +171,54 @@ fn is_channel_type(ty: str) -> bool {
         len(ty) > 9
 }
 
+fn is_boxed_future_type(ty: str) -> bool {
+    if !is_future_type(ty) { return false }
+    let inner = inner_type(ty)
+    return inner != "int" && inner != "str" && inner != "bool" &&
+        inner != "float" && inner != "void"
+}
+
+fn is_boxed_channel_type(ty: str) -> bool {
+    if !is_channel_type(ty) { return false }
+    let inner = inner_type(ty)
+    return inner != "int" && inner != "str" && inner != "bool" &&
+        inner != "float" && inner != "void"
+}
+
 fn inner_type(ty: str) -> str {
     let open = index_of(ty, "[")
     return substr(ty, open + 1, len(ty) - 1)
 }
 
-fn future_suffix(ty: str) -> str {
+// C statements storing an async impl call's result into the
+// future: direct for scalar/void, a heap copy for boxed types.
+fn future_store_code(ret: str, call: str, ctx: EmitCtx) -> str {
+    if ret == "void" { return call + "; " }
+    if is_boxed_future_type("Future[" + ret + "]") {
+        let cty = c_type(ret, ctx)
+        return "void *_gw_box = malloc(sizeof(" + cty + ")); *(" +
+            cty + " *)_gw_box = " + call +
+            "; future->value = _gw_box; "
+    }
+    return "future->value = " + call + "; "
+}
+
+fn async_suffix(ty: str) -> str {
     let inner = inner_type(ty)
     if inner == "int" { return "i" }
     if inner == "str" { return "s" }
     if inner == "bool" { return "b" }
     if inner == "void" { return "v" }
+    if inner == "float" { return "f" }
     return "box"
 }
 
+fn future_suffix(ty: str) -> str {
+    return async_suffix(ty)
+}
+
 fn channel_suffix(ty: str) -> str {
-    let inner = inner_type(ty)
-    if inner == "int" { return "i" }
-    if inner == "str" { return "s" }
-    if inner == "bool" { return "b" }
-    if inner == "float" { return "f" }
-    return "box"
+    return async_suffix(ty)
 }
 
 // Name user that colliding with keyword C rejected clearly,
@@ -367,11 +396,9 @@ fn subst_type(ty: str, subst: {str: str}) -> str {
     if len(ty) > 1 && substr(ty, len(ty) - 1, len(ty)) == "?" {
         return opt_type_of(subst_type(substr(ty, 0, len(ty) - 1), subst))
     }
-    if is_future_type(ty) {
-        return "Future[" + subst_type(inner_type(ty), subst) + "]"
-    }
-    if is_channel_type(ty) {
-        return "Channel[" + subst_type(inner_type(ty), subst) + "]"
+    if is_future_type(ty) || is_channel_type(ty) {
+        return bracket_base(ty) + "[" +
+            subst_type(inner_type(ty), subst) + "]"
     }
     if is_generic_record_type(ty) {
         let args: [str] = []
@@ -417,6 +444,11 @@ fn pattern_ok(ty: str, params: [str], mono: Mono,
         let elem = elem_type(ty)
         return pattern_ok(elem, params, mono, false)
     }
+    if is_future_type(ty) || is_channel_type(ty) {
+        let inner = inner_type(ty)
+        return inner == "void" ||
+            pattern_ok(inner, params, mono, false)
+    }
     if is_generic_record_type(ty) && map_has(mono.record_sigs, bracket_base(ty)) {
         let want = split(split(mono.record_sigs[bracket_base(ty)],
             "|")[0], ",")
@@ -447,7 +479,8 @@ fn concrete_ok(ty: str, mono: Mono) -> bool {
         return false
     }
     if is_future_type(ty) || is_channel_type(ty) {
-        return concrete_ok(inner_type(ty), mono)
+        let inner = inner_type(ty)
+        return inner == "void" || concrete_ok(inner, mono)
     }
     if is_generic_record_type(ty) {
         if !map_has(mono.record_sigs, bracket_base(ty)) { return false }

@@ -1,0 +1,72 @@
+// Async generic functions: each instantiation yields a
+// Future of the substituted return type, including float,
+// record, array, map, tuple, channel, and future elements,
+// plus Future[T] / Channel[T] parameters, a default
+// parameter, a variadic parameter, recursion, and void.
+async fn ident[T](x: T) -> T {
+    return x
+}
+async fn await_it[T](f: Future[T]) -> T {
+    return await f
+}
+async fn send_it[T](ch: Channel[T], v: T) -> T {
+    ch.send(v)
+    return ch.recv()
+}
+async fn count[T](n: int, x: T) -> T {
+    if n <= 0 { return x }
+    return await count[T](n - 1, x)
+}
+async fn with_default[T](x: T, n: int = 1) -> T {
+    print(n)
+    return x
+}
+async fn collect[T](...xs: T) -> [T] {
+    return xs
+}
+async fn work[T](x: T) -> void {
+    print(x)
+}
+record Box[T] { v: T }
+async fn wrap[T](x: T) -> Box[T] {
+    return Box[T] { v: x }
+}
+print(await ident[int](41))
+print(await ident[str]("hi"))
+print(await ident(42))
+print(await ident[float](1.5))
+print(await ident[bool](true))
+print(await ident[[int]]([1, 2]))
+print(await ident[{str: int}]({"a": 3}))
+print(await ident[(int, str)]((4, "s")))
+let wrapped = await wrap[int](3)
+print(wrapped.v)
+let ch = await ident[Channel[int]](channel[int]())
+ch.send(5)
+print(ch.recv())
+let inner = await ident[Future[int]](
+    spawn(fn() -> int { return 6 }))
+print(await inner)
+async fn square(n: int) -> int {
+    return n * n
+}
+print(await await_it[int](square(7)))
+print(await await_it(square(8)))
+print(await send_it[str](channel[str](), "sent"))
+print(await count[int](3, 42))
+print(await with_default[int](5))
+print(await with_default[int](6, 2))
+print(await collect[int](1, 2, 3))
+await work[int](1)
+await work[str]("done")
+async fn first[T](xs: [Future[T]]) -> T {
+    return await xs[0]
+}
+print(await first[int]([square(9)]))
+async fn make_chan[T](x: T) -> Channel[T] {
+    let made = channel[T]()
+    made.send(x)
+    return made
+}
+let made_ch = await make_chan[str]("z")
+print(made_ch.recv())

@@ -1163,6 +1163,44 @@ fn async_await_spawn_channel_threads() {
 }
 
 #[test]
+fn async_generic_and_future_channel_containers() {
+    // Async generic instantiations yield Future[T]; futures and
+    // channels stored in record fields, arrays, maps, tuples,
+    // and optionals print as the generic record form and compare
+    // by identity. Channel[void] queues a dummy value.
+    let out = run(
+        "async fn ident[T](x: T) -> T { return x }\n\
+         async fn square(n: int) -> int { return n * n }\n\
+         record Job { f: Future[int], ch: Channel[int] }\n\
+         fn nothing() { print(\"n\") }\n\
+         print(await ident[int](41), await ident[str](\"hi\"))\n\
+         let job = Job{f: square(6), ch: channel[int]()}\n\
+         job.ch.send(7)\n\
+         print(await job.f, job.ch.recv(), job)\n\
+         let fs = [square(3), square(4)]\n\
+         print(await fs[0], await fs[1], fs)\n\
+         let m: {str: Future[int]} = {\"a\": square(5)}\n\
+         print(await m[\"a\"], m)\n\
+         let pair = (square(8), channel[bool]())\n\
+         print(await pair[0], pair)\n\
+         let opt: Future[int]? = square(9)\n\
+         print(await (opt ?? square(0)))\n\
+         let ch = channel[void]()\n\
+         print(ch.try_recv())\n\
+         ch.send(nothing())\n\
+         print(ch.try_recv())\n\
+         ch.send(nothing())\n\
+         ch.recv()\n\
+         print(\"done\")",
+    );
+    assert_eq!(
+        out,
+        "41 hi\n36 7 Job{f: record, ch: record}\n9 16 [record, record]\n\
+         25 {a: record}\n64 (record, record)\n81\nnone\nn\nsome(0)\nn\ndone\n"
+    );
+}
+
+#[test]
 fn async_bool_void_and_optional_record() {
     // Future[bool] and Future[void] (async fn and spawn closure):
     // a void future is awaited for its effect, never as a value.

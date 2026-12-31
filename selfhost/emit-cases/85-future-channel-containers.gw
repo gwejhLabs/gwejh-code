@@ -1,0 +1,82 @@
+// Futures and channels inside containers: plain and generic
+// record fields, arrays, maps, tuples, optionals, results,
+// and nested combinations. Printing a future or channel
+// gives the native generic record form, in containers too.
+async fn square(n: int) -> int {
+    return n * n
+}
+record Job { f: Future[int], ch: Channel[str], name: str }
+let job = Job { f: square(3), ch: channel[str](), name: "x" }
+job.ch.send("ready")
+print(await job.f, job.ch.recv(), job.name)
+print(job)
+let fs = [square(1), square(2)]
+fs = append(fs, square(3))
+print(len(fs), await fs[2])
+for f in fs { print(await f) }
+print(fs)
+let m: {str: Future[int]} = {"a": square(2), "b": square(3)}
+print(map_keys(m))
+let vals = map_values(m)
+print(await vals[0], await vals[1])
+print(await map_get(m, "z", square(9)))
+print(m)
+let chans = [channel[int](), channel[int]()]
+chans[0].send(11)
+print(chans[0].recv())
+let cm: {str: Channel[str]} = {"x": channel[str]()}
+cm["x"].send("yo")
+print(cm["x"].recv())
+let pair = (square(4), channel[bool]())
+print(await pair[0])
+pair[1].send(true)
+print(pair[1].recv())
+print(pair)
+let opt: Future[int]? = square(5)
+print(opt, await (opt ?? square(0)))
+let res: Future[int]! = ok(square(6))
+print(res)
+record Box[T] { v: T }
+let boxed = Box[Future[int]] { v: square(7) }
+print(await boxed.v)
+let boxed_ch = Box[Channel[str]] { v: channel[str]() }
+boxed_ch.v.send("boxed")
+print(boxed_ch.v.recv())
+print(boxed_ch)
+record Holder {
+    fs: [Future[int]],
+    m: {str: Channel[int]},
+    opt: Future[int]?,
+    pair: (Future[int], Channel[bool])
+}
+let holder = Holder {
+    fs: [square(2)],
+    m: {"a": channel[int]()},
+    opt: square(3),
+    pair: (square(4), channel[bool]())
+}
+print(await holder.fs[0], await (holder.opt ?? square(0)),
+    await holder.pair[0])
+holder.m["a"].send(5)
+print(holder.m["a"].recv())
+print(holder)
+let nested = [[square(2)], [square(3)]]
+print(await nested[0][0], await nested[1][0])
+let deep_ch: [[Channel[int]]] = [[channel[int]()]]
+deep_ch[0][0].send(1)
+print(deep_ch[0][0].recv())
+let arr_map: [{str: Future[int]}] = [{"x": square(2)}]
+print(await arr_map[0]["x"])
+let map_arr: {str: [Future[int]]} = {"x": [square(3)]}
+print(await map_arr["x"][0])
+print(map_arr)
+let map_opt: {str: Future[int]?} = {"x": square(4), "y": none}
+print(map_opt)
+print(await (map_opt["x"] ?? square(0)))
+let opt_arr: [Future[int]?] = [square(5), none]
+print(opt_arr)
+print(await (opt_arr[0] ?? square(0)))
+let map_res: {str: Future[int]!} = {"a": ok(square(2)),
+    "b": err("no")}
+print(map_res)
+print(map_res == map_res)

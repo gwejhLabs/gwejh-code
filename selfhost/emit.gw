@@ -12,9 +12,13 @@
 // builtins (arena_mark/reset/used, gc_collect/stats/set_threshold
 // over the
 // emitted mark-sweep heap; byte counts are implementation-defined),
-// async/spawn/channel over any supported element or return type
-// (scalar forms keep dedicated structs, other values ride boxed
-// in a heap copy; spawn closures may assign captured variables
+// async/spawn/channel over any supported element or return
+// type (async generic functions, float and boxed-element
+// futures and channels, channel[void], and futures/channels
+// inside record fields, arrays, maps, tuples, optionals,
+// results, and nested containers; scalar forms keep
+// dedicated structs, other values ride boxed in a heap
+// copy; spawn closures may assign captured variables
 // through shared cells),
 // comprehensions and
 // sum/min/max reductions, move/borrow markers, cumsum/range and

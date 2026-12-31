@@ -85,6 +85,15 @@ fn unify_pattern(pattern: str, concrete: str, params: [str],
         return unify_pattern(elem_type(pattern), elem_type(concrete),
             params, subst, display)
     }
+    if is_future_type(pattern) || is_channel_type(pattern) {
+        if bracket_base(concrete) != bracket_base(pattern) ||
+            !is_future_type(concrete) && !is_channel_type(concrete) {
+            return display + " argument must be " + pattern +
+                ", got " + concrete
+        }
+        return unify_pattern(inner_type(pattern),
+            inner_type(concrete), params, subst, display)
+    }
     if is_generic_record_type(pattern) {
         if !is_generic_record_type(concrete) ||
             bracket_base(concrete) != bracket_base(pattern) ||
@@ -341,9 +350,9 @@ fn emit_user_call(c_name: str, display: str, wants: [str],
 
 fn find_generic_fn(fns: [Node], base: str) -> Node {
     for kid in fns {
-        if kid.kind == "fn" && index_of(node_rest(kid), ".") < 0 &&
-            bracket_base(node_rest(kid)) == base &&
-            index_of(node_rest(kid), "[") >= 0 {
+        if kid.kind == "fn" && index_of(fn_name_of(kid), ".") < 0 &&
+            bracket_base(fn_name_of(kid)) == base &&
+            index_of(fn_name_of(kid), "[") >= 0 {
             return kid
         }
     }

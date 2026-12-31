@@ -453,8 +453,11 @@ if map_has(ctx.externs, name) {
             let inferred = infer_generic(generic_base,
                 call_explicit(name), node.kids, ctx)
             if inferred.error != "" { return "" }
-            return subst_type(sig_ret(ctx.mono.fn_sigs[generic_base]),
+            let generic_ret = subst_type(
+                sig_ret(ctx.mono.fn_sigs[generic_base]),
                 inferred.subst)
+            return map_has(ctx.fn_async, generic_base) ?
+                "Future[" + generic_ret + "]" : generic_ret
         }
         if index_of(name, "[") >= 0 { return "" }
         if name == "is_none" || name == "contains" ||

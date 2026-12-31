@@ -44,6 +44,12 @@ fn async_helpers() -> str {
         "int value; } GwFutureV;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
+        "double value; } GwFutureF;\n"
+    // Boxed future: any other element type rides as a heap copy
+    // behind void*, so Future[Box[int]], Future[[int]] and
+    // Future[Channel[int]] share one struct.
+    out = out + "typedef struct { pthread_t thread; int joined; " +
+        "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
         "void *value; } GwFutureBox;\n"
     out = out + "static __attribute__((unused)) void " +
         "gw_future_init(void *p) { GwFutureHead *f = " +
@@ -119,6 +125,12 @@ fn async_helpers() -> str {
         "pthread_join(f->thread, NULL); }
 }
 "
+    out = out + "static __attribute__((unused)) double gw_await_f(GwFutureF *f) {\n" +
+        "    if (!f) { fflush(stdout); fprintf(stderr, " +
+        "\"await of completed future\\n\"); exit(1); }\n" +
+        "    if (!f->joined) { f->joined = 1; " +
+        "pthread_join(f->thread, NULL); }\n" +
+        "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) void *gw_await_box(GwFutureBox *f) {\n" +
         "    if (!f) { fflush(stdout); fprintf(stderr, " +
         "\"await of completed future\\n\"); exit(1); }\n" +
@@ -149,6 +161,11 @@ fn async_helpers() -> str {
         "GwOptB", "0")
     out = out + chan_helpers("f", "GwChanF", "double",
         "GwOptF", "0")
+    // Void channel: a dummy int per message, like native.
+    out = out + chan_helpers("v", "GwChanV", "long long",
+        "GwOptI", "0")
+    // Boxed channel: heap copies behind void*; a queued copy
+    // pointer is never NULL, so try_recv's NULL means none.
     out = out + chan_helpers("box", "GwChanBox", "void *",
         "void *", "NULL")
     return out
