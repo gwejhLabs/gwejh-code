@@ -22,7 +22,32 @@ record EmitLoader {
     std_imports: [str],
     others: [Node],
     toplevel: [Node],
-    entry_file: str
+    entry_file: str,
+    // True only for a debug emit (gwc build -g / emit-c
+    // -g): loaded nodes are stamped with their file and
+    // source text so emit can write #line directives.
+    // A plain emit stamps nothing and stays byte-identical.
+    debug_lines: bool
+}
+
+// Stamp every node with the file it was loaded from and
+// that file's text, like the checker loader
+// (check_stamp_node), so a #line directive can name the
+// .gw file and line a statement or function came from
+// after imports merge. Only a debug emit pays for this;
+// std: source modules are never stamped (they have no
+// file on disk to point a debugger at), so their code
+// keeps generated-C locations.
+fn emit_stamp_nodes(node: Node, path: str,
+source: str) -> void {
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        cur.file = path
+        cur.source = source
+        for kid in cur.kids { node_stack_push(stack, kid, 0) }
+    }
 }
 
 // Node import berteks: import "path" (path ter-escape), same
@@ -169,6 +194,9 @@ fn load_emit_module(loader: EmitLoader, path: str, is_entry: bool) -> void {
         exit(1)
     }
     emit_annotate_asserts(loader.entry_file, module, text)
+    if loader.debug_lines {
+        emit_stamp_nodes(module, canon, text)
+    }
     for kid in module.kids {
         if kid.kind == "import" {
             let imp = import_path_of(kid)

@@ -321,18 +321,28 @@ fn gwc_cmd_eval(argv: [str]) -> void {
     gwc_forward_exit(result)
 }
 
-// gwc emit-c FILE [-o PATH]: check, then emit the
+// gwc emit-c [-g] FILE [-o PATH]: check, then emit the
 // generated C to stdout or to PATH, like gw emit-c.
+// -g/--debug adds #line directives naming the .gw file
+// and line of every function and statement, so a cc -g
+// link produces DWARF that maps back to Gwejh Code
+// source; without it the C is byte-identical to before.
 // '-' reads the program from stdin.
 fn gwc_cmd_emit_c(argv: [str]) -> void {
     let input = ""
     let have_input = false
     let output = ""
     let have_output = false
+    let debug = false
+    let have_debug = false
     let i = 1
     while i < len(argv) {
         let arg = argv[i]
-        if arg == "-o" && !have_output {
+        if (arg == "-g" || arg == "--debug")
+            && !have_debug {
+            debug = true
+            have_debug = true
+        } else if arg == "-o" && !have_output {
             if i + 1 >= len(argv) {
                 gwc_cli_error("-o needs a path")
             }
@@ -360,8 +370,12 @@ fn gwc_cmd_emit_c(argv: [str]) -> void {
             parse_module_text(source))
         path = gwc_temp_source("<stdin>", source)
         temp_path = path
-        let result = gwc_subprocess(
-            [gwc_self_exe(), "emit-c", path])
+        let sub_argv = [gwc_self_exe(), "emit-c"]
+        if debug {
+            sub_argv = append(sub_argv, "-g")
+        }
+        sub_argv = append(sub_argv, path)
+        let result = gwc_subprocess(sub_argv)
         delete_file(temp_path)
         if result[0] != 0 {
             gwc_forward_exit(result)
@@ -388,7 +402,7 @@ fn gwc_cmd_emit_c(argv: [str]) -> void {
         // stderr with exit 1 exactly as in gw, never as
         // the checker subset's raw stdout report.
         gwc_check_or_exit(path, false)
-        c_text = emit_program(path)
+        c_text = emit_program_debug(path, debug)
     }
     if !have_output {
         write_str(c_text)

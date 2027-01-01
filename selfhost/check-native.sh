@@ -14,7 +14,11 @@
 #      new gwc checks gwc.gw itself.
 #   2. Release parity: build --release -o (gw syntax) uses
 #      -O3 + section GC + strip; the binary runs and is
-#      stripped.
+#      stripped. Debug parity: emit-c -g carries #line
+#      directives to the .gw source (plain emit-c carries
+#      none), build -g links -g -O0 unstripped with DWARF
+#      naming the .gw file/line (addr2line/gdb when the
+#      host has them), and -g --release is refused.
 #   3. Cache parity: a repeat build is served from
 #      GW_CACHE_DIR without invoking cc (counted through a
 #      CC wrapper), editing an imported file invalidates it,
@@ -97,6 +101,89 @@ if command -v file > /dev/null 2>&1; then
 fi
 [ "$(cc_calls)" -ge 1 ] || fail "cc wrapper was not used"
 echo "release ok ($(cc_calls) cc call(s))"
+
+echo "== debug: emit-c -g #line, build -g DWARF unstripped"
+cat > "$work/proj/debug.gw" <<'GW'
+fn add(a: int, b: int) -> int {
+    let total = a + b
+    return total
+}
+fn main() {
+    print(add(20, 22))
+}
+GW
+run_bounded "$work/gwc-new" emit-c -g "$work/proj/debug.gw" \
+    > "$work/debug.c" 2> "$work/build.out" \
+    || { cat "$work/build.out" >&2; fail "emit-c -g failed"; }
+grep -q '#line 1 ".*/debug.gw"' "$work/debug.c" \
+    || fail "emit-c -g has no #line for the fn declaration"
+grep -q '#line 2 ".*/debug.gw"' "$work/debug.c" \
+    || fail "emit-c -g has no #line for the let statement"
+grep -q '#line 6 ".*/debug.gw"' "$work/debug.c" \
+    || fail "emit-c -g has no #line for the print statement"
+run_bounded "$work/gwc-new" emit-c "$work/proj/debug.gw" \
+    > "$work/plain.c" 2> "$work/build.out" \
+    || { cat "$work/build.out" >&2; fail "plain emit-c failed"; }
+if grep -q '^#line' "$work/plain.c"; then
+    fail "plain emit-c carries #line directives"
+fi
+before=$(cc_calls)
+run_bounded "$work/gwc-new" build -g "$work/proj/debug.gw" \
+    -o "$work/proj/prog-debug" > "$work/build.out" 2>&1 \
+    || { cat "$work/build.out" >&2; fail "debug build failed"; }
+[ "$("$work/proj/prog-debug")" = "42" ] \
+    || fail "debug binary output wrong"
+[ "$(cc_calls)" -gt "$before" ] \
+    || fail "debug build was served the release cache entry"
+if command -v file > /dev/null 2>&1; then
+    file "$work/proj/prog-debug" | grep -q "not stripped" \
+        || fail "debug binary is stripped: $(file "$work/proj/prog-debug")"
+fi
+if command -v readelf > /dev/null 2>&1; then
+    readelf -S "$work/proj/prog-debug" | grep -q ".debug_line" \
+        || fail "debug binary has no .debug_line section"
+    echo "debug DWARF ok: .debug_line present, not stripped"
+else
+    echo "debug DWARF section check skipped: no readelf"
+fi
+if command -v addr2line > /dev/null 2>&1 \
+    && command -v nm > /dev/null 2>&1; then
+    add_addr=$(nm "$work/proj/prog-debug" \
+        | awk '$3 ~ /(^|_)add$/ {print $1; exit}')
+    [ -n "$add_addr" ] || fail "debug binary has no add symbol"
+    addr2line -f -e "$work/proj/prog-debug" "$add_addr" \
+        > "$work/addr2line.out" 2>&1 \
+        || fail "addr2line failed on the debug binary"
+    grep -q "debug.gw:" "$work/addr2line.out" \
+        || fail "addr2line does not map add to debug.gw: $(cat "$work/addr2line.out")"
+    echo "debug addr2line ok: $(tr '\n' ' ' < "$work/addr2line.out")"
+else
+    echo "debug addr2line check skipped: no addr2line/nm"
+fi
+if command -v gdb > /dev/null 2>&1; then
+    gdb -batch -ex "break debug.gw:3" -ex run -ex bt \
+        "$work/proj/prog-debug" > "$work/gdb.out" 2>&1 \
+        || true
+    grep -q "debug.gw:3" "$work/gdb.out" \
+        || fail "gdb does not stop at debug.gw:3: $(cat "$work/gdb.out")"
+    echo "debug gdb ok: breakpoint at debug.gw:3"
+else
+    echo "debug gdb check skipped: no gdb"
+fi
+before=$(cc_calls)
+run_bounded "$work/gwc-new" build -g "$work/proj/debug.gw" \
+    -o "$work/proj/prog-debug" > "$work/build.out" 2>&1 \
+    || { cat "$work/build.out" >&2; fail "cached debug build failed"; }
+[ "$(cc_calls)" = "$before" ] \
+    || fail "cached debug build still invoked cc"
+if run_bounded "$work/gwc-new" build -g --release \
+    "$work/proj/debug.gw" -o "$work/proj/prog-debug" \
+    > "$work/build.out" 2>&1; then
+    fail "-g --release was accepted"
+fi
+grep -q "E_CLI" "$work/build.out" \
+    || fail "-g --release refusal is not E_CLI: $(cat "$work/build.out")"
+echo "debug ok: #line emit, unstripped DWARF build, cache, -g/--release refused"
 
 echo "== cache: repeat build skips cc, import edit invalidates"
 before=$(cc_calls)

@@ -219,9 +219,31 @@ executable when one is present, else the system `cc`
 ```sh
 ./gwc build file.gw output            # -std=c99 -O2, sections
 ./gwc build file.gw --release -o out  # -O3, -Wl,--gc-sections, -s
+./gwc build -g file.gw -o out         # DWARF debug, -O0, unstripped
 ./gwc build --release --static file.gw -o out
+./gwc emit-c -g file.gw               # C with #line to the .gw source
 ./gwc run [--static] file.gw -- args
 ```
+
+`build -g` (or `--debug`) is the DWARF debug build: the
+emitter prefixes every function definition and statement
+with a `#line` directive naming the `.gw` file and line
+it came from (imports included; the runtime header and
+`std:` modules have no `.gw` file on disk and carry
+none), and the link is `-g -O0` with frame pointers, no
+section garbage collection, and no stripping, so
+`gdb prog` breaks on `file.gw:line` and `addr2line`
+maps addresses back to Gwejh Code source. On a payload
+build a usable system cc compiles against the payload
+musl at `-g -O0` (still static musl, like `--release`
+at `-O3`), falling back to the payload TinyCC with
+`tcc -g` when no cc is usable or the cc build fails;
+`--target aarch64 -g` likewise links `-g -O0` unstripped
+for a cross debugger. `-g` and `--release` cannot
+combine. `emit-c -g` prints the same `#line` C without
+building; a plain `emit-c`/`build` carries no `#line`
+directives and stays byte-identical, so no source paths
+leak into release C or the seed fixed point.
 
 Flags may come before or after the file, and `-o PATH` or a
 positional output both work, as in `gw build FILE [-o PATH]

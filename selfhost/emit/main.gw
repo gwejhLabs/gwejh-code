@@ -24,6 +24,18 @@ fn emit_main() {
 // of writing it lets gwc.gw chain check + emit + cc in one
 // process without capturing its own stdout.
 fn emit_program(entry_path: str) -> str {
+    return emit_program_debug(entry_path, false)
+}
+
+// As emit_program, with debug_lines true for a debug
+// build (gwc build -g) or emit-c -g: statements and
+// function definitions carry #line directives back to
+// their .gw source (see emit_line_directive), so the
+// DWARF a cc -g link produces names Gwejh Code files
+// and lines. The runtime header and std: modules carry
+// none; they have no .gw file on disk.
+fn emit_program_debug(entry_path: str,
+debug_lines: bool) -> str {
     let empty_seen: [str] = []
     let empty_fns: [Node] = []
     let empty_records: [Node] = []
@@ -39,7 +51,8 @@ fn emit_program(entry_path: str) -> str {
         enums: empty_enums, ifaces: empty_ifaces,
         externs: empty_externs, std_imports: empty_std,
         others: empty_others, toplevel: empty_top,
-        entry_file: path_basename(entry_path)}
+        entry_file: path_basename(entry_path),
+        debug_lines: debug_lines}
     load_emit_module(loader, entry_path, true)
     if len(loader.others) > 0 {
         emit_fail("declarations " + loader.others[0].kind)
@@ -208,7 +221,7 @@ fn emit_program(entry_path: str) -> str {
         default_keys: [], default_nodes: [],
         chain_values: {}, chain_types: {}, chain_level: false,
         grow_strs: {}, grow_state: {},
-        fn_has_try: false}
+        fn_has_try: false, debug_lines: debug_lines}
     mono.plain = ctx.records
     // Enums first, so signatures can name them; a declared enum
     // name becomes the internal enum:Name type everywhere.

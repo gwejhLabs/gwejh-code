@@ -471,7 +471,65 @@ fn grow_concat_code(ctx: EmitCtx, target: str, tname: str,
         ".ptr; } }\n"
 }
 
+// The #line directive for one node in a debug emit, or
+// "" when debug lines are off or the node carries no
+// stamped source (std: modules, synthetic nodes). The
+// directive stands on its own line (the leading newline
+// ends whatever construct the statement sits inside),
+// and #line N means the next C line is .gw line N, so a
+// cc -g DWARF line program maps the statement's code to
+// the .gw file and line it was written on. The file is
+// the canonical path the loader stamped, escaped for a
+// C string literal. Line counting caches the last
+// file/offset/line in the shared ctx maps: statements
+// emit in mostly increasing source order, so counting
+// stays linear instead of rescanning the file per
+// statement; a backward jump (a finally block emitted
+// twice, a monomorphized body) recounts from the top.
+fn emit_line_directive(node: Node, ctx: EmitCtx) -> str {
+    if !ctx.debug_lines || node.file == ""
+        || node.source == "" {
+        return ""
+    }
+    let data = bytes(node.source)
+    let upto = node.pos < len(data) ? node.pos : len(data)
+    if upto < 0 { upto = 0 }
+    let line = 1
+    let start = 0
+    if map_has(ctx.extra, "line_file")
+        && ctx.extra["line_file"] == node.file
+        && map_has(ctx.shared, "line_pos")
+        && ctx.shared["line_pos"] <= upto {
+        line = ctx.shared["line_no"]
+        start = ctx.shared["line_pos"]
+    }
+    let i = start
+    while i < upto {
+        if data[i] == 10 { line += 1 }
+        i += 1
+    }
+    ctx.extra["line_file"] = node.file
+    ctx.shared["line_pos"] = upto
+    ctx.shared["line_no"] = line
+    let escaped = ""
+    let path = bytes(node.file)
+    let j = 0
+    while j < len(path) {
+        if path[j] == 92 { escaped += "\\\\" }
+        else if path[j] == 34 { escaped += "\\\"" }
+        else { escaped += substr(node.file, j, j + 1) }
+        j += 1
+    }
+    return "\n#line " + str(line) + " \"" + escaped
+        + "\"\n"
+}
+
 fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
+    return emit_line_directive(node, ctx)
+        + emit_stmt_inner(node, ctx)
+}
+
+fn emit_stmt_inner(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "provide" {
         // Effect provision is checker-enforced; emit the block
         // in its own scope, like any other block.

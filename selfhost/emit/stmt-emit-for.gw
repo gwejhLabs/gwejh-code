@@ -119,8 +119,19 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
     return out
 }
 
+// A function definition in a debug emit starts with the
+// #line of its fn declaration, so DWARF names the .gw
+// line the function was declared on; its statements
+// then carry their own directives (emit_stmt).
 fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
     c_name: str, self_type: str) -> str {
+    return emit_line_directive(node, base)
+        + emit_fn_inner(node, base, subst, c_name, self_type)
+}
+
+fn emit_fn_inner(node: Node, base: EmitCtx,
+    subst: {str: str}, c_name: str,
+    self_type: str) -> str {
     let async = is_async_fn(node)
     let name = fn_name_of(node)
     let lambda = is_lambda_name(name)

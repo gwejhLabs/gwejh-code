@@ -94,7 +94,15 @@ record EmitCtx {
     // registry fallback applies.
     grow_strs: {str: str},
     grow_state: {str: str},
-    fn_has_try: bool
+    fn_has_try: bool,
+    // Debug #line emission (gwc build -g / emit-c -g):
+    // when true, emit_stmt/emit_fn prefix their C with a
+    // #line directive naming the .gw file and line the
+    // node came from, so cc -g DWARF maps back to Gwejh
+    // Code source instead of the generated C. Off by
+    // default: plain emit stays byte-identical (no source
+    // paths leak into release C or the seed fixed point).
+    debug_lines: bool
 }
 
 // A fresh context sharing every registry of the base; callers
@@ -137,7 +145,8 @@ fn clone_ctx(base: EmitCtx) -> EmitCtx {
         chain_level: base.chain_level,
         grow_strs: base.grow_strs,
         grow_state: base.grow_state,
-        fn_has_try: base.fn_has_try}
+        fn_has_try: base.fn_has_try,
+        debug_lines: base.debug_lines}
 }
 
 fn fresh_fn_ctx(base: EmitCtx, scope: str) -> EmitCtx {

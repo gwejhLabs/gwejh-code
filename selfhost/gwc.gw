@@ -27,7 +27,9 @@
 //   gwc --version                     print the version, like gw
 //   gwc emit file.gw                  print C (generic
 //                                     convergence check only)
-//   gwc emit-c file.gw [-o path]      check, then print C
+//   gwc emit-c [-g] file.gw [-o path] check, then print C
+//                                     (-g: #line directives
+//                                     back to the .gw source)
 //   gwc emit-wasm file.gw             print WAT (generic
 //                                     convergence check only)
 //   gwc wasm file.gw                  same, under the gw name
@@ -41,9 +43,10 @@
 //                                     run a test file, ok on success
 //   gwc guide [--mini]                runnable syntax guide
 //   gwc --licenses                    TinyCC and musl notices
-//   gwc build [--no-check] [--release] [--static]
+//   gwc build [--no-check] [--release] [-g] [--static]
 //             [--target aarch64] [--strict-effects]
 //             file.gw [-o output | output]
+//             (-g/--debug: DWARF debug build, below)
 //             (no output: the file name without its
 //             extension, in the current directory, as in gw;
 //             silent on success, as in gw, except that a
@@ -107,7 +110,13 @@
 // native backend
 // is the cc pathway below: default builds use
 // -std=c99 -O2 with function/data sections, --release adds
-// -O3, -Wl,--gc-sections, and stripping (-s), and --static
+// -O3, -Wl,--gc-sections, and stripping (-s), -g/--debug
+// instead emits #line directives naming the .gw file and
+// line of every function and statement and links -g -O0
+// with no section GC and no stripping, so gdb/addr2line
+// map the binary back to Gwejh Code source (DWARF on the
+// cc routes; the payload TinyCC fallback gets tcc -g);
+// -g and --release cannot combine. --static
 // adds -static through $GW_MUSL_CC, a probed musl-gcc, $CC,
 // or plain cc, in that order -- so a static binary is a musl
 // binary only when a musl cc is actually present, and a
@@ -288,7 +297,7 @@ fn gwc_usage() -> str {
     return "usage: gwc <check|emit|emit-c|emit-wasm|wasm|ast|lex"
     + "|signatures|fuzz> file.gw\n"
     + "       gwc check file.gw [--json] [--lib] [--strict-effects]\n"
-    + "       gwc build [--no-check] [--release] [--static] [--target aarch64] [--strict-effects] file.gw [-o output | output]\n"
+    + "       gwc build [--no-check] [--release] [-g] [--static] [--target aarch64] [--strict-effects] file.gw [-o output | output]\n"
     + "       gwc run [--no-check] [--static] [--strict-effects] file.gw [-- program-args...]\n"
     + "       gwc test file.gw [--strict-effects] [-- program-args...]\n"
     + "       gwc eval 'snippet' [--strict-effects] [-- program-args...]\n"
@@ -300,13 +309,13 @@ fn gwc_usage() -> str {
     + " on stderr (--json diagnostic, --lib no main needed,"
     + " --strict-effects exact needs declarations)\n"
     + "  emit   print the subset C to stdout (convergence check only)\n"
-    + "  emit-c  check, then print the subset C (-o path writes it)\n"
+    + "  emit-c  check, then print the subset C (-o path writes it; -g adds #line directives to the .gw source)\n"
     + "  emit-wasm/wasm  print the subset WAT to stdout (convergence check only)\n"
     + "  ast    print the AST text\n"
     + "  lex    print one token per line\n"
     + "  signatures  print function signatures as JSON lines\n"
     + "  fuzz   deterministic parse mutations, count parsed/rejected\n"
-    + "  build  check, emit, then payload/cc, silent on success (payload builds say so; -O2, --release -O3+gc+strip, --static, --target aarch64; no -o: file name without extension)\n"
+    + "  build  check, emit, then payload/cc, silent on success (payload builds say so; -O2, --release -O3+gc+strip, -g DWARF debug -O0 unstripped, --static, --target aarch64; no -o: file name without extension)\n"
     + "  run    check, emit, payload/cc, then execute the program\n"
     + "  test   run a test file, print ok FILE on success\n"
     + "  eval   run a snippet, print its last value\n"
@@ -1353,16 +1362,22 @@ record GwcBackend {
     payload_key_id: str
 }
 
-// The cc for a --release payload build, or "" when none
-// is usable. TinyCC has no optimizing code generation
+// The cc for a --release or -g payload build, or ""
+// when none is usable. TinyCC has no optimizing code
+// generation, and its -g debug info is the fallback
+// only: a debug build prefers a system cc compiling
+// against the payload musl at -g -O0 (still a static
+// musl binary, unstripped, DWARF naming the .gw source
+// through the emitted #line directives), exactly as
+// --release prefers it at -O3.
 // (a recursive fib(32) --release payload build measured
 // ~130 ms against ~8 ms for the same emitted C at cc
 // -O3), so --release prefers a system cc compiling
 // against the payload musl: the result stays a static
 // musl binary, and the payload TinyCC remains the
 // fallback when the probe fails or the cc build fails.
-// Only --release probes; default and run builds never
-// touch a system cc through the payload. $CC names the
+// Only --release and -g probe; default and run builds
+// never touch a system cc through the payload. $CC names the
 // cc when set (it reaches here only with a named
 // payload, which still wins for the musl/static side);
 // otherwise plain cc. Probing runs it with --version,
@@ -1375,24 +1390,26 @@ fn gwc_release_cc() -> str {
 }
 
 fn gwc_payload_backend(dir: str,
-release: bool) -> GwcBackend {
+release: bool, debug: bool) -> GwcBackend {
     let tcc = path_join(path_join(dir, "bin"), "tcc")
     let base = "payload:" + dir + ":"
         + hex(sha256(read_bytes(tcc)))
-    let opt = release ? gwc_release_cc() : ""
+    let opt = release || debug ? gwc_release_cc() : ""
     return GwcBackend{payload: dir, cc: "",
         key_id: opt == "" ? base
-            : "payload-cc-o3:" + opt + ":" + base,
+            : (debug ? "payload-cc-g:" : "payload-cc-o3:")
+                + opt + ":" + base,
         opt_cc: opt, payload_key_id: base}
 }
 
 fn gwc_embedded_backend(dir: str,
-release: bool) -> GwcBackend {
+release: bool, debug: bool) -> GwcBackend {
     let base = "embedded-payload:" + path_basename(dir)
-    let opt = release ? gwc_release_cc() : ""
+    let opt = release || debug ? gwc_release_cc() : ""
     return GwcBackend{payload: dir, cc: "",
         key_id: opt == "" ? base
-            : "payload-cc-o3:" + opt + ":" + base,
+            : (debug ? "payload-cc-g:" : "payload-cc-o3:")
+                + opt + ":" + base,
         opt_cc: opt, payload_key_id: base}
 }
 
@@ -1403,12 +1420,12 @@ fn gwc_cc_backend(static_link: bool) -> GwcBackend {
 }
 
 fn gwc_backend(static_link: bool,
-release: bool) -> GwcBackend {
+release: bool, debug: bool) -> GwcBackend {
     if env("GW_NO_PAYLOAD") == "" {
         let named = env("GW_GWC_PAYLOAD")
         if named != "" {
             if gwc_payload_usable(named) {
-                return gwc_payload_backend(named, release)
+                return gwc_payload_backend(named, release, debug)
             }
             return GwcBackend{payload: "!" + named, cc: "",
                 key_id: "", opt_cc: "",
@@ -1427,11 +1444,11 @@ release: bool) -> GwcBackend {
             let embedded = gwc_embedded_payload()
             if embedded != "" {
                 return gwc_embedded_backend(embedded,
-                    release)
+                    release, debug)
             }
             let beside = gwc_exe_payload()
             if beside != "" {
-                return gwc_payload_backend(beside, release)
+                return gwc_payload_backend(beside, release, debug)
             }
         }
     }
@@ -2081,7 +2098,8 @@ fn gwc_compiler_identity() -> str {
 // --strict-effects one (gw keys its cache on strict-effects
 // the same way).
 fn gwc_cache_key(src: str, do_check: bool, release: bool,
-static_link: bool, cc: str, strict: bool) -> str {
+static_link: bool, cc: str, strict: bool,
+debug: bool) -> str {
     if gwc_cache_dir() == "" { return "" }
     let compiler = gwc_compiler_identity()
     if compiler == "" { return "" }
@@ -2107,6 +2125,7 @@ static_link: bool, cc: str, strict: bool) -> str {
         + chr(1) + "check" + chr(1) + (do_check ? "1" : "0")
         + chr(1) + "strict" + chr(1) + (strict ? "1" : "0")
         + chr(1) + "release" + chr(1) + (release ? "1" : "0")
+        + chr(1) + "debug" + chr(1) + (debug ? "1" : "0")
         + chr(1) + "static" + chr(1) + (static_link ? "1" : "0")
         + chr(1) + "cc" + chr(1) + cc + mat.text
     return hex(sha256(bytes(material)))
@@ -2401,8 +2420,10 @@ fn gwc_guard_output(src: str, out: str) -> void {
 // --target aarch64) build bin_path. Returns 0 on a fresh
 // cc/target build, -3 on a fresh payload TinyCC build,
 // -5 on a fresh --release payload build compiled by a
-// system cc at -O3 against the payload musl, -2/-4/-6
-// on a cache hit for any of those; on backend failure
+// system cc at -O3 against the payload musl, -7 on a
+// fresh -g payload build compiled by a system cc at
+// -g -O0 against the payload musl, -2/-4/-6/-8 on a
+// cache hit for any of those; on backend failure
 // reports to
 // stderr, removes both temporaries, and returns the
 // backend exit code (124 on timeout, 1 for a target
@@ -2411,10 +2432,11 @@ fn gwc_guard_output(src: str, out: str) -> void {
 fn gwc_emit_cc(src: str, c_path: str, bin_path: str,
 label: str, do_check: bool, release: bool,
 static_link: bool, target: str,
-have_target: bool, out: str, strict: bool) -> int {
+have_target: bool, out: str, strict: bool,
+debug: bool) -> int {
     let backend = gwc_cc_backend(static_link)
     if !have_target {
-        backend = gwc_backend(static_link, release)
+        backend = gwc_backend(static_link, release, debug)
     }
     if starts_with(backend.payload, "!") {
         gwc_write_err("error: gwc " + label
@@ -2431,14 +2453,16 @@ have_target: bool, out: str, strict: bool) -> int {
     // a recursively growing generic either.
     if !do_check { gwc_convergence_check_or_exit(src) }
     let key = !have_target ? gwc_cache_key(src, do_check,
-        release, static_link, backend.key_id, strict) : ""
+        release, static_link, backend.key_id, strict,
+        debug) : ""
     if gwc_cache_fetch(key, bin_path) {
         if backend.payload == "" { return -2 }
-        return backend.opt_cc != "" ? -6 : -4
+        if backend.opt_cc == "" { return -4 }
+        return debug ? -8 : -6
     }
     // --strict-effects always checks, even with --no-check.
     if do_check || strict { gwc_check_or_exit(src, strict) }
-    let c_text = emit_program(src)
+    let c_text = emit_program_debug(src, debug)
     if !gwc_verify_runtime(c_text) {
         gwc_write_err("error: gwc " + label
         + ": embedded runtime marker does not verify for '"
@@ -2480,7 +2504,7 @@ have_target: bool, out: str, strict: bool) -> int {
             payload_declined = unsupported
             backend = gwc_cc_backend(static_link)
             key = gwc_cache_key(src, do_check, release,
-                static_link, backend.key_id, strict)
+                static_link, backend.key_id, strict, debug)
             gwc_write_err("note: gwc " + label
             + ": the gwc-payload cannot provide '" + unsupported
             + "'; falling back to the system cc ('"
@@ -2500,8 +2524,11 @@ have_target: bool, out: str, strict: bool) -> int {
     if target == "aarch64" {
         // The gw aarch64 link: static, stripped, -O2 with
         // section garbage collection, whatever --release
-        // or --static said. No toolchain is the gw E_BUILD
-        // error; the temporary C is removed again.
+        // or --static said; a -g build instead links
+        // -g -O0 with no section GC and no stripping, so
+        // its DWARF survives for a cross debugger. No
+        // toolchain is the gw E_BUILD error; the
+        // temporary C is removed again.
         let prefix = gwc_aarch64_cc()
         if len(prefix) == 0 {
             if env("GW_AARCH64_CC") != "" {
@@ -2521,16 +2548,22 @@ have_target: bool, out: str, strict: bool) -> int {
         // -w: the emitted C is not warning-clean under
         // clang (zig cc) the way it is under gcc, and a
         // successful build is silent, as with gw.
-        for flag in ["-std=c99", "-O2", "-w", "-fno-pie",
-            "-fno-stack-protector", "-ffunction-sections",
-            "-fdata-sections", "-Wl,--gc-sections",
-            "-static", "-s"] {
+        let target_flags = debug
+            ? ["-std=c99", "-g", "-O0",
+                "-fno-omit-frame-pointer", "-w", "-fno-pie",
+                "-fno-stack-protector", "-static"]
+            : ["-std=c99", "-O2", "-w", "-fno-pie",
+                "-fno-stack-protector",
+                "-ffunction-sections", "-fdata-sections",
+                "-Wl,--gc-sections", "-static", "-s"]
+        for flag in target_flags {
             cc_args = append(cc_args, flag)
         }
     } else if backend.payload != ""
         && backend.opt_cc != "" {
-        // --release payload pathway with a system cc: the
-        // cc compiles the emitted C at -O3 against the
+        // --release/-g payload pathway with a system cc:
+        // the cc compiles the emitted C at -O3 (release)
+        // or -g -O0 (debug) against the
         // payload musl, so the binary stays static musl
         // (so --static is already satisfied) with real
         // optimizing code generation, mirroring gw
@@ -2547,18 +2580,36 @@ have_target: bool, out: str, strict: bool) -> int {
         // fails, the payload TinyCC build below is the
         // fallback (see the run_cmd failure handling).
         let pay = backend.payload
-        cc_args = [backend.opt_cc, "-std=c99", "-w", "-O3",
-            "-fno-pie", "-fno-stack-protector",
-            "-ffunction-sections", "-fdata-sections",
-            "-Wl,--gc-sections", "-Wl,-z,noexecstack",
-            "-s",
+        // A -g build on this route links -g -O0 with no
+        // section GC and no -s: the DWARF (naming the
+        // .gw source through the emitted #line
+        // directives) is the point of the build.
+        cc_args = [backend.opt_cc, "-std=c99", "-w",
+            "-fno-pie", "-fno-stack-protector"]
+        if debug {
+            for flag in ["-g", "-O0",
+                "-fno-omit-frame-pointer"] {
+                cc_args = append(cc_args, flag)
+            }
+        } else {
+            for flag in ["-O3", "-ffunction-sections",
+                "-fdata-sections", "-Wl,--gc-sections",
+                "-s"] {
+                cc_args = append(cc_args, flag)
+            }
+        }
+        for flag in ["-Wl,-z,noexecstack",
             "-I" + path_join(pay, "include"),
             "-nostdlib", "-static",
             "-o", bin_arg,
             path_join(path_join(pay, "lib"), "crt1.o"),
             path_join(path_join(pay, "lib"), "crti.o"),
-            c_arg,
-            "-L" + path_join(pay, "lib"), "-lc"]
+            c_arg] {
+            cc_args = append(cc_args, flag)
+        }
+        cc_args = append(cc_args,
+            "-L" + path_join(pay, "lib"))
+        cc_args = append(cc_args, "-lc")
         for flag in flags {
             cc_args = append(cc_args, flag)
         }
@@ -2576,9 +2627,10 @@ have_target: bool, out: str, strict: bool) -> int {
         // this program reaches before tcc runs, and a
         // --release build is stripped after it (below);
         // -O2 is passed on --release for flag parity, but
-        // in TinyCC it only defines __OPTIMIZE__. This is
-        // the default/run route, and the --release route
-        // when no system cc is usable.
+        // in TinyCC it only defines __OPTIMIZE__. A -g
+        // build passes tcc -g and is never stripped. This
+        // is the default/run route, and the --release/-g
+        // route when no system cc is usable.
         let pruned = gwc_prune_runtime(c_text)
         if pruned != c_text
             && !write_file(c_path, pruned) {
@@ -2600,6 +2652,7 @@ have_target: bool, out: str, strict: bool) -> int {
                 "gw-tcc-compat.h"),
             "-nostdlib", "-static",
             release ? "-O2" : "-O0",
+            debug ? "-g" : "-O0",
             "-o", bin_arg,
             path_join(path_join(pay, "lib"), "crt1.o"),
             path_join(path_join(pay, "lib"), "crti.o"),
@@ -2615,15 +2668,25 @@ have_target: bool, out: str, strict: bool) -> int {
         // src/backend.rs compiles -O2 by default and -O3
         // for --release; release also garbage-collects
         // sections and strips, like the gw --release link.
+        // A -g build instead links -g -O0 with frame
+        // pointers and no section GC or stripping, so
+        // gdb/addr2line read DWARF naming the .gw source
+        // through the emitted #line directives.
         // --static is the only addition, and it is not
         // -nostdlib: the emitted C needs the libc of
         // whichever cc gwc_cc_name picked.
-        cc_args = [cc, "-std=c99", "-w",
-            release ? "-O3" : "-O2",
-            "-ffunction-sections", "-fdata-sections"]
-        if release {
-            cc_args = append(cc_args, "-Wl,--gc-sections")
-            cc_args = append(cc_args, "-s")
+        if debug {
+            cc_args = [cc, "-std=c99", "-w", "-g", "-O0",
+                "-fno-omit-frame-pointer"]
+        } else {
+            cc_args = [cc, "-std=c99", "-w",
+                release ? "-O3" : "-O2",
+                "-ffunction-sections", "-fdata-sections"]
+            if release {
+                cc_args = append(cc_args,
+                    "-Wl,--gc-sections")
+                cc_args = append(cc_args, "-s")
+            }
         }
         if static_link {
             cc_args = append(cc_args, "-static")
@@ -2673,7 +2736,8 @@ have_target: bool, out: str, strict: bool) -> int {
         + " (static, unoptimized)\n")
         backend.opt_cc = ""
         key = gwc_cache_key(src, do_check, release,
-            static_link, backend.payload_key_id, strict)
+            static_link, backend.payload_key_id, strict,
+            debug)
         if gwc_cache_fetch(key, bin_path) {
             delete_file(c_path)
             return -4
@@ -2699,6 +2763,7 @@ have_target: bool, out: str, strict: bool) -> int {
                 "gw-tcc-compat.h"),
             "-nostdlib", "-static",
             release ? "-O2" : "-O0",
+            debug ? "-g" : "-O0",
             "-o", bin_arg,
             path_join(path_join(pay, "lib"), "crt1.o"),
             path_join(path_join(pay, "lib"), "crti.o"),
@@ -2809,17 +2874,20 @@ have_target: bool, out: str, strict: bool) -> int {
         && backend.opt_cc == "" {
         // The -s equivalent for the TinyCC route (the cc
         // route already passed -s); a shape it does not
-        // recognize stays unstripped, never broken.
+        // recognize stays unstripped, never broken. A -g
+        // build never reaches here: debug and release
+        // cannot combine, and no debug route strips.
         gwc_strip_payload_elf(bin_path)
     }
     gwc_cache_store(key, bin_path)
     if backend.payload == "" { return 0 }
-    return backend.opt_cc != "" ? -5 : -3
+    if backend.opt_cc == "" { return -3 }
+    return debug ? -7 : -5
 }
 
 fn gwc_build(src: str, out: str, do_check: bool,
 release: bool, static_link: bool, target: str,
-have_target: bool, strict: bool) -> void {
+have_target: bool, strict: bool, debug: bool) -> void {
     if out == "" {
         // No temporary or cache path may be derived from
         // an empty output (they would land in the current
@@ -2848,12 +2916,14 @@ have_target: bool, strict: bool) -> void {
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "build",
         do_check, release, static_link, target,
-        have_target, out, strict)
+        have_target, out, strict, debug)
     if code != 0 && code != -2 && code != -3 && code != -4
-        && code != -5 && code != -6 {
+        && code != -5 && code != -6 && code != -7
+        && code != -8 {
         exit(code)
     }
-    if code == -2 || code == -4 || code == -6 {
+    if code == -2 || code == -4 || code == -6
+        || code == -8 {
         // Cache hit: check and emit were skipped, so the
         // output guard has not run yet.
         if gwc_guard_output_message(src, out) != "" {
@@ -2874,12 +2944,14 @@ have_target: bool, strict: bool) -> void {
     // relies on it), so payload and payload-cached builds
     // still say so. A plain cached build is silent too.
     if code == -3 || code == -4 || code == -5
-        || code == -6 {
+        || code == -6 || code == -7 || code == -8 {
         write_str("build ok: " + out
         + (code == -3 ? " (payload)"
             : code == -4 ? " (payload, cached)"
             : code == -5 ? " (payload, cc -O3)"
-            : " (payload, cc -O3, cached)") + "\n")
+            : code == -6 ? " (payload, cc -O3, cached)"
+            : code == -7 ? " (payload, cc -g)"
+            : " (payload, cc -g, cached)") + "\n")
     }
 }
 
@@ -2899,7 +2971,8 @@ static_link: bool, strict: bool) -> int {
         exit(1)
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "run",
-        do_check, false, static_link, "", false, "", strict)
+        do_check, false, static_link, "", false, "",
+        strict, false)
     if code != 0 && code != -2 && code != -3 && code != -4
         && code != -5 && code != -6 {
         return code
@@ -2980,7 +3053,8 @@ static_link: bool, strict: bool) -> void {
 // gives the same diagnostic and order here.
 fn gwc_build_stdin(out: str, have_out: bool,
 do_check: bool, release: bool, static_link: bool,
-target: str, have_target: bool, strict: bool) -> void {
+target: str, have_target: bool, strict: bool,
+debug: bool) -> void {
     let path = gwc_temp_source("<stdin>",
         gwc_read_stdin_text())
     if !have_out {
@@ -3012,6 +3086,9 @@ target: str, have_target: bool, strict: bool) -> void {
     }
     if release {
         sub_argv = append(sub_argv, "--release")
+    }
+    if debug {
+        sub_argv = append(sub_argv, "-g")
     }
     if static_link {
         sub_argv = append(sub_argv, "--static")
@@ -3136,6 +3213,8 @@ fn main() {
         let have_no_check = false
         let strict = false
         let release = false
+        let debug = false
+        let have_debug = false
         let static_link = false
         let have_static = false
         let out_flag = ""
@@ -3168,6 +3247,10 @@ fn main() {
             } else if arg == "--release" && is_build
                 && !release {
                 release = true
+            } else if (arg == "-g" || arg == "--debug")
+                && is_build && !have_debug {
+                debug = true
+                have_debug = true
             } else if arg == "--target" && is_build
                 && !have_target {
                 if i + 1 >= len(argv) {
@@ -3205,19 +3288,25 @@ fn main() {
         if !have_input {
             gwc_cli_error("missing input; see gw --help")
         }
+        if debug && release {
+            gwc_cli_error("-g/--debug and --release "
+                + "cannot be combined; -g is an "
+                + "unoptimized, unstripped DWARF build")
+        }
         if is_build {
             let out = have_out ? out_flag : positional_out
             if input == "-" {
                 gwc_build_stdin(out,
                     have_out || have_positional, do_check,
                     release, static_link, target,
-                    have_target, strict)
+                    have_target, strict, debug)
             } else {
                 if !have_out && !have_positional {
                     out = gwc_default_output(input)
                 }
                 gwc_build(input, out, do_check, release,
-                    static_link, target, have_target, strict)
+                    static_link, target, have_target, strict,
+                    debug)
             }
         } else if input == "-" {
             gwc_run_stdin(prog_args, do_check, static_link,
