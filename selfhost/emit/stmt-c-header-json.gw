@@ -413,7 +413,7 @@ fn c_header_json(ctx: EmitCtx) -> str {
         "    return r;\n}\n" +
         "static __attribute__((unused)) GwArrJson gw_slice_json(GwArrJson a, long long lo, long long hi) {\n" +
         "    if (lo < 0 || hi < lo || hi > a.len) {\n" +
-        "        fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R003 slice out of bounds\\n\"); exit(1); }\n" +
         "    GwArrJson r; r.len = hi - lo; r.bare = a.bare;\n" +
         "    r.data = r.len ? malloc(sizeof(GwJson *) * (size_t)r.len) : NULL;\n" +
         "    for (long long i = 0; i < r.len; i++) r.data[i] = a.data[lo + i];\n" +

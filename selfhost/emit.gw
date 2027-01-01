@@ -22,7 +22,8 @@
 // over the
 // emitted mark-sweep heap; byte counts are implementation-defined),
 // async/spawn/channel over any supported element or return
-// type (async generic functions, float and boxed-element
+// type (async fn main as the entry point, awaited by the C
+// main; async generic functions, float and boxed-element
 // futures and channels, channel[void], and futures/channels
 // inside record fields, arrays, maps, tuples, optionals,
 // results, and nested containers; scalar forms keep

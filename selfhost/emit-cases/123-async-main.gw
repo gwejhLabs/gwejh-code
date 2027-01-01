@@ -1,0 +1,26 @@
+// async fn main is the entry point: the C main awaits its
+// Future[void], so the body runs to completion (await, spawn,
+// channel, and a caught worker throw all settle) before exit,
+// exactly like gw run. Deterministic: every await is settled
+// before the print that depends on it.
+async fn square(n: int) -> int {
+    return n * n
+}
+async fn fail() -> int {
+    throw "main-worker"
+}
+const label = "async-main"
+async fn main() {
+    print(label, await square(6) + await square(1))
+    let job = spawn(fn() -> str { return "spawned" })
+    print(await job)
+    let ch: Channel[int] = channel[int]()
+    ch.send(41)
+    print(ch.recv() + 1)
+    try {
+        print(await fail())
+    } catch (e) {
+        print("caught", e)
+    }
+    print("done")
+}

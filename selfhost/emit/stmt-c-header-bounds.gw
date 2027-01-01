@@ -34,7 +34,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "static __attribute__((unused)) const char *gw_str_slice(const char *s, long long lo, long long hi) {\n" +
         "    long long n = gw_str_len(s);\n" +
         "    if (lo < 0 || hi < lo || hi > n) {\n" +
-        "        fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R003 slice out of bounds\\n\"); exit(1); }\n" +
         "    long long bytes = gw_str_byte_len(s);\n" +
         "    long long at = 0, i = 0;\n" +
         "    while (at < bytes && i < lo) { at++; while (at < bytes && ((unsigned char)s[at] & 0xC0) == 0x80) at++; i++; }\n" +

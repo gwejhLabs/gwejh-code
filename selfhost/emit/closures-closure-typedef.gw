@@ -206,7 +206,7 @@ fn fn_array_helpers(ty: str, ctx: EmitCtx) -> str {
     out = out + "static __attribute__((unused)) " + arr +
         " gw_slice_" + sfx + "(" + arr +
         " a, long long lo, long long hi) { if (lo < 0 || hi < lo || " +
-        "hi > a.len) { fprintf(stderr, \"slice out of bounds\\n\"); " +
+        "hi > a.len) { fprintf(stderr, \"R003 slice out of bounds\\n\"); " +
         "exit(1); } " + arr + " r; r.len = hi - lo; r.data = r.len ? " +
         "malloc(sizeof(" + elem_c + ") * (size_t)r.len) : NULL; " +
         "for (long long i = 0; i < r.len; i++) " +

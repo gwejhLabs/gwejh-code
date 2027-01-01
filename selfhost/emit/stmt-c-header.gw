@@ -557,7 +557,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    return a.data[i];\n}\n"
     out = out + "static __attribute__((unused)) GwBytes gw_bytes_slice(GwBytes a, long long lo, long long hi) {\n" +
         "    if (lo < 0 || hi < lo || hi > a.len) {\n" +
-        "        fprintf(stderr, \"slice out of bounds\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R003 slice out of bounds\\n\"); exit(1); }\n" +
         "    GwBytes r; r.len = hi - lo;\n" +
         "    r.data = (unsigned char *)malloc(r.len ? (size_t)r.len : 1);\n" +
         "    memcpy(r.data, a.data + lo, (size_t)r.len); return r;\n}\n"

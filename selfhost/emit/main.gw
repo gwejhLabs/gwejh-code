@@ -422,6 +422,7 @@ fn emit_program(entry_path: str) -> str {
     // methods go to the mono registry.
     let fn_names: [str] = []
     let has_user_main = false
+    let has_async_main = false
     for kid in loader.fns {
         let name = fn_name_of(kid)
         let dot = index_of(name, ".")
@@ -591,8 +592,14 @@ fn emit_program(entry_path: str) -> str {
             ctx.fn_rets[name] = ret
             ctx.lambda_nodes[name] = kid
         } else if is_async_fn(kid) {
+            // async fn main is valid native (void, no params,
+            // checked in emit_fn like plain main); the C entry
+            // below awaits its Future[void] so the body runs to
+            // completion and a throw surfaces uncaught, exactly
+            // like gw run, instead of exiting with the worker.
             if name == "main" {
-                emit_fail("async main outside the emit subset")
+                has_user_main = true
+                has_async_main = true
             }
             ctx.fn_rets[name] = "Future[" + ret + "]"
             ctx.fn_async[name] = "1"
@@ -837,7 +844,8 @@ fn emit_program(entry_path: str) -> str {
         emit_fail("toplevel and fn main not may bersamaan")
     }
     if has_user_main && len(loader.toplevel) == 0 {
-        main_body = ["_gw_main();\n"]
+        main_body = [has_async_main ?
+            "gw_await_v(_gw_main());\n" : "_gw_main();\n"]
     }
     // Worklist of generic instantiations.
     let mono_defs: [str] = []
@@ -939,8 +947,8 @@ fn emit_program(entry_path: str) -> str {
             if ctx.fn_params[name] != "" {
                 types = split(ctx.fn_params[name], ";")
             }
-            prototypes = append(prototypes, prototype_code(name, types,
-                ctx.fn_rets[name], ctx))
+            prototypes = append(prototypes, prototype_code(
+                c_fn_name(name), types, ctx.fn_rets[name], ctx))
         } else {
             plain_names = append(plain_names, name)
         }
