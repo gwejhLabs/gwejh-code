@@ -209,7 +209,10 @@ fn node_type_inner(node: Node, ctx: EmitCtx) -> str {
         // fn_rets only holds declared functions, so a user
         // function named like a builtin (fn format(...)) still
         // types as its signature when used as a value.
-        if map_has(ctx.fn_rets, name) {
+        if map_has(ctx.fn_rets, name) &&
+            (!is_builtin_name(name) || is_user_fn(ctx, name) ||
+            map_has(ctx.std_fns, name) ||
+            map_has(ctx.externs, name)) {
             return fn_signature_type(name, ctx.fn_rets, ctx.fn_params)
         }
         return ""
@@ -578,6 +581,7 @@ if map_has(ctx.externs, name) {
             name == "write_file_atomic" ||
             name == "delete_file" || name == "rename_file" ||
             name == "path_is_absolute" || name == "env_has" ||
+            name == "path_is_within" ||
             name == "bool" || name == "is_nan" ||
             name == "is_inf" || name == "is_finite" ||
             name == "write_bytes" ||
@@ -623,6 +627,7 @@ if map_has(ctx.externs, name) {
             name == "ptr_to_int" || name == "ptr_read_int" ||
             name == "ptr_read_byte" ||
             name == "count_substr" || name == "gcd" ||
+            name == "file_mode" ||
             name == "rand_int" ||
             name == "array_index" { return "int" }
         if name == "float" || name == "rand_float" {
@@ -639,14 +644,17 @@ if map_has(ctx.externs, name) {
             name == "upper" || name == "lower" || name == "chr" ||
             name == "repeat" || name == "read_file" || name == "env" ||
             name == "env_get" || name == "cwd" || name == "home_dir" ||
+            name == "temp_dir" ||
             name == "path_join" || name == "path_dirname" ||
             name == "path_basename" || name == "path_clean" ||
+            name == "path_stem" ||
             name == "pad_start" || name == "pad_end" ||
             name == "duration_str" ||
             name == "input" || name == "format" {
             return "str"
         }
         if name == "split" || name == "args" ||
+            name == "list_dir" ||
             name == "regex_find" || name == "regex_split" ||
             name == "regex_valid" { return "[str]" }
         if name == "regex_find_all" { return "[[str]]" }
@@ -677,7 +685,9 @@ if map_has(ctx.externs, name) {
         if name == "base64_decode" { return "[bytes]" }
         if name == "crc32" { return "int" }
         if name == "date_parts" { return "[int]" }
-        if name == "parse_date" { return "int?" }
+        if name == "parse_date" || name == "file_size" {
+            return "int?"
+        }
         if name == "https_request" { return "str!" }
         if name == "tcp_connect" || name == "tcp_connect_timeout" ||
             name == "tcp_listen" || name == "tcp_accept" ||

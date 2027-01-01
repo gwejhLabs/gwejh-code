@@ -13,6 +13,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "#include <string.h>\n#include <math.h>\n#include <stdint.h>\n" +
         "#include <pthread.h>\n#include <time.h>\n" +
         "#include <unistd.h>\n#include <sys/stat.h>\n" +
+        "#include <dirent.h>\n" +
         "#include <errno.h>\n#include <setjmp.h>\n" +
         "#include <poll.h>\n" +
         "#if defined(__linux__)\n#include <sys/epoll.h>\n#endif\n" +

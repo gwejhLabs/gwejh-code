@@ -1,0 +1,66 @@
+// list_dir/file_size/file_mode/temp_dir and the path helpers
+// path_stem/path_is_within (plus path_extname) in the subset
+// emitter, matching native: list_dir is entry names without
+// . and .. ([] when unreadable), file_size is some(size) or
+// none, file_mode is permission bits or -1, temp_dir follows
+// TMPDIR with a /tmp fallback only when unset.
+fn main() {
+    let dir = "/tmp/gw-emit-case-116"
+    print(make_dir(dir + "/sub"))
+    print(write_file(dir + "/a.txt", "hello"))
+    print(write_file(dir + "/sub/b.log", "xy"))
+    print(write_file(dir + "/.hidden", ""))
+    let names = sort(list_dir(dir))
+    print(names, len(names), names[0], names[2])
+    print(array_contains(names, "sub"),
+        array_contains(names, "missing"))
+    let total = 0
+    for name in list_dir(dir) { total += len(name) }
+    print(total)
+    let count = fn() -> int { return len(list_dir(dir)) }
+    print(count())
+    print(list_dir(dir + "/missing"), list_dir(dir + "/a.txt"),
+        list_dir(""))
+    print(file_size(dir + "/a.txt"), file_size(dir + "/.hidden"),
+        file_size(dir + "/missing"))
+    print(file_size(dir + "/a.txt") ?? -1,
+        file_size(dir + "/missing") ?? -1)
+    match file_size(dir + "/sub/b.log") {
+        case some(n) { print("size", n) }
+        case none { print("size none") }
+    }
+    print(file_mode(dir + "/missing"))
+    print(chmod_file(dir + "/a.txt", 384),
+        file_mode(dir + "/a.txt"))
+    print(chmod_file(dir + "/a.txt", 420),
+        file_mode(dir + "/a.txt"))
+    print(temp_dir() == env_get("TMPDIR", "/tmp"),
+        is_dir(temp_dir()) || temp_dir() == "")
+    print(path_stem("a/b.txt"), path_stem("a.tar.gz"),
+        path_stem(".hidden"), path_stem("noext"),
+        path_stem("a.b/c"), path_stem("/"), path_stem("a/b/"),
+        path_stem("a."))
+    print(path_extname("a.b/c"), path_extname("a/b.txt/"),
+        path_extname(".hidden"), path_extname("a.tar.gz"))
+    print(path_is_within("/a/b", "/a/b/c"),
+        path_is_within("/a/b", "/a/b"),
+        path_is_within("/a/b", "/a/bc"),
+        path_is_within("/a/b", "/a"),
+        path_is_within("/", "/x/y"),
+        path_is_within(".", "x/y"),
+        path_is_within(".", "../x"),
+        path_is_within(".", "..x/y"),
+        path_is_within("a", "/a/b"),
+        path_is_within("/a/../b", "/b/c"),
+        path_is_within("", "x"),
+        path_is_within("a/b", "a/b/../c"))
+    let z = chr(0)
+    print(file_mode(dir + "/a.txt" + z + "x"),
+        file_size(dir + "/a.txt" + z + "x"),
+        len(list_dir(dir + z + "x")),
+        path_is_within("/a" + z + "x", "/a/b"))
+    print(delete_file(dir + "/a.txt"),
+        delete_file(dir + "/.hidden"),
+        delete_file(dir + "/sub/b.log"))
+    print(sort(list_dir(dir)))
+}

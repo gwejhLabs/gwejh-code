@@ -383,7 +383,13 @@ the emitter now lowers like the native runtime (binary copy
 capped at 1 GiB, `make_dir` creates parents, mode
 0..07777; `home_dir` is `$HOME` or `""` --
 `emit-cases/69-file-builtins.gw` pins the behaviour against
-`gw run`).
+`gw run`). The emitter also lowers `list_dir` (entry names
+without `.` and `..`, `[]` when unreadable), `file_size`
+(`some` stat size, `none` when missing), `file_mode`
+(permission bits, `-1` when missing), `temp_dir` (`$TMPDIR`,
+`/tmp` only when unset), and the lexical `path_stem` /
+`path_is_within` helpers like the native runtime;
+`emit-cases/116-list-dir-fs.gw` pins those against `gw run`.
 
 The runtime a built program carries is not `runtime/gw.c`:
 it is the template text in `emit/*.gw` (GC, containers,

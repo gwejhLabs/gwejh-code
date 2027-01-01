@@ -1,5 +1,35 @@
 # Self-hosting parity inventory
 
+Lane gw200-listdir (2027-01-01, base `c2762b1`, the 1.9.9
+release; lane commit only, not merged, not released, seed
+not refreshed): the self-hosted C emitter now lowers the
+filesystem builtins that were still rejected as outside the
+subset -- `list_dir` (`[str]`, readdir order without `.` and
+`..`, `[]` when the directory cannot be read, stopping just
+past 100000 entries), `file_size` (`int?`, the stat size as
+`some`, `none` when stat fails), and `temp_dir` (`$TMPDIR`,
+`/tmp` only when unset, so an empty TMPDIR stays empty) --
+plus the related missing `file_mode` (permission bits,
+`-1` when missing or the path holds an embedded NUL),
+`path_stem`, and `path_is_within` (lexical, whole-component
+containment after cleaning), all mirroring the native
+runtime including its embedded-NUL split (`list_dir` and
+`file_size` truncate at the NUL, `file_mode` and
+`path_is_within` refuse it). `path_extname` now matches
+native too: the dot must sit inside the basename past its
+first byte, so `a.b/c` and `.hidden` have no extension and
+`a/b.txt/` gives `.txt`. The fs/path names joined
+`is_builtin_name`, so closures may call them, while a user,
+std, or extern function of the same name still wins (the
+`std:path` `path_stem` keeps its own semantics). Corpus
+case `116-list-dir-fs.gw` covers the family. Bounded
+measurement on the lane: emit cases 15, 29, 69, and 116
+match `gw run` byte for byte through emit + cc, shadow and
+std-import probes match, `gw check` accepts the modified
+emitter sources, and `sh selfhost/bootstrap.sh` passes
+with the emitter fixed point intact. The full emit corpus
+and the seed were not rerun or refreshed on this lane.
+
 Measured 2027-01-01 on the 2.0.0 tree (the 1.9.9 release
 c2762b1 plus CI parity lane e8499b5 cherry-picked as
 345ccfc, Wasm effects/ownership lane 2e81dc4

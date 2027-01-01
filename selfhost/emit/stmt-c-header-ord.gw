@@ -187,6 +187,41 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
     out = out + "    }\n"
     out = out + "    return gw_str_finish(out, (long long)(w - out));\n"
     out = out + "}\n"
+    // path_stem is the basename minus its extension, the
+    // native gc_path_stem: the extension dot must sit inside
+    // the basename past its first byte, so ".hidden" keeps
+    // its name and "a.b/c" has no extension to strip.
+    // path_is_within mirrors gc_path_is_within: both sides
+    // cleaned lexically, an embedded NUL on either side is
+    // false, "/" contains every absolute path, "." contains
+    // everything except a leading ".." component, and the
+    // base must match whole components ("a/b" is not within
+    // "a/bc" and does not contain it either).
+    out = out + "static __attribute__((unused)) const char *gw_path_stem(const char *path) {\n" +
+        "    const char *base = gw_path_basename(path);\n" +
+        "    long long n = gw_str_byte_len(base);\n" +
+        "    long long dot = -1;\n" +
+        "    for (long long i = n - 1; i > 0; i--)\n" +
+        "        if (base[i] == '.') { dot = i; break; }\n" +
+        "    if (dot < 0) return base;\n" +
+        "    return gw_dup_range(base, (size_t)dot);\n}\n"
+    out = out + "static __attribute__((unused)) int gw_path_is_within(const char *base, const char *path) {\n" +
+        "    if ((long long)strlen(base) != gw_str_byte_len(base) ||\n" +
+        "        (long long)strlen(path) != gw_str_byte_len(path))\n" +
+        "        return 0;\n" +
+        "    const char *b = gw_path_clean(base);\n" +
+        "    const char *q = gw_path_clean(path);\n" +
+        "    long long bn = gw_str_byte_len(b);\n" +
+        "    long long qn = gw_str_byte_len(q);\n" +
+        "    int b_abs = bn > 0 && b[0] == '/';\n" +
+        "    int q_abs = qn > 0 && q[0] == '/';\n" +
+        "    if (b_abs != q_abs) return 0;\n" +
+        "    if (bn == 1 && b[0] == '/') return q_abs;\n" +
+        "    if (bn == 1 && b[0] == '.')\n" +
+        "        return !(qn >= 2 && q[0] == '.' && q[1] == '.' &&\n" +
+        "            (qn == 2 || q[2] == '/'));\n" +
+        "    if (qn < bn || memcmp(q, b, (size_t)bn) != 0) return 0;\n" +
+        "    return qn == bn || q[bn] == '/';\n}\n"
     // Text forms of optional/result/array values, matching print.
     out = out + "static __attribute__((unused)) const char *gw_str_opt_s(const char *v) {\n" +
         "    return v ? gw_concat(\"some(\", gw_concat(v, \")\")) : \"none\";\n}\n"

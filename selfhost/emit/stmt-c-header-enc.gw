@@ -364,15 +364,20 @@ fn c_header_enc() -> str {
         "        7 * 3600) * 1000;\n" +
         "    return r;\n" +
         "}\n" +
+        // Native gc_path_ext: the dot must sit inside the
+        // basename past its first byte ("a.b/c" and ".hidden"
+        // have no extension), and trailing slashes are not
+        // part of the basename ("a/b.txt/" gives ".txt").
         "static __attribute__((unused)) const char *gw_path_extname(const char *p) {\n" +
-        "    long long n = gw_str_byte_len(p);\n" +
-        "    long long slash = -1, dot = -1;\n" +
-        "    for (long long i = 0; i < n; i++) {\n" +
-        "        if (p[i] == '/') slash = i;\n" +
-        "        if (p[i] == '.') dot = i;\n" +
-        "    }\n" +
-        "    if (dot < 0 || dot == slash + 1) return \"\";\n" +
-        "    return gw_dup_range(p + dot, (size_t)(n - dot));\n" +
+        "    long long end = gw_str_byte_len(p);\n" +
+        "    while (end > 1 && p[end - 1] == '/') end--;\n" +
+        "    long long slash = -1;\n" +
+        "    for (long long i = end - 1; i >= 0; i--)\n" +
+        "        if (p[i] == '/') { slash = i; break; }\n" +
+        "    for (long long i = end - 1; i > slash + 1; i--)\n" +
+        "        if (p[i] == '.')\n" +
+        "            return gw_dup_range(p + i, (size_t)(end - i));\n" +
+        "    return \"\";\n" +
         "}\n"
     return out
 }

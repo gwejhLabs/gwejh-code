@@ -352,6 +352,51 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "static __attribute__((unused)) const char *gw_home_dir(void) {\n" +
         "    const char *home = getenv(\"HOME\");\n" +
         "    return home ? home : \"\";\n}\n"
+    // list_dir/file_size/file_mode/temp_dir mirror the native
+    // runtime: list_dir is readdir order without . and .., []
+    // when the directory cannot be read, stopping just past
+    // 100000 entries; file_size is the stat size as some, none
+    // when stat fails (a directory reports its stat size too);
+    // file_mode is st_mode & 07777, -1 when missing or when the
+    // path holds an embedded NUL (native path_of refuses it,
+    // while list_dir/file_size truncate at the NUL like the
+    // native cstr_copy); temp_dir is $TMPDIR, "/tmp" only when
+    // it is unset, so an empty TMPDIR stays empty.
+    out = out + "static __attribute__((unused)) const char *gw_temp_dir(void) {\n" +
+        "    const char *tmp = getenv(\"TMPDIR\");\n" +
+        "    return tmp ? tmp : \"/tmp\";\n}\n"
+    out = out + "static __attribute__((unused)) GwArrS gw_list_dir(const char *path) {\n" +
+        "    GwArrS r; r.data = NULL; r.len = 0;\n" +
+        "    DIR *dir = opendir(path);\n" +
+        "    if (!dir) return r;\n" +
+        "    long long cap = 0;\n" +
+        "    struct dirent *entry;\n" +
+        "    while ((entry = readdir(dir)) != NULL) {\n" +
+        "        if (strcmp(entry->d_name, \".\") == 0 ||\n" +
+        "            strcmp(entry->d_name, \"..\") == 0) continue;\n" +
+        "        if (r.len == cap) {\n" +
+        "            cap = cap ? cap * 2 : 16;\n" +
+        "            r.data = realloc(r.data,\n" +
+        "                sizeof(const char *) * (size_t)cap);\n" +
+        "        }\n" +
+        "        r.data[r.len++] = gw_dup_range(entry->d_name,\n" +
+        "            strlen(entry->d_name));\n" +
+        "        if (r.len > 100000) break;\n" +
+        "    }\n" +
+        "    closedir(dir);\n" +
+        "    return r;\n}\n"
+    out = out + "static __attribute__((unused)) GwOptI gw_file_size(const char *path) {\n" +
+        "    GwOptI r; r.has = 0; r.val = 0;\n" +
+        "    struct stat st;\n" +
+        "    if (stat(path, &st) != 0) return r;\n" +
+        "    r.has = 1; r.val = (long long)st.st_size;\n" +
+        "    return r;\n}\n"
+    out = out + "static __attribute__((unused)) long long gw_file_mode(const char *path) {\n" +
+        "    if ((long long)strlen(path) != gw_str_byte_len(path))\n" +
+        "        return -1;\n" +
+        "    struct stat st;\n" +
+        "    if (stat(path, &st) != 0) return -1;\n" +
+        "    return (long long)(st.st_mode & 07777);\n}\n"
     out = out + "static __attribute__((unused)) int gw_write_bytes(const char *path, GwBytes data) {\n" +
         "    FILE *f = fopen(path, \"wb\");\n" +
         "    if (!f) return 0;\n" +

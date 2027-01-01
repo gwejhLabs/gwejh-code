@@ -1451,6 +1451,19 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         need_args(name, node, 0)
         return "gw_home_dir()"
     }
+    if name == "temp_dir" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 0)
+        return "gw_temp_dir()"
+    }
+    if (name == "list_dir" || name == "file_size" ||
+        name == "file_mode") && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail(name + " needs str")
+        }
+        return "gw_" + name + "(" +
+            emit_expr_want(node.kids[0], ctx, "str") + ")"
+    }
     if name == "write_file" || name == "append_file" {
         need_args(name, node, 2)
         if node_type(node.kids[0], ctx) != "str" ||
@@ -1525,8 +1538,9 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return emit_call2("gw_path_join", node.kids[0], "str",
             node.kids[1], "str", ctx)
     }
-    if name == "path_dirname" || name == "path_basename" ||
-        name == "path_clean" {
+    if (name == "path_dirname" || name == "path_basename" ||
+        name == "path_clean" || name == "path_stem") &&
+        !map_has(ctx.fn_rets, name) {
         need_args(name, node, 1)
         if node_type(node.kids[0], ctx) != "str" {
             return emit_fail(name + " needs str")
@@ -1542,6 +1556,15 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return "({ const char *" + tmp + " = " +
             emit_expr(node.kids[0], ctx) + "; " + tmp +
             "[0] == '/'; })"
+    }
+    if name == "path_is_within" && !map_has(ctx.fn_rets, name) {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "str" ||
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("path_is_within needs str and str")
+        }
+        return emit_call2("gw_path_is_within", node.kids[0], "str",
+            node.kids[1], "str", ctx)
     }
     if name == "run_cmd" || name == "run_cmd_input" ||
         name == "delete_file" || name == "rename_file" ||
@@ -1837,8 +1860,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             "; (void)" + tmp + "; \"" + ty + "\"; })"
     }
     if name in ["bytes",
-        "list_dir", "file_size",
-        "temp_dir", "env_set", "assert",
+        "env_set", "assert",
         "assert_eq",
         "split_ws"] {
         return emit_fail("builtin " + name +
