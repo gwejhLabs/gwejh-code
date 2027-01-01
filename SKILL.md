@@ -148,3 +148,77 @@ print(user.greet(), total([1, 2, 3]))
 3. Prefer `T!` results for nearby failures, exceptions for deep
    call stacks, channels over shared mutable state.
 4. Never invent a builtin: check STDLIB.md or `gw guide`.
+
+## Adoption: internal agent scripts
+
+Default for an agent or subagent writing a throwaway internal batch
+script (file check, text transform, report, log tally, small data
+cleanup): write it in `.gw` and run it with `gwc`. That keeps the
+script statically checked, effect-visible, and reusable as a native
+binary, and it exercises the language on real work instead of only
+on its own test corpus.
+
+Use Python only when the job needs an ecosystem library Gwejh Code
+does not have yet (for example a spreadsheet, image, PDF, or ML
+library, or a vendor SDK with no `.gw` binding). Name the missing
+library in the report, keep the Python part as small as that library
+boundary allows, and do not move the whole batch to Python for
+convenience. If a builtin or `std:` module already covers the need
+(check STDLIB.md first), the script belongs in `.gw`.
+
+### Workflow
+
+```sh
+gwc check script.gw              # type-check first, always
+gwc run script.gw -- arg1 arg2   # args() sees only what follows --
+gwc build script.gw -o script    # native binary for repeated runs
+gw check script.gw               # gw is the authority when they differ
+gw run script.gw -- arg1 arg2
+gw build script.gw -o script
+```
+
+Fix the first diagnostic first; never edit around a checker error by
+deleting the check. Report the exact command run and its output, not
+just that the script was written. A passing `gwc check` does not prove
+`gwc run` or `gwc build`: the emit subset is smaller than the checker (at 1.9.9
+`list_dir` checks but does not emit).
+Run the script once on bounded fixture input before reporting it works;
+when emit refuses a builtin, narrow the script (for example
+explicit paths instead of a directory listing) or fall back
+to `gw`, and name the gap in the report.
+
+### Bounds every agent script keeps
+
+- Named inputs only: take paths from `args()`, never walk a whole
+  tree or home directory unless the task says so, and say when a
+  scan is non-recursive.
+- No in-place overwrite: write to a distinct output path, prefer
+  `write_file_atomic(path, text, 0o644)`, and check its `bool`.
+- Check `exists(path)` before `read_file(path)` for optional input;
+  `read_file` aborts on a missing file.
+- Exit codes carry the verdict: `0` ok, `1` check failed or input
+  missing, `2` bad usage. Print a one-line summary with counts.
+- No secrets in arguments, output, or the script itself; pass
+  configuration by file path or environment name, not by value.
+- Subprocesses via `run_cmd([argv...], timeout_ms, max_bytes)` with
+  an argv array, never a shell string built from input.
+- Keep it small: one file, top-level statements plus a few helper
+  functions, no imports beyond the `std:` modules actually used.
+
+### Patterns (bounded, runnable examples)
+
+```sh
+# File check: named files only, ok/missing per match + summary
+gwc run examples/agent-file-check.gw -- .gw examples/agent-report.gw examples/agent-text-transform.gw
+
+# Text transform: literal replace, distinct output, atomic write
+gwc run examples/agent-text-transform.gw -- in.txt out.txt old new
+
+# Report: tally key=value lines across the named files, sorted keys
+gwc run examples/agent-report.gw -- run1.log run2.log
+```
+
+Copy the shape, not just the code: validate `args()` length first,
+refuse unsafe combinations (same input/output path, empty search
+text), count what changed, and end with a summary line a parent
+agent can quote verbatim.

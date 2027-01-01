@@ -1,0 +1,31 @@
+// Bounded file check for agents: the named files only, no directory
+// walk. (At 1.9.9 `list_dir` type-checks under gwc but is outside
+// its emit subset, so a gwc-run script takes explicit paths; a
+// caller that needs a listing passes one, e.g. from a manifest.)
+// Usage: gwc run examples/agent-file-check.gw -- EXT FILE [FILE ...]
+// Prints ok/missing per matching file, then a summary. Exit 2 on
+// bad usage, 1 when a matching file is missing or none match.
+let argv = args()
+if len(argv) < 2 {
+    print("usage: agent-file-check EXT FILE [FILE ...]")
+    exit(2)
+}
+let ext = argv[0]
+let matched = 0
+let missing = 0
+let i = 1
+while i < len(argv) {
+    let path = argv[i]
+    if ends_with(path, ext) {
+        matched += 1
+        if exists(path) {
+            print("ok " + path)
+        } else {
+            print("missing " + path)
+            missing += 1
+        }
+    }
+    i += 1
+}
+print("matched=" + str(matched) + " missing=" + str(missing) + " total=" + str(len(argv) - 1))
+if matched == 0 || missing > 0 { exit(1) }

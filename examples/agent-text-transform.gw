@@ -1,0 +1,28 @@
+// Bounded text transform for agents: one input file, one distinct
+// output file, literal replacement only (no regex, no in-place edit).
+// Usage: gwc run examples/agent-text-transform.gw -- INPUT OUTPUT FROM TO
+// Exit 2 on bad usage, 1 on missing input or failed write, 0 otherwise.
+let argv = args()
+if len(argv) != 4 {
+    print("usage: agent-text-transform INPUT OUTPUT FROM TO")
+    exit(2)
+}
+let input = argv[0]
+let output = argv[1]
+let from = argv[2]
+let to = argv[3]
+if input == output || len(from) == 0 {
+    print("refusing: OUTPUT must differ from INPUT and FROM must be non-empty")
+    exit(2)
+}
+if !exists(input) {
+    print("missing: " + input)
+    exit(1)
+}
+let text = read_file(input)
+let replacements = count_substr(text, from)
+if !write_file_atomic(output, replace(text, from, to), 0o644) {
+    print("write failed: " + output)
+    exit(1)
+}
+print("replacements=" + str(replacements) + " output=" + output)

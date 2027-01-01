@@ -1,0 +1,35 @@
+// Bounded report for agents: tally `key=value` lines in the named
+// files only (no directory walk). Keys are printed sorted.
+// Usage: gwc run examples/agent-report.gw -- FILE [FILE ...]
+// Exit 2 on bad usage, 1 when any named file is missing, 0 otherwise.
+let argv = args()
+if len(argv) == 0 {
+    print("usage: agent-report FILE [FILE ...]")
+    exit(2)
+}
+let counts: {str: int} = {}
+let lines = 0
+let missing = 0
+for path in argv {
+    if !exists(path) {
+        print("missing: " + path)
+        missing += 1
+    } else {
+        for raw in split(read_file(path), "\n") {
+            let line = trim(raw)
+            if len(line) > 0 {
+                lines += 1
+                let eq = index_of(line, "=")
+                if eq > 0 {
+                    let key = trim(substr(line, 0, eq))
+                    counts[key] = map_get(counts, key, 0) + 1
+                }
+            }
+        }
+    }
+}
+print("files=" + str(len(argv)) + " lines=" + str(lines) + " missing=" + str(missing))
+for key in sort(map_keys(counts)) {
+    print(key + "=" + str(counts[key]))
+}
+if missing > 0 { exit(1) }
