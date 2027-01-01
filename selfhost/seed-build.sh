@@ -272,6 +272,17 @@ case $timeout_s in
 esac
 [ "$timeout_s" -gt 0 ] || fail "GW_SEED_TIMEOUT_S must be positive"
 
+# The gwc-seed/gwc-new check of gwc.gw spawns its checker
+# subprocess under GW_DRIVER_TIMEOUT_MS (default 120 s);
+# a TinyCC-built, unoptimized gwc-seed on a loaded box can
+# exceed that checking the full gwc.gw, so align the inner
+# budget with this script's per-command bound unless the
+# caller set one explicitly.
+if [ -z "${GW_DRIVER_TIMEOUT_MS:-}" ]; then
+    GW_DRIVER_TIMEOUT_MS=$((timeout_s * 1000))
+    export GW_DRIVER_TIMEOUT_MS
+fi
+
 # GNU timeout bounds every command where it exists (Linux,
 # Git Bash); stock macOS has none, so gtimeout (coreutils)
 # is accepted and, failing both, commands run under nice

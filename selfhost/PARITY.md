@@ -1,5 +1,47 @@
 # Self-hosting parity inventory
 
+Measured 2027-01-01 on the 1.9.6 tree (the 1.9.5 release
+2a9f409 plus checker parity 07b5b0f and a7017d0, Wasm
+extern callbacks 80aaa89 and record callbacks 273ca84,
+and parser chains 7ae031e cherry-picked, the wat-run
+atexit stack fix 69062c6, and the integration commit
+5638594): the release suites pass on the merged tree, run
+one at a time. cargo test passes 161 tests; the release
+gw and the seed-built gwc both report 1.9.6. sh
+selfhost/check.sh passes (lexer, parser 167 files
+byte-identical to gw ast, checker 466 cases, emit corpus
+152 positive and 42 negative, emitter fixed point
+3,158,858 bytes). sh selfhost/check-wasm.sh passes (14
+positive cases match gw wasm byte for byte, 59 superset
+cases match gw run, 2 host-throw cases caught in-module,
+1 std stub case, 6 host exit/assert/int/float cases, 1
+https stub case, 1 record-callback host case, 3 atexit
+host cases, 2 negative cases rejected clearly); the
+extern-callback lane predated the 1.9.5 native reentrant
+FFI change, so wat-run now keeps distinct atexit handlers
+on a last-registered-first stack (and per-call
+qsort/bsearch comparators), matching gw run on case 73
+and the atexit host cases. sh selfhost/check-driver.sh
+passes (29 cases). GW_PARITY_TIMEOUT=30 sh
+selfhost/measure-parity.sh measures all 49 examples:
+emitter pass=49 reject=0 wrong=0 skip=0, checker
+agree=49 disagree=0. sh selfhost/check-gwc.sh reaches
+the unified gwc fixed point (6,556,799 bytes). The seed
+was refreshed once from the merged tree through the Rust
+stage-0 route; its provenance commit is 5638594, seed C
+is 6,556,799 bytes, 1,025,286 gzipped, and the candidate
+re-emits itself byte-identically. make seed builds the
+embedded gwc (5,172,337 bytes, reports 1.9.6) and sh
+selfhost/check-payload.sh ./gwc passes. make seed-check
+and sh selfhost/check-seed-xplat.sh pass. make
+seed-no-cc-check first failed: the TinyCC-built,
+unoptimized gwc-seed exceeded the 120 s
+GW_DRIVER_TIMEOUT_MS checking gwc.gw (E_CLI timeout);
+seed-build.sh now aligns that inner budget with
+GW_SEED_TIMEOUT_S unless set explicitly, and the rerun
+passes. Suites not rerun for this release keep their
+earlier measurements below.
+
 Measured 2027-01-01 on the 1.9.5 tree (the 1.9.4 release
 caaaca0 plus runtime 49d26ce and payload 0eb5dcc
 cherry-picked, the integration commit fcd718f, and the
