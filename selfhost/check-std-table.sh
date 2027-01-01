@@ -9,6 +9,13 @@
 # the same order the Rust compiler lists it. This script is
 # the guard: a native std change that is not regenerated
 # into the self-hosted copy fails here, by module name.
+# The Wasm backend routes to that same copy (wasm_std_source
+# in selfhost/wasm/import.gw); only std:sql (a stub: the
+# host has no libsqlite3) and std:jsonpath (over the Json
+# record and parser it carries) keep Wasm-specific texts.
+# This script also fails if a Wasm copy of a shared module
+# reappears or a shared route is dropped, so the dedupe
+# cannot silently regress into a second copy.
 set -eu
 cd "$(dirname "$0")/.."
 GW=${GW:-./gw}
@@ -79,6 +86,45 @@ for module in names:
             "regenerate emit/std-*.gw from src/main.rs"
             % (module, mapping[module], at, len(got),
                len(want)))
+# Wasm routing: no second copy of a shared module, and
+# every deduped module routed to the shared std_source_*.
+wasm_dir = pathlib.Path("selfhost/wasm")
+wasm_texts = {
+    path.name: path.read_text()
+    for path in sorted(wasm_dir.glob("*.gw"))
+}
+shared_routes = {
+    "std:queue": "std_source_queue()",
+    "std:db": "std_source_db()",
+    "std:https": "std_source_https()",
+    "std:task": "std_source_task()",
+    "std:ai": "std_source_ai()",
+    "std:time": "std_source_time()",
+    "std:uuid": "std_source_uuid()",
+    "std:base32": "std_source_base32()",
+}
+for module, call in shared_routes.items():
+    name = module[4:]
+    for fname, text in wasm_texts.items():
+        if re.search(r"fn wasm_std_source_%s\b" % name, text):
+            failures.append(
+                "%s has a Wasm copy again "
+                "(wasm_std_source_%s in selfhost/wasm/%s); "
+                "route it to the shared %s instead"
+                % (module, name, fname, call))
+    if call not in wasm_texts.get("import.gw", ""):
+        failures.append(
+            "%s is not routed to the shared %s in "
+            "selfhost/wasm/import.gw" % (module, call))
+for module in ("std:sql", "std:jsonpath"):
+    name = module[4:]
+    if not any(
+            re.search(r"fn wasm_std_source_%s\b" % name, text)
+            for text in wasm_texts.values()):
+        failures.append(
+            "%s lost its Wasm-specific text "
+            "(wasm_std_source_%s); it differs from the "
+            "native source on purpose" % (module, name))
 if failures:
     for failure in failures:
         print(failure, file=sys.stderr)

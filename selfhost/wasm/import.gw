@@ -2,9 +2,16 @@
 // loading the entry file plus its imports. Local files are
 // resolved relative to the importing file, pkg: imports
 // through .gw-packages searched upward, and std: modules are
-// inlined from the same source texts the C emitter uses
-// (emit/std-sources.gw), so semantics follow the native
-// source. Diamond and cyclic imports load once. Imported
+// inlined from the same single copy the checker and the C
+// emitter use (emit/std-*.gw, dispatched by
+// std-dispatch.gw and proven byte-identical to the Rust
+// STD_* constants by check-std-table.sh), so semantics
+// follow the native source. The only Wasm-specific texts
+// left are std:sql (a clear-error stub, std-inline.gw) and
+// std:jsonpath (over the Json record and parser it carries,
+// std-extra.gw); every other module routes to the shared
+// std_source_* copy. Diamond and cyclic imports load
+// once. Imported
 // declarations are kept only when reachable from the entry
 // program, so an unused std function outside the subset does
 // not refuse a program that never calls it; a reachable one
@@ -18,6 +25,8 @@ import "ctx.gw"
 import "types.gw"
 import "../emit/std-sources.gw"
 import "../emit/std-http.gw"
+import "../emit/std-extra.gw"
+import "../emit/std-db-task-ai.gw"
 import "float-parse.gw"
 import "std-extra.gw"
 import "prelude-json.gw"
@@ -97,42 +106,48 @@ source: str) -> void {
     }
 }
 
+// The shared std_source_* texts start with the newline
+// the native STD_* raw strings start with. The Wasm texts
+// for std:queue/time/uuid/base32 historically omitted it,
+// and their line numbers in diagnostics follow the text as
+// loaded, so strip exactly that one leading newline to
+// keep the Wasm source byte-identical to before the dedupe.
+fn wasm_std_strip_leading_newline(source: str) -> str {
+    if starts_with(source, "\n") {
+        return substr(source, 1, len(source))
+    }
+    return source
+}
+
 // The inline source of a std: module, or "" when the module
-// is not inlined. std:time/uuid/base32/jsonpath inline
-// from std-extra.gw (jsonpath over the Json record and
-// parser it carries); std:db and std:task run locally
-// (db over the fs host imports and the inlined json
-// builtins), std:ws runs over the tcp host imports with
-// the inlined base64/sha1 prelude, and std:https/std:ai
-// validate as natively in front of the https_request
-// stub, since the host has no TLS service.
+// is not inlined. Every module routes to the single shared
+// copy in emit/std-*.gw except std:sql (the std-inline.gw
+// stub: the host has no libsqlite3) and std:jsonpath (the
+// std-extra.gw text over the Json record and parser it
+// carries). std:db and std:task run locally (db over the
+// fs host imports and the inlined json builtins), std:ws
+// runs over the tcp host imports with the inlined
+// base64/sha1 prelude, and std:https/std:ai validate as
+// natively in front of the https_request stub, since the
+// host has no TLS service.
 fn wasm_std_source(path: str) -> str {
     if path == "std:queue" {
-        return "record Queue {\n" +
-            "    items: [str],\n" +
-            "    head: int = 0,\n" +
-            "    fn push(text: str) { self.items = append(self.items, text) }\n" +
-            "    fn pop() -> str? {\n" +
-            "        if self.head >= len(self.items) { return none }\n" +
-            "        let value = self.items[self.head]\n" +
-            "        self.head += 1\n" +
-            "        if self.head > 1024 && self.head * 2 > len(self.items) {\n" +
-            "            self.items = slice(self.items, self.head, len(self.items))\n" +
-            "            self.head = 0\n" +
-            "        }\n" +
-            "        return value\n" +
-            "    }\n" +
-            "    fn size() -> int = len(self.items) - self.head\n" +
-            "    fn empty() -> bool = self.size() == 0\n" +
-            "}\n" +
-            "fn queue_new() -> Queue = Queue{items: []}\n"
+        return wasm_std_strip_leading_newline(
+            std_source_queue())
     }
     if path == "std:http" { return std_source_http() }
-    if path == "std:https" { return wasm_std_source_https() }
-    if path == "std:time" { return wasm_std_source_time() }
-    if path == "std:uuid" { return wasm_std_source_uuid() }
+    if path == "std:https" { return std_source_https() }
+    if path == "std:time" {
+        return wasm_std_strip_leading_newline(
+            std_source_time())
+    }
+    if path == "std:uuid" {
+        return wasm_std_strip_leading_newline(
+            std_source_uuid())
+    }
     if path == "std:base32" {
-        return wasm_std_source_base32()
+        return wasm_std_strip_leading_newline(
+            std_source_base32())
     }
     if path == "std:jsonpath" {
         return wasm_std_source_jsonpath()
@@ -176,9 +191,9 @@ fn wasm_std_source(path: str) -> str {
     if path == "std:diff" { return std_source_diff() }
     if path == "std:bloom" { return std_source_bloom() }
     if path == "std:trie" { return std_source_trie() }
-    if path == "std:db" { return wasm_std_source_db() }
-    if path == "std:task" { return wasm_std_source_task() }
-    if path == "std:ai" { return wasm_std_source_ai() }
+    if path == "std:db" { return std_source_db() }
+    if path == "std:task" { return std_source_task() }
+    if path == "std:ai" { return std_source_ai() }
     if path == "std:ws" { return std_source_ws() }
     return ""
 }

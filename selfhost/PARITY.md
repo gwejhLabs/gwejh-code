@@ -34,6 +34,43 @@ self-build, fixture 12503, payload embed, gwc reports
 pinned CI legs are runner-pending until their first
 green run on this tree.
 
+Lane gw204-std (2027-01-01, base `42ba2c0`, the 2.0.3
+release; lane commit only, not merged, not released, seed
+not refreshed): std single-source, continued. The Wasm
+backend no longer carries its own copies of std:queue,
+std:db, std:https, std:task, std:ai, std:time, std:uuid,
+or std:base32: wasm_std_source in wasm/import.gw routes
+all eight to the one shared copy in emit/std-*.gw that the
+checker and C emitter already use (queue/time/uuid/base32
+through a strip of the one leading newline the native
+STD_* raw strings start with, which their Wasm texts
+historically omitted, so the loaded Wasm text stays
+byte-identical). The seven wasm_std_source_* copies in
+wasm/std-inline.gw and wasm/std-extra.gw and the inline
+Queue literal in wasm/import.gw are deleted; those two
+files keep only the genuinely Wasm-specific texts,
+std:sql (a clear-error stub: the host has no libsqlite3)
+and std:jsonpath (over the Json record and parser it
+carries). Proof, bounded on the shared box: a dump of
+wasm_std_source against std_source_for for all 46 modules
+is identical before and after (40 byte-equal, the 4
+stripped modules differing only by that leading newline,
+sql/jsonpath differing on purpose);
+check-std-table.sh passes (46 modules byte-identical to
+src/main.rs) and now also fails if a Wasm copy of a shared
+module reappears or a shared route is dropped, proven by
+re-adding one copy and watching it fail by name; the six
+affected Wasm corpus cases (27-import-queue,
+59-std-time-uuid, 60-std-base32-jsonpath, 61-std-https,
+64-std-task-db, 65-std-ai-https) match gw run byte for
+byte through wat-run.py; gw check passes on wasm.gw and
+gwc.gw. What remains duplicated is the Rust STD_*
+constants against emit/std-*.gw, still guarded
+byte-identical by check-std-table.sh: collapsing that
+last pair into one .gw source needs a compile-time embed
+in the language or generated wrappers, neither of which
+this lane invents.
+
 Lane gw202-cifix (2027-01-01, base `0fe86d8`, the 2.0.2
 release; lane commit only, not merged, not released, seed
 refreshed in the same commit, provenance recorded as the
