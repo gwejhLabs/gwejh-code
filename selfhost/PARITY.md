@@ -23,10 +23,14 @@ sh selfhost/check-tools.sh passes (LSP diagnostics
 332/332; its one initial difference was the LSP
 serverInfo version, 2.0.3 in the .gw tools against the
 stale 2.0.2 oracle binary, and with the oracle's version
-string at 2.0.3 the comparison is exact). The seed is
-refreshed once from the merged tree after this
-measurement; its provenance and size are recorded in
-selfhost/seed/README.md and the release commit. The
+string at 2.0.3 the comparison is exact). The seed was
+refreshed once from the merged tree through the Rust
+stage-0 route; its provenance commit is 5a996db, seed C
+is 6,701,779 bytes, 1,045,976 gzipped, and the
+candidate re-emits itself byte-identically.
+sh selfhost/seed-build.sh passes (fixed point,
+self-build, fixture 12503, payload embed, gwc reports
+2.0.3). The
 pinned CI legs are runner-pending until their first
 green run on this tree.
 
