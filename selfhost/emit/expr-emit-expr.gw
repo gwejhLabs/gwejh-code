@@ -329,6 +329,24 @@ want: str) -> str {
     return join(parts, "")
 }
 
+// A str(int) call the fused concatenation helpers can
+// absorb: the builtin conversion only, never a user
+// function or a function-valued variable named str.
+fn is_str_int_call(node: Node, ctx: EmitCtx) -> bool {
+    if node.kind != "call" || node_rest(node) != "str" ||
+        len(node.kids) != 1 {
+        return false
+    }
+    if is_user_fn(ctx, "str") {
+        return false
+    }
+    if map_has(ctx.var_types, "str") &&
+        ctx.var_types["str"] != "" {
+        return false
+    }
+    return node_type(node.kids[0], ctx) == "int"
+}
+
 fn emit_binary(node: Node, ctx: EmitCtx, want: str) -> str {
     let chained = emit_binary_chain(node, ctx, want)
     if chained != "" { return chained }
@@ -336,6 +354,44 @@ fn emit_binary(node: Node, ctx: EmitCtx, want: str) -> str {
     let right = node.kids[1]
     let lt0 = node_type(left, ctx)
     let rt0 = node_type(right, ctx)
+    // Fused str(int) concatenation: s + str(i) and
+    // str(i) + s go through one allocation instead of a
+    // digit string plus a copy. Operands still evaluate
+    // left to right, sequenced into temporaries when
+    // either side contains a call, exactly as the
+    // unfused path below sequences them.
+    if node_rest(node) == "+" && lt0 == "str" &&
+        rt0 == "str" && (want == "" || want == "str") {
+        if is_str_int_call(right, ctx) {
+            if !contains_call_ctx(left, ctx) &&
+                !contains_call_ctx(right.kids[0], ctx) {
+                return "gw_concat_int(" +
+                    emit_expr(left, ctx) + ", " +
+                    emit_expr(right.kids[0], ctx) + ")"
+            }
+            let a = fresh(ctx, "a")
+            let b = fresh(ctx, "b")
+            return "({ const char *" + a + " = " +
+                emit_expr(left, ctx) + "; long long " + b +
+                " = " + emit_expr(right.kids[0], ctx) +
+                "; gw_concat_int(" + a + ", " + b + "); })"
+        }
+        if is_str_int_call(left, ctx) {
+            if !contains_call_ctx(left.kids[0], ctx) &&
+                !contains_call_ctx(right, ctx) {
+                return "gw_int_concat(" +
+                    emit_expr(left.kids[0], ctx) + ", " +
+                    emit_expr(right, ctx) + ")"
+            }
+            let a = fresh(ctx, "a")
+            let b = fresh(ctx, "b")
+            return "({ long long " + a + " = " +
+                emit_expr(left.kids[0], ctx) +
+                "; const char *" + b + " = " +
+                emit_expr(right, ctx) +
+                "; gw_int_concat(" + a + ", " + b + "); })"
+        }
+    }
     let complex = is_any_optional_type(lt0, ctx) ||
         is_any_optional_type(rt0, ctx) ||
         is_result_type(lt0) || is_result_type(rt0) ||

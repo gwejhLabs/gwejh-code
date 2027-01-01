@@ -629,6 +629,40 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    gw_grow_put_locked(out, cap, la + lb, owner);\n" +
         "    gw_grow_unlock(single);\n" +
         "    return reg ? gw_str_register(out, la + lb) : out;\n}\n"
+    // Fused str(int) concatenation, like the native
+    // runtime's gc_concat_int_fast: "k" + str(i) otherwise
+    // allocates the digit string through snprintf, then
+    // allocates again to copy it into the result, so a
+    // key-building loop pays two GC allocations, a stdio
+    // format parse, and two length scans per key. The
+    // fused helpers write the digits straight into the
+    // one result allocation. Digits are built reversed
+    // in a stack buffer; the unsigned magnitude keeps
+    // the int64 minimum exact.
+    out = out + "static __attribute__((unused)) int gw_int_digits(long long v, char *tmp) {\n" +
+        "    int n = 0;\n" +
+        "    unsigned long long u = v < 0 ? " +
+        "(unsigned long long)(-(v + 1)) + 1 : " +
+        "(unsigned long long)v;\n" +
+        "    do { tmp[n++] = (char)('0' + (int)(u % 10)); " +
+        "u /= 10; } while (u);\n" +
+        "    if (v < 0) tmp[n++] = '-';\n" +
+        "    return n;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_concat_int(const char *a, long long v) {\n" +
+        "    char tmp[24]; int n = gw_int_digits(v, tmp);\n" +
+        "    long long la = gw_str_byte_len(a);\n" +
+        "    char *out = (char *)malloc((size_t)(la + n) + 1);\n" +
+        "    memcpy(out, a, (size_t)la);\n" +
+        "    for (int i = 0; i < n; i++) " +
+        "out[la + i] = tmp[n - 1 - i];\n" +
+        "    return gw_str_finish(out, la + n);\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_int_concat(long long v, const char *b) {\n" +
+        "    char tmp[24]; int n = gw_int_digits(v, tmp);\n" +
+        "    long long lb = gw_str_byte_len(b);\n" +
+        "    char *out = (char *)malloc((size_t)(n + lb) + 1);\n" +
+        "    for (int i = 0; i < n; i++) out[i] = tmp[n - 1 - i];\n" +
+        "    memcpy(out + n, b, (size_t)lb);\n" +
+        "    return gw_str_finish(out, n + lb);\n}\n"
     // Raw pointer builtins, mirroring the native runtime: alloc
     // zero-fills, reads and writes memcpy at a byte offset, and
     // str_ptr/ptr_str copy across the NUL-terminated boundary.
@@ -711,8 +745,10 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    char *buf = (char *)malloc(64);\n" +
         "    gw_fmt_float(v, buf); return buf;\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_str_int(long long v) {\n" +
-        "    char *buf = (char *)malloc(32);\n" +
-        "    snprintf(buf, 32, \"%lld\", v); return buf;\n}\n"
+        "    char tmp[24]; int n = gw_int_digits(v, tmp);\n" +
+        "    char *buf = (char *)malloc((size_t)n + 1);\n" +
+        "    for (int i = 0; i < n; i++) buf[i] = tmp[n - 1 - i];\n" +
+        "    buf[n] = 0; return buf;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_parse_int(const char *s) {\n" +
         "    char *end; long long v = strtoll(s, &end, 10);\n" +
         "    while (*end == ' ' || *end == '\\t') end++;\n" +

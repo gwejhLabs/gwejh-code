@@ -1,0 +1,40 @@
+// str(int) conversion and its fused concatenation:
+// zero, sign, powers of ten, both int64 extremes, a
+// NUL-bearing prefix, evaluation order, and the
+// key-building loop shape the fusion sits in.
+print(str(0), str(1), str(-1), str(9), str(10), str(99),
+    str(100), str(101))
+print(str(9223372036854775807))
+print(str(-9223372036854775807 - 1))
+print(str(1000000), str(-1000000),
+    len(str(-9223372036854775807 - 1)))
+print("n=" + str(42), str(-7) + "!", [str(1), str(-2)])
+print("max=" + str(9223372036854775807),
+    str(-9223372036854775807 - 1) + "=min")
+print(len("a\0b" + str(12)), len(str(12) + "a\0b"))
+print("a\0b" + str(12) == "a\0b12",
+    str(12) + "a\0b" == "12a\0b")
+fn show(n: int) -> str = str(n * 1000)
+print(show(123), show(-123), show(0))
+fn left() -> str {
+    print("left")
+    return "k"
+}
+fn side(n: int) -> int {
+    print("side", n)
+    return n
+}
+fn right() -> str {
+    print("right")
+    return "!"
+}
+print(left() + str(side(7)))
+print(str(side(8)) + right())
+let m: {str: int} = {}
+for i in range(1000) { m["k" + str(i)] = i }
+let total = 0
+for i in range(1000) { total += map_get(m, "k" + str(i), -1) }
+print(len(m), total, m["k999"])
+let words: {str: int} = {}
+for i in range(100) { words[str(i) + "x"] = i }
+print(words["99x"], len(words))
