@@ -1,0 +1,80 @@
+// Spawn of a stored closure: a fn() -> T value held in a
+// variable, an alias, an array, a map, a record field, a
+// generic record field, or a tuple spawns like an inline
+// closure, reading its captures through their shared cells at
+// call time. Every await lands before the print that uses it,
+// so the output is deterministic.
+record Holder { cb: fn() -> int }
+record Box[T] { value: T }
+record Item { n: int }
+let x = 10
+let f = fn() -> int { return x + 1 }
+let g = f
+print(await spawn(f))
+print(await spawn(g))
+x = 20
+print(await spawn(f))
+let jobs: [fn() -> int] = [fn() -> int { return x + 2 },
+fn() -> int { return x + 3 }]
+let i = 1
+print(await spawn(jobs[0]))
+print(await spawn(jobs[i]))
+let handlers: {str: fn() -> int} =
+{"a": fn() -> int { return x + 4 }}
+print(await spawn(handlers["a"]))
+handlers["a"] = fn() -> int { return x + 5 }
+print(await spawn(handlers["a"]))
+let holder = Holder{cb: fn() -> int { return x + 6 }}
+print(await spawn(holder.cb))
+let boxed = Box[fn() -> int]{value: fn() -> int {
+        return x + 7
+    }}
+print(await spawn(boxed.value))
+let holders = [Holder{cb: fn() -> int { return x + 8 }}]
+print(await spawn(holders[0].cb))
+let nested: {str: [fn() -> int]} =
+{"a": [fn() -> int { return x + 9 }]}
+print(await spawn(nested["a"][0]))
+let pair = (fn() -> int { return x + 10 }, 0)
+print(await spawn(pair[0]))
+let reassigned = fn() -> int { return 1 }
+reassigned = fn() -> int { return 2 }
+print(await spawn(reassigned))
+fn local_job(base: int) -> int {
+    let inner = fn() -> int { return base + 1 }
+    return await spawn(inner)
+}
+print(local_job(30))
+let outer = fn() -> int {
+    let deep = fn() -> int { return x + 11 }
+    return await spawn(deep)
+}
+print(await spawn(outer))
+let both = fn() -> int { return x + 12 }
+let first = spawn(both)
+let second = spawn(both)
+print(await first + await second)
+let fut = spawn(f)
+print(fut.wait(2000), fut.ready(), await fut, await fut)
+let words = fn() -> [str] { return ["a", "b"] }
+print(await spawn(words))
+let item = fn() -> Item { return Item{n: 3} }
+print(await spawn(item))
+let tup = fn() -> (int, str) { return (4, "four") }
+print(await spawn(tup))
+let flag = fn() -> bool { return true }
+print(await spawn(flag))
+let ratio = fn() -> float { return 2.5 }
+print(await spawn(ratio))
+let quiet = fn() -> void { print("void job") }
+await spawn(quiet)
+let failing = fn() -> str { throw "boom" }
+try {
+    print(await spawn(failing))
+} catch (e: str) {
+    print("caught", e)
+}
+let ch = channel[int]()
+let sender = fn() -> void { ch.send(8) }
+await spawn(sender)
+print(ch.recv())

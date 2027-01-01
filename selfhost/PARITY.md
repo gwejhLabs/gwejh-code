@@ -45,6 +45,36 @@ make seed-check, sh selfhost/check-seed-xplat.sh, and
 make seed-no-cc-check all pass. Suites not rerun for
 this release keep their earlier measurements below.
 
+Lane gw199-emitspawn (2027-01-01, base `8da0fe7`, the
+1.9.7 release; lane commit only, not merged, not released,
+seed not refreshed): the self-hosted C emitter now spawns a
+stored closure value, not only an inline lambda or a named
+function. Any other `fn() -> T` expression -- a variable or
+alias, an array/map/tuple element (dynamic index included),
+a plain or generic record field, a nested container element
+-- types as `Future[T]` in the emitter and runs through one
+cached helper per closure type: the closure's env/fn pair
+travels to the worker thread, which calls it once under the
+same exception frame as the inline spawn, so captures read
+through their shared cells at call time, a worker throw
+reappears at await, and scalar, boxed, and void returns all
+land in the future like native. Which stored closures may
+spawn stays the checker's E233 call (an unknown-origin value
+-- returned from a call, appended, unwrapped from an
+optional, a stored named function -- is still rejected
+there, unchanged). Corpus case
+`114-stored-closure-spawn.gw` covers the stored forms,
+reassignment, a local stored closure, a stored closure
+spawning another, spawning one value twice, and
+bool/float/void/boxed/throw/channel results. Bounded
+measurement on the lane: the 16 spawn/closure emit cases
+(19, 24, 25, 33, 57, 75, 76, 79, 81, 85, 87, 98, 102, 108,
+111, 114) match `gw run` byte for byte through emit + cc,
+and `sh selfhost/bootstrap.sh` passes with the emitter
+fixed point intact (stage1.c == stage2.c == stage3.c,
+3,167,631 bytes). The full emit corpus and the seed were
+not rerun or refreshed on this lane.
+
 Measured 2027-01-01 on the 1.9.7 tree (the 1.9.6 release
 0722e77 plus checker unknown-return lane 0c410e2
 cherry-picked as 6099dab, resolving its duplicate

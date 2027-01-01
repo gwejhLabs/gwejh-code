@@ -48,13 +48,98 @@ fn lambda_signature(node: Node) -> str {
     return str(param_count) + "," + ret
 }
 
+// Spawn of a stored closure value: any fn() -> T expression
+// that is not an inline lambda or a named function (a
+// variable, an array/map/tuple element, a record field, ...).
+// The closure value (env + fn pointer, the same struct an
+// ordinary call through the value uses) travels to the worker
+// thread, which calls it once; captures stay shared through
+// their heap cells, so the worker reads the values current at
+// call time, like native. One helper per closure type, cached
+// in ctx.extra like the named-function spawn helper. Whether
+// the closure's captures may race is the checker's E233 call;
+// the emitter only needs the value's type.
+fn emit_spawn_value(node: Node, ctx: EmitCtx) -> str {
+    let arg = node.kids[0]
+    let ty = node_type(arg, ctx)
+    if !is_fn_type(ty) {
+        return emit_fail("spawn needs a fn() closure or " +
+            "function name")
+    }
+    if len(fn_param_types(ty)) != 0 {
+        return emit_fail("spawn closure must take no " +
+            "parameters")
+    }
+    let ret = fn_return_type(ty)
+    if ret != "void" && !supported_type(ret, ctx) {
+        return emit_fail("spawn closure return type " +
+            display_type(ret) + " is outside the emit subset")
+    }
+    if !supported_type(ty, ctx) {
+        return emit_fail("spawn closure type " +
+            display_type(ty) + " is outside the emit subset")
+    }
+    collect_signature(ctx, ty)
+    let future_ty = "Future[" + ret + "]"
+    collect_signature(ctx, future_ty)
+    register_record_type(ctx.mono, ret)
+    let suffix = type_mangle(ty)
+    let helper = "gw_spawn_value_" + suffix
+    if !map_has(ctx.extra, helper) {
+        ctx.extra[helper] = "1"
+        let task_ty = "GwTaskValue_" + suffix
+        ctx.extra["code"] = ctx.extra["code"] +
+            "typedef struct { " +
+            decl_of(future_ty, "future", ctx) + "; " +
+            decl_of(ty, "cb", ctx) + "; } " + task_ty + ";\n" +
+            "static void *gw_thread_value_" + suffix +
+            "(void *p) { " + task_ty + " *task = (" + task_ty +
+            " *)p; " + decl_of(future_ty, "future", ctx) +
+            " = task->future; " + decl_of(ty, "cb", ctx) +
+            " = task->cb; free(task); " +
+            "{ GwExcFrame _gw_fexc; gw_exc_push(&_gw_fexc); " +
+            "if (setjmp(_gw_fexc.buf) == 0) { " +
+            (ret == "void" ? "cb.fn(cb.env); " :
+                future_suffix(future_ty) == "box" ?
+                "future->value = " +
+                box_code(ret, "cb.fn(cb.env)", ctx) + "; " :
+                "future->value = cb.fn(cb.env); ") +
+            "gw_exc_pop(); } else { gw_exc_pop(); " +
+            "gw_future_fail(future); } } " +
+            "gw_future_finish(future); return NULL; }\n" +
+            "static " + decl_of(future_ty, helper, ctx) + "(" +
+            decl_of(ty, "cb", ctx) + ") { " +
+            decl_of(future_ty, "future", ctx) +
+            " = malloc(sizeof(" +
+            substr(c_type(future_ty, ctx), 0,
+                len(c_type(future_ty, ctx)) - 2) +
+            ")); gw_future_init(future); " + task_ty +
+            " *task = malloc(sizeof(" + task_ty +
+            ")); task->future = future; task->cb = cb; " +
+            "gw_gc_disable_collect(); " +
+            "if (pthread_create(&future->thread, NULL, " +
+            "gw_thread_value_" + suffix +
+            ", task) != 0) { " +
+            "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
+            "return future; }\n"
+    }
+    return helper + "(" + emit_expr_want(arg, ctx, ty) + ")"
+}
+
 fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
     need_args("spawn", node, 1)
     let arg = node.kids[0]
     if arg.kind != "var" {
-        return emit_fail("spawn needs a fn() closure or function name")
+        return emit_spawn_value(node, ctx)
     }
     let target = node_rest(arg)
+    if !is_lambda_name(target) &&
+        (!map_has(ctx.fn_rets, target) ||
+         map_has(ctx.var_types, target)) {
+        // A variable holding a stored closure (a local binding
+        // shadows any same-named function, like native).
+        return emit_spawn_value(node, ctx)
+    }
     if is_lambda_name(target) {
         if !map_has(ctx.lambda_nodes, target) {
             return emit_fail("spawn of unknown closure " + target)

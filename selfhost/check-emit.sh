@@ -11,7 +11,10 @@
 # throw reappearing at await as its message; spawn
 # closures read
 # captures and return results, writing a capture is the E233
-# data-race error), channels of any supported element type
+# data-race error, and a stored closure value in a variable,
+# container element, or record field spawns like an inline
+# closure -- 114-stored-closure-spawn.gw), channels of any
+# supported element type
 # (bool/float/void/boxed included), futures and channels
 # inside record fields and nested containers, maps of
 # optional functions, generic records inside arrays, tuples,

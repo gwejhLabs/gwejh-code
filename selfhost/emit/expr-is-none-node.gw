@@ -519,26 +519,38 @@ if map_has(ctx.externs, name) {
             return "(int, " + opt_type_of(inner_type(base)) + ")"
         }
         if name == "spawn" {
-            if len(node.kids) != 1 {
-                return ""
+            if len(node.kids) != 1 { return "" }
+            let arg = node.kids[0]
+            if arg.kind == "var" {
+                let target = node_rest(arg)
+                if is_lambda_name(target) &&
+                    map_has(ctx.info.lambda_types, target) {
+                    return "Future[" +
+                        fn_return_type(
+                            ctx.info.lambda_types[target]) +
+                        "]"
+                }
+                if map_has(ctx.fn_rets, target) &&
+                    !map_has(ctx.var_types, target) {
+                    let ret = ctx.fn_rets[target]
+                    if is_future_type(ret) { return ret }
+                    if ret == "void" ||
+                        supported_type(ret, ctx) {
+                        return "Future[" + ret + "]"
+                    }
+                    return ""
+                }
             }
-            if node.kids[0].kind != "var" {
-                let arg_ty = node_type(node.kids[0], ctx)
-                return is_fn_type(arg_ty) ?
-                    "Future[" + fn_return_type(arg_ty) + "]" : ""
-            }
-            let target = node_rest(node.kids[0])
-            if is_lambda_name(target) &&
-                map_has(ctx.info.lambda_types, target) {
-                return "Future[" +
-                    fn_return_type(ctx.info.lambda_types[target]) +
-                    "]"
-            }
-            if !map_has(ctx.fn_rets, target) { return "" }
-            let ret = ctx.fn_rets[target]
-            if is_future_type(ret) { return ret }
-            if ret == "void" || supported_type(ret, ctx) {
-                return "Future[" + ret + "]"
+            // A stored closure: any other fn() -> T value (a
+            // variable, container element, record field, ...)
+            // spawns to Future[T], like native.
+            let arg_ty = node_type(arg, ctx)
+            if is_fn_type(arg_ty) &&
+                len(fn_param_types(arg_ty)) == 0 {
+                let ret = fn_return_type(arg_ty)
+                if ret == "void" || supported_type(ret, ctx) {
+                    return "Future[" + ret + "]"
+                }
             }
             return ""
         }
