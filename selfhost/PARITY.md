@@ -28,6 +28,54 @@ is 6,684,379 bytes, 1,042,481 gzipped, and the
 candidate re-emits itself byte-identically. The pinned CI legs are
 runner-pending until their first green run on this tree.
 
+Lane gw202-cifix (2027-01-01, base `0fe86d8`, the 2.0.2
+release; lane commit only, not merged, not released, seed
+refreshed in the same commit, provenance recorded as the
+parent commit): gwc spawning itself no longer goes through
+the Linux-only `/proc/self/exe` literal, which does not
+exist on macOS and failed every checker subprocess there
+(the seed-macos CI leg: check, build/run, eval/test, LSP
+diagnostics, stdin forms). The emitted runtime carries
+`gwejh_gwc_self_exe_path` (stmt-c-header-bounds.gw, in
+every emitted program, unused elsewhere): readlink
+`/proc/self/exe` on Linux, `_NSGetExecutablePath` on
+macOS, `GetModuleFileNameA` on Windows, each
+realpath-canonicalised, with `argv[0]` resolution (slash
+form realpath'd, bare name searched on `PATH` for an
+executable) as fallback; `gwc_self_exe()` in
+tools/common.gw reaches it through an extern, so no
+language builtin is added and the checker/emitter surface
+is unchanged. Every spawn site uses it (gwc.gw check,
+convergence, stdin run/build; driver-cli check-internal;
+driver-eval run/check/emit-c/wasm/emit; lsp
+check-document/check), and so do the companion-payload
+lookup beside the executable and the embedded-payload
+self-read. Seed refresh needed two bootstrap iterations
+(the old gwc's emitter predates the runtime helper, so a
+header-only candidate first produced a gwc whose emitter
+knows it, and that gwc emitted the final seed): seed C
+6,697,921 bytes, 1,045,408 gzipped, candidate re-emits
+byte-identically. check-seed-xplat.sh now also extracts
+and runs the self-exe block: linux native, apple and
+win32 simulated on Linux with stub platform calls,
+including a bare-`argv[0]` PATH run where the stubbed
+primary fails and the fallback resolves (on Linux that
+run re-proves the primary call). Bounded on the shared
+box, nice and timeouts: seed-build.sh --no-payload passes
+(fixed point, self-build, fixture 12503), the three xplat
+modes pass, and spawn checks through a symlink, a
+relative path, and a bare PATH name pass, with eval,
+emit-c from stdin, run from stdin, and a check diagnostic
+unchanged. CI seed jobs (Linux matrix, seed-macos,
+seed-windows, release gwc-seed) tee the seed build log,
+raise a public `::error` annotation with the log tail on
+failure plus a job-level failure annotation, and upload
+the log as an artifact. Not proven here: a real macOS
+runner (clang, `_NSGetExecutablePath`, and the whole seed
+build there) and a real Windows seed build (runtime body
+still POSIX); the first green seed-macos run is that
+proof, and until then macOS seed stays runner-pending.
+
 Lane gw201-checker (2027-01-01, base `95385da`, the 2.0.1
 release; lane commit only, not merged, not released, seed
 not refreshed): the checker std signature table is

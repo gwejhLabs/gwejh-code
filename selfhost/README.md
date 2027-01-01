@@ -267,7 +267,8 @@ names the reason and produces the plain gwc. The release
 `gwc-seed` archive carries that single embedded `gwc`
 file. At
 build/run time an embedded gwc reads its own executable
-(`/proc/self/exe`, no external program), verifies the
+(through the runtime self-exe helper below, no external
+program), verifies the
 footer and the archive SHA-256, inflates the gzip with a
 pure-Gwejh-Code puff-style inflate in `gwc.gw` (the
 emitter subset has no `gzip_decompress`; output goes
@@ -309,9 +310,14 @@ same payload reproduces the embedded gwc byte for byte
 (the old archive is stripped first), and
 `payload-embed.sh --strip` returns the plain gwc. When
 `gwc build`/`run` uses a payload -- embedded, beside the
-executable (located through the `readlink` system call
-on `/proc/self/exe`, so Linux, and no external `readlink`
-program or `PATH` is needed), or at `$GW_GWC_PAYLOAD` --
+executable (located through the runtime self-exe helper:
+`readlink` on `/proc/self/exe` on Linux,
+`_NSGetExecutablePath` on macOS, `GetModuleFileNameA` on
+Windows, realpath-canonicalised, with `argv[0]` resolution
+-- slash form realpath'd, bare name searched on `PATH` --
+as fallback, so no external `readlink` program is needed
+and gwc spawning itself for checker subprocesses works
+off Linux too), or at `$GW_GWC_PAYLOAD` --
 it compiles the emitted C with that TinyCC against that musl
 (`-nostdinc -nostdlib -static`), always producing a static
 musl executable, with or without `--static`, and `build`

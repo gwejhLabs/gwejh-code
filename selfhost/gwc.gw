@@ -364,57 +364,26 @@ fn gwc_payload_valid(dir: str) -> bool {
             "tcc"), "libtcc1.a"))
 }
 
-// The payload beside this executable, or "". There is no
-// exe-path builtin, so the lookup is the readlink system
-// call on /proc/self/exe (Linux, like the rest of the
-// native backend): no external readlink program is
-// needed, so a plain gwc with a companion payload works
-// even with an empty PATH and no coreutils. Where the
-// system call fails (no /proc), the external readlink
-// candidates below are tried on /proc/<own pid>/exe
-// (/proc/self/exe would name the readlink binary itself,
-// not gwc); without either, the payload is simply not
-// found and build/run use the system cc, unless
-// $GW_GWC_PAYLOAD names it.
+// The payload beside this executable, or "". The exe path
+// comes from gwc_self_exe() (tools/common.gw): the runtime
+// helper resolves it per platform (readlink /proc/self/exe
+// on Linux, _NSGetExecutablePath on macOS,
+// GetModuleFileNameA on Windows, argv[0] as fallback), so a
+// companion payload beside a macOS gwc is found too, with
+// no external readlink program or PATH needed. The
+// "/proc/self/exe" last-resort spawn path names no real
+// directory, so it finds no companion; $GW_GWC_PAYLOAD
+// still names one explicitly.
 extern fn getpid() -> int
-extern fn readlink(path: str, buf: ptr, size: int) -> int
 
 fn gwc_exe_payload() -> str {
-    let buf = ptr_alloc(4096)
-    let count = readlink("/proc/self/exe", buf, 4096)
-    if count > 0 && count < 4096 {
-        let exe = ""
-        for i in range(count) {
-            exe = exe + chr(ptr_read_byte(buf, i))
-        }
-        ptr_free(buf)
-        if exe == "" || ends_with(exe, " (deleted)") {
-            return ""
-        }
-        let dir = path_join(path_dirname(exe),
-            "gwc-payload")
-        if gwc_payload_usable(dir) { return dir }
+    let exe = gwc_self_exe()
+    if exe == "" || exe == "/proc/self/exe"
+        || ends_with(exe, " (deleted)") {
         return ""
     }
-    ptr_free(buf)
-    let self_exe = "/proc/" + str(getpid()) + "/exe"
-    for cand in ["readlink", "/usr/bin/readlink",
-        "/bin/readlink"] {
-        let probe = run_cmd([cand, self_exe], 5000, 65536)
-        if probe[0] == 0 {
-            let exe = probe[1]
-            while ends_with(exe, "\n") {
-                exe = substr(exe, 0, len(exe) - 1)
-            }
-            if exe == "" || ends_with(exe, " (deleted)") {
-                return ""
-            }
-            let dir = path_join(path_dirname(exe),
-                "gwc-payload")
-            if gwc_payload_usable(dir) { return dir }
-            return ""
-        }
-    }
+    let dir = path_join(path_dirname(exe), "gwc-payload")
+    if gwc_payload_usable(dir) { return dir }
     return ""
 }
 
@@ -1235,11 +1204,15 @@ fn gwc_footer_len(data: bytes, pos_at: int) -> int {
 // The extracted embedded payload directory, or "" when
 // this gwc carries no usable embedded archive (a plain
 // gwc, or a footer/archive/extraction failure, noted on
-// stderr). Reading /proc/self/exe needs no external
-// program, unlike the companion readlink lookup.
+// stderr). Reading this executable through
+// gwc_self_exe() needs no external program; on macOS,
+// where /proc/self/exe does not exist, a plain gwc reads
+// its own Mach-O, finds no footer, and falls back as
+// before.
 fn gwc_embedded_payload() -> str {
-    if !is_file("/proc/self/exe") { return "" }
-    let data = read_bytes("/proc/self/exe")
+    let self_exe = gwc_self_exe()
+    if !is_file(self_exe) { return "" }
+    let data = read_bytes(self_exe)
     if len(data) < 64 + 18 { return "" }
     let footer = len(data) - 64
     let magic = "GWC-PAYLOAD-1"
@@ -2193,7 +2166,7 @@ fn gwc_check_or_exit(src: str, strict: bool) -> void {
         "GW_DRIVER_TIMEOUT_MS", 120000)
     let max_output = gwc_env_positive(
         "GW_DRIVER_MAX_OUTPUT", 67108864)
-    let check_argv = ["/proc/self/exe", "check"]
+    let check_argv = [gwc_self_exe(), "check"]
     if strict {
         check_argv = append(check_argv, "--strict-effects")
     }
@@ -2224,7 +2197,7 @@ fn gwc_convergence_check_or_exit(src: str) -> void {
     if timeout_ms > 30000 { timeout_ms = 30000 }
     let max_output = gwc_env_positive(
         "GW_DRIVER_MAX_OUTPUT", 67108864)
-    let result = run_cmd(["/proc/self/exe", "check", src],
+    let result = run_cmd([gwc_self_exe(), "check", src],
         timeout_ms, max_output)
     if result[0] != 0
         && contains(result[2], "E216")
@@ -2716,7 +2689,7 @@ fn gwc_run_stdin(prog_args: [str], do_check: bool,
 static_link: bool, strict: bool) -> void {
     let path = gwc_temp_source("<stdin>",
         gwc_read_stdin_text())
-    let sub_argv = ["/proc/self/exe", "run"]
+    let sub_argv = [gwc_self_exe(), "run"]
     if !do_check {
         sub_argv = append(sub_argv, "--no-check")
     }
@@ -2753,7 +2726,7 @@ have_target: bool, strict: bool) -> void {
                 "GW_DRIVER_TIMEOUT_MS", 120000)
             let max_output = gwc_env_positive(
                 "GW_DRIVER_MAX_OUTPUT", 67108864)
-            let check_argv = ["/proc/self/exe", "check"]
+            let check_argv = [gwc_self_exe(), "check"]
             if strict {
                 check_argv = append(check_argv,
                     "--strict-effects")
@@ -2770,7 +2743,7 @@ have_target: bool, strict: bool) -> void {
         }
         gwc_cli_error("build from stdin needs -o PATH")
     }
-    let sub_argv = ["/proc/self/exe", "build"]
+    let sub_argv = [gwc_self_exe(), "build"]
     if !do_check {
         sub_argv = append(sub_argv, "--no-check")
     }

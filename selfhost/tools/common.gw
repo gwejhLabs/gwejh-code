@@ -7,6 +7,32 @@
 // reader: find a "key", then read the string after its colon.
 // They are not a general JSON parser.
 
+// This binary's own executable path, for spawning itself
+// (checker subprocesses in driver-cli/driver-eval/lsp and
+// build/run/test/eval in gwc.gw) and for finding a payload
+// beside it. "/proc/self/exe" is Linux-only -- on macOS it
+// does not exist, so every spawn through it failed there
+// (the seed-macos CI leg). The emitted runtime therefore
+// carries gwejh_gwc_self_exe_path (stmt-c-header-bounds.gw,
+// in every emitted program, unused elsewhere): readlink
+// /proc/self/exe on Linux, _NSGetExecutablePath on macOS,
+// GetModuleFileNameA on Windows, each realpath-canonicalised,
+// with argv[0] resolution (slash form realpath'd, bare name
+// searched on PATH for an executable) as the fallback when
+// the platform call fails. It is an extern, not a language
+// builtin, so the checker/emitter surface is unchanged;
+// the name avoids the reserved gw_/gc_ prefixes. ""
+// (nothing resolved) falls back to "/proc/self/exe", the
+// old Linux behaviour, so a spawn failure stays the
+// familiar one instead of an empty argv[0].
+extern fn gwejh_gwc_self_exe_path() -> str
+
+fn gwc_self_exe() -> str {
+    let exe = gwejh_gwc_self_exe_path()
+    if exe != "" { return exe }
+    return "/proc/self/exe"
+}
+
 // Escape a string for inclusion inside a JSON string literal,
 // mirroring tools.rs json_escape.
 fn gwc_json_escape(text: str) -> str {

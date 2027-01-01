@@ -195,7 +195,7 @@ fn gwc_cmd_test(argv: [str]) -> void {
     }
     let code = 0
     if temp_path != "" {
-        let sub_argv = ["/proc/self/exe", "run"]
+        let sub_argv = [gwc_self_exe(), "run"]
         if strict {
             sub_argv = append(sub_argv, "--strict-effects")
         }
@@ -286,7 +286,7 @@ fn gwc_cmd_eval(argv: [str]) -> void {
         let max_output = gwc_env_positive(
             "GW_DRIVER_MAX_OUTPUT", 67108864)
         let checked = run_cmd(
-            ["/proc/self/exe", "check", "--strict-effects",
+            [gwc_self_exe(), "check", "--strict-effects",
                 path],
             timeout_ms, max_output)
         if checked[0] != 0 {
@@ -301,13 +301,13 @@ fn gwc_cmd_eval(argv: [str]) -> void {
         let max_output = gwc_env_positive(
             "GW_DRIVER_MAX_OUTPUT", 67108864)
         let checked = run_cmd(
-            ["/proc/self/exe", "check", path],
+            [gwc_self_exe(), "check", path],
             timeout_ms, max_output)
         if checked[0] != 0 {
             write_file(path, snippet)
         }
     }
-    let sub_argv = ["/proc/self/exe", "run", path, "--"]
+    let sub_argv = [gwc_self_exe(), "run", path, "--"]
     for prog_arg in prog_args {
         sub_argv = append(sub_argv, prog_arg)
     }
@@ -356,7 +356,7 @@ fn gwc_cmd_emit_c(argv: [str]) -> void {
         path = gwc_temp_source("<stdin>", source)
         temp_path = path
         let result = gwc_subprocess(
-            ["/proc/self/exe", "emit-c", path])
+            [gwc_self_exe(), "emit-c", path])
         delete_file(temp_path)
         if result[0] != 0 {
             gwc_forward_exit(result)
@@ -407,7 +407,7 @@ fn gwc_cmd_wasm(argv: [str]) -> void {
         path = gwc_temp_source("<stdin>", source)
         temp_path = path
         let result = gwc_subprocess(
-            ["/proc/self/exe", "wasm", path])
+            [gwc_self_exe(), "wasm", path])
         delete_file(temp_path)
         gwc_forward_exit(result)
     } else if is_dir(input) {
@@ -438,7 +438,7 @@ fn gwc_cmd_emit(argv: [str], wasm: bool) -> void {
     if input == "-" {
         let path = gwc_temp_source("<stdin>",
             gwc_read_stdin_text())
-        let result = gwc_subprocess(["/proc/self/exe",
+        let result = gwc_subprocess([gwc_self_exe(),
             wasm ? "emit-wasm" : "emit", path])
         delete_file(path)
         gwc_forward_exit(result)

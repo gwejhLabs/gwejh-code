@@ -153,11 +153,24 @@ jobs:
             echo "tag $GITHUB_REF_NAME != Cargo.toml version v$version" >&2
             exit 1
           fi
+      # Seed failures raise a public ::error annotation
+      # with the build log tail, and the log uploads below,
+      # so a failing seed leg is visible without raw logs.
       - name: Build gwc from the C seed (cc only, no Rust)
+        shell: bash
         run: |
           set -eu
           mkdir -p build-seed
-          sh selfhost/seed-build.sh build-seed/gwc ${{ matrix.seed_args }}
+          set +e
+          sh selfhost/seed-build.sh build-seed/gwc ${{ matrix.seed_args }} 2>&1 \
+            | tee "seed-${{ matrix.name }}.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=gwc-seed ${{ matrix.name }} build failed::sh selfhost/seed-build.sh build-seed/gwc ${{ matrix.seed_args }} exited $status on ${{ matrix.os }}; last 100 log lines follow and seed-${{ matrix.name }}.log is uploaded as an artifact"
+            tail -n 100 "seed-${{ matrix.name }}.log" || true
+            exit "$status"
+          fi
+          echo "::notice title=gwc-seed ${{ matrix.name }}::seed-build.sh passed on ${{ matrix.os }}; smoke step follows"
       - name: Smoke (seed-built gwc, payload, no system cc)
         if: matrix.payload == 'yes'
         run: |
@@ -217,6 +230,19 @@ jobs:
           name: dist-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
+      - name: Upload gwc-seed log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gwc-seed-${{ matrix.name }}-log
+          path: seed-${{ matrix.name }}.log
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Annotate gwc-seed failure
+        if: failure()
+        shell: bash
+        run: |
+          echo "::error title=gwc-seed ${{ matrix.name }} failed::the gwc-seed job failed on ${{ matrix.os }}; see the failed step above and the gwc-seed-${{ matrix.name }}-log artifact (seed build log)"
 
   release:
     needs: [build, gwc-seed]

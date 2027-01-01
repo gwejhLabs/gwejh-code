@@ -233,8 +233,23 @@ jobs:
       # exact binary that passed the fixed-point proof can be
       # packaged below; --no-payload keeps both matrix legs
       # the same plain gwc (payload steps are x86-64 only).
+      # Seed failures must be visible without opening the
+      # raw log: the build log is tee'd, a failure raises a
+      # public ::error annotation with the log tail in the
+      # step, and the log uploads as an artifact below.
       - name: Build gwc from the C seed (cc only, no Rust)
-        run: sh selfhost/seed-build.sh ./gwc --no-payload
+        shell: bash
+        run: |
+          set +e
+          sh selfhost/seed-build.sh ./gwc --no-payload 2>&1 \
+            | tee "seed-${{ matrix.name }}.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=seed ${{ matrix.name }} build failed::sh selfhost/seed-build.sh ./gwc --no-payload exited $status on ${{ matrix.os }}; last 100 log lines follow and seed-${{ matrix.name }}.log is uploaded as an artifact"
+            tail -n 100 "seed-${{ matrix.name }}.log" || true
+            exit "$status"
+          fi
+          echo "::notice title=seed ${{ matrix.name }}::seed-build.sh passed on ${{ matrix.os }}; fixture and probe steps follow"
       - name: Fixture through the seed-built gwc (system cc)
         run: |
           set -eu
@@ -292,13 +307,20 @@ jobs:
           sh selfhost/check-seed-no-cc.sh 2>&1 \
             | tee -a seed-payload.log
       - name: Upload seed log on failure
-        if: failure() && matrix.name == 'linux-x86_64'
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: seed-${{ matrix.name }}-log
-          path: seed-payload.log
+          path: |
+            seed-${{ matrix.name }}.log
+            seed-payload.log
           if-no-files-found: ignore
           retention-days: 7
+      - name: Annotate seed failure
+        if: failure()
+        shell: bash
+        run: |
+          echo "::error title=seed ${{ matrix.name }} failed::the seed job failed on ${{ matrix.os }}; see the failed step above and the seed-${{ matrix.name }}-log artifact (seed build and payload logs)"
 
   # Seed on macOS: the same Rust-free fixed-point proof as
   # the Linux seed job, through the system cc (clang). The
@@ -331,8 +353,24 @@ jobs:
       # No payload: the TinyCC/musl payload is Linux x86-64,
       # so the default build here is the plain gwc, with the
       # reason named -- this step proves that fallback too.
+      # Same visibility rule as the Linux seed job: tee the
+      # build log, raise a public ::error annotation with
+      # the log tail on failure, upload the log below. A
+      # macOS seed failure (the /proc/self/exe spawn bug
+      # this leg exists to catch) must not hide in raw logs.
       - name: Build gwc from the C seed (cc only, no Rust)
-        run: sh selfhost/seed-build.sh ./gwc
+        shell: bash
+        run: |
+          set +e
+          sh selfhost/seed-build.sh ./gwc 2>&1 \
+            | tee seed-macos.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=seed-macos build failed::sh selfhost/seed-build.sh ./gwc exited $status on macos-15; last 100 log lines follow and seed-macos.log is uploaded as an artifact"
+            tail -n 100 seed-macos.log || true
+            exit "$status"
+          fi
+          echo "::notice title=seed-macos::seed-build.sh passed on macos-15; fixture and probe steps follow"
       - name: Fixture through the seed-built gwc (system cc)
         run: |
           set -eu
@@ -366,6 +404,19 @@ jobs:
           name: gwc-seed-macos-arm64
           path: dist-ci/*
           if-no-files-found: error
+      - name: Upload seed-macos log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: seed-macos-log
+          path: seed-macos.log
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Annotate seed-macos failure
+        if: failure()
+        shell: bash
+        run: |
+          echo "::error title=seed-macos failed::the seed-macos job failed on macos-15; see the failed step above and the seed-macos-log artifact (seed build log)"
 
   # Seed on Windows, honestly scoped: a full seed build is
   # NOT claimed. The emitted runtime body is still POSIX
@@ -401,6 +452,11 @@ jobs:
       - name: Inventory POSIX blockers in the seed C
         shell: bash
         run: sh selfhost/check-seed-windows-inventory.sh
+      - name: Annotate seed-windows failure
+        if: failure()
+        shell: bash
+        run: |
+          echo "::error title=seed-windows failed::the seed-windows probe job failed; see the failed step above"
 
   # Portable hosts: Linux arm64 and macOS compile and run
   # programs through the system cc (no embedded TinyCC/musl

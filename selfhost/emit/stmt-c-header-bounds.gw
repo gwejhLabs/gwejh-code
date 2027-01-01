@@ -365,6 +365,136 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "static __attribute__((unused)) const char *gw_temp_dir(void) {\n" +
         "    const char *tmp = getenv(\"TMPDIR\");\n" +
         "    return tmp ? tmp : \"/tmp\";\n}\n"
+    // Self-executable path for gwc's own subprocesses
+    // and companion-payload lookup; see the C comment.
+    out = out +
+        "/* gwc-self-exe: begin */\n" +
+        "/* This program's own executable path, canonicalised, or \"\"\n" +
+        "   when nothing resolves. gwc spawns itself for checker\n" +
+        "   subprocesses and looks for a companion payload beside\n" +
+        "   itself; \"/proc/self/exe\" alone is Linux-only and does\n" +
+        "   not exist on macOS, where every such spawn failed.\n" +
+        "   Platform call first (readlink on Linux,\n" +
+        "   _NSGetExecutablePath on macOS, GetModuleFileNameA on\n" +
+        "   Windows), realpath-canonicalised so a symlinked or\n" +
+        "   relative result names the real file; argv[0] resolution\n" +
+        "   is the fallback (a slash form realpath'd as written, a\n" +
+        "   bare name searched on PATH for an executable, the same\n" +
+        "   search execvp would do). Cached in a static buffer: no\n" +
+        "   allocation, so the GC malloc redirect cannot move it.\n" +
+        "   Non-static and gwc_-named because gwc.gw reaches it\n" +
+        "   through an extern declaration (the language has no\n" +
+        "   exe-path builtin, and adding one would widen the\n" +
+        "   checker/emitter surface for a driver need); unused in\n" +
+        "   every other emitted program. The preprocessor lines\n" +
+        "   inside also keep the payload runtime pruner from\n" +
+        "   dropping it: its only reference is an asm label, which\n" +
+        "   textual reachability cannot see. */\n" +
+        "#if defined(__APPLE__)\n" +
+        "extern int _NSGetExecutablePath(char *buf, uint32_t *size);\n" +
+        "#endif\n" +
+        "__attribute__((unused)) const char *gwejh_gwc_self_exe_path(void) {\n" +
+        "    static char gw_buf[4096];\n" +
+        "    static int gw_done = 0;\n" +
+        "    char gw_raw[4096];\n" +
+        "    if (gw_done) return gw_buf;\n" +
+        "    gw_done = 1;\n" +
+        "    gw_buf[0] = 0;\n" +
+        "    gw_raw[0] = 0;\n" +
+        "#if defined(__linux__)\n" +
+        "    {\n" +
+        "        ssize_t gw_n = readlink(\"/proc/self/exe\", gw_raw,\n" +
+        "                                sizeof(gw_raw) - 1);\n" +
+        "        if (gw_n > 0) {\n" +
+        "            size_t gw_len;\n" +
+        "            gw_raw[gw_n] = 0;\n" +
+        "            gw_len = strlen(gw_raw);\n" +
+        "            if (gw_len > 10\n" +
+        "                && strcmp(gw_raw + gw_len - 10,\n" +
+        "                          \" (deleted)\") == 0)\n" +
+        "                gw_raw[gw_len - 10] = 0;\n" +
+        "        } else {\n" +
+        "            gw_raw[0] = 0;\n" +
+        "        }\n" +
+        "    }\n" +
+        "#elif defined(__APPLE__)\n" +
+        "    {\n" +
+        "        uint32_t gw_size = (uint32_t)sizeof(gw_raw);\n" +
+        "        if (_NSGetExecutablePath(gw_raw, &gw_size) != 0)\n" +
+        "            gw_raw[0] = 0;\n" +
+        "    }\n" +
+        "#elif defined(_WIN32)\n" +
+        "    {\n" +
+        "        DWORD gw_n = GetModuleFileNameA(\n" +
+        "            NULL, gw_raw, (DWORD)sizeof(gw_raw));\n" +
+        "        if (gw_n == 0 || gw_n >= sizeof(gw_raw))\n" +
+        "            gw_raw[0] = 0;\n" +
+        "    }\n" +
+        "#endif\n" +
+        "    if (gw_raw[0]) {\n" +
+        "        if (realpath(gw_raw, gw_buf)) return gw_buf;\n" +
+        "        strncpy(gw_buf, gw_raw, sizeof(gw_buf) - 1);\n" +
+        "        gw_buf[sizeof(gw_buf) - 1] = 0;\n" +
+        "        return gw_buf;\n" +
+        "    }\n" +
+        "    if (gw_argc > 0 && gw_argv && gw_argv[0]\n" +
+        "        && gw_argv[0][0]) {\n" +
+        "        const char *gw_argv0 = gw_argv[0];\n" +
+        "        if (strchr(gw_argv0, '/')\n" +
+        "#if defined(_WIN32)\n" +
+        "            || strchr(gw_argv0, '\\\\')\n" +
+        "#endif\n" +
+        "        ) {\n" +
+        "            if (realpath(gw_argv0, gw_buf)) return gw_buf;\n" +
+        "        } else {\n" +
+        "            const char *gw_path = getenv(\"PATH\");\n" +
+        "#if defined(_WIN32)\n" +
+        "            char gw_sep = ';';\n" +
+        "#else\n" +
+        "            char gw_sep = ':';\n" +
+        "#endif\n" +
+        "            if (gw_path) {\n" +
+        "                const char *gw_at = gw_path;\n" +
+        "                for (;;) {\n" +
+        "                    const char *gw_colon =\n" +
+        "                        strchr(gw_at, gw_sep);\n" +
+        "                    size_t gw_dir_len = gw_colon\n" +
+        "                        ? (size_t)(gw_colon - gw_at)\n" +
+        "                        : strlen(gw_at);\n" +
+        "                    size_t gw_name_len = strlen(gw_argv0);\n" +
+        "                    if (gw_dir_len + 1 + gw_name_len\n" +
+        "                        < sizeof(gw_raw)) {\n" +
+        "                        if (gw_dir_len == 0) {\n" +
+        "                            gw_raw[0] = '.';\n" +
+        "                            gw_raw[1] = 0;\n" +
+        "                            gw_dir_len = 1;\n" +
+        "                        } else {\n" +
+        "                            memcpy(gw_raw, gw_at,\n" +
+        "                                   gw_dir_len);\n" +
+        "                            gw_raw[gw_dir_len] = 0;\n" +
+        "                        }\n" +
+        "                        gw_raw[gw_dir_len] = '/';\n" +
+        "                        memcpy(gw_raw + gw_dir_len + 1,\n" +
+        "                               gw_argv0, gw_name_len + 1);\n" +
+        "#if defined(_WIN32)\n" +
+        "                        if (realpath(gw_raw, gw_buf))\n" +
+        "                            return gw_buf;\n" +
+        "#else\n" +
+        "                        if (access(gw_raw, X_OK) == 0\n" +
+        "                            && realpath(gw_raw, gw_buf))\n" +
+        "                            return gw_buf;\n" +
+        "#endif\n" +
+        "                    }\n" +
+        "                    if (!gw_colon) break;\n" +
+        "                    gw_at = gw_colon + 1;\n" +
+        "                }\n" +
+        "            }\n" +
+        "        }\n" +
+        "    }\n" +
+        "    gw_buf[0] = 0;\n" +
+        "    return gw_buf;\n" +
+        "}\n" +
+        "/* gwc-self-exe: end */\n"
     out = out + "static __attribute__((unused)) GwArrS gw_list_dir(const char *path) {\n" +
         "    GwArrS r; r.data = NULL; r.len = 0;\n" +
         "    DIR *dir = opendir(path);\n" +

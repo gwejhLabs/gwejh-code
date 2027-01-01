@@ -15,7 +15,9 @@
 #   bytes 32..64  SHA-256 of the gzip archive
 #
 # The ELF loader ignores the appended bytes. At build/run
-# time gwc reads its own executable (/proc/self/exe),
+# time gwc reads its own executable (the runtime self-exe
+# helper: /proc/self/exe on Linux, _NSGetExecutablePath on
+# macOS, argv[0] resolution as fallback),
 # verifies the footer and the SHA-256, inflates the gzip
 # with the pure-Gwejh-Code inflate in selfhost/gwc.gw (the
 # self-hosting emitter has no gzip_decompress), extracts

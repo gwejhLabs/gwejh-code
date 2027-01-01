@@ -220,13 +220,13 @@ fn gwc_lsp_diagnostics(uri: str, text: str) -> str {
     // check-document command; there the imports are blanked
     // out (byte offsets kept) and plain check gives the
     // same single-document result.
-    let result = run_cmd(["/proc/self/exe", "check-document",
+    let result = run_cmd([gwc_self_exe(), "check-document",
         tmp], 30000, 16777216)
     if result[0] != 0 && (contains(result[1], "unknown command")
         || contains(result[2], "unknown command")
         || contains(result[2], "unexpected")) {
         if write_file(tmp, gwc_lsp_blank_imports(module, text)) {
-            result = run_cmd(["/proc/self/exe", "check", tmp],
+            result = run_cmd([gwc_self_exe(), "check", tmp],
                 30000, 16777216)
         }
     }

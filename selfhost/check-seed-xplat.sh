@@ -1,6 +1,7 @@
 #!/bin/sh
-# Cross-platform probe for the seed's GC root scan: the one
-# part of the emitted runtime that used to be Linux-only
+# Cross-platform probes for the seed's GC root scan and
+# its self-executable path: the parts of the emitted
+# runtime that used to be Linux-only
 # (pthread_getattr_np for the stack extent, __data_start/_end
 # for the data segment). The macOS and Windows spellings
 # (pthread_get_stackaddr_np + getsectdata, and
@@ -18,7 +19,18 @@
 # $CC (default cc), and runs it: a heap block reachable only
 # from a global must survive a collection, so the stack and
 # data-segment root scans for that platform branch really
-# execute, not merely parse.
+# execute, not merely parse. A second probe does the same
+# for gwejh_gwc_self_exe_path (readlink /proc/self/exe on
+# Linux, _NSGetExecutablePath on macOS, GetModuleFileNameA
+# on Windows, argv[0] resolution as fallback): gwc spawns
+# itself through it, and the Linux-only /proc/self/exe
+# literal it replaced does not exist on macOS. The probe
+# binary must name itself, once through the platform call
+# and once with a bare argv[0] searched on PATH; in the
+# simulated apple/win32 modes the platform call is stubbed
+# to fail on that second run, so the argv[0] fallback is
+# what proves itself there (on Linux the primary call
+# cannot be made to fail, so that run re-proves it).
 #
 # On a matching host (macOS for apple, MinGW/MSYS for win32,
 # Linux for linux) the real platform headers and APIs are
@@ -260,5 +272,145 @@ if [ "$native" = 1 ]; then
 else
     echo "check-seed-xplat ok: $mode branch compiled and ran" \
          "simulated on $host ($cc, stub APIs); not a native" \
+         "$mode toolchain proof"
+fi
+# Self-executable probe: the gwc-self-exe block verbatim
+# from the seed, same prologue discipline as above.
+awk '/^\/\* gwc-self-exe: begin/{on=1} on{print}
+     /^\/\* gwc-self-exe: end/{if (on) exit}' \
+    "$work/seed.c" > "$work/self-exe-block.c"
+for needle in gwejh_gwc_self_exe_path _NSGetExecutablePath \
+        GetModuleFileNameA /proc/self/exe; do
+    grep -q "$needle" "$work/self-exe-block.c" || {
+        echo "check-seed-xplat FAIL: seed self-exe block" \
+             "lacks $needle" >&2
+        echo "  (seed stale for the emitter? refresh it)" >&2
+        exit 1
+    }
+done
+{
+    echo '#define _GNU_SOURCE'
+    if [ "$mode" = apple ]; then
+        echo '#define _DARWIN_C_SOURCE 1'
+    fi
+    echo '#include <stdio.h>'
+    echo '#include <stdlib.h>'
+    echo '#include <string.h>'
+    echo '#include <stdint.h>'
+    echo '#include <unistd.h>'
+    echo '#include <limits.h>'
+    if [ "$mode" = win32 ] && [ "$native" = 1 ]; then
+        echo '#ifndef WIN32_LEAN_AND_MEAN'
+        echo '#define WIN32_LEAN_AND_MEAN'
+        echo '#endif'
+        echo '#include <windows.h>'
+    elif [ "$mode" = win32 ]; then
+        cat <<'EOF'
+/* Simulated Win32 API, real signature. The stub returns
+   the probe's own path, or fails when the argv[0] run
+   asks it to, so the fallback resolves instead. */
+typedef unsigned long DWORD;
+DWORD GetModuleFileNameA(void *mod, char *buf, DWORD size);
+EOF
+    fi
+    echo 'static int gw_argc = 0;'
+    echo 'static char **gw_argv = NULL;'
+    echo 'static const char *gw_fake_exe;'
+    cat "$work/self-exe-block.c"
+    if [ "$mode" = apple ] && [ "$native" = 0 ]; then
+        cat <<'EOF'
+/* Simulated macOS API, real signature and failure shape:
+   -1 with the needed size when the buffer is too small,
+   -1 outright when the argv[0] run asks it to fail. */
+int _NSGetExecutablePath(char *buf, uint32_t *size) {
+    size_t need;
+    if (getenv("GW_PROBE_FAIL_PRIMARY")) return -1;
+    need = strlen(gw_fake_exe) + 1;
+    if (*size < need) { *size = (uint32_t)need; return -1; }
+    memcpy(buf, gw_fake_exe, need);
+    return 0;
+}
+EOF
+    fi
+    if [ "$mode" = win32 ] && [ "$native" = 0 ]; then
+        cat <<'EOF'
+DWORD GetModuleFileNameA(void *mod, char *buf, DWORD size) {
+    size_t need;
+    (void)mod;
+    if (getenv("GW_PROBE_FAIL_PRIMARY")) return 0;
+    need = strlen(gw_fake_exe) + 1;
+    if (size < need) return size;
+    memcpy(buf, gw_fake_exe, need);
+    return (DWORD)(need - 1);
+}
+EOF
+    fi
+    cat <<'EOF'
+static char *gw_argv_storage[2];
+int main(int argc, char **argv) {
+    char want[4096];
+    const char *got;
+    if (!realpath(argv[0], want)) return 2;
+    gw_fake_exe = want;
+    if (getenv("GW_PROBE_ARGV0")) {
+        /* Bare argv[0], found only through PATH, with the
+           platform call stubbed to fail where it is a
+           stub: the argv[0] fallback must resolve it. */
+        char dir[4096];
+        char *slash;
+        strcpy(dir, want);
+        slash = strrchr(dir, '/');
+        if (!slash) return 2;
+        *slash = 0;
+        setenv("PATH", dir, 1);
+        setenv("GW_PROBE_FAIL_PRIMARY", "1", 1);
+        gw_argv_storage[0] = slash + 1;
+        gw_argv_storage[1] = NULL;
+        gw_argc = 1;
+        gw_argv = gw_argv_storage;
+    } else {
+        gw_argc = argc;
+        gw_argv = argv;
+    }
+    got = gwejh_gwc_self_exe_path();
+    if (strcmp(got, want) != 0) {
+        fprintf(stderr,
+                "probe FAIL: self-exe '%s', want '%s'\n",
+                got, want);
+        return 1;
+    }
+    printf("seed-self-exe probe ok\n");
+    return 0;
+}
+EOF
+} > "$work/self-exe-probe.c"
+exe2="$work/self-exe-probe"
+case $host in
+    MINGW*|MSYS*|CYGWIN*) exe2="$work/self-exe-probe.exe" ;;
+esac
+# $defs is intentionally word-split (empty or one -D flag).
+# shellcheck disable=SC2086
+run_bounded "$cc" $defs -O1 -w -o "$exe2" \
+    "$work/self-exe-probe.c"
+got=$(run_bounded "$exe2")
+[ "$got" = "seed-self-exe probe ok" ] || {
+    echo "check-seed-xplat FAIL: self-exe probe printed" \
+         "'$got'" >&2
+    exit 1
+}
+got=$(GW_PROBE_ARGV0=1 run_bounded "$exe2")
+[ "$got" = "seed-self-exe probe ok" ] || {
+    echo "check-seed-xplat FAIL: self-exe argv0 probe" \
+         "printed '$got'" >&2
+    exit 1
+}
+if [ "$native" = 1 ]; then
+    echo "check-seed-xplat ok: $mode self-exe branch" \
+         "compiled and ran natively ($host, $cc);" \
+         "probe named itself, argv0 run included"
+else
+    echo "check-seed-xplat ok: $mode self-exe branch" \
+         "compiled and ran simulated on $host ($cc, stub" \
+         "APIs, argv0 fallback proven); not a native" \
          "$mode toolchain proof"
 fi
