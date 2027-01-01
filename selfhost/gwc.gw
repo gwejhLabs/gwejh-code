@@ -1420,7 +1420,13 @@ fn gwc_backend(static_link: bool) -> GwcBackend {
 // emitted C, which carries the literals, does not match
 // itself; the https marker is the call-site comment both
 // emitters write, so the always-included https header in
-// a program that never calls it does not decline.
+// a program that never calls it does not decline. The
+// sqlite marker is the soname list both emitters write
+// into the dlopen shim (std:sql and raw extern alike);
+// the earlier dlopen("libsqlite3.so prefix stopped
+// matching when the shim moved to a names array, which
+// let the payload build sqlite programs that could only
+// print empty results.
 fn gwc_payload_unsupported_lib(flags: [str],
 c_text: str) -> str {
     for flag in flags {
@@ -1431,7 +1437,7 @@ c_text: str) -> str {
         }
     }
     if count_substr(c_text,
-        "dlopen(\"" + "libsqlite3.so") > 0 {
+        "\"libsqlite3.so.0\", \"lib" + "sqlite3.so\"") > 0 {
         return "-lsqlite3 via dlopen"
     }
     if count_substr(c_text,

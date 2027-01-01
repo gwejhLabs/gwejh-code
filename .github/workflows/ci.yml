@@ -18,12 +18,21 @@ concurrency:
 permissions:
   contents: read
 
+# Runner labels are pinned, never -latest: ubuntu-latest moved
+# to Ubuntu 26.04 (GCC 15, Python 3.14, Rust coreutils) in
+# Nov 2026 and the parity/seed suites, proven on Ubuntu 24.04
+# (GNU timeout, GCC 13), failed there in run 53113505255
+# before any suite finished; macos-14 was retired on
+# 2026-11-02, so macOS legs use macos-15 (arm64). Moving a
+# leg to a newer image is a deliberate change with a green
+# dispatched run as its proof, not a label drift.
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --release --locked
@@ -56,13 +65,13 @@ jobs:
   # these jobs were added before any runner had verified
   # them: the first green run is the proof, not this file.
   parity-gw:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Cache cargo registry and target (bounded)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -78,7 +87,7 @@ jobs:
           cp target/release/gw ./gw
           ./gw --version
       - name: Share gw with the parity matrix
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: parity-gw-linux-x86_64
           path: gw
@@ -107,12 +116,12 @@ jobs:
           - suite: measure-parity
             script: selfhost/measure-parity.sh
             timeout: 60
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fetch the shared gw
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: parity-gw-linux-x86_64
           path: .
@@ -121,9 +130,10 @@ jobs:
       # whatever the runner image happens to carry.
       - name: Node for the Wasm host
         if: matrix.suite == 'check-wasm'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
+          package-manager-cache: false
       # measure-parity.sh only skips an example when its
       # fixture is missing (openssl/python3-ssl for https,
       # an SDL2 runtime for ffi-sdl); install them so the
@@ -154,7 +164,10 @@ jobs:
           ./gw --version
       - name: Run ${{ matrix.suite }}
         if: matrix.suite != 'measure-parity'
-        run: sh ${{ matrix.script }}
+        run: |
+          set -o pipefail
+          sh -x ${{ matrix.script }} 2>&1 \
+            | tee "parity-${{ matrix.suite }}.log"
       # measure-parity.sh exits 0 with rejects/skips as long
       # as nothing is wrong; that is a measurement, not a
       # parity proof. CI holds the stricter line recorded in
@@ -172,6 +185,14 @@ jobs:
             parity-measure.log
           grep -Eq '^checker: agree=[0-9]+ disagree=0 ' \
             parity-measure.log
+      - name: Upload parity log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: parity-${{ matrix.suite }}-log
+          path: parity-*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The seed must stay a fixed point of the .gw sources: if
   # gwc.gw or its imports change without a seed refresh, this
@@ -197,13 +218,13 @@ jobs:
       matrix:
         include:
           - name: linux-x86_64
-            os: ubuntu-latest
+            os: ubuntu-24.04
           - name: linux-arm64
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchain evidence
         run: |
           uname -a
@@ -246,7 +267,7 @@ jobs:
                   fh.write(f"{digest}  {os.path.basename(path)}\n")
           PYEOF
           ls -l dist-ci
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: gwc-seed-${{ matrix.name }}
           path: dist-ci/*
@@ -255,8 +276,10 @@ jobs:
         if: matrix.name == 'linux-x86_64'
         run: |
           set -eu
-          make seed
-          sh selfhost/check-payload.sh ./gwc
+          set -o pipefail
+          make seed 2>&1 | tee seed-payload.log
+          sh selfhost/check-payload.sh ./gwc 2>&1 \
+            | tee -a seed-payload.log
       # Bootstrap itself with no cc: the payload TinyCC
       # compiles the seed in a PATH with no cc/gzip/tar/
       # make/Rust present at all. The harness builds its
@@ -264,7 +287,18 @@ jobs:
       # step that may use a cc), then proves the rest.
       - name: Bootstrap seed with no cc/gzip on PATH
         if: matrix.name == 'linux-x86_64'
-        run: sh selfhost/check-seed-no-cc.sh
+        run: |
+          set -o pipefail
+          sh selfhost/check-seed-no-cc.sh 2>&1 \
+            | tee -a seed-payload.log
+      - name: Upload seed log on failure
+        if: failure() && matrix.name == 'linux-x86_64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: seed-${{ matrix.name }}-log
+          path: seed-payload.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   # Seed on macOS: the same Rust-free fixed-point proof as
   # the Linux seed job, through the system cc (clang). The
@@ -280,10 +314,10 @@ jobs:
   # until that run is green, macOS seed is runner-pending,
   # not claimed.
   seed-macos:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchain evidence
         run: |
           uname -a
@@ -327,7 +361,7 @@ jobs:
                   fh.write(f"{digest}  {os.path.basename(path)}\n")
           PYEOF
           ls -l dist-ci
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: gwc-seed-macos-arm64
           path: dist-ci/*
@@ -348,7 +382,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchain evidence
         shell: bash
         run: |
@@ -389,7 +423,7 @@ jobs:
             mode: native
             python: python3
           - name: macos-arm64
-            os: macos-14
+            os: macos-15
             target: aarch64-apple-darwin
             bin: target/aarch64-apple-darwin/release/gw
             mode: native
@@ -403,7 +437,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -411,7 +445,7 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Smoke (${{ matrix.mode }})
         run: ${{ matrix.python }} tools/smoke.py --gw ${{ matrix.bin }} --mode ${{ matrix.mode }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: gw-${{ matrix.name }}
           path: ${{ matrix.bin }}

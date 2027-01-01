@@ -31,7 +31,7 @@ jobs:
       matrix:
         include:
           - name: linux-x86_64-musl
-            os: ubuntu-latest
+            os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             bin: gw
             mode: native
@@ -45,7 +45,7 @@ jobs:
             archive: tar.gz
             python: python3
           - name: macos-arm64
-            os: macos-14
+            os: macos-15
             target: aarch64-apple-darwin
             bin: gw
             mode: native
@@ -61,7 +61,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Tag matches Cargo.toml version
         shell: bash
         run: |
@@ -102,7 +102,7 @@ jobs:
                   fh.write(f"{digest}  {os.path.basename(path)}\n")
           PY
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.name }}
           path: dist/*
@@ -130,7 +130,7 @@ jobs:
       matrix:
         include:
           - name: linux-x86_64-gwc-seed
-            os: ubuntu-latest
+            os: ubuntu-24.04
             seed_args: --payload
             payload: "yes"
           - name: linux-arm64-gwc-seed
@@ -138,13 +138,13 @@ jobs:
             seed_args: --no-payload
             payload: "no"
           - name: macos-arm64-gwc-seed
-            os: macos-14
+            os: macos-15
             seed_args: --no-payload
             payload: "no"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Tag matches Cargo.toml version
         shell: bash
         run: |
@@ -212,7 +212,7 @@ jobs:
                   fh.write(f"{digest}  {os.path.basename(path)}\n")
           PYEOF
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.name }}
           path: dist/*
@@ -220,12 +220,12 @@ jobs:
 
   release:
     needs: [build, gwc-seed]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: dist
