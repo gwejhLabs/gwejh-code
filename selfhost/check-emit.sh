@@ -59,7 +59,13 @@
 # (125-bytes-slice-positions.gw), and a std: definition
 # shadowing a
 # core builtin of the same name (std:path path_join and
-# path_stem, 131-std-path-join.gw).
+# path_stem, 131-std-path-join.gw), and the M:N cooperative
+# scheduler: nested await, consumer-first channel recv,
+# timed wait/recv_timeout/select_recv inside a task, yield,
+# a task throw caught at await in another task, 64 tasks
+# sending to one channel, and one future awaited from
+# several tasks (134-mn-scheduler.gw; the same output with
+# GW_WORKERS=1 is the cooperative proof, checked by hand).
 # Every gw/cc/binary run is bounded (timeout, virtual-memory
 # ulimit, nice, as in bootstrap.sh) so a hanging case fails
 # instead of eating the machine. emit.gw output is compiled

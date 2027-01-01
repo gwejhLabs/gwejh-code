@@ -179,8 +179,8 @@ seconds or milliseconds.
 | `now() -> int` | Current epoch time in **seconds**. |
 | `wall_ms() -> int` | Current epoch time in **milliseconds**. |
 | `now_ms() -> int` | Monotonic milliseconds for deadlines/timers; not wall time. |
-| `sleep_ms(n: int) -> void` | Sleep `n` milliseconds. |
-| `yield_now() -> void` | Yield the CPU to another runnable thread (`sched_yield`). With `future.ready()`/`future.wait(ms)` and `channel.try_recv()`/`channel.recv_timeout(ms)`/`channel.len()` this is the non-blocking scheduler surface; see `examples/scheduler.gw`. |
+| `sleep_ms(n: int) -> void` | Sleep `n` milliseconds. Inside a spawn/async task this suspends the task on the M:N scheduler timer instead of blocking its worker thread; on the main thread it sleeps the thread. |
+| `yield_now() -> void` | Inside a spawn/async task, requeue it behind other runnable tasks on the M:N scheduler (worker pool: online CPUs clamped to 2..8, or `GW_WORKERS=1..64`); on the main thread, `sched_yield`. `await`, channel `recv`/`recv_timeout`/`select_recv`, and `future.wait(ms)` inside a task likewise suspend it instead of blocking its worker, so no manual `select_recv` polling is needed; see `examples/scheduler.gw`. |
 | `select_recv(ch1, ch2, ..., timeout_ms) -> (int, T?)` | Wait on several `Channel[T]` with one element type in one call. Returns `(index, value)` for the channel a value came from (scan order when several are ready), `(-1, none)` on timeout (`0` polls, negative waits forever), and throws `recv on closed channel` when every channel is closed and drained. Wakes on any send/close; never polls. |
 | `format_wib(ms: int) -> str` | Epoch milliseconds as `"1970-01-01 07:00:00 WIB"`. `format_utc7(ms)` is an English alias with identical output. |
 | `date_parts(ms: int) -> [int]` | Epoch milliseconds in WIB as `[year, month, day, hour, minute, second, weekday]`, weekday `0` = Sunday. |

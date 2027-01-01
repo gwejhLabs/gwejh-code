@@ -32,6 +32,15 @@
 #include <strings.h>
 #include <termios.h>
 #include <sched.h>
+#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(_WIN32)
+#define GC_CORO 1
+#include <sys/mman.h>
+#else
+#define GC_CORO 0
+#endif
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 
 /* The runtime object is built -Os for size (tools/native.sh), which
  * leaves the append/concat/map/sum slow paths unoptimized. Mark just
@@ -491,12 +500,33 @@ static void map_register(struct gc_map *map) {
  * an arena block, so the collector scans both registries. The
  * objects themselves are malloc'd and never freed (like map nodes),
  * so registry entries stay valid for the process lifetime. A future
- * is counted as an active worker only while its thunk runs; done is
- * published under its mutex before the count drops, which is what
- * lets collection proceed without waiting for await. Exactly one
- * awaiter joins the thread; later or concurrent awaits read the
- * cached result/error, so awaiting twice cannot join twice or
- * corrupt the worker count. */
+ * is counted as an active worker only while its task runs or waits
+ * (queued, running, or suspended); done is published under its
+ * mutex before the count drops, which is what lets collection
+ * proceed without waiting for await. Later or concurrent awaits
+ * read the cached result/error, so awaiting twice cannot corrupt
+ * the worker count. GcTask/GcWaiter are the M:N scheduler's task
+ * and wait-registration nodes (see the scheduler section). */
+typedef struct GcFuture GcFuture;
+typedef struct GcTask {
+    GcFuture *future;
+    int state; /* 0 runnable, 1 running, 2 waiting, 3 done */
+    unsigned long long gen; /* bumped per suspend; stale wakes miss */
+    gc_int deadline_ms; /* monotonic timer deadline, 0 = none */
+    struct GcTask *next_run;
+    struct GcTask *next_timer;
+    void *stack; /* mmap base (guard page first), cached on done */
+    long regs[16]; /* saved context (callee-saved + sp + pc) */
+    gc_int depth;
+    gc_exc_frame *exc;
+    int str_depth;
+    int eq_depth;
+} GcTask;
+typedef struct GcWaiter {
+    GcTask *task;
+    unsigned long long gen;
+    struct GcWaiter *next;
+} GcWaiter;
 typedef struct GcFuture {
     gw_plat_thread thread;
     gc_rec closure;
@@ -509,7 +539,9 @@ typedef struct GcFuture {
     pthread_mutex_t mutex;
     pthread_cond_t ready;
     int done;
-    int joining;
+    int joining; /* thread-per-future fallback only */
+    GcTask *task; /* scheduler task, NULL on the fallback path */
+    GcWaiter *waiters; /* suspended awaiters, future mutex held */
     gc_rec rec; /* the Future record handed to the program */
     struct GcFuture *next;
 } GcFuture;
@@ -519,6 +551,7 @@ typedef struct GcChannel {
     gc_slot *queue;
     gc_int head, len, cap;
     int closed;
+    GcWaiter *waiters; /* suspended receivers, channel mutex held */
     gc_rec rec; /* the Channel record handed to the program */
     struct GcChannel *next;
 } GcChannel;
@@ -1090,6 +1123,9 @@ typedef struct {
     int eq_depth;
     int is_worker; /* a counted spawn worker, not a foreign thread */
     int foreign_noted; /* gc_note_foreign_thread already ran here */
+    GcTask *task; /* coroutine running on this worker, else NULL */
+    gc_int depth_limit; /* per-task limit, 0 = gc_depth_limit */
+    long sched_regs[16]; /* worker-loop context for task switches */
 } GcThreadState;
 /* gc_enter/gc_leave run per user call, so the main thread (where
  * almost every program lives) keeps its state in a plain global
@@ -1134,7 +1170,10 @@ void gc_enter(gc_int loc) {
         gc_main_state.depth = gc_main_depth;
         return;
     }
-    if (++gc_state()->depth > gc_depth_limit) gc_too_deep(loc);
+    GcThreadState *state = gc_state();
+    gc_int limit = state->depth_limit ? state->depth_limit
+                                      : gc_depth_limit;
+    if (++state->depth > limit) gc_too_deep(loc);
 }
 void gc_leave(void) {
     if (gc_is_main()) {
@@ -1173,8 +1212,10 @@ void gc_throw(gc_slot value, int tag, void *aux, gc_int loc) {
  * Mach-O (macOS) prefixes C symbols with an underscore in asm. */
 #if defined(__APPLE__)
 #define GW_ASM_LABEL(name) ".globl _" name "\n_" name ":\n"
+#define GW_ASM_NAME(name) "_" name
 #else
 #define GW_ASM_LABEL(name) ".globl " name "\n" name ":\n"
+#define GW_ASM_NAME(name) name
 #endif
 #if defined(__x86_64__)
 __asm__(
@@ -1237,6 +1278,73 @@ __asm__(
 #endif
 
 
+
+#if GC_CORO
+/* Cooperative context switch: save callee-saved registers,
+ * stack pointer, and return address into from[16], then load
+ * to[16] and jump to its saved return address. A fresh task
+ * context points at gc_ctx_trampoline with the task pointer
+ * in the first callee-saved register (rbx / x19), which the
+ * trampoline moves to the argument register. The switch is
+ * a plain function call from the compiler's view: caller-
+ * saved registers are clobbered, callee-saved ones are the
+ * saved context's. */
+void gc_ctx_switch(long *from, long *to);
+void gc_ctx_trampoline(void);
+void gc_task_entry(GcTask *task);
+#if defined(__x86_64__)
+__asm__(
+    GW_ASM_LABEL("gc_ctx_switch")
+    " mov %rbx, 0(%rdi)\n"
+    " mov %rbp, 8(%rdi)\n"
+    " mov %r12, 16(%rdi)\n"
+    " mov %r13, 24(%rdi)\n"
+    " mov %r14, 32(%rdi)\n"
+    " mov %r15, 40(%rdi)\n"
+    " lea 8(%rsp), %rax\n"
+    " mov %rax, 48(%rdi)\n"
+    " mov (%rsp), %rax\n"
+    " mov %rax, 56(%rdi)\n"
+    " mov 0(%rsi), %rbx\n"
+    " mov 8(%rsi), %rbp\n"
+    " mov 16(%rsi), %r12\n"
+    " mov 24(%rsi), %r13\n"
+    " mov 32(%rsi), %r14\n"
+    " mov 40(%rsi), %r15\n"
+    " mov 48(%rsi), %rsp\n"
+    " jmp *56(%rsi)\n"
+    GW_ASM_LABEL("gc_ctx_trampoline")
+    " mov %rbx, %rdi\n"
+    " xor %ebp, %ebp\n"
+    " call " GW_ASM_NAME("gc_task_entry") "\n"
+    " ud2\n");
+#elif defined(__aarch64__)
+__asm__(
+    GW_ASM_LABEL("gc_ctx_switch")
+    " stp x19, x20, [x0]\n"
+    " stp x21, x22, [x0, #16]\n"
+    " stp x23, x24, [x0, #32]\n"
+    " stp x25, x26, [x0, #48]\n"
+    " stp x27, x28, [x0, #64]\n"
+    " stp x29, x30, [x0, #80]\n"
+    " mov x2, sp\n"
+    " str x2, [x0, #96]\n"
+    " ldp x19, x20, [x1]\n"
+    " ldp x21, x22, [x1, #16]\n"
+    " ldp x23, x24, [x1, #32]\n"
+    " ldp x25, x26, [x1, #48]\n"
+    " ldp x27, x28, [x1, #64]\n"
+    " ldp x29, x30, [x1, #80]\n"
+    " ldr x2, [x1, #96]\n"
+    " mov sp, x2\n"
+    " ret\n"
+    GW_ASM_LABEL("gc_ctx_trampoline")
+    " mov x0, x19\n"
+    " mov x29, #0\n"
+    " bl " GW_ASM_NAME("gc_task_entry") "\n"
+    " brk #0\n");
+#endif
+#endif /* GC_CORO */
 
 gc_str gc_from_ptr(void *ptr) {
     char buf[32];
@@ -1576,7 +1684,394 @@ gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
 }
 #endif
 
-/* ---- threads, futures, channels ---- */
+/* ---- M:N scheduler, futures, channels ----
+ * Stage 1 cooperative coroutines: spawn/async create a task
+ * (a Future plus its own stack) queued on a pool of N worker
+ * threads instead of one thread per future. N is the online
+ * CPU count clamped to 2..8 (the affinity mask on Linux), or
+ * GW_WORKERS (1..64) when set. Inside a task, await, channel
+ * recv/recv_timeout/select_recv, future wait, sleep_ms, and
+ * yield_now suspend the task and free its worker to run the
+ * next runnable task, so waiting on many futures/channels
+ * needs no manual select_recv polling loop and one worker
+ * (GW_WORKERS=1) still makes progress through nested
+ * spawn/await and producer/consumer pairs. The main thread
+ * and foreign FFI threads are not tasks: their await/recv
+ * keep blocking on the future/channel condvar while the pool
+ * runs the producers. A task that blocks in a syscall or a
+ * long computation still holds its worker (no preemption);
+ * the pool size bounds that. Coroutine stacks are 8 MiB
+ * mmap with a guard page, cached for reuse; the per-task
+ * call-depth limit is 8192 (1 KiB per activation) so deep
+ * recursion fails R006 instead of hitting the guard page.
+ * Platforms without a context switch below (Windows, other
+ * arches) keep the old thread-per-future path: same surface,
+ * await/recv block that thread.
+ *
+ * Waiter protocol: a suspending task registers a GcWaiter
+ * node (task + generation) on the future/channel under that
+ * object's mutex, then takes the scheduler mutex, marks
+ * itself waiting, releases the object mutex, and switches
+ * to its worker holding the scheduler mutex; the worker
+ * loop continues holding it, and whichever worker later
+ * resumes the task holds it across the switch back, so the
+ * resumed task releases it. A waker detaches nodes under
+ * the object mutex, copies task+generation out, and only
+ * then takes the scheduler mutex to move a still-waiting
+ * task of that generation to the run queue; a task that
+ * already woke by timeout has a newer generation, so the
+ * stale wake is a no-op and the sender retries the next
+ * waiter. The waiting task owns its node and unlinks/frees
+ * it after resuming, so no node is freed under a waker.
+ * Timed waits also sit on a deadline list; idle workers
+ * cond-wait until the nearest deadline and move expired
+ * tasks to the run queue. */
+static gc_int gc_sched_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (gc_int)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+static gc_int gc_sched_deadline(gc_int timeout_ms) {
+    gc_int now = gc_sched_now_ms();
+    if (timeout_ms > 1000000000000LL) timeout_ms = 1000000000000LL;
+    if (timeout_ms > LLONG_MAX - now) return LLONG_MAX;
+    return now + timeout_ms;
+}
+#if GC_CORO
+static pthread_mutex_t gc_sched_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gc_sched_cond = PTHREAD_COND_INITIALIZER;
+static GcTask *gc_run_head, *gc_run_tail;
+static GcTask *gc_timer_head;
+static int gc_sched_started;
+static void *gc_worker_main(void *arg);
+/* Caller holds gc_sched_mutex. */
+static void gc_run_enqueue_locked(GcTask *task) {
+    task->next_run = NULL;
+    if (gc_run_tail) gc_run_tail->next_run = task;
+    else gc_run_head = task;
+    gc_run_tail = task;
+    pthread_cond_signal(&gc_sched_cond);
+}
+/* Caller holds gc_sched_mutex. */
+static void gc_timer_remove_locked(GcTask *task) {
+    GcTask **link = &gc_timer_head;
+    while (*link && *link != task) link = &(*link)->next_timer;
+    if (*link) *link = task->next_timer;
+    task->next_timer = NULL;
+    task->deadline_ms = 0;
+}
+/* Caller holds gc_sched_mutex. */
+static void gc_timer_insert_locked(GcTask *task) {
+    GcTask **link = &gc_timer_head;
+    while (*link && (*link)->deadline_ms <= task->deadline_ms)
+        link = &(*link)->next_timer;
+    task->next_timer = *link;
+    *link = task;
+    /* An idle worker may be waiting without a deadline, or
+     * until a later one; make it recompute. */
+    pthread_cond_broadcast(&gc_sched_cond);
+}
+static int gc_task_wake(GcTask *task, unsigned long long gen) {
+    pthread_mutex_lock(&gc_sched_mutex);
+    int woke = 0;
+    if (task->state == 2 && task->gen == gen) {
+        if (task->deadline_ms) gc_timer_remove_locked(task);
+        task->state = 0;
+        gc_run_enqueue_locked(task);
+        woke = 1;
+    }
+    pthread_mutex_unlock(&gc_sched_mutex);
+    return woke;
+}
+/* Detach the first waiter under the object mutex and try to
+ * wake it; stale nodes (owner already timed out) are skipped
+ * so one send still wakes one live waiter. Returns 1 when a
+ * live waiter was woken. */
+static int gc_wait_wake_one(GcWaiter **list, pthread_mutex_t *mutex) {
+    for (;;) {
+        pthread_mutex_lock(mutex);
+        GcWaiter *node = *list;
+        if (!node) {
+            pthread_mutex_unlock(mutex);
+            return 0;
+        }
+        *list = node->next;
+        GcTask *task = node->task;
+        unsigned long long gen = node->gen;
+        pthread_mutex_unlock(mutex);
+        if (gc_task_wake(task, gen)) return 1;
+    }
+}
+/* Detach every waiter and wake the live ones (future done,
+ * channel close). */
+static void gc_wait_wake_all(GcWaiter **list, pthread_mutex_t *mutex) {
+    /* Copy task+generation pairs out under the object mutex
+     * before waking: owners free their nodes as soon as they
+     * resume (by timeout, or by this wake on another worker),
+     * so the detached list must not be walked unlocked.
+     * Nodes stay owner-freed. */
+    size_t count = 0, cap = 0;
+    GcTask **tasks = NULL;
+    unsigned long long *gens = NULL;
+    pthread_mutex_lock(mutex);
+    GcWaiter *nodes = *list;
+    *list = NULL;
+    for (GcWaiter *node = nodes; node; node = node->next) {
+        if (count == cap) {
+            cap = cap ? cap * 2 : 8;
+            tasks = realloc(tasks, cap * sizeof(GcTask *));
+            gens = realloc(gens, cap * sizeof(unsigned long long));
+            if (!tasks || !gens) fail(0, "R004 allocation too large");
+        }
+        tasks[count] = node->task;
+        gens[count] = node->gen;
+        count++;
+    }
+    pthread_mutex_unlock(mutex);
+    for (size_t i = 0; i < count; i++) gc_task_wake(tasks[i], gens[i]);
+    free(tasks);
+    free(gens);
+}
+/* Owner-side cleanup after a suspend: unlink the node if a
+ * waker has not detached it already, then free it. */
+static void gc_waiter_cleanup(GcWaiter **list, pthread_mutex_t *mutex,
+                              GcWaiter *node) {
+    pthread_mutex_lock(mutex);
+    GcWaiter **link = list;
+    while (*link && *link != node) link = &(*link)->next;
+    if (*link) *link = node->next;
+    pthread_mutex_unlock(mutex);
+    free(node);
+}
+static GcWaiter *gc_waiter_new(GcTask *task, unsigned long long gen) {
+    GcWaiter *node = malloc(sizeof(GcWaiter));
+    if (!node) fail(0, "R004 allocation too large");
+    node->task = task;
+    node->gen = gen;
+    node->next = NULL;
+    return node;
+}
+/* Suspend the current task. Caller holds gc_sched_mutex and
+ * has registered any waiter nodes; deadline_ms is a
+ * monotonic deadline or 0 for none. On resume the scheduler
+ * mutex is held again and released here. */
+static void gc_task_suspend(GcTask *task, gc_int deadline_ms) {
+    task->state = 2;
+    task->deadline_ms = deadline_ms;
+    if (deadline_ms) gc_timer_insert_locked(task);
+    gc_ctx_switch(task->regs, gc_state()->sched_regs);
+    pthread_mutex_unlock(&gc_sched_mutex);
+}
+static void gc_task_yield(GcTask *task) {
+    pthread_mutex_lock(&gc_sched_mutex);
+    task->state = 0;
+    gc_run_enqueue_locked(task);
+    gc_ctx_switch(task->regs, gc_state()->sched_regs);
+    pthread_mutex_unlock(&gc_sched_mutex);
+}
+/* Coroutine stack cache: 8 MiB usable plus a guard page.
+ * Virtual only until touched; the cache is capped so a burst
+ * of tasks does not pin address space. */
+#define GC_TASK_STACK_SIZE (8 * 1024 * 1024)
+static void *gc_stack_cache[16];
+static int gc_stack_cache_len;
+static void *gc_stack_acquire(void) {
+    pthread_mutex_lock(&gc_sched_mutex);
+    void *map = gc_stack_cache_len
+        ? gc_stack_cache[--gc_stack_cache_len] : NULL;
+    pthread_mutex_unlock(&gc_sched_mutex);
+    if (map) return map;
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) page = 4096;
+    size_t total = GC_TASK_STACK_SIZE + (size_t)page;
+    map = mmap(NULL, total, PROT_NONE,
+               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (map == MAP_FAILED) fail(0, "R007 cannot start task");
+    if (mprotect((char *)map + page, GC_TASK_STACK_SIZE,
+                 PROT_READ | PROT_WRITE) != 0)
+        fail(0, "R007 cannot start task");
+    return map;
+}
+static void gc_stack_release(void *map) {
+    pthread_mutex_lock(&gc_sched_mutex);
+    if (gc_stack_cache_len < 16) {
+        gc_stack_cache[gc_stack_cache_len++] = map;
+        pthread_mutex_unlock(&gc_sched_mutex);
+        return;
+    }
+    pthread_mutex_unlock(&gc_sched_mutex);
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) page = 4096;
+    munmap(map, GC_TASK_STACK_SIZE + (size_t)page);
+}
+static int gc_sched_worker_count(void) {
+    const char *env = getenv("GW_WORKERS");
+    if (env && *env) {
+        long n = strtol(env, NULL, 10);
+        if (n >= 1 && n <= 64) return (int)n;
+    }
+    long n = 0;
+#if defined(__linux__)
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof(set), &set) == 0)
+        n = CPU_COUNT(&set);
+#endif
+    if (n <= 0) n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 2) n = 2;
+    if (n > 8) n = 8;
+    return (int)n;
+}
+/* Caller holds gc_sched_mutex. Starts the pool once; a
+ * partial start still runs tasks, zero workers is fatal. */
+static void gc_sched_ensure_locked(void) {
+    if (gc_sched_started) return;
+    gc_sched_started = 1;
+    int want = gc_sched_worker_count();
+    int started = 0;
+    for (int i = 0; i < want; i++) {
+        gw_plat_thread thread;
+        if (gw_plat_thread_create(&thread, gc_worker_main, NULL) == 0) {
+            gw_plat_thread_detach(&thread);
+            started++;
+        }
+    }
+    if (!started) fail(0, "R007 cannot start thread");
+}
+static void gc_future_publish(GcFuture *future);
+static void gc_future_wake(GcFuture *future);
+static void gc_workers_decrement(void);
+void gc_task_entry(GcTask *task) {
+    /* Resumed by a worker holding the scheduler mutex. */
+    pthread_mutex_unlock(&gc_sched_mutex);
+    GcFuture *future = task->future;
+    gc_exc_frame frame;
+    gc_exc_push(&frame);
+    if (gc_setjmp(&frame.buf) == 0) {
+        future->result = future->thunk(future->closure);
+        gc_exc_pop();
+    } else {
+        gc_exc_pop();
+        future->failed = 1;
+        future->error = gc_slot_str(frame.value, frame.tag, frame.aux);
+    }
+    gc_future_publish(future);
+    pthread_mutex_lock(&gc_sched_mutex);
+    task->state = 3;
+    gc_ctx_switch(task->regs, gc_state()->sched_regs);
+    fail(0, "R007 task resumed after finish");
+}
+static void *gc_worker_main(void *arg) {
+    (void)arg;
+    GcThreadState *state = gc_state();
+    state->is_worker = 1;
+    pthread_mutex_lock(&gc_sched_mutex);
+    for (;;) {
+        gc_int now = gc_sched_now_ms();
+        while (gc_timer_head && gc_timer_head->deadline_ms <= now) {
+            GcTask *task = gc_timer_head;
+            gc_timer_remove_locked(task);
+            if (task->state == 2) {
+                task->state = 0;
+                gc_run_enqueue_locked(task);
+            }
+        }
+        GcTask *task = gc_run_head;
+        if (!task) {
+            if (gc_timer_head) {
+                gc_int wait = gc_timer_head->deadline_ms - now;
+                if (wait < 0) wait = 0;
+                if (wait > 86400000LL) wait = 86400000LL;
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_sec += (time_t)(wait / 1000);
+                ts.tv_nsec += (long)(wait % 1000) * 1000000L;
+                if (ts.tv_nsec >= 1000000000L) {
+                    ts.tv_nsec -= 1000000000L;
+                    ts.tv_sec += 1;
+                }
+                pthread_cond_timedwait(&gc_sched_cond,
+                                       &gc_sched_mutex, &ts);
+            } else {
+                pthread_cond_wait(&gc_sched_cond, &gc_sched_mutex);
+            }
+            continue;
+        }
+        gc_run_head = task->next_run;
+        if (!gc_run_head) gc_run_tail = NULL;
+        task->next_run = NULL;
+        task->state = 1;
+        state->task = task;
+        state->depth = task->depth;
+        state->exc = task->exc;
+        state->str_depth = task->str_depth;
+        state->eq_depth = task->eq_depth;
+        state->depth_limit = 8192;
+        /* Switch holding the scheduler mutex; the task
+         * releases it on entry/resume and reacquires it
+         * before switching back, so this loop always
+         * continues holding it. */
+        gc_ctx_switch(state->sched_regs, task->regs);
+        task->depth = state->depth;
+        task->exc = state->exc;
+        task->str_depth = state->str_depth;
+        task->eq_depth = state->eq_depth;
+        state->task = NULL;
+        state->depth = 0;
+        state->exc = NULL;
+        state->str_depth = 0;
+        state->eq_depth = 0;
+        if (task->state == 3) {
+            /* The task is fully switched out: only now drop
+             * the active count and wake awaiters, so an
+             * awaiter that immediately collects or resets
+             * the arena cannot race the finishing task, and
+             * gc_collect after await never sees a stale
+             * active worker. */
+            GcFuture *future = task->future;
+            void *map = task->stack;
+            task->stack = NULL;
+            pthread_mutex_unlock(&gc_sched_mutex);
+            gc_workers_decrement();
+            gc_future_wake(future);
+            if (map) gc_stack_release(map);
+            pthread_mutex_lock(&gc_sched_mutex);
+        }
+    }
+    return NULL;
+}
+#endif /* GC_CORO */
+static void gc_workers_decrement(void) {
+    pthread_mutex_lock(&gc_arena_mutex);
+    if (gc_workers_active > 0) gc_workers_active--;
+    gc_workers_publish();
+    pthread_mutex_unlock(&gc_arena_mutex);
+}
+static void gc_future_wake(GcFuture *future) {
+    pthread_mutex_lock(&future->mutex);
+    pthread_cond_broadcast(&future->ready);
+    pthread_mutex_unlock(&future->mutex);
+#if GC_CORO
+    if (future->task)
+        gc_wait_wake_all(&future->waiters, &future->mutex);
+#endif
+}
+/* Publish done; the closure env is unrooted so it can be
+ * collected, and result/error root through the registry.
+ * A pooled task defers the active-count drop and the wake
+ * to its worker loop after it switches out (see there);
+ * the thread-per-future fallback drops and wakes here,
+ * where the joiner still orders await after thread exit. */
+static void gc_future_publish(GcFuture *future) {
+    pthread_mutex_lock(&future->mutex);
+    future->closure = NULL;
+    future->done = 1;
+    pthread_mutex_unlock(&future->mutex);
+    if (!future->task) {
+        gc_workers_decrement();
+        gc_future_wake(future);
+    }
+}
+#if !GC_CORO
 static void *gc_future_main(void *arg) {
     gc_state()->is_worker = 1;
     GcFuture *future = arg;
@@ -1590,21 +2085,10 @@ static void *gc_future_main(void *arg) {
         future->failed = 1;
         future->error = gc_slot_str(frame.value, frame.tag, frame.aux);
     }
-    /* Publish before dropping the worker count: from here the
-     * collector may run and roots result/error through the registry,
-     * and await may return the cached outcome. The closure env is
-     * no longer needed and is unrooted so it can be collected. */
-    pthread_mutex_lock(&future->mutex);
-    future->closure = NULL;
-    future->done = 1;
-    pthread_cond_broadcast(&future->ready);
-    pthread_mutex_unlock(&future->mutex);
-    pthread_mutex_lock(&gc_arena_mutex);
-    if (gc_workers_active > 0) gc_workers_active--;
-    gc_workers_publish();
-    pthread_mutex_unlock(&gc_arena_mutex);
+    gc_future_publish(future);
     return NULL;
 }
+#endif
 gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
     GcFuture *future = calloc(1, sizeof(GcFuture));
     if (!future) fail(0, "R004 allocation too large");
@@ -1621,22 +2105,81 @@ gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
     gc_workers_active++;
     gc_workers_publish();
     pthread_mutex_unlock(&gc_arena_mutex);
+#if GC_CORO
+    GcTask *task = calloc(1, sizeof(GcTask));
+    if (!task) fail(0, "R004 allocation too large");
+    task->future = future;
+    future->task = task;
+    task->stack = gc_stack_acquire();
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) page = 4096;
+    uintptr_t top = (uintptr_t)task->stack + (uintptr_t)page +
+                    GC_TASK_STACK_SIZE;
+#if defined(__x86_64__)
+    task->regs[0] = (long)(uintptr_t)task;
+    task->regs[6] = (long)(top - 16);
+    task->regs[7] = (long)(uintptr_t)gc_ctx_trampoline;
+#elif defined(__aarch64__)
+    task->regs[0] = (long)(uintptr_t)task;
+    task->regs[11] = (long)(uintptr_t)gc_ctx_trampoline;
+    task->regs[12] = (long)(top & ~(uintptr_t)15);
+#endif
+    pthread_mutex_lock(&gc_sched_mutex);
+    gc_sched_ensure_locked();
+    task->state = 0;
+    gc_run_enqueue_locked(task);
+    pthread_mutex_unlock(&gc_sched_mutex);
+#else
     if (gw_plat_thread_create(&future->thread, gc_future_main, future) != 0)
         fail(0, "R007 cannot start thread");
+#endif
     gc_rec rec = gc_record(1);
     rec[0].p = future;
     future->rec = rec;
     return rec;
 }
+static void gc_await_throw_self(gc_int loc) {
+    gc_slot slot;
+    slot.s = gc_string("future cannot await itself", 26);
+    gc_throw(slot, GC_STR, NULL, loc);
+}
 gc_slot gc_await(gc_rec rec, gc_int loc) {
     GcFuture *future = rec[0].p;
-    pthread_mutex_lock(&future->mutex);
-    if (!future->done && gw_plat_thread_is_self(&future->thread)) {
+#if GC_CORO
+    GcTask *task = gc_state()->task;
+    if (task && future->task) {
+        if (future->task == task) gc_await_throw_self(loc);
+        for (;;) {
+            pthread_mutex_lock(&future->mutex);
+            if (future->done) break;
+            unsigned long long gen = ++task->gen;
+            GcWaiter *node = gc_waiter_new(task, gen);
+            node->next = future->waiters;
+            future->waiters = node;
+            pthread_mutex_lock(&gc_sched_mutex);
+            pthread_mutex_unlock(&future->mutex);
+            gc_task_suspend(task, 0);
+            gc_waiter_cleanup(&future->waiters, &future->mutex, node);
+        }
+        int failed = future->failed;
+        gc_slot result = future->result;
+        gc_str error = future->error;
         pthread_mutex_unlock(&future->mutex);
-        gc_slot slot;
-        slot.s = gc_string("future cannot await itself", 26);
-        gc_throw(slot, GC_STR, NULL, loc);
+        if (failed) {
+            gc_slot slot;
+            slot.s = error;
+            gc_throw(slot, GC_STR, NULL, loc);
+        }
+        return result;
     }
+#endif
+    pthread_mutex_lock(&future->mutex);
+    if (!future->done && !future->task &&
+        gw_plat_thread_is_self(&future->thread)) {
+        pthread_mutex_unlock(&future->mutex);
+        gc_await_throw_self(loc);
+    }
+#if !GC_CORO
     if (!future->joining) {
         /* The one joiner: join outside the mutex so concurrent
          * awaiters can observe done and return the cached result
@@ -1646,6 +2189,7 @@ gc_slot gc_await(gc_rec rec, gc_int loc) {
         gw_plat_thread_join(&future->thread);
         pthread_mutex_lock(&future->mutex);
     }
+#endif
     while (!future->done)
         pthread_cond_wait(&future->ready, &future->mutex);
     int failed = future->failed;
@@ -1674,11 +2218,11 @@ gc_rec gc_channel_new(void) {
     channel->rec = rec;
     return rec;
 }
-/* Select waiters sleep on one global cond, broadcast by
- * every send/close after the channel mutex is released. The
- * waiter holds this mutex while scanning the channels, so a
- * send that enqueues after the scan must broadcast after the
- * wait begins: no wakeup is missed and no polling is needed. */
+/* Select waiters on the main/foreign threads sleep on one
+ * global cond, broadcast by every send/close after the
+ * channel mutex is released and before coroutine waiters
+ * are woken, so a coroutine select registering under this
+ * mutex cannot miss a send that raced its scan. */
 static pthread_mutex_t gc_select_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gc_select_cond = PTHREAD_COND_INITIALIZER;
 static void gc_select_broadcast(void) {
@@ -1705,21 +2249,57 @@ void gc_channel_send(gc_rec rec, gc_slot value) {
     pthread_cond_signal(&channel->ready);
     pthread_mutex_unlock(&channel->mutex);
     gc_select_broadcast();
+#if GC_CORO
+    gc_wait_wake_one(&channel->waiters, &channel->mutex);
+#endif
+}
+static void gc_recv_throw_closed(gc_int loc) {
+    gc_slot slot;
+    slot.s = gc_string("recv on closed channel", 22);
+    gc_throw(slot, GC_STR, NULL, loc);
+}
+/* Caller holds channel->mutex and len > 0. */
+static gc_slot gc_channel_pop_locked(GcChannel *channel) {
+    gc_slot value = channel->queue[channel->head++];
+    channel->len--;
+    if (channel->len == 0) channel->head = 0;
+    return value;
 }
 gc_slot gc_channel_recv(gc_rec rec, gc_int loc) {
     GcChannel *channel = rec[0].p;
+#if GC_CORO
+    GcTask *task = gc_state()->task;
+    if (task) {
+        for (;;) {
+            pthread_mutex_lock(&channel->mutex);
+            if (channel->len > 0) {
+                gc_slot value = gc_channel_pop_locked(channel);
+                pthread_mutex_unlock(&channel->mutex);
+                return value;
+            }
+            if (channel->closed) {
+                pthread_mutex_unlock(&channel->mutex);
+                gc_recv_throw_closed(loc);
+            }
+            unsigned long long gen = ++task->gen;
+            GcWaiter *node = gc_waiter_new(task, gen);
+            node->next = channel->waiters;
+            channel->waiters = node;
+            pthread_mutex_lock(&gc_sched_mutex);
+            pthread_mutex_unlock(&channel->mutex);
+            gc_task_suspend(task, 0);
+            gc_waiter_cleanup(&channel->waiters, &channel->mutex, node);
+        }
+    }
+#endif
     pthread_mutex_lock(&channel->mutex);
     while (channel->len == 0 && !channel->closed)
         pthread_cond_wait(&channel->ready, &channel->mutex);
     if (channel->len == 0) {
         pthread_mutex_unlock(&channel->mutex);
-        gc_slot slot;
-        slot.s = gc_string("recv on closed channel", 22);
-        gc_throw(slot, GC_STR, NULL, loc);
+        gc_recv_throw_closed(loc);
     }
-    gc_slot value = channel->queue[channel->head++];
-    channel->len--;
-    if (channel->len == 0) channel->head = 0;
+    gc_slot value = gc_channel_pop_locked(channel);
     pthread_mutex_unlock(&channel->mutex);
     return value;
 }
@@ -1730,6 +2310,9 @@ void gc_channel_close(gc_rec rec) {
     pthread_cond_broadcast(&channel->ready);
     pthread_mutex_unlock(&channel->mutex);
     gc_select_broadcast();
+#if GC_CORO
+    gc_wait_wake_all(&channel->waiters, &channel->mutex);
+#endif
 }
 
 /* ---- non-blocking scheduler primitives ---- */
@@ -1757,6 +2340,32 @@ gc_bool gc_future_ready(gc_rec rec) {
 }
 gc_bool gc_future_wait(gc_rec rec, gc_int timeout_ms) {
     GcFuture *future = rec[0].p;
+#if GC_CORO
+    GcTask *task = gc_state()->task;
+    if (task && future->task && timeout_ms != 0) {
+        gc_int deadline = timeout_ms < 0
+            ? 0 : gc_sched_deadline(timeout_ms);
+        for (;;) {
+            pthread_mutex_lock(&future->mutex);
+            if (future->done) {
+                pthread_mutex_unlock(&future->mutex);
+                return 1;
+            }
+            if (deadline && gc_sched_now_ms() >= deadline) {
+                pthread_mutex_unlock(&future->mutex);
+                return 0;
+            }
+            unsigned long long gen = ++task->gen;
+            GcWaiter *node = gc_waiter_new(task, gen);
+            node->next = future->waiters;
+            future->waiters = node;
+            pthread_mutex_lock(&gc_sched_mutex);
+            pthread_mutex_unlock(&future->mutex);
+            gc_task_suspend(task, deadline);
+            gc_waiter_cleanup(&future->waiters, &future->mutex, node);
+        }
+    }
+#endif
     pthread_mutex_lock(&future->mutex);
     if (timeout_ms < 0) {
         while (!future->done)
@@ -1779,13 +2388,6 @@ gc_int gc_channel_len(gc_rec rec) {
     pthread_mutex_unlock(&channel->mutex);
     return len;
 }
-/* Caller holds channel->mutex and len > 0. */
-static gc_slot gc_channel_pop_locked(GcChannel *channel) {
-    gc_slot value = channel->queue[channel->head++];
-    channel->len--;
-    if (channel->len == 0) channel->head = 0;
-    return value;
-}
 gc_bool gc_channel_try_recv(gc_rec rec, gc_slot *out) {
     GcChannel *channel = rec[0].p;
     pthread_mutex_lock(&channel->mutex);
@@ -1796,6 +2398,37 @@ gc_bool gc_channel_try_recv(gc_rec rec, gc_slot *out) {
 }
 gc_int gc_channel_recv_timeout(gc_rec rec, gc_int timeout_ms, gc_slot *out) {
     GcChannel *channel = rec[0].p;
+#if GC_CORO
+    GcTask *task = gc_state()->task;
+    if (task && timeout_ms != 0) {
+        gc_int deadline = timeout_ms < 0
+            ? 0 : gc_sched_deadline(timeout_ms);
+        for (;;) {
+            pthread_mutex_lock(&channel->mutex);
+            if (channel->len > 0) {
+                *out = gc_channel_pop_locked(channel);
+                pthread_mutex_unlock(&channel->mutex);
+                return 1;
+            }
+            if (channel->closed) {
+                pthread_mutex_unlock(&channel->mutex);
+                return -1;
+            }
+            if (deadline && gc_sched_now_ms() >= deadline) {
+                pthread_mutex_unlock(&channel->mutex);
+                return 0;
+            }
+            unsigned long long gen = ++task->gen;
+            GcWaiter *node = gc_waiter_new(task, gen);
+            node->next = channel->waiters;
+            channel->waiters = node;
+            pthread_mutex_lock(&gc_sched_mutex);
+            pthread_mutex_unlock(&channel->mutex);
+            gc_task_suspend(task, deadline);
+            gc_waiter_cleanup(&channel->waiters, &channel->mutex, node);
+        }
+    }
+#endif
     pthread_mutex_lock(&channel->mutex);
     if (timeout_ms < 0) {
         while (channel->len == 0 && !channel->closed)
@@ -1812,7 +2445,33 @@ gc_int gc_channel_recv_timeout(gc_rec rec, gc_int timeout_ms, gc_slot *out) {
     pthread_mutex_unlock(&channel->mutex);
     return result;
 }
-void gc_yield_now(void) { sched_yield(); }
+void gc_yield_now(void) {
+#if GC_CORO
+    GcTask *task = gc_state()->task;
+    if (task) {
+        gc_task_yield(task);
+        return;
+    }
+#endif
+    sched_yield();
+}
+/* Cooperative sleep for gc_sleep_ms: 1 when the current
+ * task suspended until the deadline, 0 when the caller
+ * should nanosleep (main/foreign thread, fallback path). */
+static int gc_task_sleep_ms(gc_int ms) {
+#if GC_CORO
+    GcTask *task = gc_state()->task;
+    if (task && ms > 0) {
+        pthread_mutex_lock(&gc_sched_mutex);
+        task->gen++;
+        gc_task_suspend(task, gc_sched_deadline(ms));
+        return 1;
+    }
+#else
+    (void)ms;
+#endif
+    return 0;
+}
 static int gc_channel_closed_empty(gc_rec rec) {
     GcChannel *channel = rec[0].p;
     pthread_mutex_lock(&channel->mutex);
@@ -1822,6 +2481,65 @@ static int gc_channel_closed_empty(gc_rec rec) {
 }
 gc_int gc_channel_select(gc_rec *channels, gc_int count,
                          gc_int timeout_ms, gc_slot *out) {
+#if GC_CORO
+    GcTask *task = gc_state()->task;
+    if (task && timeout_ms != 0) {
+        gc_int deadline = timeout_ms < 0
+            ? 0 : gc_sched_deadline(timeout_ms);
+        for (;;) {
+            /* Scan and register under the select mutex: a
+             * send enqueues, then broadcasts under this
+             * mutex, then wakes coroutine waiters, so a
+             * value arriving during the scan is either seen
+             * by the scan or wakes the registered node. */
+            pthread_mutex_lock(&gc_select_mutex);
+            int all_closed = 1;
+            gc_int picked = -1;
+            for (gc_int i = 0; i < count; i++) {
+                if (gc_channel_try_recv(channels[i], out)) {
+                    picked = i;
+                    break;
+                }
+                if (!gc_channel_closed_empty(channels[i]))
+                    all_closed = 0;
+            }
+            if (picked >= 0) {
+                pthread_mutex_unlock(&gc_select_mutex);
+                return picked;
+            }
+            if (all_closed) {
+                pthread_mutex_unlock(&gc_select_mutex);
+                return -2;
+            }
+            if (deadline && gc_sched_now_ms() >= deadline) {
+                pthread_mutex_unlock(&gc_select_mutex);
+                return -1;
+            }
+            unsigned long long gen = ++task->gen;
+            GcWaiter **nodes = malloc(sizeof(GcWaiter *) *
+                                      (size_t)(count > 0 ? count : 1));
+            if (!nodes) fail(0, "R004 allocation too large");
+            for (gc_int i = 0; i < count; i++) {
+                GcChannel *channel = channels[i][0].p;
+                GcWaiter *node = gc_waiter_new(task, gen);
+                nodes[i] = node;
+                pthread_mutex_lock(&channel->mutex);
+                node->next = channel->waiters;
+                channel->waiters = node;
+                pthread_mutex_unlock(&channel->mutex);
+            }
+            pthread_mutex_lock(&gc_sched_mutex);
+            pthread_mutex_unlock(&gc_select_mutex);
+            gc_task_suspend(task, deadline);
+            for (gc_int i = 0; i < count; i++) {
+                GcChannel *channel = channels[i][0].p;
+                gc_waiter_cleanup(&channel->waiters,
+                                  &channel->mutex, nodes[i]);
+            }
+            free(nodes);
+        }
+    }
+#endif
     struct timespec deadline;
     if (timeout_ms > 0) deadline = gc_cond_deadline(timeout_ms);
     pthread_mutex_lock(&gc_select_mutex);
@@ -2270,6 +2988,7 @@ void gc_exit(gc_int code) { exit((int)code); }
 gc_int gc_now(void) { return (gc_int)time(NULL); }
 void gc_sleep_ms(gc_int ms) {
     if (ms <= 0) return;
+    if (gc_task_sleep_ms(ms)) return;
     struct timespec ts = {ms / 1000, (ms % 1000) * 1000000};
     nanosleep(&ts, NULL);
 }

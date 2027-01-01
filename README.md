@@ -307,20 +307,31 @@ stated plainly so you can decide whether the language fits your program.
   composition cover the common cases.
 - Failures are usually values (`T!` results, `ok` / `err` / `try`);
   exceptions exist for crossing many call layers.
-- `await` blocks the current thread until the future completes; it is
-  not cooperative suspension. The non-blocking scheduler surface is
-  `future.ready()` / `future.wait(timeout_ms)`,
-  `channel.try_recv()` / `channel.recv_timeout(timeout_ms)` /
-  `channel.len()`, `yield_now()`, and
+- Concurrency is an M:N cooperative scheduler (stage 1):
+  `spawn`/`async` queue coroutine tasks on a pool of worker
+  threads (online CPUs clamped to 2..8, or `GW_WORKERS=1..64`),
+  not one thread per future. Inside a task, `await`, channel
+  `recv`/`recv_timeout`/`select_recv`, `future.wait`,
+  `sleep_ms`, and `yield_now` suspend the task and free its
+  worker, so waiting on many futures/channels needs no manual
+  `select_recv` polling and nested spawn/await progresses even
+  with `GW_WORKERS=1`. The main thread is not a task: its
+  `await`/`recv` block while the pool runs producers. The
+  non-blocking surface is `future.ready()` /
+  `future.wait(timeout_ms)`, `channel.try_recv()` /
+  `channel.recv_timeout(timeout_ms)` / `channel.len()`,
+  `yield_now()`, and
   `select_recv(ch1, ch2, ..., timeout_ms) -> (int, T?)`, which
   waits on several same-element channels in one call and returns
   the index a value came from (`-1`/`none` on timeout, throw when
-  every channel is closed and drained): poll many futures/channels
-  and block only up to the next deadline (see
-  `examples/scheduler.gw`). A task
-  that never awaits, sleeps, or yields holds its worker thread.
-  Awaiting a future more than once, or from several threads at once,
-  is safe: one awaiter joins the worker and the rest read the cached
+  every channel is closed and drained; see
+  `examples/scheduler.gw`). No preemption: a task that never
+  awaits, sleeps, or yields, or blocks in a syscall, holds its
+  worker; per-task call depth is limited to 8192. Windows and
+  other arches without a context switch keep thread-per-future
+  with blocking `await`/`recv`.
+  Awaiting a future more than once, or from several tasks at once,
+  is safe: every awaiter reads the cached
   result (a failed future rethrows on every await). Queued channel
   values and future results are GC roots, and a finished future does
   not block `gc_collect` until awaited. `arena_reset` refuses

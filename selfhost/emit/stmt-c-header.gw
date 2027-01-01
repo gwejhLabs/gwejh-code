@@ -19,6 +19,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "#if defined(__linux__)\n#include <sys/epoll.h>\n#endif\n" +
         "#include <signal.h>\n#include <sched.h>\n" +
         "#include <fcntl.h>\n#include <sys/types.h>\n" +
+        "#if !defined(_WIN32)\n#include <sys/mman.h>\n#endif\n" +
         "#include <sys/wait.h>\n#include <dlfcn.h>\n#include <limits.h>\n" +
         "#include <sys/socket.h>\n#include <netinet/in.h>\n" +
         "#include <arpa/inet.h>\n#include <netdb.h>\n" +
@@ -440,7 +441,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "typedef struct { GwExcFrame *top; int tag; " +
         "long long ival; const char *sval; double fval; " +
         "void *box; const char *type; long long depth; " +
-        "long long loc; } GwExcState;\n" +
+        "long long loc; long long limit; } GwExcState;\n" +
         "static pthread_key_t gw_exc_key;\n" +
         "static pthread_once_t gw_exc_once = PTHREAD_ONCE_INIT;\n" +
         "static GwExcState *gw_main_state;\n" +
@@ -466,7 +467,8 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "if (st->top) st->top = st->top->prev; }\n" +
         "static __attribute__((unused)) void " +
         "gw_enter(GwExcState *st) {\n" +
-        "    if (++st->depth > 10000) " +
+        "    long long limit = st->limit ? st->limit : 10000;\n" +
+        "    if (++st->depth > limit) " +
         "gw_fail(st->loc, \"R006 recursion too deep\");\n" +
         "}\n" +
         "static __attribute__((unused)) void " +

@@ -10,71 +10,79 @@ import "../parselib.gw"
 // Futures and channels for subset async: scalar element types
 // keep dedicated structs, every other element type rides boxed
 // in a void* heap copy (GwFutureBox / GwChanBox), unwrapped at
-// the await/recv site where the element C type is known:
-// thread and result. Await is safe from several threads at
-// once: one awaiter claims the join under the future mutex
-// (joined 0 -> 1 -> 2), the rest wait for done and read the
-// cached value, so no thread joins twice and none reads the
-// value before the worker publishes it; a cached worker
+// the await/recv site where the element C type is known.
+// sched_helpers (stmt-sched-helpers.gw) emits the M:N
+// cooperative scheduler first: spawn/async queue a coroutine
+// task on a worker pool, and await/recv/recv_timeout/
+// select_recv/wait/sleep/yield inside a task suspend it
+// instead of blocking its worker, like native. Await is safe
+// from several tasks/threads at once: every awaiter reads the
+// cached value once done is published, and a cached worker
 // failure (failed/error in the head) is rethrown as its
-// message on every await, like native. Every future also
-// carries a mutex/cond/done/failed head (same prefix layout
-// in every struct, so the head helpers take GwFutureHead *) so
-// ready() polls and wait(ms) bounded-waits without joining,
-// exactly like native. Channel queue tak bounded mutex+cond;
-// send always go into queue (also after close, like native),
-// recv waits until exists value or channel closed and empty
-// (throws, like native), try_recv/recv_timeout yield none on
-// empty/timeout, len() counts queued values. A global select
-// cond is broadcast by every send/close so select_recv over
-// several channels wakes without polling: the waiter holds
-// the select mutex while scanning (send enqueues under the
-// channel mutex, releases it, then broadcasts under the
-// select mutex), so no wakeup is missed.
+// message on every await, like native; the joined claim only
+// remains for the thread-per-future fallback (Windows/other
+// arches). Every future carries a mutex/cond/done/failed head
+// (same prefix layout in every struct, so the head helpers
+// take GwFutureHead *) so ready() polls and wait(ms)
+// bounded-waits, exactly like native. Channel queue is a
+// bounded mutex+cond plus a coroutine waiter list; send
+// always goes into the queue (also after close, like native),
+// recv waits until a value exists or the channel is closed
+// and empty (throws, like native), try_recv/recv_timeout
+// yield none on empty/timeout, len() counts queued values. A
+// global select cond is broadcast by every send/close (before
+// coroutine waiters are woken) so select_recv over several
+// channels wakes without polling and a coroutine select
+// registering under the select mutex cannot miss a send.
 fn async_helpers() -> str {
-    let out = ""
+    let out = sched_helpers()
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
-        "int failed; const char *error; } " +
-        "GwFutureHead;\n"
-    out = out + "typedef struct { pthread_t thread; int joined; " +
-        "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
-        "int failed; const char *error; " +
+        "int failed; const char *error; GwTask *task; " +
+        "GwWaiter *waiters; " +
         "long long value; } GwFutureI;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
-        "int failed; const char *error; " +
+        "int failed; const char *error; GwTask *task; " +
+        "GwWaiter *waiters; " +
         "const char *value; } GwFutureS;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
-        "int failed; const char *error; " +
+        "int failed; const char *error; GwTask *task; " +
+        "GwWaiter *waiters; " +
         "int value; } GwFutureB;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
-        "int failed; const char *error; " +
+        "int failed; const char *error; GwTask *task; " +
+        "GwWaiter *waiters; " +
         "int value; } GwFutureV;\n"
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
-        "int failed; const char *error; " +
+        "int failed; const char *error; GwTask *task; " +
+        "GwWaiter *waiters; " +
         "double value; } GwFutureF;\n"
     // Boxed future: any other element type rides as a heap copy
     // behind void*, so Future[Box[int]], Future[[int]] and
     // Future[Channel[int]] share one struct.
     out = out + "typedef struct { pthread_t thread; int joined; " +
         "pthread_mutex_t mutex; pthread_cond_t cond; int done; " +
-        "int failed; const char *error; " +
+        "int failed; const char *error; GwTask *task; " +
+        "GwWaiter *waiters; " +
         "void *value; } GwFutureBox;\n"
     out = out + "static __attribute__((unused)) void " +
         "gw_future_init(void *p) { GwFutureHead *f = " +
         "(GwFutureHead *)p; f->joined = 0; f->done = 0; " +
-        "f->failed = 0; f->error = NULL; " +
+        "f->failed = 0; f->error = NULL; f->task = NULL; " +
+        "f->waiters = NULL; " +
         "pthread_mutex_init(&f->mutex, NULL); " +
         "pthread_cond_init(&f->cond, NULL); }\n"
     out = out + "static __attribute__((unused)) void " +
         "gw_future_finish(void *p) { GwFutureHead *f = " +
         "(GwFutureHead *)p; pthread_mutex_lock(&f->mutex); " +
-        "f->done = 1; pthread_cond_broadcast(&f->cond); " +
-        "pthread_mutex_unlock(&f->mutex); }\n"
+        "f->done = 1; " +
+        "if (!f->task) pthread_cond_broadcast(&f->cond); " +
+        "pthread_mutex_unlock(&f->mutex); " +
+        "if (!f->task) gw_wait_wake_all(&f->waiters, &f->mutex); }\n"
     // Called by a thread wrapper that caught a throw in its own
     // exception frame, before gw_future_finish publishes done.
     out = out + "static __attribute__((unused)) void " +
@@ -102,6 +110,30 @@ fn async_helpers() -> str {
     out = out + "static __attribute__((unused)) int " +
         "gw_future_wait(void *p, long long timeout_ms) {\n" +
         "    GwFutureHead *f = (GwFutureHead *)p;\n" +
+        "    GwTask *task = gw_current_task();\n" +
+        "    if (task && f->task && timeout_ms != 0) {\n" +
+        "        long long deadline = timeout_ms < 0\n" +
+        "            ? 0 : gw_sched_deadline(timeout_ms);\n" +
+        "        for (;;) {\n" +
+        "            pthread_mutex_lock(&f->mutex);\n" +
+        "            if (f->done) {\n" +
+        "                pthread_mutex_unlock(&f->mutex);\n" +
+        "                return 1;\n" +
+        "            }\n" +
+        "            if (deadline && gw_sched_now_ms() >= deadline) {\n" +
+        "                pthread_mutex_unlock(&f->mutex);\n" +
+        "                return 0;\n" +
+        "            }\n" +
+        "            unsigned long long gen = ++task->gen;\n" +
+        "            GwWaiter *node = gw_waiter_new(task, gen);\n" +
+        "            node->next = f->waiters;\n" +
+        "            f->waiters = node;\n" +
+        "            pthread_mutex_lock(&gw_sched_mutex);\n" +
+        "            pthread_mutex_unlock(&f->mutex);\n" +
+        "            gw_task_suspend(task, deadline);\n" +
+        "            gw_waiter_cleanup(&f->waiters, &f->mutex, node);\n" +
+        "        }\n" +
+        "    }\n" +
         "    pthread_mutex_lock(&f->mutex);\n" +
         "    if (timeout_ms < 0) {\n" +
         "        while (!f->done)\n" +
@@ -120,13 +152,33 @@ fn async_helpers() -> str {
     out = out + "static __attribute__((unused)) void " +
         "gw_future_join(void *p) {\n" +
         "    GwFutureHead *f = (GwFutureHead *)p;\n" +
+        "    GwTask *task = gw_current_task();\n" +
+        "    if (task && f->task) {\n" +
+        "        if (f->task == task)\n" +
+        "            gw_throw_str(\"future cannot await itself\");\n" +
+        "        for (;;) {\n" +
+        "            pthread_mutex_lock(&f->mutex);\n" +
+        "            if (f->done) {\n" +
+        "                pthread_mutex_unlock(&f->mutex);\n" +
+        "                return;\n" +
+        "            }\n" +
+        "            unsigned long long gen = ++task->gen;\n" +
+        "            GwWaiter *node = gw_waiter_new(task, gen);\n" +
+        "            node->next = f->waiters;\n" +
+        "            f->waiters = node;\n" +
+        "            pthread_mutex_lock(&gw_sched_mutex);\n" +
+        "            pthread_mutex_unlock(&f->mutex);\n" +
+        "            gw_task_suspend(task, 0);\n" +
+        "            gw_waiter_cleanup(&f->waiters, &f->mutex, node);\n" +
+        "        }\n" +
+        "    }\n" +
         "    pthread_mutex_lock(&f->mutex);\n" +
-        "    if (!f->done && " +
+        "    if (!f->done && !f->task && " +
         "pthread_equal(pthread_self(), f->thread)) {\n" +
         "        pthread_mutex_unlock(&f->mutex);\n" +
         "        gw_throw_str(\"future cannot await itself\");\n" +
         "    }\n" +
-        "    if (f->joined == 0 && " +
+        "    if (!f->task && f->joined == 0 && " +
         "!pthread_equal(pthread_self(), f->thread)) {\n" +
         "        f->joined = 1;\n" +
         "        pthread_t thread = f->thread;\n" +
@@ -139,16 +191,18 @@ fn async_helpers() -> str {
         "    while (!f->done)\n" +
         "        pthread_cond_wait(&f->cond, &f->mutex);\n" +
         "    pthread_mutex_unlock(&f->mutex);\n}\n"
-    // Every spawn/async thread goes through this trampoline:
-    // the worker is counted before pthread_create and uncounted
-    // after the thread body returns, which is after
-    // gw_future_finish publishes the result, so collection is
-    // refused only while a worker actually runs (see
-    // gw_gc_worker_start in gc_runtime) and resumes between
-    // workers instead of dying at the first spawn. The worker
-    // mark comes first in the trampoline: free(task) notes the
+    // Every spawn/async goes through gw_gc_spawn_thread: the
+    // task is counted before it is queued (or, on the fallback
+    // path, before pthread_create) and uncounted after the body
+    // returns, which is after gw_future_finish publishes the
+    // result, so collection is refused only while a task
+    // actually runs or waits (see gw_gc_worker_start in
+    // gc_runtime) and resumes between tasks instead of dying at
+    // the first spawn. On the fallback path the worker mark
+    // comes first in the trampoline: free(task) notes the
     // calling thread, and an unmarked worker would be taken for
-    // a foreign thread and disable collection for good.
+    // a foreign thread and disable collection for good. Pool
+    // workers mark themselves the same way in gw_worker_main.
     out = out + "typedef struct { void *(*fn)(void *); " +
         "void *arg; } GwSpawnTask;\n" +
         "static void *gw_spawn_trampoline(void *p) {\n" +
@@ -163,6 +217,12 @@ fn async_helpers() -> str {
         "static __attribute__((unused)) int " +
         "gw_gc_spawn_thread(pthread_t *thread, " +
         "void *(*fn)(void *), void *arg) {\n" +
+        "#if GW_CORO\n" +
+        "    gw_gc_worker_start();\n" +
+        "    int rc = gw_sched_spawn(thread, fn, arg);\n" +
+        "    if (rc != 0) gw_gc_worker_done();\n" +
+        "    return rc;\n" +
+        "#else\n" +
         "    GwSpawnTask *task = (GwSpawnTask *)" +
         "malloc(sizeof(GwSpawnTask));\n" +
         "    task->fn = fn; task->arg = arg;\n" +
@@ -170,7 +230,9 @@ fn async_helpers() -> str {
         "    int rc = pthread_create(thread, NULL, " +
         "gw_spawn_trampoline, task);\n" +
         "    if (rc != 0) gw_gc_worker_done();\n" +
-        "    return rc;\n}\n"
+        "    return rc;\n" +
+        "#endif\n" +
+        "}\n"
     out = out + "static __attribute__((unused)) long long gw_await_i(GwFutureI *f) {\n" +
         "    if (!f) { fflush(stdout); fprintf(stderr, " +
         "\"await of completed future\\n\"); exit(1); }\n" +
@@ -210,20 +272,20 @@ fn async_helpers() -> str {
         "    return f->value;\n}\n"
     out = out + "static __attribute__((unused)) void gw_sleep_ms(long long ms) {\n" +
         "    if (ms <= 0) return;\n" +
+        "    GwTask *task = gw_current_task();\n" +
+        "    if (task) {\n" +
+        "        pthread_mutex_lock(&gw_sched_mutex);\n" +
+        "        task->gen++;\n" +
+        "        gw_task_suspend(task, gw_sched_deadline(ms));\n" +
+        "        return;\n" +
+        "    }\n" +
         "    struct timespec ts; ts.tv_sec = ms / 1000;\n" +
         "    ts.tv_nsec = (ms % 1000) * 1000000L;\n" +
         "    nanosleep(&ts, NULL);\n}\n"
     out = out + "static __attribute__((unused)) void " +
-        "gw_yield_now(void) { sched_yield(); }\n"
-    out = out + "static pthread_mutex_t gw_select_mutex = " +
-        "PTHREAD_MUTEX_INITIALIZER;\n" +
-        "static pthread_cond_t gw_select_cond = " +
-        "PTHREAD_COND_INITIALIZER;\n" +
-        "static __attribute__((unused)) void " +
-        "gw_select_broadcast(void) { " +
-        "pthread_mutex_lock(&gw_select_mutex); " +
-        "pthread_cond_broadcast(&gw_select_cond); " +
-        "pthread_mutex_unlock(&gw_select_mutex); }\n"
+        "gw_yield_now(void) { GwTask *task = gw_current_task(); " +
+        "if (task) { gw_task_yield(task); return; } " +
+        "sched_yield(); }\n"
     out = out + chan_helpers("i", "GwChanI", "long long",
         "GwOptI", "0")
     out = out + chan_helpers("s", "GwChanS", "const char *",
@@ -257,12 +319,14 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         opt + " r; r.has = 0; r.val = " + zero + "; return r;"
     let out = "typedef struct { pthread_mutex_t mutex; " +
         "pthread_cond_t cond; " + elem + " *buf; long long head; " +
-        "long long len; long long cap; int closed; } " + chan + ";\n"
+        "long long len; long long cap; int closed; " +
+        "GwWaiter *waiters; } " + chan + ";\n"
     out = out + "static __attribute__((unused)) " + chan + " *gw_chan_new_" + sfx +
         "(void) { " + chan + " *c = malloc(sizeof(" + chan + ")); " +
         "pthread_mutex_init(&c->mutex, NULL); " +
         "pthread_cond_init(&c->cond, NULL); c->buf = NULL; " +
         "c->head = 0; c->len = 0; c->cap = 0; c->closed = 0; " +
+        "c->waiters = NULL; " +
         "return c; }\n"
     out = out + "static __attribute__((unused)) void gw_chan_send_" + sfx + "(" +
         chan + " *c, " + elem + " v) { " +
@@ -276,19 +340,49 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         "c->buf[c->head + c->len] = v; c->len++; " +
         "pthread_cond_signal(&c->cond); " +
         "pthread_mutex_unlock(&c->mutex); " +
-        "gw_select_broadcast(); }\n"
+        "gw_select_broadcast(); " +
+        "gw_wait_wake_one(&c->waiters, &c->mutex); }\n"
     out = out + "static __attribute__((unused)) " + elem +
         " gw_chan_pop_locked_" + sfx + "(" + chan + " *c) { " +
         elem + " v = c->buf[c->head]; c->head++; " +
         "c->len--; if (c->len == 0) c->head = 0; return v; }\n"
-    out = out + "static __attribute__((unused)) " + elem + " gw_chan_recv_" + sfx +
-        "(" + chan + " *c) { pthread_mutex_lock(&c->mutex); " +
-        "while (c->len == 0 && !c->closed) " +
-        "pthread_cond_wait(&c->cond, &c->mutex); " +
-        "if (c->len == 0) { pthread_mutex_unlock(&c->mutex); " +
-        "gw_throw_str(\"recv on closed channel\"); } " +
-        elem + " v = gw_chan_pop_locked_" + sfx + "(c); " +
-        "pthread_mutex_unlock(&c->mutex); return v; }\n"
+    out = out + join([
+        "static __attribute__((unused)) " + elem + " gw_chan_recv_" + sfx + "(" + chan + " *c) {",
+        "    GwTask *task = gw_current_task();",
+        "    if (task) {",
+        "        for (;;) {",
+        "            pthread_mutex_lock(&c->mutex);",
+        "            if (c->len > 0) {",
+        "                " + elem + " v = gw_chan_pop_locked_" + sfx + "(c);",
+        "                pthread_mutex_unlock(&c->mutex);",
+        "                return v;",
+        "            }",
+        "            if (c->closed) {",
+        "                pthread_mutex_unlock(&c->mutex);",
+        "                gw_throw_str(\"recv on closed channel\");",
+        "            }",
+        "            unsigned long long gen = ++task->gen;",
+        "            GwWaiter *node = gw_waiter_new(task, gen);",
+        "            node->next = c->waiters;",
+        "            c->waiters = node;",
+        "            pthread_mutex_lock(&gw_sched_mutex);",
+        "            pthread_mutex_unlock(&c->mutex);",
+        "            gw_task_suspend(task, 0);",
+        "            gw_waiter_cleanup(&c->waiters, &c->mutex, node);",
+        "        }",
+        "    }",
+        "    pthread_mutex_lock(&c->mutex);",
+        "    while (c->len == 0 && !c->closed)",
+        "        pthread_cond_wait(&c->cond, &c->mutex);",
+        "    if (c->len == 0) {",
+        "        pthread_mutex_unlock(&c->mutex);",
+        "        gw_throw_str(\"recv on closed channel\");",
+        "    }",
+        "    " + elem + " v = gw_chan_pop_locked_" + sfx + "(c);",
+        "    pthread_mutex_unlock(&c->mutex);",
+        "    return v;",
+        "}",
+    ], "\n") + "\n"
     out = out + "static __attribute__((unused)) int " +
         "gw_chan_try_" + sfx + "(" + chan + " *c, " + elem +
         " *out) { pthread_mutex_lock(&c->mutex); " +
@@ -308,6 +402,33 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
     out = out + "static __attribute__((unused)) " + opt +
         " gw_chan_recv_timeout_" + sfx + "(" + chan +
         " *c, long long timeout_ms) {\n" +
+        "    GwTask *task = gw_current_task();\n" +
+        "    if (task && timeout_ms != 0) {\n" +
+        "        long long deadline = timeout_ms < 0\n" +
+        "            ? 0 : gw_sched_deadline(timeout_ms);\n" +
+        "        for (;;) {\n" +
+        "            pthread_mutex_lock(&c->mutex);\n" +
+        "            if (c->len > 0) { " + elem +
+        " v = gw_chan_pop_locked_" + sfx + "(c); " +
+        "pthread_mutex_unlock(&c->mutex); " + wrap + " }\n" +
+        "            if (c->closed) {\n" +
+        "                pthread_mutex_unlock(&c->mutex);\n" +
+        "                gw_throw_str(\"recv on closed channel\");\n" +
+        "            }\n" +
+        "            if (deadline && gw_sched_now_ms() >= deadline) {\n" +
+        "                pthread_mutex_unlock(&c->mutex);\n" +
+        "                " + none_ret + "\n" +
+        "            }\n" +
+        "            unsigned long long gen = ++task->gen;\n" +
+        "            GwWaiter *node = gw_waiter_new(task, gen);\n" +
+        "            node->next = c->waiters;\n" +
+        "            c->waiters = node;\n" +
+        "            pthread_mutex_lock(&gw_sched_mutex);\n" +
+        "            pthread_mutex_unlock(&c->mutex);\n" +
+        "            gw_task_suspend(task, deadline);\n" +
+        "            gw_waiter_cleanup(&c->waiters, &c->mutex, node);\n" +
+        "        }\n" +
+        "    }\n" +
         "    pthread_mutex_lock(&c->mutex);\n" +
         "    if (timeout_ms < 0) {\n" +
         "        while (c->len == 0 && !c->closed)\n" +
@@ -335,48 +456,94 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         chan + " *c) { pthread_mutex_lock(&c->mutex); " +
         "c->closed = 1; pthread_cond_broadcast(&c->cond); " +
         "pthread_mutex_unlock(&c->mutex); " +
-        "gw_select_broadcast(); }\n"
+        "gw_select_broadcast(); " +
+        "gw_wait_wake_all(&c->waiters, &c->mutex); }\n"
     // select_recv over n channels: index of the channel a
     // value came from, -1 on timeout, -2 when every channel
     // is closed and drained (the caller throws, like recv).
-    out = out + "static __attribute__((unused)) long long " +
-        "gw_chan_select_" + sfx + "(" + chan +
-        " **chans, long long n, long long timeout_ms, " +
-        elem + " *out) {\n" +
-        "    struct timespec deadline;\n" +
-        "    if (timeout_ms > 0) deadline = " +
-        "gw_cond_deadline(timeout_ms);\n" +
-        "    pthread_mutex_lock(&gw_select_mutex);\n" +
-        "    for (;;) {\n" +
-        "        int all_closed = 1;\n" +
-        "        for (long long i = 0; i < n; i++) {\n" +
-        "            if (gw_chan_try_" + sfx +
-        "(chans[i], out)) {\n" +
-        "                pthread_mutex_unlock" +
-        "(&gw_select_mutex);\n" +
-        "                return i;\n" +
-        "            }\n" +
-        "            if (!gw_chan_closed_empty_" + sfx +
-        "(chans[i])) all_closed = 0;\n" +
-        "        }\n" +
-        "        if (all_closed) {\n" +
-        "            pthread_mutex_unlock(&gw_select_mutex);\n" +
-        "            return -2;\n" +
-        "        }\n" +
-        "        if (timeout_ms == 0) {\n" +
-        "            pthread_mutex_unlock(&gw_select_mutex);\n" +
-        "            return -1;\n" +
-        "        }\n" +
-        "        if (timeout_ms < 0) {\n" +
-        "            pthread_cond_wait(&gw_select_cond, " +
-        "&gw_select_mutex);\n" +
-        "        } else if (pthread_cond_timedwait" +
-        "(&gw_select_cond, &gw_select_mutex, &deadline) " +
-        "== ETIMEDOUT) {\n" +
-        "            pthread_mutex_unlock(&gw_select_mutex);\n" +
-        "            return -1;\n" +
-        "        }\n" +
-        "    }\n}\n"
+    // Inside a task it suspends on waiter nodes registered
+    // under the select mutex, like native.
+    out = out + join([
+        "static __attribute__((unused)) long long gw_chan_select_" + sfx + "(" + chan + " **chans, long long n, long long timeout_ms, " + elem + " *out) {",
+        "    GwTask *task = gw_current_task();",
+        "    if (task && timeout_ms != 0) {",
+        "        long long deadline = timeout_ms < 0",
+        "            ? 0 : gw_sched_deadline(timeout_ms);",
+        "        for (;;) {",
+        "            pthread_mutex_lock(&gw_select_mutex);",
+        "            int all_closed = 1;",
+        "            long long picked = -1;",
+        "            for (long long i = 0; i < n; i++) {",
+        "                if (gw_chan_try_" + sfx + "(chans[i], out)) {",
+        "                    picked = i;",
+        "                    break;",
+        "                }",
+        "                if (!gw_chan_closed_empty_" + sfx + "(chans[i]))",
+        "                    all_closed = 0;",
+        "            }",
+        "            if (picked >= 0) {",
+        "                pthread_mutex_unlock(&gw_select_mutex);",
+        "                return picked;",
+        "            }",
+        "            if (all_closed) {",
+        "                pthread_mutex_unlock(&gw_select_mutex);",
+        "                return -2;",
+        "            }",
+        "            if (deadline && gw_sched_now_ms() >= deadline) {",
+        "                pthread_mutex_unlock(&gw_select_mutex);",
+        "                return -1;",
+        "            }",
+        "            unsigned long long gen = ++task->gen;",
+        "            GwWaiter **nodes = (GwWaiter **)malloc(",
+        "                sizeof(GwWaiter *) * (size_t)(n > 0 ? n : 1));",
+        "            for (long long i = 0; i < n; i++) {",
+        "                GwWaiter *node = gw_waiter_new(task, gen);",
+        "                nodes[i] = node;",
+        "                pthread_mutex_lock(&chans[i]->mutex);",
+        "                node->next = chans[i]->waiters;",
+        "                chans[i]->waiters = node;",
+        "                pthread_mutex_unlock(&chans[i]->mutex);",
+        "            }",
+        "            pthread_mutex_lock(&gw_sched_mutex);",
+        "            pthread_mutex_unlock(&gw_select_mutex);",
+        "            gw_task_suspend(task, deadline);",
+        "            for (long long i = 0; i < n; i++)",
+        "                gw_waiter_cleanup(&chans[i]->waiters,",
+        "                                  &chans[i]->mutex, nodes[i]);",
+        "            free(nodes);",
+        "        }",
+        "    }",
+        "    struct timespec deadline;",
+        "    if (timeout_ms > 0) deadline = gw_cond_deadline(timeout_ms);",
+        "    pthread_mutex_lock(&gw_select_mutex);",
+        "    for (;;) {",
+        "        int all_closed = 1;",
+        "        for (long long i = 0; i < n; i++) {",
+        "            if (gw_chan_try_" + sfx + "(chans[i], out)) {",
+        "                pthread_mutex_unlock(&gw_select_mutex);",
+        "                return i;",
+        "            }",
+        "            if (!gw_chan_closed_empty_" + sfx + "(chans[i]))",
+        "                all_closed = 0;",
+        "        }",
+        "        if (all_closed) {",
+        "            pthread_mutex_unlock(&gw_select_mutex);",
+        "            return -2;",
+        "        }",
+        "        if (timeout_ms == 0) {",
+        "            pthread_mutex_unlock(&gw_select_mutex);",
+        "            return -1;",
+        "        }",
+        "        if (timeout_ms < 0) {",
+        "            pthread_cond_wait(&gw_select_cond, &gw_select_mutex);",
+        "        } else if (pthread_cond_timedwait(&gw_select_cond,",
+        "                       &gw_select_mutex, &deadline) == ETIMEDOUT) {",
+        "            pthread_mutex_unlock(&gw_select_mutex);",
+        "            return -1;",
+        "        }",
+        "    }",
+        "}",
+    ], "\n") + "\n"
     return out
 }
 
@@ -397,7 +564,7 @@ fn gc_runtime() -> str {
         "   word by word, so interior pointers also retain their block.",
         "   False retention is possible and harmless. Collection",
         "   runs only on the main thread while no counted spawn/async",
-        "   worker is running and no foreign FFI thread has ever",
+        "   task is running or waiting and no foreign FFI thread has ever",
         "   entered through a callback (other stacks are not",
         "   scanned): a worker is counted before pthread_create and",
         "   uncounted after it publishes its future result, so a",

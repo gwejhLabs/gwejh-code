@@ -268,8 +268,17 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   Record bermethod dan komposisi menutup kasus umumnya.
 - Kegagalan biasanya nilai (result `T!`, `ok` / `err` / `try`);
   exception ada untuk menembus banyak lapisan panggilan.
-- `await` memblokir thread sekarang sampai future selesai; bukan
-  suspensi kooperatif. Permukaan scheduler non-blocking-nya
+- Konkurensi adalah scheduler kooperatif M:N (tahap 1):
+  `spawn`/`async` mengantrekan task coroutine ke pool thread
+  pekerja (CPU online dibatasi 2..8, atau `GW_WORKERS=1..64`),
+  bukan satu thread per future. Di dalam task, `await`,
+  `recv`/`recv_timeout`/`select_recv` channel, `future.wait`,
+  `sleep_ms`, dan `yield_now` menangguhkan task dan
+  membebaskan pekerjanya, jadi menunggu banyak future/channel
+  tidak perlu polling `select_recv` manual dan spawn/await
+  bersarang tetap jalan bahkan dengan `GW_WORKERS=1`. Thread
+  utama bukan task: `await`/`recv`-nya memblokir selagi pool
+  menjalankan produsen. Permukaan non-blocking-nya
   `future.ready()` / `future.wait(timeout_ms)`,
   `channel.try_recv()` / `channel.recv_timeout(timeout_ms)` /
   `channel.len()`, `yield_now()`, dan
@@ -277,11 +286,13 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   menunggu beberapa channel berelemen sama dalam satu
   panggilan dan mengembalikan indeks asal nilainya
   (`-1`/`none` saat timeout, throw bila semua channel
-  tertutup dan kosong): poll banyak future/channel
-  dan blokir hanya sampai deadline berikutnya (lihat
-  `examples/scheduler.gw`). Task yang tidak pernah
-  await, sleep, atau yield memegang thread pekerjanya. Nilai
-  mutable bersama perlu channel atau sinkronisasi lain.
+  tertutup dan kosong; lihat `examples/scheduler.gw`). Tanpa
+  preemption: task yang tidak pernah await, sleep, atau
+  yield, atau memblokir di syscall, memegang pekerjanya;
+  kedalaman panggilan per task dibatasi 8192. Windows dan
+  arsitektur lain tanpa context switch tetap satu thread per
+  future dengan `await`/`recv` memblokir. Nilai mutable
+  bersama perlu channel atau sinkronisasi lain.
 - Memori hybrid: alokasi arena plus kolektor penelusur yang
   membebaskan blok arena utuh yang tidak berisi objek hidup. Blok
   dengan satu objek hidup dipertahankan utuh, jadi fragmentasi

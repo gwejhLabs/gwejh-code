@@ -1,11 +1,16 @@
-// Non-blocking scheduler surface: poll futures and channels instead
-// of blocking on one await/recv. ready()/wait(0)/try_recv() never
-// block; wait(ms)/recv_timeout(ms) block only up to the deadline and
-// report none/false on timeout. A closed, drained channel throws
-// from recv_timeout like recv; try_recv stays none. yield_now()
-// hands the CPU to another runnable thread. select_recv(a, b,
-// timeout_ms) waits on several same-element channels at once
-// and returns (index, value?), (-1, none) on timeout.
+// M:N cooperative scheduler: spawn/async queue coroutine tasks
+// on a pool of worker threads (online CPUs clamped to 2..8, or
+// GW_WORKERS=1..64), not one thread per future. Inside a task,
+// await/recv/recv_timeout/select_recv/wait/sleep/yield suspend
+// the task and free its worker, so waiting on many
+// futures/channels needs no manual polling; the main thread's
+// await/recv block while the pool runs producers. The
+// non-blocking surface still works: ready()/wait(0)/try_recv()
+// never block; wait(ms)/recv_timeout(ms) report none/false on
+// timeout. A closed, drained channel throws from recv_timeout
+// like recv; try_recv stays none. select_recv(a, b, timeout_ms)
+// waits on several same-element channels at once and returns
+// (index, value?), (-1, none) on timeout.
 async fn work(n: int, ms: int) -> int {
     sleep_ms(ms)
     return n * n
@@ -50,3 +55,24 @@ let sender = spawn(fn() -> int {
 })
 let (which, value) = select_recv(left, right, 2000)
 print("select:", which, value, await sender)
+
+// Cooperative await/recv: the consumer task suspends on the
+// empty channel and the outer task suspends on its inner
+// future; other tasks run on the freed worker meanwhile.
+// This progresses even with GW_WORKERS=1.
+let inbox = channel[int]()
+let consumer = spawn(fn() -> int {
+    return inbox.recv() + inbox.recv()
+})
+let feeder = spawn(fn() -> int {
+    sleep_ms(20)
+    inbox.send(30)
+    inbox.send(12)
+    return 7
+})
+print("consumer:", await consumer, await feeder)
+let outer = spawn(fn() -> int {
+    let inner = work(9, 20)
+    return await inner + 1
+})
+print("nested await:", await outer)

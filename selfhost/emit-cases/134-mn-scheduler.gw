@@ -1,0 +1,103 @@
+// M:N cooperative scheduler: spawn/async queue coroutine
+// tasks on a worker pool instead of one thread per future.
+// Inside a task, await/recv/recv_timeout/select_recv/wait/
+// sleep/yield suspend the task and free its worker, so these
+// patterns progress even with GW_WORKERS=1 (a blocked worker
+// would deadlock the consumer-first and nested-await cases)
+// and need no manual select_recv polling. Output is
+// deterministic: sums and handshakes, never arrival order.
+async fn square(n: int, ms: int) -> int {
+    sleep_ms(ms)
+    return n * n
+}
+// Nested await: outer suspends on inner, the worker runs inner.
+let outer = spawn(fn() -> int {
+    let inner = square(9, 30)
+    return await inner + 1
+})
+print("nested:", await outer)
+// Consumer first: it suspends on the empty channel, the
+// producer task runs and sends, the consumer resumes.
+let ch = channel[int]()
+let consumer = spawn(fn() -> int {
+    let a = ch.recv()
+    let b = ch.recv()
+    return a + b
+})
+let producer = spawn(fn() -> int {
+    sleep_ms(20)
+    ch.send(30)
+    ch.send(12)
+    return 7
+})
+print("consumer:", await consumer, await producer)
+// Timed waits inside a task suspend instead of blocking.
+let timed = spawn(fn() -> str {
+    let slow = square(5, 60)
+    let waited = slow.wait(5)
+    let empty = channel[int]()
+    let missed = empty.recv_timeout(5)
+    let got = await slow
+    return str(waited) + " " + str(is_none(missed)) + " " + str(got)
+})
+print("timed:", await timed)
+// select_recv inside a task suspends on both channels.
+let left = channel[int]()
+let right = channel[int]()
+let picker = spawn(fn() -> (int, int?) {
+    return select_recv(left, right, 2000)
+})
+let sender = spawn(fn() -> int {
+    sleep_ms(20)
+    right.send(42)
+    return 1
+})
+print("select:", await picker, await sender)
+// yield_now requeues behind other runnable tasks; the
+// handshake makes the order deterministic on any pool size.
+let to_main = channel[int]()
+let to_task = channel[int]()
+let yielder = spawn(fn() -> int {
+    yield_now()
+    to_main.send(1)
+    return to_task.recv()
+})
+print("yield:", to_main.recv())
+to_task.send(2)
+print("yielded:", await yielder)
+// A throw in a task reappears at await inside another task.
+async fn failer() -> int {
+    sleep_ms(10)
+    throw "task failed"
+}
+let catcher = spawn(fn() -> str {
+    try {
+        return str(await failer())
+    } catch (e) {
+        return "caught: " + e
+    }
+})
+print(await catcher)
+// Many more tasks than workers: each sleeps, then sends;
+// the main thread recvs every value and sums them.
+let results = channel[int]()
+let total_tasks = 64
+for i in range(total_tasks) {
+    let n = i
+    spawn(fn() -> int {
+        sleep_ms(10)
+        results.send(n)
+        return n
+    })
+}
+let total = 0
+for i in range(total_tasks) {
+    total += results.recv()
+}
+print("many:", total)
+// Awaiting one future from several tasks at once.
+let shared = square(11, 30)
+let a1 = spawn(fn() -> int { return await shared })
+let a2 = spawn(fn() -> int { return await shared })
+let a3 = spawn(fn() -> int { return await shared })
+print("shared:", await a1, await a2, await a3, await shared)

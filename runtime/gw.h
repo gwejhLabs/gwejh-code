@@ -146,22 +146,27 @@ typedef struct gc_exc_frame {
 void gc_exc_push(gc_exc_frame *);
 void gc_exc_pop(void);
 void gc_throw(gc_slot, int, void *, gc_int);
-/* Threads: spawn a closure on a worker thread, await its Future.
- * Channels pass values between threads with a mutex/cond queue.
- * Call depth and the exception stack are thread-local; the arena is
- * shared and mutex-guarded while workers run. Awaiting a future is
- * idempotent and safe from several threads at once: exactly one
- * awaiter joins the worker, the rest read the cached result, and a
- * failed future rethrows on every await. Values crossing a
- * channel/future are shared by reference, so mutating a shared
- * record from two threads needs a channel or other synchronization
- * by the program. await and channel recv block the calling thread;
- * the non-blocking primitives below (ready/wait with a deadline,
- * try_recv/recv_timeout/len, yield) are the scheduler surface: a
- * program can poll many futures/channels and only block bounded
- * by its next deadline instead of on one await/recv. There is
- * still no preemptive or CPS cooperative scheduler: a task that
- * never awaits, sleeps, or yields holds its worker thread. */
+/* M:N scheduler: spawn/async queue a coroutine task on a pool
+ * of N worker threads (online CPUs clamped to 2..8, or
+ * GW_WORKERS=1..64); there is no thread per future. Inside a
+ * task, await, channel recv/recv_timeout/select_recv, future
+ * wait, sleep_ms, and yield_now suspend the task and free its
+ * worker, so waiting on many futures/channels needs no manual
+ * select_recv polling. The main thread and foreign FFI threads
+ * are not tasks: their await/recv block on the condvar while
+ * the pool runs producers. Channels pass values with a
+ * mutex/cond queue plus a coroutine waiter list. Call depth
+ * and the exception stack are per task; the arena is shared
+ * and mutex-guarded while tasks run. Awaiting a future is
+ * idempotent and safe from several tasks/threads at once: the
+ * cached result is read by every awaiter, and a failed future
+ * rethrows on every await. Values crossing a channel/future
+ * are shared by reference, so mutating a shared record from
+ * two tasks needs a channel or other synchronization by the
+ * program. No preemption: a task that never awaits, sleeps,
+ * or yields (or blocks in a syscall) holds its worker.
+ * Platforms without a context switch (Windows, other arches)
+ * keep thread-per-future with blocking await/recv. */
 gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux);
 gc_slot gc_await(gc_rec future, gc_int loc);
 /* 1 once the future finished (result or failure cached), else 0. */
@@ -180,7 +185,8 @@ gc_bool gc_channel_try_recv(gc_rec channel, gc_slot *out);
 /* 1 + *out, 0 on timeout (0 = poll, <0 = forever), -1 when the
  * channel is closed and drained. */
 gc_int gc_channel_recv_timeout(gc_rec channel, gc_int timeout_ms, gc_slot *out);
-/* Hand the CPU to another runnable thread (sched_yield). */
+/* Yield: a task requeues behind other runnable tasks; the
+ * main/foreign thread sched_yields. */
 void gc_yield_now(void);
 /* Wait on several channels at once: index of the channel a
  * value came from (+ *out), -1 on timeout (0 = poll, <0 =
