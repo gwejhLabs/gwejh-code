@@ -1,0 +1,3 @@
+record Future { x: int }
+fn f(v: Future[int]) -> int = 1
+print(1)

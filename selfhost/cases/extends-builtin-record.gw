@@ -1,0 +1,2 @@
+record P extends DateTime { x: int }
+print(1)

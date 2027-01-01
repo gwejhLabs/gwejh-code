@@ -1,0 +1,2 @@
+fn f(d: DateTime) -> int = d.nosuch()
+print(1)

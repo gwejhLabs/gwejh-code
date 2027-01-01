@@ -1,0 +1,1 @@
+record 'P' implements unknown interface 'Json'

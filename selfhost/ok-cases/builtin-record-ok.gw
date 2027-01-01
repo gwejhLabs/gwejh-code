@@ -1,0 +1,18 @@
+// Builtin record types carry their fields like user records:
+// DateTime, Json, and TestCtx literals, field access (also
+// optional), assignment, and FFI-crossable DateTime/TestCtx
+// parameters all check, like gw check.
+extern fn stamp(d: DateTime) -> int
+extern fn tally(t: TestCtx) -> int
+fn year_of(d: DateTime) -> int = d.year
+fn maybe_year(d: DateTime?) -> int? = d?.year
+fn main() {
+    let d = DateTime{year: 2027, month: 1, day: 1, hour: 0,
+        minute: 0, second: 0, weekday: 5, yearday: 1}
+    d.year = 2028
+    let j = Json{kind: 1, b: true, i: 2, f: 1.5, s: "x",
+        arr: [], obj: {}}
+    let t = TestCtx{passed: 1, failed: 2}
+    print(year_of(d), maybe_year(some(d)), j.i, t.passed,
+    stamp(d), tally(t))
+}

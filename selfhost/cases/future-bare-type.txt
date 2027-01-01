@@ -1,0 +1,1 @@
+record 'Future' is generic; write Future[T]

@@ -1,0 +1,2 @@
+let t = TestCtx{passed: 1, failed: 2, nosuch: 3}
+print(t.passed)

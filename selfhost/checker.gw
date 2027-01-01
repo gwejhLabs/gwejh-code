@@ -81,7 +81,14 @@
 // concatenation and Future[T]/Channel[T] annotations match the
 // source spelling, inferred returns track locals, and std
 // record field defaults (Queue.head and friends) are honoured.
-// Spread arguments and elements, exact function types (no
+// The builtin record types Json, DateTime, and TestCtx are
+// registered with their fields unless the program declares
+// its own record with the name (literals, field and method
+// diagnostics, FFI crossability, and name collisions match
+// Rust; extends/implements of the builtin names stay
+// unknown), and bare Future/Channel types are the generic
+// rejection, like Rust. Spread arguments and elements,
+// exact function types (no
 // variance inside fn types or array element types), trait
 // contracts and override signatures, inheritance cycles,
 // top-level lets being invisible inside functions and before

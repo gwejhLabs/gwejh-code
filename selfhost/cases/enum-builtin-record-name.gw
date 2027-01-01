@@ -1,0 +1,2 @@
+enum DateTime { A, B }
+print(1)

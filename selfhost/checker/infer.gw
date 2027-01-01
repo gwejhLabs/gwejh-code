@@ -25,14 +25,20 @@ fn record_method_names(c: Checker, record: str) -> [str] {
     return out
 }
 
-// Field names of a record, inherited fields first. Json and
-// TestCtx are builtin records the checker does not register.
+// Field names of a record, inherited fields first. Json,
+// DateTime, and TestCtx are builtin records, registered in
+// collect-and-check.gw unless the program declares its own;
+// the tables here cover lookups before that registration.
 fn record_field_names(c: Checker, record: str) -> [str] {
     if record == "Json" && !map_has(c.records, record) {
         return ["kind", "b", "i", "f", "s", "arr", "obj"]
     }
     if record == "TestCtx" && !map_has(c.records, record) {
         return ["passed", "failed"]
+    }
+    if record == "DateTime" && !map_has(c.records, record) {
+        return ["year", "month", "day", "hour", "minute",
+            "second", "weekday", "yearday"]
     }
     let out: [str] = []
     let owners = concat(super_closure(c, strip_generic(record)),
@@ -68,13 +74,18 @@ fn builtin_record_field_ty(c: Checker, record: str,
         && (field == "passed" || field == "failed") {
         return "int"
     }
+    if record == "DateTime" && field in ["year", "month",
+        "day", "hour", "minute", "second", "weekday",
+        "yearday"] {
+        return "int"
+    }
     return ""
 }
 
 fn is_record_ty(c: Checker, ty: str) -> bool {
     return map_has(c.records, strip_generic(ty))
-        || ((ty == "Json" || ty == "TestCtx")
-            && !map_has(c.records, ty))
+        || ((ty == "Json" || ty == "TestCtx"
+            || ty == "DateTime") && !map_has(c.records, ty))
 }
 
 // Inferensi tipe ekspresi; "unknown" berarti di luar subset.

@@ -34,6 +34,17 @@ fn is_decl_builtin(name: str) -> bool {
     return is_builtin(name)
 }
 
+// Builtin record types the Rust checker registers unless
+// the program declares its own record with the same name:
+// Json, DateTime, and TestCtx carry fields (registered in
+// collect-and-check.gw); Future and Channel are the generic
+// concurrency types. All five occupy the one namespace, so
+// no declaration or local may reuse the name.
+fn is_builtin_record_name(name: str) -> bool {
+    return name in ["Json", "DateTime", "TestCtx",
+        "Future", "Channel"]
+}
+
 // Satu namespace untuk semua nama: lokal sekitar yang terikat,
 // fungsi (termasuk std yang diimpor), record, enum, const,
 // extern, dan builtin inti tidak boleh dipakai ulang.
@@ -46,6 +57,7 @@ fn name_in_use(c: Checker, name: str) -> bool {
     return map_has(c.fns, name) || map_has(c.records, name)
         || map_has(c.enums, name) || map_has(c.consts, name)
         || map_has(c.externs, name) || is_core_builtin(name)
+        || is_builtin_record_name(name)
 }
 
 fn bind_local(c: Checker, name: str, ty: str) -> void {

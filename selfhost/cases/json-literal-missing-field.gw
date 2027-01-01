@@ -1,0 +1,2 @@
+let j = Json{kind: 1}
+print(j.i)

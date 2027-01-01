@@ -1,0 +1,1 @@
+record 'Channel' is generic; write Channel[T]

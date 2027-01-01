@@ -1,0 +1,2 @@
+record P implements Json { x: int }
+print(1)

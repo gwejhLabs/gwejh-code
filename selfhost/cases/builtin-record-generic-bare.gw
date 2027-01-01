@@ -1,0 +1,3 @@
+record Json[T] { v: T }
+fn f(j: Json) -> int = 1
+print(1)

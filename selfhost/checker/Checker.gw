@@ -943,7 +943,14 @@ fn known_ty_error(c: Checker, ty0: str, allowed: [str],
     }
     if ty == "" || ty == "unknown" { return "" }
     if ty in ["int", "float", "bool", "str", "bytes", "void",
-        "ptr", "Json", "TestCtx", "DateTime"] {
+        "ptr"] {
+        return ""
+    }
+    // The builtin record types are known bare, unless the
+    // program declared its own generic record with the name:
+    // then the bare spelling is the generic rejection below.
+    if ty in ["Json", "TestCtx", "DateTime"]
+        && !map_has(c.record_params, ty) {
         return ""
     }
     if ty in allowed { return "" }
@@ -1044,7 +1051,8 @@ fn known_ty_error(c: Checker, ty0: str, allowed: [str],
         // The Rust spelling joins type arguments with a
         // bare comma: Box[T,int], channel[int,str].
         let shown = base + "[" + join(args, ",") + "]"
-        if base == "Channel" || base == "Future" {
+        if (base == "Channel" || base == "Future")
+            && !map_has(c.records, base) {
             if len(args) == 1
                 && known_ty_error(c, args[0], allowed,
                     false) == "" {
@@ -1089,6 +1097,11 @@ fn known_ty_error(c: Checker, ty0: str, allowed: [str],
             }
         }
         return ""
+    }
+    if (ty == "Future" || ty == "Channel")
+        && !map_has(c.records, ty) {
+        return "record '" + ty + "' is generic; write "
+            + ty + "[T]"
     }
     return "unknown type '" + ty + "'; declare it with "
         + "`record " + ty + " { ... }` or `enum " + ty

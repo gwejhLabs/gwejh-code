@@ -55,6 +55,31 @@ fn ffi_ty_ok(c: Checker, ty: str, seen: [str],
 }
 
 
+// Register the builtin record types with fields, mirroring
+// the Rust checker: Json, DateTime, and TestCtx join the
+// record table unless the program declared its own record
+// with the name, so field access, record literals, unknown
+// field/method diagnostics, FFI crossability, and name
+// collisions all flow through the ordinary record paths.
+// Called after the record, enum, and field phases (a user
+// record of the same name wins, and extends/implements of
+// the builtin names stay unknown there, like Rust) and
+// before the const, extern, and function phases.
+fn register_builtin_records(c: Checker) -> void {
+    if !map_has(c.records, "Json") {
+        c.records["Json"] = "kind=int;b=bool;i=int;f=float;"
+            + "s=str;arr=[Json];obj={str: Json}"
+    }
+    if !map_has(c.records, "DateTime") {
+        c.records["DateTime"] = "year=int;month=int;day=int;"
+            + "hour=int;minute=int;second=int;weekday=int;"
+            + "yearday=int"
+    }
+    if !map_has(c.records, "TestCtx") {
+        c.records["TestCtx"] = "passed=int;failed=int"
+    }
+}
+
 fn collect_and_check(loader: Loader, strict: bool) -> void {
     let empty_fns: {str: str} = {}
     let empty_records: {str: str} = {}
@@ -295,6 +320,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         if is_decl_builtin(enum_name) || enum_name in ["int",
             "float", "bool", "str", "bytes", "void", "main",
             "record", "enum"] || map_has(c.records, enum_name)
+            || is_builtin_record_name(enum_name)
             || map_has(c.enums, enum_name) {
             check_fail(c, "enum '" + enum_name
                 + "' already exists or is reserved")
@@ -389,6 +415,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             }
         }
     }
+    register_builtin_records(c)
     // Fase const: nama didaftarkan semua dulu, lalu nilai harus
     // literal int/float/bool/str (boleh dinegasi) atau rujukan
     // const lain tanpa siklus, dan cocok dengan anotasinya.
@@ -398,6 +425,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         if is_decl_builtin(const_name) || const_name in ["int",
             "float", "bool", "str", "bytes", "void", "main",
             "record", "const"] || map_has(c.records, const_name)
+            || is_builtin_record_name(const_name)
             || map_has(c.enums, const_name)
             || map_has(c.consts, const_name) {
             check_fail(c, "const '" + const_name
@@ -480,6 +508,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             "record", "const", "extern"]
             || starts_with(name, "gc_") || starts_with(name, "gw_")
             || map_has(c.records, name) || map_has(c.enums, name)
+            || is_builtin_record_name(name)
             || map_has(c.consts, name)
             || name in seen_user_externs
             || (map_has(c.externs, name)
@@ -568,6 +597,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         let is_lambda = starts_with(name, "__lambda_")
         if !is_lambda && (is_core_builtin(name) || name == "record"
             || map_has(c.records, name) || map_has(c.enums, name)
+            || is_builtin_record_name(name)
             || map_has(c.consts, name) || map_has(c.externs, name)
             || name in seen_user_fns
             || (map_has(c.fns, name)
@@ -712,7 +742,19 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
                         + "' cannot extend interface '" + sup
                         + "'")
                 }
-                if !map_has(c.records, sup) {
+                // A builtin record name the program did not
+                // declare itself is not a parent, like Rust:
+                // expansion runs over user declarations only.
+                let sup_user = false
+                for cand in record_nodes {
+                    if strip_generic(word_at(cand.text, 1))
+                        == sup {
+                        sup_user = true
+                    }
+                }
+                if !map_has(c.records, sup)
+                    || (is_builtin_record_name(sup)
+                        && !sup_user) {
                     check_fail(c, "record '" + record_name
                         + "' extends unknown record '" + sup + "'")
                 }
@@ -754,7 +796,17 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
                 for sup in split(words[wi + 1], ",") {
                     let iface = strip_generic(sup)
                     if !map_has(c.interfaces, iface) {
-                        if map_has(c.records, iface) {
+                        let iface_user = false
+                        for cand in record_nodes {
+                            if strip_generic(
+                                word_at(cand.text, 1))
+                                == iface {
+                                iface_user = true
+                            }
+                        }
+                        if map_has(c.records, iface)
+                            && !(is_builtin_record_name(iface)
+                                && !iface_user) {
                             check_fail(c, "'" + iface
                                 + "' is a record, not an "
                                 + "interface")

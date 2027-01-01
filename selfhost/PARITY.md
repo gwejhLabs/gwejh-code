@@ -76,6 +76,52 @@ build there) and a real Windows seed build (runtime body
 still POSIX); the first green seed-macos run is that
 proof, and until then macOS seed stays runner-pending.
 
+Lane gw203-checker (2027-01-01, base `0fe86d8`, the 2.0.2
+release; lane commits only, not merged, not released, seed
+refreshed in the following lane commit): checker unknown
+holes inventoried differentially against Rust `gw check`
+before choosing the batch. The builtin signature table is
+complete (245 table rows plus append/spawn/channel/
+select_recv/unwrap_or handled beside it; `is_builtin`
+matches the Rust `builtin()` list 250/250), and 922 probes
+feeding wrong-typed values to every unknown-typed builtin
+argument agree exactly. Unknown methods and fields on
+known receivers (primitives, containers, optional/result,
+enum, Json/TestCtx, Channel/Future, ptr, records) and the
+match family (missing enum variant, duplicate case, case
+after else, wrong-enum variant, some/none/ok/err pattern on
+the wrong type, binding types, must-return interaction)
+also agree: match exhaustiveness is checked by neither
+checker, so adding it here would diverge, not close a
+hole. The one divergent cluster was the builtin record
+types. DateTime was known as a type name but carried no
+fields, Json/TestCtx/DateTime record literals were unknown
+records, bare Future/Channel types got the unknown-type
+message instead of the generic rejection, a user generic
+record named Json/DateTime/TestCtx accepted the bare
+spelling, a user non-generic Future/Channel accepted
+Future[int]/Channel[int], and none of the five names
+collided with enum/const/extern/function/local
+declarations. The checker now registers Json, DateTime,
+and TestCtx with their Rust fields unless the program
+declares its own record with the name (the user record
+wins and can be a parent; extends/implements of the
+builtin names stay unknown, like Rust expansion over user
+declarations), so literals, field/optional-field access,
+assignment, unknown field/method diagnostics, and FFI
+crossability (DateTime/TestCtx cross, Json does not) flow
+through the ordinary record paths. All five names occupy
+the one namespace, and bare Future/Channel plus the user
+generic/non-generic spellings match Rust. 1,338
+differential probes in total: the 70 pre-fix divergences
+were all this cluster, and every probe agrees exactly
+after the fix, diagnostics included. New cases: 15 reject
+cases and 2 ok cases (builtin-record-ok,
+builtin-record-override-ok). Bounded on the shared box,
+nice and timeouts: sh selfhost/check.sh passes (parser
+171 files byte-identical to gw ast, checker 505 cases,
+emit corpus and emitter fixed point unchanged).
+
 Lane gw201-checker (2027-01-01, base `95385da`, the 2.0.1
 release; lane commit only, not merged, not released, seed
 not refreshed): the checker std signature table is
