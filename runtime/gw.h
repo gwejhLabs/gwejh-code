@@ -1205,7 +1205,8 @@ gc_arr gc_result_ok(const void *, int, void *);
 /* Native HTTPS client (OpenSSL, linked only into programs that use
  * it): gc_https_request(method, url, headers, body, timeout_ms,
  * max_bytes) -> str! with certificate and hostname verification
- * always on. Without libssl at build time it returns err. */
+ * always on. libssl is dlopened at the first call (GW_LIBSSL
+ * names a bundled one); without it the call returns err. */
 gc_arr gc_https_request(gc_str, gc_str, gc_str, gc_str, gc_int, gc_int);
 gc_arr gc_result_err(const void *, int, void *);
 gc_str gc_enum_str(gc_int, gc_str *, gc_int);

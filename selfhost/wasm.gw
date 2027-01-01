@@ -109,9 +109,10 @@
 // size, missing key env) in front of an https_request
 // stub answering err("https is not available in the
 // Wasm host"), and std:sql is a stub with the native
-// error forms (sql_open err("sqlite open failed"), the
-// SqlDb methods their failure values), since the host
-// has no TLS or sqlite3 service.
+// error forms (sql_open err("sql unavailable: sqlite3
+// is not available in the Wasm host"), the SqlDb methods
+// their failure values), since the host has no TLS or
+// sqlite3 service.
 // Effects and ownership are checker contracts with no
 // runtime shape, lowered exactly as the Rust backend
 // lowers them: a needs clause on a function, method, or

@@ -827,7 +827,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail("https_request needs str, str, str, " +
                 "str, int, int")
         }
-        return "gw_https_request(" +
+        return "gw_https_request /*gw-https*/ (" +
             emit_expr_want(node.kids[0], ctx, "str") + ", " +
             emit_expr_want(node.kids[1], ctx, "str") + ", " +
             emit_expr_want(node.kids[2], ctx, "str") + ", " +

@@ -180,8 +180,9 @@ fn not_found(component: str) -> void {
 // executes and then removes it).
 // Link flags for emitted C: /* gw-link: NAME */ markers from
 // non-libc/libm extern libraries become -lNAME, after -lm.
+// -ldl rides along for the https/sql dlopen loaders.
 fn link_flags(c_text: str) -> [str] {
-    let flags = ["-lm"]
+    let flags = ["-lm", "-ldl"]
     for line in split(c_text, "\n") {
         if starts_with(line, "/* gw-link: ") &&
             ends_with(line, " */") {

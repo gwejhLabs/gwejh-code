@@ -31,6 +31,9 @@
 #include <strings.h>
 #include <termios.h>
 #include <sched.h>
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 
 /* The runtime object is built -Os for size (tools/native.sh), which
  * leaves the append/concat/map/sum slow paths unoptimized. Mark just
@@ -1319,26 +1322,89 @@ static gc_arr https_err(const char *message) {
     gc_str s = gc_string(message, (gc_int)strlen(message));
     return gc_result_err(&s, GC_STR, NULL);
 }
-#ifdef GW_HAVE_OPENSSL
-/* OpenSSL API declared directly: libssl.so.3 is present on most
- * Linux installs even without the -dev headers. */
+#ifndef _WIN32
+/* OpenSSL is dlopened by soname at the first https call, never
+ * linked: an https program builds and starts on a machine with
+ * no libssl, and only the https call itself fails, with the
+ * clear err below. GW_LIBSSL, when set, names the one library
+ * to load (a bundled libssl beside the program); otherwise the
+ * usual runtime sonames are tried. This mirrors the dlopened
+ * loader in the self-hosted emitter
+ * (selfhost/emit/stmt-c-header-https.gw), error string included. */
 typedef struct ssl_ctx_st SSL_CTX;
 typedef struct ssl_st SSL;
 typedef struct ssl_method_st SSL_METHOD;
-__attribute__((weak)) const SSL_METHOD *TLS_client_method(void);
-__attribute__((weak)) SSL_CTX *SSL_CTX_new(const SSL_METHOD *);
-__attribute__((weak)) void SSL_CTX_free(SSL_CTX *);
-__attribute__((weak)) int SSL_CTX_set_default_verify_paths(SSL_CTX *);
-__attribute__((weak)) void SSL_CTX_set_verify(SSL_CTX *, int, void *);
-__attribute__((weak)) SSL *SSL_new(SSL_CTX *);
-__attribute__((weak)) void SSL_free(SSL *);
-__attribute__((weak)) int SSL_set_fd(SSL *, int);
-__attribute__((weak)) long SSL_ctrl(SSL *, int, long, void *);
-__attribute__((weak)) int SSL_set1_host(SSL *, const char *);
-__attribute__((weak)) int SSL_connect(SSL *);
-__attribute__((weak)) int SSL_read(SSL *, void *, int);
-__attribute__((weak)) int SSL_write(SSL *, const void *, int);
-__attribute__((weak)) int SSL_shutdown(SSL *);
+static const SSL_METHOD *(*TLS_client_method)(void);
+static SSL_CTX *(*SSL_CTX_new)(const SSL_METHOD *);
+static void (*SSL_CTX_free)(SSL_CTX *);
+static int (*SSL_CTX_set_default_verify_paths)(SSL_CTX *);
+static void (*SSL_CTX_set_verify)(SSL_CTX *, int, void *);
+static SSL *(*SSL_new)(SSL_CTX *);
+static void (*SSL_free)(SSL *);
+static int (*SSL_set_fd)(SSL *, int);
+static long (*SSL_ctrl)(SSL *, int, long, void *);
+static int (*SSL_set1_host)(SSL *, const char *);
+static int (*SSL_connect)(SSL *);
+static int (*SSL_read)(SSL *, void *, int);
+static int (*SSL_write)(SSL *, const void *, int);
+static int (*SSL_shutdown)(SSL *);
+static pthread_mutex_t gw_https_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int gw_https_loaded(void) {
+    return TLS_client_method && SSL_CTX_new && SSL_CTX_free &&
+        SSL_CTX_set_default_verify_paths && SSL_CTX_set_verify &&
+        SSL_new && SSL_free && SSL_set_fd && SSL_ctrl &&
+        SSL_set1_host && SSL_connect && SSL_read &&
+        SSL_write && SSL_shutdown;
+}
+static int gw_https_load(void) {
+    if (gw_https_loaded()) return 1;
+    pthread_mutex_lock(&gw_https_mutex);
+    if (!gw_https_loaded()) {
+        void *lib = NULL;
+        const char *env = getenv("GW_LIBSSL");
+        if (env && *env) {
+            lib = dlopen(env, RTLD_NOW | RTLD_GLOBAL);
+        } else {
+            const char *names[] = { "libssl.so.3", "libssl.so",
+                "libssl.so.1.1", "libssl.3.dylib", "libssl.dylib",
+                "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib",
+                "/usr/local/opt/openssl@3/lib/libssl.3.dylib", NULL };
+            for (int i = 0; names[i] && !lib; i++)
+                lib = dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);
+        }
+        if (lib) {
+            TLS_client_method = (const SSL_METHOD *(*)(void))
+                dlsym(lib, "TLS_client_method");
+            SSL_CTX_new = (SSL_CTX *(*)(const SSL_METHOD *))
+                dlsym(lib, "SSL_CTX_new");
+            SSL_CTX_free = (void (*)(SSL_CTX *))
+                dlsym(lib, "SSL_CTX_free");
+            SSL_CTX_set_default_verify_paths =
+                (int (*)(SSL_CTX *)) dlsym(lib,
+                    "SSL_CTX_set_default_verify_paths");
+            SSL_CTX_set_verify = (void (*)(SSL_CTX *, int, void *))
+                dlsym(lib, "SSL_CTX_set_verify");
+            SSL_new = (SSL *(*)(SSL_CTX *)) dlsym(lib, "SSL_new");
+            SSL_free = (void (*)(SSL *)) dlsym(lib, "SSL_free");
+            SSL_set_fd = (int (*)(SSL *, int))
+                dlsym(lib, "SSL_set_fd");
+            SSL_ctrl = (long (*)(SSL *, int, long, void *))
+                dlsym(lib, "SSL_ctrl");
+            SSL_set1_host = (int (*)(SSL *, const char *))
+                dlsym(lib, "SSL_set1_host");
+            SSL_connect = (int (*)(SSL *)) dlsym(lib, "SSL_connect");
+            SSL_read = (int (*)(SSL *, void *, int))
+                dlsym(lib, "SSL_read");
+            SSL_write = (int (*)(SSL *, const void *, int))
+                dlsym(lib, "SSL_write");
+            SSL_shutdown = (int (*)(SSL *))
+                dlsym(lib, "SSL_shutdown");
+        }
+    }
+    int ok = gw_https_loaded();
+    pthread_mutex_unlock(&gw_https_mutex);
+    return ok;
+}
 #define SSL_VERIFY_PEER 0x01
 #define SSL_CTRL_SET_TLSEXT_HOSTNAME 55
 #define TLSEXT_NAMETYPE_host_name 0
@@ -1348,15 +1414,8 @@ static int SSL_set_tlsext_host_name(SSL *ssl, const char *name) {
 }
 gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
                         gc_str body, gc_int timeout_ms, gc_int max_bytes) {
-    /* Weak OpenSSL symbols stay null when the program was
-     * linked without libssl (a manual cc of emit-c output);
-     * report that instead of calling through a null pointer. */
-    if (!TLS_client_method || !SSL_CTX_new || !SSL_CTX_free ||
-            !SSL_CTX_set_default_verify_paths || !SSL_CTX_set_verify ||
-            !SSL_new || !SSL_free || !SSL_set_fd || !SSL_ctrl ||
-            !SSL_set1_host || !SSL_connect || !SSL_read ||
-            !SSL_write || !SSL_shutdown)
-        return https_err("https needs libssl (OpenSSL) on the build machine");
+    if (!gw_https_load())
+        return https_err("https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl)");
     char *url_c = gc_cstr_alloc(url);
     char *method_c = gc_cstr_alloc(method);
     char *headers_c = gc_cstr_alloc(headers);
@@ -1515,7 +1574,7 @@ gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
                         gc_str body, gc_int timeout_ms, gc_int max_bytes) {
     (void)method; (void)url; (void)headers; (void)body;
     (void)timeout_ms; (void)max_bytes;
-    return https_err("https needs libssl (OpenSSL) on the build machine");
+    return https_err("https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl)");
 }
 #endif
 

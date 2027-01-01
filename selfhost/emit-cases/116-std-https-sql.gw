@@ -1,0 +1,21 @@
+// std:https + std:sql in one program: libssl and libsqlite3
+// are dlopened at the first call, never linked, so this case
+// agrees on both routes with or without the libraries --
+// sql_open answers ok and the query rows, or the clear
+// unavailable err. The https call fails validation before
+// any network use. The missing-library forms themselves are
+// pinned by selfhost/check-https-sql.sh (GW_LIBSSL /
+// GW_LIBSQLITE3 pointing nowhere).
+import "std:https"
+import "std:sql"
+
+let bad = https_get("http://localhost/", 1000, 1000)
+if ok text = bad { print("unexpected", text) } else { print(bad) }
+let opened = sql_open(":memory:")
+if ok db = opened {
+    print(db.exec("create table t (x text)"))
+    print(db.exec_params("insert into t values (?)", ["halo"]))
+    print(db.query("select x from t"))
+    db.close()
+    print("closed")
+} else { print(opened) }

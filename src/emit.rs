@@ -68,7 +68,13 @@ pub fn emit(
         ffi = true;
         c.extern_wrapper(decl);
         if let Some(lib) = &decl.lib {
-            if !libs.contains(lib) {
+            // std:sql's sqlite3 externs resolve through the
+            // dlopen shim in extern_wrapper, never a link flag:
+            // the program builds and starts without libsqlite3
+            // and sql_open answers a clear err instead.
+            if !(lib == "sqlite3" && sqlite_dlopen(decl))
+                && !libs.contains(lib)
+            {
                 libs.push(lib.clone());
             }
         }
@@ -1073,12 +1079,18 @@ impl<'a> Emitter<'a> {
         } else {
             params.join(", ")
         };
-        self.line(format!(
-            "{} {}({});",
-            self.c_abi_ret(&decl.ret),
-            decl.name,
-            params
-        ));
+        if decl.lib.as_deref() == Some("sqlite3")
+            && sqlite_dlopen(decl)
+        {
+            self.sqlite_shim(decl, &params);
+        } else {
+            self.line(format!(
+                "{} {}({});",
+                self.c_abi_ret(&decl.ret),
+                decl.name,
+                params
+            ));
+        }
         if decl.variadic {
             return; // called directly at call sites
         }
@@ -1192,6 +1204,100 @@ impl<'a> Emitter<'a> {
             self.line(dispose(free));
         }
         self.line(format!("return {out};"));
+        self.close();
+    }
+
+    /// The std:sql sqlite3 shim: dlopen libsqlite3 by runtime
+    /// soname (GW_LIBSQLITE3, when set, names the one library
+    /// to load, e.g. a bundled copy) instead of linking it.
+    /// A missing library returns the failure value the std:sql
+    /// source already handles -- sqlite3_open returns -1, which
+    /// sql_open maps to its clear unavailable err, the count/id
+    /// readers return 0, column_text a null pointer, other int
+    /// results 1
+    /// (SQLITE_ERROR) -- never exit(1). Mirrors the shim in
+    /// selfhost/emit/objects-ffi-callback-error.gw.
+    fn sqlite_shim(&mut self, decl: &ExternDecl, params: &str) {
+        let ret = self.c_abi_ret(&decl.ret);
+        let args: Vec<String> = (0..decl.args.len())
+            .map(|i| format!("gw_p{i}"))
+            .collect();
+        let named: Vec<String> = decl
+            .args
+            .iter()
+            .enumerate()
+            .map(|(i, (_, ty))| format!("{} gw_p{i}", self.c_abi_type(ty)))
+            .collect();
+        let named = if named.is_empty() {
+            "void".to_string()
+        } else {
+            named.join(", ")
+        };
+        let fail = match &decl.ret {
+            Type::Void => "return;".to_string(),
+            Type::Ptr(_) => "return 0;".to_string(),
+            Type::Str => "return \"\";".to_string(),
+            Type::Float => "return 0;".to_string(),
+            Type::Bool => "return 0;".to_string(),
+            _ if decl.name == "sqlite3_open" => "return -1;".to_string(),
+            _ if decl.name == "sqlite3_column_count"
+                || decl.name == "sqlite3_bind_parameter_count"
+                || decl.name == "sqlite3_last_insert_rowid" =>
+            {
+                "return 0;".to_string()
+            }
+            _ => "return 1;".to_string(),
+        };
+        let call = format!("real({})", args.join(", "));
+        let tail = if decl.ret == Type::Void {
+            format!("{call};")
+        } else {
+            format!("return {call};")
+        };
+        self.line("char *getenv(const char *);".to_string());
+        self.line("void *dlopen(const char *, int);".to_string());
+        self.line("void *dlsym(void *, const char *);".to_string());
+        self.open(format!("static {ret} {}({named})", decl.name));
+        self.line(format!(
+            "static {ret} (*real)({params}) = 0;"
+        ));
+        self.open("if (!real)".to_string());
+        self.line("#ifndef _WIN32".to_string());
+        self.line("void *gw_h = 0;".to_string());
+        self.line(
+            "const char *gw_env = getenv(\"GW_LIBSQLITE3\");"
+                .to_string(),
+        );
+        self.open("if (gw_env && *gw_env)".to_string());
+        // 2 is RTLD_NOW on Linux, macOS, and musl; the
+        // generated C has no headers to take the macro from.
+        self.line("gw_h = dlopen(gw_env, 2);".to_string());
+        self.close();
+        self.open("else".to_string());
+        self.line(
+            "const char *gw_names[] = { \"libsqlite3.so.0\", \
+             \"libsqlite3.so\", \"libsqlite3.0.dylib\", \
+             \"libsqlite3.dylib\", \
+             \"/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib\", \
+             \"/usr/local/opt/sqlite/lib/libsqlite3.dylib\", 0 };"
+                .to_string(),
+        );
+        self.open("for (int gw_i = 0; gw_names[gw_i] && !gw_h; gw_i++)".to_string());
+        self.line("gw_h = dlopen(gw_names[gw_i], 2);".to_string());
+        self.close();
+        self.close();
+        self.open("if (gw_h)".to_string());
+        self.line(format!(
+            "real = ({ret} (*)({params}))dlsym(gw_h, \"{}\");",
+            decl.name
+        ));
+        self.close();
+        self.line("#endif".to_string());
+        self.open("if (!real)".to_string());
+        self.line(fail);
+        self.close();
+        self.close();
+        self.line(tail);
         self.close();
     }
 
@@ -3636,4 +3742,26 @@ impl<'a> Emitter<'a> {
             _ => unreachable!("unknown builtin {name}"),
         }
     }
+}
+
+/// Whether an extern resolves through the sqlite3 dlopen shim:
+/// fixed arity and only scalar/pointer/string/fn types, which
+/// the shim signature can spell. Record-typed or variadic
+/// sqlite3 externs keep the direct prototype and link flag.
+fn sqlite_dlopen(decl: &ExternDecl) -> bool {
+    fn simple(ty: &Type) -> bool {
+        matches!(
+            ty,
+            Type::Int
+                | Type::Float
+                | Type::Bool
+                | Type::Str
+                | Type::Ptr(_)
+                | Type::Void
+                | Type::Func(..)
+        )
+    }
+    !decl.variadic
+        && simple(&decl.ret)
+        && decl.args.iter().all(|(_, ty)| simple(ty))
 }

@@ -1412,11 +1412,15 @@ fn gwc_backend(static_link: bool) -> GwcBackend {
 // The musl stubs (libm/libpthread/libdl/...) are empty
 // archives over libc, so those link; any other -lNAME is an
 // extern library the payload does not carry. The sqlite3
-// extern route dlopens libsqlite3 at runtime, which also
-// cannot work in a static musl binary, so it falls back
-// too instead of building a program that fails at runtime.
-// The marker is split so this file's own emitted C, which
-// carries the literal, does not match itself.
+// extern route dlopens libsqlite3 at runtime and an
+// https_request call dlopens libssl, neither of which can
+// work in a static musl binary, so both fall back too
+// instead of building a program whose https/sql calls can
+// only err. The markers are split so this file's own
+// emitted C, which carries the literals, does not match
+// itself; the https marker is the call-site comment both
+// emitters write, so the always-included https header in
+// a program that never calls it does not decline.
 fn gwc_payload_unsupported_lib(flags: [str],
 c_text: str) -> str {
     for flag in flags {
@@ -1429,6 +1433,10 @@ c_text: str) -> str {
     if count_substr(c_text,
         "dlopen(\"" + "libsqlite3.so") > 0 {
         return "-lsqlite3 via dlopen"
+    }
+    if count_substr(c_text,
+        "gw_https_request /*" + "gw-https*/") > 0 {
+        return "-lssl via dlopen"
     }
     return ""
 }

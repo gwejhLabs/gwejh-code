@@ -396,7 +396,7 @@ print(seen.has("628"), seen.size(), seen.del("628"))
 
 | Function | Description |
 | --- | --- |
-| `https_get(url: str, timeout_ms: int, max_bytes: int) -> str!` | GET an `https://` URL through the native OpenSSL client linked into the program. Certificate and hostname verification are always on; there is deliberately no insecure option. `timeout_ms` must be `1..120000`, `max_bytes` `1..67108864`; failures come back as `err`. Programs using HTTPS link `libssl.so.3`/`libcrypto.so.3`; other programs stay static. |
+| `https_get(url: str, timeout_ms: int, max_bytes: int) -> str!` | GET an `https://` URL through the native OpenSSL client; `libssl` is dlopened at the first call, never linked. Certificate and hostname verification are always on; there is deliberately no insecure option. `timeout_ms` must be `1..120000`, `max_bytes` `1..67108864`; failures come back as `err`. A missing `libssl` is `err("https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl)")`; `GW_LIBSSL`, when set, names the one library to load. |
 
 ### `std:db` — persistent JSON key-value file
 
@@ -458,8 +458,12 @@ connections.
 
 ### `std:sql` — SQLite
 
-`sql_open(path) -> SqlDb!` through system libsqlite3 (programs using
-it link libsqlite3). `exec(sql) -> bool`, `query(sql) -> [[str]]`,
+`sql_open(path) -> SqlDb!` through libsqlite3, dlopened by runtime
+soname at the first call and never linked (`GW_LIBSQLITE3`, when
+set, names the one library to load, e.g. a bundled copy). A missing
+library is `err("sql unavailable: libsqlite3 not found (install
+SQLite or set GW_LIBSQLITE3 to a bundled libsqlite3)")`, never a
+process exit. `exec(sql) -> bool`, `query(sql) -> [[str]]`,
 `close()`.
 
 ### `std:ui` — terminal UI

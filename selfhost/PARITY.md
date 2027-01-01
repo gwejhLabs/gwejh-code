@@ -132,6 +132,38 @@ make seed-check, sh selfhost/check-seed-xplat.sh, and
 make seed-no-cc-check all pass. Suites not rerun for
 this release keep their earlier measurements below.
 
+Lane gw200-httpssql (2027-01-01, base c2762b1, the
+1.9.9 release): https and std:sql link no system library
+on either native route. The Rust runtime dlopens libssl
+by soname at the first https call (it previously linked
+libssl.so.3/libcrypto.so.3 with --no-as-needed, so an
+https program would not start without them) and the Rust
+emitter resolves sqlite3 externs through a dlopen shim
+(it previously linked -lsqlite3), matching the self-hosted
+emitter. GW_LIBSSL / GW_LIBSQLITE3, when set, name the one
+library to load, so a bundled copy beside the program
+works without a system install; otherwise the usual
+runtime sonames are tried (libssl.so.3/.so/.so.1.1 and
+dylibs, libsqlite3.so.0/.so and dylibs). A missing library
+is a clear err on every route, never a link/startup
+failure or the sqlite shim exit(1) it replaces:
+https err("https unavailable: libssl not found ..."),
+sql_open err("sql unavailable: libsqlite3 not found ...")
+(sqlite3_open shim -1), and the Wasm stubs keep the same
+err shape (https/sql unavailable in the Wasm host). gwc
+now also declines the static payload for an https call
+(the /*gw-https*/ call-site marker), like sqlite, instead
+of building a program whose https can only err. No
+OpenSSL/SQLite code is bundled; the dependency is runtime
+only and optional. Verified: sh selfhost/check-https-sql.sh
+passes (both routes missing-library err forms byte-equal,
+no libssl/libcrypto/libsqlite3 DT_NEEDED, bundled-copy
+load via the env vars), the local-CA TLS fixture answers
+verified https on both routes, emit case
+116-std-https-sql agrees, the Wasm std stub prints the new
+sql form, and the cli https/sql fallback + sql tests pass.
+Full suites and the seed refresh stay with integration.
+
 Lane gw199-emitspawn (2027-01-01, base `8da0fe7`, the
 1.9.7 release; lane commit only, not merged, not released,
 seed not refreshed): the self-hosted C emitter now spawns a

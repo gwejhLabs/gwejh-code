@@ -3,7 +3,7 @@ import "std:https"
 import "std:ai"
 // The host-stub paths: std:sql has no sqlite3 service in
 // the Wasm host and https has no TLS service, so both
-// answer their native error forms. Checked against the
+// answer their clear unavailable err forms. Checked against the
 // expected output in check-wasm.sh (gw run would open a
 // real database and reach a real network).
 // Prints are single-argument.

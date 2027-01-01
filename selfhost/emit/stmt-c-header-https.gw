@@ -13,9 +13,11 @@ fn c_header_https() -> str {
         " * hostname verification are always on, there is deliberately\n" +
         " * no insecure option, and the error strings match. OpenSSL is\n" +
         " * dlopened by soname (like the std:sql sqlite3 shim) so the\n" +
-        " * emitted C needs no -lssl linker symlink; a machine without\n" +
-        " * libssl gets the same error the native build without OpenSSL\n" +
-        " * returns. SSL_CTX_set_default_verify_paths honors the\n" +
+        " * emitted C links no libssl and starts without one; only\n" +
+        " * the https call fails, with the same clear err the native\n" +
+        " * runtime returns. GW_LIBSSL, when set, names the one\n" +
+        " * library to load (a bundled libssl).\n" +
+        " * SSL_CTX_set_default_verify_paths honors the\n" +
         " * SSL_CERT_FILE / SSL_CERT_DIR environment, which the parity\n" +
         " * harness uses for its local TLS fixture. */\n" +
         "typedef struct gw_ssl_ctx_st GwSslCtx;\n" +
@@ -37,7 +39,7 @@ fn c_header_https() -> str {
         "    (void)method; (void)url; (void)headers; (void)body;\n" +
         "    (void)timeout_ms; (void)max_bytes;\n" +
         "    return gw_https_err(\n" +
-        "        \"https needs libssl (OpenSSL) on the build machine\");\n"
+        "        \"https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl)\");\n"
     out = out +
         "#else\n" +
         "    char host[256];\n" +
@@ -75,12 +77,19 @@ fn c_header_https() -> str {
         "    static int (*p_write)(GwSsl *, const void *, int) = NULL;\n" +
         "    static int (*p_shutdown)(GwSsl *) = NULL;\n" +
         "    if (!lib) {\n" +
-        "        const char *names[] = { \"libssl.so.3\", \"libssl.so\",\n" +
-        "            \"libssl.3.dylib\", \"libssl.dylib\",\n" +
-        "            \"/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib\",\n" +
-        "            \"/usr/local/opt/openssl@3/lib/libssl.3.dylib\", NULL };\n" +
-        "        for (int i = 0; names[i] && !lib; i++)\n" +
-        "            lib = dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);\n" +
+        "        const char *env = getenv(\"GW_LIBSSL\");\n" +
+        "        if (env && *env) {\n" +
+        "            lib = dlopen(env, RTLD_NOW | RTLD_GLOBAL);\n" +
+        "        } else {\n" +
+        "            const char *names[] = { \"libssl.so.3\",\n" +
+        "                \"libssl.so\", \"libssl.so.1.1\",\n" +
+        "                \"libssl.3.dylib\", \"libssl.dylib\",\n" +
+        "                \"/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib\",\n" +
+        "                \"/usr/local/opt/openssl@3/lib/libssl.3.dylib\",\n" +
+        "                NULL };\n" +
+        "            for (int i = 0; names[i] && !lib; i++)\n" +
+        "                lib = dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);\n" +
+        "        }\n" +
         "        if (lib) {\n" +
         "            p_method = (const GwSslMethod *(*)(void))\n" +
         "                gw_https_sym(lib, \"TLS_client_method\");\n" +
@@ -118,7 +127,7 @@ fn c_header_https() -> str {
         "            !p_ctrl || !p_set1_host || !p_connect || !p_read ||\n" +
         "            !p_write || !p_shutdown)\n" +
         "        return gw_https_err(\n" +
-        "            \"https needs libssl (OpenSSL) on the build machine\");\n" +
+        "            \"https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl)\");\n" +
         "    char port_text[16];\n" +
         "    snprintf(port_text, sizeof(port_text), \"%d\", port);\n" +
         "    struct addrinfo hints, *addrs = NULL;\n" +

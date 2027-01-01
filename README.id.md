@@ -56,8 +56,13 @@ sebenarnya:
 | macOS arm64 | dinamis | ya | ya, lewat `cc` sistem (Xcode Command Line Tools, `xcode-select --install`) | executable dinamis biasa |
 | Windows x86-64 | dinamis | ya | belum — galat `E_BUILD` yang jelas | — |
 
-Di macOS, program HTTPS juga butuh OpenSSL (`brew install openssl@3`);
-di Linux program itu menautkan `libssl.so.3` sistem. Build Linux
+Program HTTPS dan `std:sql` tidak menautkan OpenSSL maupun SQLite:
+`libssl`/`libsqlite3` di-dlopen pada panggilan pertama, jadi
+program tetap ter-build dan jalan tanpa keduanya dan hanya
+panggilan itu yang mengembalikan `err` jelas yang menyebut
+library yang hilang. Pasang OpenSSL (`brew install openssl@3`
+di macOS) / SQLite, atau arahkan `GW_LIBSSL` / `GW_LIBSQLITE3`
+ke salinan yang dibundel. Build Linux
 arm64, macOS, dan Windows masih baru: CI membangun dan
 men-smoke-test-nya di tiap perubahan dan mengunggah tiap binary
 sebagai artefak CI hanya sesudah smoke-nya lolos, tetapi Linux
@@ -276,9 +281,11 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   dengan satu objek hidup dipertahankan utuh, jadi fragmentasi
   dibatasi ukuran blok, bukan ukuran objek. `arena_mark` /
   `arena_reset` tetap jalan untuk iterasi loop.
-- `std:http` hanya HTTP polos. `std:https` klien OpenSSL native;
-  program yang memakainya menautkan `libssl.so.3`, program lain
-  tetap statis.
+- `std:http` hanya HTTP polos. `std:https` klien OpenSSL native
+  yang men-dlopen `libssl` pada panggilan pertama (`GW_LIBSSL`
+  menyebut salinan bundel); tidak ada yang ditautkan, dan
+  library yang hilang menjadi `err` jelas, sama seperti
+  `std:sql` dan `libsqlite3` (`GW_LIBSQLITE3`).
 - Callback FFI menangkap lewat pool 32 slot trampoline per
   parameter extern, jadi panggilan bersarang atau bersamaan ke
   extern yang sama masing-masing menjaga closure-nya sendiri.

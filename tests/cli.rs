@@ -1987,6 +1987,36 @@ fn stdlib_sql_params_and_transaction() {
 }
 
 #[test]
+fn https_sql_missing_library_is_clear_err_not_exit() {
+    // libssl/libsqlite3 are dlopened at the first call, never
+    // linked: with GW_LIBSSL/GW_LIBSQLITE3 naming a library
+    // that does not exist, the program still builds, starts,
+    // and answers the clear unavailable err forms (the Wasm
+    // stub answers the same shape), instead of failing to
+    // link, failing to start, or exiting from the shim.
+    let project = Project::new(
+        "import \"std:https\"\n\
+         import \"std:sql\"\n\
+         print(https_get(\"https://example.com/\", 1000, 1000))\n\
+         print(sql_open(\":memory:\"))\n\
+         print(\"alive\")",
+    );
+    let out = execute(
+        project
+            .gw("run")
+            .env("GW_LIBSSL", "/nonexistent/libssl.so")
+            .env("GW_LIBSQLITE3", "/nonexistent/libsqlite3.so"),
+        true,
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "err(https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl))\n\
+         err(sql unavailable: libsqlite3 not found (install SQLite or set GW_LIBSQLITE3 to a bundled libsqlite3))\n\
+         alive\n"
+    );
+}
+
+#[test]
 fn stdlib_ui_uuid_base32_jsonpath() {
     let out = run(
         "import \"std:ui\"\nimport \"std:uuid\"\nimport \"std:base32\"\nimport \"std:jsonpath\"\n\

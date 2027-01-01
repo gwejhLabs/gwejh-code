@@ -1856,8 +1856,9 @@ fn ws_serve(port: int, handler: fn(str) -> str, max_messages: int) -> int {
 "##;
 
 const STD_SQL: &str = r##"
-// SQLite through the system libsqlite3 (FFI). Programs using std:sql
-// link libsqlite3; other programs stay static.
+// SQLite through libsqlite3 (FFI), dlopened at runtime by soname
+// (GW_LIBSQLITE3 names a bundled copy); nothing is linked, and a
+// missing library makes sql_open return a clear err.
 extern "sqlite3" fn sqlite3_open(filename: str, db: ptr) -> int
 extern "sqlite3" fn sqlite3_exec(db: ptr, sql: str, callback: ptr, arg: ptr, errmsg: ptr) -> int
 extern "sqlite3" fn sqlite3_close(db: ptr) -> int
@@ -1952,6 +1953,7 @@ record SqlDb {
 fn sql_open(path: str) -> SqlDb! {
     let box = ptr_alloc(8)
     let rc = sqlite3_open(path, box)
+    if rc == -1 { ptr_free(box) return err("sql unavailable: libsqlite3 not found (install SQLite or set GW_LIBSQLITE3 to a bundled libsqlite3)") }
     if rc != 0 { ptr_free(box) return err("sqlite open failed") }
     let handle = ptr_read_ptr(box, 0)
     ptr_free(box)

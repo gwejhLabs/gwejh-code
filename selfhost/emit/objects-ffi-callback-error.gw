@@ -408,12 +408,13 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
     fn_params[name] = join(param_types, ";")
     externs[name] = variadic ? "variadic" : "fixed"
     let out = ""
-    // std:sql links the system libsqlite3. The runtime soname
-    // (libsqlite3.so.0) is present wherever SQLite runs, but
-    // the -lsqlite3 linker symlink needs the -dev package, so
-    // sqlite3 externs resolve through dlopen below instead of
-    // a gw-link marker (the native TinyCC route also resolves
-    // the soname). Other libraries keep the marker.
+    // std:sql dlopens libsqlite3 by runtime soname instead of
+    // linking it: no -lsqlite3 marker, the program builds and
+    // starts without the library, and a missing one returns
+    // the failure value below (sqlite3_open -1, which sql_open
+    // maps to its clear unavailable err) instead of exit(1).
+    // GW_LIBSQLITE3, when set, names the one library to load
+    // (a bundled copy). Other libraries keep the marker.
     let dlopen_sqlite = lib == "sqlite3" && !variadic
     if lib != "" && lib != "c" && lib != "m" && !dlopen_sqlite {
         out = out + "/* gw-link: " + lib + " */\n"
@@ -447,18 +448,56 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
             join(shim_params, ", ")
         let fn_ptr = abi_type(ret, true, ctx) + " (*)(" +
             proto_params + ")"
+        // The missing-library failure value, mirroring the
+        // Rust emitter shim: -1 for sqlite3_open (sql_open
+        // turns it into the clear unavailable err), 0 for the
+        // count/id readers, NULL/"" for pointer/string, 1
+        // (SQLITE_ERROR) for other int results. A record
+        // result has no failure value to spell, so it keeps
+        // the old clear exit; std:sql has none.
+        let gw_fail_value = ""
+        if ret == "void" { gw_fail_value = "return;" }
+        else if ret == "ptr" { gw_fail_value = "return NULL;" }
+        else if ret == "str" { gw_fail_value = "return \"\";" }
+        else if ret == "float" || ret == "bool" {
+            gw_fail_value = "return 0;"
+        } else if ret == "int" {
+            gw_fail_value = name == "sqlite3_open" ? "return -1;" :
+                (name == "sqlite3_column_count" ||
+                    name == "sqlite3_bind_parameter_count" ||
+                    name == "sqlite3_last_insert_rowid") ?
+                    "return 0;" : "return 1;"
+        }
+        let gw_fail_stmt = gw_fail_value != "" ? "            " + gw_fail_value + "\n" :
+            "            fprintf(stderr, \"cannot load " +
+            "libsqlite3\\n\"); exit(1);\n"
         out = out + "static __attribute__((unused)) " +
             abi_type(ret, true, ctx) + " gw_ffi_" + name + "(" +
             shim_sig + ") {\n" +
             "    static " + abi_type(ret, true, ctx) +
             " (*real)(" + proto_params + ") = NULL;\n" +
             "    if (!real) {\n" +
-            "        void *h = dlopen(\"libsqlite3.so.0\", RTLD_NOW);\n" +
-            "        if (!h) h = dlopen(\"libsqlite3.so\", RTLD_NOW);\n" +
+            "#ifndef _WIN32\n" +
+            "        void *h = NULL;\n" +
+            "        const char *gw_env = getenv(\"GW_LIBSQLITE3\");\n" +
+            "        if (gw_env && *gw_env) {\n" +
+            "            h = dlopen(gw_env, RTLD_NOW);\n" +
+            "        } else {\n" +
+            "            const char *gw_names[] = {" +
+            " \"libsqlite3.so.0\", \"libsqlite3.so\"," +
+            " \"libsqlite3.0.dylib\", \"libsqlite3.dylib\"," +
+            " \"/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib\"," +
+            " \"/usr/local/opt/sqlite/lib/libsqlite3.dylib\"," +
+            " NULL };\n" +
+            "            for (int gw_i = 0;" +
+            " gw_names[gw_i] && !h; gw_i++)\n" +
+            "                h = dlopen(gw_names[gw_i], RTLD_NOW);\n" +
+            "        }\n" +
             "        if (h) real = (" + fn_ptr + ")dlsym(h, \"" +
             name + "\");\n" +
-            "        if (!real) { fprintf(stderr, \"cannot load " +
-            "libsqlite3\\n\"); exit(1); }\n" +
+            "#endif\n" +
+            "        if (!real) {\n" + gw_fail_stmt +
+            "        }\n" +
             "    }\n" +
             (ret == "void" ? "    real(" : "    return real(") +
             join(shim_args, ", ") + ");\n}\n"

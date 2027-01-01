@@ -137,24 +137,20 @@ impl Scratch {
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         {
             let _ = ffi;
-            let mut all_libs: Vec<String> = libs.to_vec();
-            if https {
-                all_libs.push("ssl".into());
-                all_libs.push("crypto".into());
-            }
-            let exe = self.compile_cc(source, &all_libs, release, https)?;
+            // https dlopens libssl at runtime (runtime/gw.c);
+            // nothing OpenSSL is linked, so the program builds
+            // and starts without it and only the https call errs.
+            let exe = self.compile_cc(source, libs, release, https)?;
             if let Some(cached) = &cache { store_cache(cached, &exe); }
             return Ok(exe);
         }
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         {
             if ffi || https {
-                let mut all_libs: Vec<String> = libs.to_vec();
-                if https {
-                    all_libs.push(":libssl.so.3".into());
-                    all_libs.push(":libcrypto.so.3".into());
-                }
-                let exe = self.compile_cc(source, &all_libs, release, https)?;
+                // The cc route is still required (the static
+                // TinyCC/musl payload cannot dlopen), but no
+                // libssl/libcrypto is linked: https dlopens it.
+                let exe = self.compile_cc(source, libs, release, https)?;
                 if let Some(cached) = &cache { store_cache(cached, &exe); }
                 return Ok(exe);
             }
@@ -225,28 +221,17 @@ impl Scratch {
         cmd.arg("-Wl,--gc-sections");
         #[cfg(target_os = "macos")]
         cmd.arg("-Wl,-dead_strip");
-        if https {
-            cmd.arg("-DGW_HAVE_OPENSSL");
-        }
+        let _ = https;
         cmd.arg(&input).arg(&runtime).arg("-o").arg(&exe);
-        // The OpenSSL declarations in runtime/gw.c are weak, so
-        // a plain -l:libssl.so.3 does not count as needed and
-        // GNU ld --as-needed (the distro default) drops the
-        // library, leaving null weak symbols that segfault on
-        // the first https call. Keep the https libraries.
-        #[cfg(target_os = "linux")]
-        if https {
-            cmd.arg("-Wl,--no-as-needed");
-        }
         for lib in libs {
             cmd.arg(lib_arg(lib));
         }
-        #[cfg(target_os = "linux")]
-        if https {
-            cmd.arg("-Wl,--as-needed");
-        }
-        // The runtime itself uses libm (fmod, isnan) under glibc.
+        // The runtime itself uses libm (fmod, isnan) under glibc,
+        // and dlopen/dlsym (the https and std:sql loaders) live
+        // in libdl before glibc 2.34.
         cmd.arg("-lm");
+        #[cfg(target_os = "linux")]
+        cmd.arg("-ldl");
         #[cfg(target_os = "macos")]
         let cc_hint = " (install Xcode Command Line Tools: xcode-select --install, or set CC)";
         #[cfg(not(target_os = "macos"))]
@@ -267,7 +252,7 @@ impl Scratch {
 /// libSDL2.dylib); a machine with only the runtime library can
 /// still link by path, and the binary records the library's own
 /// SONAME/install name either way. A leading `:` is GNU ld's
-/// exact-soname syntax (`-l:libssl.so.3`) and passes through.
+/// exact-soname syntax (`-l:libfoo.so.3`) and passes through.
 #[cfg(unix)]
 fn lib_arg(name: &str) -> OsString {
     if name.starts_with(':') {
@@ -539,7 +524,7 @@ fn cache_path(source: &str, release: bool, libs: &[String], ffi: bool) -> Option
     // link-flag fix must not reuse a cached executable.
     h = fnv(RUNTIME_C.as_bytes(), h);
     h = fnv(RUNTIME_H.as_bytes(), h);
-    h = fnv(b"https-no-as-needed-1", h);
+    h = fnv(b"https-sql-dlopen-1", h);
     h = fnv(&[release as u8, ffi as u8], h);
     for l in libs { h = fnv(l.as_bytes(), h); }
     Some(dir.join(format!("{h:032x}-{}", source.len())))

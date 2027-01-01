@@ -905,8 +905,9 @@ fn std_source_heap() -> str {
 
 fn std_source_sql() -> str {
     let out = "\n" +
-        "// SQLite through the system libsqlite3 (FFI). Programs using std:sql\n" +
-        "// link libsqlite3; other programs stay static.\n" +
+        "// SQLite through libsqlite3 (FFI), dlopened at runtime by soname\n" +
+        "// (GW_LIBSQLITE3 names a bundled copy); nothing is linked, and a\n" +
+        "// missing library makes sql_open return a clear err.\n" +
         "extern \"sqlite3\" fn sqlite3_open(filename: str, db: ptr) -> int\n" +
         "extern \"sqlite3\" fn sqlite3_exec(db: ptr, sql: str, callback: ptr, arg: ptr, errmsg: ptr) -> int\n" +
         "extern \"sqlite3\" fn sqlite3_close(db: ptr) -> int\n" +
@@ -1001,6 +1002,7 @@ fn std_source_sql() -> str {
         "fn sql_open(path: str) -> SqlDb! {\n" +
         "    let box = ptr_alloc(8)\n" +
         "    let rc = sqlite3_open(path, box)\n" +
+        "    if rc == -1 { ptr_free(box) return err(\"sql unavailable: libsqlite3 not found (install SQLite or set GW_LIBSQLITE3 to a bundled libsqlite3)\") }\n" +
         "    if rc != 0 { ptr_free(box) return err(\"sqlite open failed\") }\n" +
         "    let handle = ptr_read_ptr(box, 0)\n" +
         "    ptr_free(box)\n" +

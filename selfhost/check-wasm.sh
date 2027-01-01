@@ -230,7 +230,7 @@ timeout 60 python3 selfhost/wat-run.py \
     > "$work/stub.ours.out" 2> "$work/stub-run.err" \
     || { cat "$work/stub-run.err" >&2
          fail "self-hosted WAT for $stub_f does not assemble/run"; }
-printf '%s\n' 'err(sqlite open failed)' 'false' '[]' \
+printf '%s\n' 'err(sql unavailable: sqlite3 is not available in the Wasm host)' 'false' '[]' \
     'false' '[]' 'false' 'false' '0' 'closed' \
     'err(https is not available in the Wasm host)' \
     'true' \

@@ -54,8 +54,12 @@ is not equal on every platform yet — this table is the honest state:
 | macOS arm64 | dynamic | yes | yes, via the system `cc` (Xcode Command Line Tools, `xcode-select --install`) | normal dynamic executable |
 | Windows x86-64 | dynamic | yes | not yet — clear `E_BUILD` error | — |
 
-On macOS, HTTPS programs additionally need OpenSSL (`brew install
-openssl@3`); on Linux they link the system `libssl.so.3`. The Linux
+HTTPS and `std:sql` programs link neither OpenSSL nor SQLite:
+`libssl`/`libsqlite3` are dlopened at the first call, so the
+program builds and starts without them and only that call returns
+a clear `err` naming the missing library. Install OpenSSL
+(`brew install openssl@3` on macOS) / SQLite, or point
+`GW_LIBSSL` / `GW_LIBSQLITE3` at a bundled copy. The Linux
 arm64, macOS, and Windows builds are new: CI builds and smoke-tests
 them on every change and uploads each binary as a CI artifact only
 after its smoke passes, but Linux x86-64 remains the reference
@@ -321,8 +325,11 @@ stated plainly so you can decide whether the language fits your program.
   live object is retained whole, so fragmentation is bounded by block
   size, not object size. `arena_mark` / `arena_reset` still work for
   loop iterations.
-- `std:http` is plain HTTP. `std:https` is a native OpenSSL client;
-  programs using it link `libssl.so.3`, other programs stay static.
+- `std:http` is plain HTTP. `std:https` is a native OpenSSL client
+  that dlopens `libssl` at the first call (`GW_LIBSSL` names a
+  bundled copy); nothing is linked, and a missing library is a
+  clear `err`, as with `std:sql` and `libsqlite3`
+  (`GW_LIBSQLITE3`).
 - FFI callbacks capture through a pool of 32 trampoline slots
   per extern parameter, so nested or concurrent calls to the
   same extern each keep their own closure. A callback that

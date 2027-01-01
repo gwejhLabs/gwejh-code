@@ -1,5 +1,6 @@
 // Native HTTPS through OpenSSL (not curl): the certificate and hostname
-// are always verified. A program using https links libssl.
+// are always verified. libssl is dlopened at the first call,
+// never linked; GW_LIBSSL names a bundled copy.
 import "std:https"
 let page = https_get("https://example.com/", 10000, 100000)
 if ok text = page {

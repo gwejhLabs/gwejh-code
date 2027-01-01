@@ -121,8 +121,9 @@ fn wasm_std_source_sql() -> str {
     let out = ""
     out += "\n" +
         "// SQLite is not available in the Wasm host: sql_open\n" +
-        "// answers the native open-failure err and every\n" +
-        "// method its native failure value.\n" +
+        "// answers the clear unavailable err (the native\n" +
+        "// missing-libsqlite3 form) and every method its\n" +
+        "// native failure value.\n" +
         "record SqlDb {\n" +
         "    handle: ptr,\n" +
         "    fn exec(sql: str) -> bool { return false }\n" +
@@ -146,7 +147,7 @@ fn wasm_std_source_sql() -> str {
         "    fn close() { }\n" +
         "}\n" +
         "fn sql_open(path: str) -> SqlDb! {\n" +
-        "    return err(\"sqlite open failed\")\n" +
+        "    return err(\"sql unavailable: sqlite3 is not available in the Wasm host\")\n" +
         "}\n"
     return out
 }
