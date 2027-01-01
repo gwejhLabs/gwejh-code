@@ -80,7 +80,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     if name == "ok" || name == "err" {
         need_args(name, node, 1)
         let ty = is_result_type(want) ? want :
-            name == "ok" ? inferred_result_type(node, ctx) : ""
+            name == "ok" ? inferred_result_type(node, ctx) :
+            inferred_err_result_type(node, ctx)
         if !is_result_type(ty) {
             return emit_fail(name + "() needs result context")
         }
@@ -611,6 +612,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if is_any_optional_type(ty, ctx) || is_result_type(ty) ||
             is_tuple_type(ty) || is_array_type(ty) ||
             is_map_type(ty) || is_fn_type(ty) ||
+            is_future_type(ty) || is_channel_type(ty) ||
             is_object_type(ty, ctx) {
             if !supported_type(ty, ctx) {
                 return emit_fail("str() for type " + ty)

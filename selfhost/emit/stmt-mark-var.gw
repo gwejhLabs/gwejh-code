@@ -512,15 +512,15 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
             node_type(value, ctx)
         if kind == "ok" { kind = inferred_result_type(value, ctx) }
         if kind == "err" {
-            return emit_fail("err() needs an annotation result, e.g.. let " +
+            return emit_fail("err() needs an annotation result, e.g. let " +
                 name + ": int! = err(\"gagal\")")
         }
         register_type(ctx, kind)
         if kind == "none" {
-            return emit_fail("none needs an annotation, e.g.. let " + name + ": str? = none")
+            return emit_fail("none needs an annotation, e.g. let " + name + ": str? = none")
         }
         if kind == "[]" {
-            return emit_fail("empty array needs an annotation, e.g.. let " +
+            return emit_fail("empty array needs an annotation, e.g. let " +
                 name + ": [int] = []")
         }
         if kind == "{}" {
@@ -679,7 +679,8 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
             if ctx.ret_type != "void" && ctx.ret_type != "" {
                 return emit_fail("return empty in function " + ctx.ret_type)
             }
-            return emit_leave_tries(ctx, 0) + "return;\n"
+            return emit_leave_tries(ctx, 0) +
+                (ctx.in_function ? "gw_leave(); " : "") + "return;\n"
         }
         if ctx.ret_type == "void" || ctx.ret_type == "" {
             return emit_fail("return bernilai in function void")
@@ -695,7 +696,9 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
         let emitted = emit_expr_want(node.kids[0], ctx, ctx.ret_type)
         let tmp = fresh(ctx, "ret")
         return "{ " + decl_of(ctx.ret_type, tmp, ctx) + " = " + emitted +
-            ";\n" + emit_leave_tries(ctx, 0) + "return " + tmp +
+            ";\n" + emit_leave_tries(ctx, 0) +
+            (ctx.in_function ? "gw_leave(); " : "") +
+            "return " + tmp +
             "; }\n"
     }
     if node.kind == "expr" {

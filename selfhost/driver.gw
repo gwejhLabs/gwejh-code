@@ -242,7 +242,7 @@ fail_note: str, display_out: str) -> int {
     // gw-link marked extern libraries.
     let cc = env("CC")
     if cc == "" { cc = "cc" }
-    let cc_args = [cc, "-o", bin_path, c_path]
+    let cc_args = [cc, "-w", "-o", bin_path, c_path]
     for flag in link_flags(emitted[1]) {
         cc_args = append(cc_args, flag)
     }

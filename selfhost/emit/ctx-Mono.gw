@@ -46,6 +46,7 @@ record EmitCtx {
     shared: {str: int},
     enums: {str: str},
     ret_type: str,
+    in_function: bool,
     counter: {str: int},
     subst: {str: str},
     mono: Mono,
@@ -101,6 +102,7 @@ fn clone_ctx(base: EmitCtx) -> EmitCtx {
         lambda_nodes: base.lambda_nodes, extra: base.extra,
         shared: base.shared, enums: base.enums,
         ret_type: base.ret_type,
+        in_function: base.in_function,
         counter: base.counter, subst: base.subst, mono: base.mono,
         records: base.records, defaults: base.defaults,
         fn_defaults: base.fn_defaults, var_expr: base.var_expr,
@@ -149,6 +151,7 @@ fn fresh_fn_ctx(base: EmitCtx, scope: str) -> EmitCtx {
     ctx.grow_strs = {}
     ctx.fn_has_try = false
     ctx.ret_type = "void"
+    ctx.in_function = false
     for name in boxed_names_for(base.info, scope) {
         ctx.boxed[name] = true
     }

@@ -307,6 +307,73 @@ is quadratic in time and memory where the native
 growable append is linear; the seed is stale for these
 sources by design in this lane (make seed-plain fails
 its fixed-point step), so a merge must refresh it.
+Lane gw206-fuzz (2027-01-02, base `ae23b14`, the 2.0.4
+release; lane commit only, not merged, not released, seed
+not refreshed): differential fuzzing of the .gw checker and
+C emitter against the Rust `gw` oracle (seeded grammar and
+mutation families; `gw check` vs `gwc check` exact, then
+`gw run` vs `gwc run` exact when both accept; every
+invocation capped at 5 s with the case process group and
+any detached case binary killed, two workers, nice 19 on
+cores 0-6). Clusters fixed: the checker accepted
+break/continue outside a loop, a value return at top level
+or in a `-> void` body, and a bare return in a value
+function; it pointed the `move` diagnostic at the keyword
+instead of the operand and reported top-level errors before
+declaration-body errors, the reverse of the Rust order.
+The emitter rejected a bare scalar `err(...)` (it now
+infers `(str, E)!` like the checker), rejected printing or
+`str()` of a Future/Channel (the native `record` form),
+treated string slice expressions as strict instead of
+clamping both ends like native (substr stays strict), and
+had no call-depth guard, so tail recursion looped forever
+and non-tail recursion segfaulted instead of failing with
+`R006 recursion too deep` at the native 10000 limit (depth
+is per thread in the exception state block and restored on
+throw, like native). Runtime messages now carry the native
+R-codes (overflow, division by zero, index/slice bounds,
+str index `R002 index out of range`, min/max of empty,
+file read, thread start, invalid hex, map key, replace/
+repeat/split_ws limits, assertion), and `int()`/`float()`
+parse strictly like native (invalid grammar and overflow
+are R008/R001, not strtoll saturation). The gwc build
+cache key now includes a hash of the compiler executable
+itself (cache v3): a same-version emitter fix no longer
+serves a stale pre-fix binary, proven by running one
+source through the pre- and post-fix compilers against one
+cache directory and getting each compiler's own behaviour,
+with the second post-fix run a fast cache hit. Native cc
+invocations pass `-w`, so generated-C warnings no longer
+leak into program stderr. Proof, bounded on the shared
+box: check-only fuzz batches agree 600/600, 1000/1000 and
+1000/1000 on fresh seeds; run batches of 200 agree except
+the known runtime-error location prefix below and 5 s
+timeouts that reproduce on the oracle too (channel recv
+with no sender; `gw run` of an extern sqrt needs about
+9 s of cc, over the cap, and then prints the same 4.0).
+sh selfhost/check-emit.sh passes (165 positive cases match
+gw run exactly, 42 negative rejected clearly, 13 new
+runtime-error cases match the R-code text and the stdout
+before the error). sh selfhost/check.sh passes (lexer,
+parser 171 files byte-identical to gw ast, checker 514
+cases, emit corpus, emitter fixed point 3,313,012 bytes).
+sh selfhost/check-driver.sh passes (29 cases). New
+regression cases: nine checker cases (break/continue,
+return forms, move column, declaration-before-top-level),
+emit cases 124-bare-err-scalar and
+125-slice-clamp-future-print (both numbers also used by
+sibling gw206 lanes; renumber on merge), and
+emit-cases/runtime-errors/. Known remaining gaps, found
+or confirmed by the fuzz and not fixed here: emitted
+runtime errors still lack the native `file:line:column`
+prefix (every remaining run mismatch in the final batches
+is that prefix alone); a bare or annotated non-scalar
+`err(...)` payload is still emit-subset rejected (the
+boxed result error field is a C string); the volatile
+qualifier mismatch in generated C is masked by `-w`, not
+fixed at the root; and deep recursion inside a spawn
+worker segfaults in the Rust oracle itself while the
+emitted binary reports R006.
 
 Lane gw204-std (2027-01-01, base `42ba2c0`, the 2.0.3
 release; lane commit only, not merged, not released, seed

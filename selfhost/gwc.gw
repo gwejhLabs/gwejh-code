@@ -2044,7 +2044,11 @@ static_link: bool, cc: str, strict: bool) -> str {
     // semantics changes such as the std: definition winning
     // over a core builtin of the same name (std:path
     // path_join): a rebuilt compiler hashes differently, so
-    // no stale entry from the old semantics can be served.
+    // no stale entry from the old semantics can be served
+    // (fuzz found a stale pre-fix binary answering for the
+    // fixed compiler under the old key). Unknown identity
+    // turns caching off rather than keying on a version
+    // string two different builds can share.
     let material = "gwc-cache-v3" + chr(1) + "compiler"
         + chr(1) + compiler
         + chr(1) + "src" + chr(1) + src
@@ -2519,7 +2523,7 @@ have_target: bool, out: str, strict: bool) -> int {
         // --static is the only addition, and it is not
         // -nostdlib: the emitted C needs the libc of
         // whichever cc gwc_cc_name picked.
-        cc_args = [cc, "-std=c99",
+        cc_args = [cc, "-std=c99", "-w",
             release ? "-O3" : "-O2",
             "-ffunction-sections", "-fdata-sections"]
         if release {

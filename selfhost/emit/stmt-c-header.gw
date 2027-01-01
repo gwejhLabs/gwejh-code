@@ -346,15 +346,19 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // from the GC allocator and is never freed, so the key needs
     // no destructor.
     out = out + "typedef struct GwExcFrame { jmp_buf buf; " +
-        "struct GwExcFrame *prev; } GwExcFrame;\n" +
+        "struct GwExcFrame *prev; long long depth; } GwExcFrame;\n" +
         "typedef struct { GwExcFrame *top; int tag; " +
         "long long ival; const char *sval; double fval; " +
-        "void *box; const char *type; } GwExcState;\n" +
+        "void *box; const char *type; long long depth; } GwExcState;\n" +
         "static pthread_key_t gw_exc_key;\n" +
         "static pthread_once_t gw_exc_once = PTHREAD_ONCE_INIT;\n" +
+        "static GwExcState *gw_main_state;\n" +
+        "static pthread_t gw_main_tid;\n" +
+        "static int gw_main_ready;\n" +
         "static void gw_exc_key_init(void) { " +
         "pthread_key_create(&gw_exc_key, NULL); }\n" +
         "static GwExcState *gw_exc_state(void) {\n" +
+        "    if (gw_main_ready && pthread_equal(pthread_self(), gw_main_tid)) return gw_main_state;\n" +
         "    pthread_once(&gw_exc_once, gw_exc_key_init);\n" +
         "    GwExcState *st = (GwExcState *)" +
         "pthread_getspecific(gw_exc_key);\n" +
@@ -365,10 +369,17 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    return st;\n}\n" +
         "static __attribute__((unused)) void gw_exc_push(GwExcFrame *f) {" +
         " GwExcState *st = gw_exc_state(); f->prev = st->top; " +
-        "st->top = f; }\n" +
+        "f->depth = st->depth; st->top = f; }\n" +
         "static __attribute__((unused)) void gw_exc_pop(void) {" +
         " GwExcState *st = gw_exc_state(); " +
         "if (st->top) st->top = st->top->prev; }\n" +
+        "static __attribute__((unused)) void gw_enter(void) {\n" +
+        "    GwExcState *st = gw_exc_state();\n" +
+        "    if (++st->depth > 10000) { fprintf(stderr, \"R006 recursion too deep\\n\"); exit(1); }\n" +
+        "}\n" +
+        "static __attribute__((unused)) void gw_leave(void) {\n" +
+        "    gw_exc_state()->depth--;\n" +
+        "}\n" +
         "/* Message form of this thread's payload, the text an " +
         "untyped catch binds; a future wrapper caches it so " +
         "await rethrows it as a string, like native. */\n" +
@@ -383,24 +394,24 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    GwExcState *st = gw_exc_state();\n    st->tag = 1; st->ival = v; st->sval = NULL;\n    st->box = NULL; st->type = NULL;\n" +
         "    if (!st->top) { fprintf(stderr, " +
         "\"uncaught exception: %lld\\n\", v); exit(1); }\n" +
-        "    longjmp(st->top->buf, 1);\n}\n" +
+        "    st->depth = st->top->depth; longjmp(st->top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_throw_str(const char *v) {\n" +
         "    GwExcState *st = gw_exc_state();\n    st->tag = 2; st->sval = v; st->ival = 0;\n    st->box = NULL; st->type = NULL;\n" +
         "    if (!st->top) { fprintf(stderr, \"uncaught exception: \");\n" +
         "        fwrite(v, 1, (size_t)gw_str_byte_len(v), stderr);\n" +
         "        fprintf(stderr, \"\\n\"); exit(1); }\n" +
-        "    longjmp(st->top->buf, 1);\n}\n" +
+        "    st->depth = st->top->depth; longjmp(st->top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_throw_float(double v) {\n" +
         "    GwExcState *st = gw_exc_state();\n    st->tag = 3; st->fval = v; st->sval = NULL;\n    st->box = NULL; st->type = NULL;\n" +
         "    if (!st->top) { char buf[64]; gw_fmt_float(v, buf);\n" +
         "        fprintf(stderr, \"uncaught exception: %s\\n\", buf);\n" +
         "        exit(1); }\n" +
-        "    longjmp(st->top->buf, 1);\n}\n" +
+        "    st->depth = st->top->depth; longjmp(st->top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_throw_bool(int v) {\n" +
         "    GwExcState *st = gw_exc_state();\n    st->tag = 4; st->ival = v ? 1 : 0; st->sval = NULL;\n    st->box = NULL; st->type = NULL;\n" +
         "    if (!st->top) { fprintf(stderr, \"uncaught exception: %s\\n\",\n" +
         "        v ? \"true\" : \"false\"); exit(1); }\n" +
-        "    longjmp(st->top->buf, 1);\n}\n" +
+        "    st->depth = st->top->depth; longjmp(st->top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_throw_box(" +
         "void *box, const char *type, const char *msg) {\n" +
         "    GwExcState *st = gw_exc_state();\n    st->tag = 5; st->box = box; st->type = type; " +
@@ -410,7 +421,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "        fwrite(msg, 1, (size_t)gw_str_byte_len(msg), " +
         "stderr);\n" +
         "        fprintf(stderr, \"\\n\"); exit(1); }\n" +
-        "    longjmp(st->top->buf, 1);\n}\n" +
+        "    st->depth = st->top->depth; longjmp(st->top->buf, 1);\n}\n" +
         "static __attribute__((unused)) void gw_rethrow(int tag, " +
         "long long ival, const char *sval, double fval, " +
         "void *box, const char *type) {\n" +
@@ -713,7 +724,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    memmove(r.data + a.len, b.data, (size_t)b.len); return r;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_bytes_at(GwBytes a, long long i) {\n" +
         "    if (i < 0 || i >= a.len) {\n" +
-        "        fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R003 index out of bounds\\n\"); exit(1); }\n" +
         "    return a.data[i];\n}\n"
     out = out + "static __attribute__((unused)) GwBytes gw_bytes_slice(GwBytes a, long long lo, long long hi) {\n" +
         "    if (lo < 0 || hi < lo || hi > a.len) {\n" +
@@ -750,47 +761,61 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    for (int i = 0; i < n; i++) buf[i] = tmp[n - 1 - i];\n" +
         "    buf[n] = 0; return buf;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_parse_int(const char *s) {\n" +
-        "    char *end; long long v = strtoll(s, &end, 10);\n" +
-        "    while (*end == ' ' || *end == '\\t') end++;\n" +
-        "    if (end == s || end - s != gw_str_byte_len(s)) { fprintf(stderr, \"bad int\\n\"); exit(1); }\n" +
+        "    long long sn = gw_str_byte_len(s);\n" +
+        "    long long i = 0; int neg = 0;\n" +
+        "    if (i < sn && s[i] == '-') { neg = 1; i++; }\n" +
+        "    if (i >= sn) { fprintf(stderr, \"R008 invalid integer\\n\"); exit(1); }\n" +
+        "    long long v = 0;\n" +
+        "    for (; i < sn; i++) {\n" +
+        "        if (s[i] < '0' || s[i] > '9') { fprintf(stderr, \"R008 invalid integer\\n\"); exit(1); }\n" +
+        "        int digit = s[i] - '0';\n" +
+        "        if (v < (-9223372036854775807LL - 1LL + digit) / 10) { fprintf(stderr, \"R001 integer overflow\\n\"); exit(1); }\n" +
+        "        v = v * 10 - digit;\n" +
+        "    }\n" +
+        "    if (!neg) {\n" +
+        "        if (v == (-9223372036854775807LL - 1LL)) { fprintf(stderr, \"R001 integer overflow\\n\"); exit(1); }\n" +
+        "        v = -v;\n" +
+        "    }\n" +
         "    return v;\n}\n"
     out = out + "static __attribute__((unused)) double gw_parse_float(const char *s) {\n" +
-        "    char *end; double v = strtod(s, &end);\n" +
-        "    while (*end == ' ' || *end == '\\t') end++;\n" +
-        "    if (end == s || end - s != gw_str_byte_len(s)) { fprintf(stderr, \"bad float\\n\"); exit(1); }\n" +
+        "    long long sn = gw_str_byte_len(s);\n" +
+        "    if (sn == 0 || s[0] == ' ' || s[0] == '\\t' || s[0] == '\\n' || s[0] == '\\r' || s[0] == '\\v' || s[0] == '\\f') { fprintf(stderr, \"R008 invalid float\\n\"); exit(1); }\n" +
+        "    errno = 0; char *end; double v = strtod(s, &end);\n" +
+        "    if (end == s || end - s != sn) { fprintf(stderr, \"R008 invalid float\\n\"); exit(1); }\n" +
+        "    if (errno == ERANGE && isinf(v)) { fprintf(stderr, \"R008 float out of range\\n\"); exit(1); }\n" +
         "    return v;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_iadd(long long a, long long b) {\n" +
         "    long long r;\n" +
         "    if (__builtin_add_overflow(a, b, &r)) {\n" +
-        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R001 integer overflow\\n\"); exit(1); }\n" +
         "    return r;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_isub(long long a, long long b) {\n" +
         "    long long r;\n" +
         "    if (__builtin_sub_overflow(a, b, &r)) {\n" +
-        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R001 integer overflow\\n\"); exit(1); }\n" +
         "    return r;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_imul(long long a, long long b) {\n" +
         "    long long r;\n" +
         "    if (__builtin_mul_overflow(a, b, &r)) {\n" +
-        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R001 integer overflow\\n\"); exit(1); }\n" +
         "    return r;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_ineg(long long a) {\n" +
         "    if (a == (-9223372036854775807LL - 1LL)) {\n" +
-        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R001 integer overflow\\n\"); exit(1); }\n" +
         "    return -a;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_iabs(long long a) {\n" +
         "    if (a == (-9223372036854775807LL - 1LL)) {\n" +
-        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R001 integer overflow\\n\"); exit(1); }\n" +
         "    return a < 0 ? -a : a;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_idiv(long long a, long long b) {\n" +
-        "    if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n" +
+        "    if (!b) { fprintf(stderr, \"R002 division by zero\\n\"); exit(1); }\n" +
         "    if (a == (-9223372036854775807LL - 1LL) && b == -1) {\n" +
-        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R001 integer overflow\\n\"); exit(1); }\n" +
         "    return a / b;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_imod(long long a, long long b) {\n" +
-        "    if (!b) { fprintf(stderr, \"division by zero\\n\"); exit(1); }\n" +
+        "    if (!b) { fprintf(stderr, \"R002 division by zero\\n\"); exit(1); }\n" +
         "    if (a == (-9223372036854775807LL - 1LL) && b == -1) {\n" +
-        "        fprintf(stderr, \"integer overflow\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R001 integer overflow\\n\"); exit(1); }\n" +
         "    return a % b;\n}\n"
     out = out + "static __attribute__((unused)) double gw_fmod(double a, double b) {\n" +
         "    if (isnan(a) || isnan(b) || isinf(a) || b == 0) return NAN;\n" +

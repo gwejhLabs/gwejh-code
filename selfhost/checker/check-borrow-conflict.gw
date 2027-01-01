@@ -586,9 +586,14 @@ fn check_stmt(c: Checker, node: Node) -> void {
             let want = c.ret_type
             if want == "void" || want == "unknown" { want = "" }
             let ty = infer_expect(c, node.kids[0], want)
-            if c.ret_type != "" && c.ret_type != "void" {
+            if c.ret_type != "" {
                 expect_ty(c, "return", c.ret_type, ty)
             }
+        } else if c.ret_type != "" && c.ret_type != "void" &&
+            c.ret_type != "unknown" {
+            c.err_pos = node.pos
+            check_fail(c, "return: expected " +
+                display_ty(c.ret_type) + ", got void")
         }
         return
     }
@@ -733,6 +738,10 @@ fn check_stmt(c: Checker, node: Node) -> void {
         return
     }
     if kind == "break" || kind == "continue" {
+        if len(c.loop_frames) == 0 {
+            c.err_pos = node.pos
+            check_fail(c, "break/continue only inside a loop")
+        }
         if len(c.loop_frames) > 0 {
             let entry = join(c.moved, " ") + "|"
                 + join(c.maybe_moved, " ")

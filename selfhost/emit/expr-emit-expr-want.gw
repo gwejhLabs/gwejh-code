@@ -925,7 +925,7 @@ fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
             }
             hi = emit_expr_want(node.kids[2], ctx, "int")
         }
-        let helper = bt == "str" ? "gw_str_slice" :
+        let helper = bt == "str" ? "gw_str_slice_clamp" :
             bt == "bytes" ? "gw_bytes_slice" :
             "gw_slice_" + arr_helper_suffix(bt, ctx)
         let lo_tmp = fresh(ctx, "lo")

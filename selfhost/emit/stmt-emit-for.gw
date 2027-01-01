@@ -124,6 +124,7 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
     let ctx = fresh_fn_ctx(base, name)
     ctx.fn_has_try = body_has_try(node.kids)
     ctx.grow_strs = grow_str_candidates(node.kids, ctx)
+    ctx.in_function = true
     ctx.subst = subst
     let mono = ctx.mono
     let param_names: [str] = []
@@ -255,12 +256,16 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
     let ret_sep = substr(ret, len(ret) - 1, len(ret)) == "*" ? "" : " "
     let out = (async ? "static " : "") + ret + ret_sep + impl_name +
         "(" + (len(params) == 0 ? "void" : join(params, ", ")) +
-        ") {\n" + prologue
+        ") {\n" + prologue + "gw_enter();\n"
     for stmt in body {
         out = out + emit_stmt(stmt, ctx)
     }
     if ctx.ret_type != "void" && ctx.ret_type != "" {
-        out = out + emit_default_return(ctx.ret_type, ctx)
+        out = out + "gw_leave();\n" +
+            emit_default_return(ctx.ret_type, ctx)
+    }
+    if ctx.ret_type == "void" || ctx.ret_type == "" {
+        out = out + "gw_leave();\n"
     }
     out = out + "}\n"
     if !async {
@@ -317,7 +322,7 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
     }
     out = out + "if (gw_gc_spawn_thread(&future->thread, " +
         "gw_thread_async_" + c_name + ", task) != 0) { " +
-        "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
+        "fprintf(stderr, \"R007 cannot start thread\\n\"); exit(1); } " +
         "return future; }\n"
     return out
 }
@@ -461,12 +466,12 @@ fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
         let lt = "a.data[i] < best"
         let gt = "a.data[i] > best"
         out = out + "static __attribute__((unused)) " + elem + " gw_min_" + sfx + "(" + arr +
-            " a) { if (!a.len) { fprintf(stderr, \"min of empty\\n\"); " +
+            " a) { if (!a.len) { fprintf(stderr, \"R005 min/max of empty sequence\\n\"); " +
             "exit(1); } " + elem + " best = a.data[0]; " +
             "for (long long i = 1; i < a.len; i++) if (" + lt +
             ") best = a.data[i]; return best; }\n"
         out = out + "static __attribute__((unused)) " + elem + " gw_max_" + sfx + "(" + arr +
-            " a) { if (!a.len) { fprintf(stderr, \"max of empty\\n\"); " +
+            " a) { if (!a.len) { fprintf(stderr, \"R005 min/max of empty sequence\\n\"); " +
             "exit(1); } " + elem + " best = a.data[0]; " +
             "for (long long i = 1; i < a.len; i++) if (" + gt +
             ") best = a.data[i]; return best; }\n"

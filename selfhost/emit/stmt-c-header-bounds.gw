@@ -10,7 +10,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     let out = ""
     out = out + "static __attribute__((unused)) long long gw_bounds(long long len, long long i) {\n" +
         "    if (i < 0 || i >= len) {\n" +
-        "        fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R003 index out of bounds\\n\"); exit(1); }\n" +
         "    return i;\n}\n"
     // Str dihitung per codepoint UTF-8, like native: byte
     // lanjutan (10xxxxxx) not initial codepoint new.
@@ -24,7 +24,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    long long at = 0, i = 0;\n" +
         "    while (at < bytes && i < idx) { at++; while (at < bytes && ((unsigned char)s[at] & 0xC0) == 0x80) at++; i++; }\n" +
         "    if (idx < 0 || at >= bytes) {\n" +
-        "        fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n" +
+        "        fprintf(stderr, \"R002 index out of range\\n\"); exit(1); }\n" +
         "    long long end = at + 1;\n" +
         "    while (end < bytes && ((unsigned char)s[end] & 0xC0) == 0x80) end++;\n" +
         "    char *out = (char *)malloc((size_t)(end - at) + 1);\n" +
@@ -44,6 +44,13 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    memcpy(out, s + at, (size_t)(end - at)); out[end - at] = 0;\n" +
         "    if (gw_str_registered_len(s) >= 0) return gw_str_register(out, end - at);\n" +
         "    return out;\n}\n"
+    out = out + "static __attribute__((unused)) const char *gw_str_slice_clamp(const char *s, long long lo, long long hi) {\n" +
+        "    long long n = gw_str_len(s);\n" +
+        "    if (lo < 0) lo = 0;\n" +
+        "    if (lo > n) lo = n;\n" +
+        "    if (hi > n) hi = n;\n" +
+        "    if (hi < lo) hi = lo;\n" +
+        "    return gw_str_slice(s, lo, hi);\n}\n"
     out = out + "static __attribute__((unused)) long long gw_str_find(const char *s, const char *sub) {\n" +
         "    long long n = gw_str_byte_len(s), m = gw_str_byte_len(sub);\n" +
         "    if (m == 0) return 0;\n" +
@@ -222,7 +229,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "    struct stat st;\n"
     out = out + "    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return \"\";\n"
     out = out + "    FILE *f = fopen(path, \"rb\");\n"
-    out = out + "    if (!f) { fprintf(stderr, \"cannot read file\\n\"); exit(1); }\n"
+    out = out + "    if (!f) { fprintf(stderr, \"R007 cannot read file\\n\"); exit(1); }\n"
     out = out + "    size_t cap = 8192, n = 0;\n"
     out = out + "    char *buf = (char *)malloc(cap);\n"
     out = out + "    for (;;) {\n"
@@ -562,7 +569,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    return 1;\n}\n"
     out = out + "static __attribute__((unused)) GwBytes gw_read_bytes(const char *path) {\n" +
         "    FILE *f = fopen(path, \"rb\");\n" +
-        "    if (!f) { fprintf(stderr, \"cannot read file\\n\"); exit(1); }\n" +
+        "    if (!f) { fprintf(stderr, \"R007 cannot read file\\n\"); exit(1); }\n" +
         "    size_t cap = 8192, n = 0;\n" +
         "    unsigned char *buf = (unsigned char *)malloc(cap);\n" +
         "    for (;;) {\n" +
@@ -840,7 +847,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "static __attribute__((unused)) GwBytes gw_bytes_unhex(const char *s) {\n" +
         "    size_t n = (size_t)gw_str_byte_len(s);\n" +
         "    if (n % 2 != 0) {\n" +
-        "        fprintf(stderr, \"invalid hex\\n\"); exit(1);\n" +
+        "        fprintf(stderr, \"R008 invalid hex\\n\"); exit(1);\n" +
         "    }\n" +
         "    GwBytes out;\n" +
         "    out.len = (long long)(n / 2);\n" +
@@ -852,7 +859,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "            if (c >= '0' && c <= '9') v[j] = c - '0';\n" +
         "            else if (c >= 'a' && c <= 'f') v[j] = c - 'a' + 10;\n" +
         "            else if (c >= 'A' && c <= 'F') v[j] = c - 'A' + 10;\n" +
-        "            else { fprintf(stderr, \"invalid hex\\n\"); exit(1); }\n" +
+        "            else { fprintf(stderr, \"R008 invalid hex\\n\"); exit(1); }\n" +
         "        }\n" +
         "        out.data[i] = (unsigned char)(v[0] * 16 + v[1]);\n" +
         "    }\n" +
@@ -880,7 +887,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    size_t k = (size_t)gw_str_byte_len(rep);\n" +
         "    size_t sn = (size_t)gw_str_byte_len(s);\n"
     out = out + "    if (!m) {\n"
-    out = out + "        fprintf(stderr, \"replace result too large or empty search text\\n\");\n"
+    out = out + "        fprintf(stderr, \"R010 replace result too large or empty search text\\n\");\n"
     out = out + "        exit(1);\n"
     out = out + "    }\n"
     out = out + "    size_t count = 0;\n"
@@ -890,7 +897,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    }\n"
     out = out + "    size_t total = sn + count * k - count * m;\n"
     out = out + "    if (total > 4194304) {\n"
-    out = out + "        fprintf(stderr, \"replace result too large or empty search text\\n\");\n"
+    out = out + "        fprintf(stderr, \"R010 replace result too large or empty search text\\n\");\n"
     out = out + "        exit(1);\n"
     out = out + "    }\n"
     out = out + "    char *out = (char *)malloc(total + 1);\n"
@@ -906,7 +913,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "static __attribute__((unused)) const char *gw_repeat(const char *s, long long n) {\n"
     out = out + "    size_t m = (size_t)gw_str_byte_len(s);\n"
     out = out + "    if (n < 0 || (m && (unsigned long long)n > 4194304ULL / m)) {\n"
-    out = out + "        fprintf(stderr, \"repeat count or result too large\\n\"); exit(1);\n"
+    out = out + "        fprintf(stderr, \"R010 repeat count or result too large\\n\"); exit(1);\n"
     out = out + "    }\n"
     out = out + "    size_t total = m * (size_t)n;\n"
     out = out + "    char *out = (char *)malloc(total + 1);\n"

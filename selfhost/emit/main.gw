@@ -192,7 +192,7 @@ fn emit_program(entry_path: str) -> str {
         const_types: {}, fn_rets: {},
         fn_params: {}, externs: {}, fn_async: {}, lambda_nodes: {},
         extra: {"code": ""}, shared: {"n": 0}, enums: info.enums,
-        ret_type: "void",
+        ret_type: "void", in_function: false,
         counter: {"n": 0}, subst: empty_subst, mono: mono,
         records: {}, defaults: {}, fn_defaults: {},
         var_expr: {}, cell_expr: {}, boxed: {}, info: info,
@@ -1001,6 +1001,8 @@ fn emit_program(entry_path: str) -> str {
         join(plain_defs, ""),
         "int main(int _gw_argc, char **_gw_argv) {\n" +
         "gw_gc_set_stack_base((void *)&_gw_argc);\n" +
+        "gw_main_state = gw_exc_state(); " +
+        "gw_main_tid = pthread_self(); gw_main_ready = 1;\n" +
         "gw_argc = _gw_argc; gw_argv = _gw_argv;\n",
         join(main_body, ""), "return 0;\n}\n"], "")
     collect_declared_types(ctx, record_names, loader.records)

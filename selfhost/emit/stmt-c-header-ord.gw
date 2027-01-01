@@ -73,7 +73,7 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
         "static __attribute__((unused)) GwArrS gw_split_ws(const char *s) {\n" +
         "    long long sn = gw_str_byte_len(s);\n" +
         "    if (sn > 16777216) {\n" +
-        "        fprintf(stderr, \"split_ws result too large\\n\"); exit(1);\n" +
+        "        fprintf(stderr, \"R010 split_ws result too large\\n\"); exit(1);\n" +
         "    }\n" +
         "    GwArrS r; r.data = NULL; r.len = 0;\n" +
         "    long long cap = 0;\n" +
@@ -84,7 +84,7 @@ fn c_header_part3(ctx: EmitCtx, record_names: [str],
         "        const char *start = p;\n" +
         "        while (p < end && !gw_is_space(*p)) p++;\n" +
         "        if (r.len >= 100000) {\n" +
-        "            fprintf(stderr, \"split_ws result too large\\n\"); exit(1);\n" +
+        "            fprintf(stderr, \"R010 split_ws result too large\\n\"); exit(1);\n" +
         "        }\n" +
         "        if (r.len == cap) {\n" +
         "            cap = cap ? cap * 2 : 16;\n" +

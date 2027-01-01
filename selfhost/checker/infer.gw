@@ -1076,6 +1076,7 @@ fn infer_inner(c: Checker, node: Node) -> str {
     }
     if kind == "move" {
         if node.kids[0].kind != "var" {
+            c.err_pos = node.kids[0].pos
             check_fail(c, "move needs a variable, as in move xs")
         }
         let name = header_rest(node.kids[0])

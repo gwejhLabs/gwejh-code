@@ -1084,10 +1084,29 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             }
         }
     }
-    // Toplevel dan fungsi biasa dicek sebelum lambda: rujukan
-    // __lambda_* di dalamnya merekam snapshot lingkungan
-    // (tangkapan closure) untuk badan lambda itu.
-    c.ret_type = ""
+    // Declaration bodies are checked before the top-level
+    // statements, like the Rust checker, so the first
+    // diagnostic matches when both hold an error. Both run
+    // before lambdas: a __lambda_* reference in either records
+    // the environment snapshot (closure captures) its body is
+    // checked against below.
+    for function in functions {
+        if starts_with(check_fn_name_of(function), "__lambda_") { continue }
+        // A generic template body is never checked as written,
+        // like the Rust monomorphizer: operations on a bare
+        // type parameter (field, method, call, await on T) are
+        // judged per concrete instantiation below, and a
+        // template that is never instantiated is accepted
+        // whatever its body holds.
+        if map_has(c.fn_params,
+            strip_generic(check_fn_name_of(function))) {
+            continue
+        }
+        check_function(c, function)
+    }
+    // The top-level statements are a void main: a value return
+    // there is the same E211 as in a `-> void` function.
+    c.ret_type = "void"
     c.cur_fn = "main"
     c.cur_effects = ""
     c.has_effects = false
@@ -1109,20 +1128,6 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
             c.report_files["main"] = toplevel.file
             c.report_sources["main"] = toplevel.source
         }
-    }
-    for function in functions {
-        if starts_with(check_fn_name_of(function), "__lambda_") { continue }
-        // A generic template body is never checked as written,
-        // like the Rust monomorphizer: operations on a bare
-        // type parameter (field, method, call, await on T) are
-        // judged per concrete instantiation below, and a
-        // template that is never instantiated is accepted
-        // whatever its body holds.
-        if map_has(c.fn_params,
-            strip_generic(check_fn_name_of(function))) {
-            continue
-        }
-        check_function(c, function)
     }
     // Lambda dicek sesudah snapshot-nya ada; lambda bersarang
     // menunggu lambda luarnya, jadi ulangi sampai tidak ada

@@ -119,7 +119,7 @@ fn emit_spawn_value(node: Node, ctx: EmitCtx) -> str {
             "if (gw_gc_spawn_thread(&future->thread, " +
             "gw_thread_value_" + suffix +
             ", task) != 0) { " +
-            "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
+            "fprintf(stderr, \"R007 cannot start thread\\n\"); exit(1); } " +
             "return future; }\n"
     }
     return helper + "(" + emit_expr_want(arg, ctx, ty) + ")"
@@ -203,6 +203,7 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
         let inst = target + "_s" + str(ctx.shared["n"])
         let future_ty = "Future[" + ret + "]"
         let impl_ctx = fresh_fn_ctx(ctx, "")
+        impl_ctx.in_function = true
         impl_ctx.ret_type = ret
         let params: [str] = []
         let fields = ""
@@ -238,12 +239,16 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
         }
         let impl = "static " + c_type(ret, ctx) + " gw_impl_" + inst +
             "(" + (len(params) == 0 ? "void" : join(params, ", ")) +
-            ") {\n"
+            ") {\n" + "gw_enter();\n"
         for stmt in body {
             impl = impl + emit_stmt(stmt, impl_ctx)
         }
         if ret != "void" {
-            impl = impl + emit_default_return(ret, ctx)
+            impl = impl + "gw_leave();\n" +
+                emit_default_return(ret, ctx)
+        }
+        if ret == "void" {
+            impl = impl + "gw_leave();\n"
         }
         impl = impl + "}\n"
         let task_ty = "GwTask_" + inst
@@ -285,7 +290,7 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
         }
         code = code + "if (gw_gc_spawn_thread(&future->thread, " +
             "gw_thread_" + inst + ", task) != 0) { " +
-            "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
+            "fprintf(stderr, \"R007 cannot start thread\\n\"); exit(1); } " +
             "return future; }\n"
         ctx.extra["code"] = ctx.extra["code"] + code
         let spawn_args: [str] = []
@@ -349,7 +354,7 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             ")); task->future = future; " +
             "if (gw_gc_spawn_thread(&future->thread, " +
             "gw_thread_fn_" + target + ", task) != 0) { " +
-            "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
+            "fprintf(stderr, \"R007 cannot start thread\\n\"); exit(1); } " +
             "return future; }\n"
     }
     return helper + "()"

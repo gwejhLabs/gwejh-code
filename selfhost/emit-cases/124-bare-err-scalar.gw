@@ -1,0 +1,13 @@
+// A bare err(scalar) infers (str, E)! like the Rust checker:
+// print, let, array element, unwrap_or, equality, and an
+// inferred function return all carry the scalar payload.
+print(err(404), err("x"), err(true), err(1.5))
+let e = err(404)
+print(e, unwrap_or(e, "fallback"), is_none(e))
+print([err(1), err(2)])
+print(err("x") == err("x"), err("x") == ok("y"))
+fn fail() { return err(7) }
+print(fail(), unwrap_or(fail(), "none"))
+let opts = [ok("a"), err("b")]
+print(opts)
+print(int("-42"), int("0"), float("1e3"), float(".5"), float("inf"))

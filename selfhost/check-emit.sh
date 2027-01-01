@@ -207,3 +207,38 @@ if [ "$fail" -lt 1 ]; then
 fi
 
 echo "selfhost emit corpus ok ($count positive cases match gw run exactly, $neg negative cases rejected clearly, $fail runtime-fail cases match gw run exactly)"
+# Runtime errors: both gw run and the emitted binary must fail
+# with the same R-coded message (gw prefixes file:line:column;
+# the emitted runtime does not yet, so the .txt pins the shared
+# R-code text, not the whole line).
+rt=0
+for f in selfhost/emit-cases/runtime-errors/*.gw; do
+    name=$(basename "$f" .gw)
+    want=$(cat "${f%.gw}.txt")
+    if run_bounded ./gw run "$f" > "$tmp/rt-$name.want" 2> "$tmp/rt-$name.want.err"; then
+        echo "FAIL: gw run must fail at runtime for $f" >&2; exit 1
+    fi
+    grep -qF "$want" "$tmp/rt-$name.want.err" || {
+        echo "FAIL: gw run runtime error for $f lacks: $want" >&2
+        cat "$tmp/rt-$name.want.err" >&2; exit 1; }
+    if ! run_bounded ./gw run selfhost/emit.gw -- "$f" > "$tmp/rt-$name.c" 2> "$tmp/rt-$name.emit.err"; then
+        echo "FAIL: emit.gw rejects runtime-error case $f" >&2
+        cat "$tmp/rt-$name.c" "$tmp/rt-$name.emit.err" >&2; exit 1
+    fi
+    if ! run_bounded cc -w -o "$tmp/rt-$name.bin" "$tmp/rt-$name.c" -lm 2> "$tmp/rt-$name.cc.err"; then
+        echo "FAIL: cc rejects emitted C for $f" >&2
+        cat "$tmp/rt-$name.cc.err" >&2; exit 1
+    fi
+    if run_bounded "$tmp/rt-$name.bin" > "$tmp/rt-$name.got" 2> "$tmp/rt-$name.got.err"; then
+        echo "FAIL: emitted binary must fail at runtime for $f" >&2; exit 1
+    fi
+    grep -qF "$want" "$tmp/rt-$name.got.err" || {
+        echo "FAIL: emitted runtime error for $f lacks: $want" >&2
+        cat "$tmp/rt-$name.got.err" >&2; exit 1; }
+    cmp -s "$tmp/rt-$name.want" "$tmp/rt-$name.got" || {
+        echo "FAIL: stdout before runtime error differs for $f" >&2; exit 1; }
+    rt=$((rt + 1))
+    echo "ok runtime-error $f"
+done
+
+echo "selfhost emit corpus ok ($count positive cases match gw run exactly, $neg negative cases rejected clearly, $rt runtime-fail cases match gw run exactly,  runtime-error cases match R-code text)"

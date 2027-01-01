@@ -502,7 +502,11 @@ if map_has(ctx.externs, name) {
             name != "channel" {
             return ctx.fn_rets[name]
         }
-        if name == "ok" || name == "err" { return name }
+        if name == "ok" { return name }
+        if name == "err" {
+            let inferred = inferred_err_result_type(node, ctx)
+            return inferred != "" ? inferred : name
+        }
         if name == "some" && len(node.kids) == 1 {
             let inner = node_type(node.kids[0], ctx)
             return inner == "" ? "" : opt_type_of(inner)

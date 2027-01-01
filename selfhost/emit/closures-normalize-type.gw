@@ -119,8 +119,22 @@ fn scalar_suffix(ty: str) -> str {
 }
 
 // Inferred result type of an ok(...) call without context: the ok
-// value type with the default str error. err(...) alone has no
-// inferable ok type in this subset and needs a typed context.
+// value type with the default str error. A bare err(...) with a
+// scalar payload infers the mirror image, (str, E)!: the Rust
+// checker gives it a str ok type, so unwrap_or(err(404), "y")
+// type-checks and print shows err(404). A non-scalar err payload
+// has no GwRes form and still needs a typed context.
+fn inferred_err_result_type(node: Node, ctx: EmitCtx) -> str {
+    if node.kind == "call" && node_rest(node) == "err" &&
+        len(node.kids) == 1 {
+        let inner = node_type(node.kids[0], ctx)
+        if is_scalar_type(inner) {
+            return "(str, " + inner + ")!"
+        }
+    }
+    return ""
+}
+
 fn inferred_result_type(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "call" && node_rest(node) == "ok" &&
         len(node.kids) == 1 {

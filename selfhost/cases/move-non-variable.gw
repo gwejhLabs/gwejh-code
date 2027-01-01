@@ -1,0 +1,2 @@
+let x = move [1]
+print(x)

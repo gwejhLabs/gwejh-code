@@ -26,8 +26,7 @@ fn emit_print(node: Node, ctx: EmitCtx) -> str {
             return emit_fail("print expression " + kid.kind)
         }
         if (!supported_type(ty, ctx) && ty != "void?") ||
-            ty == "void" || is_future_type(ty) ||
-            is_channel_type(ty) {
+            ty == "void" {
             emit_expr_want(kid, ctx, "")
             return emit_fail("print type " + display_type(ty))
         }
