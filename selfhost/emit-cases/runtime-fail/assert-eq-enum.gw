@@ -1,0 +1,7 @@
+// assert_eq prints an enum as its ordinal, the native
+// container-slot form, not Enum.Variant.
+enum Color { Red, Green }
+
+fn main() {
+    assert_eq(Color.Red, Color.Green)
+}

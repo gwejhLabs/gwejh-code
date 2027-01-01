@@ -1,0 +1,8 @@
+// An assert in an imported file prints the entry file
+// basename with the line:column from the imported file,
+// exactly as the native gc_file + packed location do.
+import "lib/assert-lib.gw"
+
+fn main() {
+    boom()
+}

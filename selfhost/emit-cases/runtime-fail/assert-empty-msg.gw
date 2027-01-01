@@ -1,0 +1,4 @@
+// An empty assert message prints no colon, as natively.
+fn main() {
+    assert(false, "")
+}

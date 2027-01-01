@@ -21,7 +21,8 @@ record EmitLoader {
     externs: [Node],
     std_imports: [str],
     others: [Node],
-    toplevel: [Node]
+    toplevel: [Node],
+    entry_file: str
 }
 
 // Node import berteks: import "path" (path ter-escape), same
@@ -85,6 +86,63 @@ fn canon_path(path: str) -> str {
     return path_clean(path_join(cwd(), path))
 }
 
+// The native runtime failure prefix for an assert/assert_eq
+// call: the entry file basename (the native gc_file), then
+// the 1-based line:column of the call in the file it was
+// written in, then the R011 code -- exactly the line gw
+// prints, and the same stamp the Wasm loader makes (see
+// wasm_loc_prefix). With no entry file the code alone is
+// the prefix.
+fn emit_loc_prefix(entry_file: str, source: str,
+pos: int) -> str {
+    if entry_file == "" { return "R011 " }
+    let data = bytes(source)
+    let upto = pos < len(data) ? pos : len(data)
+    let line = 1
+    let line_start = 0
+    let i = 0
+    while i < upto {
+        if data[i] == 10 {
+            line += 1
+            line_start = i + 1
+        }
+        i += 1
+    }
+    let column = 1
+    i = line_start
+    while i < upto {
+        // Count code points: skip UTF-8 continuation bytes.
+        if data[i] < 128 || data[i] >= 192 {
+            column += 1
+        }
+        i += 1
+    }
+    return entry_file + ":" + str(line) + ":" +
+        str(column) + " R011 "
+}
+
+// Stamp every assert/assert_eq call in a freshly parsed
+// module with its native failure prefix in the node raw
+// field (only numeric literals use raw, and monomorphized
+// re-emission reuses the same nodes), so the emitter can
+// print the native line exactly after the files merge and
+// positions lose their source.
+fn emit_annotate_asserts(entry_file: str, node: Node,
+source: str) -> void {
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "call" &&
+            (node_rest(cur) == "assert" ||
+            node_rest(cur) == "assert_eq") {
+            cur.raw = emit_loc_prefix(entry_file, source,
+                cur.pos)
+        }
+        for kid in cur.kids { node_stack_push(stack, kid, 0) }
+    }
+}
+
 // Muat satu file and import relatifnya secara rekursif. Path
 // import relatif terhadap file pengimpor. File impor only
 // may declarations: toplevel/main in sana rejected, like Rust.
@@ -110,6 +168,7 @@ fn load_emit_module(loader: EmitLoader, path: str, is_entry: bool) -> void {
         print(path + ": " + module.text)
         exit(1)
     }
+    emit_annotate_asserts(loader.entry_file, module, text)
     for kid in module.kids {
         if kid.kind == "import" {
             let imp = import_path_of(kid)

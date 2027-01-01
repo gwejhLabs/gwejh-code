@@ -966,37 +966,79 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if node_type(node.kids[0], ctx) != "bool" {
             return emit_fail("assert needs bool")
         }
+        if len(node.kids) == 2 &&
+            node_type(node.kids[1], ctx) != "str" {
+            return emit_fail("assert message needs str")
+        }
+        // The native failure line: the entry-file:line:column
+        // R011 prefix the loader stamped into the node raw
+        // field (see emit_annotate_asserts), then the message
+        // after ": " only when it is non-empty, written at its
+        // exact length like gc_assert.
+        let prefix = node.raw == "" ? "R011 " : node.raw
         let msg = len(node.kids) == 2 ?
             emit_expr_want(node.kids[1], ctx, "str") :
-            "\"assertion failed\""
+            "\"\""
         let tmp = fresh(ctx, "a")
+        let msg_tmp = "_gw_msg_" + tmp
         return "({ int " + tmp + " = " +
             emit_expr_want(node.kids[0], ctx, "bool") +
-            "; const char *_gw_msg_" + tmp + " = " + msg +
-            "; if (!" + tmp + ") { fprintf(stderr, " +
-            "\"assertion failed: %s\\n\", _gw_msg_" + tmp +
-            "); exit(1); } })"
+            "; const char *" + msg_tmp + " = " + msg +
+            "; if (!" + tmp + ") { fputs(" +
+            escape_str(prefix + "assertion failed") +
+            ", stderr); if (gw_str_len(" + msg_tmp +
+            ") > 0) { fputs(\": \", stderr); fwrite(" +
+            msg_tmp + ", 1, (size_t)gw_str_len(" + msg_tmp +
+            "), stderr); } fputc('\\n', stderr); " +
+            "exit(1); } })"
     }
     if name == "assert_eq" && !map_has(ctx.fn_rets, name) {
-        need_args(name, node, 2)
+        if len(node.kids) < 2 || len(node.kids) > 3 {
+            return emit_fail("assert_eq needs 2 or 3 argument")
+        }
         let ty = node_type(node.kids[0], ctx)
         if ty == "" || node_type(node.kids[1], ctx) != ty {
             return emit_fail("assert_eq needs two values of " +
                 "one type")
         }
+        if len(node.kids) == 3 &&
+            node_type(node.kids[2], ctx) != "str" {
+            return emit_fail("assert_eq message needs str")
+        }
         collect_signature(ctx, ty)
+        // The native failure line, as in assert above; both
+        // sides print in the native container-slot form (an
+        // enum is its ordinal, an optional "[41]", a tuple
+        // "record"), and a non-empty message follows in
+        // parentheses, exactly as gc_assert_eq_slot prints.
+        let prefix = node.raw == "" ? "R011 " : node.raw
+        let msg = len(node.kids) == 3 ?
+            emit_expr_want(node.kids[2], ctx, "str") :
+            "\"\""
         let left = fresh(ctx, "al")
         let right = fresh(ctx, "ar")
+        let msg_tmp = fresh(ctx, "am")
         return "({ " + decl_of(ty, left, ctx) + " = " +
             emit_expr_want(node.kids[0], ctx, ty) + "; " +
             decl_of(ty, right, ctx) + " = " +
             emit_expr_want(node.kids[1], ctx, ty) +
+            "; const char *" + msg_tmp + " = " + msg +
             "; if (!(" + eq_code(ty, left, right, ctx) +
-            ")) { fprintf(stderr, \"assertion failed: " +
-            "%s != %s\\n\", " +
-            str_expr_code(ty, left, ctx) + ", " +
-            str_expr_code(ty, right, ctx) +
-            "); exit(1); } })"
+            ")) { const char *_gw_ls_" + left + " = " +
+            str_expr_code_in(ty, left, true, ctx) +
+            "; const char *_gw_rs_" + right + " = " +
+            str_expr_code_in(ty, right, true, ctx) +
+            "; fputs(" +
+            escape_str(prefix + "assertion failed: ") +
+            ", stderr); fwrite(_gw_ls_" + left +
+            ", 1, (size_t)gw_str_len(_gw_ls_" + left +
+            "), stderr); fputs(\" != \", stderr); fwrite(" +
+            "_gw_rs_" + right + ", 1, (size_t)gw_str_len(" +
+            "_gw_rs_" + right + "), stderr); if (gw_str_len(" +
+            msg_tmp + ") > 0) { fputs(\" (\", stderr); " +
+            "fwrite(" + msg_tmp + ", 1, (size_t)gw_str_len(" +
+            msg_tmp + "), stderr); fputc(')', stderr); } " +
+            "fputc('\\n', stderr); exit(1); } })"
     }
     if starts_with(name, "json_") &&
         !map_has(ctx.fn_rets, name) {

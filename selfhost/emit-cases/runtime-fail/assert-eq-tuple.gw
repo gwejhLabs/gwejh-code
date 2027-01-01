@@ -1,0 +1,5 @@
+// assert_eq prints a tuple as the generic record form,
+// the native container-slot form.
+fn main() {
+    assert_eq((1, "a"), (1, "b"))
+}

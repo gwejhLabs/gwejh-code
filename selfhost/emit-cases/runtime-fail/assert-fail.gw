@@ -1,0 +1,7 @@
+// A failing assert writes the exact native failure line
+// to stderr (entry file, line, column, R011) and exits 1;
+// check-emit.sh compares stdout, stderr byte for byte
+// against gw run, and the exit code.
+print("before")
+assert(1 == 2)
+print("after")

@@ -1,0 +1,7 @@
+// assert_eq prints an optional in container form
+// ("[41]" / "[]"), not some(41) / none.
+fn main() {
+    let got: int? = some(41)
+    let want: int? = none
+    assert_eq(got, want)
+}

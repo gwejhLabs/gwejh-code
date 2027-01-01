@@ -38,7 +38,8 @@ fn emit_program(entry_path: str) -> str {
         records: empty_records, consts: empty_consts,
         enums: empty_enums, ifaces: empty_ifaces,
         externs: empty_externs, std_imports: empty_std,
-        others: empty_others, toplevel: empty_top}
+        others: empty_others, toplevel: empty_top,
+        entry_file: path_basename(entry_path)}
     load_emit_module(loader, entry_path, true)
     if len(loader.others) > 0 {
         emit_fail("declarations " + loader.others[0].kind)
@@ -106,6 +107,8 @@ fn emit_program(entry_path: str) -> str {
                 emit_fail("internal std source " + path + ": " +
                     std_module.text)
             }
+            emit_annotate_asserts(loader.entry_file,
+                std_module, source)
             for part in std_module.kids {
                 if part.kind == "import" {
                     let imp = import_path_of(part)

@@ -1,0 +1,9 @@
+// An assert_eq inside a generic function keeps its
+// stamped location through monomorphized re-emission.
+fn check_same[T](got: T, want: T) -> void {
+    assert_eq(got, want)
+}
+
+fn main() {
+    check_same(1, 2)
+}

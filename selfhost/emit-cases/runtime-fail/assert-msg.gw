@@ -1,0 +1,6 @@
+// A failing assert with a runtime message prints it after
+// ": " on the native R011 line.
+fn main() {
+    let msg = "bo" + "om"
+    assert(false, msg)
+}

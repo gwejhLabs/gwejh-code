@@ -1,0 +1,5 @@
+// assert_eq with a message prints both values and the
+// message in parentheses on the native R011 line.
+fn main() {
+    assert_eq(1, 2, "boom")
+}

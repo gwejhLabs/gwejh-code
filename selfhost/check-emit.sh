@@ -65,7 +65,11 @@
 # fails the harness. Valid programs outside the subset live in
 # emit-cases/reject/: gw run must accept them, emit.gw must
 # reject them with an "error: emit subset: ..." message, not silently
-# wrong C.
+# wrong C. Programs in emit-cases/runtime-fail/ must fail
+# under gw run (a failing assert/assert_eq); the emitted
+# binary must fail with byte-identical stdout and stderr
+# and the same exit code, so the native failure line
+# (entry file, line, column, R011) is covered exactly.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -152,4 +156,51 @@ for f in selfhost/emit-cases/reject-invalid/*.gw; do
     neg=$((neg + 1)); echo "ok reject-invalid $f"
 done
 
-echo "selfhost emit corpus ok ($count positive cases match gw run exactly, $neg negative cases rejected clearly)"
+fail=0
+for f in selfhost/emit-cases/runtime-fail/*.gw; do
+    if [ ! -e "$f" ]; then
+        continue
+    fi
+    name=$(basename "$f" .gw)
+    want_code=0
+    run_bounded ./gw run "$f" > "$tmp/fail-$name.want" 2> "$tmp/fail-$name.want.err" || want_code=$?
+    if [ "$want_code" -eq 0 ]; then
+        echo "FAIL: runtime-fail case $f must fail under gw run" >&2
+        exit 1
+    fi
+    if ! run_bounded ./gw run selfhost/emit.gw -- "$f" > "$tmp/fail-$name.c" 2> "$tmp/fail-$name.emit.err"; then
+        echo "FAIL: emit.gw rejects runtime-fail case $f" >&2
+        cat "$tmp/fail-$name.c" "$tmp/fail-$name.emit.err" >&2
+        exit 1
+    fi
+    link_flags=$(sed -n 's|^/\* gw-link: \([A-Za-z0-9_+.-]*\) \*/$|-l\1|p' "$tmp/fail-$name.c" | sort -u)
+    if ! run_bounded cc -o "$tmp/fail-$name.bin" "$tmp/fail-$name.c" -lm $link_flags 2> "$tmp/fail-$name.cc.err"; then
+        echo "FAIL: cc rejects emitted C for $f" >&2
+        cat "$tmp/fail-$name.cc.err" >&2
+        exit 1
+    fi
+    got_code=0
+    run_bounded "$tmp/fail-$name.bin" > "$tmp/fail-$name.got" 2> "$tmp/fail-$name.got.err" || got_code=$?
+    if [ "$got_code" -ne "$want_code" ]; then
+        echo "FAIL: C exit code $got_code differs from gw run $want_code for $f" >&2
+        exit 1
+    fi
+    if ! cmp -s "$tmp/fail-$name.want" "$tmp/fail-$name.got"; then
+        echo "FAIL: C stdout differs from gw run for $f" >&2
+        diff -u "$tmp/fail-$name.want" "$tmp/fail-$name.got" >&2 || true
+        exit 1
+    fi
+    if ! cmp -s "$tmp/fail-$name.want.err" "$tmp/fail-$name.got.err"; then
+        echo "FAIL: C stderr differs from gw run for $f" >&2
+        diff -u "$tmp/fail-$name.want.err" "$tmp/fail-$name.got.err" >&2 || true
+        exit 1
+    fi
+    fail=$((fail + 1))
+    echo "ok runtime-fail $f"
+done
+if [ "$fail" -lt 1 ]; then
+    echo "FAIL: no runtime-fail cases" >&2
+    exit 1
+fi
+
+echo "selfhost emit corpus ok ($count positive cases match gw run exactly, $neg negative cases rejected clearly, $fail runtime-fail cases match gw run exactly)"
