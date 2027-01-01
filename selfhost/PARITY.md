@@ -1,26 +1,49 @@
 # Self-hosting parity inventory
 
-Unreleased checker-residual lane on the 1.9.6 tree
-(0722e77): stored spawn closures keep their identity
-through ternary choice and append, so read-only captures
-are accepted and writing branches still reject with the
-exact E233 diagnostic in both checkers; select_recv
-arity is E207 in both checkers and a local select_recv
-shadow wins (a non-function shadow is the exact E206);
-some(value) is an optional constructor in expressions
-and match patterns, shadowable by a user or local some;
-and an annotated optional ternary keeps its optional
-context, so a none branch is accepted for optional
-values, optional-returning lambdas, and optional
-function assignment. Native emit, the .gw emitter, and
-both Wasm backends handle some(value) and the optional
-ternary. Measured on this lane: make test passes,
-sh selfhost/check.sh passes (emit corpus 153 positive
-and 42 negative, emitter fixed point 3,160,582 bytes),
-and sh selfhost/check-wasm.sh passes (15 positive cases
+Measured 2027-01-01 on the 1.9.8 tree (the 1.9.7 release
+8da0fe7 plus checker-residual lane ec32c61 cherry-picked
+as 8592431, resolving its PARITY.md section against the
+1.9.7 section, and emitted-GC speed lane bf360cd
+cherry-picked as 6726ad7; that lane's seed refresh
+2562db2 was not cherry-picked -- its provenance is
+bf360cd on the 1.9.6 tree and it conflicts with the
+1.9.7 seed -- so the seed was refreshed once from the
+merged tree instead, below; and the integration commit
+b0d4d84): the release suites pass on the merged tree,
+run one at a time, bounded. cargo check passes and
+cargo test passes 161 tests; the release gw and the
+seed-built gwc both report 1.9.8. sh selfhost/check.sh
+passes (lexer, parser 167 files byte-identical to
+gw ast, checker 481 cases, emit corpus 153 positive
+and 42 negative, emitter fixed point 3,173,786 bytes).
+sh selfhost/check-wasm.sh passes (15 positive cases
 match gw wasm byte for byte, 59 superset cases match
-gw run). The seed was not refreshed and no version was
-bumped on this lane.
+gw run, 2 host-throw cases caught in-module, 1 std
+stub case, 6 host exit/assert/int/float cases, 1 https
+stub case, 1 record-callback host case, 3 atexit host
+cases, 2 negative cases rejected clearly). sh
+selfhost/check-driver.sh passes (29 cases).
+GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh
+measures all 49 examples: emitter pass=49 reject=0
+wrong=0 skip=0, checker agree=49 disagree=0. sh
+selfhost/check-gwc.sh reaches the unified gwc fixed
+point (6,630,161 bytes). sh selfhost/check-tools.sh
+passes (fmt/pkg/bindgen corpora, LSP diagnostics
+313/313). The emitted GC collector now caches its
+scratch buffers between collections, radix-sorts block
+addresses, and sweeps in address order; on the lane
+measurement (lab VPS under load, nice) the TinyCC seed
+check of gwc.gw went from 150.7/155.3 s to 64.0 s and
+the cc -O1 check from 62.2 s to 48.1 s. The seed was
+refreshed once from the merged tree through the Rust
+stage-0 route; its provenance commit is b0d4d84, seed
+C is 6,630,161 bytes, 1,035,849 gzipped, and the
+candidate re-emits itself byte-identically. make seed
+builds the embedded gwc (5,189,249 bytes, reports
+1.9.8) and sh selfhost/check-payload.sh ./gwc passes.
+make seed-check, sh selfhost/check-seed-xplat.sh, and
+make seed-no-cc-check all pass. Suites not rerun for
+this release keep their earlier measurements below.
 
 Measured 2027-01-01 on the 1.9.7 tree (the 1.9.6 release
 0722e77 plus checker unknown-return lane 0c410e2
