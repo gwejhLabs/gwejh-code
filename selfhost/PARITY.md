@@ -1,5 +1,52 @@
 # Self-hosting parity inventory
 
+Measured 2027-01-01 on the 2.0.0 tree (the 1.9.9 release
+c2762b1 plus CI parity lane e8499b5 cherry-picked as
+345ccfc, Wasm effects/ownership lane 2e81dc4
+cherry-picked as 4817d26 resolving its PARITY.md section
+against the emitreject section, emitter lambda/builtin
+lane 6174773 cherry-picked as 5b6d241, and the lambda
+optional-return lane 059513f integrated as 21d4633 for
+its non-duplicate corpus only -- its is_fn_type guard
+already landed with 6174773 -- renumbered emit 114 to
+118 and Wasm superset 75 to 79; the integration commit
+is dae5083, and d7b95a4 then fixed gw_rand_float to cast
+through long long after seed-no-cc-check failed on
+__floatundidf, which the payload TinyCC/musl link does
+not provide): the release suites pass on the merged
+tree, run one at a time, bounded. cargo test passes 162
+tests; the release gw and the seed-built gwc both
+report 2.0.0. sh selfhost/check.sh passes (lexer, parser
+167 files byte-identical to gw ast, checker 486 cases,
+emit corpus 158 positive and 42 negative, emitter fixed
+point 3,223,784 bytes). sh selfhost/check-wasm.sh
+passes (18 positive cases match gw wasm byte for byte,
+61 superset cases match gw run, 2 host-throw cases
+caught in-module, 1 std stub case, 6 host
+exit/assert/int/float cases, 1 https stub case, 1
+record-callback host case, 3 atexit host cases, 0
+negative cases rejected clearly; the reject directory
+is empty). sh selfhost/check-driver.sh passes (29
+cases). GW_PARITY_TIMEOUT=30 sh
+selfhost/measure-parity.sh measures all 49 examples:
+emitter pass=49 reject=0 wrong=0 skip=0, checker
+agree=49 disagree=0. sh selfhost/check-gwc.sh reaches
+the unified gwc fixed point (6,690,092 bytes). sh
+selfhost/check-tools.sh passes (fmt/pkg/bindgen
+corpora, LSP diagnostics 316/316). The seed was
+refreshed once from the merged tree through the Rust
+stage-0 route; its provenance commit is d7b95a4, seed C
+is 6,690,092 bytes, 1,045,954 gzipped, and the
+candidate re-emits itself byte-identically. make seed
+builds the embedded gwc (5,209,849 bytes, reports
+2.0.0) and sh selfhost/check-payload.sh ./gwc passes.
+make seed-check, sh selfhost/check-seed-xplat.sh, and
+make seed-no-cc-check all pass. The CI parity matrix
+added in this release is Linux x86-64 only and no
+runner has verified it yet; the first green CI run is
+the proof. Suites not rerun for this release keep their
+earlier measurements below.
+
 Measured 2027-01-01 on the 1.9.9 tree (the 1.9.8 release
 493152b plus stored-closure spawn lane decb22b
 cherry-picked as 4fce432, resolving its spawn typing
