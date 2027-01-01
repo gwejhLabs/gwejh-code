@@ -42,7 +42,15 @@
 # validation in front of the https stub plus the direct
 # https_request scheme/host validation inside it, std:ws
 # serve+client over the tcp host with inlined
-# base64/sha1, length-prefixed NUL str values with C
+# base64/sha1, the pure builtins the std: modules use
+# (pi/e, repeat/pad/trim/count, map_keys, array
+# search/reverse/unique/optional helpers, gcd, sha256
+# inlined as prelude declarations; the float math
+# family over env.sin/env.pow/... host imports;
+# round/sign/is_nan/is_inf/is_finite and write_str)
+# with the std:geo/bloom/graph/ui/dotenv/unionfind/
+# audio modules over them (80-std-builtins),
+# length-prefixed NUL str values with C
 # boundary truncation, extern records by value flattened
 # to leaf fields with multi-value results, nested
 # Json printing with bare arr/obj alias identity, and
@@ -93,8 +101,10 @@
 # would open a real database and reach a network, so it
 # is not run there.
 # host/exit.gw, host/assert-fail.gw, host/int-invalid.gw,
-# host/int-overflow.gw, host/float-invalid.gw, and
-# host/float-range.gw end the process, so their exit
+# host/int-overflow.gw, host/float-invalid.gw,
+# host/float-range.gw, host/index-oob.gw,
+# host/slice-oob.gw, host/substr-oob.gw, and
+# host/str-index-oob.gw end the process, so their exit
 # codes and stderr are checked below as well.
 # host/https-stub.gw is checked against its expected
 # output directly: a validated std:https request returns
@@ -123,7 +133,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread 56-int-str-ptr-print 57-float-str 58-future-channel-print 59-std-time-uuid 60-std-base32-jsonpath 61-std-https 62-generic-nested 63-json-text 64-std-task-db 65-std-ai-https 66-std-ws 67-nul-string 68-extern-record 69-json-nested-bare 70-extern-record-generic 71-extern-record-inherited 72-extern-callback 73-extern-callback-atexit 78-generic-effects-ownership 79-lambda-optional-return 80-https-request-validation 81-builtin-shadow"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread 56-int-str-ptr-print 57-float-str 58-future-channel-print 59-std-time-uuid 60-std-base32-jsonpath 61-std-https 62-generic-nested 63-json-text 64-std-task-db 65-std-ai-https 66-std-ws 67-nul-string 68-extern-record 69-json-nested-bare 70-extern-record-generic 71-extern-record-inherited 72-extern-callback 73-extern-callback-atexit 78-generic-effects-ownership 79-lambda-optional-return 80-https-request-validation 81-builtin-shadow 82-std-builtins"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.
@@ -257,7 +267,8 @@ echo "ok $stub_f (sql/https/ai stub error forms)"
 # file:line:column R011/R008/R001 prefix included.
 for spec in "exit 3" "assert-fail 1" "int-invalid 1" \
     "int-overflow 1" "float-invalid 1" \
-    "float-range 1"; do
+    "float-range 1" "index-oob 1" "slice-oob 1" \
+    "substr-oob 1" "str-index-oob 1"; do
     set -- $spec
     host_name=$1
     want_rc=$2
@@ -303,6 +314,14 @@ for spec in "exit 3" "assert-fail 1" "int-invalid 1" \
                 want_line='float-invalid.gw:6:13 R008 invalid float' ;;
             float-range)
                 want_line='float-range.gw:5:13 R008 float out of range' ;;
+            index-oob)
+                want_line='index-oob.gw:6:9 R003 index out of bounds' ;;
+            slice-oob)
+                want_line='slice-oob.gw:6:9 R003 slice out of bounds' ;;
+            substr-oob)
+                want_line='substr-oob.gw:5:7 R003 slice out of bounds' ;;
+            str-index-oob)
+                want_line='str-index-oob.gw:5:11 R002 index out of range' ;;
         esac
         printf '%s\n' "$want_line" \
             > "$work/host-$host_name.stderr.expected"
@@ -466,4 +485,4 @@ for f in selfhost/wasm-cases/reject-invalid/*.gw; do
         "$work/invalid-$name.err" | head -1))"
 done
 
-echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 1 std stub case matches its expected error forms, 6 host exit/assert/int/float cases match gw run exit codes, 1 https stub case, 1 record-callback host case, 3 atexit host cases match gw run stdout/stderr/exit, $neg negative cases rejected clearly, $inv invalid cases refused by both"
+echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 1 std stub case matches its expected error forms, 10 host exit/assert/int/float/bounds cases match gw run exit codes, 1 https stub case, 1 record-callback host case, 3 atexit host cases match gw run stdout/stderr/exit, $neg negative cases rejected clearly, $inv invalid cases refused by both"

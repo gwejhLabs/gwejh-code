@@ -1,0 +1,21 @@
+// std:path defines its own path_join/path_stem, and those
+// definitions win over the core builtins of the same name
+// when the module is imported, exactly as natively: the
+// std join is a plain join (an absolute second part does
+// not replace the first, unlike the builtin), and the std
+// stem keeps its own extension rule. A closure calling
+// path_join reaches the std definition too.
+import "std:path"
+
+print(path_join("/srv/app", "main.gw"))
+print(path_join("/srv/app/", "main.gw"))
+print(path_join("/srv/app", "/etc/passwd"))
+print(path_join("", "main.gw"))
+print(path_join("/srv", ""))
+print(path_stem("/srv/app/main.gw"))
+print(path_stem("archive.tar.gz"))
+print(path_stem(".hidden"))
+let joiner = fn(a: str, b: str) -> str {
+    return path_join(a, b)
+}
+print(joiner("/srv/app", "/etc/passwd"))

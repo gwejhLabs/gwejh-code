@@ -109,10 +109,21 @@ fn wasm_expr_binary(ctx: WasmCtx, node: Node) -> str {
         let idx_tmp = wasm_temp(ctx, "i32")
         let found_tmp = wasm_temp(ctx, "i32")
         let n = wasm_fresh(ctx)
+        // The index/found temps are reset on every
+        // evaluation: this code can sit inside a loop (a
+        // membership test per iteration, as in std:graph
+        // bfs), and a temp local keeps its value between
+        // iterations, so without the reset the scan would
+        // start where the previous one stopped and miss
+        // every element before it.
         return wasm_expr(ctx, node.kids[0], "") +
             "    local.set " + needle_tmp + "\n" +
             wasm_expr(ctx, node.kids[1], "") +
             "    local.set " + arr_tmp + "\n" +
+            "    i32.const 0\n" +
+            "    local.set " + idx_tmp + "\n" +
+            "    i32.const 0\n" +
+            "    local.set " + found_tmp + "\n" +
             "    block $wb" + str(n) + "\n" +
             "      loop $wc" + str(n) + "\n" +
             "        local.get " + idx_tmp + "\n" +

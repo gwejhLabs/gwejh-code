@@ -1,5 +1,10 @@
 // Part of the self-hosting Wasm backend (prelude group):
-// base64/sha1/chr and the https_request stub, inlined as
+// base64/sha1/sha256/chr, the pure math/text/array/map
+// builtins the std: modules use (pi/e, repeat, pad,
+// trim_start/trim_end, count_substr, map_keys,
+// array_index/array_contains, reverse, unique,
+// first_opt/last_opt, get_or, gcd), and the
+// https_request stub, inlined as
 // ordinary .gw source text into a program that uses them
 // (std:ws needs base64_encode and sha1, std:https and
 // std:ai run their validation in front of the stub).
@@ -7,9 +12,11 @@
 fn wasm_prelude_misc_source() -> str {
     let out = ""
     out += "// Builtins the Wasm backend inlines as ordinary\n" +
-        "// declarations (see wasm/import.gw): base64, sha1, and chr\n" +
-        "// are pure, and https_request is the clear stub the\n" +
-        "// std:https and std:ai validation runs in front of, since\n" +
+        "// declarations (see wasm/import.gw): base64, sha1,\n" +
+        "// sha256, chr, and the pure math/text/array/map\n" +
+        "// builtins are pure, and https_request is the clear\n" +
+        "// stub the std:https and std:ai validation runs in\n" +
+        "// front of, since\n" +
         "// the Wasm host has no TLS service.\n" +
         "fn base64_encode(data: bytes) -> str {\n" +
         "    let alphabet =\n" +
@@ -227,6 +234,243 @@ fn wasm_prelude_misc_source() -> str {
         "        return err(\"bad host in url\")\n" +
         "    }\n" +
         "    return err(\"https is not available in the Wasm host\")\n" +
+        "}\n" +
+        "\n"
+    out += "fn pi() -> float { return 3.141592653589793 }\n" +
+        "fn e() -> float { return 2.718281828459045 }\n" +
+        "fn repeat(text: str, count: int) -> str {\n" +
+        "    if count < 0 || (len(bytes(text)) > 0 &&\n" +
+        "        count > 4194304 / len(bytes(text))) {\n" +
+        "        throw \"R010 repeat count or result too large\"\n" +
+        "    }\n" +
+        "    let out = \"\"\n" +
+        "    let i = 0\n" +
+        "    while i < count {\n" +
+        "        out += text\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn pad_start(text: str, width: int, fill: str) -> str {\n" +
+        "    if fill == \"\" || len(text) >= width { return text }\n" +
+        "    let out = \"\"\n" +
+        "    let i = len(text)\n" +
+        "    while i < width {\n" +
+        "        out += fill\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return out + text\n" +
+        "}\n" +
+        "fn pad_end(text: str, width: int, fill: str) -> str {\n" +
+        "    if fill == \"\" || len(text) >= width { return text }\n" +
+        "    let out = text\n" +
+        "    let i = len(text)\n" +
+        "    while i < width {\n" +
+        "        out += fill\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn __gw_is_space_byte(c: int) -> bool {\n" +
+        "    return c == 32 || c == 9 || c == 10 || c == 11 ||\n" +
+        "        c == 12 || c == 13\n" +
+        "}\n" +
+        "fn trim_start(text: str) -> str {\n" +
+        "    let data = bytes(text)\n" +
+        "    let i = 0\n" +
+        "    while i < len(data) && __gw_is_space_byte(data[i]) {\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return str(slice(data, i, len(data)))\n" +
+        "}\n" +
+        "fn trim_end(text: str) -> str {\n" +
+        "    let data = bytes(text)\n" +
+        "    let end = len(data)\n" +
+        "    while end > 0 && __gw_is_space_byte(data[end - 1]) {\n" +
+        "        end -= 1\n" +
+        "    }\n" +
+        "    return str(slice(data, 0, end))\n" +
+        "}\n" +
+        "fn count_substr(text: str, part: str) -> int {\n" +
+        "    if part == \"\" { return 0 }\n" +
+        "    let count = 0\n" +
+        "    let at = 0\n" +
+        "    while at <= len(text) - len(part) {\n" +
+        "        if substr(text, at, at + len(part)) == part {\n" +
+        "            count += 1\n" +
+        "            at += len(part)\n" +
+        "        } else {\n" +
+        "            at += 1\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return count\n" +
+        "}\n" +
+        "fn map_keys[T](values: {str: T}) -> [str] {\n" +
+        "    let out: [str] = []\n" +
+        "    for key in values { out = append(out, key) }\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn array_index[T](values: [T], wanted: T) -> int {\n" +
+        "    let i = 0\n" +
+        "    while i < len(values) {\n" +
+        "        if values[i] == wanted { return i }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return -1\n" +
+        "}\n" +
+        "fn array_contains[T](values: [T], wanted: T) -> bool {\n" +
+        "    return array_index(values, wanted) >= 0\n" +
+        "}\n" +
+        "fn reverse[T](values: [T]) -> [T] {\n" +
+        "    let out: [T] = []\n" +
+        "    let i = len(values) - 1\n" +
+        "    while i >= 0 {\n" +
+        "        out = append(out, values[i])\n" +
+        "        i -= 1\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn unique[T](values: [T]) -> [T] {\n" +
+        "    let out: [T] = []\n" +
+        "    for value in values {\n" +
+        "        if array_index(out, value) < 0 {\n" +
+        "            out = append(out, value)\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return out\n" +
+        "}\n" +
+        "fn first_opt[T](values: [T]) -> T? {\n" +
+        "    if len(values) == 0 { return none }\n" +
+        "    return some(values[0])\n" +
+        "}\n" +
+        "fn last_opt[T](values: [T]) -> T? {\n" +
+        "    if len(values) == 0 { return none }\n" +
+        "    return some(values[len(values) - 1])\n" +
+        "}\n" +
+        "fn get_or[T](values: [T], index: int, fallback: T) -> T {\n" +
+        "    if index < 0 || index >= len(values) { return fallback }\n" +
+        "    return values[index]\n" +
+        "}\n" +
+        "fn gcd(a: int, b: int) -> int {\n" +
+        "    let x = a < 0 ? -a : a\n" +
+        "    let y = b < 0 ? -b : b\n" +
+        "    while y != 0 {\n" +
+        "        let rest = x % y\n" +
+        "        x = y\n" +
+        "        y = rest\n" +
+        "    }\n" +
+        "    return x\n" +
+        "}\n" +
+        "fn __gw_sha256_rotr(value: int, shift: int) -> int {\n" +
+        "    let low_mask = (1 << shift) - 1\n" +
+        "    return ((value & low_mask) << (32 - shift)) |\n" +
+        "        (value >> shift)\n" +
+        "}\n" +
+        "fn sha256(data: bytes) -> bytes {\n" +
+        "    let msg = data + __gw_byte_bytes(128)\n" +
+        "    while len(msg) % 64 != 56 {\n" +
+        "        msg = msg + __gw_byte_bytes(0)\n" +
+        "    }\n" +
+        "    let bit_len = len(data) * 8\n" +
+        "    let shift = 56\n" +
+        "    while shift >= 0 {\n" +
+        "        msg = msg + __gw_byte_bytes(\n" +
+        "            (bit_len >> shift) & 255)\n" +
+        "        shift -= 8\n" +
+        "    }\n" +
+        "    let h = [1779033703, 3144134277, 1013904242,\n" +
+        "        2773480762, 1359893119, 2600822924, 528734635,\n" +
+        "        1541459225]\n" +
+        "    let k = [1116352408, 1899447441, 3049323471,\n" +
+        "        3921009573, 961987163, 1508970993, 2453635748,\n" +
+        "        2870763221, 3624381080, 310598401, 607225278,\n" +
+        "        1426881987, 1925078388, 2162078206, 2614888103,\n" +
+        "        3248222580, 3835390401, 4022224774, 264347078,\n" +
+        "        604807628, 770255983, 1249150122, 1555081692,\n" +
+        "        1996064986, 2554220882, 2821834349, 2952996808,\n" +
+        "        3210313671, 3336571891, 3584528711, 113926993,\n" +
+        "        338241895, 666307205, 773529912, 1294757372,\n" +
+        "        1396182291, 1695183700, 1986661051, 2177026350,\n" +
+        "        2456956037, 2730485921, 2820302411, 3259730800,\n" +
+        "        3345764771, 3516065817, 3600352804, 4094571909,\n" +
+        "        275423344, 430227734, 506948616, 659060556,\n" +
+        "        883997877, 958139571, 1322822218, 1537002063,\n" +
+        "        1747873779, 1955562222, 2024104815, 2227730452,\n" +
+        "        2361852424, 2428436474, 2756734187, 3204031479,\n" +
+        "        3329325298]\n" +
+        "    let chunk = 0\n" +
+        "    while chunk < len(msg) {\n" +
+        "        let w: [int] = []\n" +
+        "        let i = 0\n" +
+        "        while i < 16 {\n" +
+        "            let at = chunk + i * 4\n" +
+        "            w = append(w, msg[at] * 16777216 +\n" +
+        "                msg[at + 1] * 65536 + msg[at + 2] * 256 +\n" +
+        "                msg[at + 3])\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        while i < 64 {\n" +
+        "            let x = w[i - 15]\n" +
+        "            let s0 = __gw_sha256_rotr(x, 7) ^\n" +
+        "                __gw_sha256_rotr(x, 18) ^ (x >> 3)\n" +
+        "            let y = w[i - 2]\n" +
+        "            let s1 = __gw_sha256_rotr(y, 17) ^\n" +
+        "                __gw_sha256_rotr(y, 19) ^ (y >> 10)\n" +
+        "            w = append(w, (w[i - 16] + s0 + w[i - 7] +\n" +
+        "                s1) & 4294967295)\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        let a = h[0]\n" +
+        "        let b = h[1]\n" +
+        "        let c = h[2]\n" +
+        "        let d = h[3]\n" +
+        "        let e = h[4]\n" +
+        "        let f = h[5]\n" +
+        "        let g = h[6]\n" +
+        "        let hh = h[7]\n" +
+        "        i = 0\n" +
+        "        while i < 64 {\n" +
+        "            let big_s1 = __gw_sha256_rotr(e, 6) ^\n" +
+        "                __gw_sha256_rotr(e, 11) ^\n" +
+        "                __gw_sha256_rotr(e, 25)\n" +
+        "            let ch = (e & f) ^ ((e ^ 4294967295) & g)\n" +
+        "            let temp1 = (hh + big_s1 + ch + k[i] +\n" +
+        "                w[i]) & 4294967295\n" +
+        "            let big_s0 = __gw_sha256_rotr(a, 2) ^\n" +
+        "                __gw_sha256_rotr(a, 13) ^\n" +
+        "                __gw_sha256_rotr(a, 22)\n" +
+        "            let maj = (a & b) ^ (a & c) ^ (b & c)\n" +
+        "            let temp2 = (big_s0 + maj) & 4294967295\n" +
+        "            hh = g\n" +
+        "            g = f\n" +
+        "            f = e\n" +
+        "            e = (d + temp1) & 4294967295\n" +
+        "            d = c\n" +
+        "            c = b\n" +
+        "            b = a\n" +
+        "            a = (temp1 + temp2) & 4294967295\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        h = [(h[0] + a) & 4294967295,\n" +
+        "            (h[1] + b) & 4294967295,\n" +
+        "            (h[2] + c) & 4294967295,\n" +
+        "            (h[3] + d) & 4294967295,\n" +
+        "            (h[4] + e) & 4294967295,\n" +
+        "            (h[5] + f) & 4294967295,\n" +
+        "            (h[6] + g) & 4294967295,\n" +
+        "            (h[7] + hh) & 4294967295]\n" +
+        "        chunk += 64\n" +
+        "    }\n" +
+        "    let out = bytes(\"\")\n" +
+        "    for word in h {\n" +
+        "        let byte_shift = 24\n" +
+        "        while byte_shift >= 0 {\n" +
+        "            out = out + __gw_byte_bytes(\n" +
+        "                (word >> byte_shift) & 255)\n" +
+        "            byte_shift -= 8\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return out\n" +
         "}\n" +
         "\n"
     return out

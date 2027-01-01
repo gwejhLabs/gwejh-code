@@ -720,6 +720,98 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
         return wasm_expr(ctx, args[0], "") +
             "    f64." + name + "\n"
     }
+    if name == "round" && wasm_find_fn(ctx, name) < 0 {
+        // Half away from zero, as natively (f64.nearest is
+        // ties-to-even): trunc toward zero, then step away
+        // when the fraction reaches one half. NaN and the
+        // infinities pass through the comparisons unchanged.
+        let tmp = wasm_temp(ctx, "f64")
+        let whole = wasm_temp(ctx, "f64")
+        return wasm_expr(ctx, args[0], "") +
+            "    local.tee " + tmp + "\n" +
+            "    f64.trunc\n" +
+            "    local.set " + whole + "\n" +
+            "    local.get " + tmp + "\n" +
+            "    local.get " + whole + "\n" +
+            "    f64.sub\n" +
+            "    f64.abs\n" +
+            "    f64.const 0.5\n" +
+            "    f64.ge\n" +
+            "    if (result f64)\n" +
+            "      local.get " + whole + "\n" +
+            "      local.get " + tmp + "\n" +
+            "      f64.const 0\n" +
+            "      f64.lt\n" +
+            "      if (result f64)\n" +
+            "        f64.const -1\n" +
+            "      else\n" +
+            "        f64.const 1\n" +
+            "      end\n" +
+            "      f64.add\n" +
+            "    else\n" +
+            "      local.get " + whole + "\n" +
+            "    end\n"
+    }
+    if (name == "is_nan" || name == "is_inf" ||
+        name == "is_finite") && wasm_find_fn(ctx, name) < 0 {
+        let tmp = wasm_temp(ctx, "f64")
+        let code = wasm_expr(ctx, args[0], "") +
+            "    local." +
+            (name == "is_nan" ? "tee " : "set ") + tmp +
+            "\n"
+        if name == "is_nan" {
+            return code + "    local.get " + tmp + "\n" +
+                "    f64.ne\n"
+        }
+        let inf = "    local.get " + tmp + "\n" +
+            "    f64.abs\n" +
+            "    f64.const inf\n" +
+            "    f64.eq\n"
+        if name == "is_inf" { return code + inf }
+        return code + inf + "    i32.eqz\n" +
+            "    local.get " + tmp + "\n" +
+            "    local.get " + tmp + "\n" +
+            "    f64.eq\n" +
+            "    i32.and\n"
+    }
+    if name == "sign" && wasm_find_fn(ctx, name) < 0 {
+        let ty = wasm_infer(ctx, args[0], "")
+        let code = wasm_expr(ctx, args[0], "")
+        if ty == "float" {
+            let tmp = wasm_temp(ctx, "f64")
+            return code + "    local.tee " + tmp + "\n" +
+                "    f64.const 0\n" +
+                "    f64.gt\n" +
+                "    if (result f64)\n" +
+                "      f64.const 1\n" +
+                "    else\n" +
+                "      local.get " + tmp + "\n" +
+                "      f64.const 0\n" +
+                "      f64.lt\n" +
+                "      if (result f64)\n" +
+                "        f64.const -1\n" +
+                "      else\n" +
+                "        f64.const 0\n" +
+                "      end\n" +
+                "    end\n"
+        }
+        let tmp = wasm_temp(ctx, "i64")
+        return code + "    local.tee " + tmp + "\n" +
+            "    i64.const 0\n" +
+            "    i64.gt_s\n" +
+            "    if (result i64)\n" +
+            "      i64.const 1\n" +
+            "    else\n" +
+            "      local.get " + tmp + "\n" +
+            "      i64.const 0\n" +
+            "      i64.lt_s\n" +
+            "      if (result i64)\n" +
+            "        i64.const -1\n" +
+            "      else\n" +
+            "        i64.const 0\n" +
+            "      end\n" +
+            "    end\n"
+    }
     if name == "ok" || name == "err" {
         let ty = wasm_is_result(want) ? want :
             wasm_infer(ctx, node, "")
@@ -861,30 +953,39 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
             "    call $gw_arr_concat\n"
     }
     if name == "slice" {
-        if wasm_infer(ctx, args[0], "") == "bytes" {
+        // Strict, as natively: out of bounds aborts with
+        // the native R003 line instead of trapping.
+        let base_ty = wasm_infer(ctx, args[0], "")
+        let base_tmp = wasm_temp(ctx, "i32")
+        let lo_tmp = wasm_temp(ctx, "i64")
+        let hi_tmp = wasm_temp(ctx, "i64")
+        let helper = base_ty == "bytes" ?
+            "$gw_bytes_slice" : "$gw_arr_slice"
+        if base_ty == "bytes" {
             wasm_need_helper(ctx, "bytes_hex")
-            return wasm_expr(ctx, args[0], "") +
-                wasm_expr(ctx, args[1], "") +
-                wasm_expr(ctx, args[2], "") +
-                "    call $gw_bytes_slice\n"
+        } else {
+            wasm_need_helper(ctx, "arr_slice")
         }
-        wasm_need_helper(ctx, "arr_slice")
-        if wasm_is_bare_container_type(ctx,
-            wasm_infer(ctx, args[0], "")) {
-            let src_tmp = wasm_temp(ctx, "i32")
-            let out_tmp = wasm_temp(ctx, "i32")
-            return wasm_expr(ctx, args[0], "") +
-                "    local.tee " + src_tmp + "\n" +
-                wasm_expr(ctx, args[1], "") +
-                wasm_expr(ctx, args[2], "") +
-                "    call $gw_arr_slice\n" +
-                "    local.set " + out_tmp + "\n" +
-                wasm_bare_preserve(ctx, src_tmp, out_tmp)
-        }
-        return wasm_expr(ctx, args[0], "") +
+        let out = wasm_expr(ctx, args[0], "") +
+            "    local.set " + base_tmp + "\n" +
             wasm_expr(ctx, args[1], "") +
+            "    local.set " + lo_tmp + "\n" +
             wasm_expr(ctx, args[2], "") +
-            "    call $gw_arr_slice\n"
+            "    local.set " + hi_tmp + "\n" +
+            wasm_slice_check(ctx, node, base_tmp, lo_tmp,
+                hi_tmp, false) +
+            "    local.get " + base_tmp + "\n" +
+            "    local.get " + lo_tmp + "\n" +
+            "    local.get " + hi_tmp + "\n" +
+            "    call " + helper + "\n"
+        if base_ty != "bytes" &&
+            wasm_is_bare_container_type(ctx, base_ty) {
+            let out_tmp = wasm_temp(ctx, "i32")
+            return out +
+                "    local.set " + out_tmp + "\n" +
+                wasm_bare_preserve(ctx, base_tmp, out_tmp)
+        }
+        return out
     }
     if name == "clamp" || name == "min" || name == "max" {
         let ty = wasm_infer(ctx, args[0], "")
@@ -932,10 +1033,23 @@ fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
             "    end\n"
     }
     if name == "substr" {
+        // Strict, as natively (the str slice syntax
+        // clamps; substr aborts with the native R003 line).
         wasm_need_helper(ctx, "str_slice")
+        let base_tmp = wasm_temp(ctx, "i32")
+        let lo_tmp = wasm_temp(ctx, "i64")
+        let hi_tmp = wasm_temp(ctx, "i64")
         return wasm_expr(ctx, args[0], "") +
+            "    local.set " + base_tmp + "\n" +
             wasm_expr(ctx, args[1], "") +
+            "    local.set " + lo_tmp + "\n" +
             wasm_expr(ctx, args[2], "") +
+            "    local.set " + hi_tmp + "\n" +
+            wasm_slice_check(ctx, node, base_tmp, lo_tmp,
+                hi_tmp, true) +
+            "    local.get " + base_tmp + "\n" +
+            "    local.get " + lo_tmp + "\n" +
+            "    local.get " + hi_tmp + "\n" +
             "    i32.const 1\n" +
             "    call $gw_str_slice\n"
     }

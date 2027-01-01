@@ -226,7 +226,16 @@ fn wasm_host_builtin(name: str) -> str {
         "tcp_reactor_close|int;void\n" +
         "tcp_recv_nb|int;int;[bytes]\n" +
         "run_cmd|[str];int;int;(int, str, str)\n" +
-        "run_cmd_input|[str];str;int;int;(int, str, str)"
+        "run_cmd_input|[str];str;int;int;(int, str, str)\n" +
+        "write_str|str;void\n" +
+        "sin|float;float\ncos|float;float\n" +
+        "tan|float;float\nasin|float;float\n" +
+        "acos|float;float\natan|float;float\n" +
+        "log|float;float\nlog10|float;float\n" +
+        "exp|float;float\n" +
+        "atan2|float;float;float\n" +
+        "hypot|float;float;float\n" +
+        "pow|float;float;float"
     for line in split(table, "\n") {
         let bar = index_of(line, "|")
         if substr(line, 0, bar) == name {
@@ -453,12 +462,26 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
         return wasm_fail("abs of " + ty)
     }
     if (name == "sqrt" || name == "floor" || name == "ceil" ||
-        name == "trunc") && len(args) == 1 {
+        name == "trunc" || name == "round") &&
+        len(args) == 1 {
         let ty = wasm_infer(ctx, args[0], "")
         if ty != "float" {
             return wasm_fail(name + " needs a float argument")
         }
         return "float"
+    }
+    if (name == "is_nan" || name == "is_inf" ||
+        name == "is_finite") && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty != "float" {
+            return wasm_fail(name + " needs a float argument")
+        }
+        return "bool"
+    }
+    if name == "sign" && len(args) == 1 {
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty == "int" || ty == "float" { return ty }
+        return wasm_fail("sign of " + ty)
     }
     if name == "range" {
         return wasm_fail("range outside a for loop")

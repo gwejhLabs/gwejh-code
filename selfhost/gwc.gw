@@ -2040,7 +2040,11 @@ static_link: bool, cc: str, strict: bool) -> str {
     // v3: the compiler identity joined the key, so a v2
     // entry (keyed without it, possibly built by a pre-patch
     // compiler) is never served; v2 was the payload-prune
-    // change over v1.
+    // change over v1. The identity also covers emitter
+    // semantics changes such as the std: definition winning
+    // over a core builtin of the same name (std:path
+    // path_join): a rebuilt compiler hashes differently, so
+    // no stale entry from the old semantics can be served.
     let material = "gwc-cache-v3" + chr(1) + "compiler"
         + chr(1) + compiler
         + chr(1) + "src" + chr(1) + src

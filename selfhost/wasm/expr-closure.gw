@@ -120,7 +120,15 @@ fn wasm_builtin_name(name: str) -> bool {
         "json_as_str_or", "json_as_int_or",
         "json_as_float_or", "json_as_bool_or",
         "base64_encode", "base64_decode", "sha1", "chr",
-        "https_request", "__gw_json_float_raw"]
+        "https_request", "__gw_json_float_raw", "sha256",
+        "pi", "e", "repeat", "pad_start", "pad_end",
+        "trim_start", "trim_end", "count_substr",
+        "map_keys", "array_index", "array_contains",
+        "reverse", "unique", "first_opt", "last_opt",
+        "get_or", "gcd", "sin", "cos", "tan", "asin",
+        "acos", "atan", "atan2", "hypot", "pow", "log",
+        "log10", "exp", "round", "sign", "is_nan",
+        "is_inf", "is_finite", "write_str"]
     return wasm_list_has(builtins, name)
 }
 

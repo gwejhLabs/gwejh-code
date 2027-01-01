@@ -1,0 +1,6 @@
+// An array slice out of bounds aborts uncatchably with
+// the exact native R003 line (check-wasm.sh compares
+// stderr and the exit code against gw run).
+print("before")
+let xs = [1, 2]
+print(xs[0:5])

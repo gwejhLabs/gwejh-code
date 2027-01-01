@@ -12,7 +12,9 @@ behaviour, not their text. The self-hosted backend additionally
 imports the tcp/clock/fs/env host builtins (env.tcp_*,
 env.now_ms, env.read_file, env.env_get, env.rand_int,
 env.args, ... with native
-signatures and failure values), env.http_get/http_post, and
+signatures and failure values), env.write_str and the
+float math family (env.sin, env.pow, ...; Wasm has no
+trig/log/exp instructions), env.http_get/http_post, and
 env.run_cmd (the run_cmd and
 run_cmd_input subprocess builtins); this host implements them
 for real (fs/clock synchronously, tcp through a Python socket
@@ -881,7 +883,12 @@ function hostExit(code) {
   // process.exit in a Worker ends only that worker, but a
   // gw exit ends the process from any thread: record the
   // code where wat-run.py reads it back as the program
-  // exit code, then kill the whole process.
+  // exit code, then kill the whole process. The tcp
+  // daemon goes first either way: it inherits the stderr
+  // pipe wat-run.py reads to EOF, so leaving it alive
+  // would hang the runner after the program has ended
+  // (an assert or bounds abort after any tcp call).
+  try { tcpShutdown(true); } catch (err) {}
   if (!isMainThread && exitFile) {
     try {
       fs.writeFileSync(exitFile, String(Number(code)));
@@ -1626,12 +1633,13 @@ function tcpCall(req) {
     }
   }
 }
-function tcpShutdown() {
+function tcpShutdown(force) {
   // A spawn worker only closes its own FIFO ends; the
   // shared daemon belongs to the whole program and the
   // main thread stops it (by the recorded pid when a
-  // worker started it).
-  if (sharedMemory && !isMainThread) {
+  // worker started it). A process-ending exit forces the
+  // stop from any thread (see hostExit).
+  if (sharedMemory && !isMainThread && !force) {
     if (tcpDaemon) {
       try { fs.closeSync(tcpDaemon.reqFd); } catch (err) {}
       try { fs.closeSync(tcpDaemon.respFd); } catch (err) {}
@@ -1991,6 +1999,17 @@ const env = {
     fs.writeSync(1,
       Buffer.from(m.subarray(ptr, ptr + len)).toString("utf8") + "\n");
   },
+  // write_str is print_str without the newline, over the
+  // length-prefixed str layout like the other host builtins.
+  write_str: (ptr) => fs.writeSync(1, readBuf(ptr)),
+  // Float math host: Wasm has no trig/log/exp instructions,
+  // so the libm family crosses as env.<name> f64 imports,
+  // answered by the host Math functions (the same values
+  // the native libm prints for these inputs).
+  sin: Math.sin, cos: Math.cos, tan: Math.tan,
+  asin: Math.asin, acos: Math.acos, atan: Math.atan,
+  atan2: Math.atan2, hypot: Math.hypot, pow: Math.pow,
+  log: Math.log, log10: Math.log10, exp: Math.exp,
   getenv: (ptr) => allocStr(process.env[readCStr(ptr)] || ""),
   printf: printfHost,
   http_get: (url, timeout) =>

@@ -49,14 +49,17 @@
 # generic positions (118-lambda-optional-return.gw), and maps
 # of optional-scalar arrays, bytes, and future/channel arrays
 # named by closure/tuple/container typedefs
-# (121-map-typedef-order.gw), and an async fn main entry
+# (121-map-typedef-order.gw), an async fn main entry
 # point whose Future[void] the C main awaits
 # (123-async-main.gw), a spawn closure calling a captured
 # closure variable, whose shared cell it reads through the
 # captured fn value (124-spawn-captured-fn-call.gw), and
 # slice() on bytes in record-field, map, optional, nested,
 # returned, and array-element positions
-# (125-bytes-slice-positions.gw).
+# (125-bytes-slice-positions.gw), and a std: definition
+# shadowing a
+# core builtin of the same name (std:path path_join and
+# path_stem, 124-std-path-join.gw).
 # Every gw/cc/binary run is bounded (timeout, virtual-memory
 # ulimit, nice, as in bootstrap.sh) so a hanging case fails
 # instead of eating the machine. emit.gw output is compiled

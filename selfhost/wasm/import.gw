@@ -42,14 +42,15 @@ record WasmLoader {
     entry_file: str
 }
 
-// The native location prefix for one call whose failure
+// The native location prefix for one node whose failure
 // line the module must reproduce exactly (an assert, an
-// int(str) conversion): the entry file basename (the native
-// gc_file, whatever file the call itself sits in), then the
-// line and code-point column of the call in its own source,
-// then the given code ("R011 " for an assert, "" for int,
-// whose R008/R001 code the emitter appends). With no entry
-// file the prefix is the code alone.
+// int(str) conversion, an index or slice bounds failure):
+// the entry file basename (the native gc_file, whatever
+// file the node itself sits in), then the line and
+// code-point column of the node in its own source, then
+// the given code ("R011 " for an assert, "" where the
+// emitter appends the R-code itself). With no entry file
+// the prefix is the code alone.
 fn wasm_loc_prefix(loader: WasmLoader, source: str,
 pos: int, code: str) -> str {
     if loader.entry_file == "" { return code }
@@ -78,13 +79,16 @@ pos: int, code: str) -> str {
         str(column) + " " + code
 }
 
-// Stamp every assert/assert_eq call (with its R011 code)
-// and every int/float call (code appended by the emitter,
-// which alone knows the argument is a str) in a freshly parsed
-// module with its location prefix in the node raw field
-// (only numeric literals use raw, and generic cloning copies
-// it), so the emitter can print the native message exactly
-// after the files merge and positions lose their source.
+// Stamp every assert/assert_eq call (with its R011 code),
+// every int/float call (code appended by the emitter,
+// which alone knows the argument is a str), and every
+// index/slice node and slice/substr call (bounds code
+// appended by the emitter, which alone knows the base
+// type) in a freshly parsed module with its location
+// prefix in the node raw field (only numeric literals use
+// raw, and generic cloning copies it), so the emitter can
+// print the native message exactly after the files merge
+// and positions lose their source.
 fn wasm_annotate_asserts(loader: WasmLoader, node: Node,
 source: str) -> void {
     let stack = node_stack_new()
@@ -98,7 +102,13 @@ source: str) -> void {
                 "R011 ")
         }
         if cur.kind == "call" && (wasm_rest(cur) == "int" ||
-            wasm_rest(cur) == "float") {
+            wasm_rest(cur) == "float" ||
+            wasm_rest(cur) == "slice" ||
+            wasm_rest(cur) == "substr") {
+            cur.raw = wasm_loc_prefix(loader, source, cur.pos,
+                "")
+        }
+        if cur.kind == "index" || cur.kind == "slice" {
             cur.raw = wasm_loc_prefix(loader, source, cur.pos,
                 "")
         }
@@ -218,12 +228,19 @@ fn wasm_prelude_name(name: str) -> bool {
     if starts_with(name, "json_") ||
         starts_with(name, "__gw_json") ||
         starts_with(name, "__gw_base64") ||
-        starts_with(name, "__gw_sha1") {
+        starts_with(name, "__gw_sha1") ||
+        starts_with(name, "__gw_sha256") ||
+        starts_with(name, "__gw_is_space") {
         return true
     }
     let names = ["Json", "__GwJsonParser",
         "base64_encode", "base64_decode", "sha1", "chr",
-        "https_request", "__gw_byte_bytes"]
+        "https_request", "__gw_byte_bytes", "sha256",
+        "pi", "e", "repeat", "pad_start", "pad_end",
+        "trim_start", "trim_end", "count_substr",
+        "map_keys", "array_index", "array_contains",
+        "reverse", "unique", "first_opt", "last_opt",
+        "get_or", "gcd"]
     return wasm_list_has(names, name)
 }
 

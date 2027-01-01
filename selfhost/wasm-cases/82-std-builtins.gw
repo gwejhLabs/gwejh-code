@@ -1,0 +1,89 @@
+// The pure builtins the std: modules reach for, inlined or
+// hosted by the Wasm backend: pi/e, the float math family
+// over the env.sin/env.pow/... host imports, round/sign and
+// the float classifiers in-module, repeat/pad/trim/count
+// text helpers, map_keys, the array search/reverse/unique/
+// optional helpers, gcd, sha256, and write_str without its
+// newline. The std:geo/bloom/graph/ui/dotenv/unionfind/
+// audio modules that needed them run here too. Superset
+// case: `gw wasm` refuses imports. Prints are
+// single-argument, bools through str(...) (see
+// check-wasm.sh).
+import "std:geo"
+import "std:bloom"
+import "std:graph"
+import "std:ui"
+import "std:dotenv"
+import "std:unionfind"
+import "std:audio"
+
+print(pi())
+print(e())
+print(sin(1.0))
+print(cos(1.0))
+print(tan(1.0))
+print(asin(0.5))
+print(acos(0.5))
+print(atan(1.0))
+print(atan2(1.0, 2.0))
+print(hypot(3.0, 4.0))
+print(pow(2.0, 0.5))
+print(log(10.0))
+print(log10(1000.0))
+print(exp(1.0))
+print(round(2.5))
+print(round(-2.5))
+print(round(2.4))
+print(round(-2.6))
+print(sign(-7))
+print(sign(0))
+print(sign(2.5))
+print(sign(-2.5))
+print(str(is_nan(sqrt(-1.0))))
+print(str(is_inf(1.0 / 0.0)))
+print(str(is_finite(1.5)))
+print(str(is_finite(1.0 / 0.0)))
+print(repeat("ab", 3))
+print(repeat("ab", 0))
+print(pad_start("hi", 5, "ab"))
+print(pad_end("hi", 5, "ab"))
+print(pad_start("hello", 3, "x"))
+print(trim_start("  hi  "))
+print(trim_end("  hi  "))
+print(count_substr("aaaa", "aa"))
+print(count_substr("abc", ""))
+let scores = {"rina": 9, "budi": 7}
+print(map_keys(scores))
+print(array_index([10, 20, 30], 20))
+print(array_index(["a", "b"], "z"))
+print(str(array_contains([1, 2], 2)))
+print(reverse([1, 2, 3]))
+print(unique([1, 2, 2, 3, 1]))
+print(str(first_opt([4, 5])))
+print(str(last_opt([4, 5])))
+print(get_or([4, 5], 9, -1))
+print(gcd(48, 36))
+print(gcd(0, 0))
+print(hex(sha256(bytes("abc"))))
+print(hex(sha256(bytes(""))))
+write_str("no-newline")
+print("|end")
+print(int(geo_distance_km(-6.2, 106.816666,
+    -6.916667, 107.6)))
+let seen = bloom_new(1024, 7)
+seen.add("coffee")
+print(str(seen.has("coffee")))
+print(str(seen.has("milk")))
+let g = graph_new()
+g.link("a", "b")
+g.link("b", "c")
+print(g.topo_sort())
+print(ui_progress(3, 4, 10))
+let env = dotenv_parse("HOST=localhost\nPORT=8080\n")
+print(dotenv_format(env))
+let u = unionfind_new()
+u.union("a", "b")
+print(u.members("a"))
+let tone = audio_tone(440, 10, 8000)
+print(len(tone))
+print(tone[1])

@@ -1576,7 +1576,14 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         return "gw_" + name + "(" + emit_expr(node.kids[0], ctx) + ")"
     }
-    if name == "path_join" {
+    if name == "path_join" && !map_has(ctx.fn_rets, name) {
+        // The guard matters: std:path defines its own
+        // path_join (a plain join, an absolute second part
+        // does not replace the first), and that definition
+        // wins over the builtin when the module is imported,
+        // exactly as natively. The guarded branch above
+        // handles the builtin; this one must not capture
+        // the std definition on the way to the call below.
         need_args(name, node, 2)
         if node_type(node.kids[0], ctx) != "str" ||
             node_type(node.kids[1], ctx) != "str" {

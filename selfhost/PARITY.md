@@ -235,6 +235,78 @@ Proof, bounded one suite at a time: cargo test passes
 fixed point 3,264,378 bytes); check-wasm.sh passes (18
 byte-identical, 62 superset including 80-builtin-shadow).
 
+Lane gw206-std (2027-01-02, base `ae23b14`, the 2.0.4
+release; lane commit only, not merged, not released, seed
+not refreshed): std modules parity audit. One
+deterministic edge-heavy probe per std: module (46
+modules; validation-error paths only for the network
+modules, explicit timestamps for cache/ratelimit, shape
+only for uuid) was run under the Rust `gw`, the
+self-hosted `gwc`, and the Wasm backend, and checked
+under `gw check` and `gwc check`. Checker parity is
+exact: all 46 probes and the combo probes (all-46
+import, double import, shadowed std name, unknown
+module, wrong arity/type) produce identical diagnostics.
+The cluster fixed is the Wasm std surface plus the two
+wrong-answer bugs the probes exposed. Pure builtins the
+std modules reach for are inlined as prelude
+declarations (pi/e, repeat with the native 4 MiB cap,
+pad_start/pad_end, trim_start/trim_end, count_substr,
+map_keys, array_index/array_contains, reverse, unique,
+first_opt/last_opt, get_or, gcd, and a pure sha256);
+the float math family (sin/cos/tan/asin/acos/atan/
+atan2/hypot/pow/log/log10/exp) and write_str cross as
+env.* host imports, answered by the wat-run.py Math.*
+host; round (half away from zero), sign, and
+is_nan/is_inf/is_finite are emitted in-module. The array
+`in` operator now resets its scan temps on every
+evaluation, so a membership test inside a loop (std:graph
+bfs/dfs) no longer resumes where the previous scan
+stopped and returns duplicates or loops on a cyclic
+graph. Index and slice bounds failures abort with the
+exact native line (R003 index/slice, R002 str index,
+entry-file:line:column prefix stamped at load like
+assert/int) instead of trapping unreachable or, for an
+array index, silently reading past the end; the str
+slice syntax still clamps, substr stays strict. A
+process-ending exit/assert/bounds abort after a tcp call
+no longer hangs wat-run.py: hostExit stops the tcp
+daemon, which inherits the stderr pipe the runner reads
+to EOF. On the C emitter side, std:path's own path_join
+definition now wins over the core builtin (the second
+path_join branch in emit_call was unguarded, so the std
+plain join compiled to the builtin's absolute-replaces
+join); path_stem was already guarded, and the gwc
+build cache version moves to v3 so a binary cached by
+the old emitter cannot satisfy the same source. Cases:
+wasm-cases/80-std-builtins.gw (superset, the builtins
+plus std:geo/bloom/graph/ui/dotenv/unionfind/audio over
+them), wasm-cases/host/{index,slice,substr,str-index}-oob.gw
+(exact native stderr and exit code), and
+emit-cases/124-std-path-join.gw. Proof, bounded and
+one suite at a time on the shared box: check-wasm.sh
+passes (18 positive, 62 superset including
+80-std-builtins, 10 host process-ending cases including
+the four bounds cases), check-emit.sh passes (164
+positive, 42 negative), and check.sh passes (parser
+171 files byte-identical, checker 505 cases including
+the std-table guard, emit corpus 164/42, emitter fixed
+point 3,264,479 bytes). After the fix the probe set is 41/46 exact under Wasm; the remaining five are
+the four regex_match modules (money, semver, units,
+validate: the native engine is a full Thompson NFA/Pike
+VM, and a half prelude engine would be wrong, so the
+regex family stays refused by name) and std:sql (the
+intentional clear-error stub). Under gwc the probe set
+matches gw except the R003 location prefix (gwc prints
+the bare R003 line, gw prefixes entry-file:line:column)
+and cc discarded-qualifier warnings on stderr for the
+http/retry probes. Also noted, not fixed: Wasm array
+append copies and leaks per append, so building a large
+array in a loop (a one-second 44.1 kHz std:audio tone)
+is quadratic in time and memory where the native
+growable append is linear; the seed is stale for these
+sources by design in this lane (make seed-plain fails
+its fixed-point step), so a merge must refresh it.
 
 Lane gw204-std (2027-01-01, base `42ba2c0`, the 2.0.3
 release; lane commit only, not merged, not released, seed

@@ -1,0 +1,5 @@
+// substr out of bounds aborts uncatchably with the exact
+// native R003 line (check-wasm.sh compares stderr and
+// the exit code against gw run).
+print("before")
+print(substr("hi", 0, 5))

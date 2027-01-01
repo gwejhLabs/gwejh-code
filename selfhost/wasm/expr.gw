@@ -29,6 +29,73 @@ code: str) -> str {
         "    i64.store\n"
 }
 
+// WAT fragment aborting with the exact native failure
+// line (the location prefix the loader stamped into the
+// node raw field, see wasm_annotate_asserts, plus the
+// message) through env.assert_fail when the i32 condition
+// on the stack is true, as the native runtime aborts
+// uncatchably with exit 1. A synthesized node carries no
+// prefix and prints the message alone.
+fn wasm_abort_if(ctx: WasmCtx, node: Node,
+message: str) -> str {
+    let fail_host = wasm_host_import(ctx, "assert_fail",
+        "i32", "")
+    return "    if\n" +
+        "      i32.const " +
+        str(wasm_literal(ctx, node.raw + message)) + "\n" +
+        "      call " + fail_host + "\n" +
+        "      unreachable\n" +
+        "    end\n"
+}
+
+// The length of the value in base_tmp as an i64 on the
+// stack: character count for a str, element count for an
+// array or bytes.
+fn wasm_len_of(base_tmp: str, is_str: bool) -> str {
+    if is_str {
+        return "    local.get " + base_tmp + "\n" +
+            "    call $gw_str_char_len\n"
+    }
+    return "    local.get " + base_tmp + "\n" +
+        "    i32.load\n    i64.extend_i32_u\n"
+}
+
+// Bounds check for one index into base_tmp at idx_tmp,
+// aborting with the native line (R003 for an array or
+// bytes, R002 for a str, as natively) instead of reading
+// whatever slot follows the value.
+fn wasm_index_check(ctx: WasmCtx, node: Node,
+base_tmp: str, idx_tmp: str, is_str: bool,
+message: str) -> str {
+    if is_str { wasm_need_helper(ctx, "str_char_len") }
+    return "    local.get " + idx_tmp + "\n" +
+        "    i64.const 0\n    i64.lt_s\n" +
+        "    local.get " + idx_tmp + "\n" +
+        wasm_len_of(base_tmp, is_str) +
+        "    i64.ge_s\n    i32.or\n" +
+        wasm_abort_if(ctx, node, message)
+}
+
+// Bounds check for one slice of base_tmp from lo_tmp to
+// hi_tmp, aborting with the native R003 line. The str
+// slice syntax clamps instead and never reaches here;
+// substr is strict, as natively.
+fn wasm_slice_check(ctx: WasmCtx, node: Node,
+base_tmp: str, lo_tmp: str, hi_tmp: str,
+is_str: bool) -> str {
+    if is_str { wasm_need_helper(ctx, "str_char_len") }
+    return "    local.get " + lo_tmp + "\n" +
+        "    i64.const 0\n    i64.lt_s\n" +
+        "    local.get " + hi_tmp + "\n" +
+        wasm_len_of(base_tmp, is_str) +
+        "    i64.gt_s\n    i32.or\n" +
+        "    local.get " + lo_tmp + "\n" +
+        "    local.get " + hi_tmp + "\n" +
+        "    i64.gt_s\n    i32.or\n" +
+        wasm_abort_if(ctx, node,
+            "R003 slice out of bounds")
+}
+
 fn wasm_expr_inner(ctx: WasmCtx, node: Node,
 want: str) -> str {
     let kind = node.kind
@@ -214,63 +281,58 @@ want: str) -> str {
         if node.kids[2].kind == "missing" {
             if base_ty == "str" {
                 hi = "    i64.const 4611686018427387904\n"
-            } else if base_ty == "bytes" {
-                hi = ""
             } else {
-                wasm_need_helper(ctx, "arr_slice")
-                let tmp = wasm_temp(ctx, "i32")
-                let out = wasm_expr(ctx, node.kids[0], "") +
-                    "    local.set " + tmp + "\n" +
-                    "    local.get " + tmp + "\n" + lo +
-                    "    local.get " + tmp + "\n" +
-                    "    i32.load\n" +
-                    "    i64.extend_i32_u\n" +
-                    "    call $gw_arr_slice\n"
-                if wasm_is_bare_container_type(ctx,
-                    base_ty) {
-                    let out_tmp = wasm_temp(ctx, "i32")
-                    return out +
-                        "    local.set " + out_tmp + "\n" +
-                        wasm_bare_preserve(ctx, tmp, out_tmp)
-                }
-                return out
+                // Array/bytes: hi is the length, read after
+                // lo evaluates, in the strict form below.
+                hi = ""
             }
         } else {
             hi = wasm_expr(ctx, node.kids[2], "")
         }
         if base_ty == "str" {
+            // The str slice syntax clamps to the string,
+            // as natively; only substr is strict.
             wasm_need_helper(ctx, "str_slice")
             return wasm_expr(ctx, node.kids[0], "") + lo + hi +
                 "    i32.const 0\n" +
                 "    call $gw_str_slice\n"
         }
+        // An array or bytes slice is strict: out of bounds
+        // aborts with the native R003 line (the missing-hi
+        // form ends at the length, so only a negative lo
+        // can fail there, as natively).
+        let base_tmp = wasm_temp(ctx, "i32")
+        let lo_tmp = wasm_temp(ctx, "i64")
+        let hi_tmp = wasm_temp(ctx, "i64")
+        let hi_code = hi
+        if node.kids[2].kind == "missing" {
+            hi_code = wasm_len_of(base_tmp, false)
+        }
+        let helper = base_ty == "bytes" ?
+            "$gw_bytes_slice" : "$gw_arr_slice"
         if base_ty == "bytes" {
             wasm_need_helper(ctx, "bytes_hex")
-            if node.kids[2].kind == "missing" {
-                let tmp = wasm_temp(ctx, "i32")
-                return wasm_expr(ctx, node.kids[0], "") +
-                    "    local.set " + tmp + "\n" +
-                    "    local.get " + tmp + "\n" + lo +
-                    "    local.get " + tmp + "\n" +
-                    "    i32.load\n" +
-                    "    i64.extend_i32_u\n" +
-                    "    call $gw_bytes_slice\n"
-            }
-            return wasm_expr(ctx, node.kids[0], "") + lo + hi +
-                "    call $gw_bytes_slice\n"
+        } else {
+            wasm_need_helper(ctx, "arr_slice")
         }
-        wasm_need_helper(ctx, "arr_slice")
-        if wasm_is_bare_container_type(ctx, base_ty) {
-            let src_tmp = wasm_temp(ctx, "i32")
+        let out = wasm_expr(ctx, node.kids[0], "") +
+            "    local.set " + base_tmp + "\n" + lo +
+            "    local.set " + lo_tmp + "\n" + hi_code +
+            "    local.set " + hi_tmp + "\n" +
+            wasm_slice_check(ctx, node, base_tmp, lo_tmp,
+                hi_tmp, false) +
+            "    local.get " + base_tmp + "\n" +
+            "    local.get " + lo_tmp + "\n" +
+            "    local.get " + hi_tmp + "\n" +
+            "    call " + helper + "\n"
+        if base_ty != "bytes" &&
+            wasm_is_bare_container_type(ctx, base_ty) {
             let out_tmp = wasm_temp(ctx, "i32")
-            return wasm_expr(ctx, node.kids[0], "") +
-                "    local.tee " + src_tmp + "\n" + lo + hi +
-                "    call $gw_arr_slice\n" +
+            return out +
                 "    local.set " + out_tmp + "\n" +
-                wasm_bare_preserve(ctx, src_tmp, out_tmp)
+                wasm_bare_preserve(ctx, base_tmp, out_tmp)
         }
-        return wasm_expr(ctx, node.kids[0], "") + lo + hi +
-            "    call $gw_arr_slice\n"
+        return out
     }
     if kind == "map" {
         let ty = wasm_infer(ctx, node, want)
@@ -929,7 +991,8 @@ want: str) -> str {
                 "    local.get " + base_tmp + "\n" +
                 "    i32.load\n    i64.extend_i32_u\n" +
                 "    i64.ge_s\n    i32.or\n" +
-                "    if\n      unreachable\n    end\n" +
+                wasm_abort_if(ctx, node,
+                    "R003 index out of bounds") +
                 "    local.get " + base_tmp + "\n" +
                 "    i32.const 4\n    i32.add\n" +
                 "    local.get " + idx_tmp + "\n" +
@@ -938,10 +1001,17 @@ want: str) -> str {
         }
         if base_ty == "str" {
             wasm_need_helper(ctx, "str_slice")
+            let base_tmp = wasm_temp(ctx, "i32")
             let idx_tmp = wasm_temp(ctx, "i64")
             return wasm_expr(ctx, node.kids[0], "") +
+                "    local.set " + base_tmp + "\n" +
                 wasm_expr(ctx, node.kids[1], "") +
-                "    local.tee " + idx_tmp + "\n" +
+                "    local.set " + idx_tmp + "\n" +
+                wasm_index_check(ctx, node, base_tmp,
+                    idx_tmp, true,
+                    "R002 index out of range") +
+                "    local.get " + base_tmp + "\n" +
+                "    local.get " + idx_tmp + "\n" +
                 "    local.get " + idx_tmp + "\n" +
                 "    i64.const 1\n" +
                 "    i64.add\n" +
@@ -964,10 +1034,18 @@ want: str) -> str {
                 "    i32.add\n" + wasm_slot_load(elems[pos_at])
         }
         let elem = wasm_elem_type(base_ty)
+        let base_tmp = wasm_temp(ctx, "i32")
+        let idx_tmp = wasm_temp(ctx, "i64")
         return wasm_expr(ctx, node.kids[0], "") +
+            "    local.set " + base_tmp + "\n" +
+            wasm_expr(ctx, node.kids[1], "") +
+            "    local.set " + idx_tmp + "\n" +
+            wasm_index_check(ctx, node, base_tmp, idx_tmp,
+                false, "R003 index out of bounds") +
+            "    local.get " + base_tmp + "\n" +
             "    i32.const 4\n" +
             "    i32.add\n" +
-            wasm_expr(ctx, node.kids[1], "") +
+            "    local.get " + idx_tmp + "\n" +
             "    i32.wrap_i64\n" +
             "    i32.const 8\n" +
             "    i32.mul\n" +
