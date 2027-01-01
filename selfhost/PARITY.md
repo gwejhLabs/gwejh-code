@@ -75,6 +75,28 @@ fixed point intact (stage1.c == stage2.c == stage3.c,
 3,167,631 bytes). The full emit corpus and the seed were
 not rerun or refreshed on this lane.
 
+Binding match patterns and Wasm optional match (lane on the
+1.9.7 tree, not yet released): `case some(v)` / `case ok(v)` /
+`case err(e)` bind the payload in the Rust checker, C emitter,
+and Wasm backend and in the .gw checker, emitter, and Wasm
+backend (`_` discards; the same name may bind different types
+in sibling cases; a wrong subject shape is E211 and a name
+already in use is E204, with identical diagnostics from both
+checkers). The Rust Wasm backend also matches over optional,
+result, and array subjects by structural equality (`case 41`
+and `case none` against an `int?`, `case ok(7)` against an
+`int!`), as the .gw Wasm backend already did; binding and
+`none` cases there also work over optional/result records and
+maps, which have no structural equality in that backend.
+New corpus: emit case 115, Wasm case 75 (both backends), three
+checker cases and one ok-case. Bounded checks on the lane:
+the new cli test passes, the new emit/Wasm cases match
+`gw run` in every backend, the pre-existing match emit cases
+(17, 17-scalars, 21, 32, 51) and Wasm cases (12, 14) still
+match, and `gw check` accepts the modified checker/emit/Wasm
+.gw sources. Full suites and the seed refresh belong to the
+integration release.
+
 Measured 2027-01-01 on the 1.9.7 tree (the 1.9.6 release
 0722e77 plus checker unknown-return lane 0c410e2
 cherry-picked as 6099dab, resolving its duplicate

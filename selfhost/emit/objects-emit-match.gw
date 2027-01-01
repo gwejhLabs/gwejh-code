@@ -44,26 +44,74 @@ fn emit_match(node: Node, ctx: EmitCtx) -> str {
         } else if part.kind == "case" {
             restore_scope(ctx, snapshot)
             let pattern = part.kids[0]
-            if !kind_fits(ty, pattern, ctx) {
-                if node_type(pattern, ctx) == "" {
-                    emit_expr_want(pattern, ctx, "")
+            let binding = match_binding_of(pattern)
+            if binding != "" {
+                let bind_kind = split(binding, " ")[0]
+                let bind_name = split(binding, " ")[1]
+                let bind_ty = ""
+                let condition = ""
+                let bind_expr = ""
+                if bind_kind == "some"
+                    && is_any_optional_type(ty, ctx) {
+                    bind_ty = optional_base(ty)
+                    condition = optional_has_code(ty, tmp, ctx)
+                    bind_expr = optional_val_code(ty, tmp, ctx)
+                } else if bind_kind == "ok"
+                    && is_result_type(ty) {
+                    bind_ty = result_ok_type(ty)
+                    condition = result_ok_code(ty, tmp)
+                    bind_expr = result_val_code(ty, tmp, false,
+                        ctx)
+                } else if bind_kind == "err"
+                    && is_result_type(ty) {
+                    bind_ty = result_err_type(ty)
+                    condition = "!(" + result_ok_code(ty, tmp)
+                        + ")"
+                    bind_expr = result_val_code(ty, tmp, true,
+                        ctx)
+                } else {
+                    return emit_fail("match case " + bind_kind
+                        + "(...) needs "
+                        + (bind_kind == "some"
+                            ? "an optional T?"
+                            : "a result T!")
+                        + ", got " + display_type(ty))
                 }
-                return emit_fail("match case needs " + display_type(ty) +
-                    ", got " + display_type(node_type(pattern, ctx)))
+                out = out + (first ? "if (" : "else if (")
+                    + condition + ") {\n"
+                first = false
+                if bind_name != "_" {
+                    out = out + declare_binding(ctx, bind_name,
+                        bind_ty, bind_expr)
+                }
+                for j in range(1, len(part.kids)) {
+                    out = out + emit_stmt(part.kids[j], ctx)
+                }
+                out = out + "} "
+            } else {
+                if !kind_fits(ty, pattern, ctx) {
+                    if node_type(pattern, ctx) == "" {
+                        emit_expr_want(pattern, ctx, "")
+                    }
+                    return emit_fail("match case needs "
+                        + display_type(ty) + ", got "
+                        + display_type(node_type(pattern, ctx)))
+                }
+                // Stage the pattern once: equality over a tuple
+                // or result reads its fields more than once.
+                let pat_tmp = fresh(ctx, "pat")
+                let condition = "({ " + decl_of(ty, pat_tmp, ctx)
+                    + " = " + emit_expr_want(pattern, ctx, ty)
+                    + "; " + eq_code(ty, tmp, pat_tmp, ctx)
+                    + "; })"
+                out = out + (first ? "if (" : "else if (")
+                    + condition + ") {\n"
+                first = false
+                for j in range(1, len(part.kids)) {
+                    out = out + emit_stmt(part.kids[j], ctx)
+                }
+                out = out + "} "
             }
-            // Stage the pattern once: equality over a tuple or
-            // result reads its fields more than once.
-            let pat_tmp = fresh(ctx, "pat")
-            let condition = "({ " + decl_of(ty, pat_tmp, ctx) + " = " +
-                emit_expr_want(pattern, ctx, ty) + "; " +
-                eq_code(ty, tmp, pat_tmp, ctx) + "; })"
-            out = out + (first ? "if (" : "else if (") + condition +
-                ") {\n"
-            first = false
-            for j in range(1, len(part.kids)) {
-                out = out + emit_stmt(part.kids[j], ctx)
-            }
-            out = out + "} "
         } else {
             return emit_fail("match part " + part.kind)
         }

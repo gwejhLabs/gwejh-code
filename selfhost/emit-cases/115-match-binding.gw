@@ -1,0 +1,41 @@
+// Binding match patterns: case some(v) / ok(v) / err(e) bind
+// the payload, alongside equality cases over optionals and
+// results. The same name may bind different types in sibling
+// cases, a closure captures the binding, and _ discards.
+record Animal { label: str, age: int = 3 }
+
+let maybe: int? = 41
+match maybe {
+    case 41 { print("match optional value") }
+    case none { print("match optional none") }
+    else { print("match optional other") }
+}
+match maybe {
+    case some(v) { print(v + 1) }
+    case none { print("none") }
+}
+let empty: str? = none
+match empty {
+    case some(v) { print(v) }
+    case none { print("empty") }
+}
+let outcome: (int, str)! = err("bad")
+match outcome {
+    case ok(v) { print(v) }
+    case err(v) { print(v) }
+}
+let pet: Animal? = Animal{label: "cat", age: 4}
+match pet {
+    case some(found) { print(found.label) }
+    case none { print("no pet") }
+}
+let get: fn() -> int = fn() -> int = 0
+match maybe {
+    case some(v) { get = fn() -> int = v + 1 }
+    else { print("no capture") }
+}
+print(get())
+match maybe {
+    case some(_) { print("discard") }
+    else { print("no discard") }
+}

@@ -172,15 +172,45 @@ fn analyze_stmt(node: Node, env: ScopeEnv, scope: str,
     }
     if node.kind == "match" {
         analyze_expr(node.kids[0], env, scope, base, fn_nodes)
+        let ctx = ctx_from_env(env, base)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "ok" { ty = inferred_result_type(node.kids[0], ctx) }
         for i in range(1, len(node.kids)) {
             let part = node.kids[i]
             if part.kind == "case" {
-                analyze_expr(part.kids[0], env, scope, base, fn_nodes)
                 let body: [Node] = []
                 for j in range(1, len(part.kids)) {
                     body = append(body, part.kids[j])
                 }
-                analyze_stmts(body, env, scope, base, fn_nodes)
+                let binding = match_binding_of(part.kids[0])
+                if binding == "" {
+                    analyze_expr(part.kids[0], env, scope, base,
+                        fn_nodes)
+                    analyze_stmts(body, env, scope, base, fn_nodes)
+                } else {
+                    let bind_kind = split(binding, " ")[0]
+                    let bind_name = split(binding, " ")[1]
+                    let bind_ty = ""
+                    if bind_kind == "some"
+                        && is_any_optional_type(ty, ctx) {
+                        bind_ty = optional_base(ty)
+                    } else if bind_kind == "ok"
+                        && is_result_type(ty) {
+                        bind_ty = result_ok_type(ty)
+                    } else if bind_kind == "err"
+                        && is_result_type(ty) {
+                        bind_ty = result_err_type(ty)
+                    }
+                    if bind_name != "_" && env_has(env, bind_name) {
+                        emit_fail("duplicate or shadowed name "
+                            + bind_name)
+                        return env
+                    }
+                    let inner = bind_name == "_" ? env
+                        : env_add(env, bind_name, bind_ty, true)
+                    analyze_stmts(body, inner, scope, base,
+                        fn_nodes)
+                }
             } else {
                 analyze_stmts(part.kids, env, scope, base, fn_nodes)
             }

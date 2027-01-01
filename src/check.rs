@@ -2335,8 +2335,14 @@ fn free_vars(f: &Function, program: &[Function], ids: &HashMap<&str, usize>) -> 
                 StmtKind::Match(subject, cases, otherwise) => {
                     expr(subject, bound, out, program, ids);
                     for (pattern, body) in cases {
-                        expr(pattern, bound, out, program, ids);
-                        block(body, bound, out, program, ids);
+                        if let Some((_, name, _)) = match_binding(pattern) {
+                            bound.push(name.to_string());
+                            block(body, bound, out, program, ids);
+                            bound.pop();
+                        } else {
+                            expr(pattern, bound, out, program, ids);
+                            block(body, bound, out, program, ids);
+                        }
                     }
                     block(otherwise, bound, out, program, ids);
                 }
@@ -4161,10 +4167,26 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
             }
             StmtKind::Match(subject, cases, otherwise) => {
                 self.expr(subject)?;
+                let origin = if self.mode == RaceMode::Body {
+                    self.identity_of_expr(subject)
+                } else {
+                    self.taint_of_expr(subject)
+                };
                 if self.mode != RaceMode::Body {
                     for (pattern, body) in cases {
-                        self.expr(pattern)?;
-                        self.block(body)?;
+                        if let Some((_, name, _)) = match_binding(pattern) {
+                            let mark = self.scope_mark();
+                            self.bind(name, None);
+                            if let Some(origin) = &origin {
+                                self.taint.insert(name.to_string(), origin.clone());
+                            }
+                            let result = self.block_inner(body);
+                            self.scope_restore(mark);
+                            result?;
+                        } else {
+                            self.expr(pattern)?;
+                            self.block(body)?;
+                        }
                     }
                     return self.block(otherwise);
                 }
@@ -4172,8 +4194,19 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 let mut states = Vec::new();
                 for (pattern, body) in cases {
                     self.restore(&before);
-                    self.expr(pattern)?;
-                    self.block(body)?;
+                    if let Some((_, name, _)) = match_binding(pattern) {
+                        let mark = self.scope_mark();
+                        self.bind(name, None);
+                        if let Some(origin) = &origin {
+                            self.taint.insert(name.to_string(), origin.clone());
+                        }
+                        let result = self.block_inner(body);
+                        self.scope_restore(mark);
+                        result?;
+                    } else {
+                        self.expr(pattern)?;
+                        self.block(body)?;
+                    }
                     states.push(self.snapshot());
                 }
                 states.push(self.branch_block(&before, otherwise)?);
@@ -6150,9 +6183,44 @@ impl<'a> Body<'a, '_> {
                     let mut branches = Vec::new();
                     for (pattern, body) in cases {
                         self.restore_moved(before.clone());
-                        let got = self.value_expected(pattern, Some(&subject_ty))?;
-                        self.expect(pattern.pos, "match case", &subject_ty, got.clone())?;
-                        let case_returns = self.block(body)?;
+                        let case_returns = if let Some((kind, name, name_pos)) =
+                            match_binding(pattern)
+                        {
+                            let inner = match (kind, &subject_ty) {
+                                ("some", Type::Optional(inner)) => (**inner).clone(),
+                                ("ok", Type::Result(ok, _)) => (**ok).clone(),
+                                ("err", Type::Result(_, err)) => (**err).clone(),
+                                _ => {
+                                    return Err(Error::new(
+                                        pattern.pos,
+                                        "E211",
+                                        format!(
+                                            "match case {kind}(...) needs {}, got {subject_ty}",
+                                            if kind == "some" {
+                                                "an optional T?"
+                                            } else {
+                                                "a result T!"
+                                            }
+                                        ),
+                                    ));
+                                }
+                            };
+                            self.types.expr.insert(
+                                (self.current_fn.to_string(), pattern.pos),
+                                subject_ty.clone(),
+                            );
+                            self.types
+                                .expr
+                                .insert((self.current_fn.to_string(), name_pos), inner.clone());
+                            self.bind(name, inner, name_pos)?;
+                            let result = self.block(body);
+                            self.expire(name);
+                            result?
+                        } else {
+                            let got = self.value_expected(pattern, Some(&subject_ty))?;
+                            self.expect(pattern.pos, "match case", &subject_ty, got.clone())?;
+                            self.block(body)?
+                        };
                         all_return &= case_returns;
                         branches.push((self.snapshot_moved(), case_returns));
                     }

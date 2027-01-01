@@ -162,14 +162,23 @@ fn free_in_node(node: Node, bound: [str], base: EmitCtx,
         for i in range(1, len(node.kids)) {
             let part = node.kids[i]
             if part.kind == "case" {
-                out = union_names(out, free_in_node(part.kids[0],
-                    bound, base, fn_nodes))
                 let body: [Node] = []
                 for j in range(1, len(part.kids)) {
                     body = append(body, part.kids[j])
                 }
-                out = union_names(out, free_in_stmts(body, bound,
-                    base, fn_nodes))
+                let binding = match_binding_of(part.kids[0])
+                if binding == "" {
+                    out = union_names(out,
+                        free_in_node(part.kids[0], bound, base,
+                            fn_nodes))
+                    out = union_names(out, free_in_stmts(body,
+                        bound, base, fn_nodes))
+                } else {
+                    let inner = add_unique(bound,
+                        split(binding, " ")[1])
+                    out = union_names(out, free_in_stmts(body,
+                        inner, base, fn_nodes))
+                }
             } else {
                 out = union_names(out, free_in_stmts(part.kids,
                     bound, base, fn_nodes))

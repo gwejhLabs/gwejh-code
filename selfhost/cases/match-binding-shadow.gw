@@ -1,0 +1,3 @@
+let v = 1
+let x: int? = 2
+match x { case some(v) { print(v) } }

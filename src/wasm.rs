@@ -63,7 +63,12 @@
 //! (also through a map) keeps erroring by name there, as do
 //! slices, spread, and comprehensions.
 //! Functions, locals,
-//! if/while/for-range/for-array/for-map, match, if-let, if-ok, `??`,
+//! if/while/for-range/for-array/for-map, match (equality cases
+//! over every structurally comparable subject, including
+//! optionals, results, and arrays, plus binding cases
+//! `case some(v)` / `case ok(v)` / `case err(e)` and `case
+//! none`, which also work over optional/result records and
+//! maps), if-let, if-ok, `??`,
 //! `?.` field and method access, recursion, and print through
 //! the host imports env.print_i64 and env.print_str (floats
 //! are formatted in-module, so there is no env.print_f64).
@@ -73,7 +78,7 @@
 //! way WebAssembly itself reports them.
 
 use crate::syntax::{
-    chain_spine, coalesce_chain, ConstDecl, EnumDecl, Expr, ExprKind, Function, Module, RecordDecl, Stmt, StmtKind, Type, CHAIN_FOLD_MIN,
+    chain_spine, coalesce_chain, match_binding, ConstDecl, EnumDecl, Expr, ExprKind, Function, Module, RecordDecl, Stmt, StmtKind, Type, CHAIN_FOLD_MIN,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -929,6 +934,10 @@ impl Ctx<'_> {
 struct Emitter<'a> {
     ctx: &'a Ctx<'a>,
     locals: HashMap<String, Type>,
+    /// Binding-pattern names currently in scope, mapped to
+    /// their unique WAT local (one per case, so the same name
+    /// can bind different types in sibling cases).
+    renames: HashMap<String, String>,
     out: String,
     depth: usize,
     literals: Vec<(i32, String)>,
@@ -2135,7 +2144,8 @@ impl Emitter<'_> {
             ExprKind::Bool(b) => self.line(&format!("i32.const {}", i32::from(*b))),
             ExprKind::Var(name) => {
                 if self.locals.contains_key(name) {
-                    self.line(&format!("local.get ${name}"));
+                    let wat = self.renames.get(name).unwrap_or(name);
+                    self.line(&format!("local.get ${wat}"));
                 } else if let Some(decl) = self.ctx.consts.get(name.as_str()) {
                     let value = decl.value.clone();
                     self.expr(&value)?;
@@ -3112,13 +3122,14 @@ impl Emitter<'_> {
                     let ty = self.locals.get(name).cloned().ok_or_else(|| {
                         format!("wasm subset: unknown variable '{name}'")
                     })?;
+                    let wat = self.renames.get(name).cloned().unwrap_or_else(|| name.clone());
                     if let Some(op) = op {
-                        self.line(&format!("local.get ${name}"));
+                        self.line(&format!("local.get ${wat}"));
                         self.compound(&ty, op, value)?;
                     } else {
                         self.expr_expected(value, &ty)?;
                     }
-                    self.line(&format!("local.set ${name}"));
+                    self.line(&format!("local.set ${wat}"));
                 }
                 ExprKind::Field(base, field) => {
                     let base_ty = self.infer(base)?;
@@ -3292,17 +3303,18 @@ impl Emitter<'_> {
                 }
             }
             StmtKind::Match(subject, cases, otherwise) => {
-                let ty = self.infer(subject)?;
-                if !matches!(
-                    ty,
-                    Type::Int | Type::Float | Type::Bool | Type::Str | Type::Enum(_)
-                ) {
+                let ty = self.ctx.norm(&self.infer(subject)?);
+                if ty == Type::Void || !supported(&ty, self.ctx) {
                     return Err(format!(
                         "wasm subset: match on {ty} is not supported yet"
                     ));
                 }
                 // The subject is evaluated once, then compared
-                // against each case in order.
+                // against each case in order. Equality cases
+                // need a structurally comparable subject (as
+                // `==` does); binding and `none` cases only
+                // test the optional/result cell, so they also
+                // work over records and maps.
                 let tmp = self.fresh(wat_type(&ty, self.ctx)?);
                 self.expr(subject)?;
                 self.line(&format!("local.set ${tmp}"));
@@ -3389,24 +3401,97 @@ impl Emitter<'_> {
         let Some(((pattern, body), rest)) = cases.split_first() else {
             return self.block(otherwise);
         };
-        let pattern_ty = self.infer(pattern)?;
-        if pattern_ty != *ty {
-            return Err(format!(
-                "wasm subset: match case is {pattern_ty}, subject is {ty}"
-            ));
+        // A binding case tests the optional/result cell and
+        // binds its payload; no equality is involved.
+        let binding = match_binding(pattern);
+        if let Some((kind, name, _)) = binding {
+            let inner = match (kind, ty) {
+                ("some", Type::Optional(inner)) => (**inner).clone(),
+                ("ok", Type::Result(ok, _)) => (**ok).clone(),
+                ("err", Type::Result(_, err)) => (**err).clone(),
+                _ => {
+                    return Err(format!(
+                        "wasm subset: match case {kind}(...) needs {}, subject is {ty}",
+                        if kind == "some" {
+                            "an optional T?"
+                        } else {
+                            "a result T!"
+                        }
+                    ));
+                }
+            };
+            wat_type(&inner, self.ctx)?;
+            self.line(&format!("local.get ${tmp}"));
+            if kind != "some" {
+                self.line("i32.load");
+                if kind == "ok" {
+                    self.line("i32.eqz");
+                }
+            }
+            self.line("if");
+            self.depth += 1;
+            self.line(&format!("local.get ${tmp}"));
+            if kind != "some" {
+                self.line("i32.const 8");
+                self.line("i32.add");
+            }
+            self.line(load_instr(&inner));
+            let saved_ty = self.locals.get(name).cloned();
+            let saved_wat = self.renames.get(name).cloned();
+            if name == "_" {
+                self.line("drop");
+            } else {
+                let wat = format!("{name}-match-{}", pattern.pos);
+                self.locals.insert(name.to_string(), inner);
+                self.renames.insert(name.to_string(), wat.clone());
+                self.line(&format!("local.set ${wat}"));
+            }
+            let result = self.block(body);
+            match saved_ty {
+                Some(saved) => {
+                    self.locals.insert(name.to_string(), saved);
+                }
+                None => {
+                    self.locals.remove(name);
+                }
+            }
+            match saved_wat {
+                Some(saved) => {
+                    self.renames.insert(name.to_string(), saved);
+                }
+                None => {
+                    self.renames.remove(name);
+                }
+            }
+            result?;
+            self.depth -= 1;
+        } else if matches!(ty, Type::Optional(_))
+            && is_none_expr(
+                pattern,
+                self.locals.contains_key("none")
+                    || self.ctx.consts.contains_key("none"),
+            )
+        {
+            self.line(&format!("local.get ${tmp}"));
+            self.line("i32.eqz");
+            self.line("if");
+            self.depth += 1;
+            self.block(body)?;
+            self.depth -= 1;
+        } else {
+            if !self.eq_supported(ty) {
+                return Err(format!(
+                    "wasm subset: match on {ty} is not supported yet"
+                ));
+            }
+            self.line(&format!("local.get ${tmp}"));
+            self.expr_expected(pattern, ty)?;
+            self.eq_value(ty)?;
+            self.line("if");
+            self.depth += 1;
+            self.block(body)?;
+            self.depth -= 1;
         }
-        self.line(&format!("local.get ${tmp}"));
-        self.expr(pattern)?;
-        match ty {
-            Type::Str => self.line("call $str_eq"),
-            Type::Int => self.line("i64.eq"),
-            Type::Float => self.line("f64.eq"),
-            _ => self.line("i32.eq"),
-        }
-        self.line("if");
-        self.depth += 1;
-        self.block(body)?;
-        self.depth -= 1;
         if !rest.is_empty() || !otherwise.is_empty() {
             self.line("else");
             self.depth += 1;
@@ -3631,9 +3716,51 @@ fn collect_locals(
             StmtKind::While(_, body) | StmtKind::Provide(_, body) => {
                 collect_locals(ctx, body, locals, out)
             }
-            StmtKind::Match(_, cases, otherwise) => {
-                for (_, body) in cases {
+            StmtKind::Match(subject, cases, otherwise) => {
+                let subject_ty = ctx
+                    .infer(subject, locals, 0)
+                    .map(|ty| ctx.norm(&ty))
+                    .ok();
+                for (pattern, body) in cases {
+                    let bound = match_binding(pattern).and_then(|(kind, name, _)| {
+                        let inner = match (kind, &subject_ty) {
+                            ("some", Some(Type::Optional(inner))) => (**inner).clone(),
+                            ("ok", Some(Type::Result(ok, _))) => (**ok).clone(),
+                            ("err", Some(Type::Result(_, err))) => (**err).clone(),
+                            _ => return None,
+                        };
+                        Some((name, inner))
+                    });
+                    let saved = bound.as_ref().map(|(name, inner)| {
+                        if *name != "_" {
+                            // One WAT local per case, matching the
+                            // emitter's rename, so sibling cases
+                            // may bind one name at different types.
+                            declare(
+                                &format!("{name}-match-{}", pattern.pos),
+                                inner.clone(),
+                                locals,
+                                out,
+                            );
+                        }
+                        (name.to_string(), locals.get(*name).cloned())
+                    });
+                    if let Some((name, inner)) = &bound {
+                        if *name != "_" {
+                            locals.insert(name.to_string(), inner.clone());
+                        }
+                    }
                     collect_locals(ctx, body, locals, out);
+                    if let Some((name, previous)) = saved {
+                        match previous {
+                            Some(previous) => {
+                                locals.insert(name, previous);
+                            }
+                            None => {
+                                locals.remove(&name);
+                            }
+                        }
+                    }
                 }
                 collect_locals(ctx, otherwise, locals, out);
             }
@@ -5464,6 +5591,7 @@ pub fn emit_wat(module: &Module) -> Result<String, String> {
             chain_stack: HashSet::new(),
             chain_types: HashMap::new(),
             chain_level: false,
+            renames: HashMap::new(),
         };
         emitter.block(&function.body)?;
         if ret != Type::Void {

@@ -272,6 +272,23 @@ fn nd_at(pos: int, kind: str, text: str) -> Node {
         pos: pos, file: "", source: ""}
 }
 
+// A binding match pattern, `case some(v)` / `case ok(v)` /
+// `case err(e)` with a bare name argument, as "kind name";
+// "" for an ordinary equality pattern. Recognised in case
+// position only, mirroring the Rust match_binding.
+fn match_binding_of(pattern: Node) -> str {
+    if pattern.kind != "call" || len(pattern.kids) != 1 {
+        return ""
+    }
+    let kind = substr(pattern.text, 5, len(pattern.text))
+    if kind != "some" && kind != "ok" && kind != "err" {
+        return ""
+    }
+    let arg = pattern.kids[0]
+    if arg.kind != "var" { return "" }
+    return kind + " " + substr(arg.text, 4, len(arg.text))
+}
+
 fn add(parent: Node, kid: Node) -> Node {
     parent.kids = append(parent.kids, kid)
     return parent

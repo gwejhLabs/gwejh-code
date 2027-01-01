@@ -1405,6 +1405,34 @@ impl<'a> Emitter<'a> {
                     let value = self.stage(subject);
                     let pos = self.locations.packed(stmt.pos);
                     for (pattern, body) in cases {
+                        if let Some((kind, name, _)) = match_binding(pattern) {
+                            // Optional/result layout: none is len 0,
+                            // some/ok is len 1, err is len 2, and
+                            // the payload sits at index 0 (as in
+                            // if-let / if-ok above).
+                            let inner = match (kind, &subject_ty) {
+                                ("some", Type::Optional(inner)) => (**inner).clone(),
+                                ("ok", Type::Result(ok, _)) => (**ok).clone(),
+                                ("err", Type::Result(_, err)) => (**err).clone(),
+                                _ => unreachable!("checked binding match case"),
+                            };
+                            let test = match kind {
+                                "some" => format!("{value}.len > 0"),
+                                "ok" => format!("{value}.len == 1"),
+                                _ => format!("{value}.len == 2"),
+                            };
+                            self.open(format!("if ({test})"));
+                            let bound = if inner == Type::Int {
+                                format!("gc_get_int({value}, 0)")
+                            } else {
+                                format!("(({} *){value}.data)[0]", c_type(&inner))
+                            };
+                            self.declare(name, &inner, &bound);
+                            self.statements(body);
+                            self.close();
+                            self.open("else");
+                            continue;
+                        }
                         let pattern_value = self.stage(pattern);
                         let equal = self.apply_op("==", &value, &pattern_value, &subject_ty, pos);
                         self.open(format!("if ({equal})"));

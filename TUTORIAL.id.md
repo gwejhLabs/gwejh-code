@@ -112,6 +112,21 @@ match s {
 print(s)                 // Status.Done
 ```
 
+Case biasanya tes kesamaan terhadap subjek, dan subjeknya
+boleh nilai apa pun yang bisa dibandingkan: `case 41` dan
+`case none` terhadap `int?`, `case ok(7)` terhadap `int!`.
+Case berbentuk `some(v)`, `ok(v)`, atau `err(e)` malah
+mengikat payload-nya ke nama itu untuk badan case (pakai
+`_` untuk membuangnya):
+
+```gw
+let maybe: int? = 41
+match maybe {
+    case some(v) { print(v + 1) }   // 42
+    case none { print("kosong") }
+}
+```
+
 ## 4. Pengulangan
 
 ```gw

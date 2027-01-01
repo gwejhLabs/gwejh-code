@@ -109,16 +109,65 @@ cases: [Node], pos_at: int) -> str {
         return wasm_fail("match " + node.kind)
     }
     let pattern = node.kids[0]
-    let got = wasm_infer(ctx, pattern, ty)
-    if got != ty {
-        return wasm_fail("match case: expected " + ty +
-            ", got " + got)
-    }
     let body: [Node] = []
     let i = 1
     while i < len(node.kids) {
         body = append(body, node.kids[i])
         i += 1
+    }
+    let binding = match_binding_of(pattern)
+    if binding != "" {
+        let bind_kind = split(binding, " ")[0]
+        let bind_name = split(binding, " ")[1]
+        let inner = ""
+        let load_at = 4
+        let test = "    local.get " + tmp + "\n"
+        if bind_kind == "some" && wasm_is_optional(ty) {
+            inner = wasm_optional_inner(ty)
+        } else if bind_kind == "ok" && wasm_is_result(ty) {
+            inner = wasm_result_ok_type(ty)
+            load_at = 12
+            test += "    i32.const 4\n" +
+                "    i32.add\n" +
+                "    i64.load\n" +
+                "    i64.eqz\n" +
+                "    i32.eqz\n"
+        } else if bind_kind == "err" && wasm_is_result(ty) {
+            inner = wasm_result_err_type(ty)
+            load_at = 12
+            test += "    i32.const 4\n" +
+                "    i32.add\n" +
+                "    i64.load\n" +
+                "    i64.eqz\n"
+        } else {
+            return wasm_fail("match case " + bind_kind
+                + "(...) needs "
+                + (bind_kind == "some" ? "an optional T?"
+                    : "a result T!")
+                + ", got " + ty)
+        }
+        let code = test + "    if\n"
+        let saved = len(ctx.scope_names)
+        if bind_name != "_" {
+            let wat = wasm_declare(ctx, bind_name, inner)
+            code += wasm_store_declared(ctx, bind_name, inner,
+                wat, "    local.get " + tmp + "\n" +
+                "    i32.const " + str(load_at) + "\n" +
+                "    i32.add\n" + wasm_slot_load(inner))
+        }
+        code += wasm_block(ctx, body)
+        wasm_scope_restore(ctx, saved)
+        if pos_at + 1 < len(cases) {
+            code += "    else\n" +
+                wasm_match_cases(ctx, tmp, ty, cases,
+                    pos_at + 1)
+        }
+        return code + "    end\n"
+    }
+    let got = wasm_infer(ctx, pattern, ty)
+    if got != ty {
+        return wasm_fail("match case: expected " + ty +
+            ", got " + got)
     }
     let code = "    local.get " + tmp + "
 " +

@@ -1,0 +1,49 @@
+// Match over optionals/results/arrays in both Wasm backends:
+// equality cases (a plain value or none against an optional,
+// ok(...) against a result) and binding cases some(v) /
+// ok(v) / err(e), the same name at different types in sibling
+// cases, an optional record, and a discard binding.
+record Animal { label: str, age: int = 3 }
+
+fn main() {
+    let maybe: int? = 41
+    match maybe {
+        case 41 { print("match optional value") }
+        case none { print("match optional none") }
+        else { print("match optional other") }
+    }
+    match maybe {
+        case some(v) { print(v + 1) }
+        case none { print("none") }
+    }
+    let empty: str? = none
+    match empty {
+        case some(v) { print(v) }
+        case none { print("empty") }
+    }
+    let outcome: (int, str)! = err("bad")
+    match outcome {
+        case ok(v) { print(v) }
+        case err(v) { print(v) }
+    }
+    let good: int! = ok(7)
+    match good {
+        case ok(7) { print("match result ok") }
+        case ok(v) { print(v) }
+        case err(e) { print(e) }
+    }
+    let pet: Animal? = Animal{label: "cat", age: 4}
+    match pet {
+        case some(found) { print(found.label) }
+        case none { print("no pet") }
+    }
+    let xs: [int] = [1, 2]
+    match xs {
+        case [1, 2] { print("match array") }
+        else { print("match array other") }
+    }
+    match maybe {
+        case some(_) { print("discard") }
+        else { print("no discard") }
+    }
+}

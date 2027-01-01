@@ -507,10 +507,39 @@ fn check_stmt(c: Checker, node: Node) -> void {
             c.maybe_moved = before_maybe
             c.aliases = before_aliases
             if part.kind == "case" {
-                let pattern_ty = infer_expect(c, part.kids[0],
-                    subject)
-                expect_ty(c, "match case", subject, pattern_ty)
                 let mark = env_mark(c)
+                let binding = match_binding_of(part.kids[0])
+                if binding != "" {
+                    let bind_kind = word_at(binding, 0)
+                    let bound = "unknown"
+                    if bind_kind == "some" && is_optional_ty(subject) {
+                        bound = opt_inner(subject)
+                    }
+                    if bind_kind == "ok" && is_result_ty(subject) {
+                        bound = result_ok_ty(subject)
+                    }
+                    if bind_kind == "err" && is_result_ty(subject) {
+                        bound = result_err_ty(subject)
+                    }
+                    if known(subject)
+                        && !has_type_var_c(c, subject)
+                        && bound == "unknown" {
+                        c.err_pos = part.kids[0].pos
+                        check_fail(c, "match case " + bind_kind
+                            + "(...) needs "
+                            + (bind_kind == "some"
+                                ? "an optional T?"
+                                : "a result T!")
+                            + ", got " + display_ty(subject))
+                    }
+                    c.bind_pos = part.kids[0].kids[0].pos
+                    bind_local(c, word_at(binding, 1), bound)
+                } else {
+                    let pattern_ty = infer_expect(c,
+                        part.kids[0], subject)
+                    expect_ty(c, "match case", subject,
+                        pattern_ty)
+                }
                 check_stmts(c, slice(part.kids, 1,
                     len(part.kids)))
                 env_restore(c, mark)

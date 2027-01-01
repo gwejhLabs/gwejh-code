@@ -112,6 +112,21 @@ match s {
 print(s)                 // Status.Done
 ```
 
+A case is normally an equality test against the subject, and
+the subject may be any comparable value: `case 41` and
+`case none` against an `int?`, `case ok(7)` against an `int!`.
+A case of the form `some(v)`, `ok(v)`, or `err(e)` instead
+binds the payload to that name for the case body (use `_` to
+discard it):
+
+```gw
+let maybe: int? = 41
+match maybe {
+    case some(v) { print(v + 1) }   // 42
+    case none { print("empty") }
+}
+```
+
 ## 4. Loops
 
 ```gw

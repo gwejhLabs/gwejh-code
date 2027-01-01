@@ -1110,6 +1110,68 @@ fn fondasi_08_methods_rest_pipe_optional_regex() {
 }
 
 #[test]
+fn match_binding_patterns_and_optional_subjects() {
+    // Binding cases some(v) / ok(v) / err(e) bind the payload
+    // (the same name may bind different types in sibling
+    // cases), and equality cases match over optional, result,
+    // and array subjects, natively and in the Wasm backend.
+    let source = r#"
+        fn main() {
+            let maybe: int? = 41
+            match maybe {
+                case 41 { print("value") }
+                case none { print("none") }
+                else { print("other") }
+            }
+            match maybe {
+                case some(v) { print(v + 1) }
+                case none { print("none") }
+            }
+            let outcome: (int, str)! = err("bad")
+            match outcome {
+                case ok(v) { print(v) }
+                case err(v) { print(v) }
+            }
+            let good: int! = ok(7)
+            match good {
+                case ok(7) { print("ok seven") }
+                case ok(v) { print(v) }
+                case err(e) { print(e) }
+            }
+            match maybe {
+                case some(_) { print("discard") }
+                else { print("no discard") }
+            }
+        }
+    "#;
+    assert_eq!(run(source), "value\n42\nbad\nok seven\ndiscard\n");
+    let project = Project::new(source);
+    let out = execute(&mut project.gw("wasm"), true);
+    assert!(!out.stdout.is_empty());
+    // A binding case against the wrong subject shape, and a
+    // name already in use, are checker errors.
+    for (bad, message) in [
+        (
+            "let x: int = 1\nmatch x { case some(v) { print(v) } }",
+            "match case some(...) needs an optional T?, got int",
+        ),
+        (
+            "let x: int? = 1\nmatch x { case ok(v) { print(v) } }",
+            "match case ok(...) needs a result T!, got int?",
+        ),
+        (
+            "let v = 1\nlet x: int? = 2\nmatch x { case some(v) { print(v) } }",
+            "name 'v' already in use",
+        ),
+    ] {
+        let project = Project::new(bad);
+        let out = execute(&mut project.gw("check"), false);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains(message), "{stderr}");
+    }
+}
+
+#[test]
 fn closures_capture_by_reference() {
     let out = run(
         "fn make_counter(start: int) -> fn() -> int {\n\

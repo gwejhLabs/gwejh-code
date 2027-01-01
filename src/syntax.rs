@@ -166,6 +166,28 @@ pub enum StmtKind {
     Provide(Vec<String>, Vec<Stmt>),
 }
 
+/// A binding match pattern: `case some(v)`, `case ok(v)`, or
+/// `case err(e)`, where the single argument is the name bound
+/// in the case body (`_` binds nothing). The parser keeps the
+/// pattern as a call expression; every checker and backend
+/// recognises this shape in case position only, so `some(...)`
+/// stays unknown elsewhere and `ok(x)` / `err(x)` keep their
+/// constructor meaning in every other position (including a
+/// case whose argument is not a bare name, as in `case ok(7)`).
+/// Returns the constructor name, the bound name, and its pos.
+pub fn match_binding(pattern: &Expr) -> Option<(&str, &str, usize)> {
+    let ExprKind::Call(name, args) = &pattern.kind else {
+        return None;
+    };
+    if !matches!(name.as_str(), "some" | "ok" | "err") || args.len() != 1 {
+        return None;
+    }
+    let ExprKind::Var(bound) = &args[0].kind else {
+        return None;
+    };
+    Some((name.as_str(), bound.as_str(), args[0].pos))
+}
+
 pub struct Expr {
     pub kind: ExprKind,
     pub pos: usize,
