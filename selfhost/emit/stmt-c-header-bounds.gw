@@ -623,7 +623,28 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     // one-entry refcounted cache (search takes a const prog,
     // so it is shareable across threads), and find/find_all/
     // split fill preallocated rows instead of appending.
+    // The core runs on the real C allocator, exactly like
+    // gwre_* in runtime/gw.c: it is self-contained (no GC
+    // references) and frees/reuses its internal buffers
+    // (VM lists, the find_all span array, the replace
+    // buffer). Under the GC malloc macros above, free was
+    // a no-op and realloc copied into a fresh GC block, so
+    // every search pass faulted in new pages instead of
+    // reusing them. Only glue results that escape to the
+    // program (rows, span bytes, the replace copy) use GC
+    // allocation, after the macros are restored below.
+    out = out +
+        "#undef malloc\n" +
+        "#undef calloc\n" +
+        "#undef realloc\n" +
+        "#undef free\n"
     out = out + gw_regex_core_c()
+    out = out +
+        "static __attribute__((unused)) void gw_regex_buf_free(void *p) { free(p); }\n" +
+        "#define malloc gw_gc_malloc\n" +
+        "#define calloc gw_gc_calloc\n" +
+        "#define realloc gw_gc_realloc\n" +
+        "#define free gw_gc_free\n"
     out = out +
         "static __attribute__((unused)) gw_emit_re_prog *gw_regex_compile_dyn(const char *pat, const char *flags) {\n" +
         "    gw_emit_re_prog *prog = NULL;\n" +
@@ -683,16 +704,42 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    int dead = entry->refs == 0 && !entry->cached;\n" +
         "    pthread_mutex_unlock(&gw_regex_cache_mu);\n" +
         "    if (dead) { gw_emit_re_free(entry->prog); free(entry); }\n}\n" +
-        "static __attribute__((unused)) const char *gw_regex_span_dyn(const char *text, gw_emit_re_span span) {\n" +
-        "    if (span.start < 0) return \"\";\n" +
-        "    return gw_dup_range(text + span.start, (size_t)(span.end - span.start));\n}\n" +
+        "static __attribute__((unused)) const char **gw_regex_span_block(const char *text, const gw_emit_re_span *spans, long n) {\n" +
+        "    /* Materialize n spans as NUL-terminated strings in two\n" +
+        "     * GC allocations total: one pointer storage and one\n" +
+        "     * byte block holding every span plus its NUL. Native\n" +
+        "     * spans are zero-copy slices of the text; emitted strs\n" +
+        "     * are NUL-terminated, so the bytes must be copied, but\n" +
+        "     * a malloc per row and per span (270k of each in the\n" +
+        "     * regex benchmark) made allocation, not search, the\n" +
+        "     * cost. Interior pointers into both blocks keep them\n" +
+        "     * alive under the conservative GC, and append/concat\n" +
+        "     * on a row or span still copy (neither block is in the\n" +
+        "     * growable registry). A span containing a NUL byte is\n" +
+        "     * length-registered by gw_str_finish, as before. */\n" +
+        "    if (n <= 0) return NULL;\n" +
+        "    const char **storage = malloc(sizeof(const char *) * (size_t)n);\n" +
+        "    size_t bytes = 0;\n" +
+        "    for (long i = 0; i < n; i++)\n" +
+        "        if (spans[i].start >= 0)\n" +
+        "            bytes += (size_t)(spans[i].end - spans[i].start) + 1;\n" +
+        "    char *block = bytes ? malloc(bytes) : NULL;\n" +
+        "    char *w = block;\n" +
+        "    for (long i = 0; i < n; i++) {\n" +
+        "        if (spans[i].start < 0) { storage[i] = \"\"; continue; }\n" +
+        "        size_t len = (size_t)(spans[i].end - spans[i].start);\n" +
+        "        memcpy(w, text + spans[i].start, len);\n" +
+        "        storage[i] = gw_str_finish(w, (long long)len);\n" +
+        "        w += len + 1;\n" +
+        "    }\n" +
+        "    return storage;\n}\n" +
         "static __attribute__((unused)) int gw_regex_match(const char *pat, const char *text, const char *flags) {\n" +
         "    GwRegexEntry *entry = gw_regex_acquire(pat, flags);\n" +
         "    if (!entry) return 0;\n" +
         "    gw_emit_re_prog *prog = entry->prog;\n" +
-        "    gw_emit_re_span *spans = malloc(sizeof(gw_emit_re_span) * (size_t)(gw_emit_re_ngroups(prog) + 1));\n" +
+        "    gw_emit_re_span spans[GW_EMIT_RE_MAX_GROUPS + 1];\n" +
         "    int rc = gw_emit_re_search(prog, text, gw_str_byte_len(text), 0, spans, NULL, 0);\n" +
-        "    free(spans); gw_regex_release(entry);\n" +
+        "    gw_regex_release(entry);\n" +
         "    return rc == 1;\n}\n" +
         "static __attribute__((unused)) GwArrS gw_regex_find(const char *pat, const char *text, const char *flags) {\n" +
         "    GwArrS row; row.data = NULL; row.len = 0;\n" +
@@ -700,14 +747,12 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    if (!entry) return row;\n" +
         "    gw_emit_re_prog *prog = entry->prog;\n" +
         "    int groups = gw_emit_re_ngroups(prog);\n" +
-        "    gw_emit_re_span *spans = malloc(sizeof(gw_emit_re_span) * (size_t)(groups + 1));\n" +
+        "    gw_emit_re_span spans[GW_EMIT_RE_MAX_GROUPS + 1];\n" +
         "    if (gw_emit_re_search(prog, text, gw_str_byte_len(text), 0, spans, NULL, 0) == 1) {\n" +
         "        row.len = groups + 1;\n" +
-        "        row.data = malloc(sizeof(const char *) * (size_t)row.len);\n" +
-        "        for (int i = 0; i <= groups; i++)\n" +
-        "            row.data[i] = gw_regex_span_dyn(text, spans[i]);\n" +
+        "        row.data = (const char **)gw_regex_span_block(text, spans, groups + 1);\n" +
         "    }\n" +
-        "    free(spans); gw_regex_release(entry);\n" +
+        "    gw_regex_release(entry);\n" +
         "    return row;\n}\n" +
         "static __attribute__((unused)) GwArr__91_91str_93_93 gw_regex_find_all(const char *pat, const char *text, const char *flags) {\n" +
         "    GwArr__91_91str_93_93 rows; rows.data = NULL; rows.len = 0;\n" +
@@ -719,12 +764,10 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "        int stride = matches.ngroups + 1;\n" +
         "        rows.len = matches.count;\n" +
         "        rows.data = matches.count ? malloc(sizeof(GwArrS) * (size_t)matches.count) : NULL;\n" +
+        "        const char **storage = gw_regex_span_block(text, matches.spans, matches.count * stride);\n" +
         "        for (long i = 0; i < matches.count; i++) {\n" +
-        "            GwArrS row; row.len = stride;\n" +
-        "            row.data = malloc(sizeof(const char *) * (size_t)stride);\n" +
-        "            for (int g = 0; g < stride; g++)\n" +
-        "                row.data[g] = gw_regex_span_dyn(text, matches.spans[i * stride + g]);\n" +
-        "            rows.data[i] = row;\n" +
+        "            rows.data[i].len = stride;\n" +
+        "            rows.data[i].data = storage + i * stride;\n" +
         "        }\n" +
         "        gw_emit_re_matches_free(&matches);\n" +
         "    }\n" +
@@ -741,9 +784,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "        return gw_append_s(parts, text);\n" +
         "    }\n" +
         "    parts.len = spans.count;\n" +
-        "    parts.data = spans.count ? malloc(sizeof(const char *) * (size_t)spans.count) : NULL;\n" +
-        "    for (long i = 0; i < spans.count; i++)\n" +
-        "        parts.data[i] = gw_regex_span_dyn(text, spans.spans[i]);\n" +
+        "    parts.data = (const char **)gw_regex_span_block(text, spans.spans, spans.count);\n" +
         "    gw_emit_re_spans_free(&spans);\n" +
         "    gw_regex_release(entry);\n" +
         "    return parts;\n}\n" +
@@ -756,7 +797,10 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "        gw_str_byte_len(repl), &buf, &len, NULL, 0);\n" +
         "    gw_regex_release(entry);\n" +
         "    if (rc != GW_EMIT_RE_OK) return text;\n" +
-        "    return gw_str_finish(buf, len);\n}\n" +
+        "    char *copy = malloc((size_t)len + 1);\n" +
+        "    memcpy(copy, buf, (size_t)len);\n" +
+        "    gw_regex_buf_free(buf);\n" +
+        "    return gw_str_finish(copy, len);\n}\n" +
         "static __attribute__((unused)) GwArrS gw_regex_valid(const char *pat, const char *flags) {\n" +
         "    GwArrS row; row.data = NULL; row.len = 0;\n" +
         "    char err[192];\n" +

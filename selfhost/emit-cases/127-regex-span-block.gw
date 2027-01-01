@@ -1,0 +1,39 @@
+// Regex span materialization: find/find_all/split spans share
+// one pointer storage and one byte block instead of a malloc
+// per row and per span. Rows and spans must still behave as
+// independent values: appending a row or extending a span
+// copies, a kept row survives collection, non-participating
+// groups stay empty, and spans containing a NUL byte keep
+// their full length.
+fn pick() -> [str] {
+    let rows = regex_find_all("([a-z]+)([0-9]+)", "abc123 def456 ghi789")
+    return rows[2]
+}
+
+let rows = regex_find_all("([a-z]+)([0-9]*)", "abc123 def ghi45")
+print(rows)
+let row = rows[0]
+let grown = append(row, "extra")
+print(row, grown)
+let word = rows[0][1]
+word = word + "XYZ"
+print(rows[0][1], word, len(rows[1][2]), rows[1][2] == "")
+print(regex_find("(a)(b)?", "a"), regex_find("z+", "abc"))
+let parts = regex_split("([0-9]+)", "a1b22c")
+let parts_grown = append(parts, "tail")
+print(parts, parts_grown)
+let kept = pick()
+let junk = ""
+for i in range(2000) { junk = junk + "0123456789" }
+print(len(junk) > 0, gc_collect() >= 0, kept)
+let s = "a" + chr(0) + "b1 c2"
+let nul_rows = regex_find_all("[a-z]" + chr(0) + "[a-z][0-9]|[a-z][0-9]", s)
+print(len(nul_rows), len(nul_rows[0][0]), nul_rows[0][0] == "a" + chr(0) + "b1", nul_rows[1][0])
+let nul_parts = regex_split(chr(0), s)
+print(len(nul_parts), nul_parts[0], len(nul_parts[1]), nul_parts[1] == "b1 c2")
+let total = 0
+for r in range(50) {
+    total += len(regex_replace("[0-9]+", "abc123def456", "#"))
+    total += len(regex_find_all("[a-z]+[0-9]+", "abc123 def456 ghi789"))
+}
+print(total)
