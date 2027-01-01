@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.9.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.9.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -122,7 +122,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.9.6
+./gw --version  # Gwejh Code 1.9.7
 ```
 
 ## Quick start
@@ -275,7 +275,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.9.6 is an early release aimed at small CLI programs, with
+Version 1.9.7 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -378,6 +378,20 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.9.7** — checker unknown-typed holes closed: a
+  recursive function without a return annotation is E208
+  before any body is checked (mutual recursion, record
+  methods, lifted lambdas, and imported modules in the
+  Rust call_order grouping and report order), and an
+  unannotated lambda gets its return type inferred at its
+  reference site, so a field or method on either call
+  result is checked against a concrete type (void
+  included, E212 at the value). Corpus exact on 313
+  reject, 47 ok, and 8 strict cases; the check-tools LSP
+  diagnostic count is now taken from the corpus itself
+  instead of a hard-coded number. Seed refreshed once
+  in this release.
 
 - **1.9.6** — checker parity for builtin and call argument
   order, optional Channel/Future methods, generic
