@@ -1,5 +1,27 @@
 # Self-hosting parity inventory
 
+Unreleased checker-residual lane on the 1.9.6 tree
+(0722e77): stored spawn closures keep their identity
+through ternary choice and append, so read-only captures
+are accepted and writing branches still reject with the
+exact E233 diagnostic in both checkers; select_recv
+arity is E207 in both checkers and a local select_recv
+shadow wins (a non-function shadow is the exact E206);
+some(value) is an optional constructor in expressions
+and match patterns, shadowable by a user or local some;
+and an annotated optional ternary keeps its optional
+context, so a none branch is accepted for optional
+values, optional-returning lambdas, and optional
+function assignment. Native emit, the .gw emitter, and
+both Wasm backends handle some(value) and the optional
+ternary. Measured on this lane: make test passes,
+sh selfhost/check.sh passes (emit corpus 153 positive
+and 42 negative, emitter fixed point 3,160,582 bytes),
+and sh selfhost/check-wasm.sh passes (15 positive cases
+match gw wasm byte for byte, 59 superset cases match
+gw run). The seed was not refreshed and no version was
+bumped on this lane.
+
 Measured 2027-01-01 on the 1.9.7 tree (the 1.9.6 release
 0722e77 plus checker unknown-return lane 0c410e2
 cherry-picked as 6099dab, resolving its duplicate

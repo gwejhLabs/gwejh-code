@@ -1,0 +1,5 @@
+fn main() {
+    let x: int? = true ? 1 : none
+    let y: int? = false ? some(2) : none
+    print(x, y, some("hi"), is_none(y))
+}

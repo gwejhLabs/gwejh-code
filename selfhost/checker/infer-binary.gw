@@ -534,6 +534,25 @@ fn infer_call(c: Checker, node: Node, expected: str) -> str {
         // to the plain str! spelling.
         return ty == "str" ? "str!" : "(str, " + ty + ")!"
     }
+    if name == "some" && !map_has(c.fns, name) {
+        if len(node.kids) != 1 {
+            c.err_pos = node.pos
+            check_fail(c, "'some' expects 1 argument, got "
+                + str(len(node.kids)))
+        }
+        if is_optional_ty(expected) {
+            let inner = opt_inner(expected)
+            let ty = infer_expect(c, node.kids[0], inner)
+            reject_void(c, ty, node.kids[0].pos)
+            c.err_pos = node.kids[0].pos
+            expect_ty(c, "some value", inner, ty)
+            return expected
+        }
+        let ty = infer(c, node.kids[0])
+        reject_void(c, ty, node.kids[0].pos)
+        if !known(ty) { return "unknown" }
+        return opt_ty(ty)
+    }
     if name == "append" {
         if len(node.kids) != 2 {
             c.err_pos = node.pos

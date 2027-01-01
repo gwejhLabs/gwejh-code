@@ -1,0 +1,8 @@
+fn main() {
+    let x: int? = true ? 1 : none
+    let y: int? = false ? some(2) : none
+    let f = fn() -> int? = false ? 3 : none
+    print(x, y, f(), some("hi"))
+    match x { case some(1) { print("one") } else { print("other") } }
+    match y { case none { print("none") } else { print("some") } }
+}

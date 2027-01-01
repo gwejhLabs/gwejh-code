@@ -1920,6 +1920,18 @@ impl<'a> Emitter<'a> {
             (Type::Optional(inner), ExprKind::NoneLit) => {
                 format!("gc_opt_none({}, {})", tag_of(inner), aux_of(inner))
             }
+            (Type::Optional(inner), ExprKind::Call(name, args))
+                if name == "some"
+                    && args.len() == 1
+                    && !self.program.contains_key(name.as_str())
+                    && !self.types.local_calls.contains_key(&(
+                        self.current_fn.clone(),
+                        e.pos,
+                    )) =>
+            {
+                let value = self.stage(&args[0]);
+                self.wrap_optional(value, inner)
+            }
             (Type::Result(ok, _), ExprKind::Call(name, args)) if name == "ok" => {
                 let value = self.stage(&args[0]);
                 let tmp = self.fresh();
@@ -1958,7 +1970,12 @@ impl<'a> Emitter<'a> {
                 Some(ConstValue::Bool(b)) => u8::from(*b).to_string(),
                 Some(ConstValue::Str(text)) => str_literal(text),
                 None => {
-                    if matches!(self.ty(e), Type::Func(..))
+                    if (matches!(self.ty(e), Type::Func(..))
+                        || matches!(
+                            self.ty(e),
+                            Type::Optional(inner)
+                                if matches!(**inner, Type::Func(..))
+                        ))
                         && self.program.contains_key(name.as_str())
                     {
                         // Closure value: slot 0 is the code pointer,
@@ -3585,7 +3602,9 @@ impl<'a> Emitter<'a> {
             "epoch_from_parts" => format!("gc_epoch_from_parts({}, {}, {}, {}, {}, {}, {})",
                 values[0], values[1], values[2], values[3], values[4], values[5], values[6]),
             "iso8601" => format!("gc_iso8601_try({}, {})", values[0], values[1]),
-            "ok" | "err" => unreachable!("ok/err handled by coercion"),
+            "ok" | "err" | "some" => {
+                unreachable!("ok/err/some handled by coercion")
+            }
             _ => unreachable!("unknown builtin {name}"),
         }
     }

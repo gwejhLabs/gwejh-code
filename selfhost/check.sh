@@ -234,6 +234,14 @@ printf 'fn broken(a: int) -> int = a + "x"\n' > /tmp/gw-diag-lib/broken.gw
 printf 'import "gw-diag-lib/broken.gw"\nfn main() { print(broken(1)) }\n' \
     > /tmp/gw-bad.gw
 diag_exact "type error in an imported file names that file"
+printf 'fn main() { print(select_recv()) }\n' > /tmp/gw-bad.gw
+diag_exact "select_recv arity is E207 in both checkers"
+printf 'fn main() { let select_recv = 1\n print(select_recv(1, 0)) }\n' > /tmp/gw-bad.gw
+diag_exact "shadowed select_recv non-function is E206 in both checkers"
+printf 'fn main() { let x: int? = some("hi")\n print(x) }\n' > /tmp/gw-bad.gw
+diag_exact "some value type error matches exactly"
+printf 'record Counter { n: int }\nfn main() { let counter = Counter{n: 1}\n let job = true ? fn() -> int { counter.n = 2\n return counter.n } : fn() -> int = 0\n print(await spawn(job)) }\n' > /tmp/gw-bad.gw
+diag_exact "spawn ternary writing branch is E233 in both checkers"
 printf 'fn main() {\302\240print(1)\343\200\200print(2)\013print(3)\014}\n' \
     > /tmp/gw-bad.gw
 ./gw check /tmp/gw-bad.gw

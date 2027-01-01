@@ -976,16 +976,6 @@ fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
             ty == "void" {
             return emit_fail("type branch ? : " + ty)
         }
-        // Native rejects/mangles optional-vs-none branches; reject
-        // them here instead of emitting different C.
-        let left_ty = node_type(node.kids[1], ctx)
-        let right_ty = node_type(node.kids[2], ctx)
-        if (is_any_optional_type(left_ty, ctx) &&
-            right_ty == "none") ||
-            (is_any_optional_type(right_ty, ctx) &&
-            left_ty == "none") {
-            return emit_fail("branch ? : optional with none")
-        }
         if !kind_fits(ty, node.kids[1], ctx) ||
             !kind_fits(ty, node.kids[2], ctx) {
             return emit_fail("branch ? : must be both " + ty)

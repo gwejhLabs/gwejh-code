@@ -1257,9 +1257,10 @@ fn unify_ty(c: Checker, pattern: str, got: str,
 }
 
 // Infer with an expected type context. An optional context
-// unwraps to its inner type first (the Rust checker does the
-// same, so a ternary branch holding none is still rejected),
-// except that none itself takes the optional type.
+// unwraps to its inner type first, except that none itself,
+// a ternary (whose branches each take the optional type, so
+// a none branch is legal), and some(...) take the optional
+// type directly.
 fn infer_expect(c: Checker, node: Node, want: str) -> str {
     if want == "" {
         let got_plain = infer(c, node)
@@ -1269,6 +1270,26 @@ fn infer_expect(c: Checker, node: Node, want: str) -> str {
     if is_optional_ty(want) {
         if node.kind == "var" && header_rest(node) == "none"
             && env_lookup(c, "none") == "" {
+            return want
+        }
+        if node.kind == "choose" {
+            let saved = c.expected
+            c.expected = want
+            let got_choose = infer(c, node)
+            c.expected = saved
+            c.err_pos = node.pos
+            return got_choose
+        }
+        if node.kind == "call" && header_rest(node) == "some"
+            && len(node.kids) == 1
+            && env_lookup(c, "some") == ""
+            && !map_has(c.fns, "some") {
+            let inner = opt_inner(want)
+            let ty = infer_expect(c, node.kids[0], inner)
+            reject_void(c, ty, node.kids[0].pos)
+            c.err_pos = node.kids[0].pos
+            expect_ty(c, "some value", inner, ty)
+            c.err_pos = node.pos
             return want
         }
         let inner = opt_inner(want)

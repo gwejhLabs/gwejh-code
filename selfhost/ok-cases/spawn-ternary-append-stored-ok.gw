@@ -1,0 +1,8 @@
+record Counter { n: int }
+fn main() {
+    let counter = Counter{n: 41}
+    let job = true ? fn() -> int = counter.n : fn() -> int = 0
+    print(await spawn(job))
+    let jobs = append([fn() -> int = 0], fn() -> int = counter.n)
+    print(await spawn(jobs[1]))
+}

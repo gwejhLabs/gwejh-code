@@ -481,6 +481,24 @@ fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
         }
         return ty + "!"
     }
+    if name == "some" && len(args) == 1
+        && wasm_scope_lookup(ctx, name) == ""
+        && wasm_find_fn(ctx, name) < 0 {
+        if wasm_is_optional(want) {
+            let inner = wasm_optional_inner(want)
+            let got = wasm_infer(ctx, args[0], inner)
+            if got != inner {
+                return wasm_fail("some value: expected " +
+                    inner + ", got " + got)
+            }
+            return want
+        }
+        let ty = wasm_infer(ctx, args[0], "")
+        if ty == "void" || !wasm_supported_type(ctx, ty) {
+            return wasm_fail("some of " + ty)
+        }
+        return ty + "?"
+    }
     if name == "unwrap_or" && len(args) == 2 {
         let ty = wasm_infer(ctx, args[0], "")
         let inner = ""

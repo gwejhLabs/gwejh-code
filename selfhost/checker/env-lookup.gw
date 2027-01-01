@@ -100,6 +100,16 @@ fn env_set_closure(c: Checker, name: str, binding: str,
     }
 }
 
+fn binding_union(a: str, b: str) -> str {
+    let out = a
+    for part in split(b, ";") {
+        if part != "" && !(part in split(out, ";")) {
+            out = out == "" ? part : out + ";" + part
+        }
+    }
+    return out
+}
+
 fn fn_binding_of(c: Checker, node: Node) -> str {
     if node.kind == "var" {
         let name = header_rest(node)
@@ -111,9 +121,81 @@ fn fn_binding_of(c: Checker, node: Node) -> str {
         let binding = race_env_closure(c, name)
         if binding != "" { return binding }
     }
+    // A closure chosen by a ternary is one of the two
+    // branch closures; both are checked.
+    if node.kind == "choose" {
+        return binding_union(fn_binding_of(c, node.kids[1]),
+            fn_binding_of(c, node.kids[2]))
+    }
+    if node.kind == "index" {
+        return fn_element_binding_of(c, node.kids[0])
+    }
+    if node.kind == "field" || node.kind == "opt-field" {
+        if node.kids[0].kind == "record-lit" {
+            for kid in node.kids[0].kids {
+                if header_rest(kid) == header_rest(node)
+                    && len(kid.kids) > 0 {
+                    return fn_binding_of(c, kid.kids[0])
+                }
+            }
+        }
+    }
+    if node.kind == "move" || node.kind == "borrow" {
+        return fn_binding_of(c, node.kids[0])
+    }
     let path = race_path(node)
     if path != "" && map_has(c.path_closures, path) {
         return c.path_closures[path]
+    }
+    return "?"
+}
+
+// Bindings of the elements of a container expression: a
+// literal's items, a stored container's "path.*" bindings,
+// or the elements an append/concat combines.
+fn fn_element_binding_of(c: Checker, node: Node) -> str {
+    if node.kind == "array" || node.kind == "tuple" {
+        let out = ""
+        for kid in node.kids {
+            out = binding_union(out, fn_binding_of(c, kid))
+        }
+        return out == "" ? "?" : out
+    }
+    if node.kind == "map" {
+        let out = ""
+        for kid in node.kids {
+            if len(kid.kids) > 1 {
+                out = binding_union(out,
+                    fn_binding_of(c, kid.kids[1]))
+            }
+        }
+        return out == "" ? "?" : out
+    }
+    if node.kind == "choose" {
+        return binding_union(
+            fn_element_binding_of(c, node.kids[1]),
+            fn_element_binding_of(c, node.kids[2]))
+    }
+    if node.kind == "call" && len(node.kids) == 2
+        && env_lookup(c, header_rest(node)) == ""
+        && !map_has(c.fns, header_rest(node)) {
+        if header_rest(node) == "append" {
+            return binding_union(
+                fn_element_binding_of(c, node.kids[0]),
+                fn_binding_of(c, node.kids[1]))
+        }
+        if header_rest(node) == "concat" {
+            return binding_union(
+                fn_element_binding_of(c, node.kids[0]),
+                fn_element_binding_of(c, node.kids[1]))
+        }
+    }
+    if node.kind == "move" || node.kind == "borrow" {
+        return fn_element_binding_of(c, node.kids[0])
+    }
+    let path = race_path(node)
+    if path != "" && map_has(c.path_closures, path + ".*") {
+        return c.path_closures[path + ".*"]
     }
     return "?"
 }
@@ -138,6 +220,22 @@ fn path_closure_store(c: Checker, path: str,
 
 fn path_closure_store_value(c: Checker, path: str,
     node: Node) -> void {
+    if node.kind == "choose" {
+        path_closure_store_value(c, path, node.kids[1])
+        path_closure_store_value(c, path, node.kids[2])
+        return
+    }
+    if node.kind == "call" && len(node.kids) == 2
+        && (header_rest(node) == "append"
+            || header_rest(node) == "concat")
+        && env_lookup(c, header_rest(node)) == ""
+        && !map_has(c.fns, header_rest(node)) {
+        let binding = fn_element_binding_of(c, node)
+        if binding != "?" {
+            path_closure_store(c, path + ".*", binding)
+        }
+        return
+    }
     if node.kind == "record-lit" {
         for kid in node.kids {
             if len(kid.kids) > 0 {

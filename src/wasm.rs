@@ -755,6 +755,14 @@ impl Ctx<'_> {
                         "wasm subset: {name}(...) needs a result type context, as in let x: int! = {name}(...)"
                     ));
                 }
+                "some" if args.len() == 1
+                    && !locals.contains_key(name.as_str())
+                    && !self.functions.contains_key(name.as_str()) =>
+                {
+                    Type::Optional(Box::new(
+                        self.infer(&args[0], locals, depth)?,
+                    ))
+                }
                 "unwrap_or" => match args.first() {
                     Some(arg) => match self.infer(arg, locals, depth)? {
                         Type::Optional(inner) | Type::Result(inner, _) => *inner,
@@ -1149,6 +1157,17 @@ impl Emitter<'_> {
                     let elem = (**elem).clone();
                     self.array_literal(items, Some(&elem))?;
                     return self.box_value(inner);
+                }
+            }
+            if let ExprKind::Call(name, args) = &e.kind {
+                if name == "some"
+                    && args.len() == 1
+                    && !self.locals.contains_key(name.as_str())
+                    && !self.ctx.functions.contains_key(name.as_str())
+                {
+                    let inner = (**inner).clone();
+                    self.expr_expected(&args[0], &inner)?;
+                    return self.box_value(&inner);
                 }
             }
             match self.infer(e) {
@@ -2668,6 +2687,15 @@ impl Emitter<'_> {
 
     fn call(&mut self, name: &str, args: &[Expr]) -> Result<(), String> {
         match name {
+            "some"
+                if args.len() == 1
+                    && !self.locals.contains_key(name)
+                    && !self.ctx.functions.contains_key(name) =>
+            {
+                let inner = self.infer(&args[0])?;
+                self.expr(&args[0])?;
+                self.box_value(&inner)?;
+            }
             "print" => {
                 for arg in args {
                     match self.infer(arg)? {

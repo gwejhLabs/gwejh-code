@@ -1,0 +1,5 @@
+fn main() {
+    let select_recv = fn(x: int) -> int = x + 1
+    let some = fn(x: int) -> int = x + 1
+    print(select_recv(1), some(1))
+}

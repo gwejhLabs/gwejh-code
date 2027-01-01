@@ -398,10 +398,10 @@ fn node_type_inner(node: Node, ctx: EmitCtx) -> str {
         if b == "[]" { return a }
         if a == "{}" { return b }
         if b == "{}" { return a }
-        if a == "none" && (is_scalar_type(b) ||
-            is_record_type(b, ctx)) { return opt_type_of(b) }
-        if b == "none" && (is_scalar_type(a) ||
-            is_record_type(a, ctx)) { return opt_type_of(a) }
+        if a == "none" && b != "" && b != "void" &&
+            b != "none" { return opt_type_of(b) }
+        if b == "none" && a != "" && a != "void" &&
+            a != "none" { return opt_type_of(a) }
         if (a == "ok" || a == "err") && is_result_type(b) { return b }
         if (b == "ok" || b == "err") && is_result_type(a) { return a }
         return a
@@ -459,6 +459,10 @@ if map_has(ctx.externs, name) {
             return ctx.fn_rets[name]
         }
         if name == "ok" || name == "err" { return name }
+        if name == "some" && len(node.kids) == 1 {
+            let inner = node_type(node.kids[0], ctx)
+            return inner == "" ? "" : opt_type_of(inner)
+        }
         if name == "unwrap_or" {
             if len(node.kids) == 2 {
                 let base = node_type(node.kids[0], ctx)
@@ -515,8 +519,13 @@ if map_has(ctx.externs, name) {
             return "(int, " + opt_type_of(inner_type(base)) + ")"
         }
         if name == "spawn" {
-            if len(node.kids) != 1 || node.kids[0].kind != "var" {
+            if len(node.kids) != 1 {
                 return ""
+            }
+            if node.kids[0].kind != "var" {
+                let arg_ty = node_type(node.kids[0], ctx)
+                return is_fn_type(arg_ty) ?
+                    "Future[" + fn_return_type(arg_ty) + "]" : ""
             }
             let target = node_rest(node.kids[0])
             if is_lambda_name(target) &&

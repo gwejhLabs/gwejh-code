@@ -92,6 +92,20 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         return make_result_code(ty, name == "ok",
             emit_expr_want(node.kids[0], ctx, inner), ctx)
     }
+    if name == "some" {
+        need_args(name, node, 1)
+        let ty = is_any_optional_type(want, ctx) ? want :
+            opt_type_of(node_type(node.kids[0], ctx))
+        if !is_any_optional_type(ty, ctx) {
+            return emit_fail("some() needs optional context")
+        }
+        let inner = optional_base(ty)
+        if !kind_fits(inner, node.kids[0], ctx) {
+            return emit_fail("some needs " + inner)
+        }
+        return wrap_optional_code(ty,
+            emit_expr_want(node.kids[0], ctx, inner), ctx)
+    }
     if name == "is_none" {
         need_args(name, node, 1)
         let ty = node_type(node.kids[0], ctx)

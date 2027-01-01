@@ -3089,12 +3089,115 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                 .get(name)
                 .cloned()
                 .unwrap_or_else(|| vec![None]),
+            // A closure chosen by a ternary is one of the two
+            // branch closures; both are checked.
+            ExprKind::Choose(_, yes, no) => {
+                let mut out = self.binding_of(yes);
+                for item in self.binding_of(no) {
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                }
+                out
+            }
+            ExprKind::Index(container, _) => {
+                self.element_binding_of(container)
+            }
+            ExprKind::Field(inner, field)
+            | ExprKind::OptField(inner, field) => {
+                if let ExprKind::Record(_, fields) = &inner.kind {
+                    for (name, value) in fields {
+                        if name == field {
+                            return self.binding_of(value);
+                        }
+                    }
+                }
+                match Self::path_of(e) {
+                    Some(path) => self
+                        .closures
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or_else(|| vec![None]),
+                    None => vec![None],
+                }
+            }
+            ExprKind::Move(inner) | ExprKind::Borrow(inner) => {
+                self.binding_of(inner)
+            }
             _ => match Self::path_of(e) {
                 // A handler stored in a container: bindings
                 // are tracked by path ("jobs.*", "h.cb").
                 Some(path) => self
                     .closures
                     .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| vec![None]),
+                None => vec![None],
+            },
+        }
+    }
+
+    /// Bindings of the elements of a container expression:
+    /// a literal's items, a stored container's "path.*"
+    /// bindings, or the elements an append/concat combines.
+    fn element_binding_of(&self, e: &Expr) -> Vec<Option<String>> {
+        let union = |mut out: Vec<Option<String>>,
+                     items: Vec<Option<String>>| {
+            for item in items {
+                if !out.contains(&item) {
+                    out.push(item);
+                }
+            }
+            out
+        };
+        match &e.kind {
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                let mut out = Vec::new();
+                for item in items {
+                    out = union(out, self.binding_of(item));
+                }
+                if out.is_empty() { vec![None] } else { out }
+            }
+            ExprKind::Map(entries) => {
+                let mut out = Vec::new();
+                for (_, value) in entries {
+                    out = union(out, self.binding_of(value));
+                }
+                if out.is_empty() { vec![None] } else { out }
+            }
+            ExprKind::Choose(_, yes, no) => union(
+                self.element_binding_of(yes),
+                self.element_binding_of(no),
+            ),
+            ExprKind::Call(name, args)
+                if name == "append"
+                    && args.len() == 2
+                    && !self.ctx.ids.contains_key(name.as_str())
+                    && !self.bound.iter().any(|b| b == name) =>
+            {
+                union(
+                    self.element_binding_of(&args[0]),
+                    self.binding_of(&args[1]),
+                )
+            }
+            ExprKind::Call(name, args)
+                if name == "concat"
+                    && args.len() == 2
+                    && !self.ctx.ids.contains_key(name.as_str())
+                    && !self.bound.iter().any(|b| b == name) =>
+            {
+                union(
+                    self.element_binding_of(&args[0]),
+                    self.element_binding_of(&args[1]),
+                )
+            }
+            ExprKind::Move(inner) | ExprKind::Borrow(inner) => {
+                self.element_binding_of(inner)
+            }
+            _ => match Self::path_of(e) {
+                Some(path) => self
+                    .closures
+                    .get(&format!("{path}.*"))
                     .cloned()
                     .unwrap_or_else(|| vec![None]),
                 None => vec![None],
@@ -3150,6 +3253,26 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
             }
         }
         self.store_container(path, e);
+        self.store_append_bindings(path, e);
+    }
+
+    // append/concat build a container from known elements:
+    // their handler bindings live under "path.*" too, so a
+    // stored closure reached through append is checked
+    // like one stored in a literal.
+    fn store_append_bindings(&mut self, path: &str, e: &Expr) {
+        if let ExprKind::Call(name, args) = &e.kind {
+            if (name == "append" || name == "concat")
+                && args.len() == 2
+                && !self.ctx.ids.contains_key(name.as_str())
+                && !self.bound.iter().any(|b| b == name)
+            {
+                let binding = self.element_binding_of(e);
+                if binding.iter().any(|item| item.is_some()) {
+                    self.store_binding(&format!("{path}.*"), binding);
+                }
+            }
+        }
     }
 
     fn bind(&mut self, name: &str, ty: Option<Type>) {
@@ -3790,6 +3913,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                     self.closures.insert(name.clone(), binding);
                 }
                 self.store_container(name, e);
+                self.store_append_bindings(name, e);
                 let identity = self
                     .taint
                     .get(name)
@@ -3848,6 +3972,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                                     .report_live(stmt.pos, &old);
                             }
                             self.store_container(&root, e);
+                            self.store_append_bindings(&root, e);
                             return Ok(());
                         }
                         // Plain rebinding writes the cell: it
@@ -3885,6 +4010,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                             self.store_binding(&root, binding);
                         }
                         self.store_container(&root, e);
+                        self.store_append_bindings(&root, e);
                         let identity = self
                             .taint
                             .get(&root)
@@ -3912,6 +4038,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                         self.store_binding(&root, binding);
                     }
                     self.store_container(&root, e);
+                    self.store_append_bindings(&root, e);
                     return Ok(());
                 }
                 if self.mode == RaceMode::Body {
@@ -5807,6 +5934,7 @@ impl<'a> Body<'a, '_> {
                         self.closure_vars.insert(name.clone(), binding);
                     }
                     self.store_closure_container(name, e);
+                    self.store_closure_append_bindings(name, e);
                     if let Some(source) = RaceWalk::path_of(e) {
                         let prefix = format!("{source}.");
                         let extra: Vec<_> = self
@@ -5868,6 +5996,7 @@ impl<'a> Body<'a, '_> {
                             self.store_closure_binding(&name, binding);
                         }
                         self.store_closure_container(&name, e);
+                        self.store_closure_append_bindings(&name, e);
                         self.moved.remove(&name);
                         self.maybe_moved.remove(&name);
                         if !is_copy_type(&ty) {
@@ -6223,7 +6352,21 @@ impl<'a> Body<'a, '_> {
                     self.types.expr.insert((self.current_fn.to_string(), e.pos), want.clone());
                     return Ok(want.clone());
                 }
-                (Type::Optional(inner), _) => {
+                (Type::Optional(inner), ExprKind::Call(name, args))
+                    if name == "some" && args.len() == 1
+                        && !self.locals.contains_key(name.as_str())
+                        && !self.ids.contains_key(name.as_str()) =>
+                {
+                    let got = self.value_expected(&args[0], Some(inner))?;
+                    self.expect(args[0].pos, "some value", inner, got)?;
+                    self.types
+                        .expr
+                        .insert((self.current_fn.to_string(), e.pos), want.clone());
+                    return Ok(want.clone());
+                }
+                (Type::Optional(inner), kind)
+                    if !matches!(kind, ExprKind::Choose(..)) =>
+                {
                     let got = self.expr_expected(e, Some(inner))?;
                     if self.compatible(inner, &got) {
                         if got != **inner {
@@ -7314,10 +7457,112 @@ impl<'a> Body<'a, '_> {
                 .get(name)
                 .cloned()
                 .unwrap_or_else(|| vec![None]),
+            // A closure chosen by a ternary is one of the two
+            // branch closures; both are checked.
+            ExprKind::Choose(_, yes, no) => {
+                let mut out = self.fn_binding_of(yes);
+                for item in self.fn_binding_of(no) {
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                }
+                out
+            }
+            ExprKind::Index(container, _) => {
+                self.fn_element_binding_of(container)
+            }
+            ExprKind::Field(inner, field)
+            | ExprKind::OptField(inner, field) => {
+                if let ExprKind::Record(_, fields) = &inner.kind {
+                    for (name, value) in fields {
+                        if name == field {
+                            return self.fn_binding_of(value);
+                        }
+                    }
+                }
+                match RaceWalk::path_of(e) {
+                    Some(path) => self
+                        .closure_vars
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or_else(|| vec![None]),
+                    None => vec![None],
+                }
+            }
+            ExprKind::Move(inner) | ExprKind::Borrow(inner) => {
+                self.fn_binding_of(inner)
+            }
             _ => match RaceWalk::path_of(e) {
                 Some(path) => self
                     .closure_vars
                     .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| vec![None]),
+                None => vec![None],
+            },
+        }
+    }
+
+    /// Bindings of the elements of a container expression,
+    /// mirroring RaceWalk::element_binding_of.
+    fn fn_element_binding_of(&self, e: &Expr) -> Vec<Option<String>> {
+        let union = |mut out: Vec<Option<String>>,
+                     items: Vec<Option<String>>| {
+            for item in items {
+                if !out.contains(&item) {
+                    out.push(item);
+                }
+            }
+            out
+        };
+        match &e.kind {
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                let mut out = Vec::new();
+                for item in items {
+                    out = union(out, self.fn_binding_of(item));
+                }
+                if out.is_empty() { vec![None] } else { out }
+            }
+            ExprKind::Map(entries) => {
+                let mut out = Vec::new();
+                for (_, value) in entries {
+                    out = union(out, self.fn_binding_of(value));
+                }
+                if out.is_empty() { vec![None] } else { out }
+            }
+            ExprKind::Choose(_, yes, no) => union(
+                self.fn_element_binding_of(yes),
+                self.fn_element_binding_of(no),
+            ),
+            ExprKind::Call(name, args)
+                if name == "append"
+                    && args.len() == 2
+                    && !self.ids.contains_key(name.as_str())
+                    && !self.locals.contains_key(name.as_str()) =>
+            {
+                union(
+                    self.fn_element_binding_of(&args[0]),
+                    self.fn_binding_of(&args[1]),
+                )
+            }
+            ExprKind::Call(name, args)
+                if name == "concat"
+                    && args.len() == 2
+                    && !self.ids.contains_key(name.as_str())
+                    && !self.locals.contains_key(name.as_str()) =>
+            {
+                union(
+                    self.fn_element_binding_of(&args[0]),
+                    self.fn_element_binding_of(&args[1]),
+                )
+            }
+            ExprKind::Move(inner) | ExprKind::Borrow(inner) => {
+                self.fn_element_binding_of(inner)
+            }
+            _ => match RaceWalk::path_of(e) {
+                Some(path) => self
+                    .closure_vars
+                    .get(&format!("{path}.*"))
                     .cloned()
                     .unwrap_or_else(|| vec![None]),
                 None => vec![None],
@@ -7388,6 +7633,25 @@ impl<'a> Body<'a, '_> {
             self.store_closure_binding(path, binding);
         }
         self.store_closure_container(path, e);
+        self.store_closure_append_bindings(path, e);
+    }
+
+    fn store_closure_append_bindings(&mut self, path: &str, e: &Expr) {
+        if let ExprKind::Call(name, args) = &e.kind {
+            if (name == "append" || name == "concat")
+                && args.len() == 2
+                && !self.ids.contains_key(name.as_str())
+                && !self.locals.contains_key(name.as_str())
+            {
+                let binding = self.fn_element_binding_of(e);
+                if binding.iter().any(|item| item.is_some()) {
+                    self.store_closure_binding(
+                        &format!("{path}.*"),
+                        binding,
+                    );
+                }
+            }
+        }
     }
 
     /// Reject a spawn closure that writes a captured variable.
@@ -7403,15 +7667,10 @@ impl<'a> Body<'a, '_> {
                 return Ok(());
             }
         }
-        // A closure variable or a handler stored in a
-        // container: every lambda it may hold is checked.
-        let Some(path) = RaceWalk::path_of(arg) else {
-            return Err(race_unknown_error(arg.pos));
-        };
-        let Some(bindings) = self.closure_vars.get(&path).cloned()
-        else {
-            return Err(race_unknown_error(arg.pos));
-        };
+        // A closure variable, a handler stored in a
+        // container, or a closure chosen by a ternary: every
+        // lambda it may hold is checked.
+        let bindings = self.fn_binding_of(arg);
         for binding in bindings {
             match binding {
                 Some(fname) if fname.starts_with("__lambda_") => {
@@ -7777,6 +8036,32 @@ impl<'a> Body<'a, '_> {
                 format!("'{name}' expects {expected} {noun}, got {}", args.len()),
             )
         };
+        if matches!(
+            name,
+            "spawn" | "select_recv" | "channel" | "ok" | "err" | "some"
+        ) {
+            if let Some(ty) = self.locals.get(name).cloned() {
+                let Func(params, ret) = &ty else {
+                    return Err(Error::new(
+                        pos,
+                        "E206",
+                        format!("cannot call {ty}; only a function value"),
+                    ));
+                };
+                let (params, ret) = (params.clone(), (**ret).clone());
+                if args.len() != params.len() {
+                    return Err(arity(&params.len().to_string()));
+                }
+                for (arg, want) in args.iter().zip(&params) {
+                    let got = self.value_expected(arg, Some(want))?;
+                    self.expect(arg.pos, "argument", want, got)?;
+                }
+                self.types
+                    .local_calls
+                    .insert((self.current_fn.to_string(), pos), ty);
+                return Ok(ret);
+            }
+        }
         if name == "spawn" && !self.locals.contains_key(name) {
             if args.len() != 1 {
                 return Err(arity("1"));
@@ -7965,6 +8250,11 @@ impl<'a> Body<'a, '_> {
             } else {
                 Result(Box::new(Str), Box::new(ty))
             });
+        }
+        if name == "some" && !self.locals.contains_key(name) {
+            if args.len() != 1 { return Err(arity("1")); }
+            let ty = self.value(&args[0])?;
+            return Ok(Optional(Box::new(ty)));
         }
         if !builtin(name) {
             // Calling a local function value by name: cb(x)

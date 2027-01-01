@@ -381,7 +381,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
         let source = infer(c, node.kids[0])
         let bound = "unknown"
         if kind == "if-let" && is_optional_ty(source) {
-            bound = substr(source, 0, len(source) - 1)
+            bound = opt_inner(source)
         }
         if kind == "if-ok" && is_result_ty(source) {
             bound = result_ok_ty(source)
@@ -391,7 +391,7 @@ fn check_stmt(c: Checker, node: Node) -> void {
             c.err_pos = node.kids[0].pos
             if kind == "if-let" {
                 check_fail(c, "if let needs an optional T?, got "
-                    + source)
+                    + display_ty(source))
             }
             check_fail(c, "if ok needs a result T!, got " + source)
         }

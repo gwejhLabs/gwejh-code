@@ -600,9 +600,79 @@ fn race_binding_of(c: Checker, w: RaceWalk, node: Node) -> str {
         if map_has(w.closures, name) { return w.closures[name] }
         return "?"
     }
+    if node.kind == "choose" {
+        return binding_union(
+            race_binding_of(c, w, node.kids[1]),
+            race_binding_of(c, w, node.kids[2]))
+    }
+    if node.kind == "index" {
+        return race_element_binding_of(c, w, node.kids[0])
+    }
+    if node.kind == "field" || node.kind == "opt-field" {
+        if node.kids[0].kind == "record-lit" {
+            for kid in node.kids[0].kids {
+                if header_rest(kid) == header_rest(node)
+                    && len(kid.kids) > 0 {
+                    return race_binding_of(c, w, kid.kids[0])
+                }
+            }
+        }
+    }
+    if node.kind == "move" || node.kind == "borrow" {
+        return race_binding_of(c, w, node.kids[0])
+    }
     let path = race_path(node)
     if path != "" && map_has(w.closures, path) {
         return w.closures[path]
+    }
+    return "?"
+}
+
+fn race_element_binding_of(c: Checker, w: RaceWalk,
+    node: Node) -> str {
+    if node.kind == "array" || node.kind == "tuple" {
+        let out = ""
+        for kid in node.kids {
+            out = binding_union(out,
+                race_binding_of(c, w, kid))
+        }
+        return out == "" ? "?" : out
+    }
+    if node.kind == "map" {
+        let out = ""
+        for kid in node.kids {
+            if len(kid.kids) > 1 {
+                out = binding_union(out,
+                    race_binding_of(c, w, kid.kids[1]))
+            }
+        }
+        return out == "" ? "?" : out
+    }
+    if node.kind == "choose" {
+        return binding_union(
+            race_element_binding_of(c, w, node.kids[1]),
+            race_element_binding_of(c, w, node.kids[2]))
+    }
+    if node.kind == "call" && len(node.kids) == 2
+        && !(header_rest(node) in w.bound)
+        && !map_has(c.fns, header_rest(node)) {
+        if header_rest(node) == "append" {
+            return binding_union(
+                race_element_binding_of(c, w, node.kids[0]),
+                race_binding_of(c, w, node.kids[1]))
+        }
+        if header_rest(node) == "concat" {
+            return binding_union(
+                race_element_binding_of(c, w, node.kids[0]),
+                race_element_binding_of(c, w, node.kids[1]))
+        }
+    }
+    if node.kind == "move" || node.kind == "borrow" {
+        return race_element_binding_of(c, w, node.kids[0])
+    }
+    let path = race_path(node)
+    if path != "" && map_has(w.closures, path + ".*") {
+        return w.closures[path + ".*"]
     }
     return "?"
 }
@@ -640,6 +710,18 @@ fn race_store_container(c: Checker, w: RaceWalk, path: str,
                 race_store_value(c, w, path + ".*",
                     entry.kids[1])
             }
+        }
+    } else if node.kind == "choose" {
+        race_store_value(c, w, path, node.kids[1])
+        race_store_value(c, w, path, node.kids[2])
+    } else if node.kind == "call" && len(node.kids) == 2
+        && (header_rest(node) == "append"
+            || header_rest(node) == "concat")
+        && !(header_rest(node) in w.bound)
+        && !map_has(c.fns, header_rest(node)) {
+        let binding = race_element_binding_of(c, w, node)
+        if binding != "?" {
+            race_store_binding(w, path + ".*", binding)
         }
     }
 }
@@ -2208,6 +2290,22 @@ fn race_check_spawn(c: Checker, arg: Node) -> void {
             && map_has(c.fns, name) {
             return
         }
+    }
+    // A closure chosen by a ternary, or stored through
+    // append/concat, carries its branch/element bindings.
+    let chosen = fn_binding_of(c, arg)
+    if chosen != "?" && arg.kind != "var" {
+        for fname in split(chosen, ";") {
+            if starts_with(fname, "__lambda_") {
+                race_check_spawn_lambda(c, fname)
+            } else if fname == "?" || fname == "" {
+                race_fail(c, arg.pos, "data race: spawn cannot "
+                    + "check the captures of this function "
+                    + "value; spawn a closure or named function "
+                    + "defined here, or use an async function")
+            }
+        }
+        return
     }
     // A handler stored in a container, tracked by path.
     let path = race_path(arg)
