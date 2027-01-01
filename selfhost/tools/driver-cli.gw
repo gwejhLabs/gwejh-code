@@ -88,14 +88,9 @@ fn gwc_temp_source(label: str, text: str) -> str {
 // indistinguishable from an empty file through read_file,
 // so only the missing and directory cases are exact.
 fn gwc_read_input(label: str) -> str {
-    if is_dir(label) {
-        gwc_write_err(label
-            + ":1:1 E_IO Is a directory (os error 21)\n")
-        exit(1)
-    }
     if !is_file(label) {
-        gwc_write_err(label + ":1:1 E_IO No such file or "
-            + "directory (os error 2)\n")
+        gwc_write_err(label + ":1:1 E_IO "
+            + gwc_read_io_message(label) + "\n")
         exit(1)
     }
     let source = read_file(label)
@@ -276,7 +271,7 @@ temp_path: str, report: str) -> [str] {
     for code in codes {
         let marker = " " + code + " "
         let at_pos = index_of(line, marker)
-        if at_pos > 0 {
+        if at_pos >= 0 {
             let head = substr(line, 0, at_pos)
             let message = substr(line, at_pos + len(marker),
                 len(line))
@@ -290,7 +285,7 @@ temp_path: str, report: str) -> [str] {
                 }
                 i += 1
             }
-            if line_at > 0 && col_at > line_at + 1 {
+            if line_at >= 0 && col_at > line_at + 1 {
                 let file = substr(head, 0, line_at)
                 let line_no = substr(head, line_at + 1, col_at)
                 let column = substr(head, col_at + 1, len(head))
@@ -404,14 +399,19 @@ fn gwc_cmd_check(argv: [str]) -> void {
         gwc_cli_error("missing input; see gw --help")
     }
     let label = input == "-" ? "<stdin>" : input
-    if is_dir(input) {
+    if input != "-" && (is_dir(input) || !exists(input)) {
+        // Missing, empty, under a non-directory, or a
+        // directory itself: the Rust E_IO diagnostic,
+        // without a checker subprocess round trip (its
+        // report for an empty path has no file name for
+        // gwc_check_diag_parts to split on).
+        let message = gwc_read_io_message(input)
         if json {
             gwc_write_err(gwc_diag_json(label, 1, 1,
-                "E_IO", "Is a directory (os error 21)")
-                + "\n")
+                "E_IO", message) + "\n")
         } else {
-            gwc_write_err(label + ":1:1 E_IO Is a "
-                + "directory (os error 21)\n")
+            gwc_write_err(label + ":1:1 E_IO " + message
+                + "\n")
         }
         exit(1)
     }

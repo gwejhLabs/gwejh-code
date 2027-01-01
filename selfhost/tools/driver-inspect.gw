@@ -212,14 +212,9 @@ fn gwc_cmd_fuzz(argv: [str]) -> void {
             j += 1
         }
     } else {
-        if is_dir(input) {
-            gwc_write_err(input + ":1:1 E_IO Is a "
-                + "directory (os error 21)\n")
-            exit(1)
-        }
         if !is_file(input) {
-            gwc_write_err(input + ":1:1 E_IO No such "
-                + "file or directory (os error 2)\n")
+            gwc_write_err(input + ":1:1 E_IO "
+                + gwc_read_io_message(input) + "\n")
             exit(1)
         }
         let raw = read_bytes(input)

@@ -319,6 +319,40 @@ fn gwc_valid_utf8(data: bytes) -> bool {
     return true
 }
 
+// True when path cannot be opened because a component
+// before the last one (or the path itself under a
+// trailing slash) exists and is not a directory: the
+// Rust read then fails with ENOTDIR, not ENOENT, so
+// "ok.gw/sub.gw" and "ok.gw/" report os error 20 while
+// "no/sub.gw" reports os error 2.
+fn gwc_path_not_dir(path: str) -> bool {
+    let i = 0
+    while i < len(path) {
+        if substr(path, i, i + 1) == "/" {
+            let prefix = substr(path, 0, i)
+            if prefix != "" && prefix != "."
+                && exists(prefix) && !is_dir(prefix) {
+                return true
+            }
+        }
+        i += 1
+    }
+    return false
+}
+
+// The OS-error message (no E_IO prefix) for reading a
+// path that is a directory, sits under a non-directory,
+// or simply does not exist, as the Rust CLI reports it.
+fn gwc_read_io_message(path: str) -> str {
+    if is_dir(path) {
+        return "Is a directory (os error 21)"
+    }
+    if gwc_path_not_dir(path) {
+        return "Not a directory (os error 20)"
+    }
+    return "No such file or directory (os error 2)"
+}
+
 // The E_IO line for a failed write to path, in the Rust
 // OS-error shape: a directory target, a file where a
 // parent directory belongs, a missing parent, or a plain

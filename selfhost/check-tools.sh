@@ -120,6 +120,15 @@ compare_case "fmt missing file" "$work/fmt-rust" "$work/fmt-gwc"
 run_case "$work/fmt-rust" "$GW" fmt
 run_case "$work/fmt-gwc" "$GWC" fmt
 compare_case "fmt no argument" "$work/fmt-rust" "$work/fmt-gwc"
+run_case "$work/fmt-rust" "$GW" fmt ""
+run_case "$work/fmt-gwc" "$GWC" fmt ""
+compare_case "fmt empty path" "$work/fmt-rust" "$work/fmt-gwc"
+run_case "$work/fmt-rust" "$GW" fmt --check ""
+run_case "$work/fmt-gwc" "$GWC" fmt --check ""
+compare_case "fmt --check empty path" "$work/fmt-rust" "$work/fmt-gwc"
+run_case "$work/fmt-rust" "$GW" fmt messy.gw/sub.gw
+run_case "$work/fmt-gwc" "$GWC" fmt messy.gw/sub.gw
+compare_case "fmt not a directory" "$work/fmt-rust" "$work/fmt-gwc"
 for f in selfhost/tools/*.gw selfhost/gwc.gw examples/stdlib.gw guide.gw; do
     cp "$f" "$work/fmt-rust/corpus.gw"
     cp "$f" "$work/fmt-gwc/corpus.gw"

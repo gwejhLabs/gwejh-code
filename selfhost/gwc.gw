@@ -87,7 +87,9 @@
 // exists is refused (E_IO, exit 1, after check and emit, as
 // in gw) when it is a directory, the source itself, or a
 // non-executable file, so a previous build can be replaced
-// but a source or text file cannot. The subsets and their limits
+// but a source or text file cannot; an empty output and a
+// missing or non-directory output parent are refused the
+// same way, with gw's messages. The subsets and their limits
 // are the ones README.md lists for checker.gw, emit.gw, and
 // wasm.gw; gwc adds no language coverage of its own. fmt, the
 // package commands (local, git, and registry sources,
@@ -2252,14 +2254,45 @@ fn gwc_is_executable(path: str) -> bool {
     return true
 }
 
+// The guard refusal for a build output, or "" when the
+// output may be written. An empty output names the
+// current directory itself in gw (cwd joined with ""),
+// so it is refused like any other directory. A missing
+// parent directory, or a file where the parent belongs,
+// is the gw scratch-directory error naming the parent
+// joined to the current directory.
+fn gwc_guard_output_message(src: str, out: str) -> str {
+    if out == "" {
+        return "E_IO refusing to overwrite " + cwd()
+            + "/"
+    }
+    if exists(out) {
+        if is_dir(out) || canon_path(src) == canon_path(out)
+            || !gwc_is_executable(out) {
+            let shown = path_is_absolute(out) ? out
+                : path_join(cwd(), out)
+            return "E_IO refusing to overwrite " + shown
+        }
+        return ""
+    }
+    let parent = path_dirname(out)
+    if parent != "." && !is_dir(parent) {
+        let shown = path_is_absolute(parent) ? parent
+            : path_join(cwd(), parent)
+        if exists(parent) || gwc_path_not_dir(parent) {
+            return "E_IO " + shown
+                + ": Not a directory (os error 20)"
+        }
+        return "E_IO " + shown
+            + ": No such file or directory (os error 2)"
+    }
+    return ""
+}
+
 fn gwc_guard_output(src: str, out: str) -> void {
-    if !exists(out) { return }
-    if is_dir(out) || canon_path(src) == canon_path(out)
-        || !gwc_is_executable(out) {
-        let shown = path_is_absolute(out) ? out
-            : path_join(cwd(), out)
-        gwc_write_err("E_IO refusing to overwrite "
-            + shown + "\n")
+    let message = gwc_guard_output_message(src, out)
+    if message != "" {
+        gwc_write_err(message + "\n")
         exit(1)
     }
 }
@@ -2325,7 +2358,7 @@ have_target: bool, out: str, strict: bool) -> int {
     // runs it (its backend), so a check refusal wins over a
     // refused output. A cache hit never reaches here; the
     // caller guards before renaming the cached binary.
-    if out != "" { gwc_guard_output(src, out) }
+    if label == "build" { gwc_guard_output(src, out) }
     if !write_file(c_path, c_text) {
         delete_file(c_path)
         gwc_write_err("error: gwc " + label
@@ -2358,6 +2391,14 @@ have_target: bool, out: str, strict: bool) -> int {
     }
     let cc = backend.cc
     let cc_args: [str] = []
+    // A temporary beside a dash-named output (build -o
+    // --release) would reach cc/tcc as a flag; anchor a
+    // slash-less temporary with ./, as run does for the
+    // built program.
+    let c_arg = count_substr(c_path, "/") == 0
+        ? "./" + c_path : c_path
+    let bin_arg = count_substr(bin_path, "/") == 0
+        ? "./" + bin_path : bin_path
     if target == "aarch64" {
         // The gw aarch64 link: static, stripped, -O2 with
         // section garbage collection, whatever --release
@@ -2422,10 +2463,10 @@ have_target: bool, out: str, strict: bool) -> int {
                 "gw-tcc-compat.h"),
             "-nostdlib", "-static",
             release ? "-O2" : "-O0",
-            "-o", bin_path,
+            "-o", bin_arg,
             path_join(path_join(pay, "lib"), "crt1.o"),
             path_join(path_join(pay, "lib"), "crti.o"),
-            c_path,
+            c_arg,
             "-L" + path_join(pay, "lib"), "-lc"]
         for flag in flags {
             cc_args = append(cc_args, flag)
@@ -2451,16 +2492,16 @@ have_target: bool, out: str, strict: bool) -> int {
             cc_args = append(cc_args, "-static")
         }
         cc_args = append(cc_args, "-o")
-        cc_args = append(cc_args, bin_path)
-        cc_args = append(cc_args, c_path)
+        cc_args = append(cc_args, bin_arg)
+        cc_args = append(cc_args, c_arg)
         for flag in flags {
             cc_args = append(cc_args, flag)
         }
     }
     if target == "aarch64" {
         cc_args = append(cc_args, "-o")
-        cc_args = append(cc_args, bin_path)
-        cc_args = append(cc_args, c_path)
+        cc_args = append(cc_args, bin_arg)
+        cc_args = append(cc_args, c_arg)
         // gw links named libraries first and -lm last;
         // gw_link_flags puts -lm first, so rotate it.
         let link_flags = append(
@@ -2578,6 +2619,24 @@ have_target: bool, out: str, strict: bool) -> int {
 fn gwc_build(src: str, out: str, do_check: bool,
 release: bool, static_link: bool, target: str,
 have_target: bool, strict: bool) -> void {
+    if out == "" {
+        // No temporary or cache path may be derived from
+        // an empty output (they would land in the current
+        // directory under fixed names): check and the
+        // unknown-target error keep their gw order, then
+        // the guard refuses the directory itself.
+        if !do_check { gwc_convergence_check_or_exit(src) }
+        if do_check || strict {
+            gwc_check_or_exit(src, strict)
+        }
+        if have_target && target != "aarch64" {
+            gwc_write_err("E_CLI unknown target '" + target
+                + "'; supported: aarch64\n")
+            exit(1)
+        }
+        gwc_guard_output(src, out)
+        return
+    }
     let c_path = out + ".gw-build.c"
     let bin_path = out + ".gw-build-bin"
     if exists(c_path) || exists(bin_path) {
@@ -2595,9 +2654,7 @@ have_target: bool, strict: bool) -> void {
     if code == -2 || code == -4 {
         // Cache hit: check and emit were skipped, so the
         // output guard has not run yet.
-        if exists(out) && (is_dir(out)
-            || canon_path(src) == canon_path(out)
-            || !gwc_is_executable(out)) {
+        if gwc_guard_output_message(src, out) != "" {
             delete_file(bin_path)
         }
         gwc_guard_output(src, out)
@@ -2715,12 +2772,12 @@ static_link: bool, strict: bool) -> void {
 // program first and only then reports that build from
 // stdin needs -o PATH; the plain check subprocess
 // gives the same diagnostic and order here.
-fn gwc_build_stdin(out: str, do_check: bool,
-release: bool, static_link: bool, target: str,
-have_target: bool, strict: bool) -> void {
+fn gwc_build_stdin(out: str, have_out: bool,
+do_check: bool, release: bool, static_link: bool,
+target: str, have_target: bool, strict: bool) -> void {
     let path = gwc_temp_source("<stdin>",
         gwc_read_stdin_text())
-    if out == "" {
+    if !have_out {
         if do_check || strict {
             let timeout_ms = gwc_env_positive(
                 "GW_DRIVER_TIMEOUT_MS", 120000)
@@ -2882,6 +2939,7 @@ fn main() {
         let input = ""
         let have_input = false
         let positional_out = ""
+        let have_positional = false
         let prog_args: [str] = []
         let i = 1
         while i < len(argv) {
@@ -2914,7 +2972,7 @@ fn main() {
                 have_target = true
                 i += 1
             } else if arg == "-o" && is_build && !have_out
-                && positional_out == "" {
+                && !have_positional {
                 if i + 1 >= len(argv) {
                     gwc_cli_error("-o needs a path")
                 }
@@ -2926,9 +2984,13 @@ fn main() {
                 input = arg
                 have_input = true
             } else if is_build && have_input && !have_out
-                && positional_out == ""
+                && !have_positional
                 && (arg == "-" || !starts_with(arg, "-")) {
+                // An empty positional is an output too
+                // (the guard refuses it), not the default
+                // output name.
                 positional_out = arg
+                have_positional = true
             } else {
                 gwc_cli_unexpected(arg)
             }
@@ -2940,10 +3002,12 @@ fn main() {
         if is_build {
             let out = have_out ? out_flag : positional_out
             if input == "-" {
-                gwc_build_stdin(out, do_check, release,
-                    static_link, target, have_target, strict)
+                gwc_build_stdin(out,
+                    have_out || have_positional, do_check,
+                    release, static_link, target,
+                    have_target, strict)
             } else {
-                if out == "" {
+                if !have_out && !have_positional {
                     out = gwc_default_output(input)
                 }
                 gwc_build(input, out, do_check, release,

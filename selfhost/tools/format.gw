@@ -123,29 +123,31 @@ fn gwc_parse_diagnostic(path: str, source: str) -> str {
 fn gwc_cmd_fmt(argv: [str]) -> void {
     let check_only = false
     let path = ""
+    let have_path = false
     let i = 1
     while i < len(argv) {
         let arg = argv[i]
         if arg == "--check" {
             check_only = true
-        } else if path == "" {
+        } else if !have_path {
+            // An empty path is a path (gw fmt "" is the
+            // E_IO below, not the usage error), so the
+            // presence rides in have_path, not in path.
             path = arg
+            have_path = true
         } else {
             gwc_write_err("E_CLI use gw fmt FILE [--check]\n")
             exit(1)
         }
         i += 1
     }
-    if path == "" {
+    if !have_path {
         gwc_write_err("E_CLI use gw fmt FILE [--check]\n")
         exit(1)
     }
-    if is_dir(path) {
-        gwc_write_err("E_IO Is a directory (os error 21)\n")
-        exit(1)
-    }
     if !is_file(path) {
-        gwc_write_err("E_IO No such file or directory (os error 2)\n")
+        gwc_write_err("E_IO " + gwc_read_io_message(path)
+            + "\n")
         exit(1)
     }
     let source = read_file(path)

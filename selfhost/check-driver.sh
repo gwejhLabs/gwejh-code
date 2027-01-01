@@ -265,7 +265,14 @@ same_cmd "check stdin ok" stdin-src.txt check -
 same_cmd "check stdin bad" stdin-bad.txt check -
 same_cmd "check misuse" empty-stdin.txt check --bogus ok.gw
 same_cmd "check missing input" empty-stdin.txt check
-ok "plain check matches gw (silent ok, file:line:column diagnostic on stderr)"
+same_cmd "check empty path" empty-stdin.txt check ""
+same_cmd "check --json empty path" empty-stdin.txt check --json ""
+same_cmd "check not a directory" empty-stdin.txt check ok.gw/sub.gw
+same_cmd "check --json not a directory" empty-stdin.txt \
+    check --json ok.gw/sub.gw
+same_cmd "check deep not a directory" empty-stdin.txt \
+    check ok.gw/no/sub.gw
+ok "plain check matches gw (silent ok, file:line:column diagnostic on stderr, empty/not-a-directory E_IO)"
 # build/run: the check diagnostic (type, parse, missing
 # file, directory, missing main) is gw's file:line:column
 # form on stderr, build success is silent, and a build
@@ -277,6 +284,17 @@ ok "plain check matches gw (silent ok, file:line:column diagnostic on stderr)"
 mkdir sub
 printf 'print(7)\n' > sub/prog.gw
 printf 'print(9)\n' > a.b.gw
+same_cmd "build output parent missing" empty-stdin.txt \
+    build ok.gw -o no/dir/out
+same_cmd "build output parent is file" empty-stdin.txt \
+    build ok.gw -o ok.gw/out
+same_cmd "build output empty" empty-stdin.txt build ok.gw -o ""
+same_cmd "build empty source" empty-stdin.txt build ""
+same_cmd "build empty source -o" empty-stdin.txt build "" -o out-empty
+same_cmd "run empty source" empty-stdin.txt run ""
+same_cmd "test empty source" empty-stdin.txt test ""
+same_cmd "run not a directory" empty-stdin.txt run ok.gw/sub.gw
+same_cmd "test not a directory" empty-stdin.txt test ok.gw/sub.gw
 same_cmd "build ok -o" empty-stdin.txt build ok.gw -o out-same
 ./out-same > got-out.txt
 grep -qx 1 got-out.txt
@@ -291,6 +309,17 @@ same_cmd "build dotted default output" empty-stdin.txt \
     build a.b.gw
 ./a.b > got-out.txt
 grep -qx 9 got-out.txt
+same_cmd "build output named like a flag" empty-stdin.txt \
+    build ok.gw -o --release
+./--release > got-out.txt
+grep -qx 1 got-out.txt
+set +e
+timeout 120 nice -n 10 "$gwc" build ok.gw "" \
+    > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "gwc build positional empty exit $rc, want 1"
+grep -qx "E_IO refusing to overwrite $PWD/" got-err.txt
 same_cmd "build bad" empty-stdin.txt build bad.gw -o out-bad
 same_cmd "build parse error" empty-stdin.txt \
     build parsebad.gw -o out-parsebad
@@ -425,6 +454,10 @@ grep -qx 1 got-out.txt
 ok "--strict-effects on build/run/test/eval matches gw (flag position, repeat, --, stdin, cache, --no-check)"
 same_cmd "ast stdin" stdin-src.txt ast -
 same_cmd "ast parse error" empty-stdin.txt ast parsebad.gw
+same_cmd "ast not a directory" empty-stdin.txt ast ok.gw/sub.gw
+same_cmd "signatures not a directory" empty-stdin.txt \
+    signatures ok.gw/sub.gw
+same_cmd "fuzz not a directory" empty-stdin.txt fuzz ok.gw/sub.gw 5
 printf 'print(2)\n' | timeout 60 nice -n 10 "$gwc" lex - > got-out.txt
 timeout 60 nice -n 10 "$gwc" lex ok.gw > want-out.txt
 printf 'print(1)\n' | timeout 60 nice -n 10 "$gwc" lex - > got-out.txt
@@ -443,13 +476,28 @@ timeout 120 nice -n 10 "$gwc" emit-c ok.gw -o emitted.c
 grep -q 'gw-runtime' emitted.c
 printf 'print(1)\n' | timeout 120 nice -n 10 "$gwc" emit-c - > got-out.txt
 grep -q 'gw-runtime' got-out.txt
+same_cmd "wasm not a directory" empty-stdin.txt wasm ok.gw/sub.gw
+same_cmd "wasm empty path" empty-stdin.txt wasm ""
+set +e
+timeout 120 nice -n 10 "$gwc" wasm bad.gw > got-out.txt 2> got-err.txt
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "wasm refusal exit $rc, want 1"
+[ ! -s got-out.txt ] || fail "wasm refusal wrote to stdout"
+grep -q '^E_WASM wasm subset: ' got-err.txt
+same_cmd "emit-c bad" empty-stdin.txt emit-c bad.gw
+same_cmd "emit-c missing" empty-stdin.txt emit-c missing.gw
+same_cmd "emit-c directory" empty-stdin.txt emit-c dir.gw
+same_cmd "emit-c not a directory" empty-stdin.txt emit-c ok.gw/sub.gw
+same_cmd "emit-c empty path" empty-stdin.txt emit-c ""
 set +e
 timeout 120 nice -n 10 "$gwc" emit-c lib.gw > got-out.txt 2> got-err.txt
 rc=$?
 set -e
 [ "$rc" -eq 1 ] || fail "emit-c without main exit $rc, want 1"
-grep -q 'E200' got-out.txt
-ok "wasm alias and emit-c (stdout, -o, stdin, missing main)"
+[ ! -s got-out.txt ] || fail "emit-c refusal wrote to stdout"
+grep -q 'E200' got-err.txt
+ok "wasm alias and emit-c (stdout, -o, stdin, missing main, refusals on stderr)"
 same_cmd "test ok" empty-stdin.txt test t.gw
 set +e
 timeout 120 nice -n 10 "$gwc" test tfail.gw > got-out.txt 2> got-err.txt
@@ -475,6 +523,12 @@ timeout 120 nice -n 10 "$gwc" eval '"hi"' > got-out.txt
 grep -qx hi got-out.txt
 timeout 120 nice -n 10 "$gwc" eval 'args()' -- x > got-out.txt
 grep -qx '\[x\]' got-out.txt
+same_cmd "eval BOM snippet" empty-stdin.txt \
+    eval "$(printf '\357\273\2771 + 2')"
+same_cmd "eval double BOM snippet" empty-stdin.txt \
+    eval "$(printf '\357\273\277\357\273\2771 + 2')"
+same_cmd "eval BOM type error" empty-stdin.txt \
+    eval "$(printf '\357\273\277let x: int = "s"')"
 set +e
 timeout 120 nice -n 10 "$gwc" eval 'let x: int = "s"' \
     > got-out.txt 2> got-err.txt
@@ -500,6 +554,15 @@ grep -qx 'E_CLI unknown command `frobnicate`; see gw --help' got-err.txt
 timeout 60 nice -n 10 "$gwc" > got-out.txt
 grep -q 'gwc eval' got-out.txt
 ok "gwc unknown command and bare usage match the gw shape"
+same_cmd "--help extra" empty-stdin.txt --help extra
+same_cmd "-h extra" empty-stdin.txt -h extra
+same_cmd "lsp extra" empty-stdin.txt lsp extra
+same_cmd "lsp --help" empty-stdin.txt lsp --help
+for help_arg in --help -h help; do
+    timeout 60 nice -n 10 "$gwc" "$help_arg" > got-out.txt
+    grep -q 'usage: gwc' got-out.txt
+done
+ok "--help/-h/help print the gwc usage; help and lsp misuse match gw"
 same_cmd "--version" empty-stdin.txt --version
 same_cmd "-V" empty-stdin.txt -V
 same_cmd "--version extra" empty-stdin.txt --version extra
@@ -531,6 +594,7 @@ printf 'print(4)\n' | timeout 120 nice -n 10 "$gwc" \
     build - stdin-prog2 > got-out.txt 2> got-err.txt
 ./stdin-prog2 > got-out.txt
 grep -qx 4 got-out.txt
+same_cmd "build stdin empty output" stdin-src.txt build - -o ""
 same_cmd "build stdin no -o" stdin-src.txt build -
 same_cmd "build stdin no -o bad" stdin-bad.txt build -
 printf 'previous\n' > keep-stdin-bin
