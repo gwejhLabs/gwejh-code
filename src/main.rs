@@ -66,7 +66,7 @@ const PLATFORM_NOTE: &str =
 
 const HELP: &str = "Gwejh Code
   gw check FILE [--json] [--lib] [--strict-effects]  check a program or functions only
-  gw run FILE [--strict-effects] [-- ARGS...]  compile and run with program args
+  gw run FILE [--strict-effects] [--allow=fs,net,env,process] [-- ARGS...]  compile and run with program args (--allow sandboxes it: ungranted capabilities are refused, R012)
   gw test FILE [--strict-effects] [-- ARGS...]  run a test file (assert failures exit nonzero)
   gw eval '1 + 2' [--strict-effects] [-- ARGS...]  run a snippet, print its last value
   gw build FILE [-o PATH] [--release] [--target aarch64] [--strict-effects]  build a standalone binary
@@ -119,6 +119,55 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// One `--allow` value folded into the granted set. Anything
+/// but a comma list of fs/net/env/process (or none alone)
+/// is E_CLI: a typo must refuse the run, never widen or
+/// silently drop the grant. `none` combined with a grant, in
+/// either order or in one list, is refused the same way.
+fn allow_add(granted: &mut Vec<&'static str>, allow_none: &mut bool, spec: &str) -> Result<(), String> {
+    if spec.is_empty() {
+        return Err("--allow needs a value (fs,net,env,process or none)".into());
+    }
+    if spec == "none" {
+        if !granted.is_empty() {
+            return Err("--allow=none cannot be combined with granted capabilities".into());
+        }
+        *allow_none = true;
+        return Ok(());
+    }
+    for part in spec.split(',') {
+        if part == "none" {
+            return Err("--allow=none cannot be combined with granted capabilities".into());
+        }
+        let cap = match part {
+            "fs" => "fs",
+            "net" => "net",
+            "env" => "env",
+            "process" => "process",
+            _ => return Err(format!(
+                "unknown capability '{part}' in --allow; supported: fs, net, env, process, none"
+            )),
+        };
+        if *allow_none {
+            return Err("--allow=none cannot be combined with granted capabilities".into());
+        }
+        if !granted.contains(&cap) {
+            granted.push(cap);
+        }
+    }
+    Ok(())
+}
+
+/// The granted set in canonical order, "" for none: the
+/// GW_SANDBOX_ALLOW value the runtime parses.
+fn allow_canonical(granted: &[&str]) -> String {
+    ["fs", "net", "env", "process"]
+        .into_iter()
+        .filter(|cap| granted.contains(cap))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn no_extra(args: &mut impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -243,6 +292,19 @@ fn cli() -> Result<u8, String> {
     let mut json = false;
     let mut library = false;
     let mut strict_effects = false;
+    // `gw run --allow=fs,net,env,process` (repeatable, comma
+    // lists accumulate; --allow=none grants nothing) is the
+    // runtime capability sandbox, mirroring gwc: the granted
+    // set reaches the program in GW_SANDBOX_ALLOW and the
+    // runtime refuses every ungranted capability fail-closed
+    // (R012) before the operation starts. Without --allow the
+    // program is unrestricted. An unknown, empty, or combined
+    // --allow value is E_CLI before anything is checked or
+    // built, and --allow on any other command is unexpected,
+    // so a grant can never be silently dropped.
+    let mut granted: Vec<&str> = Vec::new();
+    let mut have_allow = false;
+    let mut allow_none = false;
     let mut program_args: Vec<OsString> = Vec::new();
     let mut args = rest.into_iter();
     while let Some(arg) = args.next() {
@@ -266,6 +328,18 @@ fn cli() -> Result<u8, String> {
                     && !strict_effects =>
             {
                 strict_effects = true
+            }
+            Some("--allow") if action == "run" => {
+                let value = args.next().and_then(|a| a.to_str().map(str::to_owned))
+                    .ok_or_else(|| cli_error(&input, "--allow needs a value (fs,net,env,process or none)".into()))?;
+                allow_add(&mut granted, &mut allow_none, &value)
+                    .map_err(|message| cli_error(&input, message))?;
+                have_allow = true;
+            }
+            Some(flag) if action == "run" && flag.starts_with("--allow=") => {
+                allow_add(&mut granted, &mut allow_none, &flag["--allow=".len()..])
+                    .map_err(|message| cli_error(&input, message))?;
+                have_allow = true;
             }
             _ if action == "fuzz" && input.is_some() && program_args.is_empty() => { program_args.push(arg); }
             _ if input.is_none()
@@ -410,7 +484,17 @@ fn cli() -> Result<u8, String> {
                 fs::copy(&cached, backend::guard_output(Path::new(&input), &path)?).map_err(|e| format!("E_IO {e}"))?;
                 return Ok(0);
             }
-            let status = std::process::Command::new(&cached).args(&program_args).status()
+            // A cached executable is gated by the same
+            // environment grant as a fresh compile; without
+            // --allow any inherited marker is cleared.
+            let mut command = std::process::Command::new(&cached);
+            command.args(&program_args);
+            if have_allow {
+                command.env("GW_SANDBOX_ALLOW", allow_canonical(&granted));
+            } else {
+                command.env_remove("GW_SANDBOX_ALLOW");
+            }
+            let status = command.status()
                 .map_err(|e| format!("E_RUN {e}"))?;
             let code = status.code().map(|n| n as u8).unwrap_or(1);
             if action == "test" && code == 0 { write_stdout(&format!("ok {file}\n"))?; }
@@ -488,7 +572,8 @@ fn cli() -> Result<u8, String> {
         }
         Ok(0)
     } else {
-        let code = backend::run(&program, &program_args, &libs, ffi, cache_material.as_deref())?;
+        let allow = have_allow.then(|| allow_canonical(&granted));
+        let code = backend::run(&program, &program_args, &libs, ffi, cache_material.as_deref(), allow.as_deref())?;
         if action == "test" && code == 0 {
             write_stdout(&format!("ok {file}\n"))?;
         }

@@ -93,6 +93,52 @@ static void fail(gc_int loc, const char *error) {
     exit(1);
 }
 
+/* Capability sandbox: see gw.h. The mask is -1 while
+ * unrestricted; a set GW_SANDBOX_ALLOW (even empty) turns it
+ * into the granted bit set, parsed once so nothing the
+ * program does later can widen it. An invalid marker --
+ * unknown, empty, or duplicated names -- refuses to run at
+ * all (R012) rather than guessing a wider grant. */
+static int gc_sandbox_mask = -1;
+static int gc_sandbox_ready = 0;
+void gc_sandbox_init(void) {
+    if (gc_sandbox_ready) return;
+    gc_sandbox_ready = 1;
+    const char *spec = getenv("GW_SANDBOX_ALLOW");
+    if (!spec) return;
+    gc_sandbox_mask = 0;
+    if (!*spec) return;
+    const char *at = spec;
+    for (;;) {
+        const char *comma = strchr(at, ',');
+        size_t len = comma ? (size_t)(comma - at) : strlen(at);
+        int bit = 0;
+        if (len == 2 && strncmp(at, "fs", 2) == 0) bit = 1;
+        else if (len == 3 && strncmp(at, "net", 3) == 0) bit = 2;
+        else if (len == 3 && strncmp(at, "env", 3) == 0) bit = 4;
+        else if (len == 7 && strncmp(at, "process", 7) == 0) bit = 8;
+        if (!bit || (gc_sandbox_mask & bit)) {
+            fprintf(stderr, "R012 sandbox: invalid GW_SANDBOX_ALLOW '%s'; use a comma list of fs,net,env,process\n", spec);
+            exit(1);
+        }
+        gc_sandbox_mask |= bit;
+        if (!comma) break;
+        at = comma + 1;
+    }
+}
+static void gc_sandbox_require(int bit, const char *name) {
+    gc_sandbox_init();
+    if (gc_sandbox_mask >= 0 && !(gc_sandbox_mask & bit)) {
+        fprintf(stderr, "R012 sandbox: %s capability not allowed; grant it with gw run --allow=%s\n", name, name);
+        fflush(stderr);
+        exit(1);
+    }
+}
+void gc_sandbox_require_fs(void) { gc_sandbox_require(1, "fs"); }
+void gc_sandbox_require_net(void) { gc_sandbox_require(2, "net"); }
+void gc_sandbox_require_env(void) { gc_sandbox_require(4, "env"); }
+void gc_sandbox_require_process(void) { gc_sandbox_require(8, "process"); }
+
 /* Immutable values can outlive the function that created them, and the
  * language has no tracing GC (no root maps or write barriers), so values
  * live in an arena: bump-allocated blocks freed together at exit, or
@@ -1386,43 +1432,57 @@ gc_int gc_ord(gc_str s) {
     return c;
 }
 void *gc_ptr_alloc(gc_int bytes) {
+    gc_sandbox_require_process();
     void *ptr = calloc(1, bytes > 0 ? (size_t)bytes : 1);
     if (!ptr) fail(0, "R004 out of memory");
     return ptr;
 }
 void gc_ptr_free(void *ptr) { free(ptr); }
+void *gc_ptr_from_int(gc_int value) {
+    gc_sandbox_require_process();
+    return (void *)(long long)value;
+}
 gc_int gc_ptr_read_int(void *ptr, gc_int offset) {
+    gc_sandbox_require_process();
     gc_int value;
     memcpy(&value, (char *)ptr + offset, sizeof(value));
     return value;
 }
 void gc_ptr_write_int(void *ptr, gc_int offset, gc_int value) {
+    gc_sandbox_require_process();
     memcpy((char *)ptr + offset, &value, sizeof(value));
 }
 gc_int gc_ptr_read_byte(void *ptr, gc_int offset) {
+    gc_sandbox_require_process();
     return ((unsigned char *)ptr)[offset];
 }
 void gc_ptr_write_byte(void *ptr, gc_int offset, gc_int value) {
+    gc_sandbox_require_process();
     ((unsigned char *)ptr)[offset] = (unsigned char)value;
 }
 void *gc_ptr_read_ptr(void *ptr, gc_int offset) {
+    gc_sandbox_require_process();
     void *value;
     memcpy(&value, (char *)ptr + offset, sizeof(value));
     return value;
 }
 void gc_ptr_write_ptr(void *ptr, gc_int offset, void *value) {
+    gc_sandbox_require_process();
     memcpy((char *)ptr + offset, &value, sizeof(value));
 }
 double gc_ptr_read_float(void *ptr, gc_int offset) {
+    gc_sandbox_require_process();
     double value;
     memcpy(&value, (char *)ptr + offset, sizeof(value));
     return value;
 }
 void gc_ptr_write_float(void *ptr, gc_int offset, double value) {
+    gc_sandbox_require_process();
     memcpy((char *)ptr + offset, &value, sizeof(value));
 }
 void *gc_str_ptr(gc_str s) { return gc_cstr_alloc(s); }
-gc_str gc_ptr_str(void *ptr) { return gc_from_cstr(ptr); }
+gc_str gc_ptr_str(void *ptr) {
+    gc_sandbox_require_process(); return gc_from_cstr(ptr); }
 /* ---- native HTTPS client ---- */
 static gc_arr https_err(const char *message) {
     gc_str s = gc_string(message, (gc_int)strlen(message));
@@ -1520,6 +1580,7 @@ static int SSL_set_tlsext_host_name(SSL *ssl, const char *name) {
 }
 gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
                         gc_str body, gc_int timeout_ms, gc_int max_bytes) {
+    gc_sandbox_require_net();
     if (!gw_https_load())
         return https_err("https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl)");
     char *url_c = gc_cstr_alloc(url);
@@ -1678,6 +1739,7 @@ done:
 #else
 gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
                         gc_str body, gc_int timeout_ms, gc_int max_bytes) {
+    gc_sandbox_require_net();
     (void)method; (void)url; (void)headers; (void)body;
     (void)timeout_ms; (void)max_bytes;
     return https_err("https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl)");
@@ -2580,6 +2642,10 @@ static char **gc_argv;
 void gc_init(int argc, char **argv) {
     /* Winsock startup on Windows; a no-op on POSIX. */
     (void)gw_plat_socket_init();
+    /* Parse the sandbox grant before any user code (and
+     * before the early return below): an invalid marker
+     * refuses the run, and env_set cannot widen the mask. */
+    gc_sandbox_init();
     /* Root the generated-code fast-path helpers: they are only
      * referenced from inline code in generated programs, so a
      * section-garbage-collected link would otherwise drop them. */
@@ -2977,6 +3043,7 @@ gc_str gc_from_cstr(const char *s) {
 }
 
 gc_str gc_env(gc_str name) {
+    gc_sandbox_require_env();
     char *key = path_of(name);
     if (!key) return gc_string("", 0);
     const char *value = getenv(key);
@@ -3171,6 +3238,7 @@ GW_HOT gc_str gc_substr(gc_str s, gc_int start, gc_int end, gc_int loc) {
 }
 
 gc_str gc_read_file(gc_str path, gc_int loc) {
+    gc_sandbox_require_fs();
     char *name = path_of(path);
     FILE *f = name ? fopen(name, "rb") : NULL;
     free(name);
@@ -3194,6 +3262,7 @@ gc_str gc_read_file(gc_str path, gc_int loc) {
 }
 
 gc_bool gc_write_file(gc_str path, gc_str data, gc_int append) {
+    gc_sandbox_require_fs();
     char *name = path_of(path);
     FILE *f = name ? fopen(name, append ? "ab" : "wb") : NULL;
     free(name);
@@ -3203,6 +3272,7 @@ gc_bool gc_write_file(gc_str path, gc_str data, gc_int append) {
 }
 
 gc_bool gc_exists(gc_str path) {
+    gc_sandbox_require_fs();
     char *name = path_of(path);
     gc_bool ok = name && access(name, F_OK) == 0;
     free(name);
@@ -3229,6 +3299,7 @@ void gc_print_bytes(gc_str s) { gc_print_str(gc_hex(s)); }
 
 /* TCP: handles are raw fds, -1 on error. */
 gc_int gc_tcp_connect(gc_str host, gc_int port) {
+    gc_sandbox_require_net();
     if (!valid_port(port, 0)) return -1;
     char port_text[16];
     snprintf(port_text, sizeof port_text, "%lld", port);
@@ -3254,6 +3325,7 @@ gc_int gc_tcp_connect(gc_str host, gc_int port) {
 }
 
 gc_int gc_tcp_listen(gc_int port) {
+    gc_sandbox_require_net();
     if (!valid_port(port, 1)) return -1;
     gc_int fd = (gc_int)gw_plat_socket_create(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -3272,6 +3344,7 @@ gc_int gc_tcp_listen(gc_int port) {
 }
 
 gc_int gc_tcp_accept(gc_int fd) {
+    gc_sandbox_require_net();
     if (!valid_fd(fd)) return -1;
     gc_int client = accept((int)fd, NULL, NULL);
     if (client >= 0) gw_socket_no_sigpipe((int)client);
@@ -3279,6 +3352,7 @@ gc_int gc_tcp_accept(gc_int fd) {
 }
 
 gc_int gc_tcp_send(gc_int fd, gc_str data) {
+    gc_sandbox_require_net();
     if (!valid_fd(fd)) return -1;
     gc_int done = 0;
     while (done < data.len) {
@@ -3311,6 +3385,7 @@ static gc_str recv_exact(gc_int fd, gc_int max) {
 }
 
 gc_str gc_tcp_recv(gc_int fd, gc_int max) {
+    gc_sandbox_require_net();
     if (max <= 0) return gc_string("", 0);
     return recv_exact(fd, max);
 }
@@ -4295,6 +4370,7 @@ gc_float gc_max_arr_float(gc_arr a, gc_int loc) {
 /* ---- v0.4: files ---- */
 static int valid_mode(gc_int mode) { return mode >= 0 && mode <= 07777; }
 gc_bool gc_chmod_file(gc_str path, gc_int mode) {
+    gc_sandbox_require_fs();
     if (!valid_mode(mode)) return 0;
     char *name = path_of(path);
     gc_bool ok = name && chmod(name, (mode_t)mode) == 0;
@@ -4302,6 +4378,7 @@ gc_bool gc_chmod_file(gc_str path, gc_int mode) {
     return ok;
 }
 gc_bool gc_rename_file(gc_str from, gc_str to) {
+    gc_sandbox_require_fs();
     char *a = path_of(from), *b = path_of(to);
     gc_bool ok = a && b && rename(a, b) == 0;
     free(a);
@@ -4309,12 +4386,14 @@ gc_bool gc_rename_file(gc_str from, gc_str to) {
     return ok;
 }
 gc_bool gc_delete_file(gc_str path) {
+    gc_sandbox_require_fs();
     char *name = path_of(path);
     gc_bool ok = name && unlink(name) == 0;
     free(name);
     return ok;
 }
 gc_int gc_file_mode(gc_str path) {
+    gc_sandbox_require_fs();
     char *name = path_of(path);
     struct stat st;
     gc_int mode = name && stat(name, &st) == 0 ? (gc_int)(st.st_mode & 07777) : -1;
@@ -4322,6 +4401,7 @@ gc_int gc_file_mode(gc_str path) {
     return mode;
 }
 gc_bool gc_make_dir(gc_str path) {
+    gc_sandbox_require_fs();
     if (!path.len) return 0;
     char *copy = path_of(path);
     if (!copy) return 0;
@@ -4339,6 +4419,7 @@ gc_bool gc_make_dir(gc_str path) {
     return ok;
 }
 gc_bool gc_write_atomic(gc_str path, gc_str data, gc_int mode) {
+    gc_sandbox_require_fs();
     if (!path.len || !valid_mode(mode)) return 0;
     char *target = path_of(path);
     if (!target) return 0;
@@ -4418,6 +4499,7 @@ static gc_int poll_flag(short revents, short wanted) {
 }
 
 gc_int gc_tcp_poll(gc_int fd, gc_int timeout_ms) {
+    gc_sandbox_require_net();
     if (!valid_fd(fd)) return -1;
     struct pollfd pfd = {(int)fd, POLLIN, 0};
     int ready = poll_deadline(&pfd, 1, timeout_ms);
@@ -4425,6 +4507,7 @@ gc_int gc_tcp_poll(gc_int fd, gc_int timeout_ms) {
 }
 
 gc_arr gc_fd_poll(gc_arr fds, gc_int timeout_ms, gc_int write_ready) {
+    gc_sandbox_require_net();
     gc_arr out = gc_array(fds.len, GC_INT);
     if (!fds.len) {
         if (timeout_ms > 0) gc_sleep_ms(timeout_ms);
@@ -4448,12 +4531,14 @@ gc_arr gc_fd_poll(gc_arr fds, gc_int timeout_ms, gc_int write_ready) {
 }
 
 gc_str gc_tcp_recv_timeout(gc_int fd, gc_int max, gc_int timeout_ms) {
+    gc_sandbox_require_net();
     if (max <= 0) return gc_string("", 0);
     if (gc_tcp_poll(fd, timeout_ms) != 1) return gc_string("", 0);
     return recv_exact(fd, max);
 }
 
 gc_int gc_tcp_send_nb(gc_int fd, gc_str data) {
+    gc_sandbox_require_net();
     if (!valid_fd(fd)) return -1;
     if (!data.len) return 0;
     for (;;) {
@@ -4465,6 +4550,7 @@ gc_int gc_tcp_send_nb(gc_int fd, gc_str data) {
 }
 
 gc_bool gc_tcp_set_nonblocking(gc_int fd, gc_bool on) {
+    gc_sandbox_require_net();
     if (!valid_fd(fd)) return 0;
     int flags = fcntl((int)fd, F_GETFL, 0);
     if (flags < 0) return 0;
@@ -4473,6 +4559,7 @@ gc_bool gc_tcp_set_nonblocking(gc_int fd, gc_bool on) {
 }
 
 gc_int gc_tcp_connect_timeout(gc_str host, gc_int port, gc_int timeout_ms) {
+    gc_sandbox_require_net();
     if (!valid_port(port, 0)) return -1;
     if (timeout_ms < 0) return gc_tcp_connect(host, port);
     char port_text[16];
@@ -4516,6 +4603,7 @@ gc_int gc_tcp_connect_timeout(gc_str host, gc_int port, gc_int timeout_ms) {
 }
 
 gc_int gc_tcp_port(gc_int fd) {
+    gc_sandbox_require_net();
     if (!valid_fd(fd)) return -1;
     struct sockaddr_in addr;
     socklen_t size = sizeof addr;
@@ -4574,6 +4662,7 @@ static GwReactorEntry *reactor_entry(GwReactor *reactor, int fd) {
 }
 
 gc_int gc_tcp_reactor_new(void) {
+    gc_sandbox_require_net();
     pthread_mutex_lock(&gw_reactor_mutex);
     size_t slot = gw_reactors_len;
     for (size_t i = 0; i < gw_reactors_len; ++i) {
@@ -4669,10 +4758,12 @@ static gc_bool reactor_ctl(gc_int handle, gc_int fd, gc_bool want_write,
 }
 
 gc_bool gc_tcp_reactor_add(gc_int handle, gc_int fd, gc_bool want_write) {
+    gc_sandbox_require_net();
     return reactor_ctl(handle, fd, want_write, 0);
 }
 
 gc_bool gc_tcp_reactor_mod(gc_int handle, gc_int fd, gc_bool want_write) {
+    gc_sandbox_require_net();
     return reactor_ctl(handle, fd, want_write, 1);
 }
 
@@ -4696,6 +4787,7 @@ void gc_tcp_reactor_close(gc_int handle) {
  * bad handle. timeout_ms < 0 waits forever, 0 polls. At most 512
  * fds per call; level triggering re-reports the rest next call. */
 gc_arr gc_tcp_reactor_wait(gc_int handle, gc_int timeout_ms) {
+    gc_sandbox_require_net();
     pthread_mutex_lock(&gw_reactor_mutex);
     GwReactor *reactor = reactor_of(handle);
     int epfd = reactor ? reactor->epfd : -1;
@@ -4778,6 +4870,7 @@ gc_arr gc_tcp_reactor_wait(gc_int handle, gc_int timeout_ms) {
  * The three-way answer is what tcp_recv_timeout cannot give: a
  * cooperative task must tell "peer closed" from "not yet". */
 gc_arr gc_tcp_recv_nb(gc_int fd, gc_int max) {
+    gc_sandbox_require_net();
     gc_arr out = gc_array(1, GC_BYTES);
     ((gc_str *)out.data)[0] = gc_string("", 0);
     if (!valid_fd(fd) || max <= 0) return out;
@@ -10563,6 +10656,7 @@ static char *cstr_copy(gc_str s) {
     return out;
 }
 gc_str gc_env_get(gc_str name, gc_str fallback) {
+    gc_sandbox_require_env();
     char *key = cstr_copy(name);
     const char *value = getenv(key);
     free(key);
@@ -10571,12 +10665,14 @@ gc_str gc_env_get(gc_str name, gc_str fallback) {
     return gc_sb_finish(&sb);
 }
 gc_bool gc_env_has(gc_str name) {
+    gc_sandbox_require_env();
     char *key = cstr_copy(name);
     gc_bool ok = getenv(key) != NULL;
     free(key);
     return ok;
 }
 gc_bool gc_env_set(gc_str name, gc_str value) {
+    gc_sandbox_require_env();
     if (memchr(name.data, 0, (size_t)name.len) || memchr(name.data, '=', (size_t)name.len)) return 0;
     char *key = cstr_copy(name);
     char *val = cstr_copy(value);
@@ -10585,14 +10681,18 @@ gc_bool gc_env_set(gc_str name, gc_str value) {
     return ok;
 }
 gc_str gc_cwd(void) {
+    gc_sandbox_require_env();
     char buf[4096];
     if (!getcwd(buf, sizeof buf)) return gc_string("", 0);
     gc_sb sb; gc_sb_init(&sb); gc_sb_append(&sb, buf, (gc_int)strlen(buf));
     return gc_sb_finish(&sb);
 }
-gc_str gc_home_dir(void) { return gc_env_get(gc_string("HOME", 4), gc_string("", 0)); }
-gc_str gc_temp_dir(void) { return gc_env_get(gc_string("TMPDIR", 6), gc_string("/tmp", 4)); }
+gc_str gc_home_dir(void) {
+    gc_sandbox_require_env(); return gc_env_get(gc_string("HOME", 4), gc_string("", 0)); }
+gc_str gc_temp_dir(void) {
+    gc_sandbox_require_env(); return gc_env_get(gc_string("TMPDIR", 6), gc_string("/tmp", 4)); }
 gc_arr gc_list_dir(gc_str path) {
+    gc_sandbox_require_fs();
     char *dir_path = cstr_copy(path);
     DIR *dir = opendir(dir_path);
     free(dir_path);
@@ -10611,16 +10711,19 @@ gc_arr gc_list_dir(gc_str path) {
     return out;
 }
 gc_bool gc_is_dir(gc_str path) {
+    gc_sandbox_require_fs();
     char *p = cstr_copy(path); struct stat st;
     gc_bool ok = stat(p, &st) == 0 && S_ISDIR(st.st_mode);
     free(p); return ok;
 }
 gc_bool gc_is_file(gc_str path) {
+    gc_sandbox_require_fs();
     char *p = cstr_copy(path); struct stat st;
     gc_bool ok = stat(p, &st) == 0 && S_ISREG(st.st_mode);
     free(p); return ok;
 }
 gc_arr gc_file_size(gc_str path) {
+    gc_sandbox_require_fs();
     char *p = cstr_copy(path); struct stat st;
     if (stat(p, &st) != 0) { free(p); return gc_opt_none(GC_INT, 0); }
     free(p);
@@ -10628,6 +10731,7 @@ gc_arr gc_file_size(gc_str path) {
     return gc_opt_some(&size, GC_INT, 0);
 }
 gc_bool gc_copy_file(gc_str from, gc_str to) {
+    gc_sandbox_require_fs();
     char *src = cstr_copy(from);
     FILE *in = fopen(src, "rb");
     free(src);
@@ -10657,6 +10761,7 @@ gc_bool gc_copy_file(gc_str from, gc_str to) {
  * stdout, stderr): -1 on timeout (the process group is killed), 127
  * when exec fails, and 128 + signal when the child dies by a signal. */
 gc_rec gc_run_cmd(gc_arr argv, gc_str stdin_data, gc_int timeout_ms, gc_int max_output) {
+    gc_sandbox_require_process();
     gc_rec result = gc_record(3);
     result[0].i = -2;
     result[1].s = gc_string("", 0);

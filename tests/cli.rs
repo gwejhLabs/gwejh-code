@@ -3379,3 +3379,259 @@ fn pkg_publish_local_registry_roundtrip() {
     );
     assert_eq!(out.stdout, b"2\n");
 }
+
+// ---- sandbox: gw run --allow=fs,net,env,process ----
+// Parity with gwc (f42931e): the granted set reaches the
+// program in GW_SANDBOX_ALLOW and the runtime refuses every
+// ungranted capability fail-closed (R012) before the
+// operation starts; without --allow the program is
+// unrestricted and an inherited marker is cleared.
+
+fn sandbox_run(project: &Project, allow: &[&str]) -> Output {
+    let mut cmd = Command::new(GW);
+    cmd.current_dir(&project.0)
+        .env("GW_SANDBOX_PROBE", "yes")
+        .arg("run");
+    for flag in allow {
+        cmd.arg(flag);
+    }
+    cmd.arg(SOURCE);
+    cmd.output().unwrap()
+}
+
+#[test]
+fn sandbox_grant_and_deny_per_capability() {
+    let cases: [(&str, &str, &str); 5] = [
+        (
+            "fs",
+            "fn main() { print(write_file(\"out.txt\", \"hi\")) print(read_file(\"out.txt\")) }",
+            "hi",
+        ),
+        (
+            "env",
+            "fn main() { print(env(\"GW_SANDBOX_PROBE\")) }",
+            "yes",
+        ),
+        (
+            "net",
+            "fn main() { let fd = tcp_listen(0) print(tcp_port(fd) > 0) tcp_close(fd) }",
+            "true",
+        ),
+        (
+            "process",
+            "fn main() { let r = run_cmd([\"/bin/echo\", \"hi\"], 5000, 1024) print(trim(r[1])) }",
+            "hi",
+        ),
+        (
+            "process",
+            "fn main() { let p = ptr_alloc(8) ptr_write_int(p, 0, 42) print(ptr_read_int(p, 0)) }",
+            "42",
+        ),
+    ];
+    for (cap, source, want) in cases {
+        let project = Project::new(source);
+        let denied = sandbox_run(&project, &["--allow=none"]);
+        assert!(!denied.status.success(), "{cap}: {denied:?}");
+        let stderr = String::from_utf8_lossy(&denied.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "R012 sandbox: {cap} capability not allowed; grant it with gw run --allow={cap}"
+            )),
+            "{cap}: {stderr}"
+        );
+        let granted = sandbox_run(&project, &[&format!("--allow={cap}")]);
+        assert!(granted.status.success(), "{cap}: {granted:?}");
+        assert!(
+            String::from_utf8_lossy(&granted.stdout).contains(want),
+            "{cap}: {granted:?}"
+        );
+        // Without --allow the same program is unrestricted.
+        let plain = sandbox_run(&project, &[]);
+        assert!(plain.status.success(), "{cap}: {plain:?}");
+    }
+}
+
+#[test]
+fn sandbox_extern_and_env_set_are_gated() {
+    let project = Project::new(
+        "extern fn getenv(name: str) -> str\n\
+         fn main() { print(len(getenv(\"GW_SANDBOX_MISSING_XYZ\"))) }",
+    );
+    let denied = sandbox_run(&project, &["--allow=env"]);
+    assert!(!denied.status.success(), "{denied:?}");
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("process capability not allowed"),
+        "{denied:?}"
+    );
+    let granted = sandbox_run(&project, &["--allow=process"]);
+    assert!(granted.status.success(), "{granted:?}");
+    assert_eq!(granted.stdout, b"0\n");
+
+    // env_set cannot widen the grant parsed at startup.
+    let project = Project::new(
+        "fn main() { print(env_set(\"GW_SANDBOX_ALLOW\", \"fs\")) \
+         print(read_file(\"out.txt\")) }",
+    );
+    fs::write(project.0.join("out.txt"), "hi").unwrap();
+    let denied = sandbox_run(&project, &["--allow=env"]);
+    assert!(!denied.status.success(), "{denied:?}");
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("fs capability not allowed"),
+        "{denied:?}"
+    );
+}
+
+#[test]
+fn sandbox_cli_misuse_is_e_cli_before_anything_runs() {
+    let project = Project::new("fn main() { print(\"ran\") }");
+    for args in [
+        vec!["run", "--allow=bogus", SOURCE],
+        vec!["run", "--allow=", SOURCE],
+        vec!["run", "--allow"],
+        vec!["run", "--allow=none,fs", SOURCE],
+        vec!["run", "--allow=fs", "--allow=none", SOURCE],
+        vec!["run", "--allow=none", "--allow=fs", SOURCE],
+        vec!["run", "--allow=fs,", SOURCE],
+        vec!["run", "--allow=FS", SOURCE],
+        vec!["build", "--allow=fs", SOURCE],
+        vec!["test", "--allow=none", SOURCE],
+        vec!["check", "--allow=none", SOURCE],
+    ] {
+        let out = execute(
+            Command::new(GW).current_dir(&project.0).args(&args),
+            false,
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("E_CLI"),
+            "{args:?}: {out:?}"
+        );
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+    }
+}
+
+#[test]
+fn sandbox_none_accumulate_and_program_args() {
+    let project = Project::new("fn main() { print(1 + 2) print(args()) }");
+    let out = sandbox_run(&project, &["--allow=none"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains('3'));
+
+    // Repeatable, comma lists accumulate, space form works,
+    // duplicates fold into the canonical grant.
+    let project = Project::new(
+        "fn main() { print(write_file(\"o.txt\", env(\"GW_SANDBOX_PROBE\"))) \
+         print(read_file(\"o.txt\")) }",
+    );
+    let out = sandbox_run(&project, &["--allow", "fs", "--allow=env,fs"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("yes"));
+
+    // Everything after -- is a program argument, not a grant.
+    let project = Project::new("fn main() { print(read_file(\"o.txt\")) }");
+    let out = execute(
+        Command::new(GW)
+            .current_dir(&project.0)
+            .args(["run", "--allow=none", SOURCE, "--", "--allow=fs"]),
+        false,
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("fs capability not allowed"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn sandbox_inherited_marker_never_sandboxes_unasked() {
+    let project = Project::new("fn main() { print(env(\"GW_SANDBOX_PROBE\")) }");
+    // Inherited empty marker, no --allow: unrestricted.
+    let out = execute(
+        Command::new(GW)
+            .current_dir(&project.0)
+            .env("GW_SANDBOX_ALLOW", "")
+            .env("GW_SANDBOX_PROBE", "yes")
+            .args(["run", SOURCE]),
+        true,
+    );
+    assert_eq!(out.stdout, b"yes\n");
+    // An explicit grant replaces the inherited marker.
+    let out = execute(
+        Command::new(GW)
+            .current_dir(&project.0)
+            .env("GW_SANDBOX_ALLOW", "env")
+            .env("GW_SANDBOX_PROBE", "yes")
+            .args(["run", "--allow=fs", SOURCE]),
+        false,
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("env capability not allowed"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn sandbox_stdin_and_cache_respect_the_grant() {
+    let project = Project::new(
+        "fn main() { print(write_file(\"o.txt\", \"hi\")) print(read_file(\"o.txt\")) }",
+    );
+    // Same source back to back: whichever compile cache path
+    // serves the run, the grant in force decides.
+    for (allow, ok) in [
+        (vec!["--allow=none"], false),
+        (vec!["--allow=fs"], true),
+        (vec!["--allow=none"], false),
+        (vec![], true),
+    ] {
+        let out = sandbox_run(&project, &allow);
+        assert_eq!(out.status.success(), ok, "{allow:?}: {out:?}");
+    }
+    for (allow, ok) in [("--allow=none", false), ("--allow=fs", true)] {
+        let input = fs::File::open(project.0.join(SOURCE)).unwrap();
+        let out = execute(
+            Command::new(GW)
+                .current_dir(&project.0)
+                .args(["run", allow, "-"])
+                .stdin(input),
+            ok,
+        );
+        if !ok {
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains("fs capability not allowed"),
+                "{out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sandbox_built_binary_marker() {
+    let project = Project::new(
+        "fn main() { print(write_file(\"o.txt\", \"hi\")) print(read_file(\"o.txt\")) }",
+    );
+    let name = format!("sandboxed{EXE_SUFFIX}");
+    execute(project.gw("build").args(["-o", &name]), true);
+    let app = project.0.join(&name);
+    // No marker: unrestricted, as a plain build always was.
+    let out = execute(Command::new(&app).current_dir(&project.0), true);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("hi"));
+    for (marker, ok, needle) in [
+        ("", false, "fs capability not allowed"),
+        ("fs", true, "hi"),
+        ("bogus", false, "R012 sandbox: invalid GW_SANDBOX_ALLOW 'bogus'"),
+        ("fs,fs", false, "invalid GW_SANDBOX_ALLOW 'fs,fs'"),
+        ("fs,", false, "invalid GW_SANDBOX_ALLOW 'fs,'"),
+    ] {
+        let out = execute(
+            Command::new(&app)
+                .current_dir(&project.0)
+                .env("GW_SANDBOX_ALLOW", marker),
+            ok,
+        );
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(text.contains(needle), "{marker}: {text}");
+    }
+}

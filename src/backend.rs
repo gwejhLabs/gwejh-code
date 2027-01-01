@@ -327,10 +327,15 @@ fn io_error(e: std::io::Error) -> String {
     format!("E_IO {e}")
 }
 
-pub fn run(source: &str, args: &[OsString], libs: &[String], ffi: bool, material: Option<&str>) -> Result<u8, String> {
+/// `allow` is the `gw run --allow=...` sandbox grant in
+/// canonical form ("" for none), handed to the program in
+/// GW_SANDBOX_ALLOW; `None` runs unrestricted and clears any
+/// inherited marker, so it never sandboxes a program the
+/// user did not ask to sandbox (test/eval included).
+pub fn run(source: &str, args: &[OsString], libs: &[String], ffi: bool, material: Option<&str>, allow: Option<&str>) -> Result<u8, String> {
     #[cfg(not(unix))]
     {
-        let _ = (source, args, libs, ffi, material);
+        let _ = (source, args, libs, ffi, material, allow);
         return Err(unsupported_native());
     }
     #[cfg(unix)]
@@ -338,8 +343,13 @@ pub fn run(source: &str, args: &[OsString], libs: &[String], ffi: bool, material
     let dir = Scratch::new(&env::temp_dir())?;
     let exe = dir.compile(source, false, libs, ffi)?;
     if let Some(material) = material { cli_cache_store(material, false, &exe); }
-    let status = Command::new(exe)
-        .args(args)
+    let mut command = Command::new(exe);
+    command.args(args);
+    match allow {
+        Some(granted) => { command.env("GW_SANDBOX_ALLOW", granted); }
+        None => { command.env_remove("GW_SANDBOX_ALLOW"); }
+    }
+    let status = command
         .status()
         .map_err(|e| format!("E_RUN {e}"))?;
     status

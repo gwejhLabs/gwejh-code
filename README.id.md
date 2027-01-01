@@ -158,7 +158,8 @@ mencetak satu diagnostik seperti
 `main.gw:2:11 E205 unknown variable 'belum_ada'`, atau JSON terstruktur
 dengan `gw check --json`. Perlu diingat: `gw run` dan `gw eval`
 menjalankan kode yang diberikan — keduanya bukan sandbox kecuali
-diminta: `gwc run --allow=fs,net,env,process file.gw` (atau
+diminta: `gw run --allow=fs,net,env,process file.gw` (atau
+`gwc run` dengan flag yang sama, atau
 `--allow=none`) hanya memberi kapabilitas runtime yang disebut
 dan menolak sisanya secara fail-closed (`R012`) sebelum operasi
 dimulai. Ini gerbang kapabilitas pada builtin bahasa, bukan

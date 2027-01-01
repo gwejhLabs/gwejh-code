@@ -1119,6 +1119,9 @@ impl<'a> Emitter<'a> {
             symbol("gw_x_", &decl.name),
             wrapper_args
         ));
+        // Extern calls are native code: the process
+        // capability gates them before anything foreign runs.
+        self.line("gc_sandbox_require_process();".to_string());
         self.line("gc_note_extern_call();".to_string());
         let has_callback = decl
             .args
@@ -3182,6 +3185,7 @@ impl<'a> Emitter<'a> {
                 // record/callback arguments convert here, at the
                 // call site, exactly as the fixed wrapper would.
                 let fixed = decl.args.len().saturating_sub(1);
+                self.line("gc_sandbox_require_process();".to_string());
                 self.line("gc_note_extern_call();".to_string());
                 let has_callback = decl.args[..fixed]
                     .iter()
@@ -3639,7 +3643,7 @@ impl<'a> Emitter<'a> {
             "ord" => format!("gc_ord({})", values[0]),
             "ptr_alloc" => format!("gc_ptr_alloc({})", values[0]),
             "ptr_free" => format!("gc_ptr_free({})", values[0]),
-            "ptr_from_int" => format!("((void *)(long long){})", values[0]),
+            "ptr_from_int" => format!("gc_ptr_from_int({})", values[0]),
             "ptr_to_int" => format!("((gc_int)(long long){})", values[0]),
             "ptr_is_null" => format!("({} == 0)", values[0]),
             "ptr_read_int" => format!("gc_ptr_read_int({}, {})", values[0], values[1]),

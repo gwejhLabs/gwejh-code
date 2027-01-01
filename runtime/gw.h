@@ -62,6 +62,29 @@ extern const char gc_file[];
 
 void gc_cleanup(void);
 void gc_init(int, char **);
+/* Capability sandbox (gw run --allow=fs,net,env,process),
+ * mirroring gwc: the driver hands the granted set to the
+ * program it runs in GW_SANDBOX_ALLOW; unset means
+ * unrestricted (a plain build/run), set -- even empty --
+ * means only the listed capabilities may be used, everything
+ * else is refused fail-closed with R012 before the operation
+ * starts. The mask is parsed once, in gc_init before user
+ * code (and lazily on first use), so env_set or a later
+ * environment change cannot widen it. fs covers the file
+ * builtins, net the tcp and https_request builtins, env the
+ * environment builtins (env/env_get/env_has/env_set/cwd/
+ * home_dir/temp_dir; args and exit stay available), and
+ * process run_cmd/run_cmd_input, extern (FFI) calls, and the
+ * raw ptr_* memory builtins, because native code can do
+ * anything. This is a runtime capability gate on the
+ * language builtins, not OS isolation: a granted process
+ * capability is full trust, and io/clock/random are not
+ * governed by these four names. */
+void gc_sandbox_init(void);
+void gc_sandbox_require_fs(void);
+void gc_sandbox_require_net(void);
+void gc_sandbox_require_env(void);
+void gc_sandbox_require_process(void);
 /* FFI thread guard: callback trampolines call
  * gc_note_foreign_thread first, so a foreign thread disables
  * collection (its stack is never scanned) before it allocates.
@@ -1194,6 +1217,7 @@ gc_str gc_from_ptr(void *);
 gc_str gc_chr(gc_int);
 gc_int gc_ord(gc_str);
 void *gc_ptr_alloc(gc_int);
+void *gc_ptr_from_int(gc_int);
 void gc_ptr_free(void *);
 gc_int gc_ptr_read_int(void *, gc_int);
 void gc_ptr_write_int(void *, gc_int, gc_int);
