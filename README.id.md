@@ -343,7 +343,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
-- **2.0.7** — build debug DWARF, seed 41% lebih kecil,
+- **2.0.7** — build debug DWARF, seed 34% lebih kecil,
   regex_match Wasm, dan lokasi error runtime: `gwc
   build -g` (dan `emit-c -g`) mengeluarkan direktif
   `#line` yang menyebut berkas .gw dan baris setiap
@@ -356,8 +356,9 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   byte-per-byte. Companion concat kini hanya inline di
   situs builder-loop -- builder garis lurus tetap satu
   panggilan amortized per situs -- jadi seed C
-  ter-check-in turun sekitar 41% (13.205.462 ke sekitar
-  7,8 MB) sementara kemenangan loop-nya bertahan
+  ter-check-in turun 34% (13.205.462 ke 8.698.501
+  byte, tambahan lane lain termasuk) sementara
+  kemenangan loop-nya bertahan
   (terukur di lane: median concat 25,32 ms melawan
   Rust push_str 25,83 ms pada 2M). Backend Wasm
   meng-inline `regex_match` sebagai Thompson NFA

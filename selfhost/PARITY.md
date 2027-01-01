@@ -59,9 +59,16 @@ musl verified), and measure-parity.sh reports
 examples 52/52 emitter pass and checker agree at a
 60 s per-step timeout (two reference runs time out at
 the default 10 s under nice 19). The seed is refreshed
-once from the merged tree after this measurement; its
-provenance and size are recorded in
-selfhost/seed/README.md and the release commit. The
+once from the merged tree after this measurement
+(provenance 2a68858): 8,698,501 bytes, down from
+13,205,462 (-34%; 1,346,806 gzipped against
+1,641,170), the loop-only companion outweighing the
+dwarf, Wasm-regex, and runtime-error additions; the
+first candidate was not a fixed point, as the runtime
+template changed, so the seed came from a hand-built
+candidate compiler, the documented route. Its
+provenance and sums are recorded in
+selfhost/seed/README.md. The
 pinned CI legs are runner-pending until their first
 green run on this tree.
 

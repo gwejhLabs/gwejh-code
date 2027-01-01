@@ -397,7 +397,7 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
-- **2.0.7** — DWARF debug builds, a 41% smaller seed,
+- **2.0.7** — DWARF debug builds, a 34% smaller seed,
   Wasm regex_match, and runtime-error locations: `gwc
   build -g` (and `emit-c -g`) emits `#line` directives
   naming the .gw file and line of every function and
@@ -409,8 +409,9 @@ stated plainly so you can decide whether the language fits your program.
   no `#line` and stays byte-identical. The concat
   companion now inlines only at builder-loop sites --
   straight-line builders keep one amortized call per
-  site -- so the checked-in seed C drops about 41%
-  (13,205,462 to about 7.8 MB) while the loop win
+  site -- so the checked-in seed C drops 34%
+  (13,205,462 to 8,698,501 bytes, the other lanes'
+  additions included) while the loop win
   survives (lane-measured concat median 25.32 ms
   against Rust push_str 25.83 ms at 2M). The Wasm
   backend inlines `regex_match` as a prelude Thompson
