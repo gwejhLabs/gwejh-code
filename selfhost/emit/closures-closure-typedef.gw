@@ -600,10 +600,12 @@ fn copy_str_map(source: {str: str}) -> {str: str} {
 }
 
 // Snapshot of the name scope: types plus the C expression and
-// cell expression each name resolves to (boxed captures).
+// cell expression each name resolves to (boxed captures), and
+// the growable-string companion each name resolves to.
 fn snapshot_scope(ctx: EmitCtx) -> [{str: str}] {
     return [copy_str_map(ctx.var_types), copy_str_map(ctx.var_names),
-        copy_str_map(ctx.var_expr), copy_str_map(ctx.cell_expr)]
+        copy_str_map(ctx.var_expr), copy_str_map(ctx.cell_expr),
+        copy_str_map(ctx.grow_state)]
 }
 
 fn restore_scope(ctx: EmitCtx, snapshot: [{str: str}]) {
@@ -611,4 +613,7 @@ fn restore_scope(ctx: EmitCtx, snapshot: [{str: str}]) {
     ctx.var_names = copy_str_map(snapshot[1])
     ctx.var_expr = copy_str_map(snapshot[2])
     ctx.cell_expr = copy_str_map(snapshot[3])
+    if len(snapshot) > 4 {
+        ctx.grow_state = copy_str_map(snapshot[4])
+    }
 }

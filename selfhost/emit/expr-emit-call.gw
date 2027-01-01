@@ -165,6 +165,21 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         need_args(name, node, 1)
         let ty = node_type(node.kids[0], ctx)
         if ty == "str" {
+            // A builder candidate with an exact companion
+            // codepoint count answers len(x) in O(1)
+            // instead of rescanning the whole string.
+            if node.kids[0].kind == "var" &&
+                map_has(ctx.grow_state,
+                    node_rest(node.kids[0])) &&
+                ctx.grow_state[node_rest(node.kids[0])] != "" {
+                let state = ctx.grow_state[
+                    node_rest(node.kids[0])]
+                return "({ const char *_gw_s = " +
+                    emit_expr(node.kids[0], ctx) + "; (" +
+                    state + ".cap && " + state +
+                    ".cp >= 0) ? " + state +
+                    ".cp : gw_str_len(_gw_s); })"
+            }
             return "gw_str_len(" + emit_expr(node.kids[0], ctx) + ")"
         }
         if ty == "bytes" {

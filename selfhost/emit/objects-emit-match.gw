@@ -196,11 +196,20 @@ fn declare_binding(ctx: EmitCtx, name: str, ty: str,
     if map_has(ctx.boxed, name) && ctx.boxed[name] {
         ctx.var_expr[name] = "(*" + cname + ")"
         ctx.cell_expr[name] = cname
+        ctx.grow_state[name] = ""
         return cell_decl(ty, cname, ctx) + " = malloc(sizeof(" +
             c_type(ty, ctx) + ")); *" + cname + " = " + init + ";\n"
     }
     ctx.var_expr[name] = ""
     ctx.cell_expr[name] = ""
+    if ty == "str" && map_has(ctx.grow_strs, name) {
+        let state = fresh(ctx, "grow")
+        ctx.grow_state[name] = state
+        return user_decl(ty, cname, ctx) + " = " + init + ";\n" +
+            (ctx.fn_has_try ? "volatile " : "") +
+            "GwStrGrow " + state + " = {0, 0, 0, -1};\n"
+    }
+    ctx.grow_state[name] = ""
     return user_decl(ty, cname, ctx) + " = " + init + ";\n"
 }
 

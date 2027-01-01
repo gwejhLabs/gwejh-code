@@ -507,8 +507,9 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    if (len && memchr(out, 0, (size_t)len))\n" +
         "        return gw_str_register(out, len);\n" +
         "    return out;\n}\n"
-    // Growable-buffer registry: array/bytes data and owned
-    // string buffers carry spare capacity past their length,
+    // Growable-buffer registry: array/bytes data and the
+    // fallback owned-string path carry spare capacity past
+    // their length,
     // recorded here by buffer pointer (the array struct and
     // the bare str pointer have no cap field to hold it).
     // tip is the length of the newest value sharing the
@@ -530,7 +531,11 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // for a string buffer the emitter proved has no other
     // alias (see grow_str_candidates): a bare str has no
     // per-value length, so extending it in place is sound
-    // only for that one owned variable.
+    // only for that one owned variable. A candidate with
+    // a companion GwStrGrow local (see grow_concat_code)
+    // keeps len/cap/reg beside the variable instead, so
+    // its builder loop pays no registry lookup at all;
+    // gw_concat_grow below is its slow path.
     out = out + "typedef struct { void *ptr; long long cap; long long tip; long long owner; } GwGrow;\n" +
         "static GwGrow *volatile gw_grows = NULL;\n" +
         "static size_t gw_grows_cap = 0;\n" +
@@ -674,6 +679,73 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    for (int i = 0; i < n; i++) out[i] = tmp[n - 1 - i];\n" +
         "    memcpy(out + n, b, (size_t)lb);\n" +
         "    return gw_str_finish(out, n + lb);\n}\n"
+    // Companion builder state for a proven alias-free str
+    // variable: ptr/len/cap beside the bare pointer, the
+    // way a Rust String carries them in the value. The
+    // emitted fast path extends in place from these
+    // fields alone; this slow path runs only for a
+    // foreign value (cap 0: first concat or after a plain
+    // rebind), a full buffer, or a NUL-bearing side. A
+    // full owned buffer grows by realloc (in place for
+    // large buffers, no copy or refault per doubling);
+    // a foreign value copies into a fresh doubled owned
+    // buffer. A negative cap records that the value may
+    // contain NUL bytes, so its length lives in the
+    // length registry and every extension re-registers;
+    // a reg-free builder never touches either registry,
+    // and the fast-path capacity test rejects a negative
+    // cap on its own. cp is the exact codepoint count
+    // when every piece so far had a known count (a plain
+    // ASCII literal or the builder itself), else -1;
+    // len(x) then answers from cp instead of rescanning
+    // the whole string. The companion travels by value, so
+    // its address is never taken and len/cap stay in
+    // registers across a builder loop; a try function
+    // declares it volatile for longjmp safety, which
+    // only costs that function the register promotion.
+    out = out + "#if defined(__GNUC__) && !defined(__TINYC__)\n" +
+        "#define gw_likely(x) __builtin_expect(!!(x), 1)\n" +
+        "#else\n#define gw_likely(x) (x)\n#endif\n" +
+        "typedef struct { const char *ptr; long long len; long long cap; long long cp; } GwStrGrow;\n" +
+        "static __attribute__((unused)) long long gw_str_len_reg(const char *s, int *reg) {\n" +
+        "    long long n = gw_str_registered_len(s);\n" +
+        "    *reg = n >= 0;\n" +
+        "    return n >= 0 ? n : (long long)strlen(s);\n}\n" +
+        "static __attribute__((unused)) GwStrGrow gw_concat_grow(const char *a, const char *b, long long lb, long long cp_b, int reg_b, GwStrGrow g) {\n" +
+        "    long long la; int reg; long long cp = -1;\n" +
+        "    if (g.cap != 0) { la = g.len; reg = g.cap < 0 || reg_b;\n" +
+        "        if (g.cp >= 0 && cp_b >= 0) cp = g.cp + cp_b; }\n" +
+        "    else { la = gw_str_len_reg(a, &reg); reg = reg || reg_b;\n" +
+        "        if (cp_b >= 0) { cp = cp_b;\n" +
+        "            for (long long i = 0; i < la; i++)\n" +
+        "                if (((unsigned char)a[i] & 0xC0) != 0x80) cp++; } }\n" +
+        "    long long cap = la > 8 ? la : 8;\n" +
+        "    while (cap < la + lb + 1) {\n" +
+        "        if (cap > 4611686018427387903LL) { cap = la + lb + 1; break; }\n" +
+        "        cap *= 2;\n" +
+        "    }\n" +
+        "    char *out = NULL;\n" +
+        "    if (g.cap != 0) {\n" +
+        "        /* The piece may point into the buffer itself\n" +
+        "           (x = x + x): keep its offset across a\n" +
+        "           realloc move. */\n" +
+        "        uintptr_t at = (uintptr_t)b - (uintptr_t)a;\n" +
+        "        out = (char *)gw_gc_grow_block((void *)a,\n" +
+        "            (size_t)cap);\n" +
+        "        if (out && at < (uintptr_t)la) b = out + at;\n" +
+        "    }\n" +
+        "    if (out) {\n" +
+        "        memmove(out + la, b, (size_t)lb);\n" +
+        "    } else {\n" +
+        "        out = (char *)malloc((size_t)cap);\n" +
+        "        memcpy(out, a, (size_t)la);\n" +
+        "        memmove(out + la, b, (size_t)lb);\n" +
+        "    }\n" +
+        "    out[la + lb] = 0;\n" +
+        "    if (reg) out = (char *)gw_str_register(out, la + lb);\n" +
+        "    g.ptr = out; g.len = la + lb; g.cp = cp;\n" +
+        "    g.cap = reg ? -cap : cap;\n" +
+        "    return g;\n}\n"
     // Raw pointer builtins, mirroring the native runtime: alloc
     // zero-fills, reads and writes memcpy at a byte offset, and
     // str_ptr/ptr_str copy across the NUL-terminated boundary.

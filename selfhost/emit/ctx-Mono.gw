@@ -86,8 +86,14 @@ record EmitCtx {
     // Per-function growable-string candidates (name ->
     // owner id) and whether the body contains try, both
     // set by the scan in stmt-mark-var.gw before emitting
-    // a function or the toplevel.
+    // a function or the toplevel. grow_state maps a
+    // candidate name in the current scope to the C name
+    // of its companion GwStrGrow local (ptr/len/cap, the
+    // builder state a bare char* cannot carry), or ""
+    // when the binding in scope has none and the
+    // registry fallback applies.
     grow_strs: {str: str},
+    grow_state: {str: str},
     fn_has_try: bool
 }
 
@@ -130,6 +136,7 @@ fn clone_ctx(base: EmitCtx) -> EmitCtx {
         chain_types: base.chain_types,
         chain_level: base.chain_level,
         grow_strs: base.grow_strs,
+        grow_state: base.grow_state,
         fn_has_try: base.fn_has_try}
 }
 
@@ -149,6 +156,7 @@ fn fresh_fn_ctx(base: EmitCtx, scope: str) -> EmitCtx {
     ctx.finally_loop_depths = empty_loops
     ctx.loop_depths = empty_depths
     ctx.grow_strs = {}
+    ctx.grow_state = {}
     ctx.fn_has_try = false
     ctx.ret_type = "void"
     ctx.in_function = false

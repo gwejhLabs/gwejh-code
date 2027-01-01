@@ -207,7 +207,8 @@ fn emit_program(entry_path: str) -> str {
         fn_required: {}, decl_order: [], method_order: [],
         default_keys: [], default_nodes: [],
         chain_values: {}, chain_types: {}, chain_level: false,
-        grow_strs: {}, fn_has_try: false}
+        grow_strs: {}, grow_state: {},
+        fn_has_try: false}
     mono.plain = ctx.records
     // Enums first, so signatures can name them; a declared enum
     // name becomes the internal enum:Name type everywhere.

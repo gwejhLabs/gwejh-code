@@ -583,6 +583,8 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         let idx_tmp = fresh(ctx, "i")
         mark_var(ctx, first, "int")
         mark_var(ctx, second, "int")
+        ctx.grow_state[first] = ""
+        ctx.grow_state[second] = ""
         return "{ long long " + start_tmp + " = " + start +
             "; long long " + end_tmp + " = " + end_expr +
             "; long long " + idx_tmp + " = 0; for (long long " +
@@ -598,6 +600,8 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         let emitted = emit_expr_want(source, ctx, ty)
         mark_var(ctx, first, "int")
         mark_var(ctx, second, "str")
+        ctx.grow_state[first] = ""
+        ctx.grow_state[second] = ""
         return "{ GwArrS " + keys_tmp + " = gw_map_keys_" +
             map_suffix(ty, ctx) + "(" + emitted + "); for (long long " +
             idx_tmp + " = 0; " + idx_tmp + " < " + keys_tmp +
@@ -612,6 +616,8 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         let emitted = emit_expr_want(source, ctx, ty)
         mark_var(ctx, first, "int")
         mark_var(ctx, second, elem_type(ty))
+        ctx.grow_state[first] = ""
+        ctx.grow_state[second] = ""
         return "{ " + c_type(ty, ctx) + " " + arr_tmp + " = " + emitted +
             "; for (long long " + idx_tmp + " = 0; " + idx_tmp +
             " < " + arr_tmp + ".len; " + idx_tmp + "++) { long long " +

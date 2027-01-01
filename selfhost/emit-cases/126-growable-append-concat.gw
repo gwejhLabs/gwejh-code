@@ -80,3 +80,77 @@ for i in range(20) {
     fib_b = next
 }
 print(fib_a)
+
+// Companion builder state: a parameter builder, a plain
+// rebind to a foreign string (the next concat must copy,
+// never extend the foreign buffer), shadowing, self
+// concatenation, NUL pieces, branch joins, and a try
+// function (volatile companion) all keep exact values.
+fn build_from(seed: str, n: int) -> str {
+    let out = seed
+    for i in range(n) { out = out + "ab" }
+    return out
+}
+print(build_from("S", 500)[0:5], len(build_from("S", 500)))
+fn param_build(out: str, n: int) -> str {
+    for i in range(n) { out += "cd" }
+    return out
+}
+let seedv = "SEED"
+print(len(param_build(seedv, 100)), seedv)
+let keep2 = "KEEP"
+let rb = ""
+for i in range(100) { rb += "x" }
+rb = keep2
+for i in range(100) { rb += "y" }
+print(keep2, len(rb), rb[0:6])
+rb = "fresh"
+for i in range(100) { rb = rb + "z" }
+print(rb[0:6], len(rb))
+let selfs = "ab"
+for i in range(10) { selfs = selfs + selfs }
+print(len(selfs), selfs[0:4])
+let shadow = ""
+for i in range(200) { shadow = shadow + "o" }
+print((fn(shadow: str) -> str { return shadow + "?" })("cap"))
+for i in range(200) { shadow = shadow + "o" }
+print(len(shadow))
+let branch = ""
+for i in range(400) {
+    if i % 2 == 0 { branch = branch + "e" } else { branch += "o" }
+}
+print(len(branch), branch[0:6])
+let piece = "abcdefghij"
+let acc2 = ""
+for i in range(1000) { acc2 += piece }
+print(len(acc2), acc2[0:10])
+let nul = ""
+for i in range(200) { nul = nul + "a\0b" }
+print(len(nul), index_of(nul, "b"), contains(nul, chr(0)))
+let nz = ""
+for i in range(100) { nz = nz + chr(0) + "z" }
+print(len(nz), index_of(nz, "z"))
+fn try_len(n: int) -> int {
+    let out = ""
+    try {
+        for i in range(n) {
+            out += "t"
+            if i == 150 { throw "stop" }
+        }
+    } catch (e) {
+        out += "c"
+    } finally {
+        out += "f"
+    }
+    return len(out)
+}
+print(try_len(300))
+let uni = ""
+for i in range(300) { uni = uni + "é" }
+print(len(uni), len(bytes(uni)))
+let esc = ""
+for i in range(300) { esc = esc + "a\nb" }
+print(len(esc))
+let seeduni = "éé"
+for i in range(100) { seeduni = seeduni + "x" }
+print(len(seeduni))

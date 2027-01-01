@@ -92,13 +92,19 @@ fn exc_boxed_type(ty: str, ctx: EmitCtx) -> bool {
 // itself (x = x + rhs, x += rhs) or a read that consumes
 // the value without retaining the pointer (operand,
 // whitelisted read-only builtin, discarded result). Such
-// a variable gets an owner id and its concat-assigns go
-// through gw_concat_owned, which extends its registered
-// buffer in place with doubling capacity; the first
+// a variable gets an owner id and a companion GwStrGrow
+// local carrying the builder state (ptr/len/cap/cp) the
+// pointer cannot: its concat-assigns extend the buffer
+// in place inline when the companion proves spare
+// capacity, with doubling capacity on the slow path, and
+// no registry hash lookup per iteration. The first
 // assign (or one after the variable was rebound to a
-// foreign string) copies into a fresh owned buffer, so
-// an alias created outside the function is never
-// touched. The scan is name-based and conservative:
+// foreign string, which resets the companion) copies
+// into a fresh owned buffer, so an alias created outside
+// the function is never touched. A candidate binding
+// with no companion in scope (a capture) keeps the older
+// gw_concat_owned registry path. The scan is
+// name-based and conservative:
 // shadowing, capture (boxed), storing, passing to a
 // user function, returning/throwing the bare value from
 // a function with try (finally could extend it after
@@ -389,6 +395,82 @@ fn grow_str_candidates(nodes: [Node],
     return out
 }
 
+// One concat-assign step for a candidate variable. With
+// a companion in scope the fast path is inline: the
+// piece is staged once, its length is a literal
+// constant, the companion's own len (x = x + x), or one
+// combined length/registered lookup, and spare capacity
+// extends the buffer with a memmove and a len update --
+// no call, no hash table. A NUL-bearing side (negative
+// cap) or a full/foreign buffer takes gw_concat_grow,
+// which grows into a doubled owned buffer and returns
+// the new companion by value, so the companion's
+// address is never taken and len/cap stay in registers
+// across the loop. Without a companion the registry
+// helper gw_concat_owned keeps the old behaviour.
+fn grow_concat_code(ctx: EmitCtx, target: str, tname: str,
+    part: Node, emitted: str) -> str {
+    let state = map_has(ctx.grow_state, tname) ?
+        ctx.grow_state[tname] : ""
+    if state == "" {
+        return target + " = gw_concat_owned(" + target + ", " +
+            emitted + ", " + ctx.grow_strs[tname] + "LL);\n"
+    }
+    let piece = fresh(ctx, "piece")
+    let plen = fresh(ctx, "plen")
+    let preg = fresh(ctx, "preg")
+    let pcp = fresh(ctx, "pcp")
+    let len_code = ""
+    if part.kind == "str" {
+        // A plain ASCII literal has cp == byte length; an
+        // escaped or non-ASCII literal leaves cp unknown
+        // rather than guess its decoded codepoints.
+        let text = node_rest(part)
+        let plain = true
+        let ci = 0
+        while ci < len(text) {
+            let ch = substr(text, ci, ci + 1)
+            if ch == "\\" || len(bytes(ch)) > 1 {
+                plain = false
+            }
+            ci += 1
+        }
+        len_code = "long long " + plen + " = " +
+            str(literal_byte_len(text)) +
+            "LL; int " + preg + " = " +
+            (str_literal_has_nul(text) ? "1" : "0") +
+            "; long long " + pcp + " = " +
+            (plain ? plen : "-1LL") + "; "
+    } else if part.kind == "var" &&
+        node_rest(part) == tname {
+        len_code = "int " + preg + "; long long " + plen +
+            "; long long " + pcp + "; if (" + state +
+            ".cap) { " + plen + " = " + state + ".len; " +
+            preg + " = " + state + ".cap < 0; " + pcp +
+            " = " + state + ".cp; } else { " + plen +
+            " = gw_str_len_reg(" + piece + ", &" + preg +
+            "); " + pcp + " = -1; } "
+    } else {
+        len_code = "int " + preg + "; long long " + plen +
+            " = gw_str_len_reg(" + piece + ", &" + preg +
+            "); long long " + pcp + " = -1; "
+    }
+    return "{ const char *" + piece + " = " + emitted +
+        "; " + len_code + "if (gw_likely(!" + preg +
+        " && " + state + ".cap >= " + state + ".len + " +
+        plen + " + 1)) { memmove((char *)" + target +
+        " + " + state + ".len, " + piece + ", (size_t)" +
+        plen + "); " + state + ".len += " + plen +
+        "; " + state + ".cp = (" + state + ".cp >= 0 && " +
+        pcp + " >= 0) ? " + state + ".cp + " + pcp +
+        " : -1; ((char *)" + target + ")[" + state +
+        ".len] = 0; } else { " + state +
+        " = gw_concat_grow(" + target + ", " + piece +
+        ", " + plen + ", " + pcp + ", " + preg + ", " +
+        state + "); " + target + " = " + state +
+        ".ptr; } }\n"
+}
+
 fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "provide" {
         // Effect provision is checker-enforced; emit the block
@@ -581,20 +663,16 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
                 let pre_s = lval.prefix
                 let tname = node.kids[0].kind == "var" ?
                     node_rest(node.kids[0]) : ""
-                if contains_call(value) ||
-                    (tname != "" &&
-                        grow_contains_var(value, tname)) {
+                if tname != "" &&
+                    map_has(ctx.grow_strs, tname) {
+                    return pre_s + grow_concat_code(ctx,
+                        target, tname, value, emitted_s)
+                }
+                if contains_call(value) {
                     let vtmp = fresh(ctx, "v")
                     pre_s = pre_s + decl_of(kind, vtmp, ctx) + " = " +
                         emitted_s + ";\n"
                     emitted_s = vtmp
-                }
-                if tname != "" &&
-                    map_has(ctx.grow_strs, tname) {
-                    return pre_s + target +
-                        " = gw_concat_owned(" + target + ", " +
-                        emitted_s + ", " +
-                        ctx.grow_strs[tname] + "LL);\n"
                 }
                 return pre_s + target + " = gw_concat(" + target +
                     ", " + emitted_s + ");\n"
@@ -656,23 +734,25 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
             if len(parts) > 0 {
                 let out = lval.prefix
                 for part in parts {
-                    let emitted_p = emit_expr(part, ctx)
-                    if contains_call(part) ||
-                        grow_contains_var(part, tname) {
-                        let vtmp = fresh(ctx, "v")
-                        out = out + decl_of(kind, vtmp, ctx) +
-                            " = " + emitted_p + ";\n"
-                        emitted_p = vtmp
-                    }
-                    out = out + target + " = gw_concat_owned(" +
-                        target + ", " + emitted_p + ", " +
-                        ctx.grow_strs[tname] + "LL);\n"
+                    out = out + grow_concat_code(ctx, target,
+                        tname, part, emit_expr(part, ctx))
                 }
                 return out
             }
         }
-        return lval.prefix + target + " = " +
+        let assigned = lval.prefix + target + " = " +
             emit_expr_want(value, ctx, kind) + ";\n"
+        if node.kids[0].kind == "var" {
+            let tname = node_rest(node.kids[0])
+            if map_has(ctx.grow_state, tname) &&
+                ctx.grow_state[tname] != "" {
+                let state = ctx.grow_state[tname]
+                assigned = assigned + state + ".len = 0; " +
+                    state + ".cap = 0; " + state +
+                    ".cp = -1;\n"
+            }
+        }
+        return assigned
     }
     if node.kind == "return" {
         if len(node.kids) == 0 {

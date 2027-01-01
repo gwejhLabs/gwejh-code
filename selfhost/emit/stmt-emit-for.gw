@@ -30,6 +30,7 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
         let end_tmp = fresh(ctx, "end")
         let snapshot = snapshot_scope(ctx)
         let cname = declare_var(ctx, var_name, "int")
+        ctx.grow_state[var_name] = ""
         ctx.loop_depths = append(ctx.loop_depths,
             len(ctx.finally_blocks))
         let out = ""
@@ -70,6 +71,7 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
         let idx_tmp = fresh(ctx, "i")
         let emitted = emit_expr_want(source, ctx, ty)
         mark_var(ctx, var_name, "str")
+        ctx.grow_state[var_name] = ""
         return "{ GwArrS " + keys_tmp + " = gw_map_keys_" +
             map_suffix(ty, ctx) + "(" + emitted + "); for (long long " +
             idx_tmp + " = 0; " + idx_tmp + " < " + keys_tmp +
@@ -89,6 +91,7 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
     collect_signature(ctx, elem)
     let snapshot = snapshot_scope(ctx)
     let cname = declare_var(ctx, var_name, elem)
+    ctx.grow_state[var_name] = ""
     ctx.loop_depths = append(ctx.loop_depths, len(ctx.finally_blocks))
     let out = ""
     if boxed_var {
@@ -194,6 +197,16 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
                     ")); *" + cell + " = " + pcname + ";\n"
                 ctx.var_expr[pname] = "(*" + cell + ")"
                 ctx.cell_expr[pname] = cell
+                ctx.grow_state[pname] = ""
+            } else if ty == "str" &&
+                map_has(ctx.grow_strs, pname) {
+                let state = fresh(ctx, "grow")
+                ctx.grow_state[pname] = state
+                prologue = prologue +
+                    (ctx.fn_has_try ? "volatile " : "") +
+                    "GwStrGrow " + state + " = {0, 0, 0, -1};\n"
+            } else {
+                ctx.grow_state[pname] = ""
             }
         } else if kid.kind == "returns" {
             has_returns = true

@@ -41,6 +41,7 @@ fn emit_comprehension(node: Node, ctx: EmitCtx, want: str) -> str {
         ctx.boxed[variable]
     let snapshot = snapshot_scope(ctx)
     let cname = declare_var(ctx, variable, elem)
+    ctx.grow_state[variable] = ""
     let bind_code = ""
     if boxed_var {
         ctx.var_expr[variable] = "(*" + cname + ")"
