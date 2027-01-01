@@ -1,5 +1,45 @@
 # Self-hosting parity inventory
 
+Measured 2027-01-01 on the 1.9.9 tree (the 1.9.8 release
+493152b plus stored-closure spawn lane decb22b
+cherry-picked as 4fce432, resolving its spawn typing
+against the 1.9.8 partial non-variable branch -- the
+lane version, with the variable-shadow guard and the
+zero-parameter supported-return check, replaces it --
+and binding-match/Wasm lane 1abd976 cherry-picked as
+94f3daf; both lanes' PARITY.md sections are kept below,
+and the integration commit is 833b964): the release
+suites pass on the merged tree, run one at a time,
+bounded. cargo test passes 162 tests; the release gw
+and the seed-built gwc both report 1.9.9. sh
+selfhost/check.sh passes (lexer, parser 167 files
+byte-identical to gw ast, checker 485 cases, emit
+corpus 155 positive and 42 negative, emitter fixed
+point 3,189,046 bytes). sh selfhost/check-wasm.sh
+passes (16 positive cases match gw wasm byte for byte,
+59 superset cases match gw run, 2 host-throw cases
+caught in-module, 1 std stub case, 6 host
+exit/assert/int/float cases, 1 https stub case, 1
+record-callback host case, 3 atexit host cases, 2
+negative cases rejected clearly). sh
+selfhost/check-driver.sh passes (29 cases).
+GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh
+measures all 49 examples: emitter pass=49 reject=0
+wrong=0 skip=0, checker agree=49 disagree=0. sh
+selfhost/check-gwc.sh reaches the unified gwc fixed
+point (6,654,102 bytes). sh selfhost/check-tools.sh
+passes (fmt/pkg/bindgen corpora, LSP diagnostics
+316/316). The seed was refreshed once from the merged
+tree through the Rust stage-0 route; its provenance
+commit is 833b964, seed C is 6,654,102 bytes, 1,039,157
+gzipped, and the candidate re-emits itself
+byte-identically. make seed builds the embedded gwc
+(5,197,521 bytes, reports 1.9.9) and sh
+selfhost/check-payload.sh ./gwc passes. make seed-check,
+sh selfhost/check-seed-xplat.sh, and make
+seed-no-cc-check all pass. Suites not rerun for this
+release keep their earlier measurements below.
+
 Measured 2027-01-01 on the 1.9.8 tree (the 1.9.7 release
 8da0fe7 plus checker-residual lane ec32c61 cherry-picked
 as 8592431, resolving its PARITY.md section against the
