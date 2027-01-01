@@ -59,7 +59,7 @@
 # (125-bytes-slice-positions.gw), and a std: definition
 # shadowing a
 # core builtin of the same name (std:path path_join and
-# path_stem, 124-std-path-join.gw).
+# path_stem, 131-std-path-join.gw).
 # Every gw/cc/binary run is bounded (timeout, virtual-memory
 # ulimit, nice, as in bootstrap.sh) so a hanging case fails
 # instead of eating the machine. emit.gw output is compiled
@@ -206,7 +206,6 @@ if [ "$fail" -lt 1 ]; then
     exit 1
 fi
 
-echo "selfhost emit corpus ok ($count positive cases match gw run exactly, $neg negative cases rejected clearly, $fail runtime-fail cases match gw run exactly)"
 # Runtime errors: both gw run and the emitted binary must fail
 # with the same R-coded message (gw prefixes file:line:column;
 # the emitted runtime does not yet, so the .txt pins the shared
@@ -241,4 +240,4 @@ for f in selfhost/emit-cases/runtime-errors/*.gw; do
     echo "ok runtime-error $f"
 done
 
-echo "selfhost emit corpus ok ($count positive cases match gw run exactly, $neg negative cases rejected clearly, $rt runtime-fail cases match gw run exactly,  runtime-error cases match R-code text)"
+echo "selfhost emit corpus ok ($count positive cases match gw run exactly, $neg negative cases rejected clearly, $fail runtime-fail cases match gw run exactly, $rt runtime-error cases match R-code text)"

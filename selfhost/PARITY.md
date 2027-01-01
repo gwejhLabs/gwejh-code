@@ -1,61 +1,159 @@
 # Self-hosting parity inventory
 
-Measured 2027-01-01 on the 2.0.5 tree (the 2.0.4 release
-ae23b14 plus lane gw205-emitter 4487141 cherry-picked as
-5eebac8, lane gw205-checker cf3c1da as 46aa9b9, lane
-gw205-wasm 3ba11df as 16c1952, lane gw205-wasmvalue
-3c76d15 as bc7863f, lane gw205-cli a60af7a as f2e1c8e,
-lane gw205-docsbench 7bc0137 as e228efb, and lane
-gw206-perf 1ba84cf as 3906a70 with its emit case
-renumbered 124-growable-append-concat to
-126-growable-append-concat, since 124 is
-spawn-captured-fn-call, then the
-2.0.5 version bump and docs ledger; the only conflicts
-were this file's lane sections, kept in full, and the
-benchmark README version line, where the measured-2.0.4
-text stands): the release suites pass on the merged
-tree, run one at a time, bounded nice 19 on cores 0-6.
-The Rust sources are unchanged apart from the version
-bump (163 tests; no cargo on the lab box, so cargo test
-itself is CI's to run, and the ./gw oracle binary still
-reports 2.0.2). sh selfhost/check.sh passes (parser 171
-files byte-identical to gw ast, checker 520 cases
-including the std-table guard, emit corpus 166 positive
-and 44 negative, emitter fixed point 3,392,542 bytes).
-sh selfhost/check-emit.sh passes (166 positive cases
+Measured 2027-01-02 on the 2.0.6 tree (the 2.0.5 release
+21594b6 plus lane gw206-optmethod 85bc5ca cherry-picked
+as 92f1d64, lane gw206-assert b481d7c as 2cfbd2c, lane
+gw206-mapperf c84260a as 834a446, lane gw206-shadow
+24be0d7 as 717a96c, lane gw206-cache c664044 as a165916,
+lane gw206-std c63a63b as e354519, lane gw206-fuzz
+1df1333 as e88395d, lane gw207-regexperf 92e719f as
+5960d5e, lane gw207-fib 31a40e3 as 17b8b79, and lane
+gw207-concat b10d6b7 as ed76bf1 on top of the fib lane,
+not cherry-picked twice; then the 2.0.6 version bump
+and docs ledger. Emit cases renumbered at integration:
+128-optional-channel-future-method, 129-str-int,
+130-builtin-shadow, 131-std-path-join,
+132-bare-err-scalar, and 133-slice-clamp-future-print,
+since 124/125 were already spawn-captured-fn-call and
+bytes-slice-positions and 126/127 are
+growable-append-concat and regex-span-block; Wasm cases
+81-builtin-shadow and 82-std-builtins, since 80 is
+https-request-validation. Conflicts resolved keeping
+both sides: the mapperf fused str(int) helpers beside
+the 2.0.5 growable concat, the concat companion builder
+beside them, the assert lane's exact R011 line over the
+fuzz lane's cruder assert text, the cache lane's
+compiler-identity key (unknown identity disables the
+cache) over the fuzz/std v3 variants, both runtime-fail
+and runtime-error loops in check-emit.sh, and every
+lane section in this file): the release suites pass on
+the merged tree, run one at a time, bounded nice 19 on
+cores 0-6, Minecraft first. cargo test passes (163
+tests) and the Rust oracle ./gw is rebuilt from this
+tree and reports 2.0.6, so driver and tools compare
+against a same-version oracle this release.
+sh selfhost/check.sh passes (parser 171 files
+byte-identical to gw ast, checker 536 cases including
+the std-table guard, emit corpus 173 positive and 44
+negative, 9 runtime-fail and 13 runtime-error cases,
+emitter fixed point stage2.c == stage3.c).
+sh selfhost/check-emit.sh passes (173 positive cases
 match gw run exactly, 44 negative rejected clearly,
-124-spawn-captured-fn-call, 125-bytes-slice-positions,
-and 126-growable-append-concat included). sh selfhost/check-wasm.sh passes (18 positive
-cases match gw wasm byte for byte, 62 superset cases
-match gw run including 80-https-request-validation, 0
-negative, 4 invalid cases refused by both).
-sh selfhost/check-driver.sh and sh selfhost/check-tools.sh
-each stop at exactly one version-skew comparison against
-the stale 2.0.2 oracle -- gwc --version and the LSP
-serverInfo version, both 2.0.5 in the .gw tools -- and
-with the .gw version strings temporarily aligned to
-2.0.2 both pass in full (driver 30 cases, LSP
-diagnostics 344/344); the strings were restored to
-2.0.5 afterwards. Benchmarks were re-measured on 2.0.4
-(benchmark/README.md): gw --release fastest on fib,
-regex, map, and startup, Rust faster on append and
-concatenation, and the self-hosted gwc output DNF past
-20 seconds on append, concatenation, and regex -- the
-emitted copy-on-append/concatenate behaviour was
-quadratic. Lane gw206-perf then closed that gap in this
-same release: growable append/concat with alias
-preservation, an owned string builder, and a regex
-pattern cache (case 126-growable-append-concat), lane-
-measured at append 500k DNF to 18.0 ms, concat 100k
-DNF to 11.5 ms, fib(32) to 9.1 ms, and regex find-all
-7.55 s to 214.5 ms; the benchmark tables themselves are
-the pre-fix 2.0.4 measurement and are labelled as such,
-not a fastest-on-everything claim.
+128-optional-channel-future-method through
+133-slice-clamp-future-print and 127-regex-span-block
+included, 9 runtime-fail cases byte-identical in
+stdout, stderr, and exit code, 13 runtime-error cases
+matching the R-code text). sh selfhost/check-wasm.sh
+passes (18 positive cases match gw wasm byte for byte,
+64 superset cases match gw run including
+81-builtin-shadow and 82-std-builtins, 10 host
+exit/assert/int/float/bounds cases, 0 negative, 4
+invalid cases refused by both). sh
+selfhost/check-driver.sh passes in full (30 cases, no
+version skew) and sh selfhost/check-tools.sh passes
+(LSP diagnostics 358/358).
 The seed is refreshed once from the merged tree after
 this measurement; its provenance and size are recorded
 in selfhost/seed/README.md and the release commit. The
 pinned CI legs are runner-pending until their first
 green run on this tree.
+
+
+Lane gw206-optmethod (2027-01-01, base ae23b14 / 2.0.4;
+lane commit only): ?.len/recv/ready/wait on an optional
+channel/future were accepted by both checkers with the
+plain result type and void send/close allowed, while
+both C emitters rejected or miscompiled it. Now ?.
+follows the optional-record rules everywhere: none
+short-circuits with arguments unevaluated, a present
+container wraps the result, already-optional results
+flatten (try_recv/recv_timeout, recv of an optional
+element), and void send/close/recv-of-void are E212.
+Wasm already rejected optional channel/future methods
+clearly. Case 128-optional-channel-future-method
+(renumbered at integration) plus two checker cases.
+
+Lane gw206-assert (2027-01-01, base ae23b14 / 2.0.4;
+lane commit only): a failing assert in a gwc-built
+program printed only "assertion failed: ..." (twice
+over with no message) while gw prints
+"entry.gw:line:column R011 assertion failed" with the
+message after ": " only when non-empty; assert_eq
+rejected the optional message argument and printed
+both sides in top-level form instead of the native
+container-slot form. The emit loader stamps every
+assert/assert_eq call with its native failure prefix,
+the emitter prints it and writes the message and both
+sides at exact length, and check-emit.sh gains a
+runtime-fail corpus (9 cases byte-identical in stdout,
+stderr, and exit code). Other emitted runtime errors
+still lack the location prefix; see the fuzz lane.
+
+Lane gw206-mapperf (2027-01-01, base ae23b14 / 2.0.4;
+lane commit only): s + str(i) and str(i) + s allocated
+the digit string through snprintf, then allocated
+again to copy it. Both shapes now route to
+gw_concat_int/gw_int_concat, hand-rolled digits into
+the single result allocation, mirroring the native
+gc_concat_int_fast; gw_str_int shares the digit
+routine, operands evaluate left to right, and a user
+function or variable named str never fuses.
+Lane-measured map benchmark (100k insert + 100k
+lookup): 153.6 to 93.5 ms default, 160.1 to 91.9 ms
+--release. Case 129-str-int (renumbered).
+
+Lane gw206-cache (2027-01-01, base ae23b14 / 2.0.4;
+lane commit only): gwc_cache_key hashed entry plus
+imports, mode, and cc, but nothing about the compiler
+itself, so a patched gwc at the same --version served
+the pre-patch binary from cache. The key now includes
+gwc_compiler_identity(), the SHA-256 of the gwc
+executable (checker, emitter, runtime template,
+embedded std, payload archive), material
+gwc-cache-v3; an unreadable executable disables the
+cache rather than keying on anything weaker.
+check-native.sh gains the patched-compiler case.
+
+Lane gw207-regexperf (2027-01-02, base 21594b6 / 2.0.5;
+lane commit only): the emitted regex core is
+byte-identical to runtime/gw.c gwre_*, so the gap was
+allocation. find/find_all/split materialize spans
+through gw_regex_span_block (one pointer storage plus
+one byte block) instead of a GC malloc per row and
+span, and the core is emitted outside the
+malloc->gw_gc_malloc macros, on the real C allocator
+exactly like native. Case 127-regex-span-block.
+
+Lane gw207-fib (2027-01-02, base 21594b6 / 2.0.5; lane
+commit only): a --release payload build used TinyCC
+code generation even with a system cc present (fib(32)
+about 130 ms against about 8 ms for the same emitted C
+at cc -O3). --release payload builds now probe a
+system cc and compile at -O3 against the payload musl
+(static musl kept, "(payload, cc -O3)" named, own cache
+identity); no usable cc or a cc failure falls back to
+the pruned, stripped payload TinyCC build with a note.
+Default/run, --static, explicit CC, GW_NO_PAYLOAD, and
+the extern-library decline keep their routes.
+check-payload.sh proves the cc route, its cache
+identity, and the failing-cc fallback.
+
+Lane gw207-concat (2027-01-02, base 4418074, the fib
+lane on 21594b6 / 2.0.5; lane commit only): proven
+alias-free str builders carry a GwStrGrow companion
+(ptr/len/cap/cp) beside the bare pointer, like a Rust
+String; the fast path extends in place inline from the
+companion alone, no gw_concat_owned call, registry
+hash, or registered-length lookup per iteration. The
+slow path grows by realloc through gw_gc_grow_block;
+a foreign value copies first, plain rebinding resets
+the companion, NUL-bearing values keep the length
+registry via a negative cap, and len(x) answers from
+the companion codepoint count when known. Case
+126-growable-append-concat extended. Lane-measured
+concat median 5.69 ms against Rust 6.08 ms, and
+27.9 ms against 29.8 ms at 2M: a thin win, not a
+fastest-on-everything claim.
 
 
 Lane gw205-emitter (2027-01-01, base `ae23b14`, the 2.0.4
@@ -226,14 +324,14 @@ as local and as parameter; native and Wasm spot runs
 json_parse spawn exit pi, plus captures) all print 1066.
 Cases: ok-cases/builtin-shadow-local-ok, cases
 builtin-shadow-{nonfn-call,param-nonfn-call,wrong-arg},
-strict-cases/strict-shadow-read-file-ok, emit-cases/124
-and wasm-cases/80-builtin-shadow (80 on the superset list:
+strict-cases/strict-shadow-read-file-ok, emit-cases/130-builtin-shadow
+and wasm-cases/81-builtin-shadow (81 on the superset list:
 Rust gw wasm still refuses lambdas/fn types outright).
 Proof, bounded one suite at a time: cargo test passes
 (163 tests); check.sh passes (parser 171 files, checker
 510 cases, emit corpus 164 positive / 42 negative, emitter
 fixed point 3,264,378 bytes); check-wasm.sh passes (18
-byte-identical, 62 superset including 80-builtin-shadow).
+byte-identical, 62 superset including 81-builtin-shadow).
 
 Lane gw206-std (2027-01-02, base `ae23b14`, the 2.0.4
 release; lane commit only, not merged, not released, seed
@@ -279,14 +377,14 @@ plain join compiled to the builtin's absolute-replaces
 join); path_stem was already guarded, and the gwc
 build cache version moves to v3 so a binary cached by
 the old emitter cannot satisfy the same source. Cases:
-wasm-cases/80-std-builtins.gw (superset, the builtins
+wasm-cases/82-std-builtins.gw (superset, the builtins
 plus std:geo/bloom/graph/ui/dotenv/unionfind/audio over
 them), wasm-cases/host/{index,slice,substr,str-index}-oob.gw
 (exact native stderr and exit code), and
-emit-cases/124-std-path-join.gw. Proof, bounded and
+emit-cases/131-std-path-join.gw. Proof, bounded and
 one suite at a time on the shared box: check-wasm.sh
 passes (18 positive, 62 superset including
-80-std-builtins, 10 host process-ending cases including
+82-std-builtins, 10 host process-ending cases including
 the four bounds cases), check-emit.sh passes (164
 positive, 42 negative), and check.sh passes (parser
 171 files byte-identical, checker 505 cases including
@@ -360,9 +458,10 @@ cases, emit corpus, emitter fixed point 3,313,012 bytes).
 sh selfhost/check-driver.sh passes (29 cases). New
 regression cases: nine checker cases (break/continue,
 return forms, move column, declaration-before-top-level),
-emit cases 124-bare-err-scalar and
-125-slice-clamp-future-print (both numbers also used by
-sibling gw206 lanes; renumber on merge), and
+emit cases 132-bare-err-scalar and
+133-slice-clamp-future-print (renumbered at integration,
+since both lane numbers were also used by sibling
+gw206 lanes), and
 emit-cases/runtime-errors/. Known remaining gaps, found
 or confirmed by the fuzz and not fixed here: emitted
 runtime errors still lack the native `file:line:column`

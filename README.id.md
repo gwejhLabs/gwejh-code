@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.0.5-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.0.6-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -139,7 +139,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.0.5
+./gw --version  # Gwejh Code 2.0.6
 ```
 
 ## Langsung coba
@@ -253,7 +253,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 2.0.5 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.0.6 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -342,6 +342,44 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **2.0.6** — shadowing builtin, method kontainer
+  optional, paritas assert, perbaikan differential
+  fuzz, paritas std Wasm, cache build beridentitas
+  compiler, dan performa emitter/driver: binding lokal
+  atau parameter kini men-shadow setiap builtin bernama
+  sama di checker Rust, checker .gw, emitter, dan Wasm
+  (memanggil binding bukan fungsi adalah E206, dan
+  tidak ada efek builtin yang ditagih untuk nama yang
+  ter-shadow). `?.` pada `Channel[T]?`/`Future[T]?`
+  mengikuti aturan record optional di mana-mana --
+  none short-circuit, kontainer yang hadir membungkus
+  hasil, hasil yang sudah optional diratakan, dan
+  send/close void adalah E212. Assert/assert_eq yang
+  gagal pada program hasil gwc mencetak baris native
+  `file:line:column R011 assertion failed` byte per
+  byte, termasuk pesan dan bentuk container-slot.
+  Differential fuzzing melawan oracle Rust memperbaiki
+  urutan checker dan penerimaan return/break/continue,
+  `err(...)` skalar polos, clamp slice string, penjaga
+  kedalaman rekursi R006, dan R-code native pada error
+  runtime hasil emit. Backend Wasm mencakup builtin std
+  yang tersisa dan baris bounds, dan definisi std:
+  menang atas builtin inti bernama sama (std:path
+  path_join). Kunci cache build gwc membawa identitas
+  compiler (cache v3), jadi compiler yang dipatch tidak
+  pernah menyajikan biner basi. Performa: konkatenasi
+  str(int) fused, blok span regex pada allocator asli,
+  companion builder state untuk string builder bebas
+  alias (terukur di lane: median concat 5,69 ms melawan
+  Rust 6,08 ms, dan 27,9 ms melawan 29,8 ms pada 2M),
+  dan `gwc --release` mengompilasi C hasil emit dengan
+  cc sistem pada -O3 melawan musl payload, fallback
+  TinyCC tetap ada. Paritas checker 536 kasus,
+  parser 171 berkas, korpus emit 173 positif dan 44
+  negatif plus 9 kasus runtime-fail dan 13
+  runtime-error, Wasm 18 positif dan 64 superset.
+  Seed diperbarui sekali di rilis ini.
 
 - **2.0.5** — lubang unknown checker, panggilan
   tertangkap spawn, penolakan nilai Wasm, paritas CLI
@@ -440,28 +478,6 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   Paritas checker 488 kasus, parser 171 berkas, korpus
   emit 160 positif dan 42 negatif. Seed diperbarui sekali
   di rilis ini.
-
-- **2.0.1** — leg CI/rilis platform, HTTPS/SQL dlopen,
-  builtin filesystem emitter, dan skill adopsi agent: CI
-  mendapat build gw Linux arm64 dan artefak seed
-  arm64/macOS, runner-pending sampai run hijau
-  pertamanya, dengan arsip rilis hanya diterbitkan bila
-  job runner-nya lolos. Program HTTPS dan `std:sql`
-  tidak menautkan OpenSSL maupun SQLite;
-  `libssl`/`libsqlite3` di-dlopen pada panggilan pertama
-  (`GW_LIBSSL` / `GW_LIBSQLITE3` menimpa jalurnya), jadi
-  program tetap ter-build dan jalan tanpa keduanya dan
-  hanya panggilan itu yang mengembalikan `err` jelas
-  yang menyebut library yang hilang, di semua rute
-  termasuk stub Wasm. Emitter C self-hosted menurunkan
-  `list_dir`, `file_size`, `temp_dir`, `file_mode`,
-  `path_stem`, dan `path_is_within` dengan semantik
-  native termasuk pemisahan NUL tertanam, dan
-  `path_extname` kini menyamai native. SKILL.md mendapat
-  bagian adopsi agent dengan tiga contoh yang bisa
-  dijalankan untuk skrip batch .gw internal. Korpus emit
-  160 positif dan 42 negatif. Seed diperbarui sekali di
-  rilis ini.
 
 ## Berkontribusi
 

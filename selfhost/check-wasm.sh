@@ -49,7 +49,7 @@
 # family over env.sin/env.pow/... host imports;
 # round/sign/is_nan/is_inf/is_finite and write_str)
 # with the std:geo/bloom/graph/ui/dotenv/unionfind/
-# audio modules over them (80-std-builtins),
+# audio modules over them (82-std-builtins),
 # length-prefixed NUL str values with C
 # boundary truncation, extern records by value flattened
 # to leaf fields with multi-value results, nested
