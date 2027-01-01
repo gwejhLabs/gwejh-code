@@ -72,10 +72,18 @@ fn free_in_node(node: Node, bound: [str], base: EmitCtx,
     fn_nodes: [Node]) -> [str] {
     let info = base.info
     let fn_rets = base.fn_rets
+    // Free names are candidates, not yet captures: a builtin, a
+    // const, a declared function, and a user variable shadowing
+    // any of those all look alike here, because only the lexical
+    // environment at the lambda reference (record_lambda_ref)
+    // knows which one a name resolves to. Filtering globals out
+    // here rejected consts and the builtins missing from the old
+    // short list (some, first_opt, type_name, format, ...) as
+    // captures not in scope, and would have dropped a captured
+    // user variable named like a builtin.
     if node.kind == "var" {
         let name = node_rest(node)
-        if name == "none" || contains_str(bound, name) ||
-            is_builtin_name(name) {
+        if name == "none" || contains_str(bound, name) {
             return []
         }
         if is_lambda_name(name) {
@@ -87,16 +95,12 @@ fn free_in_node(node: Node, bound: [str], base: EmitCtx,
             }
             return out
         }
-        if map_has(fn_rets, name) ||
-            map_has(base.mono.fn_sigs, name) { return [] }
         return [name]
     }
     if node.kind == "call" {
         let name = node_rest(node)
         let out: [str] = []
-        if !contains_str(bound, name) && !is_builtin_name(name) &&
-            !map_has(fn_rets, name) &&
-            !map_has(base.mono.fn_sigs, name) &&
+        if !contains_str(bound, name) &&
             !is_lambda_name(name) {
             out = [name]
         }
@@ -113,9 +117,7 @@ fn free_in_node(node: Node, bound: [str], base: EmitCtx,
         let target = node.kids[0]
         if target.kind == "var" {
             let name = node_rest(target)
-            if !contains_str(bound, name) && !is_builtin_name(name) &&
-                !map_has(fn_rets, name) &&
-                !map_has(base.mono.fn_sigs, name) {
+            if !contains_str(bound, name) {
                 out = [name]
             }
         } else {
@@ -271,6 +273,26 @@ fn ctx_from_env(env: ScopeEnv, base: EmitCtx) -> EmitCtx {
     return ctx
 }
 
+// A free name that resolves to a global declaration instead of
+// a captured variable: a builtin (including the some/ok/err
+// constructors), a const, a declared, generic, std, or extern
+// function, or a record/enum name. A bracketed call name
+// (channel[int], ident[int]) resolves through its base name.
+fn is_global_name(base: EmitCtx, cap: str) -> bool {
+    let bracket = index_of(cap, "[")
+    let name = bracket >= 0 ? substr(cap, 0, bracket) : cap
+    return is_builtin_name(name) ||
+        map_has(base.const_types, name) ||
+        map_has(base.fn_rets, name) ||
+        map_has(base.fn_rets, cap) ||
+        map_has(base.mono.fn_sigs, name) ||
+        map_has(base.mono.fn_sigs, cap) ||
+        map_has(base.externs, name) ||
+        map_has(base.records, name) ||
+        map_has(base.mono.record_sigs, name) ||
+        map_has(base.enums, name)
+}
+
 fn record_lambda_ref(name: str, env: ScopeEnv, scope: str,
     base: EmitCtx, fn_nodes: [Node]) {
     let info = base.info
@@ -279,6 +301,11 @@ fn record_lambda_ref(name: str, env: ScopeEnv, scope: str,
     let pairs: [str] = []
     for cap in lambda_free_names(name, base, fn_nodes) {
         if !env_has(env, cap) {
+            // Not a capture when the name resolves to a global
+            // declaration; the environment wins first, so a user
+            // variable shadowing a builtin or function name is
+            // still captured, as native resolves it.
+            if is_global_name(base, cap) { continue }
             emit_fail("closure capture " + cap +
                 " is not in scope here")
             return

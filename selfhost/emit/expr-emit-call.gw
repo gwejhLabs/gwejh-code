@@ -445,6 +445,103 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         return emit_fail("abs needs int/float, not " + ty)
     }
+    if name == "sign" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty != "int" && ty != "float" {
+            return emit_fail("sign needs int/float, not " + ty)
+        }
+        let tmp = fresh(ctx, "v")
+        let zero = ty == "int" ? "0" : "0.0"
+        let one = ty == "int" ? "1" : "1.0"
+        return "({ " + decl_of(ty, tmp, ctx) + " = " +
+            emit_expr_want(node.kids[0], ctx, ty) + "; (" + tmp +
+            " > " + zero + " ? " + one + " : " + zero + ") - (" +
+            tmp + " < " + zero + " ? " + one + " : " + zero +
+            "); })"
+    }
+    if name == "clamp" {
+        need_args(name, node, 3)
+        let ty = node_type(node.kids[0], ctx)
+        if ty != "int" && ty != "float" {
+            return emit_fail("clamp needs int/float, not " + ty)
+        }
+        for kid in node.kids {
+            if node_type(kid, ctx) != ty {
+                return emit_fail("clamp needs " + ty + " bounds")
+            }
+        }
+        return emit_call3(ty == "int" ? "gw_clamp_i" : "gw_clamp_f",
+            node.kids[0], ty, node.kids[1], ty, node.kids[2], ty,
+            ctx)
+    }
+    if name == "gcd" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "int" ||
+            node_type(node.kids[1], ctx) != "int" {
+            return emit_fail("gcd needs int and int")
+        }
+        return emit_call2("gw_gcd", node.kids[0], "int",
+            node.kids[1], "int", ctx)
+    }
+    if name in ["is_nan", "is_inf", "is_finite"] {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "float" {
+            return emit_fail(name + " needs float")
+        }
+        let tmp = fresh(ctx, "v")
+        let macro = name == "is_nan" ? "isnan" :
+            name == "is_inf" ? "isinf" : "isfinite"
+        return "({ double " + tmp + " = " +
+            emit_expr_want(node.kids[0], ctx, "float") + "; " +
+            macro + "(" + tmp + "); })"
+    }
+    if name == "bool" {
+        need_args(name, node, 1)
+        let ty = node_type(node.kids[0], ctx)
+        if ty == "int" {
+            return "(" + emit_expr_want(node.kids[0], ctx, ty) +
+                " != 0)"
+        }
+        if ty == "float" {
+            return "(" + emit_expr_want(node.kids[0], ctx, ty) +
+                " != 0.0)"
+        }
+        if ty == "str" {
+            return "gw_parse_bool(" +
+                emit_expr_want(node.kids[0], ctx, ty) + ")"
+        }
+        return emit_fail("bool needs str, int or float, not " + ty)
+    }
+    if name == "env_has" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "str" {
+            return emit_fail("env_has needs str")
+        }
+        return "(getenv(" +
+            emit_expr_want(node.kids[0], ctx, "str") + ") != NULL)"
+    }
+    if name == "duration_str" {
+        need_args(name, node, 1)
+        if node_type(node.kids[0], ctx) != "int" {
+            return emit_fail("duration_str needs int")
+        }
+        return "gw_duration_str(" +
+            emit_expr_want(node.kids[0], ctx, "int") + ")"
+    }
+    if name == "rand_int" {
+        need_args(name, node, 2)
+        if node_type(node.kids[0], ctx) != "int" ||
+            node_type(node.kids[1], ctx) != "int" {
+            return emit_fail("rand_int needs int and int")
+        }
+        return emit_call2("gw_rand_int", node.kids[0], "int",
+            node.kids[1], "int", ctx)
+    }
+    if name == "rand_float" {
+        need_args(name, node, 0)
+        return "gw_rand_float()"
+    }
     if name == "min" || name == "max" {
         if len(node.kids) == 1 {
             let ty = node_type(node.kids[0], ctx)
@@ -1599,12 +1696,14 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     }
     if name == "unique" || name == "array_contains" ||
         name == "first_opt" || name == "last_opt" ||
-        name == "get_or" {
-        let want_args = name == "unique" || name == "first_opt" ||
-            name == "last_opt" ? 1 : name == "array_contains" ? 2 : 3
+        name == "get_or" || name == "choice" ||
+        name == "shuffle" {
+        let want_args = name == "array_contains" ? 2 :
+            name == "get_or" ? 3 : 1
         need_args(name, node, want_args)
         let ty = node_type(node.kids[0], ctx)
-        if is_array_type(want) && name == "unique" { ty = want }
+        if is_array_type(want) &&
+            (name == "unique" || name == "shuffle") { ty = want }
         if !is_array_type(ty) || !supported_type(ty, ctx) ||
             !kind_fits(ty, node.kids[0], ctx) {
             return emit_fail(name + " needs an array, not " + ty)
@@ -1634,6 +1733,36 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                 arr_tmp + ".data[" + idx_tmp + "]); } " +
                 res_tmp + "; })"
             return out
+        }
+        if name == "choice" {
+            return out + "if (" + arr_tmp + ".len == 0) { " +
+                "fprintf(stderr, \"R010 choice from empty " +
+                "array\\n\"); exit(1); } " + arr_tmp +
+                ".data[gw_rand_below((unsigned long long)" +
+                arr_tmp + ".len)]; })"
+        }
+        if name == "shuffle" {
+            let res_tmp = fresh(ctx, "u")
+            let idx_tmp = fresh(ctx, "i")
+            let j_tmp = fresh(ctx, "j")
+            let swap_tmp = fresh(ctx, "s")
+            return out + c_type(ty, ctx) + " " + res_tmp + "; " +
+                res_tmp + ".len = 0; " + res_tmp + ".data = NULL; " +
+                "for (long long " + idx_tmp + " = 0; " + idx_tmp +
+                " < " + arr_tmp + ".len; " + idx_tmp + "++) " +
+                res_tmp + " = gw_append_" +
+                arr_helper_suffix(ty, ctx) + "(" + res_tmp + ", " +
+                arr_tmp + ".data[" + idx_tmp + "]); " +
+                "for (long long " + idx_tmp + " = " + res_tmp +
+                ".len - 1; " + idx_tmp + " > 0; " + idx_tmp +
+                "--) { long long " + j_tmp +
+                " = (long long)gw_rand_below((unsigned long long)(" +
+                idx_tmp + " + 1)); " + decl_of(elem, swap_tmp, ctx) +
+                " = " + res_tmp + ".data[" + idx_tmp + "]; " +
+                res_tmp + ".data[" + idx_tmp + "] = " + res_tmp +
+                ".data[" + j_tmp + "]; " + res_tmp + ".data[" +
+                j_tmp + "] = " + swap_tmp + "; } " + res_tmp +
+                "; })"
         }
         if name == "array_contains" {
             if !kind_fits(elem, node.kids[1], ctx) {
@@ -1709,9 +1838,9 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     }
     if name in ["bytes",
         "list_dir", "file_size",
-        "temp_dir", "env_set", "env_has", "assert",
+        "temp_dir", "env_set", "assert",
         "assert_eq",
-        "split_ws", "bool"] {
+        "split_ws"] {
         return emit_fail("builtin " + name +
             " not supported yet in subset emit")
     }

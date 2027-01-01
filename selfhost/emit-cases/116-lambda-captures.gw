@@ -1,0 +1,51 @@
+// Lambda free names resolve like native: consts and builtins
+// (some, first_opt, type_name, format, floor, channel[T], an
+// explicit generic call) are globals, not captures, while a user
+// variable or function shadowing a builtin name still captures
+// or resolves as the user declaration. A function returning an
+// optional is a function type, not an optional function, in a
+// variable, container, record field, parameter, and return.
+const K = 10
+const LABEL = "k"
+
+let add_k = fn(x: int) -> int = x + K
+print(add_k(1), LABEL)
+let maybe = fn(x: int) -> int? { return x > 0 ? some(x + K) : none }
+print(maybe(1) ?? 0, maybe(-1) ?? 0)
+let none_fn = fn() -> int? = none
+print(none_fn() ?? 9)
+let first_or = fn(xs: [int]) -> int = first_opt(xs) ?? 0
+print(first_or([5]), first_or([]))
+let describe = fn(x: int) -> str = type_name(x) + format("={}", x)
+print(describe(42))
+let floored = fn(x: float) -> float = floor(x) + pi() * 0.0
+print(floored(1.7))
+let via_channel = fn() -> int {
+    let ch = channel[int]()
+    ch.send(K)
+    return ch.recv()
+}
+print(via_channel())
+fn ident[T](x: T) -> T = x
+let explicit = fn(x: int) -> int = ident[int](x) + 1
+print(explicit(4))
+let format = 11
+let nested = fn() -> fn() -> int = fn() -> int = format
+print(nested()())
+fn choice(x: int) -> int = x + 100
+let use_choice = fn(x: int) -> int = choice(x)
+print(use_choice(1))
+let opt_fns = [fn() -> int? = some(1), fn() -> int? = none]
+print(opt_fns[0]() ?? 0, opt_fns[1]() ?? 0)
+let opt_map: {str: fn() -> int?} = {"a": fn() -> int? = some(2)}
+print(opt_map["a"]() ?? 0)
+record Holder { f: fn() -> int? }
+let holder = Holder { f: fn() -> int? = some(3) }
+print((holder.f)() ?? 0)
+fn apply_opt(f: fn() -> int?) -> int = f() ?? 9
+print(apply_opt(fn() -> int? = none))
+fn make_opt() -> fn() -> int? { return fn() -> int? = some(4) }
+print(make_opt()() ?? 0)
+let str_opt = fn() -> str? = none
+print(str_opt() ?? "empty")
+print(await spawn(fn() -> int = K + 1))

@@ -206,7 +206,10 @@ fn node_type_inner(node: Node, ctx: EmitCtx) -> str {
         if map_has(ctx.info.lambda_types, name) {
             return ctx.info.lambda_types[name]
         }
-        if map_has(ctx.fn_rets, name) && !is_builtin_name(name) {
+        // fn_rets only holds declared functions, so a user
+        // function named like a builtin (fn format(...)) still
+        // types as its signature when used as a value.
+        if map_has(ctx.fn_rets, name) {
             return fn_signature_type(name, ctx.fn_rets, ctx.fn_params)
         }
         return ""
@@ -574,7 +577,9 @@ if map_has(ctx.externs, name) {
             name == "write_file" || name == "append_file" ||
             name == "write_file_atomic" ||
             name == "delete_file" || name == "rename_file" ||
-            name == "path_is_absolute" ||
+            name == "path_is_absolute" || name == "env_has" ||
+            name == "bool" || name == "is_nan" ||
+            name == "is_inf" || name == "is_finite" ||
             name == "write_bytes" ||
             name == "write_bytes_atomic" ||
             name == "regex_match" ||
@@ -617,9 +622,12 @@ if map_has(ctx.externs, name) {
             name == "index_of" || name == "ord" ||
             name == "ptr_to_int" || name == "ptr_read_int" ||
             name == "ptr_read_byte" ||
-            name == "count_substr" ||
+            name == "count_substr" || name == "gcd" ||
+            name == "rand_int" ||
             name == "array_index" { return "int" }
-        if name == "float" { return "float" }
+        if name == "float" || name == "rand_float" {
+            return "float"
+        }
         if name == "exit" || name == "write_str" { return "void" }
         if name == "bytes" { return "bytes" }
         if name == "run_cmd" || name == "run_cmd_input" {
@@ -634,6 +642,7 @@ if map_has(ctx.externs, name) {
             name == "path_join" || name == "path_dirname" ||
             name == "path_basename" || name == "path_clean" ||
             name == "pad_start" || name == "pad_end" ||
+            name == "duration_str" ||
             name == "input" || name == "format" {
             return "str"
         }
@@ -718,7 +727,7 @@ if map_has(ctx.externs, name) {
             return ""
         }
         if name == "sort" || name == "reverse" ||
-            name == "unique" {
+            name == "unique" || name == "shuffle" {
             return len(node.kids) == 1 ? node_type(node.kids[0], ctx) : ""
         }
         if name == "array_contains" { return "bool" }
@@ -727,6 +736,13 @@ if map_has(ctx.externs, name) {
                 let base = node_type(node.kids[0], ctx)
                 return is_array_type(base) ?
                     opt_type_of(elem_type(base)) : ""
+            }
+            return ""
+        }
+        if name == "choice" {
+            if len(node.kids) == 1 {
+                let base = node_type(node.kids[0], ctx)
+                return is_array_type(base) ? elem_type(base) : ""
             }
             return ""
         }
@@ -743,6 +759,10 @@ if map_has(ctx.externs, name) {
                 return is_array_type(base) ? elem_type(base) : ""
             }
             return ""
+        }
+        if name == "sign" || name == "clamp" {
+            return len(node.kids) > 0 ?
+                node_type(node.kids[0], ctx) : ""
         }
         if name == "abs" || name == "min" || name == "max" {
             if len(node.kids) == 0 { return "" }

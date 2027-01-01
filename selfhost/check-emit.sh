@@ -38,7 +38,10 @@
 # pools: nested/repeated calls to one extern, two foreign
 # threads through one extern, and a retained handler closure
 # rooted before its first callback (113-ffi-callback-
-# reentrant.gw).
+# reentrant.gw), lambda free names resolving as globals or
+# user shadows and functions returning optionals
+# (116-lambda-captures.gw), and the scalar/random builtins plus
+# native-parity parse_date (117-builtin-scalars.gw).
 # Every gw/cc/binary run is bounded (timeout, virtual-memory
 # ulimit, nice, as in bootstrap.sh) so a hanging case fails
 # instead of eating the machine. emit.gw output is compiled

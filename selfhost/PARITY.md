@@ -169,6 +169,37 @@ and gw check accepts the modified wasm sources. The full
 suites and the seed refresh belong to the integration
 release.
 
+Emitter rejects and lambda captures (lane gw1100-emitreject on
+the 1.9.8 tree plus the stored-closure spawn and binding-match
+lanes, not yet released): a lambda free name is now classified
+at the lambda reference against its lexical environment, so
+consts and every checker builtin -- some, first_opt, type_name,
+format, floor, channel[T], an explicit generic call -- resolve
+as globals inside a lambda instead of rejecting as a capture
+not in scope, while a user variable or function shadowing a
+builtin name still captures or resolves as the user
+declaration, as native resolves it. A function returning an
+optional (fn() -> int?) is a function type everywhere, not an
+optional function; the boxed-optional classifier now guards
+fn types the way the result classifier already did, so such a
+lambda in a variable, container, record field, parameter, or
+return emits compilable C instead of naming a GwOpt_ type that
+was never declared. The emitter also gains the scalar and
+random builtins it used to reject -- bool, clamp, gcd, sign,
+is_nan/is_inf/is_finite, env_has, duration_str, rand_int,
+rand_float, choice, and shuffle -- and parse_date now matches
+native on a date alone, single digits, a T separator, and
+month-day validation (it previously required a full timestamp
+and accepted February 31). Corpus cases
+116-lambda-captures.gw and 117-builtin-scalars.gw cover the
+above; random results are asserted through invariants.
+Bounded measurement on the lane: the two new cases and 19
+related closure/builtin emit cases match `gw run` byte for
+byte through emit + cc, and `sh selfhost/bootstrap.sh` passes
+with the emitter fixed point intact (stage1.c == stage2.c ==
+stage3.c, 3,223,762 bytes). The full emit corpus and the seed
+were not rerun or refreshed on this lane.
+
 Measured 2027-01-01 on the 1.9.7 tree (the 1.9.6 release
 0722e77 plus checker unknown-return lane 0c410e2
 cherry-picked as 6099dab, resolving its duplicate

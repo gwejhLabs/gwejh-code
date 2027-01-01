@@ -296,6 +296,10 @@ fn opt_type_of(ty: str) -> str {
 // such an element type and from first_opt/last_opt over an array
 // of them.
 fn is_boxed_optional_type(ty: str, ctx: EmitCtx) -> bool {
+    // fn(...) -> R? is a function type whose return is optional,
+    // not an optional function (that is spelled (fn(...) -> R)?),
+    // exactly as is_result_type guards fn(...) -> R!.
+    if is_fn_type(ty) { return false }
     if len(ty) <= 1 || substr(ty, len(ty) - 1, len(ty)) != "?" {
         return false
     }
@@ -467,43 +471,81 @@ fn result_err_type(ty: str) -> str {
 }
 
 fn is_builtin_name(name: str) -> bool {
-    // A list, not an || chain: the chain outgrew the parser
-    // expression-depth limit once the json_* family joined.
+    // The checker builtin list (selfhost/checker/env-lookup.gw)
+    // plus the some/ok/err constructors and the queue_new and
+    // starts/ends/write aliases. A list, not an || chain: the
+    // chain outgrew the parser expression-depth limit once the
+    // json_* family joined. Membership alone never decides a
+    // closure capture: record_lambda_ref checks the lexical
+    // environment first, so a user variable or function that
+    // shadows a builtin name still captures or resolves as the
+    // user declaration, exactly as native resolves it.
     return name in [
-        "print", "len", "append", "sort",
-        "reverse", "join", "split", "sum",
-        "min", "max", "abs", "str",
-        "int", "float", "contains", "starts_with",
-        "ends_with", "is_none", "range", "ok",
-        "err", "unwrap_or", "spawn", "channel",
-        "args", "write", "read_file", "write_file",
-        "append_file", "write_file_atomic", "is_file", "is_dir", "exists",
-        "index_of", "replace", "repeat", "trim",
-        "upper", "lower", "chr", "ord",
-        "path_join", "path_dirname", "path_basename", "path_clean",
-        "map_has", "map_get", "map_keys", "map_values",
-        "map_merge", "substr", "starts", "ends",
-        "ptr_null", "ptr_alloc", "ptr_free", "ptr_from_int",
-        "ptr_to_int", "ptr_is_null", "ptr_read_int", "ptr_write_int",
-        "ptr_read_byte", "ptr_write_byte", "ptr_read_ptr", "ptr_write_ptr",
-        "ptr_read_float", "ptr_write_float", "str_ptr", "ptr_str",
-        "sleep_ms", "yield_now", "select_recv", "now",
-        "now_ms", "wall_ms", "env", "env_get",
-        "cwd", "exit", "bytes", "slice",
-        "concat", "array_index", "count_substr", "cumsum",
-        "map_clear", "map_del", "parse_int_try", "parse_float_try",
-        "path_is_absolute", "delete_file", "rename_file", "run_cmd",
-        "run_cmd_input", "split_ws", "trim_start", "trim_end",
-        "write_str", "sqrt", "hex", "unhex",
-        "queue_new", "arena_mark", "arena_reset", "arena_used",
-        "gc_collect", "gc_stats", "gc_set_threshold", "https_request",
-        "json_escape", "json_stringify", "json_parse", "json_get",
-        "json_at", "json_keys", "json_len", "json_kind",
-        "json_valid", "json_null", "json_bool", "json_int",
-        "json_float", "json_str", "json_array", "json_object",
-        "json_push", "json_set", "json_as_str_or", "json_as_int_or",
-        "json_as_float_or", "json_as_bool_or", "json_get_str", "json_get_int",
-        "json_get_float", "json_get_bool"]
+        "abs", "acos", "aes_cbc_decrypt", "aes_cbc_decrypt_try",
+        "aes_cbc_encrypt", "aes_gcm_decrypt", "aes_gcm_decrypt_try", "aes_gcm_encrypt",
+        "append", "append_file", "arena_mark", "arena_reset",
+        "arena_used", "args", "array_contains", "array_index",
+        "asin", "assert", "assert_eq", "atan",
+        "atan2", "base64_decode", "base64_encode", "bool",
+        "bytes", "ceil", "channel", "chmod_file",
+        "choice", "chr", "clamp", "concat",
+        "contains", "copy_file", "cos", "count_substr",
+        "crc32", "cumsum", "cwd", "date_parts",
+        "delete_file", "duration_str", "e", "ends",
+        "ends_with", "env", "env_get", "env_has",
+        "env_set", "epoch_from_parts", "err", "exists",
+        "exit", "exp", "fd_poll", "fd_poll_write",
+        "file_mode", "file_size", "first_opt", "float",
+        "floor", "format", "format_utc7", "format_wib",
+        "gc_collect", "gc_set_threshold", "gc_stats", "gcd",
+        "get_or", "gzip_compress", "gzip_decompress", "hex",
+        "hkdf_sha256", "hmac_sha256", "home_dir", "https_request",
+        "hypot", "index_of", "input", "int",
+        "is_dir", "is_file", "is_finite", "is_inf",
+        "is_nan", "is_none", "iso8601", "join",
+        "json_array", "json_as_bool_or", "json_as_float_or", "json_as_int_or",
+        "json_as_str_or", "json_at", "json_bool", "json_escape",
+        "json_float", "json_get", "json_get_bool", "json_get_float",
+        "json_get_int", "json_get_str", "json_int", "json_keys",
+        "json_kind", "json_len", "json_null", "json_object",
+        "json_parse", "json_push", "json_set", "json_str",
+        "json_stringify", "json_valid", "last_opt", "len",
+        "list_dir", "log", "log10", "lower",
+        "make_dir", "map_clear", "map_del", "map_get",
+        "map_has", "map_keys", "map_merge", "map_values",
+        "max", "md5", "min", "now",
+        "now_ms", "ok", "ord", "pad_end",
+        "pad_start", "parse_date", "parse_float_try", "parse_int_try",
+        "path_basename", "path_clean", "path_dirname", "path_extname",
+        "path_is_absolute", "path_is_within", "path_join", "path_stem",
+        "pi", "pow", "print", "ptr_alloc",
+        "ptr_free", "ptr_from_int", "ptr_is_null", "ptr_null",
+        "ptr_read_byte", "ptr_read_float", "ptr_read_int", "ptr_read_ptr",
+        "ptr_str", "ptr_to_int", "ptr_write_byte", "ptr_write_float",
+        "ptr_write_int", "ptr_write_ptr", "queue_new", "rand_bytes",
+        "rand_float", "rand_int", "range", "read_bytes",
+        "read_file", "read_key", "regex_find", "regex_find_all",
+        "regex_match", "regex_replace", "regex_split", "regex_valid",
+        "rename_file", "repeat", "replace", "reverse",
+        "round", "run_cmd", "run_cmd_input", "select_recv",
+        "sha1", "sha256", "sha512", "shuffle",
+        "sign", "sin", "sleep_ms", "slice",
+        "some", "sort", "spawn", "split",
+        "split_ws", "sqrt", "starts", "starts_with",
+        "str", "str_ptr", "substr", "sum",
+        "tan", "tcp_accept", "tcp_close", "tcp_connect",
+        "tcp_connect_timeout", "tcp_listen", "tcp_poll", "tcp_port",
+        "tcp_reactor_add", "tcp_reactor_close", "tcp_reactor_del", "tcp_reactor_mod",
+        "tcp_reactor_new", "tcp_reactor_wait", "tcp_recv", "tcp_recv_nb",
+        "tcp_recv_timeout", "tcp_send", "tcp_send_nb", "tcp_set_nonblocking",
+        "temp_dir", "term_raw", "test_check", "test_done",
+        "test_new", "trim", "trim_end", "trim_start",
+        "trunc", "type_name", "unhex", "unique",
+        "unwrap_or", "upper", "url_decode", "url_encode",
+        "wall_ms", "write", "write_bytes", "write_bytes_atomic",
+        "write_file", "write_file_atomic", "write_str", "x25519_public",
+        "x25519_secret", "x25519_shared", "yield_now", "zlib_compress",
+        "zlib_decompress"]
 }
 
 fn contains_str(xs: [str], want: str) -> bool {

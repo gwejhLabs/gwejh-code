@@ -2,7 +2,13 @@
 // Gwejh Code over the parselib.gw AST.
 //
 // Supported: scalar, array, map, plain and generic records, enums,
-// interpolation, tuples, optionals, results, closures with captures,
+// interpolation, tuples, optionals, results, closures with captures
+// (consts and builtins resolve as globals inside a lambda, a user
+// name shadowing a builtin still captures, and a function returning
+// an optional is a function type, not an optional function), the
+// scalar and random builtins (bool, clamp, gcd, sign, is_nan and
+// friends, env_has, duration_str, rand_int/rand_float, choice,
+// shuffle) and native-parity parse_date,
 // exceptions (throw/catch of any supported payload type except
 // fn, Json, Channel, Future, ptr, and Queue values; a typed
 // catch matches the exact type, an untyped catch binds the

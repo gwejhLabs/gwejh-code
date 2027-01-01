@@ -20,6 +20,71 @@ fn c_header_enc() -> str {
         "    out.data = buf; out.len = n;\n" +
         "    return out;\n" +
         "}\n"
+
+    out = out +
+        "static __attribute__((unused)) unsigned long long gw_rand_u64(void) {\n" +
+        "    unsigned char buf[8];\n" +
+        "    int fd = open(\"/dev/urandom\", O_RDONLY);\n" +
+        "    if (fd < 0) { fprintf(stderr, \"R007 cannot open /dev/urandom\\n\"); exit(1); }\n" +
+        "    long long done = 0;\n" +
+        "    while (done < 8) {\n" +
+        "        ssize_t got = read(fd, buf + done, (size_t)(8 - done));\n" +
+        "        if (got <= 0) { close(fd); fprintf(stderr, \"R007 cannot read /dev/urandom\\n\"); exit(1); }\n" +
+        "        done += got;\n" +
+        "    }\n" +
+        "    close(fd);\n" +
+        "    unsigned long long v = 0;\n" +
+        "    for (int i = 0; i < 8; i++) v = (v << 8) | buf[i];\n" +
+        "    return v;\n" +
+        "}\n" +
+        "static __attribute__((unused)) unsigned long long gw_rand_below(unsigned long long bound) {\n" +
+        "    if (bound <= 1) return 0;\n" +
+        "    unsigned long long rem = (~0ULL % bound + 1) % bound;\n" +
+        "    unsigned long long v;\n" +
+        "    do { v = gw_rand_u64(); } while (v < rem);\n" +
+        "    return v % bound;\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_rand_int(long long lo, long long hi) {\n" +
+        "    if (lo > hi) { fprintf(stderr, \"R010 rand_int needs lo <= hi\\n\"); exit(1); }\n" +
+        "    unsigned long long span = (unsigned long long)hi - (unsigned long long)lo;\n" +
+        "    if (span == ~0ULL) return (long long)gw_rand_u64();\n" +
+        "    return (long long)((unsigned long long)lo + gw_rand_below(span + 1));\n" +
+        "}\n" +
+        "static __attribute__((unused)) double gw_rand_float(void) {\n" +
+        "    return (double)(gw_rand_u64() >> 11) / 9007199254740992.0;\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_gcd(long long a, long long b) {\n" +
+        "    unsigned long long x = a < 0 ? (unsigned long long)(-(a + 1)) + 1 : (unsigned long long)a;\n" +
+        "    unsigned long long y = b < 0 ? (unsigned long long)(-(b + 1)) + 1 : (unsigned long long)b;\n" +
+        "    while (y) { unsigned long long r = x % y; x = y; y = r; }\n" +
+        "    return x > 9223372036854775807ULL ? 9223372036854775807LL : (long long)x;\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_clamp_i(long long x, long long lo, long long hi) {\n" +
+        "    if (lo > hi) { long long t = lo; lo = hi; hi = t; }\n" +
+        "    return x < lo ? lo : x > hi ? hi : x;\n" +
+        "}\n" +
+        "static __attribute__((unused)) double gw_clamp_f(double x, double lo, double hi) {\n" +
+        "    if (lo > hi) { double t = lo; lo = hi; hi = t; }\n" +
+        "    return x < lo ? lo : x > hi ? hi : x;\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_parse_bool(const char *s) {\n" +
+        "    if (strcmp(s, \"true\") == 0) return 1;\n" +
+        "    if (strcmp(s, \"false\") == 0) return 0;\n" +
+        "    fprintf(stderr, \"R003 cannot parse bool (use true/false)\\n\");\n" +
+        "    exit(1);\n" +
+        "}\n" +
+        "static __attribute__((unused)) const char *gw_duration_str(long long seconds) {\n" +
+        "    int neg = seconds < 0;\n" +
+        "    unsigned long long t = neg ? (unsigned long long)(-(seconds + 1)) + 1 : (unsigned long long)seconds;\n" +
+        "    unsigned long long days = t / 86400;\n" +
+        "    unsigned long long h = (t % 86400) / 3600, mi = (t % 3600) / 60, sec = t % 60;\n" +
+        "    char *out = malloc(48);\n" +
+        "    if (days)\n" +
+        "        sprintf(out, \"%s%llud %02llu:%02llu:%02llu\", neg ? \"-\" : \"\", days, h, mi, sec);\n" +
+        "    else\n" +
+        "        sprintf(out, \"%s%02llu:%02llu:%02llu\", neg ? \"-\" : \"\", h, mi, sec);\n" +
+        "    return out;\n" +
+        "}\n"
     out = out +
         "static __attribute__((unused)) const char *gw_base64_encode(GwBytes data) {\n" +
         "    static const char tab[] =\n" +
@@ -266,14 +331,23 @@ fn c_header_enc() -> str {
         "}\n" +
         "static __attribute__((unused)) GwOptI gw_parse_date(const char *s) {\n" +
         "    GwOptI r; r.has = 0; r.val = 0;\n" +
-        "    int y, mo, d, h, mi, sec;\n" +
-        "    char extra;\n"
-    out = out +
-        "    if (gw_str_byte_len(s) != 19) return r;\n" +
-        "    if (sscanf(s, \"%4d-%2d-%2d %2d:%2d:%2d%c\",\n" +
-        "        &y, &mo, &d, &h, &mi, &sec, &extra) != 6) return r;\n" +
-        "    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 ||\n" +
-        "        mi > 59 || sec > 60) return r;\n" +
+        "    int y, mo, d, h = 0, mi = 0, sec = 0, used = 0;\n" +
+        "    if (s[0] < '0' || s[0] > '9') return r;\n" +
+        "    if (sscanf(s, \"%d-%d-%d%n\", &y, &mo, &d, &used) != 3)\n" +
+        "        return r;\n" +
+        "    if (s[used]) {\n" +
+        "        int used2 = 0;\n" +
+        "        if (s[used] != ' ' && s[used] != 'T') return r;\n" +
+        "        if (sscanf(s + used + 1, \"%d:%d:%d%n\",\n" +
+        "                &h, &mi, &sec, &used2) != 3) return r;\n" +
+        "        if (s[used + 1 + used2]) return r;\n" +
+        "    }\n" +
+        "    static const int dim[12] = {31,28,31,30,31,30,31,31,30,31,30,31};\n" +
+        "    if (mo < 1 || mo > 12) return r;\n" +
+        "    int max_d = dim[mo - 1] + (mo == 2 && y % 4 == 0 &&\n" +
+        "        (y % 100 != 0 || y % 400 == 0) ? 1 : 0);\n" +
+        "    if (d < 1 || d > max_d || h < 0 || h > 23 ||\n" +
+        "        mi < 0 || mi > 59 || sec < 0 || sec > 60) return r;\n" +
         "    long long yy = y - (mo <= 2);\n" +
         "    long long era = (yy >= 0 ? yy : yy - 399) / 400;\n" +
         "    unsigned yoe = (unsigned)(yy - era * 400);\n" +
