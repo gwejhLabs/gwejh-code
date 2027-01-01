@@ -244,6 +244,28 @@ fn node_type_inner(node: Node, ctx: EmitCtx) -> str {
             return "enum:" + node_rest(node.kids[0])
         }
         let base = node_type(node.kids[0], ctx)
+        let fname = node_rest(node)
+        if (is_record_type(base, ctx) ||
+                is_object_type(base, ctx) ||
+                is_generic_record_type(base)) &&
+            field_type(base, fname, ctx) == "" &&
+            (map_has(ctx.fn_rets, base + "." + fname) ||
+                (is_object_type(base, ctx) &&
+                    method_decl_owner(base, fname, ctx) != "") ||
+                map_has(ctx.mono.method_sigs,
+                    bracket_base(base) + "." + fname) ||
+                (map_has(ctx.record_methods, base) &&
+                    list_has(csv_list(ctx.record_methods[base]),
+                        fname))) {
+            // A method name in field position (p.inc without
+            // a call) is not a value native accepts (E217);
+            // fail here so typed positions (argument, array,
+            // map, annotation) name it instead of reporting
+            // a blank type.
+            return emit_fail("record " + base + " has no field " +
+                fname + " (method " + fname +
+                " cannot be used as a value)")
+        }
         if is_object_record_type(base, ctx) {
             return field_type_of(base, node_rest(node), ctx)
         }

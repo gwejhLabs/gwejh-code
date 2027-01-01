@@ -1,0 +1,17 @@
+// slice() on bytes in every value position: record field,
+// map value, optional coalesce, nested slice, function
+// return, array element, and str() of the result. Bounds
+// outside the value are the R003 runtime error, covered
+// by the bounds cases; here every bound is in range.
+record Blob { data: bytes, name: str }
+let blob = Blob{data: bytes("abcdef"), name: "x"}
+let m = {"k": bytes("wxyz")}
+let opt: bytes? = bytes("pqrs")
+print(slice(blob.data, 1, 4), slice(m["k"], 0, 2))
+print(slice(opt ?? bytes(""), 1, 3))
+fn head(data: bytes) -> bytes { return slice(data, 0, 2) }
+print(head(blob.data), slice(head(bytes("hello")), 1, 2))
+let parts = [slice(blob.data, 0, 3), slice(blob.data, 3, 6)]
+print(parts, parts[0] + parts[1] == blob.data)
+print(str(slice(bytes("hello"), 1, 4)),
+    slice(slice(blob.data, 0, 5), 2, 5))

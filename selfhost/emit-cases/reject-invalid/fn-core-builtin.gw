@@ -1,0 +1,7 @@
+// A user fn named like a core builtin is the native E202
+// duplicate; slice here, so the builtin slice() lowering
+// is never shadowed by a user definition.
+fn slice(data: bytes, lo: int, hi: int) -> bytes {
+    return bytes("custom")
+}
+print(slice(bytes("hello"), 1, 3))

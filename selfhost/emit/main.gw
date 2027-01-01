@@ -426,6 +426,18 @@ fn emit_program(entry_path: str) -> str {
     for kid in loader.fns {
         let name = fn_name_of(kid)
         let dot = index_of(name, ".")
+        if dot < 0 && bracket_base(name) in ["print", "len",
+            "sum", "min", "max", "cumsum", "range", "str",
+            "int", "float", "bool", "bytes", "append",
+            "slice"] {
+            // A user fn named like a core builtin (fn slice
+            // included, generic and async forms too) is the
+            // native E202 duplicate; emitting it would shadow
+            // the builtin call lowering. Methods keep their
+            // own namespace (Bag.len is fine), hence dot < 0.
+            emit_fail("function '" + bracket_base(name) +
+                "' already exists")
+        }
         if dot >= 0 {
             let rec_base = substr(name, 0, dot)
             let remainder = substr(name, dot + 1, len(name))

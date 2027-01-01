@@ -30,6 +30,47 @@ pinned CI legs are runner-pending until their first
 green run on this tree.
 
 
+Lane gw205-emitter (2027-01-01, base `ae23b14`, the 2.0.4
+release; lane commit only, not merged, not released, seed
+not refreshed): three emitter probes against the Rust gw
+oracle. Bytes slice() already matched in every value
+position and on R003 bounds (negative, reversed, and
+past-the-end all error identically); what did not match
+was a user fn named like a core builtin -- fn slice,
+generic and async forms included -- which native rejects
+E202 while the emitter emitted and called it, shadowing
+the builtin lowering. Registration now rejects the 14
+core builtin names for plain declarations; methods keep
+their namespace (Bag.len still emits). A record method
+used as a value (p.inc without a call) is native E217 in
+every position; the emitter already rejected it, but
+typed positions (argument, array, map, annotation,
+assignment, ternary, record field) reported a blank type,
+so node_type now fails by name for plain, generic,
+inherited, and interface methods. The real gap was
+shared-cell capture through spawn: a spawn closure
+calling a captured closure variable
+(spawn(fn() -> int { return get() })) was rejected
+"call unknown get", because capture collection scanned
+var nodes only and the callee name rides in the call node
+text; collect_used now captures a called variable too,
+so the fn value and the shared cell it reads reach the
+worker, nested spawn included, while a local shadow
+inside the closure stays local. Async ordering itself is
+thread scheduling in both implementations (the oracle
+prints both orders across runs), not eager execution.
+Proof, bounded nice/taskset on the shared box:
+check-emit.sh passes (165 positive cases match gw run
+exactly, 44 negative rejected clearly, including new
+124-spawn-captured-fn-call, 125-bytes-slice-positions,
+reject-invalid/record-method-value, and
+reject-invalid/fn-core-builtin), and gw check passes on
+emit.gw. Left for the checker, by design: E233 capture
+races through a called closure and core-builtin local or
+parameter names, which native rejects and the emitter
+alone still accepts.
+
+
 Lane gw204-std (2027-01-01, base `42ba2c0`, the 2.0.3
 release; lane commit only, not merged, not released, seed
 not refreshed): std single-source, continued. The Wasm

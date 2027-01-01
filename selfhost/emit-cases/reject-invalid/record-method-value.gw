@@ -1,0 +1,10 @@
+// A record method is not a value (native E217), in an
+// argument position here; the emitter must name the
+// method instead of reporting a blank type.
+record Counter {
+    n: int = 0,
+    fn inc() -> int { self.n += 1 return self.n }
+}
+fn apply(f: fn() -> int) -> int { return f() }
+let c = Counter{}
+print(apply(c.inc))

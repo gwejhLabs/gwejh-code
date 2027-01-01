@@ -942,6 +942,21 @@ fn collect_used(node: Node, ctx: EmitCtx, excluded: [str],
             }
             continue
         }
+        if cur.kind == "call" {
+            // A called closure variable is a capture too: the
+            // callee name rides in the call node text, not in a
+            // var kid, so the var scan above never sees it and
+            // spawn(fn() -> int { return get() }) lost get.
+            // Named functions and builtins are not variables
+            // at the spawn site, so they stay uncaptured.
+            let callee = node_rest(cur)
+            if map_has(ctx.var_types, callee)
+                && !name_list_has(cur_excluded, callee)
+                && !map_has(seen, callee) {
+                seen[callee] = "1"
+                out = append(out, callee)
+            }
+        }
         let index = len(cur.kids) - 1
         while index >= 0 {
             node_stack_push(stack, cur.kids[index], 0)

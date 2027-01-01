@@ -1,0 +1,17 @@
+// A spawn closure calling a captured closure variable: the
+// callee name rides in the call node text, so capture
+// collection must pull the fn value (and through it the
+// shared cell it reads) into the worker. Writes happen
+// only between awaits, so the order is deterministic.
+let n = 5
+let get = fn() -> int { return n }
+let add = fn(x: int) -> int { return x + n }
+print(await spawn(fn() -> int { return get() }))
+print(await spawn(fn() -> int { return add(10) + get() }))
+n = 7
+print(await spawn(fn() -> int { return get() + add(1) }))
+let outer = spawn(fn() -> int {
+    let inner = spawn(fn() -> int { return get() + 1 })
+    return await inner
+})
+print(await outer, n)
