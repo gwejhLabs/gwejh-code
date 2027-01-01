@@ -19,7 +19,11 @@
 #      GW_CACHE_DIR without invoking cc (counted through a
 #      CC wrapper), editing an imported file invalidates it,
 #      a corrupted entry is a miss, and GW_NO_CACHE=1
-#      bypasses it.
+#      bypasses it. A patched compiler (a copy of the new
+#      gwc with its bool-print template literal patched in
+#      place, same --version) sharing the cache must miss
+#      and rebuild instead of serving the pre-patch binary,
+#      and each compiler then hits only its own entry.
 #   4. Static/musl pathway: build --static links statically
 #      through the cc pathway (a probed musl-gcc when one is
 #      on PATH, else $CC/cc -static); the result runs and is
@@ -119,7 +123,55 @@ GW_NO_CACHE=1 run_bounded "$work/gwc-new" build "$work/proj/main.gw" \
     --release -o "$work/proj/prog" > "$work/build.out" 2>&1 \
     || fail "GW_NO_CACHE build failed"
 [ "$(cc_calls)" -gt "$before" ] || fail "GW_NO_CACHE=1 still used the cache"
-echo "cache ok: hit skips cc; import edit, corruption, GW_NO_CACHE all rebuild"
+# A patched compiler must not serve the pre-patch binary:
+# copy gwc-new and patch its bool-print template literal in
+# place (same length, same --version), so the copy emits
+# TRUE where gwc-new emits true for the same source. Sharing
+# one cache dir (and the same CC wrapper, so only the
+# compiler identity differs), the patched copy must miss and
+# rebuild, then hit its own entry; gwc-new must still hit
+# only its own.
+printf 'fn main() { print(true) }\n' > "$work/proj/bool.gw"
+export GW_CACHE_DIR="$work/cache-bool"
+run_bounded "$work/gwc-new" build "$work/proj/bool.gw" \
+    -o "$work/proj/bool-bin" > "$work/build.out" 2>&1 \
+    || fail "bool build failed"
+[ "$("$work/proj/bool-bin")" = "true" ] \
+    || fail "bool binary output wrong"
+python3 - "$work/gwc-new" "$work/gwc-patched" <<'PY' \
+    || fail "cannot patch gwc copy (template literal moved?)"
+import sys
+data = open(sys.argv[1], "rb").read()
+old, new = b'"true" : "false"', b'"TRUE" : "FALSE"'
+assert len(old) == len(new) and data.count(old) > 0, \
+    "bool template literal not found in gwc binary"
+open(sys.argv[2], "wb").write(data.replace(old, new))
+PY
+chmod +x "$work/gwc-patched"
+before=$(cc_calls)
+run_bounded "$work/gwc-patched" build "$work/proj/bool.gw" \
+    -o "$work/proj/bool-bin" > "$work/build.out" 2>&1 \
+    || fail "patched-compiler build failed"
+[ "$("$work/proj/bool-bin")" = "TRUE" ] \
+    || fail "patched compiler served the pre-patch cached binary"
+[ "$(cc_calls)" -gt "$before" ] \
+    || fail "patched compiler hit the pre-patch cache entry"
+before=$(cc_calls)
+run_bounded "$work/gwc-patched" build "$work/proj/bool.gw" \
+    -o "$work/proj/bool-bin" > "$work/build.out" 2>&1 \
+    || fail "patched-compiler repeat build failed"
+[ "$("$work/proj/bool-bin")" = "TRUE" ] \
+    || fail "patched compiler repeat output wrong"
+[ "$(cc_calls)" = "$before" ] \
+    || fail "patched compiler repeat build still invoked cc"
+run_bounded "$work/gwc-new" build "$work/proj/bool.gw" \
+    -o "$work/proj/bool-bin" > "$work/build.out" 2>&1 \
+    || fail "original-compiler repeat build failed"
+[ "$("$work/proj/bool-bin")" = "true" ] \
+    || fail "original compiler served the patched entry"
+[ "$(cc_calls)" = "$before" ] \
+    || fail "original compiler repeat build still invoked cc"
+echo "cache ok: hit skips cc; import edit, corruption, GW_NO_CACHE, patched compiler all rebuild"
 
 echo "== runtime marker: emitted C header verifies by SHA-256"
 run_bounded "$work/gwc-new" emit "$work/proj/main.gw" > "$work/prog.c" \

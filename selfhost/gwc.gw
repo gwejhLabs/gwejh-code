@@ -150,8 +150,13 @@
 // build/run share a cache keyed by SHA-256 over the entry
 // source plus every transitively imported file (relative and
 // pkg: resolved like the loader, std: by name), the check/
-// release/static mode, and the cc name, mirroring the gw CLI
-// cache: a hit skips check, emit, and cc. GW_CACHE_DIR
+// release/static mode, the cc name, and the SHA-256 of this
+// gwc executable itself -- the checker, emitter, runtime
+// template, and embedded std: sources all live in that
+// binary, so a patched compiler can never be served a binary
+// the pre-patch one cached (the gw CLI cache keys on its
+// generated C and runtime bytes for the same reason): a hit
+// skips check, emit, and cc. GW_CACHE_DIR
 // overrides the location ($XDG_CACHE_HOME/gwejh-code-gwc or
 // ~/.cache/gwejh-code-gwc) and GW_NO_CACHE=1 disables it.
 // The emitted C runtime is the emit/*.gw template text; its
@@ -1944,7 +1949,8 @@ fn gwc_cache_dir() -> str {
 // file, resolved exactly like load_emit_module (relative to
 // the importer, pkg: searched upward for .gw-packages, std:
 // recorded by name because its source is embedded in this
-// binary and covered by the cache version). Any missing or
+// binary and covered by the compiler identity in the key).
+// Any missing or
 // unparseable file makes the material empty: no cache lookup,
 // and the normal check/emit stage reports the real error.
 record GwcMaterial {
@@ -1994,22 +2000,50 @@ fn gwc_material_walk(mat: GwcMaterial, path: str) -> void {
     }
 }
 
-// Cache key, or "" when caching is off or the material could
-// not be collected. Mode and cc are part of the key, and the
-// check mode is too: a --no-check build must never satisfy a
-// later checked build of the same source, and a plain build
-// must never satisfy a --strict-effects one (gw keys its
-// cache on strict-effects the same way).
+// Identity of this compiler: the SHA-256 of the gwc
+// executable itself. Everything that can change the built
+// binary without changing the program source lives in that
+// file -- checker, emitter, the emit/*.gw runtime template
+// text, and the embedded std: sources, plus the appended
+// payload archive when there is one -- so keying the build
+// cache on it means a patched gwc never serves a binary
+// cached by the pre-patch one, even at the same --version.
+// "" when the executable cannot be read: the cache then
+// stays off (gwc_cache_key returns "") rather than keying on
+// anything weaker, because a wrong hit serves a stale binary
+// silently while a miss is only a rebuild.
+fn gwc_compiler_identity() -> str {
+    let exe = gwc_self_exe()
+    if !is_file(exe) { return "" }
+    let data = read_bytes(exe)
+    if len(data) == 0 { return "" }
+    return hex(sha256(data))
+}
+
+// Cache key, or "" when caching is off, the compiler
+// identity is unknown, or the material could not be
+// collected. The compiler identity, mode, and cc are part of
+// the key, and the check mode is too: a --no-check build
+// must never satisfy a later checked build of the same
+// source, and a plain build must never satisfy a
+// --strict-effects one (gw keys its cache on strict-effects
+// the same way).
 fn gwc_cache_key(src: str, do_check: bool, release: bool,
 static_link: bool, cc: str, strict: bool) -> str {
     if gwc_cache_dir() == "" { return "" }
+    let compiler = gwc_compiler_identity()
+    if compiler == "" { return "" }
     let empty_seen: [str] = []
     let mat = GwcMaterial{seen: empty_seen, text: "", ok: true}
     gwc_material_walk(mat, src)
     if !mat.ok { return "" }
-    // v2: payload builds prune the runtime and strip
-    // on --release, so a v1 entry is a different binary.
-    let material = "gwc-cache-v2" + chr(1) + "src" + chr(1) + src
+    // v3: the compiler identity joined the key, so a v2
+    // entry (keyed without it, possibly built by a pre-patch
+    // compiler) is never served; v2 was the payload-prune
+    // change over v1.
+    let material = "gwc-cache-v3" + chr(1) + "compiler"
+        + chr(1) + compiler
+        + chr(1) + "src" + chr(1) + src
         + chr(1) + "check" + chr(1) + (do_check ? "1" : "0")
         + chr(1) + "strict" + chr(1) + (strict ? "1" : "0")
         + chr(1) + "release" + chr(1) + (release ? "1" : "0")
