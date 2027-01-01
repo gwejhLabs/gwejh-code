@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.9.7-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.9.8-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -120,7 +120,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.9.7
+./gw --version  # Gwejh Code 1.9.8
 ```
 
 ## Langsung coba
@@ -234,7 +234,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.9.7 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.9.8 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -321,6 +321,31 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.9.8** — residu checker ditutup dan kolektor GC
+  hasil emit lebih cepat: closure spawn tersimpan menjaga
+  identitasnya lewat pilihan ternary dan append (capture
+  read-only diterima, cabang yang menulis adalah E233
+  persis), aritas `select_recv` adalah E207 dan shadow
+  lokal `select_recv` menang (shadow bukan fungsi adalah
+  E206 persis), `some(value)` adalah konstruktor optional
+  di ekspresi dan pola match (bisa di-shadow `some` milik
+  user atau lokal), dan ternary optional beranotasi
+  menjaga konteks optional-nya, jadi cabang `none`
+  diterima untuk nilai optional, lambda ber-return
+  optional, dan penugasan fungsi optional; emit native,
+  emitter .gw, dan kedua backend Wasm menangani
+  `some(value)` dan ternary optional. Korpus persis pada
+  313 kasus tolak, 50 ok, dan 8 strict; korpus emit 153
+  positif dan 42 negatif, kasus positif Wasm 14 menjadi
+  15. Kolektor hasil emit menyimpan buffer scratch-nya
+  antar-koleksi, radix-sort alamat blok, dan menyapu
+  dalam urutan alamat: pada pengukuran lane (VPS lab di
+  bawah beban, nice) cek seed TinyCC atas `gwc.gw` turun
+  dari 150,7/155,3 dtk menjadi 64,0 dtk dan cek cc -O1
+  dari 62,2 dtk menjadi 48,1 dtk, keluaran emit identik
+  byte-per-byte di titik tetap. Seed diperbarui sekali
+  di rilis ini.
 
 - **1.9.7** — celah tipe-unknown checker ditutup: fungsi
   rekursif tanpa anotasi return adalah E208 sebelum

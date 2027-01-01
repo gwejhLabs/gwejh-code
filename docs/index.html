@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
 <title>Gwejh Code — a statically typed language with one static executable</title>
-<meta name="description" content="Gwejh Code 1.9.7: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
+<meta name="description" content="Gwejh Code 1.9.8: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Gwejh Code">
@@ -255,7 +255,7 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <div class="wrap mast-in">
 <a class="wordmark" href="#home" aria-label="Gwejh Code home"><img src="logo.svg" alt="Gwejh Code" width="202" height="44"></a>
 <span class="winter-tag" data-id="edisi winter" data-en="winter edition">winter edition</span>
-<span class="mast-meta">v1.9.7 · Linux x86-64 · Apache-2.0</span>
+<span class="mast-meta">v1.9.8 · Linux x86-64 · Apache-2.0</span>
 <nav class="main" aria-label="Main">
 <a href="#language" data-id="Bahasa" data-en="Language">Language</a>
 <a href="#selfhost" data-id="Self-hosting" data-en="Self-hosting">Self-hosting</a>
@@ -325,14 +325,14 @@ data-en="A record with a method and a field default, a rest parameter, and a com
 <section aria-labelledby="ledger-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§1</span>
-<h2 id="ledger-h" data-id="Rilis 1.9.7"
-data-en="Release 1.9.7">Release 1.9.7</h2></div>
+<h2 id="ledger-h" data-id="Rilis 1.9.8"
+data-en="Release 1.9.8">Release 1.9.8</h2></div>
 <div class="table-scroll">
 <table class="ledger">
-<caption data-id="Angka terukur rilis 1.9.7 dan skrip pemeriksa di repositori."
-data-en="Figures measured on the 1.9.7 release and the checker scripts in the repository.">Figures measured on the 1.9.7 release and the checker scripts in the repository.</caption>
+<caption data-id="Angka terukur rilis 1.9.8 dan skrip pemeriksa di repositori."
+data-en="Figures measured on the 1.9.8 release and the checker scripts in the repository.">Figures measured on the 1.9.8 release and the checker scripts in the repository.</caption>
 <tbody>
-<tr><td>1.9.7</td>
+<tr><td>1.9.8</td>
 <td data-id="Versi saat ini. Rilis awal untuk program CLI kecil, bukan bahasa serbaguna yang sudah matang."
 data-en="Current version. An early release for small CLI programs, not a finished general-purpose language.">Current version. An early release for small CLI programs, not a finished general-purpose language.</td></tr>
 <tr><td>161</td>
@@ -341,22 +341,22 @@ data-en="Tests passing in this release (make test in the repository).">Tests pas
 <tr><td>167</td>
 <td data-id="Berkas yang AST-nya dicetak parser.gw identik byte-per-byte dengan gw ast."
 data-en="Files whose AST parser.gw prints byte-identical to gw ast.">Files whose AST parser.gw prints byte-identical to gw ast.</td></tr>
-<tr><td>478</td>
+<tr><td>481</td>
 <td data-id="Kasus paritas checker.gw melawan gw check: program yang diterima, kasus error, dan kasus import/std/pkg."
 data-en="Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.">Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.</td></tr>
-<tr><td>152 / 42</td>
+<tr><td>153 / 42</td>
 <td data-id="Korpus emit: kasus positif yang cocok dengan gw run byte-per-byte / kasus negatif yang ditolak jelas."
 data-en="Emit corpus: positive cases matching gw run byte for byte / negative cases rejected clearly.">Emit corpus: positive cases matching gw run byte for byte / negative cases rejected clearly.</td></tr>
 <tr><td>49/49</td>
 <td data-id="Contoh yang lulus emitter dan sepakat checker-nya, dari semua contoh yang diukur."
 data-en="Examples passing the emitter with checker agreement, out of every example measured.">Examples passing the emitter with checker agreement, out of every example measured.</td></tr>
-<tr><td>14 + 59</td>
+<tr><td>15 + 59</td>
 <td data-id="Kasus Wasm: cocok dengan gw wasm byte-per-byte + kasus superset yang cocok dengan gw run."
 data-en="Wasm cases: matching gw wasm byte for byte + superset cases matching gw run.">Wasm cases: matching gw wasm byte for byte + superset cases matching gw run.</td></tr>
 <tr><td>29</td>
 <td data-id="Kasus driver yang lulus (check-driver.sh)."
 data-en="Driver cases passing (check-driver.sh).">Driver cases passing (check-driver.sh).</td></tr>
-<tr><td>3,158,858 B</td>
+<tr><td>3,173,786 B</td>
 <td data-id="Titik tetap emitter: output C identik byte-per-byte saat mengompilasi dirinya sendiri."
 data-en="Emitter fixed point: byte-identical C output compiling itself.">Emitter fixed point: byte-identical C output compiling itself.</td></tr>
 <tr><td>6,586,519 B</td>
@@ -482,8 +482,8 @@ data-en="The emitter compiles itself twice with byte-identical C output (2,851,8
 </table>
 </div>
 <div class="note">
-<p data-id="Sejak 1.7.2 ada gwc.gw: satu compiler .gw terpadu (check + emit + cc + run) yang membangun dirinya sampai titik tetap. Ia subset, bukan pengganti penuh gw, tapi sejak 1.7.9 binary pertamanya dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa Rust; seed 1.9.7 berukuran 6.586.519 byte C, 1.028.047 ter-gzip, SHA-256 terverifikasi. Di 1.9.4 gwc membawa permukaan driver setara gw (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib dan check biasa yang diam saat sukses, stdin untuk run/build, build --target aarch64), fmt, pkg lokal/git/registry, lsp penuh (diagnostik 191/191 persis saat terakhir diukur), emit-wasm luas (generik, inheritance/interface/trait, import, capture by reference, slicing/spread/comprehension, parameter rest, async/spawn/channel eager, throw/catch/finally, nilai bytes, type_name, extern umum sebagai import host env.&lt;nama&gt;, std:queue, std:http lewat import host dengan http_serve di dalam modul, builtin tcp/clock/fs sebagai import host, method scheduler channel dan select_recv, future.ready()/wait(ms), builtin ptr di atas linear memory, throw read_file host yang tertangkap, nilai fungsi rest, fungsi async dan berparameter default sebagai nilai, env_get sebagai host import env.env_get, builtin host di dalam lambda, run_cmd/run_cmd_input sebagai host import env.run_cmd; mencetak ptr ditolak), dan build native --release/--static/--target aarch64 dengan cache SHA-256; satu berkas gwc membawa payload TinyCC/musl tertanam di dalamnya (arsip tempelan, SHA-256 terverifikasi, inflate murni .gw, ekstraksi cache atomik), jadi build/run tidak butuh cc sistem dan tidak butuh apa pun di samping gwc, selalu binary musl statis; gwc polos jatuh kembali ke direktori pendamping gwc-payload/, lalu cc sistem, dan build payload tanpa optimasi, garbage collection section, atau stripping; titik tetapnya 6.586.519 byte identik, dan sisa penolakannya dicatat di selfhost/PARITY.md."
-data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.9.7 seed is 6,586,519 bytes of C, 1,028,047 gzipped, SHA-256 verified. In 1.9.4 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib and a plain check silent on success, stdin for run/build, build --target aarch64), fmt, local/git/registry pkg, a full lsp (diagnostics 191/191 exact when last measured), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.&lt;name&gt; host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, future.ready()/wait(ms), the ptr builtins over linear memory, a catchable host read_file throw, rest-function values, async and defaulted functions as values, env_get as the env.env_get host import, host builtins in lambdas, run_cmd/run_cmd_input as the env.run_cmd host import; printing a ptr refused), and native --release/--static/--target aarch64 builds with a SHA-256 cache; the single gwc file carries the TinyCC/musl payload embedded in it (appended archive, SHA-256 verified, pure-.gw inflate, atomic cache extraction), so build/run need no system cc and nothing beside gwc, always a static musl binary; a plain gwc falls back to a companion gwc-payload/ directory, then a system cc, and payload builds get no optimization, section garbage collection, or stripping; its fixed point is 6,586,519 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.">Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.9.7 seed is 6,586,519 bytes of C, 1,028,047 gzipped, SHA-256 verified. In 1.9.4 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib and a plain check silent on success, stdin for run/build, build --target aarch64), fmt, local/git/registry pkg, a full lsp (diagnostics 191/191 exact when last measured), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.&lt;name&gt; host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, future.ready()/wait(ms), the ptr builtins over linear memory, a catchable host read_file throw; rest-function values, async and defaulted functions as values, env_get as the env.env_get host import, host builtins in lambdas, and run_cmd/run_cmd_input as the env.run_cmd host import; printing a ptr refused), and native --release/--static/--target aarch64 builds with a SHA-256 cache; the single gwc file carries the TinyCC/musl payload embedded in it (appended archive, SHA-256 verified, pure-.gw inflate, atomic cache extraction), so build/run need no system cc and nothing beside gwc, always a static musl binary; a plain gwc falls back to a companion gwc-payload/ directory, then a system cc, and payload builds get no optimization, section garbage collection, or stripping; its fixed point is 6,586,519 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.</p>
+<p data-id="Sejak 1.7.2 ada gwc.gw: satu compiler .gw terpadu (check + emit + cc + run) yang membangun dirinya sampai titik tetap. Ia subset, bukan pengganti penuh gw, tapi sejak 1.7.9 binary pertamanya dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa Rust; seed 1.9.8 berukuran 6.586.519 byte C, 1.028.047 ter-gzip, SHA-256 terverifikasi. Di 1.9.4 gwc membawa permukaan driver setara gw (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib dan check biasa yang diam saat sukses, stdin untuk run/build, build --target aarch64), fmt, pkg lokal/git/registry, lsp penuh (diagnostik 191/191 persis saat terakhir diukur), emit-wasm luas (generik, inheritance/interface/trait, import, capture by reference, slicing/spread/comprehension, parameter rest, async/spawn/channel eager, throw/catch/finally, nilai bytes, type_name, extern umum sebagai import host env.&lt;nama&gt;, std:queue, std:http lewat import host dengan http_serve di dalam modul, builtin tcp/clock/fs sebagai import host, method scheduler channel dan select_recv, future.ready()/wait(ms), builtin ptr di atas linear memory, throw read_file host yang tertangkap, nilai fungsi rest, fungsi async dan berparameter default sebagai nilai, env_get sebagai host import env.env_get, builtin host di dalam lambda, run_cmd/run_cmd_input sebagai host import env.run_cmd; mencetak ptr ditolak), dan build native --release/--static/--target aarch64 dengan cache SHA-256; satu berkas gwc membawa payload TinyCC/musl tertanam di dalamnya (arsip tempelan, SHA-256 terverifikasi, inflate murni .gw, ekstraksi cache atomik), jadi build/run tidak butuh cc sistem dan tidak butuh apa pun di samping gwc, selalu binary musl statis; gwc polos jatuh kembali ke direktori pendamping gwc-payload/, lalu cc sistem, dan build payload tanpa optimasi, garbage collection section, atau stripping; titik tetapnya 6.586.519 byte identik, dan sisa penolakannya dicatat di selfhost/PARITY.md."
+data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.9.8 seed is 6,586,519 bytes of C, 1,028,047 gzipped, SHA-256 verified. In 1.9.4 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib and a plain check silent on success, stdin for run/build, build --target aarch64), fmt, local/git/registry pkg, a full lsp (diagnostics 191/191 exact when last measured), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.&lt;name&gt; host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, future.ready()/wait(ms), the ptr builtins over linear memory, a catchable host read_file throw, rest-function values, async and defaulted functions as values, env_get as the env.env_get host import, host builtins in lambdas, run_cmd/run_cmd_input as the env.run_cmd host import; printing a ptr refused), and native --release/--static/--target aarch64 builds with a SHA-256 cache; the single gwc file carries the TinyCC/musl payload embedded in it (appended archive, SHA-256 verified, pure-.gw inflate, atomic cache extraction), so build/run need no system cc and nothing beside gwc, always a static musl binary; a plain gwc falls back to a companion gwc-payload/ directory, then a system cc, and payload builds get no optimization, section garbage collection, or stripping; its fixed point is 6,586,519 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.">Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.9.8 seed is 6,586,519 bytes of C, 1,028,047 gzipped, SHA-256 verified. In 1.9.4 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib and a plain check silent on success, stdin for run/build, build --target aarch64), fmt, local/git/registry pkg, a full lsp (diagnostics 191/191 exact when last measured), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.&lt;name&gt; host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, future.ready()/wait(ms), the ptr builtins over linear memory, a catchable host read_file throw; rest-function values, async and defaulted functions as values, env_get as the env.env_get host import, host builtins in lambdas, and run_cmd/run_cmd_input as the env.run_cmd host import; printing a ptr refused), and native --release/--static/--target aarch64 builds with a SHA-256 cache; the single gwc file carries the TinyCC/musl payload embedded in it (appended archive, SHA-256 verified, pure-.gw inflate, atomic cache extraction), so build/run need no system cc and nothing beside gwc, always a static musl binary; a plain gwc falls back to a companion gwc-payload/ directory, then a system cc, and payload builds get no optimization, section garbage collection, or stripping; its fixed point is 6,586,519 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.</p>
 </div>
 </div>
 </section>
@@ -494,8 +494,8 @@ data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + c
 <h2 id="bench-h" data-id="Performa"
 data-en="Performance">Performance</h2></div>
 <p class="sec-intro"
-data-id="Lima beban yang sama di beberapa bahasa, checksum keluaran diverifikasi sama. Angka di bawah dari pengukuran 1.7.2, build --release, pengukuran terakhir; belum diukur ulang untuk rilis sesudahnya termasuk 1.9.7, jadi bukan klaim kecepatan saat ini. PHP dan Blood tidak terpasang di mesin lab, jadi dilewati."
-data-en="The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.7.2 measurement, --release build, the last measurement taken; they have not been remeasured for later releases including 1.9.7, so they are not a claim about current speed. PHP and Blood were not installed on the lab machine and were skipped.">The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.7.2 measurement, --release build, the last measurement taken; they have not been remeasured for later releases including 1.9.7, so they are not a claim about current speed. PHP and Blood were not installed on the lab machine and were skipped.</p>
+data-id="Lima beban yang sama di beberapa bahasa, checksum keluaran diverifikasi sama. Angka di bawah dari pengukuran 1.7.2, build --release, pengukuran terakhir; belum diukur ulang untuk rilis sesudahnya termasuk 1.9.8, jadi bukan klaim kecepatan saat ini. PHP dan Blood tidak terpasang di mesin lab, jadi dilewati."
+data-en="The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.7.2 measurement, --release build, the last measurement taken; they have not been remeasured for later releases including 1.9.8, so they are not a claim about current speed. PHP and Blood were not installed on the lab machine and were skipped.">The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.7.2 measurement, --release build, the last measurement taken; they have not been remeasured for later releases including 1.9.8, so they are not a claim about current speed. PHP and Blood were not installed on the lab machine and were skipped.</p>
 <div class="table-scroll">
 <table>
 <caption data-id="Median 15 kali jalan proses utuh termasuk startup, milidetik, di VPS lab yang sedang berbeban. Lebih kecil lebih baik. Tanda — berarti tidak diukur pada beban itu."
@@ -549,7 +549,7 @@ data-id="Salin perintah" data-en="Copy commands">Copy commands</button>
 cd gwejh-code
 make test       <span class="c"># 158 tests</span>
 make build      <span class="c"># target/release/gw</span>
-./target/release/gw --version   <span class="c"># Gwejh Code 1.9.7</span>
+./target/release/gw --version   <span class="c"># Gwejh Code 1.9.8</span>
 ./target/release/gw run examples/stock.gw</code></pre>
 </div>
 <p class="spec-note"
@@ -565,8 +565,8 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 data-en="Current limits">Current limits</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
-<span data-id="1.9.7 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows hanya frontend."
-data-en="1.9.7 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.">1.9.7 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.</span></li>
+<span data-id="1.9.8 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows hanya frontend."
+data-en="1.9.8 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.">1.9.8 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
 data-en="blocks the current thread until the future completes; it is not cooperative suspension.">blocks the current thread until the future completes; it is not cooperative suspension.</span></li>
@@ -719,13 +719,13 @@ data-en="A statically typed language for CLI programs. Linux x86-64 builds produ
 <div>
 <h3 data-id="Keadaan" data-en="State">State</h3>
 <ul>
-<li>v1.9.7</li>
+<li>v1.9.8</li>
 <li>Linux x86-64</li>
 <li data-id="Build dari sumber" data-en="Build from source">Build from source</li>
 </ul>
 </div>
 </div>
-<p class="colophon">gwejhLabs · Gwejh Code 1.9.7 · Apache-2.0</p>
+<p class="colophon">gwejhLabs · Gwejh Code 1.9.8 · Apache-2.0</p>
 </div>
 </footer>
 
