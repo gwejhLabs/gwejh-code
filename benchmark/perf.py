@@ -3,8 +3,10 @@
 Each workload is the idiomatic version in every language and prints the
 same checksum, which the harness verifies before timing. Timing is the
 median of N runs of the whole process (startup included), after one
-warmup run. Gwejh Code is measured twice: the default TinyCC build and
-`--release` (system cc -O2). Rust has no regex in std and the Blood
+warmup run. Gwejh Code is measured twice: the default build (the
+payload TinyCC for gwc) and `--release` (a system cc at -O3 when one
+is present -- against the payload musl for gwc, so still static --
+with the payload TinyCC as gwc's no-cc fallback). Rust has no regex in std and the Blood
 std guide lists no regex either, so both are skipped for the regex
 workload instead of hand-rolling a matcher. Blood builds a real
 package per workload with `blood build --release` (needs `blood` on

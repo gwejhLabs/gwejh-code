@@ -321,7 +321,14 @@ off Linux too), or at `$GW_GWC_PAYLOAD` --
 it compiles the emitted C with that TinyCC against that musl
 (`-nostdinc -nostdlib -static`), always producing a static
 musl executable, with or without `--static`, and `build`
-says so: `build ok: OUT (payload)`. An explicit
+says so: `build ok: OUT (payload)`. The one exception is
+`--release` with a system cc present: the cc compiles the
+emitted C at `-O3` against the payload musl instead (still
+a static musl executable, mirroring `gw --release`), and
+`build` says `build ok: OUT (payload, cc -O3)`; with no
+usable cc, or when the cc build fails, `--release` falls
+back to the payload TinyCC with a note, so a lone gwc
+still builds it, just unoptimized. An explicit
 `$CC`/`$GW_MUSL_CC` wins over both payload forms,
 `$GW_NO_PAYLOAD=1` disables both, an unusable
 `$GW_GWC_PAYLOAD` is a hard error naming the variable,
@@ -339,9 +346,11 @@ work around it: runtime functions the program cannot
 reach are pruned from the emitted C before TinyCC runs
 (a hello program drops from 389472 to 51992 bytes), and
 `--release` through the payload additionally strips the
-result (35972 bytes for that hello). Code generation
-is still TinyCC's, not `-O3`; use `$CC` for a release
-build that needs optimizing code generation. Two compat
+result (35972 bytes for that hello). That pruned,
+stripped TinyCC build is the `--release` fallback above;
+with a system cc present the `-O3` cc build against the
+payload musl is the optimizing route and needs no
+pruning (section GC and `-s` do the size work). Two compat
 pieces make the emitted runtime compile under TinyCC,
 both in the payload,
 not in the emitter: `include/gw-tcc-compat.h` implements
@@ -350,7 +359,10 @@ the `__builtin_*_overflow` checks and guards the x86-64
 patch defining the `__data_start` linker symbol the GC
 root scan needs (stock TinyCC defines only
 `_etext`/`_edata`/`_end`). `check-payload.sh /path/to/gwc`
-proves the pathways with failing cc/gcc/clang shims: one
+proves the pathways with failing cc/gcc/clang shims (and
+a real cc for the `--release` optimizing route, plus a
+cc that passes `--version` but fails the build for its
+TinyCC fallback): one
 embedded gwc file alone in an empty directory runs,
 builds, and `--static`-builds the fixture (concurrent
 first extractions included), the companion and named

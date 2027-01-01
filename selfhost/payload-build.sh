@@ -281,9 +281,12 @@ sections, or strip like a system cc (`-O2` only defines
 `__OPTIMIZE__`, `-s` is ignored, `-Wl,--gc-sections` is
 an error), so gwc prunes unreachable runtime functions
 from the emitted C before TinyCC runs and strips a
-`--release` payload build afterwards; code generation
-is still TinyCC's, not `-O3`, so use `$CC` for a release
-build that needs optimizing code generation. Static musl
+`--release` payload build afterwards. A `--release`
+payload build with a system cc present instead compiles
+the emitted C with that cc at `-O3` against this musl
+(still static; `build` says `(payload, cc -O3)`), and
+falls back to the pruned, stripped TinyCC build when
+there is no usable cc or the cc build fails. Static musl
 also means `dlopen` of shared libraries is unavailable in payload-built programs.
 
 ## Contents and licences

@@ -63,7 +63,12 @@
 #      strips it further (no section headers) and still
 #      runs, with no "flags are ignored" note, and the
 #      stress program matches through a --release build
-#      too. The companion payload is also found with a
+#      too. With a real system cc present, --release
+#      instead compiles at cc -O3 against the payload
+#      musl (still static, cached as its own identity),
+#      and a cc that passes --version but fails the
+#      build falls back to the payload TinyCC with a
+#      note. The companion payload is also found with a
 #      PATH holding only the failing shims (the readlink
 #      system call needs no external program), and the
 #      extern fallback note no longer claims there is no
@@ -289,6 +294,64 @@ got=$(run_bounded "$work/stress-release") \
 [ "$got" = "$want" ] \
     || fail "--release stress output was '$got'"
 echo "stress release ok: pruned and stripped, same output"
+
+echo "== embedded: --release with a system cc is cc -O3, static"
+# The payload was built with a system cc above, so one is
+# present: --release must compile against the payload
+# musl at -O3 (still static, no PT_INTERP), say so, and
+# cache under its own identity.
+out=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+    GW_CACHE_DIR="$work/cache" \
+    GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+    timeout -k 5 "$timeout_s" nice -n 10 "$work/alone/gwc" \
+    build --release selfhost/fixture.gw \
+    -o "$work/fixture-release-cc") \
+    || fail "embedded --release build with a system cc failed"
+[ "$out" = "build ok: $work/fixture-release-cc (payload, cc -O3)" ] \
+    || fail "release cc build line was '$out'"
+got=$(run_bounded "$work/fixture-release-cc") \
+    || fail "--release cc fixture exited non-zero"
+[ "$got" = "12503" ] || fail "--release cc fixture printed '$got'"
+if command -v readelf > /dev/null 2>&1; then
+    if readelf -l "$work/fixture-release-cc" 2>/dev/null \
+            | grep -q INTERP; then
+        fail "--release cc binary has PT_INTERP; not static"
+    fi
+fi
+out=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+    GW_CACHE_DIR="$work/cache" \
+    GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+    timeout -k 5 "$timeout_s" nice -n 10 "$work/alone/gwc" \
+    build --release selfhost/fixture.gw \
+    -o "$work/fixture-release-cc") \
+    || fail "second embedded --release cc build failed"
+[ "$out" = "build ok: $work/fixture-release-cc (payload, cc -O3, cached)" ] \
+    || fail "release cc cached build line was '$out'"
+echo "release cc ok: -O3 against the payload musl, static, cached"
+
+echo "== embedded: --release cc build failure falls back to TinyCC"
+mkdir -p "$work/badcc"
+printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo badcc; exit 0; fi\necho "badcc: cannot build" >&2\nexit 3\n' \
+    > "$work/badcc/cc"
+chmod +x "$work/badcc/cc"
+out=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+    PATH="$work/badcc:$PATH" GW_NO_CACHE=1 \
+    GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+    timeout -k 5 "$timeout_s" nice -n 10 "$work/alone/gwc" \
+    build --release selfhost/fixture.gw \
+    -o "$work/fixture-release-fallback" \
+    2> "$work/fallback.err") \
+    || { cat "$work/fallback.err" >&2; fail "--release build with a failing cc did not fall back"; }
+[ "$out" = "build ok: $work/fixture-release-fallback (payload)" ] \
+    || fail "release fallback build line was '$out'"
+grep -q "falling back to the payload TinyCC" \
+    "$work/fallback.err" \
+    || { cat "$work/fallback.err" >&2; fail "release fallback left no note"; }
+got=$(run_bounded "$work/fixture-release-fallback") \
+    || fail "--release fallback fixture exited non-zero"
+[ "$got" = "12503" ] \
+    || fail "--release fallback fixture printed '$got'"
+echo "release fallback ok: failing cc noted, TinyCC build runs"
 
 # Flip one byte of a file in place (offset from the start).
 flip_byte() {

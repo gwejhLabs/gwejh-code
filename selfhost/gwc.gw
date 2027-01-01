@@ -136,8 +136,15 @@
 // around it: unreachable runtime functions are pruned
 // from the emitted C before TinyCC runs, and a
 // --release payload build is stripped afterwards (see
-// gwc_prune_runtime). Code generation is still
-// TinyCC's, not -O3.
+// gwc_prune_runtime). A --release payload build with a
+// system cc present compiles the emitted C with that cc
+// at -O3 against the payload musl instead (still a
+// static musl binary, like gw --release), and falls
+// back to the payload TinyCC when there is no usable cc
+// or the cc build fails, so a lone gwc with no cc still
+// builds --release, just without optimizing code
+// generation. Default and run builds always use the
+// payload TinyCC: fast to compile, unoptimized.
 // build --target aarch64 mirrors gw: the toolchain is
 // $GW_AARCH64_CC (a command, may contain spaces), else zig
 // ($GW_ZIG, PATH, ~/.cache/gwejh-code/toolchains/zig/zig,
@@ -1326,7 +1333,12 @@ fn gwc_embedded_payload() -> str {
 // path plus the SHA-256 of its tcc, or the embedded
 // archive SHA-256 that names its extraction directory, so
 // swapping the payload cannot serve a binary the old one
-// built). Order: $GW_GWC_PAYLOAD, an explicit cc, the
+// built). opt_cc is the system cc a --release payload
+// build compiles with at -O3 against the payload musl,
+// or "" for the payload TinyCC; payload_key_id is the
+// TinyCC cache identity of the same payload, so a failed
+// cc build can fall back to (and cache as) the TinyCC
+// build. Order: $GW_GWC_PAYLOAD, an explicit cc, the
 // embedded payload, a companion beside the executable,
 // then a system cc; $GW_NO_PAYLOAD=1 skips every payload.
 // An
@@ -1336,35 +1348,71 @@ fn gwc_embedded_payload() -> str {
 record GwcBackend {
     payload: str,
     cc: str,
-    key_id: str
+    key_id: str,
+    opt_cc: str,
+    payload_key_id: str
 }
 
-fn gwc_payload_backend(dir: str) -> GwcBackend {
+// The cc for a --release payload build, or "" when none
+// is usable. TinyCC has no optimizing code generation
+// (a recursive fib(32) --release payload build measured
+// ~130 ms against ~8 ms for the same emitted C at cc
+// -O3), so --release prefers a system cc compiling
+// against the payload musl: the result stays a static
+// musl binary, and the payload TinyCC remains the
+// fallback when the probe fails or the cc build fails.
+// Only --release probes; default and run builds never
+// touch a system cc through the payload. $CC names the
+// cc when set (it reaches here only with a named
+// payload, which still wins for the musl/static side);
+// otherwise plain cc. Probing runs it with --version,
+// like the musl-gcc probe in gwc_cc_name; a missing or
+// failing candidate exits nonzero and is not used.
+fn gwc_release_cc() -> str {
+    let cand = env("CC") != "" ? env("CC") : "cc"
+    let probe = run_cmd([cand, "--version"], 5000, 65536)
+    return probe[0] == 0 ? cand : ""
+}
+
+fn gwc_payload_backend(dir: str,
+release: bool) -> GwcBackend {
     let tcc = path_join(path_join(dir, "bin"), "tcc")
+    let base = "payload:" + dir + ":"
+        + hex(sha256(read_bytes(tcc)))
+    let opt = release ? gwc_release_cc() : ""
     return GwcBackend{payload: dir, cc: "",
-        key_id: "payload:" + dir + ":"
-            + hex(sha256(read_bytes(tcc)))}
+        key_id: opt == "" ? base
+            : "payload-cc-o3:" + opt + ":" + base,
+        opt_cc: opt, payload_key_id: base}
 }
 
-fn gwc_embedded_backend(dir: str) -> GwcBackend {
+fn gwc_embedded_backend(dir: str,
+release: bool) -> GwcBackend {
+    let base = "embedded-payload:" + path_basename(dir)
+    let opt = release ? gwc_release_cc() : ""
     return GwcBackend{payload: dir, cc: "",
-        key_id: "embedded-payload:" + path_basename(dir)}
+        key_id: opt == "" ? base
+            : "payload-cc-o3:" + opt + ":" + base,
+        opt_cc: opt, payload_key_id: base}
 }
 
 fn gwc_cc_backend(static_link: bool) -> GwcBackend {
     let cc = gwc_cc_name(static_link)
-    return GwcBackend{payload: "", cc: cc, key_id: cc}
+    return GwcBackend{payload: "", cc: cc, key_id: cc,
+        opt_cc: "", payload_key_id: ""}
 }
 
-fn gwc_backend(static_link: bool) -> GwcBackend {
+fn gwc_backend(static_link: bool,
+release: bool) -> GwcBackend {
     if env("GW_NO_PAYLOAD") == "" {
         let named = env("GW_GWC_PAYLOAD")
         if named != "" {
             if gwc_payload_usable(named) {
-                return gwc_payload_backend(named)
+                return gwc_payload_backend(named, release)
             }
             return GwcBackend{payload: "!" + named, cc: "",
-                key_id: ""}
+                key_id: "", opt_cc: "",
+                payload_key_id: ""}
         }
         // An explicit cc wins over the embedded payload
         // and the payload that merely sits beside the
@@ -1378,11 +1426,12 @@ fn gwc_backend(static_link: bool) -> GwcBackend {
         if !explicit_cc {
             let embedded = gwc_embedded_payload()
             if embedded != "" {
-                return gwc_embedded_backend(embedded)
+                return gwc_embedded_backend(embedded,
+                    release)
             }
             let beside = gwc_exe_payload()
             if beside != "" {
-                return gwc_payload_backend(beside)
+                return gwc_payload_backend(beside, release)
             }
         }
     }
@@ -1475,10 +1524,13 @@ c_text: str) -> str {
 //   does not recognize is left unstripped.
 //
 // Together on the hello program above: 51992 bytes for a
-// default payload build, 35972 with --release. Code
-// generation stays TinyCC's: --release through the
-// payload gets dead-code elimination and stripping, not
-// -O3, and a system cc is still the optimizing route.
+// default payload build, 35972 with --release. With a
+// system cc present, --release through the payload
+// instead compiles the unpruned emitted C with that cc
+// at -O3 against the payload musl (section GC and -s
+// do the size work, the link stays static musl); the
+// pruned-and-stripped TinyCC build above is the fallback
+// when there is no usable cc or the cc build fails.
 
 fn gwc_c_ident_start(b: int) -> bool {
     return (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
@@ -2344,11 +2396,14 @@ fn gwc_guard_output(src: str, out: str) -> void {
 // uses the cache, like gw, and never uses the payload);
 // otherwise check (unless skipped), emit in-process, verify
 // the embedded-runtime marker, write the C to c_path, and
-// let the backend (the companion payload TinyCC/musl when
+// let the backend (the companion payload TinyCC/musl
 // found, else the system cc, or the aarch64 toolchain for
 // --target aarch64) build bin_path. Returns 0 on a fresh
-// cc/target build, -3 on a fresh payload build, -2/-4 on a
-// cache hit for either; on backend failure reports to
+// cc/target build, -3 on a fresh payload TinyCC build,
+// -5 on a fresh --release payload build compiled by a
+// system cc at -O3 against the payload musl, -2/-4/-6
+// on a cache hit for any of those; on backend failure
+// reports to
 // stderr, removes both temporaries, and returns the
 // backend exit code (124 on timeout, 1 for a target
 // E_BUILD). A check/emit refusal exits the process directly
@@ -2359,7 +2414,7 @@ static_link: bool, target: str,
 have_target: bool, out: str, strict: bool) -> int {
     let backend = gwc_cc_backend(static_link)
     if !have_target {
-        backend = gwc_backend(static_link)
+        backend = gwc_backend(static_link, release)
     }
     if starts_with(backend.payload, "!") {
         gwc_write_err("error: gwc " + label
@@ -2378,7 +2433,8 @@ have_target: bool, out: str, strict: bool) -> int {
     let key = !have_target ? gwc_cache_key(src, do_check,
         release, static_link, backend.key_id, strict) : ""
     if gwc_cache_fetch(key, bin_path) {
-        return backend.payload != "" ? -4 : -2
+        if backend.payload == "" { return -2 }
+        return backend.opt_cc != "" ? -6 : -4
     }
     // --strict-effects always checks, even with --no-check.
     if do_check || strict { gwc_check_or_exit(src, strict) }
@@ -2471,6 +2527,43 @@ have_target: bool, out: str, strict: bool) -> int {
             "-static", "-s"] {
             cc_args = append(cc_args, flag)
         }
+    } else if backend.payload != ""
+        && backend.opt_cc != "" {
+        // --release payload pathway with a system cc: the
+        // cc compiles the emitted C at -O3 against the
+        // payload musl, so the binary stays static musl
+        // (so --static is already satisfied) with real
+        // optimizing code generation, mirroring gw
+        // --release. No runtime pruning: -ffunction-
+        // sections + --gc-sections + -s do the size work.
+        // No -nostdinc and no tcc compat header: the
+        // payload musl headers shadow the system ones
+        // through -I, while the compiler's own headers
+        // (stdarg.h, stddef.h) and its overflow builtins
+        // and sqrtsd asm support are exactly what the
+        // compat header fakes for TinyCC. -w: the emitted
+        // C redeclares libc builtins, which gcc/clang
+        // warn about on every build. If this cc build
+        // fails, the payload TinyCC build below is the
+        // fallback (see the run_cmd failure handling).
+        let pay = backend.payload
+        cc_args = [backend.opt_cc, "-std=c99", "-w", "-O3",
+            "-fno-pie", "-fno-stack-protector",
+            "-ffunction-sections", "-fdata-sections",
+            "-Wl,--gc-sections", "-Wl,-z,noexecstack",
+            "-s",
+            "-I" + path_join(pay, "include"),
+            "-nostdlib", "-static",
+            "-o", bin_arg,
+            path_join(path_join(pay, "lib"), "crt1.o"),
+            path_join(path_join(pay, "lib"), "crti.o"),
+            c_arg,
+            "-L" + path_join(pay, "lib"), "-lc"]
+        for flag in flags {
+            cc_args = append(cc_args, flag)
+        }
+        cc_args = append(cc_args,
+            path_join(path_join(pay, "lib"), "crtn.o"))
     } else if backend.payload != "" {
         // Payload pathway: TinyCC against the payload musl,
         // -nostdinc/-nostdlib/-static, always a static musl
@@ -2483,7 +2576,9 @@ have_target: bool, out: str, strict: bool) -> int {
         // this program reaches before tcc runs, and a
         // --release build is stripped after it (below);
         // -O2 is passed on --release for flag parity, but
-        // in TinyCC it only defines __OPTIMIZE__.
+        // in TinyCC it only defines __OPTIMIZE__. This is
+        // the default/run route, and the --release route
+        // when no system cc is usable.
         let pruned = gwc_prune_runtime(c_text)
         if pruned != c_text
             && !write_file(c_path, pruned) {
@@ -2553,9 +2648,70 @@ have_target: bool, out: str, strict: bool) -> int {
         }
     }
     let tool = backend.payload != ""
-        ? "payload tcc ('" + cc_args[0] + "')"
+        ? (backend.opt_cc != ""
+            ? "cc ('" + backend.opt_cc
+                + "') against the gwc-payload musl"
+            : "payload tcc ('" + cc_args[0] + "')")
         : "cc ('" + cc + "')"
     let built = run_cmd(cc_args, timeout_ms, max_output)
+    if built[0] != 0 && built[0] != -1
+        && backend.payload != ""
+        && backend.opt_cc != "" {
+        // The optimizing cc could not build this program
+        // against the payload musl (a cc that only passes
+        // --version, headers it rejects, a link it cannot
+        // do): fall back to the payload TinyCC build,
+        // static and unoptimized, rather than failing a
+        // --release build the payload alone can do. The
+        // result caches under the TinyCC identity. A
+        // timeout does not fall back: the budget is spent.
+        gwc_write_err("note: gwc " + label + ": cc ('"
+        + backend.opt_cc + "') could not build '"
+        + src + "' against the gwc-payload musl (exit "
+        + str(built[0])
+        + "); falling back to the payload TinyCC"
+        + " (static, unoptimized)\n")
+        backend.opt_cc = ""
+        key = gwc_cache_key(src, do_check, release,
+            static_link, backend.payload_key_id, strict)
+        if gwc_cache_fetch(key, bin_path) {
+            delete_file(c_path)
+            return -4
+        }
+        let pruned = gwc_prune_runtime(c_text)
+        if pruned != c_text
+            && !write_file(c_path, pruned) {
+            delete_file(c_path)
+            gwc_write_err("error: gwc " + label
+            + ": cannot write temporary C '" + c_path
+            + "'\n")
+            return 1
+        }
+        let pay = backend.payload
+        cc_args = [path_join(path_join(pay, "bin"), "tcc"),
+            "-B" + path_join(path_join(pay, "lib"), "tcc"),
+            "-nostdinc",
+            "-I" + path_join(path_join(pay, "lib"),
+                path_join("tcc", "include")),
+            "-I" + path_join(pay, "include"),
+            "-include",
+            path_join(path_join(pay, "include"),
+                "gw-tcc-compat.h"),
+            "-nostdlib", "-static",
+            release ? "-O2" : "-O0",
+            "-o", bin_arg,
+            path_join(path_join(pay, "lib"), "crt1.o"),
+            path_join(path_join(pay, "lib"), "crti.o"),
+            c_arg,
+            "-L" + path_join(pay, "lib"), "-lc"]
+        for flag in flags {
+            cc_args = append(cc_args, flag)
+        }
+        cc_args = append(cc_args,
+            path_join(path_join(pay, "lib"), "crtn.o"))
+        tool = "payload tcc ('" + cc_args[0] + "')"
+        built = run_cmd(cc_args, timeout_ms, max_output)
+    }
     delete_file(c_path)
     if built[0] != 0 {
         delete_file(bin_path)
@@ -2649,13 +2805,16 @@ have_target: bool, out: str, strict: bool) -> int {
     }
     gwc_write_err(built[1])
     gwc_write_err(built[2])
-    if backend.payload != "" && release {
-        // The -s equivalent; a shape it does not
+    if backend.payload != "" && release
+        && backend.opt_cc == "" {
+        // The -s equivalent for the TinyCC route (the cc
+        // route already passed -s); a shape it does not
         // recognize stays unstripped, never broken.
         gwc_strip_payload_elf(bin_path)
     }
     gwc_cache_store(key, bin_path)
-    return backend.payload != "" ? -3 : 0
+    if backend.payload == "" { return 0 }
+    return backend.opt_cc != "" ? -5 : -3
 }
 
 fn gwc_build(src: str, out: str, do_check: bool,
@@ -2690,10 +2849,11 @@ have_target: bool, strict: bool) -> void {
     let code = gwc_emit_cc(src, c_path, bin_path, "build",
         do_check, release, static_link, target,
         have_target, out, strict)
-    if code != 0 && code != -2 && code != -3 && code != -4 {
+    if code != 0 && code != -2 && code != -3 && code != -4
+        && code != -5 && code != -6 {
         exit(code)
     }
-    if code == -2 || code == -4 {
+    if code == -2 || code == -4 || code == -6 {
         // Cache hit: check and emit were skipped, so the
         // output guard has not run yet.
         if gwc_guard_output_message(src, out) != "" {
@@ -2713,10 +2873,13 @@ have_target: bool, strict: bool) -> void {
     // the note is the proof it was used (check-payload.sh
     // relies on it), so payload and payload-cached builds
     // still say so. A plain cached build is silent too.
-    if code == -3 || code == -4 {
+    if code == -3 || code == -4 || code == -5
+        || code == -6 {
         write_str("build ok: " + out
         + (code == -3 ? " (payload)"
-            : " (payload, cached)") + "\n")
+            : code == -4 ? " (payload, cached)"
+            : code == -5 ? " (payload, cc -O3)"
+            : " (payload, cc -O3, cached)") + "\n")
     }
 }
 
@@ -2737,7 +2900,8 @@ static_link: bool, strict: bool) -> int {
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "run",
         do_check, false, static_link, "", false, "", strict)
-    if code != 0 && code != -2 && code != -3 && code != -4 {
+    if code != 0 && code != -2 && code != -3 && code != -4
+        && code != -5 && code != -6 {
         return code
     }
     let exec_path = bin_path
