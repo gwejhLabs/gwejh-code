@@ -139,7 +139,7 @@ record Checker {
     // "kind|name" -> "module|line", plus the keys in the
     // order the Rust loader registers std: declarations
     // (written import order, declaration order inside a
-    // module). See checker/std-origins.gw.
+    // module). See checker/std-register.gw.
     std_origins: {str: str},
     std_origin_order: [str],
     race_summaries: {str: str},

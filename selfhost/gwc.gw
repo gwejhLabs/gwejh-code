@@ -173,7 +173,8 @@
 
 import "parselib.gw"
 import "checker/Checker.gw"
-import "checker/std-origins.gw"
+import "std-dispatch.gw"
+import "checker/std-register.gw"
 import "checker/env-lookup.gw"
 import "checker/infer.gw"
 import "checker/infer-binary.gw"

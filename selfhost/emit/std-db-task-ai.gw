@@ -1,7 +1,7 @@
 // Inline std:db, std:task, and std:ai module sources for the
 // C emitter, copied exactly from the STD_DB, STD_TASK, and
 // STD_AI constants in src/main.rs, like std-sources.gw and
-// std-http.gw. std_source_for in objects-emit-queue-literal.gw
+// std-http.gw. std_source_for in selfhost/std-dispatch.gw
 // dispatches here; emit/main.gw parses the text and merges its
 // declarations, so semantics follow the native source, not a
 // reinterpretation. std:ai imports std:https in its source;

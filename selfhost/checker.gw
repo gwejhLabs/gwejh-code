@@ -12,10 +12,12 @@
 // berkas pengimpor, deklarasi fungsi/const/record/enum/extern dari
 // semua berkas digabung, berkas hilang ditolak, berkas yang
 // sama lewat dua jalur atau siklus hanya dimuat sekali seperti
-// compiler Rust. Import std:
-// yang dikenal diterima dan argumennya dicek dari tabel
-// signature std, pkg: diikuti
-// dari .gw-packages ke atas seperti compiler.
+// compiler Rust. A known std: import registers its
+// signatures by parsing the module's inline source (the
+// single copy in emit/std-*.gw, shared with the emitter),
+// so std: arguments are checked like user functions; pkg:
+// imports resolve through .gw-packages upward, as in the
+// compiler.
 // belum didukung dan ditolak sebagai unsupported.
 //
 // Di luar subset lain (disebut apa adanya, bukan diam-diam lulus):
@@ -101,7 +103,8 @@
 
 import "parselib.gw"
 import "checker/Checker.gw"
-import "checker/std-origins.gw"
+import "std-dispatch.gw"
+import "checker/std-register.gw"
 import "checker/env-lookup.gw"
 import "checker/infer.gw"
 import "checker/infer-binary.gw"
@@ -123,7 +126,7 @@ fn main() {
         }
     }
     if file == "" {
-        print("pakai: gw run selfhost/checker.gw -- [--strict-effects] berkas.gw")
+        print("usage: gw run selfhost/checker.gw -- [--strict-effects] file.gw")
         return
     }
     check_program_strict(file, strict)

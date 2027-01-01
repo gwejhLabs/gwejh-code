@@ -1,0 +1,3 @@
+import "std:math"
+fn math_mean(xs: [float]) -> float = 0.0
+fn main() { print(1) }

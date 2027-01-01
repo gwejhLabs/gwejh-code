@@ -844,8 +844,12 @@ including compound assignment and an imported `const`. Relative
 imports are followed transitively, resolved against the importing
 file, with function, `const`, record, enum, and `extern`
 declarations merged across files. Known `std:` modules register
-full signatures from a table in `checker.gw`, so `std:` arguments
-are checked like user functions; `pkg:` imports resolve through
+full signatures by parsing the module's inline source — the
+single copy in `emit/std-*.gw`, dispatched by
+`std-dispatch.gw` and shared with the emitter — so `std:`
+arguments are checked like user functions, and a user
+declaration colliding with a `std:` name is reported at the
+`std:` declaration. `pkg:` imports resolve through
 `.gw-packages` searched upward, as in the Rust compiler.
 Inheritance, interfaces, and traits are checked through the
 supertype chain, with inherited fields and methods looked up along
@@ -871,10 +875,15 @@ Not checked, stated plainly:
   example, a declaration that shadows a `const` name passes.
 - Import paths are canonicalised lexically, so two symlinks to one
   file look like two files and load twice.
-- The `std:` signature table is maintained by hand in
-  `checker.gw`. A new standard library module is unchecked here
-  until its signatures are added, and `check.sh` only catches that
-  for the modules it exercises.
+- The effects a `std:` function is inferred to have stay a
+  hand-written summary (`std_effect_of` in
+  `checker/env-lookup.gw`); signatures, record fields, and
+  declaration origins are parsed from the inline sources, and
+  `check-std-table.sh` proves those sources byte-identical to
+  the Rust `STD_*` constants. A `std:` source declaring a kind
+  the registration does not model yet (const, enum, interface,
+  trait, top-level statements, a `needs` clause) is an internal
+  error, never a silent skip.
 
 ### Emitter
 

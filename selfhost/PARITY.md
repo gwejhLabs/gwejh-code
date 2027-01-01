@@ -36,6 +36,41 @@ candidate re-emits itself byte-identically. The
 arm64/macOS CI legs remain runner-pending until their
 first green run.
 
+Lane gw201-checker (2027-01-01, base `95385da`, the 2.0.1
+release; lane commit only, not merged, not released, seed
+not refreshed): the checker std signature table is
+single-sourced. The hand-maintained signature table in
+collect-and-check.gw and the origin table in
+checker/std-origins.gw are deleted; checker/std-register.gw
+parses each imported module's inline source (the single
+copy in emit/std-*.gw) and registers signatures, record
+fields, externs, generic parameters, and declaration
+origins from it, expanding transitive std imports (std:ai
+pulls std:https) in written order. The module list and
+source dispatch move to selfhost/std-dispatch.gw, shared by
+checker and emitter, and std:queue gains its inline source
+there (the emitter still lowers Queue as a runtime type).
+Differential proof before deleting the tables: the derived
+rows match the old tables exactly, 375 signatures and 375
+origins, and the inline sources match the Rust STD_*
+constants byte for byte, 46 of 46 modules, after fixing
+five drifted copies (std:color, std:math, std:path, and
+std:text missing the leading newline; std:xml also had a
+reworded comment). selfhost/check-std-table.sh guards that
+copy and the module-list order against src/main.rs and runs
+from check.sh. New cases: every std module imported in one
+program (ok-cases/std-all-modules-ok.gw) and a std:math
+collision pinned at its declaration line. The inferred
+std effects summary (std_effect_of) stays by hand, and a
+std source declaring a kind registration does not model
+(const, enum, interface, trait, top-level, needs) is an
+internal error, never a silent skip. Bounded on the shared
+box, nice and timeouts: sh selfhost/check.sh passes
+(parser 171 files byte-identical to gw ast, checker 488
+cases, emit corpus 160 positive and 42 negative, emitter
+fixed point), and the std differential cases match gw
+check exactly, diagnostics included.
+
 Lane gw200-listdir (2027-01-01, base `c2762b1`, the 1.9.9
 release; lane commit only, not merged, not released, seed
 not refreshed): the self-hosted C emitter now lowers the

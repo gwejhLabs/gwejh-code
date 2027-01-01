@@ -1,0 +1,239 @@
+// Part of the self-hosting checker: registering the known
+// std: modules. There is no hand-maintained std signature
+// table: each imported module's inline source (the single
+// copy in emit/std-*.gw, dispatched by
+// selfhost/std-dispatch.gw and proven byte-identical to the
+// Rust STD_* constants by selfhost/check-std-table.sh) is
+// parsed with parselib.gw, and its declarations register
+// exactly like user declarations: function and method
+// signatures (parameter names and types, result type,
+// generic type parameters), record fields with their
+// default markers, extern signatures, and the declaration
+// origin (module and line) a colliding user declaration is
+// reported at, because the entry file registers first in
+// the Rust compiler. A std: source importing another std:
+// module (std:ai imports std:https) queues that module
+// right after itself, deduplicated, like the Rust loader.
+//
+// The one summary that stays by hand is std_effect_of in
+// checker/env-lookup.gw: the effects a std function is
+// inferred to have. Signatures cannot carry that, and
+// inferring it would mean body-checking every std source.
+//
+// A declaration kind this registration does not model yet
+// (const, enum, interface, trait, top-level statements, a
+// needs clause) is an internal error, never a silent skip:
+// adding one to a std source must extend this file in the
+// same change. Not standalone.
+
+import "../parselib.gw"
+
+// 1-based line of a byte offset in a std source. The std
+// sources are ASCII, so byte and code-point offsets agree.
+fn std_line_of(source: str, pos: int) -> int {
+    let line = 1
+    let data = bytes(source)
+    let i = 0
+    while i < pos && i < len(data) {
+        if data[i] == 10 { line += 1 }
+        i += 1
+    }
+    return line
+}
+
+// The checker signature of one fn or extern node:
+// "result;name<TAB>type;..." with a trailing "=" on a
+// defaulted parameter type and a "..." prefix on a
+// variadic one, the same encoding collect-and-check.gw
+// builds for user declarations. A function with no return
+// annotation is void; an async function returns Future.
+fn std_sig_of(node: Node, is_extern: bool) -> str {
+    let sig = ""
+    for kid in node.kids {
+        if kid.kind == "returns" { sig = header_rest(kid) }
+    }
+    if sig == "" { sig = "void" }
+    if starts_with(node.text, "async fn ") {
+        sig = "Future[" + sig + "]"
+    }
+    for kid in node.kids {
+        if kid.kind == "param" {
+            let raw_name = word_at(kid.text, 1)
+            let ty = after_words(kid.text, 1)
+            if starts_with(raw_name, "...") {
+                ty = is_extern ? "...[unknown]" : "..." + ty
+            }
+            if len(kid.kids) > 0 { ty += "=" }
+            sig += ";" + replace(raw_name, "...", "")
+                + "\t" + ty
+        }
+    }
+    return sig
+}
+
+// The record fields of one record node, "name=type" joined
+// by ";", with a trailing tab marker on a field that has
+// a default, the same encoding as user records.
+fn std_record_fields(node: Node) -> str {
+    let fields: [str] = []
+    for kid in node.kids {
+        if kid.kind == "field" {
+            let entry = word_at(kid.text, 1) + "="
+                + after_words(kid.text, 1)
+            if len(kid.kids) > 0 { entry += "\t" }
+            fields = append(fields, entry)
+        }
+    }
+    return join(fields, ";")
+}
+
+// One row per declaration of a std module, parsed from its
+// inline source: "kind|name|signature|line|extra", where
+// kind is record, fn, or extern, signature is the checker
+// encoding above (record fields for a record), line is the
+// declaration line in the module source, and extra carries
+// the space-joined generic type parameters (for a record,
+// then a tab and the space-joined supertypes). Imports of
+// other std modules are "import|path" rows. Anything this
+// registration does not model is one "error|message" row.
+fn std_module_rows(path: str) -> [str] {
+    let source = std_source_for(path)
+    if source == "" {
+        return ["error|no inline source for " + path]
+    }
+    let module = parse_module_text(source)
+    if module.kind == "error" {
+        return ["error|inline source does not parse: "
+            + module.text]
+    }
+    let rows: [str] = []
+    for node in module.kids {
+        let line = str(std_line_of(source, node.pos))
+        if node.kind == "import" {
+            let imp = check_import_path_of(node)
+            if !starts_with(imp, "std:")
+                || !known_std_module(imp) {
+                return ["error|imports unknown module " + imp]
+            }
+            rows = append(rows, "import|" + imp)
+        } else if node.kind == "record" {
+            let raw_name = word_at(node.text, 1)
+            let name = strip_generic(raw_name)
+            let params = type_params_of(raw_name)
+            let words = split(node.text, " ")
+            let sups: [str] = []
+            let wi = 2
+            while wi < len(words) {
+                if words[wi] == "extends"
+                    && wi + 1 < len(words) {
+                    sups = append(sups,
+                        strip_generic(words[wi + 1]))
+                    wi += 1
+                } else if words[wi] == "implements"
+                    && wi + 1 < len(words) {
+                    for sup in split(words[wi + 1], ",") {
+                        sups = append(sups, strip_generic(sup))
+                    }
+                    wi += 1
+                }
+                wi += 1
+            }
+            rows = append(rows, "record|" + name + "|"
+                + std_record_fields(node) + "|" + line + "|"
+                + join(params, " ") + "\t" + join(sups, " "))
+        } else if node.kind == "fn" || node.kind == "extern" {
+            for kid in node.kids {
+                if kid.kind == "needs" {
+                    return ["error|declares needs, which "
+                        + "std registration does not model: "
+                        + node.text]
+                }
+            }
+            let raw_name = node.kind == "extern"
+                ? word_at(node.text,
+                    len(split(node.text, " ")) - 1)
+                : check_fn_name_of(node)
+            // Lambdas lifted out of a std body are internal
+            // to that source, never registered names.
+            if starts_with(raw_name, "__lambda_") { continue }
+            rows = append(rows, node.kind + "|"
+                + strip_generic(raw_name) + "|"
+                + std_sig_of(node, node.kind == "extern")
+                + "|" + line + "|"
+                + join(type_params_of(raw_name), " "))
+        } else {
+            return ["error|declares " + node.kind
+                + ", which std registration does not model: "
+                + node.text]
+        }
+    }
+    return rows
+}
+
+// Register every imported std module, in written import
+// order, expanding transitive std imports in place. The
+// first module to declare a name wins its signature and
+// its origin, like the Rust loader.
+fn register_std_imports(c: Checker, loader: Loader) -> void {
+    let index = 0
+    while index < len(loader.std_imports) {
+        let imp = loader.std_imports[index]
+        index += 1
+        for row in std_module_rows(imp) {
+            let parts = split(row, "|")
+            let kind = parts[0]
+            if kind == "import" {
+                if !(parts[1] in loader.std_imports) {
+                    loader.std_imports = append(
+                        loader.std_imports, parts[1])
+                }
+                continue
+            }
+            if kind == "error" {
+                print("internal std source " + imp + ": "
+                    + parts[1])
+                exit(1)
+            }
+            let name = parts[1]
+            let sig = parts[2]
+            let extra = len(parts) > 4 ? parts[4] : ""
+            let key = kind + "|" + name
+            if !map_has(c.std_origins, key) {
+                c.std_origins[key] = imp + "|" + parts[3]
+                c.std_origin_order = append(
+                    c.std_origin_order, key)
+            }
+            if kind == "record" {
+                if !map_has(c.records, name) {
+                    c.records[name] = sig
+                    let extra_parts = split(extra, "\t")
+                    if extra_parts[0] != "" {
+                        c.record_params[name] = extra_parts[0]
+                    }
+                    if len(extra_parts) > 1
+                        && extra_parts[1] != "" {
+                        c.supers[name] = extra_parts[1]
+                    }
+                }
+            } else if !map_has(c.fns, name) {
+                c.fns[name] = sig
+                let std_effect = std_effect_of(name)
+                if std_effect != "" {
+                    c.inferred_effects[name] = std_effect
+                }
+                if extra != "" {
+                    c.fn_params[name] = extra
+                }
+            }
+            // std externs register like user externs, so a
+            // user fn with the same name fails at the fn
+            // (E202) while a user record, const, enum, or
+            // extern is reported at the std declaration
+            // (E220) after the extern phase.
+            if kind == "extern" && map_has(c.fns, name)
+                && !map_has(c.externs, name) {
+                c.externs[name] = c.fns[name]
+            }
+        }
+    }
+}

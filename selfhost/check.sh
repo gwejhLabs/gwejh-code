@@ -10,7 +10,9 @@
 #    cases in selfhost/ok-cases/ pass both, and relative
 #    multi-file imports are followed transitively; known std: and
 #    pkg: from .gw-packages are accepted, cycles load once like
-#    the Rust compiler, missing imports rejected.
+#    the Rust compiler, missing imports rejected. The std:
+#    sources the checker and emitter share are proven
+#    byte-identical to src/main.rs by check-std-table.sh.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -24,7 +26,8 @@ echo "selfhost lexer ok"
 ast_files="selfhost/fixture.gw examples/*.gw examples/cashier-project/*.gw
 examples/notes-project/*.gw guide.gw guide-mini.gw
 selfhost/lexer.gw selfhost/lexlib.gw selfhost/parser.gw
-selfhost/parselib.gw selfhost/checker.gw selfhost/checker/*.gw
+selfhost/parselib.gw selfhost/std-dispatch.gw
+selfhost/checker.gw selfhost/checker/*.gw
 selfhost/emit.gw selfhost/emit/*.gw
 selfhost/wasm.gw selfhost/wasm/*.gw selfhost/tools/*.gw
 selfhost/driver.gw selfhost/bootstrap-src.gw selfhost/gwc.gw"
@@ -47,6 +50,7 @@ done
 ./gw ast selfhost/fixture.gw > /tmp/gw-ast-fixture.txt
 diff -u selfhost/fixture-ast.txt /tmp/gw-ast-fixture.txt
 echo "selfhost parser ok ($count files match gw ast)"
+sh selfhost/check-std-table.sh
 
 # Broken files: both must reject (messages may differ in wording).
 for bad in 'let x = ' 'fn f(x) {}' 'if true {' 'let s = "abc' 'print(1 +)'; do
@@ -423,8 +427,8 @@ fi
 grep -qF "cannot assign to const 'LIMIT'" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
-# Known std: imports are accepted (std functions registered from
-# the compiler table), unknown modules rejected by both.
+# Known std: imports are accepted (std functions registered
+# from the inline sources), unknown modules rejected by both.
 printf 'import "std:queue"\nlet q = queue_new()\nprint(q.size())\n' > /tmp/gw-check-import/std-main.gw
 ./gw check /tmp/gw-check-import/std-main.gw
 ./gw run selfhost/checker.gw -- /tmp/gw-check-import/std-main.gw > /tmp/gw-check-out.txt
@@ -461,7 +465,7 @@ fi
 grep -qF "package 'pkg:missing/lib.gw' not found" /tmp/gw-check-gw.txt
 count=$((count + 1))
 
-# Std arguments are checked from the signature table: wrong type,
+# Std arguments are checked from the inline sources: wrong type,
 # wrong count, and std record methods rejected by both, same core.
 printf 'import "std:math"\nprint(math_mean(1))\n' > /tmp/gw-check-import/std-arg.gw
 printf 'import "std:math"\nprint(math_mean())\n' > /tmp/gw-check-import/std-count.gw

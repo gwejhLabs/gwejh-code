@@ -160,54 +160,22 @@ import_pos: int) -> void {
         if node.kind == "import" && !loader.single {
             let imp = check_import_path_of(node)
             if starts_with(imp, "std:") {
-                // Modul std dikenal: deklarasinya milik compiler,
-                // fungsi std diinferensi unknown seperti builtin di
-                // luar tabel. Modul tak dikenal ditolak sama seperti
-                // compiler Rust.
-                let std_known = ["std:queue", "std:set", "std:http",
-                    "std:db", "std:https", "std:task", "std:csv",
-                    "std:config", "std:log", "std:xml", "std:ws",
-                    "std:sql", "std:ui", "std:ai", "std:image",
-                    "std:audio", "std:math", "std:path", "std:text",
-                    "std:time", "std:uuid", "std:base32",
-                    "std:jsonpath", "std:retry", "std:validate",
-                    "std:money", "std:geo", "std:semver",
-                    "std:units", "std:cache",
-                    "std:ratelimit", "std:diff", "std:heap",
-                    "std:bloom", "std:trie", "std:hash",
-                    "std:color", "std:fuzzy", "std:glob", "std:stack",
-                    "std:graph", "std:unionfind", "std:deque",
-                    "std:bitset", "std:dotenv",
-                    "std:roman"]
-                if !(imp in std_known) {
+                // A known std: module registers from its
+                // inline source in collect_and_check
+                // (checker/std-register.gw), including any
+                // std: module it imports itself. An unknown
+                // one is rejected exactly like the Rust
+                // compiler, with the shared module list from
+                // selfhost/std-dispatch.gw.
+                if !known_std_module(imp) {
                     check_fail_at(path, source, node.pos,
                         "E_IMPORT", "unknown std module '" + imp
-                        + "'; available: std:queue, std:set, "
-                        + "std:http, std:db, std:https, std:task, "
-                        + "std:csv, std:config, std:log, std:xml, "
-                        + "std:ws, std:sql, std:ui, std:ai, "
-                        + "std:image, std:audio, std:math, "
-                        + "std:path, std:text, std:time, std:uuid, "
-                        + "std:base32, std:jsonpath, std:retry, "
-                        + "std:validate, std:money, std:geo, "
-                        + "std:semver, std:units, std:cache, "
-                        + "std:ratelimit, std:diff, std:heap, "
-                        + "std:bloom, std:trie, std:hash, "
-                        + "std:color, std:fuzzy, std:glob, "
-                        + "std:stack, std:graph, std:unionfind, "
-                        + "std:deque, std:bitset, std:dotenv, "
-                        + "std:roman")
+                        + "'; available: "
+                        + join(std_module_names(), ", "))
                 }
                 if !(imp in loader.std_imports) {
-                    loader.std_imports = append(loader.std_imports, imp)
-                    // std:ai imports std:https in its own
-                    // source, so https names register too,
-                    // right after ai like the Rust loader.
-                    if imp == "std:ai"
-                        && !("std:https" in loader.std_imports) {
-                        loader.std_imports = append(
-                            loader.std_imports, "std:https")
-                    }
+                    loader.std_imports = append(
+                        loader.std_imports, imp)
                 }
                 continue
             }
