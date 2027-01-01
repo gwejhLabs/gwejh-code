@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
 <title>Gwejh Code — a statically typed language with one static executable</title>
-<meta name="description" content="Gwejh Code 1.9.9: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
+<meta name="description" content="Gwejh Code 2.0.0: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Gwejh Code">
@@ -255,7 +255,7 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <div class="wrap mast-in">
 <a class="wordmark" href="#home" aria-label="Gwejh Code home"><img src="logo.svg" alt="Gwejh Code" width="202" height="44"></a>
 <span class="winter-tag" data-id="edisi winter" data-en="winter edition">winter edition</span>
-<span class="mast-meta">v1.9.9 · Linux x86-64 · Apache-2.0</span>
+<span class="mast-meta">v2.0.0 · Linux x86-64 · Apache-2.0</span>
 <nav class="main" aria-label="Main">
 <a href="#language" data-id="Bahasa" data-en="Language">Language</a>
 <a href="#selfhost" data-id="Self-hosting" data-en="Self-hosting">Self-hosting</a>
@@ -325,14 +325,14 @@ data-en="A record with a method and a field default, a rest parameter, and a com
 <section aria-labelledby="ledger-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§1</span>
-<h2 id="ledger-h" data-id="Rilis 1.9.9"
-data-en="Release 1.9.9">Release 1.9.9</h2></div>
+<h2 id="ledger-h" data-id="Rilis 2.0.0"
+data-en="Release 2.0.0">Release 2.0.0</h2></div>
 <div class="table-scroll">
 <table class="ledger">
-<caption data-id="Angka terukur rilis 1.9.9 dan skrip pemeriksa di repositori."
-data-en="Figures measured on the 1.9.9 release and the checker scripts in the repository.">Figures measured on the 1.9.9 release and the checker scripts in the repository.</caption>
+<caption data-id="Angka terukur rilis 2.0.0 dan skrip pemeriksa di repositori."
+data-en="Figures measured on the 2.0.0 release and the checker scripts in the repository.">Figures measured on the 2.0.0 release and the checker scripts in the repository.</caption>
 <tbody>
-<tr><td>1.9.9</td>
+<tr><td>2.0.0</td>
 <td data-id="Versi saat ini. Rilis awal untuk program CLI kecil, bukan bahasa serbaguna yang sudah matang."
 data-en="Current version. An early release for small CLI programs, not a finished general-purpose language.">Current version. An early release for small CLI programs, not a finished general-purpose language.</td></tr>
 <tr><td>162</td>
@@ -341,22 +341,22 @@ data-en="Tests passing in this release (make test in the repository).">Tests pas
 <tr><td>167</td>
 <td data-id="Berkas yang AST-nya dicetak parser.gw identik byte-per-byte dengan gw ast."
 data-en="Files whose AST parser.gw prints byte-identical to gw ast.">Files whose AST parser.gw prints byte-identical to gw ast.</td></tr>
-<tr><td>485</td>
+<tr><td>486</td>
 <td data-id="Kasus paritas checker.gw melawan gw check: program yang diterima, kasus error, dan kasus import/std/pkg."
 data-en="Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.">Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.</td></tr>
-<tr><td>155 / 42</td>
+<tr><td>158 / 42</td>
 <td data-id="Korpus emit: kasus positif yang cocok dengan gw run byte-per-byte / kasus negatif yang ditolak jelas."
 data-en="Emit corpus: positive cases matching gw run byte for byte / negative cases rejected clearly.">Emit corpus: positive cases matching gw run byte for byte / negative cases rejected clearly.</td></tr>
 <tr><td>49/49</td>
 <td data-id="Contoh yang lulus emitter dan sepakat checker-nya, dari semua contoh yang diukur."
 data-en="Examples passing the emitter with checker agreement, out of every example measured.">Examples passing the emitter with checker agreement, out of every example measured.</td></tr>
-<tr><td>16 + 59</td>
+<tr><td>18 + 61</td>
 <td data-id="Kasus Wasm: cocok dengan gw wasm byte-per-byte + kasus superset yang cocok dengan gw run."
 data-en="Wasm cases: matching gw wasm byte for byte + superset cases matching gw run.">Wasm cases: matching gw wasm byte for byte + superset cases matching gw run.</td></tr>
 <tr><td>29</td>
 <td data-id="Kasus driver yang lulus (check-driver.sh)."
 data-en="Driver cases passing (check-driver.sh).">Driver cases passing (check-driver.sh).</td></tr>
-<tr><td>3,189,046 B</td>
+<tr><td>3,223,762 B</td>
 <td data-id="Titik tetap emitter: output C identik byte-per-byte saat mengompilasi dirinya sendiri."
 data-en="Emitter fixed point: byte-identical C output compiling itself.">Emitter fixed point: byte-identical C output compiling itself.</td></tr>
 <tr><td>6,654,102 B</td>
@@ -547,9 +547,9 @@ data-en="There is no prebuilt download yet. You need Linux x86-64, Rust/Cargo 1.
 data-id="Salin perintah" data-en="Copy commands">Copy commands</button>
 <pre id="installcode"><code>git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       <span class="c"># 158 tests</span>
+make test       <span class="c"># 162 tests</span>
 make build      <span class="c"># target/release/gw</span>
-./target/release/gw --version   <span class="c"># Gwejh Code 1.9.9</span>
+./target/release/gw --version   <span class="c"># Gwejh Code 2.0.0</span>
 ./target/release/gw run examples/stock.gw</code></pre>
 </div>
 <p class="spec-note"
@@ -565,8 +565,8 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 data-en="Current limits">Current limits</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
-<span data-id="1.9.9 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows hanya frontend."
-data-en="1.9.9 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.">1.9.9 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.</span></li>
+<span data-id="2.0.0 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows hanya frontend."
+data-en="2.0.0 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.">2.0.0 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows is frontend-only.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
 data-en="blocks the current thread until the future completes; it is not cooperative suspension.">blocks the current thread until the future completes; it is not cooperative suspension.</span></li>
@@ -719,13 +719,13 @@ data-en="A statically typed language for CLI programs. Linux x86-64 builds produ
 <div>
 <h3 data-id="Keadaan" data-en="State">State</h3>
 <ul>
-<li>v1.9.9</li>
+<li>v2.0.0</li>
 <li>Linux x86-64</li>
 <li data-id="Build dari sumber" data-en="Build from source">Build from source</li>
 </ul>
 </div>
 </div>
-<p class="colophon">gwejhLabs · Gwejh Code 1.9.9 · Apache-2.0</p>
+<p class="colophon">gwejhLabs · Gwejh Code 2.0.0 · Apache-2.0</p>
 </div>
 </footer>
 

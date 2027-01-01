@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.9.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.0.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -113,7 +113,7 @@ with Cargo alone. The compiler has no external crate dependencies.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 158 tests
+make test       # 162 tests
 make build      # target/release/gw
 ```
 
@@ -122,7 +122,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.9.9
+./gw --version  # Gwejh Code 2.0.0
 ```
 
 ## Quick start
@@ -277,7 +277,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.9.9 is an early release aimed at small CLI programs, with
+Version 2.0.0 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -381,6 +381,30 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.0.0** — CI parity suites, Wasm effects/ownership,
+  and emitter lambda/builtin parity: the self-hosting
+  parity suites (check, check-wasm, check-tools,
+  check-gwc, measure-parity) now run in CI on Linux
+  x86-64 from one cached gw build, each bounded by its
+  own job timeout, with measure-parity gated on zero
+  rejects and zero skips; arm64/macOS/Windows parity is
+  not claimed, and the first green CI run is the runner
+  proof. The self-hosted Wasm backend lowers `needs`
+  clauses, `provide` blocks, and `move`/`borrow` exactly
+  as the Rust backend does, so the last two Wasm reject
+  cases join the corpus and the reject directory is
+  empty; float literals cross at their exact source
+  spelling. The self-hosted C emitter resolves lambda
+  free names against the lexical environment -- consts
+  and every checker builtin are globals, user shadows
+  still capture -- treats `fn() -> int?` as a function
+  returning an optional everywhere, gains the scalar and
+  random builtins it used to reject, and matches native
+  `parse_date`. Corpus exact on 316 reject, 52 ok, and 8
+  strict cases; emit corpus 158 positive and 42
+  negative, Wasm 18 positive and 61 superset with 0
+  negative. Seed refreshed once in this release.
+
 - **1.9.9** — binding match patterns and stored-closure
   spawn in the emitter: `case some(v)` / `case ok(v)` /
   `case err(e)` bind the payload (`_` discards; sibling
@@ -454,15 +478,6 @@ stated plainly so you can decide whether the language fits your program.
   chains parse, check, and emit linearly in Rust and .gw
   while true nesting still rejects at depth 48. Seed
   refreshed once in this release.
-
-- **1.9.5** — reentrant FFI callback pools (32 slots per
-  extern callback parameter), foreign-thread GC roots,
-  and locked allocation only from the first extern call;
-  the plain seed build now embeds the TinyCC/musl payload
-  by default on Linux x86-64, so `make seed` produces the
-  single-file `gwc` needing no companion payload and no
-  system cc at use time (`--no-payload` / `make seed-plain`
-  opt out). Seed refreshed once in this release.
 
 ## Contributing
 

@@ -153,7 +153,7 @@ runs including startup, milliseconds, on a shared lab VPS under load,
 output checksums verified identical. Lower is better; a dash means not
 measured on that workload. PHP and Blood were not installed on the lab
 machine and were skipped. These figures have not been remeasured for
-any later release, including the current 1.9.9, so current speed is
+any later release, including the current 2.0.0, so current speed is
 unmeasured and no fastest claim is made.
 
 | Workload | gw --release | Go | Python | Node | Rust |

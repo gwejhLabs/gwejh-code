@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.9.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.0.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -111,7 +111,7 @@ dependensi crate eksternal.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make test       # 158 tes
+make test       # 162 tes
 make build      # target/release/gw
 ```
 
@@ -120,7 +120,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.9.9
+./gw --version  # Gwejh Code 2.0.0
 ```
 
 ## Langsung coba
@@ -234,7 +234,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.9.9 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.0.0 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -322,6 +322,31 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **2.0.0** — suite paritas CI, effects/ownership Wasm,
+  dan paritas lambda/builtin emitter: suite paritas
+  self-hosting (check, check-wasm, check-tools,
+  check-gwc, measure-parity) kini berjalan di CI pada
+  Linux x86-64 dari satu build gw ter-cache, masing-
+  masing dibatasi timeout job-nya sendiri, dengan
+  measure-parity digerbang nol reject dan nol skip;
+  paritas arm64/macOS/Windows tidak diklaim, dan run CI
+  hijau pertama adalah bukti runner-nya. Backend Wasm
+  self-hosted menurunkan klausa `needs`, blok `provide`,
+  dan `move`/`borrow` persis seperti backend Rust, jadi
+  dua kasus reject Wasm terakhir masuk korpus dan
+  direktori reject kosong; literal float menyeberang
+  dengan ejaan sumber persisnya. Emitter C self-hosted
+  menyelesaikan nama bebas lambda terhadap lingkungan
+  leksikalnya -- const dan semua builtin checker adalah
+  global, shadow milik user tetap tertangkap --,
+  memperlakukan `fn() -> int?` sebagai fungsi ber-return
+  optional di mana-mana, mendapat builtin skalar dan
+  acak yang dulu ditolaknya, dan menyamai `parse_date`
+  native. Korpus persis pada 316 kasus tolak, 52 ok, dan
+  8 strict; korpus emit 158 positif dan 42 negatif, Wasm
+  18 positif dan 61 superset dengan 0 negatif. Seed
+  diperbarui sekali di rilis ini.
+
 - **1.9.9** — pola match pengikat dan spawn closure
   tersimpan di emitter: `case some(v)` / `case ok(v)` /
   `case err(e)` mengikat payload-nya (`_` membuang;
@@ -396,16 +421,6 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   di-parse, dicek, dan di-emit linear di Rust dan .gw
   sementara nesting sejati tetap ditolak di kedalaman 48.
   Seed diperbarui sekali di rilis ini.
-
-- **1.9.5** — pool callback FFI reentrant (32 slot per
-  parameter callback extern), root GC thread asing, dan
-  alokasi terkunci hanya sejak panggilan extern pertama;
-  build seed polos kini menyematkan payload TinyCC/musl
-  secara bawaan di Linux x86-64, jadi `make seed`
-  menghasilkan `gwc` satu berkas tanpa payload pendamping
-  dan tanpa cc sistem saat dipakai (`--no-payload` /
-  `make seed-plain` untuk menolak). Seed diperbarui sekali
-  di rilis ini.
 
 ## Berkontribusi
 
