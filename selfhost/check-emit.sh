@@ -44,7 +44,10 @@
 # native-parity parse_date (117-builtin-scalars.gw), and
 # lambdas returning an optional in stored, annotated,
 # immediate, argument, returned, captured, container, and
-# generic positions (118-lambda-optional-return.gw).
+# generic positions (118-lambda-optional-return.gw), and maps
+# of optional-scalar arrays, bytes, and future/channel arrays
+# named by closure/tuple/container typedefs
+# (121-map-typedef-order.gw).
 # Every gw/cc/binary run is bounded (timeout, virtual-memory
 # ulimit, nice, as in bootstrap.sh) so a hanging case fails
 # instead of eating the machine. emit.gw output is compiled

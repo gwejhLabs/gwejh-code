@@ -73,7 +73,11 @@
 // 31-combined-interactions.gw. Container typedefs name forward
 // declarations in the C header; complete pointee typedefs and
 // the helpers that need them are ordered after those forward
-// declarations. FFI libraries
+// declarations. Maps of optional-scalar arrays, of bytes, and
+// of future/channel arrays typedef in type_header sorted by
+// type length, so closure, tuple, and container typedefs naming
+// them (a spawn returning {str: [int?]} or {str: bytes},
+// {str: [{str: [int?]}]}) compile. FFI libraries
 // beyond libc/libm are emitted as /* gw-link: NAME */ markers;
 // gwc/driver and the check scripts turn them into -lNAME flags,
 // and a manual cc invocation must add those flags itself.

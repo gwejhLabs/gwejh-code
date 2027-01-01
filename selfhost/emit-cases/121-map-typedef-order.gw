@@ -1,0 +1,36 @@
+// Map typedefs named by a closure, tuple, or container typedef:
+// maps of optional-scalar arrays, of bytes, and of future/channel
+// arrays typedef in type_header sorted by type length, so a spawn
+// or function value returning one, a tuple holding one, and a map
+// of arrays of them all compile instead of naming a typedef that
+// only appears beside the map helpers later in the header.
+async fn job() -> int = 41
+let spawned = spawn(fn() -> {str: [int?]} {
+    return {"k": [1, none]}
+})
+print(await spawned)
+let bytes_map: fn() -> {str: bytes} =
+    fn() -> {str: bytes} = {"k": bytes("hi")}
+print(bytes_map(), bytes_map()["k"][0:1])
+let nested: {str: [{str: [str?]}]} =
+    {"k": [{"a": ["x", none]}]}
+print(nested, nested["k"][0]["a"][0])
+let pair: ({str: bytes}, int) = ({"k": bytes("yo")}, 2)
+print(pair, pair[0]["k"])
+let futures: fn() -> {str: [Future[int]]} =
+    fn() -> {str: [Future[int]]} = {"k": [job()]}
+print(await futures()["k"][0] + 1)
+let channels: fn() -> {str: [Channel[int]]} =
+    fn() -> {str: [Channel[int]]} {
+        let ch = channel[int]()
+        ch.send(7)
+        return {"k": [ch]}
+    }
+print(channels()["k"][0].recv())
+fn id[T](x: T) -> T = x
+let deep: {str: [{str: [float?]}]} =
+    {"k": [{"a": [1.5, none]}]}
+print(id(deep))
+let flags: {str: [{str: [bool?]}]} =
+    {"k": [{"a": [true, none]}]}
+print(flags == flags, len(flags["k"]))

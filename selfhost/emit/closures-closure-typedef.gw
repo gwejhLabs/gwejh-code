@@ -409,6 +409,9 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
                 is_tuple_type(optional_base(mv))) ||
             starts_with(map_suffix(ty, ctx), "optval_") ||
             (is_array_type(mv) &&
+             (is_future_type(elem_type(mv)) ||
+              is_channel_type(elem_type(mv)))) ||
+            (is_array_type(mv) &&
              !is_scalar_array_type(mv) &&
              !is_opt_scalar_array_type(mv) &&
              !is_enum_type(elem_type(mv)) &&
@@ -420,6 +423,16 @@ fn type_header(ctx: EmitCtx, fn_nodes: [Node]) -> str {
     all = union_names(all, ["[[str]]", "[int?]", "[str?]", "[bool?]",
         "[float?]", "[int!]", "[str!]", "[bool!]", "[float!]",
         "[[int?]]", "[[str?]]", "[[bool?]]", "[[float?]]"])
+    // Maps of optional-scalar arrays and of bytes typedef here
+    // too, not beside their helpers later in the header: a
+    // closure, tuple, or container typedef sorted after them by
+    // length may name GwMapArr_opt_* / GwMapBytes as its return,
+    // element, or value type (spawn returning {str: [int?]} or
+    // {str: bytes}, {str: [{str: [int?]}]}), and those typedefs
+    // must already exist. Their value array typedefs above are
+    // shorter, so they complete first.
+    all = union_names(all, ["{str:[int?]}", "{str:[str?]}",
+        "{str:[bool?]}", "{str:[float?]}", "{str:bytes}"])
     let out = ""
     for ty in sorted_by_length(all) {
         if is_fn_type(ty) {

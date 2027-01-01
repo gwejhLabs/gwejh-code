@@ -60,22 +60,11 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    return m <= n && memcmp(s + n - m, suf, (size_t)m) == 0;\n}\n"
     out = out + async_helpers()
     out = out + type_header(ctx, fn_nodes)
-    // Typed maps of future/channel arrays: the array struct
-    // typedef above must precede the map struct holding it.
-    for ty in ctx.info.nested_map_types {
-        let value = map_value_type(ty)
-        if is_array_type(value) &&
-            (is_future_type(elem_type(value)) ||
-             is_channel_type(elem_type(value))) {
-            out = out + "typedef struct GwMapArrAsync_" +
-                type_mangle(value) + " { const char **keys; " +
-                c_type(value, ctx) + " *vals; long long len; " +
-                "long long cap; long long *slots; " +
-                "long long slot_cap; } *GwMapArrAsync_" +
-                type_mangle(value) + ";\n"
-        }
-        // Tuple-valued map structs are typedefd in type_header.
-    }
+    // Typed maps of future/channel arrays, maps of
+    // optional-scalar arrays, and maps of bytes are typedefd in
+    // type_header (sorted by type length, after their value
+    // array typedefs and before any closure/tuple/container
+    // typedef naming them); only their helpers live below.
     out = out + run_cmd_helpers()
     out = out + arr_helpers("i", "GwArrI", "long long")
     out = out + arr_helpers("s", "GwArrS", "const char *")
@@ -142,15 +131,10 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         let letter = base == "int" ? "i" : base == "str" ? "s" :
             base == "bool" ? "b" : "f"
         let arr_ty = "[" + base + "?]"
-        out = out + "typedef struct GwMapArr_opt_" + letter +
-            " { const char **keys; " + c_type(arr_ty, ctx) +
-            " *vals; long long len; long long cap; long long *slots; long long slot_cap; } " +
-            "*GwMapArr_opt_" + letter + ";\n"
         out = out + map_helpers(ctx, "", "arr_opt_" + letter,
             "GwMapArr_opt_" + letter, c_type(arr_ty, ctx),
             c_type("[" + arr_ty + "]", ctx))
     }
-    out = out + "typedef struct GwMapBytes { const char **keys; GwBytes *vals; long long len; long long cap; long long *slots; long long slot_cap; } *GwMapBytes;\n"
     out = out + map_helpers(ctx, "", "bytes", "GwMapBytes", "GwBytes", "GwArrBytes")
     out = out + "static __attribute__((unused)) long long gw_sum_i(GwArrI a) {\n" +
         "    long long t = 0;\n" +
