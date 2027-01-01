@@ -360,14 +360,18 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   validasi skema/host native sebelum error stub. Driver
   gwc menyamai gw pada path kosong dan bukan-direktori
   (E_IO), snippet eval BOM, penolakan emit-c/wasm di
-  stderr, dan penjaga output build. Benchmark diukur
-  ulang pada 2.0.4: gw --release tercepat pada fib,
-  regex, map, dan startup, Rust lebih cepat pada append
-  dan concat, dan keluaran gwc DNF lewat 20 detik pada
-  append, concat, dan regex -- copy-on-append/concat
-  kuadratik pada kode hasil emit, celah emitter yang
-  diketahui. Paritas checker 520 kasus, parser 171
-  berkas, korpus emit 165 positif dan 44 negatif, Wasm
+  stderr, dan penjaga output build. Benchmark yang
+  diukur ulang pada 2.0.4 menunjukkan keluaran gwc DNF
+  lewat 20 detik pada append, concat, dan regex --
+  copy-on-append/concat kuadratik pada kode hasil
+  emit -- dan rilis ini menutupnya: append/concat
+  growable dengan alias terjaga, string builder owned,
+  dan cache pola regex membawa append 500k ke 18,0 ms,
+  concat 100k ke 11,5 ms, fib(32) ke 9,1 ms, dan regex
+  find-all dari 7,55 detik ke 214,5 ms (terukur di
+  lane; tabel benchmark adalah jalan 2.0.4 sebelum
+  perbaikan). Paritas checker 520 kasus, parser 171
+  berkas, korpus emit 166 positif dan 44 negatif, Wasm
   18 positif dan 62 superset. Seed diperbarui sekali di
   rilis ini.
 

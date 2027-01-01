@@ -5,7 +5,11 @@ ae23b14 plus lane gw205-emitter 4487141 cherry-picked as
 5eebac8, lane gw205-checker cf3c1da as 46aa9b9, lane
 gw205-wasm 3ba11df as 16c1952, lane gw205-wasmvalue
 3c76d15 as bc7863f, lane gw205-cli a60af7a as f2e1c8e,
-and lane gw205-docsbench 7bc0137 as e228efb, then the
+lane gw205-docsbench 7bc0137 as e228efb, and lane
+gw206-perf 1ba84cf as 3906a70 with its emit case
+renumbered 124-growable-append-concat to
+126-growable-append-concat, since 124 is
+spawn-captured-fn-call, then the
 2.0.5 version bump and docs ledger; the only conflicts
 were this file's lane sections, kept in full, and the
 benchmark README version line, where the measured-2.0.4
@@ -16,12 +20,12 @@ bump (163 tests; no cargo on the lab box, so cargo test
 itself is CI's to run, and the ./gw oracle binary still
 reports 2.0.2). sh selfhost/check.sh passes (parser 171
 files byte-identical to gw ast, checker 520 cases
-including the std-table guard, emit corpus 165 positive
-and 44 negative, emitter fixed point 3,267,757 bytes).
-sh selfhost/check-emit.sh passes (165 positive cases
+including the std-table guard, emit corpus 166 positive
+and 44 negative, emitter fixed point 3,392,542 bytes).
+sh selfhost/check-emit.sh passes (166 positive cases
 match gw run exactly, 44 negative rejected clearly,
-124-spawn-captured-fn-call and 125-bytes-slice-positions
-included). sh selfhost/check-wasm.sh passes (18 positive
+124-spawn-captured-fn-call, 125-bytes-slice-positions,
+and 126-growable-append-concat included). sh selfhost/check-wasm.sh passes (18 positive
 cases match gw wasm byte for byte, 62 superset cases
 match gw run including 80-https-request-validation, 0
 negative, 4 invalid cases refused by both).
@@ -37,9 +41,16 @@ diagnostics 344/344); the strings were restored to
 regex, map, and startup, Rust faster on append and
 concatenation, and the self-hosted gwc output DNF past
 20 seconds on append, concatenation, and regex -- the
-emitted copy-on-append/concatenate behaviour is
-quadratic, a known emitter gap recorded here and in
-the benchmark docs, not a fastest-on-everything claim.
+emitted copy-on-append/concatenate behaviour was
+quadratic. Lane gw206-perf then closed that gap in this
+same release: growable append/concat with alias
+preservation, an owned string builder, and a regex
+pattern cache (case 126-growable-append-concat), lane-
+measured at append 500k DNF to 18.0 ms, concat 100k
+DNF to 11.5 ms, fib(32) to 9.1 ms, and regex find-all
+7.55 s to 214.5 ms; the benchmark tables themselves are
+the pre-fix 2.0.4 measurement and are labelled as such,
+not a fastest-on-everything claim.
 The seed is refreshed once from the merged tree after
 this measurement; its provenance and size are recorded
 in selfhost/seed/README.md and the release commit. The

@@ -415,15 +415,18 @@ stated plainly so you can decide whether the language fits your program.
   matches gw on empty and not-a-directory paths (E_IO),
   eval BOM snippets, emit-c/wasm refusals on stderr,
   and the build output guard. Benchmarks re-measured on
-  2.0.4: gw --release fastest on fib, regex, map, and
-  startup, Rust faster on append and concatenation, and
-  gwc output DNF past 20 seconds on append,
-  concatenation, and regex -- quadratic
-  copy-on-append/concatenate in the emitted code, a
-  known emitter gap. Checker parity is 520 cases,
-  parser 171 files, emit corpus 165 positive and 44
-  negative, Wasm 18 positive and 62 superset. Seed
-  refreshed once in this release.
+  2.0.4 showed gwc output DNF past 20 seconds on
+  append, concatenation, and regex -- quadratic
+  copy-on-append/concatenate in the emitted code -- and
+  this release closes it: growable append/concat with
+  alias preservation, an owned string builder, and a
+  regex pattern cache bring append 500k to 18.0 ms,
+  concat 100k to 11.5 ms, fib(32) to 9.1 ms, and regex
+  find-all from 7.55 s to 214.5 ms (lane-measured;
+  benchmark tables are the pre-fix 2.0.4 run). Checker
+  parity is 520 cases, parser 171 files, emit corpus
+  166 positive and 44 negative, Wasm 18 positive and 62
+  superset. Seed refreshed once in this release.
 
 - **2.0.4** — GC resumes after spawn, an async main
   entry point, and a single-sourced Wasm std table: the
