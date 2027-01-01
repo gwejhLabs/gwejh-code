@@ -1,32 +1,34 @@
 # Self-hosting parity inventory
 
-Measured 2027-01-01 on the 2.0.2 tree (the 2.0.1 release
-95385da plus CI-fix lane 5c2c3d5 cherry-picked as 92a8bee
-and checker lane 31ac28f cherry-picked as 98f1417, then
-the 2.0.2 version bump and docs ledger): the release
-suites pass on the merged tree, run one at a time,
-bounded. cargo test passes 163 tests; gw reports 2.0.2.
-sh selfhost/check.sh passes (parser 171 files
-byte-identical to gw ast, checker 488 cases including
-the std-table guard, emit corpus 160 positive and 42
-negative, emitter fixed point 3,240,851 bytes). sh
-selfhost/check-wasm.sh passes (18 positive, 61 superset,
-0 negative). sh selfhost/check-https-sql.sh passes
-(native and emitted-C missing-library fallback, no
-libssl/libcrypto/libsqlite3 DT_NEEDED,
-GW_LIBSSL/GW_LIBSQLITE3 bundled-copy load). sh
-selfhost/check-driver.sh passes (29 cases).
-GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh
-measures all 52 examples: emitter pass=52 reject=0
-wrong=0 skip=0, checker agree=52 disagree=0. sh
-selfhost/check-tools.sh passes (LSP diagnostics
-317/317). sh selfhost/check-gwc.sh reaches the unified
-gwc fixed point (6,684,379 bytes). The seed was
-refreshed once from the merged tree through the Rust
-stage-0 route; its provenance commit is 774425b, seed C
-is 6,684,379 bytes, 1,042,481 gzipped, and the
-candidate re-emits itself byte-identically. The pinned CI legs are
-runner-pending until their first green run on this tree.
+Measured 2027-01-01 on the 2.0.3 tree (the 2.0.2 release
+0fe86d8 plus CI-fix lane f48e72d cherry-picked as 25c5f46,
+emitter lane cdf319f cherry-picked as faf5ada, and checker
+lane bab368b cherry-picked as cb9ecad, then the 2.0.3
+version bump and docs ledger): the release suites pass on
+the merged tree, run one at a time, bounded. The Rust
+sources are unchanged apart from the version bump (163
+tests; no cargo on the lab box, so cargo test itself is
+CI's to run, and the ./gw oracle binary still reports
+2.0.2). sh selfhost/check.sh passes (parser 171 files
+byte-identical to gw ast, checker 505 cases including
+the std-table guard, emit corpus 161 positive and 42
+negative, emitter fixed point 3,255,109 bytes).
+sh selfhost/check-seed-xplat.sh passes in all three
+modes: linux native, apple and win32 simulated on Linux
+with stub platform calls, the self-exe block included
+(argv[0] fallback proven in simulation); a real macOS
+runner is still the proof for the macOS seed leg, which
+stays runner-pending until its first green CI run.
+sh selfhost/check-tools.sh passes (LSP diagnostics
+332/332; its one initial difference was the LSP
+serverInfo version, 2.0.3 in the .gw tools against the
+stale 2.0.2 oracle binary, and with the oracle's version
+string at 2.0.3 the comparison is exact). The seed is
+refreshed once from the merged tree after this
+measurement; its provenance and size are recorded in
+selfhost/seed/README.md and the release commit. The
+pinned CI legs are runner-pending until their first
+green run on this tree.
 
 Lane gw202-cifix (2027-01-01, base `0fe86d8`, the 2.0.2
 release; lane commit only, not merged, not released, seed

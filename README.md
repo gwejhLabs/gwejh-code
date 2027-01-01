@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.0.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.0.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -135,7 +135,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.0.2
+./gw --version  # Gwejh Code 2.0.3
 ```
 
 ## Quick start
@@ -290,7 +290,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 2.0.2 is an early release aimed at small CLI programs, with
+Version 2.0.3 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -397,6 +397,28 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.0.3** — macOS seed self-executable fallback, builtin
+  record checker types, and map typedef order: `gwc`
+  spawning itself no longer goes through the Linux-only
+  `/proc/self/exe` literal, which does not exist on macOS;
+  the emitted runtime resolves its own executable with
+  `readlink` on Linux, `_NSGetExecutablePath` on macOS,
+  and `GetModuleFileNameA` on Windows, realpath-canonicalised,
+  with `argv[0]`/`PATH` resolution as fallback, and CI seed
+  jobs annotate and upload the seed log tail on failure.
+  The checker registers the builtin record types `Json`,
+  `DateTime`, and `TestCtx` with their Rust fields (a user
+  record of the same name still wins) and matches Rust on
+  bare `Future`/`Channel` and on all five names colliding
+  with declarations. The emitter typedefs maps of
+  optional-scalar arrays, of `bytes`, and of
+  future/channel arrays in `type_header`, so closure,
+  tuple, and container typedefs naming one compile.
+  Checker parity is 505 cases, parser 171 files, emit
+  corpus 161 positive and 42 negative. Seed refreshed
+  once in this release; the macOS seed leg stays
+  runner-pending until its first green CI run.
+
 - **2.0.2** — CI runner pins and a single-sourced checker
   std table: CI and release pin `ubuntu-24.04` and
   `macos-15` (the retired `macos-14` image never got a
@@ -481,31 +503,6 @@ stated plainly so you can decide whether the language fits your program.
   reject, 51 ok, and 8 strict cases; emit corpus 155
   positive and 42 negative, Wasm positive cases 15 to
   16. Seed refreshed once in this release.
-
-- **1.9.8** — checker residuals closed and a faster
-  emitted GC collector: stored spawn closures keep their
-  identity through ternary choice and append (read-only
-  captures accepted, a writing branch is the exact E233),
-  `select_recv` arity is E207 and a local `select_recv`
-  shadow wins (a non-function shadow is the exact E206),
-  `some(value)` is an optional constructor in expressions
-  and match patterns (shadowable by a user or local
-  `some`), and an annotated optional ternary keeps its
-  optional context, so a `none` branch is accepted for
-  optional values, optional-returning lambdas, and
-  optional function assignment; native emit, the .gw
-  emitter, and both Wasm backends handle `some(value)`
-  and the optional ternary. Corpus exact on 313 reject,
-  50 ok, and 8 strict cases; emit corpus 153 positive
-  and 42 negative, Wasm positive cases 14 to 15. The
-  emitted collector caches its scratch buffers between
-  collections, radix-sorts block addresses, and sweeps in
-  address order: on the lane measurement (lab VPS under
-  load, nice) the TinyCC seed check of `gwc.gw` went
-  from 150.7/155.3 s to 64.0 s and the cc -O1 check from
-  62.2 s to 48.1 s, emit output byte-identical at the
-  fixed point. Seed refreshed once in this release.
-
 
 ## Contributing
 

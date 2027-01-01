@@ -142,7 +142,7 @@ utuh termasuk startup, milidetik, di VPS lab bersama yang sedang
 berbeban, checksum keluaran diverifikasi sama. Lebih kecil lebih baik;
 tanda - berarti tidak diukur pada beban itu. PHP dan Blood tidak
 terpasang di mesin lab, jadi dilewati. Angka ini belum diukur ulang
-untuk rilis sesudahnya, termasuk 2.0.2 saat ini, jadi kecepatan saat
+untuk rilis sesudahnya, termasuk 2.0.3 saat ini, jadi kecepatan saat
 ini belum terukur dan tidak ada klaim tercepat.
 
 | Beban | gw --release | Go | Python | Node | Rust |
