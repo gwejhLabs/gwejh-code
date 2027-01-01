@@ -1,2 +1,4 @@
 let f: Future[int]? = spawn(fn() -> int { return 1 })
-print(f?.ready())
+let no: Future[int]? = none
+print(f?.wait(5000) ?? false, no?.wait(0) ?? false)
+print(f?.ready() ?? false, no?.ready() ?? false)

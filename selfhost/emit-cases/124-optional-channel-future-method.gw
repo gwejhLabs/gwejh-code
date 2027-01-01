@@ -1,0 +1,47 @@
+// ?. method access on an optional Channel/Future container:
+// none short-circuits to none with arguments unevaluated, a
+// present container wraps the plain result, and an
+// already-optional result (try_recv/recv_timeout) stays flat.
+fn mark() -> int {
+    print("arg evaluated")
+    return 0
+}
+
+let ch = channel[int]()
+ch.send(7)
+ch.send(8)
+let maybe: Channel[int]? = ch
+let no: Channel[int]? = none
+print(maybe?.len() ?? -1, no?.len() ?? -1)
+print(maybe?.recv() ?? -1, no?.recv() ?? -1)
+print(maybe?.try_recv() ?? -1, no?.try_recv() ?? -1)
+print(maybe?.try_recv() ?? -1, maybe?.recv_timeout(0) ?? -1)
+print(no?.recv_timeout(mark()) ?? -1)
+
+let words = channel[str]()
+words.send("hi")
+let maybe_words: Channel[str]? = words
+let no_words: Channel[str]? = none
+print(maybe_words?.recv() ?? "-", no_words?.recv() ?? "-")
+
+let boxed = channel[[int]]()
+boxed.send([1, 2])
+let maybe_boxed: Channel[[int]]? = boxed
+print(maybe_boxed?.len() ?? -1, maybe_boxed?.recv() ?? [])
+
+async fn work(n: int) -> int { return n * n }
+let fut = work(6)
+let maybe_fut: Future[int]? = fut
+let no_fut: Future[int]? = none
+print(maybe_fut?.wait(5000) ?? false, no_fut?.wait(mark()) ?? false)
+print(maybe_fut?.ready() ?? false, no_fut?.ready() ?? false)
+print(maybe?.len(), no?.len(), no_fut?.ready())
+
+let opt_ch = channel[int?]()
+opt_ch.send(5)
+opt_ch.send(none)
+let maybe_opt: Channel[int?]? = opt_ch
+let no_opt: Channel[int?]? = none
+print(maybe_opt?.recv() ?? -1, maybe_opt?.recv() ?? -1, no_opt?.recv() ?? -1)
+print(maybe_opt?.try_recv() ?? -1, no_opt?.try_recv() ?? -1)
+print(no_opt?.recv_timeout(mark()) ?? -1)

@@ -916,8 +916,9 @@ bytes, effects (`needs`/`provide`),
 inheritance/interface/trait records, maps of scalar or
 optional-scalar arrays, maps of optional/result scalars and
 enums, arrays of optionals/results, boxed results of containers,
-optional enum/array/bytes/record values, and `?.` field/method
-access on an optional record. A user-declared function shadows a
+optional enum/array/bytes/record values, `?.` field/method
+access on an optional record, and `?.` method access on an
+optional Channel/Future (wrapped result, void rejected). A user-declared function shadows a
 same-named non-reserved builtin, as in the Rust compiler, and a
 function named like a C keyword (`double`) is emitted under a
 prefixed C name. FFI libraries beyond libc/libm are recorded in

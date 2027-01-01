@@ -678,6 +678,89 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
         return emit_fail("method " + method + " without receiver")
     }
     let base = node_type(node.kids[0], ctx)
+    let opt_parts = split(node_rest(node), " ")
+    if len(opt_parts) > 1 && opt_parts[1] == "optional" &&
+        is_optional_container_type(base) {
+        // ?. on Channel[T]?/Future[T]?: none short-circuits
+        // (arguments unevaluated, like an optional record), a
+        // present container runs the plain method on a bound
+        // receiver variable and wraps the result, flattening
+        // an already-optional one (try_recv/recv_timeout,
+        // recv of an optional element). send/close are void:
+        // the checker rejects them, emit refuses clearly.
+        let inner_base = optional_base(base)
+        let mname = opt_parts[0]
+        let raw_ret = ""
+        if is_future_type(inner_base) {
+            if mname == "ready" || mname == "wait" {
+                raw_ret = "bool"
+            }
+        } else {
+            let elem = inner_type(inner_base)
+            if mname == "recv" {
+                raw_ret = elem
+            } else if mname == "try_recv" ||
+                mname == "recv_timeout" {
+                raw_ret = is_any_optional_type(elem, ctx) ? elem
+                    : opt_type_of(elem)
+            } else if mname == "len" {
+                raw_ret = "int"
+            }
+        }
+        if raw_ret == "" {
+            return emit_fail("optional method ?." + mname +
+                " returning void or unknown on " + base)
+        }
+        let result_ty = is_any_optional_type(raw_ret, ctx)
+            ? raw_ret : opt_type_of(raw_ret)
+        if !supported_type(result_ty, ctx) {
+            return emit_fail("optional method ?." + mname +
+                " type " + result_ty)
+        }
+        collect_signature(ctx, base)
+        collect_signature(ctx, result_ty)
+        let tmp = fresh(ctx, "t")
+        ctx.var_types[tmp] = inner_base
+        let kids: [Node] = [Node{kind: "var",
+            text: "var " + tmp, kids: [], raw: "",
+            pos: node.pos, file: "", source: ""}]
+        for i in range(1, len(node.kids)) {
+            kids = append(kids, node.kids[i])
+        }
+        let inner_node = Node{kind: "method",
+            text: "method " + mname, kids: kids, raw: "",
+            pos: node.pos, file: "", source: ""}
+        let call = emit_method(inner_node, ctx)
+        if (mname == "try_recv" || mname == "recv_timeout") &&
+            is_any_optional_type(inner_type(inner_base), ctx) {
+            // Flatten an optional element: the plain call
+            // would nest (some(none)); the boxed channel
+            // holds a pointer to the element value, so none
+            // covers no channel, empty/timeout, and a sent
+            // none alike. The timeout argument evaluates
+            // only in the present branch.
+            if !is_boxed_channel_type(inner_base) {
+                return emit_fail("optional method ?." + mname +
+                    " on " + base)
+            }
+            let elem = inner_type(inner_base)
+            let box_tmp = fresh(ctx, "box")
+            let raw = mname == "try_recv"
+                ? "gw_chan_try_recv_box(" + tmp + ")"
+                : "gw_chan_recv_timeout_box(" + tmp + ", " +
+                    emit_expr_want(node.kids[1], ctx, "int") + ")"
+            call = "({ void *" + box_tmp + " = " + raw + "; " +
+                box_tmp + " ? (*(" + c_type(elem, ctx) + " *)" +
+                box_tmp + ") : " + none_code(result_ty, ctx) +
+                "; })"
+        }
+        let wrapped = is_any_optional_type(raw_ret, ctx) ? call
+            : wrap_optional_code(result_ty, call, ctx)
+        return "({ " + decl_of(base, tmp, ctx) + " = " +
+            emit_expr_want(node.kids[0], ctx, base) + "; " +
+            tmp + " != NULL ? " + wrapped + " : " +
+            none_code(result_ty, ctx) + "; })"
+    }
     if is_future_type(base) {
         if method == "ready" {
             if len(node.kids) != 1 {

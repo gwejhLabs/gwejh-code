@@ -578,7 +578,7 @@ pub fn check_with_options(
 // instantiations named in types or literals (`Box[int]`) are expanded
 // before each pass. Templates never reach the emitter.
 
-fn split_mangled(name: &str) -> Option<(&str, Vec<Type>)> {
+pub(crate) fn split_mangled(name: &str) -> Option<(&str, Vec<Type>)> {
     let open = name.find('[')?;
     if !name.ends_with(']') {
         return None;
@@ -7374,6 +7374,27 @@ impl<'a> Body<'a, '_> {
                                 ))
                             }
                         };
+                        if wrap_optional && ret == Void {
+                            return Err(Error::new(e.pos, "E212", "optional method call cannot return void"));
+                        }
+                        // ?. on an optional container wraps the
+                        // result like ?. on an optional record;
+                        // an already-optional result stays flat.
+                        let ret = if wrap_optional {
+                            match ret {
+                                // try_recv/recv_timeout of an
+                                // optional element flatten.
+                                Optional(inner)
+                                    if matches!(*inner, Optional(_)) =>
+                                {
+                                    *inner
+                                }
+                                Optional(_) => ret,
+                                _ => Optional(Box::new(ret)),
+                            }
+                        } else {
+                            ret
+                        };
                         self.types
                             .expr
                             .insert((self.current_fn.to_string(), e.pos), ret.clone());
@@ -7431,6 +7452,24 @@ impl<'a> Body<'a, '_> {
                                     format!("Channel has no method '{method}' (methods: send, recv, try_recv, recv_timeout, len, close)"),
                                 ))
                             }
+                        };
+                        if wrap_optional && ret == Void {
+                            return Err(Error::new(e.pos, "E212", "optional method call cannot return void"));
+                        }
+                        let ret = if wrap_optional {
+                            match ret {
+                                // try_recv/recv_timeout of an
+                                // optional element flatten.
+                                Optional(inner)
+                                    if matches!(*inner, Optional(_)) =>
+                                {
+                                    *inner
+                                }
+                                Optional(_) => ret,
+                                _ => Optional(Box::new(ret)),
+                            }
+                        } else {
+                            ret
                         };
                         self.types
                             .expr

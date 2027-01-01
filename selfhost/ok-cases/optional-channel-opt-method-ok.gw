@@ -1,5 +1,10 @@
 fn main() {
-    let v: Channel[int]? = channel[int]()
-    v?.send(1)
-    print(v?.recv())
+    let ch = channel[int]()
+    ch.send(1)
+    let v: Channel[int]? = ch
+    let no: Channel[int]? = none
+    print(v?.len() ?? -1, no?.len() ?? -1)
+    print(v?.recv() ?? -1, no?.recv() ?? -1)
+    print(v?.try_recv() ?? -1, no?.try_recv() ?? -1)
+    print(no?.recv_timeout(0) ?? -1)
 }

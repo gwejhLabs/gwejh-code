@@ -66,7 +66,9 @@
 // (plain or generic), arrays of optionals/results/records, boxed
 // results of containers, optional enum/array/bytes/record values,
 // ?. field and method access on an optional plain or generic
-// record, generic records inside arrays, tuples, maps, and fn
+// record and ?. method access on an optional Channel/Future
+// (result wrapped, already-optional results flat, void
+// rejected like an optional record), generic records inside arrays, tuples, maps, and fn
 // types, nested arrays of plain and generic records, maps of
 // nested/record/generic/function arrays and of functions,
 // recursive generic records (heap pointers, like every generic

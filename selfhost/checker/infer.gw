@@ -855,13 +855,26 @@ fn infer_inner(c: Checker, node: Node) -> str {
                 reject_void(c, ty, node.kids[1].pos)
                 c.err_pos = node.kids[1].pos
                 expect_ty(c, "send", elem, ty)
+                if optional_call {
+                    c.err_pos = node.pos
+                    check_fail(c, "optional method call cannot "
+                        + "return void")
+                }
                 return "void"
             }
             if method == "recv" {
                 if len(node.kids) != 1 {
                     check_fail(c, "recv expects 0 arguments")
                 }
-                return elem
+                if optional_call && elem == "void" {
+                    c.err_pos = node.pos
+                    check_fail(c, "optional method call cannot "
+                        + "return void")
+                }
+                // ?. wraps like an optional record; an
+                // already-optional element stays flat.
+                return optional_call && !is_optional_ty(elem)
+                    ? opt_ty(elem) : elem
             }
             // Non-blocking scheduler surface, mirroring the Rust
             // checker: try_recv/recv_timeout yield none on
@@ -871,7 +884,8 @@ fn infer_inner(c: Checker, node: Node) -> str {
                 if len(node.kids) != 1 {
                     check_fail(c, "try_recv expects 0 arguments")
                 }
-                return opt_ty(elem)
+                return optional_call && is_optional_ty(elem) ? elem
+                    : opt_ty(elem)
             }
             if method == "recv_timeout" {
                 if len(node.kids) != 2 {
@@ -882,15 +896,23 @@ fn infer_inner(c: Checker, node: Node) -> str {
                 reject_void(c, ty, node.kids[1].pos)
                 c.err_pos = node.kids[1].pos
                 expect_ty(c, "recv_timeout", "int", ty)
-                return opt_ty(elem)
+                return optional_call && is_optional_ty(elem) ? elem
+                    : opt_ty(elem)
             }
             if method == "len" {
                 if len(node.kids) != 1 {
                     check_fail(c, "len expects 0 arguments")
                 }
-                return "int"
+                return optional_call ? "int?" : "int"
             }
-            if method == "close" { return "void" }
+            if method == "close" {
+                if optional_call {
+                    c.err_pos = node.pos
+                    check_fail(c, "optional method call cannot "
+                        + "return void")
+                }
+                return "void"
+            }
             check_fail(c, "Channel has no method '" + method +
                 "' (methods: send, recv, try_recv, recv_timeout, " +
                 "len, close)")
@@ -914,7 +936,7 @@ fn infer_inner(c: Checker, node: Node) -> str {
                 if len(node.kids) != 1 {
                     check_fail(c, "ready expects 0 arguments")
                 }
-                return "bool"
+                return optional_call ? "bool?" : "bool"
             }
             if method == "wait" {
                 if len(node.kids) != 2 {
@@ -925,7 +947,7 @@ fn infer_inner(c: Checker, node: Node) -> str {
                 reject_void(c, ty, node.kids[1].pos)
                 c.err_pos = node.kids[1].pos
                 expect_ty(c, "wait", "int", ty)
-                return "bool"
+                return optional_call ? "bool?" : "bool"
             }
             check_fail(c, "Future has no method '" + method +
                 "' (methods: ready, wait; use await for the value)")

@@ -1,0 +1,5 @@
+fn main() {
+    let v: Channel[int]? = channel[int]()
+    v?.send(1)
+    print(1)
+}

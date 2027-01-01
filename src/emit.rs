@@ -1,4 +1,4 @@
-use crate::check::Types;
+use crate::check::{split_mangled, Types};
 use crate::diagnostic::{MapLocations, SourceMap};
 use crate::syntax::*;
 use std::collections::HashMap;
@@ -2432,6 +2432,156 @@ impl<'a> Emitter<'a> {
                     },
                     _ => unreachable!(),
                 };
+                if *optional
+                    && (record.starts_with("Future[")
+                        || record.starts_with("Channel["))
+                {
+                    // ?. on an optional channel/future: none
+                    // short-circuits to none (arguments stay
+                    // unevaluated, like an optional record);
+                    // a present container runs the plain method
+                    // and wraps its result, flattening an
+                    // already-optional one (try_recv and
+                    // recv_timeout, recv of an optional element).
+                    // send/close never reach here: the checker
+                    // rejects a void optional method call.
+                    let value = self.stage(object);
+                    let inner = match self.ty(e) {
+                        Type::Optional(inner) => (**inner).clone(),
+                        _ => unreachable!(),
+                    };
+                    let elem0 = split_mangled(&record)
+                        .map(|(_, args)| args[0].clone())
+                        .unwrap_or_else(|| inner.clone());
+                    if method == "recv"
+                        && matches!(elem0, Type::Optional(_))
+                    {
+                        // Flattened result, no argument: a plain
+                        // ternary, no result block.
+                        let receiver = self.fresh();
+                        self.line(format!(
+                            "gc_rec {receiver} = {value}.len > 0 ? ((gc_rec *){value}.data)[0] : 0;"
+                        ));
+                        let pos = self.locations.packed(e.pos);
+                        return format!(
+                            "({value}.len > 0 ? gc_channel_recv({receiver}, {pos}).a : gc_opt_none({}, {}))",
+                            tag_of(&inner),
+                            aux_of(&inner)
+                        );
+                    }
+                    let result = self.fresh();
+                    self.line(format!(
+                        "gc_arr {result} = gc_opt_none({}, {});",
+                        tag_of(&inner),
+                        aux_of(&inner)
+                    ));
+                    self.open(format!("if ({value}.len > 0)"));
+                    let receiver = self.fresh();
+                    self.line(format!(
+                        "gc_rec {receiver} = ((gc_rec *){value}.data)[0];"
+                    ));
+                    let pos = self.locations.packed(e.pos);
+                    // The element type, distinct from `inner`
+                    // when the result flattened (recv/try_recv
+                    // of an optional element: the result is the
+                    // element type itself).
+                    let elem = split_mangled(&record)
+                        .map(|(_, args)| args[0].clone())
+                        .unwrap_or_else(|| inner.clone());
+                    let (raw, raw_optional) =
+                        if record.starts_with("Future[") {
+                            match method.as_str() {
+                                "ready" => (
+                                    format!("gc_future_ready({receiver})"),
+                                    false,
+                                ),
+                                _ => {
+                                    let timeout = self.stage(&args[0]);
+                                    (
+                                        format!(
+                                            "gc_future_wait({receiver}, {timeout})"
+                                        ),
+                                        false,
+                                    )
+                                }
+                            }
+                        } else {
+                            match method.as_str() {
+                                "len" => (
+                                    format!("gc_channel_len({receiver})"),
+                                    false,
+                                ),
+                                "recv" => (
+                                    format!(
+                                        "gc_channel_recv({receiver}, {pos}).{}",
+                                        slot_member(&elem)
+                                    ),
+                                    matches!(elem, Type::Optional(_)),
+                                ),
+                                "try_recv" | "recv_timeout" => {
+                                    let slot = self.fresh();
+                                    let got = self.fresh();
+                                    self.line(format!("gc_slot {slot};"));
+                                    if method == "try_recv" {
+                                        self.line(format!(
+                                            "gc_bool {got} = gc_channel_try_recv({receiver}, &{slot});"
+                                        ));
+                                    } else {
+                                        let timeout =
+                                            self.stage(&args[0]);
+                                        let state = self.fresh();
+                                        self.line(format!(
+                                            "gc_int {state} = gc_channel_recv_timeout({receiver}, {timeout}, &{slot});"
+                                        ));
+                                        self.line(format!(
+                                            "if ({state} < 0) {{ gc_slot gw_err; gw_err.s = gc_string(\"recv on closed channel\", 22); gc_throw(gw_err, GC_STR, 0, {pos}); }}"
+                                        ));
+                                        self.line(format!(
+                                            "gc_bool {got} = {state} == 1;"
+                                        ));
+                                    }
+                                    let item_value = self.fresh();
+                                    self.line(format!(
+                                        "{} {item_value} = {slot}.{};",
+                                        c_type(&elem),
+                                        channel_member(&elem)
+                                    ));
+                                    if matches!(elem, Type::Optional(_)) {
+                                        // Flatten: empty/timeout and
+                                        // a sent none are both none.
+                                        (
+                                            format!(
+                                                "({got} ? {item_value} : gc_opt_none({}, {}))",
+                                                tag_of(&inner),
+                                                aux_of(&inner)
+                                            ),
+                                            true,
+                                        )
+                                    } else {
+                                        (
+                                            format!(
+                                                "({got} ? gc_opt_some(&{item_value}, {}, {}) : gc_opt_none({}, {}))",
+                                                channel_tag(&elem),
+                                                aux_of(&elem),
+                                                channel_tag(&elem),
+                                                aux_of(&elem)
+                                            ),
+                                            true,
+                                        )
+                                    }
+                                }
+                                _ => unreachable!(),
+                            }
+                        };
+                    let wrapped = if raw_optional {
+                        raw
+                    } else {
+                        self.wrap_optional(raw, &inner)
+                    };
+                    self.line(format!("{result} = {wrapped};"));
+                    self.close();
+                    return result;
+                }
                 if record.starts_with("Future[") {
                     let future = self.stage(object);
                     return match method.as_str() {

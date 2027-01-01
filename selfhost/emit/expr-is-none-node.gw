@@ -345,6 +345,22 @@ fn node_type_inner(node: Node, ctx: EmitCtx) -> str {
             return opt_type_of(subst_type(sig_ret(sig),
                 inferred.subst))
         }
+        if len(split(node_rest(node), " ")) > 1 &&
+            is_optional_container_type(base) {
+            let inner_base = optional_base(base)
+            if is_future_type(inner_base) {
+                return mname == "ready" || mname == "wait"
+                    ? "bool?" : ""
+            }
+            let elem = inner_type(inner_base)
+            if mname == "recv" || mname == "try_recv" ||
+                mname == "recv_timeout" {
+                return is_any_optional_type(elem, ctx) ? elem
+                    : opt_type_of(elem)
+            }
+            if mname == "len" { return "int?" }
+            return ""
+        }
         let key = base + "." + mname
         if is_object_type(base, ctx) {
             let owner = method_decl_owner(base, mname, ctx)

@@ -191,6 +191,15 @@ fn is_channel_type(ty: str) -> bool {
         len(ty) > 9
 }
 
+// Channel[T]? / Future[T]? receiver of a ?. method call: the
+// optional container rides as a NULL-able pointer, like an
+// optional record.
+fn is_optional_container_type(ty: str) -> bool {
+    return ends_with(ty, "?") &&
+        (is_channel_type(optional_base(ty)) ||
+         is_future_type(optional_base(ty)))
+}
+
 fn is_boxed_future_type(ty: str) -> bool {
     if !is_future_type(ty) { return false }
     let inner = inner_type(ty)

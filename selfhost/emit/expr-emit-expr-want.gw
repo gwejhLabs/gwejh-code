@@ -1108,7 +1108,9 @@ fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
         }
         if len(node.kids) > 0 &&
             (is_channel_type(node_type(node.kids[0], ctx)) ||
-             is_future_type(node_type(node.kids[0], ctx))) {
+             is_future_type(node_type(node.kids[0], ctx)) ||
+             is_optional_container_type(
+                node_type(node.kids[0], ctx))) {
             return emit_method(node, ctx)
         }
         let rt = node_type(node.kids[0], ctx)
