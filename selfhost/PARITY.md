@@ -1,5 +1,48 @@
 # Self-hosting parity inventory
 
+Measured 2027-01-01 on the 1.9.7 tree (the 1.9.6 release
+0722e77 plus checker unknown-return lane 0c410e2
+cherry-picked as 6099dab, resolving its duplicate
+check_recursive_returns against the 1.9.6 checker-parity
+copy -- the lane implementation, with the synthetic
+main and imported-module order, replaces it -- and
+renaming its two cases that collided with 1.9.6 names so
+both variants stay, and the integration commit
+e41e320): the release suites pass on the merged tree,
+run one at a time. cargo check passes and cargo test
+passes 161 tests; the release gw and the seed-built gwc
+both report 1.9.7. sh selfhost/check.sh passes (lexer,
+parser 167 files byte-identical to gw ast, checker 478
+cases, emit corpus 152 positive and 42 negative,
+emitter fixed point 3,158,858 bytes); its first run
+failed on the duplicate check_recursive_returns above,
+fixed before the rerun. sh selfhost/check-wasm.sh
+passes (14 positive cases match gw wasm byte for byte,
+59 superset cases match gw run, 2 host-throw cases
+caught in-module, 1 std stub case, 6 host
+exit/assert/int/float cases, 1 https stub case, 1
+record-callback host case, 3 atexit host cases, 2
+negative cases rejected clearly). sh
+selfhost/check-driver.sh passes (29 cases).
+GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh
+measures all 49 examples: emitter pass=49 reject=0
+wrong=0 skip=0, checker agree=49 disagree=0. sh
+selfhost/check-gwc.sh reaches the unified gwc fixed
+point (6,586,519 bytes). sh selfhost/check-tools.sh
+passes (fmt/pkg/bindgen corpora, LSP diagnostics
+313/313); its LSP document count is now taken from the
+cases corpus itself instead of the hard-coded 235,
+which was already stale. The seed was refreshed once
+from the merged tree through the Rust stage-0 route;
+its provenance commit is e41e320, seed C is 6,586,519
+bytes, 1,028,047 gzipped, and the candidate re-emits
+itself byte-identically. make seed builds the embedded
+gwc (5,172,449 bytes, reports 1.9.7) and sh
+selfhost/check-payload.sh ./gwc passes. make seed-check,
+sh selfhost/check-seed-xplat.sh, and make
+seed-no-cc-check all pass. Suites not rerun for this
+release keep their earlier measurements below.
+
 Measured 2027-01-01 on the 1.9.6 tree (the 1.9.5 release
 2a9f409 plus checker parity 07b5b0f and a7017d0, Wasm
 extern callbacks 80aaa89 and record callbacks 273ca84,
