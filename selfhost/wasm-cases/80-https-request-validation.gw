@@ -1,0 +1,29 @@
+// Direct https_request validation: the native
+// gc_https_request scheme and host checks run before any
+// network use, so the Wasm stub answers them byte for
+// byte instead of the generic stub err. Only a request
+// that passes both reaches the stub (host/https-stub.gw).
+// The host ends at the first slash, colon, or NUL (the C
+// string crossing) and must be 1..255 bytes, counted in
+// bytes, not codepoints. Superset case: gw wasm refuses
+// https_request, so check-wasm.sh compares against gw
+// run; prints are single-argument, and no line here
+// touches a network natively.
+import "std:https"
+print(https_request("GET", "http://example.com", "", "", 1000, 100))
+print(https_request("GET", "", "", "", 1000, 100))
+print(https_request("GET", "HTTPS://example.com", "", "", 1000, 100))
+print(https_request("GET", "https:/\0/example.com", "", "", 1000, 100))
+print(https_request("GET", "https://", "", "", 1000, 100))
+print(https_request("GET", "https:///path", "", "", 1000, 100))
+print(https_request("GET", "https://:443/", "", "", 1000, 100))
+print(https_request("GET", "https://\0x", "", "", 1000, 100))
+let long_host = "https://"
+let i = 0
+while i < 256 { long_host += "a"; i += 1 }
+print(https_request("GET", long_host, "", "", 1000, 100))
+let wide_host = "https://"
+i = 0
+while i < 128 { wide_host += "é"; i += 1 }
+print(https_request("GET", wide_host, "", "", 1000, 100))
+print(https_get("https:///path", 1000, 100))

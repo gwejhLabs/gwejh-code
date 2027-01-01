@@ -39,7 +39,8 @@
 # text builtins and Json family inlined as declarations,
 # std:task and std:db inlined verbatim (db over the fs
 # host and env.write_file_atomic), std:https/std:ai
-# validation in front of the https stub, std:ws
+# validation in front of the https stub plus the direct
+# https_request scheme/host validation inside it, std:ws
 # serve+client over the tcp host with inlined
 # base64/sha1, length-prefixed NUL str values with C
 # boundary truncation, extern records by value flattened
@@ -113,7 +114,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread 56-int-str-ptr-print 57-float-str 58-future-channel-print 59-std-time-uuid 60-std-base32-jsonpath 61-std-https 62-generic-nested 63-json-text 64-std-task-db 65-std-ai-https 66-std-ws 67-nul-string 68-extern-record 69-json-nested-bare 70-extern-record-generic 71-extern-record-inherited 72-extern-callback 73-extern-callback-atexit 78-generic-effects-ownership 79-lambda-optional-return"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread 56-int-str-ptr-print 57-float-str 58-future-channel-print 59-std-time-uuid 60-std-base32-jsonpath 61-std-https 62-generic-nested 63-json-text 64-std-task-db 65-std-ai-https 66-std-ws 67-nul-string 68-extern-record 69-json-nested-bare 70-extern-record-generic 71-extern-record-inherited 72-extern-callback 73-extern-callback-atexit 78-generic-effects-ownership 79-lambda-optional-return 80-https-request-validation"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.

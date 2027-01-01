@@ -202,6 +202,30 @@ fn wasm_prelude_misc_source() -> str {
         "\n" +
         "fn https_request(method: str, url: str, headers: str,\n" +
         "body: str, timeout_ms: int, max_bytes: int) -> str! {\n" +
+        "    // The native gc_https_request validation that runs\n" +
+        "    // before any network use, byte for byte: the scheme\n" +
+        "    // must be https:// and the host (up to the first\n" +
+        "    // '/', ':' or NUL, as the C string crossing sees it)\n" +
+        "    // must be 1..255 bytes. Only a request that passes\n" +
+        "    // both answers the stub err. Direct callers reach\n" +
+        "    // this without the std:https timeout/max_bytes\n" +
+        "    // checks, exactly as natively.\n" +
+        "    let data = bytes(url)\n" +
+        "    if len(data) < 8 ||\n" +
+        "        substr(url, 0, 8) != \"https://\" {\n" +
+        "        return err(\"url must start with https://\")\n" +
+        "    }\n" +
+        "    let host_len = 0\n" +
+        "    let i = 8\n" +
+        "    while i < len(data) {\n" +
+        "        let b = data[i]\n" +
+        "        if b == 47 || b == 58 || b == 0 { break }\n" +
+        "        host_len += 1\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    if host_len == 0 || host_len >= 256 {\n" +
+        "        return err(\"bad host in url\")\n" +
+        "    }\n" +
         "    return err(\"https is not available in the Wasm host\")\n" +
         "}\n" +
         "\n"
