@@ -139,6 +139,38 @@ fn async_helpers() -> str {
         "    while (!f->done)\n" +
         "        pthread_cond_wait(&f->cond, &f->mutex);\n" +
         "    pthread_mutex_unlock(&f->mutex);\n}\n"
+    // Every spawn/async thread goes through this trampoline:
+    // the worker is counted before pthread_create and uncounted
+    // after the thread body returns, which is after
+    // gw_future_finish publishes the result, so collection is
+    // refused only while a worker actually runs (see
+    // gw_gc_worker_start in gc_runtime) and resumes between
+    // workers instead of dying at the first spawn. The worker
+    // mark comes first in the trampoline: free(task) notes the
+    // calling thread, and an unmarked worker would be taken for
+    // a foreign thread and disable collection for good.
+    out = out + "typedef struct { void *(*fn)(void *); " +
+        "void *arg; } GwSpawnTask;\n" +
+        "static void *gw_spawn_trampoline(void *p) {\n" +
+        "    gw_gc_worker_enter();\n" +
+        "    GwSpawnTask *task = (GwSpawnTask *)p;\n" +
+        "    void *(*fn)(void *) = task->fn;\n" +
+        "    void *arg = task->arg;\n" +
+        "    free(task);\n" +
+        "    void *result = fn(arg);\n" +
+        "    gw_gc_worker_done();\n" +
+        "    return result;\n}\n" +
+        "static __attribute__((unused)) int " +
+        "gw_gc_spawn_thread(pthread_t *thread, " +
+        "void *(*fn)(void *), void *arg) {\n" +
+        "    GwSpawnTask *task = (GwSpawnTask *)" +
+        "malloc(sizeof(GwSpawnTask));\n" +
+        "    task->fn = fn; task->arg = arg;\n" +
+        "    gw_gc_worker_start();\n" +
+        "    int rc = pthread_create(thread, NULL, " +
+        "gw_spawn_trampoline, task);\n" +
+        "    if (rc != 0) gw_gc_worker_done();\n" +
+        "    return rc;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_await_i(GwFutureI *f) {\n" +
         "    if (!f) { fflush(stdout); fprintf(stderr, " +
         "\"await of completed future\\n\"); exit(1); }\n" +
@@ -363,12 +395,19 @@ fn gc_runtime() -> str {
         "   stack (from the generated main frame), the data segment, and",
         "   the registers captured by setjmp; heap blocks are scanned",
         "   word by word, so interior pointers also retain their block.",
-        "   False retention is possible and harmless. Collection is",
-        "   disabled once a thread has been spawned or a foreign FFI",
-        "   thread has entered through a callback (other stacks are",
-        "   not scanned), so such programs allocate without collecting.",
-        "   The allocator itself is mutex-guarded once a thread",
-        "   has been spawned, a foreign thread has entered, or the",
+        "   False retention is possible and harmless. Collection",
+        "   runs only on the main thread while no counted spawn/async",
+        "   worker is running and no foreign FFI thread has ever",
+        "   entered through a callback (other stacks are not",
+        "   scanned): a worker is counted before pthread_create and",
+        "   uncounted after it publishes its future result, so a",
+        "   finished future does not block collection until awaited",
+        "   and a long-lived program that spawns, awaits, and",
+        "   repeats keeps collecting between workers. A foreign",
+        "   thread is not counted and may return with pointers only",
+        "   on its stack, so it disables collection for good. The",
+        "   allocator itself is mutex-guarded once a thread has been",
+        "   spawned, a foreign thread has entered, or the",
         "   first extern call has been made (before that call no",
         "   foreign thread can exist, so the main thread allocates",
         "   without the mutex; the transition can only happen while",
@@ -392,30 +431,85 @@ fn gc_runtime() -> str {
         "static size_t gw_gc_seq = 0;",
         "static int gw_gc_threshold_explicit = 0;",
         "static void *gw_gc_stack_base = NULL;",
-        "static volatile int gw_gc_threads = 0;",
+        "static volatile int gw_gc_workers_active = 0;",
+        "static volatile int gw_gc_foreign_active = 0;",
+        "static volatile int gw_gc_spawn_seen = 0;",
         "static volatile int gw_gc_extern_seen = 0;",
         "static pthread_mutex_t gw_gc_mutex =",
         "    PTHREAD_MUTEX_INITIALIZER;",
         "static pthread_t gw_gc_main_tid;",
         "static int gw_gc_main_ready = 0;",
-        "/* Only the main thread's stack is a root region, so a",
-        "   spawned or foreign thread disables collection for good",
-        "   once it is noted. Spawn sites note before pthread_create;",
-        "   FFI callback trampolines and the allocator entry points",
-        "   note a foreign thread before it runs user code or",
-        "   allocates, which is the earliest point this runtime can",
-        "   see it. */",
+        "static pthread_key_t gw_gc_worker_key;",
+        "static pthread_once_t gw_gc_worker_once =",
+        "    PTHREAD_ONCE_INIT;",
+        "/* Only the main thread's stack is a root region, so",
+        "   collection is refused while a counted spawn/async worker",
+        "   runs and for good once a foreign thread is noted. Spawn",
+        "   sites count the worker before pthread_create (through",
+        "   gw_gc_spawn_thread) and the worker uncounts itself after",
+        "   publishing its result; FFI callback trampolines and the",
+        "   allocator entry points note a foreign thread before it",
+        "   runs user code or allocates, which is the earliest point",
+        "   this runtime can see it. A counted worker marks itself",
+        "   in a pthread-key slot (not _Thread_local: the embedded",
+        "   TinyCC cannot link TLS relocations) so its own",
+        "   allocations and extern calls are not mistaken for a",
+        "   foreign thread. */",
         "static int gw_gc_is_main(void) {",
         "    return !gw_gc_main_ready ||",
         "        pthread_equal(pthread_self(), gw_gc_main_tid);",
         "}",
-        "static void gw_gc_disable_collect(void) {",
-        "    pthread_mutex_lock(&gw_gc_mutex);",
-        "    gw_gc_threads = 1;",
-        "    pthread_mutex_unlock(&gw_gc_mutex);",
+        "static void gw_gc_worker_key_init(void) {",
+        "    pthread_key_create(&gw_gc_worker_key, NULL);",
+        "}",
+        "static int gw_gc_is_worker(void) {",
+        "    if (gw_gc_is_main()) return 0;",
+        "    pthread_once(&gw_gc_worker_once,",
+        "                 gw_gc_worker_key_init);",
+        "    return pthread_getspecific(gw_gc_worker_key) != NULL;",
+        "}",
+        "static void gw_gc_worker_enter(void) {",
+        "    pthread_once(&gw_gc_worker_once,",
+        "                 gw_gc_worker_key_init);",
+        "    pthread_setspecific(gw_gc_worker_key, (void *)1);",
+        "}",
+        "/* Caller holds gw_gc_mutex. */",
+        "static void gw_gc_note_foreign_locked(void) {",
+        "    if (!gw_gc_is_main() && !gw_gc_is_worker())",
+        "        gw_gc_foreign_active = 1;",
         "}",
         "static void gw_gc_note_thread(void) {",
-        "    if (!gw_gc_is_main()) gw_gc_disable_collect();",
+        "    if (gw_gc_is_main() || gw_gc_is_worker()) return;",
+        "    pthread_mutex_lock(&gw_gc_mutex);",
+        "    gw_gc_foreign_active = 1;",
+        "    pthread_mutex_unlock(&gw_gc_mutex);",
+        "}",
+        "/* Count a worker before pthread_create; the trampoline in",
+        "   async_helpers uncounts it after the thread body returns,",
+        "   which is after gw_future_finish publishes the result, so",
+        "   collection can then root the result through the future",
+        "   the program still holds. spawn_seen latches the locked",
+        "   allocation path for good: without atomic builtins (the",
+        "   TinyCC payload has none) the lock-free path cannot safely",
+        "   resume racing a worker's last writes, so only collection",
+        "   resumes, not lock-free allocation. */",
+        "static void gw_gc_worker_start(void) {",
+        "    pthread_mutex_lock(&gw_gc_mutex);",
+        "    gw_gc_note_foreign_locked();",
+        "    gw_gc_spawn_seen = 1;",
+        "    gw_gc_workers_active++;",
+        "    pthread_mutex_unlock(&gw_gc_mutex);",
+        "}",
+        "static void gw_gc_worker_done(void) {",
+        "    pthread_mutex_lock(&gw_gc_mutex);",
+        "    if (gw_gc_workers_active > 0) gw_gc_workers_active--;",
+        "    pthread_mutex_unlock(&gw_gc_mutex);",
+        "}",
+        "/* Caller holds gw_gc_mutex, or proved the single-thread",
+        "   fast path in gw_gc_malloc below. */",
+        "static int gw_gc_can_collect_locked(void) {",
+        "    return !gw_gc_workers_active &&",
+        "        !gw_gc_foreign_active && gw_gc_is_main();",
         "}",
         "/* First extern call: from here a foreign thread may exist",
         "   and allocate through a callback at any time, so the",
@@ -424,7 +518,7 @@ fn gc_runtime() -> str {
         "static __attribute__((unused)) void gw_gc_note_extern(void) {",
         "    if (gw_gc_extern_seen) return;",
         "    pthread_mutex_lock(&gw_gc_mutex);",
-        "    if (!gw_gc_is_main()) gw_gc_threads = 1;",
+        "    gw_gc_note_foreign_locked();",
         "    gw_gc_extern_seen = 1;",
         "    pthread_mutex_unlock(&gw_gc_mutex);",
         "}",
@@ -774,19 +868,19 @@ fn gc_runtime() -> str {
         "static void gw_gc_collect(void) {",
         "    gw_gc_note_thread();",
         "    pthread_mutex_lock(&gw_gc_mutex);",
-        "    if (gw_gc_stack_base && !gw_gc_threads &&",
-        "        gw_gc_is_main())",
+        "    if (gw_gc_stack_base && gw_gc_can_collect_locked())",
         "        gw_gc_collect_locked();",
         "    pthread_mutex_unlock(&gw_gc_mutex);",
         "}",
         "/* Caller holds gw_gc_mutex, or proved the single-thread",
         "   fast path in gw_gc_malloc below. */",
         "static void *gw_gc_malloc_inner(size_t n) {",
-        "    if (gw_gc_stack_base && !gw_gc_threads &&",
+        "    if (gw_gc_stack_base && gw_gc_can_collect_locked() &&",
         "        gw_gc_live_bytes > gw_gc_next_collect)",
         "        gw_gc_collect_locked();",
         "    GwGcBlock *b = (GwGcBlock *)malloc(sizeof(GwGcBlock) + n);",
-        "    if (!b && gw_gc_stack_base && !gw_gc_threads) {",
+        "    if (!b && gw_gc_stack_base &&",
+        "        gw_gc_can_collect_locked()) {",
         "        gw_gc_collect_locked();",
         "        b = (GwGcBlock *)malloc(sizeof(GwGcBlock) + n);",
         "    }",
@@ -805,16 +899,19 @@ fn gc_runtime() -> str {
         "}",
         "static void *gw_gc_malloc(size_t n) {",
         "    if (!n) n = 1;",
-        "    /* Fast path: main thread, no spawn, no foreign thread,",
-        "       and no extern call yet, so no other thread can",
-        "       allocate; skip the mutex. Over the collect",
-        "       threshold the locked path runs the collector. */",
-        "    if (!gw_gc_extern_seen && !gw_gc_threads &&",
+        "    /* Fast path: main thread, no spawn yet, no foreign",
+        "       thread, and no extern call yet, so no other thread",
+        "       can allocate; skip the mutex. Over the collect",
+        "       threshold the locked path runs the collector. After",
+        "       the first spawn this path stays latched off (see",
+        "       gw_gc_worker_start); collection still resumes. */",
+        "    if (!gw_gc_extern_seen && !gw_gc_spawn_seen &&",
+        "        !gw_gc_foreign_active &&",
         "        gw_gc_is_main() &&",
         "        gw_gc_live_bytes <= gw_gc_next_collect)",
         "        return gw_gc_malloc_inner(n);",
         "    pthread_mutex_lock(&gw_gc_mutex);",
-        "    if (!gw_gc_is_main()) gw_gc_threads = 1;",
+        "    gw_gc_note_foreign_locked();",
         "    void *p = gw_gc_malloc_inner(n);",
         "    pthread_mutex_unlock(&gw_gc_mutex);",
         "    return p;",

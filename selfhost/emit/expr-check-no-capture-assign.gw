@@ -116,8 +116,7 @@ fn emit_spawn_value(node: Node, ctx: EmitCtx) -> str {
             ")); gw_future_init(future); " + task_ty +
             " *task = malloc(sizeof(" + task_ty +
             ")); task->future = future; task->cb = cb; " +
-            "gw_gc_disable_collect(); " +
-            "if (pthread_create(&future->thread, NULL, " +
+            "if (gw_gc_spawn_thread(&future->thread, " +
             "gw_thread_value_" + suffix +
             ", task) != 0) { " +
             "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
@@ -284,8 +283,7 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
                 code = code + "task->" + name + " = " + name + "; "
             }
         }
-        code = code + "gw_gc_disable_collect(); " +
-            "if (pthread_create(&future->thread, NULL, " +
+        code = code + "if (gw_gc_spawn_thread(&future->thread, " +
             "gw_thread_" + inst + ", task) != 0) { " +
             "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
             "return future; }\n"
@@ -348,8 +346,8 @@ fn emit_spawn(node: Node, ctx: EmitCtx) -> str {
             substr(c_type(future_ty, ctx), 0, len(c_type(future_ty, ctx)) - 2) +
             ")); gw_future_init(future); " + task_ty +
             " *task = malloc(sizeof(" + task_ty +
-            ")); task->future = future; gw_gc_disable_collect(); " +
-            "if (pthread_create(&future->thread, NULL, " +
+            ")); task->future = future; " +
+            "if (gw_gc_spawn_thread(&future->thread, " +
             "gw_thread_fn_" + target + ", task) != 0) { " +
             "fprintf(stderr, \"spawn failed\\n\"); exit(1); } " +
             "return future; }\n"

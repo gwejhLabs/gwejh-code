@@ -47,18 +47,19 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // GC/arena builtins over the mark-sweep runtime above.
     // arena_used is the tracked heap bytes (live plus not yet
     // collected garbage); gc_collect returns bytes freed, or -1
-    // once a thread has been spawned or a foreign FFI thread
-    // has entered (other stacks are not
-    // scanned, so collection stays disabled, as for the
-    // automatic collector); gc_stats is [objects, live bytes,
+    // while a spawn/async worker runs or once a foreign FFI
+    // thread has entered (other stacks are not scanned, so
+    // collection is refused then, as for the automatic
+    // collector, and resumes once workers finish);
+    // gc_stats is [objects, live bytes,
     // garbage bytes, blocks] from the last collection's marks,
     // where every allocation is its own block here, unlike the
     // native arena chunks, so the numbers are not the native
     // ones. arena_mark/arena_reset free every block allocated
     // after the mark by sequence number, so a collection in
     // between does not lose the boundary; resetting spends
-    // that mark and every newer one, and refuses once threads
-    // have been spawned or a foreign thread has entered, like
+    // that mark and every newer one, and refuses while a
+    // worker runs or once a foreign thread has entered, like
     // the native worker refusal, and while a callback closure
     // is claimed or pinned in a trampoline pool (it has escaped
     // to foreign code and may be entered after the reset).
@@ -76,7 +77,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "gw_gc_collect_builtin(void) {\n" +
         "    gw_gc_note_thread();\n" +
         "    pthread_mutex_lock(&gw_gc_mutex);\n" +
-        "    if (gw_gc_threads || !gw_gc_is_main()) {\n" +
+        "    if (!gw_gc_can_collect_locked()) {\n" +
         "        pthread_mutex_unlock(&gw_gc_mutex);\n" +
         "        return -1;\n" +
         "    }\n" +
@@ -131,7 +132,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "gw_arena_reset(long long id) {\n" +
         "    gw_gc_note_thread();\n" +
         "    pthread_mutex_lock(&gw_gc_mutex);\n" +
-        "    if (gw_gc_threads || !gw_gc_is_main() ||\n" +
+        "    if (!gw_gc_can_collect_locked() ||\n" +
         "        gw_cb_any_claimed()) {\n" +
         "        pthread_mutex_unlock(&gw_gc_mutex);\n" +
         "        return 0;\n" +

@@ -947,7 +947,8 @@ is refused with a clear `error: emit subset:` message.
 
 The generated C carries its own runtime: a conservative
 mark-sweep garbage collector (stack, data segment, and register
-roots; collection disabled once a thread has spawned), because
+roots; collection refused only while a spawn/async worker runs
+or after a foreign FFI thread has entered), because
 string building otherwise leaks every intermediate concat and a
 compiler-sized program exhausts memory. Strings are
 `const char *` with length-prefixed NUL semantics: a NUL

@@ -24,7 +24,9 @@
 # through every alias form, function values printed bare as
 # <fn> and inside containers as a decimal closure address
 # (asserted through portable identity facts, since the value
-# is process-specific), a generic record returned from FFI,
+# is process-specific), collection resuming after spawn/async
+# workers finish while refusing during one
+# (122-gc-after-spawn.gw), a generic record returned from FFI,
 # float match, throw/catch of any supported payload type
 # (boxed included), generic tuple/fn-type/
 # method-type/default/optional-record patterns, maps of optional

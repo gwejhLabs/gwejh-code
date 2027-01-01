@@ -1,0 +1,61 @@
+// Collection refuses only while a spawn/async worker runs and
+// resumes once workers finish, like native: a finished future
+// does not block gc_collect until awaited, arena_reset works
+// again after await, and a long spawn/await loop keeps its
+// heap bounded instead of leaking every intermediate. Only a
+// foreign FFI thread disables collection for good
+// (112-ffi-foreign-thread.gw). Byte counts are
+// implementation-defined, so only portable facts are asserted.
+record Node { value: int, next: Node? }
+fn make_chain(n: int) -> Node {
+    let head = Node{value: 0, next: none}
+    for i in range(1, n) { head = Node{value: i, next: head} }
+    return head
+}
+async fn work(n: int) -> int {
+    let total = 0
+    for i in range(200) { total += len("junk-" + str(i)) }
+    return n + total
+}
+fn job() -> int { return 7 }
+let keep = make_chain(100)
+print("before", gc_collect() >= 0)
+let slow = spawn(fn() -> int { sleep_ms(300); return 1 })
+print("during", gc_collect())
+print("awaited", await slow, gc_collect() >= 0)
+let fast = spawn(fn() -> int { sleep_ms(50); return 2 })
+let slower = spawn(fn() -> int { sleep_ms(400); return 3 })
+print("one-done", await fast, gc_collect())
+print("both-done", await slower, gc_collect() >= 0)
+print("async", await work(1), gc_collect() >= 0)
+print("named", await spawn(job), gc_collect() >= 0)
+let stored = fn() -> int { return 9 }
+print("stored", await spawn(stored), gc_collect() >= 0)
+let nested = spawn(fn() -> int {
+    return await spawn(fn() -> int { return 11 })
+})
+print("nested", await nested, gc_collect() >= 0)
+let pending = spawn(fn() -> str { return "hasil-" + str(42) })
+print("waited", pending.wait(2000), gc_collect() >= 0, await pending)
+let words = channel[str]()
+let producer = spawn(fn() -> int {
+    words.send("queued-" + str(7))
+    return 5
+})
+print("producer", await producer, gc_collect() >= 0, words.recv())
+let mark = arena_mark()
+let tmp = "x" + str(12345)
+print("reset", len(tmp), arena_reset(mark), arena_reset(mark))
+for round in range(30) {
+    let v = await spawn(fn() -> int { return round })
+    let junk = ""
+    for i in range(2000) { junk = "pad-" + str(i) + "-" + str(round) }
+    if v != round || len(junk) == 0 { print("bad", round) }
+}
+print("loop", gc_collect() >= 0, arena_used() < 4194304)
+let total = 0
+let cur: Node? = keep
+while !is_none(cur) {
+    if let node = cur { total += node.value; cur = node.next }
+}
+print("keep", total, keep.value)

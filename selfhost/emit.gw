@@ -99,11 +99,13 @@
 // <fn>; inside a container, optional, or result it prints its
 // closure address as a decimal integer, like native (the value
 // is process-specific on both sides, the identity is not: one
-// closure keeps one number, distinct closures differ). After a
-// thread has been spawned, gc_collect
+// closure keeps one number, distinct closures differ). While a
+// spawn/async worker runs, gc_collect
 // returns -1 and arena_reset refuses, because the emitted heap
-// cannot scan other threads' stacks. See the reject/ and
-// reject-invalid/ case folders for the exact boundary.
+// cannot scan other threads' stacks; both resume once workers
+// finish (a finished future does not block collection), and
+// only a foreign FFI thread disables them for good. See the
+// reject/ and reject-invalid/ case folders for the boundary.
 //
 // Proof: sh selfhost/check-emit.sh compiles the emitted C with
 // cc (linking -lm plus any gw-link markers) and compares output
