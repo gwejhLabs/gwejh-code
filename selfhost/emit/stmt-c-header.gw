@@ -531,12 +531,21 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // for a string buffer the emitter proved has no other
     // alias (see grow_str_candidates): a bare str has no
     // per-value length, so extending it in place is sound
-    // only for that one owned variable. A candidate with
-    // a companion GwStrGrow local (see grow_concat_code)
-    // keeps len/cap/reg beside the variable instead, so
-    // its builder loop pays no registry lookup at all;
-    // gw_concat_grow below is its slow path.
-    out = out + "typedef struct { void *ptr; long long cap; long long tip; long long owner; } GwGrow;\n" +
+    // only for that one owned variable. A loop builder
+    // with a companion GwStrGrow local (see
+    // grow_concat_code) keeps len/cap/reg beside the
+    // variable instead, so its builder loop pays no
+    // registry lookup at all; gw_concat_grow below is
+    // its slow path and gw_concat_piece its out-of-loop
+    // step. The one-call helpers are noinline where the
+    // compiler supports it: a straight-line builder can
+    // have thousands of sites, and inlining the helper
+    // at each would move the bloat from the C text into
+    // the binary and the cc run.
+    out = out + "#if defined(__GNUC__) && !defined(__TINYC__)\n" +
+        "#define gw_noinline __attribute__((noinline))\n" +
+        "#else\n#define gw_noinline\n#endif\n" +
+        "typedef struct { void *ptr; long long cap; long long tip; long long owner; } GwGrow;\n" +
         "static GwGrow *volatile gw_grows = NULL;\n" +
         "static size_t gw_grows_cap = 0;\n" +
         "static size_t gw_grows_used = 0;\n" +
@@ -614,7 +623,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    if (gw_str_registered_len(a) >= 0 || gw_str_registered_len(b) >= 0)\n" +
         "        return gw_str_register(out, la + lb);\n" +
         "    return out;\n}\n" +
-        "static __attribute__((unused)) const char *gw_concat_owned(const char *a, const char *b, long long owner) {\n" +
+        "static __attribute__((unused)) gw_noinline const char *gw_concat_owned(const char *a, const char *b, long long owner) {\n" +
         "    long long lb = gw_str_byte_len(b);\n" +
         "    int reg = gw_str_registered_len(a) >= 0 || gw_str_registered_len(b) >= 0;\n" +
         "    int single = gw_grow_single();\n" +
@@ -745,7 +754,21 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    if (reg) out = (char *)gw_str_register(out, la + lb);\n" +
         "    g.ptr = out; g.len = la + lb; g.cp = cp;\n" +
         "    g.cap = reg ? -cap : cap;\n" +
-        "    return g;\n}\n"
+        "    return g;\n}\n" +
+        "static __attribute__((unused)) gw_noinline GwStrGrow gw_concat_piece(const char *a, const char *b, long long lb, GwStrGrow g) {\n" +
+        "    int reg_b; long long cp_b;\n" +
+        "    if (b == a && g.cap != 0) { lb = g.len; reg_b = g.cap < 0; cp_b = g.cp; }\n" +
+        "    else { if (lb < 0) lb = gw_str_len_reg(b, &reg_b);\n" +
+        "        else reg_b = memchr(b, 0, (size_t)lb) != NULL;\n" +
+        "        cp_b = 0;\n" +
+        "        for (long long i = 0; i < lb; i++)\n" +
+        "            if (((unsigned char)b[i] & 0xC0) != 0x80) cp_b++; }\n" +
+        "    if (gw_likely(!reg_b && g.cap >= g.len + lb + 1)) {\n" +
+        "        memmove((char *)a + g.len, b, (size_t)lb);\n" +
+        "        g.len += lb;\n" +
+        "        g.cp = (g.cp >= 0 && cp_b >= 0) ? g.cp + cp_b : -1;\n" +
+        "        ((char *)a)[g.len] = 0; g.ptr = a; return g; }\n" +
+        "    return gw_concat_grow(a, b, lb, cp_b, reg_b, g);\n}\n"
     // Raw pointer builtins, mirroring the native runtime: alloc
     // zero-fills, reads and writes memcpy at a byte offset, and
     // str_ptr/ptr_str copy across the NUL-terminated boundary.

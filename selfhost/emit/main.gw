@@ -221,6 +221,7 @@ debug_lines: bool) -> str {
         default_keys: [], default_nodes: [],
         chain_values: {}, chain_types: {}, chain_level: false,
         grow_strs: {}, grow_state: {},
+        grow_loops: {}, grow_depth: 0,
         fn_has_try: false, debug_lines: debug_lines}
     mono.plain = ctx.records
     // Enums first, so signatures can name them; a declared enum

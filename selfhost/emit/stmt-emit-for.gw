@@ -33,6 +33,7 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
         ctx.grow_state[var_name] = ""
         ctx.loop_depths = append(ctx.loop_depths,
             len(ctx.finally_blocks))
+        ctx.grow_depth += 1
         let out = ""
         if boxed_var {
             let counter_tmp = fresh(ctx, "counter")
@@ -58,6 +59,7 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
                 start_tmp + "; " + cname + " < " + end_tmp + "; " +
                 cname + "++) {\n" + body + "} }\n"
         }
+        ctx.grow_depth -= 1
         ctx.loop_depths = ctx.loop_depths[0:len(ctx.loop_depths) - 1]
         restore_scope(ctx, snapshot)
         return out
@@ -72,12 +74,15 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
         let emitted = emit_expr_want(source, ctx, ty)
         mark_var(ctx, var_name, "str")
         ctx.grow_state[var_name] = ""
+        ctx.grow_depth += 1
+        let map_body = emit_block(node.kids[1], ctx)
+        ctx.grow_depth -= 1
         return "{ GwArrS " + keys_tmp + " = gw_map_keys_" +
             map_suffix(ty, ctx) + "(" + emitted + "); for (long long " +
             idx_tmp + " = 0; " + idx_tmp + " < " + keys_tmp +
             ".len; " + idx_tmp + "++) { const char *" + var_name +
             " = " + keys_tmp + ".data[" + idx_tmp + "];\n" +
-            emit_block(node.kids[1], ctx) + "} }\n"
+            map_body + "} }\n"
     }
     if !is_array_type(ty) || !supported_type(ty, ctx) {
         return emit_fail("for only range(...), array, or map, " +
@@ -93,6 +98,7 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
     let cname = declare_var(ctx, var_name, elem)
     ctx.grow_state[var_name] = ""
     ctx.loop_depths = append(ctx.loop_depths, len(ctx.finally_blocks))
+    ctx.grow_depth += 1
     let out = ""
     if boxed_var {
         ctx.var_expr[var_name] = "(*" + cname + ")"
@@ -114,6 +120,7 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
             user_decl(elem, cname, ctx) + " = " + arr_tmp + ".data[" +
             idx_tmp + "];\n" + body + "} }\n"
     }
+    ctx.grow_depth -= 1
     ctx.loop_depths = ctx.loop_depths[0:len(ctx.loop_depths) - 1]
     restore_scope(ctx, snapshot)
     return out
@@ -210,7 +217,9 @@ fn emit_fn_inner(node: Node, base: EmitCtx,
                 ctx.cell_expr[pname] = cell
                 ctx.grow_state[pname] = ""
             } else if ty == "str" &&
-                map_has(ctx.grow_strs, pname) {
+                map_has(ctx.grow_strs, pname) &&
+                map_has(ctx.grow_loops, pname) &&
+                ctx.grow_loops[pname] {
                 let state = fresh(ctx, "grow")
                 ctx.grow_state[pname] = state
                 prologue = prologue +

@@ -585,13 +585,16 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         mark_var(ctx, second, "int")
         ctx.grow_state[first] = ""
         ctx.grow_state[second] = ""
+        ctx.grow_depth += 1
+        let pair_body = emit_block(node.kids[1], ctx)
+        ctx.grow_depth -= 1
         return "{ long long " + start_tmp + " = " + start +
             "; long long " + end_tmp + " = " + end_expr +
             "; long long " + idx_tmp + " = 0; for (long long " +
             second + " = " + start_tmp + "; " + second + " < " +
             end_tmp + "; " + second + "++, " + idx_tmp +
             "++) { long long " + first + " = " + idx_tmp + ";\n" +
-            emit_block(node.kids[1], ctx) + "} }\n"
+            pair_body + "} }\n"
     }
     let ty = node_type(source, ctx)
     if is_map_type(ty) && supported_type(ty, ctx) {
@@ -602,13 +605,16 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         mark_var(ctx, second, "str")
         ctx.grow_state[first] = ""
         ctx.grow_state[second] = ""
+        ctx.grow_depth += 1
+        let pair_body = emit_block(node.kids[1], ctx)
+        ctx.grow_depth -= 1
         return "{ GwArrS " + keys_tmp + " = gw_map_keys_" +
             map_suffix(ty, ctx) + "(" + emitted + "); for (long long " +
             idx_tmp + " = 0; " + idx_tmp + " < " + keys_tmp +
             ".len; " + idx_tmp + "++) { long long " + first + " = " +
             idx_tmp + "; const char *" + second + " = " + keys_tmp +
             ".data[" + idx_tmp + "];\n" +
-            emit_block(node.kids[1], ctx) + "} }\n"
+            pair_body + "} }\n"
     }
     if is_array_type(ty) && supported_type(ty, ctx) {
         let arr_tmp = fresh(ctx, "arr")
@@ -618,13 +624,16 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         mark_var(ctx, second, elem_type(ty))
         ctx.grow_state[first] = ""
         ctx.grow_state[second] = ""
+        ctx.grow_depth += 1
+        let pair_body = emit_block(node.kids[1], ctx)
+        ctx.grow_depth -= 1
         return "{ " + c_type(ty, ctx) + " " + arr_tmp + " = " + emitted +
             "; for (long long " + idx_tmp + " = 0; " + idx_tmp +
             " < " + arr_tmp + ".len; " + idx_tmp + "++) { long long " +
             first + " = " + idx_tmp + "; " +
             decl_of(elem_type(ty), second, ctx) + " = " + arr_tmp +
             ".data[" + idx_tmp + "];\n" +
-            emit_block(node.kids[1], ctx) + "} }\n"
+            pair_body + "} }\n"
     }
     return emit_fail("for-pair only over range(...), an array, or " +
         "a map, not " + ty)

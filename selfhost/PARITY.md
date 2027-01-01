@@ -170,6 +170,43 @@ concat median 5.69 ms against Rust 6.08 ms, and
 fastest-on-everything claim.
 
 
+Lane gw208-seedsize (2027-01-02, base 8dbd9f9 / 2.0.6;
+lane commit only, not merged, not pushed, seed not
+refreshed): the concat companion is limited to builder
+loops. Only a proven alias-free str builder with a
+concat-assign inside a loop (while/for/for-pair,
+branches inside the loop included) gets a GwStrGrow
+companion, and only its in-loop sites inline the fast
+path; its sites outside the loop take one noinline
+gw_concat_piece call that maintains ptr/len/cap/cp
+(exact codepoint count included), and a straight-line
+builder with no loop site keeps the amortized
+gw_concat_owned registry path at one call per site.
+Measured on the seed candidate (gwc emit of gwc.gw,
+fixed point stage2.c == stage3.c byte for byte):
+7,805,491 bytes, down from the 13,205,462-byte seed
+(-41%), 1,163,406 gzipped against 1,641,170 (-29%);
+inline gw_concat_grow sites fall from about 10,317 to
+about 1,114, with about 2,410 gw_concat_piece and
+6,815 gw_concat_owned sites. Self-emit time is
+unchanged within noise (46.5-48.1 s against a 48.2 s
+baseline, nice 19 on cores 0-6), cc -O1 builds the
+candidate in 51 s to a 2.60 MB gwc against 4.78 MB
+from the bloated stage1, and a --release concat
+binary halves to 22,672 bytes from 46,648. Concat
+benchmark (2M x 10 chars, median of 31 rotated runs,
+nice 19, cores 0-6, another lane compiling): new
+25.32 ms, previous companion-everywhere build
+25.21 ms, Rust push_str 25.83 ms -- the loop win
+survives, still thin. Case 126 extended with
+straight-line builders, out-of-loop appends on a loop
+builder, NUL/self-concat on both paths, and
+for-pair/for-map/while builders; check-emit passes
+in full. The checked-in seed still carries the old
+13.2 MB form until a release refreshes it from a
+merged tree.
+
+
 Lane gw205-emitter (2027-01-01, base `ae23b14`, the 2.0.4
 release; lane commit only, not merged, not released, seed
 not refreshed): three emitter probes against the Rust gw

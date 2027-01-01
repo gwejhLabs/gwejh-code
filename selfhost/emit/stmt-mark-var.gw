@@ -92,12 +92,20 @@ fn exc_boxed_type(ty: str, ctx: EmitCtx) -> bool {
 // itself (x = x + rhs, x += rhs) or a read that consumes
 // the value without retaining the pointer (operand,
 // whitelisted read-only builtin, discarded result). Such
-// a variable gets an owner id and a companion GwStrGrow
+// a variable gets an owner id; one that also has a
+// concat-assign inside a loop gets a companion GwStrGrow
 // local carrying the builder state (ptr/len/cap/cp) the
-// pointer cannot: its concat-assigns extend the buffer
-// in place inline when the companion proves spare
+// pointer cannot: its in-loop concat-assigns extend the
+// buffer in place inline when the companion proves spare
 // capacity, with doubling capacity on the slow path, and
-// no registry hash lookup per iteration. The first
+// no registry hash lookup per iteration. A straight-line
+// builder (no loop site) keeps the registry path, and a
+// loop builder's sites outside the loop take one
+// gw_concat_piece call that maintains the companion:
+// inlining the fast path at every site cost ~700 bytes
+// of C per site and bloated the seed to 13.2 MB, while
+// the per-iteration win only exists inside a loop. The
+// first
 // assign (or one after the variable was rebound to a
 // foreign string, which resets the companion) copies
 // into a fresh owned buffer, so an alias created outside
@@ -353,7 +361,8 @@ fn grow_safe_node(node: Node, name: str, ctx: EmitCtx) -> bool {
     return !grow_contains_var(node, name)
 }
 
-fn grow_collect_names(node: Node, names: [str]) -> [str] {
+fn grow_collect_names(node: Node, names: [str],
+    in_loop: bool, loops: {str: bool}) -> [str] {
     if node.kind == "assign" && len(node.kids) == 2 &&
         node.kids[0].kind == "var" {
         let name = node_rest(node.kids[0])
@@ -363,9 +372,22 @@ fn grow_collect_names(node: Node, names: [str]) -> [str] {
         if hit && !list_has(names, name) {
             names = append(names, name)
         }
+        if hit && in_loop {
+            loops[name] = true
+        }
     }
-    for kid in node.kids {
-        names = grow_collect_names(kid, names)
+    // A loop body is every kid after the condition/source;
+    // a nested fn/lambda body is a new scope, so a builder
+    // there is not this function's loop builder.
+    let is_loop = node.kind == "while" ||
+        node.kind == "for" || node.kind == "for-pair"
+    let nested_fn = node.kind == "fn" ||
+        node.kind == "lambda"
+    for i in range(len(node.kids)) {
+        let kid_loop = !nested_fn &&
+            (in_loop || (is_loop && i > 0))
+        names = grow_collect_names(node.kids[i], names,
+            kid_loop, loops)
     }
     return names
 }
@@ -374,9 +396,12 @@ fn grow_str_candidates(nodes: [Node],
     ctx: EmitCtx) -> {str: str} {
     let out: {str: str} = {}
     let names: [str] = []
+    let loops: {str: bool} = {}
     for node in nodes {
-        names = grow_collect_names(node, names)
+        names = grow_collect_names(node, names, false,
+            loops)
     }
+    ctx.grow_loops = loops
     for name in names {
         if map_has(ctx.boxed, name) && ctx.boxed[name] {
             continue
@@ -396,18 +421,24 @@ fn grow_str_candidates(nodes: [Node],
 }
 
 // One concat-assign step for a candidate variable. With
-// a companion in scope the fast path is inline: the
-// piece is staged once, its length is a literal
-// constant, the companion's own len (x = x + x), or one
-// combined length/registered lookup, and spare capacity
-// extends the buffer with a memmove and a len update --
-// no call, no hash table. A NUL-bearing side (negative
-// cap) or a full/foreign buffer takes gw_concat_grow,
-// which grows into a doubled owned buffer and returns
-// the new companion by value, so the companion's
-// address is never taken and len/cap stay in registers
-// across the loop. Without a companion the registry
-// helper gw_concat_owned keeps the old behaviour.
+// a companion in scope at a site inside a loop the fast
+// path is inline: the piece is staged once, its length
+// is a literal constant, the companion's own len
+// (x = x + x), or one combined length/registered
+// lookup, and spare capacity extends the buffer with a
+// memmove and a len update -- no call, no hash table. A
+// NUL-bearing side (negative cap) or a full/foreign
+// buffer takes gw_concat_grow, which grows into a
+// doubled owned buffer and returns the new companion by
+// value, so the companion's address is never taken and
+// len/cap stay in registers across the loop. The same
+// companion at a site outside any loop takes one
+// gw_concat_piece call instead of ~700 bytes of inline
+// C; a call-bearing piece is staged first so it still
+// evaluates exactly once, before the companion is read.
+// Without a companion (a straight-line builder, or a
+// capture) the registry helper gw_concat_owned keeps
+// the amortized behaviour at one call per site.
 fn grow_concat_code(ctx: EmitCtx, target: str, tname: str,
     part: Node, emitted: str) -> str {
     let state = map_has(ctx.grow_state, tname) ?
@@ -415,6 +446,22 @@ fn grow_concat_code(ctx: EmitCtx, target: str, tname: str,
     if state == "" {
         return target + " = gw_concat_owned(" + target + ", " +
             emitted + ", " + ctx.grow_strs[tname] + "LL);\n"
+    }
+    if ctx.grow_depth == 0 {
+        let lb = part.kind == "str" ?
+            str(literal_byte_len(node_rest(part))) : "-1"
+        if contains_call(part) {
+            let piece = fresh(ctx, "piece")
+            return "{ const char *" + piece + " = " +
+                emitted + "; " + state +
+                " = gw_concat_piece(" + target + ", " +
+                piece + ", " + lb + "LL, " + state +
+                "); " + target + " = " + state +
+                ".ptr; }\n"
+        }
+        return state + " = gw_concat_piece(" + target +
+            ", " + emitted + ", " + lb + "LL, " + state +
+            "); " + target + " = " + state + ".ptr;\n"
     }
     let piece = fresh(ctx, "piece")
     let plen = fresh(ctx, "plen")
@@ -865,7 +912,9 @@ fn emit_stmt_inner(node: Node, ctx: EmitCtx) -> str {
         let cond = emit_expr(node.kids[0], ctx)
         ctx.loop_depths = append(ctx.loop_depths,
             len(ctx.finally_blocks))
+        ctx.grow_depth += 1
         let body = emit_scoped_block(node.kids[1], ctx)
+        ctx.grow_depth -= 1
         ctx.loop_depths = ctx.loop_depths[0:len(ctx.loop_depths) - 1]
         return "while (" + cond + ") {\n" + body + "}\n"
     }

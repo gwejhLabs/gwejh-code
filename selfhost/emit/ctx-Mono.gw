@@ -91,9 +91,17 @@ record EmitCtx {
     // of its companion GwStrGrow local (ptr/len/cap, the
     // builder state a bare char* cannot carry), or ""
     // when the binding in scope has none and the
-    // registry fallback applies.
+    // registry fallback applies. Only a candidate with a
+    // concat-assign inside a loop (grow_loops) gets a
+    // companion at all, and only its in-loop sites inline
+    // the fast path: inlining at every builder site made
+    // the seed C 13.2 MB, most of it straight-line sites
+    // a single helper call serves as well. grow_depth is
+    // the loop nesting at the statement being emitted.
     grow_strs: {str: str},
     grow_state: {str: str},
+    grow_loops: {str: bool},
+    grow_depth: int,
     fn_has_try: bool,
     // Debug #line emission (gwc build -g / emit-c -g):
     // when true, emit_stmt/emit_fn prefix their C with a
@@ -145,6 +153,8 @@ fn clone_ctx(base: EmitCtx) -> EmitCtx {
         chain_level: base.chain_level,
         grow_strs: base.grow_strs,
         grow_state: base.grow_state,
+        grow_loops: base.grow_loops,
+        grow_depth: base.grow_depth,
         fn_has_try: base.fn_has_try,
         debug_lines: base.debug_lines}
 }
@@ -166,6 +176,8 @@ fn fresh_fn_ctx(base: EmitCtx, scope: str) -> EmitCtx {
     ctx.loop_depths = empty_depths
     ctx.grow_strs = {}
     ctx.grow_state = {}
+    ctx.grow_loops = {}
+    ctx.grow_depth = 0
     ctx.fn_has_try = false
     ctx.ret_type = "void"
     ctx.in_function = false

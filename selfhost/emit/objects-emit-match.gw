@@ -202,7 +202,9 @@ fn declare_binding(ctx: EmitCtx, name: str, ty: str,
     }
     ctx.var_expr[name] = ""
     ctx.cell_expr[name] = ""
-    if ty == "str" && map_has(ctx.grow_strs, name) {
+    if ty == "str" && map_has(ctx.grow_strs, name) &&
+        map_has(ctx.grow_loops, name) &&
+        ctx.grow_loops[name] {
         let state = fresh(ctx, "grow")
         ctx.grow_state[name] = state
         return user_decl(ty, cname, ctx) + " = " + init + ";\n" +
