@@ -1,0 +1,3 @@
+record R { cb: fn(int) -> int }
+extern fn reg(r: R) -> int
+print(1)

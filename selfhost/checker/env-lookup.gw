@@ -896,7 +896,7 @@ fn infer_args(c: Checker, node: Node, start: int,
 // Check a call through a function value type fn(params) -> ret.
 fn check_fn_value_call(c: Checker, label: str, fn_ty: str,
     node: Node, start: int) -> str {
-    let arrow = index_of(fn_ty, " -> ")
+    let arrow = fn_arrow(fn_ty)
     if arrow < 0 { return "unknown" }
     let params = check_split_top(substr(fn_ty, 3, arrow - 1))
     if len(params) == 1 && params[0] == "" {

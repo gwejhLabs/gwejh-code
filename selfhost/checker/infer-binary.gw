@@ -144,6 +144,15 @@ fn check_sig_args(c: Checker, name: str, display: str,
         check_fail(c, "'" + display + "' expects at least " + str(required)
             + " arguments, got " + str(count))
     }
+    // A generic call with type parameters left to infer
+    // (a plain generic fn, a generic method's own parameters
+    // beside the owner's concrete ones) checks arguments
+    // against the pattern types in Rust: no expected type
+    // reaches the argument, so an empty container, a none,
+    // or a subtype/optional literal conversion that a
+    // concrete call would accept is rejected there.
+    // Explicit instantiation is a concrete call.
+    let inferred_generic = len(gen_params) > len(gen_args)
     let patterns = sig_param_tys(sig, skip_self)
     let j = 0
     while j < count {
@@ -153,7 +162,8 @@ fn check_sig_args(c: Checker, name: str, display: str,
             && len(wants) > 0 {
             infer_want = wants[len(wants) - 1]
         }
-        if infer_want != "" && has_type_var_c(c, infer_want) {
+        if infer_want != "" && (has_type_var_c(c, infer_want)
+            || (inferred_generic && kid.kind != "spread")) {
             infer_want = ""
         }
         let arg_ty = "unknown"
@@ -183,7 +193,8 @@ fn check_sig_args(c: Checker, name: str, display: str,
         }
         if len(gen_params) > 0 && j < len(patterns) {
             unify_ty(c, patterns[j], arg_ty, gen_params,
-                subst, len(gen_args) == 0)
+                subst, inferred_generic,
+                slice(gen_params, 0, len(gen_args)))
         }
         let want = "unknown"
         let arg_name = str(j + 1)
@@ -200,7 +211,8 @@ fn check_sig_args(c: Checker, name: str, display: str,
         // A generic function clone reports plain
         // "argument"; a record method clone is concrete
         // (Box[int].put) and keeps the parameter name.
-        let context = len(gen_params) > 0 && !skip_self
+        let context = len(gen_params) > 0
+            && (!skip_self || inferred_generic)
             ? "argument" : "argument '" + arg_name + "'"
         if starts_with(want, "...") {
             want = elem_ty(substr(want, 3, len(want)))
@@ -235,6 +247,40 @@ fn check_sig_args(c: Checker, name: str, display: str,
                 check_fail(c, context + ": expected "
                     + elem_ty(want_sub) + ", got "
                     + elem_ty(arg_ty))
+            }
+        }
+        // An inferred generic call is checked against the
+        // pattern type structurally in Rust: an optional-of-
+        // type-parameter part does not take a plain value by
+        // optional coercion (the pattern spelling is
+        // reported), and a concrete
+        // mismatch inside a container/fn/generic argument
+        // reports the differing leaf, not the whole type.
+        // Explicit instantiation keeps the whole-type
+        // expect_ty report below.
+        if inferred_generic && j < len(patterns) {
+            let pattern = patterns[j]
+            let opt_leaf = pattern_optional_leaf(c, pattern,
+                arg_ty)
+            if opt_leaf != "" {
+                let tab = index_of(opt_leaf, "\t")
+                check_fail(c, context + ": expected "
+                    + substr(opt_leaf, 0, tab) + ", got "
+                    + display_ty(substr(opt_leaf, tab + 1,
+                        len(opt_leaf))))
+            }
+            if known(want_sub) && known(arg_ty)
+                && want_sub != arg_ty
+                && !has_type_var_c(c, want_sub) {
+                let leaf = leaf_mismatch(c, want_sub, arg_ty)
+                if leaf != "" {
+                    let tab = index_of(leaf, "\t")
+                    check_fail(c, context + ": expected "
+                        + display_ty(substr(leaf, 0, tab))
+                        + ", got "
+                        + display_ty(substr(leaf, tab + 1,
+                            len(leaf))))
+                }
             }
         }
         expect_ty(c, context, want_sub, arg_ty)

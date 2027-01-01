@@ -1,0 +1,2 @@
+let f = fn(job: fn(int, str) -> int) -> int = job(1, "s")
+print(f(fn(x: int, y: str) -> int = x))

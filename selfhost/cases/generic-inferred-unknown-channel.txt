@@ -1,0 +1,1 @@
+unknown type 'Channel[Nope]'; declare it with `record Channel[Nope] { ... }` or `enum Channel[Nope] { ... }`

@@ -70,6 +70,48 @@ races through a called closure and core-builtin local or
 parameter names, which native rejects and the emitter
 alone still accepts.
 
+Lane gw205-checker (2027-01-01, base `ae23b14`, the 2.0.4
+release; lane commit only, not merged, not released, seed
+not refreshed): checker unknown-typed holes in the
+generics/containers/closures/async/spawn/channel area,
+inventoried differentially against Rust `gw check` (the
+2.0.2 oracle binary) before choosing the batch. Four
+divergent clusters, all fixed in the .gw checker. A generic
+instantiation whose type argument names an unknown type
+was accepted whenever the argument value was unknown-typed
+(id[[Nope]]([]), id[Nope?](none), id(channel[Nope]()),
+id[[unknown]]([])); the clone check now validates the
+substituted type arguments at the template, like the Rust
+monomorphizer, so the E216 lands at the declaration. A fn
+type whose parameter is itself a fn type (or a container of
+one) was split at the inner arrow, truncating the expected
+type in diagnostics and rejecting valid closures taking a
+callback; fn_arrow now finds the top-level arrow at every
+checker site, and FFI crossability rejects a nested
+callback parameter/result and a record callback field,
+which the truncated parse had masked or accepted. An
+inferred generic call fed its arguments the expected type,
+so an empty container, a none, and subtype/optional literal
+conversions a concrete call accepts slipped through; Rust
+checks such arguments against the pattern type with no
+expected type, reports an optional-of-type-parameter part
+fed a plain value in pattern spelling ([T?] with [1] is
+"expected T?, got int"), and reports a concrete mismatch
+inside a container/fn/generic argument at the differing
+leaf ("expected int, got str", not the whole fn type),
+including a generic method's own inferred parameters
+beside the owner's concrete ones; explicit instantiation
+keeps the whole-type report. 1,027 differential probes:
+every probe agrees exactly after the fix except three
+error-order probes (Rust checks function bodies before
+top-level statements, so a body error beats a top-level
+one; the .gw checker reports the top-level error first),
+a general phase-order difference left as found. New
+cases: 12 reject cases and 3 ok cases (lambda-fn-param-ok,
+nested-fn-value-ok, generic-method-owner-own-ok). Bounded
+on the shared box, nice and timeouts: sh selfhost/check.sh
+passes (parser 171 files byte-identical to gw ast, checker
+520 cases, emit corpus and emitter fixed point unchanged).
 
 Lane gw204-std (2027-01-01, base `42ba2c0`, the 2.0.3
 release; lane commit only, not merged, not released, seed

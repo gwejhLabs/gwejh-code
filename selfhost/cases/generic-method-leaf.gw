@@ -1,0 +1,3 @@
+record R { v: int, fn get[T](f: fn(T) -> int, x: T) -> int = f(x) }
+let r = R{v: 1}
+print(r.get(fn(x: int) -> str = "s", 1))

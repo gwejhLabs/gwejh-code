@@ -23,16 +23,20 @@ fn ffi_ty_ok(c: Checker, ty: str, seen: [str],
     if is_return && ty == "void" { return true }
     if starts_with(ty, "fn(") {
         if is_return { return false }
-        let arrow = index_of(ty, " -> ")
+        let arrow = fn_arrow(ty)
         if arrow < 0 { return false }
         let params = check_split_top(substr(ty, 3, arrow - 1))
         for param in params {
-            if param != "" && !ffi_ty_ok(c, param, seen, false) {
+            // A callback parameter or result that is itself
+            // a fn type does not cross, like Rust.
+            if param != "" && (starts_with(param, "fn(")
+                || !ffi_ty_ok(c, param, seen, false)) {
                 return false
             }
         }
         let ret = substr(ty, arrow + 4, len(ty))
-        return ret == "void" || ffi_ty_ok(c, ret, seen, false)
+        return ret == "void" || (!starts_with(ret, "fn(")
+            && ffi_ty_ok(c, ret, seen, false))
     }
     if strip_generic(ty) != ty { return false }
     if !map_has(c.records, ty) { return false }
@@ -46,7 +50,10 @@ fn ffi_ty_ok(c: Checker, ty: str, seen: [str],
             if tab >= 0 {
                 field_ty = substr(field_ty, 0, tab)
             }
-            if !ffi_ty_ok(c, field_ty, next_seen, false) {
+            // A record field never crosses as a callback,
+            // even a plain fn(int) -> int, like Rust.
+            if starts_with(field_ty, "fn(")
+                || !ffi_ty_ok(c, field_ty, next_seen, false) {
                 return false
             }
         }

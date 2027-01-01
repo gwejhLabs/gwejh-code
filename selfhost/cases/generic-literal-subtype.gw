@@ -1,0 +1,4 @@
+record Speaker { v: int }
+record Dog extends Speaker { w: int }
+fn apply[T](xs: [Speaker], x: T) -> int = 1
+print(apply([Dog{v: 1, w: 2}], 1))

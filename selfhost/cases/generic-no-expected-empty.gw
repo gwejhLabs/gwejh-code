@@ -1,0 +1,2 @@
+fn apply[T](xs: [int], x: T) -> int = 1
+print(apply([], 1))

@@ -1,0 +1,2 @@
+extern fn reg(cb: fn(fn(int) -> int) -> int) -> int
+print(1)

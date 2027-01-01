@@ -1,0 +1,2 @@
+fn apply[T](x: int?, y: T) -> int = 1
+print(apply(none, 1))

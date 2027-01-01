@@ -497,6 +497,189 @@ fn check_split_top(text: str) -> [str] {
     return out
 }
 
+// Index of the " -> " of a fn type spelling, after the
+// matching close paren of fn(: a parameter may itself be a
+// fn type, whose arrow comes first in the text. -1 when the
+// spelling has no top-level arrow.
+fn fn_arrow(ty: str) -> int {
+    let depth = 0
+    let scan = 2
+    while scan < len(ty) {
+        let ch = substr(ty, scan, scan + 1)
+        if ch == "(" { depth += 1 }
+        if ch == ")" {
+            depth -= 1
+            if depth == 0 {
+                if substr(ty, scan + 1, scan + 5) == " -> " {
+                    return scan + 1
+                }
+                return -1
+            }
+        }
+        scan += 1
+    }
+    return -1
+}
+
+// The first leaf pair where two concrete type spellings
+// differ, as "want\tgot", walking containers, optionals,
+// results, tuples, fn types, and generic arguments whose
+// shapes match; "" when they match, differ only in spacing,
+// or a part is unknown/a type variable (the slack expect_ty
+// already allows). The Rust generic-call check reports this
+// leaf, not the whole substituted argument type.
+fn leaf_mismatch(c: Checker, want: str, got: str) -> str {
+    if want == got { return "" }
+    if replace(want, " ", "") == replace(got, " ", "") {
+        return ""
+    }
+    if is_array_ty(want) && is_array_ty(got) {
+        return leaf_mismatch(c, elem_ty(want), elem_ty(got))
+    }
+    if is_map_ty(want) && is_map_ty(got) {
+        return leaf_mismatch(c, map_value_ty(want),
+            map_value_ty(got))
+    }
+    if is_optional_ty(want) && is_optional_ty(got) {
+        return leaf_mismatch(c, opt_inner(want), opt_inner(got))
+    }
+    if is_result_ty(want) && is_result_ty(got)
+        && !starts_with(want, "fn(") {
+        let ok_leaf = leaf_mismatch(c, result_ok_ty(want),
+            result_ok_ty(got))
+        if ok_leaf != "" { return ok_leaf }
+        return leaf_mismatch(c, result_err_ty(want),
+            result_err_ty(got))
+    }
+    if starts_with(want, "(") && ends_with(want, ")")
+        && starts_with(got, "(") && ends_with(got, ")") {
+        let want_items = check_split_top(
+            substr(want, 1, len(want) - 1))
+        let got_items = check_split_top(
+            substr(got, 1, len(got) - 1))
+        if len(want_items) != len(got_items) { return "" }
+        let i = 0
+        while i < len(want_items) {
+            let leaf = leaf_mismatch(c, want_items[i],
+                got_items[i])
+            if leaf != "" { return leaf }
+            i += 1
+        }
+        return ""
+    }
+    if starts_with(want, "fn(") && starts_with(got, "fn(") {
+        let want_arrow = fn_arrow(want)
+        let got_arrow = fn_arrow(got)
+        if want_arrow < 0 || got_arrow < 0 { return "" }
+        let want_params = check_split_top(
+            substr(want, 3, want_arrow - 1))
+        let got_params = check_split_top(
+            substr(got, 3, got_arrow - 1))
+        if len(want_params) == 1 && want_params[0] == "" {
+            want_params = slice(want_params, 0, 0)
+        }
+        if len(got_params) == 1 && got_params[0] == "" {
+            got_params = slice(got_params, 0, 0)
+        }
+        if len(want_params) != len(got_params) { return "" }
+        let i = 0
+        while i < len(want_params) {
+            let leaf = leaf_mismatch(c, want_params[i],
+                got_params[i])
+            if leaf != "" { return leaf }
+            i += 1
+        }
+        return leaf_mismatch(c,
+            substr(want, want_arrow + 4, len(want)),
+            substr(got, got_arrow + 4, len(got)))
+    }
+    if index_of(want, "[") > 0 && ends_with(want, "]")
+        && strip_generic(want) == strip_generic(got)
+        && ends_with(got, "]") {
+        let want_args = type_params_of(want)
+        let got_args = type_params_of(got)
+        if len(want_args) != len(got_args) { return "" }
+        let i = 0
+        while i < len(want_args) {
+            let leaf = leaf_mismatch(c, want_args[i],
+                got_args[i])
+            if leaf != "" { return leaf }
+            i += 1
+        }
+        return ""
+    }
+    if !known(want) || !known(got) { return "" }
+    if has_type_var_c(c, want) || has_type_var_c(c, got) {
+        return ""
+    }
+    if got == "[unknown]" || got == "{str:unknown}" {
+        return ""
+    }
+    return want + "\t" + got
+}
+
+// An optional-of-type-parameter part of a generic pattern
+// ([T?], {str: T?}, Box[T?], (T?, int), Channel[T?], or a
+// bare T?) fed a plain value: Rust reports the pattern
+// spelling, even once T is bound. "pattern\tgot" or "".
+fn pattern_optional_leaf(c: Checker, pattern: str,
+    got: str) -> str {
+    if is_optional_ty(pattern) && has_type_var_c(c, pattern)
+        && known(got) && !is_optional_ty(got)
+        && got != "none" && !has_type_var_c(c, got) {
+        return pattern + "\t" + got
+    }
+    if is_array_ty(pattern) && is_array_ty(got) {
+        return pattern_optional_leaf(c, elem_ty(pattern),
+            elem_ty(got))
+    }
+    if is_map_ty(pattern) && is_map_ty(got) {
+        return pattern_optional_leaf(c,
+            map_value_ty(pattern), map_value_ty(got))
+    }
+    if is_optional_ty(pattern) && is_optional_ty(got) {
+        return pattern_optional_leaf(c, opt_inner(pattern),
+            opt_inner(got))
+    }
+    if is_result_ty(pattern) && is_result_ty(got)
+        && !starts_with(pattern, "fn(") {
+        let ok_leaf = pattern_optional_leaf(c,
+            result_ok_ty(pattern), result_ok_ty(got))
+        if ok_leaf != "" { return ok_leaf }
+        return pattern_optional_leaf(c,
+            result_err_ty(pattern), result_err_ty(got))
+    }
+    if starts_with(pattern, "(") && ends_with(pattern, ")")
+        && starts_with(got, "(") && ends_with(got, ")") {
+        let want_items = check_split_top(
+            substr(pattern, 1, len(pattern) - 1))
+        let got_items = check_split_top(
+            substr(got, 1, len(got) - 1))
+        let i = 0
+        while i < len(want_items) && i < len(got_items) {
+            let leaf = pattern_optional_leaf(c,
+                want_items[i], got_items[i])
+            if leaf != "" { return leaf }
+            i += 1
+        }
+        return ""
+    }
+    if index_of(pattern, "[") > 0 && ends_with(pattern, "]")
+        && strip_generic(pattern) == strip_generic(got)
+        && ends_with(got, "]") {
+        let want_args = type_params_of(pattern)
+        let got_args = type_params_of(got)
+        let i = 0
+        while i < len(want_args) && i < len(got_args) {
+            let leaf = pattern_optional_leaf(c, want_args[i],
+                got_args[i])
+            if leaf != "" { return leaf }
+            i += 1
+        }
+    }
+    return ""
+}
+
 // Space-joined ownership names; "" is the empty list.
 fn split_names(text: str) -> [str] {
     if text == "" {
@@ -1187,10 +1370,12 @@ fn has_type_var_c(c: Checker, ty: str) -> bool {
 // recording type parameter bindings; conflicts keep the Rust
 // checker's message.
 fn unify_ty(c: Checker, pattern: str, got: str,
-    params: [str], subst: {str: str}, strict: bool) -> void {
+    params: [str], subst: {str: str}, strict: bool,
+    preset: [str]) -> void {
     if pattern in params {
         if map_has(subst, pattern) {
-            if strict && subst[pattern] != got && known(got)
+            if strict && !(pattern in preset)
+                && subst[pattern] != got && known(got)
                 && !has_type_var_c(c, got) {
                 check_fail(c, "type parameter " + pattern + ": expected "
                     + subst[pattern] + ", got " + got)
@@ -1201,25 +1386,26 @@ fn unify_ty(c: Checker, pattern: str, got: str,
         return
     }
     if is_array_ty(pattern) && is_array_ty(got) {
-        unify_ty(c, elem_ty(pattern), elem_ty(got), params, subst, strict)
+        unify_ty(c, elem_ty(pattern), elem_ty(got), params, subst,
+            strict, preset)
         return
     }
     if is_map_ty(pattern) && is_map_ty(got) {
         unify_ty(c, map_value_ty(pattern), map_value_ty(got),
-            params, subst, strict)
+            params, subst, strict, preset)
         return
     }
     if is_optional_ty(pattern) && is_optional_ty(got) {
         unify_ty(c, opt_inner(pattern), opt_inner(got),
-            params, subst, strict)
+            params, subst, strict, preset)
         return
     }
     if is_result_ty(pattern) && is_result_ty(got)
         && !starts_with(pattern, "fn(") {
         unify_ty(c, result_ok_ty(pattern), result_ok_ty(got),
-            params, subst, strict)
+            params, subst, strict, preset)
         unify_ty(c, result_err_ty(pattern), result_err_ty(got),
-            params, subst, strict)
+            params, subst, strict, preset)
         return
     }
     if starts_with(pattern, "(") && ends_with(pattern, ")")
@@ -1228,14 +1414,15 @@ fn unify_ty(c: Checker, pattern: str, got: str,
         let got_items = check_split_top(substr(got, 1, len(got) - 1))
         let i = 0
         while i < len(want_items) && i < len(got_items) {
-            unify_ty(c, want_items[i], got_items[i], params, subst, strict)
+            unify_ty(c, want_items[i], got_items[i], params, subst,
+                strict, preset)
             i += 1
         }
         return
     }
     if starts_with(pattern, "fn(") && starts_with(got, "fn(") {
-        let want_arrow = index_of(pattern, " -> ")
-        let got_arrow = index_of(got, " -> ")
+        let want_arrow = fn_arrow(pattern)
+        let got_arrow = fn_arrow(got)
         if want_arrow > 0 && got_arrow > 0 {
             let want_params = check_split_top(substr(pattern, 3,
                 want_arrow - 1))
@@ -1249,11 +1436,12 @@ fn unify_ty(c: Checker, pattern: str, got: str,
             let i = 0
             while i < len(want_params) && i < len(got_params) {
                 unify_ty(c, want_params[i], got_params[i],
-                    params, subst, strict)
+                    params, subst, strict, preset)
                 i += 1
             }
             unify_ty(c, substr(pattern, want_arrow + 4, len(pattern)),
-                substr(got, got_arrow + 4, len(got)), params, subst, strict)
+                substr(got, got_arrow + 4, len(got)), params, subst,
+                strict, preset)
         }
         return
     }
@@ -1263,7 +1451,8 @@ fn unify_ty(c: Checker, pattern: str, got: str,
         let got_args = type_params_of(got)
         let i = 0
         while i < len(want_args) && i < len(got_args) {
-            unify_ty(c, want_args[i], got_args[i], params, subst, strict)
+            unify_ty(c, want_args[i], got_args[i], params, subst,
+                strict, preset)
             i += 1
         }
     }
@@ -1372,8 +1561,8 @@ fn expect_ty(c: Checker, context: str, want: str, got: str) -> void {
         // a part this checker could not infer (unknown) or a
         // generic type variable, which matches anything; every
         // concrete mismatch reports the whole fn types.
-        let want_arrow = index_of(want, " -> ")
-        let got_arrow = index_of(got, " -> ")
+        let want_arrow = fn_arrow(want)
+        let got_arrow = fn_arrow(got)
         if want_arrow > 0 && got_arrow > 0 {
             let want_params = check_split_top(
                 substr(want, 3, want_arrow - 1))

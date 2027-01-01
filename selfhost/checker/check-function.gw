@@ -312,6 +312,30 @@ fn check_instantiations(c: Checker) -> void {
             c.err_pos = 0
             check_fail(c, generic_convergence_message())
         }
+        // The Rust monomorphizer validates the substituted
+        // signature types: a type argument naming an unknown
+        // type (explicit id[[Nope]]([]), or inferred from a
+        // channel[Nope] recv) is rejected at the template,
+        // even when the argument value itself was unknown-typed
+        // and unification had nothing concrete to compare. The
+        // literal name unknown is an unknown type here too,
+        // except as a bare fn type, whose unknown parts are
+        // this checker's own inference slack.
+        for arg in args {
+            let no_allowed: [str] = []
+            let message = known_ty_error(c, arg, no_allowed,
+                true)
+            if message == "" && !starts_with(arg, "fn(")
+                && ty_mentions_word(arg, "unknown") {
+                message = "unknown type 'unknown'; declare it "
+                    + "with `record unknown { ... }` or "
+                    + "`enum unknown { ... }`"
+            }
+            if message != "" {
+                check_diag_node(c, c.fn_nodes[name])
+                check_fail(c, message)
+            }
+        }
         let saved_params = c.subst_params
         let saved_args = c.subst_args
         let saved_depth = c.inst_depth

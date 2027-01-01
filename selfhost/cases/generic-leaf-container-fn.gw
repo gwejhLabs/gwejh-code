@@ -1,0 +1,2 @@
+fn apply[T](xs: [fn(T) -> int], x: T) -> int = xs[0](x)
+print(apply([fn(x: int) -> str = "s"], 1))

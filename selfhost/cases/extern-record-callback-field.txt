@@ -1,0 +1,1 @@
+extern 'reg' parameter 'r': FFI supports int, float, bool, str, ptr, record structs, and fn callbacks, got R
