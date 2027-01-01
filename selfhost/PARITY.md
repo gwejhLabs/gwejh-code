@@ -1,74 +1,67 @@
 # Self-hosting parity inventory
 
-Measured 2027-01-02 on the 2.0.6 tree (the 2.0.5 release
-21594b6 plus lane gw206-optmethod 85bc5ca cherry-picked
-as 92f1d64, lane gw206-assert b481d7c as 2cfbd2c, lane
-gw206-mapperf c84260a as 834a446, lane gw206-shadow
-24be0d7 as 717a96c, lane gw206-cache c664044 as a165916,
-lane gw206-std c63a63b as e354519, lane gw206-fuzz
-1df1333 as e88395d, lane gw207-regexperf 92e719f as
-5960d5e, lane gw207-fib 31a40e3 as 17b8b79, and lane
-gw207-concat b10d6b7 as ed76bf1 on top of the fib lane,
-not cherry-picked twice; then the 2.0.6 version bump
-and docs ledger. Emit cases renumbered at integration:
-128-optional-channel-future-method, 129-str-int,
-130-builtin-shadow, 131-std-path-join,
-132-bare-err-scalar, and 133-slice-clamp-future-print,
-since 124/125 were already spawn-captured-fn-call and
-bytes-slice-positions and 126/127 are
-growable-append-concat and regex-span-block; Wasm cases
-81-builtin-shadow and 82-std-builtins, since 80 is
-https-request-validation. Conflicts resolved keeping
-both sides: the mapperf fused str(int) helpers beside
-the 2.0.5 growable concat, the concat companion builder
-beside them, the assert lane's exact R011 line over the
-fuzz lane's cruder assert text, the cache lane's
-compiler-identity key (unknown identity disables the
-cache) over the fuzz/std v3 variants, both runtime-fail
-and runtime-error loops in check-emit.sh, and every
-lane section in this file): the release suites pass on
-the merged tree, run one at a time, bounded nice 19 on
-cores 0-6, Minecraft first. cargo test passes (163
-tests) and the Rust oracle ./gw is rebuilt from this
-tree and reports 2.0.6, so driver and tools compare
-against a same-version oracle this release.
-sh selfhost/check.sh passes (parser 171 files
+Measured 2027-01-02 on the 2.0.7 tree (the 2.0.6 release
+8dbd9f9 plus lane gw208-dwarf 0202702 cherry-picked as
+723a922, lane gw208-seedsize 9043f85 as 6640261, lane
+gw208-wasmregex 09e85cd as 68cea52, and lane
+gw208-errprefix 8d15f3c as 9009096; then the 2.0.7
+version bump and docs ledger, and one integration fix:
+the payload runtime pruner now roots __asm__ label
+names, without which it dropped
+gwejh_gwc_self_exe_path -- an extern's only reference
+is that string literal -- and a payload build of
+gwc.gw itself failed to link, a bug already present
+on the 2.0.6 base and reproduced there before fixing.
+Conflicts resolved keeping both sides: EmitCtx carries
+grow_loops/grow_depth (seedsize), entry_file
+(errprefix), and debug_lines (dwarf) together, in the
+record, clone_ctx, and the main construction; the emit
+loader stamps packed runtime-error locations on every
+node (errprefix, superseding the assert-only stamp)
+and, for a debug emit only, file/source for #line
+(dwarf); every lane section in this file): the release
+suites pass on the merged tree, run one at a time,
+bounded nice 19 on cores 0-6, Minecraft first. cargo
+test passes (163 tests) and the Rust oracle ./gw is
+rebuilt from this tree and reports 2.0.7, so driver
+and tools compare against a same-version oracle this
+release. sh selfhost/check.sh passes (parser 173 files
 byte-identical to gw ast, checker 536 cases including
-the std-table guard, emit corpus 173 positive and 44
-negative, 9 runtime-fail and 13 runtime-error cases,
-emitter fixed point stage2.c == stage3.c).
-sh selfhost/check-emit.sh passes (173 positive cases
-match gw run exactly, 44 negative rejected clearly,
-128-optional-channel-future-method through
-133-slice-clamp-future-print and 127-regex-span-block
-included, 9 runtime-fail cases byte-identical in
-stdout, stderr, and exit code, 13 runtime-error cases
-matching the R-code text). sh selfhost/check-wasm.sh
-passes (18 positive cases match gw wasm byte for byte,
-64 superset cases match gw run including
-81-builtin-shadow and 82-std-builtins, 10 host
+the std-table guard, emit corpus 174 positive and 44
+negative, 9 runtime-fail and 48 runtime-error cases,
+emitter fixed point stage2.c == stage3.c at 4,556,030
+bytes, down from 9,448,242 with the loop-only concat
+companion). sh selfhost/check-emit.sh passes (174
+positive cases match gw run exactly, 44 negative
+rejected clearly, 134-runtime-error-parity included,
+9 runtime-fail and all 48 runtime-error cases
+byte-identical in stdout, stderr, and exit code -- the
+native file:line:column R-code prefix included). sh
+selfhost/check-wasm.sh passes (18 positive cases match
+gw wasm byte for byte, 65 superset cases match gw run
+including 83-regex-match, 10 host
 exit/assert/int/float/bounds cases, 0 negative, 4
 invalid cases refused by both). sh
 selfhost/check-driver.sh passes in full (30 cases, no
-version skew) and sh selfhost/check-tools.sh passes
-(LSP diagnostics 358/358). The seed-built ./gwc
-passes sh selfhost/check-payload.sh ./gwc (embedded
-payload alone builds and runs with no system cc,
---release cc -O3 against the payload musl with the
-failing-cc TinyCC fallback, companion/named/cc
-fallbacks, static musl verified), and
-measure-parity.sh reports examples 52/52 emitter pass
-and checker agree at a 60 s per-step timeout (three
-reference runs time out at the default 10 s under
-nice 19). Honest cost: the concat companion inlines
-at every proven builder site, so the seed C grew from
-6,793,586 to 13,205,462 bytes (1,018,926 to 1,641,170
-gzipped) and the emitter fixed point to 9,448,242
-bytes; the concat win is real but the emitted-code
-size is the price, recorded here not hidden.
-The seed is refreshed once from the merged tree after
-this measurement; its provenance and size are recorded
-in selfhost/seed/README.md and the release commit. The
+version skew), sh selfhost/check-tools.sh passes (LSP
+diagnostics 358/358), and sh selfhost/check-native.sh
+passes from a plain 2.0.6 gwc (bootstrap with no Rust,
+release stripped, debug emit-c -g #line and build -g
+DWARF unstripped with addr2line naming the .gw
+source (gdb absent on this box, its check skipped), -g --release refused, cache and
+patched-compiler identity, static pathway, runtime
+marker). The seed-built ./gwc passes sh
+selfhost/check-payload.sh ./gwc (embedded payload
+alone builds and runs with no system cc, --release cc
+-O3 against the payload musl with the failing-cc
+TinyCC fallback, companion/named/cc fallbacks, static
+musl verified), and measure-parity.sh reports
+examples 52/52 emitter pass and checker agree at a
+60 s per-step timeout (two reference runs time out at
+the default 10 s under nice 19). The seed is refreshed
+once from the merged tree after this measurement; its
+provenance and size are recorded in
+selfhost/seed/README.md and the release commit. The
 pinned CI legs are runner-pending until their first
 green run on this tree.
 

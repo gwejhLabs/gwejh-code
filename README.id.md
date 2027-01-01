@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.0.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.0.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -139,7 +139,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.0.6
+./gw --version  # Gwejh Code 2.0.7
 ```
 
 ## Langsung coba
@@ -253,7 +253,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 2.0.6 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.0.7 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -342,6 +342,38 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **2.0.7** — build debug DWARF, seed 41% lebih kecil,
+  regex_match Wasm, dan lokasi error runtime: `gwc
+  build -g` (dan `emit-c -g`) mengeluarkan direktif
+  `#line` yang menyebut berkas .gw dan baris setiap
+  fungsi dan statement, import termasuk, lalu me-link
+  `-g -O0` tanpa strip di semua rute (cc biasa, cc
+  payload, TinyCC payload, aarch64), jadi DWARF dan
+  addr2line/gdb menyebut sumber Gwejh Code, bukan C
+  hasil generate; `-g` bersama `--release` ditolak,
+  dan build biasa tanpa `#line` tetap identik
+  byte-per-byte. Companion concat kini hanya inline di
+  situs builder-loop -- builder garis lurus tetap satu
+  panggilan amortized per situs -- jadi seed C
+  ter-check-in turun sekitar 41% (13.205.462 ke sekitar
+  7,8 MB) sementara kemenangan loop-nya bertahan
+  (terukur di lane: median concat 25,32 ms melawan
+  Rust push_str 25,83 ms pada 2M). Backend Wasm
+  meng-inline `regex_match` sebagai Thompson NFA
+  prelude yang mencerminkan parser native aturan demi
+  aturan, jadi `std:money`, `std:semver`, `std:units`,
+  dan `std:validate` jalan di sana; sisa keluarga
+  regex tetap ditolak dengan nama. Error runtime pada
+  program hasil gwc kini mencetak prefiks native
+  `file:line:column R-code` byte per byte --
+  aritmetika, bounds, kunci map, parse, batas,
+  rekursi -- dengan 48 kasus runtime-error dibandingkan
+  byte-per-byte di stdout, stderr, dan exit code.
+  Paritas checker 536 kasus, parser 173 berkas, korpus
+  emit 174 positif dan 44 negatif plus 9 kasus
+  runtime-fail dan 48 runtime-error, Wasm 18 positif
+  dan 65 superset. Seed diperbarui sekali di rilis ini.
 
 - **2.0.6** — shadowing builtin, method kontainer
   optional, paritas assert, perbaikan differential
@@ -458,35 +490,3 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   emit 161 positif dan 42 negatif. Seed diperbarui sekali
   di rilis ini; leg seed macOS tetap runner-pending
   sampai run CI hijau pertamanya.
-
-- **2.0.2** — pin runner CI dan tabel std checker satu
-  sumber: CI dan rilis mem-pin `ubuntu-24.04` dan
-  `macos-15` (image `macos-14` yang pensiun tidak pernah
-  mendapat runner, dan `ubuntu-latest` pindah ke Ubuntu
-  26.04), actions naik ke major terkini di Node 24, dan
-  langkah paritas serta seed mengunggah log-nya bila
-  gagal. Dua bug marker penolakan payload dari kerja
-  HTTPS/SQL dlopen diperbaiki: marker sqlite cocok lagi
-  dengan shim names-array, dan marker call-site https
-  tidak lagi muncul di C hasil emit gwc sendiri. Checker
-  menghapus tabel signature dan origin std yang dirawat
-  manual; signature, field record, extern, parameter
-  generik, dan origin deklarasi didaftarkan dengan
-  mem-parse sumber inline tiap modul, satu-satunya salinan
-  yang dibagi dengan emitter, dijaga byte-per-byte
-  terhadap konstanta Rust oleh `check-std-table.sh`.
-  Paritas checker 488 kasus, parser 171 berkas, korpus
-  emit 160 positif dan 42 negatif. Seed diperbarui sekali
-  di rilis ini.
-
-## Berkontribusi
-
-Jalankan `make test` dan `sh selfhost/check.sh` sebelum mengirim
-perubahan; dua-duanya harus lulus. Jaga bahasanya tetap kecil: fitur
-layak masuk kalau membuat program nyata lebih pendek atau lebih jelas,
-bukan karena meniru bahasa lain.
-
-## Lisensi
-
-Apache License 2.0. Lihat [LICENSE](LICENSE). Program yang kamu tulis
-dengan Gwejh Code boleh disebarkan dengan lisensi apa pun pilihanmu.

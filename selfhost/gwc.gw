@@ -1529,7 +1529,13 @@ c_text: str) -> str {
 //   containing either is not pruned; dlsym defeats it
 //   only when a string literal names a runtime function
 //   (the https loader dlsyms OpenSSL symbols, which are
-//   not runtime functions and stay prunable).
+//   not runtime functions and stay prunable). An extern
+//   declaration reaches its symbol through an __asm__
+//   label, a string literal the identifier scanner
+//   blanks, so __asm__ label names are collected as
+//   roots explicitly (gwc_c_asm_roots): without that,
+//   pruning dropped gwejh_gwc_self_exe_path and a
+//   payload build of gwc.gw itself failed to link.
 //
 //   gwc_strip_payload_elf is the -s equivalent for
 //   --release payload builds: it zeroes the section
@@ -1613,6 +1619,58 @@ into: {str: bool}) -> void {
             }
             into[str(slice(data, i, j))] = true
             i = j
+            continue
+        }
+        i += 1
+    }
+}
+
+// Collect __asm__("name") label names in data into
+// into: an extern declaration's only reference to its
+// symbol is that string literal, which gwc_c_idents
+// blanks, so the pruner roots these names explicitly.
+// Comments and other literals are skipped in one pass,
+// like gwc_c_idents, so a label mentioned in a comment
+// or a template string roots nothing.
+fn gwc_c_asm_roots(data: bytes, into: {str: bool}) -> void {
+    let n = len(data)
+    let i = 0
+    while i < n {
+        let b = data[i]
+        if b == 47 || b == 34 || b == 39 {
+            let skipped = gwc_c_skip(data, i)
+            if skipped > i {
+                i = skipped
+                continue
+            }
+        }
+        if gwc_c_ident_start(b) {
+            let j = i + 1
+            while j < n && gwc_c_ident_byte(data[j]) {
+                j += 1
+            }
+            let word = str(slice(data, i, j))
+            i = j
+            if word == "__asm__" || word == "__asm" {
+                let k = i
+                while k < n && (data[k] == 32 || data[k] == 9
+                    || data[k] == 10 || data[k] == 13
+                    || data[k] == 40) {
+                    k += 1
+                }
+                if k < n && data[k] == 34 {
+                    let m = k + 1
+                    while m < n && data[m] != 34
+                        && gwc_c_ident_byte(data[m]) {
+                        m += 1
+                    }
+                    if m > k + 1 && m < n && data[m] == 34
+                        && gwc_c_ident_start(data[k + 1]) {
+                        into[str(slice(data, k + 1, m))] = true
+                    }
+                    i = gwc_c_skip(data, k)
+                }
+            }
             continue
         }
         i += 1
@@ -1899,6 +1957,7 @@ fn gwc_prune_runtime(c_text: str) -> str {
     }
     let program_data = bytes(program)
     gwc_c_idents(program_data, 0, len(program_data), roots)
+    gwc_c_asm_roots(program_data, roots)
     let keep: {str: bool} = {}
     let work: [str] = []
     for name in map_keys(roots) {
@@ -3148,7 +3207,7 @@ fn main() {
         // Keep in step with Cargo.toml (and the LSP
         // version in tools/lsp.gw) at each release, so
         // this matches `gw --version` byte for byte.
-        write_str("Gwejh Code 2.0.6\n")
+        write_str("Gwejh Code 2.0.7\n")
         return
     }
     if argv[0] == "check" {

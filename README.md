@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.0.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.0.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -135,7 +135,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.0.6
+./gw --version  # Gwejh Code 2.0.7
 ```
 
 ## Quick start
@@ -290,7 +290,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 2.0.6 is an early release aimed at small CLI programs, with
+Version 2.0.7 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -396,6 +396,37 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **2.0.7** — DWARF debug builds, a 41% smaller seed,
+  Wasm regex_match, and runtime-error locations: `gwc
+  build -g` (and `emit-c -g`) emits `#line` directives
+  naming the .gw file and line of every function and
+  statement, imports included, and links `-g -O0`
+  unstripped on every route (plain cc, payload cc,
+  payload TinyCC, aarch64), so DWARF and addr2line/gdb
+  name Gwejh Code source instead of generated C; `-g`
+  with `--release` is refused, and a plain build carries
+  no `#line` and stays byte-identical. The concat
+  companion now inlines only at builder-loop sites --
+  straight-line builders keep one amortized call per
+  site -- so the checked-in seed C drops about 41%
+  (13,205,462 to about 7.8 MB) while the loop win
+  survives (lane-measured concat median 25.32 ms
+  against Rust push_str 25.83 ms at 2M). The Wasm
+  backend inlines `regex_match` as a prelude Thompson
+  NFA mirroring the native parser rule for rule, so
+  `std:money`, `std:semver`, `std:units`, and
+  `std:validate` run there; the rest of the regex
+  family stays refused by name. A runtime error in a
+  gwc-built program now prints the native
+  `file:line:column R-code` prefix byte for byte --
+  arithmetic, bounds, map keys, parse, limits,
+  recursion -- with 48 runtime-error cases byte-compared
+  in stdout, stderr, and exit code. Checker parity is
+  536 cases, parser 173 files, emit corpus 174 positive
+  and 44 negative plus 9 runtime-fail and 48
+  runtime-error cases, Wasm 18 positive and 65
+  superset. Seed refreshed once in this release.
 
 - **2.0.6** — builtin shadowing, optional container
   methods, assert parity, differential-fuzz fixes, std
@@ -510,34 +541,3 @@ stated plainly so you can decide whether the language fits your program.
   corpus 161 positive and 42 negative. Seed refreshed
   once in this release; the macOS seed leg stays
   runner-pending until its first green CI run.
-
-- **2.0.2** — CI runner pins and a single-sourced checker
-  std table: CI and release pin `ubuntu-24.04` and
-  `macos-15` (the retired `macos-14` image never got a
-  runner, and `ubuntu-latest` moved to Ubuntu 26.04),
-  actions move to current majors on Node 24, and parity
-  and seed steps upload their logs on failure. Two
-  payload-decline marker bugs from the dlopen HTTPS/SQL
-  work are fixed: the sqlite marker matches the
-  names-array shim again, and the https call-site marker
-  no longer appears in gwc's own emitted C. The checker
-  deletes its hand-maintained std signature and origin
-  tables; signatures, record fields, externs, generic
-  parameters, and declaration origins are registered by
-  parsing each module's inline source, the single copy
-  shared with the emitter, guarded byte for byte against
-  the Rust constants by `check-std-table.sh`. Checker
-  parity is 488 cases, parser 171 files, emit corpus 160
-  positive and 42 negative. Seed refreshed once in this
-  release.
-
-## Contributing
-
-Run `make test` and `sh selfhost/check.sh` before sending a change; both
-must pass. Keep the language small: a feature earns its place by making
-real programs shorter or clearer, not by matching other languages.
-
-## License
-
-Apache License 2.0. See [LICENSE](LICENSE). Programs you write in
-Gwejh Code may be distributed under any license you choose.
