@@ -1,40 +1,31 @@
 # Self-hosting parity inventory
 
-Measured 2027-01-01 on the 2.0.1 tree (the 2.0.0 release
-3f1afd3 plus platform lane e3e5b1c cherry-picked as
-7ed8ced, https/sql lane 351a93d cherry-picked as a9f0c6c
-resolving README EN/ID and wasm.gw against the platform
-and Wasm-effects sections, adopt lane 1ddce01 as
-7d165e9, and listdir lane 92cebd1 as 791a137 resolving
-the builtin-name table, unsupported list, and node-type
-tables against the merged tree; emit cases renumbered
-116-std-https-sql to 119 and 116-list-dir-fs to 120,
-std:sql checker origins shifted +1 for the new STD_SQL
-header line, and measure-parity gained fixture arguments
-for the three agent examples): the release suites pass
-on the merged tree, run one at a time, bounded. cargo
-test passes 163 tests; gw reports 2.0.1. sh
-selfhost/check.sh passes (parser 170 files
-byte-identical to gw ast, checker 486 cases, emit corpus
-160 positive and 42 negative, emitter fixed point
-3,239,393 bytes). sh selfhost/check-wasm.sh passes (18
-positive, 61 superset, 0 negative). sh
-selfhost/check-https-sql.sh passes (native and emitted-C
-missing-library fallback, no libssl/libcrypto/libsqlite3
-DT_NEEDED, GW_LIBSSL/GW_LIBSQLITE3 bundled-copy load).
-sh selfhost/check-driver.sh passes (29 cases).
+Measured 2027-01-01 on the 2.0.2 tree (the 2.0.1 release
+95385da plus CI-fix lane 5c2c3d5 cherry-picked as 92a8bee
+and checker lane 31ac28f cherry-picked as 98f1417, then
+the 2.0.2 version bump and docs ledger): the release
+suites pass on the merged tree, run one at a time,
+bounded. cargo test passes 163 tests; gw reports 2.0.2.
+sh selfhost/check.sh passes (parser 171 files
+byte-identical to gw ast, checker 488 cases including
+the std-table guard, emit corpus 160 positive and 42
+negative, emitter fixed point 3,240,851 bytes). sh
+selfhost/check-wasm.sh passes (18 positive, 61 superset,
+0 negative). sh selfhost/check-https-sql.sh passes
+(native and emitted-C missing-library fallback, no
+libssl/libcrypto/libsqlite3 DT_NEEDED,
+GW_LIBSSL/GW_LIBSQLITE3 bundled-copy load). sh
+selfhost/check-driver.sh passes (29 cases).
 GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh
 measures all 52 examples: emitter pass=52 reject=0
 wrong=0 skip=0, checker agree=52 disagree=0. sh
 selfhost/check-tools.sh passes (LSP diagnostics
-316/316). sh selfhost/check-gwc.sh reaches the unified
-gwc fixed point (6,706,084 bytes). The seed was
-refreshed once from the merged tree through the Rust
-stage-0 route; its provenance commit is 7762bdf, seed C
-is 6,706,084 bytes, 1,048,376 gzipped, and the
-candidate re-emits itself byte-identically. The
-arm64/macOS CI legs remain runner-pending until their
-first green run.
+317/317). sh selfhost/check-gwc.sh reaches the unified
+gwc fixed point (6,684,379 bytes). The seed is refreshed
+once from the merged tree after this measurement; its
+provenance and size are recorded in selfhost/seed/README.md
+and the release commit. The pinned CI legs are
+runner-pending until their first green run on this tree.
 
 Lane gw201-checker (2027-01-01, base `95385da`, the 2.0.1
 release; lane commit only, not merged, not released, seed

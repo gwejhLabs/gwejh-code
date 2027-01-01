@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.0.1-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.0.2-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -135,7 +135,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.0.1
+./gw --version  # Gwejh Code 2.0.2
 ```
 
 ## Quick start
@@ -290,7 +290,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 2.0.1 is an early release aimed at small CLI programs, with
+Version 2.0.2 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -397,6 +397,26 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.0.2** — CI runner pins and a single-sourced checker
+  std table: CI and release pin `ubuntu-24.04` and
+  `macos-15` (the retired `macos-14` image never got a
+  runner, and `ubuntu-latest` moved to Ubuntu 26.04),
+  actions move to current majors on Node 24, and parity
+  and seed steps upload their logs on failure. Two
+  payload-decline marker bugs from the dlopen HTTPS/SQL
+  work are fixed: the sqlite marker matches the
+  names-array shim again, and the https call-site marker
+  no longer appears in gwc's own emitted C. The checker
+  deletes its hand-maintained std signature and origin
+  tables; signatures, record fields, externs, generic
+  parameters, and declaration origins are registered by
+  parsing each module's inline source, the single copy
+  shared with the emitter, guarded byte for byte against
+  the Rust constants by `check-std-table.sh`. Checker
+  parity is 488 cases, parser 171 files, emit corpus 160
+  positive and 42 negative. Seed refreshed once in this
+  release.
+
 - **2.0.1** — platform CI/release legs, dlopen HTTPS/SQL,
   emitter filesystem builtins, and an agent adoption
   skill: CI gains a Linux arm64 gw build and arm64/macOS
@@ -485,20 +505,6 @@ stated plainly so you can decide whether the language fits your program.
   from 150.7/155.3 s to 64.0 s and the cc -O1 check from
   62.2 s to 48.1 s, emit output byte-identical at the
   fixed point. Seed refreshed once in this release.
-
-- **1.9.7** — checker unknown-typed holes closed: a
-  recursive function without a return annotation is E208
-  before any body is checked (mutual recursion, record
-  methods, lifted lambdas, and imported modules in the
-  Rust call_order grouping and report order), and an
-  unannotated lambda gets its return type inferred at its
-  reference site, so a field or method on either call
-  result is checked against a concrete type (void
-  included, E212 at the value). Corpus exact on 313
-  reject, 47 ok, and 8 strict cases; the check-tools LSP
-  diagnostic count is now taken from the corpus itself
-  instead of a hard-coded number. Seed refreshed once
-  in this release.
 
 
 ## Contributing
