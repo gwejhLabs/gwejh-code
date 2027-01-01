@@ -51,7 +51,21 @@ exit/assert/int/float/bounds cases, 0 negative, 4
 invalid cases refused by both). sh
 selfhost/check-driver.sh passes in full (30 cases, no
 version skew) and sh selfhost/check-tools.sh passes
-(LSP diagnostics 358/358).
+(LSP diagnostics 358/358). The seed-built ./gwc
+passes sh selfhost/check-payload.sh ./gwc (embedded
+payload alone builds and runs with no system cc,
+--release cc -O3 against the payload musl with the
+failing-cc TinyCC fallback, companion/named/cc
+fallbacks, static musl verified), and
+measure-parity.sh reports examples 52/52 emitter pass
+and checker agree at a 60 s per-step timeout (three
+reference runs time out at the default 10 s under
+nice 19). Honest cost: the concat companion inlines
+at every proven builder site, so the seed C grew from
+6,793,586 to 13,205,462 bytes (1,018,926 to 1,641,170
+gzipped) and the emitter fixed point to 9,448,242
+bytes; the concat win is real but the emitted-code
+size is the price, recorded here not hidden.
 The seed is refreshed once from the merged tree after
 this measurement; its provenance and size are recorded
 in selfhost/seed/README.md and the release commit. The
