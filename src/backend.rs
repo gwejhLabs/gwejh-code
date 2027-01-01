@@ -34,6 +34,9 @@ const RUNTIME: &[u8] = &[];
 const RUNTIME_C: &str = include_str!("../runtime/gw.c");
 #[cfg(unix)]
 const RUNTIME_H: &str = include_str!("../runtime/gw.h");
+#[cfg(unix)]
+const RUNTIME_PLATFORM_H: &str =
+    include_str!("../runtime/gw_platform.h");
 
 #[cfg(not(unix))]
 fn unsupported_native() -> String {
@@ -200,6 +203,8 @@ impl Scratch {
         fs::write(&input, source).map_err(io_error)?;
         fs::write(&runtime, RUNTIME_C).map_err(io_error)?;
         fs::write(self.0.join("gw.h"), RUNTIME_H).map_err(io_error)?;
+        fs::write(self.0.join("gw_platform.h"), RUNTIME_PLATFORM_H)
+            .map_err(io_error)?;
         let cc = env::var_os("CC").unwrap_or_else(|| "cc".into());
         let mut cmd = Command::new(&cc);
         // -w: generated C redeclares libc builtins for extern
@@ -445,6 +450,8 @@ pub fn build_aarch64(source: &str, input: &Path, output: &Path, libs: &[String])
     fs::write(&prog, source).map_err(io_error)?;
     fs::write(&runtime, RUNTIME_C).map_err(io_error)?;
     fs::write(&header, RUNTIME_H).map_err(io_error)?;
+    fs::write(dir.0.join("gw_platform.h"), RUNTIME_PLATFORM_H)
+        .map_err(io_error)?;
     let mut cmd;
     if let Some(cc) = env::var_os("GW_AARCH64_CC") {
         let parts: Vec<String> = cc.to_string_lossy().split_whitespace().map(str::to_owned).collect();
@@ -524,6 +531,7 @@ fn cache_path(source: &str, release: bool, libs: &[String], ffi: bool) -> Option
     // link-flag fix must not reuse a cached executable.
     h = fnv(RUNTIME_C.as_bytes(), h);
     h = fnv(RUNTIME_H.as_bytes(), h);
+    h = fnv(RUNTIME_PLATFORM_H.as_bytes(), h);
     h = fnv(b"https-sql-dlopen-1", h);
     h = fnv(&[release as u8, ffi as u8], h);
     for l in libs { h = fnv(l.as_bytes(), h); }

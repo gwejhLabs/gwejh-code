@@ -7,6 +7,7 @@
 #endif
 #define GW_RUNTIME_IMPL 1
 #include "gw.h"
+#include "gw_platform.h"
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -31,9 +32,6 @@
 #include <strings.h>
 #include <termios.h>
 #include <sched.h>
-#ifndef _WIN32
-#include <dlfcn.h>
-#endif
 
 /* The runtime object is built -Os for size (tools/native.sh), which
  * leaves the append/concat/map/sum slow paths unoptimized. Mark just
@@ -500,7 +498,7 @@ static void map_register(struct gc_map *map) {
  * cached result/error, so awaiting twice cannot join twice or
  * corrupt the worker count. */
 typedef struct GcFuture {
-    pthread_t thread;
+    gw_plat_thread thread;
     gc_rec closure;
     gc_slot (*thunk)(gc_rec);
     gc_slot result;
@@ -1348,7 +1346,7 @@ static int (*SSL_connect)(SSL *);
 static int (*SSL_read)(SSL *, void *, int);
 static int (*SSL_write)(SSL *, const void *, int);
 static int (*SSL_shutdown)(SSL *);
-static pthread_mutex_t gw_https_mutex = PTHREAD_MUTEX_INITIALIZER;
+static gw_plat_mutex gw_https_mutex = GW_PLAT_MUTEX_INIT;
 static int gw_https_loaded(void) {
     return TLS_client_method && SSL_CTX_new && SSL_CTX_free &&
         SSL_CTX_set_default_verify_paths && SSL_CTX_set_verify &&
@@ -1358,51 +1356,51 @@ static int gw_https_loaded(void) {
 }
 static int gw_https_load(void) {
     if (gw_https_loaded()) return 1;
-    pthread_mutex_lock(&gw_https_mutex);
+    gw_plat_mutex_lock(&gw_https_mutex);
     if (!gw_https_loaded()) {
         void *lib = NULL;
         const char *env = getenv("GW_LIBSSL");
         if (env && *env) {
-            lib = dlopen(env, RTLD_NOW | RTLD_GLOBAL);
+            lib = gw_plat_dl_open(env);
         } else {
             const char *names[] = { "libssl.so.3", "libssl.so",
                 "libssl.so.1.1", "libssl.3.dylib", "libssl.dylib",
                 "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib",
                 "/usr/local/opt/openssl@3/lib/libssl.3.dylib", NULL };
             for (int i = 0; names[i] && !lib; i++)
-                lib = dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);
+                lib = gw_plat_dl_open(names[i]);
         }
         if (lib) {
             TLS_client_method = (const SSL_METHOD *(*)(void))
-                dlsym(lib, "TLS_client_method");
+                gw_plat_dl_sym(lib, "TLS_client_method");
             SSL_CTX_new = (SSL_CTX *(*)(const SSL_METHOD *))
-                dlsym(lib, "SSL_CTX_new");
+                gw_plat_dl_sym(lib, "SSL_CTX_new");
             SSL_CTX_free = (void (*)(SSL_CTX *))
-                dlsym(lib, "SSL_CTX_free");
+                gw_plat_dl_sym(lib, "SSL_CTX_free");
             SSL_CTX_set_default_verify_paths =
-                (int (*)(SSL_CTX *)) dlsym(lib,
+                (int (*)(SSL_CTX *)) gw_plat_dl_sym(lib,
                     "SSL_CTX_set_default_verify_paths");
             SSL_CTX_set_verify = (void (*)(SSL_CTX *, int, void *))
-                dlsym(lib, "SSL_CTX_set_verify");
-            SSL_new = (SSL *(*)(SSL_CTX *)) dlsym(lib, "SSL_new");
-            SSL_free = (void (*)(SSL *)) dlsym(lib, "SSL_free");
+                gw_plat_dl_sym(lib, "SSL_CTX_set_verify");
+            SSL_new = (SSL *(*)(SSL_CTX *)) gw_plat_dl_sym(lib, "SSL_new");
+            SSL_free = (void (*)(SSL *)) gw_plat_dl_sym(lib, "SSL_free");
             SSL_set_fd = (int (*)(SSL *, int))
-                dlsym(lib, "SSL_set_fd");
+                gw_plat_dl_sym(lib, "SSL_set_fd");
             SSL_ctrl = (long (*)(SSL *, int, long, void *))
-                dlsym(lib, "SSL_ctrl");
+                gw_plat_dl_sym(lib, "SSL_ctrl");
             SSL_set1_host = (int (*)(SSL *, const char *))
-                dlsym(lib, "SSL_set1_host");
-            SSL_connect = (int (*)(SSL *)) dlsym(lib, "SSL_connect");
+                gw_plat_dl_sym(lib, "SSL_set1_host");
+            SSL_connect = (int (*)(SSL *)) gw_plat_dl_sym(lib, "SSL_connect");
             SSL_read = (int (*)(SSL *, void *, int))
-                dlsym(lib, "SSL_read");
+                gw_plat_dl_sym(lib, "SSL_read");
             SSL_write = (int (*)(SSL *, const void *, int))
-                dlsym(lib, "SSL_write");
+                gw_plat_dl_sym(lib, "SSL_write");
             SSL_shutdown = (int (*)(SSL *))
-                dlsym(lib, "SSL_shutdown");
+                gw_plat_dl_sym(lib, "SSL_shutdown");
         }
     }
     int ok = gw_https_loaded();
-    pthread_mutex_unlock(&gw_https_mutex);
+    gw_plat_mutex_unlock(&gw_https_mutex);
     return ok;
 }
 #define SSL_VERIFY_PEER 0x01
@@ -1454,7 +1452,7 @@ gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
         }
         int fd = -1;
         for (struct addrinfo *ai = addrs; ai; ai = ai->ai_next) {
-            fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+            fd = (int)gw_plat_socket_create(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
             if (fd < 0) continue;
             gw_socket_no_sigpipe(fd);
             struct timeval tv;
@@ -1623,7 +1621,7 @@ gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
     gc_workers_active++;
     gc_workers_publish();
     pthread_mutex_unlock(&gc_arena_mutex);
-    if (pthread_create(&future->thread, NULL, gc_future_main, future) != 0)
+    if (gw_plat_thread_create(&future->thread, gc_future_main, future) != 0)
         fail(0, "R007 cannot start thread");
     gc_rec rec = gc_record(1);
     rec[0].p = future;
@@ -1633,7 +1631,7 @@ gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
 gc_slot gc_await(gc_rec rec, gc_int loc) {
     GcFuture *future = rec[0].p;
     pthread_mutex_lock(&future->mutex);
-    if (!future->done && pthread_equal(pthread_self(), future->thread)) {
+    if (!future->done && gw_plat_thread_is_self(&future->thread)) {
         pthread_mutex_unlock(&future->mutex);
         gc_slot slot;
         slot.s = gc_string("future cannot await itself", 26);
@@ -1644,9 +1642,8 @@ gc_slot gc_await(gc_rec rec, gc_int loc) {
          * awaiters can observe done and return the cached result
          * without waiting for the join itself. */
         future->joining = 1;
-        pthread_t thread = future->thread;
         pthread_mutex_unlock(&future->mutex);
-        pthread_join(thread, NULL);
+        gw_plat_thread_join(&future->thread);
         pthread_mutex_lock(&future->mutex);
     }
     while (!future->done)
@@ -1863,6 +1860,8 @@ gc_int gc_channel_select(gc_rec *channels, gc_int count,
 static int gc_argc;
 static char **gc_argv;
 void gc_init(int argc, char **argv) {
+    /* Winsock startup on Windows; a no-op on POSIX. */
+    (void)gw_plat_socket_init();
     /* Root the generated-code fast-path helpers: they are only
      * referenced from inline code in generated programs, so a
      * section-garbage-collected link would otherwise drop them. */
@@ -2524,7 +2523,7 @@ gc_int gc_tcp_connect(gc_str host, gc_int port) {
     if (resolved != 0) return -1;
     gc_int fd = -1;
     for (struct addrinfo *ai = result; ai; ai = ai->ai_next) {
-        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        fd = (int)gw_plat_socket_create(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) continue;
         gw_socket_no_sigpipe((int)fd);
         if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
@@ -2537,7 +2536,7 @@ gc_int gc_tcp_connect(gc_str host, gc_int port) {
 
 gc_int gc_tcp_listen(gc_int port) {
     if (!valid_port(port, 1)) return -1;
-    gc_int fd = socket(AF_INET, SOCK_STREAM, 0);
+    gc_int fd = (gc_int)gw_plat_socket_create(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     gw_socket_no_sigpipe((int)fd);
     int yes = 1;
@@ -3770,7 +3769,7 @@ gc_int gc_tcp_connect_timeout(gc_str host, gc_int port, gc_int timeout_ms) {
     gc_int deadline = deadline_from(timeout_ms);
     gc_int fd = -1;
     for (struct addrinfo *ai = result; ai && fd < 0; ai = ai->ai_next) {
-        gc_int candidate = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        gc_int candidate = (gc_int)gw_plat_socket_create(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (candidate < 0) continue;
         gw_socket_no_sigpipe((int)candidate);
         gc_tcp_set_nonblocking(candidate, 1);
@@ -9960,44 +9959,29 @@ gc_rec gc_run_cmd(gc_arr argv, gc_str stdin_data, gc_int timeout_ms, gc_int max_
         cargv[i] = cstr_copy(item);
     }
     cargv[argv.len] = NULL;
-    int in_pipe[2], out_pipe[2], err_pipe[2];
-    if (pipe(in_pipe) || pipe(out_pipe) || pipe(err_pipe)) {
-        result[2].s = gc_string("pipe failed", 11);
-        goto cleanup_argv;
-    }
     /* Ignore SIGPIPE while feeding the child, and restore the caller's
      * disposition when done: a child that stops reading must surface
-     * as EPIPE here, not kill the whole program. The child resets the
-     * disposition to SIG_DFL before exec, so the executed program
-     * keeps its usual SIGPIPE behaviour. */
+     * as EPIPE here, not kill the whole program. The platform spawn
+     * resets the disposition to SIG_DFL in the child before exec, so
+     * the executed program keeps its usual SIGPIPE behaviour. */
     struct sigaction ignore_pipe, old_pipe;
     memset(&ignore_pipe, 0, sizeof ignore_pipe);
     ignore_pipe.sa_handler = SIG_IGN;
     sigemptyset(&ignore_pipe.sa_mask);
     int pipe_ignored = sigaction(SIGPIPE, &ignore_pipe, &old_pipe) == 0;
-    pid_t pid = fork();
-    if (pid < 0) {
+    /* Spawn through the platform layer: fork+execvp in its own
+     * session on POSIX, CreateProcess with pipes on Windows. The
+     * drain loop below is still POSIX poll over fds; Windows pipe
+     * ends are HANDLEs, so that loop is the next porting stage. */
+    gw_plat_process proc;
+    gw_plat_pipes pipes;
+    if (gw_plat_spawn(cargv, 1, &proc, &pipes) != 0) {
         if (pipe_ignored) sigaction(SIGPIPE, &old_pipe, NULL);
         result[2].s = gc_string("fork failed", 11);
-        close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
-        close(err_pipe[0]); close(err_pipe[1]);
         goto cleanup_argv;
     }
-    if (pid == 0) {
-        struct sigaction default_pipe;
-        memset(&default_pipe, 0, sizeof default_pipe);
-        default_pipe.sa_handler = SIG_DFL;
-        sigemptyset(&default_pipe.sa_mask);
-        sigaction(SIGPIPE, &default_pipe, NULL);
-        setsid();
-        dup2(in_pipe[0], 0); dup2(out_pipe[1], 1); dup2(err_pipe[1], 2);
-        close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
-        close(err_pipe[0]); close(err_pipe[1]);
-        execvp(cargv[0], cargv);
-        _exit(127);
-    }
-    close(in_pipe[0]); close(out_pipe[1]); close(err_pipe[1]);
-    int in_fd = in_pipe[1], out_fd = out_pipe[0], err_fd = err_pipe[0];
+    int in_fd = (int)pipes.in_fd, out_fd = (int)pipes.out_fd,
+        err_fd = (int)pipes.err_fd;
     int all_fds[3] = {in_fd, out_fd, err_fd};
     for (int i = 0; i < 3; i++) {
         int flags = fcntl(all_fds[i], F_GETFL, 0);
@@ -10066,26 +10050,24 @@ gc_rec gc_run_cmd(gc_arr argv, gc_str stdin_data, gc_int timeout_ms, gc_int max_
     if (err_fd >= 0) close(err_fd);
     /* The deadline also bounds reaping: a child that closed its pipes
      * but keeps running is killed at the deadline, not waited on. */
-    int status = 0;
-    pid_t reaped = 0;
     if (!timed_out) {
         for (;;) {
-            reaped = waitpid(pid, &status, WNOHANG);
-            if (reaped == pid) break;
-            if (reaped < 0 && errno != EINTR) break;
             gc_int remain = deadline - gc_now_ms();
+            int waited;
             if (remain <= 0) { timed_out = 1; break; }
-            poll(NULL, 0, remain > 10 ? 10 : (int)remain);
+            waited = gw_plat_process_wait(
+                &proc, remain > 10 ? 10 : (int)remain);
+            if (waited != 0) break;
         }
     }
     if (timed_out) {
-        if (kill(-pid, SIGKILL) != 0) kill(pid, SIGKILL);
+        gw_plat_process_kill(&proc);
         result[0].i = -1;
-        while ((reaped = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {}
-    } else if (reaped == pid) {
-        if (WIFEXITED(status)) result[0].i = WEXITSTATUS(status);
-        else if (WIFSIGNALED(status)) result[0].i = 128 + WTERMSIG(status);
+        gw_plat_process_wait(&proc, -1);
+    } else if (proc.exited && proc.exit_code >= 0) {
+        result[0].i = proc.exit_code;
     }
+    gw_plat_process_close(&proc);
     if (pipe_ignored) sigaction(SIGPIPE, &old_pipe, NULL);
     result[1].s = gc_sb_finish(&out_sb);
     result[2].s = gc_sb_finish(&err_sb);
