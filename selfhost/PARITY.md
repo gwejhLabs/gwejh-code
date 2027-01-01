@@ -21,10 +21,11 @@ measures all 52 examples: emitter pass=52 reject=0
 wrong=0 skip=0, checker agree=52 disagree=0. sh
 selfhost/check-tools.sh passes (LSP diagnostics
 317/317). sh selfhost/check-gwc.sh reaches the unified
-gwc fixed point (6,684,379 bytes). The seed is refreshed
-once from the merged tree after this measurement; its
-provenance and size are recorded in selfhost/seed/README.md
-and the release commit. The pinned CI legs are
+gwc fixed point (6,684,379 bytes). The seed was
+refreshed once from the merged tree through the Rust
+stage-0 route; its provenance commit is 774425b, seed C
+is 6,684,379 bytes, 1,042,481 gzipped, and the
+candidate re-emits itself byte-identically. The pinned CI legs are
 runner-pending until their first green run on this tree.
 
 Lane gw201-checker (2027-01-01, base `95385da`, the 2.0.1
