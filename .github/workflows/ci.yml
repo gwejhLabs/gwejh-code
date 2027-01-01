@@ -32,6 +32,147 @@ jobs:
       - name: Smoke (native)
         run: python3 tools/smoke.py --gw target/release/gw --mode native
 
+  # Parity suites: the self-hosting evidence that used to exist
+  # only as locally recorded measurements (selfhost/PARITY.md)
+  # now runs in CI, so a checker/emitter/Wasm/tools regression
+  # fails the build instead of waiting for a manual rerun.
+  # check.sh also runs check-emit.sh and bootstrap.sh at its
+  # tail, so the emit corpus and emitter fixed point are
+  # covered by the check entry. One job builds the Rust gw
+  # once (the only cache writer, so the cache stays bounded:
+  # cargo registry/git plus target, keyed by Cargo.lock) and
+  # shares it as a one-day artifact; each suite then runs in
+  # its own matrix job against that exact binary, with its
+  # own job timeout on top of the per-command bounds the
+  # scripts already enforce. fail-fast is off so one suite
+  # failing does not hide the state of the others.
+  # Platform scope is honest: Linux x86-64 only. These scripts
+  # assume GNU timeout, a POSIX cc, /tmp paths, and (in
+  # measure-parity.sh) x86_64-linux-gnu library directories,
+  # so arm64/macOS/Windows parity is NOT claimed here; the
+  # seed and portable jobs below cover their own scopes, and
+  # widening this matrix waits until the scripts are ported
+  # and a runner has actually proven them there. Likewise,
+  # these jobs were added before any runner had verified
+  # them: the first green run is the proof, not this file.
+  parity-gw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo registry and target (bounded)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-parity-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-parity-cargo-
+      - name: Build gw for the parity suites
+        run: |
+          set -eu
+          cargo build --release --locked
+          cp target/release/gw ./gw
+          ./gw --version
+      - name: Share gw with the parity matrix
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-gw-linux-x86_64
+          path: gw
+          if-no-files-found: error
+          retention-days: 1
+
+  parity:
+    name: parity (${{ matrix.suite }}, linux-x86_64)
+    needs: parity-gw
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: check
+            script: selfhost/check.sh
+            timeout: 60
+          - suite: check-wasm
+            script: selfhost/check-wasm.sh
+            timeout: 60
+          - suite: check-tools
+            script: selfhost/check-tools.sh
+            timeout: 45
+          - suite: check-gwc
+            script: selfhost/check-gwc.sh
+            timeout: 60
+          - suite: measure-parity
+            script: selfhost/measure-parity.sh
+            timeout: 60
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the shared gw
+        uses: actions/download-artifact@v4
+        with:
+          name: parity-gw-linux-x86_64
+          path: .
+      # check-wasm.sh drives the Wasm host through Node
+      # (selfhost/wat-run.py); pin it instead of relying on
+      # whatever the runner image happens to carry.
+      - name: Node for the Wasm host
+        if: matrix.suite == 'check-wasm'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # measure-parity.sh only skips an example when its
+      # fixture is missing (openssl/python3-ssl for https,
+      # an SDL2 runtime for ffi-sdl); install them so the
+      # run below measures every example, and fail here,
+      # loudly, if the fixture still is not usable.
+      - name: Fixture libraries for measure-parity
+        if: matrix.suite == 'measure-parity'
+        timeout-minutes: 10
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            openssl libsqlite3-0 libsdl2-dev
+          openssl version
+          python3 -c 'import ssl; print(ssl.OPENSSL_VERSION)'
+          ldconfig -p | grep -E 'lib(SDL2|sqlite3|ssl)\.so'
+      - name: Toolchain evidence
+        run: |
+          set -eu
+          uname -a
+          cc --version
+          python3 --version
+          timeout --version | head -1
+          if [ "${{ matrix.suite }}" = "check-wasm" ]; then
+            node --version
+          fi
+          chmod +x ./gw
+          ./gw --version
+      - name: Run ${{ matrix.suite }}
+        if: matrix.suite != 'measure-parity'
+        run: sh ${{ matrix.script }}
+      # measure-parity.sh exits 0 with rejects/skips as long
+      # as nothing is wrong; that is a measurement, not a
+      # parity proof. CI holds the stricter line recorded in
+      # PARITY.md: every example passes, none rejected,
+      # skipped, or disagreed on, at the recorded 30s
+      # per-step timeout.
+      - name: Run measure-parity (no rejects, no skips)
+        if: matrix.suite == 'measure-parity'
+        run: |
+          set -eu
+          set -o pipefail
+          GW_PARITY_TIMEOUT=30 sh selfhost/measure-parity.sh \
+            2>&1 | tee parity-measure.log
+          grep -Eq '^emitter: pass=[0-9]+ reject=0 wrong=0 skip=0 ' \
+            parity-measure.log
+          grep -Eq '^checker: agree=[0-9]+ disagree=0 ' \
+            parity-measure.log
+
   # The seed must stay a fixed point of the .gw sources: if
   # gwc.gw or its imports change without a seed refresh, this
   # job fails. No Rust toolchain is installed for it;
