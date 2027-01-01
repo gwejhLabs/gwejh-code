@@ -52,13 +52,19 @@ sebenarnya:
 | Platform | Binary `gw` | `check`/`fmt`/`lsp`/`wasm`/`emit-c` | `run`/`build`/`test`/`eval` | Program hasil build |
 |---|---|---|---|---|
 | Linux x86-64 | musl statis | ya | ya, TinyCC tertanam (`--release` butuh `cc`) | satu executable statis |
+| Linux arm64 | musl statis | ya | ya, lewat `cc` sistem | executable dinamis biasa |
 | macOS arm64 | dinamis | ya | ya, lewat `cc` sistem (Xcode Command Line Tools, `xcode-select --install`) | executable dinamis biasa |
 | Windows x86-64 | dinamis | ya | belum — galat `E_BUILD` yang jelas | — |
 
 Di macOS, program HTTPS juga butuh OpenSSL (`brew install openssl@3`);
-di Linux program itu menautkan `libssl.so.3` sistem. Build macOS dan
-Windows masih baru: CI membangun dan men-smoke-test-nya di tiap
-perubahan, tetapi Linux x86-64 tetap platform acuannya.
+di Linux program itu menautkan `libssl.so.3` sistem. Build Linux
+arm64, macOS, dan Windows masih baru: CI membangun dan
+men-smoke-test-nya di tiap perubahan dan mengunggah tiap binary
+sebagai artefak CI hanya sesudah smoke-nya lolos, tetapi Linux
+x86-64 tetap platform acuannya, dan leg arm64/macOS masih
+runner-pending sampai run hijau pertamanya -- arsip rilis untuk
+mereka hanya diterbitkan bila job runner-nya lolos, jadi
+keberadaannya adalah buktinya.
 
 Ada dua cara membangun compiler dari sumber. `gwc` yang
 self-hosted tidak butuh Rust sama sekali: repo ini membawa seed
@@ -74,11 +80,19 @@ sama sekali: TinyCC payload meng-compile seed dan `gwc`
 membangun ulang dirinya lewat payload itu (`make
 seed-no-cc-check` membuktikannya di `PATH` tanpa
 `cc`/`gzip`/`tar`). Jalur
-itu terbukti di Linux; `gwc` bukan pengganti langsung `gw`
+itu terbukti di Linux x86-64; job seed Linux arm64 dan macOS di
+CI menjalankan bukti yang sama dan mengunggah `gwc` polosnya
+sebagai artefak CI hanya sesudah buktinya lolos, tetapi belum
+terverifikasi di runner (lihat `selfhost/seed/README.md`).
+`gwc` bukan pengganti langsung `gw`
 (checker/emitter subset; nama perintah `emit`/`emit-wasm`), dan
 halaman rilis menerbitkannya sebagai arsip
-`linux-x86_64-gwc-seed` di samping arsip `gw`. Satu berkas `gwc`
-itu membawa payload TinyCC/musl tertanam di dalamnya
+`linux-x86_64-gwc-seed`, `linux-arm64-gwc-seed`, dan
+`macos-arm64-gwc-seed` di samping arsip `gw` -- masing-masing
+tergantung job runner-nya lolos, dan yang arm64/macOS membawa
+`gwc` polos yang `build`/`run`-nya memakai `cc` sistem. Satu
+berkas `gwc` Linux x86-64 itu membawa payload TinyCC/musl
+tertanam di dalamnya
 (build seed menanamnya secara default di Linux x86-64 --
 `make seed`; `--payload` memaksa penanaman dan
 `--no-payload` memaksa gwc polos, yang juga hasil build

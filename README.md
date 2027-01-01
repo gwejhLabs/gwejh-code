@@ -50,13 +50,18 @@ is not equal on every platform yet — this table is the honest state:
 | Platform | `gw` binary | `check`/`fmt`/`lsp`/`wasm`/`emit-c` | `run`/`build`/`test`/`eval` | Built programs |
 |---|---|---|---|---|
 | Linux x86-64 | static musl | yes | yes, embedded TinyCC (`--release` needs `cc`) | one static executable |
+| Linux arm64 | static musl | yes | yes, via the system `cc` | normal dynamic executable |
 | macOS arm64 | dynamic | yes | yes, via the system `cc` (Xcode Command Line Tools, `xcode-select --install`) | normal dynamic executable |
 | Windows x86-64 | dynamic | yes | not yet — clear `E_BUILD` error | — |
 
 On macOS, HTTPS programs additionally need OpenSSL (`brew install
-openssl@3`); on Linux they link the system `libssl.so.3`. The macOS and
-Windows builds are new: CI builds and smoke-tests them on every change,
-but Linux x86-64 remains the reference platform.
+openssl@3`); on Linux they link the system `libssl.so.3`. The Linux
+arm64, macOS, and Windows builds are new: CI builds and smoke-tests
+them on every change and uploads each binary as a CI artifact only
+after its smoke passes, but Linux x86-64 remains the reference
+platform, and the arm64/macOS legs are runner-pending until their
+first green run -- a release archive for them is published only
+when its runner job passed, so its presence is the evidence.
 
 There are two ways to build a compiler from source. The
 self-hosted `gwc` needs no Rust at all: the repository carries a
@@ -74,11 +79,15 @@ Linux arm64 and macOS seed jobs running the same proof
 and a Windows job probing the guarded GC root scan plus
 an inventory of the POSIX calls still blocking a Windows
 seed build, none of them yet verified on a runner (see
-`selfhost/seed/README.md`). `gwc` is not a
+`selfhost/seed/README.md`); each seed job uploads its plain
+`gwc` as a CI artifact only after its proof passes. `gwc` is not a
 drop-in `gw` (subset checker/emitter; `emit`/`emit-wasm`
 command names), and the release page publishes it as the
-`linux-x86_64-gwc-seed` archive next to the `gw` archives.
-Its single `gwc` file carries the TinyCC/musl payload
+`linux-x86_64-gwc-seed`, `linux-arm64-gwc-seed`, and
+`macos-arm64-gwc-seed` archives next to the `gw` archives --
+each gated on its own runner job passing, and the arm64/macOS
+ones carrying the plain `gwc` whose `build`/`run` use a system
+`cc`. The Linux x86-64 single `gwc` file carries the TinyCC/musl payload
 embedded in it (the seed build embeds it by default on
 Linux x86-64 -- `make seed`; `--payload` forces the embed
 and `--no-payload` forces the plain gwc, which is also

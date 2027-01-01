@@ -3,8 +3,9 @@ name: Release
 # Tag a version (v1.7.8) to build, smoke-test, and publish one
 # archive per platform. The tag must match Cargo.toml's version.
 # Two build paths publish side by side: the Rust `gw` matrix
-# below (embedded TinyCC/musl on Linux, macOS via system cc,
-# Windows frontend), and the seed-built `gwc` job, which uses
+# below (embedded TinyCC/musl on Linux x86-64, Linux arm64
+# and macOS via system cc, Windows frontend), and the
+# seed-built `gwc` matrix, which uses
 # no Rust at all -- cc builds the checked-in C seed in
 # selfhost/seed/, and the result must re-emit that seed
 # byte-identically before it is packaged. The gwc-seed
@@ -32,6 +33,13 @@ jobs:
           - name: linux-x86_64-musl
             os: ubuntu-latest
             target: x86_64-unknown-linux-musl
+            bin: gw
+            mode: native
+            archive: tar.gz
+            python: python3
+          - name: linux-arm64-musl
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
             bin: gw
             mode: native
             archive: tar.gz
@@ -104,15 +112,36 @@ jobs:
   # seed-build.sh enforces that itself with failing shims and
   # proves the fixed point (seed-built gwc re-emits the seed C
   # byte-identically, then builds itself) plus a fixture
-  # check/build/run before this job packages anything. Linux
-  # x86-64 only for now: the emitted GC root scans are
-  # guarded for macOS/Windows and CI probes them (ci.yml
-  # seed-macos/seed-windows), but neither job has been
-  # verified on a runner yet and the payload is Linux
-  # x86-64, so no macOS or Windows seed artifact is
-  # published until that changes.
+  # check/build/run before this job packages anything. Three
+  # legs: Linux x86-64 carries the embedded TinyCC/musl
+  # payload; Linux arm64 and macOS arm64 are the plain gwc
+  # (build/run through a system cc -- the payload is Linux
+  # x86-64 only). The arm64/macOS legs were added before any
+  # such runner had verified them, so they are
+  # runner-pending: packaging happens only after the proof
+  # and smoke pass on that runner, and the release job needs
+  # every leg, so a failing leg blocks the release instead
+  # of publishing an unverified archive. No Windows seed
+  # archive: the runtime body is still POSIX (ci.yml
+  # seed-windows inventories the blockers).
   gwc-seed:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64-gwc-seed
+            os: ubuntu-latest
+            seed_args: --payload
+            payload: "yes"
+          - name: linux-arm64-gwc-seed
+            os: ubuntu-24.04-arm
+            seed_args: --no-payload
+            payload: "no"
+          - name: macos-arm64-gwc-seed
+            os: macos-14
+            seed_args: --no-payload
+            payload: "no"
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -128,8 +157,9 @@ jobs:
         run: |
           set -eu
           mkdir -p build-seed
-          sh selfhost/seed-build.sh build-seed/gwc --payload
+          sh selfhost/seed-build.sh build-seed/gwc ${{ matrix.seed_args }}
       - name: Smoke (seed-built gwc, payload, no system cc)
+        if: matrix.payload == 'yes'
         run: |
           set -eu
           ./build-seed/gwc --help
@@ -147,11 +177,24 @@ jobs:
           env -u CC -u GW_MUSL_CC PATH="$PWD/cc-shim:$PATH" GW_NO_CACHE=1 GW_GWC_PAYLOAD_CACHE="$PWD/build-seed/payload-cache" ./build-seed/gwc build --static selfhost/fixture.gw -o build-seed/fixture-bin
           test "$(./build-seed/fixture-bin)" = "12503"
           rm -rf cc-shim build-seed/fixture-bin build-seed/payload-cache
+      # Plain legs (Linux arm64, macOS): no payload, so
+      # build/run go through the runner's system cc, the way
+      # a user of that archive would run them.
+      - name: Smoke (seed-built gwc, plain, system cc)
+        if: matrix.payload == 'no'
+        run: |
+          set -eu
+          ./build-seed/gwc --help
+          ./build-seed/gwc check selfhost/fixture.gw
+          test "$(GW_NO_CACHE=1 ./build-seed/gwc run selfhost/fixture.gw)" = "12503"
+          GW_NO_CACHE=1 ./build-seed/gwc build selfhost/fixture.gw -o build-seed/fixture-bin
+          test "$(./build-seed/fixture-bin)" = "12503"
+          rm -f build-seed/fixture-bin
       - name: Package
         shell: bash
         run: |
           set -eu
-          pkg="gwejh-code-$GITHUB_REF_NAME-linux-x86_64-gwc-seed"
+          pkg="gwejh-code-$GITHUB_REF_NAME-${{ matrix.name }}"
           mkdir -p "dist/$pkg"
           cp build-seed/gwc "dist/$pkg/"
           cp selfhost/seed/gwc-seed.c.gz \
@@ -171,7 +214,7 @@ jobs:
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-linux-x86_64-gwc-seed
+          name: dist-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
 
@@ -196,9 +239,11 @@ jobs:
           cat > notes.md <<'EOF'
           Prebuilt binaries, smoke-tested in CI before packaging.
           The `gw` archives are built with Rust; the
-          `linux-x86_64-gwc-seed` archive is built with no Rust
+          `*-gwc-seed` archives are built with no Rust
           at all, from the checked-in C seed in `selfhost/seed/`
-          (cc only, fixed point verified in CI). `gwc` is not a
+          (cc only, fixed point verified on each platform's
+          runner before packaging; an archive below exists
+          only because its runner job passed). `gwc` is not a
           drop-in `gw`: its checker and emitter are the
           selfhost subsets, and its command names differ
           (`emit`/`emit-wasm`, `check` prints `ok`). The
@@ -210,16 +255,23 @@ jobs:
           system `cc` and nothing beside `gwc`, producing
           static musl executables. A companion
           `gwc-payload/` directory beside `gwc` still works
-          as a fallback. The seed and its SHA-256
+          as a fallback. The Linux arm64 and macOS arm64
+          seed archives carry the plain `gwc` (no embedded
+          payload -- that payload is Linux x86-64 only), so
+          their `build`/`run` use a system `cc` and produce
+          normal dynamic executables. The seed and its SHA-256
           sums are included in the archive so the binary can be
           rebuilt and audited.
 
           | Platform | Archive | `gw run`/`gw build` |
           |---|---|---|
           | Linux x86-64 (static musl) | `linux-x86_64-musl.tar.gz` | Yes — embedded TinyCC, static executables |
+          | Linux arm64 (static musl `gw`) | `linux-arm64-musl.tar.gz` | Yes — via the system `cc`; built programs are normal dynamic executables |
           | macOS arm64 | `macos-arm64.tar.gz` | Yes — via the system `cc` (Xcode Command Line Tools); built programs are normal dynamic executables |
           | Windows x86-64 | `windows-x86_64-msvc.zip` | Not yet — `check`/`fmt`/`lsp`/`wasm`/`emit-c` work, `run`/`build` report `E_BUILD` |
           | Linux x86-64, seed-built `gwc` (no Rust) | `linux-x86_64-gwc-seed.tar.gz` | Yes — via the TinyCC/musl payload embedded in the single `gwc` file (static musl, no system `cc` needed), a companion `gwc-payload/`, or a system `cc`; subset checker/emitter |
+          | Linux arm64, seed-built `gwc` (no Rust) | `linux-arm64-gwc-seed.tar.gz` | Yes — plain `gwc`, via the system `cc` (dynamic executables); subset checker/emitter |
+          | macOS arm64, seed-built `gwc` (no Rust) | `macos-arm64-gwc-seed.tar.gz` | Yes — plain `gwc`, via the system `cc` (Xcode Command Line Tools, dynamic executables); subset checker/emitter |
 
           Verify downloads against the matching `.sha256` file.
           EOF

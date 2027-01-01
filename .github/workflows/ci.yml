@@ -186,13 +186,20 @@ jobs:
   # is portable, only the TinyCC/musl payload is x86-64, so
   # the payload and no-cc steps run on x86-64 only and arm64
   # proves the plain cc seed build (fixed point + fixture)
-  # there.
+  # there. The plain gwc is uploaded as a CI artifact only
+  # after those proofs pass in the same job, so an artifact
+  # existing is itself runner evidence; until the first
+  # green arm64 run, arm64 is runner-pending, not claimed.
   # Added before any arm64 runner had verified it.
   seed:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -201,16 +208,51 @@ jobs:
         run: |
           uname -a
           cc --version
+      # Named output (not make seed-check's temporary) so the
+      # exact binary that passed the fixed-point proof can be
+      # packaged below; --no-payload keeps both matrix legs
+      # the same plain gwc (payload steps are x86-64 only).
       - name: Build gwc from the C seed (cc only, no Rust)
-        run: make seed-check
+        run: sh selfhost/seed-build.sh ./gwc --no-payload
+      - name: Fixture through the seed-built gwc (system cc)
+        run: |
+          set -eu
+          ./gwc check selfhost/fixture.gw
+          test "$(GW_NO_CACHE=1 ./gwc run selfhost/fixture.gw)" = "12503"
       - name: Probe guarded GC root scans (native + simulated)
         run: |
           set -eu
           sh selfhost/check-seed-xplat.sh linux
           sh selfhost/check-seed-xplat.sh apple
           sh selfhost/check-seed-xplat.sh win32
+      - name: Package seed-built gwc artifact (plain, no payload)
+        run: |
+          set -eu
+          pkg="gwc-seed-${{ matrix.name }}"
+          mkdir -p "dist-ci/$pkg"
+          cp ./gwc "dist-ci/$pkg/"
+          cp selfhost/seed/gwc-seed.c.gz \
+             selfhost/seed/gwc-seed.c.gz.sha256 \
+             selfhost/seed/gwc-seed.c.sha256 "dist-ci/$pkg/"
+          cp selfhost/seed/README.md "dist-ci/$pkg/SEED.md"
+          cp README.md LICENSE "dist-ci/$pkg/"
+          tar -czf "dist-ci/$pkg.tar.gz" -C dist-ci "$pkg"
+          rm -rf "dist-ci/$pkg"
+          python3 - <<'PYEOF'
+          import glob, hashlib, os
+          for path in sorted(glob.glob("dist-ci/*.tar.gz")):
+              digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+              with open(path + ".sha256", "w") as fh:
+                  fh.write(f"{digest}  {os.path.basename(path)}\n")
+          PYEOF
+          ls -l dist-ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gwc-seed-${{ matrix.name }}
+          path: dist-ci/*
+          if-no-files-found: error
       - name: Build gwc (payload embedded by default), prove no-cc use
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.name == 'linux-x86_64'
         run: |
           set -eu
           make seed
@@ -221,7 +263,7 @@ jobs:
       # payload once in a labelled setup phase (the one
       # step that may use a cc), then proves the rest.
       - name: Bootstrap seed with no cc/gzip on PATH
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.name == 'linux-x86_64'
         run: sh selfhost/check-seed-no-cc.sh
 
   # Seed on macOS: the same Rust-free fixed-point proof as
@@ -230,9 +272,13 @@ jobs:
   # per platform (pthread_get_stackaddr_np + getsectdata on
   # macOS), and seed-build.sh no longer requires GNU
   # timeout, which stock macOS lacks. Added before any
-  # macOS runner had verified it; the first run of this job
-  # is the verification, and no macOS seed artifact is
-  # published until it passes.
+  # macOS runner had verified it; the first green run of
+  # this job is the verification. The plain gwc below is
+  # uploaded as a CI artifact only after the fixed-point
+  # and fixture proofs pass in this job, and the release
+  # workflow's macOS seed archive is gated the same way:
+  # until that run is green, macOS seed is runner-pending,
+  # not claimed.
   seed-macos:
     runs-on: macos-14
     timeout-minutes: 40
@@ -260,6 +306,32 @@ jobs:
           test "$(GW_NO_CACHE=1 ./gwc run selfhost/fixture.gw)" = "12503"
       - name: Probe the macOS GC root scan from the seed
         run: sh selfhost/check-seed-xplat.sh apple
+      - name: Package seed-built gwc artifact (plain, no payload)
+        run: |
+          set -eu
+          pkg="gwc-seed-macos-arm64"
+          mkdir -p "dist-ci/$pkg"
+          cp ./gwc "dist-ci/$pkg/"
+          cp selfhost/seed/gwc-seed.c.gz \
+             selfhost/seed/gwc-seed.c.gz.sha256 \
+             selfhost/seed/gwc-seed.c.sha256 "dist-ci/$pkg/"
+          cp selfhost/seed/README.md "dist-ci/$pkg/SEED.md"
+          cp README.md LICENSE "dist-ci/$pkg/"
+          tar -czf "dist-ci/$pkg.tar.gz" -C dist-ci "$pkg"
+          rm -rf "dist-ci/$pkg"
+          python3 - <<'PYEOF'
+          import glob, hashlib, os
+          for path in sorted(glob.glob("dist-ci/*.tar.gz")):
+              digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+              with open(path + ".sha256", "w") as fh:
+                  fh.write(f"{digest}  {os.path.basename(path)}\n")
+          PYEOF
+          ls -l dist-ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gwc-seed-macos-arm64
+          path: dist-ci/*
+          if-no-files-found: error
 
   # Seed on Windows, honestly scoped: a full seed build is
   # NOT claimed. The emitted runtime body is still POSIX
@@ -296,20 +368,34 @@ jobs:
         shell: bash
         run: sh selfhost/check-seed-windows-inventory.sh
 
-  # Portable hosts: macOS compiles and runs programs through the
-  # system cc; Windows is frontend-only and must report E_BUILD for
-  # run/build (tools/smoke.py --mode frontend asserts exactly that).
+  # Portable hosts: Linux arm64 and macOS compile and run
+  # programs through the system cc (no embedded TinyCC/musl
+  # payload off Linux x86-64; the arm64 gw itself is a static
+  # musl binary); Windows is frontend-only and must report
+  # E_BUILD for run/build (tools/smoke.py --mode frontend
+  # asserts exactly that). Each gw is uploaded as a CI
+  # artifact only after its smoke passes. The Linux arm64
+  # leg was added before any arm64 runner had verified it:
+  # runner-pending until its first green run.
   portable:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - name: linux-arm64-musl
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            bin: target/aarch64-unknown-linux-musl/release/gw
+            mode: native
+            python: python3
+          - name: macos-arm64
+            os: macos-14
             target: aarch64-apple-darwin
             bin: target/aarch64-apple-darwin/release/gw
             mode: native
             python: python3
-          - os: windows-latest
+          - name: windows-x86_64-msvc
+            os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: target/x86_64-pc-windows-msvc/release/gw.exe
             mode: frontend
@@ -325,3 +411,8 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Smoke (${{ matrix.mode }})
         run: ${{ matrix.python }} tools/smoke.py --gw ${{ matrix.bin }} --mode ${{ matrix.mode }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gw-${{ matrix.name }}
+          path: ${{ matrix.bin }}
+          if-no-files-found: error

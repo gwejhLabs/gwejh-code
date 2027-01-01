@@ -224,11 +224,23 @@ this document should not pretend otherwise:
   workflow can be dispatched manually
   (`workflow_dispatch`) so those jobs can be verified on
   real runners on demand; until a run is green, none of
-  them is claimed. The release workflow therefore still
-  publishes the seed-built `gwc` for Linux x86-64 only;
-  macOS and Windows `gw` binaries still come from the
-  Rust build, which remains the stage-0 bootstrap and
-  the release/CI binary source for those platforms.
+  them is claimed. Each seed job uploads its plain `gwc`
+  (tarball plus SHA-256, seed and sums included) as a CI
+  artifact only after its proof passes in that job. The
+  release workflow's seed matrix publishes
+  `linux-x86_64-gwc-seed` (embedded payload),
+  `linux-arm64-gwc-seed`, and `macos-arm64-gwc-seed`
+  (plain `gwc`, system `cc` at build/run time) under the
+  same gate: packaging follows the fixed-point proof and
+  fixture smoke on that platform's runner, and the
+  release job needs every leg, so a failing arm64/macOS
+  leg blocks the release instead of publishing an
+  unverified archive -- an archive's presence is the
+  runner evidence, and until the first such release the
+  arm64/macOS seed legs stay runner-pending, not
+  claimed. There is no Windows seed archive; Windows
+  `gw` still comes from the Rust build, which remains
+  the stage-0 bootstrap.
 - `gwc` is not a drop-in `gw`: checker, emitter, and Wasm
   stages are the selfhost subsets, and the command surface
   differs (`emit`/`emit-wasm`, `check` prints `ok`, no
