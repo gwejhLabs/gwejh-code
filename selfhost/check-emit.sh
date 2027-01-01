@@ -41,7 +41,10 @@
 # reentrant.gw), lambda free names resolving as globals or
 # user shadows and functions returning optionals
 # (116-lambda-captures.gw), and the scalar/random builtins plus
-# native-parity parse_date (117-builtin-scalars.gw).
+# native-parity parse_date (117-builtin-scalars.gw), and
+# lambdas returning an optional in stored, annotated,
+# immediate, argument, returned, captured, container, and
+# generic positions (118-lambda-optional-return.gw).
 # Every gw/cc/binary run is bounded (timeout, virtual-memory
 # ulimit, nice, as in bootstrap.sh) so a hanging case fails
 # instead of eating the machine. emit.gw output is compiled

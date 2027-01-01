@@ -200,6 +200,27 @@ with the emitter fixed point intact (stage1.c == stage2.c ==
 stage3.c, 3,223,762 bytes). The full emit corpus and the seed
 were not rerun or refreshed on this lane.
 
+Lambda optional-return corpus (lane gw1100-lambdaopt commit
+059513f on the 1.9.8 tree, integrated for 2.0.0): its only
+code change -- excluding function types from the boxed
+optional predicate so fn() -> int? is not read as an
+optional function -- already landed with the emitreject
+lane above (the same is_fn_type guard in
+is_boxed_optional_type), so that part is not applied
+twice. The non-duplicate remainder is its broader corpus,
+renumbered past the cases that took its numbers in 1.9.9
+and this integration: emit case 114 becomes
+118-lambda-optional-return (stored, annotated, immediate,
+argument, returned, captured, container, record, tuple,
+generic, channel, and spawn positions, plus str/bool/
+float/array/record/enum optional returns), Wasm superset
+case 75 becomes 79-lambda-optional-return, and the checker
+ok-case lambda-optional-return-ok joins ok-cases. On the
+lane, check-emit (154 positive, 42 negative), check.sh
+(parser 167, checker 482, fixed point 3,173,865 bytes),
+and check-wasm (15 positive, 60 superset) passed; the
+merged-tree figures belong to the 2.0.0 release section.
+
 Measured 2027-01-01 on the 1.9.7 tree (the 1.9.6 release
 0722e77 plus checker unknown-return lane 0c410e2
 cherry-picked as 6099dab, resolving its duplicate

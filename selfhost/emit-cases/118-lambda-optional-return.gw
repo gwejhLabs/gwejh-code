@@ -1,0 +1,106 @@
+// A lambda whose return type is optional: fn() -> int? is a
+// function returning an optional, not an optional function
+// (that is the first_opt/last_opt form below). The trailing ?
+// belongs to the return type in every position: stored,
+// annotated, immediate, argument, returned, captured, and
+// inside containers and generic instantiations.
+let some_f = fn() -> int? = 5
+print(some_f())
+print(some_f() ?? -1)
+let none_f = fn() -> int? = none
+print(none_f())
+print(none_f() ?? -1)
+let pass_f = fn(v: int?) -> int? = v
+print(pass_f(9))
+print(pass_f(none) ?? -2)
+let annotated: fn() -> int? = fn() -> int? = 7
+print(annotated() ?? -1)
+print((fn() -> int? = none)() ?? -3)
+print((fn() -> int? = 4)() ?? -3)
+fn apply(g: fn() -> int?) -> int { return g() ?? -4 }
+print(apply(fn() -> int? = none))
+print(apply(fn() -> int? = 8))
+fn make(flag: bool) -> fn() -> int? {
+    if flag { return fn() -> int? = 11 }
+    return fn() -> int? = none
+}
+print(make(true)() ?? -5)
+print(make(false)() ?? -5)
+let fs = [fn() -> int? = 1, fn() -> int? = none]
+print(fs[0]() ?? -6)
+print(fs[1]() ?? -6)
+let captured: int? = none
+let read_cap = fn() -> int? = captured
+print(read_cap() ?? -7)
+captured = 13
+print(read_cap() ?? -7)
+let block_f = fn(n: int) -> int? {
+    if n > 0 { return n * 2 }
+    return none
+}
+print(block_f(3) ?? -8)
+print(block_f(0) ?? -8)
+if let v = block_f(4) { print(v) }
+if let v = block_f(0) { print(v) } else { print(-8) }
+let nested = fn() -> fn() -> int? = fn() -> int? = 12
+print(nested()() ?? -1)
+let higher = fn(g: fn() -> int?) -> int? = g()
+print(higher(fn() -> int? = none) ?? -2)
+fn seven() -> int? = 7
+let named: fn() -> int? = seven
+print(named() ?? -1)
+let chosen = false ? fn() -> int? = 1 : fn() -> int? = none
+print(chosen() ?? -1)
+let opt_f = first_opt([fn() -> int? = 5])
+print(is_none(opt_f))
+print(((opt_f ?? fn() -> int? = -9)()) ?? -1)
+let empty: [fn() -> int?] = []
+let opt_none = first_opt(empty)
+print(is_none(opt_none))
+print(((opt_none ?? fn() -> int? = none)()) ?? -1)
+let by_name: {str: fn() -> int?} = {
+    "a": fn() -> int? = 1,
+    "b": fn() -> int? = none
+}
+print(by_name["a"]() ?? -1)
+print(by_name["b"]() ?? -1)
+record Holder { f: fn() -> int? }
+let holder = Holder{f: fn() -> int? = 8}
+print((holder.f)() ?? -1)
+let pair = (fn() -> int? = none, 4)
+let (pair_f, pair_v) = pair
+print(pair_f() ?? -1)
+print(pair_v)
+fn id[T](x: T) -> T { return x }
+print(id(fn() -> int? = 21)() ?? -1)
+fn wrap[T](x: T) -> T? { return x }
+let wrapped = wrap(fn() -> int? = none)
+print(is_none(wrapped))
+print(((wrapped ?? fn() -> int? = 2)()) ?? -1)
+record Wrap[T] { v: T }
+let boxed = Wrap[fn() -> int?]{v: fn() -> int? = 41}
+print((boxed.v)() ?? -1)
+let str_f = fn() -> str? = "hi"
+print(str_f() ?? "x")
+let bool_f = fn() -> bool? = true
+print(bool_f() ?? false)
+let float_f = fn() -> float? = 1.5
+print(float_f() ?? 0.5)
+let arr_f = fn() -> [int]? = [1, 2]
+print(arr_f() ?? [9])
+let arr_none = fn() -> [int]? = none
+print(arr_none() ?? [9])
+record Box { v: int }
+let box_f = fn() -> Box? = Box{v: 4}
+print((box_f() ?? Box{v: -1}).v)
+enum Color { Red, Blue }
+let color_f = fn() -> Color? = Color.Blue
+print(color_f())
+let res_f = fn() -> int! = ok(6)
+print(res_f())
+print(some_f)
+print(some_f == some_f)
+let ch = channel[fn() -> int?]()
+spawn(fn() -> void { ch.send(fn() -> int? = 31) })
+print(ch.recv()() ?? -1)
+print((await spawn(fn() -> int? = 32)) ?? -1)

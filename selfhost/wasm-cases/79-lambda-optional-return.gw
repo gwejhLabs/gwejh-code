@@ -1,0 +1,20 @@
+// A lambda returning an optional (fn() -> int?): the
+// trailing ? belongs to the return type, not to the
+// function. Prints are single-argument (see check-wasm.sh).
+let some_f = fn() -> int? = 5
+print(some_f())
+print(some_f() ?? -1)
+let none_f = fn() -> int? = none
+print(none_f())
+print(none_f() ?? -1)
+let pass_f = fn(v: int?) -> int? = v
+print(pass_f(9) ?? -2)
+print(pass_f(none) ?? -2)
+print((fn() -> int? = none)() ?? -3)
+fn apply(g: fn() -> int?) -> int { return g() ?? -4 }
+print(apply(fn() -> int? = 8))
+let fs = [fn() -> int? = 1, fn() -> int? = none]
+print(fs[0]() ?? -6)
+print(fs[1]() ?? -6)
+let nested = fn() -> fn() -> int? = fn() -> int? = 12
+print(nested()() ?? -1)

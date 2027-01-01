@@ -1,0 +1,8 @@
+let some_f = fn() -> int? = 5
+let none_f = fn() -> int? = none
+let annotated: fn() -> int? = fn() -> int? = 7
+fn apply(g: fn() -> int?) -> int { return g() ?? -1 }
+print(some_f() ?? -1)
+print(none_f() ?? -1)
+print(annotated() ?? -1)
+print(apply(fn() -> int? = none))
