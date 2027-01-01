@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-1.9.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-1.9.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -120,7 +120,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 1.9.8
+./gw --version  # Gwejh Code 1.9.9
 ```
 
 ## Langsung coba
@@ -234,7 +234,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 1.9.8 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 1.9.9 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -321,6 +321,28 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **1.9.9** — pola match pengikat dan spawn closure
+  tersimpan di emitter: `case some(v)` / `case ok(v)` /
+  `case err(e)` mengikat payload-nya (`_` membuang;
+  kasus bersaudara boleh mengikat nama sama dengan tipe
+  berbeda; bentuk subjek yang salah adalah E211 dan
+  nama yang sudah dipakai adalah E204, identik dari
+  kedua checker) di checker Rust, emitter C, dan
+  backend Wasm serta di checker, emitter, dan backend
+  Wasm .gw. Backend Wasm Rust juga kini match atas
+  subjek optional, result, dan array dengan kesetaraan
+  struktural, seperti backend Wasm .gw sebelumnya.
+  Emitter C self-hosted kini men-spawn nilai closure
+  tersimpan -- variabel, elemen kontainer, atau field
+  record -- lewat satu helper ter-cache per tipe
+  closure, dengan capture dibaca lewat sel bersamanya
+  saat dipanggil dan throw worker muncul lagi di await;
+  closure tersimpan mana yang boleh di-spawn tetap
+  keputusan E233 checker. Korpus persis pada 316 kasus
+  tolak, 51 ok, dan 8 strict; korpus emit 155 positif
+  dan 42 negatif, kasus positif Wasm 15 menjadi 16.
+  Seed diperbarui sekali di rilis ini.
 
 - **1.9.8** — residu checker ditutup dan kolektor GC
   hasil emit lebih cepat: closure spawn tersimpan menjaga

@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-1.9.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-1.9.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -122,7 +122,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 1.9.8
+./gw --version  # Gwejh Code 1.9.9
 ```
 
 ## Quick start
@@ -277,7 +277,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 1.9.8 is an early release aimed at small CLI programs, with
+Version 1.9.9 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -380,6 +380,27 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **1.9.9** — binding match patterns and stored-closure
+  spawn in the emitter: `case some(v)` / `case ok(v)` /
+  `case err(e)` bind the payload (`_` discards; sibling
+  cases may bind the same name at different types; a
+  wrong subject shape is E211 and a name already in use
+  is E204, identical from both checkers) in the Rust
+  checker, C emitter, and Wasm backend and in the .gw
+  checker, emitter, and Wasm backend. The Rust Wasm
+  backend also matches over optional, result, and array
+  subjects by structural equality, as the .gw Wasm
+  backend already did. The self-hosted C emitter now
+  spawns a stored closure value -- a variable, container
+  element, or record field -- through one cached helper
+  per closure type, with captures read through their
+  shared cells at call time and a worker throw
+  reappearing at await; which stored closures may spawn
+  stays the checker's E233 call. Corpus exact on 316
+  reject, 51 ok, and 8 strict cases; emit corpus 155
+  positive and 42 negative, Wasm positive cases 15 to
+  16. Seed refreshed once in this release.
 
 - **1.9.8** — checker residuals closed and a faster
   emitted GC collector: stored spawn closures keep their
