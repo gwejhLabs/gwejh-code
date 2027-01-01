@@ -60,38 +60,20 @@ fn wasm_expr_binary(ctx: WasmCtx, node: Node) -> str {
             "    end\n"
     }
     if op == "??" {
+        // Optional only (see inference): a result left is
+        // E213 natively and never reaches emission.
         let left_ty = wasm_infer(ctx, node.kids[0], "")
         let result_ty = wasm_infer(ctx, node, "")
-        let inner = wasm_is_optional(left_ty) ?
-            wasm_optional_inner(left_ty) :
-            wasm_result_ok_type(left_ty)
+        let inner = wasm_optional_inner(left_ty)
         let tmp = wasm_temp(ctx, "i32")
-        let missing = ""
-        let payload = ""
-        if wasm_is_optional(left_ty) {
-            missing = "    local.get " + tmp + "\n" +
-                "    i32.eqz\n"
-            payload = "    local.get " + tmp + "\n" +
-                "    i32.const 4\n" +
-                "    i32.add\n" + wasm_slot_load(inner)
-        } else {
-            missing = "    local.get " + tmp + "\n" +
-                "    i32.const 4\n" +
-                "    i32.add\n" +
-                "    i64.load\n" +
-                "    i64.eqz\n"
-            payload = "    local.get " + tmp + "\n" +
-                "    i32.const 12\n" +
-                "    i32.add\n" + wasm_slot_load(inner)
-        }
+        let missing = "    local.get " + tmp + "\n" +
+            "    i32.eqz\n"
+        let payload = "    local.get " + tmp + "\n" +
+            "    i32.const 4\n" +
+            "    i32.add\n" + wasm_slot_load(inner)
         if result_ty != inner {
-            if wasm_is_optional(result_ty) {
-                payload = wasm_wrap_optional(ctx, inner,
-                    payload)
-            } else {
-                payload = wasm_wrap_result(ctx, result_ty,
-                    true, payload)
-            }
+            payload = wasm_wrap_optional(ctx, inner,
+                payload)
         }
         return wasm_expr(ctx, node.kids[0], "") +
             "    local.set " + tmp + "\n" + missing +

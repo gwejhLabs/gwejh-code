@@ -1,0 +1,6 @@
+// The json family is inlined the same way: json_escape
+// as a value is E205 unknown variable natively, so the
+// backend refuses it by name. Invalid for gw run;
+// check-wasm.sh requires both to reject it.
+let f = json_escape
+print(f("hi"))

@@ -234,6 +234,14 @@ fn wasm_prelude_name(name: str) -> bool {
 // join the imported pool: the reachability filter in
 // wasm_kept_imports keeps only the ones actually used,
 // and a name the program already declares is skipped.
+// Each declaration is stamped in its raw field as a
+// builtin implementation: collect turns the stamp into
+// WasmFn.is_builtin (generic cloning copies raw, so an
+// instantiated prelude helper keeps it), and a builtin
+// name taken as a value is refused exactly as both
+// checkers refuse it (E205 unknown variable). A declared
+// name that shadows the builtin is skipped above, never
+// stamped, and stays an ordinary function value.
 fn wasm_inject_prelude(loader: WasmLoader) -> void {
     let refs: [str] = []
     let defined: [str] = []
@@ -269,6 +277,7 @@ fn wasm_inject_prelude(loader: WasmLoader) -> void {
         if wasm_list_has(defined, wasm_decl_name(decl)) {
             continue
         }
+        decl.raw = "wasm-builtin"
         loader.imported = append(loader.imported, decl)
     }
 }

@@ -1,0 +1,6 @@
+// The plain form of the generic case: int! on the left
+// of ?? is E213 natively, never an optional unwrap.
+// Invalid for gw run; check-wasm.sh requires both to
+// reject it.
+let value: int! = ok(3)
+print(value ?? 0)

@@ -113,6 +113,41 @@ on the shared box, nice and timeouts: sh selfhost/check.sh
 passes (parser 171 files byte-identical to gw ast, checker
 520 cases, emit corpus and emitter fixed point unchanged).
 
+Lane gw205-wasmvalue (2027-01-01, base `ae23b14`, the
+2.0.4 release; lane commit only, not merged, not
+released, seed not refreshed): two Wasm acceptances of
+programs both checkers refuse are closed. An inlined
+builtin taken as a value (`let f = base64_encode`, the
+json family, `chr`, `sha1`, `https_request`, the float
+parser helpers) built a closure over the prelude
+declaration the backend inlines to call it, where both
+checkers refuse a builtin name as a value (E205 unknown
+variable); prelude and float-parser declarations are
+now stamped at injection and collected with
+`WasmFn.is_builtin`, and inference and emission refuse
+the name as a value, while a user function shadowing
+the builtin name is never stamped and stays an ordinary
+function value (case 46-host-builtin-shadow), as does a
+std function. A result on the left of `??` unwrapped
+like an optional, where both checkers refuse it (E213,
+a generic `T!` instantiated to `int!` included);
+inference, binary emission, and the long-chain emission
+now accept an optional left only. The invalid forms
+live in `wasm-cases/reject-invalid/` (4 cases), which
+check-wasm.sh requires `gw run` and the backend both to
+refuse. Proof, bounded on the shared box (nice 19,
+taskset 0-6): the four invalid cases are refused by
+both with the E205/E213 forms natively and the named
+wasm subset refusal in the backend, the shadow and
+std-function values and a generic optional `??` still
+match `gw run` through wat-run.py, `gw check` accepts
+wasm.gw and gwc.gw, and sh selfhost/check-wasm.sh
+passes (18 positive cases match gw wasm byte for byte,
+61 superset cases match gw run, the host cases as
+before, 0 negative cases, 4 invalid cases refused by
+both). The full suites and the seed refresh belong to
+the integration release.
+
 Lane gw204-std (2027-01-01, base `42ba2c0`, the 2.0.3
 release; lane commit only, not merged, not released, seed
 not refreshed): std single-source, continued. The Wasm

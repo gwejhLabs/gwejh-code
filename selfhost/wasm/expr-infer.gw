@@ -48,6 +48,18 @@ want: str) -> str {
         let fn_at = wasm_find_fn(ctx, name)
         if fn_at >= 0 {
             let func = ctx.fns[fn_at]
+            if func.is_builtin {
+                // Not a subset gap: both checkers refuse a
+                // builtin name as a value (E205 unknown
+                // variable), even though the backend inlines
+                // the builtin as an ordinary declaration to
+                // call. Refusing it here by the same name is
+                // parity with gw run; a user function
+                // shadowing the builtin is not marked and
+                // stays a value, as natively.
+                return wasm_fail("unknown variable '" + name +
+                    "'")
+            }
             if func.ret == "" &&
                 starts_with(name, "__lambda_") {
                 wasm_resolve_lambda_ret(ctx, func)
@@ -450,15 +462,16 @@ want: str) -> str {
     if kind == "binary" {
         let op = wasm_rest(node)
         if op == "??" {
+            // Optional only, as natively: a result on the
+            // left is E213 (?? needs an optional on the
+            // left), a generic T! instantiated to a result
+            // included, so it is refused here by name
+            // rather than unwrapped like an optional.
             let left = wasm_infer(ctx, node.kids[0], "")
-            let inner = ""
-            if wasm_is_optional(left) {
-                inner = wasm_optional_inner(left)
-            } else if wasm_is_result(left) {
-                inner = wasm_result_ok_type(left)
-            } else {
+            if !wasm_is_optional(left) {
                 return wasm_fail("operator '??' on " + left)
             }
+            let inner = wasm_optional_inner(left)
             if wasm_is_none_node(node.kids[1]) {
                 return left
             }

@@ -69,6 +69,15 @@
 # variable, checker case extern-fn-value), so the backend
 # refusing it by name is parity, not a subset gap.
 #
+# Invalid programs live in wasm-cases/reject-invalid/:
+# gw run must refuse them (an inlined builtin such as
+# base64_encode or json_escape taken as a value, E205,
+# and a result on the left of ??, E213, generic T!
+# included), and the self-hosted backend must refuse
+# them by name too, never silently accept a program the
+# checkers reject just because the builtin is inlined as
+# a declaration or a result unwraps like an optional.
+#
 # Four cases cannot compare against gw run stdout alone:
 # wasm-cases/host/read-file-throw.gw catches the host
 # read_file failure as a gw exception in the Wasm module,
@@ -435,4 +444,26 @@ for f in selfhost/wasm-cases/reject/*.gw; do
         "$work/reject-$name.wat" "$work/reject-$name.err" | head -1))"
 done
 
-echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 1 std stub case matches its expected error forms, 6 host exit/assert/int/float cases match gw run exit codes, 1 https stub case, 1 record-callback host case, 3 atexit host cases match gw run stdout/stderr/exit, $neg negative cases rejected clearly"
+inv=0
+for f in selfhost/wasm-cases/reject-invalid/*.gw; do
+    [ -e "$f" ] || continue
+    name=$(basename "$f" .gw)
+    if timeout 60 ./gw run "$f" > "$work/invalid-$name.native" \
+        2> "$work/invalid-$name.native.err"; then
+        fail "invalid case $f must be refused by gw run"
+    fi
+    if timeout 120 ./gw run selfhost/wasm.gw -- "$f" \
+        > "$work/invalid-$name.wat" \
+        2> "$work/invalid-$name.err"; then
+        fail "wasm.gw must reject invalid program $f"
+    fi
+    grep -qF 'error: wasm subset:' \
+        "$work/invalid-$name.wat" "$work/invalid-$name.err" \
+        || fail "wasm.gw rejection for $f is unclear"
+    inv=$((inv + 1))
+    echo "ok reject-invalid $f ($(grep -hF \
+        'error: wasm subset:' "$work/invalid-$name.wat" \
+        "$work/invalid-$name.err" | head -1))"
+done
+
+echo "check-wasm ok: $count positive cases match gw wasm output byte for byte, $sup_count superset cases match gw run, 2 host-throw cases caught in-module, 1 std stub case matches its expected error forms, 6 host exit/assert/int/float cases match gw run exit codes, 1 https stub case, 1 record-callback host case, 3 atexit host cases match gw run stdout/stderr/exit, $neg negative cases rejected clearly, $inv invalid cases refused by both"

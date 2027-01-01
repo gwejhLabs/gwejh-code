@@ -158,6 +158,14 @@
 
 import "../parselib.gw"
 
+// is_builtin marks a function the backend itself inlines
+// to implement a builtin (the json/base64/sha1/chr and
+// https_request prelude, the float parser helpers): it is
+// callable, but it is not a user-visible function value.
+// Both checkers refuse a builtin name as a value (E205
+// unknown variable), so the backend refuses it too; a user
+// or imported function shadowing the builtin name is not
+// marked and stays an ordinary function value.
 record WasmFn {
     name: str,
     param_names: [str],
@@ -168,7 +176,8 @@ record WasmFn {
     body: Node,
     rest: bool,
     is_async: bool,
-    is_extern: bool
+    is_extern: bool,
+    is_builtin: bool
 }
 
 record WasmConst {

@@ -123,9 +123,16 @@
 // the %.15g text the AST dump records. An extern function
 // as a value is refused by name here and is not a subset
 // gap: both checkers refuse the program itself (E205
-// unknown variable), so refusing it is parity. Everything
-// else outside the subset is likewise refused by name
-// with "error: wasm subset: ..." and exit 1.
+// unknown variable), so refusing it is parity. The same
+// holds for an inlined builtin as a value (base64_encode,
+// json_escape, chr, and the rest of the prelude are
+// inlined as declarations to call, never as values; a
+// user function shadowing the name stays a value) and
+// for a result on the left of ?? (E213, a generic T!
+// instantiated to a result included: ?? unwraps an
+// optional only). Everything else outside the subset is
+// likewise refused by name with "error: wasm subset: ..."
+// and exit 1.
 // Much of this is a measured superset: `gw wasm` refuses it,
 // so those corpus cases compare against `gw run`.
 //

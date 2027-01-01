@@ -120,7 +120,17 @@ want: str) -> str {
             return wasm_expr(ctx, ctx.consts[idx_at].node,
                 ctx.consts[idx_at].ty)
         }
-        if wasm_find_fn(ctx, name) >= 0 {
+        let fn_at = wasm_find_fn(ctx, name)
+        if fn_at >= 0 {
+            if ctx.fns[fn_at].is_builtin {
+                // The inlined builtin implementation is
+                // callable but not a value (E205 natively);
+                // inference refuses it first, and emission
+                // refuses it again so no path can build a
+                // closure over it.
+                return wasm_fail("unknown variable '" + name +
+                    "'")
+            }
             return wasm_closure_value(ctx, name)
         }
         return wasm_fail("unknown variable '" + name + "'")
@@ -1110,14 +1120,12 @@ fn wasm_expr_coalesce_chain(ctx: WasmCtx, node: Node,
     while index < len(operands) - 1 {
         let operand = operands[index]
         let operand_ty = wasm_infer(ctx, operand, "")
-        let inner = ""
-        if wasm_is_optional(operand_ty) {
-            inner = wasm_optional_inner(operand_ty)
-        } else if wasm_is_result(operand_ty) {
-            inner = wasm_result_ok_type(operand_ty)
-        } else {
+        if !wasm_is_optional(operand_ty) {
+            // Optional only, as in inference: a result
+            // operand is E213 natively.
             return wasm_fail("operator '??' on " + operand_ty)
         }
+        let inner = wasm_optional_inner(operand_ty)
         if index > 0 {
             parts = append(parts,
                 "    local.get " + done + "\n"
@@ -1127,30 +1135,14 @@ fn wasm_expr_coalesce_chain(ctx: WasmCtx, node: Node,
         parts = append(parts, wasm_expr(ctx, operand, ""))
         parts = append(parts,
             "    local.set " + tmp + "\n")
-        let missing = ""
-        let payload = ""
-        if wasm_is_optional(operand_ty) {
-            missing = "    local.get " + tmp + "\n"
-                + "    i32.eqz\n"
-            payload = "    local.get " + tmp + "\n"
-                + "    i32.const 4\n    i32.add\n"
-                + wasm_slot_load(inner)
-        } else {
-            missing = "    local.get " + tmp + "\n"
-                + "    i32.const 4\n    i32.add\n"
-                + "    i64.load\n    i64.eqz\n"
-            payload = "    local.get " + tmp + "\n"
-                + "    i32.const 12\n    i32.add\n"
-                + wasm_slot_load(inner)
-        }
+        let missing = "    local.get " + tmp + "\n"
+            + "    i32.eqz\n"
+        let payload = "    local.get " + tmp + "\n"
+            + "    i32.const 4\n    i32.add\n"
+            + wasm_slot_load(inner)
         if result_ty != inner {
-            if wasm_is_optional(result_ty) {
-                payload = wasm_wrap_optional(ctx, inner,
-                    payload)
-            } else {
-                payload = wasm_wrap_result(ctx, result_ty,
-                    true, payload)
-            }
+            payload = wasm_wrap_optional(ctx, inner,
+                payload)
         }
         parts = append(parts, missing + "    i32.eqz\n"
             + "    if\n" + payload

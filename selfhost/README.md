@@ -604,7 +604,16 @@ ordinary scoped block, and `move`/`borrow` emit the inner
 value unchanged. An extern function as a value is refused
 by name, which is parity rather than a subset gap: both
 checkers refuse the program itself (`E205` unknown
-variable; checker case `extern-fn-value`). Everything else
+variable; checker case `extern-fn-value`). The same holds
+for an inlined builtin as a value (`base64_encode`,
+`json_escape`, `chr`, and the rest of the prelude are
+inlined as declarations to call, never as values; a user
+function shadowing the name stays a value, case
+46-host-builtin-shadow) and for a result on the left of
+`??` (`E213`, a generic `T!` instantiated to a result
+included: `??` unwraps an optional only); the invalid
+forms live in `wasm-cases/reject-invalid/`, refused by
+`gw run` and by the backend alike. Everything else
 outside the subset is likewise refused by name, with
 `error: wasm subset: ...` and exit 1. A
 program that spawns imports a shared `env.memory` (maximum

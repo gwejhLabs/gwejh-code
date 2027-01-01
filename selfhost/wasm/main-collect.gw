@@ -273,7 +273,8 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
         param_names: param_names, param_types: param_types,
         ret: ret, defaults: defaults, has_default: has_default,
         body: body, rest: rest_param, is_async: is_async,
-        is_extern: false})
+        is_extern: false,
+        is_builtin: node.raw == "wasm-builtin"})
 }
 
 // Extern declarations: a small libc whitelist is emulated
@@ -362,7 +363,8 @@ fn wasm_collect_extern(ctx: WasmCtx, node: Node) -> void {
         param_names: param_names, param_types: param_types,
         ret: ret, defaults: defaults, has_default: has_default,
         body: nd_at(0, "body", "body"), rest: rest_param,
-        is_async: false, is_extern: true})
+        is_async: false, is_extern: true,
+        is_builtin: false})
 }
 
 fn wasm_collect_const(ctx: WasmCtx, node: Node) -> void {
@@ -436,7 +438,8 @@ record_name: str, mname: str) -> void {
         defaults: source.defaults,
         has_default: source.has_default, body: source.body,
         rest: source.rest, is_async: source.is_async,
-        is_extern: source.is_extern})
+        is_extern: source.is_extern,
+        is_builtin: source.is_builtin})
 }
 
 // Flatten inherited fields, mark hierarchy records, and give

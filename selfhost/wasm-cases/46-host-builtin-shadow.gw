@@ -1,7 +1,10 @@
 // A user function shadows a host builtin of the same
 // name, inside a lambda as at top level, exactly as
-// natively. Prints are single-argument (see
-// check-wasm.sh).
+// natively. A user function shadowing an inlined
+// builtin (chr, json_escape) is also an ordinary
+// function value, where the builtin name itself as a
+// value is E205 (wasm-cases/reject-invalid/). Prints are
+// single-argument (see check-wasm.sh).
 fn read_file(p: str) -> str = "user read " + p
 fn env_get(name: str, fallback: str) -> str {
     return "user env " + name
@@ -12,3 +15,11 @@ let f = fn() -> str {
     return read_file("x") + " / " + env_get("Y", "fb")
 }
 print(f())
+fn chr(cp: int) -> str { return "user chr" }
+fn json_escape(text: str) -> str { return "user json" }
+let g = chr
+print(g(65))
+print(chr(66))
+let h = json_escape
+print(h("x"))
+print(json_escape("y"))

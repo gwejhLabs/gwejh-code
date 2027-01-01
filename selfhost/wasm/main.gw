@@ -179,10 +179,14 @@ fn wasm_program(entry_path: str) -> str {
     // The exact float(str) parser declarations ride along
     // as imported declarations; the reachable-imports pass
     // keeps them only when the program calls float or
-    // parse_float_try (see wasm_kept_imports).
+    // parse_float_try (see wasm_kept_imports). They are
+    // stamped as builtin implementations, like the prelude
+    // in wasm_inject_prelude, so their helper names are not
+    // function values a program can take (E205 natively).
     let float_src = parse_module_text(
         wasm_float_parse_source())
     for decl in float_src.kids {
+        decl.raw = "wasm-builtin"
         loader.imported = append(loader.imported, decl)
     }
     wasm_inject_prelude(loader)
@@ -322,7 +326,8 @@ fn wasm_program(entry_path: str) -> str {
             param_names: empty_names, param_types: empty_types,
             ret: "void", defaults: empty_defaults,
             has_default: empty_flags, body: body, rest: false,
-            is_async: false, is_extern: false}
+            is_async: false, is_extern: false,
+            is_builtin: false}
         functions += wasm_function(ctx, main_fn)
         emitted = append(emitted, "main")
     } else {

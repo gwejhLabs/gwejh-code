@@ -1,0 +1,12 @@
+// ?? needs an optional on the left: a generic T!
+// instantiated to int! is E213 natively, so the backend
+// must refuse it instead of unwrapping the result like
+// an optional. Invalid for gw run; check-wasm.sh
+// requires both to reject it.
+fn pick[T](x: T!, fallback: T) -> T {
+    return x ?? fallback
+}
+let a: int! = ok(7)
+let b: int! = err("no")
+print(pick(a, 2))
+print(pick(b, 2))
