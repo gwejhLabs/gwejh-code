@@ -99,8 +99,8 @@ fn record_c(ctx: EmitCtx, names: [str]) -> str {
             " *a, GwRec_" + name + " *b, long long depth) {\n" +
             "    if (a == b) return 1;\n" +
             "    if (!a || !b) return 0;\n" +
-            "    if (depth > 127) { fprintf(stderr, \"R010 equality " +
-            "too deep (cyclic value?)\\n\"); exit(1); }\n    "
+            "    if (depth > 127) gw_fail(0, \"R010 equality " +
+            "too deep (cyclic value?)\");\n    "
         for entry in record_fields(name, ctx) {
             out = out + eq_field(entry_type(entry),
                 "a->f_" + entry_name(entry),
@@ -284,9 +284,9 @@ fn map_helpers(ctx: EmitCtx, gw_val_ty: str, sfx: str,
         "while (m->slots[at]) at = (at + 1) & mask; " +
         "m->slots[at] = m->len; }\n"
     out = out + "static __attribute__((unused)) " + val_ty + " gw_map_at_" + sfx +
-        "(" + map_ty + " m, const char *k) { long long i = " +
-        "gw_map_find_" + sfx + "(m, k); if (i < 0) { " +
-        "fprintf(stderr, \"R009 map has no key '%s'\\n\", k); exit(1); } " +
+        "(" + map_ty + " m, const char *k, long long loc) { " +
+        "long long i = gw_map_find_" + sfx + "(m, k); " +
+        "if (i < 0) gw_fail_map_key(loc, k); " +
         "return m->vals[i]; }\n"
     out = out + "static __attribute__((unused)) int gw_map_has_" + sfx + "(" +
         map_ty + " m, const char *k) { return gw_map_find_" + sfx +
@@ -440,8 +440,8 @@ fn map_helpers(ctx: EmitCtx, gw_val_ty: str, sfx: str,
     out = out + "static __attribute__((unused)) int gw_map_eq_" + sfx +
         "_d(" + map_ty + " a, " + map_ty + " b, long long depth) { " +
         "if (a == b) return 1; " +
-        "if (depth > 127) { fprintf(stderr, \"R010 equality " +
-        "too deep (cyclic value?)\\n\"); exit(1); } " +
+        "if (depth > 127) gw_fail(0, \"R010 equality " +
+        "too deep (cyclic value?)\"); " +
         "long long la = a ? a->len : 0, lb = b ? b->len : 0; " +
         "if (la != lb) return 0; " +
         "for (long long i = 0; i < la; i++) { long long j = " +
@@ -683,7 +683,7 @@ fn map_protos(sfx: str, map_ty: str, val_ty: str,
     out = out + "static void gw_map_put_" + sfx + "(" + map_ty +
         " m, const char *k, " + val_ty + " v);\n"
     out = out + "static " + val_ty + " gw_map_at_" + sfx + "(" +
-        map_ty + " m, const char *k);\n"
+        map_ty + " m, const char *k, long long loc);\n"
     out = out + "static int gw_map_has_" + sfx + "(" + map_ty +
         " m, const char *k);\n"
     out = out + "static " + val_ty + " gw_map_get_or_" + sfx + "(" +

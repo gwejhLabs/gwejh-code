@@ -1,0 +1,2 @@
+let xs: [int] = []
+print(min(x for x in xs))

@@ -222,7 +222,7 @@ fn emit_packed_array(kids: [Node], ty: str, ctx: EmitCtx) -> str {
 // takes any number of trailing arguments, each a single element
 // or a spread array, packed by emit_packed_array.
 fn emit_call_args(cname: str, label: str, wants: [str],
-    nodes: [Node], ctx: EmitCtx) -> str {
+    nodes: [Node], ctx: EmitCtx, loc: Node) -> str {
     let var_key = "variadic:" + label
     let var_idx = map_has(ctx.extra, var_key) ?
         int(ctx.extra[var_key]) : -1
@@ -275,22 +275,33 @@ fn emit_call_args(cname: str, label: str, wants: [str],
         parts = append(parts, emit_packed_array(trailing,
             wants[var_idx], ctx))
     }
+    // The call site location, for the native R006 prefix
+    // when the callee recurses too deep (gw_enter reads
+    // st->loc); stored after the arguments evaluate, so a
+    // nested call in an argument keeps its own site.
+    let store = "_gw_st->loc = " + node_loc(loc) + "; "
     if prefix != "" {
-        return "({ " + prefix + cname + "(" + join(parts, ", ") +
-            "); })"
+        return "({ " + prefix + store + cname + "(" +
+            join(parts, ", ") + "); })"
     }
-    return cname + "(" + join(parts, ", ") + ")"
+    return "({ " + store + cname + "(" + join(parts, ", ") +
+        "); })"
 }
 
 // Three-argument helper call, left-to-right order preserved.
-fn emit_call3(helper: str, a_node: Node, a_ty: str, b_node: Node,
-    b_ty: str, c_node: Node, c_ty: str, ctx: EmitCtx) -> str {
+// The loc form appends the call site's packed runtime-error
+// location (node_loc) as the helper's last argument.
+fn emit_call3_loc(helper: str, a_node: Node, a_ty: str,
+    b_node: Node, b_ty: str, c_node: Node, c_ty: str,
+    ctx: EmitCtx, loc: Node) -> str {
     let a = emit_expr_want(a_node, ctx, a_ty)
     let b = emit_expr_want(b_node, ctx, b_ty)
     let c = emit_expr_want(c_node, ctx, c_ty)
+    let tail = loc.kind == "missing" ? "" :
+        ", " + node_loc(loc)
     if !contains_call(a_node) && !contains_call(b_node) &&
         !contains_call(c_node) {
-        return helper + "(" + a + ", " + b + ", " + c + ")"
+        return helper + "(" + a + ", " + b + ", " + c + tail + ")"
     }
     let ta = fresh(ctx, "a")
     let tb = fresh(ctx, "b")
@@ -298,7 +309,13 @@ fn emit_call3(helper: str, a_node: Node, a_ty: str, b_node: Node,
     return "({ " + decl_of(a_ty, ta, ctx) + " = " + a + "; " +
         decl_of(b_ty, tb, ctx) + " = " + b + "; " + decl_of(c_ty, tc, ctx) +
         " = " + c + "; " + helper + "(" + ta + ", " + tb + ", " +
-        tc + "); })"
+        tc + tail + "); })"
+}
+
+fn emit_call3(helper: str, a_node: Node, a_ty: str, b_node: Node,
+    b_ty: str, c_node: Node, c_ty: str, ctx: EmitCtx) -> str {
+    return emit_call3_loc(helper, a_node, a_ty, b_node, b_ty,
+        c_node, c_ty, ctx, nd_at(0, "missing", "missing"))
 }
 
 // Whether a node names a place whose storage persists: a
@@ -376,7 +393,8 @@ fn emit_assign_target(node: Node, ctx: EmitCtx) -> Lval {
                 emit_expr_want(node.kids[1], ctx, "int") + ";\n"
             return Lval{ty: elem_type(bt), prefix: prefix,
                 code: arr_tmp + ".data[gw_bounds(" + arr_tmp +
-                    ".len, " + idx_tmp + ")]"}
+                    ".len, " + idx_tmp + ", " + node_loc(node) +
+                    ")]"}
         }
         if is_map_type(bt) && supported_type(bt, ctx) {
             let map_tmp = fresh(ctx, "m")
@@ -389,9 +407,8 @@ fn emit_assign_target(node: Node, ctx: EmitCtx) -> Lval {
                 "long long " + pos_tmp + " = gw_map_find_" +
                 map_suffix(bt, ctx) + "(" + map_tmp + ", " +
                 key_tmp + ");\n" +
-                "if (" + pos_tmp + " < 0) { fprintf(stderr, " +
-                "\"R009 map has no key '%s'\\n\", " + key_tmp +
-                "); exit(1); }\n"
+                "if (" + pos_tmp + " < 0) gw_fail_map_key(" +
+                node_loc(node) + ", " + key_tmp + ");\n"
             return Lval{ty: map_value_type(bt), prefix: prefix,
                 code: map_tmp + "->vals[" + pos_tmp + "]"}
         }
@@ -532,15 +549,20 @@ fn emit_index_assign(node: Node, ctx: EmitCtx) -> str {
     if value_ty == "str" && op == "+" {
         combined = "gw_concat(" + cur_tmp + ", " + val_tmp + ")"
     } else if value_ty == "int" && op == "+" {
-        combined = "gw_iadd(" + cur_tmp + ", " + val_tmp + ")"
+        combined = "gw_iadd(" + cur_tmp + ", " + val_tmp + ", " +
+            node_loc(target) + ")"
     } else if value_ty == "int" && op == "-" {
-        combined = "gw_isub(" + cur_tmp + ", " + val_tmp + ")"
+        combined = "gw_isub(" + cur_tmp + ", " + val_tmp + ", " +
+            node_loc(target) + ")"
     } else if value_ty == "int" && op == "*" {
-        combined = "gw_imul(" + cur_tmp + ", " + val_tmp + ")"
+        combined = "gw_imul(" + cur_tmp + ", " + val_tmp + ", " +
+            node_loc(target) + ")"
     } else if value_ty == "int" && op == "/" {
-        combined = "gw_idiv(" + cur_tmp + ", " + val_tmp + ")"
+        combined = "gw_idiv(" + cur_tmp + ", " + val_tmp + ", " +
+            node_loc(target) + ")"
     } else if value_ty == "int" && op == "%" {
-        combined = "gw_imod(" + cur_tmp + ", " + val_tmp + ")"
+        combined = "gw_imod(" + cur_tmp + ", " + val_tmp + ", " +
+            node_loc(target) + ")"
     } else if value_ty == "float" && op == "%" {
         combined = "gw_fmod(" + cur_tmp + ", " + val_tmp + ")"
     } else if value_ty == "float" && (op == "+" || op == "-" ||
@@ -551,7 +573,8 @@ fn emit_index_assign(node: Node, ctx: EmitCtx) -> str {
             value_ty)
     }
     return head + decl_of(value_ty, cur_tmp, ctx) + " = gw_map_at_" + sfx +
-        "(" + map_tmp + ", " + key_tmp + "); " +
+        "(" + map_tmp + ", " + key_tmp + ", " + node_loc(target) +
+        "); " +
         decl_of(value_ty, val_tmp, ctx) + " = " +
         emit_expr_want(value, ctx, value_ty) + "; gw_map_put_" + sfx +
         "(" + map_tmp + ", " + key_tmp + ", " + combined + "); });\n"
@@ -590,7 +613,10 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         ctx.grow_depth -= 1
         return "{ long long " + start_tmp + " = " + start +
             "; long long " + end_tmp + " = " + end_expr +
-            "; long long " + idx_tmp + " = 0; for (long long " +
+            "; if (" + end_tmp + " > " + start_tmp +
+            ") (void)gw_isub(" + end_tmp + ", " + start_tmp +
+            ", " + node_loc(source) + "); long long " +
+            idx_tmp + " = 0; for (long long " +
             second + " = " + start_tmp + "; " + second + " < " +
             end_tmp + "; " + second + "++, " + idx_tmp +
             "++) { long long " + first + " = " + idx_tmp + ";\n" +

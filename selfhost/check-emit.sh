@@ -207,14 +207,17 @@ if [ "$fail" -lt 1 ]; then
 fi
 
 # Runtime errors: both gw run and the emitted binary must fail
-# with the same R-coded message (gw prefixes file:line:column;
-# the emitted runtime does not yet, so the .txt pins the shared
-# R-code text, not the whole line).
+# with byte-identical stdout and stderr (the entry
+# file:line:column prefix and the R-coded message) and the
+# same exit code; the .txt pins the R-code text as
+# documentation.
 rt=0
 for f in selfhost/emit-cases/runtime-errors/*.gw; do
     name=$(basename "$f" .gw)
     want=$(cat "${f%.gw}.txt")
-    if run_bounded ./gw run "$f" > "$tmp/rt-$name.want" 2> "$tmp/rt-$name.want.err"; then
+    want_rc=0
+    run_bounded ./gw run "$f" > "$tmp/rt-$name.want" 2> "$tmp/rt-$name.want.err" || want_rc=$?
+    if [ "$want_rc" -eq 0 ]; then
         echo "FAIL: gw run must fail at runtime for $f" >&2; exit 1
     fi
     grep -qF "$want" "$tmp/rt-$name.want.err" || {
@@ -228,9 +231,18 @@ for f in selfhost/emit-cases/runtime-errors/*.gw; do
         echo "FAIL: cc rejects emitted C for $f" >&2
         cat "$tmp/rt-$name.cc.err" >&2; exit 1
     fi
-    if run_bounded "$tmp/rt-$name.bin" > "$tmp/rt-$name.got" 2> "$tmp/rt-$name.got.err"; then
+    got_rc=0
+    run_bounded "$tmp/rt-$name.bin" > "$tmp/rt-$name.got" 2> "$tmp/rt-$name.got.err" || got_rc=$?
+    if [ "$got_rc" -eq 0 ]; then
         echo "FAIL: emitted binary must fail at runtime for $f" >&2; exit 1
     fi
+    if [ "$got_rc" -ne "$want_rc" ]; then
+        echo "FAIL: runtime error exit code differs for $f ($got_rc vs $want_rc)" >&2; exit 1
+    fi
+    cmp -s "$tmp/rt-$name.want.err" "$tmp/rt-$name.got.err" || {
+        echo "FAIL: runtime error stderr differs for $f" >&2
+        diff -u "$tmp/rt-$name.want.err" "$tmp/rt-$name.got.err" >&2 || true
+        exit 1; }
     grep -qF "$want" "$tmp/rt-$name.got.err" || {
         echo "FAIL: emitted runtime error for $f lacks: $want" >&2
         cat "$tmp/rt-$name.got.err" >&2; exit 1; }
@@ -240,4 +252,4 @@ for f in selfhost/emit-cases/runtime-errors/*.gw; do
     echo "ok runtime-error $f"
 done
 
-echo "selfhost emit corpus ok ($count positive cases match gw run exactly, $neg negative cases rejected clearly, $fail runtime-fail cases match gw run exactly, $rt runtime-error cases match R-code text)"
+echo "selfhost emit corpus ok ($count positive cases match gw run exactly, $neg negative cases rejected clearly, $fail runtime-fail cases match gw run exactly, $rt runtime-error cases match gw run exactly)"

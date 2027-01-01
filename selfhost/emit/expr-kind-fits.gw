@@ -155,16 +155,26 @@ fn unbox_code(ty: str, expr: str, ctx: EmitCtx) -> str {
 }
 
 // Call helper dua argument with order left-to-right preserved.
-fn emit_call2(helper: str, left: Node, lty: str, right: Node,
-    rty: str, ctx: EmitCtx) -> str {
+// The loc form appends the call site's packed runtime-error
+// location (node_loc) as the helper's last argument.
+fn emit_call2_loc(helper: str, left: Node, lty: str, right: Node,
+    rty: str, ctx: EmitCtx, loc: Node) -> str {
     let l = emit_expr_want(left, ctx, lty)
     let r = emit_expr_want(right, ctx, rty)
+    let tail = loc.kind == "missing" ? "" :
+        ", " + node_loc(loc)
     if !contains_call_ctx(left, ctx) && !contains_call_ctx(right, ctx) {
-        return helper + "(" + l + ", " + r + ")"
+        return helper + "(" + l + ", " + r + tail + ")"
     }
     let a = fresh(ctx, "a")
     let b = fresh(ctx, "b")
     return "({ " + decl_of(lty, a, ctx) + " = " + l + "; " +
         decl_of(rty, b, ctx) + " = " + r + "; " + helper + "(" + a +
-        ", " + b + "); })"
+        ", " + b + tail + "); })"
+}
+
+fn emit_call2(helper: str, left: Node, lty: str, right: Node,
+    rty: str, ctx: EmitCtx) -> str {
+    return emit_call2_loc(helper, left, lty, right, rty, ctx,
+        nd_at(0, "missing", "missing"))
 }

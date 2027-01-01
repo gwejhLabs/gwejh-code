@@ -27,7 +27,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     if map_has(ctx.var_types, name) && ctx.var_types[name] != "" {
         if is_fn_type(ctx.var_types[name]) {
             return emit_fn_value_call(nd_at(0, "var", "var " + name),
-                node.kids, ctx, want)
+                node.kids, ctx, want, node)
         }
         return emit_fail("call of a non-function variable " + name)
     }
@@ -39,7 +39,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             wants = split(ctx.fn_params[name], ";")
         }
         return emit_call_args(c_fn_name(name), name, wants,
-            node.kids, ctx)
+            node.kids, ctx, node)
     }
     if name == "print" { return emit_fail("print only as statement") }
     if name == "yield_now" {
@@ -233,7 +233,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail("rand_bytes needs int")
         }
         return "gw_rand_bytes(" +
-            emit_expr_want(node.kids[0], ctx, "int") + ")"
+            emit_expr_want(node.kids[0], ctx, "int") + ", " +
+            node_loc(node) + ")"
     }
     if name == "unhex" && !map_has(ctx.fn_rets, name) {
         need_args(name, node, 1)
@@ -241,7 +242,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail("unhex needs str")
         }
         return "gw_bytes_unhex(" +
-            emit_expr(node.kids[0], ctx) + ")"
+            emit_expr(node.kids[0], ctx) + ", " +
+            node_loc(node) + ")"
     }
     if name == "bytes" {
         need_args(name, node, 1)
@@ -291,7 +293,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             " = " + emit_expr(node.kids[1], ctx) + "; long long " +
             hi_tmp + " = " + emit_expr(node.kids[2], ctx) +
             "; " + slice_helper + "(" + data_tmp + ", " + lo_tmp +
-            ", " + hi_tmp + "); })"
+            ", " + hi_tmp + ", " + node_loc(node) + "); })"
     }
     if name == "slice" && !map_has(ctx.fn_rets, name) {
         need_args(name, node, 3)
@@ -317,7 +319,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             " = " + emit_expr(node.kids[1], ctx) + "; long long " +
             hi_tmp + " = " + emit_expr(node.kids[2], ctx) +
             "; " + slice_helper + "(" + data_tmp + ", " + lo_tmp +
-            ", " + hi_tmp + "); })"
+            ", " + hi_tmp + ", " + node_loc(node) + "); })"
     }
     if name == "append" {
         need_args(name, node, 2)
@@ -368,7 +370,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         collect_signature(ctx, ty)
         return "gw_" + name + "_" + arr_helper_suffix(ty, ctx) + "(" +
-            emit_expr_want(node.kids[0], ctx, ty) + ")"
+            emit_expr_want(node.kids[0], ctx, ty) + ", " +
+            node_loc(node) + ")"
     }
     if name == "join" {
         need_args(name, node, 2)
@@ -376,8 +379,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             node_type(node.kids[1], ctx) != "str" {
             return emit_fail("join needs [str] and str")
         }
-        return emit_call2("gw_join", node.kids[0], "[str]",
-            node.kids[1], "str", ctx)
+        return emit_call2_loc("gw_join", node.kids[0], "[str]",
+            node.kids[1], "str", ctx, node)
     }
     if name == "split" {
         need_args(name, node, 2)
@@ -395,7 +398,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail("sum needs [int] or [float], not " + ty)
         }
         return "gw_sum_" + arr_suffix(ty, ctx) + "(" +
-            emit_expr(node.kids[0], ctx) + ")"
+            emit_expr(node.kids[0], ctx) +
+            (ty == "[int]" ? ", " + node_loc(node) : "") + ")"
     }
     if name == "cumsum" {
         need_args(name, node, 1)
@@ -405,7 +409,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                 "cumsum needs [int] or [float], not " + ty)
         }
         return "gw_cumsum_" + arr_suffix(ty, ctx) + "(" +
-            emit_expr(node.kids[0], ctx) + ")"
+            emit_expr(node.kids[0], ctx) +
+            (ty == "[int]" ? ", " + node_loc(node) : "") + ")"
     }
     if name == "range" {
         if len(node.kids) < 1 || len(node.kids) > 2 {
@@ -418,14 +423,16 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         if len(node.kids) == 1 {
             return "gw_range_i(0, " +
-                emit_expr(node.kids[0], ctx) + ")"
+                emit_expr(node.kids[0], ctx) + ", " +
+                node_loc(node) + ")"
         }
         let lo_tmp = fresh(ctx, "lo")
         let hi_tmp = fresh(ctx, "hi")
         return "({ long long " + lo_tmp + " = " +
             emit_expr(node.kids[0], ctx) + "; long long " +
             hi_tmp + " = " + emit_expr(node.kids[1], ctx) +
-            "; gw_range_i(" + lo_tmp + ", " + hi_tmp + "); })"
+            "; gw_range_i(" + lo_tmp + ", " + hi_tmp + ", " +
+            node_loc(node) + "); })"
     }
     if name == "now" || name == "now_ms" || name == "wall_ms" {
         need_args(name, node, 0)
@@ -525,7 +532,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         if ty == "str" {
             return "gw_parse_bool(" +
-                emit_expr_want(node.kids[0], ctx, ty) + ")"
+                emit_expr_want(node.kids[0], ctx, ty) + ", " +
+                node_loc(node) + ")"
         }
         return emit_fail("bool needs str, int or float, not " + ty)
     }
@@ -551,8 +559,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             node_type(node.kids[1], ctx) != "int" {
             return emit_fail("rand_int needs int and int")
         }
-        return emit_call2("gw_rand_int", node.kids[0], "int",
-            node.kids[1], "int", ctx)
+        return emit_call2_loc("gw_rand_int", node.kids[0], "int",
+            node.kids[1], "int", ctx, node)
     }
     if name == "rand_float" {
         need_args(name, node, 0)
@@ -565,7 +573,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                 return emit_fail(name + " array needs [int]/[float]")
             }
             return "gw_" + name + "_" + arr_suffix(ty, ctx) + "(" +
-                emit_expr(node.kids[0], ctx) + ")"
+                emit_expr(node.kids[0], ctx) + ", " +
+                node_loc(node) + ")"
         }
         need_args(name, node, 2)
         let lt = node_type(node.kids[0], ctx)
@@ -646,11 +655,17 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if ty == "int" || is_enum_type(ty) {
             return emit_expr(node.kids[0], ctx)
         }
-        if ty == "float" || ty == "bool" {
+        if ty == "float" {
+            return "gw_int_from_float(" +
+                emit_expr(node.kids[0], ctx) + ", " +
+                node_loc(node) + ")"
+        }
+        if ty == "bool" {
             return "((long long)(" + emit_expr(node.kids[0], ctx) + "))"
         }
         if ty == "str" {
-            return "gw_parse_int(" + emit_expr(node.kids[0], ctx) + ")"
+            return "gw_parse_int(" + emit_expr(node.kids[0], ctx) +
+                ", " + node_loc(node) + ")"
         }
         return emit_fail("int() for type " + ty)
     }
@@ -662,7 +677,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return "((double)(" + emit_expr(node.kids[0], ctx) + "))"
         }
         if ty == "str" {
-            return "gw_parse_float(" + emit_expr(node.kids[0], ctx) + ")"
+            return "gw_parse_float(" + emit_expr(node.kids[0], ctx) +
+                ", " + node_loc(node) + ")"
         }
         return emit_fail("float() for type " + ty)
     }
@@ -831,7 +847,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail("read_bytes needs str")
         }
         return "gw_read_bytes(" +
-            emit_expr(node.kids[0], ctx) + ")"
+            emit_expr(node.kids[0], ctx) + ", " +
+            node_loc(node) + ")"
     }
     if name == "https_request" && !map_has(ctx.fn_rets, name) {
         need_args(name, node, 6)
@@ -988,11 +1005,12 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return emit_fail("assert message needs str")
         }
         // The native failure line: the entry-file:line:column
-        // R011 prefix the loader stamped into the node raw
-        // field (see emit_annotate_asserts), then the message
-        // after ": " only when it is non-empty, written at its
-        // exact length like gc_assert.
-        let prefix = node.raw == "" ? "R011 " : node.raw
+        // R011 prefix from the location the loader stamped
+        // into the node raw field (see emit_annotate_locs),
+        // then the message after ": " only when it is
+        // non-empty, written at its exact length like
+        // gc_assert.
+        let prefix = emit_assert_prefix(ctx, node)
         let msg = len(node.kids) == 2 ?
             emit_expr_want(node.kids[1], ctx, "str") :
             "\"\""
@@ -1028,7 +1046,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         // enum is its ordinal, an optional "[41]", a tuple
         // "record"), and a non-empty message follows in
         // parentheses, exactly as gc_assert_eq_slot prints.
-        let prefix = node.raw == "" ? "R011 " : node.raw
+        let prefix = emit_assert_prefix(ctx, node)
         let msg = len(node.kids) == 3 ?
             emit_expr_want(node.kids[2], ctx, "str") :
             "\"\""
@@ -1344,12 +1362,13 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         let inst_name = register_instance(ctx.mono, key,
             "gw_" + base + "_" + join(mangled_args, "_"))
-        return emit_user_call(inst_name, base, wants, node.kids, ctx)
+        return emit_user_call(inst_name, base, wants, node.kids,
+            ctx, node)
     }
     if map_has(ctx.var_types, name) &&
         is_fn_type(ctx.var_types[name]) {
-        return emit_fn_value_call(nd_at(0, "var", "var " + name), node.kids,
-            ctx, want)
+        return emit_fn_value_call(nd_at(0, "var", "var " + name),
+            node.kids, ctx, want, node)
     }
     if index_of(name, "[") >= 0 {
         return emit_fail("explicit type arguments only for generic " +
@@ -1362,8 +1381,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             node_type(node.kids[2], ctx) != "int" {
             return emit_fail("substr needs str, int, int")
         }
-        return emit_call3("gw_str_slice", node.kids[0], "str",
-            node.kids[1], "int", node.kids[2], "int", ctx)
+        return emit_call3_loc("gw_str_slice", node.kids[0], "str",
+            node.kids[1], "int", node.kids[2], "int", ctx, node)
     }
     if name == "index_of" {
         need_args(name, node, 2)
@@ -1381,8 +1400,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             node_type(node.kids[2], ctx) != "str" {
             return emit_fail("replace needs str, str, str")
         }
-        return emit_call3("gw_replace", node.kids[0], "str",
-            node.kids[1], "str", node.kids[2], "str", ctx)
+        return emit_call3_loc("gw_replace", node.kids[0], "str",
+            node.kids[1], "str", node.kids[2], "str", ctx, node)
     }
     if name == "trim" || name == "trim_start" || name == "trim_end" {
         need_args(name, node, 1)
@@ -1422,8 +1441,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             node_type(node.kids[1], ctx) != "int" {
             return emit_fail("repeat needs str and int")
         }
-        return emit_call2("gw_repeat", node.kids[0], "str",
-            node.kids[1], "int", ctx)
+        return emit_call2_loc("gw_repeat", node.kids[0], "str",
+            node.kids[1], "int", ctx, node)
     }
     if name == "parse_int_try" || name == "parse_float_try" {
         need_args(name, node, 1)
@@ -1466,8 +1485,9 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             node_type(node.kids[2], ctx) != "int" {
             return emit_fail("slice needs array, int, int")
         }
-        return emit_call3("gw_slice_" + arr_suffix(ty, ctx), node.kids[0],
-            ty, node.kids[1], "int", node.kids[2], "int", ctx)
+        return emit_call3_loc("gw_slice_" + arr_suffix(ty, ctx),
+            node.kids[0], ty, node.kids[1], "int", node.kids[2],
+            "int", ctx, node)
     }
     if name == "array_index" {
         need_args(name, node, 2)
@@ -1484,7 +1504,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if node_type(node.kids[0], ctx) != "str" {
             return emit_fail("read_file needs str")
         }
-        return "gw_read_file(" + emit_expr(node.kids[0], ctx) + ")"
+        return "gw_read_file(" + emit_expr(node.kids[0], ctx) +
+            ", " + node_loc(node) + ")"
     }
     if name == "copy_file" && !map_has(ctx.fn_rets, name) {
         need_args(name, node, 2)
@@ -1812,7 +1833,10 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             let idx_tmp = fresh(ctx, "i")
             let seen_tmp = fresh(ctx, "s")
             let j_tmp = fresh(ctx, "j")
-            out = out + c_type(ty, ctx) + " " + res_tmp + "; " +
+            out = out + "if (" + arr_tmp + ".len > 100000) " +
+                "gw_fail(" + node_loc(node) +
+                ", \"R010 unique failed (too large)\"); " +
+                c_type(ty, ctx) + " " + res_tmp + "; " +
                 res_tmp + ".len = 0; " + res_tmp + ".data = NULL; " +
                 "for (long long " + idx_tmp + " = 0; " + idx_tmp +
                 " < " + arr_tmp + ".len; " + idx_tmp + "++) { " +
@@ -1829,9 +1853,10 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return out
         }
         if name == "choice" {
-            return out + "if (" + arr_tmp + ".len == 0) { " +
-                "fprintf(stderr, \"R010 choice from empty " +
-                "array\\n\"); exit(1); } " + arr_tmp +
+            return out + "if (" + arr_tmp + ".len == 0) " +
+                "gw_fail(" + node_loc(node) +
+                ", \"R010 choice from empty array\"); " +
+                arr_tmp +
                 ".data[gw_rand_below((unsigned long long)" +
                 arr_tmp + ".len)]; })"
         }
@@ -1840,7 +1865,10 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             let idx_tmp = fresh(ctx, "i")
             let j_tmp = fresh(ctx, "j")
             let swap_tmp = fresh(ctx, "s")
-            return out + c_type(ty, ctx) + " " + res_tmp + "; " +
+            return out + "if (" + arr_tmp + ".len > 4000000) " +
+                "gw_fail(" + node_loc(node) +
+                ", \"R010 shuffle failed\"); " +
+                c_type(ty, ctx) + " " + res_tmp + "; " +
                 res_tmp + ".len = 0; " + res_tmp + ".data = NULL; " +
                 "for (long long " + idx_tmp + " = 0; " + idx_tmp +
                 " < " + arr_tmp + ".len; " + idx_tmp + "++) " +
@@ -1949,7 +1977,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
     if ctx.fn_params[name] != "" {
         wants = split(ctx.fn_params[name], ";")
     }
-    return emit_call_args(c_fn_name(name), name, wants, node.kids, ctx)
+    return emit_call_args(c_fn_name(name), name, wants, node.kids,
+        ctx, node)
 }
 
 // C code stringifying a typed value the way json_stringify

@@ -360,8 +360,9 @@ fn subst_types(types: [str], subst: {str: str}) -> [str] {
 // default parameters, indexed with the receiver first for
 // methods), and preserves left-to-right evaluation.
 fn emit_user_call(c_name: str, display: str, wants: [str],
-    arg_nodes: [Node], ctx: EmitCtx) -> str {
-    return emit_call_args(c_name, display, wants, arg_nodes, ctx)
+    arg_nodes: [Node], ctx: EmitCtx, loc: Node) -> str {
+    return emit_call_args(c_name, display, wants, arg_nodes,
+        ctx, loc)
 }
 
 fn find_generic_fn(fns: [Node], base: str) -> Node {
@@ -638,8 +639,8 @@ fn record_helper_defs(key: str, records: [Node], mono: Mono,
         mangle_type(ty) + "_d(" + ptr_name + " a, " +
         ptr_name + " b, long long depth) { " +
         "if (a == b) return 1; if (!a || !b) return 0; " +
-        "if (depth > 127) { fprintf(stderr, \"R010 equality " +
-        "too deep (cyclic value?)\\n\"); exit(1); } return " +
+        "if (depth > 127) gw_fail(0, \"R010 equality " +
+        "too deep (cyclic value?)\"); return " +
         (len(eq_parts) == 0 ? "1" : join(eq_parts, " && ")) + "; }\n" +
         "static __attribute__((unused)) int gw_eq_rec_" +
         mangle_type(ty) + "(" + ptr_name + " a, " +

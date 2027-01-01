@@ -1,0 +1,6 @@
+record R {
+    x: int,
+    fn f() -> int { return self.f() }
+}
+let r = R{x: 1}
+print(r.f())

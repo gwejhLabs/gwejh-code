@@ -100,11 +100,13 @@ want: str) -> str {
     if group == "" { return "" }
     let operands: [Node] = []
     let ops: [str] = []
+    let locs: [str] = []
     let cur = node
     while cur.kind == "binary" && len(cur.kids) == 2
         && binary_chain_group(node_rest(cur)) == group {
         operands = append(operands, cur.kids[1])
         ops = append(ops, node_rest(cur))
+        locs = append(locs, node_loc(cur))
         cur = cur.kids[0]
     }
     if len(operands) < 7 { return "" }
@@ -117,10 +119,12 @@ want: str) -> str {
     // building the forward lists once.
     let fwd_operands: [Node] = [cur]
     let fwd_ops: [str] = []
+    let fwd_locs: [str] = []
     let i = len(operands) - 1
     while i >= 0 {
         fwd_operands = append(fwd_operands, operands[i])
         fwd_ops = append(fwd_ops, ops[i])
+        fwd_locs = append(fwd_locs, locs[i])
         i -= 1
     }
     let ty = node_type(fwd_operands[0], ctx)
@@ -290,7 +294,9 @@ want: str) -> str {
                     prefixes = append(prefixes,
                         fn_name + "(")
                     suffixes = append(suffixes,
-                        ", " + values[k + 1] + ")")
+                        ", " + values[k + 1] +
+                        (starts_with(fn_name, "gw_i") ?
+                            ", " + fwd_locs[k] : "") + ")")
                 } else {
                     prefixes = append(prefixes, "(")
                     suffixes = append(suffixes,
@@ -304,11 +310,13 @@ want: str) -> str {
             let prefixes: [str] = []
             let suffixes: [str] = []
             for k in range(len(fwd_ops)) {
-                prefixes = append(prefixes,
-                    binary_chain_fn(fwd_ops[k], ty, ctx)
-                    + "(")
+                let fn_name = binary_chain_fn(fwd_ops[k],
+                    ty, ctx)
+                prefixes = append(prefixes, fn_name + "(")
                 suffixes = append(suffixes,
-                    ", " + values[k + 1] + ")")
+                    ", " + values[k + 1] +
+                    (starts_with(fn_name, "gw_i") ?
+                        ", " + fwd_locs[k] : "") + ")")
             }
             parts = append_chain_nested(parts, prefixes,
                 values[0], suffixes)
@@ -661,19 +669,24 @@ fn emit_binary_inner(node: Node, ctx: EmitCtx, want: str, l0: str,
         let l = l0 == "" ? emit_expr(left, ctx) : l0
         let r = r0 == "" ? emit_expr(right, ctx) : r0
         if lt == "int" && op == "+" {
-            return "gw_iadd(" + l + ", " + r + ")"
+            return "gw_iadd(" + l + ", " + r + ", " +
+                node_loc(node) + ")"
         }
         if lt == "int" && op == "-" {
-            return "gw_isub(" + l + ", " + r + ")"
+            return "gw_isub(" + l + ", " + r + ", " +
+                node_loc(node) + ")"
         }
         if lt == "int" && op == "*" {
-            return "gw_imul(" + l + ", " + r + ")"
+            return "gw_imul(" + l + ", " + r + ", " +
+                node_loc(node) + ")"
         }
         if lt == "int" && op == "/" {
-            return "gw_idiv(" + l + ", " + r + ")"
+            return "gw_idiv(" + l + ", " + r + ", " +
+                node_loc(node) + ")"
         }
         if lt == "int" && op == "%" {
-            return "gw_imod(" + l + ", " + r + ")"
+            return "gw_imod(" + l + ", " + r + ", " +
+                node_loc(node) + ")"
         }
         if lt == "float" && op == "%" {
             return "gw_fmod(" + l + ", " + r + ")"

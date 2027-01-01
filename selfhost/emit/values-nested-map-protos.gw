@@ -38,13 +38,14 @@ fn nested_map_protos(ctx: EmitCtx, record_names: [str]) -> str {
         out = out + "static GwArrMap gw_arr_concat_" + sfx +
             "(GwArrMap a, GwArrMap b);\n"
         out = out + "static GwArrMap gw_slice_" + sfx +
-            "(GwArrMap a, long long lo, long long hi);\n"
+            "(GwArrMap a, long long lo, long long hi, " +
+            "long long loc);\n"
         out = out + "static int gw_eq_" + sfx +
             "(GwArrMap a, GwArrMap b);\n"
         out = out + "static long long gw_index_" + sfx +
             "(GwArrMap a, void *v);\n"
         out = out + "static GwArrMap gw_reverse_" + sfx +
-            "(GwArrMap a);\n"
+            "(GwArrMap a, long long loc);\n"
         out = out + "static int gw_eq_" + sfx +
             "_d(GwArrMap a, GwArrMap b, long long depth);\n"
         out = out + "static void gw_print_" + sfx + "(GwArrMap a);\n"

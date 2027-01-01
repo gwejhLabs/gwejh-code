@@ -162,9 +162,9 @@ fn fn_array_helper_protos(ty: str, ctx: EmitCtx) -> str {
     out = out + "static " + arr + " gw_arr_concat_" + sfx + "(" +
         arr + " a, " + arr + " b);\n"
     out = out + "static " + arr + " gw_slice_" + sfx + "(" + arr +
-        " a, long long lo, long long hi);\n"
+        " a, long long lo, long long hi, long long loc);\n"
     out = out + "static " + arr + " gw_reverse_" + sfx + "(" + arr +
-        " a);\n"
+        " a, long long loc);\n"
     out = out + "static int gw_eq_" + sfx + "(" + arr + " a, " +
         arr + " b);\n"
     out = out + "static int gw_eq_" + sfx + "_d(" + arr + " a, " +
@@ -203,22 +203,25 @@ fn fn_array_helpers(ty: str, ctx: EmitCtx) -> str {
         ") * (size_t)b.len); return r; }\n"
     out = out + "static __attribute__((unused)) " + arr +
         " gw_slice_" + sfx + "(" + arr +
-        " a, long long lo, long long hi) { if (lo < 0 || hi < lo || " +
-        "hi > a.len) { fprintf(stderr, \"R003 slice out of bounds\\n\"); " +
-        "exit(1); } " + arr + " r; r.len = hi - lo; r.data = r.len ? " +
+        " a, long long lo, long long hi, long long loc) { " +
+        "if (lo < 0 || hi < lo || hi > a.len) " +
+        "gw_fail(loc, \"R003 slice out of bounds\"); " +
+        arr + " r; r.len = hi - lo; r.data = r.len ? " +
         "malloc(sizeof(" + elem_c + ") * (size_t)r.len) : NULL; " +
         "for (long long i = 0; i < r.len; i++) " +
         "r.data[i] = a.data[lo + i]; return r; }\n"
     out = out + "static __attribute__((unused)) " + arr +
-        " gw_reverse_" + sfx + "(" + arr + " a) { " + arr +
-        " r; r.len = a.len; r.data = r.len ? malloc(sizeof(" +
+        " gw_reverse_" + sfx + "(" + arr +
+        " a, long long loc) { if (a.len > 4000000) " +
+        "gw_fail(loc, \"R010 reverse failed (too large)\"); " +
+        arr + " r; r.len = a.len; r.data = r.len ? malloc(sizeof(" +
         elem_c + ") * (size_t)r.len) : NULL; " +
         "for (long long i = 0; i < a.len; i++) " +
         "r.data[i] = a.data[a.len - 1 - i]; return r; }\n"
     out = out + "static __attribute__((unused)) int gw_eq_" + sfx +
         "_d(" + arr + " a, " + arr + " b, long long depth) { " +
-        "if (depth > 127) { fprintf(stderr, \"R010 equality " +
-        "too deep (cyclic value?)\\n\"); exit(1); } " +
+        "if (depth > 127) gw_fail(0, \"R010 equality " +
+        "too deep (cyclic value?)\"); " +
         "if (a.len != b.len) return 0; " +
         "for (long long i = 0; i < a.len; i++) if (!(" +
         eq_code_depth(elem, "a.data[i]", "b.data[i]", ctx) +

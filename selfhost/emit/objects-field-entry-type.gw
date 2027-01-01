@@ -323,7 +323,8 @@ fn emit_method_call(node: Node, ctx: EmitCtx) -> str {
             "; "
         parts = append(parts, tmp)
     }
-    return out + recv + "->_gw_vt->" + name + "(" +
+    return out + "_gw_st->loc = " + node_loc(node) + "; " +
+        recv + "->_gw_vt->" + name + "(" +
         join(parts, ", ") + "); })"
 }
 

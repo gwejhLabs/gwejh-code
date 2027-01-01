@@ -1,0 +1,1 @@
+print(len(unique(range(100001))))

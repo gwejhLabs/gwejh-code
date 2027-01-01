@@ -1,0 +1,1 @@
+print(rand_int(5, 1))

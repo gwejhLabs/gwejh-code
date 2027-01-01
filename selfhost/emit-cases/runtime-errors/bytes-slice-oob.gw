@@ -1,0 +1,2 @@
+let b = bytes("abc")
+print(b[1:9])

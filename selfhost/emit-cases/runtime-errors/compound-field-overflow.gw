@@ -1,0 +1,4 @@
+record R { x: int }
+let r = R{x: 9223372036854775807}
+r.x += 1
+print(r)

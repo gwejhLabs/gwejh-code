@@ -73,6 +73,43 @@ pinned CI legs are runner-pending until their first
 green run on this tree.
 
 
+Lane gw208-errprefix (2027-01-02, base 8dbd9f9 / 2.0.6;
+lane commit only, not merged, seed not refreshed): a
+gwc-built program printed bare R-code runtime errors
+while gw prefixes the entry file:line:column. The emit
+loader now stamps every node with its packed native
+location (line << 32 | column in the file it was written
+in; float literals keep their spelling in raw), the
+entry basename travels in EmitCtx, and every emitted
+runtime helper that can fail takes the call site's
+location and prints through gw_fail/gw_fail_map_key,
+mirroring the native fail(): arithmetic, bounds, slice,
+map key, parse, min/max, sum/cumsum/reduce, range,
+join/replace/repeat, choice/unique/shuffle/sort/reverse
+limits, read_file/read_bytes, unhex, rand_bytes/
+rand_int, and recursion (the call site is stored in the
+exception state before each user, method, and
+function-value call, so gw_enter names the recursive
+call). Failures the native runtime prints bare stay
+bare: out of memory (now with its R004 code), thread
+start, FFI callbacks, and equality depth. Adjacent
+parity fixed on the way: abs of the most negative int
+is itself, bool() takes "1"/"0", int(float) is R008
+out of range instead of an undefined cast, split_ws
+past its limits returns the empty array, and the
+join/replace/sort/reverse/unique/shuffle limits and
+messages match native. Crypto builtins stay
+emit-subset rejected, so their R009 lengths have no
+emitted site. check-emit.sh now byte-compares stdout,
+stderr, and exit code for all 48 runtime-error cases
+(35 new) plus positive case
+134-runtime-error-parity; sh selfhost/check-emit.sh
+passes (174 positive, 44 negative, 9 runtime-fail, 48
+runtime-error, all exact) and sh selfhost/check.sh
+passes (parser 171 files, checker 536 cases, emit
+corpus, emitter fixed point). The seed is stale by
+design in this lane; merging must refresh it.
+
 Lane gw206-optmethod (2027-01-01, base ae23b14 / 2.0.4;
 lane commit only): ?.len/recv/ready/wait on an optional
 channel/future were accepted by both checkers with the

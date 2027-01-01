@@ -227,8 +227,8 @@ fn emit_print_eq(name: str, ctx: EmitCtx) -> str {
         out = out + "static __attribute__((unused)) int GwEq_" +
             name + "_d(" + ty + "a, " + ty +
             "b, long long depth) { if (a == b) return 1; " +
-            "if (depth > 127) { fprintf(stderr, \"R010 equality " +
-            "too deep (cyclic value?)\\n\"); exit(1); } return "
+            "if (depth > 127) gw_fail(0, \"R010 equality " +
+            "too deep (cyclic value?)\"); return "
         if len(entries) == 0 {
             out = out + "1"
         }
@@ -272,8 +272,8 @@ fn emit_print_eq(name: str, ctx: EmitCtx) -> str {
         name + "(GwArrO a) { GwPrintArr_" + name + "_d(a, 0); }\n"
     out = out + "static __attribute__((unused)) int GwEqArr_" +
         name + "_d(GwArrO a, GwArrO b, long long depth) { " +
-        "if (depth > 127) { fprintf(stderr, \"R010 equality " +
-        "too deep (cyclic value?)\\n\"); exit(1); } " +
+        "if (depth > 127) gw_fail(0, \"R010 equality " +
+        "too deep (cyclic value?)\"); " +
         "if (a.len != b.len) return 0; " +
         "for (long long i = 0; i < a.len; i++) " +
         "if (!GwEq_" + name + "_d((" + ty + ")a.data[i], (" + ty +

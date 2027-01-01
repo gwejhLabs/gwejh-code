@@ -1,0 +1,10 @@
+// Native-parity edges beside the runtime-error prefix lane:
+// abs of the most negative int is itself, bool() takes
+// "1"/"0", split_ws past its limits is the empty array,
+// int(float) truncates in range, and a str slice clamps.
+let lo = -9223372036854775807 - 1
+print(abs(lo))
+print(bool("1"), bool("0"), bool("true"), bool("false"))
+print(len(split_ws(repeat("a ", 100001))))
+print(int(1.9), int(-1.9))
+print("abc"[1:99])

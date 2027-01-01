@@ -78,7 +78,8 @@ fn emit_field_assign(node: Node, ctx: EmitCtx) -> str {
             let helper = op == "+" ? "gw_iadd" : op == "-" ? "gw_isub" :
                 op == "*" ? "gw_imul" : op == "/" ? "gw_idiv" : "gw_imod"
             return prefix + tmp + "->head = " + helper + "(" + tmp +
-                "->head, " + emitted + "); }\n"
+                "->head, " + emitted + ", " +
+                node_loc(field_node) + "); }\n"
         }
         return emit_fail("compound assign " + op + "= to Queue.head")
     }

@@ -103,6 +103,9 @@ record EmitCtx {
     grow_loops: {str: bool},
     grow_depth: int,
     fn_has_try: bool,
+    // Entry file basename, the native gc_file every
+    // runtime-error line prefixes (see node_loc).
+    entry_file: str,
     // Debug #line emission (gwc build -g / emit-c -g):
     // when true, emit_stmt/emit_fn prefix their C with a
     // #line directive naming the .gw file and line the
@@ -156,6 +159,7 @@ fn clone_ctx(base: EmitCtx) -> EmitCtx {
         grow_loops: base.grow_loops,
         grow_depth: base.grow_depth,
         fn_has_try: base.fn_has_try,
+        entry_file: base.entry_file,
         debug_lines: base.debug_lines}
 }
 

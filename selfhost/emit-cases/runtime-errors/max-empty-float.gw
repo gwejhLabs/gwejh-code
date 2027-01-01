@@ -1,0 +1,2 @@
+let xs: [float] = []
+print(max(xs))

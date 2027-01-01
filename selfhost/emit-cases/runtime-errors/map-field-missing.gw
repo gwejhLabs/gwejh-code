@@ -1,0 +1,4 @@
+record R { x: int }
+let m: {str: R} = {}
+m["k"].x = 2
+print(m)

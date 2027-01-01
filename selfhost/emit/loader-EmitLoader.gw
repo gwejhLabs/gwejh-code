@@ -111,61 +111,80 @@ fn canon_path(path: str) -> str {
     return path_clean(path_join(cwd(), path))
 }
 
-// The native runtime failure prefix for an assert/assert_eq
-// call: the entry file basename (the native gc_file), then
-// the 1-based line:column of the call in the file it was
-// written in, then the R011 code -- exactly the line gw
-// prints, and the same stamp the Wasm loader makes (see
-// wasm_loc_prefix). With no entry file the code alone is
-// the prefix.
-fn emit_loc_prefix(entry_file: str, source: str,
-pos: int) -> str {
-    if entry_file == "" { return "R011 " }
+// Stamp every node in a freshly parsed module with its
+// native runtime-error location in the raw field, packed
+// the way the native runtime packs it (line << 32 |
+// column, both 1-based, the column counting code points
+// in the file the node was written in), so the emitter
+// can pass the exact location to the emitted runtime
+// helpers after the files merge and positions lose their
+// source. The entry file basename travels separately
+// (EmitCtx.entry_file, the native gc_file). Only float
+// literals use raw otherwise (their source spelling), so
+// they keep it; a float node can never be the site of a
+// runtime error. Monomorphized re-emission reuses the
+// same nodes, so the stamp survives it. Line starts are
+// indexed once and each node binary-searches them, so
+// stamping stays near-linear in module size.
+fn emit_annotate_locs(node: Node, source: str) -> void {
     let data = bytes(source)
-    let upto = pos < len(data) ? pos : len(data)
-    let line = 1
-    let line_start = 0
-    let i = 0
-    while i < upto {
-        if data[i] == 10 {
-            line += 1
-            line_start = i + 1
-        }
-        i += 1
+    let starts: [int] = [0]
+    for i in range(len(data)) {
+        if data[i] == 10 { starts = append(starts, i + 1) }
     }
-    let column = 1
-    i = line_start
-    while i < upto {
-        // Count code points: skip UTF-8 continuation bytes.
-        if data[i] < 128 || data[i] >= 192 {
-            column += 1
-        }
-        i += 1
-    }
-    return entry_file + ":" + str(line) + ":" +
-        str(column) + " R011 "
-}
-
-// Stamp every assert/assert_eq call in a freshly parsed
-// module with its native failure prefix in the node raw
-// field (only numeric literals use raw, and monomorphized
-// re-emission reuses the same nodes), so the emitter can
-// print the native line exactly after the files merge and
-// positions lose their source.
-fn emit_annotate_asserts(entry_file: str, node: Node,
-source: str) -> void {
     let stack = node_stack_new()
     node_stack_push(stack, node, 0)
     while stack.top >= 0 {
         let cur = node_stack_pop(stack)
-        if cur.kind == "call" &&
-            (node_rest(cur) == "assert" ||
-            node_rest(cur) == "assert_eq") {
-            cur.raw = emit_loc_prefix(entry_file, source,
-                cur.pos)
+        if cur.kind != "float" {
+            let pos = cur.pos
+            if pos < 0 { pos = 0 }
+            if pos > len(data) { pos = len(data) }
+            let lo = 0
+            let hi = len(starts) - 1
+            while lo < hi {
+                let mid = (lo + hi + 1) / 2
+                if starts[mid] <= pos { lo = mid }
+                else { hi = mid - 1 }
+            }
+            let column = 1
+            let i = starts[lo]
+            while i < pos {
+                // Count code points: skip UTF-8
+                // continuation bytes.
+                if data[i] < 128 || data[i] >= 192 {
+                    column += 1
+                }
+                i += 1
+            }
+            cur.raw = str((lo + 1) * 4294967296 + column)
         }
         for kid in cur.kids { node_stack_push(stack, kid, 0) }
     }
+}
+
+// The packed location stamped on a node, as the C literal
+// the emitted helpers take; "0" (no prefix, the native
+// fail(0) form) for a synthetic node the loader never
+// stamped.
+fn node_loc(node: Node) -> str {
+    if node.kind == "float" || node.raw == "" { return "0" }
+    return node.raw + "LL"
+}
+
+// The native assert failure prefix for a call node: the
+// entry file basename, the stamped line:column, then the
+// R011 code -- exactly the line gw prints. With no entry
+// file or no stamp the code alone is the prefix.
+fn emit_assert_prefix(ctx: EmitCtx, node: Node) -> str {
+    if ctx.entry_file == "" || node.raw == "" {
+        return "R011 "
+    }
+    let packed = int(node.raw)
+    let line = packed / 4294967296
+    let column = packed - line * 4294967296
+    return ctx.entry_file + ":" + str(line) + ":" +
+        str(column) + " R011 "
 }
 
 // Muat satu file and import relatifnya secara rekursif. Path
@@ -193,7 +212,7 @@ fn load_emit_module(loader: EmitLoader, path: str, is_entry: bool) -> void {
         print(path + ": " + module.text)
         exit(1)
     }
-    emit_annotate_asserts(loader.entry_file, module, text)
+    emit_annotate_locs(module, text)
     if loader.debug_lines {
         emit_stamp_nodes(module, canon, text)
     }

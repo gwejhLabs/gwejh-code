@@ -120,8 +120,7 @@ debug_lines: bool) -> str {
                 emit_fail("internal std source " + path + ": " +
                     std_module.text)
             }
-            emit_annotate_asserts(loader.entry_file,
-                std_module, source)
+            emit_annotate_locs(std_module, source)
             for part in std_module.kids {
                 if part.kind == "import" {
                     let imp = import_path_of(part)
@@ -222,7 +221,8 @@ debug_lines: bool) -> str {
         chain_values: {}, chain_types: {}, chain_level: false,
         grow_strs: {}, grow_state: {},
         grow_loops: {}, grow_depth: 0,
-        fn_has_try: false, debug_lines: debug_lines}
+        fn_has_try: false, entry_file: loader.entry_file,
+        debug_lines: debug_lines}
     mono.plain = ctx.records
     // Enums first, so signatures can name them; a declared enum
     // name becomes the internal enum:Name type everywhere.
@@ -1018,6 +1018,7 @@ debug_lines: bool) -> str {
         "gw_gc_set_stack_base((void *)&_gw_argc);\n" +
         "gw_main_state = gw_exc_state(); " +
         "gw_main_tid = pthread_self(); gw_main_ready = 1;\n" +
+        "GwExcState *_gw_st = gw_main_state; (void)_gw_st;\n" +
         "gw_argc = _gw_argc; gw_argv = _gw_argv;\n",
         join(main_body, ""), "return 0;\n}\n"], "")
     collect_declared_types(ctx, record_names, loader.records)

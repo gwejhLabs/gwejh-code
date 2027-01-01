@@ -1,0 +1,2 @@
+let s = repeat("a", 4194304)
+print(len(replace(s, "a", "aaaaa")))

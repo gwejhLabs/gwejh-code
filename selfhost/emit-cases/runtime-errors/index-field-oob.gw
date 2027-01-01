@@ -1,0 +1,4 @@
+record R { x: int }
+let xs = [R{x: 1}]
+xs[5].x = 2
+print(xs)

@@ -93,7 +93,8 @@ fn emit_comprehension(node: Node, ctx: EmitCtx, want: str) -> str {
             (proj_ty == "int" ? "0" : "0.0") + "; "
         update_code = acc_tmp + " = " +
             (proj_ty == "int" ?
-                "gw_iadd(" + acc_tmp + ", " + proj_code + ")" :
+                "gw_iadd(" + acc_tmp + ", " + proj_code + ", " +
+                node_loc(node) + ")" :
                 acc_tmp + " + " + proj_code) + "; "
     } else {
         init_code = decl_of(proj_ty, acc_tmp, ctx) + " = " +
@@ -110,8 +111,9 @@ fn emit_comprehension(node: Node, ctx: EmitCtx, want: str) -> str {
         src_tmp + ".len; " + idx_tmp + "++) { " + bind_code +
         filter_code + "{ " + update_code + "} } "
     if !is_comp && op != "sum" {
-        out = out + "if (!" + seen_tmp + ") { fprintf(stderr, " +
-            "\"R005 min/max of empty sequence\\n\"); exit(1); } "
+        out = out + "if (!" + seen_tmp + ") gw_fail(" +
+            node_loc(node) +
+            ", \"R005 min/max of empty sequence\"); "
     }
     return out + acc_tmp + "; })"
 }
@@ -405,7 +407,8 @@ fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
         for i in range(1, len(node.kids)) {
             args = append(args, node.kids[i])
         }
-        return emit_fn_value_call(node.kids[0], args, ctx, want)
+        return emit_fn_value_call(node.kids[0], args, ctx, want,
+            node)
     }
     if node.kind == "field" && len(node.kids) == 1 &&
         node.kids[0].kind == "var" &&
@@ -791,7 +794,7 @@ fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
             wants = split(ctx.fn_params[key], ";")
         }
         return emit_call_args(c_fn_name(key), key, wants, node.kids,
-            ctx)
+            ctx, node)
     }
     if node.kind == "array" {
         let ty = is_array_type(want) ? want : node_type(node, ctx)
@@ -866,19 +869,19 @@ fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
             if node_type(node.kids[1], ctx) != "str" {
                 return emit_fail("map index needs a str key")
             }
-            return emit_call2("gw_map_at_" + map_suffix(bt, ctx), base, bt,
-                node.kids[1], "str", ctx)
+            return emit_call2_loc("gw_map_at_" + map_suffix(bt, ctx),
+                base, bt, node.kids[1], "str", ctx, node)
         }
         if node_type(node.kids[1], ctx) != "int" {
             return emit_fail("index needs int")
         }
         if bt == "bytes" {
-            return emit_call2("gw_bytes_at", base, "bytes",
-                node.kids[1], "int", ctx)
+            return emit_call2_loc("gw_bytes_at", base, "bytes",
+                node.kids[1], "int", ctx, node)
         }
         if bt == "str" {
-            return emit_call2("gw_str_at", base, "str", node.kids[1],
-                "int", ctx)
+            return emit_call2_loc("gw_str_at", base, "str",
+                node.kids[1], "int", ctx, node)
         }
         if is_tuple_type(bt) {
             if node.kids[1].kind != "int" {
@@ -899,7 +902,8 @@ fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
             return "({ " + c_type(bt, ctx) + " " + tmp + " = " +
                 emit_expr_want(base, ctx, bt) + "; " + tmp +
                 ".data[gw_bounds(" + tmp + ".len, " +
-                emit_expr_want(node.kids[1], ctx, "int") + ")]; })"
+                emit_expr_want(node.kids[1], ctx, "int") + ", " +
+                node_loc(node) + ")]; })"
         }
         return emit_fail("index for type " + bt)
     }
@@ -935,7 +939,7 @@ fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
             emit_expr_want(base, ctx, bt) + "; long long " + lo_tmp +
             " = " + lo + "; long long " + hi_tmp + " = " + hi + "; " +
             helper + "(" + tmp + ", " + lo_tmp + ", " + hi_tmp +
-            "); })"
+            (bt == "str" ? "" : ", " + node_loc(node)) + "); })"
     }
     if node.kind == "binary" {
         return emit_binary(node, ctx, want)
@@ -961,7 +965,9 @@ fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
                         "9223372036854775808" {
                     return "(-9223372036854775807LL - 1LL)"
                 }
-                return "gw_ineg(" + emit_expr_want(node.kids[0], ctx, ty) + ")"
+                return "gw_ineg(" +
+                    emit_expr_want(node.kids[0], ctx, ty) + ", " +
+                    node_loc(node) + ")"
             }
             return "(" + op + emit_expr_want(node.kids[0], ctx, ty) + ")"
         }
@@ -1154,7 +1160,8 @@ fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
         let preferred = "gw_" + bracket_base(rt) + "_" +
             node_rest(node) + "_" + join(mangled, "_")
         let inst_name = register_instance(ctx.mono, key, preferred)
-        return emit_user_call(inst_name, display, wants, node.kids, ctx)
+        return emit_user_call(inst_name, display, wants, node.kids,
+            ctx, node)
     }
     if node.kind == "move" || node.kind == "borrow" {
         if len(node.kids) != 1 || node.kids[0].kind != "var" {

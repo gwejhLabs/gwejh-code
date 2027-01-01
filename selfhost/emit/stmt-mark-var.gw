@@ -649,7 +649,7 @@ fn emit_stmt_inner(node: Node, ctx: EmitCtx) -> str {
             for i in range(len(names)) {
                 out = out + declare_binding(ctx, names[i], elem,
                     tmp + ".data[gw_bounds(" + tmp + ".len, " +
-                    str(i) + "LL)]")
+                    str(i) + "LL, " + node_loc(node) + ")]")
             }
             return out
         }
@@ -803,11 +803,13 @@ fn emit_stmt_inner(node: Node, ctx: EmitCtx) -> str {
             }
             if op == "/" && kind == "int" {
                 return pre + target + " = gw_idiv(" + target + ", " +
-                    emitted + ");\n"
+                    emitted + ", " + node_loc(node.kids[0]) +
+                    ");\n"
             }
             if op == "%" && kind == "int" {
                 return pre + target + " = gw_imod(" + target + ", " +
-                    emitted + ");\n"
+                    emitted + ", " + node_loc(node.kids[0]) +
+                    ");\n"
             }
             if op == "%" && kind == "float" {
                 return pre + target + " = gw_fmod(" + target + ", " +
@@ -817,7 +819,8 @@ fn emit_stmt_inner(node: Node, ctx: EmitCtx) -> str {
                 let helper = op == "+" ? "gw_iadd" :
                     op == "-" ? "gw_isub" : "gw_imul"
                 return pre + target + " = " + helper + "(" + target +
-                    ", " + emitted + ");\n"
+                    ", " + emitted + ", " +
+                    node_loc(node.kids[0]) + ");\n"
             }
             if op == "+" || op == "-" || op == "*" || op == "/" {
                 return pre + target + " " + op + "= " + emitted +
@@ -865,7 +868,7 @@ fn emit_stmt_inner(node: Node, ctx: EmitCtx) -> str {
                 return emit_fail("return empty in function " + ctx.ret_type)
             }
             return emit_leave_tries(ctx, 0) +
-                (ctx.in_function ? "gw_leave(); " : "") + "return;\n"
+                (ctx.in_function ? "gw_leave(_gw_st); " : "") + "return;\n"
         }
         if ctx.ret_type == "void" || ctx.ret_type == "" {
             return emit_fail("return bernilai in function void")
@@ -882,7 +885,7 @@ fn emit_stmt_inner(node: Node, ctx: EmitCtx) -> str {
         let tmp = fresh(ctx, "ret")
         return "{ " + decl_of(ctx.ret_type, tmp, ctx) + " = " + emitted +
             ";\n" + emit_leave_tries(ctx, 0) +
-            (ctx.in_function ? "gw_leave(); " : "") +
+            (ctx.in_function ? "gw_leave(_gw_st); " : "") +
             "return " + tmp +
             "; }\n"
     }

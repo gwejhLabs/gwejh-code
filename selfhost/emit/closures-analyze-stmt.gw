@@ -422,7 +422,7 @@ fn emit_closure_value(name: str, ctx: EmitCtx) -> str {
 // Call through a function value: the callee is evaluated first,
 // then arguments left to right, then fn(env, args...).
 fn emit_fn_value_call(callee: Node, args: [Node], ctx: EmitCtx,
-    want: str) -> str {
+    want: str, loc: Node) -> str {
     let ty = node_type(callee, ctx)
     if !is_fn_type(ty) || !supported_type(ty, ctx) {
         return emit_fail("call of a non-function value of type " + ty)
@@ -454,7 +454,8 @@ fn emit_fn_value_call(callee: Node, args: [Node], ctx: EmitCtx,
     }
     let call = callee_tmp + ".fn(" + callee_tmp + ".env"
     if len(parts) > 0 { call = call + ", " + join(parts, ", ") }
-    return out + call + "); })"
+    return out + "_gw_st->loc = " + node_loc(loc) + "; " +
+        call + "); })"
 }
 
 fn sorted_by_length(xs: [str]) -> [str] {

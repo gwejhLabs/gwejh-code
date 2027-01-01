@@ -42,7 +42,10 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
             let body = emit_block(node.kids[1], ctx)
             out = "{ long long " + start_tmp + " = " + start +
                 "; long long " + end_tmp + " = " + end_expr +
-                "; for (long long " + counter_tmp + " = " +
+                "; if (" + end_tmp + " > " + start_tmp +
+                ") (void)gw_isub(" + end_tmp + ", " + start_tmp +
+                ", " + node_loc(source) +
+                "); for (long long " + counter_tmp + " = " +
                 start_tmp + "; " + counter_tmp + " < " + end_tmp +
                 "; " + counter_tmp + "++) { " +
                 cell_decl("int", cname, ctx) +
@@ -54,7 +57,10 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
             let body = emit_block(node.kids[1], ctx)
             out = "{ long long " + start_tmp + " = " + start +
                 "; long long " + end_tmp + " = " + end_expr +
-                "; for (" + (ctx.fn_has_try ? "volatile " : "") +
+                "; if (" + end_tmp + " > " + start_tmp +
+                ") (void)gw_isub(" + end_tmp + ", " + start_tmp +
+                ", " + node_loc(source) + "); for (" +
+                (ctx.fn_has_try ? "volatile " : "") +
                 "long long " + cname + " = " +
                 start_tmp + "; " + cname + " < " + end_tmp + "; " +
                 cname + "++) {\n" + body + "} }\n"
@@ -289,16 +295,17 @@ fn emit_fn_inner(node: Node, base: EmitCtx,
     let ret_sep = substr(ret, len(ret) - 1, len(ret)) == "*" ? "" : " "
     let out = (async ? "static " : "") + ret + ret_sep + impl_name +
         "(" + (len(params) == 0 ? "void" : join(params, ", ")) +
-        ") {\n" + prologue + "gw_enter();\n"
+        ") {\nGwExcState *_gw_st = gw_exc_state(); " +
+        "(void)_gw_st; gw_enter(_gw_st);\n" + prologue
     for stmt in body {
         out = out + emit_stmt(stmt, ctx)
     }
     if ctx.ret_type != "void" && ctx.ret_type != "" {
-        out = out + "gw_leave();\n" +
+        out = out + "gw_leave(_gw_st);\n" +
             emit_default_return(ctx.ret_type, ctx)
     }
     if ctx.ret_type == "void" || ctx.ret_type == "" {
-        out = out + "gw_leave();\n"
+        out = out + "gw_leave(_gw_st);\n"
     }
     out = out + "}\n"
     if !async {
@@ -355,7 +362,7 @@ fn emit_fn_inner(node: Node, base: EmitCtx,
     }
     out = out + "if (gw_gc_spawn_thread(&future->thread, " +
         "gw_thread_async_" + c_name + ", task) != 0) { " +
-        "fprintf(stderr, \"R007 cannot start thread\\n\"); exit(1); } " +
+        "gw_fail(0, \"R007 cannot start thread\"); } " +
         "return future; }\n"
     return out
 }
@@ -384,9 +391,10 @@ fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
         "memmove(r.data + a.len, b.data, sizeof(" + elem +
         ") * (size_t)b.len); return r; }\n"
     out = out + "static __attribute__((unused)) " + arr + " gw_slice_" + sfx + "(" + arr +
-        " a, long long lo, long long hi) { if (lo < 0 || hi < lo || " +
-        "hi > a.len) { fprintf(stderr, \"R003 slice out of bounds\\n\"); " +
-        "exit(1); } " + arr + " r; r.len = hi - lo; r.data = r.len ? " +
+        " a, long long lo, long long hi, long long loc) { " +
+        "if (lo < 0 || hi < lo || hi > a.len) " +
+        "gw_fail(loc, \"R003 slice out of bounds\"); " +
+        arr + " r; r.len = hi - lo; r.data = r.len ? " +
         "malloc(sizeof(" + elem + ") * (size_t)r.len) : NULL; " +
         "for (long long i = 0; i < r.len; i++) " +
         "r.data[i] = a.data[lo + i]; return r; }\n"
@@ -403,8 +411,8 @@ fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
     if starts_with(sfx, "maparr_") || starts_with(sfx, "arr_") {
         out = out + "static __attribute__((unused)) int gw_eq_" + sfx +
             "_d(" + arr + " a, " + arr + " b, long long depth) { " +
-            "if (depth > 127) { fprintf(stderr, \"R010 equality " +
-            "too deep (cyclic value?)\\n\"); exit(1); } " +
+            "if (depth > 127) gw_fail(0, \"R010 equality " +
+            "too deep (cyclic value?)\"); " +
             "if (a.len != b.len) return 0; " +
             "for (long long i = 0; i < a.len; i++) if (" + eq_elem +
             ") return 0; return 1; }\n"
@@ -430,7 +438,9 @@ fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
         " a, " + elem + " v) { for (long long i = 0; i < a.len; i++) " +
         "if (" + eq_found + ") return i; return -1; }\n"
     out = out + "static __attribute__((unused)) " + arr + " gw_reverse_" + sfx + "(" + arr +
-        " a) { " + arr + " r; r.len = a.len; r.data = r.len ? " +
+        " a, long long loc) { if (a.len > 4000000) " +
+        "gw_fail(loc, \"R010 reverse failed (too large)\"); " +
+        arr + " r; r.len = a.len; r.data = r.len ? " +
         "malloc(sizeof(" + elem + ") * (size_t)r.len) : NULL; " +
         "for (long long i = 0; i < a.len; i++) " +
         "r.data[i] = a.data[a.len - 1 - i]; return r; }\n"
@@ -454,7 +464,9 @@ fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
         out = out + "static __attribute__((unused)) int gw_cmp_" + sfx + "(const void *x, " +
             "const void *y) { " + cmp + " }\n"
         out = out + "static __attribute__((unused)) " + arr + " gw_sort_" + sfx + "(" + arr +
-            " a) { " + arr + " r = gw_reverse_" + sfx + "(a); " +
+            " a, long long loc) { if (a.len > 4000000) " +
+            "gw_fail(loc, \"R010 sort failed (too large or unorderable)\"); " +
+            arr + " r = gw_reverse_" + sfx + "(a, loc); " +
             "if (r.len > 1) qsort(r.data, (size_t)r.len, sizeof(" + elem +
             "), gw_cmp_" + sfx + "); return r; }\n"
     }
@@ -499,13 +511,15 @@ fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
         let lt = "a.data[i] < best"
         let gt = "a.data[i] > best"
         out = out + "static __attribute__((unused)) " + elem + " gw_min_" + sfx + "(" + arr +
-            " a) { if (!a.len) { fprintf(stderr, \"R005 min/max of empty sequence\\n\"); " +
-            "exit(1); } " + elem + " best = a.data[0]; " +
+            " a, long long loc) { if (!a.len) " +
+            "gw_fail(loc, \"R005 min/max of empty sequence\"); " +
+            elem + " best = a.data[0]; " +
             "for (long long i = 1; i < a.len; i++) if (" + lt +
             ") best = a.data[i]; return best; }\n"
         out = out + "static __attribute__((unused)) " + elem + " gw_max_" + sfx + "(" + arr +
-            " a) { if (!a.len) { fprintf(stderr, \"R005 min/max of empty sequence\\n\"); " +
-            "exit(1); } " + elem + " best = a.data[0]; " +
+            " a, long long loc) { if (!a.len) " +
+            "gw_fail(loc, \"R005 min/max of empty sequence\"); " +
+            elem + " best = a.data[0]; " +
             "for (long long i = 1; i < a.len; i++) if (" + gt +
             ") best = a.data[i]; return best; }\n"
     }
