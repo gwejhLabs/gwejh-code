@@ -100,7 +100,11 @@
 // argument type, a bare float in the exact %.17g form
 // and a Json float keeping its trailing .0) are inlined
 // as ordinary declarations, as are base64_encode/decode,
-// sha1, and chr; std:task is inlined verbatim, std:db
+// sha1, chr, and regex_match (a prelude Thompson NFA
+// with the native syntax, flags, and limits, so the
+// std:money/semver/units/validate modules run; the rest
+// of the regex family stays refused by name); std:task
+// is inlined verbatim, std:db
 // verbatim over the fs host imports and the
 // env.write_file_atomic host import (atomic rename with
 // the requested mode, file_mode beside it), and std:ws

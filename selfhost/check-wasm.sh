@@ -49,7 +49,10 @@
 # family over env.sin/env.pow/... host imports;
 # round/sign/is_nan/is_inf/is_finite and write_str)
 # with the std:geo/bloom/graph/ui/dotenv/unionfind/
-# audio modules over them (82-std-builtins),
+# audio modules over them (82-std-builtins), regex_match
+# inlined as a prelude Thompson NFA with the native
+# syntax/flags/limits and the std:money/semver/units/
+# validate modules over it (83-regex-match),
 # length-prefixed NUL str values with C
 # boundary truncation, extern records by value flattened
 # to leaf fields with multi-value results, nested
@@ -133,7 +136,7 @@ fail() {
 command -v node > /dev/null 2>&1 || fail "node not found on PATH"
 command -v python3 > /dev/null 2>&1 || fail "python3 not found"
 
-superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread 56-int-str-ptr-print 57-float-str 58-future-channel-print 59-std-time-uuid 60-std-base32-jsonpath 61-std-https 62-generic-nested 63-json-text 64-std-task-db 65-std-ai-https 66-std-ws 67-nul-string 68-extern-record 69-json-nested-bare 70-extern-record-generic 71-extern-record-inherited 72-extern-callback 73-extern-callback-atexit 78-generic-effects-ownership 79-lambda-optional-return 80-https-request-validation 81-builtin-shadow 82-std-builtins"
+superset="11-template 15-tuple-closure 16-generic 17-inheritance 18-import-std 19-import-local 20-capture-mutate 21-lambda-inferred 22-string-index-slice 23-slice-spread-comprehension-concat 24-rest-param 25-async-spawn-channel 26-extern 27-import-queue 28-import-http 29-throw-catch 30-bytes 31-extern-host 32-http-host 33-clock-fs-host 34-tcp-host 35-http-serve-host 36-channel-scheduler 37-select-recv 38-future-ready-wait 39-ptr 40-rest-fn-value 41-run-cmd-host 42-async-fn-value 43-env-get-host 44-defaults-fn-value 45-host-builtin-lambda 46-host-builtin-shadow 47-args-env-host 48-random-env-args-host 50-scheduler-reactor 51-http-serve-client 52-spawn-thread 53-assert 54-fd-poll-host 55-async-thread 56-int-str-ptr-print 57-float-str 58-future-channel-print 59-std-time-uuid 60-std-base32-jsonpath 61-std-https 62-generic-nested 63-json-text 64-std-task-db 65-std-ai-https 66-std-ws 67-nul-string 68-extern-record 69-json-nested-bare 70-extern-record-generic 71-extern-record-inherited 72-extern-callback 73-extern-callback-atexit 78-generic-effects-ownership 79-lambda-optional-return 80-https-request-validation 81-builtin-shadow 82-std-builtins 83-regex-match"
 count=0
 for f in selfhost/wasm-cases/*.gw examples/wasm.gw; do
     # The superset cases are checked against gw run below.

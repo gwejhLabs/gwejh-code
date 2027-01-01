@@ -1,0 +1,526 @@
+// Part of the self-hosting Wasm backend (prelude group):
+// regex_match inlined as ordinary .gw source text, the
+// compile-and-simulate half; see prelude-regex.gw for
+// the parser and the parity contract. Not a standalone
+// program.
+fn wasm_prelude_regex_vm_source() -> str {
+    let out = ""
+    out += "fn __gw_regex_grow(p: __GwRegex) -> bool {\n" +
+        "    let cap = p.prog_cap * 2\n" +
+        "    if cap > 8192 { cap = 8192 }\n" +
+        "    let op = ptr_alloc(cap * 8)\n" +
+        "    let x = ptr_alloc(cap * 8)\n" +
+        "    let y = ptr_alloc(cap * 8)\n" +
+        "    let cp = ptr_alloc(cap * 8)\n" +
+        "    let aux = ptr_alloc(cap * 8)\n" +
+        "    let patch = ptr_alloc(cap * 8)\n" +
+        "    if ptr_is_null(op) || ptr_is_null(x) ||\n" +
+        "        ptr_is_null(y) || ptr_is_null(cp) ||\n" +
+        "        ptr_is_null(aux) || ptr_is_null(patch) {\n" +
+        "        ptr_free(op)\n" +
+        "        ptr_free(x)\n" +
+        "        ptr_free(y)\n" +
+        "        ptr_free(cp)\n" +
+        "        ptr_free(aux)\n" +
+        "        ptr_free(patch)\n" +
+        "        p.ok = false\n" +
+        "        return false\n" +
+        "    }\n" +
+        "    let i = 0\n" +
+        "    while i < p.ninst {\n" +
+        "        __gw_regex_set(op, i, __gw_regex_get(p.op, i))\n" +
+        "        __gw_regex_set(x, i, __gw_regex_get(p.x, i))\n" +
+        "        __gw_regex_set(y, i, __gw_regex_get(p.y, i))\n" +
+        "        __gw_regex_set(cp, i, __gw_regex_get(p.cp, i))\n" +
+        "        __gw_regex_set(aux, i, __gw_regex_get(p.aux, i))\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    i = 0\n" +
+        "    while i < p.patch_top {\n" +
+        "        __gw_regex_set(patch, i,\n" +
+        "            __gw_regex_get(p.patch, i))\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    ptr_free(p.op)\n" +
+        "    ptr_free(p.x)\n" +
+        "    ptr_free(p.y)\n" +
+        "    ptr_free(p.cp)\n" +
+        "    ptr_free(p.aux)\n" +
+        "    ptr_free(p.patch)\n" +
+        "    p.op = op\n" +
+        "    p.x = x\n" +
+        "    p.y = y\n" +
+        "    p.cp = cp\n" +
+        "    p.aux = aux\n" +
+        "    p.patch = patch\n" +
+        "    p.prog_cap = cap\n" +
+        "    return true\n" +
+        "}\n"
+    out += "\n"
+    out += "// Ops: 0 char, 1 any, 2 class, 3 split, 4 jmp, 5 save,\n" +
+        "// 6 assert, 7 match. Save instructions stay in the\n" +
+        "// count so the 8192 program limit matches natively.\n" +
+        "fn __gw_regex_emit(p: __GwRegex, op: int, x: int,\n" +
+        "y: int, cp: int, aux: int) -> int {\n" +
+        "    if !p.ok { return -1 }\n" +
+        "    if p.ninst >= 8192 {\n" +
+        "        p.ok = false\n" +
+        "        return -1\n" +
+        "    }\n" +
+        "    if p.ninst >= p.prog_cap && !__gw_regex_grow(p) {\n" +
+        "        return -1\n" +
+        "    }\n" +
+        "    let pc = p.ninst\n" +
+        "    p.ninst += 1\n" +
+        "    __gw_regex_set(p.op, pc, op)\n" +
+        "    __gw_regex_set(p.x, pc, x)\n" +
+        "    __gw_regex_set(p.y, pc, y)\n" +
+        "    __gw_regex_set(p.cp, pc, cp)\n" +
+        "    __gw_regex_set(p.aux, pc, aux)\n" +
+        "    return pc\n" +
+        "}\n"
+    out += "\n"
+    out += "fn __gw_regex_compile(p: __GwRegex, node: int) -> void {\n" +
+        "    if !p.ok { return }\n" +
+        "    p.cdepth += 1\n" +
+        "    if p.cdepth > 4096 {\n" +
+        "        p.ok = false\n" +
+        "        p.cdepth -= 1\n" +
+        "        return\n" +
+        "    }\n" +
+        "    let kind = __gw_regex_get(p.kind, node)\n" +
+        "    let a = __gw_regex_get(p.a, node)\n" +
+        "    let b = __gw_regex_get(p.b, node)\n" +
+        "    if kind == 1 {\n" +
+        "        __gw_regex_emit(p, 0, 0, 0, a, b)\n" +
+        "    } else if kind == 2 {\n" +
+        "        __gw_regex_emit(p, 1, 0, 0, 0, b)\n" +
+        "    } else if kind == 3 {\n" +
+        "        __gw_regex_emit(p, 2, a, 0, 0, b)\n" +
+        "    } else if kind == 8 {\n" +
+        "        __gw_regex_emit(p, 6, a, 0, 0, b)\n" +
+        "    } else if kind == 4 {\n" +
+        "        let kid = __gw_regex_get(p.child, node)\n" +
+        "        while kid >= 0 && p.ok {\n" +
+        "            __gw_regex_compile(p, kid)\n" +
+        "            kid = __gw_regex_get(p.next, kid)\n" +
+        "        }\n" +
+        "    } else if kind == 5 {\n" +
+        "        let base = p.patch_top\n" +
+        "        let kid = __gw_regex_get(p.child, node)\n" +
+        "        while kid >= 0 && p.ok {\n" +
+        "            let nxt = __gw_regex_get(p.next, kid)\n" +
+        "            if nxt >= 0 {\n" +
+        "                let split = __gw_regex_emit(p, 3, 0, 0,\n" +
+        "                    0, 0)\n" +
+        "                if split < 0 { break }\n" +
+        "                __gw_regex_set(p.x, split, p.ninst)\n" +
+        "                __gw_regex_compile(p, kid)\n" +
+        "                let jmp = __gw_regex_emit(p, 4, 0, 0,\n" +
+        "                    0, 0)\n" +
+        "                if jmp < 0 { break }\n" +
+        "                __gw_regex_set(p.patch, p.patch_top, jmp)\n" +
+        "                p.patch_top += 1\n" +
+        "                __gw_regex_set(p.y, split, p.ninst)\n" +
+        "            } else {\n" +
+        "                __gw_regex_compile(p, kid)\n" +
+        "            }\n" +
+        "            kid = nxt\n" +
+        "        }\n" +
+        "        let i = base\n" +
+        "        while i < p.patch_top {\n" +
+        "            let jmp = __gw_regex_get(p.patch, i)\n" +
+        "            __gw_regex_set(p.x, jmp, p.ninst)\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        p.patch_top = base\n" +
+        "    } else if kind == 7 {\n" +
+        "        if a >= 0 { __gw_regex_emit(p, 5, 0, 0, 0, 0) }\n" +
+        "        __gw_regex_compile(p,\n" +
+        "            __gw_regex_get(p.child, node))\n" +
+        "        if a >= 0 { __gw_regex_emit(p, 5, 0, 0, 0, 0) }\n" +
+        "    } else if kind == 6 {\n" +
+        "        let child = __gw_regex_get(p.child, node)\n" +
+        "        let i = 0\n" +
+        "        while i < a && p.ok {\n" +
+        "            __gw_regex_compile(p, child)\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        if p.ok && b < 0 {\n" +
+        "            let split = __gw_regex_emit(p, 3, 0, 0, 0, 0)\n" +
+        "            if split >= 0 {\n" +
+        "                __gw_regex_set(p.x, split, p.ninst)\n" +
+        "                __gw_regex_compile(p, child)\n" +
+        "                let jmp = __gw_regex_emit(p, 4, split, 0,\n" +
+        "                    0, 0)\n" +
+        "                if jmp >= 0 {\n" +
+        "                    __gw_regex_set(p.y, split, p.ninst)\n" +
+        "                }\n" +
+        "            }\n" +
+        "        } else if p.ok && b > a {\n" +
+        "            // Sequential optionals accept the same\n" +
+        "            // language as the native nested form and\n" +
+        "            // emit the same instruction count; only\n" +
+        "            // capture priority differs, and a boolean\n" +
+        "            // match has none.\n" +
+        "            let base = p.patch_top\n" +
+        "            i = a\n" +
+        "            while i < b && p.ok {\n" +
+        "                let split = __gw_regex_emit(p, 3, 0, 0,\n" +
+        "                    0, 0)\n" +
+        "                if split < 0 { break }\n" +
+        "                __gw_regex_set(p.x, split, p.ninst)\n" +
+        "                __gw_regex_set(p.patch, p.patch_top,\n" +
+        "                    split)\n" +
+        "                p.patch_top += 1\n" +
+        "                __gw_regex_compile(p, child)\n" +
+        "                i += 1\n" +
+        "            }\n" +
+        "            i = base\n" +
+        "            while i < p.patch_top {\n" +
+        "                let split = __gw_regex_get(p.patch, i)\n" +
+        "                __gw_regex_set(p.y, split, p.ninst)\n" +
+        "                i += 1\n" +
+        "            }\n" +
+        "            p.patch_top = base\n" +
+        "        }\n" +
+        "    }\n" +
+        "    p.cdepth -= 1\n" +
+        "}\n"
+    out += "\n"
+    out += "fn __gw_regex_class_contains(p: __GwRegex, cls: int,\n" +
+        "cp: int) -> bool {\n" +
+        "    let start = __gw_regex_get(p.cls_start, cls)\n" +
+        "    let count = __gw_regex_get(p.cls_count, cls)\n" +
+        "    let i = 0\n" +
+        "    while i < count {\n" +
+        "        if cp >= __gw_regex_get(p.range_lo, start + i) &&\n" +
+        "            cp <= __gw_regex_get(p.range_hi, start + i) {\n" +
+        "            return true\n" +
+        "        }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return false\n" +
+        "}\n"
+    out += "\n"
+    out += "fn __gw_regex_class_match(p: __GwRegex, cls: int,\n" +
+        "cp: int, fold: int) -> bool {\n" +
+        "    let inside = __gw_regex_class_contains(p, cls, cp)\n" +
+        "    if !inside && fold == 1 {\n" +
+        "        inside = __gw_regex_class_contains(p, cls,\n" +
+        "            __gw_regex_fold(cp)) ||\n" +
+        "            __gw_regex_class_contains(p, cls,\n" +
+        "                __gw_regex_unfold(cp))\n" +
+        "    }\n" +
+        "    return inside != (__gw_regex_get(p.cls_neg, cls) == 1)\n" +
+        "}\n"
+    out += "\n"
+    out += "// Assert kinds: 0 line start, 1 line end, 2 text start,\n" +
+        "// 3 text end, 4 word boundary, 5 not word boundary.\n" +
+        "// aux is the multiline flag for kinds 0 and 1.\n" +
+        "fn __gw_regex_assert_ok(p: __GwRegex, kind: int,\n" +
+        "multi: int, data: bytes, sp: int, prev_cp: int,\n" +
+        "next_cp: int) -> bool {\n" +
+        "    if kind == 0 {\n" +
+        "        return sp == 0 ||\n" +
+        "            multi == 1 && data[sp - 1] == 10\n" +
+        "    }\n" +
+        "    if kind == 1 {\n" +
+        "        return sp == len(data) ||\n" +
+        "            multi == 1 && data[sp] == 10\n" +
+        "    }\n" +
+        "    if kind == 2 { return sp == 0 }\n" +
+        "    if kind == 3 { return sp == len(data) }\n" +
+        "    let boundary = __gw_regex_is_word(prev_cp) !=\n" +
+        "        __gw_regex_is_word(next_cp)\n" +
+        "    return boundary == (kind == 4)\n" +
+        "}\n"
+    out += "\n"
+    out += "fn __gw_regex_push(p: __GwRegex, top: int,\n" +
+        "pc: int) -> int {\n" +
+        "    if pc < 0 || pc >= p.ninst { return top }\n" +
+        "    if __gw_regex_get(p.sim_visited, pc) == p.sim_gen {\n" +
+        "        return top\n" +
+        "    }\n" +
+        "    __gw_regex_set(p.sim_visited, pc, p.sim_gen)\n" +
+        "    __gw_regex_set(p.stack, top, pc)\n" +
+        "    return top + 1\n" +
+        "}\n"
+    out += "\n"
+    out += "// Epsilon closure of start_pc at byte position sp into\n" +
+        "// the current sim list, under the current generation.\n" +
+        "fn __gw_regex_closure(p: __GwRegex, start_pc: int,\n" +
+        "data: bytes, sp: int, prev_cp: int, next_cp: int) {\n" +
+        "    let top = __gw_regex_push(p, 0, start_pc)\n" +
+        "    while top > 0 && !p.over {\n" +
+        "        top -= 1\n" +
+        "        let pc = __gw_regex_get(p.stack, top)\n" +
+        "        p.steps += 1\n" +
+        "        if p.steps > 32000000 {\n" +
+        "            p.over = true\n" +
+        "            return\n" +
+        "        }\n" +
+        "        let op = __gw_regex_get(p.op, pc)\n" +
+        "        if op == 3 {\n" +
+        "            top = __gw_regex_push(p, top,\n" +
+        "                __gw_regex_get(p.x, pc))\n" +
+        "            top = __gw_regex_push(p, top,\n" +
+        "                __gw_regex_get(p.y, pc))\n" +
+        "        } else if op == 4 {\n" +
+        "            top = __gw_regex_push(p, top,\n" +
+        "                __gw_regex_get(p.x, pc))\n" +
+        "        } else if op == 5 {\n" +
+        "            top = __gw_regex_push(p, top, pc + 1)\n" +
+        "        } else if op == 6 {\n" +
+        "            if __gw_regex_assert_ok(p,\n" +
+        "                __gw_regex_get(p.x, pc),\n" +
+        "                __gw_regex_get(p.aux, pc), data, sp,\n" +
+        "                prev_cp, next_cp) {\n" +
+        "                top = __gw_regex_push(p, top, pc + 1)\n" +
+        "            }\n" +
+        "        } else {\n" +
+        "            __gw_regex_set(p.sim_list, p.sim_count, pc)\n" +
+        "            p.sim_count += 1\n" +
+        "            if op == 7 { p.found = true }\n" +
+        "        }\n" +
+        "    }\n" +
+        "}\n"
+    out += "\n"
+    out += "fn __gw_regex_search(p: __GwRegex, data: bytes) -> bool {\n" +
+        "    let visited = ptr_alloc(p.ninst * 8)\n" +
+        "    let cur = ptr_alloc(p.ninst * 8)\n" +
+        "    let nxt = ptr_alloc(p.ninst * 8)\n" +
+        "    let stack = ptr_alloc(p.ninst * 8)\n" +
+        "    if ptr_is_null(visited) || ptr_is_null(cur) ||\n" +
+        "        ptr_is_null(nxt) || ptr_is_null(stack) {\n" +
+        "        ptr_free(visited)\n" +
+        "        ptr_free(cur)\n" +
+        "        ptr_free(nxt)\n" +
+        "        ptr_free(stack)\n" +
+        "        return false\n" +
+        "    }\n" +
+        "    p.stack = stack\n" +
+        "    p.sim_visited = visited\n" +
+        "    let gen = 1\n" +
+        "    let cur_count = 0\n" +
+        "    let sp = 0\n" +
+        "    let prev_cp = -1\n" +
+        "    let result = false\n" +
+        "    while true {\n" +
+        "        let next_cp = -1\n" +
+        "        if sp < len(data) {\n" +
+        "            next_cp = __gw_regex_decode(data, sp) / 8\n" +
+        "        }\n" +
+        "        p.sim_list = cur\n" +
+        "        p.sim_count = cur_count\n" +
+        "        p.sim_gen = gen\n" +
+        "        __gw_regex_closure(p, 0, data, sp, prev_cp,\n" +
+        "            next_cp)\n" +
+        "        cur_count = p.sim_count\n" +
+        "        if p.found {\n" +
+        "            result = true\n" +
+        "            break\n" +
+        "        }\n" +
+        "        if p.over || sp >= len(data) { break }\n" +
+        "        let v = __gw_regex_decode(data, sp)\n" +
+        "        let cp = v / 8\n" +
+        "        let step = v / 2 % 4 + 1\n" +
+        "        let after_cp = -1\n" +
+        "        if sp + step < len(data) {\n" +
+        "            after_cp = __gw_regex_decode(data,\n" +
+        "                sp + step) / 8\n" +
+        "        }\n" +
+        "        p.sim_list = nxt\n" +
+        "        p.sim_count = 0\n" +
+        "        p.sim_gen = gen + 1\n" +
+        "        let i = 0\n" +
+        "        while i < cur_count && !p.found && !p.over {\n" +
+        "            let pc = __gw_regex_get(cur, i)\n" +
+        "            let op = __gw_regex_get(p.op, pc)\n" +
+        "            let takes = false\n" +
+        "            if op == 0 {\n" +
+        "                let want = __gw_regex_get(p.cp, pc)\n" +
+        "                if __gw_regex_get(p.aux, pc) == 1 {\n" +
+        "                    takes = __gw_regex_fold(cp) ==\n" +
+        "                        __gw_regex_fold(want)\n" +
+        "                } else {\n" +
+        "                    takes = cp == want\n" +
+        "                }\n" +
+        "            } else if op == 1 {\n" +
+        "                takes = __gw_regex_get(p.aux, pc) == 1 ||\n" +
+        "                    cp != 10\n" +
+        "            } else if op == 2 {\n" +
+        "                takes = __gw_regex_class_match(p,\n" +
+        "                    __gw_regex_get(p.x, pc), cp,\n" +
+        "                    __gw_regex_get(p.aux, pc))\n" +
+        "            }\n" +
+        "            p.steps += 1\n" +
+        "            if p.steps > 32000000 { p.over = true }\n" +
+        "            if takes && !p.over {\n" +
+        "                __gw_regex_closure(p, pc + 1, data,\n" +
+        "                    sp + step, cp, after_cp)\n" +
+        "            }\n" +
+        "            i += 1\n" +
+        "        }\n" +
+        "        if p.found {\n" +
+        "            result = true\n" +
+        "            break\n" +
+        "        }\n" +
+        "        if p.over { break }\n" +
+        "        let swap = cur\n" +
+        "        cur = nxt\n" +
+        "        nxt = swap\n" +
+        "        cur_count = p.sim_count\n" +
+        "        gen += 1\n" +
+        "        prev_cp = cp\n" +
+        "        sp += step\n" +
+        "    }\n" +
+        "    ptr_free(visited)\n" +
+        "    ptr_free(cur)\n" +
+        "    ptr_free(nxt)\n" +
+        "    ptr_free(stack)\n" +
+        "    return result\n" +
+        "}\n"
+    out += "\n"
+    out += "fn __gw_regex_free(p: __GwRegex) {\n" +
+        "    ptr_free(p.kind)\n" +
+        "    ptr_free(p.a)\n" +
+        "    ptr_free(p.b)\n" +
+        "    ptr_free(p.child)\n" +
+        "    ptr_free(p.next)\n" +
+        "    ptr_free(p.last)\n" +
+        "    ptr_free(p.cls_start)\n" +
+        "    ptr_free(p.cls_count)\n" +
+        "    ptr_free(p.cls_neg)\n" +
+        "    ptr_free(p.range_lo)\n" +
+        "    ptr_free(p.range_hi)\n" +
+        "    ptr_free(p.rv_lo)\n" +
+        "    ptr_free(p.rv_hi)\n" +
+        "    ptr_free(p.pred)\n" +
+        "    ptr_free(p.op)\n" +
+        "    ptr_free(p.x)\n" +
+        "    ptr_free(p.y)\n" +
+        "    ptr_free(p.cp)\n" +
+        "    ptr_free(p.aux)\n" +
+        "    ptr_free(p.patch)\n" +
+        "}\n"
+    out += "\n"
+    out += "fn regex_match(pattern: str, text: str,\n" +
+        "flags: str = \"\") -> bool {\n" +
+        "    let pat_data = bytes(pattern)\n" +
+        "    if len(pat_data) > 8192 { return false }\n" +
+        "    let flag_data = bytes(flags)\n" +
+        "    if len(flag_data) > 16 { return false }\n" +
+        "    let flag_bits = 0\n" +
+        "    let i = 0\n" +
+        "    while i < len(flag_data) {\n" +
+        "        let c = flag_data[i]\n" +
+        "        if c == 105 {\n" +
+        "            if flag_bits % 2 == 0 { flag_bits += 1 }\n" +
+        "        } else if c == 109 {\n" +
+        "            if flag_bits / 2 % 2 == 0 { flag_bits += 2 }\n" +
+        "        } else if c == 115 {\n" +
+        "            if flag_bits / 4 % 2 == 0 { flag_bits += 4 }\n" +
+        "        } else {\n" +
+        "            return false\n" +
+        "        }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    let text_data = bytes(text)\n" +
+        "    if len(text_data) > 16777216 { return false }\n" +
+        "    let plen = len(pat_data)\n" +
+        "    let node_cap = plen * 2 + 16\n" +
+        "    let cls_cap = plen + 16\n" +
+        "    if cls_cap > 1024 { cls_cap = 1024 }\n" +
+        "    let range_cap = plen * 2 + 64\n" +
+        "    if range_cap > 16384 { range_cap = 16384 }\n" +
+        "    let rv_cap = plen * 3 + 64\n" +
+        "    let prog_cap = plen * 2 + 16\n" +
+        "    if prog_cap > 8192 { prog_cap = 8192 }\n" +
+        "    let kind = ptr_alloc(node_cap * 8)\n" +
+        "    let a = ptr_alloc(node_cap * 8)\n" +
+        "    let b = ptr_alloc(node_cap * 8)\n" +
+        "    let child = ptr_alloc(node_cap * 8)\n" +
+        "    let next = ptr_alloc(node_cap * 8)\n" +
+        "    let last = ptr_alloc(node_cap * 8)\n" +
+        "    let cls_start = ptr_alloc(cls_cap * 8)\n" +
+        "    let cls_count = ptr_alloc(cls_cap * 8)\n" +
+        "    let cls_neg = ptr_alloc(cls_cap * 8)\n" +
+        "    let range_lo = ptr_alloc(range_cap * 8)\n" +
+        "    let range_hi = ptr_alloc(range_cap * 8)\n" +
+        "    let rv_lo = ptr_alloc(rv_cap * 8)\n" +
+        "    let rv_hi = ptr_alloc(rv_cap * 8)\n" +
+        "    let pred = ptr_alloc(48)\n" +
+        "    let op = ptr_alloc(prog_cap * 8)\n" +
+        "    let x = ptr_alloc(prog_cap * 8)\n" +
+        "    let y = ptr_alloc(prog_cap * 8)\n" +
+        "    let cp = ptr_alloc(prog_cap * 8)\n" +
+        "    let aux = ptr_alloc(prog_cap * 8)\n" +
+        "    let patch = ptr_alloc(prog_cap * 8)\n" +
+        "    if ptr_is_null(kind) || ptr_is_null(a) ||\n" +
+        "        ptr_is_null(b) || ptr_is_null(child) ||\n" +
+        "        ptr_is_null(next) || ptr_is_null(last) ||\n" +
+        "        ptr_is_null(cls_start) || ptr_is_null(cls_count) ||\n" +
+        "        ptr_is_null(cls_neg) || ptr_is_null(range_lo) ||\n" +
+        "        ptr_is_null(range_hi) || ptr_is_null(rv_lo) ||\n" +
+        "        ptr_is_null(rv_hi) || ptr_is_null(pred) ||\n" +
+        "        ptr_is_null(op) || ptr_is_null(x) ||\n" +
+        "        ptr_is_null(y) || ptr_is_null(cp) ||\n" +
+        "        ptr_is_null(aux) || ptr_is_null(patch) {\n" +
+        "        ptr_free(kind)\n" +
+        "        ptr_free(a)\n" +
+        "        ptr_free(b)\n" +
+        "        ptr_free(child)\n" +
+        "        ptr_free(next)\n" +
+        "        ptr_free(last)\n" +
+        "        ptr_free(cls_start)\n" +
+        "        ptr_free(cls_count)\n" +
+        "        ptr_free(cls_neg)\n" +
+        "        ptr_free(range_lo)\n" +
+        "        ptr_free(range_hi)\n" +
+        "        ptr_free(rv_lo)\n" +
+        "        ptr_free(rv_hi)\n" +
+        "        ptr_free(pred)\n" +
+        "        ptr_free(op)\n" +
+        "        ptr_free(x)\n" +
+        "        ptr_free(y)\n" +
+        "        ptr_free(cp)\n" +
+        "        ptr_free(aux)\n" +
+        "        ptr_free(patch)\n" +
+        "        return false\n" +
+        "    }\n" +
+        "    let p = __GwRegex{pat: pat_data,\n" +
+        "        flags: flag_bits,\n" +
+        "        node_cap: node_cap, kind: kind, a: a, b: b,\n" +
+        "        child: child, next: next, last: last,\n" +
+        "        cls_start: cls_start, cls_count: cls_count,\n" +
+        "        cls_neg: cls_neg, range_cap: range_cap,\n" +
+        "        range_lo: range_lo, range_hi: range_hi,\n" +
+        "        rv_cap: rv_cap, rv_lo: rv_lo, rv_hi: rv_hi,\n" +
+        "        pred: pred, prog_cap: prog_cap, op: op, x: x,\n" +
+        "        y: y, cp: cp, aux: aux, patch: patch,\n" +
+        "        stack: ptr_null(), sim_list: ptr_null(),\n" +
+        "        sim_visited: ptr_null()}\n" +
+        "    i = 0\n" +
+        "    while i < 6 {\n" +
+        "        __gw_regex_set(p.pred, i, -1)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    let result = false\n" +
+        "    let root = __gw_regex_alt(p)\n" +
+        "    if p.ok && p.pos < len(p.pat) { p.ok = false }\n" +
+        "    if p.ok && root >= 0 {\n" +
+        "        __gw_regex_emit(p, 5, 0, 0, 0, 0)\n" +
+        "        __gw_regex_compile(p, root)\n" +
+        "        __gw_regex_emit(p, 5, 0, 0, 0, 0)\n" +
+        "        __gw_regex_emit(p, 7, 0, 0, 0, 0)\n" +
+        "    }\n" +
+        "    if p.ok {\n" +
+        "        result = __gw_regex_search(p, text_data)\n" +
+        "    }\n" +
+        "    __gw_regex_free(p)\n" +
+        "    return result\n" +
+        "}\n"
+    out += "\n"
+    return out
+}

@@ -1,0 +1,96 @@
+// regex_match inlined as a prelude Thompson NFA with
+// the native syntax, flags, limits, and invalid-pattern
+// false, plus the four std: modules that reach for it
+// (money, semver, units, validate) and were refused by
+// name before. The rest of the regex family stays
+// refused. Superset case: `gw wasm` refuses imports and
+// regex_match. Prints are single-argument, bools through
+// str(...) (see check-wasm.sh).
+import "std:money"
+import "std:semver"
+import "std:units"
+import "std:validate"
+
+fn shadowed() {
+    let regex_match = fn(p: str, t: str) -> bool {
+        return false
+    }
+    print(str(regex_match("a", "a")))
+}
+
+fn main() {
+    let pat = "^[0-9]{2,3}$"
+    print(str(regex_match(pat, "123")))
+    print(str(regex_match(pat, "1234")))
+    print(str(regex_match("\\d+\\s\\w+", "42 abc")))
+    print(str(regex_match("(?:ab|cd)+$", "abcdab")))
+    print(str(regex_match("a+?", "aaa")))
+    print(str(regex_match("(?i)abc", "ABC")))
+    print(str(regex_match("a.c", "a\nc", "s")))
+    print(str(regex_match("a.c", "a\nc")))
+    print(str(regex_match("^b", "a\nb", "m")))
+    print(str(regex_match("^b", "a\nb")))
+    print(str(regex_match("\\bword\\b", "a word here")))
+    print(str(regex_match("[^0-9]+", "abc")))
+    print(str(regex_match("[\\D]+", "abc")))
+    print(str(regex_match("^.$", "é")))
+    print(str(regex_match("é+", "éé")))
+    print(str(regex_match("é[[:alpha:]]+", "éabc")))
+    print(str(regex_match("[[:punct:]]", "!")))
+    print(str(regex_match("[", "x")))
+    print(str(regex_match("a", "a", "x")))
+    print(str(regex_match("(?=a)", "a")))
+    print(str(regex_match("\\1", "a")))
+    print(str(regex_match("a{2,1}", "aa")))
+    print(str(regex_match("a**", "aa")))
+    print(str(regex_match("^*", "aa")))
+    let flags = "i"
+    print(str(regex_match("abc", "ABC", flags)))
+    print(str(regex_match("(?P<n>[0-9]+)", "42")))
+    print(str(regex_match("\\Aabc\\z", "abc")))
+    print(str(regex_match("(?i:a)b", "Ab")))
+    print(str(regex_match("(?i:a)b", "AB")))
+    print(str(regex_match("(a+)+$",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!")))
+    print(str(regex_match("", "anything")))
+    print(str(regex_match("a|", "b")))
+    let nul = "a" + chr(0) + "b"
+    print(str(regex_match("a\\0b", nul)))
+    print(str(regex_match("^...$", nul)))
+    let bad = str(unhex("ff61"))
+    print(str(regex_match("^..$", bad)))
+    print(str(regex_match("\\w", bad)))
+    shadowed()
+    print(str(regex_match("a", "a")))
+    print(str(valid_email("rina@example.co.id")))
+    print(str(valid_email("rina@example")))
+    print(str(valid_url("https://example.com/a?b=1")))
+    print(str(valid_url("example.com")))
+    print(str(valid_slug("halo-dunia-2")))
+    print(str(valid_slug("Halo Dunia")))
+    print(str(valid_hex_color("#a1B2c3")))
+    print(str(valid_hex_color("#abcd")))
+    print(str(valid_username("rina_2.x-y")))
+    print(str(valid_username("2rina")))
+    print(str(valid_phone_id("081234567890")))
+    print(str(valid_phone_id("071234567890")))
+    print(phone_id_normalize("+6281234567890"))
+    print(str(semver_valid("1.2.3")))
+    print(str(semver_valid("1.2.3-rc.1+build.5")))
+    print(str(semver_valid("01.2.3")))
+    print(str(semver_valid("1.2")))
+    print(semver_text_compare("1.2.3", "1.10.0"))
+    print(semver_compare("2.0.0", "2.0.0-rc.1"))
+    print(parse_idr("Rp1.250.000"))
+    print(parse_idr("Rpabc"))
+    print(format_idr(1250000))
+    print(money_format(123456, "$"))
+    print(parse_bytes("1.5 KB"))
+    print(parse_bytes("2 MB"))
+    print(parse_bytes("12 XB"))
+    print(format_bytes(1536))
+    print(parse_duration_ms("1h30m"))
+    print(parse_duration_ms("90s"))
+    print(parse_duration_ms("1x"))
+    print(format_duration_ms(5400000))
+}

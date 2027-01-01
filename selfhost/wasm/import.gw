@@ -32,6 +32,8 @@ import "std-extra.gw"
 import "prelude-json.gw"
 import "prelude-json-parse.gw"
 import "prelude-misc.gw"
+import "prelude-regex.gw"
+import "prelude-regex-vm.gw"
 import "std-inline.gw"
 
 record WasmLoader {
@@ -223,14 +225,16 @@ fn wasm_decl_name(decl: Node) -> str {
 
 // Whether a referenced name is one the prelude provides:
 // the Json record and json_* builtins, base64/sha1/chr,
-// and the https_request stub.
+// regex_match, and the https_request stub.
 fn wasm_prelude_name(name: str) -> bool {
     if starts_with(name, "json_") ||
         starts_with(name, "__gw_json") ||
         starts_with(name, "__gw_base64") ||
         starts_with(name, "__gw_sha1") ||
         starts_with(name, "__gw_sha256") ||
-        starts_with(name, "__gw_is_space") {
+        starts_with(name, "__gw_is_space") ||
+        starts_with(name, "__gw_regex") ||
+        name == "__GwRegex" {
         return true
     }
     let names = ["Json", "__GwJsonParser",
@@ -240,12 +244,13 @@ fn wasm_prelude_name(name: str) -> bool {
         "trim_start", "trim_end", "count_substr",
         "map_keys", "array_index", "array_contains",
         "reverse", "unique", "first_opt", "last_opt",
-        "get_or", "gcd"]
+        "get_or", "gcd", "regex_match"]
     return wasm_list_has(names, name)
 }
 
 // Inline the prelude declarations (prelude-json.gw,
-// prelude-json-parse.gw, prelude-misc.gw) when the loaded
+// prelude-json-parse.gw, prelude-misc.gw, and for a
+// regex_match reference prelude-regex*.gw) when the loaded
 // program references one of their names, so a program
 // that uses none of them pays nothing. The declarations
 // join the imported pool: the reachability filter in
@@ -281,6 +286,14 @@ fn wasm_inject_prelude(loader: WasmLoader) -> void {
     let source = wasm_prelude_json_source() +
         wasm_prelude_json_parse_source() +
         wasm_prelude_misc_source()
+    // The regex engine is the largest prelude text, so it
+    // joins only when regex_match itself is referenced
+    // and not shadowed by a declaration.
+    if wasm_list_has(refs, "regex_match") &&
+        !wasm_list_has(defined, "regex_match") {
+        source += wasm_prelude_regex_source() +
+            wasm_prelude_regex_vm_source()
+    }
     let sub = parse_module_text(source)
     if sub.kind == "error" {
         print("prelude: " + sub.text)

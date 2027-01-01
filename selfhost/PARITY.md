@@ -169,6 +169,42 @@ concat median 5.69 ms against Rust 6.08 ms, and
 27.9 ms against 29.8 ms at 2M: a thin win, not a
 fastest-on-everything claim.
 
+Lane gw208-wasmregex (2027-01-02, base 8dbd9f9 / 2.0.6;
+lane commit only): the Wasm backend refused the whole
+regex family by name, which also refused the four
+std: modules that reach for regex_match (money, semver,
+units, validate). regex_match is now inlined as a
+prelude Thompson NFA (prelude-regex.gw parser,
+prelude-regex-vm.gw compile/simulate, injected only
+when regex_match is referenced and not shadowed),
+simulated as a set of states since only the boolean
+matters. The parser mirrors the native gwre_* one rule
+for rule: escapes and hex forms, classes with POSIX
+forms, inline and argument flags, named and
+non-capturing groups, brace quantifiers, assertions,
+and every rejection (backreferences, lookaround,
+double quantifiers, quantified anchors, unknown
+escapes/flags/groups), with the native limits answering
+false (pattern 8192 bytes, text 16 MiB, groups 32,
+nesting 128, quantifier 1000, program 8192
+instructions including save slots, classes 1024,
+merged class ranges 512). The 32M step budget is
+charged per closure visit instead of per Pike thread,
+so its exact boundary is approximated, and an earliest
+match answers true without running the budget out.
+The rest of the family (find/find_all/split/replace/
+valid) stays refused by name, regex_match as a value
+stays refused like the other inlined builtins, and a
+user or local regex_match still shadows it. Case
+83-regex-match (direct coverage plus the four modules).
+Proof, bounded nice 19 on cores 0-6: check-wasm.sh
+passes (18 positive, 65 superset including
+83-regex-match), and the engine differentially matches
+the native builtin on 5,835 curated pattern/text/flag
+cases and 3,000 seeded fuzz cases run under gw run,
+invalid UTF-8 and NUL text included. The seed is stale
+for these sources by design in this lane, so a merge
+must refresh it.
 
 Lane gw208-seedsize (2027-01-02, base 8dbd9f9 / 2.0.6;
 lane commit only, not merged, not pushed, seed not
