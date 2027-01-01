@@ -28,8 +28,13 @@ measures all 52 examples: emitter pass=52 reject=0
 wrong=0 skip=0, checker agree=52 disagree=0. sh
 selfhost/check-tools.sh passes (LSP diagnostics
 316/316). sh selfhost/check-gwc.sh reaches the unified
-gwc fixed point (6,706,084 bytes). The arm64/macOS CI
-legs remain runner-pending until their first green run.
+gwc fixed point (6,706,084 bytes). The seed was
+refreshed once from the merged tree through the Rust
+stage-0 route; its provenance commit is 7762bdf, seed C
+is 6,706,084 bytes, 1,048,376 gzipped, and the
+candidate re-emits itself byte-identically. The
+arm64/macOS CI legs remain runner-pending until their
+first green run.
 
 Lane gw200-listdir (2027-01-01, base `c2762b1`, the 1.9.9
 release; lane commit only, not merged, not released, seed
